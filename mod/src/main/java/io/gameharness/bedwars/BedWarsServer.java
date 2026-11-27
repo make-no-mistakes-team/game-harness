@@ -36,9 +36,12 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.world.GameMode;
 import net.minecraft.world.GameRules;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** A property-gated match referee. All decisions about playing remain in clients. */
 public final class BedWarsServer implements DedicatedServerModInitializer {
+    private static final Logger LOGGER = LoggerFactory.getLogger(BedWarsServer.class);
     private static BedWarsServer active;
     private static final int FLOOR = 80;
     private static final int[][] BASES = {{0, -24}, {24, 0}, {0, 24}, {-24, 0}};
@@ -366,5 +369,5 @@ public final class BedWarsServer implements DedicatedServerModInitializer {
         return event;
     }
     private void event(String type, int team) { publish(eventData(type, team)); }
-    private void publish(JsonObject event) { System.out.println("BEDWARS_EVENT " + event); }
+    private void publish(JsonObject event) { LOGGER.info("BEDWARS_EVENT {}", event); }
 }

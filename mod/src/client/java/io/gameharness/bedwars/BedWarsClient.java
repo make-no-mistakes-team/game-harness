@@ -134,6 +134,10 @@ public final class BedWarsClient implements ClientModInitializer {
             byte[] bytes = stream.readNBytes(8193);
             if (bytes.length > 8192) throw new IllegalArgumentException("command_too_large");
             JsonObject json = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
+            if (!json.has("match_id") || !json.has("slot_id") || !json.has("client_boot_id")
+                || !matchId.equals(json.get("match_id").getAsString())
+                || !slotId.equals(json.get("slot_id").getAsString())
+                || !clientBootId.equals(json.get("client_boot_id").getAsString())) return;
             selected = json.get("sequence").getAsLong();
             if (selected <= highestSequence) return;
             BedWarsCommand next = BedWarsCommand.parse(json, matchId, slotId, clientBootId, System.currentTimeMillis());

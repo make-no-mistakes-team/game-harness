@@ -17,6 +17,7 @@
     "build:ui": "vite build",
     "build": "bun run build:agent && bun run build:ui",
     "play:agent": "xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' bun src/agent/run.ts",
+    "play:bedwars": "bun src/bedwars/run.ts",
     "watch:agent": "bun src/agent/watch.ts",
     "review:agent": "bun src/agent/reviews.ts",
     "stop:agent": "bun src/agent/operator-stop.ts",

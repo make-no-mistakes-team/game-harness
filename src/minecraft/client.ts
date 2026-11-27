@@ -44,6 +44,7 @@ export interface ClientOptions {
   dataDir?: string;
   java?: string;
   sourceMinecraft?: string;
+  officialProfileName?: string;
 }
 
 async function exists(file: string) {
@@ -85,7 +86,7 @@ async function download(
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   await writeFile(file, bytes, { mode: 0o600 });
 }
-async function prepareFabricApi(directory: string, signal?: AbortSignal, cache?: string) {
+export async function prepareFabricApi(directory: string, signal?: AbortSignal, cache?: string) {
   const api = path.join(directory, "mods/fabric-api.jar");
   if (!(await exists(api))) {
     if (cache && (await exists(cache))) {
@@ -261,6 +262,7 @@ export class MinecraftClient {
   readonly directory: string;
   private readonly source: string;
   private readonly java: string;
+  private readonly officialProfileName?: string;
   constructor(
     private readonly projectRoot: string,
     options: ClientOptions = {},
@@ -269,12 +271,19 @@ export class MinecraftClient {
     this.directory = path.join(this.dataDir, "native-client");
     this.source = options.sourceMinecraft ?? path.join(homedir(), ".minecraft");
     this.java = options.java ?? JAVA;
+    this.officialProfileName = options.officialProfileName;
+    if (this.officialProfileName !== undefined && !/^[A-Za-z0-9_]{3,16}$/.test(this.officialProfileName))
+      throw new Error("Invalid official Minecraft profile name.");
   }
   /** Explicit playing-caller preflight before billable Source authoring.
    * Returns no identity or credentials and grants no cached launch authority.
    * Pure source authoring need not call it. launchAgent() always verifies again. */
   async assertOfficialSessionReady(signal: AbortSignal): Promise<void> {
     await this.verifyOfficialSession(signal);
+  }
+
+  async officialProfile(signal: AbortSignal): Promise<{ name: string; id: string }> {
+    return (await this.verifyOfficialSession(signal)).profile;
   }
 
   private async verifyOfficialSession(signal: AbortSignal) {
@@ -285,6 +294,7 @@ export class MinecraftClient {
       [
         path.join(this.projectRoot, "mod/bootstrap/launcher-auth.py"),
         this.source,
+        ...(this.officialProfileName ? [this.officialProfileName] : []),
       ],
       {
         stdio: ["ignore", "pipe", "pipe"],
@@ -337,7 +347,8 @@ export class MinecraftClient {
         const actual = z
           .object({ id: z.string(), name: z.string() })
           .parse(await auth.json());
-        if (actual.id === account.profile.id && actual.name === account.profile.name) {
+        if (actual.id === account.profile.id && actual.name === account.profile.name &&
+          (!this.officialProfileName || actual.name === this.officialProfileName)) {
           signal.throwIfAborted();
           return { accessToken: candidate, profile: account.profile };
         }
@@ -398,19 +409,22 @@ export class MinecraftClient {
     config: {
       runtimeCache: string;
       port: number;
-      goal: string;
       evidenceDir: string;
       display: string;
       authority: string;
       stillOwned: () => boolean;
-      revealOresDiagnostic?: boolean;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
       beforeConnect?: (profileName: string) => Promise<void>;
-    },
+    } & (
+      | { goal: string; revealOresDiagnostic?: boolean }
+      | { bedwars: { matchId: string; slotId: string; profileId: string } }
+    ),
     signal: AbortSignal,
   ) {
     config.onSetup?.("client_session_check");
     const { accessToken, profile } = await this.verifyOfficialSession(signal);
+    if ("bedwars" in config && profile.id !== config.bedwars.profileId)
+      throw new Error("BedWars profile changed after the match was prepared.");
     config.onSetup?.("client_dependencies");
     const tmp = path.join(this.directory, "tmp");
     await mkdir(tmp, { mode: 0o700 });
@@ -440,11 +454,16 @@ export class MinecraftClient {
       "-Djava.awt.headless=true",
       `-Duser.home=${this.directory}`,
       `-Djava.io.tmpdir=${tmp}`,
-      `-Dgh.agent.dir=${config.evidenceDir}`,
-      `-Dgh.agent.goal=${config.goal}`,
-      ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
-      // launchAgent's sole caller starts this exact loopback server with max-players=1.
-      `-Dgh.agent.ownedSinglePlayerPort=${config.port}`,
+      ...("bedwars" in config ? [
+        "-Dgh.bedwars.client=true", `-Dgh.bedwars.directory=${config.evidenceDir}`,
+        `-Dgh.bedwars.match=${config.bedwars.matchId}`, `-Dgh.bedwars.slot=${config.bedwars.slotId}`,
+        `-Dgh.bedwars.address=127.0.0.1:${config.port}`,
+      ] : [
+        `-Dgh.agent.dir=${config.evidenceDir}`, `-Dgh.agent.goal=${config.goal}`,
+        ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
+        // Only the owned one-player server grants Survival's vanilla respawn.
+        `-Dgh.agent.ownedSinglePlayerPort=${config.port}`,
+      ]),
       "-cp",
       libraries.join(path.delimiter),
       path.join(this.projectRoot,

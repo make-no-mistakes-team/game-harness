@@ -17,6 +17,15 @@ def main():
     active = accounts.get("activeAccountLocalId")
     records = accounts.get("accounts", {})
     selected = records.get(active)
+    if len(sys.argv) == 3:
+        name = sys.argv[2]
+        matches = [
+            account for account in records.values()
+            if isinstance(account, dict)
+            and isinstance(account.get("minecraftProfile"), dict)
+            and account["minecraftProfile"].get("name") == name
+        ]
+        selected = matches[0] if len(matches) == 1 else None
     if not isinstance(selected, dict):
         raise RuntimeError("Official Launcher account unavailable")
     candidates = []

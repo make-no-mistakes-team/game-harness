@@ -10,15 +10,18 @@ import { frameSchema, observationSchema, planSchema, readBounded, type BedWarsAc
 const MAX_PNG_BYTES = 8 * 1024 ** 2;
 const tool = {
   name: "play_bedwars",
-  description: "Choose actions from the live BedWars observation, with optional local wool purchase and directional bridging.",
+  description: "Choose actions from the live BedWars observation, including scouting, combat and bed raids.",
   parameters: z.toJSONSchema(planSchema, { target: "draft-7" }),
 } as unknown as Tool;
 const prompt = [
   "Play an original Minecraft BedWars match with four solo teams. Win by being the last active player.",
+  "Destroy enemy beds to prevent their teams from respawning, and defeat their players. Passing through the center alone does not win the match.",
   "Your only sensors are your avatar's screenshot and the supplied local observation. Choose your own tactics.",
   "Generators marked with iron blocks drop iron. Using a gold shop block exchanges 4 iron for 16 team wool. get_wool looks for those landmarks, walks to them and buys one stack.",
   "bridge builds at your current floor level, in your chosen compass direction, with up to the chosen number of wool blocks from your hotbar. Use the screenshot and visible_distant_ground ray hits to choose a heading. A bridge can stop at a solid landing, obstruction or its block limit.",
-  "Compass bearings are south +Z at yaw 0, west -X at 90, north -Z at 180, and east +X at -90. Use get_wool or bridge as a single action and check the next observation.",
+  "Compass bearings are south +Z at yaw 0, west -X at 90, north -Z at 180, and east +X at -90.",
+  "fight takes a name from visible_opponents and engages that opponent in melee. break_bed takes coordinates from seen_enemy_beds and follows existing walkable terrain or bridges to reach and break the chosen bed. survey turns around to look for targets and remembers enemy beds seen along the way.",
+  "Choose your own tactics. Send a skill as a single action and check the next observation.",
   "Keep to solid footing. Movement near the void automatically crouches and stops sprinting. Sprinting cannot cross the gap to center.",
   "Normal Minecraft placement, breaking, movement and combat apply. Lose your bed and you cannot earn a future respawn.",
   "When dead and eligible, if the Respawn button has become active, use the respawn action.",
@@ -160,7 +163,8 @@ export async function playSlot(options: PlayerOptions) {
           (action.kind === "respawn" ? current.life !== "dead" || !current.can_respawn
             : current.life !== "alive" || current.screen !== "none")) break;
         sequence++;
-        const expiresIn = action.kind === "bridge" || action.kind === "get_wool" ? 85_000 : 7000;
+        const expiresIn = action.kind === "fight" ? 16_000 :
+          action.kind === "bridge" || action.kind === "get_wool" || action.kind === "break_bed" ? 85_000 : 7000;
         const command = { ...action, match_id: matchId, slot_id: slotId, life_id: basisLife,
           client_boot_id: observation.client_boot_id, sequence, expires_at: Date.now() + expiresIn };
         const tmp = path.join(directory, "command.tmp");

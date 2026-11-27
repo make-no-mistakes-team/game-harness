@@ -1,5 +1,9 @@
 package io.gameharness.bedwars;
 
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Set;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.util.Hand;
@@ -68,9 +72,9 @@ final class BedWarsMotion {
         keys.sneakKey.setPressed(sneak);
     }
 
-    static void lookAt(ClientPlayerEntity player, Vec3d point) {
+    static boolean lookAt(ClientPlayerEntity player, Vec3d point) {
         Vec3d delta = point.subtract(player.getEyePos());
-        turn(player, (float) Math.toDegrees(Math.atan2(-delta.x, delta.z)),
+        return turn(player, (float) Math.toDegrees(Math.atan2(-delta.x, delta.z)),
             (float) -Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength())));
     }
 
@@ -96,6 +100,31 @@ final class BedWarsMotion {
     static boolean seen(MinecraftClient client, BlockPos floor) {
         BlockHitResult hit = sight(client, Vec3d.ofCenter(floor).add(0, .49, 0));
         return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(floor);
+    }
+
+    static List<BlockPos> pathTo(MinecraftClient client, Set<BlockPos> goals, int range) {
+        BlockPos start = floor(client.player);
+        if (goals.contains(start)) return List.of(start);
+        var queue = new ArrayDeque<BlockPos>();
+        var parents = new HashMap<BlockPos, BlockPos>();
+        queue.add(start);
+        parents.put(start, start);
+        while (!queue.isEmpty()) {
+            BlockPos current = queue.removeFirst();
+            for (Direction direction : Direction.Type.HORIZONTAL) {
+                BlockPos next = current.offset(direction);
+                if (parents.containsKey(next) || next.getManhattanDistance(start) > range || !seen(client, next)
+                    || !supports(client, next) || !headroom(client, next)) continue;
+                parents.put(next, current);
+                if (goals.contains(next)) {
+                    var reverse = new ArrayDeque<BlockPos>();
+                    for (BlockPos step = next; !step.equals(start); step = parents.get(step)) reverse.addFirst(step);
+                    return List.copyOf(reverse);
+                }
+                queue.addLast(next);
+            }
+        }
+        return List.of();
     }
 
     static boolean use(MinecraftClient client, BlockHitResult hit) {

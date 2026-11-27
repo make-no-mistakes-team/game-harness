@@ -49,6 +49,21 @@ final class BedWarsCommandTest {
         assertThrows(IllegalArgumentException.class, () -> BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000));
     }
 
+    @Test void combatAndRaidCommandsRequireTheirOwnTarget() {
+        JsonObject command = input();
+        command.addProperty("kind", "fight");
+        assertThrows(IllegalArgumentException.class, () -> BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000));
+        command.addProperty("opponent", "BedWarsBlue");
+        assertEquals("BedWarsBlue", BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000).opponent());
+        command.addProperty("kind", "break_bed");
+        command.addProperty("x", -26);
+        command.addProperty("y", 81);
+        command.addProperty("z", -2);
+        assertThrows(IllegalArgumentException.class, () -> BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000));
+        command.remove("opponent");
+        assertEquals(-26, BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000).bed().getX());
+    }
+
     @Test void unboundedOrCoercedControlsAreRefused() {
         JsonObject input = input();
         input.addProperty("ticks", 1000);

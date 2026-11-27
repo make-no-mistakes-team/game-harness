@@ -30,6 +30,12 @@ export const actionSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("respawn") }),
   z.strictObject({ kind: z.literal("get_wool") }),
+  z.strictObject({ kind: z.literal("survey") }),
+  z.strictObject({ kind: z.literal("fight"), opponent: profileNameSchema }),
+  z.strictObject({
+    kind: z.literal("break_bed"), x: z.int().min(-30_000_000).max(30_000_000),
+    y: z.int().min(-2048).max(2048), z: z.int().min(-30_000_000).max(30_000_000),
+  }),
   z.strictObject({
     kind: z.literal("bridge"), direction: z.enum(["north", "south", "east", "west"]),
     blocks: z.int().min(1).max(32),

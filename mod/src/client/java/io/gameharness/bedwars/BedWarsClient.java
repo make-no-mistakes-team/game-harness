@@ -74,6 +74,7 @@ public final class BedWarsClient implements ClientModInitializer {
     private volatile String frameError;
     private BedWarsCommand command;
     private BedWarsSkill skill;
+    private BedWarsTargets targets;
     private boolean guardedLedge;
     private int commandTicks;
     private float remainingYaw, remainingPitch;
@@ -89,6 +90,7 @@ public final class BedWarsClient implements ClientModInitializer {
         directory = Path.of(required("gh.bedwars.directory")).toAbsolutePath();
         matchId = required("gh.bedwars.match");
         slotId = required("gh.bedwars.slot");
+        targets = new BedWarsTargets(slotId);
         address = required("gh.bedwars.address");
         if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
             || !address.matches("127\\.0\\.0\\.1:[0-9]{1,5}"))
@@ -189,6 +191,16 @@ public final class BedWarsClient implements ClientModInitializer {
             skill = switch (next.kind()) {
                 case "bridge" -> new BedWarsBridge(next.direction(), next.blocks());
                 case "get_wool" -> new BedWarsSupplies();
+                case "fight" -> {
+                    var opponent = client.world.getPlayers().stream()
+                        .filter(player -> player.getGameProfile().getName().equals(next.opponent())
+                            && BedWarsTargets.visibleOpponent(client, player)).findFirst();
+                    yield opponent.<BedWarsSkill>map(BedWarsFight::new)
+                        .orElse((game, now) -> new BedWarsSkill.Result(false, "opponent_not_visible"));
+                }
+                case "break_bed" -> targets.hasSeenBed(next.bed()) ? new BedWarsRaid(next.bed())
+                    : (game, now) -> new BedWarsSkill.Result(false, "bed_not_observed");
+                case "survey" -> new BedWarsTargets.Survey();
                 default -> null;
             };
             if (skill != null) release(client);
@@ -372,9 +384,20 @@ public final class BedWarsClient implements ClientModInitializer {
             state.add("crosshair", crosshair);
             if (tick - groundSampleTick >= 10) {
                 visibleGround = sampleVisibleGround(client);
+                if (player.isAlive() && !player.isSpectator()) targets.sampleBeds(client);
                 groundSampleTick = tick;
             }
             state.add("visible_distant_ground", visibleGround);
+            var opponents = new JsonArray();
+            for (var opponent : client.world.getPlayers()) {
+                if (!BedWarsTargets.visibleOpponent(client, opponent)) continue;
+                var seen = new JsonObject();
+                seen.addProperty("name", opponent.getGameProfile().getName());
+                seen.addProperty("distance", Math.round(player.distanceTo(opponent) * 10) / 10.0);
+                opponents.add(seen);
+            }
+            state.add("visible_opponents", opponents);
+            state.add("seen_enemy_beds", targets.beds());
         }
         try {
             Path temporary = directory.resolve("observation.tmp.json");

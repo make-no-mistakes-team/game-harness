@@ -3,7 +3,6 @@ package io.gameharness.bedwars;
 import static io.gameharness.bedwars.BedWarsMotion.*;
 
 import java.util.ArrayDeque;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 import net.minecraft.block.Blocks;
@@ -51,7 +50,7 @@ final class BedWarsSupplies implements BedWarsSkill {
         Set<BlockPos> stops = hasIron ? shopApproaches() : Set.of(generator);
         if (!route.isEmpty() && !stops.contains(route.peekLast())) route.clear();
         if (route.isEmpty()) {
-            List<BlockPos> path = pathTo(client, stops);
+            List<BlockPos> path = pathTo(client, stops, 12);
             if (path.isEmpty()) return new Result(false, hasIron ? "no_walkable_shop_approach" : "no_walkable_generator_approach");
             route.addAll(path);
         }
@@ -91,31 +90,6 @@ final class BedWarsSupplies implements BedWarsSkill {
     private Set<BlockPos> shopApproaches() {
         BlockPos floor = shop.down();
         return Set.of(floor.north(), floor.south(), floor.east(), floor.west());
-    }
-
-    private static List<BlockPos> pathTo(MinecraftClient client, Set<BlockPos> goals) {
-        BlockPos start = floor(client.player);
-        if (goals.contains(start)) return List.of(start);
-        var queue = new ArrayDeque<BlockPos>();
-        var parents = new HashMap<BlockPos, BlockPos>();
-        queue.add(start);
-        parents.put(start, start);
-        while (!queue.isEmpty()) {
-            BlockPos current = queue.removeFirst();
-            for (Direction direction : Direction.Type.HORIZONTAL) {
-                BlockPos next = current.offset(direction);
-                if (parents.containsKey(next) || next.getManhattanDistance(start) > 12 || !seen(client, next)
-                    || !supports(client, next) || !headroom(client, next)) continue;
-                parents.put(next, current);
-                if (goals.contains(next)) {
-                    var reverse = new ArrayDeque<BlockPos>();
-                    for (BlockPos step = next; !step.equals(start); step = parents.get(step)) reverse.addFirst(step);
-                    return List.copyOf(reverse);
-                }
-                queue.addLast(next);
-            }
-        }
-        return List.of();
     }
 
     private static int wool(ClientPlayerEntity player) {

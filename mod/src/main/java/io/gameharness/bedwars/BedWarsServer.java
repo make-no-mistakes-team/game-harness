@@ -27,6 +27,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.enums.BedPart;
 import net.minecraft.entity.EntityType;
+import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -86,7 +87,17 @@ public final class BedWarsServer implements DedicatedServerModInitializer {
             allReady = false;
         });
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, damage) -> {
-            if (entity instanceof ServerPlayerEntity player) death(player);
+            if (entity instanceof ServerPlayerEntity player) death(player, damage);
+        });
+        ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamage, damage, blocked) -> {
+            if (damage <= 0 || blocked || !(entity instanceof ServerPlayerEntity target)
+                || !(source.getAttacker() instanceof ServerPlayerEntity attacker) || !playing(attacker)) return;
+            int targetTeam = team(target);
+            if (targetTeam < 0 || targetTeam == team(attacker)) return;
+            var hit = eventData("combat_hit", targetTeam);
+            hit.addProperty("by", attacker.getGameProfile().getName());
+            hit.addProperty("damage", damage);
+            publish(hit);
         });
         ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> {
             int team = team(newPlayer);
@@ -263,10 +274,12 @@ public final class BedWarsServer implements DedicatedServerModInitializer {
         finish(rules.endTick(tick));
     }
 
-    private void death(ServerPlayerEntity player) {
+    private void death(ServerPlayerEntity player, DamageSource source) {
         int team = team(player);
         if (team < 0 || !rules.die(team, tick)) return;
         var death = eventData("death", team);
+        if (source.getAttacker() instanceof ServerPlayerEntity attacker && team(attacker) >= 0)
+            death.addProperty("by", attacker.getGameProfile().getName());
         death.addProperty("can_respawn", rules.life(team) == BedWarsRules.Life.WAITING);
         death.addProperty("respawn_at_tick", rules.respawnAt(team));
         publish(death);

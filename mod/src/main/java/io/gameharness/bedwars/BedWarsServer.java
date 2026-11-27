@@ -1,5 +1,10 @@
 package io.gameharness.bedwars;
 
+import static io.gameharness.bedwars.BedWarsArena.FLOOR;
+import static io.gameharness.bedwars.BedWarsArena.ISLAND_RADIUS;
+import static io.gameharness.bedwars.BedWarsArena.generator;
+import static io.gameharness.bedwars.BedWarsArena.shop;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
@@ -43,13 +48,12 @@ import org.slf4j.LoggerFactory;
 public final class BedWarsServer implements DedicatedServerModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger(BedWarsServer.class);
     private static BedWarsServer active;
-    private static final int FLOOR = 80;
-    private static final int[][] BASES = {{0, -24}, {24, 0}, {0, 24}, {-24, 0}};
     private static final Block[] BEDS = {Blocks.RED_BED, Blocks.BLUE_BED, Blocks.GREEN_BED, Blocks.YELLOW_BED};
     private static final Block[] WOOL = {Blocks.RED_WOOL, Blocks.BLUE_WOOL, Blocks.GREEN_WOOL, Blocks.YELLOW_WOOL};
     private static final String[] COLORS = {"red", "blue", "green", "yellow"};
     private final Set<String> joined = new HashSet<>();
     private final boolean[] readyAnnounced = new boolean[4];
+    private final boolean[] reachedCenter = new boolean[4];
     private final long[] lastPurchase = {-20, -20, -20, -20};
     private BedWarsRules rules;
     private MinecraftServer server;
@@ -120,7 +124,7 @@ public final class BedWarsServer implements DedicatedServerModInitializer {
             if (!playing(actor)) return ActionResult.FAIL;
             if (shopOwner(hit.getBlockPos()) >= 0) { buy(actor); return ActionResult.SUCCESS; }
             BlockPos destination = hit.getBlockPos().offset(hit.getSide());
-            return inside(destination) && destination.getY() > FLOOR && destination.getY() <= FLOOR + 16
+            return inside(destination) && destination.getY() >= FLOOR && destination.getY() <= FLOOR + 16
                 ? ActionResult.PASS : ActionResult.FAIL;
         });
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
@@ -149,7 +153,8 @@ public final class BedWarsServer implements DedicatedServerModInitializer {
         }
         island(world, 0, 0, Blocks.SMOOTH_STONE);
         for (int team = 0; team < 4; team++) {
-            island(world, BASES[team][0], BASES[team][1], Blocks.OAK_PLANKS);
+            BlockPos base = BedWarsArena.base(team);
+            island(world, base.getX(), base.getZ(), Blocks.OAK_PLANKS);
             BlockPos foot = bed(team), head = foot.south();
             var state = BEDS[team].getDefaultState().with(BedBlock.FACING, Direction.SOUTH);
             world.setBlockState(foot, state.with(BedBlock.PART, BedPart.FOOT), Block.NOTIFY_ALL);
@@ -165,7 +170,7 @@ public final class BedWarsServer implements DedicatedServerModInitializer {
     }
 
     private void island(ServerWorld world, int x, int z, Block material) {
-        for (int dx = -4; dx <= 4; dx++) for (int dz = -4; dz <= 4; dz++)
+        for (int dx = -ISLAND_RADIUS; dx <= ISLAND_RADIUS; dx++) for (int dz = -ISLAND_RADIUS; dz <= ISLAND_RADIUS; dz++)
             world.setBlockState(new BlockPos(x + dx, FLOOR, z + dz), material.getDefaultState(), Block.NOTIFY_ALL);
     }
 
@@ -206,7 +211,8 @@ public final class BedWarsServer implements DedicatedServerModInitializer {
         player.getHungerManager().setFoodLevel(20);
         player.setVelocity(0, 0, 0);
         player.setInvulnerable(!playing);
-        player.teleport(server.getOverworld(), BASES[team][0] + 0.5, FLOOR + 1, BASES[team][1] + 0.5,
+        BlockPos base = BedWarsArena.base(team);
+        player.teleport(server.getOverworld(), base.getX() + 0.5, FLOOR + 1, base.getZ() + 0.5,
             Set.of(), team * 90, 0, true);
         player.changeGameMode(playing ? GameMode.SURVIVAL : GameMode.ADVENTURE);
         if (playing) player.getInventory().insertStack(new ItemStack(Items.WOODEN_SWORD));
@@ -219,8 +225,11 @@ public final class BedWarsServer implements DedicatedServerModInitializer {
         if (rules.phase() == BedWarsRules.Phase.PREPARING) {
             for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
                 int team = team(player);
-                if (team >= 0) player.teleport(server.getOverworld(), BASES[team][0] + .5, FLOOR + 1, BASES[team][1] + .5,
-                    Set.of(), team * 90, 0, true);
+                if (team >= 0) {
+                    BlockPos base = BedWarsArena.base(team);
+                    player.teleport(server.getOverworld(), base.getX() + .5, FLOOR + 1, base.getZ() + .5,
+                        Set.of(), team * 90, 0, true);
+                }
             }
             return;
         }
@@ -231,6 +240,14 @@ public final class BedWarsServer implements DedicatedServerModInitializer {
             if (rules.life(team) == BedWarsRules.Life.ALIVE && player.isAlive() &&
                 (player.getY() < FLOOR - 6 || Math.abs(player.getX()) > 40 || Math.abs(player.getZ()) > 40))
                 player.kill(server.getOverworld());
+            if (!reachedCenter[team] && playing(player) && player.isOnGround() &&
+                player.getY() >= FLOOR + 1 && Math.abs(player.getX() - .5) < ISLAND_RADIUS + .45 &&
+                Math.abs(player.getZ() - .5) < ISLAND_RADIUS + .45) {
+                reachedCenter[team] = true;
+                var arrival = eventData("center_reached", team);
+                position(arrival, player.getBlockPos());
+                publish(arrival);
+            }
             if (rules.canRespawn(team, tick) && !readyAnnounced[team]) {
                 readyAnnounced[team] = true;
                 event("respawn_ready", team);
@@ -342,9 +359,7 @@ public final class BedWarsServer implements DedicatedServerModInitializer {
         return team >= 0 && rules.phase() == BedWarsRules.Phase.RUNNING && rules.life(team) == BedWarsRules.Life.ALIVE && player.isAlive();
     }
     private boolean inside(BlockPos pos) { return Math.abs(pos.getX()) <= 38 && Math.abs(pos.getZ()) <= 38; }
-    private BlockPos bed(int team) { return new BlockPos(BASES[team][0] - 2, FLOOR + 1, BASES[team][1] - 2); }
-    private BlockPos shop(int team) { return new BlockPos(BASES[team][0] + 2, FLOOR + 1, BASES[team][1] + 2); }
-    private BlockPos generator(int team) { return new BlockPos(BASES[team][0] - 2, FLOOR + 1, BASES[team][1] + 2); }
+    private BlockPos bed(int team) { return BedWarsArena.base(team).add(-2, 1, -2); }
     private int bedOwner(BlockPos pos) {
         for (int team = 0; team < 4; team++) if (pos.equals(bed(team)) || pos.equals(bed(team).south())) return team;
         return -1;

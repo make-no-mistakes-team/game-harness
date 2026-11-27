@@ -18,9 +18,10 @@ record BedWarsCommand(long sequence, String kind, long lifeId, long expiresAt, i
             throw new IllegalArgumentException("foreign_command");
         long sequence = integer(value, "sequence", 1, 9_007_199_254_740_991L);
         long lifeId = integer(value, "life_id", 1, Integer.MAX_VALUE);
-        long expiry = integer(value, "expires_at", now + 1, now + 10_000);
         String kind = text(value, "kind");
-        if (!kind.equals("input") && !kind.equals("respawn")) throw new IllegalArgumentException("invalid_kind");
+        if (!kind.equals("input") && !kind.equals("respawn") && !kind.equals("bridge_center"))
+            throw new IllegalArgumentException("invalid_kind");
+        long expiry = integer(value, "expires_at", now + 1, now + (kind.equals("bridge_center") ? 90_000 : 10_000));
         int ticks = value.has("ticks") ? (int) integer(value, "ticks", 1, 100) : 1;
         int slot = value.has("slot") ? (int) integer(value, "slot", 0, 8) : -1;
         float yaw = number(value, "yaw_delta", -180, 180);

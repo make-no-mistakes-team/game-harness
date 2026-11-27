@@ -10,13 +10,15 @@ import { frameSchema, observationSchema, planSchema, readBounded, type BedWarsOb
 const MAX_PNG_BYTES = 8 * 1024 ** 2;
 const tool = {
   name: "play_bedwars",
-  description: "Choose up to four successive control intervals based on your latest view.",
+  description: "Choose BedWars actions. bridge_center gathers materials and builds and crosses the route to the center island.",
   parameters: z.toJSONSchema(planSchema, { target: "draft-7" }),
 } as unknown as Tool;
 const prompt = [
   "Play an original Minecraft BedWars match with four solo teams. Win by being the last active player.",
   "Your only sensors are your avatar's screenshot and the supplied local observation. Choose your own tactics.",
   "Your base's generator drops iron. Target your gold shop block and use it to exchange 4 iron for 16 team wool.",
+  "For the opening route to the center, use bridge_center while at your base. It walks to the generator and shop if needed, then crouches, places wool one block at a time and crosses. Request it as a single action and examine the result before choosing the next move.",
+  "Keep to solid footing. Movement near the void automatically crouches and stops sprinting. Sprinting cannot cross the gap to center.",
   "Normal Minecraft placement, breaking, movement and combat apply. Lose your bed and you cannot earn a future respawn.",
   "When dead and eligible, if the Respawn button has become active, use the respawn action.",
   "Use play_bedwars to give camera deltas in degrees, movement keys, attack or use, and an optional hotbar slot 0–8.",
@@ -156,8 +158,9 @@ export async function playSlot(options: PlayerOptions) {
           (action.kind === "respawn" ? current.life !== "dead" || !current.can_respawn
             : current.life !== "alive" || current.screen !== "none")) break;
         sequence++;
+        const expiresIn = action.kind === "bridge_center" ? 85_000 : 7000;
         const command = { ...action, match_id: matchId, slot_id: slotId, life_id: basisLife,
-          client_boot_id: observation.client_boot_id, sequence, expires_at: Date.now() + 7000 };
+          client_boot_id: observation.client_boot_id, sequence, expires_at: Date.now() + expiresIn };
         const tmp = path.join(directory, "command.tmp");
         await writeFile(tmp, JSON.stringify(command), { mode: 0o600 });
         signal.throwIfAborted();
@@ -166,9 +169,9 @@ export async function playSlot(options: PlayerOptions) {
           const current = await readSlotObservation(directory, matchId, slotId);
           const receipt = current?.command;
           return receipt?.sequence === sequence && ["applied", "rejected"].includes(receipt.status) ? receipt : undefined;
-        }, AbortSignal.any([signal, AbortSignal.timeout(7900)]));
+        }, AbortSignal.any([signal, AbortSignal.timeout(expiresIn + 900)]));
         await log({ type: "input_receipt", request: usage.requests, command, receipt: lastCommand });
-        if (lastCommand.status === "rejected" || action.kind === "respawn") break;
+        if (lastCommand.status === "rejected" || action.kind !== "input") break;
       }
     }
     if (!signal.aborted) options.status("Request limit reached");

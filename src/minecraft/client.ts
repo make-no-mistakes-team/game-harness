@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { DATA_DIR } from "../agent/paths.ts";
 import { z } from "zod";
+import { localBedWarsProfile, prepareTLauncherInstallation } from "../bedwars/tlauncher.ts";
 import { javaProxyArguments } from "./java-network.ts";
 import { OfficialSessionUnavailableError } from "./launch-fault.ts";
 import { requireModelActorWire, ModelActorCompatibilityError } from "./mod-artifact.ts";
@@ -179,13 +180,20 @@ export async function prepareFabricClientClasspath(
   dataDir: string,
   signal: AbortSignal,
   cachedLibraries?: string,
+  localBedWars = false,
 ) {
   const vanilla = path.join(source, "versions", FABRIC_CLIENT_MINECRAFT, FABRIC_CLIENT_MINECRAFT);
-  const version = JSON.parse(await readFile(`${vanilla}.json`, "utf8"));
+  const installed = localBedWars ? await prepareTLauncherInstallation(source, dataDir, signal) : null;
+  const version = installed ? { id: FABRIC_CLIENT_MINECRAFT, libraries: [], assetIndex: { id: installed.assetIndex } }
+    : JSON.parse(await readFile(`${vanilla}.json`, "utf8"));
   signal.throwIfAborted();
   if (version.id !== FABRIC_CLIENT_MINECRAFT)
     throw new Error("Expected the official Minecraft 1.21.4 client profile.");
   const librariesByName = new Map<string, string>();
+  for (const library of installed?.libraries ?? []) {
+    const [group, name, , classifier = ""] = library.name.split(":");
+    librariesByName.set(`${group}:${name}:${classifier}`, library.file);
+  }
   for (const lib of version.libraries) {
     if (
       lib.rules &&
@@ -233,7 +241,7 @@ export async function prepareFabricClientClasspath(
     librariesByName.set(`${group}:${name}:`, cached ?? installed);
   }
   return {
-    libraries: [...librariesByName.values(), `${vanilla}.jar`],
+    libraries: [...librariesByName.values(), installed?.clientJar ?? `${vanilla}.jar`],
     assetIndex: String(version.assetIndex.id),
   };
 }
@@ -367,19 +375,20 @@ export class MinecraftClient {
     assetIndex: string,
     address: string,
     assetsDir = path.join(this.source, "assets"),
+    localBedWars = false,
   ) {
     return [
       "--username", profile.name,
       "--uuid", profile.id,
       "--accessToken", accessToken,
-      "--userType", "msa",
+      "--userType", localBedWars ? "legacy" : "msa",
       "--version", "1.21.4",
       "--versionType", "release",
       "--gameDir", this.directory,
       "--assetsDir", assetsDir,
       "--assetIndex", assetIndex,
-      "--width", "1280",
-      "--height", "720",
+      "--width", localBedWars && process.platform === "darwin" ? "640" : "1280",
+      "--height", localBedWars && process.platform === "darwin" ? "360" : "720",
       "--quickPlayMultiplayer", address,
     ];
   }
@@ -410,19 +419,24 @@ export class MinecraftClient {
       runtimeCache: string;
       port: number;
       evidenceDir: string;
-      display: string;
-      authority: string;
       stillOwned: () => boolean;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
       beforeConnect?: (profileName: string) => Promise<void>;
     } & (
-      | { goal: string; revealOresDiagnostic?: boolean }
-      | { bedwars: { matchId: string; slotId: string; profileId: string } }
+      | { goal: string; revealOresDiagnostic?: boolean; display: string; authority: string }
+      | { bedwars: { matchId: string; slotId: string; profileId: string; localProfileName?: string;
+          recording?: { port: number; token: string } }; display?: string; authority?: string }
     ),
     signal: AbortSignal,
   ) {
     config.onSetup?.("client_session_check");
-    const { accessToken, profile } = await this.verifyOfficialSession(signal);
+    signal.throwIfAborted();
+    const localBedWars = "bedwars" in config && config.bedwars.localProfileName !== undefined;
+    if (!Number.isSafeInteger(config.port) || config.port < 1024 || config.port > 65535)
+      throw new Error("Invalid owned Minecraft loopback port.");
+    const { accessToken, profile } = localBedWars && "bedwars" in config
+      ? { accessToken: "0", profile: localBedWarsProfile(config.bedwars.localProfileName!) }
+      : await this.verifyOfficialSession(signal);
     if ("bedwars" in config && profile.id !== config.bedwars.profileId)
       throw new Error("BedWars profile changed after the match was prepared.");
     config.onSetup?.("client_dependencies");
@@ -431,12 +445,12 @@ export class MinecraftClient {
     await prepareFabricApi(this.directory, signal,
       path.join(config.runtimeCache, "native-client/mods/fabric-api.jar"));
     const { libraries, assetIndex } = await prepareFabricClientClasspath(
-      this.source, this.dataDir, signal, path.join(config.runtimeCache, "native-libraries"),
+      this.source, this.dataDir, signal, path.join(config.runtimeCache, "native-libraries"), localBedWars,
     );
     const assetsDir = await prepareAgentAssets(this.source, this.directory, assetIndex);
     await writeFile(
       path.join(this.directory, "options.txt"),
-      CLIENT_OPTIONS,
+      "bedwars" in config ? CLIENT_OPTIONS.replace("chatVisibility:2", "chatVisibility:0") : CLIENT_OPTIONS,
       { mode: 0o600 },
     );
     config.onSetup?.("client_startup");
@@ -448,6 +462,7 @@ export class MinecraftClient {
     if (!config.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
     const child = spawn(this.java, [
       ...javaProxyArguments(process.env),
+      ...("bedwars" in config && process.platform === "darwin" ? ["-XstartOnFirstThread"] : []),
       "-Xms512M",
       "-Xmx2048M",
       "-XX:-CreateCoredumpOnCrash",
@@ -458,6 +473,10 @@ export class MinecraftClient {
         "-Dgh.bedwars.client=true", `-Dgh.bedwars.directory=${config.evidenceDir}`,
         `-Dgh.bedwars.match=${config.bedwars.matchId}`, `-Dgh.bedwars.slot=${config.bedwars.slotId}`,
         `-Dgh.bedwars.address=127.0.0.1:${config.port}`,
+        ...(config.bedwars.recording ? [
+          `-Dgh.bedwars.recordingPort=${config.bedwars.recording.port}`,
+          `-Dgh.bedwars.recordingToken=${config.bedwars.recording.token}`,
+        ] : []),
       ] : [
         `-Dgh.agent.dir=${config.evidenceDir}`, `-Dgh.agent.goal=${config.goal}`,
         ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
@@ -495,7 +514,7 @@ export class MinecraftClient {
     };
     child.stdout.on("data", diagnose);
     child.stderr.on("data", diagnose);
-    const args = this.gameArguments(profile, accessToken, assetIndex, `127.0.0.1:${config.port}`, assetsDir);
+    const args = this.gameArguments(profile, accessToken, assetIndex, `127.0.0.1:${config.port}`, assetsDir, localBedWars);
     child.stdin.end(JSON.stringify({ args }));
     return { child, closed, diagnostics };
   }

@@ -41,6 +41,18 @@ async function exists(file: string) {
   try { await lstat(file); return true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
 }
+async function archiveBytes(directory: string, signal?: AbortSignal): Promise<number> {
+  if (process.platform === "linux") return await diskBytes(directory, signal);
+  async function walk(file: string): Promise<number> {
+    signal?.throwIfAborted();
+    const stat = await lstat(file);
+    let bytes = stat.blocks * 512;
+    if (stat.isDirectory()) for (const name of await readdir(file))
+      bytes += await walk(path.join(file, name));
+    return bytes;
+  }
+  return await walk(directory);
+}
 async function metadata(file: string) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -159,7 +171,7 @@ export async function admitBedWarsArtifacts(archive: string, reservationBytes: n
     if (entry.candidate) candidates.push(entry.candidate);
   }
   candidates.sort((a, b) => a.endedAt - b.endedAt || a.matchId.localeCompare(b.matchId));
-  let used = await diskBytes(root, signal);
+  let used = await archiveBytes(root, signal);
   const expired: string[] = [];
   for (const candidate of candidates) {
     const ageExpired = now - candidate.endedAt >= MAX_AGE_MS;
@@ -169,7 +181,7 @@ export async function admitBedWarsArtifacts(archive: string, reservationBytes: n
     await expire(candidate, candidate.pending ? "interrupted" : ageExpired ? "age" : tooMany ? "count" : "bytes", signal);
     expired.push(candidate.matchId);
     unpinned--;
-    used = await diskBytes(root, signal);
+    used = await archiveBytes(root, signal);
   }
   const free = await statfs(root, { bigint: true });
   signal?.throwIfAborted();

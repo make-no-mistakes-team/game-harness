@@ -5,7 +5,7 @@ import path from "node:path";
 import type { AuthManager } from "../src/auth/manager.ts";
 import { slotIds } from "../src/bedwars/protocol.ts";
 
-test.skipIf(process.platform !== "linux")("a match with missing Minecraft profiles drains without opening a model session", async () => {
+test("a match with missing Minecraft profiles drains without opening a model session", async () => {
   const [{ BedWarsMatch }, { waitFor }] = await Promise.all([
     import("../src/bedwars/match.ts"), import("../src/bedwars/processes.ts"),
   ]);

@@ -6,10 +6,12 @@ import path from "node:path";
 import { z } from "zod";
 import type { AuthManager } from "../auth/manager.ts";
 import { JAVA, MinecraftClient, prepareFabricApi, prepareFabricServer, privateJson } from "../minecraft/client.ts";
+import { openNativeRecording } from "./native-recording.ts";
 import { openDisplay, ownProcess, recordDisplay, stopProcess, waitFor, watchLines, type OwnedProcess } from "./processes.ts";
 import { playSlot, readObservedFrame, readSlotFrame, readSlotObservation, type SlotUsage } from "./player.ts";
 import { eventSchema, slotIds, type BedWarsEvent } from "./protocol.ts";
 import { admitBedWarsArtifacts, BEDWARS_ARTIFACT_REGISTRATION } from "./storage.ts";
+import { defaultBedWarsInstallation, localBedWarsProfile } from "./tlauncher.ts";
 
 const STARTUP_MS = 180_000;
 const EVIDENCE_RESERVATION_BYTES = 3 * 1024 ** 3;
@@ -33,6 +35,7 @@ export interface MatchOptions {
   projectRoot: string;
   dataDir: string;
   sourceMinecraft?: string;
+  launcher?: "official" | "tlauncher";
   profiles: readonly string[];
   durationSeconds: number;
   maxRequests: number;
@@ -117,6 +120,7 @@ export class BedWarsMatch {
 
   private async run(matchId: string, modelIds: string[], controller: AbortController) {
     const { options } = this;
+    const local = options.launcher === "tlauncher";
     const startup = AbortSignal.any([controller.signal, AbortSignal.timeout(STARTUP_MS)]);
     const root = path.join(options.dataDir, "bedwars");
     const archive = path.join(root, "matches");
@@ -128,6 +132,7 @@ export class BedWarsMatch {
     const displays: Awaited<ReturnType<typeof openDisplay>>[] = [];
     const clients: OwnedProcess[] = [];
     const recorders: OwnedProcess[] = [];
+    const nativeRecorders: Awaited<ReturnType<typeof openNativeRecording>>[] = [];
     const players: Promise<void>[] = [];
     let server: OwnedProcess | undefined;
     let serverLog: Awaited<ReturnType<typeof open>> | undefined;
@@ -145,6 +150,7 @@ export class BedWarsMatch {
       directory = await mkdtemp(path.join(archive, `${matchId}-`));
       await privateJson(path.join(directory, "declaration.json"), {
         matchId, startedAt: new Date().toISOString(), format: "four-solo-teams", rules: "bedwars-islands-v1",
+        launcher: options.launcher ?? "official",
         durationSeconds: options.durationSeconds, maxRequestsPerPlayer: options.maxRequests,
         startupMs: STARTUP_MS, recordingLimitBytesPerPlayer: 256 * 1024 ** 2,
         artifactRetention: BEDWARS_ARTIFACT_REGISTRATION, artifactReservationBytes: artifacts.reservationBytes,
@@ -152,13 +158,17 @@ export class BedWarsMatch {
       });
       const artifact = path.join(options.projectRoot, "mod/build/libs/survival-agent-1.0.jar");
       const launchers = this.slots.map(slot => new MinecraftClient(options.projectRoot, {
-        sourceMinecraft: options.sourceMinecraft, officialProfileName: slot.name,
+        sourceMinecraft: options.sourceMinecraft ?? (local ? defaultBedWarsInstallation() : undefined),
+        officialProfileName: slot.name,
         dataDir: path.join(directory!, slot.id),
       }));
-      const profileResults = await Promise.allSettled(launchers.map(launcher => launcher.officialProfile(startup)));
-      const profiles = profileResults.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-      if (profiles.length !== 4 || new Set(profiles.map(profile => profile.id.toLowerCase())).size !== 4)
-        throw new Error("BedWars needs four distinct, authenticated official Launcher profiles.");
+      const profiles = local ? this.slots.map(slot => localBedWarsProfile(slot.name)) :
+        (await Promise.allSettled(launchers.map(launcher => launcher.officialProfile(startup))))
+          .flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+      if (profiles.length !== 4 || new Set(profiles.map(profile => profile.name.toLowerCase())).size !== 4 ||
+          new Set(profiles.map(profile => profile.id.toLowerCase())).size !== 4)
+        throw new Error(local ? "Select four distinct local BedWars players." :
+          "BedWars needs four distinct, authenticated official Launcher profiles.");
 
       const world = path.join(directory, "server");
       const launcher = await prepareFabricServer(options.projectRoot, world, JAVA, startup);
@@ -174,7 +184,8 @@ export class BedWarsMatch {
       })));
       await writeFile(path.join(world, "eula.txt"), "eula=true\n", { mode: 0o600 });
       await writeFile(path.join(world, "server.properties"), [
-        "server-ip=127.0.0.1", `server-port=${port}`, "online-mode=true", "white-list=true", "enforce-whitelist=true",
+        "server-ip=127.0.0.1", `server-port=${port}`, `online-mode=${!local}`, "white-list=true", "enforce-whitelist=true",
+        ...(local ? ["enforce-secure-profile=false"] : []),
         "max-players=4", "enable-rcon=false", "enable-query=false", "gamemode=survival", "difficulty=peaceful",
         "spawn-protection=0", "max-tick-time=60000", "level-type=minecraft:flat", "generate-structures=false",
         'generator-settings={"biome":"minecraft:the_void","layers":[{"block":"minecraft:air","height":1}],"lakes":false,"features":false,"structure_overrides":[]}',
@@ -225,22 +236,31 @@ export class BedWarsMatch {
         const bridge = path.join(clientRoot, "bedwars");
         await mkdir(bridge, { recursive: true, mode: 0o700 });
         slot.directory = bridge;
-        const display = await openDisplay(clientRoot, preparation);
-        displays.push(display);
+        const display = local ? undefined : await openDisplay(clientRoot, preparation);
+        if (display) displays.push(display);
+        const recorder = local ? await openNativeRecording(clientRoot, options.durationSeconds + 15) : undefined;
+        if (recorder) {
+          nativeRecorders.push(recorder);
+          void recorder.ready.catch(error => abortGame.abort(error));
+        }
         const client = launchers[index]!;
         await client.stageAgentArtifact(artifact);
         const launched = await client.launchAgent({
           runtimeCache: options.dataDir, port, evidenceDir: bridge,
-          display: display.display, authority: display.authority,
-          stillOwned: () => !preparation.aborted && !display.process.exit,
-          bedwars: { matchId, slotId: slot.id, profileId: profiles[index]!.id },
+          display: display?.display, authority: display?.authority,
+          stillOwned: () => !preparation.aborted && !display?.process.exit && !recorder?.process.exit,
+          bedwars: { matchId, slotId: slot.id, profileId: profiles[index]!.id,
+            localProfileName: local ? profiles[index]!.name : undefined,
+            recording: recorder && { port: recorder.port, token: recorder.token } },
         }, preparation);
         clients.push(ownProcess(launched.child));
         slot.status = "Connecting";
       }
+      let recordingReady = nativeRecorders.length === 0;
+      void Promise.all(nativeRecorders.map(recorder => recorder.ready)).then(() => { recordingReady = true; }, () => {});
       await waitFor(async () => {
         if (server?.exit || clients.some(client => client.exit)) throw new Error("A BedWars client or server exited before the shared start.");
-        if (!ready) return;
+        if (!ready || !recordingReady) return;
         const joined = await Promise.all(this.slots.map(async slot => {
           const observation = await readSlotObservation(slot.directory!, matchId, slot.id);
           return observation?.connected && observation.life === "alive" && observation.screen === "none" &&
@@ -248,12 +268,12 @@ export class BedWarsMatch {
         }));
         return joined.every(Boolean) ? true : undefined;
       }, preparation);
-      for (const [index, slot] of this.slots.entries()) {
-        const display = displays[index]!;
-        recorders.push(await recordDisplay(path.dirname(slot.directory!), display.display, display.authority,
+      for (const [index, display] of displays.entries()) {
+        recorders.push(await recordDisplay(path.dirname(this.slots[index]!.directory!), display.display, display.authority,
           options.durationSeconds + 15));
       }
       preparation.throwIfAborted();
+      for (const recorder of nativeRecorders) recorder.start();
       serverChild.stdin.write("bedwars-start\n");
       await waitFor(() => {
         if (server?.exit) throw new Error("BedWars did not acknowledge the shared start.");
@@ -278,7 +298,8 @@ export class BedWarsMatch {
         if (this.result !== null) return this.result;
         if (server?.exit || clients.some(client => client.exit))
           throw new Error("A game process exited before a confirmed result.");
-        if (recorders.some(recorder => recorder.exit))
+        if (recorders.some(recorder => recorder.exit) ||
+            nativeRecorders.some(recorder => recorder.process.exit || recorder.snapshot().error))
           throw new Error("A recording could not continue under its evidence bound.");
       }, refereeSignal);
     } catch (error) {
@@ -290,7 +311,10 @@ export class BedWarsMatch {
       const stopMarkers = await Promise.allSettled(clients.map((_, index) =>
         writeFile(path.join(this.slots[index]!.directory!, "stop"), "", { mode: 0o600 })));
       const joining = Promise.allSettled(players);
-      const recordings = await Promise.allSettled(recorders.map(recorder => stopProcess(recorder, "SIGINT")));
+      const recordings = await Promise.allSettled([
+        ...recorders.map(recorder => stopProcess(recorder, "SIGINT")),
+        ...nativeRecorders.map(recorder => recorder.stop()),
+      ]);
       const connections = await Promise.allSettled(clients.map(async (client, index) => {
         if (stopMarkers[index]?.status === "fulfilled")
           await Promise.race([client.closed, Bun.sleep(2000)]);
@@ -313,6 +337,7 @@ export class BedWarsMatch {
         if (directory) await privateJson(path.join(directory, "outcome.json"), {
           matchId, endedAt: new Date().toISOString(), drained, serverSaved, result: this.result,
           failure: failure instanceof Error ? failure.message.slice(0, 240) : failure ? "Match interrupted" : null,
+          nativeRecordings: nativeRecorders.map(recorder => recorder.snapshot()),
           slots: this.slots.map(({ id, name, modelId, usage, status }) => ({ id, name, modelId, usage, status })),
         });
       } finally {

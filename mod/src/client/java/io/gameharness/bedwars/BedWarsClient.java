@@ -3,8 +3,15 @@ package io.gameharness.bedwars;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mojang.blaze3d.platform.GlStateManager;
 import io.gameharness.bedwars.mixin.BedWarsClientAccess;
 import java.io.IOException;
+import java.io.DataOutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -16,6 +23,7 @@ import java.util.HexFormat;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
@@ -23,6 +31,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gl.SimpleFramebuffer;
 import net.minecraft.client.gui.screen.DeathScreen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.texture.NativeImage;
@@ -33,6 +42,12 @@ import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.MathHelper;
+import org.lwjgl.BufferUtils;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL21;
+import org.lwjgl.opengl.GL30;
 
 /** One model-controlled avatar. This bridge applies finite input and reports only its own view. */
 public final class BedWarsClient implements ClientModInitializer {
@@ -58,6 +73,7 @@ public final class BedWarsClient implements ClientModInitializer {
     private float remainingYaw, remainingPitch;
     private volatile JsonObject frameInfo = new JsonObject();
     private long frameSequence;
+    private NativeRecording recording;
 
     @Override
     public void onInitializeClient() {
@@ -70,6 +86,14 @@ public final class BedWarsClient implements ClientModInitializer {
             || !address.matches("127\\.0\\.0\\.1:[0-9]{1,5}"))
             throw new IllegalArgumentException("Invalid BedWars client directory or loopback address");
         active = this;
+        String recordingPort = System.getProperty("gh.bedwars.recordingPort");
+        if (recordingPort != null) {
+            String token = required("gh.bedwars.recordingToken");
+            int port = Integer.parseInt(recordingPort);
+            if (port < 1 || port > 65535 || !token.matches("[a-f0-9]{64}"))
+                throw new IllegalArgumentException("Invalid native recording endpoint");
+            recording = new NativeRecording(port, token);
+        }
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
             String text = message.getString();
@@ -235,7 +259,9 @@ public final class BedWarsClient implements ClientModInitializer {
     public static void captureFrame() {
         BedWarsClient self = active;
         MinecraftClient client = MinecraftClient.getInstance();
-        if (self == null || self.ended || !self.connected(client) || System.nanoTime() < self.nextCaptureNs
+        if (self == null || self.ended || !self.connected(client)) return;
+        if (self.recording != null) self.recording.capture(client);
+        if (System.nanoTime() < self.nextCaptureNs
             || !self.capturePending.compareAndSet(false, true)) return;
         self.nextCaptureNs = System.nanoTime() + 500_000_000L;
         try {
@@ -334,5 +360,117 @@ public final class BedWarsClient implements ClientModInitializer {
         ended = true;
         finish(client, "rejected", reason);
         imageWriter.shutdown();
+        if (recording != null) recording.close();
+    }
+
+    /** Fixed-size render-thread readback and one in-flight socket write. */
+    private static final class NativeRecording {
+        private static final int WIDTH = 640, HEIGHT = 360;
+        private final AtomicBoolean pending = new AtomicBoolean();
+        private final ExecutorService writer = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "bedwars-native-recording");
+            thread.setDaemon(true);
+            return thread;
+        });
+        private final ByteBuffer pixels = BufferUtils.createByteBuffer(WIDTH * HEIGHT * 4);
+        private final IntBuffer viewport = BufferUtils.createIntBuffer(4);
+        private final FloatBuffer clearColor = BufferUtils.createFloatBuffer(4);
+        private final byte[] transfer = new byte[WIDTH * HEIGHT * 4];
+        private final Socket socket = new Socket();
+        private volatile DataOutputStream output;
+        private volatile boolean closed;
+        private SimpleFramebuffer target;
+        private long nextCapture;
+        private int sequence;
+
+        NativeRecording(int port, String token) {
+            writer.execute(() -> {
+                try {
+                    socket.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+                    socket.setTcpNoDelay(true);
+                    socket.setSendBufferSize(65536);
+                    DataOutputStream stream = new DataOutputStream(socket.getOutputStream());
+                    stream.write((token + "\n").getBytes(StandardCharsets.US_ASCII));
+                    output = stream;
+                } catch (IOException failure) { close(); }
+            });
+        }
+
+        void capture(MinecraftClient client) {
+            long now = System.nanoTime();
+            if (closed || output == null || now < nextCapture || !pending.compareAndSet(false, true)) return;
+            nextCapture = now + 33_333_333L;
+            int read = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+            int draw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+            int pack = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+            int align = GL11.glGetInteger(GL11.GL_PACK_ALIGNMENT);
+            int row = GL11.glGetInteger(GL12.GL_PACK_ROW_LENGTH);
+            int skipRows = GL11.glGetInteger(GL12.GL_PACK_SKIP_ROWS);
+            int skipPixels = GL11.glGetInteger(GL12.GL_PACK_SKIP_PIXELS);
+            int texture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+            boolean scissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+            viewport.clear(); clearColor.clear();
+            GL11.glGetIntegerv(GL11.GL_VIEWPORT, viewport);
+            GL11.glGetFloatv(GL11.GL_COLOR_CLEAR_VALUE, clearColor);
+            boolean captured = false;
+            try {
+                if (target == null) target = new SimpleFramebuffer(WIDTH, HEIGHT, false);
+                var source = client.getFramebuffer();
+                GL11.glDisable(GL11.GL_SCISSOR_TEST);
+                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, source.fbo);
+                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, target.fbo);
+                GL30.glBlitFramebuffer(0, 0, source.textureWidth, source.textureHeight,
+                    0, 0, WIDTH, HEIGHT, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_LINEAR);
+                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, target.fbo);
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+                GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
+                GL11.glPixelStorei(GL12.GL_PACK_ROW_LENGTH, 0);
+                GL11.glPixelStorei(GL12.GL_PACK_SKIP_ROWS, 0);
+                GL11.glPixelStorei(GL12.GL_PACK_SKIP_PIXELS, 0);
+                pixels.clear();
+                GL11.glReadPixels(0, 0, WIDTH, HEIGHT, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels);
+                pixels.get(transfer);
+                captured = true;
+            } catch (RuntimeException failure) {
+                close();
+            } finally {
+                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, read);
+                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, draw);
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pack);
+                GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, align);
+                GL11.glPixelStorei(GL12.GL_PACK_ROW_LENGTH, row);
+                GL11.glPixelStorei(GL12.GL_PACK_SKIP_ROWS, skipRows);
+                GL11.glPixelStorei(GL12.GL_PACK_SKIP_PIXELS, skipPixels);
+                GlStateManager._bindTexture(texture);
+                GL11.glViewport(viewport.get(0), viewport.get(1), viewport.get(2), viewport.get(3));
+                GL11.glClearColor(clearColor.get(0), clearColor.get(1), clearColor.get(2), clearColor.get(3));
+                if (scissor) GL11.glEnable(GL11.GL_SCISSOR_TEST);
+                if (!captured) pending.set(false);
+            }
+            if (!captured) return;
+            final long capturedAt = System.currentTimeMillis();
+            final int frameSequence = ++sequence;
+            try { writer.execute(() -> {
+                try {
+                    DataOutputStream stream = output;
+                    if (closed || stream == null) return;
+                    stream.writeInt(0x47484252);
+                    stream.writeInt(frameSequence);
+                    stream.writeLong(capturedAt);
+                    stream.writeShort(WIDTH);
+                    stream.writeShort(HEIGHT);
+                    stream.writeInt(transfer.length);
+                    stream.write(transfer);
+                } catch (IOException failure) { close(); }
+                finally { pending.set(false); }
+            }); } catch (RejectedExecutionException stopped) { pending.set(false); }
+        }
+
+        void close() {
+            closed = true;
+            output = null;
+            try { socket.close(); } catch (IOException ignored) { }
+            writer.shutdown();
+        }
     }
 }

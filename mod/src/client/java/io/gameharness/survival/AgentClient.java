@@ -66,6 +66,7 @@ public final class AgentClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        if (Boolean.getBoolean("gh.bedwars.client")) return;
         String outDir = System.getProperty("gh.agent.dir", System.getenv("GH_AGENT_DIR"));
         goal = System.getProperty("gh.agent.goal", System.getenv("GH_AGENT_GOAL"));
         if (outDir == null && goal == null) return;

@@ -3,9 +3,16 @@
   "id": "survival_agent",
   "name": "Minecraft Survival Agent",
   "version": "1.0",
-  "environment": "client",
-  "entrypoints": { "client": ["io.gameharness.survival.AgentClient"] },
-  "mixins": ["survival-agent.mixins.json"],
+  "environment": "*",
+  "entrypoints": {
+    "client": ["io.gameharness.survival.AgentClient", "io.gameharness.bedwars.BedWarsClient"],
+    "server": ["io.gameharness.bedwars.BedWarsServer"]
+  },
+  "mixins": [
+    { "config": "survival-agent.mixins.json", "environment": "client" },
+    { "config": "bedwars-client.mixins.json", "environment": "client" },
+    { "config": "bedwars-server.mixins.json", "environment": "server" }
+  ],
   "custom": { "gameharness:model_work_wire": 14 },
   "depends": { "minecraft": "1.21.4", "java": ">=21", "fabricloader": ">=0.16.10", "fabric-api": "*" }
 }

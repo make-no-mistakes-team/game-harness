@@ -29,7 +29,11 @@ export const actionSchema = z.discriminatedUnion("kind", [
     attack: z.boolean().optional(), use: z.boolean().optional(), slot: z.int().min(0).max(8).optional(),
   }),
   z.strictObject({ kind: z.literal("respawn") }),
-  z.strictObject({ kind: z.literal("bridge_center") }),
+  z.strictObject({ kind: z.literal("get_wool") }),
+  z.strictObject({
+    kind: z.literal("bridge"), direction: z.enum(["north", "south", "east", "west"]),
+    blocks: z.int().min(1).max(32),
+  }),
 ]);
 export const planSchema = z.strictObject({ actions: z.array(actionSchema).min(1).max(4) });
 export type BedWarsAction = z.infer<typeof actionSchema>;

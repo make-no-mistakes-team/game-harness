@@ -5,19 +5,20 @@ import { streamSimple, type Context, type Tool } from "@oh-my-pi/pi-ai";
 import { z } from "zod";
 import type { AuthManager } from "../auth/manager.ts";
 import { waitFor } from "./processes.ts";
-import { frameSchema, observationSchema, planSchema, readBounded, type BedWarsObservation } from "./protocol.ts";
+import { frameSchema, observationSchema, planSchema, readBounded, type BedWarsAction, type BedWarsObservation } from "./protocol.ts";
 
 const MAX_PNG_BYTES = 8 * 1024 ** 2;
 const tool = {
   name: "play_bedwars",
-  description: "Choose BedWars actions. bridge_center gathers materials and builds and crosses the route to the center island.",
+  description: "Choose actions from the live BedWars observation, with optional local wool purchase and directional bridging.",
   parameters: z.toJSONSchema(planSchema, { target: "draft-7" }),
 } as unknown as Tool;
 const prompt = [
   "Play an original Minecraft BedWars match with four solo teams. Win by being the last active player.",
   "Your only sensors are your avatar's screenshot and the supplied local observation. Choose your own tactics.",
-  "Your base's generator drops iron. Target your gold shop block and use it to exchange 4 iron for 16 team wool.",
-  "For the opening route to the center, use bridge_center while at your base. It walks to the generator and shop if needed, then crouches, places wool one block at a time and crosses. Request it as a single action and examine the result before choosing the next move.",
+  "Generators marked with iron blocks drop iron. Using a gold shop block exchanges 4 iron for 16 team wool. get_wool looks for those landmarks, walks to them and buys one stack.",
+  "bridge builds at your current floor level, in your chosen compass direction, with up to the chosen number of wool blocks from your hotbar. Use the screenshot and visible_distant_ground ray hits to choose a heading. A bridge can stop at a solid landing, obstruction or its block limit.",
+  "Compass bearings are south +Z at yaw 0, west -X at 90, north -Z at 180, and east +X at -90. Use get_wool or bridge as a single action and check the next observation.",
   "Keep to solid footing. Movement near the void automatically crouches and stops sprinting. Sprinting cannot cross the gap to center.",
   "Normal Minecraft placement, breaking, movement and combat apply. Lose your bed and you cannot earn a future respawn.",
   "When dead and eligible, if the Respawn button has become active, use the respawn action.",
@@ -100,6 +101,7 @@ export async function playSlot(options: PlayerOptions) {
   const signal = AbortSignal.any([options.signal, cancelled.signal, session.signal]);
   let sequence = 0;
   let lastCommand: BedWarsObservation["command"];
+  let lastAction: BedWarsAction | undefined;
   try {
     while (!signal.aborted && usage.requests < options.maxRequests) {
       const input = await waitFor(async () => {
@@ -116,7 +118,7 @@ export async function playSlot(options: PlayerOptions) {
       const basisLife = observation.life_id;
       const context: Context = { systemPrompt: prompt, tools: [tool], messages: [{
         role: "user", timestamp: Date.now(), content: [
-          { type: "text", text: JSON.stringify({ observation, lastCommand }) },
+          { type: "text", text: JSON.stringify({ observation, lastAction, lastCommand }) },
           { type: "image", mimeType: "image/png", data: input.frame.bytes.toString("base64") },
         ],
       }] };
@@ -158,7 +160,7 @@ export async function playSlot(options: PlayerOptions) {
           (action.kind === "respawn" ? current.life !== "dead" || !current.can_respawn
             : current.life !== "alive" || current.screen !== "none")) break;
         sequence++;
-        const expiresIn = action.kind === "bridge_center" ? 85_000 : 7000;
+        const expiresIn = action.kind === "bridge" || action.kind === "get_wool" ? 85_000 : 7000;
         const command = { ...action, match_id: matchId, slot_id: slotId, life_id: basisLife,
           client_boot_id: observation.client_boot_id, sequence, expires_at: Date.now() + expiresIn };
         const tmp = path.join(directory, "command.tmp");
@@ -170,6 +172,7 @@ export async function playSlot(options: PlayerOptions) {
           const receipt = current?.command;
           return receipt?.sequence === sequence && ["applied", "rejected"].includes(receipt.status) ? receipt : undefined;
         }, AbortSignal.any([signal, AbortSignal.timeout(expiresIn + 900)]));
+        lastAction = action;
         await log({ type: "input_receipt", request: usage.requests, command, receipt: lastCommand });
         if (lastCommand.status === "rejected" || action.kind !== "input") break;
       }

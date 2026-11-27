@@ -29,15 +29,22 @@ final class BedWarsCommandTest {
         assertThrows(IllegalArgumentException.class, () -> BedWarsCommand.parse(input(), "match-one", "red", "old-boot", 1000));
     }
 
-    @Test void onlyCenterBridgeAcceptsTheLongActionLease() {
+    @Test void longBridgeActionRequiresABoundedHorizontalDirection() {
         JsonObject command = input();
         command.addProperty("expires_at", 86_000);
         assertThrows(IllegalArgumentException.class, () -> BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000));
         command.remove("ticks");
         command.remove("yaw_delta");
         command.remove("forward");
-        command.addProperty("kind", "bridge_center");
-        assertEquals("bridge_center", BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000).kind());
+        command.addProperty("kind", "bridge");
+        command.addProperty("direction", "up");
+        command.addProperty("blocks", 15);
+        assertThrows(IllegalArgumentException.class, () -> BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000));
+        command.addProperty("direction", "north");
+        assertEquals("north", BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000).direction().asString());
+        command.addProperty("blocks", 33);
+        assertThrows(IllegalArgumentException.class, () -> BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000));
+        command.addProperty("blocks", 15);
         command.addProperty("expires_at", 91_001);
         assertThrows(IllegalArgumentException.class, () -> BedWarsCommand.parse(command, "match-one", "red", "boot-one", 1000));
     }

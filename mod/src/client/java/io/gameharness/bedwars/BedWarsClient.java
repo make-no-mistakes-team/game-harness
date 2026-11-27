@@ -19,8 +19,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
+import java.util.EnumMap;
 import java.util.HexFormat;
-import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,7 +42,10 @@ import net.minecraft.text.TranslatableTextContent;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
@@ -70,11 +73,13 @@ public final class BedWarsClient implements ClientModInitializer {
     private String outcomeStatus = "idle", outcomeReason = "";
     private volatile String frameError;
     private BedWarsCommand command;
-    private BedWarsBridge bridge;
+    private BedWarsSkill skill;
     private boolean guardedLedge;
     private int commandTicks;
     private float remainingYaw, remainingPitch;
     private volatile JsonObject frameInfo = new JsonObject();
+    private JsonArray visibleGround = new JsonArray();
+    private long groundSampleTick = -10;
     private long frameSequence;
     private NativeRecording recording;
 
@@ -146,15 +151,15 @@ public final class BedWarsClient implements ClientModInitializer {
                 else respawn(client);
             } else if (!state.equals("alive") || command.lifeId() != lifeId || client.currentScreen != null) {
                 finish(client, "rejected", "player_scope_changed");
-            } else if (bridge != null) {
-                String result = bridge.tick(client, tick);
-                if (result != null) finish(client, result.equals("center_reached") ? "applied" : "rejected", result);
+            } else if (skill != null) {
+                var result = skill.tick(client, tick);
+                if (result != null) finish(client, result.applied() ? "applied" : "rejected", result.reason());
             } else if (commandTicks-- <= 0) {
                 finish(client, "applied", guardedLedge ? "input_guarded_at_ledge" : "input_interval_ended");
             } else apply(client);
         }
         if (command == null && state.equals("alive") && client.currentScreen == null)
-            client.options.sneakKey.setPressed(BedWarsBridge.brakingAtLedge(client));
+            client.options.sneakKey.setPressed(BedWarsMotion.brakingAtLedge(client));
         if (tick % 2 == 0) readCommand(client);
         if (tick % 4 == 0) publish(client);
     }
@@ -181,10 +186,12 @@ public final class BedWarsClient implements ClientModInitializer {
             String state = life(client);
             if (next.kind().equals("respawn") ? !state.equals("dead") : !state.equals("alive") || client.currentScreen != null)
                 throw new IllegalArgumentException("player_unavailable");
-            if (next.kind().equals("bridge_center")) {
-                bridge = new BedWarsBridge(List.of("red", "blue", "green", "yellow").indexOf(slotId));
-                release(client);
-            }
+            skill = switch (next.kind()) {
+                case "bridge" -> new BedWarsBridge(next.direction(), next.blocks());
+                case "get_wool" -> new BedWarsSupplies();
+                default -> null;
+            };
+            if (skill != null) release(client);
             command = next;
             guardedLedge = false;
             commandTicks = next.ticks();
@@ -211,7 +218,7 @@ public final class BedWarsClient implements ClientModInitializer {
         int sideways = (command.left() ? 1 : 0) - (command.right() ? 1 : 0);
         double dx = -Math.sin(radians) * forward + Math.cos(radians) * sideways;
         double dz = Math.cos(radians) * forward + Math.sin(radians) * sideways;
-        boolean ledge = BedWarsBridge.nearLedge(client, dx, dz) || BedWarsBridge.brakingAtLedge(client);
+        boolean ledge = BedWarsMotion.nearLedge(client, dx, dz) || BedWarsMotion.brakingAtLedge(client);
         guardedLedge |= ledge;
         keys.forwardKey.setPressed(command.forward()); keys.backKey.setPressed(command.back());
         keys.leftKey.setPressed(command.left()); keys.rightKey.setPressed(command.right());
@@ -256,7 +263,7 @@ public final class BedWarsClient implements ClientModInitializer {
             outcomeReason = reason;
         }
         command = null;
-        bridge = null;
+        skill = null;
         remainingYaw = remainingPitch = 0;
         publish(client);
     }
@@ -363,6 +370,11 @@ public final class BedWarsClient implements ClientModInitializer {
                 crosshair.addProperty("kind", "entity"); crosshair.addProperty("type", Registries.ENTITY_TYPE.getId(entity.getEntity().getType()).toString());
             } else crosshair.addProperty("kind", "miss");
             state.add("crosshair", crosshair);
+            if (tick - groundSampleTick >= 10) {
+                visibleGround = sampleVisibleGround(client);
+                groundSampleTick = tick;
+            }
+            state.add("visible_distant_ground", visibleGround);
         }
         try {
             Path temporary = directory.resolve("observation.tmp.json");
@@ -370,9 +382,41 @@ public final class BedWarsClient implements ClientModInitializer {
             Files.move(temporary, directory.resolve("observation.json"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException error) {
             release(client); ended = true; command = null;
-            bridge = null;
+            skill = null;
             System.err.println("BEDWARS_CLIENT_FAULT observation_write_failed");
         }
+    }
+
+    private record GroundHit(BlockPos pos, double distance) { }
+
+    private static JsonArray sampleVisibleGround(MinecraftClient client) {
+        var player = client.player;
+        Vec3d eye = player.getEyePos();
+        var hits = new EnumMap<Direction, GroundHit>(Direction.class);
+        for (int yaw = -36; yaw <= 36; yaw += 9) for (int pitch = -20; pitch <= 20; pitch += 4) {
+            Vec3d look = Vec3d.fromPolar(player.getPitch() + pitch, player.getYaw() + yaw);
+            BlockHitResult hit = BedWarsMotion.sight(client, eye.add(look.multiply(42)));
+            if (hit.getType() != HitResult.Type.BLOCK || hit.getSide() != Direction.UP) continue;
+            Vec3d offset = hit.getPos().subtract(eye);
+            double distance = offset.horizontalLength();
+            if (distance < 11) continue;
+            Direction bearing = Math.abs(offset.x) > Math.abs(offset.z)
+                ? (offset.x > 0 ? Direction.EAST : Direction.WEST)
+                : (offset.z > 0 ? Direction.SOUTH : Direction.NORTH);
+            if (!hits.containsKey(bearing) || distance < hits.get(bearing).distance())
+                hits.put(bearing, new GroundHit(hit.getBlockPos(), distance));
+        }
+        var result = new JsonArray();
+        hits.forEach((bearing, hit) -> {
+            var ground = new JsonObject();
+            ground.addProperty("direction", bearing.asString());
+            ground.addProperty("distance", Math.round(hit.distance()));
+            ground.addProperty("x", hit.pos().getX());
+            ground.addProperty("y", hit.pos().getY());
+            ground.addProperty("z", hit.pos().getZ());
+            result.add(ground);
+        });
+        return result;
     }
 
     private String screen(MinecraftClient client) {

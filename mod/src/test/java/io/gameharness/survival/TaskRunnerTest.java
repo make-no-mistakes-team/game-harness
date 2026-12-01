@@ -174,4 +174,17 @@ final class TaskRunnerTest {
         assertFalse(SurvivalReflexes.shouldTurnAwayBeforeEating(false, false, 3, false));
         assertFalse(SurvivalReflexes.shouldTurnAwayBeforeEating(false, false, 20, true));
     }
+
+    @Test
+    void embeddedFeetDetectorCatchesFallingGravelWithoutTriggeringOnSoulSandOrSlabs() {
+        // Exact Run #56 regression: falling gravel landed in feet block (y=43) while player.y=43.0 and head=air
+        assertTrue(SurvivalReflexes.isFeetEmbeddedInSolid(false, false, 1.0, 43.0, 43));
+        // Standing normally on soul sand / mud (height 0.875) or farmland (0.9375) or bottom slab (0.5)
+        assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(false, false, 0.875, 42.875, 42));
+        assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(false, false, 0.9375, 42.9375, 42));
+        assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(false, false, 0.5, 42.5, 42));
+        // Air/fluid or unbreakable/hazard blocks are excluded
+        assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(true, false, 1.0, 43.0, 43));
+        assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(false, true, 1.0, 43.0, 43));
+    }
 }

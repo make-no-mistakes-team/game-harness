@@ -167,6 +167,15 @@ final class RouteExecutor {
             }
             for (BlockPos placePos : step.toPlace()) {
                 BlockState st = world.getBlockState(placePos);
+                // If falling gravel/sand already filled our PILLAR feet cell while our legs are embedded inside it,
+                // mine it immediately instead of falsely treating it as a completed pillar underneath us!
+                if (step.kind() == Pathfinder.MoveKind.PILLAR
+                        && Perception.isSolidSupport(st)
+                        && player.getY() < placePos.getY() + 0.55
+                        && !Perception.isUnbreakable(st) && !Perception.isHazardBlock(st)) {
+                    motor.mineBlock(placePos, true, false);
+                    return Status.RUNNING;
+                }
                 // Clear non-solid dry obstructions (torches, and for PILLAR also replaceable plants/snow like short grass
                 // whose hitbox intercepts the downward raycast onto placePos.down()!).
                 boolean clearForPillar = step.kind() == Pathfinder.MoveKind.PILLAR

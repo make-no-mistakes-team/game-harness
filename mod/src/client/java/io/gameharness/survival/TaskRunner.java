@@ -390,10 +390,22 @@ final class TaskRunner {
         }
 
         // 2. If we finished crafting/smelting and want to pick up our temporary workstation, recover it cleanly
+        //    (and step over to pick up its dropped item entity so we never abandon our crafting table/furnace!)
         if (recoveringWorkstation && workstationToRecover != null) {
             workstationRecoverTicks++;
             BlockState st = world.getBlockState(workstationToRecover);
-            if (st.isAir() || (!st.isOf(Blocks.CRAFTING_TABLE) && !st.isOf(Blocks.FURNACE)) || workstationRecoverTicks > 140) {
+            if (workstationRecoverTicks > 140) {
+                recoveringWorkstation = false;
+                workstationToRecover = null;
+                workstationRecoverTicks = 0;
+                route.clear();
+            } else if (st.isAir() || (!st.isOf(Blocks.CRAFTING_TABLE) && !st.isOf(Blocks.FURNACE))) {
+                ItemEntity wsDrop = findNearbyWorkstationDrop(workstationToRecover);
+                if (wsDrop != null && workstationRecoverTicks <= 125) {
+                    motor.moveToward(wsDrop.getPos(), false, player.horizontalCollision, false, true);
+                    statusText = "collecting recovered workstation";
+                    return;
+                }
                 recoveringWorkstation = false;
                 workstationToRecover = null;
                 workstationRecoverTicks = 0;
@@ -2386,7 +2398,7 @@ final class TaskRunner {
             return;
         }
         if (waterTarget == null || currentTick < exploreFallbackUntilTick) {
-            if (isUndergroundWithoutCave(player, world)) {
+            if (isUndergroundOrRoofed(player, world)) {
                 climbToSurface(player, world, currentTick, "climbing to surface to find water");
             } else {
                 exploreForResources(player, world, currentTick, "searching for water source");
@@ -2473,7 +2485,7 @@ final class TaskRunner {
     }
 
     private void tickExplore(ClientPlayerEntity player, ClientWorld world, int currentTick) {
-        if (isUndergroundWithoutCave(player, world)) {
+        if (isUndergroundOrRoofed(player, world)) {
             if (activeTicks > 650) {
                 finishActive("completed", "finished climbing toward surface", currentTick);
                 return;
@@ -2839,13 +2851,22 @@ final class TaskRunner {
         return hasRockRoofAbove(world, feet);
     }
 
-    private boolean isUndergroundWithoutCave(ClientPlayerEntity player, ClientWorld world) {
-        if (!isUndergroundOrRoofed(player, world)) return false;
-        BlockPos feet = player.getBlockPos();
-        if (caves != null && caves.countNearbyUnvisitedFrontiers(perception, feet, 24.0) > 0) {
-            return false;
+    private ItemEntity findNearbyWorkstationDrop(BlockPos origin) {
+        if (origin == null) return null;
+        Vec3d center = Vec3d.ofCenter(origin);
+        ItemEntity best = null;
+        double bestSq = 25.0;
+        for (ItemEntity item : perception.visibleDrops()) {
+            if (!item.isAlive()) continue;
+            var stack = item.getStack();
+            if (!stack.isOf(Items.CRAFTING_TABLE) && !stack.isOf(Items.FURNACE)) continue;
+            double dSq = item.squaredDistanceTo(center);
+            if (dSq < bestSq) {
+                bestSq = dSq;
+                best = item;
+            }
         }
-        return true;
+        return best;
     }
 
     private void climbToSurface(ClientPlayerEntity player, ClientWorld world, int currentTick, String label) {

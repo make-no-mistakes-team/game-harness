@@ -134,7 +134,7 @@ final class InventoryTriage {
                 || item instanceof AxeItem || item instanceof ShovelItem
                 || item instanceof ArmorItem || SafeDescent.isBoatStack(st);
             boolean isWood = st.isIn(ItemTags.LOGS) || st.isIn(ItemTags.PLANKS);
-            boolean goodFood = Motor.foodScore(st, false) >= 3;
+            boolean goodFood = Motor.foodScore(st, true) >= 3;
             boolean prot = isTool || isWood || goodFood || ALWAYS_KEEP.contains(path)
                 || (path.equals("arrow") && hasBow)
                 || (goal != null && path.equals(goal));

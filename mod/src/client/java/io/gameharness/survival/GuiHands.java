@@ -759,6 +759,7 @@ final class GuiHands {
         if (i == Items.SHIELD || i == Items.FLINT_AND_STEEL) return 88;
         if (i == Items.TORCH || i == Items.WATER_BUCKET || i == Items.BUCKET || i == Items.LAVA_BUCKET) return 84;
         if (Motor.foodScore(st, false) > 0) return 75;
+        if (Motor.foodScore(st, true) >= 3) return 58;
         if (i == Items.COBBLESTONE || i == Items.COBBLED_DEEPSLATE || i == Items.DIRT) return 60;
         if (i == Items.CRAFTING_TABLE || i == Items.FURNACE) return 55;
         return 10;

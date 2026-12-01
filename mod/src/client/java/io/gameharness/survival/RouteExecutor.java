@@ -163,7 +163,7 @@ final class RouteExecutor {
             int scaffoldSlot = motor.findHotbarScaffold();
             if (scaffoldSlot < 0) {
                 clear();
-                return Status.INVALIDATED;
+                return Status.STUCK;
             }
             for (BlockPos placePos : step.toPlace()) {
                 BlockState st = world.getBlockState(placePos);

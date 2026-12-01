@@ -1118,17 +1118,36 @@ final class Motor {
         return -1;
     }
 
+    static boolean isScaffoldItem(Item item) {
+        if (item == Items.COBBLESTONE || item == Items.COBBLED_DEEPSLATE || item == Items.DIRT
+                || item == Items.NETHERRACK || item == Items.GRANITE || item == Items.DIORITE
+                || item == Items.ANDESITE || item == Items.TUFF || item == Items.SANDSTONE
+                || item == Items.RED_SANDSTONE || item == Items.TERRACOTTA
+                || item == Items.OAK_PLANKS || item == Items.SPRUCE_PLANKS || item == Items.BIRCH_PLANKS
+                || item == Items.JUNGLE_PLANKS || item == Items.ACACIA_PLANKS || item == Items.DARK_OAK_PLANKS
+                || item == Items.CHERRY_PLANKS || item == Items.MANGROVE_PLANKS) {
+            return true;
+        }
+        return item instanceof net.minecraft.item.BlockItem bi
+            && bi.getBlock().getDefaultState().isIn(net.minecraft.registry.tag.BlockTags.TERRACOTTA);
+    }
+
     int findHotbarScaffold() {
         var player = client.player;
         if (player == null) return -1;
         Item[] preferred = {
             Items.COBBLESTONE, Items.COBBLED_DEEPSLATE, Items.DIRT, Items.NETHERRACK,
-            Items.GRANITE, Items.DIORITE, Items.ANDESITE, Items.TUFF, Items.OAK_PLANKS,
+            Items.GRANITE, Items.DIORITE, Items.ANDESITE, Items.TUFF, Items.TERRACOTTA,
+            Items.SANDSTONE, Items.RED_SANDSTONE, Items.OAK_PLANKS,
             Items.SPRUCE_PLANKS, Items.BIRCH_PLANKS, Items.JUNGLE_PLANKS, Items.ACACIA_PLANKS, Items.DARK_OAK_PLANKS
         };
         for (Item item : preferred) {
             int slot = findHotbarItem(item);
             if (slot >= 0) return slot;
+        }
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = player.getInventory().getStack(i);
+            if (!st.isEmpty() && isScaffoldItem(st.getItem())) return i;
         }
         return -1;
     }

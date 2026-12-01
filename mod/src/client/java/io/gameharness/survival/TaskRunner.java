@@ -3850,10 +3850,17 @@ final class TaskRunner {
     }
 
     static int scaffoldCount(ClientPlayerEntity player) {
-        return GuiHands.countItem(player, Items.COBBLESTONE)
-            + GuiHands.countItem(player, Items.COBBLED_DEEPSLATE)
-            + GuiHands.countItem(player, Items.DIRT)
-            + GuiHands.countItem(player, Items.NETHERRACK);
+        if (player == null) return 0;
+        // Count ONLY hotbar slots (0..8) matching Motor.isScaffoldItem so Pathfinder never plans PILLAR/BRIDGE
+        // when Motor.findHotbarScaffold() would return -1 and spin in an INVALIDATED replan loop!
+        int total = 0;
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = player.getInventory().getStack(i);
+            if (!st.isEmpty() && Motor.isScaffoldItem(st.getItem())) {
+                total += st.getCount();
+            }
+        }
+        return total;
     }
 
     private static boolean isStoneBlock(BlockState st) {

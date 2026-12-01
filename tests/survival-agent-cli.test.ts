@@ -35,3 +35,19 @@ test("an existing world is an explicit source, including paths with spaces", asy
   expect(await invoke("--diagnostic-reveal-ores", "diamond", "--world", "/tmp/My existing world"))
     .toMatchObject({ code: 1, stderr: expect.stringContaining("cannot modify an existing world") });
 });
+
+test("the LAN source takes only a port and works with the ordinary model strategy", async () => {
+  expect(await invoke("diamond", "--lan-port", "25565"))
+    .toMatchObject({ code: 1, stderr: expect.stringContaining("refusing to use a desktop display") });
+  expect(await invoke("--strategy", "model", "--model", "fixture/model", "diamond", "--lan-port", "25565"))
+    .toMatchObject({ code: 1, stderr: expect.stringContaining("refusing to use a desktop display") });
+  expect(await invoke("--diagnostic-reveal-ores", "diamond", "--lan-port", "25565"))
+    .toMatchObject({ code: 1, stderr: expect.stringContaining("unavailable in a shared LAN world") });
+});
+
+test("the LAN source rejects an address, an invalid port, or a second world source", async () => {
+  for (const args of [["--lan-port", "127.0.0.1:25565"], ["--lan-port", "65536"],
+    ["--lan-port", "25565", "--world", "/tmp/save"]]) {
+    expect(await invoke("diamond", ...args)).toMatchObject({ code: 1, stderr: expect.stringContaining("Usage:") });
+  }
+});

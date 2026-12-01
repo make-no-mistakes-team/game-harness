@@ -17,8 +17,10 @@ const headers = {
 const empty = z.strictObject({});
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
   worldPath: z.string().trim().min(1).max(4096).regex(/^[^\u0000-\u001f\u007f]+$/).optional(),
+  lanPort: z.number().int().min(1).max(65535).optional(),
   model: z.strictObject({ provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
-    modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/) }).optional() });
+    modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/) }).optional() })
+  .refine(input => input.worldPath === undefined || input.lanPort === undefined);
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -96,8 +98,9 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                 preparing: !!preparing, preparationError });
               case "GET /v1/survival-agent": return json(agent.snapshot());
               case "POST /v1/survival-agent/start": {
-                if (preparing) throw new HttpError(409, "busy", "Wait for Minecraft server preparation to finish.");
                 const input = await body(request, startBody);
+                if (preparing && input.lanPort === undefined)
+                  throw new HttpError(409, "busy", "Wait for Minecraft server preparation to finish.");
                 if (input.model) {
                   const catalog = auth.snapshot();
                   if (catalog.status !== "ready" || !catalog.authenticated ||

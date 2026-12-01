@@ -404,6 +404,7 @@ export class MinecraftClient {
       authority: string;
       stillOwned: () => boolean;
       revealOresDiagnostic?: boolean;
+      joinLan?: boolean;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
       beforeConnect?: (profileName: string) => Promise<void>;
     },
@@ -443,8 +444,8 @@ export class MinecraftClient {
       `-Dgh.agent.dir=${config.evidenceDir}`,
       `-Dgh.agent.goal=${config.goal}`,
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
-      // launchAgent's sole caller starts this exact loopback server with max-players=1.
-      `-Dgh.agent.ownedSinglePlayerPort=${config.port}`,
+      // Only GameHarness-owned servers reserve the entire world for one player.
+      ...(config.joinLan ? [] : [`-Dgh.agent.ownedSinglePlayerPort=${config.port}`]),
       "-cp",
       libraries.join(path.delimiter),
       path.join(this.projectRoot,

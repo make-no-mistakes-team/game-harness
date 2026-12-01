@@ -126,10 +126,13 @@ export function projectSurvivalResult(outcome: Record<string, unknown>, requeste
 function outcomeStatus(outcome: Record<string, unknown>) {
   switch (outcome.status) {
     case "won": return "Goal reached and verified.";
+    case "goal_reported": return "The agent reported reaching its goal in the LAN world.";
     case "died": return "The agent died before reaching the goal.";
-    case "interrupted": return "Agent stopped.";
+    case "interrupted": return outcome.claimScope === "local-lan" ? "Agent disconnected from the LAN world." : "Agent stopped.";
     case "wall_limit": return "The run reached its time limit.";
-    case "startup_limit": return "Minecraft did not start in time. Check the installation and try again.";
+    case "startup_limit": return outcome.claimScope === "local-lan" ?
+      "The agent could not join the LAN world. Check the port, Survival mode and that you are using different Minecraft profiles." :
+      "Minecraft did not start in time. Check the installation and try again.";
     case "heartbeat_lost": return "Minecraft stopped reporting progress.";
     case "stalled": return "The agent could not continue.";
     case "goal_stalled": return "The agent reached no new goal milestone for five minutes.";
@@ -140,6 +143,7 @@ function outcomeStatus(outcome: Record<string, unknown>) {
     case "recorder_exit": return "The screen recorder exited unexpectedly. Check FFmpeg with x11grab and libx264.";
     case "unverified": return "The agent’s goal could not be verified.";
     default:
+      if (outcome.finalStage === "lan_connect") return "Open the Minecraft world to LAN and check its port.";
       if (outcome.reason === MODEL_ACTOR_REBUILD) return MODEL_ACTOR_REBUILD;
       if (outcome.reason === "The official Launcher Minecraft session is unavailable. Sign in and launch Minecraft 1.21.4 with the official Launcher.")
         return LAUNCHER_REQUIRED;
@@ -188,7 +192,7 @@ export class SurvivalAgent {
     return { ...attempt.view, elapsedMs: Math.round(performance.now() - attempt.began) };
   }
 
-  start({ goal, strategy, model, worldPath }: SurvivalAgentStart): SurvivalAgentSnapshot {
+  start({ goal, strategy, model, worldPath, lanPort }: SurvivalAgentStart): SurvivalAgentSnapshot {
     if (this.closed) throw new AgentRequestFault(503, "unavailable", "Minecraft Survival Agent is shutting down.");
     if (this.active) throw new AgentRequestFault(409, "busy", "Stop the current agent run first.");
     let identity: string | null = null;
@@ -200,9 +204,10 @@ export class SurvivalAgent {
     }
     this.assertOrdinaryLaneAvailable();
     const attempt: Attempt = {
-      goal, strategy, worldPath, ...(model ? { model: { ...model } } : {}),
+      goal, strategy, worldPath, lanPort, ...(model ? { model: { ...model } } : {}),
       began: performance.now(), stop: new AbortController(), done: Promise.resolve(),
       view: { ...IDLE, goal, strategy, model: identity,
+        ...(lanPort ? { lan: true } : {}),
         phase: "starting", status: "Checking Minecraft prerequisites." },
       display: null, video: new AgentVideo(),
     };
@@ -214,7 +219,8 @@ export class SurvivalAgent {
   stop(): SurvivalAgentSnapshot {
     if (this.active && !this.active.stop.signal.aborted) {
       this.active.view.phase = "stopping";
-      this.active.view.status = "Stopping the agent and saving the world.";
+      this.active.view.status = this.active.lanPort ? "Disconnecting the agent from the LAN world." :
+        "Stopping the agent and saving the world.";
       this.active.stop.abort();
     }
     return this.snapshot();
@@ -260,10 +266,12 @@ export class SurvivalAgent {
       [name, Bun.which(name, { PATH: SYSTEM_PATH })]));
     if (!tools["xvfb-run"] || !tools.Xvfb || !tools.xauth || !tools.ffmpeg)
       throw new AgentLaunchFault("Install Xvfb, xauth and FFmpeg with x11grab and libx264, then try again.");
-    const consentPaths = new Set([this.dataDir, path.join(this.root, "local/runtime")]);
-    const consents = await Promise.all([...consentPaths].map((directory) => readJson(path.join(directory, "provisioning-consent.json"))));
-    if (!consents.some((consent) => consent?.eulaAccepted === true && consent.minecraftVersion === "1.21.4" &&
-        consent.eulaUrl === "https://www.minecraft.net/en-us/eula")) throw new AgentLaunchFault(EULA_REQUIRED);
+    if (!attempt.lanPort) {
+      const consentPaths = new Set([this.dataDir, path.join(this.root, "local/runtime")]);
+      const consents = await Promise.all([...consentPaths].map((directory) => readJson(path.join(directory, "provisioning-consent.json"))));
+      if (!consents.some((consent) => consent?.eulaAccepted === true && consent.minecraftVersion === "1.21.4" &&
+          consent.eulaUrl === "https://www.minecraft.net/en-us/eula")) throw new AgentLaunchFault(EULA_REQUIRED);
+    }
     if (!await isReadable(path.join(this.root, "mod/build/libs/survival-agent-1.0.jar")))
       throw new AgentLaunchFault(attempt.strategy === "model" ? MODEL_ACTOR_REBUILD :
         "Build GameHarness with bun run build to install the Minecraft Survival Agent mod, then try again.");
@@ -277,10 +285,12 @@ export class SurvivalAgent {
       .then(({ stdout, stderr }) => /\bversion "21(?:[."])/.test(`${stdout}\n${stderr}`), () => false);
     if (!installed) throw new AgentLaunchFault("Install Java 21 or set JAVA_HOME to its installation, then restart GameHarness.");
     attempt.stop.signal.throwIfAborted();
-    attempt.view.status = "Preparing the vanilla Minecraft server.";
-    await prepareAgentServerArtifact(this.root, attempt.stop.signal).catch(() => {
-      throw new AgentLaunchFault("Could not prepare the verified Minecraft server file. Check download access and disk space.");
-    });
+    if (!attempt.lanPort) {
+      attempt.view.status = "Preparing the vanilla Minecraft server.";
+      await prepareAgentServerArtifact(this.root, attempt.stop.signal).catch(() => {
+        throw new AgentLaunchFault("Could not prepare the verified Minecraft server file. Check download access and disk space.");
+      });
+    }
     return { wrapper: tools["xvfb-run"], xvfb: await realpath(tools.Xvfb), ffmpeg: tools.ffmpeg };
   }
 
@@ -294,7 +304,8 @@ export class SurvivalAgent {
       const authority = path.join(temporary, "Xauthority");
       await (await open(authority, "wx", 0o600)).close();
       attempt.stop.signal.throwIfAborted();
-      attempt.view.status = attempt.worldPath ? "Starting Minecraft in a copy of the selected world." : "Starting Minecraft in a fresh Normal Survival world.";
+      attempt.view.status = attempt.lanPort ? "Connecting to the local LAN world." : attempt.worldPath ?
+        "Starting Minecraft in a copy of the selected world." : "Starting Minecraft in a fresh Normal Survival world.";
       status = await this.run(attempt, tools, authority);
     } catch (error) {
       status = attempt.stop.signal.aborted ? "Agent stopped before Minecraft started." :
@@ -313,6 +324,7 @@ export class SurvivalAgent {
     if (attempt.strategy === "model") command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
     command.push(attempt.goal);
     if (attempt.worldPath) command.push("--world", attempt.worldPath);
+    if (attempt.lanPort) command.push("--lan-port", String(attempt.lanPort));
     const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir };
     for (const key of ["HOME", "LANG", "JAVA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
       "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy"])

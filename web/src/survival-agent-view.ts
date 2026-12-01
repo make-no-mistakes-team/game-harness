@@ -27,10 +27,10 @@ type Workspace = {
 function phaseLabel(s: SurvivalAgentSnapshot): string {
   switch (s.phase) {
     case "idle": return "No agent running";
-    case "starting": return "Preparing agent world";
+    case "starting": return s.lan ? "Joining LAN world" : "Preparing agent world";
     case "playing": return "Agent playing";
     case "stopping": return "Stopping agent";
-    case "ended": return s.won === true ? "Goal verified" : s.strategy === "model" ? "Run ended" : "Goal not verified";
+    case "ended": return s.won === true ? "Goal verified" : s.lan || s.strategy === "model" ? "Run ended" : "Goal not verified";
   }
 }
 
@@ -160,22 +160,29 @@ export class SurvivalAgentView {
     const select = el<HTMLSelectElement>("survival-agent-goal");
     const strategySelect = el<HTMLSelectElement>("survival-agent-strategy");
     const modelSelect = el<HTMLSelectElement>("survival-agent-model-input");
+    const worldSource = el<HTMLSelectElement>("survival-agent-world-source");
     const worldInput = el<HTMLInputElement>("survival-agent-world");
+    const lanPort = el<HTMLInputElement>("survival-agent-lan-port");
     for (const goal of SURVIVAL_AGENT_GOALS) select.add(new Option(goalNames[goal], goal));
     el("settings-dialog").addEventListener("close", () => { this.dialogStart = null; });
     strategySelect.addEventListener("change", () => this.renderSettings());
     modelSelect.addEventListener("change", () => this.renderSettings());
+    worldSource.addEventListener("change", () => this.renderSettings());
     worldInput.addEventListener("input", () => this.renderSettings());
+    lanPort.addEventListener("input", () => this.renderSettings());
     el("survival-agent-form").addEventListener("submit", e => {
       e.preventDefault();
       const goal = SURVIVAL_AGENT_GOALS.find(g => g === select.value);
       const strategy = SURVIVAL_AGENT_STRATEGIES.find(value => value === strategySelect.value);
       if (!goal || !strategy || el<HTMLButtonElement>("survival-agent-start").disabled) return;
-      const worldPath = worldInput.value.trim() || undefined;
-      if (strategy === "deterministic") void this.submit({ goal, strategy, worldPath });
+      const input = { goal, strategy,
+        ...(worldSource.value === "saved" ? { worldPath: worldInput.value.trim() } : {}),
+        ...(worldSource.value === "lan" ? { lanPort: lanPort.valueAsNumber } : {}),
+      };
+      if (strategy === "deterministic") void this.submit(input);
       else {
         const model = this.modelChoices.find(item => `${item.provider}/${item.id}` === modelSelect.value);
-        if (model) void this.submit({ goal, strategy, worldPath, model: { provider: model.provider, modelId: model.id } });
+        if (model) void this.submit({ ...input, model: { provider: model.provider, modelId: model.id } });
       }
     });
     el("survival-agent-stop").addEventListener("click", () => {
@@ -213,7 +220,7 @@ export class SurvivalAgentView {
       ? auth.models.filter(item => item.provider === auth.provider) : [];
   }
 
-  setModelConflict(conflict: string | null) {
+  setServerConflict(conflict: string | null) {
     if (this.conflict === conflict) return;
     this.conflict = conflict;
     this.renderSettings();
@@ -343,16 +350,28 @@ export class SurvivalAgentView {
         ? "No models are available. Refresh models or choose Deterministic (no model)."
       : !choices.some(item => `${item.provider}/${item.id}` === model.value) ? "Choose a strategy model."
       : null;
+    const source = el<HTMLSelectElement>("survival-agent-world-source");
+    const world = el<HTMLInputElement>("survival-agent-world");
+    const port = el<HTMLInputElement>("survival-agent-lan-port");
+    const saved = source.value === "saved", lan = source.value === "lan";
+    el("survival-agent-world-field").hidden = !saved;
+    el("survival-agent-lan-field").hidden = !lan;
+    source.disabled = this.locksModel;
+    world.required = saved;
+    world.disabled = !saved || this.locksModel;
+    port.required = lan;
+    port.disabled = !lan || this.locksModel;
+    const worldRequirement = saved && !world.value.trim() ? "Enter the existing world folder."
+      : lan && (!port.value || !port.validity.valid) ? "Enter the port shown by Minecraft."
+      : null;
     const blocked = this.command === "start" ? "Requesting agent start…"
       : !this.online ? "Reconnect to the local service to start the agent."
       : !this.known ? this.readError ? "Agent status unavailable." : "Checking agent status…"
-      : s?.phase === "stopping" ? "Waiting for the agent’s world to close."
+      : s?.phase === "stopping" ? "Waiting for the agent to stop."
       : this.active ? "Stop the current agent run before starting another."
-      : this.conflict ?? modelRequirement;
+      : (lan ? null : this.conflict) ?? worldRequirement ?? modelRequirement;
     const start = el<HTMLButtonElement>("survival-agent-start");
-    const world = el<HTMLInputElement>("survival-agent-world");
-    start.textContent = world.value.trim() ? "Start in existing world" : "Start in new world";
-    world.disabled = this.locksModel;
+    start.textContent = lan ? "Join LAN world" : saved ? "Start in existing world" : "Start in new world";
     start.disabled = !!blocked || this.locksModel;
     start.setAttribute("aria-busy", String(this.command === "start"));
     const select = el<HTMLSelectElement>("survival-agent-goal");
@@ -389,6 +408,7 @@ export class SurvivalAgentView {
       text("survival-agent-phase", this.command === "stop" ? "Requesting agent stop" : this.known ? phaseLabel(s) : "Agent status unavailable");
       text("survival-agent-hint", !this.known ? "Run state is unconfirmed."
         : ended ? `${elapsed} elapsed`
+        : s.lan ? `${elapsed} elapsed · Stop agent leaves the world open.`
         : `${elapsed} elapsed · Stop agent closes this world.`);
       text("survival-agent-goal-heading", s.phase === "ended" ? "Session goal" : "Current goal");
       text("survival-agent-task", !s.goal ? "Goal unavailable." : s.goal === "nether_portal"

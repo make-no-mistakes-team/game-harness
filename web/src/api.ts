@@ -145,7 +145,7 @@ const survivalAgentSnapshot: z.ZodType<SurvivalAgentSnapshot> = z.object({
   strategy: z.enum(SURVIVAL_AGENT_STRATEGIES).nullable(),
   model: z.string().min(1).nullable(),
   strategyOutcome: z.enum(SURVIVAL_AGENT_STRATEGY_OUTCOMES).nullable(),
-  status: z.string(), won: z.boolean().nullable(), run: nullableText,
+  status: z.string(), lan: z.boolean().optional(), won: z.boolean().nullable(), run: nullableText,
   elapsedMs: z.number().nonnegative(), health: z.number().nullable(), food: z.number().nullable(),
   deaths: z.number().int().nonnegative().nullable(),
 });

@@ -145,10 +145,31 @@ async function command(path: string, body: unknown = {}) {
   finally { busy = false; await refreshSetup(); }
 }
 
+let world: "fresh" | "save" = "fresh";
+let saveFolder = "";
+
+function worldFields() {
+  const change = (event: Event) => {
+    world = (event.currentTarget as HTMLSelectElement).value as typeof world;
+    startError = null;
+    render();
+  };
+  return h("div", { id: "world-fields" },
+    h("div", { class: "sel-row" }, h("label", { for: "world-source" }, "World"),
+      h("div", { class: "select inset" }, h("select", { id: "world-source", onchange: change },
+        h("option", { value: "fresh", selected: world === "fresh" }, "New world"),
+        h("option", { value: "save", selected: world === "save" }, "Existing save")))),
+    world === "save" ? h("label", { class: "world-field" }, "Existing world folder",
+      h("input", { id: "save-folder", class: "inset", value: saveFolder, placeholder: "Folder containing level.dat",
+        oninput: (event: Event) => { saveFolder = (event.currentTarget as HTMLInputElement).value; startError = null; render(); } }),
+      h("span", { class: "note" }, "Close this world in Minecraft first. GameHarness saves changes with a backup.")) : null);
+}
+
 function startBlocker(): string | null {
   if (!online) return "Reconnecting to the local service…";
   if (!known || !snapshotFresh) return "Checking the player…";
   if (active()) return "A run is already in progress.";
+  if (!continued && world === "save" && !saveFolder.trim()) return "Enter the world folder.";
   if (!goalAllowed(continued, prefs.goal)) return "Choose an available goal for this world.";
   if (!launcher || !readiness || !readinessFresh) return setupError ?? "Checking setup…";
   if (readiness.laneBusy) return "A terminal run is in progress.";
@@ -168,7 +189,7 @@ async function start() {
   const selected = models().find(model => `${model.provider}/${model.id}` === prefs.model);
   const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
     ...(prefs.mode === "model" && selected ? { model: { provider: selected.provider, modelId: selected.id } } : {}),
-    ...(continued ? { continueFrom: continued.run } : {}) };
+    ...(continued ? { continueFrom: continued.run } : world === "save" ? { worldPath: saveFolder.trim() } : {}) };
   busy = true; stopArmed = 0; startError = null; requestError = null; mutationEpoch++; render();
   try {
     const next = await startSurvivalAgent(input);
@@ -384,6 +405,7 @@ function launcherScreen() {
     continued ? h("div", { class: "continue-source" }, h("span", { class: "continued" }, "Continued"), h("span", {}, GOAL_NAMES[continued.goal]),
       h("button", { class: "btn", id: "detach-world", onclick: () => { continued = null; render(); } }, "New run")) : null,
     goals, modes,
+    continued ? null : worldFields(),
     prefs.mode === "model" ? h("div", { class: "sel-row" }, h("label", { for: "model-select" }, "Model"), h("div", { class: "select inset" }, select)) : null,
     prefs.mode === "model" ? h("p", { class: "note" }, jev?.connected
       ? "Sends inventory, status and what the player sees to OpenAI and Jev."

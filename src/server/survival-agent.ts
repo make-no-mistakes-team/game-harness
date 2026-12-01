@@ -18,7 +18,7 @@ import { laneBusy } from "./readiness.ts";
 const SYSTEM_PATH = "/usr/bin:/bin";
 const IDLE: SurvivalAgentSnapshot = {
   phase: "idle", goal: null, strategy: null, model: null, strategyOutcome: null,
-  status: "Ready to start a new Survival world.",
+  status: "Ready to start Survival.",
   won: null, run: null, elapsedMs: 0, health: null, food: null, deaths: null,
   slots: null, craftingSlots: null, thoughtCount: 0, inventory: null, result: null, continuedFrom: null, canContinue: false,
 };
@@ -141,7 +141,14 @@ export function projectSurvivalResult(outcome: Record<string, unknown>, requeste
 
 function outcomeStatus(outcome: Record<string, unknown>) {
   switch (outcome.status) {
-    case "won": return "Goal reached and verified.";
+    case "won": {
+      const saved = outcome.existingWorld as { published?: unknown; delivery?: { x?: number; y?: number; z?: number } } | undefined;
+      if (!saved?.published) return "Goal reached and verified.";
+      const chest = saved.delivery;
+      return chest && [chest.x, chest.y, chest.z].every(Number.isSafeInteger)
+        ? `World saved. Delivery chest at ${chest.x}, ${chest.y}, ${chest.z} in the Overworld.`
+        : "World saved with the verified Survival progress.";
+    }
     case "died": return "The agent died before reaching the goal.";
     case "interrupted": return "Agent stopped.";
     case "wall_limit": return "The run reached its time limit.";
@@ -156,6 +163,8 @@ function outcomeStatus(outcome: Record<string, unknown>) {
     case "recorder_exit": return "The screen recorder exited unexpectedly. Check FFmpeg with x11grab and libx264.";
     case "unverified": return "The agent’s goal could not be verified.";
     default:
+      if (outcome.finalStage === "world_publication") return "World publication could not be confirmed. The saved run is retained.";
+      if (outcome.finalStage === "delivery_chest") return "Could not find a clear spot for the delivery chest near world spawn.";
       if (outcome.reason === MODEL_ACTOR_REBUILD) return MODEL_ACTOR_REBUILD;
       if (outcome.reason === "The official Launcher Minecraft session is unavailable. Sign in and launch Minecraft 1.21.4 with the official Launcher.")
         return LAUNCHER_REQUIRED;
@@ -177,6 +186,9 @@ function startupFailure(line: string) {
     return "There is not enough disk space for a new agent run. Free space and try again.";
   if (line === MODEL_ACTOR_REBUILD) return MODEL_ACTOR_REBUILD;
   if (line === "Existing explicit Minecraft 1.21.4 EULA consent is required.") return EULA_REQUIRED;
+  if (line === "Close the selected Minecraft world before running the agent." ||
+      line === "The selected world must be a Minecraft Java 1.21.4 save." ||
+      line === "Could not find the selected Minecraft world.") return line;
   if (line.startsWith("xvfb-run: error:") || line.startsWith("Run this command under xvfb-run"))
     return "The isolated Minecraft display could not start. Check Xvfb and xauth.";
   return undefined;
@@ -223,9 +235,11 @@ export class SurvivalAgent {
     return { ...attempt.view, elapsedMs: Math.round(performance.now() - attempt.began) };
   }
 
-  start({ goal, strategy, model, continueFrom }: SurvivalAgentStart): SurvivalAgentSnapshot {
+  start({ goal, strategy, model, continueFrom, worldPath }: SurvivalAgentStart): SurvivalAgentSnapshot {
     if (this.closed) throw new AgentRequestFault(503, "unavailable", "Minecraft Survival Agent is shutting down.");
     if (this.active) throw new AgentRequestFault(409, "busy", "Stop the current agent run first.");
+    if (continueFrom && worldPath)
+      throw new AgentRequestFault(400, "invalid_source", "Choose one world source.");
     let identity: string | null = null;
     if (strategy === "model") {
       try { identity = survivalModelIdentity(model!); }
@@ -235,7 +249,7 @@ export class SurvivalAgent {
     }
     this.assertOrdinaryLaneAvailable();
     const attempt: Attempt = {
-      goal, strategy, ...(model ? { model: { ...model } } : {}), ...(continueFrom ? { continueFrom } : {}),
+      goal, strategy, worldPath, ...(model ? { model: { ...model } } : {}), ...(continueFrom ? { continueFrom } : {}),
       began: performance.now(), stop: new AbortController(), done: Promise.resolve(),
       view: { ...IDLE, goal, strategy, model: identity,
         continuedFrom: continueFrom ?? null, phase: "starting", status: "Checking Minecraft prerequisites." },
@@ -319,7 +333,8 @@ export class SurvivalAgent {
       const authority = path.join(temporary, "Xauthority");
       await (await open(authority, "wx", 0o600)).close();
       attempt.stop.signal.throwIfAborted();
-      attempt.view.status = attempt.continueFrom ? "Loading the saved Survival world." : "Starting Minecraft in a fresh Normal Survival world.";
+      attempt.view.status = attempt.worldPath ? "Starting Minecraft in a copy of the selected world." :
+        attempt.continueFrom ? "Loading the saved Survival world." : "Starting Minecraft in a fresh Normal Survival world.";
       status = await this.run(attempt, tools, authority);
     } catch (error) {
       attempt.view.result = attempt.stop.signal.aborted ? "interrupted" : "failed";
@@ -342,6 +357,7 @@ export class SurvivalAgent {
     const command = [process.execPath, path.join(this.root, "src/agent/run.ts")];
     if (attempt.strategy === "model") command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
     command.push(attempt.goal);
+    if (attempt.worldPath) command.push("--world", attempt.worldPath);
     if (attempt.continueFrom) command.push("--continue-from", attempt.continueFrom);
     const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir, GAMEHARNESS_GUI_TELEMETRY: "1" };
     for (const key of ["HOME", "LANG", "JAVA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",

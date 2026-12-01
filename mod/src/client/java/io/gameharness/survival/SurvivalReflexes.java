@@ -190,17 +190,27 @@ final class SurvivalReflexes {
             return true;
         }
 
-        // 1b. Falling gravel/sand suffocation emergency — immediately mine eye-level block!
-        if (player.isInsideWall()) {
+        // 1b. Falling gravel/sand suffocation or embedded-feet emergency — mine the obstructing block!
+        BlockPos feetPos = player.getBlockPos();
+        BlockState feetSt = world.getBlockState(feetPos);
+        boolean insideWall = player.isInsideWall();
+        boolean feetEmbedded = isFeetEmbeddedInSolid(
+            feetSt.isAir() || !feetSt.getFluidState().isEmpty(),
+            Perception.isUnbreakable(feetSt) || Perception.isHazardBlock(feetSt),
+            feetSt.getCollisionShape(world, feetPos).getMax(Direction.Axis.Y),
+            player.getY(),
+            feetPos.getY()
+        );
+        if (insideWall || feetEmbedded) {
             abortShelter(60);
             closeScreenIfOpen();
-            BlockPos headPos = player.getBlockPos().up();
-            BlockPos feetPos = player.getBlockPos();
+            BlockPos headPos = feetPos.up();
             BlockState headSt = world.getBlockState(headPos);
-            BlockPos toDig = (!headSt.isAir() && headSt.getFluidState().isEmpty() && !Perception.isUnbreakable(headSt))
-                ? headPos : feetPos;
+            boolean headSolid = insideWall && !headSt.isAir() && headSt.getFluidState().isEmpty()
+                && !Perception.isUnbreakable(headSt);
+            BlockPos toDig = headSolid ? headPos : feetPos;
             motor.mineBlock(toDig, true, false);
-            activeStatus = "clearing suffocating block";
+            activeStatus = headSolid ? "clearing suffocating block" : "digging out embedded feet";
             return true;
         }
 
@@ -1538,6 +1548,17 @@ final class SurvivalReflexes {
         double len = Math.hypot(dx, dz);
         if (len < 0.1) return false;
         return shouldJumpDirection(player, dx / len, dz / len);
+    }
+
+    /**
+     * Pure helper: true when the player's feet are genuinely embedded inside a full solid block
+     * (e.g. falling gravel/sand landed into player.getBlockPos() while the head stayed in air),
+     * excluding partial-height blocks like soul sand, mud, farmland, dirt path, or slabs.
+     */
+    static boolean isFeetEmbeddedInSolid(boolean feetAirOrFluid, boolean unbreakableOrHazard,
+                                         double collisionMaxY, double playerY, int feetBlockY) {
+        if (feetAirOrFluid || unbreakableOrHazard) return false;
+        return collisionMaxY >= 0.99 && playerY < feetBlockY + 0.55;
     }
 
     private Vec3d findSafeEscapeDirection(ClientPlayerEntity player, ClientWorld world, Vec3d origin, boolean avoidLava) {

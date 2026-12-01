@@ -10,7 +10,10 @@ import java.util.Set;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.FenceBlock;
+import net.minecraft.block.FenceGateBlock;
 import net.minecraft.block.SweetBerryBushBlock;
+import net.minecraft.block.WallBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
@@ -910,6 +913,7 @@ final class Perception {
         if (isHazardBlock(st)) return false;
         Block b = st.getBlock();
         if (b == Blocks.COBWEB || b == Blocks.BIG_DRIPLEAF || b == Blocks.SCAFFOLDING) return false;
+        if (b instanceof FenceBlock || b instanceof WallBlock || b instanceof FenceGateBlock) return false;
         return st.blocksMovement();
     }
 

@@ -54,31 +54,38 @@ final class Pathfinder {
         int maxDrop,
         int scaffoldCount,
         int preferStairDx,
-        int preferStairDz
+        int preferStairDz,
+        boolean allowBareHandedRock
     ) {
         Options(boolean allowDigging, boolean allowTerrainDigging, boolean allowPlacing,
                 boolean allowHypotheses, boolean allowFoliageDrop, boolean safeStaircase,
                 int maxDrop, int scaffoldCount) {
             this(allowDigging, allowTerrainDigging, allowPlacing, allowHypotheses,
-                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, 0, 0);
+                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, 0, 0, false);
         }
 
         Options withStairHint(int dx, int dz) {
             if (dx == preferStairDx && dz == preferStairDz) return this;
             return new Options(allowDigging, allowTerrainDigging, allowPlacing, allowHypotheses,
-                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, dx, dz);
+                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, dx, dz, allowBareHandedRock);
+        }
+
+        Options withBareHandedEscape() {
+            if (allowBareHandedRock) return this;
+            return new Options(allowDigging, allowTerrainDigging, allowPlacing, allowHypotheses,
+                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, preferStairDx, preferStairDz, true);
         }
 
         static Options surface(int scaffolds, boolean healthy) {
-            return new Options(true, false, scaffolds > 0, false, healthy, true, healthy ? 3 : 2, scaffolds, 0, 0);
+            return new Options(true, false, scaffolds > 0, false, healthy, true, healthy ? 3 : 2, scaffolds, 0, 0, false);
         }
 
         static Options mining(int scaffolds, boolean healthy, boolean safeStaircase) {
-            return new Options(true, true, scaffolds > 0, true, healthy, safeStaircase, healthy ? 3 : 2, scaffolds, 0, 0);
+            return new Options(true, true, scaffolds > 0, true, healthy, safeStaircase, healthy ? 3 : 2, scaffolds, 0, 0, false);
         }
 
         static Options flee(int scaffolds) {
-            return new Options(false, false, false, false, true, true, 3, scaffolds, 0, 0);
+            return new Options(false, false, false, false, true, true, 3, scaffolds, 0, 0, false);
         }
     }
 
@@ -579,13 +586,14 @@ final class Pathfinder {
         BlockState st = p.getObserved(x, y, z);
         if (st == null) {
             if (!opts.allowHypotheses || !opts.allowDigging) return -1.0;
-            // Never hypothesize digging through unobserved rock without a pickaxe (follow observed open staircases instead!)
-            if (!hasSuitableHotbarTool(player, Blocks.STONE.getDefaultState())) return -1.0;
+            // Never hypothesize digging through unobserved rock without a pickaxe unless in emergency bare-handed escape!
+            boolean hasPick = hasSuitableHotbarTool(player, Blocks.STONE.getDefaultState());
+            if (!hasPick && !opts.allowBareHandedRock) return -1.0;
             // Explicit terrain hypothesis: unobserved underground cell assumed diggable rock/soil.
             // Allow digging both downward AND upward back to surface elevation (up to Y=66 or playerY+16)!
             int maxHypY = player != null ? Math.max(player.getBlockY() + 16, 66) : 66;
             if (y > maxHypY) return -1.0;
-            return 14.0 + estimatedStoneDigTicks(player) * 0.4;
+            return hasPick ? (14.0 + estimatedStoneDigTicks(player) * 0.4) : 95.0;
         }
         if (Perception.isPassable(st) && st.getFluidState().isEmpty()) return 0.0;
         if (!opts.allowDigging) return -1.0;
@@ -610,10 +618,11 @@ final class Pathfinder {
         if (st.isIn(BlockTags.LOGS)) return 18.0;
         if (st.isOf(Blocks.OBSIDIAN)) return -1.0; // never casually tunnel through obsidian!
 
-        // Hard rock / sandstone / terracotta / ore: require a suitable pickaxe (never punch tool-required blocks bare-handed!)
+        // Hard rock / sandstone / terracotta / ore: require a suitable pickaxe unless escaping trapped underground bare-handed!
         double hardness = Math.max(0.2, st.getHardness(null, BlockPos.ORIGIN));
         if (st.isToolRequired() && !hasSuitableHotbarTool(player, st)) {
-            return -1.0;
+            if (!opts.allowBareHandedRock || hardness > 3.5) return -1.0;
+            return 110.0 + gravelPenalty;
         }
         double speed = bestHotbarSpeed(player, st);
         double breakTicks = Math.min(90.0, (hardness * 30.0) / Math.max(1.0, speed));

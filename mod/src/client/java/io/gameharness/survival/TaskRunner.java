@@ -487,13 +487,31 @@ final class TaskRunner {
         if (activeTargetBlock == null) {
             // If underground inside a cave/tunnel/pocket, climb/staircase back up to the surface instead of walking into walls!
             if (underground) {
+                if (currentTick < exploreFallbackUntilTick) {
+                    exploreForResources(player, world, currentTick, "seeking cavern exit for wood");
+                    return;
+                }
                 Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
                 int surfaceY = Math.max(feet.getY() + 8, 66);
                 RouteExecutor.Status cst = navigateToward(player, Pathfinder.Goal.climbToY(surfaceY), opts, currentTick);
                 statusText = "climbing to surface for wood";
-                if (cst == RouteExecutor.Status.STUCK) {
-                    // Bare-handed in a stone ravine with no scaffolds: walk along the floor to find a dirt slope or exit!
+                if (cst == RouteExecutor.Status.STUCK && !hasAnyPickaxe(player)) {
+                    // Trapped bare-handed in a stone tunnel/dead-end: allow emergency bare-handed pillar/step escape!
                     route.clear();
+                    replanCooldown = 0;
+                    RouteExecutor.Status esc = navigateToward(player, Pathfinder.Goal.climbToY(surfaceY),
+                        opts.withBareHandedEscape(), currentTick);
+                    if (esc == RouteExecutor.Status.RUNNING) {
+                        statusText = "punching out to surface for wood";
+                        return;
+                    }
+                    cst = esc;
+                }
+                if (cst == RouteExecutor.Status.STUCK) {
+                    // Walk continuously along floor for 50 ticks to find a dirt slope or cave exit (never 1-of-7 tick stall!)
+                    route.clear();
+                    replanCooldown = 0;
+                    exploreFallbackUntilTick = currentTick + 50;
                     exploreForResources(player, world, currentTick, "seeking ravine exit for wood");
                 }
                 return;
@@ -2396,6 +2414,9 @@ final class TaskRunner {
 
         // 3b. Fresh-world Nether portal shore-casting tech tree (bucket + flint_and_steel + water_bucket + cobblestone + lava pool!)
         if ("nether_portal".equals(goal)) {
+            if (player.getBlockY() >= 48 && (logs * 4 + planks + sticks) < 8) {
+                return localTask(TaskKind.GATHER_WOOD, "logs", 4, null);
+            }
             boolean hasAnyBucket = GuiHands.countItem(player, Items.BUCKET) > 0
                 || GuiHands.countItem(player, Items.WATER_BUCKET) > 0
                 || GuiHands.countItem(player, Items.LAVA_BUCKET) > 0;
@@ -2537,11 +2558,17 @@ final class TaskRunner {
         int surfaceTargetY = Math.max(66, player.getBlockY() + 6);
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
         RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.climbToY(surfaceTargetY), opts, currentTick);
+        if (st == RouteExecutor.Status.STUCK && !hasAnyPickaxe(player)) {
+            route.clear();
+            replanCooldown = 0;
+            st = navigateToward(player, Pathfinder.Goal.climbToY(surfaceTargetY), opts.withBareHandedEscape(), currentTick);
+        }
         if (st == RouteExecutor.Status.STUCK) {
             // Try a slightly nearer upward step if a rock lip blocked the full surface climb
             route.clear();
             replanCooldown = 0;
-            navigateToward(player, Pathfinder.Goal.climbToY(player.getBlockY() + 4), opts, currentTick);
+            navigateToward(player, Pathfinder.Goal.climbToY(player.getBlockY() + 4),
+                hasAnyPickaxe(player) ? opts : opts.withBareHandedEscape(), currentTick);
         }
     }
 

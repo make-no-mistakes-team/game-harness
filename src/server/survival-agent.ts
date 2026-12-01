@@ -167,6 +167,7 @@ function startupFailure(line: string) {
   if (line === "Existing explicit Minecraft 1.21.4 EULA consent is required.") return EULA_REQUIRED;
   if (line === "Close the selected Minecraft world before running the agent." ||
       line === "The selected world must be a Minecraft Java 1.21.4 save." ||
+      line === "Could not access the selected Minecraft world." ||
       line === "Could not find the selected Minecraft world.") return line;
   if (line.startsWith("xvfb-run: error:") || line.startsWith("Run this command under xvfb-run"))
     return "The isolated Minecraft display could not start. Check Xvfb and xauth.";

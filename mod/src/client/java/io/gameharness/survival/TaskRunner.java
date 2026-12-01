@@ -103,6 +103,7 @@ final class TaskRunner {
     private int smeltBatchSize;
     private boolean smeltLoaded;
     private boolean smeltCollecting;
+    private boolean smeltCraftingFuelPlanks;
     private Item smeltInputItem;
     private Item smeltOutputItem;
     private BlockPos smeltChoreTarget;
@@ -181,10 +182,12 @@ final class TaskRunner {
         queue.clear();
         active = null;
         activeTargetBlock = null;
+        smeltCraftingFuelPlanks = false;
         placedTablePos = null;
         placedFurnacePos = null;
         smeltLoaded = false;
         smeltCollecting = false;
+        smeltCraftingFuelPlanks = false;
         smeltReadyTick = -1;
         smeltInputItem = null;
         smeltOutputItem = null;
@@ -1358,6 +1361,10 @@ final class TaskRunner {
 
         if (gui.state() == GuiHands.State.DONE) {
             gui.abort();
+            if (smeltCraftingFuelPlanks) {
+                smeltCraftingFuelPlanks = false;
+                return;
+            }
             if (smeltCollecting) {
                 smeltCollecting = false;
                 smeltLoaded = false;
@@ -1387,8 +1394,24 @@ final class TaskRunner {
         if (gui.state() == GuiHands.State.FAILED) {
             String reason = gui.failReason();
             gui.abort();
+            smeltCraftingFuelPlanks = false;
             finishActive("failed", "furnace gui failed: " + reason, currentTick);
             return;
+        }
+
+        // Convert 1 log -> 4 planks before smelting without coal (4x more burn time per log, keeping spare logs for pickaxes!)
+        if (!smeltLoaded && !smeltCollecting && client.currentScreen == null && !gui.isBusy()
+                && inputItem != null && GuiHands.countItem(player, inputItem) > 0
+                && GuiHands.countItem(player, Items.COAL) == 0 && GuiHands.countItem(player, Items.CHARCOAL) == 0
+                && GuiHands.countLogs(player) > 0) {
+            int toSmelt = Math.min(GuiHands.countItem(player, inputItem), Math.max(1, targetOut - haveOut));
+            int planksNeeded = Math.max(1, (toSmelt * 200 + 299) / 300);
+            if (GuiHands.countPlanks(player) < planksNeeded) {
+                smeltCraftingFuelPlanks = true;
+                gui.startCraft(GuiHands.RecipeId.PLANKS, 1);
+                statusText = "crafting planks for furnace fuel";
+                return;
+            }
         }
 
         // Find or place a furnace!
@@ -2580,7 +2603,7 @@ final class TaskRunner {
                 && (!perception.visibleFoodAnimals().isEmpty() || !perception.observedBerries().isEmpty())) {
             return localTask(TaskKind.GATHER_FOOD, "food", 4, null);
         }
-        if (hasFurnace && rawMeat > 0 && (rawMeat >= 2 || hungryOrHurt) && cookedMeat < 6
+        if (hasFurnace && rawMeat > 0 && (hungryOrHurt || (pickTier >= 1 && rawMeat >= 2)) && cookedMeat < 6
                 && GuiHands.countFuelUnits(player) >= 2) {
             return localTask(TaskKind.SMELT, "raw_meat", cookedMeat + Math.min(rawMeat, 6), null);
         }
@@ -3898,6 +3921,7 @@ final class TaskRunner {
         }
         active = null;
         activeTargetBlock = null;
+        smeltCraftingFuelPlanks = false;
         consecutivePlanFailures = 0;
         exploreFallbackUntilTick = 0;
         route.clear();

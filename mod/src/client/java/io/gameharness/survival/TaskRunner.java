@@ -472,6 +472,22 @@ final class TaskRunner {
             return;
         }
 
+        // 3b. Never stay stranded underground without a pickaxe while carrying stone + wood for a replacement!
+        if (active.kind() != TaskKind.CRAFT && active.kind() != TaskKind.SMELT
+                && active.kind() != TaskKind.CLEAR_INVENTORY && active.kind() != TaskKind.BUILD_SHELTER
+                && isUndergroundOrRoofed(player, world)
+                && bestPickaxeTier(player) < 1
+                && canCraftStonePickaxeNow(player)
+                && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", currentTick)) {
+            Task resume = active;
+            if (queue.isEmpty() || !queue.peekFirst().id().equals(resume.id())) {
+                queue.addFirst(resume);
+            }
+            queue.addFirst(new Task("local-repick-" + currentTick, TaskKind.CRAFT, "stone_pickaxe", 1, null, true, "local"));
+            finishActive("partial", "crafting replacement stone pickaxe", currentTick);
+            return;
+        }
+
         // 4. Execute active task!
         switch (active.kind()) {
             case GATHER_WOOD -> tickGatherWood(player, world, currentTick);
@@ -2798,8 +2814,7 @@ final class TaskRunner {
     private boolean isUndergroundWithoutCave(ClientPlayerEntity player, ClientWorld world) {
         if (!isUndergroundOrRoofed(player, world)) return false;
         BlockPos feet = player.getBlockPos();
-        if (caves != null && (caves.mode() == CaveExplorer.Mode.EXPLORING_CAVE
-                || caves.countNearbyUnvisitedFrontiers(perception, feet, 24.0) > 0)) {
+        if (caves != null && caves.countNearbyUnvisitedFrontiers(perception, feet, 24.0) > 0) {
             return false;
         }
         return true;

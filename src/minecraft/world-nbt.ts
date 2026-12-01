@@ -3,22 +3,19 @@ import { open } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 
 export const WORLD_DATA_VERSION = 4189;
-export const MAX_NBT_BYTES = 16 * 1024 * 1024;
+const MAX_NBT_BYTES = 16 * 1024 * 1024;
 
 export interface NbtTag {
   type: number;
   start: number;
-  payload: number;
   end: number;
-  value?: number | string;
+  value?: number;
   fields?: Map<string, NbtTag>;
-  entries?: NbtTag[];
-  elementType?: number;
 }
 
 /** Parse offsets as well as structure so edits can preserve untouched bytes,
  * including Java's modified UTF-8 strings and arrays of 64-bit values. */
-export function parseWorldNbt(bytes: Buffer): NbtTag {
+function parseWorldNbt(bytes: Buffer): NbtTag {
   if (!bytes.length || bytes.length > MAX_NBT_BYTES) throw new Error("Minecraft NBT exceeds the supported size.");
   let cursor = 0;
   let remainingTags = 250_000;
@@ -37,22 +34,20 @@ export function parseWorldNbt(bytes: Buffer): NbtTag {
   }
   function tag(type: number, start: number, depth: number): NbtTag {
     if (depth > 128 || --remainingTags < 0) throw new Error("Minecraft NBT is too complex.");
-    const node: NbtTag = { type, start, payload: cursor, end: cursor };
+    const node: NbtTag = { type, start, end: cursor };
     switch (type) {
-      case 1: node.value = bytes.readInt8(take(1)); break;
-      case 2: node.value = bytes.readInt16BE(take(2)); break;
+      case 1: take(1); break;
+      case 2: take(2); break;
       case 3: node.value = int(); break;
       case 4: case 6: take(8); break;
       case 5: take(4); break;
       case 7: take(int()); break;
-      case 8: node.value = string(); break;
+      case 8: take(bytes.readUInt16BE(take(2))); break;
       case 9: {
         const item = byte(), count = int();
         if (count < 0 || count > remainingTags || (count > 0 && (item < 1 || item > 12)))
           throw new Error("Invalid Minecraft NBT list.");
-        node.elementType = item;
-        node.entries = [];
-        for (let i = 0; i < count; i++) node.entries.push(tag(item, cursor, depth + 1));
+        for (let i = 0; i < count; i++) tag(item, cursor, depth + 1);
         break;
       }
       case 10: {
@@ -85,11 +80,6 @@ export function nbtInt(compound: NbtTag, key: string) {
   const tag = compound.fields?.get(key);
   if (!tag || tag.type !== 3 || typeof tag.value !== "number") throw new Error(`Missing Minecraft NBT integer ${key}.`);
   return tag.value;
-}
-
-export function nbtString(compound: NbtTag, key: string) {
-  const tag = compound.fields?.get(key);
-  return tag?.type === 8 && typeof tag.value === "string" ? tag.value : undefined;
 }
 
 export async function readGzipNbt(file: string) {

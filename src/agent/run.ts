@@ -7,9 +7,8 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { SURVIVAL_AGENT_GOALS as GOALS, type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
 import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
-import { openExistingWorld, publishExistingWorld, stageExistingWorld, type ExistingWorld } from "../minecraft/existing-world.ts";
+import { openExistingWorld, publishExistingWorld, restoreWorldAgent, stageExistingWorld, type ExistingWorld } from "../minecraft/existing-world.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
-import { depositSavedGoal, prepareDeliveryChest, type DeliveryChest } from "../minecraft/world-delivery.ts";
 import { osMonotonicNs } from "./paths.ts";
 import { ModelActorCompatibilityError } from "../minecraft/mod-artifact.ts";
 import { composeMacroStrategist } from "../strategist/strategist.ts";
@@ -106,8 +105,8 @@ Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strat
 
 GOAL: ${GOALS.join(" | ")}
 --continue-from copies an eligible closed Survival world or saved portal checkpoint.
---world runs on an existing Java 1.21.4 save and publishes the verified result with a backup.
-        Close the world before launching the agent. Item goals are delivered to a chest near world spawn.
+--world opens an existing Java 1.21.4 save. A clean shutdown saves changes there with a backup.
+        Close the world in Minecraft before launching the agent.
 --recover-crash-autosave explicitly copies an ordinary autosave after a host reboot.
 --recover-orphan-autosave requires SURVIVAL_AGENT_ORPHAN_SCOPE and confirmed source closure.
 --replay-incident uses the diagnostic lane; it is not fresh gameplay.
@@ -922,8 +921,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     let goalClaim: { life: number; tick: number; wall_ms: number | null; deaths: number } | null = null;
     const statsDirectory = path.join(dir, "server/world/stats");
     let beforeStats: Awaited<ReturnType<typeof readSavedPlayerStats>> = null;
-    let importedActorFile: string | undefined;
-    let deliveryChest: DeliveryChest | undefined;
+    let importedPlayer: string | undefined;
     let measuredBytes: number | null = null;
     let meter: Promise<void> | undefined;
     let stopChannel: Awaited<ReturnType<typeof openOperatorStop>> | undefined;
@@ -1093,11 +1091,6 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         await serverErr.close();
       }
       await record("server_ready");
-      if (existing && goal !== "nether_portal") {
-        stage = "delivery_chest";
-        deliveryChest = await prepareDeliveryChest(server.child, existing.spawn, startup);
-        await record("delivery_chest_ready", { ...deliveryChest, dimension: "minecraft:overworld" });
-      }
 
       stage = "recorder_startup";
       const ffmpegErr = await open(path.join(dir, "ffmpeg.log"), "wx", 0o600);
@@ -1143,7 +1136,9 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         } : existing ? async (profileName) => {
           if (!/^[A-Za-z0-9_]{1,16}$/.test(profileName))
             throw new Stop("failed", "Could not establish the imported world's verified player identity.");
-          importedActorFile = `${offlineUuid(profileName)}.json`;
+          importedPlayer = offlineUuid(profileName);
+          await restoreWorldAgent(destination, importedPlayer, startup);
+          beforeStats = await readSavedPlayerStats(statsDirectory);
         } : recovery ? async (profileName) => {
           if (profileName !== recovery.profileName || beforeStats?.file !== `${offlineUuid(profileName)}.json`)
             throw new Stop("failed", "The verified official profile does not own the copied autosave player.");
@@ -1244,8 +1239,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       else if (error instanceof ModelActorCompatibilityError) result = new Stop("failed", error.message);
       else if (startupDeadline.aborted && stage !== "playing") {
         result = new Stop("startup_limit", "Minecraft did not start before the startup limit.");
-      } else if ((orphan && stage === "world_copy" || existing && ["world_copy", "delivery_chest"].includes(stage)) &&
-          error instanceof Error) {
+      } else if ((orphan || existing) && stage === "world_copy" && error instanceof Error) {
         result = new Stop("failed", error.message);
       } else {
         const auth = nativeLaunchFailure(error);
@@ -1361,7 +1355,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       let verification: Awaited<ReturnType<typeof verifySurvival>> | null = null;
       if (result.status === "won" && !serverSaved) {
         result = new Stop("server_exit", "The vanilla server did not stop cleanly after the goal.");
-      } else if (result.status === "won" && existing && (!importedActorFile || finalStats?.file !== importedActorFile)) {
+      } else if (result.status === "won" && existing && (!importedPlayer || finalStats?.file !== `${importedPlayer}.json`)) {
         result = new Stop("unverified", "The imported world's saved statistics do not belong to the verified agent.");
       } else if (result.status === "won") {
         verification = await verifySurvival(statsDirectory, goal, claimProgress, diagnostic === "pool", beforeStats);
@@ -1371,24 +1365,22 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           result = new Stop("recorder_exit", "The verified goal has no completed screen recording.");
       }
       let publishedWorld: Awaited<ReturnType<typeof publishExistingWorld>> | undefined;
-      let delivery: Awaited<ReturnType<typeof depositSavedGoal>> | undefined;
-      if (existing && result.status === "won") {
-        stage = "world_publication";
-        publishing = new AbortController();
-        try {
-          if (receivedSignal) publishing.abort(new Stop("interrupted", `Received ${receivedSignal}.`));
-          publishing.signal.throwIfAborted();
-          if (deliveryChest)
-            delivery = await depositSavedGoal(destination, importedActorFile!, `minecraft:${goal}`, deliveryChest);
-          publishedWorld = await publishExistingWorld(existing, destination, copy, publishing.signal);
-          result = new Stop("won", delivery ?
-            `World saved. Delivery chest at ${delivery.x}, ${delivery.y}, ${delivery.z} in the Overworld.` :
-            "World saved with the verified Survival progress.");
-          await record("world_published", { delivery }).catch(() => {});
-        } catch (error) {
-          result = error instanceof Stop ? error : new Stop("failed", error instanceof Error ?
-            error.message : "Could not publish the imported world.");
-        } finally { publishing = undefined; }
+      let saveError: string | undefined;
+      // Persist a played world after clean shutdown regardless of its goal outcome.
+      if (existing && importedPlayer && lastProgress) {
+        if (serverSaved && drained) {
+          stage = "world_publication";
+          publishing = new AbortController();
+          try {
+            publishedWorld = await publishExistingWorld(existing, destination, importedPlayer, copy, publishing.signal);
+            await record("world_published").catch(() => {});
+          } catch (error) {
+            saveError = error instanceof Error ? error.message : "Could not publish the imported world.";
+          } finally { publishing = undefined; }
+        } else {
+          saveError = "Could not confirm a clean shutdown and save of the selected world.";
+        }
+        if (saveError && result.status === "won") result = new Stop("failed", saveError);
       }
       const strategy = expeditionAdvisor?.outcome() ?? DETERMINISTIC_STRATEGY;
       const pauseEvidence = await finalPauseEvidence(dir, {
@@ -1412,7 +1404,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         },
         verification: verification && { ...verification, scope: claimScope },
         resourcePickups: resourcePickupDeltas(beforeStats, finalStats),
-        ...(existing ? { existingWorld: { published: publishedWorld ?? null, delivery: delivery ?? null } } : {}),
+        ...(existing ? { existingWorld: { published: publishedWorld ?? null, ...(saveError ? { error: saveError } : {}) } } : {}),
         exits: { server: server?.exit ?? null, client: client?.exit ?? null, recorder: recorder?.exit ?? null },
         clientDiagnostics: [...(diagnostics ?? [])],
       };

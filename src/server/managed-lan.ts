@@ -8,6 +8,7 @@ import { admitRun, diskBytes } from "../agent/storage.ts";
 import { createWriterLease } from "../agent/writer-lease.ts";
 import { privateJson } from "../minecraft/client.ts";
 import { canonicalPlayerId, publishLanWorld, stageLanWorld, type ExistingWorld } from "../minecraft/existing-world.ts";
+import { javaProxyArguments } from "../minecraft/java-network.ts";
 
 // The server receives a vanilla stop request even if the desktop process dies.
 const watchParent = `
@@ -39,8 +40,41 @@ while server.poll() is None:
 sys.exit(server.wait())
 `;
 
+/** Use the authenticated UUID and actual play connection, including joins between polls. */
+export class LanHostPresence {
+  private authenticatedName?: string;
+  private connectedName?: string;
+  private departure = new AbortController();
+
+  constructor(private readonly hostId: string) {}
+
+  get nextDeparture() { return this.departure.signal; }
+
+  observe(line: string) {
+    const authenticated = /^\[\d{2}:\d{2}:\d{2}\] \[User Authenticator #\d+\/INFO\]: UUID of player (\w{1,16}) is ([0-9a-f-]+)$/i.exec(line);
+    if (authenticated) {
+      const name = authenticated[1]!;
+      if (canonicalPlayerId(authenticated[2]!) === this.hostId) this.authenticatedName = name;
+      else if (name === this.authenticatedName) this.authenticatedName = undefined;
+      return;
+    }
+    const message = /^\[\d{2}:\d{2}:\d{2}\] \[Server thread\/INFO\]: (.*)$/.exec(line)?.[1];
+    if (!message) return;
+    const joined = /^(\w{1,16})\[.*\] logged in with entity id -?\d+ at \(/.exec(message)?.[1];
+    if (joined && joined === this.authenticatedName) this.connectedName = joined;
+    const left = /^(\w{1,16}) lost connection: /.exec(message)?.[1];
+    if (left && left === this.connectedName) {
+      this.connectedName = undefined;
+      const previous = this.departure;
+      this.departure = new AbortController();
+      previous.abort();
+    }
+  }
+}
+
 export async function startManagedLan(root: string, source: ExistingWorld, agent: { id: string; name: string },
     java: string, signal: AbortSignal) {
+  const proxyArguments = javaProxyArguments(process.env);
   const runs = path.join(root, "local/survival-agent/runs");
   await mkdir(runs, { recursive: true, mode: 0o700 });
   const directory = await mkdtemp(path.join(runs, `${new Date().toISOString().replaceAll(":", "-")}-lan-world-`));
@@ -49,21 +83,29 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
   let lease: Awaited<ReturnType<typeof createWriterLease>> | undefined;
   let release: (() => void) | undefined;
   let server: ReturnType<typeof own> | undefined;
+  let draining: ReturnType<typeof drainVanillaServer> | undefined;
   let completed: Promise<boolean> | undefined;
   let hostId: string | undefined;
   let hostQuery: ReturnType<typeof Promise.withResolvers<boolean | null>> | undefined;
   let ready = false;
-  let failure = false;
+  const shutdown = new AbortController();
   const reserve = source.bytes + 1_000_000_000;
   const env = { PATH: "/usr/bin:/bin", HOME: serverDir, LANG: "C.UTF-8" };
   const copy = (from: string, to: string, activeSignal: AbortSignal, fd?: number) =>
     copyWorldTree(from, to, activeSignal, env, fd, lease?.fd);
 
+  function stop(message: string) {
+    const pending = draining ??= drainVanillaServer(server);
+    shutdown.abort(new Error(message));
+    hostQuery?.resolve(null);
+    return pending;
+  }
+
   function close(save: boolean) {
     return completed ??= (async () => {
       try {
         if (!server && !release) await rm(directory, { recursive: true, force: true });
-        const evidence = await drainVanillaServer(server);
+        const evidence = await stop("The shared world is closing.");
         if (!save || !server || !ready || !hostId || !lease || serverSaveEvidence(server, evidence) !== true) return false;
         await publishLanWorld(source, world, hostId, copy, AbortSignal.timeout(120_000), lease.fd);
         return true;
@@ -83,6 +125,7 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
     await mkdir(serverDir, { mode: 0o700 });
     const players = await stageLanWorld(source, world, agent.id, copy, signal);
     hostId = players.hostId;
+    const presence = new LanHostPresence(hostId);
     await privateJson(path.join(directory, "recovery.json"), { source: source.location, hostId, agentId: agent.id });
     const properties = serverProperties(port).replace("online-mode=false", "online-mode=true")
       .replace("difficulty=normal", `difficulty=${players.difficulty}`).replace("hardcore=false", `hardcore=${players.hardcore}`)
@@ -99,6 +142,7 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
       signal.throwIfAborted();
       const runtime = path.join(root, "local/runtime/minecraft/server-1.21.4.jar");
       server = own(spawn("/usr/bin/python3", ["-I", "-S", "-c", watchParent, java,
+        ...proxyArguments,
         "-Xms512M", "-Xmx2048M", "-XX:-CreateCoredumpOnCrash", `-Duser.home=${serverDir}`, "-jar", runtime, "nogui"], {
         cwd: serverDir, env, detached: true, stdio: ["pipe", "pipe", log.fd, lease.fd, source.sessionFd],
       }));
@@ -108,6 +152,7 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
       const lines = (pending + chunk.toString("utf8")).split("\n");
       pending = (lines.pop() ?? "").slice(-8192);
       for (const line of lines) {
+        presence.observe(line.trimEnd());
         if (/\[Server thread\/INFO\]: Done \([^)]+\)! For help, type "help"/.test(line)) ready = true;
         const listed = /\[Server thread\/INFO\]: There are (\d+) of a max of \d+ players online(?::\s*(.*))?$/.exec(line.trimEnd());
         if (!listed || !hostQuery) continue;
@@ -118,23 +163,34 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
       }
     });
     const running = server;
-    void running.closed.then(() => hostQuery?.resolve(null));
+    void running.closed.then(() => {
+      shutdown.abort(new Error("The shared Minecraft server stopped."));
+      hostQuery?.resolve(null);
+    });
     while (!ready) {
       if (running.exit) throw new Error("The shared server exited during startup.");
       await delay(100, undefined, { signal });
     }
     // Apply the same physical storage protection as the ordinary owned server.
     const meter = (async () => {
-      while (!running.exit && !completed) {
-        if (await diskBytes(directory) >= reserve - 128_000_000) { failure = true; return; }
-        await delay(1000);
+      try {
+        while (!shutdown.signal.aborted) {
+          if (await diskBytes(directory, shutdown.signal) >= reserve - 128_000_000) {
+            await stop("The shared world reached its storage limit.");
+            return;
+          }
+          await delay(1000, undefined, { signal: shutdown.signal });
+        }
+      } catch {
+        if (!shutdown.signal.aborted) await stop("Could not verify shared world storage. The server stopped.").catch(() => {});
       }
-    })().catch(() => { failure = true; });
+    })();
     return {
       port,
-      alive: () => !running.exit && !failure,
+      shutdown: shutdown.signal,
+      get hostDeparture() { return presence.nextDeparture; },
       async hostPresent() {
-        if (running.exit) return null;
+        if (shutdown.signal.aborted) return null;
         if (hostQuery) return hostQuery.promise;
         const query = hostQuery = Promise.withResolvers<boolean | null>();
         // Keep an expired query in place until its reply is consumed, so an old
@@ -144,10 +200,9 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
         try { return await query.promise; }
         finally { clearTimeout(timer); }
       },
-      async close(save: boolean) {
-        const result = await close(save);
-        await meter;
-        return result;
+      async close() {
+        try { return await close(true); }
+        finally { await meter; }
       },
     };
   } catch (error) {

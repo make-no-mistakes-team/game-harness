@@ -55,6 +55,8 @@ type LaunchTools = { wrapper: string; xvfb: string; ffmpeg: string; java: string
 type Segment = {
   port?: number; profile?: string; seconds?: number; requests?: number;
   until?: AbortSignal;
+  shutdown?: AbortSignal;
+  hostDeparture?: AbortSignal;
   watch?: () => Promise<boolean>;
 };
 type SegmentResult = { status: string; outcome?: Record<string, unknown>; played: boolean; hostLeft: boolean };
@@ -418,7 +420,6 @@ export class SurvivalAgent {
     const settings = path.join(this.dataDir, "lan-world-prefs", `${createHash("sha256").update(host.folder).digest("hex")}.json`);
     let selected: ExistingWorld | undefined;
     let managed: ManagedLan | undefined;
-    let changed = false;
     let status = "The agent stopped.";
     let requests = attempt.strategy === "model" ? DEFAULT_MACRO_REQUESTS : undefined;
     const deadline = attempt.began + LIMIT_SECONDS[attempt.goal] * 1000;
@@ -434,7 +435,7 @@ export class SurvivalAgent {
     }
     const canResume = (result: SegmentResult) => {
       const terminal = result.outcome?.status;
-      return result.played && result.outcome?.drained === true &&
+      return result.outcome?.drained === true &&
         (result.hostLeft && terminal === "interrupted" || terminal === "client_exit" || terminal === "heartbeat_lost") &&
         (result.outcome.progress as { won?: boolean } | undefined)?.won !== true;
     };
@@ -454,7 +455,7 @@ export class SurvivalAgent {
         return observedHost !== "open";
       } });
       status = first.status;
-      if (signal.aborted || !canResume(first)) return status;
+      if (signal.aborted || !first.played || !canResume(first)) return status;
       observedHost = await host.observe();
       if (observedHost === "open") return `${status} The LAN host is still running.`;
       if (!spend(first.outcome)) return "The prior run's model usage could not be confirmed. The shared run ended.";
@@ -483,47 +484,41 @@ export class SurvivalAgent {
       await prepareAgentServerArtifact(this.root, signal);
       managed = await startManagedLan(this.root, selected, { id: profile.id, name: profile.name }, tools.java, signal);
       const shared = managed;
+      const managedSignal = AbortSignal.any([signal, shared.shutdown]);
+      let hostDeparture = shared.hostDeparture;
       attempt.view.worldPort = shared.port;
       delete attempt.view.lanNotice;
 
-      while (!signal.aborted && seconds() && requests !== 0 && shared.alive()) {
+      while (!managedSignal.aborted && seconds() && requests !== 0) {
+        if (hostDeparture.aborted) {
+          const next = await this.hostChoice(attempt, policy, settings, managedSignal);
+          policy = next.policy;
+          if (!next.proceed) { status = "The agent stopped after the host left."; break; }
+          hostDeparture = shared.hostDeparture;
+        }
+        const available = seconds();
+        if (managedSignal.aborted || !available) { status = "The shared run ended before reconnecting."; break; }
         attempt.view.run = null;
         attempt.view.won = null;
         attempt.view.phase = "starting";
         attempt.view.status = "Reconnecting the agent to the shared world.";
-        let seenHost = await shared.hostPresent() === true;
-        changed ||= seenHost;
-        const available = seconds();
-        if (signal.aborted || !available) { status = "The shared run ended before reconnecting."; break; }
-        nextCheck = 0;
         const segment = await this.run(attempt, tools, authority, {
           port: shared.port, profile: profile.id, seconds: available, requests, until: originalBudget,
-          watch: async () => {
-            if (!shared.alive()) return true;
-            if (performance.now() < nextCheck) return false;
-            nextCheck = performance.now() + 750;
-            const present = await shared.hostPresent();
-            if (present === true) { seenHost = true; changed = true; }
-            return seenHost && present === false;
-          },
+          shutdown: shared.shutdown, hostDeparture,
         });
-        changed ||= segment.played;
         status = segment.status;
-        if (signal.aborted || !segment.hostLeft || !shared.alive() || !canResume(segment)) break;
+        if (managedSignal.aborted || !hostDeparture.aborted || !canResume(segment)) break;
         if (!spend(segment.outcome)) { status = "The prior run's model usage could not be confirmed."; break; }
         if (requests === 0 || !seconds()) { status = "The shared run reached its original budget."; break; }
-        const next = await this.hostChoice(attempt, policy, settings, signal);
-        policy = next.policy;
-        if (!next.proceed) { status = "The agent stopped after the host left."; break; }
       }
 
-      while (shared.alive() && !attempt.worldStop.signal.aborted) {
+      const hosting = AbortSignal.any([attempt.worldStop.signal, shared.shutdown]);
+      while (!hosting.aborted) {
         const present = await shared.hostPresent();
-        if (present === false) break;
-        changed ||= present === true;
+        if (present === false || hosting.aborted) break;
         attempt.view.phase = "hosting";
         attempt.view.status = "The agent stopped. The shared world remains open.";
-        await delay(500, undefined, { signal: attempt.worldStop.signal }).catch(() => {});
+        await delay(500, undefined, { signal: hosting }).catch(() => {});
       }
     } catch (error) {
       status = error instanceof AgentLaunchFault ? error.message : signal.aborted ? "The shared run stopped." :
@@ -531,11 +526,11 @@ export class SurvivalAgent {
     } finally {
       try {
         if (managed) {
+          if (managed.shutdown.aborted && managed.shutdown.reason instanceof Error) status = managed.shutdown.reason.message;
           attempt.view.phase = "stopping";
           attempt.view.status = "Saving and closing the shared world.";
-          const saved = await managed.close(changed).catch(() => false);
-          if (saved) status = `${status} Changes saved to the original world.`;
-          else if (changed) status = "Could not confirm the shared save. The working copy is retained.";
+          const saved = await managed.close().catch(() => false);
+          status += saved ? " Changes saved to the original world." : " Could not confirm the shared save. The working copy is retained.";
           delete attempt.view.worldPort;
         }
       } finally {
@@ -596,6 +591,8 @@ export class SurvivalAgent {
     let played = false;
     let hostLeft = false;
     let xvfb: ReturnType<typeof readProcess>;
+    const wake = AbortSignal.any([attempt.stop.signal, segment.until, segment.shutdown, segment.hostDeparture]
+      .filter((signal): signal is AbortSignal => signal !== undefined));
     while (!exit) {
       if (!attempt.display && wrapper !== undefined && child.exitCode === null && child.signalCode === null) {
         for (const pid of children(wrapper)) {
@@ -613,12 +610,13 @@ export class SurvivalAgent {
         agentVitals(attempt.view, await readJson(path.join(this.runs, attempt.view.run, "progress.json")));
         played ||= attempt.view.phase === "playing";
       }
-      if (played && !hostLeft && !attempt.stop.signal.aborted && !segment.until?.aborted && segment.watch && await segment.watch().catch(() => false)) {
+      if (!hostLeft && !attempt.stop.signal.aborted && !segment.until?.aborted && !segment.shutdown?.aborted &&
+          (segment.hostDeparture?.aborted || played && segment.watch && await segment.watch().catch(() => false))) {
         hostLeft = true;
         attempt.view.phase = "handoff";
         attempt.view.status = "Disconnecting the agent while checking the shared world.";
       }
-      if ((attempt.stop.signal.aborted || segment.until?.aborted || hostLeft) && !stopPublished && attempt.display?.live()) {
+      if ((wake.aborted || hostLeft) && !stopPublished && attempt.display?.live()) {
         // The private display binds the manager to its own run, even if the
         // run directory has not appeared in the wrapper's output.
         const run = await requestOperatorStop(path.dirname(this.runs), attempt.display).catch(() => null);
@@ -627,7 +625,7 @@ export class SurvivalAgent {
           stopPublished = true;
         }
       }
-      await delay(200);
+      await delay(200, undefined, { signal: wake.aborted ? undefined : wake }).catch(() => {});
     }
     attempt.display = null;
     await attempt.video.close();

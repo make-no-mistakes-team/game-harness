@@ -815,6 +815,15 @@ final class TaskRunner {
             case DIAMOND -> 3; // iron+
         };
         if (bestPickaxeTier(player) < reqTier) {
+            if (reqTier <= 2 && canCraftStonePickaxeNow(player)) {
+                Task resume = active;
+                if (resume != null && (queue.isEmpty() || !queue.peekFirst().id().equals(resume.id()))) {
+                    queue.addFirst(resume);
+                }
+                queue.addFirst(new Task("local-repick-" + currentTick, TaskKind.CRAFT, "stone_pickaxe", 1, null, true, "local"));
+                finishActive("partial", "crafting replacement stone pickaxe", currentTick);
+                return;
+            }
             finishActive("failed", "need higher tier pickaxe for " + active.target(), currentTick);
             return;
         }
@@ -2471,8 +2480,9 @@ final class TaskRunner {
             if (stone < 8) return localTask(TaskKind.MINE_STONE, "stone", 12, null);
             return localTask(TaskKind.CRAFT, "furnace", 1, null);
         }
+        boolean canMakeTableNow = hasTable || (logs * 4 + planks >= 4);
         if (GuiHands.countItem(player, Items.STONE_SWORD) == 0 && GuiHands.countItem(player, Items.IRON_SWORD) == 0
-                && stone >= 2 && (logs * 4 + planks + sticks >= 2)) {
+                && stone >= 2 && (sticks >= 1 || logs * 4 + planks >= (hasTable ? 2 : 6)) && canMakeTableNow) {
             return localTask(TaskKind.CRAFT, "stone_sword", 1, null);
         }
         if (torches < 4 && coal >= 2 && (logs * 4 + planks + sticks >= 2)) {
@@ -2481,7 +2491,7 @@ final class TaskRunner {
         // Anticipate shovel / axe when digging significant dirt/gravel or gathering bulk wood!
         boolean needFlintSoon = "nether_portal".equals(goal)
             && GuiHands.countItem(player, Items.FLINT_AND_STEEL) == 0 && GuiHands.countItem(player, Items.FLINT) == 0;
-        if (!hasShovel(player) && stone >= 2 && (logs * 4 + planks + sticks >= 2)
+        if (!hasShovel(player) && stone >= 1 && (sticks >= 2 || logs * 4 + planks >= (hasTable ? 2 : 6)) && canMakeTableNow
                 && (soilBlocksBroken >= 6 || (needFlintSoon && (!perception.observedGravel().isEmpty() || GuiHands.countItem(player, Items.GRAVEL) > 0)))) {
             return localTask(TaskKind.CRAFT, "stone_shovel", 1, null);
         }

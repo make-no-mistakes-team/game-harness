@@ -176,19 +176,37 @@ final class RouteExecutor {
                     if (step.kind() == Pathfinder.MoveKind.PILLAR) {
                         // Center tightly (<0.15) over block so hitbox (0.30) never clips adjacent ceiling corners!
                         Vec3d center = Vec3d.ofBottomCenter(step.from());
-                        if (Math.hypot(player.getX() - center.x, player.getZ() - center.z) > 0.15) {
+                        double centerDist = Math.hypot(player.getX() - center.x, player.getZ() - center.z);
+                        if (centerDist > 0.15) {
                             motor.moveToward(center, false, false, true, false);
+                        } else if (!motor.hasJumpHeadroom(player)) {
+                            // Never hang silently when Motor.applyKeys suppresses a blocked jump:
+                            // clear an unexpected solid block overhead or tighten centering away from a corner overhang!
+                            BlockPos overhead = placePos.up(2);
+                            BlockState overSt = world.getBlockState(overhead);
+                            if (!Perception.isPassable(overSt) && overSt.getFluidState().isEmpty()
+                                    && !Perception.isUnbreakable(overSt) && !Perception.isHazardBlock(overSt)
+                                    && !perception.isNearKnownLava(overhead.getX(), overhead.getY(), overhead.getZ())) {
+                                motor.mineBlock(overhead, true, false);
+                            } else if (centerDist > 0.06) {
+                                motor.moveToward(center, false, false, true, false);
+                            } else {
+                                clear();
+                                return Status.STUCK;
+                            }
                         } else {
-                            // Select scaffold and lock crosshair cleanly onto placePos.down() TOP face BEFORE jumping
-                            // so placement succeeds on the very first jump apex (y >= placePos.y + 1.00)!
+                            // Select scaffold and look straight down (89 deg) onto placePos.down() TOP face.
+                            // Using 89 deg avoids sneak-eye-height pitch shortfalls (<84 deg) and gimbal yaw flips!
                             player.getInventory().selectedSlot = scaffoldSlot;
                             Vec3d downPoint = new Vec3d(placePos.getX() + 0.5, placePos.getY() - 0.01, placePos.getZ() + 0.5);
-                            motor.lookAtPoint(downPoint, Motor.LookMode.FINE);
-                            boolean aimedAtFloor = player.getPitch() >= 84.0f
-                                && client.crosshairTarget instanceof net.minecraft.util.hit.BlockHitResult bhr
-                                && bhr.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK
-                                && bhr.getBlockPos().equals(placePos.down())
-                                && bhr.getSide() == net.minecraft.util.math.Direction.UP;
+                            motor.lookAtAngles(player.getYaw(), 89.0f, Motor.LookMode.FINE);
+                            boolean aimedAtFloor = isPillarFloorAimed(
+                                player.getPitch(),
+                                client.crosshairTarget instanceof net.minecraft.util.hit.BlockHitResult bhr
+                                    && bhr.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK
+                                    && bhr.getBlockPos().equals(placePos.down())
+                                    && bhr.getSide() == net.minecraft.util.math.Direction.UP
+                            );
                             if (aimedAtFloor) {
                                 if (player.isOnGround()) {
                                     motor.requestJump();
@@ -196,6 +214,8 @@ final class RouteExecutor {
                                 if (player.getY() >= placePos.getY() + 1.01) {
                                     motor.placeBlockAgainst(placePos.down(), net.minecraft.util.math.Direction.UP, downPoint, scaffoldSlot);
                                 }
+                            } else if (ticksOnStep > 16 && centerDist > 0.06) {
+                                motor.moveToward(center, false, false, true, false);
                             }
                         }
                     } else {
@@ -280,6 +300,11 @@ final class RouteExecutor {
                 return;
             }
         }
+    }
+
+    /** Pure helper: once crosshair raycast confirms UP face of floor below feet, accept any downward pitch >= 70 deg. */
+    static boolean isPillarFloorAimed(float pitchDeg, boolean crosshairHitsFloorUp) {
+        return crosshairHitsFloorUp && pitchDeg >= 70.0f;
     }
 
     static Vec3d bridgeEdgeTarget(BlockPos from, BlockPos to) {

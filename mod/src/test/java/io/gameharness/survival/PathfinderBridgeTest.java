@@ -44,4 +44,13 @@ class PathfinderBridgeTest {
         assertTrue(firstAbyssBridge >= 80.0, "Deep abyss bridge should be heavily penalized over walking around rim");
         assertTrue(chainedAbyssBridge > firstAbyssBridge, "Chained deep sky-bridges should escalate in cost");
     }
+
+    @Test
+    void pillarFloorAimAcceptsCrouchedDownwardPitchWhenFloorUpFaceIsConfirmed() {
+        // Crouched eye height (1.27m) at 0.145m off-center produces ~83.48 deg pitch — must still jump & pillar!
+        assertTrue(RouteExecutor.isPillarFloorAimed(83.48f, true));
+        assertTrue(RouteExecutor.isPillarFloorAimed(89.0f, true));
+        assertFalse(RouteExecutor.isPillarFloorAimed(89.0f, false));
+        assertFalse(RouteExecutor.isPillarFloorAimed(45.0f, true));
+    }
 }

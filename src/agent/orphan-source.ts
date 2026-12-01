@@ -1,10 +1,10 @@
-import { spawn } from "node:child_process";
 import {
   constants, fstatSync, lstatSync, openSync, closeSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync,
   type BigIntStats,
 } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { holdsSessionLock, takeSessionLock } from "../minecraft/session-lock.ts";
 
 export const orphanScopeName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,150}\.scope$/;
 const transientScopeName = /^run-(?:u\d+|r[0-9a-f]+)\.scope$/;
@@ -20,21 +20,6 @@ const stopMessage = "9d1aaa27d60140bd96365438aad20286";
 const resourcesMessage = "ae8f7b866b0347b9af31fe1c80b127c0";
 const startWindowMs = 120_000;
 const maxTreeEntries = 100_000;
-const takeOFDLock = `
-import ctypes
-import fcntl
-import os
-
-if ctypes.sizeof(ctypes.c_void_p) != 8:
-    raise OSError("unsupported Linux fcntl ABI")
-
-class Flock(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_short), ("whence", ctypes.c_short),
-                ("start", ctypes.c_int64), ("length", ctypes.c_int64), ("pid", ctypes.c_int)]
-
-fcntl.fcntl(3, fcntl.F_OFD_SETLK, bytes(Flock(fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)))
-`;
-
 type SourceInput = {
   runs: string; historicRuns: string; live: string; run: string; sourceGoal: string; ordinaryRunBasename: RegExp;
   scope?: string; bootMs: number; signal: AbortSignal;
@@ -96,15 +81,6 @@ function procStart(stat: string) {
 
 function activeProc(pid: number | string) {
   return optional(() => procStart(readFileSync(`/proc/${pid}/stat`, "utf8")));
-}
-
-function holdsSessionLock(fd: number, file: BigIntStats) {
-  const record = /^lock:[ \t]+\d+:[ \t]+OFDLCK[ \t]+ADVISORY[ \t]+WRITE[ \t]+-1[ \t]+([0-9a-f]+):([0-9a-f]+):(\d+)[ \t]+0[ \t]+EOF$/m
-    .exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"));
-  if (!record) return false;
-  const major = ((file.dev >> 8n) & 0xfffn) | ((file.dev >> 32n) & ~0xfffn);
-  const minor = (file.dev & 0xffn) | ((file.dev >> 12n) & 0xffffff00n);
-  return BigInt(`0x${record[1]}`) === major && BigInt(`0x${record[2]}`) === minor && BigInt(record[3]!) === file.ino;
 }
 
 type ScopeProof = {
@@ -429,16 +405,8 @@ export async function openOrphanSource(input: SourceInput,
           !holdsSessionLock(lockHandle.fd, lockEntry))
         throw new Error("the pinned primary world or kernel session lock changed");
     };
-    // OFD locks and Java FileChannel.tryLock use the same kernel conflict
-    // domain. The inherited descriptor shares our open file description.
-    const exit = await new Promise<number | null>((resolve, reject) => {
-      const child = spawn("/usr/bin/python3", ["-I", "-S", "-c", takeOFDLock], {
-        stdio: ["ignore", "ignore", "ignore", lockHandle.fd], signal, env: { PATH: "/usr/bin:/bin" },
-      });
-      child.once("error", reject);
-      child.once("close", resolve);
-    });
-    if (exit !== 0) throw new Error("the vanilla session lock is held by another writer or cannot be proved");
+    if (!await takeSessionLock(lockHandle.fd, signal))
+      throw new Error("the vanilla session lock is held by another writer or cannot be proved");
     assertPaths();
     const snapshot = getSnapshot(signal);
     return {

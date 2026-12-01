@@ -1105,7 +1105,7 @@ final class SurvivalReflexes {
         }
 
         // Ready to safely unseal and exit!
-        unsealDir = pickSafeUnsealDir(world, feet);
+        unsealDir = pickSafeUnsealDir(player, world, feet);
         shelterState = ShelterState.UNSEALING;
         shelterUnsealTicks = 0;
         burrowPillarBase = null;
@@ -1221,19 +1221,31 @@ final class SurvivalReflexes {
         return true;
     }
 
-    private Direction pickSafeUnsealDir(ClientWorld world, BlockPos feet) {
-        // Prefer breaking out on a side that isn't a thick cliff wall (softer / thinner wall)
+    private Direction pickSafeUnsealDir(ClientPlayerEntity player, ClientWorld world, BlockPos feet) {
+        // Prefer breaking out AWAY from recently observed threats and through softer/thinner walls!
+        List<CombatPlanner.ThreatInfo> threats = perception.activeThreats(player);
         Direction best = Direction.SOUTH;
-        float bestHardness = Float.POSITIVE_INFINITY;
+        float bestScore = Float.POSITIVE_INFINITY;
         for (Direction d : CARDINALS) {
             BlockState s0 = world.getBlockState(feet.offset(d));
             BlockState s1 = world.getBlockState(feet.up().offset(d));
             if (Perception.isUnbreakable(s0) || Perception.isUnbreakable(s1)) continue;
-            float h = s0.getHardness(world, feet.offset(d)) + s1.getHardness(world, feet.up().offset(d));
-            if (s0.isToolRequired()) h += 20.0f;
-            if (s1.isToolRequired()) h += 20.0f;
-            if (h < bestHardness) {
-                bestHardness = h;
+            float score = s0.getHardness(world, feet.offset(d)) + s1.getHardness(world, feet.up().offset(d));
+            if (s0.isToolRequired()) score += 20.0f;
+            if (s1.isToolRequired()) score += 20.0f;
+            for (CombatPlanner.ThreatInfo t : threats) {
+                double dx = t.x() - player.getX();
+                double dz = t.z() - player.getZ();
+                double len = Math.hypot(dx, dz);
+                if (len > 0.2 && len < 14.0) {
+                    double dot = (dx * d.getOffsetX() + dz * d.getOffsetZ()) / len;
+                    if (dot > 0.2) {
+                        score += (float) (dot * 60.0);
+                    }
+                }
+            }
+            if (score < bestScore) {
+                bestScore = score;
                 best = d;
             }
         }

@@ -153,6 +153,8 @@ final class TaskRunner {
     private int climbLastProgressTick;
     private int lastTick;
     private int portalRetryAfterTick;
+    private final Map<String, Integer> localTaskFailureCooldownUntil = new HashMap<>();
+    private static final int LOCAL_TASK_FAILURE_COOLDOWN_TICKS = 200;
     private static final int PORTAL_RETRY_COOLDOWN_TICKS = 1200;
     private static final int MIN_PORTAL_LAVA_SOURCES = 10;
     private static final int MAX_CLIMB_EXTENSION_TICKS = 7200;
@@ -210,6 +212,7 @@ final class TaskRunner {
         climbBestY = Integer.MIN_VALUE;
         climbLastProgressTick = 0;
         exploredSurfaceSectors.clear();
+        localTaskFailureCooldownUntil.clear();
         lastExploredSectorKey = Long.MIN_VALUE;
         ticksInExploredSector = 0;
         exploreProgressAnchor = null;
@@ -1552,15 +1555,26 @@ final class TaskRunner {
     }
 
     /**
+     * Exact wood + crafting-table feasibility check for crafting recipes:
+     * each 4-stick batch needs 2 planks, a missing 3x3 crafting table needs 4 planks,
+     * and each log converts to 4 planks. Prevents local fallback loops like trying to
+     * craft stone_axe with 1 stick + 1 plank + 0 logs (which fails "need planks for sticks").
+     */
+    static boolean hasWoodForRecipe(int neededSticks, int neededPlanks, boolean needsTable,
+                                    int sticks, int planks, int logs, boolean hasTable) {
+        int plankSupply = planks + logs * 4;
+        int stickBatches = neededSticks > sticks ? ((neededSticks - sticks + 3) / 4) : 0;
+        int plankNeed = neededPlanks + stickBatches * 2 + (needsTable && !hasTable ? 4 : 0);
+        return plankSupply >= plankNeed;
+    }
+
+    /**
      * Pure feasibility check for crafting one stone pickaxe from carried materials:
      * 3 rock, 2 sticks (or 2 planks to make them), and a crafting table that is carried, nearby,
      * or craftable from 4 more planks. Logs count as 4 planks each.
      */
     static boolean canCraftStonePickaxe(int stone, int sticks, int planks, int logs, boolean hasTable) {
-        if (stone < 3) return false;
-        int plankSupply = planks + logs * 4;
-        int plankNeed = (sticks >= 2 ? 0 : 2) + (hasTable ? 0 : 4);
-        return plankSupply >= plankNeed;
+        return stone >= 3 && hasWoodForRecipe(2, 0, true, sticks, planks, logs, hasTable);
     }
 
     private boolean canCraftStonePickaxeNow(ClientPlayerEntity player) {
@@ -2521,12 +2535,15 @@ final class TaskRunner {
             if (needsSpareWoodBeforeLavaCaving(player.getBlockY(), woodReserve)) {
                 return localTask(TaskKind.GATHER_WOOD, "logs", 4, null);
             }
-            if (torches < 4 && coal >= 2 && woodReserve >= 2) {
+            if (torches < 4 && coal >= 2
+                    && hasWoodForRecipe(1, 0, false, sticks, planks, logs, hasTable)
+                    && !isLocalTaskOnCooldown(TaskKind.CRAFT, "torch", lastTick)) {
                 return localTask(TaskKind.CRAFT, "torch", 8, null);
             }
             if (player.getBlockY() >= 48 && pickTier < 3
                     && GuiHands.countItem(player, Items.STONE_PICKAXE) < 2
-                    && canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)) {
+                    && canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)
+                    && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", lastTick)) {
                 return localTask(TaskKind.CRAFT, "stone_pickaxe", 2, null);
             }
             // Carrying full casting kit + underground caving reserves: scout surface for lava pools & ravines/caves (and descend to Y=-54 lava lakes!)
@@ -2556,24 +2573,37 @@ final class TaskRunner {
 
         // 1. Stone pickaxe immediately whenever we already carry cobblestone + enough wood
         //    (e.g. if our stone pickaxe broke deep underground while still holding logs/sticks & cobble!)
-        if (pickTier < 2 && stone >= 3 && (hasTable || logs * 4 + planks >= 6) && (logs * 4 + planks + sticks >= 2)) {
-            if (!hasTable) return localTask(TaskKind.CRAFT, "crafting_table", 1, null);
+        if (pickTier < 2 && canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)
+                && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", lastTick)) {
+            if (!hasTable && !isLocalTaskOnCooldown(TaskKind.CRAFT, "crafting_table", lastTick)) {
+                return localTask(TaskKind.CRAFT, "crafting_table", 1, null);
+            }
             return localTask(TaskKind.CRAFT, "stone_pickaxe", 1, null);
         }
 
         // 1b. Early wood & wooden pickaxe
         if (pickTier < 1) {
-            int woodEquiv = logs * 4 + planks;
-            if (woodEquiv < 12) return localTask(TaskKind.GATHER_WOOD, "logs", 4, null);
-            if (!hasTable) return localTask(TaskKind.CRAFT, "crafting_table", 1, null);
-            return localTask(TaskKind.CRAFT, "wooden_pickaxe", 1, null);
+            if (!hasWoodForRecipe(2, 3, true, sticks, planks, logs, hasTable)
+                    || (logs * 4 + planks < 12 && !hasTable)) {
+                return localTask(TaskKind.GATHER_WOOD, "logs", 4, null);
+            }
+            if (!hasTable && !isLocalTaskOnCooldown(TaskKind.CRAFT, "crafting_table", lastTick)) {
+                return localTask(TaskKind.CRAFT, "crafting_table", 1, null);
+            }
+            if (!isLocalTaskOnCooldown(TaskKind.CRAFT, "wooden_pickaxe", lastTick)) {
+                return localTask(TaskKind.CRAFT, "wooden_pickaxe", 1, null);
+            }
+            return localTask(TaskKind.GATHER_WOOD, "logs", 4, null);
         }
         if ("wooden_pickaxe".equals(goal)) return null;
 
         // 2. Cobblestone & stone pickaxe (+ furnace & stone sword!)
         if (pickTier < 2) {
             if (stone < 3) return localTask(TaskKind.MINE_STONE, "stone", 14, null);
-            if (logs * 4 + planks + sticks < 4) return localTask(TaskKind.GATHER_WOOD, "logs", 3, null);
+            if (!canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)
+                    || isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", lastTick)) {
+                return localTask(TaskKind.GATHER_WOOD, "logs", 3, null);
+            }
             return localTask(TaskKind.CRAFT, "stone_pickaxe", 1, null);
         }
         if ("stone_pickaxe".equals(goal)) return null;
@@ -2581,24 +2611,31 @@ final class TaskRunner {
         // 3. Preparation before going deep underground: furnace, stone sword, spare wood, torches
         if (!hasFurnace && rawIron + ironIngots < 3) {
             if (stone < 8) return localTask(TaskKind.MINE_STONE, "stone", 12, null);
+            if (!hasWoodForRecipe(0, 0, true, sticks, planks, logs, hasTable)
+                    || isLocalTaskOnCooldown(TaskKind.CRAFT, "furnace", lastTick)) {
+                return localTask(TaskKind.GATHER_WOOD, "logs", 2, null);
+            }
             return localTask(TaskKind.CRAFT, "furnace", 1, null);
         }
-        boolean canMakeTableNow = hasTable || (logs * 4 + planks >= 4);
         if (GuiHands.countItem(player, Items.STONE_SWORD) == 0 && GuiHands.countItem(player, Items.IRON_SWORD) == 0
-                && stone >= 2 && (sticks >= 1 || logs * 4 + planks >= (hasTable ? 2 : 6)) && canMakeTableNow) {
+                && stone >= 2 && hasWoodForRecipe(1, 0, true, sticks, planks, logs, hasTable)
+                && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_sword", lastTick)) {
             return localTask(TaskKind.CRAFT, "stone_sword", 1, null);
         }
-        if (torches < 4 && coal >= 2 && (logs * 4 + planks + sticks >= 2)) {
+        if (torches < 4 && coal >= 2 && hasWoodForRecipe(1, 0, false, sticks, planks, logs, hasTable)
+                && !isLocalTaskOnCooldown(TaskKind.CRAFT, "torch", lastTick)) {
             return localTask(TaskKind.CRAFT, "torch", 8, null);
         }
         // Anticipate shovel / axe when digging significant dirt/gravel or gathering bulk wood!
         boolean needFlintSoon = "nether_portal".equals(goal)
             && GuiHands.countItem(player, Items.FLINT_AND_STEEL) == 0 && GuiHands.countItem(player, Items.FLINT) == 0;
-        if (!hasShovel(player) && stone >= 1 && (sticks >= 2 || logs * 4 + planks >= (hasTable ? 2 : 6)) && canMakeTableNow
+        if (!hasShovel(player) && stone >= 1 && hasWoodForRecipe(2, 0, true, sticks, planks, logs, hasTable)
+                && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_shovel", lastTick)
                 && (soilBlocksBroken >= 6 || (needFlintSoon && (!perception.observedGravel().isEmpty() || GuiHands.countItem(player, Items.GRAVEL) > 0)))) {
             return localTask(TaskKind.CRAFT, "stone_shovel", 1, null);
         }
-        if (!hasAxe(player) && stone >= 3 && (logs * 4 + planks + sticks >= 2)
+        if (!hasAxe(player) && stone >= 3 && hasWoodForRecipe(2, 0, true, sticks, planks, logs, hasTable)
+                && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_axe", lastTick)
                 && player.getBlockY() >= 54 && logs < 3 && (logs * 4 + planks < 12) && !perception.observedLogs().isEmpty()) {
             return localTask(TaskKind.CRAFT, "stone_axe", 1, null);
         }
@@ -2620,6 +2657,9 @@ final class TaskRunner {
                 if (rawIron + ironIngots >= ironNeeded) {
                     if (!hasFurnace) {
                         if (stone < 8) return localTask(TaskKind.MINE_STONE, "stone", 12, null);
+                        if (!hasWoodForRecipe(0, 0, true, sticks, planks, logs, hasTable)) {
+                            return localTask(TaskKind.GATHER_WOOD, "logs", 2, null);
+                        }
                         return localTask(TaskKind.CRAFT, "furnace", 1, null);
                     }
                     if (GuiHands.countFuelUnits(player) < ironNeeded) {
@@ -2633,6 +2673,9 @@ final class TaskRunner {
                 return localTask(TaskKind.MINE_ORE, "iron", ironNeeded + 1, null);
             }
             if (!hasAnyBucket) {
+                if (!hasWoodForRecipe(0, 0, true, sticks, planks, logs, hasTable)) {
+                    return localTask(TaskKind.GATHER_WOOD, "logs", 2, null);
+                }
                 return localTask(TaskKind.CRAFT, "bucket", 1, null);
             }
             if (!hasFlintAndSteel) {
@@ -2656,12 +2699,17 @@ final class TaskRunner {
         // 4. Iron ore -> smelt -> iron pickaxe
         if (pickTier < 3) {
             if (ironIngots >= 3) {
-                if (logs * 4 + planks + sticks < 2) return localTask(TaskKind.GATHER_WOOD, "logs", 2, null);
+                if (!hasWoodForRecipe(2, 0, true, sticks, planks, logs, hasTable)) {
+                    return localTask(TaskKind.GATHER_WOOD, "logs", 2, null);
+                }
                 return localTask(TaskKind.CRAFT, "iron_pickaxe", 1, null);
             }
             if (rawIron + ironIngots >= 3) {
                 if (!hasFurnace) {
                     if (stone < 8) return localTask(TaskKind.MINE_STONE, "stone", 8, null);
+                    if (!hasWoodForRecipe(0, 0, true, sticks, planks, logs, hasTable)) {
+                        return localTask(TaskKind.GATHER_WOOD, "logs", 2, null);
+                    }
                     return localTask(TaskKind.CRAFT, "furnace", 1, null);
                 }
                 if (GuiHands.countFuelUnits(player) < 3) {
@@ -2687,16 +2735,18 @@ final class TaskRunner {
         int needDiamonds = "diamond".equals(goal) ? 1 : 3;
         if (diamonds < needDiamonds) {
             // Keep a spare stone pickaxe for digging down through hundreds of blocks of stone so iron pickaxe stays fresh!
-            if (GuiHands.countItem(player, Items.STONE_PICKAXE) == 0 && canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)) {
+            if (GuiHands.countItem(player, Items.STONE_PICKAXE) == 0 && canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)
+                    && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", lastTick)) {
                 return localTask(TaskKind.CRAFT, "stone_pickaxe", 1, null);
             }
             // Keep torches handy for dark underground tunnels
-            if (torches < 4 && coal >= 1 && (logs * 4 + planks + sticks >= 2)) {
+            if (torches < 4 && coal >= 1 && hasWoodForRecipe(1, 0, false, sticks, planks, logs, hasTable)
+                    && !isLocalTaskOnCooldown(TaskKind.CRAFT, "torch", lastTick)) {
                 return localTask(TaskKind.CRAFT, "torch", 8, null);
             }
             // Keep enough wood for replacement stone pickaxes + final diamond_pickaxe underground!
             int woodUnits = logs * 4 + planks + sticks;
-            if (sticks < 2 && planks < 2 && logs == 0) {
+            if (!hasWoodForRecipe(2, 0, true, sticks, planks, logs, hasTable)) {
                 return localTask(TaskKind.GATHER_WOOD, "logs", 4, null);
             }
             if (!perception.isDiagnosticRevealOres() && player.getBlockY() > 40 && woodUnits < 8) {
@@ -2708,7 +2758,7 @@ final class TaskRunner {
 
         if ("diamond_pickaxe".equals(goal)) {
             if (GuiHands.countItem(player, Items.DIAMOND_PICKAXE) < 1) {
-                if (sticks < 2 && planks < 2 && logs == 0) {
+                if (!hasWoodForRecipe(2, 0, true, sticks, planks, logs, hasTable)) {
                     return localTask(TaskKind.GATHER_WOOD, "logs", 2, null);
                 }
                 return localTask(TaskKind.CRAFT, "diamond_pickaxe", 1, null);
@@ -2717,6 +2767,15 @@ final class TaskRunner {
         }
 
         return localTask(TaskKind.EXPLORE, "explore", 16, null);
+    }
+
+    private static String localCooldownKey(TaskKind kind, String target) {
+        return kind.name() + ":" + (target == null ? "" : target.toLowerCase());
+    }
+
+    private boolean isLocalTaskOnCooldown(TaskKind kind, String target, int tick) {
+        Integer until = localTaskFailureCooldownUntil.get(localCooldownKey(kind, target));
+        return until != null && tick < until;
     }
 
     private Task localTask(TaskKind kind, String target, int count, BlockPos pos) {
@@ -3787,6 +3846,11 @@ final class TaskRunner {
 
     private void finishActive(String outcome, String detail, int tick) {
         if (active != null) {
+            if ("failed".equals(outcome) && "local".equals(active.source())) {
+                localTaskFailureCooldownUntil.put(
+                    localCooldownKey(active.kind(), active.target()),
+                    tick + LOCAL_TASK_FAILURE_COOLDOWN_TICKS);
+            }
             recentReceipts.addLast(new TaskReceipt(active.id(), active.kind().name().toLowerCase(),
                 active.target(), outcome, detail, tick));
             while (recentReceipts.size() > 8) recentReceipts.removeFirst();

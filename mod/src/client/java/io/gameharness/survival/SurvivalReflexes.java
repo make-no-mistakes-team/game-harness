@@ -380,6 +380,7 @@ final class SurvivalReflexes {
     private static boolean hasThreatWithin(List<CombatPlanner.ThreatInfo> threats, double maxDist) {
         for (CombatPlanner.ThreatInfo t : threats) {
             if (!t.occluded() && t.dist() <= maxDist) return true;
+            if (!t.occluded() && t.kind().isRanged() && t.dist() <= 20.0) return true;
             if (t.occluded() && t.dist() <= Math.min(maxDist, 10.5)) return true;
         }
         return false;

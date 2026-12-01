@@ -317,7 +317,7 @@ final class Pathfinder {
             int nz = z + d[1];
 
             // 1a. Same-level walk / swim / dig-walk / bridge
-            tryHorizontal(p, player, from, nx, y, nz, inWater, opts, out);
+            tryHorizontal(p, player, from, nx, y, nz, inWater, prevStep, opts, out);
 
             // 1b. Step up (+1 Y)
             tryStepUp(p, player, from, nx, y + 1, nz, inWater, opts, out);
@@ -345,7 +345,7 @@ final class Pathfinder {
     }
 
     private void tryHorizontal(Perception p, ClientPlayerEntity player, BlockPos from, int nx, int y, int nz,
-                               boolean inWater, Options opts, List<Step> out) {
+                               boolean inWater, Step prevStep, Options opts, List<Step> out) {
         BlockState dstFeet = p.getObserved(nx, y, nz);
         BlockState dstHead = p.getObserved(nx, y + 1, nz);
         BlockState dstBelow = p.getObserved(nx, y - 1, nz);
@@ -369,13 +369,19 @@ final class Pathfinder {
 
         // Bridge only over genuine gaps (>=3-block drops, unobserved drops, fluid, or hazards) —
         // NEVER build a cobblestone bridge over a safe 1-to-2 block dry floor you can simply step down onto!
+        // Also heavily penalize sky-bridging over deep lethal chasms (>=6-block drops) so A* prefers
+        // walking around ravine rims or tunneling along cliff walls instead of exposing the player to knockback!
         if (opts.allowPlacing && opts.scaffoldCount > 0 && !inWater
                 && dstFeet != null && dstHead != null && dstBelow != null
                 && Perception.isPassable(dstFeet) && Perception.isPassable(dstHead)
                 && !Perception.isSolidSupport(dstBelow) && !Perception.isHazardBlock(dstBelow)
                 && shouldBridgeGap(p, nx, y, nz, dstBelow)) {
+            boolean belowIsFluid = !dstBelow.getFluidState().isEmpty();
+            boolean deepAbyss = !belowIsFluid && isDeepAbyssBelow(p, nx, y, nz);
+            boolean prevWasBridge = prevStep != null && prevStep.kind() == MoveKind.BRIDGE;
+            double cost = bridgeStepCost(belowIsFluid, deepAbyss, prevWasBridge);
             out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.BRIDGE,
-                List.of(), List.of(new BlockPos(nx, y - 1, nz)), 28.0));
+                List.of(), List.of(new BlockPos(nx, y - 1, nz)), cost));
             return;
         }
 
@@ -674,6 +680,24 @@ final class Pathfinder {
         if (floorAtMinus1Solid) return false;
         if (passableDryAtMinus1 && floorAtMinus2Solid) return false;
         return true;
+    }
+
+    /** True when there is no observed solid floor or water within 5 blocks below (nx, y-1, nz). */
+    private static boolean isDeepAbyssBelow(Perception p, int nx, int y, int nz) {
+        for (int drop = 2; drop <= 6; drop++) {
+            BlockState below = p.getObserved(nx, y - drop, nz);
+            if (below == null) return true; // unobserved chasm — treat conservatively as deep!
+            if (Perception.isSolidSupport(below) || below.getFluidState().isIn(FluidTags.WATER)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Package-private bridge cost: cheap over water/shallow drops, steep over deep lethal chasms. */
+    static double bridgeStepCost(boolean belowIsFluid, boolean deepAbyss, boolean prevWasBridge) {
+        if (belowIsFluid || !deepAbyss) return 28.0;
+        return prevWasBridge ? 130.0 : 85.0;
     }
 
     private static int sq(int v) { return v * v; }

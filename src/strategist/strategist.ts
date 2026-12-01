@@ -482,8 +482,11 @@ export function composeMacroStrategist(options: StrategistOptions) {
           || Boolean(st.combat?.trapped)
           || (visibleHostiles >= 2 && !st.combat?.armed)
         );
+        const firstCriticalCombat = criticalCombat && now - lastHostileRequestAt >= 18_000;
         const urgent = criticalCombat || freshFailure || freshHostileOnset;
-        const cooldownMs = (criticalCombat || freshHostileOnset) ? MIN_COOLDOWN_MS : (freshFailure ? 8_000 : 18_000);
+        const cooldownMs = (firstCriticalCombat || freshHostileOnset)
+          ? MIN_COOLDOWN_MS
+          : (criticalCombat ? 16_000 : (freshFailure ? 8_000 : 18_000));
         const shouldCall = (!midDescent || urgent)
           && requests < options.maxRequests
           && now - lastRequestAt >= cooldownMs

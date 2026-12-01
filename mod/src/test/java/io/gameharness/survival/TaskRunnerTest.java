@@ -144,4 +144,25 @@ final class TaskRunnerTest {
         assertTrue(SurvivalReflexes.shouldAllowEmergencyRawFood(14.0f, 4, true));
         assertTrue(SurvivalReflexes.shouldAllowEmergencyRawFood(6.0f, 10, false));
     }
+
+    @Test
+    void hasWoodForRecipeRejectsOneStickPlusOnePlankForTwoStickTools() {
+        // Exact Run #47 regression: 1 stick + 1 plank + 0 logs cannot craft sticks for stone_axe!
+        assertFalse(TaskRunner.hasWoodForRecipe(2, 0, true, 1, 1, 0, true));
+        assertTrue(TaskRunner.hasWoodForRecipe(2, 0, true, 1, 2, 0, true));
+        assertTrue(TaskRunner.hasWoodForRecipe(2, 0, true, 2, 0, 0, true));
+        // Missing crafting table requires 4 extra planks beyond sticks
+        assertFalse(TaskRunner.hasWoodForRecipe(2, 0, true, 2, 3, 0, false));
+        assertTrue(TaskRunner.hasWoodForRecipe(2, 0, true, 2, 4, 0, false));
+        assertFalse(TaskRunner.hasWoodForRecipe(2, 0, true, 0, 5, 0, false));
+        assertTrue(TaskRunner.hasWoodForRecipe(2, 0, true, 0, 6, 0, false));
+        // One log converts to 4 planks (enough for 2 planks -> 4 sticks + table when 2 planks carried)
+        assertTrue(TaskRunner.hasWoodForRecipe(2, 0, true, 0, 2, 1, false));
+        // Bucket / furnace without table requires 4 planks
+        assertFalse(TaskRunner.hasWoodForRecipe(0, 0, true, 4, 3, 0, false));
+        assertTrue(TaskRunner.hasWoodForRecipe(0, 0, true, 0, 0, 1, false));
+        // Wooden pickaxe needs 3 planks + 2 sticks + table
+        assertFalse(TaskRunner.hasWoodForRecipe(2, 3, true, 0, 8, 0, false));
+        assertTrue(TaskRunner.hasWoodForRecipe(2, 3, true, 0, 9, 0, false));
+    }
 }

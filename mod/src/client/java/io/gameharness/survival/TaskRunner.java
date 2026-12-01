@@ -124,6 +124,7 @@ final class TaskRunner {
     private boolean exploreClimbingOut;
     private int exploreClimbTargetY;
     private int exploreClimbTicks;
+    private int exploreClimbCooldownUntilTick;
     private final Map<Long, Integer> exploredSurfaceSectors = new HashMap<>();
     private long lastExploredSectorKey = Long.MIN_VALUE;
     private int ticksInExploredSector;
@@ -213,6 +214,7 @@ final class TaskRunner {
         climbLastProgressTick = 0;
         exploredSurfaceSectors.clear();
         localTaskFailureCooldownUntil.clear();
+        exploreClimbCooldownUntilTick = 0;
         lastExploredSectorKey = Long.MIN_VALUE;
         ticksInExploredSector = 0;
         exploreProgressAnchor = null;
@@ -2931,6 +2933,9 @@ final class TaskRunner {
             exploreClimbTicks++;
             boolean clearSky = feet.getY() >= exploreClimbTargetY && !isUndergroundOrRoofed(player, world);
             if (clearSky || exploreClimbTicks > 200) {
+                if (!clearSky) {
+                    exploreClimbCooldownUntilTick = currentTick + 80;
+                }
                 exploreClimbingOut = false;
                 exploreClimbTicks = 0;
                 exploreFlipCount = 0;
@@ -2945,6 +2950,9 @@ final class TaskRunner {
                 RouteExecutor.Status cst = navigateToward(player, Pathfinder.Goal.climbToY(exploreClimbTargetY), climbOpts, currentTick);
                 statusText = "climbing out of tight terrain";
                 if (cst == RouteExecutor.Status.COMPLETE || cst == RouteExecutor.Status.STUCK) {
+                    if (cst == RouteExecutor.Status.STUCK) {
+                        exploreClimbCooldownUntilTick = currentTick + 80;
+                    }
                     exploreClimbingOut = false;
                     exploreClimbTicks = 0;
                     exploreFlipCount = 0;
@@ -2971,7 +2979,7 @@ final class TaskRunner {
         }
         boolean enclosedPit = isEnclosedInPit(player, world);
         boolean confinedInHole = pitConfinedTicks >= 45 && countSurroundingHighWalls(player, world) >= 2;
-        if (enclosedPit || confinedInHole) {
+        if (currentTick >= exploreClimbCooldownUntilTick && (enclosedPit || confinedInHole)) {
             exploreClimbingOut = true;
             exploreClimbTargetY = isUndergroundOrRoofed(player, world)
                 ? Math.max(feet.getY() + 4, 65)
@@ -3011,7 +3019,7 @@ final class TaskRunner {
             // Force a decisive turn away from the jammed heading and avoid re-picking the same wall!
             exploreFlipCount++;
             // If repeatedly trapped in tight terrain (2+ consecutive stuck turns), latch a full A* climb-out!
-            if (exploreFlipCount >= 2) {
+            if (exploreFlipCount >= 2 && currentTick >= exploreClimbCooldownUntilTick) {
                 exploreClimbingOut = true;
                 exploreClimbTargetY = isUndergroundOrRoofed(player, world)
                     ? Math.max(feet.getY() + 4, 65)

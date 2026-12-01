@@ -42,4 +42,40 @@ final class TaskRunnerTest {
         assertFalse(TaskRunner.needsSpareWoodBeforeLavaCaving(48, 12));
         assertFalse(TaskRunner.needsSpareWoodBeforeLavaCaving(12, 0));
     }
+
+    @Test
+    void drownEscapeRoutesAroundSolidAquiferWallAndUnderOverhangsToBreathableAir() {
+        BlockPos start = new BlockPos(0, 12, 0);
+        // Solid wall at (1, 12, 0); dry tunnel lies at (2, 12, 0) reachable by swimming around z=+1
+        BlockPos wall = new BlockPos(1, 12, 0);
+        BlockPos dryTunnel = new BlockPos(2, 12, 0);
+        BlockPos stepAround = SurvivalReflexes.findDrownEscapeStep(
+            start,
+            6,
+            p -> p.getY() == 12 && p.getX() >= 0 && p.getX() <= 2 && p.getZ() >= 0 && p.getZ() <= 1 && !p.equals(wall),
+            p -> p.equals(dryTunnel)
+        );
+        assertEquals(new BlockPos(0, 12, 1), stepAround);
+
+        // Flooded overhang at (1, 12, 0): must duck down to y=11 before emerging into dry pocket at (2, 12, 0)
+        BlockPos stepDown = SurvivalReflexes.findDrownEscapeStep(
+            start,
+            6,
+            p -> p.equals(new BlockPos(0, 11, 0))
+                || p.equals(new BlockPos(1, 11, 0))
+                || p.equals(new BlockPos(2, 11, 0))
+                || p.equals(new BlockPos(2, 12, 0)),
+            p -> p.equals(new BlockPos(2, 12, 0))
+        );
+        assertEquals(new BlockPos(0, 11, 0), stepDown);
+
+        // Sealed pocket with no reachable air returns null so reflex digs a ceiling air pocket
+        BlockPos sealed = SurvivalReflexes.findDrownEscapeStep(
+            start,
+            4,
+            p -> p.equals(start),
+            p -> false
+        );
+        assertNull(sealed);
+    }
 }

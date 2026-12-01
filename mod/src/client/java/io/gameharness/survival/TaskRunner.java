@@ -149,6 +149,8 @@ final class TaskRunner {
     private int waterFillStuckTicks;
     private BlockPos placedGravelPos;
     private int oreTargetTicks;
+    private BlockPos immediateOrePos;
+    private int immediateOreTicks;
     private int lavaSurveyTicks;
     private int climbTicksSpent;
     private int climbBestY = Integer.MIN_VALUE;
@@ -1024,10 +1026,19 @@ final class TaskRunner {
         // Check if any matching observed ore is ALREADY within direct reach (mine veins cleanly!)
         BlockPos immediateOre = findImmediateReachableOre(player, world, oreKind);
         if (immediateOre != null) {
-            // Check lava safety around ore before breaking
-            if (perception.isNearKnownLava(immediateOre.getX(), immediateOre.getY(), immediateOre.getZ())) {
+            if (!immediateOre.equals(immediateOrePos)) {
+                immediateOrePos = immediateOre;
+                immediateOreTicks = 0;
+                noMineProgressTicks = 0;
+            }
+            // Check lava/fluid safety around ore before breaking
+            if (perception.isNearKnownLava(immediateOre.getX(), immediateOre.getY(), immediateOre.getZ())
+                    || perception.isNearKnownFluidAboveOrSide(immediateOre.getX(), immediateOre.getY(), immediateOre.getZ())) {
                 blacklistedTargets.add(immediateOre);
                 if (immediateOre.equals(activeTargetBlock)) activeTargetBlock = null;
+                immediateOrePos = null;
+                immediateOreTicks = 0;
+                noMineProgressTicks = 0;
                 return;
             }
             BlockPos headroomFirst = findHeadroomBlockerForLowTarget(player, world, immediateOre);
@@ -1043,15 +1054,35 @@ final class TaskRunner {
                 perception.markOreRetired(immediateOre);
                 blacklistedTargets.add(immediateOre);
                 if (immediateOre.equals(activeTargetBlock)) activeTargetBlock = null;
+                immediateOrePos = null;
+                immediateOreTicks = 0;
+                noMineProgressTicks = 0;
                 dropChaseEntityId = -1;
                 dropChaseTicks = 0;
+            } else {
+                if (motor.breakingProgress() > 0.01f) {
+                    noMineProgressTicks = 0;
+                } else {
+                    noMineProgressTicks++;
+                }
+                if (noMineProgressTicks > 45 || ++immediateOreTicks > 130) {
+                    blacklistedTargets.add(immediateOre);
+                    if (immediateOre.equals(activeTargetBlock)) activeTargetBlock = null;
+                    immediateOrePos = null;
+                    immediateOreTicks = 0;
+                    noMineProgressTicks = 0;
+                    route.clear();
+                }
             }
             return;
         }
+        immediateOrePos = null;
+        immediateOreTicks = 0;
 
         // Check if activeTargetBlock itself is ALREADY within direct reach!
         // Clear upper-front headroom first when digging low ahead so we always create a walkable 2-high opening!
-        if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(activeTargetBlock)) <= Motor.REACH_SQ) {
+        if (!player.isSubmergedInWater()
+                && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(activeTargetBlock)) <= Motor.REACH_SQ) {
             if (perception.isNearKnownLava(activeTargetBlock.getX(), activeTargetBlock.getY(), activeTargetBlock.getZ())) {
                 blacklistedTargets.add(activeTargetBlock);
                 activeTargetBlock = null;
@@ -1205,6 +1236,7 @@ final class TaskRunner {
     }
 
     private BlockPos findImmediateReachableOre(ClientPlayerEntity player, ClientWorld world, Perception.OreKind kind) {
+        if (player.isSubmergedInWater()) return null;
         BlockPos feet = player.getBlockPos();
         BlockPos best = null;
         double bestDistSq = Motor.REACH_SQ;
@@ -1216,6 +1248,10 @@ final class TaskRunner {
                     if (blacklistedTargets.contains(m)) continue;
                     BlockState st = world.getBlockState(m);
                     if (!matchesOreBlock(st, kind)) continue;
+                    if (perception.isNearKnownLava(m.getX(), m.getY(), m.getZ())
+                            || perception.isNearKnownFluidAboveOrSide(m.getX(), m.getY(), m.getZ())) {
+                        continue;
+                    }
                     double dSq = player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(m));
                     if (dSq < bestDistSq && motor.findAimPoint(m) != null) {
                         bestDistSq = dSq;

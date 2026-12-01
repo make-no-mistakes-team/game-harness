@@ -1069,12 +1069,12 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const launched = await launcher.launchAgent({
         runtimeCache: RUNTIME, port, goal, evidenceDir: dir, ...display,
         revealOresDiagnostic: revealOres, joinLan: !managedServer, writerFd: writerLease?.fd,
+        profileId: lanPort ? process.env.GAMEHARNESS_LAN_PROFILE_ID : undefined,
         onSetup: (phase) => { stage = phase; },
         beforeConnect: lanPort ? async (name, profileId) => {
           const id = canonicalPlayerId(profileId);
-          const expected = process.env.GAMEHARNESS_LAN_PROFILE_ID;
-          if (!id || !/^[A-Za-z0-9_]{1,16}$/.test(name) || expected && id !== expected)
-            throw new Stop("failed", "Select the same official Minecraft profile for the LAN agent.");
+          if (!id || !/^[A-Za-z0-9_]{1,16}$/.test(name))
+            throw new Stop("failed", "The LAN agent's official Minecraft profile could not be confirmed.");
           await privateJson(path.join(dir, "lan-profile.json"), { id, name });
         } : provisioned ? async (profileName) => {
           if (!runningServer) throw new Stop("failed", "The diagnostic server is unavailable.");

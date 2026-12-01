@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { SurvivalAgentGoal as Goal } from "../shared/goals.ts";
-import { currentKernelBootMs, openOrphanAutosave, ordinaryRunBasename, readCrashAutosave } from "./crash-autosave.ts";
+import { currentKernelBootMs, openOrphanAutosave, ordinaryRunBasename, readPreviousBootReservation } from "./crash-autosave.ts";
 import { releaseCrashReservation, releaseOrphanReservation } from "./storage.ts";
 
 function parseArgs(argv: string[]) {
@@ -41,9 +41,9 @@ async function main() {
   const runStartedAtMs = Date.parse(run.slice(0, 24).replace(/T(\d{2})-(\d{2})-/, "T$1:$2:"));
 
   if (!scope && Number.isFinite(runStartedAtMs) && runStartedAtMs < bootMs) {
-    const crash = await readCrashAutosave({ runs, historicRuns, live, run, goal, bootMs, signal });
+    const crash = await readPreviousBootReservation({ runs, historicRuns, live, run, bootMs, signal });
     const receipt = releaseCrashReservation({ sourceRun: run, ...crash.reservation });
-    console.log(JSON.stringify({ released: true, kind: "previous-boot-crash-autosave", ...receipt }));
+    console.log(JSON.stringify({ released: true, kind: "previous-boot-crash", ...receipt }));
     return;
   }
 

@@ -145,7 +145,8 @@ async function command(path: string, body: unknown = {}) {
   finally { busy = false; await refreshSetup(); }
 }
 
-let world: "fresh" | "save" = "fresh";
+let lanPort = "";
+let world: "fresh" | "save" | "lan" = "fresh";
 let saveFolder = "";
 
 function worldFields() {
@@ -158,7 +159,12 @@ function worldFields() {
     h("div", { class: "sel-row" }, h("label", { for: "world-source" }, "World"),
       h("div", { class: "select inset" }, h("select", { id: "world-source", onchange: change },
         h("option", { value: "fresh", selected: world === "fresh" }, "New world"),
-        h("option", { value: "save", selected: world === "save" }, "Existing save")))),
+        h("option", { value: "save", selected: world === "save" }, "Existing save"),
+        h("option", { value: "lan", selected: world === "lan" }, "Join a LAN world")))),
+    world === "lan" ? h("label", { class: "world-field" }, "LAN port",
+      h("input", { id: "lan-port", class: "inset", inputMode: "numeric", value: lanPort,
+        oninput: (event: Event) => { lanPort = (event.currentTarget as HTMLInputElement).value; startError = null; render(); } }),
+      h("span", { class: "note" }, "On this computer, open the world to LAN. Enter the port shown in chat.")) : null,
     world === "save" ? h("label", { class: "world-field" }, "Existing world folder",
       h("input", { id: "save-folder", class: "inset", value: saveFolder, placeholder: "Folder containing level.dat",
         oninput: (event: Event) => { saveFolder = (event.currentTarget as HTMLInputElement).value; startError = null; render(); } }),
@@ -169,13 +175,16 @@ function startBlocker(): string | null {
   if (!online) return "Reconnecting to the local service…";
   if (!known || !snapshotFresh) return "Checking the player…";
   if (active()) return "A run is already in progress.";
+  const joining = !continued && world === "lan";
+  if (joining && (!/^[0-9]{1,5}$/.test(lanPort) || Number(lanPort) < 1 || Number(lanPort) > 65535))
+    return "Enter the LAN port from 1 to 65535.";
   if (!continued && world === "save" && !saveFolder.trim()) return "Enter the world folder.";
   if (!goalAllowed(continued, prefs.goal)) return "Choose an available goal for this world.";
   if (!launcher || !readiness || !readinessFresh) return setupError ?? "Checking setup…";
   if (readiness.laneBusy) return "A terminal run is in progress.";
-  if (launcher.preparing) return "Preparing the Minecraft server…";
-  if (!launcher.eulaAccepted) return "Accept the Minecraft EULA in Settings to continue.";
-  const missing = readiness.checks.find(check => !check.ready);
+  if (!joining && launcher.preparing) return "Preparing the Minecraft server…";
+  if (!joining && !launcher.eulaAccepted) return "Accept the Minecraft EULA in Settings to continue.";
+  const missing = readiness.checks.find(check => !check.ready && !(joining && check.id === "eula"));
   if (missing) return `${missing.label} — not ready.`;
   if (prefs.mode === "model") {
     if (!launcher.auth.authenticated) return "Connect OpenAI in Settings to use a model.";
@@ -189,7 +198,8 @@ async function start() {
   const selected = models().find(model => `${model.provider}/${model.id}` === prefs.model);
   const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
     ...(prefs.mode === "model" && selected ? { model: { provider: selected.provider, modelId: selected.id } } : {}),
-    ...(continued ? { continueFrom: continued.run } : world === "save" ? { worldPath: saveFolder.trim() } : {}) };
+    ...(continued ? { continueFrom: continued.run } : world === "save" ? { worldPath: saveFolder.trim() } :
+      world === "lan" ? { lanPort: Number(lanPort) } : {}) };
   busy = true; stopArmed = 0; startError = null; requestError = null; mutationEpoch++; render();
   try {
     const next = await startSurvivalAgent(input);
@@ -410,7 +420,7 @@ function launcherScreen() {
     prefs.mode === "model" ? h("p", { class: "note" }, jev?.connected
       ? "Sends inventory, status and what the player sees to OpenAI and Jev."
       : "Sends inventory, status and what the player sees to OpenAI.") : null,
-    h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : "Start run"),
+    h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : !continued && world === "lan" ? "Join LAN world" : "Start run"),
     startError ? h("div", { class: "blocker bad", role: "alert" }, startError) : null,
     blocker ? h("div", { class: "blocker", role: "status" }, h("span", {}, blocker),
       blocker && (!readinessFresh || !launcher?.eulaAccepted || readiness?.checks.some(check => !check.ready) || prefs.mode === "model" && !launcher?.auth.authenticated)

@@ -29,6 +29,7 @@ export interface SurvivalAgentStart {
   model?: SurvivalModelSelection;
   continueFrom?: string;
   worldPath?: string;
+  lanPort?: number;
 }
 
 export interface SurvivalAgentSnapshot {
@@ -39,6 +40,7 @@ export interface SurvivalAgentSnapshot {
   /** Projected only from the finalized model-strategy outcome. */
   strategyOutcome: (typeof SURVIVAL_AGENT_STRATEGY_OUTCOMES)[number] | null;
   status: string;
+  lan?: boolean;
   /** Null until the supervisor has finalized its outcome. */
   won: boolean | null;
   /** Opaque run identifier, never a filesystem path. */

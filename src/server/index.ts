@@ -23,8 +23,11 @@ const empty = z.strictObject({});
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
   continueFrom: z.string().refine(runNameValid).optional(),
   worldPath: z.string().trim().min(1).max(4096).regex(/^[^\u0000-\u001f\u007f]+$/).optional(),
+  lanPort: z.number().int().min(1).max(65535).optional(),
   model: z.strictObject({ provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
-    modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/) }).optional() });
+    modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/) }).optional() })
+  .refine(input => !input.continueFrom || (!input.lanPort && !input.worldPath))
+  .refine(input => input.worldPath === undefined || input.lanPort === undefined);
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -138,10 +141,11 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                 return new Response(new Uint8Array(png), { headers: { ...headers, "Content-Type": "image/png", "Cache-Control": "private, max-age=86400" } });
               }
               case "POST /v1/survival-agent/start": {
-                if (preparing) throw new HttpError(409, "busy", "Wait for Minecraft server preparation to finish.");
                 const input = await body(request, startBody);
                 if (input.continueFrom && !await history.canContinue(input.continueFrom, input.goal))
                   throw new HttpError(400, "ineligible_continuation", "This world cannot continue with the selected goal.");
+                if (preparing && input.lanPort === undefined)
+                  throw new HttpError(409, "busy", "Wait for Minecraft server preparation to finish.");
                 if (input.model) {
                   const catalog = auth.snapshot();
                   if (catalog.status !== "ready" || !catalog.authenticated ||
@@ -150,7 +154,7 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                 }
                 const ready = await readiness.snapshot(agent.busy());
                 if (ready.laneBusy) throw new HttpError(409, "busy", "A command-line run is using Minecraft.");
-                if (ready.checks.some(check => !check.ready)) throw new HttpError(409, "not_ready", "Complete Minecraft setup before starting a run.");
+                if (ready.checks.some(check => !check.ready && !(input.lanPort && check.id === "eula"))) throw new HttpError(409, "not_ready", "Complete Minecraft setup before starting a run.");
                 return json(agent.start(input), 202);
               }
               case "POST /v1/survival-agent/stop": await body(request, empty); return json(agent.stop(), 202);

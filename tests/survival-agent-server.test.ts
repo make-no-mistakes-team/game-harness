@@ -25,5 +25,14 @@ test("minimal v2 host requires local session, CSRF and matching origin while ref
     for (const route of ["/v1/runs", "/v1/game/start", "/v1/programs", "/local/runtime/auth/gameharness.sqlite", "/src/agent/run.ts"])
       expect((await fetch(`${origin}${route}`, { headers })).status).toBe(404);
     expect((await fetch(`${origin}/v1/survival-agent/stop`, { method: "POST", headers, body: "{}" })).status).toBe(202);
+    const start = (world: { lanPort: number | string; worldPath?: string }) => fetch(`${origin}/v1/survival-agent/start`, {
+      method: "POST", headers, body: JSON.stringify({ goal: "diamond", strategy: "deterministic", ...world }),
+    });
+    for (const world of [{ lanPort: "25565" }, { lanPort: 0 }, { lanPort: 25565, worldPath: "/tmp/save" }]) {
+      expect((await start(world)).status).toBe(400);
+    }
+    const lan = await start({ lanPort: 25565 });
+    expect(lan.status).toBe(202);
+    expect(await lan.json()).toMatchObject({ lan: true, goal: "diamond" });
   } finally { await app.close(); await rm(directory, { recursive: true, force: true }); }
 });

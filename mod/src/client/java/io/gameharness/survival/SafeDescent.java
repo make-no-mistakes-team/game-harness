@@ -159,6 +159,8 @@ final class SafeDescent {
     private int startY;
     private int phaseTicks;
     private int totalTicks;
+    private Vec3d lastProgressPos;
+    private int noProgressTicks;
     private int peekTicks;
     private int peekBrinkTicks;
     private String statusText = "";
@@ -545,6 +547,8 @@ final class SafeDescent {
         edgeTargetBlock = null;
         edgeStepTicks = 0;
         edgeDescendDepth = 0;
+        lastProgressPos = null;
+        noProgressTicks = 0;
         statusText = "";
     }
 
@@ -574,6 +578,18 @@ final class SafeDescent {
             gui.tick();
             statusText = "equipping descent gear";
             return RunStatus.RUNNING;
+        }
+
+        // Universal physical-progress watchdog: never hang motionless against a snagged ledge corner!
+        if (phase != Phase.PEEKING && phase != Phase.POUR_WAIT_STREAM) {
+            Vec3d pos = player.getPos();
+            if (lastProgressPos == null || pos.squaredDistanceTo(lastProgressPos) > 0.12 || motor.isMining()) {
+                lastProgressPos = pos;
+                noProgressTicks = 0;
+            } else if (++noProgressTicks > 70) {
+                clearActive();
+                return RunStatus.FAILED;
+            }
         }
 
         return switch (phase) {

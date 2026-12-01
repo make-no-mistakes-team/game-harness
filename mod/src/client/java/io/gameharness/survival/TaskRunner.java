@@ -3218,16 +3218,32 @@ final class TaskRunner {
         return null;
     }
 
+    /** True when stepping onto (bx, by, bz) drops >=4 blocks onto dry ground/abyss (mountain cliff or ravine rim). */
+    private static boolean hasDangerousDropAhead(ClientWorld world, int bx, int by, int bz) {
+        if (!Perception.isPassable(world.getBlockState(new BlockPos(bx, by, bz)))) return false;
+        for (int drop = 1; drop <= 3; drop++) {
+            BlockState below = world.getBlockState(new BlockPos(bx, by - drop, bz));
+            if (Perception.isSolidSupport(below) || below.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.WATER)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private boolean isHeadingIntoWaterOrWall(ClientPlayerEntity player, ClientWorld world, double rad) {
         double dx = Math.cos(rad);
         double dz = Math.sin(rad);
         int by = player.getBlockY();
-        // Immediate 1-block sheer wall check (cannot walk or 1-block jump over a 2-high wall right in front of feet!)
+        // Immediate 1-block sheer wall or >=4-block cliff drop check (never sprint off mountain cliffs or ravines!)
         int bx1 = (int) Math.floor(player.getX() + dx * 1.15);
         int bz1 = (int) Math.floor(player.getZ() + dz * 1.15);
         BlockState atFeet = world.getBlockState(new BlockPos(bx1, by, bz1));
         BlockState atHead = world.getBlockState(new BlockPos(bx1, by + 1, bz1));
         if (!Perception.isPassable(atFeet) && !Perception.isPassable(atHead)) return true;
+        if (hasDangerousDropAhead(world, bx1, by, bz1)) return true;
+        int bx2 = (int) Math.floor(player.getX() + dx * 2.15);
+        int bz2 = (int) Math.floor(player.getZ() + dz * 2.15);
+        if (Perception.isPassable(atFeet) && hasDangerousDropAhead(world, bx2, by, bz2)) return true;
 
         // Track surface elevation step-by-step so gentle 1-block-per-step hillsides are climbable while sheer cliffs & water are avoided!
         int prevY = by;
@@ -3273,6 +3289,9 @@ final class TaskRunner {
                 blockedClose = true;
             } else if (!Perception.isPassable(f) && !Perception.isPassable(h2)) {
                 score -= 30.0; // cannot jump up onto 1-block ledge due to low ceiling
+                blockedClose = true;
+            } else if (hasDangerousDropAhead(world, bx1, by, bz1)) {
+                score -= 60.0; // sheer >=4-block cliff or ravine rim right ahead!
                 blockedClose = true;
             }
             if (blockedClose) {

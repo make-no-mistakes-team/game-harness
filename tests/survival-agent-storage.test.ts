@@ -9,6 +9,50 @@ const commands = {
     release();
     console.log("admitted");
   `,
+  trackedRelease: `
+    const lane = process.env.CASE;
+    const runner = Bun.spawn([process.execPath, "--no-env-file", "--eval", \`
+      import { spawn } from "node:child_process";
+      import { mkdir } from "node:fs/promises";
+      import { admitRun } from "./src/agent/storage.ts";
+      import { createWriterLease } from "./src/agent/writer-lease.ts";
+      const run = "local/survival-agent/runs/2026-11-23T14-05-01.000Z-diamond-Ab1Cd2";
+      await mkdir(run, { recursive: true, mode: 0o700 });
+      const lease = await createWriterLease(run, AbortSignal.timeout(3000));
+      await admitRun(7, process.env.CASE, undefined, undefined, lease.receipt);
+      const worker = spawn("/usr/bin/sleep", ["15"], { detached: true, stdio: ["ignore", "ignore", "ignore", lease.fd] });
+      await Bun.write(Bun.stdout, String(worker.pid));
+      process.kill(process.pid, "SIGKILL");
+    \`], { stdout: "pipe", stderr: "pipe" });
+    const [pidText, error, exit] = await Promise.all([new Response(runner.stdout).text(), new Response(runner.stderr).text(), runner.exited]);
+    const pid = Number(pidText);
+    if (!Number.isSafeInteger(pid) || pid < 1 || exit !== 137) throw new Error("Could not crash the lease owner: " + error);
+    const { Database } = await import("bun:sqlite");
+    const ledger = new Database("local/survival-pilot/admission.sqlite", { readonly: true });
+    const state = () => ledger.query("SELECT survival, diagnostic FROM reservations").get();
+    try {
+      const blocked = await admitRun(11, lane === "survival" ? "diagnostic" : "survival").then(release => {
+        release();
+        return "unexpectedly admitted";
+      }, error => error.message);
+      if (!blocked.includes("left an unreleased reservation") || state()[lane] !== 7) throw new Error(blocked);
+    } finally { process.kill(pid, "SIGTERM"); }
+    try {
+      let release;
+      const wait = AbortSignal.timeout(2500);
+      while (!release) {
+        wait.throwIfAborted();
+        try { release = await admitRun(11, lane); }
+        catch (error) {
+          if (!error.message.includes("left an unreleased reservation")) throw error;
+          await Bun.sleep(25);
+        }
+      }
+      const admitted = state();
+      release();
+      console.log(JSON.stringify({ admitted, drained: state() }));
+    } finally { ledger.close(); }
+  `,
   crashAdmission: `
     const { Database } = await import("bun:sqlite");
     const { mkdirSync, statSync } = await import("node:fs");
@@ -282,9 +326,10 @@ async function withScanner(scenario: string, command: keyof typeof commands = "a
   try {
     // Use the real entry point and ledger in a temporary checkout. Only the
     // external scanner's replies are scripted, so no timing race is required.
-    for (const directory of ["src/agent", "bin", "runtime", "reports", "governance", "data"])
+    for (const directory of ["src/agent", "src/minecraft", "bin", "runtime", "reports", "governance", "data"])
       mkdirSync(join(project, directory), { recursive: true });
-    for (const source of ["src/agent/storage.ts", "src/agent/storage-campaign.ts", "src/agent/paths.ts"])
+    for (const source of ["src/agent/storage.ts", "src/agent/storage-campaign.ts", "src/agent/paths.ts",
+        "src/agent/writer-lease.ts", "src/minecraft/session-lock.ts"])
       copyFileSync(join(import.meta.dir, "..", source), join(project, source));
     const scans = join(project, "scans");
     writeFileSync(scans, "");
@@ -382,6 +427,17 @@ test("admission refuses repeated vanished entries after bounded full scans", asy
     code: 1, attempts: 3,
   });
 });
+
+for (const lane of ["survival", "diagnostic"] as const) {
+  test.skipIf(process.platform !== "linux")(`a crashed ${lane} runner stays charged until its inherited writer closes`, async () => {
+    const result = await withScanner(lane, "trackedRelease");
+    expect(result).toMatchObject({ code: 0, stderr: "", attempts: 2 });
+    expect(JSON.parse(result.stdout)).toEqual({
+      admitted: { survival: 0, diagnostic: 0, [lane]: 11 },
+      drained: { survival: 0, diagnostic: 0 },
+    });
+  });
+}
 
 test("opt-in recovery replaces exactly the attributed unlocked reservation and releases only its own", async () => {
   const result = await withScanner("crash", "crashAdmission");

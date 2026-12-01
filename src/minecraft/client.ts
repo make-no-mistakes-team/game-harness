@@ -405,8 +405,9 @@ export class MinecraftClient {
       stillOwned: () => boolean;
       revealOresDiagnostic?: boolean;
       joinLan?: boolean;
+      writerFd?: number;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
-      beforeConnect?: (profileName: string) => Promise<void>;
+      beforeConnect?: (profileName: string, profileId: string) => Promise<void>;
     },
     signal: AbortSignal,
   ) {
@@ -429,7 +430,7 @@ export class MinecraftClient {
     config.onSetup?.("client_startup");
     if (config.beforeConnect) {
       signal.throwIfAborted();
-      await config.beforeConnect(profile.name);
+      await config.beforeConnect(profile.name, profile.id);
     }
     signal.throwIfAborted();
     if (!config.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
@@ -453,13 +454,13 @@ export class MinecraftClient {
     ], {
       cwd: this.directory,
       detached: true,
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe", ...(config.writerFd === undefined ? [] : [config.writerFd])],
       env: {
         PATH: "/usr/bin:/bin", HOME: this.directory, TMPDIR: tmp, LANG: "C.UTF-8",
         ALSOFT_DRIVERS: "null",
         DISPLAY: config.display, XAUTHORITY: config.authority,
       },
-    });
+    }) as ChildProcessWithoutNullStreams;
     const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
       (resolve) => child.once("close", (code, signal) => resolve({ code, signal })),
     );

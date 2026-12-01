@@ -165,4 +165,13 @@ final class TaskRunnerTest {
         assertFalse(TaskRunner.hasWoodForRecipe(2, 3, true, 0, 8, 0, false));
         assertTrue(TaskRunner.hasWoodForRecipe(2, 3, true, 0, 9, 0, false));
     }
+
+    @Test
+    void eatingGuardTurnsAwayFromInteractiveWorkstationsAndStrayScreens() {
+        assertTrue(SurvivalReflexes.shouldTurnAwayBeforeEating(true, false, 1, false));
+        assertTrue(SurvivalReflexes.shouldTurnAwayBeforeEating(false, true, 1, false));
+        assertTrue(SurvivalReflexes.shouldTurnAwayBeforeEating(false, false, 8, false));
+        assertFalse(SurvivalReflexes.shouldTurnAwayBeforeEating(false, false, 3, false));
+        assertFalse(SurvivalReflexes.shouldTurnAwayBeforeEating(false, false, 20, true));
+    }
 }

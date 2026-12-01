@@ -300,6 +300,16 @@ final class SurvivalReflexes {
             if (slot < 0 || !needFood || eatingTicks > 60) {
                 eating = false;
                 eatingTicks = 0;
+            } else if (shouldTurnAwayBeforeEating(client.currentScreen != null,
+                    isCrosshairOnInteractiveBlock(world), eatingTicks, player.isUsingItem())) {
+                // Right-click opened a workstation or hit an interactive block — close/turn away before eating!
+                closeScreenIfOpen();
+                player.getInventory().selectedSlot = slot;
+                motor.lookAtAngles(player.getYaw() + 75f, -40f, Motor.LookMode.NORMAL);
+                eating = false;
+                eatingTicks = 0;
+                activeStatus = "looking away from workstation to eat";
+                return true;
             } else {
                 player.getInventory().selectedSlot = slot;
                 motor.requestHoldUse();
@@ -310,6 +320,12 @@ final class SurvivalReflexes {
             int foodSlot = motor.findHotbarFood(emergencyFood);
             if (foodSlot >= 0) {
                 player.getInventory().selectedSlot = foodSlot;
+                if (isCrosshairOnInteractiveBlock(world)) {
+                    // Never right-click a furnace/crafting table while trying to eat freshly cooked meat!
+                    motor.lookAtAngles(player.getYaw(), -40f, Motor.LookMode.NORMAL);
+                    activeStatus = "looking away from workstation to eat";
+                    return true;
+                }
                 motor.requestHoldUse();
                 eating = true;
                 eatingTicks = 1;
@@ -327,6 +343,40 @@ final class SurvivalReflexes {
         }
 
         return false;
+    }
+
+    /** Pure helper: true when auto-eat must close/turn away instead of holding right-click into a workstation. */
+    static boolean shouldTurnAwayBeforeEating(boolean screenOpen, boolean crosshairInteractive,
+                                              int eatingTicks, boolean playerUsingItem) {
+        return screenOpen || crosshairInteractive || (eatingTicks >= 8 && !playerUsingItem);
+    }
+
+    private boolean isCrosshairOnInteractiveBlock(ClientWorld world) {
+        if (world == null || !(client.crosshairTarget instanceof BlockHitResult bhr)
+                || bhr.getType() != HitResult.Type.BLOCK) {
+            return false;
+        }
+        return isInteractiveBlockForUse(world.getBlockState(bhr.getBlockPos()));
+    }
+
+    /** True for blocks whose right-click action opens a screen or toggles state instead of eating food. */
+    static boolean isInteractiveBlockForUse(BlockState st) {
+        if (st == null || st.isAir()) return false;
+        var b = st.getBlock();
+        return st.isOf(Blocks.FURNACE) || st.isOf(Blocks.BLAST_FURNACE) || st.isOf(Blocks.SMOKER)
+            || st.isOf(Blocks.CRAFTING_TABLE) || st.isOf(Blocks.CHEST) || st.isOf(Blocks.TRAPPED_CHEST)
+            || st.isOf(Blocks.BARREL) || st.isOf(Blocks.ENDER_CHEST)
+            || st.isOf(Blocks.ANVIL) || st.isOf(Blocks.CHIPPED_ANVIL) || st.isOf(Blocks.DAMAGED_ANVIL)
+            || st.isOf(Blocks.ENCHANTING_TABLE) || st.isOf(Blocks.BREWING_STAND)
+            || st.isOf(Blocks.LOOM) || st.isOf(Blocks.CARTOGRAPHY_TABLE) || st.isOf(Blocks.SMITHING_TABLE)
+            || st.isOf(Blocks.GRINDSTONE) || st.isOf(Blocks.STONECUTTER) || st.isOf(Blocks.LECTERN)
+            || st.isOf(Blocks.DISPENSER) || st.isOf(Blocks.DROPPER) || st.isOf(Blocks.HOPPER)
+            || b instanceof net.minecraft.block.DoorBlock
+            || b instanceof net.minecraft.block.TrapdoorBlock
+            || b instanceof net.minecraft.block.FenceGateBlock
+            || b instanceof net.minecraft.block.BedBlock
+            || b instanceof net.minecraft.block.ButtonBlock
+            || b instanceof net.minecraft.block.LeverBlock;
     }
 
     private void trackVitalsAndShield(ClientPlayerEntity player) {

@@ -55,14 +55,13 @@ async function levelData(directory: string) {
   return { ...level, data };
 }
 
-async function setLocalPlayer(directory: string, original?: Awaited<ReturnType<typeof levelData>>) {
+async function setLocalPlayer(directory: string, player?: Buffer) {
   const { bytes, data } = await levelData(directory);
   const current = data.fields?.get("Player");
-  const player = original?.data.fields?.get("Player");
   if (!current && !player) return;
   const offset = current?.start ?? data.end - 1;
-  const parts = [bytes.subarray(0, offset)];
-  if (original && player) parts.push(original.bytes.subarray(player.start, player.end));
+  const parts: Buffer[] = [bytes.subarray(0, offset)];
+  if (player) parts.push(player);
   parts.push(bytes.subarray(current?.end ?? offset));
   const next = path.join(directory, ".gameharness-level.dat");
   await writeFile(next, gzipSync(Buffer.concat(parts)), { mode: 0o600, flag: "wx" });
@@ -201,13 +200,53 @@ export async function openExistingWorld(selected: string, signal: AbortSignal) {
 
 export type ExistingWorld = Awaited<ReturnType<typeof openExistingWorld>>;
 
-export async function stageExistingWorld(world: ExistingWorld, target: string, copy: WorldCopier, signal: AbortSignal) {
+async function copySelectedWorld(world: ExistingWorld, target: string, copy: WorldCopier, signal: AbortSignal) {
   await world.assertUnchanged(signal);
   await copy("/proc/self/fd/3/.", target, signal, world.fd);
   await world.assertUnchanged(signal);
+}
+
+export async function stageExistingWorld(world: ExistingWorld, target: string, copy: WorldCopier, signal: AbortSignal) {
+  await copySelectedWorld(world, target, copy, signal);
   for (const name of restoreFiles)
     await rm(path.join(target, name), { recursive: true, force: true });
   await setLocalPlayer(target);
+}
+
+export function canonicalPlayerId(id: string) {
+  const lower = id.toLowerCase();
+  if (uuid.test(lower)) return lower;
+  return /^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/.exec(lower)?.slice(1).join("-");
+}
+
+function savedPlayerId(bytes: Buffer, player: { fields?: Map<string, { type: number; payload: number; end: number }> }) {
+  const tag = player.fields?.get("UUID");
+  if (tag?.type !== 11 || tag.end - tag.payload !== 20) return;
+  return canonicalPlayerId(bytes.subarray(tag.payload + 4, tag.end).toString("hex"));
+}
+
+/** Preserve the authenticated LAN guest files and import the integrated host's latest player tag. */
+export async function stageLanWorld(world: ExistingWorld, target: string, agentId: string, copy: WorldCopier, signal: AbortSignal) {
+  if (!uuid.test(agentId)) throw new ExistingWorldFault("player_identity");
+  await copySelectedWorld(world, target, copy, signal);
+  const { bytes, data } = await levelData(target);
+  const host = data.fields?.get("Player");
+  const hostId = host && savedPlayerId(bytes, host);
+  if (host?.type !== 10 || !hostId || hostId === agentId) throw new ExistingWorldFault("player_identity");
+  const directory = path.join(target, "playerdata");
+  const agent = await readGzipNbt(path.join(directory, `${agentId}.dat`));
+  if (savedPlayerId(agent.bytes, agent.root) !== agentId) throw new ExistingWorldFault("player_identity");
+  const difficultyTag = data.fields?.get("Difficulty");
+  const hardcoreTag = data.fields?.get("hardcore");
+  const difficulty = difficultyTag?.type === 1 ? ["peaceful", "easy", "normal", "hard"][bytes[difficultyTag.payload]!] : undefined;
+  const hardcore = hardcoreTag?.type === 1 && bytes[hardcoreTag.payload] === 1;
+  const version = data.fields!.get("DataVersion")!;
+  const hostFile = Buffer.concat([Buffer.from([10, 0, 0]), bytes.subarray(host.payload, host.end - 1),
+    ...(host.fields?.has("DataVersion") ? [] : [bytes.subarray(version.start, version.end)]), Buffer.from([0])]);
+  await writeFile(path.join(directory, `${hostId}.dat`), gzipSync(hostFile), { mode: 0o600 });
+  await rm(path.join(target, "session.lock"), { force: true });
+  await setLocalPlayer(target);
+  return { hostId, difficulty: difficulty ?? "normal", hardcore };
 }
 
 const exchange = `
@@ -238,8 +277,8 @@ if identity(old) != after or identity(new) != before:
 `;
 
 /** Publish a clean server checkpoint and retain the original save as a backup. */
-export async function publishExistingWorld(world: ExistingWorld, checkpoint: string, player: ExistingWorldPlayer,
-    copy: WorldCopier, signal: AbortSignal, writerFd?: number) {
+async function publishWorld(world: ExistingWorld, checkpoint: string, copy: WorldCopier, signal: AbortSignal,
+    writerFd: number | undefined, prepare: (candidate: string) => Promise<void>) {
   await world.assertUnchanged(signal);
   const checkpointDevice = (await lstat(checkpoint, { bigint: true })).dev;
   const final = await snapshot(checkpoint, checkpointDevice, signal);
@@ -253,15 +292,7 @@ export async function publishExistingWorld(world: ExistingWorld, checkpoint: str
   let committing = false;
   try {
     await copy(checkpoint, replacement, signal);
-    await saveWorldAgent(replacement, player, signal);
-    for (const name of restoreFiles) {
-      const target = path.join(replacement, name);
-      await rm(target, { recursive: true, force: true });
-      const source = path.join(`/proc/self/fd/${world.fd}/.`, name);
-      if (await exists(source))
-        await copy(`/proc/self/fd/3/${name}`, target, signal, world.fd);
-    }
-    await setLocalPlayer(replacement, await levelData(`/proc/self/fd/${world.fd}/.`));
+    await prepare(replacement);
     await levelData(replacement);
     const lock = await lockWorld(replacement, signal);
     try {
@@ -296,4 +327,32 @@ export async function publishExistingWorld(world: ExistingWorld, checkpoint: str
   } finally {
     if (!committing) await rm(transaction, { recursive: true, force: true });
   }
+}
+
+export async function publishExistingWorld(world: ExistingWorld, checkpoint: string, player: ExistingWorldPlayer,
+    copy: WorldCopier, signal: AbortSignal, writerFd?: number) {
+  await publishWorld(world, checkpoint, copy, signal, writerFd, async replacement => {
+    await saveWorldAgent(replacement, player, signal);
+    for (const name of restoreFiles) {
+      const target = path.join(replacement, name);
+      await rm(target, { recursive: true, force: true });
+      const source = path.join(`/proc/self/fd/${world.fd}/.`, name);
+      if (await exists(source)) await copy(`/proc/self/fd/3/${name}`, target, signal, world.fd);
+    }
+    const original = await levelData(`/proc/self/fd/${world.fd}/.`);
+    const playerTag = original.data.fields?.get("Player");
+    await setLocalPlayer(replacement, playerTag && original.bytes.subarray(playerTag.start, playerTag.end));
+  });
+}
+
+/** The updated host must resume as the local player when the save is reopened in singleplayer. */
+export async function publishLanWorld(world: ExistingWorld, checkpoint: string, hostId: string,
+    copy: WorldCopier, signal: AbortSignal, writerFd: number) {
+  if (!uuid.test(hostId)) throw new ExistingWorldFault("player_identity");
+  await publishWorld(world, checkpoint, copy, signal, writerFd, async replacement => {
+    const host = await readGzipNbt(path.join(replacement, "playerdata", `${hostId}.dat`));
+    if (savedPlayerId(host.bytes, host.root) !== hostId) throw new ExistingWorldFault("player_identity");
+    const player = Buffer.concat([Buffer.from([10, 0, 6]), Buffer.from("Player"), host.bytes.subarray(host.root.payload)]);
+    await setLocalPlayer(replacement, player);
+  });
 }

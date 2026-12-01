@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
-  type SurvivalAgentSnapshot, type SurvivalAgentStart } from "../../src/shared/goals.ts";
+  type LanExitDecision, type SurvivalAgentSnapshot, type SurvivalAgentStart } from "../../src/shared/goals.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
 const nullableText = z.string().nullable();
 const auth: z.ZodType<AuthState> = z.object({
@@ -140,12 +140,13 @@ export async function mutate(path: string, body: unknown = {}): Promise<void> {
 }
 
 const survivalAgentSnapshot: z.ZodType<SurvivalAgentSnapshot> = z.object({
-  phase: z.enum(["idle", "starting", "playing", "stopping", "ended"]),
+  phase: z.enum(["idle", "starting", "playing", "stopping", "handoff", "awaiting_host_choice", "hosting", "ended"]),
   goal: z.enum(SURVIVAL_AGENT_GOALS).nullable(),
   strategy: z.enum(SURVIVAL_AGENT_STRATEGIES).nullable(),
   model: z.string().min(1).nullable(),
   strategyOutcome: z.enum(SURVIVAL_AGENT_STRATEGY_OUTCOMES).nullable(),
   status: z.string(), lan: z.boolean().optional(), won: z.boolean().nullable(), run: nullableText,
+  lanNotice: z.string().optional(), worldPort: z.number().int().min(1).max(65535).optional(), hostChoice: z.uuid().optional(),
   elapsedMs: z.number().nonnegative(), health: z.number().nullable(), food: z.number().nullable(),
   deaths: z.number().int().nonnegative().nullable(),
 });
@@ -167,6 +168,14 @@ export async function startSurvivalAgent(input: SurvivalAgentStart): Promise<Sur
 
 export async function stopSurvivalAgent(): Promise<SurvivalAgentSnapshot> {
   return survivalAgentResponse(await request("/v1/survival-agent/stop", {}));
+}
+
+export async function answerLanHost(input: LanExitDecision): Promise<SurvivalAgentSnapshot> {
+  return survivalAgentResponse(await request("/v1/survival-agent/host-choice", input));
+}
+
+export async function closeSharedWorld(port: number): Promise<SurvivalAgentSnapshot> {
+  return survivalAgentResponse(await request("/v1/survival-agent/close-world", { port }));
 }
 
 const launcherState = z.object({ auth, eulaAccepted: z.boolean(), preparing: z.boolean(), preparationError: nullableText });

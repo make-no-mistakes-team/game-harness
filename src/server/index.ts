@@ -6,7 +6,7 @@ import { AuthManager } from "../auth/manager.ts";
 import { APP_PORT, DATA_DIR, PROJECT_ROOT } from "../agent/paths.ts";
 import { privateJson } from "../minecraft/client.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
-import { SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES } from "../shared/goals.ts";
+import { LAN_EXIT_POLICIES, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES } from "../shared/goals.ts";
 import { AgentRequestFault, SurvivalAgent } from "./survival-agent.ts";
 
 const headers = {
@@ -15,12 +15,17 @@ const headers = {
   "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
 };
 const empty = z.strictObject({});
+const worldFolder = z.string().trim().min(1).max(4096).regex(/^[^\u0000-\u001f\u007f]+$/);
+const portNumber = z.number().int().min(1).max(65535);
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
-  worldPath: z.string().trim().min(1).max(4096).regex(/^[^\u0000-\u001f\u007f]+$/).optional(),
-  lanPort: z.number().int().min(1).max(65535).optional(),
+  worldPath: worldFolder.optional(),
+  lanPort: portNumber.optional(),
+  lanHandoff: z.strictObject({ folder: worldFolder, policy: z.enum(LAN_EXIT_POLICIES).optional(),
+    remember: z.boolean().optional() }).optional(),
   model: z.strictObject({ provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
     modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/) }).optional() })
-  .refine(input => input.worldPath === undefined || input.lanPort === undefined);
+  .refine(input => (!input.worldPath || !input.lanPort) && (!input.lanHandoff || !!input.lanPort));
+const hostDecision = z.strictObject({ id: z.uuid(), choice: z.enum(["continue", "end"]), remember: z.boolean() });
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -110,6 +115,9 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                 return json(agent.start(input), 202);
               }
               case "POST /v1/survival-agent/stop": await body(request, empty); return json(agent.stop(), 202);
+              case "POST /v1/survival-agent/host-choice": return json(agent.answerHostChoice(await body(request, hostDecision)), 202);
+              case "POST /v1/survival-agent/close-world":
+                return json(agent.finishWorld((await body(request, z.strictObject({ port: portNumber }))).port), 202);
               case "GET /v1/survival-agent/video": {
                 if ([...url.searchParams.keys()].some(key => key !== "run") || url.searchParams.getAll("run").length > 1)
                   throw new HttpError(400, "invalid_request", "Video accepts one run identifier.");

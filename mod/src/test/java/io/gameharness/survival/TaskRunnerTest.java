@@ -88,4 +88,60 @@ final class TaskRunnerTest {
         assertTrue(SurvivalReflexes.isShelterUseful(0, false, 8.0f, 10, 2));
         assertFalse(SurvivalReflexes.isShelterUseful(0, false, 20.0f, 20, 4));
     }
+
+    @Test
+    void stoneMiningFinishesNearColumnFeetBeforeReachingDeeperFaceBlocks() {
+        double nearFace = TaskRunner.scoreStoneTarget(1.1, 1, true);
+        double nearFeetWithSolidFace = TaskRunner.scoreStoneTarget(1.1, 0, true);
+        double nearFeetAfterFaceBroken = TaskRunner.scoreStoneTarget(1.1, 0, false);
+        double farFace = TaskRunner.scoreStoneTarget(2.1, 1, true);
+
+        // Same column: mine face first, then immediately mine feet below it before reaching column 2
+        assertTrue(nearFace < nearFeetWithSolidFace);
+        assertTrue(nearFeetAfterFaceBroken < farFace);
+    }
+
+    @Test
+    void logScoringCommitsToSameTreeTrunkBeforeSwitchingToAnotherTree() {
+        double upperTrunkSameTree = TaskRunner.scoreLogTarget(2.5, 2, 0.0, true);
+        double otherTreeCloser = TaskRunner.scoreLogTarget(1.5, 0, 0.0, false);
+        assertTrue(upperTrunkSameTree < otherTreeCloser);
+    }
+
+    @Test
+    void surfaceExplorationPenalizesRevisitedSectorsAndRewardsUnvisitedLand() {
+        assertTrue(TaskRunner.surfaceSectorScore(0) > 0.0);
+        assertTrue(TaskRunner.surfaceSectorScore(1) < 0.0);
+        assertTrue(TaskRunner.surfaceSectorScore(3) < TaskRunner.surfaceSectorScore(1));
+        assertNotEquals(TaskRunner.surfaceSectorKey(0, 0), TaskRunner.surfaceSectorKey(8, 0));
+        assertEquals(TaskRunner.surfaceSectorKey(1, 2), TaskRunner.surfaceSectorKey(7, 7));
+    }
+
+    @Test
+    void humanizedEntityAimLagsBehindFastMotionAndRespectsDeadzone() {
+        var prev = new net.minecraft.util.math.Vec3d(0.0, 64.0, 0.0);
+        var next = new net.minecraft.util.math.Vec3d(4.0, 64.0, 0.0);
+        var passiveTracked = Motor.stepTrackedPosition(prev, next, 0.22);
+        var hostileTracked = Motor.stepTrackedPosition(prev, next, 0.42);
+        assertTrue(passiveTracked.x > 0.0 && passiveTracked.x < 1.5);
+        assertTrue(hostileTracked.x > passiveTracked.x && hostileTracked.x < 2.5);
+
+        // Crosshair already on target within deadzone does not continuously micro-lock every tick
+        assertFalse(Motor.shouldUpdateEntityAim(5.0, true, false, 0));
+        assertFalse(Motor.shouldUpdateEntityAim(3.5, true, true, 0));
+        // Small drift while reaction cooldown is active waits instead of 20Hz aimbot lock
+        assertFalse(Motor.shouldUpdateEntityAim(10.0, false, false, 2));
+        // Large sudden juke still re-acquires promptly
+        assertTrue(Motor.shouldUpdateEntityAim(30.0, false, false, 2));
+        assertTrue(Motor.shouldUpdateEntityAim(25.0, false, true, 1));
+    }
+
+    @Test
+    void rawMeatIsSavedForCookingExceptInStarvationOrCriticalEmergency() {
+        assertFalse(SurvivalReflexes.shouldAllowEmergencyRawFood(18.0f, 10, true));
+        assertFalse(SurvivalReflexes.shouldAllowEmergencyRawFood(12.0f, 7, false));
+        assertFalse(SurvivalReflexes.shouldAllowEmergencyRawFood(6.0f, 10, true));
+        assertTrue(SurvivalReflexes.shouldAllowEmergencyRawFood(14.0f, 4, true));
+        assertTrue(SurvivalReflexes.shouldAllowEmergencyRawFood(6.0f, 10, false));
+    }
 }

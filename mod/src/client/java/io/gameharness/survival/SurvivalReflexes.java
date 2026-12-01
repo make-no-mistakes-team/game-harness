@@ -285,8 +285,12 @@ final class SurvivalReflexes {
             hurtLookTicks = 0;
         }
 
-        // 5. Auto-eat carried food when hurt or hungry (never while a hostile is swinging on us)
-        boolean emergencyFood = player.getHealth() < 8.5f || player.getHungerManager().getFoodLevel() <= 6;
+        // 5. Auto-eat carried food when hurt or hungry (never while a hostile is swinging on us).
+        //    Save cookable raw meat for the furnace; only eat raw food in true starvation / critical emergencies!
+        boolean canCookSoon = (GuiHands.countItem(player, Items.FURNACE) > 0 || GuiHands.countStone(player) >= 8)
+            && GuiHands.countFuelUnits(player) >= 1;
+        boolean emergencyFood = shouldAllowEmergencyRawFood(
+            player.getHealth(), player.getHungerManager().getFoodLevel(), canCookSoon);
         boolean needFood = (player.getHealth() < 16.0f && player.getHungerManager().getFoodLevel() < 20)
             || player.getHungerManager().getFoodLevel() <= 12;
 
@@ -461,10 +465,11 @@ final class SurvivalReflexes {
     }
 
     private void executeCreeperBlock(ClientPlayerEntity player, CombatPlanner.ThreatInfo primary, LivingEntity liveTarget) {
-        Vec3d aim = liveTarget != null
-            ? Motor.entityAimPoint(liveTarget)
-            : (primary != null ? new Vec3d(primary.x(), primary.y() + 0.9, primary.z()) : player.getEyePos());
-        motor.lookAtPoint(aim, Motor.LookMode.COMBAT);
+        if (liveTarget != null) {
+            motor.aimAtEntity(liveTarget, true);
+        } else if (primary != null) {
+            motor.lookAtPoint(new Vec3d(primary.x(), primary.y() + 0.9, primary.z()), Motor.LookMode.COMBAT);
+        }
         motor.selectShieldFriendlyMainHand();
         motor.requestHoldUse();
         motor.requestSneak();
@@ -487,7 +492,7 @@ final class SurvivalReflexes {
         if (creeperRetreatTicks <= 0 && !swelling && dist <= 3.9) {
             // Crisp sprint-knockback strike, then IMMEDIATELY sprint outside blast radius!
             motor.selectBestWeapon();
-            motor.lookAtPoint(Motor.entityAimPoint(liveTarget), Motor.LookMode.COMBAT);
+            motor.aimAtEntity(liveTarget, true);
             if (dist > 2.65) {
                 double dx = liveTarget.getX() - player.getX();
                 double dz = liveTarget.getZ() - player.getZ();
@@ -496,7 +501,7 @@ final class SurvivalReflexes {
                     motor.moveRelativeToYaw(dx, dz, true, false);
                 }
             }
-            if (motor.attackEntity(liveTarget, 0.85f)) {
+            if (motor.attackEntity(liveTarget, 0.85f, true)) {
                 creeperRetreatTicks = 28;
             }
             activeStatus = "sprint-kiting creeper";
@@ -566,16 +571,12 @@ final class SurvivalReflexes {
         List<CombatPlanner.ThreatInfo> threats,
         boolean incomingArrow
     ) {
-        Vec3d aim = null;
         if (incomingArrow && !perception.incomingProjectiles().isEmpty()) {
-            aim = perception.incomingProjectiles().get(0).getPos();
+            motor.lookAtPoint(perception.incomingProjectiles().get(0).getPos(), Motor.LookMode.COMBAT);
         } else if (liveTarget != null) {
-            aim = Motor.entityAimPoint(liveTarget);
+            motor.aimAtEntity(liveTarget, true);
         } else if (primary != null) {
-            aim = new Vec3d(primary.x(), primary.y() + 1.0, primary.z());
-        }
-        if (aim != null) {
-            motor.lookAtPoint(aim, Motor.LookMode.COMBAT);
+            motor.lookAtPoint(new Vec3d(primary.x(), primary.y() + 1.0, primary.z()), Motor.LookMode.COMBAT);
         }
         motor.selectShieldFriendlyMainHand();
         motor.requestHoldUse();
@@ -601,7 +602,7 @@ final class SurvivalReflexes {
             executeCautiousPeek(player, primary, true);
             return;
         }
-        motor.lookAtPoint(Motor.entityAimPoint(liveTarget), Motor.LookMode.COMBAT);
+        motor.aimAtEntity(liveTarget, true);
         double dx = liveTarget.getX() - player.getX();
         double dz = liveTarget.getZ() - player.getZ();
         double horiz = Math.max(1e-4, Math.hypot(dx, dz));
@@ -690,8 +691,8 @@ final class SurvivalReflexes {
         float cooldown = player.getAttackCooldownProgress(0.5f);
         float minSwingCooldown = (isBaby && boxDist < 2.2) ? 0.80f : 0.90f;
 
-        // Smooth aim at bounding-box center (tracks low hitboxes like baby zombies & spiders!)
-        motor.lookAtPoint(Motor.entityAimPoint(target), Motor.LookMode.COMBAT);
+        // Humanized combat aiming onto the target silhouette (tracks low hitboxes without dead-center aimbot lock!)
+        motor.aimAtEntity(target, true);
 
         // Active shield rhythm between swings when fighting multiple mobs, baby zombies, or close melee!
         boolean wantBlockNow = shieldUsable
@@ -703,7 +704,7 @@ final class SurvivalReflexes {
             motor.requestHoldUse();
         } else {
             motor.selectBestWeapon();
-            motor.attackEntity(target, minSwingCooldown);
+            motor.attackEntity(target, minSwingCooldown, true);
         }
 
         // Footwork: approach, perpendicular strafe vs unshielded skeleton, or safe backpedal/strafe!
@@ -1087,24 +1088,25 @@ final class SurvivalReflexes {
         // Eat carried food to recover health & hunger safely inside!
         int foodLevel = player.getHungerManager().getFoodLevel();
         float hp = player.getHealth();
+        boolean allowShelterRaw = shouldAllowEmergencyRawFood(hp, foodLevel, false);
         boolean canEatNow = foodLevel < 20 && (hp < 18.5f || foodLevel <= 16);
         if (canEatNow) {
-            int foodSlot = motor.findHotbarFood(true);
+            int foodSlot = motor.findHotbarFood(allowShelterRaw);
             if (foodSlot >= 0) {
                 player.getInventory().selectedSlot = foodSlot;
                 motor.requestHoldUse();
                 activeStatus = "eating inside sealed shelter";
                 return true;
             }
-            if (GuiHands.countEdibleFood(player, true) > 0) {
-                gui.startHotbarSwap(st -> Motor.foodScore(st, true) > 0);
+            if (GuiHands.countEdibleFood(player, allowShelterRaw) > 0) {
+                gui.startHotbarSwap(st -> Motor.foodScore(st, allowShelterRaw) > 0);
                 gui.tick();
                 activeStatus = "grabbing food in shelter";
                 return true;
             }
         }
 
-        boolean recoveringHp = hp < 16.0f && (foodLevel >= 18 || GuiHands.countEdibleFood(player, true) > 0);
+        boolean recoveringHp = hp < 16.0f && (foodLevel >= 18 || GuiHands.countEdibleFood(player, allowShelterRaw) > 0);
         boolean holdForStrategist = combatStance == CombatPlanner.CombatStance.SHELTER || manualShelterTicks > 0;
         boolean holdMinSafety = shelterSealedTicks < 100;
 
@@ -1132,6 +1134,12 @@ final class SurvivalReflexes {
     static boolean isShelterUseful(int visibleThreats, boolean incomingArrow, float health, int foodLevel, int edibleFood) {
         if (visibleThreats > 0 || incomingArrow) return true;
         return health < 18.0f && (foodLevel >= 18 || edibleFood > 0);
+    }
+
+    /** Only allow eating raw meat in genuine starvation or critical-HP emergencies when cooking isn't immediately available. */
+    static boolean shouldAllowEmergencyRawFood(float health, int foodLevel, boolean canCookSoon) {
+        if (foodLevel <= 4) return true;
+        return health <= 7.0f && foodLevel < 18 && !canCookSoon;
     }
 
     private boolean tickShelterUnseal(ClientPlayerEntity player, ClientWorld world) {

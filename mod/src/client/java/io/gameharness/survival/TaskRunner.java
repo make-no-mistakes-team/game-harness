@@ -2,8 +2,10 @@ package io.gameharness.survival;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import net.minecraft.block.Block;
@@ -122,6 +124,15 @@ final class TaskRunner {
     private boolean exploreClimbingOut;
     private int exploreClimbTargetY;
     private int exploreClimbTicks;
+    private final Map<Long, Integer> exploredSurfaceSectors = new HashMap<>();
+    private long lastExploredSectorKey = Long.MIN_VALUE;
+    private int ticksInExploredSector;
+    private Vec3d exploreProgressAnchor;
+    private int exploreAnchorTicks;
+    private int exploreAnchorStalls;
+    private BlockPos pitAnchorPos;
+    private int pitConfinedTicks;
+    private BlockPos lastChoppedLogPos;
     private Vec3d canopyLastPos;
     private int canopyStuckTicks;
     private int dropChaseEntityId = -1;
@@ -197,6 +208,15 @@ final class TaskRunner {
         climbTicksSpent = 0;
         climbBestY = Integer.MIN_VALUE;
         climbLastProgressTick = 0;
+        exploredSurfaceSectors.clear();
+        lastExploredSectorKey = Long.MIN_VALUE;
+        ticksInExploredSector = 0;
+        exploreProgressAnchor = null;
+        exploreAnchorTicks = 0;
+        exploreAnchorStalls = 0;
+        pitAnchorPos = null;
+        pitConfinedTicks = 0;
+        lastChoppedLogPos = null;
         portalRetryAfterTick = 0;
         if (descent != null) descent.resetForLife();
         if (caves != null) caves.resetForLife();
@@ -541,14 +561,19 @@ final class TaskRunner {
             // If we spotted distant tree leaves (canopy up to 64m away), steer toward them through exploreForResources
             // so stuck-wall detection & pit climb-out still run if we are inside a shallow hole/pit!
             BlockPos leaves = perception.nearestObserved(perception.observedLeaves(), feet, 64.0, blacklistedTargets);
-            if (leaves != null && leaves.getSquaredDistance(feet) > 16.0
-                    && exploreStuckTicks == 0 && exploreFlipCount == 0 && !exploreClimbingOut) {
-                double leafRad = Math.atan2(leaves.getZ() - feet.getZ(), leaves.getX() - feet.getX());
-                if (!isHeadingIntoWaterOrWall(player, world, leafRad)) {
-                    exploreHeadingRad = leafRad;
+            if (leaves != null) {
+                double leafDistSq = leaves.getSquaredDistance(feet);
+                if (leafDistSq <= 36.0) {
+                    // Already right next to this leaf canopy and still zero logs visible — it's an already-chopped floating canopy!
+                    blacklistNearbyObserved(perception.observedLeaves(), leaves, 5, 6);
+                } else if (exploreStuckTicks == 0 && exploreFlipCount == 0 && !exploreClimbingOut) {
+                    double leafRad = Math.atan2(leaves.getZ() - feet.getZ(), leaves.getX() - feet.getX());
+                    if (!isHeadingIntoWaterOrWall(player, world, leafRad)) {
+                        exploreHeadingRad = leafRad;
+                    }
+                    exploreForResources(player, world, currentTick, "heading toward visible trees");
+                    return;
                 }
-                exploreForResources(player, world, currentTick, "heading toward visible trees");
-                return;
             }
             // Smoothly look around & walk over dry land to spot trees!
             exploreForResources(player, world, currentTick, "searching for trees");
@@ -565,11 +590,32 @@ final class TaskRunner {
 
         // Check if log is directly within reach!
         if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(activeTargetBlock)) <= Motor.REACH_SQ) {
+            if (motor.findAimPoint(activeTargetBlock) == null) {
+                BlockPos occluder = findSafeOccludingBlock(player, world, activeTargetBlock);
+                if (occluder != null) {
+                    motor.mineBlock(occluder, true, false);
+                    statusText = "clearing leaves to reach trunk";
+                    return;
+                }
+            }
             boolean broken = motor.mineBlock(activeTargetBlock, true, false);
             statusText = "chopping wood";
             if (broken) {
+                BlockPos brokenPos = activeTargetBlock;
+                lastChoppedLogPos = brokenPos.toImmutable();
                 noMineProgressTicks = 0;
-                activeTargetBlock = null;
+                // Immediately continue upward along the trunk we just exposed instead of abandoning the tree after 1 log!
+                BlockPos above = brokenPos.up();
+                if (above.getY() - feet.getY() <= 4
+                        && world.getBlockState(above).isIn(BlockTags.LOGS)
+                        && !blacklistedTargets.contains(above)
+                        && (motor.findAimPoint(above) != null || findSafeOccludingBlock(player, world, above) != null)) {
+                    activeTargetBlock = above;
+                } else {
+                    // Finished the reachable trunk: blacklist nearby floating leaves so exploration never loops back to them!
+                    blacklistNearbyObserved(perception.observedLeaves(), brokenPos, 4, 6);
+                    activeTargetBlock = null;
+                }
             } else if (motor.breakingProgress() > 0.01f) {
                 noMineProgressTicks = 0;
             } else if (++noMineProgressTicks > 45) {
@@ -644,13 +690,21 @@ final class TaskRunner {
                     }
                 }
             }
-            double score = Math.sqrt(pos.getSquaredDistance(feet)) + Math.abs(dy) * 1.1 + waterPenalty;
+            boolean sameTreeTrunk = lastChoppedLogPos != null
+                && Math.abs(pos.getX() - lastChoppedLogPos.getX()) <= 1
+                && Math.abs(pos.getZ() - lastChoppedLogPos.getZ()) <= 1
+                && dy <= 4;
+            double score = scoreLogTarget(Math.sqrt(pos.getSquaredDistance(feet)), dy, waterPenalty, sameTreeTrunk);
             if (score < bestScore) {
                 bestScore = score;
                 best = pos;
             }
         }
         return best;
+    }
+
+    static double scoreLogTarget(double dist, int dy, double waterPenalty, boolean sameTreeTrunk) {
+        return dist + Math.abs(dy) * 1.1 + waterPenalty - (sameTreeTrunk ? 12.0 : 0.0);
     }
 
     private void tickMineStone(ClientPlayerEntity player, ClientWorld world, int currentTick) {
@@ -1075,8 +1129,8 @@ final class TaskRunner {
             int dy = pos.getY() - feet.getY();
             boolean upperSolid = !Perception.isPassable(world.getBlockState(new BlockPos(pos.getX(), feet.getY() + 1, pos.getZ())));
             if (dy < 0 && upperSolid) continue; // never dig under a solid face block!
-            double heightPenalty = dy == 1 ? 0.0 : (dy == 0 ? (upperSolid ? 3.5 : 1.0) : (dy < 0 ? 4.5 : 1.8));
-            double score = Math.sqrt(dSq) + heightPenalty;
+            double horizDist = Math.hypot((pos.getX() + 0.5) - player.getX(), (pos.getZ() + 0.5) - player.getZ());
+            double score = scoreStoneTarget(horizDist, dy, upperSolid);
             if (score < bestImmScore) {
                 bestImmScore = score;
                 bestImmediate = pos;
@@ -1085,6 +1139,27 @@ final class TaskRunner {
         if (bestImmediate != null) return bestImmediate;
         // 2. Otherwise nearest observed stone within 24m
         return perception.nearestObserved(perception.observedStone(), feet, 24.0, blacklistedTargets);
+    }
+
+    /**
+     * Column-first stone scoring: mines the nearest horizontal column (face then feet) completely before
+     * reaching deeper into farther columns so the player naturally walks forward and collects drops.
+     */
+    static double scoreStoneTarget(double horizDist, int dy, boolean upperSolid) {
+        double colCost = horizDist * 2.2;
+        double heightPenalty;
+        if (dy == 1) {
+            heightPenalty = 0.0;
+        } else if (dy == 0) {
+            heightPenalty = upperSolid ? 2.4 : 0.15;
+        } else if (dy == 2) {
+            heightPenalty = 2.2;
+        } else if (dy < 0) {
+            heightPenalty = 4.5;
+        } else {
+            heightPenalty = 3.0;
+        }
+        return colCost + heightPenalty;
     }
 
     private BlockPos findImmediateReachableOre(ClientPlayerEntity player, ClientWorld world, Perception.OreKind kind) {
@@ -1376,6 +1451,16 @@ final class TaskRunner {
     private void tickGatherFood(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         int wantFood = Math.max(2, active.count());
         if (GuiHands.countEdibleFood(player, true) >= wantFood) {
+            int rawMeat = countRawMeat(player);
+            boolean hasFurnace = GuiHands.countItem(player, Items.FURNACE) > 0
+                || findNearbyWorkstation(player, world, Blocks.FURNACE, 12.0) != null;
+            Task next = queue.peekFirst();
+            boolean nextCooksMeat = next != null && next.kind() == TaskKind.SMELT && isMeatSmeltTarget(next.target());
+            if (rawMeat >= 1 && hasFurnace && GuiHands.countFuelUnits(player) >= 1 && !nextCooksMeat) {
+                // Immediately cook freshly hunted raw meat into steak/porkchops rather than eating it raw!
+                int cookTarget = countCookedMeat(player) + Math.min(rawMeat, 6);
+                queue.addFirst(localTask(TaskKind.SMELT, "raw_meat", cookTarget, null));
+            }
             finishActive("completed", "gathered food", currentTick);
             return;
         }
@@ -1409,10 +1494,11 @@ final class TaskRunner {
             double hRad = Math.atan2(quarry.getZ() - player.getZ(), quarry.getX() - player.getX());
             boolean needHop = shouldStepUpAlongHeading(player, world, hRad) || player.horizontalCollision || player.isTouchingWater();
             if (player.distanceTo(quarry) <= 3.3) {
-                motor.attackEntity(quarry);
+                motor.attackEntity(quarry, 0.90f, false);
                 motor.moveToward(quarry.getPos(), false, needHop, false, false);
             } else {
-                motor.moveToward(quarry.getPos(), !player.isTouchingWater(), needHop, false, true);
+                motor.aimAtEntity(quarry, false);
+                motor.moveToward(quarry.getPos(), !player.isTouchingWater(), needHop, false, false);
             }
             statusText = "hunting " + quarry.getType().getName().getString();
             return;
@@ -1895,9 +1981,11 @@ final class TaskRunner {
                     statusText = ent.ravineLike ? "spotted ravine!" : "spotted cave mouth!";
                     return;
                 }
-                // After ~70s of surface scouting without spotting a cave/ravine (or 3 exhausted shallow caves),
-                // transition smoothly into a safe staircase & cardinal branch mine!
-                if (caves.surfaceScoutTimedOut(currentTick, 1400) || caves.exhaustedCaveCount() >= 3) {
+                // After ~45s of surface scouting without spotting a cave/ravine (or 3 exhausted shallow caves,
+                // or repeated coastal peninsula exploration stalls), transition cleanly into a safe staircase & branch mine!
+                if (caves.surfaceScoutTimedOut(currentTick, 900) || caves.exhaustedCaveCount() >= 3
+                        || (exploreAnchorStalls >= 3 && caves.surfaceScoutTimedOut(currentTick, 400))) {
+                    exploreAnchorStalls = 0;
                     caves.setMode(CaveExplorer.Mode.DEEP_BRANCH_MINE, currentTick);
                     route.clear();
                     statusText = "no deep caves nearby; digging staircase";
@@ -2764,7 +2852,18 @@ final class TaskRunner {
             }
         }
 
-        // 2b. If latched into climbing out of a pit/overhang, finish climbing ALL the way out into open sky before resuming walking!
+        // 2b. Record coarse 8x8 surface exploration sectors so we genuinely venture into new terrain instead of circling!
+        long sectorKey = surfaceSectorKey(feet.getX(), feet.getZ());
+        if (sectorKey != lastExploredSectorKey) {
+            lastExploredSectorKey = sectorKey;
+            ticksInExploredSector = 0;
+            exploredSurfaceSectors.merge(sectorKey, 1, (a, b) -> Math.min(12, a + b));
+        } else if (++ticksInExploredSector >= 45) {
+            ticksInExploredSector = 0;
+            exploredSurfaceSectors.merge(sectorKey, 1, (a, b) -> Math.min(12, a + b));
+        }
+
+        // 2c. If latched into climbing out of a pit/overhang, finish climbing ALL the way out into open sky before resuming walking!
         if (exploreClimbingOut) {
             exploreClimbTicks++;
             boolean clearSky = feet.getY() >= exploreClimbTargetY && !isUndergroundOrRoofed(player, world);
@@ -2773,6 +2872,8 @@ final class TaskRunner {
                 exploreClimbTicks = 0;
                 exploreFlipCount = 0;
                 exploreStuckTicks = 0;
+                pitConfinedTicks = 0;
+                pitAnchorPos = null;
                 exploreLastPos = player.getPos();
                 exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad + Math.PI * 0.5, true);
                 route.clear();
@@ -2785,6 +2886,8 @@ final class TaskRunner {
                     exploreClimbTicks = 0;
                     exploreFlipCount = 0;
                     exploreStuckTicks = 0;
+                    pitConfinedTicks = 0;
+                    pitAnchorPos = null;
                     exploreLastPos = player.getPos();
                     exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad + Math.PI * 0.75, true);
                     route.clear();
@@ -2793,8 +2896,44 @@ final class TaskRunner {
             }
         }
 
-        // 3. Track horizontal exploration progress so we NEVER jam against a 2-block hillside/corner!
+        // 3. Fast pit/hole detection (never jump for 20s inside a 2-block dug hole before pillaring or carving a step out!)
         Vec3d curPos = player.getPos();
+        if (pitAnchorPos == null
+                || Math.hypot(curPos.x - (pitAnchorPos.getX() + 0.5), curPos.z - (pitAnchorPos.getZ() + 0.5)) > 3.2
+                || feet.getY() > pitAnchorPos.getY()) {
+            pitAnchorPos = feet.toImmutable();
+            pitConfinedTicks = 0;
+        } else {
+            pitConfinedTicks++;
+        }
+        boolean enclosedPit = isEnclosedInPit(player, world);
+        boolean confinedInHole = pitConfinedTicks >= 45 && countSurroundingHighWalls(player, world) >= 2;
+        if (enclosedPit || confinedInHole) {
+            exploreClimbingOut = true;
+            exploreClimbTargetY = isUndergroundOrRoofed(player, world)
+                ? Math.max(feet.getY() + 4, 65)
+                : feet.getY() + 2;
+            exploreClimbTicks = 0;
+            pitConfinedTicks = 0;
+            pitAnchorPos = null;
+            route.clear();
+            replanCooldown = 0;
+            Pathfinder.Options climbOpts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+            navigateToward(player, Pathfinder.Goal.climbToY(exploreClimbTargetY), climbOpts, currentTick);
+            statusText = "climbing out of pit";
+            return;
+        }
+
+        // 3b. Net-displacement anti-circling watchdog: must genuinely travel >= 14m away within ~8s or force an unvisited inland bearing!
+        if (exploreProgressAnchor == null
+                || Math.hypot(curPos.x - exploreProgressAnchor.x, curPos.z - exploreProgressAnchor.z) >= 14.0) {
+            exploreProgressAnchor = curPos;
+            exploreAnchorTicks = 0;
+        } else {
+            exploreAnchorTicks++;
+        }
+
+        // 3c. Track immediate horizontal progress so we NEVER jam against a 2-block hillside/corner!
         if (exploreLastPos == null || Math.hypot(curPos.x - exploreLastPos.x, curPos.z - exploreLastPos.z) > 1.4) {
             exploreLastPos = curPos;
             exploreStuckTicks = 0;
@@ -2802,13 +2941,14 @@ final class TaskRunner {
             exploreStuckTicks++;
         }
 
-        boolean stuck = exploreStuckTicks >= 30;
+        boolean stuck = exploreStuckTicks >= 24;
+        boolean circling = exploreAnchorTicks >= 160;
         boolean headingBad = isHeadingIntoWaterOrWall(player, world, exploreHeadingRad);
         if (stuck) {
             // Force a decisive turn away from the jammed heading and avoid re-picking the same wall!
             exploreFlipCount++;
-            // If repeatedly trapped in a tight pit/overhang (3+ consecutive stuck turns), latch a full A* climb-out!
-            if (exploreFlipCount >= 3) {
+            // If repeatedly trapped in tight terrain (2+ consecutive stuck turns), latch a full A* climb-out!
+            if (exploreFlipCount >= 2) {
                 exploreClimbingOut = true;
                 exploreClimbTargetY = isUndergroundOrRoofed(player, world)
                     ? Math.max(feet.getY() + 4, 65)
@@ -2825,11 +2965,64 @@ final class TaskRunner {
             exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad + turnOffset, true);
             exploreStuckTicks = 0;
             exploreLastPos = curPos;
+        } else if (circling) {
+            // Wandering around the same 14m area: commit decisively to the least-visited dry inland bearing!
+            exploreAnchorStalls++;
+            exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad, true);
+            exploreProgressAnchor = curPos;
+            exploreAnchorTicks = 0;
+            exploreFlipCount = 0;
         } else if (activeTicks <= 2 || headingBad || activeTicks % 180 == 0 || player.horizontalCollision) {
             exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad, headingBad || player.horizontalCollision);
         }
 
         walkDryHeading(player, world, exploreHeadingRad, currentTick, label);
+    }
+
+    static long surfaceSectorKey(int blockX, int blockZ) {
+        return (((long) (blockX >> 3)) << 32) | ((blockZ >> 3) & 0xffffffffL);
+    }
+
+    static double surfaceSectorScore(int visits) {
+        return visits <= 0 ? 9.0 : -11.0 * Math.min(6, visits);
+    }
+
+    /** True if all 4 cardinal directions immediately around feet are 2+ block high walls (or blocked headroom) with no walkable exit. */
+    private boolean isEnclosedInPit(ClientPlayerEntity player, ClientWorld world) {
+        BlockPos feet = player.getBlockPos();
+        boolean selfHeadroom = Perception.isPassable(world.getBlockState(feet.up(2)));
+        int[][] cardinals = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (int[] d : cardinals) {
+            BlockPos adj = feet.add(d[0], 0, d[1]);
+            BlockState f = world.getBlockState(adj);
+            BlockState h = world.getBlockState(adj.up());
+            if (Perception.isPassable(f) && Perception.isPassable(h)) {
+                return false; // open flat exit
+            }
+            if (selfHeadroom && Perception.isSolidSupport(f)
+                    && Perception.isPassable(h) && Perception.isPassable(world.getBlockState(adj.up(2)))) {
+                return false; // walkable 1-block step-up exit
+            }
+        }
+        return true;
+    }
+
+    /** Counts how many of the 4 cardinal directions hit a 2+ block high wall within 1..2 blocks (characteristic of a dug pit). */
+    private int countSurroundingHighWalls(ClientPlayerEntity player, ClientWorld world) {
+        BlockPos feet = player.getBlockPos();
+        int[][] cardinals = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        int walls = 0;
+        for (int[] d : cardinals) {
+            for (int dist = 1; dist <= 2; dist++) {
+                BlockPos p = feet.add(d[0] * dist, 0, d[1] * dist);
+                if (!Perception.isPassable(world.getBlockState(p))
+                        && !Perception.isPassable(world.getBlockState(p.up()))) {
+                    walls++;
+                    break;
+                }
+            }
+        }
+        return walls;
     }
 
     private void walkDryHeading(ClientPlayerEntity player, ClientWorld world, double headingRad, int currentTick, String label) {
@@ -3008,6 +3201,14 @@ final class TaskRunner {
                     // Sudden deep drop-off (> 4 blocks below colY) — cautious penalty
                     score -= 4.0;
                 }
+            }
+            // Strongly prefer venturing into unvisited 8x8 surface sectors over looping back across explored ground!
+            int[] noveltyDists = {8, 16, 24};
+            for (int nd : noveltyDists) {
+                int sx = (int) Math.floor(player.getX() + dx * nd);
+                int sz = (int) Math.floor(player.getZ() + dz * nd);
+                int visits = exploredSurfaceSectors.getOrDefault(surfaceSectorKey(sx, sz), 0);
+                score += surfaceSectorScore(visits);
             }
             if (score > bestScore) {
                 bestScore = score;

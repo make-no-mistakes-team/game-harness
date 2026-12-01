@@ -74,6 +74,14 @@ final class Motor {
     private Direction cachedAimFace;
     private Vec3d cachedAimPoint;
 
+    // Humanized entity aim tracker (lagged position, off-center body bias, deadzone & saccade cadence)
+    private int trackedEntityId = -1;
+    private Vec3d trackedEntityPos;
+    private Vec3d trackedAimOffset = Vec3d.ZERO;
+    private int trackedAimResampleTicks;
+    private int trackedReactionCooldown;
+    private long aimNoiseSeed = 0x5EED1234L;
+
     // Desired per-tick controls
     private boolean wantForward;
     private boolean wantBack;
@@ -114,6 +122,8 @@ final class Motor {
         if (useCooldownTicks > 0) useCooldownTicks--;
         if (jumpCooldownTicks > 0) jumpCooldownTicks--;
         if (swapCooldownTicks > 0) swapCooldownTicks--;
+        if (trackedReactionCooldown > 0) trackedReactionCooldown--;
+        if (trackedAimResampleTicks > 0) trackedAimResampleTicks--;
     }
 
     /** Called at the end of every client tick to push controls to vanilla KeyBindings. */
@@ -733,24 +743,116 @@ final class Motor {
 
     /** Smoothly aim at and attack an entity when weapon cooldown is ready. */
     boolean attackEntity(Entity target) {
-        return attackEntity(target, 0.90f);
+        return attackEntity(target, 0.90f, false);
     }
 
-    /** Smoothly aim at and attack an entity using bounding-box-accurate aiming (tracks low hitboxes like baby zombies!). */
     boolean attackEntity(Entity target, float minCooldown) {
+        return attackEntity(target, minCooldown, true);
+    }
+
+    /**
+     * Humanized entity aiming: tracks a slightly lagged position with an off-center silhouette bias,
+     * subtle drift, and a natural deadzone when the crosshair already lies on the entity so camera
+     * motion never locks magnetically onto dead-center like an aimbot.
+     */
+    void aimAtEntity(Entity target, boolean urgentHostile) {
+        var player = client.player;
+        if (player == null || target == null || !target.isAlive()) return;
+        Box box = target.getBoundingBox();
+        Vec3d actualCenter = entityAimPoint(target);
+
+        boolean freshTarget = target.getId() != trackedEntityId || trackedEntityPos == null;
+        if (freshTarget) {
+            trackedEntityId = target.getId();
+            trackedEntityPos = actualCenter;
+            trackedAimOffset = sampleEntityBodyOffset(box, urgentHostile);
+            trackedAimResampleTicks = urgentHostile ? 10 : 14;
+            trackedReactionCooldown = 0;
+        } else {
+            double lagAlpha = urgentHostile ? 0.42 : 0.22;
+            trackedEntityPos = stepTrackedPosition(trackedEntityPos, actualCenter, lagAlpha);
+            if (trackedAimResampleTicks <= 0) {
+                Vec3d nextOffset = sampleEntityBodyOffset(box, urgentHostile);
+                trackedAimOffset = trackedAimOffset.lerp(nextOffset, 0.65);
+                trackedAimResampleTicks = (urgentHostile ? 8 : 11) + (int) (nextAimRandom() * (urgentHostile ? 7 : 10));
+            }
+        }
+
+        Vec3d aimPoint = trackedEntityPos.add(trackedAimOffset);
+        Vec3d eye = player.getEyePos();
+        double dx = aimPoint.x - eye.x;
+        double dy = aimPoint.y - eye.y;
+        double dz = aimPoint.z - eye.z;
+        double horiz = Math.hypot(dx, dz);
+        float desiredYaw = horiz < 0.08 ? player.getYaw() : (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float desiredPitch = MathHelper.clamp((float) -Math.toDegrees(Math.atan2(dy, Math.max(1e-6, horiz))), -89.5f, 89.5f);
+
+        double errDeg = angleDist(desiredYaw, desiredPitch, player.getYaw(), player.getPitch());
+        boolean crosshairOnTarget = client.crosshairTarget instanceof EntityHitResult ehr && ehr.getEntity() == target;
+        if (!shouldUpdateEntityAim(errDeg, crosshairOnTarget, urgentHostile, trackedReactionCooldown)) {
+            return;
+        }
+        // Subtle hand imperfection so turns aren't identical straight lines to exact center
+        float jitterScale = urgentHostile ? 1.4f : 2.6f;
+        float jYaw = (float) ((nextAimRandom() - 0.5) * 2.0 * jitterScale);
+        float jPitch = (float) ((nextAimRandom() - 0.5) * 2.0 * (jitterScale * 0.7f));
+        lookAtAngles(desiredYaw + jYaw, desiredPitch + jPitch, urgentHostile ? LookMode.COMBAT : LookMode.NORMAL);
+        trackedReactionCooldown = urgentHostile
+            ? (errDeg > 24.0 ? 1 : 2)
+            : (2 + (int) (nextAimRandom() * 3));
+    }
+
+    static Vec3d stepTrackedPosition(Vec3d prevPos, Vec3d actualPos, double lagAlpha) {
+        if (prevPos == null) return actualPos;
+        double a = MathHelper.clamp(lagAlpha, 0.05, 1.0);
+        return prevPos.lerp(actualPos, a);
+    }
+
+    static boolean shouldUpdateEntityAim(double errDeg, boolean crosshairOnTarget, boolean urgentHostile, int reactionCooldown) {
+        double deadzone = urgentHostile
+            ? (crosshairOnTarget ? 4.8 : 1.8)
+            : (crosshairOnTarget ? 7.5 : 3.4);
+        if (errDeg < deadzone) return false;
+        // Large sudden jukes still trigger re-aim faster than tiny drifts, while small motions obey reaction lag
+        if (reactionCooldown > 0 && errDeg < (urgentHostile ? 22.0 : 28.0)) return false;
+        return true;
+    }
+
+    private Vec3d sampleEntityBodyOffset(Box box, boolean urgentHostile) {
+        double halfW = Math.max(0.15, (box.maxX - box.minX) * 0.5);
+        double halfH = Math.max(0.20, (box.maxY - box.minY) * 0.5);
+        double spread = urgentHostile ? 0.34 : 0.48;
+        double ox = (nextAimRandom() - 0.5) * 2.0 * halfW * spread;
+        double oy = (nextAimRandom() - 0.5) * 2.0 * halfH * (urgentHostile ? 0.30 : 0.42);
+        double oz = (nextAimRandom() - 0.5) * 2.0 * halfW * spread;
+        return new Vec3d(ox, oy, oz);
+    }
+
+    private double nextAimRandom() {
+        long x = aimNoiseSeed;
+        x ^= (x << 13);
+        x ^= (x >>> 7);
+        x ^= (x << 17);
+        aimNoiseSeed = x;
+        return ((x >>> 11) & 0x1fffffL) / (double) 0x200000L;
+    }
+
+    /** Humanized melee attack: aims naturally onto the entity silhouette and swings only when crosshair is genuinely on target. */
+    boolean attackEntity(Entity target, float minCooldown, boolean urgentHostile) {
         var player = client.player;
         if (player == null || target == null || !target.isAlive()) return false;
-        Vec3d aim = entityAimPoint(target);
-        lookAtPoint(aim, LookMode.COMBAT);
+        aimAtEntity(target, urgentHostile);
 
         double boxDist = distanceToBox(player.getEyePos(), target.getBoundingBox());
         if (boxDist > 3.15) return false;
 
-        // Attack when cooldown >= minCooldown (full damage!) and crosshair/angle is on target
+        // Attack when cooldown >= minCooldown and crosshair genuinely intersects the entity hitbox
+        // (allow narrow point-blank fallback only when a hostile is practically overlapping the camera)
         if (!wantUse && player.getAttackCooldownProgress(0.5f) >= minCooldown && attackCooldownTicks <= 0) {
             HitResult ch = client.crosshairTarget;
             boolean directHit = ch instanceof EntityHitResult ehr && ehr.getEntity() == target;
-            if (directHit || (currentAimErrorDeg() < 16.0 && boxDist <= 2.98)) {
+            boolean pointBlankHostile = urgentHostile && boxDist <= 1.45 && currentAimErrorDeg() < 12.0;
+            if (directHit || pointBlankHostile) {
                 if (client.interactionManager != null) {
                     client.interactionManager.attackEntity(player, target);
                     player.swingHand(Hand.MAIN_HAND);
@@ -1059,7 +1161,8 @@ final class Motor {
             return allowEmergencyRaw ? 1 : -1;
         }
         if (item == Items.BEEF || item == Items.PORKCHOP || item == Items.MUTTON || item == Items.RABBIT || item == Items.COD || item == Items.SALMON) {
-            return allowEmergencyRaw ? 3 : 2;
+            // Save cookable raw meat for the furnace unless on the verge of starving or critically hurt without cooking!
+            return allowEmergencyRaw ? 3 : -1;
         }
         return 10 + food.nutrition() * 2;
     }

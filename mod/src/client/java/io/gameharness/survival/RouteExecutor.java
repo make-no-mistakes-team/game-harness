@@ -199,12 +199,11 @@ final class RouteExecutor {
                             }
                         }
                     } else {
-                        // BRIDGE: sneak toward edge only when crossing a genuine drop/hazard
-                        boolean riskyBridge = !Perception.isSolidSupport(world.getBlockState(step.to().down(2)));
-                        Vec3d edge = Vec3d.ofBottomCenter(step.from())
-                            .lerp(Vec3d.ofBottomCenter(step.to()), 0.42);
+                        // BRIDGE: sneak past the block edge (0.72 past from-center; vanilla sneak catches at ~0.79)
+                        // so the player's eye crosses the 0.50 edge and has a clear line-of-sight to the side face!
+                        Vec3d edge = bridgeEdgeTarget(step.from(), step.to());
                         if (!motor.placeBlockAt(placePos, scaffoldSlot)) {
-                            motor.moveToward(edge, false, false, riskyBridge, false);
+                            motor.moveToward(edge, false, false, true, false);
                         }
                     }
                     return Status.RUNNING;
@@ -281,6 +280,10 @@ final class RouteExecutor {
                 return;
             }
         }
+    }
+
+    static Vec3d bridgeEdgeTarget(BlockPos from, BlockPos to) {
+        return Vec3d.ofBottomCenter(from).lerp(Vec3d.ofBottomCenter(to), 0.72);
     }
 
     private static boolean allPlacementsSolid(ClientWorld world, Pathfinder.Step s) {

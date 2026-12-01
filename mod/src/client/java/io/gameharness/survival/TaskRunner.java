@@ -133,6 +133,7 @@ final class TaskRunner {
     private BlockPos pitAnchorPos;
     private int pitConfinedTicks;
     private BlockPos lastChoppedLogPos;
+    private BlockPos lastLogMiningFallbackTarget;
     private Vec3d canopyLastPos;
     private int canopyStuckTicks;
     private int dropChaseEntityId = -1;
@@ -217,6 +218,7 @@ final class TaskRunner {
         pitAnchorPos = null;
         pitConfinedTicks = 0;
         lastChoppedLogPos = null;
+        lastLogMiningFallbackTarget = null;
         portalRetryAfterTick = 0;
         if (descent != null) descent.resetForLife();
         if (caves != null) caves.resetForLife();
@@ -639,8 +641,9 @@ final class TaskRunner {
                 activeTargetBlock = null;
             }
         } else if (st == RouteExecutor.Status.STUCK) {
-            if (!underground) {
-                // Clear replanCooldown so the mining fallback actually runs instead of returning RUNNING!
+            if (!underground && !Objects.equals(lastLogMiningFallbackTarget, activeTargetBlock)) {
+                // Try mining fallback at most ONCE per log target so an unsolvable route never loops infinitely!
+                lastLogMiningFallbackTarget = activeTargetBlock;
                 replanCooldown = 0;
                 RouteExecutor.Status esc = navigateToward(player, Pathfinder.Goal.interactReach(activeTargetBlock, 3.6),
                     Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true), currentTick);
@@ -649,6 +652,7 @@ final class TaskRunner {
                     return;
                 }
             }
+            lastLogMiningFallbackTarget = null;
             blacklistNearbyObserved(perception.observedLogs(), activeTargetBlock, 2, 8);
             activeTargetBlock = null;
             route.clear();

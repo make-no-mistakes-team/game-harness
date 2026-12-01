@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,5 +22,14 @@ class PathfinderBridgeTest {
             "Should allow bridging over >=3-block dry drops");
         assertTrue(Pathfinder.shouldBridgeOverDrop(false, false, false, false),
             "Should allow bridging over unobserved or hazard drops");
+    }
+
+    @Test
+    void bridgeEdgeTargetLeansPastBlockBoundarySoSideFaceIsVisibleForPlacement() {
+        var from = new net.minecraft.util.math.BlockPos(52, 83, -31);
+        var to = new net.minecraft.util.math.BlockPos(53, 83, -31);
+        var edge = RouteExecutor.bridgeEdgeTarget(from, to);
+        assertTrue(edge.x > 53.0 && edge.x < 53.3);
+        assertEquals(-30.5, edge.z, 1e-6);
     }
 }

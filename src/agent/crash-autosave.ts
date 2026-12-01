@@ -87,6 +87,69 @@ export async function readCrashAutosave(input: RecoveryInput & { bootMs: number 
   };
 }
 
+/** Verify attribution for releasing a stranded previous-boot reservation without requiring a playable world save. */
+export async function readPreviousBootReservation(input: Omit<RecoveryInput, "goal"> & { bootMs: number }) {
+  const { runs, historicRuns, live, run, bootMs, signal } = input;
+  const reject = (reason: string): never => { throw new Error(reason); };
+  try {
+    if (!ordinaryRunBasename.test(run)) reject("invalid ordinary run name");
+    const uid = process.getuid?.();
+    const root = path.join(runs, run);
+    const base = await lstat(runs);
+    const device = base.dev;
+    const local = await lstat(path.dirname(path.dirname(runs)));
+    if (!local.isDirectory() || local.uid !== uid || local.dev !== device) reject("the local run root is not owned");
+    const check = async (file: string) => {
+      signal.throwIfAborted();
+      const entry = await lstat(file);
+      if (entry.uid !== uid || entry.dev !== device || (entry.mode & 0o022) ||
+          !(entry.isDirectory() || entry.isFile() && entry.nlink === 1)) reject("source must be owned and contain no links");
+      return entry;
+    };
+    for (const directory of [path.dirname(runs), runs, root]) {
+      const entry = await check(directory);
+      if (!entry.isDirectory() || (directory === root && (entry.mode & 0o077)))
+        reject("the expected private ordinary run tree was not found");
+    }
+    const names = (await readdir(runs)).filter(name => ordinaryRunBasename.test(name));
+    if (names.some(name => name !== run && name.slice(0, 24) >= run.slice(0, 24)) ||
+        await lstat(path.join(historicRuns, run)).then(() => true, error => {
+          if (error.code !== "ENOENT") throw error;
+          return false;
+        })) reject("the source is not the unique latest ordinary run");
+    const readJson = async (file: string) => {
+      const entry = await check(file);
+      if (!entry.isFile() || !entry.size || entry.size > 64_000) reject("a required source artifact is invalid");
+      const time = Math.max(entry.mtimeMs, entry.ctimeMs);
+      if (!(time < bootMs)) reject("a source artifact changed during this boot");
+      const handle = await open(file, readFlags);
+      try {
+        return { entry, time, value: JSON.parse(await handle.readFile({ encoding: "utf8", signal })) as unknown };
+      } finally { await handle.close(); }
+    };
+    const { entry: markerEntry, time: markerTime, value: markerRaw } = await readJson(live);
+    const marker = z.object({ run: z.literal(run), active: z.literal(true) }).safeParse(markerRaw);
+    if (!marker.success || (markerEntry.mode & 0o077)) reject("the previous live marker does not identify this source");
+    if ((await readdir(root)).includes("outcome.json")) reject("the source already has an outcome");
+    const { value: declRaw } = await readJson(path.join(root, "declaration.json"));
+    const declaration = orphanDeclaration.safeParse(declRaw);
+    if (!declaration.success) throw new Error("the original ordinary declaration is missing or invalid");
+    const declared = declaration.data;
+    const startedAtMs = Date.parse(declared.startedAt);
+    const runStartedAtMs = Date.parse(run.slice(0, 24).replace(/T(\d{2})-(\d{2})-/, "T$1:$2:"));
+    if (declared.goal !== run.slice(25, -7) || !Number.isFinite(runStartedAtMs) ||
+        startedAtMs < runStartedAtMs || !(startedAtMs < bootMs) || markerTime < startedAtMs)
+      reject("the source is not an eligible previous-boot ordinary run");
+    return {
+      sourceRun: run,
+      reservation: { bootMs, startedAtMs, priorReserveBytes: declared.limits.reserveBytes },
+    };
+  } catch (error) {
+    signal.throwIfAborted();
+    throw new Error(`Cannot release previous-boot reservation ${run}: ${recoveryReason(error)}.`);
+  }
+}
+
 export async function openOrphanAutosave(input: RecoveryInput & { scope?: string }, systemd?: SystemdEvidenceSource) {
   const { run, signal } = input;
   let fence: Awaited<ReturnType<typeof openOrphanSource>> | undefined;

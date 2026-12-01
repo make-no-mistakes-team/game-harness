@@ -32,4 +32,16 @@ class PathfinderBridgeTest {
         assertTrue(edge.x > 53.0 && edge.x < 53.3);
         assertEquals(-30.5, edge.z, 1e-6);
     }
+
+    @Test
+    void deepAbyssSkyBridgesCarrySteepEscalatingCost() {
+        double waterBridge = Pathfinder.bridgeStepCost(true, false, false);
+        double shallowBridge = Pathfinder.bridgeStepCost(false, false, false);
+        double firstAbyssBridge = Pathfinder.bridgeStepCost(false, true, false);
+        double chainedAbyssBridge = Pathfinder.bridgeStepCost(false, true, true);
+        assertEquals(28.0, waterBridge, 1e-6);
+        assertEquals(28.0, shallowBridge, 1e-6);
+        assertTrue(firstAbyssBridge >= 80.0, "Deep abyss bridge should be heavily penalized over walking around rim");
+        assertTrue(chainedAbyssBridge > firstAbyssBridge, "Chained deep sky-bridges should escalate in cost");
+    }
 }

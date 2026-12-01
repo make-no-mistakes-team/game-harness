@@ -21,4 +21,25 @@ final class TaskRunnerTest {
         assertFalse(SurvivalReflexes.shouldPlaceBurrowPillarBlock(63.0, base));
         assertTrue(SurvivalReflexes.shouldPlaceBurrowPillarBlock(63.05, base));
     }
+
+    @Test
+    void surfaceTasksExtendTimeoutDuringActiveUndergroundClimbAndExploreCaveGetsDeepWindow() {
+        assertTrue(TaskRunner.isSurfaceSeekingTask(TaskRunner.TaskKind.GATHER_WOOD));
+        assertTrue(TaskRunner.isSurfaceSeekingTask(TaskRunner.TaskKind.GATHER_FOOD));
+        assertFalse(TaskRunner.isSurfaceSeekingTask(TaskRunner.TaskKind.EXPLORE_CAVE));
+
+        assertEquals(0, TaskRunner.effectiveActiveTicks(2500, 2500));
+        assertEquals(400, TaskRunner.effectiveActiveTicks(2900, 2500));
+        assertEquals(10800, TaskRunner.maxTaskTicks(TaskRunner.TaskKind.EXPLORE_CAVE, false));
+        assertEquals(6000, TaskRunner.maxTaskTicks(TaskRunner.TaskKind.EXPLORE_CAVE, true));
+        assertEquals(2400, TaskRunner.maxTaskTicks(TaskRunner.TaskKind.GATHER_WOOD, false));
+    }
+
+    @Test
+    void lavaCavingRequiresSpareWoodReserveBeforeDescendingFromSurface() {
+        assertTrue(TaskRunner.needsSpareWoodBeforeLavaCaving(64, 0));
+        assertTrue(TaskRunner.needsSpareWoodBeforeLavaCaving(48, 11));
+        assertFalse(TaskRunner.needsSpareWoodBeforeLavaCaving(48, 12));
+        assertFalse(TaskRunner.needsSpareWoodBeforeLavaCaving(12, 0));
+    }
 }

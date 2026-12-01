@@ -160,19 +160,22 @@ export class SurvivalAgentView {
     const select = el<HTMLSelectElement>("survival-agent-goal");
     const strategySelect = el<HTMLSelectElement>("survival-agent-strategy");
     const modelSelect = el<HTMLSelectElement>("survival-agent-model-input");
+    const worldInput = el<HTMLInputElement>("survival-agent-world");
     for (const goal of SURVIVAL_AGENT_GOALS) select.add(new Option(goalNames[goal], goal));
     el("settings-dialog").addEventListener("close", () => { this.dialogStart = null; });
     strategySelect.addEventListener("change", () => this.renderSettings());
     modelSelect.addEventListener("change", () => this.renderSettings());
+    worldInput.addEventListener("input", () => this.renderSettings());
     el("survival-agent-form").addEventListener("submit", e => {
       e.preventDefault();
       const goal = SURVIVAL_AGENT_GOALS.find(g => g === select.value);
       const strategy = SURVIVAL_AGENT_STRATEGIES.find(value => value === strategySelect.value);
       if (!goal || !strategy || el<HTMLButtonElement>("survival-agent-start").disabled) return;
-      if (strategy === "deterministic") void this.submit({ goal, strategy });
+      const worldPath = worldInput.value.trim() || undefined;
+      if (strategy === "deterministic") void this.submit({ goal, strategy, worldPath });
       else {
         const model = this.modelChoices.find(item => `${item.provider}/${item.id}` === modelSelect.value);
-        if (model) void this.submit({ goal, strategy, model: { provider: model.provider, modelId: model.id } });
+        if (model) void this.submit({ goal, strategy, worldPath, model: { provider: model.provider, modelId: model.id } });
       }
     });
     el("survival-agent-stop").addEventListener("click", () => {
@@ -347,6 +350,9 @@ export class SurvivalAgentView {
       : this.active ? "Stop the current agent run before starting another."
       : this.conflict ?? modelRequirement;
     const start = el<HTMLButtonElement>("survival-agent-start");
+    const world = el<HTMLInputElement>("survival-agent-world");
+    start.textContent = world.value.trim() ? "Start in existing world" : "Start in new world";
+    world.disabled = this.locksModel;
     start.disabled = !!blocked || this.locksModel;
     start.setAttribute("aria-busy", String(this.command === "start"));
     const select = el<HTMLSelectElement>("survival-agent-goal");

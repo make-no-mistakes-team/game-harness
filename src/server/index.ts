@@ -16,6 +16,7 @@ const headers = {
 };
 const empty = z.strictObject({});
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
+  worldPath: z.string().trim().min(1).max(4096).regex(/^[^\u0000-\u001f\u007f]+$/).optional(),
   model: z.strictObject({ provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
     modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/) }).optional() });
 class HttpError extends Error {

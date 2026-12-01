@@ -27,6 +27,7 @@ export interface SurvivalAgentStart {
   goal: SurvivalAgentGoal;
   strategy: SurvivalAgentStrategy;
   model?: SurvivalModelSelection;
+  worldPath?: string;
 }
 
 export interface SurvivalAgentSnapshot {

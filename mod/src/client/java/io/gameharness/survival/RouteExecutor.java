@@ -126,7 +126,8 @@ final class RouteExecutor {
 
         Pathfinder.Step step = plan.steps().get(stepIndex);
         ticksOnStep++;
-        int stepTimeout = step.toBreak().isEmpty() ? 140 : 210;
+        int stepTimeout = step.toBreak().isEmpty() ? 140
+            : (TaskRunner.hasAnyPickaxe(player) ? 210 : (240 * step.toBreak().size() + 140));
         if (ticksOnStep > stepTimeout) {
             clear();
             return Status.STUCK;

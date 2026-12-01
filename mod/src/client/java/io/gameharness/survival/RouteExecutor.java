@@ -199,11 +199,12 @@ final class RouteExecutor {
                             }
                         }
                     } else {
-                        // BRIDGE: sneak toward edge and place scaffold into gap
+                        // BRIDGE: sneak toward edge only when crossing a genuine drop/hazard
+                        boolean riskyBridge = !Perception.isSolidSupport(world.getBlockState(step.to().down(2)));
                         Vec3d edge = Vec3d.ofBottomCenter(step.from())
                             .lerp(Vec3d.ofBottomCenter(step.to()), 0.42);
                         if (!motor.placeBlockAt(placePos, scaffoldSlot)) {
-                            motor.moveToward(edge, false, false, true, false);
+                            motor.moveToward(edge, false, false, riskyBridge, false);
                         }
                     }
                     return Status.RUNNING;
@@ -247,7 +248,8 @@ final class RouteExecutor {
         }
         boolean needJump = shouldJump(player, world, step);
         boolean canSprint = canSprintSegment(player, stepIndex);
-        boolean sneak = step.kind() == Pathfinder.MoveKind.BRIDGE;
+        boolean sneak = step.kind() == Pathfinder.MoveKind.BRIDGE
+            && !Perception.isSolidSupport(world.getBlockState(step.to().down(2)));
 
         motor.moveToward(steerTarget, canSprint, needJump, sneak, true);
         return Status.RUNNING;

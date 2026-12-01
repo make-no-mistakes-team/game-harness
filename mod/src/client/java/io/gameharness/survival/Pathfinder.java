@@ -367,13 +367,15 @@ final class Pathfinder {
             return;
         }
 
-        // Bridge over observed air/water gap (1 block) if placing allowed
+        // Bridge only over genuine gaps (>=3-block drops, unobserved drops, fluid, or hazards) —
+        // NEVER build a cobblestone bridge over a safe 1-to-2 block dry floor you can simply step down onto!
         if (opts.allowPlacing && opts.scaffoldCount > 0 && !inWater
                 && dstFeet != null && dstHead != null && dstBelow != null
                 && Perception.isPassable(dstFeet) && Perception.isPassable(dstHead)
-                && !Perception.isSolidSupport(dstBelow) && !Perception.isHazardBlock(dstBelow)) {
+                && !Perception.isSolidSupport(dstBelow) && !Perception.isHazardBlock(dstBelow)
+                && shouldBridgeGap(p, nx, y, nz, dstBelow)) {
             out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.BRIDGE,
-                List.of(), List.of(new BlockPos(nx, y - 1, nz)), 18.0));
+                List.of(), List.of(new BlockPos(nx, y - 1, nz)), 28.0));
             return;
         }
 
@@ -653,6 +655,25 @@ final class Pathfinder {
             }
         }
         return best;
+    }
+
+    private static boolean shouldBridgeGap(Perception p, int nx, int y, int nz, BlockState dstBelow) {
+        boolean belowIsFluid = !dstBelow.getFluidState().isEmpty();
+        BlockState d1 = p.getObserved(nx, y - 2, nz);
+        boolean floorAtMinus1Solid = d1 != null && Perception.isSolidSupport(d1);
+        boolean passableDryAtMinus1 = d1 != null && Perception.isPassable(d1) && d1.getFluidState().isEmpty();
+        BlockState d2 = passableDryAtMinus1 ? p.getObserved(nx, y - 3, nz) : null;
+        boolean floorAtMinus2Solid = d2 != null && Perception.isSolidSupport(d2);
+        return shouldBridgeOverDrop(belowIsFluid, floorAtMinus1Solid, passableDryAtMinus1, floorAtMinus2Solid);
+    }
+
+    /** Package-private predicate: only bridge when crossing fluid, a hazard/unknown abyss, or a >=3-block drop. */
+    static boolean shouldBridgeOverDrop(boolean belowIsFluid, boolean floorAtMinus1Solid,
+                                        boolean passableDryAtMinus1, boolean floorAtMinus2Solid) {
+        if (belowIsFluid) return true;
+        if (floorAtMinus1Solid) return false;
+        if (passableDryAtMinus1 && floorAtMinus2Solid) return false;
+        return true;
     }
 
     private static int sq(int v) { return v * v; }

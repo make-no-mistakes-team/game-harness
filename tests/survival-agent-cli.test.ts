@@ -25,3 +25,13 @@ test("same-boot recovery requires a scope and v1 diagnostics are not accepted", 
     expect(await invoke(flag)).toMatchObject({ code: 1, stderr: expect.stringContaining("Usage:") });
   expect(await invoke("--parallel-world", "diamond", "--parallel-world")).toMatchObject({ code: 1, stderr: expect.stringContaining("Repeated --parallel-world") });
 });
+
+test("an existing world is an explicit source, including paths with spaces", async () => {
+  for (const args of [
+    ["diamond", "--world", "/tmp/My existing world"],
+    ["--strategy", "model", "--model", "fixture/model", "diamond", "--world", "/tmp/My existing world"],
+  ]) expect(await invoke(...args)).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("refusing to use a desktop display") });
+  expect(await invoke("diamond", "--world")).toMatchObject({ code: 1, stderr: expect.stringContaining("Usage:") });
+  expect(await invoke("--diagnostic-reveal-ores", "diamond", "--world", "/tmp/My existing world"))
+    .toMatchObject({ code: 1, stderr: expect.stringContaining("cannot modify an existing world") });
+});

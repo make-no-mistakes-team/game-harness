@@ -128,14 +128,7 @@ export function projectSurvivalResult(outcome: Record<string, unknown>, requeste
 
 function outcomeStatus(outcome: Record<string, unknown>) {
   switch (outcome.status) {
-    case "won": {
-      const saved = outcome.existingWorld as { published?: unknown; delivery?: { x?: number; y?: number; z?: number } } | undefined;
-      if (!saved?.published) return "Goal reached and verified.";
-      const chest = saved.delivery;
-      return chest && [chest.x, chest.y, chest.z].every(Number.isSafeInteger)
-        ? `World saved. Delivery chest at ${chest.x}, ${chest.y}, ${chest.z} in the Overworld.`
-        : "World saved with the verified Survival progress.";
-    }
+    case "won": return "Goal reached and verified.";
     case "died": return "The agent died before reaching the goal.";
     case "interrupted": return "Agent stopped.";
     case "wall_limit": return "The run reached its time limit.";
@@ -150,8 +143,6 @@ function outcomeStatus(outcome: Record<string, unknown>) {
     case "recorder_exit": return "The screen recorder exited unexpectedly. Check FFmpeg with x11grab and libx264.";
     case "unverified": return "The agent’s goal could not be verified.";
     default:
-      if (outcome.finalStage === "world_publication") return "World publication could not be confirmed. The saved run is retained.";
-      if (outcome.finalStage === "delivery_chest") return "Could not find a clear spot for the delivery chest near world spawn.";
       if (outcome.reason === MODEL_ACTOR_REBUILD) return MODEL_ACTOR_REBUILD;
       if (outcome.reason === "The official Launcher Minecraft session is unavailable. Sign in and launch Minecraft 1.21.4 with the official Launcher.")
         return LAUNCHER_REQUIRED;
@@ -411,7 +402,10 @@ export class SurvivalAgent {
         attempt.view.won = won;
         if (outcome.finalStage === "macro_startup" && strategyOutcome === "provider_unavailable")
           return `Could not start model strategy. Check the connected account and selected model ${attempt.view.model}.`;
-        return outcome.status === "won" && !attempt.view.won ? "The agent’s goal could not be verified." : outcomeStatus(outcome);
+        const saved = outcome.existingWorld as { published?: unknown; error?: unknown } | undefined;
+        if (saved?.error) return "Could not confirm saving changes to the selected world. The run copy is retained.";
+        const status = outcome.status === "won" && !won ? "The agent’s goal could not be verified." : outcomeStatus(outcome);
+        return saved?.published ? `${status} Changes saved to the selected world.` : status;
       }
     }
     return startupStatus ?? "Minecraft did not report a closed agent outcome. Check Xvfb and the local Minecraft installation.";

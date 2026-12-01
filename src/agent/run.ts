@@ -7,7 +7,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { SURVIVAL_AGENT_GOALS as GOALS, type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
 import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
-import { ExistingWorldFault, openExistingWorld, publishExistingWorld, restoreWorldAgent, stageExistingWorld,
+import { canonicalPlayerId, ExistingWorldFault, openExistingWorld, publishExistingWorld, restoreWorldAgent, stageExistingWorld,
   type ExistingWorld, type ExistingWorldPlayer } from "../minecraft/existing-world.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
@@ -254,7 +254,7 @@ async function verifyInputs(actorJar: string, requiresModelWorkWire: boolean, ma
 
 // Let the kernel choose a temporary loopback port, then let only our new server
 // claim it. A conflicting bind fails startup; clients wait for this server's log.
-async function loopbackPort(): Promise<number> {
+export async function loopbackPort(): Promise<number> {
   const socket = createServer();
   return new Promise((resolve, reject) => {
     socket.once("error", reject);
@@ -286,7 +286,7 @@ async function requireLanListener(port: number, signal: AbortSignal) {
   }
 }
 
-function own(child: ChildProcess, closed?: Promise<Exit>): Owned {
+export function own(child: ChildProcess, closed?: Promise<Exit>): Owned {
   const owned: Owned = {
     child,
     closed: closed ?? new Promise((resolve) => {
@@ -346,7 +346,7 @@ function vanillaSavePhase(line: string) {
   if (storage) return `saved_${storage}`;
 }
 
-async function drainVanillaServer(owned: Owned | undefined) {
+export async function drainVanillaServer(owned: Owned | undefined) {
   if (!owned || owned.exit) return null;
   const start = performance.now();
   const elapsedMs = () => Math.round(performance.now() - start);
@@ -596,7 +596,7 @@ async function checkWorldTree(world: string, device: number, budget: number, sig
   await check(world);
 }
 
-async function copyWorldTree(source: string, destination: string, signal: AbortSignal, env: NodeJS.ProcessEnv,
+export async function copyWorldTree(source: string, destination: string, signal: AbortSignal, env: NodeJS.ProcessEnv,
     inheritedFd?: number, writerFd?: number) {
   signal.throwIfAborted();
   const stdio: ("ignore" | number)[] = ["ignore", "ignore", "ignore"];
@@ -1105,7 +1105,13 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
         runtimeCache: RUNTIME, port, goal, evidenceDir: dir, ...display,
         revealOresDiagnostic: revealOres, joinLan: !managedServer, writerFd: writerLease?.fd,
         onSetup: (phase) => { stage = phase; },
-        beforeConnect: provisioned ? async (profileName) => {
+        beforeConnect: lanPort ? async (name, profileId) => {
+          const id = canonicalPlayerId(profileId);
+          const expected = process.env.GAMEHARNESS_LAN_PROFILE_ID;
+          if (!id || !/^[A-Za-z0-9_]{1,16}$/.test(name) || expected && id !== expected)
+            throw new Stop("failed", "Select the same official Minecraft profile for the LAN agent.");
+          await privateJson(path.join(dir, "lan-profile.json"), { id, name });
+        } : provisioned ? async (profileName) => {
           if (!runningServer) throw new Stop("failed", "The diagnostic server is unavailable.");
           stage = "diagnostic_provisioning";
           await provisionPoolDiagnostic(runningServer.child, worldDir, profileName, startup);
@@ -1389,6 +1395,7 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
         },
         verification: verification && { ...verification, scope: claimScope },
         ...(existing ? { existingWorld: { published: publishedWorld, ...(saveError ? { error: saveError.code } : {}) } } : {}),
+        ...(lanPort ? { drained: drained && liveClosed } : {}),
         exits: { server: server?.exit ?? null, client: client?.exit ?? null, recorder: recorder?.exit ?? null },
         clientDiagnostics: [...(diagnostics ?? [])],
       };

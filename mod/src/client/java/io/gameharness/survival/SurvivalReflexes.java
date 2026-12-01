@@ -214,21 +214,32 @@ final class SurvivalReflexes {
         }
 
         // 3b. Active emergency shelter / burrow-in state machine (or explicit SHELTER stance!)
+        List<CombatPlanner.ThreatInfo> threats = perception.activeThreats(player);
+        boolean incomingArrow = perception.hasIncomingArrow();
+        boolean shelterUseful = isShelterUseful(
+            threats.size(),
+            incomingArrow,
+            player.getHealth(),
+            player.getHungerManager().getFoodLevel(),
+            GuiHands.countEdibleFood(player, true)
+        );
         if (shelterState != ShelterState.NONE) {
             if (tickShelter(player, world, currentTick)) {
                 return true;
             }
         } else if (combatStance == CombatPlanner.CombatStance.SHELTER
                 && Motor.countShelterBlocks(player) >= 1) {
-            beginShelter(player, world);
-            if (shelterState != ShelterState.NONE && tickShelter(player, world, currentTick)) {
-                return true;
+            if (shelterUseful) {
+                beginShelter(player, world);
+                if (shelterState != ShelterState.NONE && tickShelter(player, world, currentTick)) {
+                    return true;
+                }
+            } else {
+                combatStance = CombatPlanner.CombatStance.DEFENSIVE;
             }
         }
 
         // 4. Hostile mob combat, shielding, tactical retreat, or autonomous emergency shelter!
-        List<CombatPlanner.ThreatInfo> threats = perception.activeThreats(player);
-        boolean incomingArrow = perception.hasIncomingArrow();
         boolean hasNearbyThreat = incomingArrow || hasThreatWithin(threats, 14.5);
 
         if (hasNearbyThreat) {
@@ -1115,6 +1126,12 @@ final class SurvivalReflexes {
 
     static boolean shouldPlaceBurrowPillarBlock(double playerY, BlockPos pillarBase) {
         return pillarBase != null && playerY >= pillarBase.getY() + 1.01;
+    }
+
+    /** True only when sheltering actually protects against a present threat or allows healing (food >= 18 or carried food). */
+    static boolean isShelterUseful(int visibleThreats, boolean incomingArrow, float health, int foodLevel, int edibleFood) {
+        if (visibleThreats > 0 || incomingArrow) return true;
+        return health < 18.0f && (foodLevel >= 18 || edibleFood > 0);
     }
 
     private boolean tickShelterUnseal(ClientPlayerEntity player, ClientWorld world) {

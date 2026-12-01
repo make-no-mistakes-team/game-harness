@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { constants, type BigIntStats } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -16,6 +17,27 @@ const identity = (entry: BigIntStats) => `${entry.dev}:${entry.ino}`;
 const stamp = (entry: BigIntStats) => `${identity(entry)}:${entry.mode}:${entry.nlink}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`;
 export type WorldCopier = (source: string, target: string, signal: AbortSignal, inheritedFd?: number) => Promise<void>;
 
+const worldMessages = {
+  world_unavailable: "Could not access the selected Minecraft world.",
+  world_missing: "Could not find the selected Minecraft world.",
+  world_version: "The selected world must be a Minecraft Java 1.21.4 save.",
+  world_busy: "Close the selected Minecraft world before running the agent.",
+  world_changed: "The selected world changed during the run.",
+  world_files: "The selected world must contain owned directories and files on one filesystem.",
+  world_space: "There is not enough space to save the selected world with a backup.",
+  player_identity: "Invalid saved world player identity.",
+  player_save_missing: "The server did not save the agent's player data.",
+  shutdown_unconfirmed: "Could not confirm a clean shutdown and save of the selected world.",
+  publication_failed: "Could not save changes to the selected world.",
+  publication_unconfirmed: "Could not confirm the world replacement. Inspect the preserved backup.",
+} as const;
+
+export class ExistingWorldFault extends Error {
+  constructor(readonly code: keyof typeof worldMessages) { super(worldMessages[code]); }
+}
+
+export type ExistingWorldPlayer = { profileId: string; serverId: string };
+
 async function exists(file: string) {
   try { await lstat(file); }
   catch (error) {
@@ -29,7 +51,7 @@ async function levelData(directory: string) {
   const level = await readGzipNbt(path.join(directory, "level.dat"));
   const data = level.root.fields?.get("Data");
   if (data?.type !== 10 || nbtInt(data, "DataVersion") !== WORLD_DATA_VERSION)
-    throw new Error("The selected world must be a Minecraft Java 1.21.4 save.");
+    throw new ExistingWorldFault("world_version");
   return { ...level, data };
 }
 
@@ -47,38 +69,55 @@ async function setLocalPlayer(directory: string, original?: Awaited<ReturnType<t
   await rename(next, path.join(directory, "level.dat"));
 }
 
-function agentSaveDirectory(directory: string, player: string) {
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(player))
-    throw new Error("Invalid saved world player identity.");
-  return path.join(directory, ".gameharness", "players", player);
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+function agentSaveDirectory(directory: string, { profileId, serverId }: ExistingWorldPlayer) {
+  const id = profileId.toLowerCase();
+  if ((!/^[0-9a-f]{32}$/.test(id) && !uuid.test(id)) || !uuid.test(serverId))
+    throw new ExistingWorldFault("player_identity");
+  return path.join(directory, ".gameharness", "players", id.replaceAll("-", ""));
 }
 
 /** Restore the agent's vanilla files before the client connects. */
-export async function restoreWorldAgent(directory: string, player: string, signal: AbortSignal) {
+export async function restoreWorldAgent(directory: string, player: ExistingWorldPlayer, signal: AbortSignal) {
   const saved = agentSaveDirectory(directory, player);
+  const legacy = await exists(saved) ? undefined : path.join(path.dirname(saved), player.serverId);
   for (const [folder, extension] of agentFiles) {
     signal.throwIfAborted();
-    const file = `${player}${extension}`;
-    const from = path.join(saved, folder, file);
+    const file = `${player.serverId}${extension}`;
+    const from = legacy ? path.join(legacy, folder, file) : path.join(saved, folder + extension);
     if (!await exists(from)) continue;
     await mkdir(path.join(directory, folder), { recursive: true, mode: 0o700 });
-    await copyFile(from, path.join(directory, folder, file), constants.COPYFILE_EXCL);
+    const target = path.join(directory, folder, file);
+    if (folder === "playerdata") {
+      const { root, bytes } = await readGzipNbt(from);
+      const stored = root.fields?.get("UUID");
+      // Vanilla reads the embedded UUID when it loads the renamed player file.
+      if (stored?.type === 11 && stored.end - stored.payload === 20) {
+        const current = Buffer.from(player.serverId.replaceAll("-", ""), "hex");
+        if (!current.equals(bytes.subarray(stored.payload + 4, stored.end))) {
+          current.copy(bytes, stored.payload + 4);
+          await writeFile(target, gzipSync(bytes), { flag: "wx", mode: 0o600 });
+          continue;
+        }
+      }
+    }
+    await copyFile(from, target, constants.COPYFILE_EXCL);
   }
 }
 
-async function saveWorldAgent(directory: string, player: string, signal: AbortSignal) {
+async function saveWorldAgent(directory: string, player: ExistingWorldPlayer, signal: AbortSignal) {
   const saved = agentSaveDirectory(directory, player);
+  await mkdir(saved, { recursive: true, mode: 0o700 });
   for (const [folder, extension] of agentFiles) {
     signal.throwIfAborted();
-    const file = `${player}${extension}`;
-    const from = path.join(directory, folder, file);
-    const target = path.join(saved, folder, file);
+    const from = path.join(directory, folder, `${player.serverId}${extension}`);
+    const target = path.join(saved, folder + extension);
     if (!await exists(from)) {
-      if (extension === ".dat") throw new Error("The server did not save the agent's player data.");
+      if (extension === ".dat") throw new ExistingWorldFault("player_save_missing");
       await rm(target, { force: true });
       continue;
     }
-    await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
     await rename(from, target);
   }
 }
@@ -90,12 +129,13 @@ async function lockWorld(directory: string, signal: AbortSignal) {
     const entry = await handle.stat({ bigint: true });
     if (!entry.isFile() || entry.nlink !== 1n || entry.uid !== BigInt(process.getuid!()) ||
         !await takeSessionLock(handle.fd, signal) || !holdsSessionLock(handle.fd, entry))
-      throw new Error("Close the selected Minecraft world before running the agent.");
+      throw new ExistingWorldFault("world_busy");
     if (entry.size === 0n) await handle.writeFile("\u2603");
     return {
+      fd: handle.fd,
       async assertHeld() {
         if (identity(await lstat(file, { bigint: true })) !== identity(entry) || !holdsSessionLock(handle.fd, entry))
-          throw new Error("The selected world's session lock changed.");
+          throw new ExistingWorldFault("world_changed");
       },
       close: () => handle.close(),
     };
@@ -114,23 +154,23 @@ async function snapshot(directory: string, device: bigint, signal: AbortSignal, 
     const target = relative === "." ? directory : path.join(directory, relative);
     const entry = await lstat(target, { bigint: true });
     if (entry.dev !== device || entry.uid !== uid || !(entry.isDirectory() || entry.isFile() && entry.nlink === 1n) || entries.size >= 100_000)
-      throw new Error("The selected world must contain owned directories and files on one filesystem.");
+      throw new ExistingWorldFault("world_files");
     // Vanilla can write the lock marker before noticing that the world is busy.
     const value = relative === "session.lock" ? identity(entry) : stamp(entry);
-    if (expected && expected.get(relative) !== value) throw new Error("The selected world changed during the run.");
+    if (expected && expected.get(relative) !== value) throw new ExistingWorldFault("world_changed");
     entries.set(relative, value);
     bytes += Math.max(Number(entry.blocks) * 512, Number(entry.size));
     if (entry.isDirectory()) for (const child of await readdir(target)) await visit(path.join(relative, child));
   }
   await visit(".");
-  if (expected && expected.size !== entries.size) throw new Error("The selected world changed during the run.");
+  if (expected && expected.size !== entries.size) throw new ExistingWorldFault("world_changed");
   return { entries, bytes };
 }
 
 export async function openExistingWorld(selected: string, signal: AbortSignal) {
   if (process.platform !== "linux") throw new Error("Existing-world runs use the Linux Survival launcher.");
   const location = await realpath(selected.startsWith("~/") ? path.resolve(homedir(), selected.slice(2)) : path.resolve(selected))
-    .catch(() => { throw new Error("Could not find the selected Minecraft world."); });
+    .catch(error => { if (absent(error)) throw new ExistingWorldFault("world_missing"); throw error; });
   const handle = await open(location, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
   let lock: Awaited<ReturnType<typeof lockWorld>> | undefined;
   try {
@@ -144,12 +184,12 @@ export async function openExistingWorld(selected: string, signal: AbortSignal) {
     const initial = await snapshot(pinned, source.dev, signal);
     async function assertUnchanged(activeSignal: AbortSignal) {
       if (identity(await lstat(location, { bigint: true })) !== identity(source))
-        throw new Error("The selected world directory changed during the run.");
+        throw new ExistingWorldFault("world_changed");
       await held.assertHeld();
       await snapshot(pinned, source.dev, activeSignal, initial.entries);
     }
     return {
-      location, source, fd: handle.fd, bytes: initial.bytes,
+      location, source, fd: handle.fd, sessionFd: held.fd, bytes: initial.bytes,
       assertUnchanged,
       async close() { try { await held.close(); } finally { await handle.close(); } },
     };
@@ -198,8 +238,8 @@ if identity(old) != after or identity(new) != before:
 `;
 
 /** Publish a clean server checkpoint and retain the original save as a backup. */
-export async function publishExistingWorld(world: ExistingWorld, checkpoint: string, player: string,
-    copy: WorldCopier, signal: AbortSignal) {
+export async function publishExistingWorld(world: ExistingWorld, checkpoint: string, player: ExistingWorldPlayer,
+    copy: WorldCopier, signal: AbortSignal, writerFd?: number) {
   await world.assertUnchanged(signal);
   const checkpointDevice = (await lstat(checkpoint, { bigint: true })).dev;
   const final = await snapshot(checkpoint, checkpointDevice, signal);
@@ -207,7 +247,7 @@ export async function publishExistingWorld(world: ExistingWorld, checkpoint: str
   const fs = await statfs(parent, { bigint: true });
   // Both copies may require real blocks even when reflink is requested.
   if (fs.bavail * fs.bsize <= BigInt(final.bytes + world.bytes))
-    throw new Error("There is not enough space to publish the world with a backup.");
+    throw new ExistingWorldFault("world_space");
   const transaction = await mkdtemp(path.join(parent, ".gameharness-backup-"));
   const replacement = path.join(transaction, "world");
   let committing = false;
@@ -236,16 +276,22 @@ export async function publishExistingWorld(world: ExistingWorld, checkpoint: str
       committing = true;
       // Once the syscall is dispatched, let it finish and keep the directory
       // even on error. A failure after exchange must not remove the backup.
-      const swap = Bun.spawn(["/usr/bin/python3", "-I", "-S", "-c", exchange, world.location, replacement,
-        String(world.source.dev), String(world.source.ino), String(next.dev), String(next.ino)], { stdout: "ignore", stderr: "ignore" });
-      if (await swap.exited !== 0) {
+      const exit = await new Promise<number | null>((resolve, reject) => {
+        // The swap holds both vanilla locks and the reservation until it exits.
+        const child = spawn("/usr/bin/python3", ["-I", "-S", "-c", exchange, world.location, replacement,
+          String(world.source.dev), String(world.source.ino), String(next.dev), String(next.ino)], {
+          stdio: ["ignore", "ignore", "ignore", world.sessionFd, lock.fd, ...(writerFd === undefined ? [] : [writerFd])],
+        });
+        child.once("error", reject);
+        child.once("close", resolve);
+      });
+      if (exit !== 0) {
         if (identity(await lstat(world.location, { bigint: true })) === identity(world.source)) {
           committing = false;
-          throw new Error("The filesystem could not atomically replace the selected world.");
+          throw new ExistingWorldFault("publication_failed");
         }
-        throw new Error(`Could not confirm the world replacement. Inspect the preserved backup at ${replacement}.`);
+        throw new ExistingWorldFault("publication_unconfirmed");
       }
-      return { path: world.location, backup: replacement };
     } finally { await lock.close(); }
   } finally {
     if (!committing) await rm(transaction, { recursive: true, force: true });

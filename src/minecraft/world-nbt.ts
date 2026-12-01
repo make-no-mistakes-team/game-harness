@@ -8,6 +8,7 @@ const MAX_NBT_BYTES = 16 * 1024 * 1024;
 export interface NbtTag {
   type: number;
   start: number;
+  payload: number;
   end: number;
   value?: number;
   fields?: Map<string, NbtTag>;
@@ -30,11 +31,32 @@ function parseWorldNbt(bytes: Buffer): NbtTag {
   function string() {
     const length = bytes.readUInt16BE(take(2));
     const offset = take(length);
-    return bytes.toString("utf8", offset, offset + length);
+    const end = offset + length;
+    // DataInput.readUTF encodes UTF-16 code units, including surrogate halves.
+    // A standard UTF-8 decoder would collapse distinct keys into replacement characters.
+    const units = Buffer.allocUnsafe(length * 2);
+    let input = offset;
+    let output = 0;
+    function continuation() {
+      if (input === end || (bytes[input]! & 0xc0) !== 0x80)
+        throw new Error("Invalid Minecraft NBT name encoding.");
+      return bytes[input++]! & 0x3f;
+    }
+    while (input < end) {
+      const first = bytes[input++]!;
+      let unit: number;
+      if (first < 0x80) unit = first;
+      else if ((first & 0xe0) === 0xc0) unit = ((first & 0x1f) << 6) | continuation();
+      else if ((first & 0xf0) === 0xe0) unit = ((first & 0x0f) << 12) | (continuation() << 6) | continuation();
+      else throw new Error("Invalid Minecraft NBT name encoding.");
+      units.writeUInt16LE(unit, output);
+      output += 2;
+    }
+    return units.toString("utf16le", 0, output);
   }
   function tag(type: number, start: number, depth: number): NbtTag {
     if (depth > 128 || --remainingTags < 0) throw new Error("Minecraft NBT is too complex.");
-    const node: NbtTag = { type, start, end: cursor };
+    const node: NbtTag = { type, start, payload: cursor, end: cursor };
     switch (type) {
       case 1: take(1); break;
       case 2: take(2); break;

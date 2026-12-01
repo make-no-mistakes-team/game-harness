@@ -167,8 +167,11 @@ final class RouteExecutor {
             }
             for (BlockPos placePos : step.toPlace()) {
                 BlockState st = world.getBlockState(placePos);
-                if (!Perception.isSolidSupport(st) && !st.isAir() && !st.isReplaceable() && st.getFluidState().isEmpty()) {
-                    // Clear non-solid obstructions (e.g. floor torch) before placing scaffold block!
+                // Clear non-solid dry obstructions (torches, and for PILLAR also replaceable plants/snow like short grass
+                // whose hitbox intercepts the downward raycast onto placePos.down()!).
+                boolean clearForPillar = step.kind() == Pathfinder.MoveKind.PILLAR
+                    && !Perception.isSolidSupport(st) && !st.isAir() && st.getFluidState().isEmpty();
+                if (clearForPillar || (!Perception.isSolidSupport(st) && !st.isAir() && !st.isReplaceable() && st.getFluidState().isEmpty())) {
                     motor.mineBlock(placePos, true, false);
                     return Status.RUNNING;
                 }
@@ -204,8 +207,8 @@ final class RouteExecutor {
                                 player.getPitch(),
                                 client.crosshairTarget instanceof net.minecraft.util.hit.BlockHitResult bhr
                                     && bhr.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK
-                                    && bhr.getBlockPos().equals(placePos.down())
-                                    && bhr.getSide() == net.minecraft.util.math.Direction.UP
+                                    && ((bhr.getBlockPos().equals(placePos.down()) && bhr.getSide() == net.minecraft.util.math.Direction.UP)
+                                        || (bhr.getBlockPos().equals(placePos) && st.isReplaceable()))
                             );
                             if (aimedAtFloor) {
                                 if (player.isOnGround()) {

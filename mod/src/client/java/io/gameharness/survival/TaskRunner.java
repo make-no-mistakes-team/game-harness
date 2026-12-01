@@ -3354,7 +3354,8 @@ final class TaskRunner {
     private BlockPos findNearestDryShore(ClientPlayerEntity player, ClientWorld world) {
         BlockPos feet = player.getBlockPos();
         BlockPos best = null;
-        double bestDistSq = Double.POSITIVE_INFINITY;
+        double bestScore = Double.POSITIVE_INFINITY;
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         for (int dx = -12; dx <= 12; dx++) {
             for (int dz = -12; dz <= 12; dz++) {
                 // Only dy = 0..1! A player in water CANNOT jump onto a dy = +2 cliff ledge!
@@ -3368,9 +3369,26 @@ final class TaskRunner {
                             && Perception.isPassable(st) && st.getFluidState().isEmpty()
                             && Perception.isPassable(head) && head.getFluidState().isEmpty()
                             && Perception.isSolidSupport(below)) {
+                        // Prefer genuine walkable shoreline over isolated 1-block rocks next to vertical cliffs!
+                        int dryNeighbors = 0;
+                        for (int[] d : dirs) {
+                            for (int ndy = -1; ndy <= 1; ndy++) {
+                                BlockPos n = cand.add(d[0], ndy, d[1]);
+                                BlockState ns = world.getBlockState(n);
+                                BlockState nh = world.getBlockState(n.up());
+                                BlockState nb = world.getBlockState(n.down());
+                                if (Perception.isPassable(ns) && ns.getFluidState().isEmpty()
+                                        && Perception.isPassable(nh) && nh.getFluidState().isEmpty()
+                                        && Perception.isSolidSupport(nb)) {
+                                    dryNeighbors++;
+                                    break;
+                                }
+                            }
+                        }
                         double dSq = cand.getSquaredDistance(feet);
-                        if (dSq < bestDistSq) {
-                            bestDistSq = dSq;
+                        double score = dSq + (dryNeighbors == 0 ? 250.0 : -dryNeighbors * 18.0);
+                        if (score < bestScore) {
+                            bestScore = score;
                             best = cand;
                         }
                     }

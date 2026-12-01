@@ -9,7 +9,7 @@ import type { SurvivalReplay, SurvivalReplayPoint, SurvivalRun } from "../shared
 import { ThoughtLog } from "./thoughts.ts";
 
 type RecordValue = Record<string, any>;
-const statuses = new Set(["won", "died", "respawn_timeout", "startup_limit", "heartbeat_lost", "stalled", "goal_stalled", "interrupted", "server_exit", "client_exit", "recorder_exit", "unverified", "failed", "wall_limit", "storage_limit", "recording_limit"]);
+const statuses = new Set(["won", "goal_reported", "died", "respawn_timeout", "startup_limit", "heartbeat_lost", "stalled", "goal_stalled", "interrupted", "server_exit", "client_exit", "recorder_exit", "unverified", "failed", "wall_limit", "storage_limit", "recording_limit"]);
 export class HistoryFault extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -36,8 +36,10 @@ const number = (v: unknown, max = Infinity) => typeof v === "number" && Number.i
 const deaths = (v: unknown) => Number.isSafeInteger(v) ? number(v) : null;
 function ordinary(declared: RecordValue | null): declared is RecordValue {
   return !!declared && declared.schemaVersion === 1 && SURVIVAL_AGENT_GOALS.includes(declared.goal) &&
-    declared.world?.type === "vanilla" && declared.world.mode === "survival" && declared.world.difficulty === "normal" &&
-    declared.campaignProof !== false && declared.claimScope !== "ore-assisted-diagnostic" && !declared.assistance &&
+    declared.world?.mode === "survival" && !declared.assistance &&
+    (declared.world.type === "vanilla-lan" && declared.claimScope === "local-lan" && declared.campaignProof === false ||
+      declared.world.type === "vanilla" && declared.world.difficulty === "normal" &&
+      declared.campaignProof !== false && declared.claimScope !== "ore-assisted-diagnostic") &&
     typeof declared.startedAt === "string" && Number.isFinite(Date.parse(declared.startedAt));
 }
 export function replayPoint(progress: RecordValue, atMs: number, verified = false): SurvivalReplayPoint {

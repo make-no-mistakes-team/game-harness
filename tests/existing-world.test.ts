@@ -4,8 +4,11 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { openExistingWorld, publishExistingWorld, restoreWorldAgent, stageExistingWorld, type WorldCopier } from "../src/minecraft/existing-world.ts";
+import { openExistingWorld, publishExistingWorld, publishLanWorld, restoreWorldAgent, stageExistingWorld,
+  stageLanWorld, type WorldCopier } from "../src/minecraft/existing-world.ts";
 import { nbtInt, readGzipNbt } from "../src/minecraft/world-nbt.ts";
+import { LanSaveLog } from "../src/minecraft/lan-host.ts";
+import { createWriterLease } from "../src/agent/writer-lease.ts";
 
 const int = (value: number) => { const bytes = Buffer.alloc(4); bytes.writeInt32BE(value); return bytes; };
 const name = (value: string) => Buffer.concat([Buffer.from([0, value.length]), Buffer.from(value)]);
@@ -108,6 +111,59 @@ test("Java modified UTF-8 names in a real NBT compound remain distinct", async (
     await writeFile(file, gzipSync(compound("", compound("Data", key(smile, 1), key(smile, 2)))));
     await expect(readGzipNbt(file)).rejects.toThrow("Duplicate Minecraft NBT tag");
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("LAN log requires the ordered shutdown and detects a replacement integrated server", () => {
+  const save = new LanSaveLog();
+  const line = (message: string, thread = "Server thread") => `[12:12:12] [${thread}/INFO]: ${message}\n`;
+  const dimensions = "ThreadedAnvilChunkStorage: All dimensions are saved";
+  save.append(line(dimensions));
+  save.append(line("Stopping server", "Render thread"));
+  expect(save.stopping).toBe(false);
+  save.append(line("Stopping server").slice(0, -6));
+  expect(save.stopping).toBe(false);
+  save.append(line("Stopping server").slice(-6) + line("Saving worlds") + line(dimensions));
+  expect(save.stopping).toBe(true);
+  expect(save.saved).toBe(false);
+  save.append(line("Saving players") + line("Saving worlds") + line(dimensions));
+  expect(save.saved).toBe(true);
+  save.append(line("Starting integrated minecraft server version 1.21.4"));
+  expect(save.replaced).toBe(true);
+});
+
+test.skipIf(process.platform !== "linux")("LAN transfer restores both online UUIDs and makes the final host the singleplayer character", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "lan-shared-save-"));
+  const source = path.join(root, "save"), staged = path.join(root, "staged");
+  const signal = AbortSignal.timeout(6000);
+  const hostId = "5b9e71e3-ea29-4e96-841c-421dda290614";
+  const guestId = "9f949f0f-f13f-43fb-91e0-63a970e6b78a";
+  const player = (key: string, id: string, inventory: number) => compound(key,
+    tag(11, "UUID", Buffer.concat([int(4), Buffer.from(id.replaceAll("-", ""), "hex")])),
+    number("testInventoryCount", inventory), field("Dimension", "minecraft:the_nether"));
+  const hostFile = `playerdata/${hostId}.dat`, guestFile = `playerdata/${guestId}.dat`;
+  try {
+    await mkdir(path.join(source, "playerdata"), { recursive: true });
+    await writeFile(path.join(source, "level.dat"), gzipSync(compound("", compound("Data", number("DataVersion", 4189),
+      tag(1, "Difficulty", Buffer.from([3])), player("Player", hostId, 17)))));
+    await writeFile(path.join(source, hostFile), gzipSync(player("", hostId, 2)));
+    await writeFile(path.join(source, guestFile), gzipSync(player("", guestId, 30)));
+    const world = await openExistingWorld(source, signal);
+    const lease = await createWriterLease(root, signal);
+    try {
+      expect(await stageLanWorld(world, staged, guestId, copy, signal)).toEqual({ hostId, difficulty: "hard", hardcore: false });
+      const stagedHost = await readGzipNbt(path.join(staged, hostFile));
+      expect(nbtInt(stagedHost.root, "testInventoryCount")).toBe(17);
+      expect(nbtInt(stagedHost.root, "DataVersion")).toBe(4189);
+      expect(await readFile(path.join(staged, guestFile))).toEqual(gzipSync(player("", guestId, 30)));
+      await writeFile(path.join(staged, hostFile), gzipSync(player("", hostId, 41)));
+      await writeFile(path.join(staged, guestFile), gzipSync(player("", guestId, 22)));
+      await publishLanWorld(world, staged, hostId, copy, signal, lease.fd);
+      const saved = (await readGzipNbt(path.join(source, "level.dat"))).root.fields!.get("Data")!.fields!.get("Player")!;
+      expect(nbtInt(saved, "testInventoryCount")).toBe(41);
+      expect(await readFile(path.join(source, guestFile))).toEqual(gzipSync(player("", guestId, 22)));
+      expect((await readdir(root)).filter(name => name.startsWith(".gameharness-backup-")).length).toBe(1);
+    } finally { await lease.close(); await world.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test.skipIf(process.platform !== "linux")("publication refuses a source changed during the attempt", async () => {

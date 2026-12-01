@@ -278,9 +278,19 @@ final class RouteExecutor {
             return Status.RUNNING;
         }
         boolean needJump = shouldJump(player, world, step);
-        boolean canSprint = canSprintSegment(player, stepIndex);
-        boolean sneak = step.kind() == Pathfinder.MoveKind.BRIDGE
-            && !Perception.isSolidSupport(world.getBlockState(step.to().down(2)));
+        boolean nextIsBridge = plan != null && stepIndex + 1 < plan.steps().size()
+            && plan.steps().get(stepIndex + 1).kind() == Pathfinder.MoveKind.BRIDGE;
+        boolean nearLavaDrop = hasOpenLavaDropAdjacent(world, step.to())
+            || hasOpenLavaDropAdjacent(world, player.getBlockPos());
+        boolean canSprint = !nextIsBridge && !nearLavaDrop && canSprintSegment(player, stepIndex);
+        boolean sneak = (step.kind() == Pathfinder.MoveKind.BRIDGE
+                && !Perception.isSolidSupport(world.getBlockState(step.to().down(2))))
+            || nextIsBridge
+            || nearLavaDrop;
+        if (nearLavaDrop) {
+            // Never cut diagonally across a lava-ledge corner via multi-step lookahead!
+            steerTarget = Vec3d.ofBottomCenter(step.to());
+        }
 
         motor.moveToward(steerTarget, canSprint, needJump, sneak, true);
         return Status.RUNNING;
@@ -406,8 +416,33 @@ final class RouteExecutor {
                 || step.kind() == Pathfinder.MoveKind.STAIR_DOWN || step.kind() == Pathfinder.MoveKind.DIG_DOWN) {
             return false;
         }
+        if (idx + 1 < plan.steps().size()) {
+            Pathfinder.MoveKind nextKind = plan.steps().get(idx + 1).kind();
+            if (nextKind == Pathfinder.MoveKind.BRIDGE || nextKind == Pathfinder.MoveKind.PILLAR
+                    || nextKind == Pathfinder.MoveKind.DROP) {
+                return false;
+            }
+        }
         // Sprint smoothly on open flat/diagonal/step-up paths!
         return step.toBreak().isEmpty() && step.toPlace().isEmpty();
+    }
+
+    /** True when an open drop directly into lava sits on any cardinal edge next to `pos`. */
+    private static boolean hasOpenLavaDropAdjacent(ClientWorld world, BlockPos pos) {
+        for (var dir : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
+            BlockPos adj = pos.offset(dir);
+            if (!Perception.isPassable(world.getBlockState(adj))) continue;
+            if (Perception.isSolidSupport(world.getBlockState(adj.down()))) continue;
+            for (int drop = 1; drop <= 8; drop++) {
+                BlockState below = world.getBlockState(adj.down(drop));
+                if (below.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.LAVA)
+                        || below.isOf(net.minecraft.block.Blocks.FIRE)) {
+                    return true;
+                }
+                if (Perception.isSolidSupport(below)) break;
+            }
+        }
+        return false;
     }
 
     private boolean validateStepSafety(ClientWorld world, Pathfinder.Step step) {

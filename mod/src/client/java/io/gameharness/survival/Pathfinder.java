@@ -363,18 +363,19 @@ final class Pathfinder {
                 && Perception.isPassable(dstFeet) && Perception.isPassable(dstHead)
                 && Perception.isSolidSupport(dstBelow)) {
             double cost = inWater ? 8.5 : 4.2;
+            if (isAdjacentToOpenLavaDrop(p, nx, y, nz)) cost += 8.0;
             out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.WALK, List.of(), List.of(), cost));
             return;
         }
 
-        // Bridge only over genuine gaps (>=3-block drops, unobserved drops, fluid, or hazards) —
-        // NEVER build a cobblestone bridge over a safe 1-to-2 block dry floor you can simply step down onto!
-        // Also heavily penalize sky-bridging over deep lethal chasms (>=6-block drops) so A* prefers
-        // walking around ravine rims or tunneling along cliff walls instead of exposing the player to knockback!
+        // Bridge only over genuine gaps (>=3-block drops, unobserved drops, water) —
+        // NEVER build a cobblestone bridge over a safe 1-to-2 block dry floor you can simply step down onto,
+        // and NEVER sky-bridge directly over open lava (walk/tunnel around the solid shore instead!).
         if (opts.allowPlacing && opts.scaffoldCount > 0 && !inWater
                 && dstFeet != null && dstHead != null && dstBelow != null
                 && Perception.isPassable(dstFeet) && Perception.isPassable(dstHead)
                 && !Perception.isSolidSupport(dstBelow) && !Perception.isHazardBlock(dstBelow)
+                && !hasLavaBelow(p, nx, y, nz)
                 && shouldBridgeGap(p, nx, y, nz, dstBelow)) {
             boolean belowIsFluid = !dstBelow.getFluidState().isEmpty();
             boolean deepAbyss = !belowIsFluid && isDeepAbyssBelow(p, nx, y, nz);
@@ -680,6 +681,35 @@ final class Pathfinder {
         if (floorAtMinus1Solid) return false;
         if (passableDryAtMinus1 && floorAtMinus2Solid) return false;
         return true;
+    }
+
+    /** True when open lava or fire sits directly below (nx, y, nz) within 8 blocks with no solid floor above it. */
+    private static boolean hasLavaBelow(Perception p, int nx, int y, int nz) {
+        for (int drop = 1; drop <= 8; drop++) {
+            BlockState below = p.getObserved(nx, y - drop, nz);
+            if (below == null) return false;
+            if (below.getFluidState().isIn(FluidTags.LAVA) || below.isOf(Blocks.FIRE) || below.isOf(Blocks.SOUL_FIRE)) {
+                return true;
+            }
+            if (Perception.isSolidSupport(below)) return false;
+        }
+        return false;
+    }
+
+    /** True when walking at (nx, y, nz) puts an open drop directly over lava on any cardinal edge. */
+    private static boolean isAdjacentToOpenLavaDrop(Perception p, int nx, int y, int nz) {
+        for (int[] d : CARDINALS) {
+            int ax = nx + d[0];
+            int az = nz + d[1];
+            BlockState adjFeet = p.getObserved(ax, y, az);
+            BlockState adjBelow = p.getObserved(ax, y - 1, az);
+            if (adjFeet != null && Perception.isPassable(adjFeet)
+                    && (adjBelow == null || !Perception.isSolidSupport(adjBelow))
+                    && hasLavaBelow(p, ax, y, az)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** True when there is no observed solid floor or water within 5 blocks below (nx, y-1, nz). */

@@ -1,9 +1,14 @@
 package io.gameharness.survival;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
@@ -1293,9 +1298,102 @@ final class SurvivalReflexes {
     }
 
     private void handleDrownEscape(ClientPlayerEntity player, ClientWorld world) {
+        BlockPos feet = player.getBlockPos();
+        // 1. Perception-honest 3D BFS through observed passable (water/air) cells to the nearest breathable air cell!
+        BlockPos step = findDrownEscapeStep(
+            feet,
+            10,
+            pos -> isObservedSwimPassable(pos),
+            pos -> isObservedBreathableAir(pos.up())
+        );
+        if (step != null) {
+            boolean ceilingSolid = isObservedSolid(feet.up(2));
+            boolean needJump = step.getY() > feet.getY()
+                || (step.getY() == feet.getY() && !ceilingSolid && player.getY() < step.getY() - 0.05);
+            if (needJump) {
+                motor.requestJump();
+            }
+            motor.moveToward(Vec3d.ofCenter(step), false, needJump, false, true);
+            return;
+        }
+        // 2. Trapped beneath a solid flooded cave ceiling with no reachable air pocket:
+        //    carve a 1-block breathing cavity straight upward (water does not flow upward in Minecraft!).
+        BlockPos ceiling = feet.up(2);
+        BlockState ceilSt = world.getBlockState(ceiling);
+        BlockState aboveCeil = perception.getObserved(ceiling.getX(), ceiling.getY() + 1, ceiling.getZ());
+        boolean safeDryRoof = !ceilSt.isAir()
+            && ceilSt.getFluidState().isEmpty()
+            && !Perception.isUnbreakable(ceilSt)
+            && !Perception.isHazardBlock(ceilSt)
+            && !ceilSt.isOf(Blocks.OBSIDIAN)
+            && (aboveCeil == null || aboveCeil.getFluidState().isEmpty());
+        if (safeDryRoof && motor.findAimPoint(ceiling) != null) {
+            motor.mineBlock(ceiling, true, false);
+            return;
+        }
+        // 3. Fallback: swim upward/outward if in open water
         motor.requestJump();
         Vec3d bank = findSafeEscapeDirection(player, world, player.getPos(), false);
         motor.moveToward(bank, false, true, false, true);
+    }
+
+    private boolean isObservedSwimPassable(BlockPos pos) {
+        BlockState f = perception.getObserved(pos.getX(), pos.getY(), pos.getZ());
+        BlockState h = perception.getObserved(pos.getX(), pos.getY() + 1, pos.getZ());
+        if (f == null || h == null) return false;
+        if (!Perception.isPassable(f) || !Perception.isPassable(h)) return false;
+        if (Perception.isHazardBlock(f) || Perception.isHazardBlock(h)) return false;
+        return !f.getFluidState().isIn(FluidTags.LAVA) && !h.getFluidState().isIn(FluidTags.LAVA);
+    }
+
+    private boolean isObservedBreathableAir(BlockPos headPos) {
+        BlockState h = perception.getObserved(headPos.getX(), headPos.getY(), headPos.getZ());
+        return h != null && Perception.isPassable(h) && h.getFluidState().isEmpty() && !Perception.isHazardBlock(h);
+    }
+
+    private boolean isObservedSolid(BlockPos pos) {
+        BlockState s = perception.getObserved(pos.getX(), pos.getY(), pos.getZ());
+        return s != null && !Perception.isPassable(s);
+    }
+
+    /**
+     * Pure 3D BFS from `start` over navigable water/air cells to the shortest-path reachable cell where
+     * `breathable.test(cell)` holds. Returns the immediate next step from `start`, or `null` if none exists.
+     */
+    static BlockPos findDrownEscapeStep(
+        BlockPos start,
+        int maxRadius,
+        Predicate<BlockPos> passable,
+        Predicate<BlockPos> breathable
+    ) {
+        int[][] dirs = {
+            {0, 1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}
+        };
+        ArrayDeque<BlockPos> queue = new ArrayDeque<>();
+        Map<BlockPos, BlockPos> firstStep = new HashMap<>();
+        BlockPos origin = start.toImmutable();
+        queue.add(origin);
+        firstStep.put(origin, origin);
+        int maxRadiusSq = maxRadius * maxRadius;
+        int explored = 0;
+
+        while (!queue.isEmpty() && explored < 500) {
+            BlockPos cur = queue.poll();
+            explored++;
+            if (!cur.equals(origin) && breathable.test(cur)) {
+                return firstStep.get(cur);
+            }
+            for (int[] d : dirs) {
+                BlockPos next = cur.add(d[0], d[1], d[2]);
+                if (firstStep.containsKey(next)) continue;
+                if (next.getSquaredDistance(origin) > maxRadiusSq) continue;
+                if (!passable.test(next)) continue;
+                BlockPos step = cur.equals(origin) ? next : firstStep.get(cur);
+                firstStep.put(next, step);
+                queue.add(next);
+            }
+        }
+        return null;
     }
 
     /** Check combat-flow step safety: no hazards, no solid wall/headroom block, no cliff drop-off, no walking into another threat! */

@@ -149,6 +149,7 @@ final class TaskRunner {
     private int waterFillStuckTicks;
     private BlockPos placedGravelPos;
     private int oreTargetTicks;
+    private int logTargetTicks;
     private BlockPos immediateOrePos;
     private int immediateOreTicks;
     private int lavaSurveyTicks;
@@ -564,6 +565,7 @@ final class TaskRunner {
             BlockPos prev = activeTargetBlock;
             activeTargetBlock = findBestLogTarget(player, world);
             if (!Objects.equals(prev, activeTargetBlock)) {
+                logTargetTicks = 0;
                 route.clear();
             }
         }
@@ -622,16 +624,19 @@ final class TaskRunner {
             return;
         }
 
-        // Never float or submerge in water to chop riverbank wood when dry land is nearby — climb onto dry land first!
+        // Never float or submerge in water while chopping riverbank wood; do NOT wipe A* coastal swim routes to distant trees!
+        double logEyeDistSq = player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(activeTargetBlock));
         if (player.isSubmergedInWater()
-                || (player.isTouchingWater() && (!player.isOnGround() || findNearestDryShore(player, world) != null))) {
+                || (logEyeDistSq <= 6.0 * 6.0 && player.isTouchingWater()
+                    && (!player.isOnGround() || findNearestDryShore(player, world) != null))) {
             route.clear();
             exploreForResources(player, world, currentTick, "getting onto dry land before chopping wood");
             return;
         }
 
         // Check if log is directly within reach!
-        if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(activeTargetBlock)) <= Motor.REACH_SQ) {
+        if (logEyeDistSq <= Motor.REACH_SQ) {
+            logTargetTicks = 0;
             if (motor.findAimPoint(activeTargetBlock) == null) {
                 BlockPos occluder = findSafeOccludingBlock(player, world, activeTargetBlock);
                 if (occluder != null) {
@@ -669,6 +674,15 @@ final class TaskRunner {
             return;
         }
         noMineProgressTicks = 0;
+        if (++logTargetTicks > 320) {
+            blacklistNearbyObserved(perception.observedLogs(), activeTargetBlock, 3, 8);
+            activeTargetBlock = null;
+            logTargetTicks = 0;
+            route.clear();
+            exploreFallbackUntilTick = currentTick + 60;
+            exploreForResources(player, world, currentTick, "seeking reachable trees");
+            return;
+        }
 
         // Navigate toward log (use mining pathfinder if underground OR inside a pit where surface route can't climb out!)
         Pathfinder.Options opts = underground

@@ -309,6 +309,37 @@ export async function releaseOrphanReservation(orphan: OrphanReservation) {
     }
 }
 
+/** Release a stranded primary Survival reservation from a previous boot after verifying crash-autosave attribution. */
+export function releaseCrashReservation(crash: CrashReservation & { sourceRun: string }) {
+    const ledgerPath = path.join(admissionRoot, "admission.sqlite");
+    const original = recoveryLedgerFiles(ledgerPath, "crash");
+    const ledger = new Database(ledgerPath, { readwrite: true });
+    let owner: Database | undefined;
+    try {
+        ledger.exec("PRAGMA busy_timeout = 5000");
+        const read = ledger.query<Reservations, []>("SELECT generation, survival, diagnostic FROM reservations WHERE id = 1");
+        const release = ledger.transaction(() => {
+            const state = read.get()!;
+            owner = tryOwner("survival", false);
+            if (!owner) throw new Error("The survival lane already has an active run.");
+            const current = recoveryLedgerFiles(ledgerPath, "crash");
+            if (!state.survival || state.survival !== crash.priorReserveBytes || state.diagnostic ||
+                current.dev !== original.dev || current.ino !== original.ino ||
+                current.lastWrite !== original.lastWrite || !(current.lastWrite <= crash.startedAtMs) ||
+                !(crash.startedAtMs < crash.bootMs)) {
+                throw new Error("The existing reservation is not attributable to the prior crash autosave.");
+            }
+            ledger.query("UPDATE reservations SET survival = 0, generation = generation + 1 WHERE id = 1").run();
+            return state.generation + 1;
+        });
+        const generation = release.immediate();
+        return { sourceRun: crash.sourceRun, releasedBytes: crash.priorReserveBytes, generation };
+    } finally {
+        owner?.close();
+        ledger.close();
+    }
+}
+
 function metadataAllocation(file: string) {
     try {
         const entry = lstatSync(file, { bigint: true });

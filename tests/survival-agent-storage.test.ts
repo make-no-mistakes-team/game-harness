@@ -43,6 +43,38 @@ const commands = {
       owner.close(); diagnostic.close(); ledger.close();
     }
   `,
+  crashRelease: `
+    const { Database } = await import("bun:sqlite");
+    const { mkdirSync, statSync } = await import("node:fs");
+    mkdirSync("local/survival-pilot", { recursive: true, mode: 0o700 });
+    const owner = new Database("local/survival-pilot/owner.sqlite");
+    const diagnostic = new Database("local/survival-pilot/diagnostic-owner.sqlite");
+    const ledgerPath = "local/survival-pilot/admission.sqlite";
+    const ledger = new Database(ledgerPath);
+    ledger.exec(\`
+      CREATE TABLE reservations (id INTEGER PRIMARY KEY, generation INTEGER, survival INTEGER, diagnostic INTEGER);
+      INSERT INTO reservations VALUES (1, 10, 7, 0);
+    \`);
+    let state = () => ledger.query("SELECT generation, survival, diagnostic FROM reservations").get();
+    const writtenAt = Math.ceil(statSync(ledgerPath).mtimeMs);
+    const startedAtMs = writtenAt + (process.env.CASE === "crash-release-newer" ? -1 : 20_000);
+    const proof = { sourceRun: "2026-11-27T01-10-11.209Z-nether_portal-KEoBbW", startedAtMs, bootMs: writtenAt + 50_000, priorReserveBytes: 7 };
+    if (process.env.CASE === "crash-release-active") owner.exec("BEGIN IMMEDIATE");
+    if (process.env.CASE === "crash-release-diagnostic") {
+      ledger.exec("UPDATE reservations SET diagnostic = 9");
+      diagnostic.exec("BEGIN IMMEDIATE");
+    }
+    try {
+      const receipt = storage.releaseCrashReservation(proof);
+      console.log(JSON.stringify({ receipt, released: state() }));
+    } catch (error) {
+      console.error(error.message);
+      console.log(JSON.stringify(state()));
+      process.exitCode = 1;
+    } finally {
+      owner.close(); diagnostic.close(); ledger.close();
+    }
+  `,
   orphanAdmission: `
     const { Database } = await import("bun:sqlite");
     const second = await admitRun(17, "diagnostic");
@@ -483,6 +515,28 @@ for (const [scenario, reason, diagnostic] of [
 ] as const) {
   test(`recovery never clears a reservation for ${scenario}`, async () => {
     const result = await withScanner(scenario, "crashAdmission");
+    expect(result).toMatchObject({ code: 1, attempts: 0 });
+    expect(result.stderr).toContain(reason);
+    expect(JSON.parse(result.stdout)).toEqual({ generation: 10, survival: 7, diagnostic });
+  });
+}
+
+test("verified previous-boot crash release clears only the attributed unlocked reservation", async () => {
+  const result = await withScanner("crash-release", "crashRelease");
+  expect(result).toMatchObject({ code: 0, stderr: "", attempts: 0 });
+  expect(JSON.parse(result.stdout)).toEqual({
+    receipt: { sourceRun: "2026-11-27T01-10-11.209Z-nether_portal-KEoBbW", releasedBytes: 7, generation: 11 },
+    released: { generation: 11, survival: 0, diagnostic: 0 },
+  });
+});
+
+for (const [scenario, reason, diagnostic] of [
+  ["crash-release-newer", "not attributable", 0],
+  ["crash-release-active", "already has an active run", 0],
+  ["crash-release-diagnostic", "not attributable", 9],
+] as const) {
+  test(`verified previous-boot crash release refuses ${scenario} without altering charges`, async () => {
+    const result = await withScanner(scenario, "crashRelease");
     expect(result).toMatchObject({ code: 1, attempts: 0 });
     expect(result.stderr).toContain(reason);
     expect(JSON.parse(result.stdout)).toEqual({ generation: 10, survival: 7, diagnostic });

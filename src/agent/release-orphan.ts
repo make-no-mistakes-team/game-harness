@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { SurvivalAgentGoal as Goal } from "../shared/goals.ts";
-import { openOrphanAutosave, ordinaryRunBasename } from "./crash-autosave.ts";
-import { releaseOrphanReservation } from "./storage.ts";
+import { currentKernelBootMs, openOrphanAutosave, ordinaryRunBasename, readCrashAutosave } from "./crash-autosave.ts";
+import { releaseCrashReservation, releaseOrphanReservation } from "./storage.ts";
 
 function parseArgs(argv: string[]) {
   let run: string | undefined;
@@ -37,6 +37,15 @@ async function main() {
   const live = path.join(artifactRoot, "live.json");
   const goal = run.slice(25, -7) as Goal;
   const signal = AbortSignal.timeout(20_000);
+  const bootMs = await currentKernelBootMs();
+  const runStartedAtMs = Date.parse(run.slice(0, 24).replace(/T(\d{2})-(\d{2})-/, "T$1:$2:"));
+
+  if (!scope && Number.isFinite(runStartedAtMs) && runStartedAtMs < bootMs) {
+    const crash = await readCrashAutosave({ runs, historicRuns, live, run, goal, bootMs, signal });
+    const receipt = releaseCrashReservation({ sourceRun: run, ...crash.reservation });
+    console.log(JSON.stringify({ released: true, kind: "previous-boot-crash-autosave", ...receipt }));
+    return;
+  }
 
   const orphan = await openOrphanAutosave({ runs, historicRuns, live, run, goal, scope, signal });
   try {

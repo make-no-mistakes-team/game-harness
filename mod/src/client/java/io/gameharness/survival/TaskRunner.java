@@ -155,6 +155,7 @@ final class TaskRunner {
     private int climbLastProgressTick;
     private int lastTick;
     private int portalRetryAfterTick;
+    private int safeDescentCooldownUntilTick;
     private final Map<String, Integer> localTaskFailureCooldownUntil = new HashMap<>();
     private static final int LOCAL_TASK_FAILURE_COOLDOWN_TICKS = 200;
     private static final int PORTAL_RETRY_COOLDOWN_TICKS = 1200;
@@ -218,6 +219,7 @@ final class TaskRunner {
         exploredSurfaceSectors.clear();
         localTaskFailureCooldownUntil.clear();
         exploreClimbCooldownUntilTick = 0;
+        safeDescentCooldownUntilTick = 0;
         lastExploredSectorKey = Long.MIN_VALUE;
         ticksInExploredSector = 0;
         exploreProgressAnchor = null;
@@ -1682,12 +1684,14 @@ final class TaskRunner {
             SafeDescent.RunStatus ds = descent.tickActiveDescent(player, world, currentTick);
             statusText = descent.statusText();
             if (ds == SafeDescent.RunStatus.COMPLETED || ds == SafeDescent.RunStatus.REFUSED || ds == SafeDescent.RunStatus.FAILED) {
+                safeDescentCooldownUntilTick = currentTick + (ds == SafeDescent.RunStatus.COMPLETED ? 80 : 300);
                 route.clear();
             }
             return;
         }
         // If we encounter a real observed sharp cavern drop (> 4 blocks) while digging down, evaluate SafeDescent!
-        if (descent != null && player.getBlockY() > targetY + 4 && activeTicks > 10) {
+        if (descent != null && currentTick >= safeDescentCooldownUntilTick
+                && player.getBlockY() > targetY + 4 && activeTicks > 10) {
             SafeDescent.Overlook ov = descent.lastOverlook();
             if (ov != null && ov.dropDepth() >= 5 && (!ov.floorObserved() || ov.landingY() >= targetY - 12)) {
                 SafeDescent.Decision dec = descent.lastDecision();
@@ -1832,6 +1836,7 @@ final class TaskRunner {
             SafeDescent.RunStatus ds = descent.tickActiveDescent(player, world, currentTick);
             statusText = descent.statusText();
             if (ds == SafeDescent.RunStatus.COMPLETED || ds == SafeDescent.RunStatus.REFUSED || ds == SafeDescent.RunStatus.FAILED) {
+                safeDescentCooldownUntilTick = currentTick + (ds == SafeDescent.RunStatus.COMPLETED ? 80 : 300);
                 route.clear();
             }
             return;
@@ -2086,7 +2091,7 @@ final class TaskRunner {
     }
 
     private boolean tryStartCaveSafeDescent(ClientPlayerEntity player, ClientWorld world, int targetY) {
-        if (descent == null || player.getBlockY() <= targetY + 4) return false;
+        if (descent == null || lastTick < safeDescentCooldownUntilTick || player.getBlockY() <= targetY + 4) return false;
         SafeDescent.Overlook ov = descent.lastOverlook();
         if (ov == null || ov.dropDepth() < 5 || ov.landingLava() || !ov.floorObserved()) return false;
         if (ov.landingY() < targetY - 14) return false;

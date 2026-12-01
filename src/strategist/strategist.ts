@@ -49,7 +49,7 @@ Strategic rules:
    - For goal="nether_portal" (bucket + lava-pool shore-casting!): wood -> crafting_table + wooden_pickaxe -> cobblestone (16+) -> stone_pickaxe + furnace (+ stone_sword) -> mine >= 4 iron_ore -> smelt raw_iron -> craft bucket (3 iron) + gather_flint + craft flint_and_steel (1 iron + 1 flint) -> fill_water (water_bucket) -> find a lava pool (surface or deep cave via explore_cave target="lava" count=-54) -> cast_portal! You do NOT need diamonds or obsidian mining for shore-cast nether_portal.
 2. Craft stone_shovel when anticipating significant dirt/gravel digging (e.g. gather_flint, thick soil hills, or state.tools.soilBroken >= 5 and !hasShovel) and stone_axe when doing heavy wood gathering (or needing a strong weapon/shield breaker) if stone & sticks are available.
 3. Monitor state.inventorySpace: if cluttered (freeSlots <= 3) before mining ores, flint, or casting a portal, queue clear_inventory (target="clutter", count=6) so drops are never left behind.
-4. Keep wood/sticks in reserve (at least 2 sticks OR >= 4 planks / 2 logs) AND a spare stone_pickaxe before descending deep underground.
+4. Before descending deep underground (especially for lava at y=-54), carry spare wood (>= 3 logs or >= 12 planks/sticks) AND >= 2 stone pickaxes (plus torches if coal is available) so replacement pickaxes can be crafted underground without running dry.
 5. When exploring underground or digging down: prefer explore_cave whenever caves.unvisitedFrontiers > 0 rather than rigid dig_down so caves along the way are explored for exposed ores and deeper passages! If a cave dead-ends without reaching target depth, resume digging down from the new location.
 6. Choose excavationMode="safe_staircase" when health < 14, near lava, or descending deep; "fast" only when healthy and clear.
 7. Combat & survival triage: inspect state.combat (visibleThreatCount, threats, armed, shieldEquipped, trapped, scaffoldBlocks, health, hasFood). If health is low (<= 11) and facing multiple/mixed hostiles (or trapped / under-equipped), set combatStance="shelter" (and replaceQueue=true with build_shelter first if blocks are carried!) or combatStance="flee" so the player survives and heals.
@@ -289,6 +289,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
   let providerErrors = 0;
   let lastPlanId = "";
   let lastTriggerKey = "";
+  let lastHandledFailedReceiptKey = "";
   let lastRequestAt = 0;
   let lastHostileRequestAt = 0;
   let prevVisibleHostiles = 0;
@@ -470,7 +471,9 @@ export function composeMacroStrategist(options: StrategistOptions) {
         const now = Date.now();
         const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");
         const queueLow = st.queuedTasks.length <= 1;
-        const lastFailed = st.recentReceipts.at(-1)?.outcome === "failed";
+        const lastReceipt = st.recentReceipts.at(-1);
+        const lastFailedKey = lastReceipt?.outcome === "failed" ? `${lastReceipt.id}:${lastReceipt.tick}` : "";
+        const freshFailure = Boolean(lastFailedKey && lastFailedKey !== lastHandledFailedReceiptKey);
         const visibleHostiles = st.combat?.visibleThreatCount ?? 0;
         const freshHostileOnset = visibleHostiles > 0 && prevVisibleHostiles === 0
           && now - lastHostileRequestAt >= 25_000;
@@ -479,8 +482,8 @@ export function composeMacroStrategist(options: StrategistOptions) {
           || Boolean(st.combat?.trapped)
           || (visibleHostiles >= 2 && !st.combat?.armed)
         );
-        const urgent = criticalCombat || lastFailed || freshHostileOnset;
-        const cooldownMs = (criticalCombat || freshHostileOnset) ? MIN_COOLDOWN_MS : (lastFailed ? 8_000 : 18_000);
+        const urgent = criticalCombat || freshFailure || freshHostileOnset;
+        const cooldownMs = (criticalCombat || freshHostileOnset) ? MIN_COOLDOWN_MS : (freshFailure ? 8_000 : 18_000);
         const shouldCall = (!midDescent || urgent)
           && requests < options.maxRequests
           && now - lastRequestAt >= cooldownMs
@@ -491,6 +494,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
         if (shouldCall) {
           lastTriggerKey = key;
           lastRequestAt = now;
+          if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
           if (visibleHostiles > 0) lastHostileRequestAt = now;
           await callModel(st);
         }

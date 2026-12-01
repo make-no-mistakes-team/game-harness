@@ -136,10 +136,15 @@ final class TaskRunner {
     private BlockPos placedGravelPos;
     private int oreTargetTicks;
     private int lavaSurveyTicks;
+    private int climbTicksSpent;
+    private int climbBestY = Integer.MIN_VALUE;
+    private int climbLastProgressTick;
     private int lastTick;
     private int portalRetryAfterTick;
     private static final int PORTAL_RETRY_COOLDOWN_TICKS = 1200;
     private static final int MIN_PORTAL_LAVA_SOURCES = 10;
+    private static final int MAX_CLIMB_EXTENSION_TICKS = 7200;
+    private static final int CLIMB_STALL_WINDOW_TICKS = 900;
 
     TaskRunner(MinecraftClient client, Motor motor, Perception perception,
                Pathfinder pathfinder, RouteExecutor route, GuiHands gui,
@@ -189,6 +194,9 @@ final class TaskRunner {
         waterFillStuckTicks = 0;
         placedGravelPos = null;
         lavaSurveyTicks = 0;
+        climbTicksSpent = 0;
+        climbBestY = Integer.MIN_VALUE;
+        climbLastProgressTick = 0;
         portalRetryAfterTick = 0;
         if (descent != null) descent.resetForLife();
         if (caves != null) caves.resetForLife();
@@ -213,24 +221,28 @@ final class TaskRunner {
             descent.setPreferredMethod(descentMethod);
         }
         if (tasks == null || tasks.isEmpty()) return;
+        int startIndex = 0;
         if (replaceQueue) {
             queue.clear();
             // Interrupt active task cleanly when strategist explicitly replaces the queue
             // (never abort mid-GUI click, loaded furnace, or mid-air/mid-descent maneuver!)
             boolean descentBusy = descent != null && descent.isActivelyDescending();
             boolean portalBusy = portal != null && portal.isActive();
-            if (active != null && !gui.isBusy() && !smeltLoaded && !descentBusy && !portalBusy) {
+            if (active != null) {
                 Task firstNew = tasks.get(0);
                 boolean sameActive = active.kind() == firstNew.kind()
                     && java.util.Objects.equals(active.target(), firstNew.target())
                     && java.util.Objects.equals(active.pos(), firstNew.pos());
-                if (!sameActive) {
+                if (sameActive) {
+                    // Already executing this exact task — avoid duplicating it at the head of queue!
+                    startIndex = 1;
+                } else if (!gui.isBusy() && !smeltLoaded && !descentBusy && !portalBusy) {
                     finishActive("replaced", "superseded by model plan", currentTick);
                 }
             }
         }
-        for (Task t : tasks) {
-            if (queue.size() < 8) queue.addLast(t);
+        for (int i = startIndex; i < tasks.size(); i++) {
+            if (queue.size() < 8) queue.addLast(tasks.get(i));
         }
     }
 
@@ -402,6 +414,9 @@ final class TaskRunner {
             branchLegSegments = 0;
             descentLateralTicks = 0;
             lavaSurveyTicks = 0;
+            climbTicksSpent = 0;
+            climbBestY = player.getBlockY();
+            climbLastProgressTick = currentTick;
             route.clear();
         }
 
@@ -410,13 +425,20 @@ final class TaskRunner {
             return;
         }
 
-        int maxTicks = (active.kind() == TaskKind.MINE_ORE && !perception.isDiagnosticRevealOres())
-            ? 9000
-            : ((active.kind() == TaskKind.MINE_ORE || active.kind() == TaskKind.DIG_DOWN
-                || active.kind() == TaskKind.DESCEND_DROP || active.kind() == TaskKind.EXPLORE_CAVE
-                || active.kind() == TaskKind.CAST_PORTAL) ? 6000
-                : (active.kind() == TaskKind.MINE_STONE ? 3600 : 2400));
-        if (activeTicks > maxTicks) {
+        if (isSurfaceSeekingTask(active.kind()) && isUndergroundOrRoofed(player, world)) {
+            int curY = player.getBlockY();
+            if (curY > climbBestY) {
+                climbBestY = curY;
+                climbLastProgressTick = currentTick;
+            }
+            if (currentTick - climbLastProgressTick <= CLIMB_STALL_WINDOW_TICKS
+                    && climbTicksSpent < MAX_CLIMB_EXTENSION_TICKS) {
+                climbTicksSpent++;
+            }
+        }
+
+        int maxTicks = maxTaskTicks(active.kind(), perception.isDiagnosticRevealOres());
+        if (effectiveActiveTicks(activeTicks, climbTicksSpent) > maxTicks) {
             if (descent != null && descent.isActivelyDescending()) descent.clearActive();
             if (portal != null && portal.isActive()) portal.clearActive();
             finishActive("timeout", "task exceeded time limit", currentTick);
@@ -1388,19 +1410,46 @@ final class TaskRunner {
         }
 
         // 3. Explore surface to find food animals/berries (climb up all the way into open daylight if underground/roofed!)
+        int effFoodTicks = effectiveActiveTicks(activeTicks, climbTicksSpent);
         if (isUndergroundOrRoofed(player, world)) {
-            if (activeTicks > 750) {
+            if (effFoodTicks > 750) {
                 finishActive("partial", "still underground while looking for food", currentTick);
                 return;
             }
             climbToSurface(player, world, currentTick, "climbing to surface to find food");
             return;
         }
-        if (activeTicks > 500) {
+        if (effFoodTicks > 500) {
             finishActive("partial", "no food animals spotted nearby", currentTick);
             return;
         }
         exploreForResources(player, world, currentTick, "looking for food");
+    }
+
+    static boolean isSurfaceSeekingTask(TaskKind kind) {
+        return kind == TaskKind.GATHER_WOOD
+            || kind == TaskKind.GATHER_FOOD
+            || kind == TaskKind.GATHER_FLINT
+            || kind == TaskKind.FILL_WATER;
+    }
+
+    static int effectiveActiveTicks(int activeTicks, int climbTicksSpent) {
+        return Math.max(0, activeTicks - Math.max(0, climbTicksSpent));
+    }
+
+    static int maxTaskTicks(TaskKind kind, boolean diagnosticRevealOres) {
+        if (kind == TaskKind.EXPLORE_CAVE && !diagnosticRevealOres) return 10800;
+        if (kind == TaskKind.MINE_ORE && !diagnosticRevealOres) return 9000;
+        if (kind == TaskKind.MINE_ORE || kind == TaskKind.DIG_DOWN
+                || kind == TaskKind.DESCEND_DROP || kind == TaskKind.EXPLORE_CAVE
+                || kind == TaskKind.CAST_PORTAL) {
+            return 6000;
+        }
+        return kind == TaskKind.MINE_STONE ? 3600 : 2400;
+    }
+
+    static boolean needsSpareWoodBeforeLavaCaving(int playerY, int woodUnits) {
+        return playerY >= 48 && woodUnits < 12;
     }
 
     /**
@@ -1465,6 +1514,14 @@ final class TaskRunner {
         }
         if (!ensureMiningPickaxeOrCraft(player, currentTick)) {
             return;
+        }
+        if (player.getBlockY() <= 54
+                && GuiHands.countItem(player, Items.TORCH) > 0
+                && motor.findHotbarItem(Items.TORCH) < 0) {
+            if (!ensureToolInHotbar(player, st -> st.isOf(Items.TORCH))) {
+                statusText = "moving torches to hotbar";
+                return;
+            }
         }
         // If already executing a SafeDescent maneuver into an encountered giant cavern/drop, let it finish!
         if (descent != null && descent.isActivelyDescending()) {
@@ -1547,6 +1604,14 @@ final class TaskRunner {
     private void tickExploreCave(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (!ensureMiningPickaxeOrCraft(player, currentTick)) {
             return;
+        }
+        if (player.getBlockY() <= 54
+                && GuiHands.countItem(player, Items.TORCH) > 0
+                && motor.findHotbarItem(Items.TORCH) < 0) {
+            if (!ensureToolInHotbar(player, st -> st.isOf(Items.TORCH))) {
+                statusText = "moving torches to hotbar";
+                return;
+            }
         }
         boolean lavaSearch = "lava".equalsIgnoreCase(active.target()) || "lava_pool".equalsIgnoreCase(active.target());
         if (lavaSearch) {
@@ -2339,7 +2404,20 @@ final class TaskRunner {
             if (portalLavaCandidate(player)) {
                 return localTask(TaskKind.CAST_PORTAL, "shore", 1, null);
             }
-            // Carrying full casting kit: scout surface for lava pools & ravines/caves (and descend deep caves to Y=-54 lava lakes!)
+            // Before diving deep for a lava lake at y=-54, carry spare wood + torches + spare stone pickaxe so we never run dry underground!
+            int woodReserve = logs * 4 + planks + sticks;
+            if (needsSpareWoodBeforeLavaCaving(player.getBlockY(), woodReserve)) {
+                return localTask(TaskKind.GATHER_WOOD, "logs", 4, null);
+            }
+            if (torches < 4 && coal >= 2 && woodReserve >= 2) {
+                return localTask(TaskKind.CRAFT, "torch", 8, null);
+            }
+            if (player.getBlockY() >= 48 && pickTier < 3
+                    && GuiHands.countItem(player, Items.STONE_PICKAXE) < 2
+                    && canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)) {
+                return localTask(TaskKind.CRAFT, "stone_pickaxe", 2, null);
+            }
+            // Carrying full casting kit + underground caving reserves: scout surface for lava pools & ravines/caves (and descend to Y=-54 lava lakes!)
             return localTask(TaskKind.EXPLORE_CAVE, "lava", -54, null);
         }
 

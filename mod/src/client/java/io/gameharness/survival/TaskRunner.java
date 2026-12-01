@@ -2371,6 +2371,17 @@ final class TaskRunner {
             return;
         }
         if (activeTicks <= 2) {
+            boolean useful = SurvivalReflexes.isShelterUseful(
+                perception.activeThreats(player).size(),
+                perception.hasIncomingArrow(),
+                player.getHealth(),
+                player.getHungerManager().getFoodLevel(),
+                GuiHands.countEdibleFood(player, true)
+            );
+            if (!useful) {
+                finishActive("partial", "no threat or food to heal; skipping shelter", currentTick);
+                return;
+            }
             int holdSec = active.count() > 0 ? Math.min(30, active.count()) : 10;
             reflexes.requestManualShelter(holdSec * 20);
             statusText = "starting emergency shelter";

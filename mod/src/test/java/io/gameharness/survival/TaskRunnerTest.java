@@ -78,4 +78,14 @@ final class TaskRunnerTest {
         );
         assertNull(sealed);
     }
+
+    @Test
+    void emergencyShelterRequiresEitherAnActiveThreatOrAbilityToRegenerate() {
+        assertFalse(SurvivalReflexes.isShelterUseful(0, false, 2.0f, 10, 0));
+        assertTrue(SurvivalReflexes.isShelterUseful(1, false, 2.0f, 10, 0));
+        assertTrue(SurvivalReflexes.isShelterUseful(0, true, 20.0f, 10, 0));
+        assertTrue(SurvivalReflexes.isShelterUseful(0, false, 8.0f, 18, 0));
+        assertTrue(SurvivalReflexes.isShelterUseful(0, false, 8.0f, 10, 2));
+        assertFalse(SurvivalReflexes.isShelterUseful(0, false, 20.0f, 20, 4));
+    }
 }

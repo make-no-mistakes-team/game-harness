@@ -106,7 +106,7 @@ const usage = `GameHarness Survival
 
 Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL [--macro-requests N]] GOAL [SECONDS [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]]
        bun run play:agent [--strategy model --model PROVIDER/MODEL [--macro-requests N]] GOAL [SECONDS] --world SAVE_DIRECTORY
-       bun run play:agent [--strategy model --model PROVIDER/MODEL [--macro-requests N]] GOAL [SECONDS] --lan-port PORT
+       bun run play:agent [--strategy model --model PROVIDER/MODEL [--macro-requests N]] GOAL [SECONDS] --lan-port PORT [--lan-guest]
        bun run diagnose:pool [SECONDS]
 
 GOAL: ${GOALS.join(" | ")}
@@ -115,7 +115,7 @@ SECONDS: wall limit including startup, 1–${MAX_SECONDS} (default ${DEFAULT_SEC
 --world opens an existing Java 1.21.4 save. A clean shutdown saves changes there with a backup.
         Close the world in Minecraft before launching the agent.
 --lan-port joins a Java 1.21.4 Survival world you opened to LAN on this computer.
-           Use a different Minecraft profile for the agent. The host keeps the world open and saves it.
+           --lan-guest uses a stable local player in a world accepting LAN guests. The host owns the save.
 --recover-crash-autosave explicitly copies an ordinary autosave after a host reboot.
 --recover-orphan-autosave requires SURVIVAL_AGENT_ORPHAN_SCOPE and confirmed source closure.
 --replay-incident uses the diagnostic lane; it is not fresh gameplay.
@@ -153,6 +153,8 @@ function readParallelWorld(rawArgs: string[]) {
 
 function parseArgs(args: string[]) {
   const [rawGoal, ...options] = args;
+  const lanGuest = options.at(-3) === "--lan-port" && options.at(-1) === "--lan-guest";
+  if (lanGuest) options.pop();
   const implicitTime = !options.length || options[0] === "--world" || options[0] === "--lan-port";
   const rawSeconds = implicitTime ? String(DEFAULT_SECONDS) : options.shift()!;
   const [flag, source] = options;
@@ -163,7 +165,7 @@ function parseArgs(args: string[]) {
   const lanPort = flag === "--lan-port" && source && /^\d+$/.test(source) ? Number(source) : undefined;
   const validSource = flag === "--lan-port" ? lanPort !== undefined && lanPort >= 1 && lanPort <= 65535 :
     !!source && (flag === "--world" ? !!source.trim() : RUN_BASENAME.test(source));
-  if (!goal || (options.length > 0 && (pool || options.length !== 2 ||
+  if (!goal || (lanGuest && !lanPort) || (options.length > 0 && (pool || options.length !== 2 ||
       (flag !== "--world" && flag !== "--lan-port" && flag !== "--continue-from" && flag !== "--recover-crash-autosave" &&
         flag !== "--recover-orphan-autosave" && flag !== "--replay-incident") ||
       !validSource)) || !/^\d+$/.test(rawSeconds) ||
@@ -174,7 +176,7 @@ function parseArgs(args: string[]) {
   const recoveryMode = flag === "--recover-crash-autosave" ? "previous-boot" as const :
     flag === "--recover-orphan-autosave" ? "same-boot" as const : undefined;
   return { goal, seconds, parentRun: flag === "--world" || flag === "--lan-port" ? undefined : source,
-    diagnostic, recoveryMode, existingWorldPath, lanPort };
+    diagnostic, recoveryMode, existingWorldPath, lanPort, lanGuest };
 }
 
 async function isolatedDisplay() {
@@ -719,15 +721,15 @@ export function serverProperties(port: number, provisioned = false) {
 
 async function run(goal: Goal, seconds: number, parentRun: string | undefined, diagnostic: Diagnostic | undefined,
     strategyOptions?: StrategyOptions,
-    { recoveryMode, orphanScope, parallelWorld = false, revealOres = false, existingWorldPath, lanPort }: {
+    { recoveryMode, orphanScope, parallelWorld = false, revealOres = false, existingWorldPath, lanPort, lanGuest = false }: {
       recoveryMode?: "previous-boot" | "same-boot"; orphanScope?: string; parallelWorld?: boolean; revealOres?: boolean;
-      existingWorldPath?: string; lanPort?: number;
+      existingWorldPath?: string; lanPort?: number; lanGuest?: boolean;
     } = {}) {
   const display = await isolatedDisplay();
   const actorJar = AGENT_JAR;
   const localOptions = !diagnostic ? strategyOptions : undefined;
   const wallMs = seconds * 1_000;
-  const requiresModelActor = localOptions !== undefined;
+  const requiresModelActor = localOptions !== undefined || lanGuest;
   const managedServer = lanPort === undefined;
   const { java, ffmpeg } = await verifyInputs(actorJar, requiresModelActor, managedServer);
   const executionSlot = diagnostic ? undefined : parallelWorld ? "parallel" : "primary";
@@ -928,7 +930,7 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
         ...(!diagnostic ? { strategy: expeditionAdvisor?.declaration ?? DETERMINISTIC_STRATEGY } : {}),
         inactivity: { unchangedMs: STALL_MS, noGoalMilestoneMs: GOAL_STALL_MS,
           action: provisioned ? "end_diagnostic" : "record_only" },
-        connection: { host: "127.0.0.1", port, auth: "host-verified-official-launcher",
+        connection: { host: "127.0.0.1", port, auth: lanGuest ? "local-lan-guest" : "host-verified-official-launcher",
           ...(!managedServer ? { hostedByPlayer: true } : {}) },
         limits: {
           wallSeconds: seconds, startupMs: STARTUP_MS, heartbeatMs: HEARTBEAT_MS,
@@ -1104,14 +1106,14 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
       const parentDeath = source?.parentDeath;
       const launched = await launcher.launchAgent({
         runtimeCache: RUNTIME, port, goal, evidenceDir: dir, ...display,
-        revealOresDiagnostic: revealOres, joinLan: !managedServer, writerFd: writerLease?.fd,
+        revealOresDiagnostic: revealOres, joinLan: !managedServer, lanGuest, writerFd: writerLease?.fd,
         profileId: lanPort ? process.env.GAMEHARNESS_LAN_PROFILE_ID : undefined,
         onSetup: (phase) => { stage = phase; },
         beforeConnect: lanPort ? async (name, profileId) => {
           const id = canonicalPlayerId(profileId);
           if (!id || !/^[A-Za-z0-9_]{1,16}$/.test(name))
-            throw new Stop("failed", "The LAN agent's official Minecraft profile could not be confirmed.");
-          await privateJson(path.join(dir, "lan-profile.json"), { id, name });
+            throw new Stop("failed", "The LAN agent's Minecraft profile could not be confirmed.");
+          await privateJson(path.join(dir, "lan-profile.json"), { id, name, ...(lanGuest ? { authentication: "local-lan-guest" } : {}) });
         } : provisioned ? async (profileName) => {
           if (!runningServer) throw new Stop("failed", "The diagnostic server is unavailable.");
           stage = "diagnostic_provisioning";
@@ -1435,7 +1437,7 @@ if (import.meta.main) try {
   if (args.length === 1 && args[0] === "--help") console.log(usage);
   else {
     const { game, model } = readStrategy(args);
-    const { goal, seconds, parentRun, diagnostic, recoveryMode, existingWorldPath, lanPort } = parseArgs(game);
+    const { goal, seconds, parentRun, diagnostic, recoveryMode, existingWorldPath, lanPort, lanGuest } = parseArgs(game);
     if (existingWorldPath && revealOres) throw new Error("Diagnostic ore revelation cannot modify an existing world.");
     if (lanPort && revealOres) throw new Error("Diagnostic ore revelation is unavailable in a shared LAN world.");
     if (parallelWorld && (diagnostic || recoveryMode))
@@ -1445,7 +1447,7 @@ if (import.meta.main) try {
       throw new Error("Set SURVIVAL_AGENT_ORPHAN_SCOPE to the source systemd user .scope unit.");
     process.umask(0o077);
     process.exitCode = await run(goal, seconds, parentRun, diagnostic, model,
-      { recoveryMode, orphanScope, parallelWorld, revealOres, existingWorldPath, lanPort });
+      { recoveryMode, orphanScope, parallelWorld, revealOres, existingWorldPath, lanPort, lanGuest });
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Run failed.");

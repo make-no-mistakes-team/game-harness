@@ -139,18 +139,27 @@ root.innerHTML = `
           </div>
         </div>
         <div id="survival-agent-lan-field" class="world-fields" hidden>
+          <div class="field">
+            <label for="survival-agent-lan-profile">Agent profile</label>
+            <select id="survival-agent-lan-profile">
+              <option value="guest">Local LAN guest (HarnessAgent)</option>
+              <option value="launcher">Official Launcher profile</option>
+            </select>
+          </div>
           <div class="lan-fields">
             <div class="field">
               <label for="survival-agent-lan-port">LAN port</label>
               <input id="survival-agent-lan-port" class="path-input" type="number" min="1" max="65535" step="1" aria-describedby="survival-agent-lan-help" disabled>
             </div>
-            <div class="field">
+            <div class="field" id="survival-agent-lan-save-field">
               <label for="survival-agent-lan-folder">Save folder <span class="muted">(optional)</span></label>
               <input id="survival-agent-lan-folder" class="path-input" placeholder="~/.minecraft/saves/My World" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="survival-agent-lan-folder-help" disabled>
             </div>
           </div>
-          <p id="survival-agent-lan-help" class="field-help">Open the world to LAN on this computer and enter the port shown in chat. Use a different official Launcher profile for the agent.</p>
-          <p id="survival-agent-lan-folder-help" class="field-help">To continue after the host leaves, enter this world's save folder and use <strong>Prepare server</strong> under Isolated Minecraft world.</p>
+          <p id="survival-agent-lan-help" class="field-help">Open the world to LAN on this computer and enter the port shown in chat.</p>
+          <p id="survival-agent-guest-help" class="field-help">HarnessAgent can rejoin under the same local name while the host keeps this world open.</p>
+          <div class="agent-form" id="survival-agent-lan-handoff">
+          <p id="survival-agent-lan-folder-help" class="field-help">Select a different Launcher profile for the agent. To continue after the host leaves, enter this world's save folder and use <strong>Prepare server</strong> under Isolated Minecraft world.</p>
           <div class="field">
             <label for="survival-agent-lan-policy">When the host leaves</label>
             <select id="survival-agent-lan-policy" disabled>
@@ -161,6 +170,7 @@ root.innerHTML = `
             </select>
           </div>
           <label class="check-row"><input id="survival-agent-lan-remember" type="checkbox" disabled><span>Save preference for this world</span></label>
+          </div>
         </div>
         <div class="field">
           <label for="survival-agent-goal">Agent goal</label>

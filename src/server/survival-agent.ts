@@ -232,7 +232,7 @@ export class SurvivalAgent {
     return { ...attempt.view, elapsedMs: Math.round(performance.now() - attempt.began) };
   }
 
-  start({ goal, strategy, model, worldPath, lanPort, lanHandoff }: SurvivalAgentStart): SurvivalAgentSnapshot {
+  start({ goal, strategy, model, worldPath, lanPort, lanGuest, lanHandoff }: SurvivalAgentStart): SurvivalAgentSnapshot {
     if (this.closed) throw new AgentRequestFault(503, "unavailable", "Minecraft Survival Agent is shutting down.");
     if (this.active) throw new AgentRequestFault(409, "busy", this.active.view.phase === "hosting" ?
       "Save and close the shared world before starting another run." : "Stop the current agent run first.");
@@ -243,9 +243,10 @@ export class SurvivalAgent {
     } else if (model !== undefined) {
       throw new AgentRequestFault(400, "unexpected_model", "Model-free play does not accept a model selection.");
     }
+    if (lanGuest && (!lanPort || lanHandoff)) throw new AgentRequestFault(400, "invalid_guest", "A local guest plays while the LAN host is online.");
     this.assertOrdinaryLaneAvailable();
     const attempt: Attempt = {
-      goal, strategy, worldPath, lanPort, lanHandoff, ...(model ? { model: { ...model } } : {}),
+      goal, strategy, worldPath, lanPort, lanGuest, lanHandoff, ...(model ? { model: { ...model } } : {}),
       began: performance.now(), stop: new AbortController(), worldStop: new AbortController(), done: Promise.resolve(),
       view: { ...IDLE, goal, strategy, model: identity,
         ...(lanPort ? { lan: true } : {}),
@@ -549,6 +550,7 @@ export class SurvivalAgent {
     if (attempt.worldPath) command.push("--world", attempt.worldPath);
     const port = segment.port ?? attempt.lanPort;
     if (port) command.push("--lan-port", String(port));
+    if (attempt.lanGuest) command.push("--lan-guest");
     const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir };
     if (segment.profile) env.GAMEHARNESS_LAN_PROFILE_ID = segment.profile;
     for (const key of ["HOME", "LANG", "JAVA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",

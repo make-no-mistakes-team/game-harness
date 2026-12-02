@@ -33,6 +33,7 @@ export interface SurvivalAgentStart {
   model?: SurvivalModelSelection;
   worldPath?: string;
   lanPort?: number;
+  lanGuest?: boolean;
   lanHandoff?: { folder: string; policy?: LanExitPolicy; remember?: boolean };
 }
 

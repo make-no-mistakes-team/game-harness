@@ -39,6 +39,7 @@ public final class AgentClient implements ClientModInitializer {
     private boolean diagnosticRevealOres;
     private boolean allowRespawn;
 
+    private LocalLanJoin lanJoin;
     private Motor motor;
     private Perception perception;
     private Pathfinder pathfinder;
@@ -79,6 +80,8 @@ public final class AgentClient implements ClientModInitializer {
         runnerStopMarker = directory.resolve("runner-stop-" + directory.getFileName());
         diagnosticRevealOres = Boolean.parseBoolean(System.getProperty("gh.agent.reveal_ores", "false"));
         allowRespawn = Files.isRegularFile(directory.resolve("allow-vanilla-respawn"), LinkOption.NOFOLLOW_LINKS);
+        Integer port = Integer.getInteger("gh.agent.localLanPort");
+        if (port != null) lanJoin = new LocalLanJoin(port);
         startWallMs = System.currentTimeMillis();
         active = this;
 
@@ -124,6 +127,7 @@ public final class AgentClient implements ClientModInitializer {
             return;
         }
 
+        if (lanJoin != null && client.world == null) lanJoin.tick(client);
         if (client.world == null || client.player == null) return;
         if (client.interactionManager == null || client.interactionManager.getCurrentGameMode() != GameMode.SURVIVAL) return;
 
@@ -401,6 +405,7 @@ public final class AgentClient implements ClientModInitializer {
     private void shutdown(String reason) {
         ended = true;
         if (motor != null) motor.releaseKeys();
+        if (lanJoin != null) lanJoin.close();
         if (strategist != null) strategist.close();
         if (pauses != null) pauses.close(reason);
     }

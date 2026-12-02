@@ -166,6 +166,7 @@ export class SurvivalAgentView {
     const worldSource = el<HTMLSelectElement>("survival-agent-world-source");
     const worldInput = el<HTMLInputElement>("survival-agent-world");
     const lanPort = el<HTMLInputElement>("survival-agent-lan-port");
+    const lanProfile = el<HTMLSelectElement>("survival-agent-lan-profile");
     const lanFolder = el<HTMLInputElement>("survival-agent-lan-folder");
     const lanPolicy = el<HTMLSelectElement>("survival-agent-lan-policy");
     for (const goal of SURVIVAL_AGENT_GOALS) select.add(new Option(goalNames[goal], goal));
@@ -175,6 +176,7 @@ export class SurvivalAgentView {
     worldSource.addEventListener("change", () => this.renderSettings());
     worldInput.addEventListener("input", () => this.renderSettings());
     lanPort.addEventListener("input", () => this.renderSettings());
+    lanProfile.addEventListener("change", () => this.renderSettings());
     lanFolder.addEventListener("input", () => this.renderSettings());
     lanPolicy.addEventListener("change", () => this.renderSettings());
     el("survival-agent-form").addEventListener("submit", e => {
@@ -182,11 +184,12 @@ export class SurvivalAgentView {
       const goal = SURVIVAL_AGENT_GOALS.find(g => g === select.value);
       const strategy = SURVIVAL_AGENT_STRATEGIES.find(value => value === strategySelect.value);
       if (!goal || !strategy || el<HTMLButtonElement>("survival-agent-start").disabled) return;
-      const folder = lanFolder.value.trim();
+      const guest = worldSource.value === "lan" && lanProfile.value === "guest";
+      const folder = guest ? "" : lanFolder.value.trim();
       const policy = LAN_EXIT_POLICIES.find(value => value === lanPolicy.value);
       const input = { goal, strategy,
         ...(worldSource.value === "saved" ? { worldPath: worldInput.value.trim() } : {}),
-        ...(worldSource.value === "lan" ? { lanPort: lanPort.valueAsNumber } : {}),
+        ...(worldSource.value === "lan" ? { lanPort: lanPort.valueAsNumber, ...(guest ? { lanGuest: true } : {}) } : {}),
         ...(worldSource.value === "lan" && folder ? { lanHandoff: { folder, policy,
           remember: el<HTMLInputElement>("survival-agent-lan-remember").checked } } : {}),
       };
@@ -410,9 +413,15 @@ export class SurvivalAgentView {
     world.disabled = !saved || this.locksModel;
     port.required = lan;
     port.disabled = !lan || this.locksModel;
+    const lanProfile = el<HTMLSelectElement>("survival-agent-lan-profile");
     const lanFolder = el<HTMLInputElement>("survival-agent-lan-folder");
     const lanPolicy = el<HTMLSelectElement>("survival-agent-lan-policy");
-    lanFolder.disabled = !lan || this.locksModel;
+    lanProfile.disabled = !lan || this.locksModel;
+    const guest = lanProfile.value === "guest";
+    el("survival-agent-lan-save-field").hidden = guest;
+    el("survival-agent-lan-handoff").hidden = guest;
+    el("survival-agent-guest-help").hidden = !guest;
+    lanFolder.disabled = !lan || guest || this.locksModel;
     lanPolicy.disabled = lanFolder.disabled || !lanFolder.value.trim();
     el<HTMLInputElement>("survival-agent-lan-remember").disabled = lanPolicy.disabled || !lanPolicy.value;
     const worldRequirement = saved && !world.value.trim() ? "Enter the existing world folder."

@@ -8,6 +8,7 @@ const root = await mkdtemp(join(tmpdir(), "gameharness-strategist-"));
 const signal = new AbortController();
 const model = { provider: "fixture", modelId: "accounting" };
 const desktop = process.env.GAMEHARNESS_GUI_TELEMETRY === "1";
+let hold: { entered: () => void; release: Promise<void> } | undefined;
 let now = 100_000;
 let calls = 0;
 Date.now = () => now;
@@ -25,6 +26,12 @@ mock.module("../../src/auth/manager.ts", () => ({
             if (call !== 2) yield { type: "thinking_delta", delta: call === 1 ? "Look for reachable timber." : "This call will fail." };
           },
           result: async () => {
+            const wait = hold;
+            if (wait) {
+              hold = undefined;
+              wait.entered();
+              await wait.release;
+            }
             if (call === 3) throw new Error("provider failure");
             return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
               rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
@@ -87,6 +94,33 @@ try {
   const result = strategist.outcome();
   if (result.plansApplied !== 1 || result.plansPublished !== 2) throw new Error(JSON.stringify(result));
   console.log("one applied plan, two published plans, repeated stop: counted once; summary, rationale and failed-call cleanup verified");
+
+
+  const nextDir = join(root, "changed");
+  const changed = composeMacroStrategist({ model, dir: nextDir, goal: "diamond", objective: "", authDirectory: root,
+    signal: signal.signal, assertDisplay() {} });
+  await mkdir(join(nextDir, "strategist"), { recursive: true });
+  const changeState = (goal: string, revision: number) => writeFile(join(nextDir, "strategist/state.json"),
+    JSON.stringify({ ...state, run: basename(nextDir), goal, goalRevision: revision, tick: revision + 1 }));
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  hold = { entered: entered.resolve, release: release.promise };
+  await changeState("diamond", 0);
+  await changed.start();
+  await entered.promise;
+  changed.changeGoal("iron_pickaxe", 1);
+  await changeState("iron_pickaxe", 1);
+  changed.changeGoal("diamond", 2);
+  await changeState("diamond", 2);
+  release.resolve();
+  await until(async () => changed.outcome().plansPublished, count => count === 1);
+  const latest = JSON.parse(await readFile(join(nextDir, "strategist/plan.json"), "utf8"));
+  if (latest.goal !== "diamond" || latest.goalRevision !== 2) throw new Error("A superseded response was published");
+  changed.changeGoal("nether_portal", 3);
+  await changeState("nether_portal", 3);
+  await until(async () => changed.outcome().plansPublished, count => count === 2);
+  await changed.stop();
+  if (changed.outcome().requests !== 3 || changed.outcome().plansPublished !== 2) throw new Error("Goal changes lost cumulative request accounting");
+  console.log("superseded reply discarded, request accounting preserved");
 } finally {
   signal.abort();
   await rm(root, { recursive: true, force: true });

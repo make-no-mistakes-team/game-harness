@@ -40,7 +40,7 @@ export const JAVA = process.env.JAVA_HOME
 export const LOADER = FABRIC_CLIENT_LOADER;
 export const FABRIC_API = "0.119.4+1.21.4";
 const CLIENT_OPTIONS =
-  "version:4189\npauseOnLostFocus:false\nmaxFps:60\nenableVsync:false\nfullscreen:false\nrenderDistance:6\nsimulationDistance:6\nautoJump:false\nshowSubtitles:true\nchatVisibility:2\nonboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\n";
+  "version:4189\npauseOnLostFocus:false\nmaxFps:60\nenableVsync:false\nfullscreen:false\nrenderDistance:6\nsimulationDistance:6\nautoJump:false\nshowSubtitles:true\nchatVisibility:2\nonboardAccessibility:false\nskipMultiplayerWarning:true\njoinedFirstServer:true\ntutorialStep:none\n";
 
 export interface ClientOptions {
   dataDir?: string;
@@ -421,7 +421,7 @@ export class MinecraftClient {
     },
     signal: AbortSignal,
   ) {
-    config.onSetup?.("client_session_check");
+    if (!config.lanGuest) config.onSetup?.("client_session_check");
     if (config.lanGuest && (!config.joinLan || config.profileId || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535))
       throw new Error("A local guest requires a local LAN world.");
     signal.throwIfAborted();

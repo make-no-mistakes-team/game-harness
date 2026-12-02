@@ -103,6 +103,10 @@ img.px{image-rendering:pixelated;display:block}
 .lan-fields{display:grid;grid-template-columns:104px minmax(0,1fr);gap:10px 16px}
 .lan-fields>.note,.lan-fields>.lan-folder,.lan-fields>div:has(#lan-policy){grid-column:1/-1;margin:0}
 @media(max-width:560px){.lan-fields{grid-template-columns:minmax(0,1fr)}}
+.goal-editor{display:flex;gap:8px;flex-wrap:wrap}
+.goal-editor .select{flex:1 1 144px;min-width:0}
+.goal-editor .btn{flex-grow:1;padding:8px 10px}
+.goal-editor select{font-size:15px}
 #world-fields{display:grid;gap:12px;margin-bottom:14px}
 .world-field{display:grid;gap:6px;min-width:0;font-weight:800}
 .world-field input:not([type=checkbox]){width:100%;min-width:0;padding:9px 12px;border:0}

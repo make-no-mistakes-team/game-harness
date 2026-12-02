@@ -38,9 +38,17 @@ export interface SurvivalAgentStart {
   lanHandoff?: { folder: string; policy?: LanExitPolicy; remember?: boolean };
 }
 
+export interface SurvivalGoalChange {
+  run: string;
+  revision: number;
+  goal: SurvivalAgentGoal;
+}
+
 export interface SurvivalAgentSnapshot {
   phase: "idle" | "starting" | "playing" | "stopping" | "handoff" | "awaiting_host_choice" | "hosting" | "ended";
   goal: SurvivalAgentGoal | null;
+  goalRevision?: number;
+  pendingGoal?: SurvivalAgentGoal;
   strategy: SurvivalAgentStrategy | null;
   model: string | null;
   /** Projected only from the finalized model-strategy outcome. */

@@ -147,6 +147,7 @@ interface LiveState {
   life: number;
   tick: number;
   goal: string;
+  goalRevision?: number;
   health: number;
   food: number;
   x: number;
@@ -427,6 +428,10 @@ export function composeMacroStrategist(options: StrategistOptions,
   const recentDecisions: string[] = [];
   let loopTask: Promise<void> | undefined;
   let authHandle: Awaited<ReturnType<typeof openAuthSession>> | undefined;
+  let goal = options.goal;
+  let goalRevision = 0;
+  let pendingRequest: AbortController | undefined;
+  const matchesGoal = (state: LiveState) => state.goal === goal && (state.goalRevision ?? 0) === goalRevision;
   const spans: ProviderPendingSpan[] = [];
 
   const logEvent = (event: string, fields: Record<string, unknown> = {}) =>
@@ -496,14 +501,14 @@ export function composeMacroStrategist(options: StrategistOptions,
   }
 
   async function callModel(st: LiveState): Promise<void> {
-    if (!authHandle || signal.aborted) return;
+    if (!authHandle || signal.aborted || !matchesGoal(st)) return;
     const { session } = authHandle;
     if (!session.streamFn) return;
     options.assertDisplay();
 
     const startedNs = osMonotonicNs();
     const startedMs = performance.now();
-    const reqAbort = new AbortController();
+    const reqAbort = pendingRequest = new AbortController();
     const timer = setTimeout(() => reqAbort.abort(), REQUEST_TIMEOUT_MS);
     const reqSignal = AbortSignal.any([signal, session.signal, reqAbort.signal]);
     const hint = advisor?.take(st);
@@ -516,7 +521,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     let terminalObserved = false;
 
     const parts: string[] = [];
-    if (options.objective) parts.push(`Objective: ${options.objective}`);
+    if (goalRevision === 0 && options.objective) parts.push(`Objective: ${options.objective}`);
     if (st.macroLoopAlert?.active) {
       parts.push(
         "MACRO STRATEGY REVIEW: Progress has stalled or repeated failures occurred in this area. " +
@@ -577,6 +582,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       if (reqSignal.aborted) throw reqSignal.reason;
       if (msg.stopReason !== "error") transportFailures = retryAt = 0;
 
+      if (reqSignal.aborted || !matchesGoal(st)) return;
       const calls = msg.content.filter(b => b.type === "toolCall");
       if (calls.length >= 1 && calls[0]?.name === PLAN_TOOL.name) {
         const rawArgs = typeof calls[0].arguments === "string"
@@ -613,6 +619,8 @@ export function composeMacroStrategist(options: StrategistOptions,
       const wire = {
         v: 2,
         run: runId,
+        goal: st.goal,
+        goalRevision: st.goalRevision ?? 0,
         planId,
         basisTick: st.tick,
         basisLife: st.life,
@@ -634,7 +642,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       } finally {
         await handle.close();
       }
-      if (reqSignal.aborted) {
+      if (reqSignal.aborted || !matchesGoal(st)) {
         await unlink(tmp).catch(() => {});
         throw reqSignal.reason;
       }
@@ -651,6 +659,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         planId,
         ...request,
         replaceQueue: parsed.replaceQueue,
+        goal: st.goal, goalRevision: st.goalRevision ?? 0,
         latencyMs: Math.round(performance.now() - startedMs),
         rationale: displayThought(parsed.rationale),
         ...(thinking.trim() ? { summary: displayThought(thinking) } : {}),
@@ -664,7 +673,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       if (!terminalObserved) {
         spans.push({ startNs: startedNs, endNs: osMonotonicNs(), terminalObserved: false });
       }
-      const cancelled = signal.aborted || session.signal.aborted;
+      const cancelled = signal.aborted || session.signal.aborted || !matchesGoal(st);
       if (!cancelled) providerErrors++;
       await logEvent(cancelled ? "plan_cancelled" : "provider_error", {
         ...request,
@@ -673,6 +682,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         category: cancelled ? "cancelled" : reqAbort.signal.aborted ? "timeout" : terminalObserved ? "publication" : "transport",
       });
     } finally {
+      pendingRequest = undefined;
       clearTimeout(timer);
       preview?.publish("", true);
     }
@@ -702,8 +712,9 @@ export function composeMacroStrategist(options: StrategistOptions,
 
     while (!signal.aborted) {
       const st = await readState();
-      if (st) {
+      if (st && matchesGoal(st)) {
         await recordApplication(st.appliedPlan);
+        if (!matchesGoal(st)) continue;
         experience.observe(st);
         if (st.life !== lastLife || st.dimension !== lastDimension) {
           lastLife = st.life;
@@ -765,7 +776,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           ? MIN_COOLDOWN_MS
           : (criticalCombat ? 16_000 : (freshFailure || newSignal || invalidOrder ? 8_000 : 18_000));
         const eligible = (!midDescent || urgent)
-          && (requests === 0 || onLocalIdle || newSignal || invalidOrder || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
+          && (lastRequestAt === 0 || onLocalIdle || newSignal || invalidOrder || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
               || ((st.queuedTasks.length === 0 || st.surfaceSurvey?.phase === "surveying")
                 && now - lastRequestAt >= 20_000));
 
@@ -794,6 +805,14 @@ export function composeMacroStrategist(options: StrategistOptions,
 
   return {
     declaration,
+    changeGoal(next: string, revision: number) {
+      goal = next;
+      goalRevision = revision;
+      lastRequestAt = lastHostileRequestAt = prevVisibleHostiles = 0;
+      lastTriggerKey = "";
+      lastLife = undefined;
+      pendingRequest?.abort();
+    },
     async start() {
       await mkdir(stratDir, { recursive: true, mode: 0o700 });
       if (experiencePath) {
@@ -837,6 +856,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         : "no_advice_applied";
       return {
         ...declaration,
+        task: goalRevision ? null : declaration.task,
         admission,
         drain,
         outcome,

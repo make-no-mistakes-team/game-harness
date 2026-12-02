@@ -85,7 +85,7 @@ final class TaskRunner {
     private final SafeDescent descent;
     private final CaveExplorer caves;
     private final PortalCaster portal;
-    private final String goal;
+    private String goal;
     private final Camp camp;
     private int nextEquipTick;
     private boolean equippingArmor;
@@ -510,7 +510,14 @@ final class TaskRunner {
         return modelControlled;
     }
 
-    /** Accept a new macro plan from the asynchronous LLM strategist without stalling! */
+    void setGoal(String next, int currentTick) {
+        goal = next;
+        queue.clear();
+        changingPlan = active != null;
+        finishResourceUntil = currentTick;
+        yieldToPlan(currentTick);
+    }
+
     boolean inventorySettled() {
         return !gui.isBusy() && !autoTorchSessionActive && client.currentScreen == null;
     }

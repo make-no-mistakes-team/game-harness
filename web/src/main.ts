@@ -10,7 +10,7 @@ import { SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalAgentSnapsho
 import type { SurvivalReadiness, SurvivalRun } from "../../src/shared/gui.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
 import { ApiError, fetchJev, fetchReadiness, fetchState, fetchSurvivalAgent, fetchThoughts, mutate, openSession, removeJev, saveJev,
-  answerLanHost, closeSharedWorld, startSurvivalAgent, stopSurvivalAgent, type JevState } from "./api.ts";
+  answerLanHost, changeSurvivalGoal, closeSharedWorld, startSurvivalAgent, stopSurvivalAgent, type JevState } from "./api.ts";
 import { itemImage, spriteImage } from "./art.ts";
 import { clock, deaths, freshFeed, pathList, resultLabel, thoughtFeed, vitals } from "./components.ts";
 import { h, reconcile } from "./dom.ts";
@@ -62,6 +62,7 @@ let agentTimer = 0, setupTimer = 0, agentPolling = false, pollAgain = false;
 let setupRequest: Promise<void> | null = null, thoughtAbort: AbortController | null = null;
 function acceptSnapshot(next: SurvivalAgentSnapshot) {
   const transition = !agent || agent.run !== next.run || agent.phase !== next.phase || next.elapsedMs < agent.elapsedMs;
+  if (transition || agent?.goal !== next.goal) selectedGoal = null;
   if (transition) {
     stopArmed = 0;
     closeArmed = 0;
@@ -377,6 +378,21 @@ function lanControls(snapshot: SurvivalAgentSnapshot) {
   return lanNotice ? h("p", { class: "note", role: "status" }, lanNotice) : null;
 }
 
+let selectedGoal: SurvivalAgentGoal | null = null;
+function goalEditor(snapshot: SurvivalAgentSnapshot) {
+  const { run, goalRevision, goal, pendingGoal } = snapshot;
+  if (!run || snapshot.phase !== "playing" || goalRevision === undefined) return null;
+  const disabled = !snapshotFresh || busy || !!pendingGoal;
+  const next = pendingGoal ?? selectedGoal ?? goal;
+  return h("div", { class: "goal-editor", id: "goal-editor" },
+    h("div", { class: "select inset" }, h("select", { id: "live-goal", "aria-label": "New goal", disabled,
+      onchange: (event: Event) => { selectedGoal = (event.currentTarget as HTMLSelectElement).value as SurvivalAgentGoal; render(); } },
+      ...SURVIVAL_AGENT_GOALS.map(value => h("option", { value, selected: next === value }, GOAL_NAMES[value])))),
+    h("button", { class: "btn", id: "change-goal", disabled: disabled || !next || next === goal,
+      onclick: () => { if (next && next !== goal) void liveAction(() => changeSurvivalGoal({ run, revision: goalRevision, goal: next })); } },
+      pendingGoal ? "Switching…" : "Change goal"));
+}
+
 function stopButton() {
   const armed = performance.now() < stopArmed;
   return h("button", { id: "stop-run", class: `btn stop${armed ? " armed" : ""}`, disabled: stopLocked(), onclick: () => void stop() },
@@ -413,6 +429,7 @@ function runScreen() {
   const advice = snapshot.strategyOutcome === "provider_unavailable" ? "Advice unavailable"
     : snapshot.strategyOutcome === "no_advice_applied" ? "No advice applied" : "With model";
   const aside = h("aside", {}, h("div", { class: "goal" }, h("h2", {}, GOAL_NAMES[snapshot.goal ?? "diamond_pickaxe"])),
+    goalEditor(snapshot),
     snapshot.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
     h("div", { class: "raise ladder-panel" }, pathList(ladder)),
     h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
@@ -450,10 +467,12 @@ function inventoryDialog() {
 }
 
 let eventBanner: string | null = null, bannerTimer = 0;
+let observedGoal: SurvivalAgentGoal | null = null;
 let observedRun: string | null = null, observedDeaths: number | null = null, observedMilestones = new Set<number>();
 function observeEvents() {
   if (!agent) return;
-  if (agent.run !== observedRun) {
+  if (agent.run !== observedRun || agent.goal !== observedGoal) {
+    observedGoal = agent.goal;
     observedRun = agent.run; observedDeaths = agent.deaths; observedMilestones = new Set(ladder.steps.map((_, index) => index).filter(index => ladder.done(index))); return;
   }
   let banner: string | null = null;

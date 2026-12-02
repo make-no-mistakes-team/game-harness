@@ -66,6 +66,7 @@ type Progress = {
   cast_frame_blocks?: number;
   tick: number;
   goal: string;
+  goalRevision?: number;
   status: string;
   won: boolean;
   wall_ms?: number;
@@ -397,7 +398,7 @@ export async function drainVanillaServer(owned: Owned | undefined) {
 export async function savedWorld(parentRun: string, goal: Goal, signal: AbortSignal,
     roots: readonly string[] = [RUNS, HISTORIC_RUNS]) {
   if (!RUN_BASENAME.test(parentRun)) throw new Error("Invalid Survival run identifier.");
-  if (goal !== "nether_portal" && parentRun.includes("-nether_portal-") && roots[0]) {
+  if (goal !== "nether_portal" && roots[0]) {
     const checkpoints = path.join(path.dirname(roots[0]), "checkpoints");
     if (await existsDirectoryEntry(path.join(checkpoints, parentRun))) {
       return closedWorld(parentRun, signal, [checkpoints], "checkpoint");
@@ -487,19 +488,27 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
           Date.parse(declared.sourceSaveLastWriteAt) > Date.parse(declared.sourceLastActivityAt) ||
           JSON.stringify(orphanAutosaveProvenance.parse(recordedRecovery)) !== orphanProof) throw invalid();
     }
-    const parentTier = GOALS.indexOf(declaration?.goal);
+    if (!GOALS.includes(declaration?.goal) || !GOALS.includes(outcome?.goal)) throw invalid();
+    if (outcome.goalRevision !== undefined || outcome.goal !== declaration.goal) {
+      if (!Number.isSafeInteger(outcome.goalRevision) || outcome.goalRevision < 1 || outcome.initialGoal !== declaration.goal)
+        throw invalid();
+      const acknowledged = await readRecord("active-goal.json");
+      if (acknowledged.run !== parentRun || acknowledged.goal !== outcome.goal ||
+          acknowledged.revision !== outcome.goalRevision) throw invalid();
+    }
+    const parentTier = GOALS.indexOf(outcome.goal);
     if (declaration?.schemaVersion !== 1 || parentTier < 0 ||
-        (portalSave ? declaration.goal !== "nether_portal" : parentTier > GOALS.indexOf(goal)) ||
+        (portalSave ? outcome.goal !== "nether_portal" : parentTier > GOALS.indexOf(goal)) ||
         declaration.minecraftVersion !== "1.21.4" ||
         typeof jarSha256 !== "string" || !/^[a-f0-9]{64}$/.test(jarSha256) ||
         declaration.connection?.host !== "127.0.0.1" ||
         declaration.connection?.auth !== "host-verified-official-launcher" || declaration.recording?.file !== "screen.mp4" ||
         worldProof?.type !== "vanilla" || worldProof.mode !== "survival" || worldProof.difficulty !== "normal" ||
         !(fresh || continued) ||
-        outcome?.schemaVersion !== 1 || outcome.goal !== declaration.goal || !time(declaration.startedAt) ||
+        outcome?.schemaVersion !== 1 || !time(declaration.startedAt) ||
         outcome.startedAt !== declaration.startedAt || !time(outcome.finishedAt) ||
         !STATUSES.includes(outcome.status) || (outcome.status === "won" &&
-          (goal === declaration.goal || outcome.verification?.verified !== true)) ||
+          (goal === outcome.goal || outcome.verification?.verified !== true)) ||
         (outcome.operatorStop !== undefined && outcome.operatorStop?.serverSaved !== true) ||
         outcome.exits?.server?.code !== 0 || outcome.exits.server.signal !== null) throw invalid();
     if (portalSave) {
@@ -575,7 +584,7 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
       }
     }
     const hadDeath = outcome.status === "died" || (outcome.lifecycle?.deaths ?? 0) > 0;
-    return { root, rootInode, device, world, historic, checkpoint: goal === "checkpoint",
+    return { root, rootInode, device, world, historic, activeGoal: GOALS[parentTier]!, checkpoint: goal === "checkpoint",
       progress: hadDeath ? null : outcome.progress as Progress | null,
       parentDeath: closedParentDeath(parentRun, outcome) };
   } catch {
@@ -669,7 +678,7 @@ export async function copyWorldTree(source: string, destination: string, signal:
 /** Publish only after the vanilla save and the final close receipt. Unlike a run,
  * the checkpoint contains no client, recording, credentials or model transcripts. */
 export async function preservePortalWorld(run: string, runs = RUNS): Promise<string> {
-  if (!RUN_BASENAME.test(run) || !run.includes("-nether_portal-")) throw new Error("Invalid portal run identifier.");
+  if (!RUN_BASENAME.test(run)) throw new Error("Invalid portal run identifier.");
   const signal = AbortSignal.timeout(STARTUP_MS);
   const checkpoints = path.join(path.dirname(runs), "checkpoints");
   const destination = path.join(checkpoints, run);
@@ -697,12 +706,18 @@ export async function preservePortalWorld(run: string, runs = RUNS): Promise<str
     await checkWorldTree(copy, root.dev, signal);
     const stats = await readSavedPlayerStats(path.join(copy, "stats"));
     if (!stats) throw new Error("Missing checkpoint player.");
-    for (const name of ["declaration.json", "history.jsonl", "outcome.json"]) {
+    const evidence = ["declaration.json", "history.jsonl", "outcome.json"];
+    for (const name of evidence) {
       const data = await pinned.read(name, 16 * 1024 * 1024);
       if (!data) throw new Error(`Missing checkpoint evidence: ${name}`);
       await writeFile(path.join(staging, name), data, { mode: 0o600, flag: "wx" });
       if (name === "outcome.json") {
-        const { startedAt, finishedAt, status } = JSON.parse(data);
+        const { startedAt, finishedAt, status, goalRevision } = JSON.parse(data);
+        if (goalRevision) {
+          const ack = await pinned.read("active-goal.json", 64_000);
+          if (!ack) throw new Error("Missing checkpoint goal change.");
+          await writeFile(path.join(staging, "active-goal.json"), ack, { mode: 0o600, flag: "wx" });
+        }
         await privateJson(path.join(staging, "checkpoint.json"), {
           version: 1, run, startedAt, finishedAt, player: stats.file, entered: status === "won",
         });
@@ -726,6 +741,7 @@ async function readProgress(file: string): Promise<Progress | null> {
   }
   const value = JSON.parse(text) as Progress;
   if (!Number.isSafeInteger(value?.tick) || typeof value.status !== "string" || typeof value.goal !== "string" ||
+      (value.goalRevision !== undefined && (!Number.isSafeInteger(value.goalRevision) || value.goalRevision < 0)) ||
       typeof value.won !== "boolean" || typeof value.alive !== "boolean" || (!value.alive && value.won) ||
       (value.macro_fallback_ticks !== undefined &&
         (!Number.isSafeInteger(value.macro_fallback_ticks) || value.macro_fallback_ticks < 0)) ||
@@ -829,6 +845,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       recoveryMode?: "previous-boot" | "same-boot"; orphanScope?: string; parallelWorld?: boolean; revealOres?: boolean;
       existingWorldPath?: string; lanPort?: number; lanGuest?: boolean;
     } = {}) {
+  const initialGoal = goal;
+  let goalRevision = 0;
   const display = await isolatedDisplay();
   const actorJar = AGENT_JAR;
   const localOptions = !diagnostic ? strategyOptions : undefined;
@@ -957,7 +975,9 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       type: diagnostic === "incident-replay" ? "vanilla-incident-replay" : "vanilla",
       mode: "survival", difficulty: "normal",
       ...(existing ? { fresh: false, imported: true } :
-        parentRun ? { fresh: false, parentRun, ...(recovery ? { crashAutosave: recovery.provenance } : {}) } :
+        parentRun ? { fresh: false, parentRun,
+          ...(source?.activeGoal && source.activeGoal !== parentRun.slice(25, -7) ? { parentGoal: source.activeGoal } : {}),
+          ...(recovery ? { crashAutosave: recovery.provenance } : {}) } :
         { fresh: true, seed: "random" }),
     };
     let mayUpdateLive = false;
@@ -1002,7 +1022,22 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         while (hasMore) hasMore = await readLifeReceipts(sample => ledger.receipt(sample, now), true);
       }
       if (progress) {
-        if (progress.goal !== goal) throw new Error("The agent reported a different goal.");
+        if (progress.goal !== goal || (progress.goalRevision ?? 0) !== goalRevision) {
+          const next = GOALS.find(value => value === progress.goal);
+          const revision = goalRevision + 1;
+          const raw = !diagnostic && !revealOres && next && progress.goalRevision === revision &&
+            await readAgentArtifact(dir, runDevice, "goal-request.json", 1024, closed ? new AbortController().signal : signal, true);
+          const request = raw && JSON.parse(raw);
+          if (!next || !request || request.goal !== next || request.revision !== revision || request.run !== live.run)
+            throw new Error("The agent reported an unrequested goal change.");
+          await record("goal_changed", { from: goal, goal: next, revision, tick: progress.tick });
+          goal = next;
+          goalRevision = revision;
+          goalClaim = null;
+          claimProgress = null;
+          expeditionAdvisor?.changeGoal(next, revision);
+          await privateJson(path.join(dir, "active-goal.json"), { run: live.run, goal, revision });
+        }
         ledger.snapshot(progress, now);
       }
       return hasMore;
@@ -1237,7 +1272,14 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       while (!signal.aborted) {
         const progress = await readProgress(progressFile);
         const now = performance.now();
+        const previousRevision = goalRevision;
         const hasMoreLifeReceipts = await observeLife(progress, now);
+        if (goalRevision !== previousRevision) {
+          highWater.clear();
+          anchor = null;
+          goalChangedAt = now;
+          goalWarning = false;
+        }
         if (progress) {
           if (!lastProgress) {
             startup.throwIfAborted();
@@ -1464,6 +1506,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const benchmarkConfirmed = result.status === "won";
       const outcome = {
         schemaVersion: 1, status: result.status, reason: result.message, goal, startedAt, world, claimScope, deathPolicy,
+        ...(goalRevision ? { initialGoal, goalRevision } : {}),
         ...(oreAssistance || !managedServer ? { campaignProof: false } : {}),
         ...(oreAssistance ? { assistance: oreAssistance } : {}),
         ...(executionSlot ? { executionSlot } : {}),
@@ -1471,7 +1514,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         finalStage: stage, measuredBytes, progress: lastProgress,
         ...(operatorStop ? { operatorStop: { serverSaved: saveEvidence } } : {}),
         ...(pauseEvidence ? { pauseEvidence } : {}),
-        ...(benchmark ? { benchmark: { ...benchmark, confirmed: benchmarkConfirmed } } : {}),
+        ...(benchmark ? { benchmark: { ...benchmark, goal, confirmed: benchmarkConfirmed } } : {}),
         ...(!diagnostic ? { strategy } : {}),
         lifecycle: { ...life, receiptFile: LIFE_RECEIPTS, evidenceReadable: lifeEvidenceReadable,
           savedDeaths: recordedDeaths && { ...recordedDeaths, agreesWithObserved: recordedDeaths.attempt === ledger.deaths },

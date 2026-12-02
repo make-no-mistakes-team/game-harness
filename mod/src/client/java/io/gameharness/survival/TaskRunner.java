@@ -73,7 +73,8 @@ final class TaskRunner {
     private final SafeDescent descent;
     private final CaveExplorer caves;
     private final PortalCaster portal;
-    private final String goal;
+    private String goal;
+    private Task supersededTask;
 
     private final ArrayDeque<Task> queue = new ArrayDeque<>();
     private final ArrayDeque<TaskReceipt> recentReceipts = new ArrayDeque<>();
@@ -206,6 +207,25 @@ final class TaskRunner {
     BlockPos activeSmeltFurnacePos() { return smeltLoaded ? placedFurnacePos : null; }
     int activeSmeltRemainingTicks(int currentTick) { return smeltLoaded ? Math.max(0, smeltReadyTick - currentTick) : 0; }
 
+    void setGoal(String next, int currentTick) {
+        goal = next;
+        queue.clear();
+        supersededTask = active;
+        yieldSupersededTask(currentTick);
+    }
+
+    private boolean canReplaceTask() {
+        return !gui.isBusy() && !smeltLoaded && (descent == null || !descent.isActivelyDescending())
+            && (portal == null || !portal.isActive());
+    }
+
+    private void yieldSupersededTask(int currentTick) {
+        if (supersededTask == null) return;
+        if (supersededTask == active && !canReplaceTask()) return;
+        if (supersededTask == active) finishActive("replaced", "session goal changed", currentTick);
+        supersededTask = null;
+    }
+
     /** Accept a new macro plan from the asynchronous LLM strategist without stalling! */
     void applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode, SafeDescent.Method descentMethod, int currentTick) {
         if (safeMode != null) this.safeExcavationMode = safeMode;
@@ -217,9 +237,7 @@ final class TaskRunner {
             queue.clear();
             // Interrupt active task cleanly when strategist explicitly replaces the queue
             // (never abort mid-GUI click, loaded furnace, or mid-air/mid-descent maneuver!)
-            boolean descentBusy = descent != null && descent.isActivelyDescending();
-            boolean portalBusy = portal != null && portal.isActive();
-            if (active != null && !gui.isBusy() && !smeltLoaded && !descentBusy && !portalBusy) {
+            if (active != null && canReplaceTask()) {
                 Task firstNew = tasks.get(0);
                 boolean sameActive = active.kind() == firstNew.kind()
                     && java.util.Objects.equals(active.target(), firstNew.target())
@@ -239,6 +257,7 @@ final class TaskRunner {
         var world = client.world;
         if (player == null || world == null || !player.isAlive()) return;
         lastTick = currentTick;
+        yieldSupersededTask(currentTick);
         if (replanCooldown > 0) replanCooldown--;
 
         // 0. If GUI hands are currently active (crafting/furnace/hotbar swap/inventory triage), let GUI finish smoothly!

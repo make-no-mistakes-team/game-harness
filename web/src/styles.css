@@ -32,7 +32,7 @@ body, h1, h2, h3, p, dl, dd { margin: 0; }
   color: var(--ink);
 }
 
-:where(button, a, input, select, [tabindex]):focus-visible {
+:where(button, a, input, select, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
@@ -370,7 +370,21 @@ label { font-weight: 700; }
 }
 
 .context-panel p { overflow-wrap: anywhere; }
-.run-goal p { font-size: 1.25rem; font-weight: 700; line-height: 1.3; }
+.run-goal > #survival-agent-task { font-size: 1.25rem; font-weight: 700; line-height: 1.3; }
+#live-goal-editor { margin-top: 8px; }
+#live-goal-editor summary {
+  width: fit-content;
+  padding: 5px 9px;
+  border: 1px solid var(--control);
+  border-radius: 3px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 0.875rem;
+}
+#live-goal-form { margin-top: 6px; }
+.live-goal-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.live-goal-fields select { min-width: 0; flex: 1 1 9rem; }
+#model-decision-status, #live-goal-status:not(:empty) { margin-top: 4px; }
 #survival-agent-action::first-letter { text-transform: uppercase; }
 #survival-agent-strategy-outcome { margin-top: 4px; }
 
@@ -550,5 +564,5 @@ dialog::backdrop { background: rgb(8 5 11 / 82%); }
     border-color: ButtonText;
   }
 
-  :where(button, a, input, select, [tabindex]):focus-visible { outline-color: Highlight; }
+  :where(button, a, input, select, summary, [tabindex]):focus-visible { outline-color: Highlight; }
 }

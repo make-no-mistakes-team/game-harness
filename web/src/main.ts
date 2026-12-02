@@ -83,11 +83,27 @@ root.innerHTML = `
     <aside class="context-panel" id="context-panel" aria-label="Current goal and player">
       <section class="run-goal">
         <h2 id="survival-agent-goal-heading">Current goal</h2>
-        <p id="survival-agent-task">Waiting for agent status</p>
+        <p id="survival-agent-task" aria-live="polite">Waiting for agent status</p>
+        <details id="live-goal-editor" hidden>
+          <summary>Change goal</summary>
+          <form id="live-goal-form">
+            <label for="live-goal">New goal</label>
+            <div class="live-goal-fields">
+              <select id="live-goal" required></select>
+              <button id="live-goal-apply" type="submit">Set goal</button>
+            </div>
+          </form>
+        </details>
+        <p id="live-goal-status" class="field-help" role="status"></p>
       </section>
       <section id="survival-agent-activity" hidden>
         <h2 id="survival-agent-action-heading">Agent activity</h2>
         <p id="survival-agent-action"></p>
+      </section>
+      <section id="model-decision" hidden>
+        <h2>Model decision</h2>
+        <p id="model-decision-summary"></p>
+        <p id="model-decision-status" class="field-help"></p>
       </section>
       <section id="survival-agent-vitals" hidden>
         <h2 id="survival-agent-vitals-heading">Player</h2>
@@ -142,7 +158,7 @@ root.innerHTML = `
           <div class="field">
             <label for="survival-agent-lan-profile">Agent profile</label>
             <select id="survival-agent-lan-profile">
-              <option value="guest">Local LAN guest (HarnessAgent)</option>
+              <option value="guest">Local LAN guest</option>
               <option value="launcher">Official Launcher profile</option>
             </select>
           </div>

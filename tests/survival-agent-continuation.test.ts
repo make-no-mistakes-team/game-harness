@@ -27,6 +27,12 @@ test("ordinary continuation refuses ore-assisted or explicitly non-campaign pare
     const signal = new AbortController().signal;
     await writeFile(join(run, "declaration.json"), JSON.stringify(declaration));
     expect((await savedWorld(name, "diamond_pickaxe", signal, [runs])).world).toBe(world);
+    const changedGoal = { ...outcome, initialGoal: declaration.goal, goal: "stone_pickaxe", goalRevision: 1 };
+    await writeFile(join(run, "outcome.json"), JSON.stringify(changedGoal));
+    await expect(savedWorld(name, "stone_pickaxe", signal, [runs])).rejects.toThrow("Cannot continue");
+    await writeFile(join(run, "active-goal.json"), JSON.stringify({ run: name, goal: changedGoal.goal, revision: 1 }), { mode: 0o600 });
+    expect((await savedWorld(name, "stone_pickaxe", signal, [runs])).activeGoal).toBe("stone_pickaxe");
+    await writeFile(join(run, "outcome.json"), JSON.stringify(outcome));
     for (const changed of [{ claimScope: "ore-assisted-diagnostic" }, { campaignProof: false }]) {
       await writeFile(join(run, "declaration.json"), JSON.stringify({ ...declaration, ...changed }));
       await expect(savedWorld(name, "diamond_pickaxe", signal, [runs])).rejects.toThrow("Cannot continue");

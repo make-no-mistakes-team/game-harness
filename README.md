@@ -12,9 +12,11 @@ while the model thinks. You can watch live or replay a recorded attempt.
 ## Prerequisites
 
 Use a Linux x64 desktop, Bun **1.3.14+**, Node.js **24+**, JDK **21**, Python 3,
-Xvfb with `xauth`, and FFmpeg with `x11grab` and `libx264`. Sign in to the
-official Minecraft Launcher with Java Edition access and run vanilla
-**1.21.4** once. See [setup](docs/setup.md) for system packages and checks.
+Xvfb with `xauth`, FFmpeg with `x11grab` and `libx264`, and Minecraft Java
+**1.21.4**. To play in a GameHarness-managed world, sign in to the official
+Launcher with Java Edition access and launch the game once. For a local
+[LAN guest](docs/survival/play.md#join-a-lan-world), install the same
+client files. See [setup](docs/setup.md) for system packages and checks.
 
 ## Install and launch
 

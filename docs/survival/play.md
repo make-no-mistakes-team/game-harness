@@ -17,7 +17,7 @@ Keep this terminal open. The runner prints a directory under
 `local/survival-agent/runs/`. Save the directory name (the **run basename**)
 for [stopping](#stop-without-losing-the-save) or [continuing](recovery.md).
 
-Choose one [built-in milestone](../../src/shared/goals.ts) per attempt:
+Choose a starting [milestone](../../src/shared/goals.ts):
 
 - `wooden_pickaxe`, `stone_pickaxe`, `iron_pickaxe` or `diamond_pickaxe`:
   craft and retain that pickaxe. For a diamond pickaxe, saved totals must
@@ -89,6 +89,22 @@ ordinary terminal runs and a goal filter. On synchronized recordings, use
 **Play**, **Pause** and the timeline, or select a thought or marker to seek.
 If **Replay timing unknown** appears, use the video's own controls. Replays
 show only the footage, thoughts and progress samples recorded.
+
+### Join a LAN world
+
+Open a Survival world to LAN in Minecraft Java 1.21.4 on this computer.
+In **New run → World**, choose **Join a LAN world**. Enter the port shown
+in Minecraft chat and select **Join LAN world**. The default guest,
+`HarnessAgent`, needs no second account or host mod. Keep the host in the
+world while the guest plays. If you reopen the world, check the port again.
+From the terminal, add `--lan-port PORT --lan-guest` after the goal.
+
+For authenticated play, select **Official Launcher profile** and use a
+different account from the host. To let the agent stay after the host leaves,
+[prepare the server](../setup.md#prepare-the-server), enter the open world's
+save folder and choose **When the host leaves**. After a clean save, you
+can rejoin from **Multiplayer → Direct Connection** using the address
+shown in GameHarness. **Save and close world** writes back the changes.
 
 ## Watch and inspect runs
 

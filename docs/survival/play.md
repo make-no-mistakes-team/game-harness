@@ -62,19 +62,6 @@ A server that requires online authentication needs an official agent profile.
 **Official Launcher profile** also offers save-folder linking for continuing
 after a local host leaves. The guest only needs the port.
 
-If Minecraft runs on macOS and your Linux backend runs in a local Docker
-Desktop container, start the LAN forwarder in a Mac terminal. Supply the
-container name from `docker ps` and the port Minecraft announced.
-
-```sh
-python3 scripts/forward-mac-lan.py CONTAINER LAN_PORT
-```
-
-When it prints **World found**, use that port in GameHarness. Leave the command
-running while you play. It forwards the local world's LAN announcement and
-game connection into that container. You can reuse it when reopening the world
-on the same port. Ctrl+C closes the forwarder.
-
 ### Change the goal during play
 
 Under **Current goal**, choose **Change goal**, select the new objective and

@@ -135,6 +135,10 @@ final class RouteExecutor {
 
         // 1. Validate live safety of the upcoming step (catches disproved underground hypotheses immediately!)
         if (!validateStepSafety(world, step)) {
+            BlockPos to = step.to();
+            perception.recordObserved(to, world.getBlockState(to), false);
+            perception.recordObserved(to.up(), world.getBlockState(to.up()), false);
+            perception.recordObserved(to.down(), world.getBlockState(to.down()), false);
             clear();
             return Status.INVALIDATED;
         }
@@ -148,6 +152,8 @@ final class RouteExecutor {
                     ? !world.getBlockState(bp.up()).getFluidState().isEmpty()
                     : perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ());
                 if (perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ()) || waterUnsafe) {
+                    perception.recordObserved(bp, st, false);
+                    perception.recordObserved(bp.up(), world.getBlockState(bp.up()), false);
                     clear();
                     return Status.INVALIDATED;
                 }

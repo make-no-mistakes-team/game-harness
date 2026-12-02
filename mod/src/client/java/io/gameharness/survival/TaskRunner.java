@@ -2995,9 +2995,12 @@ final class TaskRunner {
                 if (!wallSt.isAir() && wallSt.getFluidState().isEmpty() && !Perception.isUnbreakable(wallSt)
                         && !Perception.isHazardBlock(wallSt) && bestPickaxeTier(player) >= 1) {
                     motor.mineBlock(aheadWall, true, true);
-                    motor.moveToward(Vec3d.ofBottomCenter(aheadWall), false, true, false, false);
+                    // Only hold jump if submerged; in shallow water staying planted avoids the 5x floating mining penalty!
+                    boolean needSwimUp = player.isSubmergedInWater() || player.getAir() < 260;
+                    motor.moveToward(Vec3d.ofBottomCenter(aheadWall), false, needSwimUp, false, false);
                     statusText = "carving exit out of water";
-                    if (exploreStuckTicks > 95) {
+                    int carveLimit = motor.breakingProgress() > 0.01f ? 220 : 95;
+                    if (exploreStuckTicks > carveLimit) {
                         exploreHeadingRad = pickOpenWaterHeading(player, world, exploreHeadingRad);
                         exploreStuckTicks = 0;
                         exploreLastPos = wPos;

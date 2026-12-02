@@ -3148,9 +3148,7 @@ final class TaskRunner {
             exploreClimbTicks++;
             boolean clearSky = feet.getY() >= exploreClimbTargetY && !isUndergroundOrRoofed(player, world);
             if (clearSky || exploreClimbTicks > 200) {
-                if (!clearSky) {
-                    exploreClimbCooldownUntilTick = currentTick + 80;
-                }
+                exploreClimbCooldownUntilTick = currentTick + 100;
                 exploreClimbingOut = false;
                 exploreClimbTicks = 0;
                 exploreFlipCount = 0;
@@ -3165,9 +3163,7 @@ final class TaskRunner {
                 RouteExecutor.Status cst = navigateToward(player, Pathfinder.Goal.climbToY(exploreClimbTargetY), climbOpts, currentTick);
                 statusText = "climbing out of tight terrain";
                 if (cst == RouteExecutor.Status.COMPLETE || cst == RouteExecutor.Status.STUCK) {
-                    if (cst == RouteExecutor.Status.STUCK) {
-                        exploreClimbCooldownUntilTick = currentTick + 80;
-                    }
+                    exploreClimbCooldownUntilTick = currentTick + 100;
                     exploreClimbingOut = false;
                     exploreClimbTicks = 0;
                     exploreFlipCount = 0;
@@ -3198,7 +3194,7 @@ final class TaskRunner {
             exploreClimbingOut = true;
             exploreClimbTargetY = isUndergroundOrRoofed(player, world)
                 ? Math.max(feet.getY() + 4, 65)
-                : feet.getY() + 2;
+                : feet.getY() + 3;
             exploreClimbTicks = 0;
             pitConfinedTicks = 0;
             pitAnchorPos = null;

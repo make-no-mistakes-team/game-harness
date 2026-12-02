@@ -3391,9 +3391,12 @@ final class TaskRunner {
                             score -= 8.0; // sheer cliff
                         } else {
                             score += 5.0;
-                            // When spawned high on rocky mountain peaks (y > 82), gently favor descending toward forested valleys!
+                            // When spawned high on rocky mountain peaks (y > 82), favor descending toward forested valleys
+                            // and avoid climbing even higher into jagged peaks (y > 102)!
                             if (by > 82 && surfY < colY) {
-                                score += 1.5;
+                                score += (by > 96 ? 4.0 : 1.5) * Math.min(3, colY - surfY);
+                            } else if (by > 102 && surfY > colY) {
+                                score -= 3.5 * Math.min(3, surfY - colY);
                             }
                         }
                         colY = surfY;

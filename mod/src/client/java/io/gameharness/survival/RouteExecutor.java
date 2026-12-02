@@ -126,8 +126,9 @@ final class RouteExecutor {
 
         Pathfinder.Step step = plan.steps().get(stepIndex);
         ticksOnStep++;
-        int stepTimeout = step.toBreak().isEmpty() ? 140
-            : (TaskRunner.hasAnyPickaxe(player) ? 210 : (240 * step.toBreak().size() + 140));
+        int stepTimeout = step.kind() == Pathfinder.MoveKind.BRIDGE ? 55
+            : (step.toBreak().isEmpty() ? 140
+                : (TaskRunner.hasAnyPickaxe(player) ? 210 : (240 * step.toBreak().size() + 140)));
         if (ticksOnStep > stepTimeout) {
             clear();
             return Status.STUCK;
@@ -244,6 +245,8 @@ final class RouteExecutor {
                         Vec3d edge = bridgeEdgeTarget(step.from(), step.to());
                         if (!motor.placeBlockAt(placePos, scaffoldSlot)) {
                             motor.moveToward(edge, false, false, true, false);
+                            Vec3d sideAnchor = Vec3d.ofCenter(step.from().down()).lerp(Vec3d.ofCenter(placePos), 0.48);
+                            motor.lookAtPoint(sideAnchor, Motor.LookMode.FINE);
                         }
                     }
                     return Status.RUNNING;

@@ -100,6 +100,7 @@ final class SurvivalReflexes {
         combatStance = CombatPlanner.CombatStance.AUTO;
         eating = false;
         eatingTicks = 0;
+        drownEscapeTicks = 0;
         hurtLookTicks = 0;
         creeperRetreatTicks = 0;
         fleeStuckTicks = 0;
@@ -215,7 +216,9 @@ final class SurvivalReflexes {
         }
 
         // 2. Drowning / underwater breath emergency!
-        if (player.isSubmergedInWater() && player.getAir() < 210) {
+        if (!player.isSubmergedInWater()) {
+            drownEscapeTicks = 0;
+        } else if (player.getAir() < 250) {
             shelterState = ShelterState.NONE;
             closeScreenIfOpen();
             handleDrownEscape(player, world);
@@ -1395,42 +1398,67 @@ final class SurvivalReflexes {
         motor.moveToward(bestExit, true, true, false, false);
     }
 
+    private int drownEscapeTicks;
+
+    private boolean isSafeDryRoof(ClientWorld world, BlockPos pos) {
+        BlockState st = world.getBlockState(pos);
+        BlockState above = perception.getObserved(pos.getX(), pos.getY() + 1, pos.getZ());
+        return !st.isAir()
+            && st.getFluidState().isEmpty()
+            && !Perception.isUnbreakable(st)
+            && !Perception.isHazardBlock(st)
+            && !st.isOf(Blocks.OBSIDIAN)
+            && (above == null || above.getFluidState().isEmpty());
+    }
+
     private void handleDrownEscape(ClientPlayerEntity player, ClientWorld world) {
         BlockPos feet = player.getBlockPos();
+        drownEscapeTicks++;
         // 1. Perception-honest 3D BFS through observed passable (water/air) cells to the nearest breathable air cell!
-        BlockPos step = findDrownEscapeStep(
-            feet,
-            10,
-            pos -> isObservedSwimPassable(pos),
-            pos -> isObservedBreathableAir(pos.up())
-        );
-        if (step != null) {
-            boolean ceilingSolid = isObservedSolid(feet.up(2));
-            boolean needJump = step.getY() > feet.getY()
-                || (step.getY() == feet.getY() && !ceilingSolid && player.getY() < step.getY() - 0.05);
-            if (needJump) {
-                motor.requestJump();
+        //    If BFS hasn't gotten our head into air within 3 seconds (or air <= 110), fall through to carving an overhead air pocket!
+        if (drownEscapeTicks <= 60 && player.getAir() > 110) {
+            BlockPos step = findDrownEscapeStep(
+                feet,
+                12,
+                pos -> isObservedSwimPassable(pos),
+                pos -> isObservedBreathableAir(pos.up())
+            );
+            if (step != null) {
+                boolean ceilingSolid = isObservedSolid(feet.up(2));
+                boolean needJump = step.getY() > feet.getY()
+                    || (step.getY() == feet.getY() && !ceilingSolid && player.getY() < step.getY() - 0.05);
+                if (needJump) {
+                    motor.requestJump();
+                }
+                motor.moveToward(Vec3d.ofCenter(step), false, needJump, false, true);
+                return;
             }
-            motor.moveToward(Vec3d.ofCenter(step), false, needJump, false, true);
-            return;
         }
-        // 2. Trapped beneath a solid flooded cave ceiling with no reachable air pocket:
+        // 2. Trapped beneath a solid flooded cave ceiling (or BFS took too long):
         //    carve a 1-block breathing cavity straight upward (water does not flow upward in Minecraft!).
         BlockPos ceiling = feet.up(2);
-        BlockState ceilSt = world.getBlockState(ceiling);
-        BlockState aboveCeil = perception.getObserved(ceiling.getX(), ceiling.getY() + 1, ceiling.getZ());
-        boolean safeDryRoof = !ceilSt.isAir()
-            && ceilSt.getFluidState().isEmpty()
-            && !Perception.isUnbreakable(ceilSt)
-            && !Perception.isHazardBlock(ceilSt)
-            && !ceilSt.isOf(Blocks.OBSIDIAN)
-            && (aboveCeil == null || aboveCeil.getFluidState().isEmpty());
-        if (safeDryRoof && motor.findAimPoint(ceiling) != null) {
+        if (isSafeDryRoof(world, ceiling) && motor.findAimPoint(ceiling) != null) {
+            motor.requestJump();
             motor.mineBlock(ceiling, true, false);
             return;
         }
-        // 3. Fallback: swim upward/outward if in open water
+        // 2b. If directly above is water/unmineable, check if an adjacent cell has a dry mineable roof to swim under and carve!
+        for (Direction d : Direction.Type.HORIZONTAL) {
+            BlockPos adj = feet.offset(d);
+            if (Perception.isPassable(world.getBlockState(adj))
+                    && Perception.isPassable(world.getBlockState(adj.up()))
+                    && isSafeDryRoof(world, adj.up(2))) {
+                motor.requestJump();
+                motor.moveToward(Vec3d.ofCenter(adj), false, true, false, true);
+                return;
+            }
+        }
+        // 3. Fallback: swim straight upward (if water above, reach either air or a mineable roof!)
         motor.requestJump();
+        if (Perception.isPassable(world.getBlockState(feet.up(2)))) {
+            motor.moveToward(Vec3d.ofCenter(feet.up(2)), false, true, false, true);
+            return;
+        }
         Vec3d bank = findSafeEscapeDirection(player, world, player.getPos(), false);
         motor.moveToward(bank, false, true, false, true);
     }

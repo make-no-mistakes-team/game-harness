@@ -2276,6 +2276,16 @@ final class TaskRunner {
             exploreForResources(player, world, currentTick, "moving to dry land before mining " + oreLabel);
             return;
         }
+        // Never keep descending deeper into a flooded underground aquifer; turn laterally after surfacing!
+        if (player.isSubmergedInWater()) {
+            route.clear();
+            branchDirIndex = (branchDirIndex + 1) & 3;
+            descentLateralTicks = Math.max(descentLateralTicks, 120);
+            branchWaypoint = null;
+            motor.requestJump();
+            statusText = "turning away from flooded aquifer";
+            return;
+        }
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, safeExcavationMode);
         if (player.getBlockY() > targetY + 3 && descentLateralTicks <= 0) {
             RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.reachY(targetY), opts, currentTick);

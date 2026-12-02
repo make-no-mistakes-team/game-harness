@@ -126,7 +126,8 @@ final class RouteExecutor {
 
         Pathfinder.Step step = plan.steps().get(stepIndex);
         ticksOnStep++;
-        int stepTimeout = step.kind() == Pathfinder.MoveKind.BRIDGE ? 55
+        int stepTimeout = (step.kind() == Pathfinder.MoveKind.BRIDGE
+                || (step.kind() == Pathfinder.MoveKind.PILLAR && step.toBreak().isEmpty())) ? 55
             : (step.toBreak().isEmpty() ? 140
                 : (TaskRunner.hasAnyPickaxe(player) ? 210 : (240 * step.toBreak().size() + 140)));
         if (ticksOnStep > stepTimeout) {
@@ -200,9 +201,10 @@ final class RouteExecutor {
                         double centerDist = Math.hypot(player.getX() - center.x, player.getZ() - center.z);
                         if (centerDist > 0.15) {
                             motor.moveToward(center, false, false, true, false);
-                        } else if (!motor.hasJumpHeadroom(player)) {
-                            // Never hang silently when Motor.applyKeys suppresses a blocked jump:
-                            // clear an unexpected solid block overhead or tighten centering away from a corner overhang!
+                        } else if (shouldCheckPillarHeadroom(player.isOnGround(), motor.hasJumpHeadroom(player))) {
+                            // Never hang silently on the ground when Motor.applyKeys suppresses a blocked jump
+                            // (only check while on ground — in mid-air near y+1.16, a ceiling at placePos.up(3)
+                            // would falsely trip offset(0, 0.30, 0) and abort right before placing the block!):
                             BlockPos overhead = placePos.up(2);
                             BlockState overSt = world.getBlockState(overhead);
                             if (!Perception.isPassable(overSt) && overSt.getFluidState().isEmpty()
@@ -338,6 +340,11 @@ final class RouteExecutor {
     /** Pure helper: once crosshair raycast confirms UP face of floor below feet, accept any downward pitch >= 70 deg. */
     static boolean isPillarFloorAimed(float pitchDeg, boolean crosshairHitsFloorUp) {
         return crosshairHitsFloorUp && pitchDeg >= 70.0f;
+    }
+
+    /** Pure helper: only check jump headroom before leaving the ground, never mid-jump under a y+3 ceiling. */
+    static boolean shouldCheckPillarHeadroom(boolean onGround, boolean hasJumpHeadroom) {
+        return onGround && !hasJumpHeadroom;
     }
 
     static Vec3d bridgeEdgeTarget(BlockPos from, BlockPos to) {

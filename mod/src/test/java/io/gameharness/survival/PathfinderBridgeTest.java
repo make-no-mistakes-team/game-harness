@@ -53,4 +53,12 @@ class PathfinderBridgeTest {
         assertFalse(RouteExecutor.isPillarFloorAimed(89.0f, false));
         assertFalse(RouteExecutor.isPillarFloorAimed(45.0f, true));
     }
+
+    @Test
+    void pillarHeadroomGuardOnlyRunsOnGroundNotMidJumpUnderThreeHighCeiling() {
+        assertTrue(RouteExecutor.shouldCheckPillarHeadroom(true, false));
+        assertFalse(RouteExecutor.shouldCheckPillarHeadroom(true, true));
+        assertFalse(RouteExecutor.shouldCheckPillarHeadroom(false, false));
+        assertFalse(RouteExecutor.shouldCheckPillarHeadroom(false, true));
+    }
 }

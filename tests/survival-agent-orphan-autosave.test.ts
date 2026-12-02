@@ -291,3 +291,26 @@ test("transient scopes without an owner record and authority paths with traversa
     authority: "/tmp/oacp-1000/../xvfb-run.TEST99/Xauthority",
   });
 });
+
+test("transient scopes accept pre-flight warmup up to 120s and still reject older startups", async () => {
+  await fixture(async ({ open, root }) => {
+    const source = await open();
+    try {
+      expect(source.root).toBe(root);
+      await source.assertQuiescent();
+    } finally { await source.close(); }
+  }, {
+    scope: "run-u4311.scope",
+    startupLagMs: 45_000,
+    withOwner: true,
+    withLegacyMarker: false,
+  });
+  await fixture(async ({ open }) => {
+    await expect(open()).rejects.toThrow("does not contain the source startup and exit");
+  }, {
+    scope: "run-u4312.scope",
+    startupLagMs: 130_000,
+    withOwner: true,
+    withLegacyMarker: false,
+  });
+});

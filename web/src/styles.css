@@ -101,7 +101,7 @@ img.px{image-rendering:pixelated;display:block}
   .lp .mode{flex-wrap:wrap}
 }
 .lan-fields{display:grid;grid-template-columns:104px minmax(0,1fr);gap:10px 16px}
-.lan-fields>.note,.lan-fields>div{grid-column:1/-1;margin:0}
+.lan-fields>.note,.lan-fields>.lan-folder,.lan-fields>div:has(#lan-policy){grid-column:1/-1;margin:0}
 @media(max-width:560px){.lan-fields{grid-template-columns:minmax(0,1fr)}}
 #world-fields{display:grid;gap:12px;margin-bottom:14px}
 .world-field{display:grid;gap:6px;min-width:0;font-weight:800}

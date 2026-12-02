@@ -51,3 +51,11 @@ test("the LAN source rejects an address, an invalid port, or a second world sour
     expect(await invoke("diamond", ...args)).toMatchObject({ code: 1, stderr: expect.stringContaining("Usage:") });
   }
 });
+
+test("local guest is available exclusively for a LAN port", async () => {
+  expect(await invoke("diamond", "--lan-port", "25431", "--lan-guest")).toMatchObject({
+    code: 1, stderr: expect.stringContaining("refusing to use a desktop display"),
+  });
+  for (const args of [["diamond", "--lan-guest"], ["diamond", "--world", "/some/save", "--lan-guest"]])
+    expect(await invoke(...args)).toMatchObject({ code: 1, stderr: expect.stringContaining("Usage:") });
+});

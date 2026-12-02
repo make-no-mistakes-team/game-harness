@@ -150,6 +150,7 @@ async function command(path: string, body: unknown = {}) {
 }
 
 let lanPort = "", handoffFolder = "";
+let guest = true;
 let policy: LanExitPolicy | "" = "";
 let rememberPolicy = false;
 let closeArmed = 0;
@@ -161,11 +162,22 @@ function lanFields() {
     h("label", { class: "world-field" }, "LAN port",
       h("input", { id: "lan-port", class: "inset", inputMode: "numeric", value: lanPort,
         oninput: (event: Event) => { lanPort = (event.currentTarget as HTMLInputElement).value; startError = null; render(); } })),
-    h("label", { class: "world-field" }, "Save folder for continuation (optional)",
+    h("div", { class: "world-field" },
+      h("label", { for: "lan-profile" }, "Agent profile"),
+      h("div", { class: "select inset" }, h("select", { id: "lan-profile", onchange: (event: Event) => {
+        guest = (event.currentTarget as HTMLSelectElement).value === "guest";
+        startError = null;
+        render();
+      } },
+        h("option", { value: "guest", selected: guest }, "Local guest (HarnessAgent)"),
+        h("option", { value: "official", selected: !guest }, "Official Launcher profile")))),
+    !guest ? h("label", { class: "world-field lan-folder" }, "Save folder for continuation (optional)",
       h("input", { id: "lan-folder", class: "inset", value: handoffFolder, placeholder: "Folder containing level.dat",
-        oninput: (event: Event) => { handoffFolder = (event.currentTarget as HTMLInputElement).value; startError = null; render(); } })),
-    h("p", { class: "note" }, "Open the world to LAN on this computer and enter the port shown in chat. Use a separate official Launcher profile for the agent."),
-    handoffFolder.trim() ? h("div", { class: "world-field" },
+        oninput: (event: Event) => { handoffFolder = (event.currentTarget as HTMLInputElement).value; startError = null; render(); } })) : null,
+    h("p", { class: "note" }, guest
+      ? "Open the world to LAN on this computer and enter the port shown in chat. The guest leaves when you close the world."
+      : "Open to LAN on this computer. Use a different official Launcher profile for the agent."),
+    !guest && handoffFolder.trim() ? h("div", { class: "world-field" },
       h("label", { for: "lan-policy" }, "When the host leaves"),
       h("div", { class: "select inset" }, h("select", { id: "lan-policy",
         onchange: (event: Event) => { policy = (event.currentTarget as HTMLSelectElement).value as typeof policy; render(); } },
@@ -176,6 +188,7 @@ function lanFields() {
 }
 
 function lanOptions(): SurvivalAgentStart["lanHandoff"] {
+  if (guest) return undefined;
   const folder = handoffFolder.trim();
   return folder ? { folder, ...(policy ? { policy, remember: rememberPolicy } : {}) } : undefined;
 }
@@ -229,7 +242,7 @@ async function start() {
   const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
     ...(prefs.mode === "model" && selected ? { model: { provider: selected.provider, modelId: selected.id } } : {}),
     ...(continued ? { continueFrom: continued.run } : world === "save" ? { worldPath: saveFolder.trim() } :
-      world === "lan" ? { lanPort: Number(lanPort), lanHandoff: lanOptions() } : {}) };
+      world === "lan" ? { lanPort: Number(lanPort), lanGuest: guest, lanHandoff: lanOptions() } : {}) };
   busy = true; stopArmed = 0; startError = null; requestError = null; mutationEpoch++; render();
   try {
     const next = await startSurvivalAgent(input);

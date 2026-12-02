@@ -649,7 +649,7 @@ final class TaskRunner {
         if (player.isSubmergedInWater()
                 || (logEyeDistSq <= 6.0 * 6.0 && player.isTouchingWater()
                     && (!player.isOnGround() || findNearestDryShore(player, world) != null))) {
-            route.clear();
+            clearRouteForExplore();
             exploreForResources(player, world, currentTick, "getting onto dry land before chopping wood");
             return;
         }
@@ -818,7 +818,7 @@ final class TaskRunner {
 
         if (activeTargetBlock != null) {
             if (player.isSubmergedInWater() || (player.isTouchingWater() && !player.isOnGround())) {
-                route.clear();
+                clearRouteForExplore();
                 exploreForResources(player, world, currentTick, "getting onto dry land before mining stone");
                 return;
             }
@@ -895,7 +895,7 @@ final class TaskRunner {
             && (groundUnder.isIn(BlockTags.TERRACOTTA) || player.getBlockY() >= 84)
             && activeTicks < 520;
         if (onHighTerracotta) {
-            route.clear();
+            clearRouteForExplore();
             exploreForResources(player, world, currentTick, "scouting downhill for exposed stone");
             return;
         }
@@ -907,7 +907,7 @@ final class TaskRunner {
         }
         if (isWetSurfaceSpot(player, world)) {
             dryInlandSeekTicks = 60;
-            route.clear();
+            clearRouteForExplore();
             exploreForResources(player, world, currentTick, "moving to dry ground before digging");
             return;
         }
@@ -1163,7 +1163,7 @@ final class TaskRunner {
 
         // Never start digging down into rock from inside water or a flooded swamp shoreline!
         if (activeTargetBlock.getY() < player.getBlockY() - 1 && isWetSurfaceSpot(player, world)) {
-            route.clear();
+            clearRouteForExplore();
             exploreForResources(player, world, currentTick, "moving to dry land before mining " + active.target());
             return;
         }
@@ -1805,7 +1805,7 @@ final class TaskRunner {
             }
         }
         if (isWetSurfaceSpot(player, world)) {
-            route.clear();
+            clearRouteForExplore();
             exploreForResources(player, world, currentTick, "moving to dry land before descending");
             return;
         }
@@ -2294,7 +2294,7 @@ final class TaskRunner {
                                           String oreLabel, int targetY, int currentTick) {
         // Never start digging down from water or a flooded surface shoreline!
         if (isWetSurfaceSpot(player, world)) {
-            route.clear();
+            clearRouteForExplore();
             exploreForResources(player, world, currentTick, "moving to dry land before mining " + oreLabel);
             return;
         }
@@ -3093,6 +3093,13 @@ final class TaskRunner {
             return RouteExecutor.Status.RUNNING;
         }
         return st;
+    }
+
+    /** Clears an unrelated task route before handing off to exploration without wiping an active explore climb-out route. */
+    private void clearRouteForExplore() {
+        if (!exploreClimbingOut) {
+            route.clear();
+        }
     }
 
     private void exploreForResources(ClientPlayerEntity player, ClientWorld world, int currentTick, String label) {

@@ -306,7 +306,7 @@ function header() {
     h("nav", { "aria-label": "GameHarness" },
       h("button", { id: "history-open", class: "btn", onclick: () => openModal("history") }, "History"),
       h("button", { id: "settings-open", class: "btn", onclick: () => openModal("settings") }, "Settings"),
-      active() ? h("button", { id: "present-open", class: "btn", onclick: () => void enterPresentation() }, "Present") : null));
+      active() ? h("button", { disabled: agent?.phase === "awaiting_host_choice" || agent?.phase === "hosting", id: "present-open", class: "btn", onclick: () => void enterPresentation() }, "Present") : null));
 }
 async function enterPresentation() {
   closeModal(); presentation = true; render();
@@ -367,7 +367,7 @@ function lanControls(snapshot: SurvivalAgentSnapshot) {
 function stopButton() {
   const armed = performance.now() < stopArmed;
   return h("button", { id: "stop-run", class: `btn stop${armed ? " armed" : ""}`, disabled: stopLocked(), onclick: () => void stop() },
-    agent?.phase === "stopping" ? "Stopping…" : armed ? "Stop? Confirm" : "Stop run");
+    agent?.phase === "stopping" ? "Stopping…" : armed ? "Stop? Confirm" : agent?.lan ? "Stop agent" : "Stop run");
 }
 function endCard() {
   const snapshot = agent!;

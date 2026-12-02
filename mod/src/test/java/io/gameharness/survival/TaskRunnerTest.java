@@ -196,4 +196,14 @@ final class TaskRunnerTest {
         assertTrue(Perception.isOreWithinRange(playerPos, nearbyCaveCoal, Perception.MAX_ORE_TARGET_DIST));
         assertFalse(Perception.isOreWithinRange(playerPos, staleCrossMapCoal, Perception.MAX_ORE_TARGET_DIST));
     }
+
+    @Test
+    void hazardDetourBranchWaypointStaysAboveAquiferInsteadOfPullingBackDown() {
+        // Exact Run #81 regression: feet at y=49 after backing out of y=47 flooded aquifer while targetY=16
+        assertEquals(50, TaskRunner.branchWaypointY(49, 16, true, false));
+        assertEquals(50, TaskRunner.branchWaypointY(47, 16, true, true));
+        // Normal branch mining without hazard still clamps toward targetY within +/-3
+        assertEquals(46, TaskRunner.branchWaypointY(49, 16, false, false));
+        assertEquals(16, TaskRunner.branchWaypointY(16, 16, false, false));
+    }
 }

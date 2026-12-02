@@ -580,13 +580,14 @@ final class SafeDescent {
             return RunStatus.RUNNING;
         }
 
-        // Universal physical-progress watchdog: never hang motionless against a snagged ledge corner!
+        // Universal physical-progress watchdog: never hang motionless against a snagged ledge corner
+        // or trapped in an interrupted underwater/unbreakable mining loop!
         if (phase != Phase.PEEKING && phase != Phase.POUR_WAIT_STREAM) {
             Vec3d pos = player.getPos();
-            if (lastProgressPos == null || pos.squaredDistanceTo(lastProgressPos) > 0.12 || motor.isMining()) {
+            if (lastProgressPos == null || pos.squaredDistanceTo(lastProgressPos) > 0.12) {
                 lastProgressPos = pos;
                 noProgressTicks = 0;
-            } else if (++noProgressTicks > 70) {
+            } else if (++noProgressTicks > (motor.isMining() ? 180 : 70)) {
                 clearActive();
                 return RunStatus.FAILED;
             }
@@ -1478,6 +1479,10 @@ final class SafeDescent {
 
     private RunStatus tickStairCarve(ClientPlayerEntity player, ClientWorld world) {
         statusText = "carving covered cliff staircase";
+        if (player.isSubmergedInWater()) {
+            clearActive();
+            return RunStatus.FAILED;
+        }
         BlockPos feet = player.getBlockPos();
 
         // Check completion: reached targetFloorY (or within 1 block on solid floor!)
@@ -1554,8 +1559,9 @@ final class SafeDescent {
             BlockState st = world.getBlockState(bp);
             if (!Perception.isPassable(st) && st.getFluidState().isEmpty()) {
                 if (Perception.isUnbreakable(st) || Perception.isHazardBlock(st)
-                        || perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ())) {
-                    // Turn away from hazard/bedrock!
+                        || perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ())
+                        || perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ())) {
+                    // Turn away from hazard/bedrock/aquifer water!
                     stairHeading = stairHeading.rotateYClockwise();
                     stairNextStep = null;
                     return RunStatus.RUNNING;

@@ -181,4 +181,27 @@ final class CombatPlannerTest {
         );
         assertEquals(CombatPlanner.TacticalAction.EMERGENCY_SHELTER, CombatPlanner.decideAction(trappedNoShield));
     }
+
+    @Test
+    void shelterColumnIntruderDetectsMobInPitAndOnBurrowRoof() {
+        // Zombie dropped into 1x1 burrow at (-186, 14, 176)
+        assertTrue(SurvivalReflexes.isIntruderInShelterColumn(
+            -185.8, 14.0, 176.2, -185.2, 15.95, 176.8, -186, 14, 176, false));
+        // Skeleton standing across burrow roof opening feet.up(2)
+        assertTrue(SurvivalReflexes.isIntruderInShelterColumn(
+            -233.9, 78.0, 295.2, -233.3, 79.99, 295.8, -234, 76, 295, true));
+        assertFalse(SurvivalReflexes.isIntruderInShelterColumn(
+            -233.9, 78.0, 295.2, -233.3, 79.99, 295.8, -234, 76, 295, false));
+        // Distant mob outside shelter column
+        assertFalse(SurvivalReflexes.isIntruderInShelterColumn(
+            -183.0, 14.0, 176.2, -182.4, 15.95, 176.8, -186, 14, 176, true));
+    }
+
+    @Test
+    void trappedInPitWithInReachHostileFightsInsteadOfBlockedFlee() {
+        assertTrue(SurvivalReflexes.shouldFightInsteadOfBlockedFlee(true, true, 1.4, false));
+        assertFalse(SurvivalReflexes.shouldFightInsteadOfBlockedFlee(true, true, 1.4, true));
+        assertFalse(SurvivalReflexes.shouldFightInsteadOfBlockedFlee(false, true, 1.4, false));
+        assertFalse(SurvivalReflexes.shouldFightInsteadOfBlockedFlee(true, true, 5.2, false));
+    }
 }

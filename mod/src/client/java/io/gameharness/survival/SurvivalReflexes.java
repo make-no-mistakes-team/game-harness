@@ -510,6 +510,14 @@ final class SurvivalReflexes {
                     tickShelter(player, world, currentTick);
                     return;
                 }
+                if (shouldFightInsteadOfBlockedFlee(
+                        lastEscape.trapped(),
+                        primary != null && liveTarget != null,
+                        primary != null ? primary.dist() : Double.POSITIVE_INFINITY,
+                        primary != null && primary.creeperSwelling())) {
+                    executeMeleeFight(player, primary, liveTarget, threats, hasShield && shieldReady);
+                    return;
+                }
                 executeFlee(player, threats, hasShield && shieldReady, incomingArrow);
             }
             case CREEPER_BLOCK -> {
@@ -606,6 +614,16 @@ final class SurvivalReflexes {
                 return;
             }
         }
+        if (lastEscape.trapped() && shelterCooldownTicks > 0) {
+            CombatPlanner.ThreatInfo primary = CombatPlanner.pickPrimaryThreat(threats);
+            LivingEntity liveTarget = primary == null ? null : perception.findVisibleHostileById(primary.entityId());
+            if (shouldFightInsteadOfBlockedFlee(true, primary != null && liveTarget != null,
+                    primary != null ? primary.dist() : Double.POSITIVE_INFINITY,
+                    primary != null && primary.creeperSwelling())) {
+                executeMeleeFight(player, primary, liveTarget, threats, shieldUsable);
+                return;
+            }
+        }
         Vec3d pos = player.getPos();
         if (fleeLastPos == null || Math.hypot(pos.x - fleeLastPos.x, pos.z - fleeLastPos.z) > 0.45) {
             fleeLastPos = pos;
@@ -626,7 +644,8 @@ final class SurvivalReflexes {
             }
             CombatPlanner.ThreatInfo primary = CombatPlanner.pickPrimaryThreat(threats);
             LivingEntity liveTarget = primary == null ? null : perception.findVisibleHostileById(primary.entityId());
-            if (primary != null && liveTarget != null && primary.dist() <= 3.8 && player.getHealth() >= 8.0f) {
+            if (primary != null && liveTarget != null && primary.dist() <= 3.8
+                    && (lastEscape.trapped() || player.getHealth() >= 8.0f)) {
                 executeMeleeFight(player, primary, liveTarget, threats, shieldUsable);
                 return;
             }
@@ -898,6 +917,27 @@ final class SurvivalReflexes {
         }
 
         BlockPos feet = player.getBlockPos();
+
+        // If a visible hostile dropped into the shelter/burrow column (or is standing right on the burrow cap),
+        // never hold building blocks passively: knock it off the cap or abort shelter to fight immediately!
+        LivingEntity intruder = findVisibleShelterIntruder(feet, shelterState != ShelterState.SEALED_HEALING);
+        if (intruder != null) {
+            if (shelterState != ShelterState.BUILDING || intruder.getY() < feet.getY() + 1.75) {
+                abortShelter(120);
+                return false;
+            }
+            shelterBlockedTicks++;
+            if (shelterBlockedTicks > 24) {
+                abortShelter(120);
+                return false;
+            }
+            motor.selectBestWeapon();
+            motor.aimAtEntity(intruder, true);
+            motor.attackEntity(intruder, 0.72f, true);
+            activeStatus = "clearing mob from shelter roof";
+            return true;
+        }
+
         if (isShelterSealed(world, feet)) {
             shelterEverSealed = true;
             if (isShelterRoofed(world, feet)) shelterEverRoofed = true;
@@ -1134,7 +1174,15 @@ final class SurvivalReflexes {
             if (!isSolidWall(world.getBlockState(roof))) {
                 if (motor.placeBlockAt(roof, blockSlot)) {
                     shelterBlocksPlaced++;
+                    shelterBlockedTicks = 0;
                     perception.recordObserved(roof, world.getBlockState(roof), false);
+                } else {
+                    shelterBlockedTicks++;
+                    if (shelterBlockedTicks > 28) {
+                        abortShelter(100);
+                        activeStatus = "leaving blocked burrow";
+                        return false;
+                    }
                 }
                 activeStatus = "capping emergency burrow";
                 return true;
@@ -1217,6 +1265,39 @@ final class SurvivalReflexes {
         burrowPillarBase = null;
         activeStatus = "unsealing shelter to exit";
         return true;
+    }
+
+    /** True when a hostile bounding box overlaps the player's 1x1 shelter column (optionally including the roof cell). */
+    static boolean isIntruderInShelterColumn(
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ,
+        int feetX, int feetY, int feetZ,
+        boolean includeRoof
+    ) {
+        double colMaxY = feetY + (includeRoof ? 2.95 : 1.95);
+        return maxX > feetX - 0.15 && minX < feetX + 1.15
+            && maxY > feetY - 0.20 && minY < colMaxY
+            && maxZ > feetZ - 0.15 && minZ < feetZ + 1.15;
+    }
+
+    /** True when trapped with an in-reach visible non-swelling hostile and unable to shelter — fight back instead of bumping into walls! */
+    static boolean shouldFightInsteadOfBlockedFlee(
+        boolean trapped, boolean hasLiveTarget, double targetDist, boolean creeperSwelling
+    ) {
+        return trapped && hasLiveTarget && !creeperSwelling && targetDist <= 3.8;
+    }
+
+    private LivingEntity findVisibleShelterIntruder(BlockPos feet, boolean includeRoof) {
+        for (LivingEntity e : perception.visibleHostiles()) {
+            if (e == null || !e.isAlive()) continue;
+            Box box = e.getBoundingBox();
+            if (isIntruderInShelterColumn(
+                    box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ,
+                    feet.getX(), feet.getY(), feet.getZ(), includeRoof)) {
+                return e;
+            }
+        }
+        return null;
     }
 
     static boolean shouldPlaceBurrowPillarBlock(double playerY, BlockPos pillarBase) {

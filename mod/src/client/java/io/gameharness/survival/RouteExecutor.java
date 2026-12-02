@@ -143,9 +143,11 @@ final class RouteExecutor {
         for (BlockPos bp : step.toBreak()) {
             BlockState st = world.getBlockState(bp);
             if (!Perception.isPassable(st) && st.getFluidState().isEmpty()) {
-                // Safety recheck: never break into newly visible lava or water!
-                if (perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ())
-                        || perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ())) {
+                // Safety recheck: never break into newly visible lava or water (allow side escape if already in water!)
+                boolean waterUnsafe = player.isTouchingWater()
+                    ? !world.getBlockState(bp.up()).getFluidState().isEmpty()
+                    : perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ());
+                if (perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ()) || waterUnsafe) {
                     clear();
                     return Status.INVALIDATED;
                 }

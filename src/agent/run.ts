@@ -826,13 +826,14 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
       { mode: 0o600 },
     );
     const progressFile = path.join(dir, "progress.json");
-    const ledger = new LifeLedger(!provisioned);
+    const deathMode = provisioned ? "no-death" : diagnostic || revealOres ? "diagnostic-respawn" : "play";
+    const ledger = new LifeLedger(deathMode);
     const readLifeReceipts = lifeReceiptReader(path.join(dir, LIFE_RECEIPTS));
     const deathPolicy = {
       mode: provisioned ? "strict-no-death" : "vanilla-respawn",
-      legacyJar: "strict-no-death",
+      legacyJar: deathMode === "play" ? "observe" : "strict-no-death",
       receipts: LIFE_RECEIPTS,
-      ...(provisioned ? {} : {
+      ...(deathMode !== "diagnostic-respawn" ? {} : {
         pendingTimeoutMs: RESPAWN_TIMEOUT_MS,
         fastDeathLimit: FAST_DEATH_LIMIT, fastDeathWindowMs: FAST_DEATH_WINDOW_MS,
         resetsOn: "new objective high-water milestone, not recovery supplies or generic digging",

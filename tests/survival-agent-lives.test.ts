@@ -12,7 +12,7 @@ function frame(tick: number, deaths: number, phase: "playing" | "death_screen" |
 }
 
 test("a complete life between snapshots preserves exact receipts and fails a prepared proof", () => {
-  const ledger = new LifeLedger(false);
+  const ledger = new LifeLedger("no-death");
   ledger.snapshot(frame(1, 0, "playing"), 10);
   ledger.receipt(frame(2, 1, "death_screen"), 50);
   ledger.receipt(frame(3, 1, "respawn_requested"), 50);
@@ -30,15 +30,15 @@ test("a complete life between snapshots preserves exact receipts and fails a pre
 });
 
 test("monotonic counters catch skipped deaths without inventing receipt timestamps", () => {
-  const ledger = new LifeLedger(false);
+  const ledger = new LifeLedger("no-death");
   ledger.snapshot(frame(1, 0, "playing"), 0);
   ledger.snapshot(frame(20, 2, "playing"), 350);
   expect(ledger.stop(350)?.status).toBe("died");
   expect(ledger.summary()).toMatchObject({ deaths: 2, respawns: 2, life: 3, firstDeath: null });
 });
 
-test("ordinary recovery invalidates the previous life and does not reset the pending deadline", () => {
-  const ledger = new LifeLedger(true);
+test("diagnostic recovery invalidates the previous life and does not reset the pending deadline", () => {
+  const ledger = new LifeLedger("diagnostic-respawn");
   const prior = frame(1, 0, "playing");
   ledger.snapshot(prior, 0);
   ledger.receipt(frame(2, 1, "death_screen"), 100);
@@ -56,7 +56,7 @@ test("ordinary recovery invalidates the previous life and does not reset the pen
 });
 
 test("three fast deaths require a new objective milestone, not just another life", () => {
-  const ledger = new LifeLedger(true);
+  const ledger = new LifeLedger("diagnostic-respawn");
   ledger.snapshot(frame(1, 0, "playing"), 0);
   ledger.snapshot(frame(20, 1, "playing"), 5_000);
   ledger.snapshot(frame(30, 2, "playing"), 8_000);
@@ -70,13 +70,13 @@ test("three fast deaths require a new objective milestone, not just another life
 });
 
 test("legacy playback is strict and mixed or decreasing counters are rejected", () => {
-  const legacy = new LifeLedger(true);
+  const legacy = new LifeLedger("diagnostic-respawn");
   legacy.snapshot({ tick: 1, alive: true }, 0);
   legacy.snapshot({ tick: 20, alive: false }, 200);
   expect(legacy.stop(200)?.status).toBe("died");
   expect(() => legacy.snapshot(frame(30, 1, "playing"), 300)).toThrow();
 
-  const ledger = new LifeLedger(true);
+  const ledger = new LifeLedger("diagnostic-respawn");
   ledger.snapshot(frame(1, 0, "playing"), 0);
   ledger.snapshot(frame(20, 1, "playing"), 100);
   expect(() => ledger.snapshot(frame(30, 0, "playing"), 200)).toThrow();
@@ -109,7 +109,7 @@ test("a proven inherited screen preserves its vanilla respawn but only two new d
     }), { mode: 0o600 });
     await writeDeaths(3);
     const before = await readSavedPlayerStats(dir);
-    const ledger = new LifeLedger(true);
+    const ledger = new LifeLedger("diagnostic-respawn");
     ledger.expectInheritedDeath(closedParentDeath("closed-run", parent)!, {
       savedDeaths: savedDeathDelta(null, before)?.after ?? 0, matchesProfile: true,
     });
@@ -145,7 +145,7 @@ test.each([
   ["a different authenticated profile", parent, firstDeath(), 3, false],
   ["a changed saved death baseline", parent, firstDeath(), 4, true],
 ] as const)("a first death still counts with %s", (_label, prior, initial, savedDeaths, matchesProfile) => {
-  const ledger = new LifeLedger(true);
+  const ledger = new LifeLedger("diagnostic-respawn");
   const eligible = closedParentDeath("closed-run", prior);
   if (eligible) ledger.expectInheritedDeath(eligible, { savedDeaths, matchesProfile });
   ledger.receipt(initial, 2);
@@ -158,7 +158,7 @@ test.each([
 });
 
 test("an earlier living admission overrides an alleged initial death screen", () => {
-  const ledger = new LifeLedger(true);
+  const ledger = new LifeLedger("diagnostic-respawn");
   ledger.expectInheritedDeath(closedParentDeath("closed-run", parent)!, {
     savedDeaths: 3, matchesProfile: true,
   });
@@ -172,7 +172,7 @@ test("an in-flight private append is ingested exactly once and late reads keep o
   try {
     const file = join(dir, "lives.jsonl");
     const read = lifeReceiptReader(file);
-    const ledger = new LifeLedger(true);
+    const ledger = new LifeLedger("diagnostic-respawn");
     const receive: Parameters<typeof read>[0] = row => ledger.receipt(row, 600_000);
     expect(await read(receive)).toBe(false);
 
@@ -197,4 +197,24 @@ test("an in-flight private append is ingested exactly once and late reads keep o
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("ordinary play continues through repeated deaths and delayed respawns", () => {
+  const ledger = new LifeLedger("play");
+  ledger.snapshot(frame(1, 0, "playing"), 0);
+  for (let life = 1; life <= 45; life++) {
+    const tick = life * 4;
+    ledger.receipt(frame(tick, life, "death_screen"), tick);
+    expect(ledger.stop(tick + 60_000)).toBeNull();
+    recordRespawn(ledger, tick + 1, life);
+  }
+  expect(ledger.stop(100_000)).toBeNull();
+  expect(ledger.summary()).toMatchObject({ deaths: 45, respawns: 45, life: 46 });
+
+  const legacy = new LifeLedger("play");
+  for (let tick = 1; tick <= 12; tick++) {
+    legacy.snapshot({ tick, alive: tick % 2 === 0 }, tick);
+    expect(legacy.stop(tick)).toBeNull();
+  }
+  expect(legacy.deaths).toBe(6);
 });

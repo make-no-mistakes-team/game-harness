@@ -1,7 +1,7 @@
 import { LAN_EXIT_POLICIES, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES, type SurvivalAgentGoal,
   type SurvivalAgentSnapshot, type SurvivalAgentStart } from "../../src/shared/goals.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
-import { answerLanHost, ApiError, closeSharedWorld, fetchSurvivalAgent, startSurvivalAgent, stopSurvivalAgent } from "./api.ts";
+import { answerLanHost, ApiError, changeSurvivalGoal, closeSharedWorld, fetchSurvivalAgent, startSurvivalAgent, stopSurvivalAgent } from "./api.ts";
 
 const goalNames: Record<SurvivalAgentGoal, string> = {
   wooden_pickaxe: "Wooden pickaxe", stone_pickaxe: "Stone pickaxe", iron_pickaxe: "Iron pickaxe",
@@ -146,7 +146,7 @@ export class SurvivalAgentView {
   private timer = 0;
   private read: AbortController | null = null;
   private session = 0;
-  private command: "start" | "stop" | "host_choice" | "close_world" | null = null;
+  private command: "start" | "stop" | "host_choice" | "close_world" | "change_goal" | null = null;
   private unresolvedStart = false;
   private dialogStart: SurvivalAgentStart | null = null;
   private readError: string | null = null;
@@ -169,7 +169,21 @@ export class SurvivalAgentView {
     const lanProfile = el<HTMLSelectElement>("survival-agent-lan-profile");
     const lanFolder = el<HTMLInputElement>("survival-agent-lan-folder");
     const lanPolicy = el<HTMLSelectElement>("survival-agent-lan-policy");
-    for (const goal of SURVIVAL_AGENT_GOALS) select.add(new Option(goalNames[goal], goal));
+    const liveGoal = el<HTMLSelectElement>("live-goal");
+    for (const goal of SURVIVAL_AGENT_GOALS) {
+      select.add(new Option(goalNames[goal], goal));
+      liveGoal.add(new Option(goalNames[goal], goal));
+    }
+    liveGoal.addEventListener("change", () => this.render());
+    el("live-goal-form").addEventListener("submit", event => {
+      event.preventDefault();
+      const state = this.state;
+      const goal = SURVIVAL_AGENT_GOALS.find(value => value === liveGoal.value);
+      if (!state?.run || state.goalRevision === undefined || !goal || el<HTMLButtonElement>("live-goal-apply").disabled) return;
+      const command = { run: state.run, revision: state.goalRevision, goal };
+      el("live-goal-editor").querySelector("summary")?.focus({ preventScroll: true });
+      void this.liveAction("change_goal", () => changeSurvivalGoal(command));
+    });
     el("settings-dialog").addEventListener("close", () => { this.dialogStart = null; });
     strategySelect.addEventListener("change", () => this.renderSettings());
     modelSelect.addEventListener("change", () => this.renderSettings());
@@ -207,12 +221,12 @@ export class SurvivalAgentView {
         const id = this.state?.hostChoice;
         if (!id) return;
         const remember = el<HTMLInputElement>("survival-agent-remember-choice").checked;
-        void this.lanAction("host_choice", () => answerLanHost({ id, choice, remember }));
+        void this.liveAction("host_choice", () => answerLanHost({ id, choice, remember }));
       });
     }
     el("survival-agent-world-close").addEventListener("click", () => {
       const port = this.state?.worldPort;
-      if (port) void this.lanAction("close_world", () => closeSharedWorld(port));
+      if (port) void this.liveAction("close_world", () => closeSharedWorld(port));
     });
     const address = el<HTMLInputElement>("survival-agent-shared-address");
     address.addEventListener("focus", () => address.select());
@@ -320,7 +334,7 @@ export class SurvivalAgentView {
       this.check();
     }
   }
-  private async lanAction(command: "host_choice" | "close_world", send: () => Promise<SurvivalAgentSnapshot>) {
+  private async liveAction(command: "host_choice" | "close_world" | "change_goal", send: () => Promise<SurvivalAgentSnapshot>) {
     if (!this.online || !this.known || this.command) return;
     const session = this.session;
     this.cancelRead();
@@ -332,7 +346,7 @@ export class SurvivalAgentView {
       if (this.session === session) this.accept(next);
     } catch (error) {
       if (this.session === session) {
-        this.stopError = error instanceof Error ? error.message : "Shared world request failed.";
+        this.stopError = error instanceof Error ? error.message : "Agent request failed.";
         this.known = false;
       }
     } finally {
@@ -349,6 +363,12 @@ export class SurvivalAgentView {
       next.goal === this.dialogStart.goal && next.strategy === this.dialogStart.strategy &&
       next.model === (this.dialogStart.model
         ? `${this.dialogStart.model.provider}/${this.dialogStart.model.modelId}` : null);
+    if (next.run !== this.state?.run || next.goal !== this.state?.goal) {
+      const editor = this.ui.el<HTMLDetailsElement>("live-goal-editor");
+      if (editor.open && editor.contains(document.activeElement)) editor.querySelector("summary")?.focus();
+      editor.open = false;
+      if (next.goal) this.ui.el<HTMLSelectElement>("live-goal").value = next.goal;
+    }
     this.state = next;
     this.known = true;
     this.readError = null;
@@ -481,6 +501,16 @@ export class SurvivalAgentView {
       text("survival-agent-task", !s.goal ? (this.known ? "No goal selected" : "Goal unavailable") : s.goal === "nether_portal"
         ? "Build a portal and enter the Nether." : s.goal === "diamond"
           ? "Mine and collect a diamond." : `Craft ${s.goal === "iron_pickaxe" ? "an" : "a"} ${goalNames[s.goal].toLowerCase()}.`);
+      const editor = el<HTMLDetailsElement>("live-goal-editor");
+      editor.hidden = s.phase !== "playing" || s.goalRevision === undefined;
+      const liveGoal = el<HTMLSelectElement>("live-goal");
+      liveGoal.disabled = editor.hidden || !this.known || !this.online || !!s.pendingGoal || this.command !== null;
+      el<HTMLButtonElement>("live-goal-apply").disabled = liveGoal.disabled || liveGoal.value === s.goal;
+      text("live-goal-status", !editor.hidden && s.pendingGoal ? `Switching to ${goalNames[s.pendingGoal]}…` : "");
+      const decision = s.phase === "playing" && s.strategy === "model" ? s.modelDecision : undefined;
+      el("model-decision").hidden = !decision;
+      text("model-decision-summary", decision?.summary ?? "");
+      text("model-decision-status", !decision ? "" : decision.applied ? "Applied by agent" : "Sent to agent");
       el("survival-agent-activity").hidden = s.phase !== "playing";
       text("survival-agent-action-heading", this.known ? "Agent activity" : "Last reported activity");
       text("survival-agent-action", s.status.trim() || "No activity reported.");
@@ -520,7 +550,7 @@ export class SurvivalAgentView {
       stop.setAttribute("aria-busy", String(this.command === "stop"));
       text("survival-agent-stop", s.phase === "stopping" ? "Stopping agent" : "Stop agent");
       if (focus instanceof HTMLElement &&
-          (focus === stop || focus.id === "survival-agent-check" || lanControls.contains(focus)) &&
+          (focus === stop || focus.id === "survival-agent-check" || editor.contains(focus) || lanControls.contains(focus)) &&
           (focus.closest("[hidden]") || focus.matches(":disabled")))
         runControls.focus({ preventScroll: true });
     }

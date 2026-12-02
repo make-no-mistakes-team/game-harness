@@ -28,10 +28,17 @@ test("minimal v2 host requires local session, CSRF and matching origin while ref
     expect((await fetch(`${origin}/v1/survival-agent/host-choice`, { method: "POST", headers,
       body: JSON.stringify({ id: crypto.randomUUID(), choice: "continue", remember: true }) })).status).toBe(409);
     expect((await fetch(`${origin}/v1/survival-agent/close-world`, { method: "POST", headers, body: '{"port":25565}' })).status).toBe(409);
-    const start = (world: { lanPort: number | string; worldPath?: string }) => fetch(`${origin}/v1/survival-agent/start`, {
+    for (const [command, status] of [
+      [{ run: "ended-run", goal: "diamond", revision: 0 }, 409],
+      [{ run: "ended-run", goal: "unknown", revision: 0 }, 400],
+      [{ run: "ended-run", goal: "diamond", revision: -1 }, 400],
+    ] as const) {
+      expect((await fetch(`${origin}/v1/survival-agent/goal`, { method: "POST", headers, body: JSON.stringify(command) })).status).toBe(status);
+    }
+    const start = (world: { lanPort?: number | string; worldPath?: string; lanGuest?: boolean; lanHandoff?: { folder: string } }) => fetch(`${origin}/v1/survival-agent/start`, {
       method: "POST", headers, body: JSON.stringify({ goal: "diamond", strategy: "deterministic", ...world }),
     });
-    for (const world of [{ lanPort: "25565" }, { lanPort: 0 }, { lanPort: 25565, worldPath: "/tmp/save" }]) {
+    for (const world of [{ lanGuest: true }, { lanPort: 25565, lanGuest: true, lanHandoff: { folder: "/world" } }, { lanPort: "25565" }, { lanPort: 0 }, { lanPort: 25565, worldPath: "/tmp/save" }]) {
       expect((await start(world)).status).toBe(400);
     }
     const lan = await start({ lanPort: 25565 });

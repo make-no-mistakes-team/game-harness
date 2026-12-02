@@ -127,3 +127,17 @@ test("a hard-linked tree or invalid Anvil table is not a recoverable vanilla sav
     await expect(admit()).rejects.toThrow("vanilla region sector table");
   });
 });
+
+test("recovery follows an acknowledged live goal and rejects a stale receipt", async () => {
+  await fixture(async ({ admit, root }) => {
+    const record = { event: "goal_changed", at: "2026-01-01T00:00:03.000Z", elapsedMs: 995,
+      tick: 50, from: "diamond", goal: "iron_pickaxe", revision: 1 };
+    await appendFile(join(root, "history.jsonl"), JSON.stringify(record) + "\n");
+    const ack = { run, goal: record.goal, revision: 1 };
+    await writeFile(join(root, "active-goal.json"), JSON.stringify(ack), { mode: 0o600 });
+    await writeFile(join(root, "progress.json"), JSON.stringify({ goal: record.goal, goalRevision: 1, tick: 184, won: false }));
+    expect((await admit({ goal: "iron_pickaxe" })).activeGoal).toBe("iron_pickaxe");
+    await writeFile(join(root, "active-goal.json"), JSON.stringify({ ...ack, revision: 2 }));
+    await expect(admit({ goal: "iron_pickaxe" })).rejects.toThrow("acknowledged");
+  });
+});

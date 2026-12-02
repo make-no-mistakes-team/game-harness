@@ -8,8 +8,8 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { requestOperatorStop } from "../agent/operator-stop.ts";
-import { LAN_EXIT_POLICIES, survivalModelIdentity, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
-  type LanExitDecision, type LanExitPolicy, type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart } from "../shared/goals.ts";
+import { LAN_EXIT_POLICIES, survivalModelIdentity, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
+  type LanExitDecision, type LanExitPolicy, type SurvivalGoalChange, type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart } from "../shared/goals.ts";
 import { privateJson } from "../minecraft/client.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
 import { MODEL_ACTOR_REBUILD } from "../minecraft/mod-artifact.ts";
@@ -99,6 +99,7 @@ function cleanSignal(pid: number, signal: NodeJS.Signals): boolean {
 function agentVitals(view: SurvivalAgentSnapshot, progress: Record<string, unknown> | null) {
   if (progress?.goal !== view.goal || typeof progress.tick !== "number" || !Number.isSafeInteger(progress.tick) ||
       progress.tick < 1) return;
+  if (progress.goalRevision === 0 && view.goalRevision === undefined) view.goalRevision = 0;
   const { health, food, deaths, status } = progress;
   if (typeof deaths === "number" && Number.isSafeInteger(deaths) && deaths >= 0)
     view.deaths = deaths;
@@ -109,6 +110,18 @@ function agentVitals(view: SurvivalAgentSnapshot, progress: Record<string, unkno
   const activity = typeof status === "string" ? status.replace(/\b(\d+)\/(\d+)\b/g, "$1 of $2") : "";
   // The native mod supplies its own activity label, not logs or arbitrary file/connection details.
   view.status = /^[a-zA-Z0-9_:()'.,;!? -]{1,180}$/.test(activity) ? activity : "Playing Survival.";
+}
+
+/** Only the model's player-facing tool argument can appear in the desktop view. */
+export function modelDecision(plan: Record<string, unknown> | null, progress: Record<string, unknown> | null,
+    run: string, goal: SurvivalAgentGoal, revision: number): SurvivalAgentSnapshot["modelDecision"] {
+  if (!plan || plan.run !== run || plan.goal !== goal || plan.goalRevision !== revision ||
+      typeof plan.planId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(plan.planId) ||
+      typeof plan.rationale !== "string" || !Array.isArray(plan.tasks) || !plan.tasks.length) return;
+  const line = plan.rationale.replace(/\s+/g, " ").trim();
+  if (!line) return;
+  const summary = line.length <= 200 ? line : line.slice(0, 199).replace(/\s+\S*$/, "").trimEnd() + "…";
+  return { summary, applied: progress?.goalRevision === revision && progress.goal === goal && progress.appliedPlanId === plan.planId };
 }
 
 function modelOutcome(outcome: Record<string, unknown>): SurvivalAgentSnapshot["strategyOutcome"] {
@@ -157,14 +170,15 @@ export async function decideLanExit(policy: LanExitPolicy, signal: AbortSignal, 
   return { proceed: decision.choice === "continue" && !signal.aborted, policy: decision.remember ? decision.choice : policy };
 }
 
-function outcomeStatus(outcome: Record<string, unknown>) {
+function outcomeStatus(outcome: Record<string, unknown>, guest = false) {
   switch (outcome.status) {
     case "won": return "Goal reached and verified.";
     case "goal_reported": return "The agent reported reaching its goal in the LAN world.";
     case "died": return "The agent died before reaching the goal.";
     case "interrupted": return outcome.claimScope === "local-lan" ? "Agent disconnected from the LAN world." : "Agent stopped.";
     case "wall_limit": return "The run reached its time limit.";
-    case "startup_limit": return outcome.claimScope === "local-lan" ?
+    case "startup_limit": return guest ?
+      "The guest could not join. Check the LAN port and that the open Survival world accepts local guests." : outcome.claimScope === "local-lan" ?
       "The agent could not join the LAN world. Check the port, Survival mode and that you are using different Minecraft profiles." :
       "Minecraft did not start in time. Check the installation and try again.";
     case "heartbeat_lost": return "Minecraft stopped reporting progress.";
@@ -185,6 +199,7 @@ function outcomeStatus(outcome: Record<string, unknown>) {
         return "Minecraft could not verify the official Launcher session. Check the connection to Minecraft services.";
       if (outcome.finalStage === "client_dependencies")
         return "Minecraft client dependencies could not be prepared. Check the installation and Fabric download access.";
+      if (guest && outcome.finalStage === "client_startup") return "Could not launch the guest. Check the Minecraft 1.21.4 installation.";
       return outcome.finalStage === "client_startup" ?
         "Minecraft could not launch. Check the official Launcher installation and Fabric download access." :
         "Minecraft Survival Agent could not finish the run.";
@@ -250,6 +265,26 @@ export class SurvivalAgent {
     };
     this.active = attempt;
     attempt.done = this.execute(attempt);
+    return this.snapshot();
+  }
+
+  async changeGoal({ run, goal, revision }: SurvivalGoalChange): Promise<SurvivalAgentSnapshot> {
+    const attempt = this.active;
+    if (!attempt || attempt.view.phase !== "playing" || attempt.view.run !== run || !attempt.display?.live() ||
+        attempt.stop.signal.aborted || attempt.view.goalRevision !== revision)
+      throw new AgentRequestFault(409, "stale_goal", "Check the current run and goal before changing it.");
+    if (attempt.view.pendingGoal !== undefined) {
+      if (attempt.view.pendingGoal === goal) return this.snapshot();
+      throw new AgentRequestFault(409, "goal_pending", "The agent is applying a goal change.");
+    }
+    if (attempt.goal === goal) return this.snapshot();
+    attempt.view.pendingGoal = goal;
+    try {
+      await privateJson(path.join(this.runs, run, "goal-request.json"), { run, goal, revision: revision + 1 });
+    } catch {
+      delete attempt.view.pendingGoal;
+      throw new AgentRequestFault(500, "goal_unavailable", "Could not send the new goal to the agent.");
+    }
     return this.snapshot();
   }
 
@@ -332,7 +367,9 @@ export class SurvivalAgent {
         "Build GameHarness with bun run build to install the Minecraft Survival Agent mod, then try again.");
     const version = path.join(homedir(), ".minecraft/versions/1.21.4/1.21.4");
     if (!await isReadable(`${version}.jar`) || !await isReadable(`${version}.json`))
-      throw new AgentLaunchFault(LAUNCHER_REQUIRED);
+      throw new AgentLaunchFault(attempt.lanGuest
+        ? "Install Minecraft Java 1.21.4 on the computer running the agent and launch it once."
+        : LAUNCHER_REQUIRED);
     const java21 = "/usr/lib/jvm/java-21-openjdk-amd64/bin/java";
     const java = process.env.JAVA_HOME ? path.resolve(process.env.JAVA_HOME, "bin/java") :
       (await isReadable(java21) ? java21 : Bun.which("java", { PATH: SYSTEM_PATH }) ?? "java");
@@ -378,6 +415,7 @@ export class SurvivalAgent {
       await attempt.video.close();
       if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => {});
     }
+    delete attempt.view.pendingGoal;
     this.last = { ...this.snapshot(), phase: "ended", status };
     this.active = null;
   }
@@ -525,7 +563,33 @@ export class SurvivalAgent {
     return status;
   }
 
+  private async updateProgress(attempt: Attempt, run: string) {
+    const view = attempt.view;
+    const dir = path.join(this.runs, run);
+    const progress = await readJson(path.join(dir, "progress.json"));
+    if (view.goalRevision !== undefined && progress?.goalRevision === view.goalRevision + 1) {
+      const ack = await readJson(path.join(dir, "active-goal.json"));
+      const next = SURVIVAL_AGENT_GOALS.find(goal => goal === progress.goal);
+      if (next && ack?.run === run && ack.goal === next && ack.revision === progress.goalRevision) {
+        attempt.goal = view.goal = next;
+        view.goalRevision++;
+        delete view.pendingGoal;
+        delete view.modelDecision;
+      }
+    }
+    agentVitals(view, progress);
+    if (view.strategy === "model" && view.goalRevision !== undefined) {
+      const plan = await readJson(path.join(dir, "strategist", "plan.json"));
+      const decision = modelDecision(plan, progress, run, attempt.goal, view.goalRevision);
+      if (decision) view.modelDecision = decision;
+      else delete view.modelDecision;
+    }
+  }
+
   private async run(attempt: Attempt, tools: LaunchTools, authority: string, segment: Segment = {}): Promise<SegmentResult> {
+    delete attempt.view.goalRevision;
+    delete attempt.view.pendingGoal;
+    delete attempt.view.modelDecision;
     const command = [process.execPath, path.join(this.root, "src/agent/run.ts")];
     if (attempt.strategy === "model") command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
     command.push(attempt.goal);
@@ -592,7 +656,7 @@ export class SurvivalAgent {
         }
       }
       if (attempt.view.run) {
-        agentVitals(attempt.view, await readJson(path.join(this.runs, attempt.view.run, "progress.json")));
+        await this.updateProgress(attempt, attempt.view.run);
         played ||= attempt.view.phase === "playing";
       }
       if (!hostLeft && !attempt.stop.signal.aborted && !segment.shutdown?.aborted &&
@@ -626,7 +690,7 @@ export class SurvivalAgent {
     }
     if (attempt.view.run) {
       const run = path.join(this.runs, attempt.view.run);
-      agentVitals(attempt.view, await readJson(path.join(run, "progress.json")));
+      await this.updateProgress(attempt, attempt.view.run);
       const outcome = await readJson(path.join(run, "outcome.json"));
       if (outcome?.schemaVersion === 1 && outcome.goal === attempt.goal && typeof outcome.status === "string") {
         const { strategyOutcome, won, local } = projectSurvivalResult(outcome, attempt.strategy, exit.code, attempt.view.model);
@@ -636,7 +700,7 @@ export class SurvivalAgent {
           return { status: `Could not start model strategy. Check the connected account and selected model ${attempt.view.model}.`, outcome, played, hostLeft };
         const saved = outcome.existingWorld as { published?: unknown; error?: unknown } | undefined;
         if (saved?.error) return { status: "Could not confirm saving changes to the selected world. The run copy is retained.", outcome, played, hostLeft };
-        const status = outcome.status === "won" && !won ? "The agent’s goal could not be verified." : outcomeStatus(outcome);
+        const status = outcome.status === "won" && !won ? "The agent’s goal could not be verified." : outcomeStatus(outcome, attempt.lanGuest);
         return { status: saved?.published ? `${status} Changes saved to the selected world.` : status, outcome, played, hostLeft };
       }
     }

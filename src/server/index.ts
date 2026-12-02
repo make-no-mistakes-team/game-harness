@@ -115,6 +115,11 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                 }
                 return json(agent.start(input), 202);
               }
+              case "POST /v1/survival-agent/goal": {
+                const command = await body(request, z.strictObject({ run: z.string().min(1).max(128),
+                  revision: z.number().int().nonnegative(), goal: z.enum(SURVIVAL_AGENT_GOALS) }));
+                return json(await agent.changeGoal(command), 202);
+              }
               case "POST /v1/survival-agent/stop": await body(request, empty); return json(agent.stop(), 202);
               case "POST /v1/survival-agent/host-choice": return json(agent.answerHostChoice(await body(request, hostDecision)), 202);
               case "POST /v1/survival-agent/close-world":

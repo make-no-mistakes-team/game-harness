@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const root = await mkdtemp(join(tmpdir(), "gameharness-strategist-"));
 const signal = new AbortController();
 const model = { provider: "fixture", modelId: "accounting" };
+let hold: { entered: () => void; release: Promise<void> } | undefined;
 let now = 100_000;
 Date.now = () => now;
 mock.module("../../src/auth/manager.ts", () => ({
@@ -17,10 +18,18 @@ mock.module("../../src/auth/manager.ts", () => ({
       signal: signal.signal, model, getApiKey: () => "", sessionId: "test",
       streamFn: () => ({
         async *[Symbol.asyncIterator]() {},
-        result: async () => ({ content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
-          rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
-          tasks: [{ kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null }],
-        } }] }),
+        result: async () => {
+          const wait = hold;
+          if (wait) {
+            hold = undefined;
+            wait.entered();
+            await wait.release;
+          }
+          return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
+            rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
+            tasks: [{ kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null }],
+          } }] };
+        },
       }),
     }),
     close: async () => {},
@@ -61,6 +70,32 @@ try {
   const result = strategist.outcome();
   if (result.plansApplied !== 1 || result.plansPublished !== 2) throw new Error(JSON.stringify(result));
   console.log("one applied plan, two published plans, repeated stop: counted once");
+
+  const nextDir = join(root, "changed");
+  const changed = composeMacroStrategist({ model, dir: nextDir, goal: "diamond", objective: "", authDirectory: root,
+    signal: signal.signal, maxRequests: 2, maxRuntimeMs: 60_000, assertDisplay() {} });
+  await mkdir(join(nextDir, "strategist"), { recursive: true });
+  const changeState = (goal: string, revision: number) => writeFile(join(nextDir, "strategist/state.json"),
+    JSON.stringify({ ...state, run: basename(nextDir), goal, goalRevision: revision, tick: revision + 1 }));
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  hold = { entered: entered.resolve, release: release.promise };
+  await changeState("diamond", 0);
+  await changed.start();
+  await entered.promise;
+  changed.changeGoal("iron_pickaxe", 1);
+  await changeState("iron_pickaxe", 1);
+  changed.changeGoal("diamond", 2);
+  await changeState("diamond", 2);
+  release.resolve();
+  await until(async () => changed.outcome().plansPublished, count => count === 1);
+  const latest = JSON.parse(await readFile(join(nextDir, "strategist/plan.json"), "utf8"));
+  if (latest.goal !== "diamond" || latest.goalRevision !== 2) throw new Error("A superseded response was published");
+  changed.changeGoal("nether_portal", 3);
+  await changeState("nether_portal", 3);
+  await delay(750);
+  await changed.stop();
+  if (changed.outcome().requests !== 2 || changed.outcome().plansPublished !== 1) throw new Error("Goal changes reset the budget");
+  console.log("superseded reply discarded, budget preserved");
 } finally {
   signal.abort();
   await rm(root, { recursive: true, force: true });

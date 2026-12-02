@@ -3430,12 +3430,13 @@ final class TaskRunner {
 
     /** True when player is in water or on a flooded OPEN-SURFACE shoreline (never triggers inside underground caves!). */
     private boolean isWetSurfaceSpot(ClientPlayerEntity player, ClientWorld world) {
-        if (player.isTouchingWater() || player.isSubmergedInWater()) return true;
         BlockPos feet = player.getBlockPos();
-        // Inside a shaded cave/tunnel or below sea level, mining pathfinder handles nearby puddles directly!
+        // Inside a shaded cave/tunnel or below sea level, mining pathfinder handles nearby puddles directly —
+        // NEVER divert underground branch-mining into surface "swimming toward land"!
         if (feet.getY() < 60 || world.getLightLevel(net.minecraft.world.LightType.SKY, feet) < 12) {
             return false;
         }
+        if (player.isTouchingWater() || player.isSubmergedInWater()) return true;
         boolean onBeachSand = feet.getY() <= 65 && (world.getBlockState(feet.down()).isOf(Blocks.SAND)
             || world.getBlockState(feet.down()).isOf(Blocks.GRAVEL));
         int radius = onBeachSand ? 3 : 2;

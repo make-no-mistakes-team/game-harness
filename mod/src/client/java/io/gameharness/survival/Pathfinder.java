@@ -608,8 +608,13 @@ final class Pathfinder {
         if (!opts.allowDigging) return -1.0;
         if (Perception.isHazardBlock(st) || Perception.isUnbreakable(st) || !st.getFluidState().isEmpty()) return -1.0;
         if (p.isNearKnownLava(x, y, z)) return -1.0;
-        // Avoid opening water pockets from the side or above unless already underwater
-        if (p.isNearKnownFluidAboveOrSide(x, y, z)) return -1.0;
+        // Avoid opening water pockets from the side or above unless already in water trying to dig out!
+        boolean alreadyInWater = player != null && player.isTouchingWater();
+        if (!alreadyInWater && p.isNearKnownFluidAboveOrSide(x, y, z)) return -1.0;
+        if (alreadyInWater) {
+            BlockState aboveWater = p.getObserved(x, y + 1, z);
+            if (aboveWater != null && !aboveWater.getFluidState().isEmpty()) return -1.0;
+        }
         // Avoid breaking our own placed workstations
         if (st.isOf(Blocks.CRAFTING_TABLE) || st.isOf(Blocks.FURNACE)) return -1.0;
 

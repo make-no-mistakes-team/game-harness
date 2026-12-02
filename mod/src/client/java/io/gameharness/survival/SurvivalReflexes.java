@@ -101,6 +101,10 @@ final class SurvivalReflexes {
         eating = false;
         eatingTicks = 0;
         drownEscapeTicks = 0;
+        engageTargetId = -1;
+        engageNoHitTicks = 0;
+        engageTargetLastHealth = -1f;
+        unreachableMobIgnoreUntil.clear();
         hurtLookTicks = 0;
         creeperRetreatTicks = 0;
         fleeStuckTicks = 0;
@@ -227,7 +231,11 @@ final class SurvivalReflexes {
         }
 
         // 3b. Active emergency shelter / burrow-in state machine (or explicit SHELTER stance!)
-        List<CombatPlanner.ThreatInfo> threats = perception.activeThreats(player);
+        lastTickSeen = currentTick;
+        if (currentTick - perception.lastHurtTick() <= 10) {
+            unreachableMobIgnoreUntil.clear();
+        }
+        List<CombatPlanner.ThreatInfo> threats = filterReachableThreats(perception.activeThreats(player), currentTick);
         boolean incomingArrow = perception.hasIncomingArrow();
         boolean shelterUseful = isShelterUseful(
             threats.size(),
@@ -752,6 +760,27 @@ final class SurvivalReflexes {
         boolean isBaby = primary.kind() == CombatPlanner.ThreatKind.BABY_ZOMBIE;
         boolean isRanged = primary.kind().isRanged();
         double boxDist = Motor.distanceToBox(player.getEyePos(), target.getBoundingBox());
+        if (target.getId() != engageTargetId) {
+            engageTargetId = target.getId();
+            engageNoHitTicks = 0;
+            engageTargetLastHealth = target.getHealth();
+        } else if (target.getHealth() < engageTargetLastHealth - 0.1f) {
+            engageNoHitTicks = 0;
+            engageTargetLastHealth = target.getHealth();
+        } else if (!isRanged && boxDist > 3.1) {
+            engageNoHitTicks++;
+            if (engageNoHitTicks > 90) {
+                // Melee mob stuck across a ravine pit or below a cliff lip where neither side can reach:
+                // stop staring at it and let TaskRunner move on unless it closes to <= 3.2m or hurts us!
+                unreachableMobIgnoreUntil.put(target.getId(), lastTickSeen + 300);
+                engageTargetId = -1;
+                engageNoHitTicks = 0;
+                activeStatus = "disengaging unreachable " + target.getType().getName().getString();
+                return;
+            }
+        } else {
+            engageNoHitTicks = 0;
+        }
         float cooldown = player.getAttackCooldownProgress(0.5f);
         float minSwingCooldown = (isBaby && boxDist < 2.2) ? 0.80f : 0.90f;
 
@@ -1399,6 +1428,24 @@ final class SurvivalReflexes {
     }
 
     private int drownEscapeTicks;
+    private int lastTickSeen;
+    private int engageTargetId = -1;
+    private int engageNoHitTicks;
+    private float engageTargetLastHealth = -1f;
+    private final Map<Integer, Integer> unreachableMobIgnoreUntil = new HashMap<>();
+
+    private List<CombatPlanner.ThreatInfo> filterReachableThreats(List<CombatPlanner.ThreatInfo> raw, int currentTick) {
+        if (unreachableMobIgnoreUntil.isEmpty() || raw.isEmpty()) return raw;
+        List<CombatPlanner.ThreatInfo> out = new ArrayList<>(raw.size());
+        for (CombatPlanner.ThreatInfo t : raw) {
+            Integer until = unreachableMobIgnoreUntil.get(t.entityId());
+            if (until != null && currentTick < until && !t.kind().isRanged() && t.dist() > 3.2) {
+                continue;
+            }
+            out.add(t);
+        }
+        return out;
+    }
 
     private boolean isSafeDryRoof(ClientWorld world, BlockPos pos) {
         BlockState st = world.getBlockState(pos);

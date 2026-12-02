@@ -301,6 +301,15 @@ final class TaskRunner {
             statusText = "using inventory/workstation";
             return;
         }
+        // 0a. Close any stray container/workstation screen opened accidentally (e.g. pillaring/placing on a crafting table)
+        //     so Motor.applyKeys() never freezes movement indefinitely!
+        boolean expectsWorkstationScreen = active != null
+            && (active.kind() == TaskKind.CRAFT || active.kind() == TaskKind.SMELT);
+        if (!expectsWorkstationScreen && client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
+            player.closeHandledScreen();
+            client.setScreen(null);
+            return;
+        }
         if (waterFillCooldownTicks > 0) waterFillCooldownTicks--;
 
         // Track soil/gravel breaking while mining so we anticipate crafting a shovel when digging through earth!

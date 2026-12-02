@@ -557,6 +557,8 @@ final class Pathfinder {
         int x = from.getX(), y = from.getY(), z = from.getZ();
         BlockState below = p.getObserved(x, y - 1, z);
         if (below == null || !Perception.isSolidSupport(below)) return;
+        // Never pillar directly off an interactive workstation/container: right-clicking it mid-jump opens its GUI!
+        if (below.isOf(Blocks.CRAFTING_TABLE) || below.isOf(Blocks.FURNACE) || below.isOf(Blocks.CHEST)) return;
         double headCost = cellDigCost(p, player, x, y + 2, z, opts);
         if (headCost < 0) return;
         List<BlockPos> breaks = headCost > 0 ? List.of(new BlockPos(x, y + 2, z)) : List.of();

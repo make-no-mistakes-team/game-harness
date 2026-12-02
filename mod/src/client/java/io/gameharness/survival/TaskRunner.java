@@ -2243,6 +2243,11 @@ final class TaskRunner {
     }
 
     private BlockPos findOpportunisticCaveOre(ClientPlayerEntity player, ClientWorld world, Perception.OreKind desired) {
+        if (active != null
+                && ("lava".equalsIgnoreCase(active.target()) || "lava_pool".equalsIgnoreCase(active.target()))
+                && PortalCaster.hasCastingKit(player)) {
+            return null;
+        }
         BlockPos feet = player.getBlockPos();
         int pickTier = bestPickaxeTier(player);
         // Grab nearby exposed iron while caving for diamonds if low on iron (useful for shield/bucket/spare pickaxe)

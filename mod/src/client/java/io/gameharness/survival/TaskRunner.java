@@ -154,6 +154,9 @@ final class TaskRunner {
     private BlockPos immediateOrePos;
     private int immediateOreTicks;
     private int lavaSurveyTicks;
+    private BlockPos lavaSurveyTarget;
+    private int lavaSurveyTargetTicks;
+    private final List<BlockPos> visitedLavaRimSpots = new ArrayList<>();
     private int climbTicksSpent;
     private int climbBestY = Integer.MIN_VALUE;
     private int climbLastProgressTick;
@@ -217,6 +220,9 @@ final class TaskRunner {
         waterFillStuckTicks = 0;
         placedGravelPos = null;
         lavaSurveyTicks = 0;
+        lavaSurveyTarget = null;
+        lavaSurveyTargetTicks = 0;
+        visitedLavaRimSpots.clear();
         climbTicksSpent = 0;
         climbBestY = Integer.MIN_VALUE;
         climbLastProgressTick = 0;
@@ -462,6 +468,9 @@ final class TaskRunner {
             branchLegSegments = 0;
             descentLateralTicks = 0;
             lavaSurveyTicks = 0;
+            lavaSurveyTarget = null;
+            lavaSurveyTargetTicks = 0;
+            visitedLavaRimSpots.clear();
             climbTicksSpent = 0;
             climbBestY = player.getBlockY();
             climbLastProgressTick = currentTick;
@@ -1840,18 +1849,36 @@ final class TaskRunner {
                 finishActive("completed", "spotted lava pool for portal casting", currentTick);
                 return;
             }
-            // If we spotted lava sources in the distance, step closer so Perception maps the entire rim!
-            if (perception.observedLava().size() >= 4 && lavaSurveyTicks < 240) {
-                BlockPos nearestLava = perception.nearestObserved(perception.observedLava(), player.getBlockPos(), 32.0, null);
-                if (nearestLava != null && player.getBlockPos().getSquaredDistance(nearestLava) > 4.5 * 4.5) {
+            // If we spotted lava sources in the distance or reached one corner of an underground lava lake,
+            // walk along unvisited viewpoints of the observed lava rim so Perception maps shallow shore sites!
+            if (perception.observedLava().size() >= 4 && lavaSurveyTicks < 900 && visitedLavaRimSpots.size() < 8) {
+                BlockPos feet = player.getBlockPos();
+                if (lavaSurveyTarget != null && feet.getSquaredDistance(lavaSurveyTarget) <= 4.5 * 4.5) {
+                    visitedLavaRimSpots.add(feet.toImmutable());
+                    visitedLavaRimSpots.add(lavaSurveyTarget.toImmutable());
+                    lavaSurveyTarget = null;
+                    lavaSurveyTargetTicks = 0;
+                    route.clear();
+                }
+                if (lavaSurveyTarget == null && visitedLavaRimSpots.size() < 8) {
+                    lavaSurveyTarget = pickNextLavaRimTarget(feet);
+                    lavaSurveyTargetTicks = 0;
+                }
+                if (lavaSurveyTarget != null) {
                     lavaSurveyTicks++;
+                    lavaSurveyTargetTicks++;
                     Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
-                    RouteExecutor.Status lst = navigateToward(player, Pathfinder.Goal.near(nearestLava.up(), 3.8), opts, currentTick);
-                    statusText = "surveying observed lava pool";
-                    if (lst != RouteExecutor.Status.STUCK) {
+                    RouteExecutor.Status lst = navigateToward(player, Pathfinder.Goal.near(lavaSurveyTarget.up(), 3.8), opts, currentTick);
+                    statusText = visitedLavaRimSpots.isEmpty() ? "surveying observed lava pool" : "walking lava pool rim for casting shore";
+                    if (lst == RouteExecutor.Status.STUCK || lavaSurveyTargetTicks > 160) {
+                        visitedLavaRimSpots.add(lavaSurveyTarget.toImmutable());
+                        visitedLavaRimSpots.add(feet.toImmutable());
+                        lavaSurveyTarget = null;
+                        lavaSurveyTargetTicks = 0;
+                        route.clear();
+                    } else {
                         return;
                     }
-                    route.clear();
                 }
             }
             int targetY = active.count() != 0 ? active.count() : -54;
@@ -1878,6 +1905,55 @@ final class TaskRunner {
             return;
         }
         tickCaveSearch(player, world, oreKind, targetY, currentTick);
+    }
+
+    /** Picks an unvisited viewpoint along the perimeter of the currently observed lava lake. */
+    private BlockPos pickNextLavaRimTarget(BlockPos feet) {
+        Set<BlockPos> observed = perception.observedLava();
+        if (observed.size() < 4) return null;
+        BlockPos nearest = perception.nearestObserved(observed, feet, 32.0, null);
+        if (nearest == null) return null;
+        if (visitedLavaRimSpots.isEmpty() && feet.getSquaredDistance(nearest) > 5.0 * 5.0) {
+            return nearest.toImmutable();
+        }
+        int poolY = nearest.getY();
+        BlockPos best = null;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        for (BlockPos lv : observed) {
+            if (Math.abs(lv.getY() - poolY) > 2) continue;
+            double distSq = feet.getSquaredDistance(lv);
+            if (distSq > 32.0 * 32.0 || distSq < 4.5 * 4.5) continue;
+            boolean tooCloseToVisited = false;
+            for (BlockPos v : visitedLavaRimSpots) {
+                if (v.getSquaredDistance(lv) < 5.5 * 5.5) {
+                    tooCloseToVisited = true;
+                    break;
+                }
+            }
+            if (tooCloseToVisited) continue;
+
+            boolean isRimEdge = false;
+            boolean hasSolidShore = false;
+            for (Direction d : Direction.Type.HORIZONTAL) {
+                BlockPos adj = lv.offset(d);
+                if (!observed.contains(adj)) {
+                    isRimEdge = true;
+                    BlockState st = perception.getObserved(adj);
+                    if (st != null && Perception.isSolidSupport(st)) {
+                        hasSolidShore = true;
+                    }
+                }
+            }
+            double dist = Math.sqrt(distSq);
+            double score = (isRimEdge ? 8.0 : 0.0)
+                + (hasSolidShore ? 4.0 : 0.0)
+                - Math.abs(dist - 10.0) * 0.6;
+            if (score > bestScore) {
+                bestScore = score;
+                best = lv.toImmutable();
+            }
+        }
+        return best;
     }
 
     /**

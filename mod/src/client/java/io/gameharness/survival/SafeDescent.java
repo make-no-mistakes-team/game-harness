@@ -196,6 +196,7 @@ final class SafeDescent {
     private int edgeBlocksPlaced;
     private int edgeStepTicks;
     private int edgeDescendDepth;
+    private final java.util.Set<BlockPos> failedEdgeTargets = new java.util.HashSet<>();
 
     // Telemetry & verification receipts
     private String lastExecutedMethod = "none";
@@ -547,6 +548,7 @@ final class SafeDescent {
         edgeTargetBlock = null;
         edgeStepTicks = 0;
         edgeDescendDepth = 0;
+        failedEdgeTargets.clear();
         lastProgressPos = null;
         noProgressTicks = 0;
         statusText = "";
@@ -1720,6 +1722,7 @@ final class SafeDescent {
         edgeTargetBlock = null;
         edgeStepTicks = 0;
         edgeDescendDepth = 0;
+        failedEdgeTargets.clear();
     }
 
     private RunStatus tickEdgePlaceStep(ClientPlayerEntity player, ClientWorld world) {
@@ -1801,7 +1804,8 @@ final class SafeDescent {
         }
 
         edgeStepTicks++;
-        if (edgeStepTicks > 120) {
+        if (edgeStepTicks > 45) {
+            failedEdgeTargets.add(edgeTargetBlock.toImmutable());
             edgeTargetBlock = null;
             edgeStepTicks = 0;
             return RunStatus.RUNNING;
@@ -1885,6 +1889,7 @@ final class SafeDescent {
                 // Column from feet down to target shelf must be passable (headroom!)
                 if (!Perception.isPassable(world.getBlockState(col)) || !Perception.isPassable(world.getBlockState(col.up()))) continue;
                 BlockPos shelfPos = col.down(dropFloorOffset);
+                if (failedEdgeTargets.contains(shelfPos)) continue;
                 if (shelfPos.getY() < targetFloorY - 1) continue;
                 if (!world.getBlockState(shelfPos).isAir() && !world.getBlockState(shelfPos).isReplaceable()) continue;
                 if (!Perception.isPassable(world.getBlockState(shelfPos.up()))) continue;
@@ -1912,6 +1917,7 @@ final class SafeDescent {
         for (Direction d : Direction.Type.HORIZONTAL) {
             BlockPos next = feet.offset(d);
             BlockPos underNext = next.down();
+            if (failedEdgeTargets.contains(underNext)) continue;
             if (!Perception.isPassable(world.getBlockState(next)) || !Perception.isPassable(world.getBlockState(next.up()))) continue;
             if (!world.getBlockState(underNext).isAir() && !world.getBlockState(underNext).isReplaceable()) continue;
             if (perception.isNearKnownLava(underNext.getX(), underNext.getY(), underNext.getZ())) continue;

@@ -199,14 +199,16 @@ final class RouteExecutor {
                         // Center tightly (<0.15) over block so hitbox (0.30) never clips adjacent ceiling corners!
                         Vec3d center = Vec3d.ofBottomCenter(step.from());
                         double centerDist = Math.hypot(player.getX() - center.x, player.getZ() - center.z);
+                        BlockPos overhead = placePos.up(2);
+                        BlockState overSt = world.getBlockState(overhead);
+                        boolean overheadBlocked = shouldCheckPillarHeadroom(
+                            player.isOnGround(), Perception.isPassable(overSt) && motor.hasJumpHeadroom(player));
                         if (centerDist > 0.15) {
                             motor.moveToward(center, false, false, true, false);
-                        } else if (shouldCheckPillarHeadroom(player.isOnGround(), motor.hasJumpHeadroom(player))) {
-                            // Never hang silently on the ground when Motor.applyKeys suppresses a blocked jump
+                        } else if (overheadBlocked) {
+                            // Never hang silently on the ground when a cobweb or solid ceiling sits at placePos.up(2)
                             // (only check while on ground — in mid-air near y+1.16, a ceiling at placePos.up(3)
                             // would falsely trip offset(0, 0.30, 0) and abort right before placing the block!):
-                            BlockPos overhead = placePos.up(2);
-                            BlockState overSt = world.getBlockState(overhead);
                             if (!Perception.isPassable(overSt) && overSt.getFluidState().isEmpty()
                                     && !Perception.isUnbreakable(overSt) && !Perception.isHazardBlock(overSt)
                                     && !perception.isNearKnownLava(overhead.getX(), overhead.getY(), overhead.getZ())) {

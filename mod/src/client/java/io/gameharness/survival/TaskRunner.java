@@ -87,6 +87,7 @@ final class TaskRunner {
     private int activeTicks;
     private int replanCooldown;
     private int consecutivePlanFailures;
+    private int consecutiveRouteInvalidations;
     private int exploreFallbackUntilTick;
     private int noMineProgressTicks;
     private int occludedTargetTicks;
@@ -2957,9 +2958,15 @@ final class TaskRunner {
         }
         RouteExecutor.Status st = route.tick(currentTick, true);
         if (st == RouteExecutor.Status.INVALIDATED) {
+            if (++consecutiveRouteInvalidations >= 4) {
+                consecutiveRouteInvalidations = 0;
+                replanCooldown = 6;
+                return RouteExecutor.Status.STUCK;
+            }
             replanCooldown = 0; // immediately replan on next tick!
             return RouteExecutor.Status.RUNNING;
         }
+        consecutiveRouteInvalidations = 0;
         if (st == RouteExecutor.Status.COMPLETE && !route.currentPlan().complete()) {
             // Partial segment finished — seamlessly plan next segment!
             route.clear();

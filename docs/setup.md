@@ -15,10 +15,10 @@ The supported host is Linux x64. Install:
   desktop display.
 - `/usr/bin/python3` with `python3-dbus` for Linux Secret Service lookups of
   the official Minecraft Launcher session.
-- A working graphical session and the official Minecraft Launcher signed in to
-  an entitled Java Edition account with **Minecraft 1.21.4** installed.
-  GameHarness reads those client assets without importing personal worlds or
-  settings.
+- A working graphical session with **Minecraft Java 1.21.4** installed in
+  `~/.minecraft`. For a GameHarness-managed world or an authenticated LAN
+  connection, sign in to an entitled Java Edition account in the official
+  Launcher. A local LAN guest uses the installed client files.
 
 Ubuntu packages:
 
@@ -65,13 +65,13 @@ Useful build and check scripts:
 | `bun run check:unit` | Run the Bun unit test suite. |
 | `bun run start` / `bun run dev` | Start the minimal desktop launcher and live viewer. |
 
-Before the first Survival run, accept the
+Before hosting a world with GameHarness, accept the
 [Minecraft EULA](https://www.minecraft.net/en-us/eula) and download the managed
 1.21.4 server through the desktop launcher's server preparation settings. The
 CLI requires that existing consent and server artifact; it never consents
 silently.
 
-Before starting a client, GameHarness verifies the official Minecraft Launcher
+When using an official profile, GameHarness verifies the Minecraft Launcher
 session via `mod/bootstrap/launcher-auth.py`. On GNOME, the helper reads the
 unlocked Secret Service entry for the active account without unlocking the
 keyring, switching accounts, or printing tokens. A verification timeout is not

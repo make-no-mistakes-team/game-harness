@@ -10,8 +10,8 @@ configured model advises on macro direction.
 - Linux x64, Bun **1.3.14+**, Node.js **24+**, and **JDK 21** (`JAVA_HOME`)
 - Xvfb, `xauth`, Python 3 with `python3-dbus`, and **FFmpeg 6.1+** (`x11grab`,
   `libx264`, `ffprobe`)
-- A legitimate Minecraft Java Edition account with **1.21.4** installed via the
-  official Launcher and explicit EULA consent
+- **Minecraft Java 1.21.4** installed. GameHarness-managed worlds also require
+  an official Launcher profile and explicit Minecraft EULA consent.
 
 Follow the [setup guide](docs/setup.md) before the first build.
 

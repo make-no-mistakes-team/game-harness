@@ -591,7 +591,8 @@ final class TaskRunner {
 
         if (activeTargetBlock == null) {
             // If underground inside a cave/tunnel/pocket, climb/staircase back up to the surface instead of walking into walls!
-            if (underground) {
+            // Never try to climb straight up while floating in sea-level water under a coastal cliff overhang: swim out first!
+            if (underground && !(player.isTouchingWater() && feet.getY() >= 60)) {
                 if (currentTick < exploreFallbackUntilTick) {
                     exploreForResources(player, world, currentTick, "seeking cavern exit for wood");
                     return;
@@ -2998,6 +2999,7 @@ final class TaskRunner {
     private boolean isUndergroundOrRoofed(ClientPlayerEntity player, ClientWorld world) {
         if (route.isMidPillar()) return true;
         BlockPos feet = player.getBlockPos();
+        if (player.isTouchingWater() && feet.getY() >= 60 && !hasRockRoofAbove(world, feet)) return false;
         if (world.getLightLevel(net.minecraft.world.LightType.SKY, feet) < 12) return true;
         return hasRockRoofAbove(world, feet);
     }

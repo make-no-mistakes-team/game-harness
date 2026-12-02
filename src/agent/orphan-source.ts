@@ -18,7 +18,7 @@ const bootPattern = /^[0-9a-f]{32}$/;
 const startMessage = "39f53479d3a045ac8e11786248231fbf";
 const stopMessage = "9d1aaa27d60140bd96365438aad20286";
 const resourcesMessage = "ae8f7b866b0347b9af31fe1c80b127c0";
-const startWindowMs = 30_000;
+const startWindowMs = 120_000;
 const maxTreeEntries = 100_000;
 const takeOFDLock = `
 import ctypes

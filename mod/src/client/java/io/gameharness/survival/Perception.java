@@ -919,7 +919,7 @@ final class Perception {
 
     static boolean isPassable(BlockState st) {
         if (st == null) return false;
-        if (isHazardBlock(st)) return false;
+        if (isHazardBlock(st) || st.isOf(Blocks.COBWEB)) return false;
         if (!st.getFluidState().isEmpty()) return st.getFluidState().isIn(FluidTags.WATER);
         if (st.isOf(Blocks.SNOW) && st.contains(net.minecraft.block.SnowBlock.LAYERS)
                 && st.get(net.minecraft.block.SnowBlock.LAYERS) <= 2) return true;

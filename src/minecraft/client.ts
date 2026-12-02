@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { DATA_DIR } from "../agent/paths.ts";
 import { z } from "zod";
+import { LAN_GUEST_NAME, offlineUuid } from "./local-profile.ts";
 import { canonicalPlayerId } from "./existing-world.ts";
 import { javaProxyArguments } from "./java-network.ts";
 import { OfficialSessionUnavailableError } from "./launch-fault.ts";
@@ -362,12 +363,13 @@ export class MinecraftClient {
     assetIndex: string,
     address: string,
     assetsDir = path.join(this.source, "assets"),
+    lanGuest = false,
   ) {
     return [
       "--username", profile.name,
       "--uuid", profile.id,
       "--accessToken", accessToken,
-      "--userType", "msa",
+      "--userType", lanGuest ? "legacy" : "msa",
       "--version", "1.21.4",
       "--versionType", "release",
       "--gameDir", this.directory,
@@ -375,7 +377,7 @@ export class MinecraftClient {
       "--assetIndex", assetIndex,
       "--width", "1280",
       "--height", "720",
-      "--quickPlayMultiplayer", address,
+      ...(lanGuest ? [] : ["--quickPlayMultiplayer", address]),
     ];
   }
 
@@ -411,6 +413,7 @@ export class MinecraftClient {
       stillOwned: () => boolean;
       revealOresDiagnostic?: boolean;
       joinLan?: boolean;
+      lanGuest?: boolean;
       profileId?: string;
       writerFd?: number;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
@@ -419,7 +422,12 @@ export class MinecraftClient {
     signal: AbortSignal,
   ) {
     config.onSetup?.("client_session_check");
-    const { accessToken, profile } = await this.verifyOfficialSession(signal, config.profileId);
+    if (config.lanGuest && (!config.joinLan || config.profileId || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535))
+      throw new Error("A local guest requires a local LAN world.");
+    signal.throwIfAborted();
+    const { accessToken, profile } = config.lanGuest
+      ? { accessToken: "0", profile: { name: LAN_GUEST_NAME, id: offlineUuid(LAN_GUEST_NAME).replaceAll("-", "") } }
+      : await this.verifyOfficialSession(signal, config.profileId);
     config.onSetup?.("client_dependencies");
     const tmp = path.join(this.directory, "tmp");
     await mkdir(tmp, { mode: 0o700 });
@@ -451,6 +459,7 @@ export class MinecraftClient {
       `-Djava.io.tmpdir=${tmp}`,
       `-Dgh.agent.dir=${config.evidenceDir}`,
       `-Dgh.agent.goal=${config.goal}`,
+      ...(config.lanGuest ? [`-Dgh.agent.localLanPort=${config.port}`] : []),
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
       // Only GameHarness-owned servers reserve the entire world for one player.
       ...(config.joinLan ? [] : [`-Dgh.agent.ownedSinglePlayerPort=${config.port}`]),
@@ -485,7 +494,7 @@ export class MinecraftClient {
     };
     child.stdout.on("data", diagnose);
     child.stderr.on("data", diagnose);
-    const args = this.gameArguments(profile, accessToken, assetIndex, `127.0.0.1:${config.port}`, assetsDir);
+    const args = this.gameArguments(profile, accessToken, assetIndex, `127.0.0.1:${config.port}`, assetsDir, config.lanGuest);
     child.stdin.end(JSON.stringify({ args }));
     return { child, closed, diagnostics };
   }

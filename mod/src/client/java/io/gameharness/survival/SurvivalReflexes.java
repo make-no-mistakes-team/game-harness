@@ -1435,10 +1435,16 @@ final class SurvivalReflexes {
             }
         }
         // 2. Trapped beneath a solid flooded cave ceiling (or BFS took too long):
-        //    carve a 1-block breathing cavity straight upward (water does not flow upward in Minecraft!).
+        //    if an air pocket already exists right overhead, swim up into it; otherwise keep feet planted
+        //    (NO jump — avoids vanilla's 5x airborne mining penalty!) and carve a 1-block breathing cavity upward!
         BlockPos ceiling = feet.up(2);
-        if (isSafeDryRoof(world, ceiling) && motor.findAimPoint(ceiling) != null) {
+        BlockState ceilState = world.getBlockState(ceiling);
+        if (Perception.isPassable(ceilState) && ceilState.getFluidState().isEmpty() && !Perception.isHazardBlock(ceilState)) {
             motor.requestJump();
+            motor.moveToward(Vec3d.ofCenter(ceiling), false, true, false, false);
+            return;
+        }
+        if (isSafeDryRoof(world, ceiling) && motor.findAimPoint(ceiling) != null) {
             motor.mineBlock(ceiling, true, false);
             return;
         }

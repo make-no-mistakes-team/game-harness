@@ -46,7 +46,7 @@ const declarationSchema = z.object({
   world: z.object({
     type: z.literal("vanilla"), mode: z.literal("survival"), difficulty: z.literal("normal"),
     fresh: z.boolean(), seed: z.literal("random").optional(),
-    parentRun: z.string().regex(ordinaryRunBasename).optional(), crashAutosave: crashProvenance.optional(),
+    parentRun: z.string().regex(ordinaryRunBasename).optional(), parentGoal: z.enum(GOALS).optional(), crashAutosave: crashProvenance.optional(),
   }),
 });
 const historySchema = z.object({
@@ -191,7 +191,7 @@ async function readAutosaveEvidence({
     if (!declaration.success) throw new Error("the original ordinary declaration is missing or invalid");
     const declared = declaration.data;
     const prior = declared.world.parentRun;
-    const priorGoal = prior && GOALS.find(candidate => prior.slice(25, -7) === candidate);
+    const priorGoal = declared.world.parentGoal ?? (prior && GOALS.find(candidate => prior.slice(25, -7) === candidate));
     const startedAtMs = Date.parse(declared.startedAt);
     const runStartedAtMs = Date.parse(run.slice(0, 24).replace(/T(\d{2})-(\d{2})-/, "T$1:$2:"));
     if (declared.benchmark.goal !== declared.goal || declared.benchmark.claimScope !== declared.claimScope ||
@@ -199,9 +199,8 @@ async function readAutosaveEvidence({
         new Date(runStartedAtMs).toISOString().replaceAll(":", "-") !== run.slice(0, 24) ||
         startedAtMs < runStartedAtMs || (orphan ? startedAtMs <= bootMs : startedAtMs >= bootMs) ||
         activityTime(markerEntry) < startedAtMs ||
-        GOALS.indexOf(declared.goal) > GOALS.indexOf(goal) ||
         (declared.world.fresh
-          ? declared.claimScope !== "fresh-attempt" || declared.world.seed !== "random" || prior || declared.world.crashAutosave
+          ? declared.claimScope !== "fresh-attempt" || declared.world.seed !== "random" || prior || declared.world.parentGoal || declared.world.crashAutosave
           : declared.claimScope !== "continuation-chain" || declared.world.seed !== undefined ||
             !prior || !priorGoal || prior.slice(0, 24) >= run.slice(0, 24) ||
             GOALS.indexOf(priorGoal) > GOALS.indexOf(declared.goal) ||
@@ -211,8 +210,11 @@ async function readAutosaveEvidence({
     const history = await text(path.join(root, "history.jsonl"), 4_000_000);
     if (!history.endsWith("\n")) reject("the native startup history has an incomplete record");
     let ordinal = 0, readyTick = 0, lastEvent = startedAtMs, lastElapsed = 0, copied = false;
+    let activeGoal = declared.goal;
+    let revision = 0, changedTick = 0;
     for (const line of history.slice(0, -1).split("\n")) {
-      const row = (orphan ? orphanHistory : historySchema).parse(JSON.parse(line));
+      const raw = JSON.parse(line);
+      const row = (orphan ? orphanHistory : historySchema).parse(raw);
       const at = Date.parse(row.at);
       if (at < lastEvent || (!orphan && at >= bootMs) || row.elapsedMs < lastElapsed || closingEvents.has(row.event))
         reject("source history contains a closing claim or invalid activity time");
@@ -223,6 +225,14 @@ async function readAutosaveEvidence({
         if (phase !== ordinal++) reject("source does not show an ordered native startup");
         if (row.event === "agent_ready") readyTick = row.tick ?? 0;
       }
+      if (row.event === "goal_changed") {
+        if (!readyTick || !row.tick || row.tick < Math.max(readyTick, changedTick) || raw.from !== activeGoal ||
+            !GOALS.includes(raw.goal) || raw.goal === activeGoal || raw.revision !== revision + 1)
+          reject("the live goal history is inconsistent");
+        revision++;
+        activeGoal = raw.goal;
+        changedTick = row.tick!;
+      }
       if (row.event === "world_copied") {
         if (!prior || copied || ordinal !== 1 || row.parentRun !== prior ||
             JSON.stringify(row.crashAutosave) !== JSON.stringify(declared.world.crashAutosave))
@@ -230,10 +240,17 @@ async function readAutosaveEvidence({
         copied = true;
       }
     }
-    const progress = z.object({ goal: z.literal(declared.goal), tick: z.int().positive(), won: z.literal(false) })
+    if (GOALS.indexOf(activeGoal) > GOALS.indexOf(goal)) reject("the source is not in the requested ordinary Survival goal chain");
+    if (revision > 0) {
+      const ack = z.object({ run: z.literal(run), goal: z.literal(activeGoal), revision: z.literal(revision) });
+      if (!ack.safeParse(await parse(path.join(root, "active-goal.json"), 1024)).success)
+        reject("the final goal change was not acknowledged");
+    }
+    const progress = z.object({ goal: z.literal(activeGoal), goalRevision: z.int().nonnegative().default(0),
+      tick: z.int().positive(), won: z.literal(false) })
       .safeParse(await parse(path.join(root, "progress.json")));
     if (ordinal !== requiredHistory.length || readyTick < 1 || copied !== Boolean(prior) ||
-        !progress.success || progress.data.tick < readyTick)
+        !progress.success || progress.data.goalRevision !== revision || progress.data.tick < Math.max(readyTick, changedTick))
       throw new Error("there is no prior native client evidence with an unclaimed reported tick");
     await file(path.join(root, "screen.mp4"), async (handle) => {
       if ((await chunk(handle, 8, 0)).toString("ascii", 4) !== "ftyp") reject("the source has no native recording");
@@ -324,7 +341,7 @@ async function readAutosaveEvidence({
     const rootEntry = await check(root);
     return {
       source: {
-        root, rootInode: rootEntry.ino, device, world, profileName: name, goal: declared.goal,
+        root, rootInode: rootEntry.ino, device, world, profileName: name, goal: declared.goal, activeGoal,
         normalParentRun: declared.world.crashAutosave ? undefined : prior,
       },
       startedAtMs, priorReserveBytes: declared.limits.reserveBytes,

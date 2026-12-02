@@ -6,8 +6,7 @@ asynchronously. Neither the implementation nor retained
 [Survival evidence](../evidence/survival.md) proves diamonds and Nether entry
 in one fresh campaign yet; see [behavior](behavior.md) for the acceptance bar.
 
-Complete [setup](../setup.md) first (Minecraft 1.21.4, official Launcher login,
-explicit EULA consent, and server download).
+For a new world, complete [setup](../setup.md) and prepare the server first.
 
 ```sh
 bun run build:agent
@@ -48,6 +47,31 @@ desktop launcher. It handles provider login, Minecraft EULA consent, server
 preparation, goal/strategy selection, start/stop controls, and a read-only live
 view of the active client. It will not take over an already running CLI
 attempt.
+
+### Join the world you are playing
+
+In Minecraft Java 1.21.4, open your Survival world to LAN and note the port in
+chat. In GameHarness Settings choose **Join a LAN world**, leave **Local LAN
+guest** selected, enter that port and click **Join LAN world**. The agent joins
+as `HarnessAgent`. The host needs no additional mod or second account. To rejoin,
+open the world to LAN again if necessary and enter its current port. Keep the
+host in the world while the guest plays.
+
+The guest uses Minecraft's LAN listing on the computer running GameHarness.
+A server that requires online authentication needs an official agent profile.
+**Official Launcher profile** also offers save-folder linking for continuing
+after a local host leaves. The guest only needs the port.
+
+### Change the goal during play
+
+Under **Current goal**, choose **Change goal**, select the new objective and
+press **Set goal**. The heading updates when the running player accepts it.
+Inventory, elapsed time and the model request budget carry over. With model
+strategy, **Model decision** shows the latest proposed action and its reason.
+**Applied by agent** appears when the player accepts the plan.
+
+The player can respawn repeatedly during ordinary play. Death-based stop rules
+apply to diagnostic runs.
 
 ## Watch and inspect runs
 

@@ -80,7 +80,7 @@ const PLAN_TOOL: Tool = {
     additionalProperties: false,
     required: ["rationale", "replaceQueue", "excavationMode", "combatStance", "descentMethod", "tasks"],
     properties: {
-      rationale: { type: "string", description: "Concise 1-2 sentence explanation of the macro plan." },
+      rationale: { type: "string", description: "One short sentence for the player watching this game. Name the next action and the in-world reason for it, in plain English (aim for 120 characters)." },
       replaceQueue: { type: "boolean", description: "True to replace queued tasks now; false to append smoothly." },
       excavationMode: { type: "string", enum: ["safe_staircase", "fast"] },
       combatStance: { type: "string", enum: [...COMBAT_STANCES] },
@@ -125,6 +125,7 @@ interface LiveState {
   life: number;
   tick: number;
   goal: string;
+  goalRevision?: number;
   health: number;
   food: number;
   y: number;
@@ -295,6 +296,10 @@ export function composeMacroStrategist(options: StrategistOptions) {
   let loopTask: Promise<void> | undefined;
   let authHandle: Awaited<ReturnType<typeof openAuthSession>> | undefined;
   let stopped = false;
+  let goal = options.goal;
+  let goalRevision = 0;
+  let pendingRequest: AbortController | undefined;
+  const matchesGoal = (state: LiveState) => state.goal === goal && (state.goalRevision ?? 0) === goalRevision;
   const spans: ProviderPendingSpan[] = [];
 
   const logEvent = (event: string, fields: Record<string, unknown> = {}) =>
@@ -347,12 +352,12 @@ export function composeMacroStrategist(options: StrategistOptions) {
 
     const startedNs = osMonotonicNs();
     const startedMs = performance.now();
-    const reqAbort = new AbortController();
+    const reqAbort = pendingRequest = new AbortController();
     const timer = setTimeout(() => reqAbort.abort(), REQUEST_TIMEOUT_MS);
     const reqSignal = AbortSignal.any([options.signal, session.signal, reqAbort.signal]);
     requests++;
 
-    const userText = options.objective
+    const userText = goalRevision === 0 && options.objective
       ? `Objective: ${options.objective}\nLive state:\n${JSON.stringify(st)}`
       : `Live state:\n${JSON.stringify(st)}`;
 
@@ -380,6 +385,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
       const finishedNs = osMonotonicNs();
       spans.push({ startNs: startedNs, endNs: finishedNs, terminalObserved: true });
 
+      if (reqSignal.aborted || !matchesGoal(st) || stopped) return;
       const calls = msg.content.filter(b => b.type === "toolCall");
       if (calls.length >= 1 && calls[0]?.name === PLAN_TOOL.name) {
         const rawArgs = typeof calls[0].arguments === "string"
@@ -398,6 +404,8 @@ export function composeMacroStrategist(options: StrategistOptions) {
       const wire = {
         v: 2,
         run: runId,
+        goal: st.goal,
+        goalRevision: st.goalRevision ?? 0,
         planId,
         basisTick: st.tick,
         rationale: parsed.rationale,
@@ -414,7 +422,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
       } finally {
         await handle.close();
       }
-      if (options.signal.aborted || stopped) {
+      if (reqSignal.aborted || stopped || !matchesGoal(st)) {
         await unlink(tmp).catch(() => {});
         return;
       }
@@ -423,6 +431,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
       plansPublished++;
       await logEvent("plan_published", {
         planId,
+        goal: st.goal, goalRevision: st.goalRevision ?? 0,
         basisTick: st.tick,
         latencyMs: Math.round(performance.now() - startedMs),
         rationale: parsed.rationale,
@@ -442,6 +451,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
         });
       }
     } finally {
+      pendingRequest = undefined;
       clearTimeout(timer);
     }
   }
@@ -459,7 +469,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
 
     while (!options.signal.aborted && !stopped) {
       const st = await readState();
-      if (st) {
+      if (st && matchesGoal(st)) {
         if (st.appliedPlan && st.appliedPlan.planId && st.appliedPlan.planId !== seenApplied) {
           seenApplied = st.appliedPlan.planId;
           plansApplied++;
@@ -484,7 +494,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
         const shouldCall = (!midDescent || urgent)
           && requests < options.maxRequests
           && now - lastRequestAt >= cooldownMs
-          && (requests === 0 || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
+          && (lastRequestAt === 0 || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
               || (st.queuedTasks.length === 0 && now - lastRequestAt >= 25_000));
 
         prevVisibleHostiles = visibleHostiles;
@@ -501,6 +511,13 @@ export function composeMacroStrategist(options: StrategistOptions) {
 
   return {
     declaration,
+    changeGoal(next: string, revision: number) {
+      goal = next;
+      goalRevision = revision;
+      lastRequestAt = lastHostileRequestAt = prevVisibleHostiles = 0;
+      lastTriggerKey = "";
+      pendingRequest?.abort();
+    },
     async start() {
       await mkdir(stratDir, { recursive: true, mode: 0o700 });
       drain = "running";
@@ -508,6 +525,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
     },
     async stop() {
       stopped = true;
+      pendingRequest?.abort();
       try {
         await loopTask;
         const finalState = await readState();
@@ -531,6 +549,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
         : "no_advice_applied";
       return {
         ...declaration,
+        task: goalRevision ? null : declaration.task,
         admission,
         drain,
         outcome,

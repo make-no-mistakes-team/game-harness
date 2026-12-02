@@ -15,64 +15,254 @@ const root = document.querySelector<HTMLDivElement>("#app");
 if (!root) throw new Error("Application mount is missing.");
 root.innerHTML = `
 <a class="skip-link" href="#run-controls">Skip to run controls</a>
-<main class="workspace show-survival-agent">
-  <header class="workspace-header"><h1>GameHarness</h1><span id="connection" role="status">Connecting to local service…</span><nav aria-label="Workspace"><button id="reconnect" type="button">Reconnect</button><button id="settings-open" type="button">Settings</button><button id="sidebar-toggle" type="button" aria-expanded="true" aria-controls="context-panel">Hide panel</button></nav></header>
+<main class="workspace">
+  <header class="workspace-header">
+    <h1>GameHarness</h1>
+    <span id="connection" role="status">Connecting to local service…</span>
+    <nav aria-label="Workspace">
+      <button id="reconnect" class="quiet" type="button">Reconnect</button>
+      <button id="settings-open" type="button">Settings</button>
+      <button id="sidebar-toggle" class="quiet" type="button" aria-expanded="true" aria-controls="context-panel">Hide panel</button>
+    </nav>
+  </header>
+  <div id="connection-error" class="notice error" role="alert" hidden></div>
   <div id="request-error" class="notice error" role="alert" hidden></div>
   <div class="work-area" id="work-area">
-    <section class="game-console" aria-label="Authentic Minecraft player video">
-      <div class="console-topline"><h2>Minecraft <span class="muted">/ player view</span></h2><span id="survival-agent-video-status" role="status"></span></div>
-      <div class="viewer" id="viewer"><img id="survival-agent-video" width="960" height="540" alt="Read-only gameplay from GameHarness" draggable="false" hidden><div class="viewer-empty" id="survival-agent-empty"><h3 id="survival-agent-video-message">No live video</h3></div></div>
-      <div class="viewer-foot"><span id="survival-agent-video-detail"></span><button id="survival-agent-video-retry" type="button" hidden>Reconnect video</button></div>
-    </section>
+    <div class="player-pane">
+      <section class="game-console" aria-labelledby="player-view-title">
+        <div class="console-topline">
+          <h2 id="player-view-title">Minecraft <span class="muted">· Player view</span></h2>
+          <span class="console-mode">Read-only</span>
+          <span id="survival-agent-video-status" role="status" hidden></span>
+        </div>
+        <div class="viewer" id="viewer">
+          <img id="survival-agent-video" width="960" height="540" alt="Read-only gameplay from GameHarness" draggable="false" hidden>
+          <p class="viewer-empty" id="survival-agent-video-message">Waiting for agent status</p>
+        </div>
+        <div class="viewer-foot" id="survival-agent-video-controls" hidden>
+          <p id="survival-agent-video-detail"></p>
+          <button id="survival-agent-video-retry" type="button" hidden>Reconnect video</button>
+        </div>
+      </section>
+      <section class="run-toolbar" id="run-controls" aria-label="Run controls" tabindex="-1">
+        <div class="run-control-state">
+          <strong id="survival-agent-phase" role="status">Checking agent status…</strong>
+          <p id="survival-agent-hint"></p>
+          <p id="survival-agent-control-error" class="error" role="alert" hidden></p>
+        </div>
+        <div class="button-row">
+          <button id="survival-agent-check" type="button" hidden>Check status</button>
+          <button id="survival-agent-choose" class="primary" type="button">Choose goal</button>
+          <button id="survival-agent-stop" class="danger" type="button" hidden disabled>Stop agent</button>
+        </div>
+      </section>
+      <section class="lan-controls" id="survival-agent-lan-controls" aria-label="Shared Minecraft world" hidden>
+        <p id="survival-agent-lan-notice" class="field-help" hidden></p>
+        <div id="survival-agent-host-choice" class="host-choice" hidden>
+          <h2>The host left the world</h2>
+          <p>Continue playing in the saved world?</p>
+          <label class="check-row"><input id="survival-agent-remember-choice" type="checkbox"><span>Remember for this world</span></label>
+          <div class="button-row">
+            <button id="survival-agent-continue" class="primary" type="button">Continue</button>
+            <button id="survival-agent-end" type="button">End run</button>
+          </div>
+        </div>
+        <div id="survival-agent-world-join" class="world-join" hidden>
+          <div>
+            <h2>Rejoin the shared world</h2>
+            <p id="shared-address-help">Paste the address into Minecraft under Multiplayer → Direct Connection.</p>
+          </div>
+          <div class="world-address">
+            <label for="survival-agent-shared-address">Server address</label>
+            <input id="survival-agent-shared-address" class="shared-address" type="text" aria-describedby="shared-address-help" readonly spellcheck="false">
+          </div>
+          <button id="survival-agent-world-close" class="quiet" type="button">Save and close world</button>
+        </div>
+      </section>
+    </div>
     <aside class="context-panel" id="context-panel" aria-label="Current goal and player">
-      <div class="context-overview"><section><h2 id="survival-agent-goal-heading">Current goal</h2><p id="survival-agent-task"></p></section><section id="survival-agent-activity"><h2 id="survival-agent-action-heading">Agent activity</h2><p id="survival-agent-action"></p></section><section><h2>Player</h2><p id="survival-agent-player"></p></section></div>
-      <section class="usage-summary"><h2>Strategy</h2><p id="survival-agent-model"></p><p id="survival-agent-strategy-outcome" hidden></p></section>
+      <section class="run-goal">
+        <h2 id="survival-agent-goal-heading">Current goal</h2>
+        <p id="survival-agent-task" aria-live="polite">Waiting for agent status</p>
+        <details id="live-goal-editor" hidden>
+          <summary>Change goal</summary>
+          <form id="live-goal-form">
+            <label for="live-goal">New goal</label>
+            <div class="live-goal-fields">
+              <select id="live-goal" required></select>
+              <button id="live-goal-apply" type="submit">Set goal</button>
+            </div>
+          </form>
+        </details>
+        <p id="live-goal-status" class="field-help" role="status"></p>
+      </section>
+      <section id="survival-agent-activity" hidden>
+        <h2 id="survival-agent-action-heading">Agent activity</h2>
+        <p id="survival-agent-action"></p>
+      </section>
+      <section id="model-decision" hidden>
+        <h2>Model decision</h2>
+        <p id="model-decision-summary"></p>
+        <p id="model-decision-status" class="field-help"></p>
+      </section>
+      <section id="survival-agent-vitals" hidden>
+        <h2 id="survival-agent-vitals-heading">Player</h2>
+        <dl class="player-vitals">
+          <div><dt>Health</dt><dd id="survival-agent-health"></dd></div>
+          <div><dt>Food</dt><dd id="survival-agent-food"></dd></div>
+          <div id="survival-agent-deaths-row"><dt>Deaths</dt><dd id="survival-agent-deaths"></dd></div>
+        </dl>
+      </section>
+      <section id="survival-agent-strategy-summary" hidden>
+        <h2>Strategy</h2>
+        <p id="survival-agent-model"></p>
+        <p id="survival-agent-strategy-outcome" class="muted" hidden></p>
+      </section>
     </aside>
   </div>
-  <section class="run-toolbar" id="run-controls" aria-label="Run controls" tabindex="-1"><div class="run-control-state"><strong id="survival-agent-phase" role="status">No agent running</strong><span id="survival-agent-hint">Choose a goal in Settings.</span><span id="survival-agent-control-error" class="error" role="alert" hidden></span></div><div class="button-row"><button id="survival-agent-check" type="button" hidden>Check status</button><button id="survival-agent-choose" class="primary" type="button">Choose goal</button><button id="survival-agent-stop" class="danger" type="button" disabled>Stop agent</button></div></section>
-  <section id="survival-agent-lan-controls" aria-label="Shared Minecraft world" hidden>
-    <p id="survival-agent-lan-notice" class="muted" hidden></p>
-    <div id="survival-agent-host-choice" hidden><p>The host left. Continue playing without them?</p>
-      <label class="check-row"><input id="survival-agent-remember-choice" type="checkbox"><span>Remember for this world</span></label>
-      <div class="button-row"><button id="survival-agent-continue" class="primary" type="button">Continue</button><button id="survival-agent-end" type="button">End run</button></div>
-    </div>
-    <div id="survival-agent-world-join" hidden><p>Join from Minecraft via Multiplayer → Direct Connection · <code id="survival-agent-shared-address"></code></p><button id="survival-agent-world-close" type="button">Save and close world</button></div>
-  </section>
-  <footer><span class="muted">Read-only video · no manual gameplay</span></footer>
 </main>
-<dialog id="settings-dialog" aria-labelledby="settings-title"><div class="dialog-header"><h2 id="settings-title">Settings</h2><button id="settings-close" type="button">Close</button></div><div class="dialog-body settings-grid">
-  <section aria-labelledby="survival-agent-heading"><h3 id="survival-agent-heading" tabindex="-1">Minecraft Survival Agent</h3><form id="survival-agent-form">
-    <label for="survival-agent-strategy">Agent strategy</label><div class="input-row"><select id="survival-agent-strategy" required><option value="deterministic" selected>Deterministic (no model)</option><option value="model">Model</option></select></div>
-    <div id="survival-agent-model-field" hidden><label for="survival-agent-model-input">Strategy model</label><div class="input-row"><select id="survival-agent-model-input" disabled><option value="">Connect OpenAI first</option></select></div></div>
-    <p id="survival-agent-strategy-disclosure" class="muted" hidden>Model strategy sends your goal, inventory, player status, visible environment and task queue to the selected provider through your connected account. Requests count toward your account usage. The player continues without a reply.</p>
-    <label for="survival-agent-world-source">World</label><div class="input-row"><select id="survival-agent-world-source"><option value="new">New world</option><option value="saved">Existing save</option><option value="lan">Join a LAN world</option></select></div>
-    <div id="survival-agent-world-field" hidden><label for="survival-agent-world">Existing world folder</label><div class="input-row"><input id="survival-agent-world" placeholder="~/.minecraft/saves/My World" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="survival-agent-world-help" disabled></div>
-    <p id="survival-agent-world-help" class="muted">Close the world in Minecraft first. After a clean stop, changes are saved here and the previous save is backed up.</p></div>
-    <div id="survival-agent-lan-field" hidden><label for="survival-agent-lan-port">LAN port</label><div class="input-row"><input id="survival-agent-lan-port" type="number" min="1" max="65535" step="1" aria-describedby="survival-agent-lan-help" disabled></div>
-    <p id="survival-agent-lan-help" class="muted">Open your Survival world to LAN in Minecraft on this computer. Enter the port shown in chat. The agent uses the selected Official Launcher account, which must differ from the player hosting the world.</p>
-    <label for="survival-agent-lan-folder">Save folder for continuation (optional)</label><div class="input-row"><input id="survival-agent-lan-folder" placeholder="~/.minecraft/saves/My World" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="survival-agent-lan-folder-help" disabled></div>
-    <p id="survival-agent-lan-folder-help" class="muted">Use the folder of the open world to enable continuation after the host leaves. Continuation uses the local server and its EULA consent.</p>
-    <label for="survival-agent-lan-policy">When the host leaves</label><div class="input-row"><select id="survival-agent-lan-policy" disabled><option value="">Saved preference (ask by default)</option><option value="ask">Ask whether to continue</option><option value="continue">Continue automatically</option><option value="end">End the run</option></select></div>
-    <label class="check-row"><input id="survival-agent-lan-remember" type="checkbox" disabled><span>Save preference for this world</span></label></div>
-    <label for="survival-agent-goal">Agent goal</label><div class="input-row"><select id="survival-agent-goal" required></select><button id="survival-agent-start" type="submit" class="primary" disabled>Start in new world</button></div><p id="survival-agent-start-status" role="status" hidden></p><p id="survival-agent-start-error" class="error" role="alert" hidden></p><button id="survival-agent-start-check" type="button" hidden>Check status</button></form></section>
-  <section><h3>OpenAI connection</h3><p id="account-description">Connect your own account to discover models.</p><div class="button-row"><button id="login-browser" type="button">Connect in browser</button><button id="login-device" type="button">Use device code</button><button id="refresh-models" type="button" hidden>Refresh models</button><button id="logout" type="button" hidden>Disconnect account</button></div><div id="login-flow" hidden><p id="login-instructions"></p><a id="authorize-link" class="button primary" target="_blank" rel="noopener noreferrer" hidden>Continue in browser</a><p class="muted">Complete authorization in your browser, then return here.</p><form id="auth-form" hidden><label id="auth-input-label" for="auth-input">Authorization response</label><div class="input-row"><input id="auth-input" autocomplete="off" spellcheck="false" maxlength="16000"><button id="auth-submit" type="submit">Submit response</button></div></form><button id="cancel-login" type="button">Cancel authorization</button></div><p id="auth-error" class="error" role="alert" hidden></p></section>
-
-  <section><h3>Isolated Minecraft world</h3><p id="world-description" role="status">Checking EULA consent.</p><p class="muted">Uses your official Launcher account for an isolated client.</p><label id="eula-row" class="check-row"><input id="eula" type="checkbox"><span>I accept the <a href="https://www.minecraft.net/en-us/eula" target="_blank" rel="noopener noreferrer">Minecraft EULA</a> for this local server.</span></label><button id="prepare-game" type="button" disabled>Prepare server</button><p id="game-error" class="error" role="alert" hidden></p></section>
-  <section><h3>Control &amp; licenses</h3><p>Stop agent saves and closes the agent's local run. Video receives no manual gameplay input.</p><p><a href="/licenses/Jura-LICENSE.txt" target="_blank" rel="noopener">Jura license</a> · <a href="/licenses/IBM-Plex-Mono-LICENSE.txt" target="_blank" rel="noopener">IBM Plex Mono license</a></p></section>
-</div></dialog>`;
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <div class="dialog-header">
+    <h2 id="settings-title">Settings</h2>
+    <button id="settings-close" class="quiet" type="button">Close</button>
+  </div>
+  <div class="dialog-body settings-grid">
+    <section aria-labelledby="survival-agent-heading">
+      <h3 id="survival-agent-heading" tabindex="-1">Minecraft Survival Agent</h3>
+      <form id="survival-agent-form" class="agent-form">
+        <div class="field">
+          <label for="survival-agent-strategy">Agent strategy</label>
+          <select id="survival-agent-strategy" required>
+            <option value="deterministic" selected>Deterministic (no model)</option><option value="model">Model</option>
+          </select>
+        </div>
+        <div id="survival-agent-model-field" class="field" hidden>
+          <label for="survival-agent-model-input">Strategy model</label>
+          <select id="survival-agent-model-input" disabled><option value="">Connect OpenAI first</option></select>
+        </div>
+        <p id="survival-agent-strategy-disclosure" class="field-help" hidden>Model strategy sends your goal, inventory, player status, visible environment and task queue to the selected provider through your connected account. Requests count toward your account usage. The player continues without a reply.</p>
+        <div class="field">
+          <label for="survival-agent-world-source">World</label>
+          <select id="survival-agent-world-source">
+            <option value="new">New world</option><option value="saved">Existing save</option><option value="lan">Join a LAN world</option>
+          </select>
+        </div>
+        <div id="survival-agent-world-field" class="world-fields" hidden>
+          <div class="field">
+            <label for="survival-agent-world">Existing world folder</label>
+            <input id="survival-agent-world" class="path-input" placeholder="~/.minecraft/saves/My World" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="survival-agent-world-help" disabled>
+            <p id="survival-agent-world-help" class="field-help">Close the world in Minecraft first. After a clean stop, changes are saved here and the previous save is backed up.</p>
+          </div>
+        </div>
+        <div id="survival-agent-lan-field" class="world-fields" hidden>
+          <div class="field">
+            <label for="survival-agent-lan-profile">Agent profile</label>
+            <select id="survival-agent-lan-profile">
+              <option value="guest">Local LAN guest</option>
+              <option value="launcher">Official Launcher profile</option>
+            </select>
+          </div>
+          <div class="lan-fields">
+            <div class="field">
+              <label for="survival-agent-lan-port">LAN port</label>
+              <input id="survival-agent-lan-port" class="path-input" type="number" min="1" max="65535" step="1" aria-describedby="survival-agent-lan-help" disabled>
+            </div>
+            <div class="field" id="survival-agent-lan-save-field">
+              <label for="survival-agent-lan-folder">Save folder <span class="muted">(optional)</span></label>
+              <input id="survival-agent-lan-folder" class="path-input" placeholder="~/.minecraft/saves/My World" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="survival-agent-lan-folder-help" disabled>
+            </div>
+          </div>
+          <p id="survival-agent-lan-help" class="field-help">Open the world to LAN on this computer and enter the port shown in chat.</p>
+          <p id="survival-agent-guest-help" class="field-help">HarnessAgent can rejoin under the same local name while the host keeps this world open.</p>
+          <div class="agent-form" id="survival-agent-lan-handoff">
+          <p id="survival-agent-lan-folder-help" class="field-help">Select a different Launcher profile for the agent. To continue after the host leaves, enter this world's save folder and use <strong>Prepare server</strong> under Isolated Minecraft world.</p>
+          <div class="field">
+            <label for="survival-agent-lan-policy">When the host leaves</label>
+            <select id="survival-agent-lan-policy" disabled>
+              <option value="">Saved preference (ask by default)</option>
+              <option value="ask">Ask whether to continue</option>
+              <option value="continue">Continue automatically</option>
+              <option value="end">End the run</option>
+            </select>
+          </div>
+          <label class="check-row"><input id="survival-agent-lan-remember" type="checkbox" disabled><span>Save preference for this world</span></label>
+          </div>
+        </div>
+        <div class="field">
+          <label for="survival-agent-goal">Agent goal</label>
+          <div class="input-row">
+            <select id="survival-agent-goal" required></select>
+            <button id="survival-agent-start" type="submit" class="primary" disabled>Start in new world</button>
+          </div>
+        </div>
+        <p id="survival-agent-start-status" class="field-help" role="status" hidden></p>
+        <p id="survival-agent-start-error" class="error" role="alert" hidden></p>
+        <button id="survival-agent-start-check" type="button" hidden>Check status</button>
+      </form>
+    </section>
+    <div class="settings-services">
+      <section>
+        <h3>OpenAI connection</h3>
+        <p id="account-description">Connect your own account to discover models.</p>
+        <div class="button-row">
+          <button id="login-browser" type="button">Connect in browser</button>
+          <button id="login-device" type="button">Use device code</button>
+          <button id="refresh-models" type="button" hidden>Refresh models</button>
+          <button id="logout" type="button" hidden>Disconnect account</button>
+        </div>
+        <div id="login-flow" hidden>
+          <p id="login-instructions"></p>
+          <a id="authorize-link" class="button primary" target="_blank" rel="noopener noreferrer" hidden>Continue in browser</a>
+          <form id="auth-form" class="field" hidden>
+            <label id="auth-input-label" for="auth-input">Authorization response</label>
+            <div class="input-row">
+              <input id="auth-input" autocomplete="off" spellcheck="false" maxlength="16000">
+              <button id="auth-submit" type="submit">Submit response</button>
+            </div>
+          </form>
+          <button id="cancel-login" type="button">Cancel authorization</button>
+        </div>
+        <p id="auth-error" class="error" role="alert" hidden></p>
+      </section>
+      <section>
+        <h3>Isolated Minecraft world</h3>
+        <p>Minecraft uses your official Launcher profile.</p>
+        <p id="world-description" role="status">Checking EULA consent.</p>
+        <label id="eula-row" class="check-row">
+          <input id="eula" type="checkbox">
+          <span>I accept the <a href="https://www.minecraft.net/en-us/eula" target="_blank" rel="noopener noreferrer">Minecraft EULA</a> for this local server.</span>
+        </label>
+        <button id="prepare-game" type="button" disabled>Prepare server</button>
+        <p id="game-error" class="error" role="alert" hidden></p>
+      </section>
+      <section class="license-links" aria-label="Font licenses">
+        <a href="/licenses/Jura-LICENSE.txt" target="_blank" rel="noopener noreferrer">Jura license</a>
+        <a href="/licenses/IBM-Plex-Mono-LICENSE.txt" target="_blank" rel="noopener noreferrer">IBM Plex Mono license</a>
+      </section>
+    </div>
+  </div>
+</dialog>`;
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T {
   const node = document.getElementById(id);
   if (!node) throw new Error(`Missing interface element: ${id}`);
   return node as T;
 }
-function text(id: string, value: string) { el(id).textContent = value; }
+function text(id: string, value: string) {
+  const node = el(id);
+  if (node.textContent !== value) node.textContent = value;
+}
 function errorText(id: string, value: string | null) { text(id, value ?? ""); el(id).hidden = !value; }
 const dialog = el<HTMLDialogElement>("settings-dialog");
 let dialogOrigin: HTMLElement | null = null;
 function openSettings() { if (!dialog.open) { dialogOrigin = document.activeElement as HTMLElement; dialog.showModal(); } }
 function closeSettings() { dialog.close(); }
-dialog.addEventListener("close", () => { dialogOrigin?.focus({ preventScroll: true }); });
+dialog.addEventListener("close", () => {
+  const origin = dialogOrigin;
+  dialogOrigin = null;
+  (origin && !origin.closest("[hidden]") && !origin.matches(":disabled") ? origin : el("run-controls"))
+    .focus({ preventScroll: true });
+});
 el("settings-open").addEventListener("click", openSettings);
 el("settings-close").addEventListener("click", closeSettings);
 el("sidebar-toggle").addEventListener("click", () => {
@@ -94,7 +284,7 @@ function updateControls() {
 }
 function renderAuth(auth: AuthState) {
   agent.setAuth(auth);
-  text("account-description", auth.account_label ? `Connected: ${auth.account_label}` :
+  text("account-description", auth.account_label ? `Connected to ${auth.account_label}` :
     auth.status === "discovering" ? "Discovering models…" : "Connect your own account to discover models.");
   const login = auth.login;
   el("login-flow").hidden = !login;
@@ -115,6 +305,7 @@ async function refresh(epoch: number) {
     if (epoch !== generation) return;
     state = next; online = true;
     text("connection", "Local service connected");
+    errorText("connection-error", null);
     renderAuth(next.auth);
     el("eula-row").hidden = next.eulaAccepted;
     text("world-description", next.preparing ? "Preparing the Minecraft server…" : next.eulaAccepted ? "Minecraft EULA consent saved." : "Accept the EULA before preparing the server.");
@@ -124,7 +315,7 @@ async function refresh(epoch: number) {
   } catch (error) {
     if (epoch !== generation) return;
     online = false; text("connection", "Local service unavailable");
-    errorText("request-error", error instanceof Error ? error.message : "Reconnect to inspect local state.");
+    errorText("connection-error", error instanceof Error ? error.message : "Reconnect to inspect local state.");
     agent.disconnect();
   } finally {
     if (epoch === generation) { updateControls(); timer = window.setTimeout(() => void refresh(epoch), 1500); }
@@ -132,8 +323,15 @@ async function refresh(epoch: number) {
 }
 async function connect() {
   const epoch = ++generation; window.clearTimeout(timer); online = false; updateControls();
+  text("connection", "Connecting to local service…");
+  errorText("connection-error", null);
   try { await openSession(); if (epoch !== generation) return; errorText("request-error", null); await refresh(epoch); }
-  catch (error) { if (epoch !== generation) return; errorText("request-error", error instanceof Error ? error.message : "Reconnect to the local service."); text("connection", "Local service unavailable"); }
+  catch (error) {
+    if (epoch !== generation) return;
+    errorText("connection-error", error instanceof Error ? error.message : "Reconnect to the local service.");
+    text("connection", "Local service unavailable");
+    agent.disconnect();
+  }
 }
 async function command(path: string, body: unknown = {}) {
   if (pending || !online) return;

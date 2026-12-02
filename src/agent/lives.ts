@@ -67,17 +67,17 @@ export class LifeLedger {
   private latest: Frame | null = null;
   private lastReceipt: Frame | null = null;
   private lastSnapshotTick = 0;
-  private protocol: "counters" | "legacy-strict" | null = null;
+  private protocol: "counters" | "legacy" | null = null;
   private pendingSince: number | null = null;
   private parentDeath: ParentDeath | null = null;
   private inherited = false;
   private readonly recentDeaths: DeathTime[] = [];
   private readonly details = new Map<number, Death>();
 
-  constructor(private readonly allowRespawn: boolean) {}
+  constructor(private readonly policy: "play" | "diagnostic-respawn" | "no-death") {}
 
   expectInheritedDeath(proof: ParentDeath, copied: { savedDeaths: number; matchesProfile: boolean }) {
-    if (this.allowRespawn && !this.protocol && copied.matchesProfile && copied.savedDeaths === proof.parentSavedDeaths)
+    if (this.policy !== "no-death" && !this.protocol && copied.matchesProfile && copied.savedDeaths === proof.parentSavedDeaths)
       this.parentDeath = proof;
   }
 
@@ -88,11 +88,13 @@ export class LifeLedger {
 
   snapshot(sample: Sample, now: number) {
     const decoded = decode(sample);
-    this.useProtocol(decoded ? "counters" : "legacy-strict");
+    this.useProtocol(decoded ? "counters" : "legacy");
+    const deaths = (this.latest?.deaths ?? 0) + Number(!sample.alive && (this.latest?.alive ?? true));
+    const respawns = deaths - Number(!sample.alive);
     if (sample.tick < this.lastSnapshotTick) throw new Error("Agent progress tick decreased.");
     this.lastSnapshotTick = sample.tick;
     const frame: Frame = decoded ?? {
-      ...sample, deaths: sample.alive ? 0 : 1, respawns: 0, life: 1,
+      ...sample, deaths, respawns, life: respawns + 1,
       life_phase: sample.alive ? "playing" : "death_screen",
     };
     this.update(frame, now);
@@ -181,7 +183,8 @@ export class LifeLedger {
   }
 
   stop(now: number) {
-    if (this.deaths && (!this.allowRespawn || this.protocol === "legacy-strict")) {
+    if (this.policy === "play") return null;
+    if (this.deaths && (this.policy === "no-death" || this.protocol === "legacy")) {
       return { status: "died", reason: "The agent died in a no-death attempt." } as const;
     }
     if (this.recentDeaths.length === FAST_DEATH_LIMIT) {

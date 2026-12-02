@@ -19,12 +19,13 @@ const worldFolder = z.string().trim().min(1).max(4096).regex(/^[^\u0000-\u001f\u
 const portNumber = z.number().int().min(1).max(65535);
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
   worldPath: worldFolder.optional(),
-  lanPort: portNumber.optional(),
+  lanPort: portNumber.optional(), lanGuest: z.boolean().optional(),
   lanHandoff: z.strictObject({ folder: worldFolder, policy: z.enum(LAN_EXIT_POLICIES).optional(),
     remember: z.boolean().optional() }).optional(),
   model: z.strictObject({ provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
     modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/) }).optional() })
-  .refine(input => (!input.worldPath || !input.lanPort) && (!input.lanHandoff || !!input.lanPort));
+  .refine(input => (!input.worldPath || !input.lanPort) && (!input.lanHandoff || !!input.lanPort) &&
+    (!input.lanGuest || !!input.lanPort && !input.lanHandoff));
 const hostDecision = z.strictObject({ id: z.uuid(), choice: z.enum(["continue", "end"]), remember: z.boolean() });
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -113,6 +114,11 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                     throw new HttpError(400, "model_unavailable", "Choose a model from the connected account's catalog.");
                 }
                 return json(agent.start(input), 202);
+              }
+              case "POST /v1/survival-agent/goal": {
+                const command = await body(request, z.strictObject({ run: z.string().min(1).max(128),
+                  revision: z.number().int().nonnegative(), goal: z.enum(SURVIVAL_AGENT_GOALS) }));
+                return json(await agent.changeGoal(command), 202);
               }
               case "POST /v1/survival-agent/stop": await body(request, empty); return json(agent.stop(), 202);
               case "POST /v1/survival-agent/host-choice": return json(agent.answerHostChoice(await body(request, hostDecision)), 202);

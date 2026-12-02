@@ -2283,6 +2283,13 @@ final class TaskRunner {
         return null;
     }
 
+    /** Pure helper: never pull a hazard-detour lateral waypoint back downward into an aquifer/lava pocket. */
+    static int branchWaypointY(int feetY, int targetY, boolean detouringHazard, boolean inWater) {
+        if (inWater) return feetY + 3;
+        if (detouringHazard) return feetY + 1;
+        return Math.max(feetY - 3, Math.min(feetY + 3, targetY));
+    }
+
     private void tickDescentAndBranchMine(ClientPlayerEntity player, ClientWorld world,
                                           String oreLabel, int targetY, int currentTick) {
         // Never start digging down from water or a flooded surface shoreline!
@@ -2291,24 +2298,35 @@ final class TaskRunner {
             exploreForResources(player, world, currentTick, "moving to dry land before mining " + oreLabel);
             return;
         }
-        // Never keep descending deeper into a flooded underground aquifer; turn laterally after surfacing!
+        // Never keep descending deeper into a flooded underground aquifer; climb out and route laterally on dry rock!
         if (player.isSubmergedInWater()) {
             route.clear();
             branchDirIndex = (branchDirIndex + 1) & 3;
-            descentLateralTicks = Math.max(descentLateralTicks, 120);
+            descentLateralTicks = Math.max(descentLateralTicks, 180);
             branchWaypoint = null;
             motor.requestJump();
             statusText = "turning away from flooded aquifer";
             return;
+        }
+        if (player.isTouchingWater()) {
+            if (descentLateralTicks <= 0) {
+                branchDirIndex = (branchDirIndex + 1) & 3;
+                descentLateralTicks = 180;
+                branchWaypoint = null;
+                route.clear();
+            } else if (branchWaypoint != null && branchWaypoint.getY() <= player.getBlockY()) {
+                branchWaypoint = null;
+                route.clear();
+            }
         }
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, safeExcavationMode);
         if (player.getBlockY() > targetY + 3 && descentLateralTicks <= 0) {
             RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.reachY(targetY), opts, currentTick);
             statusText = "descending to y=" + targetY + " for " + oreLabel;
             if (st == RouteExecutor.Status.STUCK) {
-                // Hit lava/water aquifer or unbreakable barrier while descending: step laterally before continuing down!
+                // Hit lava/water aquifer or unbreakable barrier while descending: step laterally above the hazard before continuing down!
                 branchDirIndex = (branchDirIndex + 1) & 3;
-                descentLateralTicks = 90;
+                descentLateralTicks = 160;
                 branchWaypoint = null;
                 route.clear();
             }
@@ -2317,7 +2335,7 @@ final class TaskRunner {
             statusText = "climbing to y=" + targetY + " for " + oreLabel;
             if (st == RouteExecutor.Status.STUCK) {
                 branchDirIndex = (branchDirIndex + 1) & 3;
-                descentLateralTicks = 90;
+                descentLateralTicks = 160;
                 branchWaypoint = null;
                 route.clear();
             }
@@ -2328,7 +2346,7 @@ final class TaskRunner {
             BlockPos feet = player.getBlockPos();
             if (branchWaypoint == null || feet.getSquaredDistance(branchWaypoint) <= 2.5 * 2.5
                     || Math.abs(branchWaypoint.getY() - feet.getY()) > 4) {
-                if (branchWaypoint != null && ++branchLegSegments >= 4) {
+                if (branchWaypoint != null && descentLateralTicks <= 0 && ++branchLegSegments >= 4) {
                     // Every ~64m, jog sideways 4 blocks and reverse direction (classic parallel strip mine!)
                     branchDirIndex = (branchDirIndex + 1) & 3;
                     branchLegSegments = 0;
@@ -2337,8 +2355,7 @@ final class TaskRunner {
                     branchDirIndex = (branchDirIndex + 1) & 3;
                 } else {
                     int[] d = dirs[branchDirIndex];
-                    // Always keep branchWaypoint within +/-3 blocks of feet.getY() so it never triggers an immediate next-tick reset!
-                    int desiredY = Math.max(feet.getY() - 3, Math.min(feet.getY() + 3, targetY));
+                    int desiredY = branchWaypointY(feet.getY(), targetY, descentLateralTicks > 0, player.isTouchingWater());
                     branchWaypoint = new BlockPos(feet.getX() + d[0] * 16, desiredY, feet.getZ() + d[1] * 16);
                 }
                 route.clear();

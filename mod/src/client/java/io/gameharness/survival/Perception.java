@@ -827,7 +827,13 @@ final class Perception {
     Set<BlockPos> observedFurnaces() { return observedFurnaces; }
     java.util.Collection<CaveSight> observedCaveSights() { return observedCaveSights.values(); }
 
-    /** Returns nearest observed ore of `kind`, or if diagnostic ore reveal is active, nearest diagnostic ore! */
+    static final double MAX_ORE_TARGET_DIST = 64.0;
+
+    static boolean isOreWithinRange(BlockPos from, BlockPos target, double maxDist) {
+        return from != null && target != null && from.getSquaredDistance(target) <= maxDist * maxDist;
+    }
+
+    /** Returns nearest observed ore of `kind` within local pursuit range (64m), or diagnostic ore if diagnostic reveal is active. */
     List<BlockPos> nearestOreTargets(OreKind kind, BlockPos from, int limit, Set<BlockPos> skip) {
         Set<BlockPos> observed = switch (kind) {
             case COAL -> observedCoal;
@@ -836,7 +842,9 @@ final class Perception {
         };
         List<BlockPos> candidates = new ArrayList<>();
         for (BlockPos pos : observed) {
-            if (skip == null || !skip.contains(pos)) candidates.add(pos);
+            if ((skip == null || !skip.contains(pos)) && isOreWithinRange(from, pos, MAX_ORE_TARGET_DIST)) {
+                candidates.add(pos);
+            }
         }
         if (diagnosticRevealOres) {
             Set<BlockPos> diag = switch (kind) {

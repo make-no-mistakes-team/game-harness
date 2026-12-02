@@ -187,4 +187,13 @@ final class TaskRunnerTest {
         assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(true, false, 1.0, 43.0, 43));
         assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(false, true, 1.0, 43.0, 43));
     }
+
+    @Test
+    void oreTargetRangeGuardRejectsStaleCrossMapVeinsFromEarlierLives() {
+        var playerPos = new net.minecraft.util.math.BlockPos(-14, 56, 205);
+        var nearbyCaveCoal = new net.minecraft.util.math.BlockPos(-26, 40, 188);
+        var staleCrossMapCoal = new net.minecraft.util.math.BlockPos(-73, 39, -126);
+        assertTrue(Perception.isOreWithinRange(playerPos, nearbyCaveCoal, Perception.MAX_ORE_TARGET_DIST));
+        assertFalse(Perception.isOreWithinRange(playerPos, staleCrossMapCoal, Perception.MAX_ORE_TARGET_DIST));
+    }
 }

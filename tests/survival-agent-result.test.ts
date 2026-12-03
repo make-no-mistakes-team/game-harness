@@ -1,6 +1,42 @@
 import { expect, test } from "bun:test";
-import { projectSurvivalResult } from "../src/server/survival-agent.ts";
+import { decideLanExit, projectSurvivalResult, remainingLanRequests } from "../src/server/survival-agent.ts";
 const MODEL_IDENTITY = "openai-codex/fixture-strategy-a";
+
+test("LAN exit asks only when needed and a remembered choice applies on the next departure", async () => {
+  const controls = new AbortController();
+  const pending = Promise.withResolvers<{ id: string; choice: "continue"; remember: boolean }>();
+  const saved: string[] = [];
+  let asked = 0;
+  let settled = false;
+  const remember = async (choice: string) => { saved.push(choice); };
+  const first = decideLanExit("ask", controls.signal, () => { asked++; return pending.promise; }, remember)
+    .then(result => { settled = true; return result; });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  pending.resolve({ id: "choice", choice: "continue", remember: true });
+  const choice = await first;
+  expect(choice).toEqual({ proceed: true, policy: "continue" });
+  expect(saved).toEqual(["continue"]);
+  const ask = async () => { asked++; return null; };
+  expect(await decideLanExit(choice.policy, controls.signal, ask, remember)).toEqual({ proceed: true, policy: "continue" });
+  expect(await decideLanExit("end", controls.signal, ask, remember)).toEqual({ proceed: false, policy: "end" });
+  expect(asked).toBe(1);
+  const cancelled = await decideLanExit("ask", controls.signal, async () => {
+    controls.abort();
+    return { id: "late", choice: "continue", remember: true };
+  }, remember);
+  expect(cancelled).toEqual({ proceed: false, policy: "ask" });
+  expect(saved).toEqual(["continue"]);
+});
+
+test("LAN reconnects spend the original model budget only after a matching clean drain", () => {
+  const run = (requests: number, drain = "closed", model = MODEL_IDENTITY) => ({ strategy: { model, requests, drain } });
+  expect(remainingLanRequests(8, MODEL_IDENTITY, run(5))).toBe(3);
+  expect(remainingLanRequests(3, MODEL_IDENTITY, run(3))).toBe(0);
+  expect(remainingLanRequests(3, MODEL_IDENTITY, run(8))).toBeNull();
+  expect(remainingLanRequests(3, MODEL_IDENTITY, run(1, "failed"))).toBeNull();
+  expect(remainingLanRequests(3, MODEL_IDENTITY, run(1, "closed", "other/model"))).toBeNull();
+});
 
 const goal = { status: "won", verification: { verified: true } };
 const local = { strategy: "model", model: MODEL_IDENTITY, control: "local" };

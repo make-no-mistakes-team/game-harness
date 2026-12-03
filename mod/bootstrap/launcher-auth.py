@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Read only the selected official Launcher's account-bound bearer from Secret Service.
+"""Read the active or pinned official Launcher account's bearer.
 
 Stdout is a PRIVATE supervisor pipe containing credentials. Never run interactively,
 log it, or persist it. The caller verifies each candidate against the official profile
@@ -11,12 +11,31 @@ import re
 import sys
 
 
+def profile_id(value):
+    if isinstance(value, str) and re.fullmatch(
+        r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value, re.IGNORECASE
+    ):
+        return value.replace("-", "").lower()
+    return None
+
+
 def main():
     source = pathlib.Path(sys.argv[1])
     accounts = json.loads((source / "launcher_accounts.json").read_text())
     active = accounts.get("activeAccountLocalId")
     records = accounts.get("accounts", {})
     selected = records.get(active)
+    if len(sys.argv) > 2:
+        pinned = profile_id(sys.argv[2])
+        if pinned is None:
+            raise RuntimeError("Invalid Minecraft profile identity")
+
+        def matches(record):
+            profile = record.get("minecraftProfile") if isinstance(record, dict) else None
+            return isinstance(profile, dict) and profile_id(profile.get("id")) == pinned
+
+        if not matches(selected):
+            selected = next((record for record in records.values() if matches(record)), None)
     if not isinstance(selected, dict):
         raise RuntimeError("Official Launcher account unavailable")
     candidates = []

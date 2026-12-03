@@ -7,6 +7,7 @@ export interface StrategyOptions {
   maxRequests: number;
   task?: string;
 }
+export const DEFAULT_MACRO_REQUESTS = 8;
 function namedGoal(task: string): SurvivalAgentGoal | undefined {
   const text = task.trim().toLowerCase().replace(/\s+/g, " ").replace(/\.$/, "");
   const phrase = text.replace(/ in survival$/, "");
@@ -49,5 +50,5 @@ export function readStrategy(args: string[]): { game: string[]; model?: Strategy
   const taskGoal = task && namedGoal(task);
   if (taskGoal && taskGoal !== goal) throw new Error(`--task names ${taskGoal}, but the selected goal is ${goal}.`);
   if (task && !taskGoal) throw new Error("Local Model accepts only the selected built-in goal; custom constrained programs are no longer supported.");
-  return { game, model: { strategy: "model", model, maxRequests: maxRequests ?? 8, ...(task ? { task } : {}) } };
+  return { game, model: { strategy: "model", model, maxRequests: maxRequests ?? DEFAULT_MACRO_REQUESTS, ...(task ? { task } : {}) } };
 }

@@ -23,20 +23,31 @@ export const SURVIVAL_AGENT_STRATEGY_OUTCOMES = [
   "strategy_applied", "no_advice_applied", "provider_unavailable",
 ] as const;
 
+export const LAN_EXIT_POLICIES = ["ask", "continue", "end"] as const;
+export type LanExitPolicy = (typeof LAN_EXIT_POLICIES)[number];
+export type LanExitDecision = { id: string; choice: "continue" | "end"; remember: boolean };
+
 export interface SurvivalAgentStart {
   goal: SurvivalAgentGoal;
   strategy: SurvivalAgentStrategy;
   model?: SurvivalModelSelection;
+  worldPath?: string;
+  lanPort?: number;
+  lanHandoff?: { folder: string; policy?: LanExitPolicy; remember?: boolean };
 }
 
 export interface SurvivalAgentSnapshot {
-  phase: "idle" | "starting" | "playing" | "stopping" | "ended";
+  phase: "idle" | "starting" | "playing" | "stopping" | "handoff" | "awaiting_host_choice" | "hosting" | "ended";
   goal: SurvivalAgentGoal | null;
   strategy: SurvivalAgentStrategy | null;
   model: string | null;
   /** Projected only from the finalized model-strategy outcome. */
   strategyOutcome: (typeof SURVIVAL_AGENT_STRATEGY_OUTCOMES)[number] | null;
   status: string;
+  lan?: boolean;
+  lanNotice?: string;
+  worldPort?: number;
+  hostChoice?: string;
   /** Null until the supervisor has finalized its outcome. */
   won: boolean | null;
   /** Opaque run identifier, never a filesystem path. */

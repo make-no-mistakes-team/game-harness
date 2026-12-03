@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { execFile, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { constants, existsSync, readFileSync, readlinkSync } from "node:fs";
 import { access, mkdtemp, open, realpath, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -7,11 +8,16 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { requestOperatorStop } from "../agent/operator-stop.ts";
-import { survivalModelIdentity, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
-  type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart } from "../shared/goals.ts";
+import { DEFAULT_MACRO_REQUESTS } from "../agent/strategy-options.ts";
+import { LAN_EXIT_POLICIES, survivalModelIdentity, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
+  type LanExitDecision, type LanExitPolicy, type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart } from "../shared/goals.ts";
+import { privateJson } from "../minecraft/client.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
 import { MODEL_ACTOR_REBUILD } from "../minecraft/mod-artifact.ts";
+import { bindLanHost } from "../minecraft/lan-host.ts";
+import { canonicalPlayerId, type ExistingWorld } from "../minecraft/existing-world.ts";
 import { AgentVideo, type AgentDisplay } from "./video.ts";
+import { startManagedLan, type ManagedLan } from "./managed-lan.ts";
 
 const SYSTEM_PATH = "/usr/bin:/bin";
 const LIMIT_SECONDS: Record<SurvivalAgentGoal, number> = {
@@ -19,7 +25,7 @@ const LIMIT_SECONDS: Record<SurvivalAgentGoal, number> = {
 };
 const IDLE: SurvivalAgentSnapshot = {
   phase: "idle", goal: null, strategy: null, model: null, strategyOutcome: null,
-  status: "Ready to start a new Survival world.",
+  status: "Ready to start Survival.",
   won: null, run: null, elapsedMs: 0, health: null, food: null, deaths: null,
 };
 const LAUNCHER_REQUIRED = "Sign in and launch Minecraft 1.21.4 in the official Launcher, then try again.";
@@ -37,11 +43,23 @@ class AgentLaunchFault extends Error {}
 type Attempt = SurvivalAgentStart & {
   began: number;
   stop: AbortController;
+  worldStop: AbortController;
+  answer?: (decision: LanExitDecision) => void;
   done: Promise<void>;
   view: SurvivalAgentSnapshot;
   display: AgentDisplay | null;
   video: AgentVideo;
 };
+
+type LaunchTools = { wrapper: string; xvfb: string; ffmpeg: string; java: string };
+type Segment = {
+  port?: number; profile?: string; seconds?: number; requests?: number;
+  until?: AbortSignal;
+  shutdown?: AbortSignal;
+  hostDeparture?: AbortSignal;
+  watch?: () => Promise<boolean>;
+};
+type SegmentResult = { status: string; outcome?: Record<string, unknown>; played: boolean; hostLeft: boolean };
 
 async function readJson(file: string): Promise<Record<string, unknown> | null> {
   try {
@@ -91,7 +109,7 @@ function agentVitals(view: SurvivalAgentSnapshot, progress: Record<string, unkno
     view.deaths = deaths;
   view.health = typeof health === "number" && Number.isFinite(health) && health >= 0 && health <= 20 ? health : null;
   view.food = typeof food === "number" && Number.isInteger(food) && food >= 0 && food <= 20 ? food : null;
-  if (view.phase === "stopping") return;
+  if (view.phase === "stopping" || view.phase === "handoff") return;
   view.phase = "playing";
   const activity = typeof status === "string" ? status.replace(/\b(\d+)\/(\d+)\b/g, "$1 of $2") : "";
   // The native mod supplies its own activity label, not logs or arbitrary file/connection details.
@@ -126,13 +144,34 @@ export function projectSurvivalResult(outcome: Record<string, unknown>, requeste
   return { strategyOutcome, won, local };
 }
 
+export function remainingLanRequests(remaining: number, model: string | null, outcome: Record<string, unknown> | undefined) {
+  const strategy = outcome?.strategy as Record<string, unknown> | undefined;
+  const used = strategy?.requests;
+  if (!model || strategy?.model !== model || strategy?.drain !== "closed" || typeof used !== "number" ||
+      !Number.isSafeInteger(used) || used < 0 || used > remaining) return null;
+  return remaining - used;
+}
+
+export async function decideLanExit(policy: LanExitPolicy, signal: AbortSignal, ask: () => Promise<LanExitDecision | null>,
+    remember: (choice: LanExitDecision["choice"]) => Promise<void>) {
+  if (signal.aborted || policy === "end") return { proceed: false, policy };
+  if (policy === "continue") return { proceed: true, policy };
+  const decision = await ask();
+  if (!decision || signal.aborted) return { proceed: false, policy };
+  if (decision.remember) await remember(decision.choice);
+  return { proceed: decision.choice === "continue" && !signal.aborted, policy: decision.remember ? decision.choice : policy };
+}
+
 function outcomeStatus(outcome: Record<string, unknown>) {
   switch (outcome.status) {
     case "won": return "Goal reached and verified.";
+    case "goal_reported": return "The agent reported reaching its goal in the LAN world.";
     case "died": return "The agent died before reaching the goal.";
-    case "interrupted": return "Agent stopped.";
+    case "interrupted": return outcome.claimScope === "local-lan" ? "Agent disconnected from the LAN world." : "Agent stopped.";
     case "wall_limit": return "The run reached its time limit.";
-    case "startup_limit": return "Minecraft did not start in time. Check the installation and try again.";
+    case "startup_limit": return outcome.claimScope === "local-lan" ?
+      "The agent could not join the LAN world. Check the port, Survival mode and that you are using different Minecraft profiles." :
+      "Minecraft did not start in time. Check the installation and try again.";
     case "heartbeat_lost": return "Minecraft stopped reporting progress.";
     case "stalled": return "The agent could not continue.";
     case "goal_stalled": return "The agent reached no new goal milestone for five minutes.";
@@ -143,6 +182,7 @@ function outcomeStatus(outcome: Record<string, unknown>) {
     case "recorder_exit": return "The screen recorder exited unexpectedly. Check FFmpeg with x11grab and libx264.";
     case "unverified": return "The agent’s goal could not be verified.";
     default:
+      if (outcome.finalStage === "lan_connect") return "Open the Minecraft world to LAN and check its port.";
       if (outcome.reason === MODEL_ACTOR_REBUILD) return MODEL_ACTOR_REBUILD;
       if (outcome.reason === "The official Launcher Minecraft session is unavailable. Sign in and launch Minecraft 1.21.4 with the official Launcher.")
         return LAUNCHER_REQUIRED;
@@ -164,12 +204,16 @@ function startupFailure(line: string) {
     return "There is not enough disk space for a new agent run. Free space and try again.";
   if (line === MODEL_ACTOR_REBUILD) return MODEL_ACTOR_REBUILD;
   if (line === "Existing explicit Minecraft 1.21.4 EULA consent is required.") return EULA_REQUIRED;
+  if (line === "Close the selected Minecraft world before running the agent." ||
+      line === "The selected world must be a Minecraft Java 1.21.4 save." ||
+      line === "Could not access the selected Minecraft world." ||
+      line === "Could not find the selected Minecraft world.") return line;
   if (line.startsWith("xvfb-run: error:") || line.startsWith("Run this command under xvfb-run"))
     return "The isolated Minecraft display could not start. Check Xvfb and xauth.";
   return undefined;
 }
 
-/** Owns exactly one fresh desktop agent run; standalone CLI runs keep authority over their own processes. */
+/** Owns exactly one desktop agent run; standalone CLI runs keep authority over their own processes. */
 export class SurvivalAgent {
   private active: Attempt | null = null;
   private last = IDLE;
@@ -188,9 +232,10 @@ export class SurvivalAgent {
     return { ...attempt.view, elapsedMs: Math.round(performance.now() - attempt.began) };
   }
 
-  start({ goal, strategy, model }: SurvivalAgentStart): SurvivalAgentSnapshot {
+  start({ goal, strategy, model, worldPath, lanPort, lanHandoff }: SurvivalAgentStart): SurvivalAgentSnapshot {
     if (this.closed) throw new AgentRequestFault(503, "unavailable", "Minecraft Survival Agent is shutting down.");
-    if (this.active) throw new AgentRequestFault(409, "busy", "Stop the current agent run first.");
+    if (this.active) throw new AgentRequestFault(409, "busy", this.active.view.phase === "hosting" ?
+      "Save and close the shared world before starting another run." : "Stop the current agent run first.");
     let identity: string | null = null;
     if (strategy === "model") {
       try { identity = survivalModelIdentity(model!); }
@@ -200,8 +245,10 @@ export class SurvivalAgent {
     }
     this.assertOrdinaryLaneAvailable();
     const attempt: Attempt = {
-      goal, strategy, ...(model ? { model: { ...model } } : {}), began: performance.now(), stop: new AbortController(), done: Promise.resolve(),
+      goal, strategy, worldPath, lanPort, lanHandoff, ...(model ? { model: { ...model } } : {}),
+      began: performance.now(), stop: new AbortController(), worldStop: new AbortController(), done: Promise.resolve(),
       view: { ...IDLE, goal, strategy, model: identity,
+        ...(lanPort ? { lan: true } : {}),
         phase: "starting", status: "Checking Minecraft prerequisites." },
       display: null, video: new AgentVideo(),
     };
@@ -211,16 +258,40 @@ export class SurvivalAgent {
   }
 
   stop(): SurvivalAgentSnapshot {
-    if (this.active && !this.active.stop.signal.aborted) {
+    if (this.active && this.active.view.phase !== "hosting" && !this.active.stop.signal.aborted) {
       this.active.view.phase = "stopping";
-      this.active.view.status = "Stopping the agent and saving the world.";
+      this.active.view.status = this.active.lanPort ? "Disconnecting the agent from the LAN world." :
+        "Stopping the agent and saving the world.";
       this.active.stop.abort();
     }
     return this.snapshot();
   }
 
+  answerHostChoice(decision: LanExitDecision): SurvivalAgentSnapshot {
+    const attempt = this.active;
+    if (!attempt?.answer || attempt.view.hostChoice !== decision.id)
+      throw new AgentRequestFault(409, "stale_choice", "This LAN host choice is no longer active.");
+    const settle = attempt.answer;
+    attempt.answer = undefined;
+    delete attempt.view.hostChoice;
+    settle(decision);
+    return this.snapshot();
+  }
+
+  finishWorld(port: number): SurvivalAgentSnapshot {
+    const attempt = this.active;
+    if (!attempt || attempt.view.worldPort !== port)
+      throw new AgentRequestFault(409, "no_world", "This shared world is no longer running.");
+    attempt.worldStop.abort();
+    attempt.stop.abort();
+    attempt.view.phase = "stopping";
+    attempt.view.status = "Saving and closing the shared world.";
+    return this.snapshot();
+  }
+
   async close(): Promise<void> {
     this.closed = true;
+    this.active?.worldStop.abort();
     this.stop();
     await this.active?.done;
   }
@@ -259,10 +330,7 @@ export class SurvivalAgent {
       [name, Bun.which(name, { PATH: SYSTEM_PATH })]));
     if (!tools["xvfb-run"] || !tools.Xvfb || !tools.xauth || !tools.ffmpeg)
       throw new AgentLaunchFault("Install Xvfb, xauth and FFmpeg with x11grab and libx264, then try again.");
-    const consentPaths = new Set([this.dataDir, path.join(this.root, "local/runtime")]);
-    const consents = await Promise.all([...consentPaths].map((directory) => readJson(path.join(directory, "provisioning-consent.json"))));
-    if (!consents.some((consent) => consent?.eulaAccepted === true && consent.minecraftVersion === "1.21.4" &&
-        consent.eulaUrl === "https://www.minecraft.net/en-us/eula")) throw new AgentLaunchFault(EULA_REQUIRED);
+    if (!attempt.lanPort) await this.requireServerConsent();
     if (!await isReadable(path.join(this.root, "mod/build/libs/survival-agent-1.0.jar")))
       throw new AgentLaunchFault(attempt.strategy === "model" ? MODEL_ACTOR_REBUILD :
         "Build GameHarness with bun run build to install the Minecraft Survival Agent mod, then try again.");
@@ -276,11 +344,20 @@ export class SurvivalAgent {
       .then(({ stdout, stderr }) => /\bversion "21(?:[."])/.test(`${stdout}\n${stderr}`), () => false);
     if (!installed) throw new AgentLaunchFault("Install Java 21 or set JAVA_HOME to its installation, then restart GameHarness.");
     attempt.stop.signal.throwIfAborted();
-    attempt.view.status = "Preparing the vanilla Minecraft server.";
-    await prepareAgentServerArtifact(this.root, attempt.stop.signal).catch(() => {
-      throw new AgentLaunchFault("Could not prepare the verified Minecraft server file. Check download access and disk space.");
-    });
-    return { wrapper: tools["xvfb-run"], xvfb: await realpath(tools.Xvfb), ffmpeg: tools.ffmpeg };
+    if (!attempt.lanPort) {
+      attempt.view.status = "Preparing the vanilla Minecraft server.";
+      await prepareAgentServerArtifact(this.root, attempt.stop.signal).catch(() => {
+        throw new AgentLaunchFault("Could not prepare the verified Minecraft server file. Check download access and disk space.");
+      });
+    }
+    return { wrapper: tools["xvfb-run"], xvfb: await realpath(tools.Xvfb), ffmpeg: tools.ffmpeg, java };
+  }
+
+  private async requireServerConsent() {
+    const directories = new Set([this.dataDir, path.join(this.root, "local/runtime")]);
+    const consents = await Promise.all([...directories].map(directory => readJson(path.join(directory, "provisioning-consent.json"))));
+    if (!consents.some(consent => consent?.eulaAccepted === true && consent.minecraftVersion === "1.21.4" &&
+        consent.eulaUrl === "https://www.minecraft.net/en-us/eula")) throw new AgentLaunchFault(EULA_REQUIRED);
   }
 
   private async execute(attempt: Attempt) {
@@ -293,8 +370,10 @@ export class SurvivalAgent {
       const authority = path.join(temporary, "Xauthority");
       await (await open(authority, "wx", 0o600)).close();
       attempt.stop.signal.throwIfAborted();
-      attempt.view.status = "Starting Minecraft in a fresh Normal Survival world.";
-      status = await this.run(attempt, tools, authority);
+      attempt.view.status = attempt.lanPort ? "Connecting to the local LAN world." : attempt.worldPath ?
+        "Starting Minecraft in a copy of the selected world." : "Starting Minecraft in a fresh Normal Survival world.";
+      status = attempt.lanPort && attempt.lanHandoff ? await this.playSharedWorld(attempt, tools, authority) :
+        (await this.run(attempt, tools, authority)).status;
     } catch (error) {
       status = attempt.stop.signal.aborted ? "Agent stopped before Minecraft started." :
         error instanceof AgentLaunchFault ? error.message : "Minecraft Survival Agent could not start. Check the local setup and try again.";
@@ -307,11 +386,171 @@ export class SurvivalAgent {
     this.active = null;
   }
 
-  private async run(attempt: Attempt, tools: { wrapper: string; xvfb: string; ffmpeg: string }, authority: string) {
+  private async hostChoice(attempt: Attempt, policy: LanExitPolicy, settings: string, signal: AbortSignal) {
+    return decideLanExit(policy, signal, () => this.promptHostChoice(attempt, signal), choice => privateJson(settings, { policy: choice }));
+  }
+
+  private async promptHostChoice(attempt: Attempt, signal: AbortSignal) {
+    const choice = Promise.withResolvers<LanExitDecision | null>();
+    const cancel = () => choice.resolve(null);
+    attempt.view.phase = "awaiting_host_choice";
+    attempt.view.status = "The host left. Continue playing without them?";
+    attempt.view.hostChoice = randomUUID();
+    attempt.answer = choice.resolve;
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      if (signal.aborted) cancel();
+      return await choice.promise;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      attempt.answer = undefined;
+      delete attempt.view.hostChoice;
+    }
+  }
+
+  private async playSharedWorld(attempt: Attempt, tools: LaunchTools, authority: string) {
+    const config = attempt.lanHandoff!;
+    let host: Awaited<ReturnType<typeof bindLanHost>>;
+    try { host = await bindLanHost(config.folder, attempt.lanPort!, attempt.stop.signal); }
+    catch {
+      attempt.stop.signal.throwIfAborted();
+      attempt.view.lanNotice = "World folder could not be linked to the LAN host. Continuation is unavailable.";
+      return (await this.run(attempt, tools, authority)).status;
+    }
+    const settings = path.join(this.dataDir, "lan-world-prefs", `${createHash("sha256").update(host.folder).digest("hex")}.json`);
+    let selected: ExistingWorld | undefined;
+    let managed: ManagedLan | undefined;
+    let status = "The agent stopped.";
+    let requests = attempt.strategy === "model" ? DEFAULT_MACRO_REQUESTS : undefined;
+    const deadline = attempt.began + LIMIT_SECONDS[attempt.goal] * 1000;
+    const seconds = () => Math.max(0, Math.floor((deadline - performance.now()) / 1000));
+    const originalBudget = AbortSignal.timeout(Math.max(1, Math.floor(deadline - performance.now())));
+    const signal = AbortSignal.any([attempt.stop.signal, attempt.worldStop.signal, originalBudget]);
+    function spend(outcome: Record<string, unknown> | undefined) {
+      if (requests === undefined) return true;
+      const remaining = remainingLanRequests(requests, attempt.view.model, outcome);
+      if (remaining === null) return false;
+      requests = remaining;
+      return true;
+    }
+    const canResume = (result: SegmentResult) => {
+      const terminal = result.outcome?.status;
+      return result.outcome?.drained === true &&
+        (result.hostLeft && terminal === "interrupted" || terminal === "client_exit" || terminal === "heartbeat_lost") &&
+        (result.outcome.progress as { won?: boolean } | undefined)?.won !== true;
+    };
+    try {
+      const remembered = (await readJson(settings))?.policy;
+      let policy = config.policy ?? LAN_EXIT_POLICIES.find(value => value === remembered) ?? "ask";
+      if (config.remember && config.policy) await privateJson(settings, { policy });
+      const initialSeconds = seconds();
+      if (signal.aborted || !initialSeconds) return "The shared run ended before the agent could start.";
+      attempt.view.lanNotice = "This LAN world can be continued after a confirmed host save.";
+      let nextCheck = 0;
+      let observedHost: Awaited<ReturnType<typeof host.observe>> = "open";
+      const first = await this.run(attempt, tools, authority, { requests, seconds: initialSeconds, until: originalBudget, watch: async () => {
+        if (performance.now() < nextCheck) return false;
+        nextCheck = performance.now() + 500;
+        observedHost = await host.observe();
+        return observedHost !== "open";
+      } });
+      status = first.status;
+      if (signal.aborted || !first.played || !canResume(first)) return status;
+      observedHost = await host.observe();
+      if (observedHost === "open") return `${status} The LAN host is still running.`;
+      if (!spend(first.outcome)) return "The prior run's model usage could not be confirmed. The shared run ended.";
+      if (requests === 0 || !seconds()) return "The shared run reached its original budget.";
+
+      attempt.view.phase = "handoff";
+      attempt.view.status = "Waiting for Minecraft to finish saving the original world.";
+      const saveWait = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+      while (!saveWait.aborted && !selected) {
+        if (await host.observe() === "saved") selected = await host.acquire(saveWait).catch(() => undefined);
+        if (!selected) await delay(250, undefined, { signal: saveWait }).catch(() => {});
+      }
+      if (!selected) return signal.aborted ? "The shared run ended while waiting for the host save." :
+        "The host's final save or exclusive world access could not be confirmed.";
+      const decision = await this.hostChoice(attempt, policy, settings, signal);
+      policy = decision.policy;
+      if (!decision.proceed || !seconds()) return "The agent stopped after the host saved the world.";
+
+      const profile = attempt.view.run && await readJson(path.join(this.runs, attempt.view.run, "lan-profile.json"));
+      if (!profile || typeof profile.id !== "string" || canonicalPlayerId(profile.id) !== profile.id ||
+          typeof profile.name !== "string" || !/^[A-Za-z0-9_]{1,16}$/.test(profile.name))
+        return "Could not confirm the LAN agent's official profile for continuation.";
+      attempt.view.phase = "handoff";
+      attempt.view.status = "Starting a shared server from the host's final save.";
+      await this.requireServerConsent();
+      await prepareAgentServerArtifact(this.root, signal);
+      managed = await startManagedLan(this.root, selected, { id: profile.id, name: profile.name }, tools.java, signal);
+      const shared = managed;
+      const managedSignal = AbortSignal.any([signal, shared.shutdown]);
+      let hostDeparture = shared.hostDeparture;
+      attempt.view.worldPort = shared.port;
+      delete attempt.view.lanNotice;
+
+      while (!managedSignal.aborted && seconds() && requests !== 0) {
+        if (hostDeparture.aborted) {
+          const next = await this.hostChoice(attempt, policy, settings, managedSignal);
+          policy = next.policy;
+          if (!next.proceed) { status = "The agent stopped after the host left."; break; }
+          hostDeparture = shared.hostDeparture;
+        }
+        const available = seconds();
+        if (managedSignal.aborted || !available) { status = "The shared run ended before reconnecting."; break; }
+        attempt.view.run = null;
+        attempt.view.won = null;
+        attempt.view.phase = "starting";
+        attempt.view.status = "Reconnecting the agent to the shared world.";
+        const segment = await this.run(attempt, tools, authority, {
+          port: shared.port, profile: profile.id, seconds: available, requests, until: originalBudget,
+          shutdown: shared.shutdown, hostDeparture,
+        });
+        status = segment.status;
+        if (managedSignal.aborted || !hostDeparture.aborted || !canResume(segment)) break;
+        if (!spend(segment.outcome)) { status = "The prior run's model usage could not be confirmed."; break; }
+        if (requests === 0 || !seconds()) { status = "The shared run reached its original budget."; break; }
+      }
+
+      const hosting = AbortSignal.any([attempt.worldStop.signal, shared.shutdown]);
+      while (!hosting.aborted) {
+        const present = await shared.hostPresent();
+        if (present === false || hosting.aborted) break;
+        attempt.view.phase = "hosting";
+        attempt.view.status = "The agent stopped. The shared world remains open.";
+        await delay(500, undefined, { signal: hosting }).catch(() => {});
+      }
+    } catch (error) {
+      status = error instanceof AgentLaunchFault ? error.message : signal.aborted ? "The shared run stopped." :
+        "Could not continue in the host's saved world. The original save and any working copy are retained.";
+    } finally {
+      try {
+        if (managed) {
+          if (managed.shutdown.aborted && managed.shutdown.reason instanceof Error) status = managed.shutdown.reason.message;
+          attempt.view.phase = "stopping";
+          attempt.view.status = "Saving and closing the shared world.";
+          const saved = await managed.close().catch(() => false);
+          status += saved ? " Changes saved to the original world." : " Could not confirm the shared save. The working copy is retained.";
+          delete attempt.view.worldPort;
+        }
+      } finally {
+        try { await selected?.close(); }
+        finally { await host.close(); }
+      }
+    }
+    return status;
+  }
+
+  private async run(attempt: Attempt, tools: LaunchTools, authority: string, segment: Segment = {}): Promise<SegmentResult> {
     const command = [process.execPath, path.join(this.root, "src/agent/run.ts")];
     if (attempt.strategy === "model") command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
-    command.push(attempt.goal, String(LIMIT_SECONDS[attempt.goal]));
+    if (segment.requests !== undefined) command.push("--macro-requests", String(segment.requests));
+    command.push(attempt.goal, String(segment.seconds ?? LIMIT_SECONDS[attempt.goal]));
+    if (attempt.worldPath) command.push("--world", attempt.worldPath);
+    const port = segment.port ?? attempt.lanPort;
+    if (port) command.push("--lan-port", String(port));
     const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir };
+    if (segment.profile) env.GAMEHARNESS_LAN_PROFILE_ID = segment.profile;
     for (const key of ["HOME", "LANG", "JAVA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
       "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy"])
       if (process.env[key] !== undefined) env[key] = process.env[key];
@@ -349,7 +588,11 @@ export class SurvivalAgent {
     child.on("error", () => { startupStatus ??= "Could not launch the local Xvfb display."; });
     child.once("close", (code) => { exit = { code }; });
     let stopPublished = false;
+    let played = false;
+    let hostLeft = false;
     let xvfb: ReturnType<typeof readProcess>;
+    const wake = AbortSignal.any([attempt.stop.signal, segment.until, segment.shutdown, segment.hostDeparture]
+      .filter((signal): signal is AbortSignal => signal !== undefined));
     while (!exit) {
       if (!attempt.display && wrapper !== undefined && child.exitCode === null && child.signalCode === null) {
         for (const pid of children(wrapper)) {
@@ -363,7 +606,17 @@ export class SurvivalAgent {
           }
         }
       }
-      if (attempt.stop.signal.aborted && !stopPublished && attempt.display?.live()) {
+      if (attempt.view.run) {
+        agentVitals(attempt.view, await readJson(path.join(this.runs, attempt.view.run, "progress.json")));
+        played ||= attempt.view.phase === "playing";
+      }
+      if (!hostLeft && !attempt.stop.signal.aborted && !segment.until?.aborted && !segment.shutdown?.aborted &&
+          (segment.hostDeparture?.aborted || played && segment.watch && await segment.watch().catch(() => false))) {
+        hostLeft = true;
+        attempt.view.phase = "handoff";
+        attempt.view.status = "Disconnecting the agent while checking the shared world.";
+      }
+      if ((wake.aborted || hostLeft) && !stopPublished && attempt.display?.live()) {
         // The private display binds the manager to its own run, even if the
         // run directory has not appeared in the wrapper's output.
         const run = await requestOperatorStop(path.dirname(this.runs), attempt.display).catch(() => null);
@@ -372,8 +625,7 @@ export class SurvivalAgent {
           stopPublished = true;
         }
       }
-      if (attempt.view.run) agentVitals(attempt.view, await readJson(path.join(this.runs, attempt.view.run, "progress.json")));
-      await delay(200);
+      await delay(200, undefined, { signal: wake.aborted ? undefined : wake }).catch(() => {});
     }
     attempt.display = null;
     await attempt.video.close();
@@ -396,11 +648,15 @@ export class SurvivalAgent {
         attempt.view.strategyOutcome = strategyOutcome;
         attempt.view.won = won;
         if (outcome.finalStage === "macro_startup" && strategyOutcome === "provider_unavailable")
-          return `Could not start model strategy. Check the connected account and selected model ${attempt.view.model}.`;
-        return outcome.status === "won" && !attempt.view.won ? "The agent’s goal could not be verified." : outcomeStatus(outcome);
+          return { status: `Could not start model strategy. Check the connected account and selected model ${attempt.view.model}.`, outcome, played, hostLeft };
+        const saved = outcome.existingWorld as { published?: unknown; error?: unknown } | undefined;
+        if (saved?.error) return { status: "Could not confirm saving changes to the selected world. The run copy is retained.", outcome, played, hostLeft };
+        const status = segment.until?.aborted && outcome.status === "interrupted" ? "The shared run reached its original time limit." :
+          outcome.status === "won" && !won ? "The agent’s goal could not be verified." : outcomeStatus(outcome);
+        return { status: saved?.published ? `${status} Changes saved to the selected world.` : status, outcome, played, hostLeft };
       }
     }
-    return startupStatus ?? "Minecraft did not report a closed agent outcome. Check Xvfb and the local Minecraft installation.";
+    return { status: startupStatus ?? "Minecraft did not report a closed agent outcome. Check Xvfb and the local Minecraft installation.", played, hostLeft };
   }
 
   private async verifyDisplay(proc: NonNullable<ReturnType<typeof readProcess>>, args: string[],

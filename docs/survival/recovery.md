@@ -57,18 +57,21 @@ including nested `TMPDIR` Xauthority files). Before copying,
 [`src/agent/orphan-source.ts`](../../src/agent/orphan-source.ts) proves that
 the exact original scope has stopped, checks read-only client asset links and
 indices, and acquires the vanilla world lock. Merely checking that a process
-name is absent is insufficient. An unrelated `--parallel-world` slot can keep
-running untouched.
+name is absent is insufficient. Scope attribution allows up to 120 seconds of
+pre-flight startup warmup; it still requires proof of the original scope's
+startup and exit. An unrelated `--parallel-world` slot can keep running untouched.
 
 Lost unsaved progress stays lost; no in-memory state, pending plan, or prior
 claim carries over. Crash and orphan recovery cannot combine with
 `--parallel-world`.
 
-## Verified orphan reservation release
+## Release a stranded reservation
 
-If an orphaned run is **not** going to be recovered (or after its scope has
-stopped and left a lingering storage reservation), release the reservation
-explicitly rather than editing SQLite by hand:
+If an interrupted run is **not** going to be recovered, release its lingering
+storage reservation explicitly rather than editing SQLite by hand. Choose the
+proof that matches the interruption.
+
+For a **same-boot orphan**, supply the original stopped user scope:
 
 ```sh
 bun run release-orphan "$RUN_BASENAME" --scope "$SURVIVAL_AGENT_ORPHAN_SCOPE"
@@ -77,7 +80,25 @@ bun run release-orphan "$RUN_BASENAME" --scope "$SURVIVAL_AGENT_ORPHAN_SCOPE"
 [`src/agent/release-orphan.ts`](../../src/agent/release-orphan.ts) verifies the
 stopped scope through the same ownership proof as orphan recovery, then calls
 `releaseOrphanReservation` in [`src/agent/storage.ts`](../../src/agent/storage.ts)
-so artifact accounting and slot locks clear without corrupting active runs.
+to clear the attributed reservation.
+
+For a **previous-boot crash**, omit the scope and unset any inherited scope
+setting:
+
+```sh
+env -u SURVIVAL_AGENT_ORPHAN_SCOPE bun run release-orphan "$RUN_BASENAME"
+```
+
+This route requires the unique latest ordinary run, its private active marker
+and declaration unchanged since before this kernel boot, no completed outcome,
+and an unchanged storage ledger attributable to that reservation. An active
+Survival owner, a diagnostic reservation, or newer ledger activity blocks
+release.
+
+Previous-boot release does not require playable region files: it can clear
+accounting even when the autosave cannot be recovered. Neither release route
+recovers progress, verifies a goal, deletes the retained run, or makes an
+incomplete save eligible for `--continue-from`.
 
 ## Incident replay (diagnostic)
 

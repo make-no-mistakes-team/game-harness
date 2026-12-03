@@ -62,6 +62,12 @@ guaranteed safe floor. When a cut exposes air, water, lava, gravel, or a drop,
 real physics and fresh observations immediately override the assumption and
 trigger descent, retreat, or suffocation recovery.
 
+Live route safety checks can record the planned destination's feet, head, and
+floor cells, or a blocked cut and the cell above it, when they disprove a
+route's assumptions. These local safety observations correct the next plan;
+they do not authorize a wider hidden-terrain search. Cobwebs are not passable,
+and fences, walls, and fence gates are not ordinary supporting treads.
+
 World or life transitions clear prior spatial memory and hypotheses. Repeated
 glances at the same unchanged block do not manufacture fresh authority.
 

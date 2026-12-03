@@ -1,13 +1,28 @@
 # Ordinary Survival evidence and unresolved feedback
 
-As of **25 November 2026**, inspected campaigns establish early tools, iron
-tools, and partial mining — **not diamonds or Nether entry**. No retained run
-establishes both in one fresh Normal Survival campaign. Subsequent v2 engine
-changes (modular Java rewrite, shore-cast portal casting, safe high-drop
-descent, hardened combat/shelter, cave exploration, and inventory triage) have
-unit and prepared-diagnostic coverage, not yet fresh-world combined campaign
-proof. Exact model identities and request accounting live in each private run
-declaration.
+Retained declarations, outcomes, and clean server-drain receipts establish a
+fresh-world diamond pickaxe on **26 November 2026** and shore-cast Nether entry
+on **1 December 2026**, in separate Normal Survival worlds. No retained run
+establishes both in one fresh campaign. These goal receipts do not establish
+1× motion approval or reliable performance across worlds. Exact model
+identities and complete attempt accounting stay in private evidence.
+
+## Verified goals and later failures
+
+These attempts used local execution with asynchronous model advice. Durations
+include startup and shutdown; allocations are wall seconds / model requests.
+
+| Attempt | Allocation and consumption | Verified outcome and limit |
+| --- | --- | --- |
+| Fresh diamond-pickaxe campaign, 26 November | 2,100 s / 60 requests; **1,709.978 s**, 21 requests and 21 applied plans | Three diamond ore mined; one diamond pickaxe crafted and carried. One death and respawn; goal reached on the second life. Fresh-world proof, not deathless proof. |
+| Separate fresh Nether campaign, 1 December | 2,100 s / 40 requests; **726.953 s**, 9 requests and 6 applied plans, 3 provider errors | Bucket casting, new ignition, and first Nether entry corroborated by vanilla verification. No deaths. Does not establish diamonds in that world. |
+| Ore-assisted diamond diagnostic, 26 November | 1,800 s / 60 requests; **923.545 s**, 11 requests and 8 applied plans, 3 provider errors | Diamond pickaxe verified with loaded ore-coordinate assistance; no ordinary campaign credit. |
+| Fresh Nether attempt, 2 December | 3,600 s / 60 requests; **3,605.610 s**, 22 requests and 20 applied plans, 2 provider errors | Wall limit with one death/respawn, no frame blocks or ignition, and player still in the Overworld. Goal unverified. |
+
+Both ordinary wins closed with all dimensions saved and no shutdown escalation.
+The later wall-limited attempt shows that a successful portal run did not
+eliminate progression failures. No footage was newly approved from these
+receipts; the earlier visual feedback below remains in force.
 
 ## Recovery checkpoint, 24 November 2026
 
@@ -80,7 +95,7 @@ pick run had **7.54 s** opening and **9.01/8.16 s** gaps; portal-motion review
 rejected identical gesture tempo, endpoint snaps, re-zeroing, random shake, and
 fabricated overshoot.
 
-The sole approved clip was narrow: **one unblinded 34-second, 1× wood/pick
+The documented approved clip was narrow: **one unblinded 34-second, 1× wood/pick
 continuation** with a **2.44 s** longest no-useful-work gap. It did not
 establish cave, combat, or fresh-world generalization.
 

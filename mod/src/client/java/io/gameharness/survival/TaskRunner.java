@@ -3119,18 +3119,22 @@ final class TaskRunner {
             BlockPos dryShore = findNearestDryShore(player, world);
             if (exploreStuckTicks >= 32) {
                 if (dryShore != null) blacklistedTargets.add(dryShore);
-                // Steep stone/dirt wall blocking water exit: carve a step if diggable, or turn along open water!
-                BlockPos aheadWall = BlockPos.ofFloored(
+                // Steep stone/dirt wall blocking water exit: carve a 2-high walkable step (headroom + feet) if diggable!
+                BlockPos aheadFeet = BlockPos.ofFloored(
                     player.getX() + Math.cos(exploreHeadingRad) * 1.15,
                     player.getY() + 1.0,
                     player.getZ() + Math.sin(exploreHeadingRad) * 1.15);
-                BlockState wallSt = world.getBlockState(aheadWall);
-                if (!wallSt.isAir() && wallSt.getFluidState().isEmpty() && !Perception.isUnbreakable(wallSt)
-                        && !Perception.isHazardBlock(wallSt) && bestPickaxeTier(player) >= 1) {
-                    motor.mineBlock(aheadWall, true, true);
+                BlockPos aheadHead = aheadFeet.up();
+                BlockPos carvePos = !Perception.isPassable(world.getBlockState(aheadHead)) ? aheadHead
+                    : (!Perception.isPassable(world.getBlockState(aheadFeet)) ? aheadFeet : null);
+                BlockState wallSt = carvePos == null ? null : world.getBlockState(carvePos);
+                if (carvePos != null && !wallSt.isAir() && wallSt.getFluidState().isEmpty()
+                        && !Perception.isUnbreakable(wallSt) && !Perception.isHazardBlock(wallSt)
+                        && bestPickaxeTier(player) >= 1) {
+                    motor.mineBlock(carvePos, true, true);
                     // Only hold jump if submerged; in shallow water staying planted avoids the 5x floating mining penalty!
                     boolean needSwimUp = player.isSubmergedInWater() || player.getAir() < 260;
-                    motor.moveToward(Vec3d.ofBottomCenter(aheadWall), false, needSwimUp, false, false);
+                    motor.moveToward(Vec3d.ofBottomCenter(aheadFeet), false, needSwimUp, false, false);
                     statusText = "carving exit out of water";
                     int carveLimit = motor.breakingProgress() > 0.01f ? 220 : 95;
                     if (exploreStuckTicks > carveLimit) {

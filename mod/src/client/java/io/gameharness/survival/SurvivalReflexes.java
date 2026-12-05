@@ -200,7 +200,7 @@ final class SurvivalReflexes {
         BlockState feetSt = world.getBlockState(feetPos);
         boolean insideWall = player.isInsideWall();
         boolean feetEmbedded = isFeetEmbeddedInSolid(
-            feetSt.isAir() || !feetSt.getFluidState().isEmpty(),
+            feetSt.isAir() || !feetSt.getFluidState().isEmpty() || !feetSt.isFullCube(world, feetPos),
             Perception.isUnbreakable(feetSt) || Perception.isHazardBlock(feetSt),
             feetSt.getCollisionShape(world, feetPos).getMax(Direction.Axis.Y),
             player.getY(),

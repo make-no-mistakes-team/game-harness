@@ -660,8 +660,16 @@ final class TaskRunner {
             if (motor.findAimPoint(activeTargetBlock) == null) {
                 BlockPos occluder = findSafeOccludingBlock(player, world, activeTargetBlock);
                 if (occluder != null) {
-                    motor.mineBlock(occluder, true, false);
+                    boolean cleared = motor.mineBlock(occluder, true, false);
                     statusText = "clearing leaves to reach trunk";
+                    if (cleared || motor.breakingProgress() > 0.01f) {
+                        noMineProgressTicks = 0;
+                    } else if (++noMineProgressTicks > 45) {
+                        blacklistedTargets.add(activeTargetBlock);
+                        activeTargetBlock = null;
+                        noMineProgressTicks = 0;
+                        route.clear();
+                    }
                     return;
                 }
             }
@@ -3858,6 +3866,7 @@ final class TaskRunner {
         BlockPos hp = hit.getBlockPos();
         if (hp.equals(target) || (!allowBelowTarget && hp.equals(target.down()))) return null;
         if (eye.squaredDistanceTo(Vec3d.ofCenter(hp)) > Motor.REACH_SQ) return null;
+        if (motor.findAimPoint(hp) == null) return null;
         BlockState st = world.getBlockState(hp);
         if (st.isAir() || !st.getFluidState().isEmpty()) return null;
         if (Perception.isUnbreakable(st) || Perception.isHazardBlock(st)) return null;

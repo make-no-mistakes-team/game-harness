@@ -183,7 +183,7 @@ final class TaskRunnerTest {
         assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(false, false, 0.875, 42.875, 42));
         assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(false, false, 0.9375, 42.9375, 42));
         assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(false, false, 0.5, 42.5, 42));
-        // Air/fluid or unbreakable/hazard blocks are excluded
+        // Air/fluid, non-full-cube blocks (e.g. bamboo/fence/pane with maxY=1.0), or unbreakable/hazard blocks are excluded
         assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(true, false, 1.0, 43.0, 43));
         assertFalse(SurvivalReflexes.isFeetEmbeddedInSolid(false, true, 1.0, 43.0, 43));
     }

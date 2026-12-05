@@ -117,6 +117,8 @@ final class TaskRunner {
     private BlockPos branchWaypoint;
     private int branchLegSegments;
     private int descentLateralTicks;
+    private int surfaceClimbDetourTicks;
+    private BlockPos surfaceClimbDetourTarget;
     private int dryInlandSeekTicks;
     private int exitCaveTicks;
     private double exploreHeadingRad = 0.7;
@@ -483,6 +485,8 @@ final class TaskRunner {
             climbTicksSpent = 0;
             climbBestY = player.getBlockY();
             climbLastProgressTick = currentTick;
+            surfaceClimbDetourTicks = 0;
+            surfaceClimbDetourTarget = null;
             route.clear();
         }
 
@@ -3049,8 +3053,28 @@ final class TaskRunner {
 
     private void climbToSurface(ClientPlayerEntity player, ClientWorld world, int currentTick, String label) {
         statusText = label;
-        int surfaceTargetY = Math.max(66, player.getBlockY() + 6);
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+        Pathfinder.Options climbOpts = hasAnyPickaxe(player) ? opts : opts.withBareHandedEscape();
+        BlockPos feet = player.getBlockPos();
+
+        // If an overhead waterfall/aquifer blocked vertical climbing, route laterally away first before resuming climb!
+        if (surfaceClimbDetourTicks > 0 && surfaceClimbDetourTarget != null) {
+            surfaceClimbDetourTicks--;
+            RouteExecutor.Status dst = navigateToward(player, Pathfinder.Goal.near(surfaceClimbDetourTarget, 2.2), climbOpts, currentTick);
+            statusText = "detouring around overhead hazard";
+            if (dst == RouteExecutor.Status.COMPLETE || dst == RouteExecutor.Status.STUCK
+                    || feet.getSquaredDistance(surfaceClimbDetourTarget) <= 2.5 * 2.5) {
+                if (dst == RouteExecutor.Status.STUCK) {
+                    branchDirIndex = (branchDirIndex + 1) & 3;
+                }
+                surfaceClimbDetourTicks = 0;
+                surfaceClimbDetourTarget = null;
+                route.clear();
+            }
+            return;
+        }
+
+        int surfaceTargetY = Math.max(66, feet.getY() + 6);
         RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.climbToY(surfaceTargetY), opts, currentTick);
         if (st == RouteExecutor.Status.STUCK && !hasAnyPickaxe(player)) {
             route.clear();
@@ -3058,11 +3082,31 @@ final class TaskRunner {
             st = navigateToward(player, Pathfinder.Goal.climbToY(surfaceTargetY), opts.withBareHandedEscape(), currentTick);
         }
         if (st == RouteExecutor.Status.STUCK) {
-            // Try a slightly nearer upward step if a rock lip blocked the full surface climb
+            // Try a nearer upward step, and if still blocked (e.g., overhead waterfall/aquifer), detour 12m laterally!
             route.clear();
             replanCooldown = 0;
-            navigateToward(player, Pathfinder.Goal.climbToY(player.getBlockY() + 4),
-                hasAnyPickaxe(player) ? opts : opts.withBareHandedEscape(), currentTick);
+            RouteExecutor.Status shortSt = navigateToward(player, Pathfinder.Goal.climbToY(feet.getY() + 4), climbOpts, currentTick);
+            if (shortSt == RouteExecutor.Status.STUCK) {
+                int[][] dirs = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+                branchDirIndex = (branchDirIndex + 1) & 3;
+                int[] d = dirs[branchDirIndex];
+                surfaceClimbDetourTarget = new BlockPos(feet.getX() + d[0] * 12, feet.getY(), feet.getZ() + d[1] * 12);
+                surfaceClimbDetourTicks = 120;
+                route.clear();
+                replanCooldown = 0;
+                statusText = "detouring around overhead hazard";
+            }
+        } else if (currentTick - climbLastProgressTick >= 140) {
+            // No upward Y gain for 7s (e.g., repeatedly circling under an aquifer ceiling): detour laterally!
+            int[][] dirs = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+            branchDirIndex = (branchDirIndex + 1) & 3;
+            int[] d = dirs[branchDirIndex];
+            surfaceClimbDetourTarget = new BlockPos(feet.getX() + d[0] * 12, feet.getY(), feet.getZ() + d[1] * 12);
+            surfaceClimbDetourTicks = 120;
+            climbLastProgressTick = currentTick;
+            route.clear();
+            replanCooldown = 0;
+            statusText = "detouring around overhead hazard";
         }
     }
 

@@ -86,6 +86,7 @@ final class SurvivalReflexes {
     private boolean shelterEverRoofed;
     private Direction unsealDir = Direction.NORTH;
     private BlockPos burrowPillarBase;
+    private int burrowRoofWaitTicks;
 
     SurvivalReflexes(MinecraftClient client, Motor motor, Perception perception, GuiHands gui, SafeDescent descent) {
         this.client = client;
@@ -122,6 +123,7 @@ final class SurvivalReflexes {
         shelterCooldownTicks = 0;
         manualShelterTicks = 0;
         burrowPillarBase = null;
+        burrowRoofWaitTicks = 0;
     }
 
     String activeStatus() { return activeStatus; }
@@ -872,6 +874,7 @@ final class SurvivalReflexes {
         shelterBuildTicks = 0;
         shelterBlockedTicks = 0;
         burrowPillarBase = null;
+        burrowRoofWaitTicks = 0;
         shelterCooldownTicks = Math.max(shelterCooldownTicks, cooldownTicks);
         if (combatStance == CombatPlanner.CombatStance.SHELTER) {
             combatStance = CombatPlanner.CombatStance.AUTO;
@@ -903,6 +906,7 @@ final class SurvivalReflexes {
         shelterSealedTicks = 0;
         shelterUnsealTicks = 0;
         burrowPillarBase = null;
+        burrowRoofWaitTicks = 0;
     }
 
     private boolean tickShelter(ClientPlayerEntity player, ClientWorld world, int currentTick) {
@@ -1250,11 +1254,14 @@ final class SurvivalReflexes {
         boolean recoveringHp = hp < 16.0f && (foodLevel >= 18 || GuiHands.countEdibleFood(player, allowShelterRaw) > 0);
         boolean holdForStrategist = combatStance == CombatPlanner.CombatStance.SHELTER || manualShelterTicks > 0;
         boolean holdMinSafety = shelterSealedTicks < 100;
+        boolean holdSurfaceNight = shouldHoldShelterUntilDawn(
+            world.getTimeOfDay(), feet.getY(), hp, Motor.bestHotbarWeaponScore(player), shelterSealedTicks);
 
-        if ((holdForStrategist || recoveringHp || holdMinSafety) && shelterSealedTicks < 420) {
-            // Gently glance around inside while regenerating HP
+        if (((holdForStrategist || recoveringHp || holdMinSafety) && shelterSealedTicks < 420) || holdSurfaceNight) {
+            // Gently glance around inside while regenerating HP or waiting out night
             motor.lookAtAngles(player.getYaw() + (float) Math.sin(shelterSealedTicks * 0.08) * 1.5f, 4f, Motor.LookMode.SCAN);
-            activeStatus = recoveringHp ? "healing inside sealed shelter" : "holding inside sealed shelter";
+            activeStatus = recoveringHp ? "healing inside sealed shelter"
+                : (holdSurfaceNight ? "waiting for dawn inside sealed shelter" : "holding inside sealed shelter");
             return true;
         }
 
@@ -1263,6 +1270,7 @@ final class SurvivalReflexes {
         shelterState = ShelterState.UNSEALING;
         shelterUnsealTicks = 0;
         burrowPillarBase = null;
+        burrowRoofWaitTicks = 0;
         activeStatus = "unsealing shelter to exit";
         return true;
     }
@@ -1302,6 +1310,19 @@ final class SurvivalReflexes {
 
     static boolean shouldPlaceBurrowPillarBlock(double playerY, BlockPos pillarBase) {
         return pillarBase != null && playerY >= pillarBase.getY() + 1.01;
+    }
+
+    /** Wait briefly after breaking a burrow roof so the falling item drop reaches inventory before pillar-out checks. */
+    static boolean shouldWaitForUnsealedRoofDrop(int hotbarBlockSlot, int roofWaitTicks) {
+        return hotbarBlockSlot < 0 && roofWaitTicks < 16;
+    }
+
+    /** Hold inside a sealed surface shelter during night when unarmed or critically injured instead of stepping into zombies. */
+    static boolean shouldHoldShelterUntilDawn(long timeOfDay, int feetY, float health, double weaponScore, int sealedTicks) {
+        long tod = Math.floorMod(timeOfDay, 24000L);
+        boolean isNight = tod >= 13000L && tod < 22700L;
+        boolean vulnerable = weaponScore <= 1.5 || health < 12.0f;
+        return feetY >= 55 && isNight && vulnerable && sealedTicks < 1800;
     }
 
     /** True only when sheltering actually protects against a present threat or allows healing (food >= 18 or carried food). */
@@ -1364,12 +1385,25 @@ final class SurvivalReflexes {
 
             BlockPos roof = burrowPillarBase.up(2);
             if (!Perception.isPassable(world.getBlockState(roof))) {
+                burrowRoofWaitTicks = 0;
                 motor.mineBlock(roof, true, false);
                 activeStatus = "unsealing burrow roof";
                 return true;
             }
             int blockSlot = motor.findHotbarShelterBlock();
+            if (blockSlot < 0 && Motor.countShelterBlocks(player) > 0) {
+                gui.startHotbarSwap(Motor::isShelterBlock);
+                gui.tick();
+                activeStatus = "grabbing pillar block";
+                return true;
+            }
+            if (shouldWaitForUnsealedRoofDrop(blockSlot, burrowRoofWaitTicks)) {
+                burrowRoofWaitTicks++;
+                activeStatus = "collecting unsealed roof block";
+                return true;
+            }
             if (blockSlot >= 0) {
+                burrowRoofWaitTicks = 0;
                 Vec3d center = Vec3d.ofBottomCenter(burrowPillarBase);
                 if (Math.hypot(player.getX() - center.x, player.getZ() - center.z) > 0.15) {
                     motor.moveToward(center, false, false, true, false);
@@ -1394,12 +1428,11 @@ final class SurvivalReflexes {
                 activeStatus = "pillaring out of burrow";
                 return true;
             }
+            // No shelter block available even after waiting for the roof drop: carve a 2-high side exit instead of
+            // abandoning the player at the bottom of the burrow!
             burrowPillarBase = null;
-            shelterState = ShelterState.NONE;
-            if (combatStance == CombatPlanner.CombatStance.SHELTER) {
-                combatStance = CombatPlanner.CombatStance.AUTO;
-            }
-            return false;
+            shelterAnchor = feet.toImmutable();
+            shelterStartY = feet.getY();
         }
 
         // Surface box/corner: break 2-high exit on unsealDir and walk out!

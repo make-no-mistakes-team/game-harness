@@ -204,4 +204,23 @@ final class CombatPlannerTest {
         assertFalse(SurvivalReflexes.shouldFightInsteadOfBlockedFlee(false, true, 1.4, false));
         assertFalse(SurvivalReflexes.shouldFightInsteadOfBlockedFlee(true, true, 5.2, false));
     }
+
+    @Test
+    void burrowUnsealWaitsForRoofDropAndNightShelterHoldsWhenVulnerable() {
+        assertTrue(SurvivalReflexes.shouldWaitForUnsealedRoofDrop(-1, 0));
+        assertTrue(SurvivalReflexes.shouldWaitForUnsealedRoofDrop(-1, 15));
+        assertFalse(SurvivalReflexes.shouldWaitForUnsealedRoofDrop(-1, 16));
+        assertFalse(SurvivalReflexes.shouldWaitForUnsealedRoofDrop(3, 0));
+
+        // Surface night + unarmed or low HP -> stay safely sealed until dawn (capped at 1800 ticks)
+        assertTrue(SurvivalReflexes.shouldHoldShelterUntilDawn(20934L, 66, 8.5f, 1.0, 420));
+        assertTrue(SurvivalReflexes.shouldHoldShelterUntilDawn(18000L, 64, 20.0f, 1.0, 500));
+        assertTrue(SurvivalReflexes.shouldHoldShelterUntilDawn(18000L, 64, 10.0f, 5.0, 500));
+        // Dawn, daytime, underground, armed+healthy, or past cap -> unseal normally
+        assertFalse(SurvivalReflexes.shouldHoldShelterUntilDawn(22800L, 66, 8.5f, 1.0, 420));
+        assertFalse(SurvivalReflexes.shouldHoldShelterUntilDawn(6000L, 66, 8.5f, 1.0, 420));
+        assertFalse(SurvivalReflexes.shouldHoldShelterUntilDawn(18000L, 20, 8.5f, 1.0, 420));
+        assertFalse(SurvivalReflexes.shouldHoldShelterUntilDawn(18000L, 66, 16.0f, 5.0, 420));
+        assertFalse(SurvivalReflexes.shouldHoldShelterUntilDawn(18000L, 66, 8.5f, 1.0, 1800));
+    }
 }

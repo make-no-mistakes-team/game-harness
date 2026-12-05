@@ -106,6 +106,7 @@ final class PortalCaster {
         boolean isSolid(BlockPos pos);
         boolean isPassableAir(BlockPos pos);
         default boolean isClearableDryBlock(BlockPos pos) { return false; }
+        default boolean isSubsurfaceFloorOrLava(BlockPos pos) { return isSolid(pos) || isStillLava(pos); }
     }
 
     /**
@@ -395,9 +396,13 @@ final class PortalCaster {
     private static int countRequiredBankPrep(CellProbe probe, ShoreSite s, Set<BlockPos> stillLava, int poolY) {
         int clearBlocks = 0;
         int floorFills = 0;
+        int deepLavaPenalty = 0;
+        boolean hasSolidBankAnchor = false;
 
         // 0. Passive water pockets (waterFoot0, waterFoot1) must have solid floors and must NOT leak sideways into lava!
+        //    Shore curb cells directly behind a1/a2 at poolY-1 must also be solid so deep lava under a1/a2 can be plugged cleanly.
         if (!probe.isSolid(s.waterFoot0().down()) || !probe.isSolid(s.waterFoot1().down())) return -1;
+        if (!probe.isSolid(s.a1().offset(s.shore()).down()) || !probe.isSolid(s.a2().offset(s.shore()).down())) return -1;
         if (stillLava.contains(s.waterFoot0().offset(s.backAlong()))
                 || stillLava.contains(s.waterFoot1().offset(s.along()))) {
             return -1;
@@ -405,7 +410,7 @@ final class PortalCaster {
 
         // 1. Passive feet a0 & a3 must be still lava (floor below a0/a3 can be solid OR deeper lava!).
         //    Interior base cells a1 & a2 may be still lava, passable air, OR clearable dry rock (always mined for trench!),
-        //    with solid rock at poolY-1 and poolY-2 so bottom threshold pours #1 & #2 stay dry and never leak downward!
+        //    with solid rock OR deep still lava at poolY-1/poolY-2 (deep y=-55 lava lakes are plugged & sealed via overhead trench water!).
         for (int i = 0; i < 4; i++) {
             BlockPos base = s.foot0().offset(s.along(), i);
             if (i == 0 || i == 3) {
@@ -414,7 +419,11 @@ final class PortalCaster {
                 if (!stillLava.contains(base) && !probe.isPassableAir(base) && !probe.isClearableDryBlock(base)) {
                     return -1;
                 }
-                if (!probe.isSolid(base.down(1)) || !probe.isSolid(base.down(2))) return -1;
+                if (!probe.isSubsurfaceFloorOrLava(base.down(1)) || !probe.isSubsurfaceFloorOrLava(base.down(2))) {
+                    return -1;
+                }
+                if (!probe.isSolid(base.down(1))) deepLavaPenalty += 2;
+                if (!probe.isSolid(base.down(2))) deepLavaPenalty += 1;
             }
             if (!probe.isPassableAir(base.up(1))) {
                 if (probe.isClearableDryBlock(base.up(1))) clearBlocks++;
@@ -429,18 +438,26 @@ final class PortalCaster {
                     return -1;
                 }
             }
-            // Dry solid shore directly behind each base cell (2-deep apron; allow up to 4 floor fills on uneven rims
-            // and stepped cave walls that CLEAR_BANK will level cleanly!)
+            // Dry solid shore directly behind each base cell (2-deep apron; bank2 standing row must be dry ground,
+            // while bank1 rim may fill up to 4 curved lava-edge notches via CLEAR_BANK with a strong preference for dry rims!)
             BlockPos bank1 = base.offset(s.shore());
             BlockPos bank2 = base.offset(s.shore(), 2);
-            for (BlockPos b : new BlockPos[] { bank1, bank2 }) {
-                if (!probe.isSolid(b)) {
-                    if (probe.isPassableAir(b) && probe.isSolid(b.down())) {
-                        floorFills++;
-                    } else {
-                        return -1;
-                    }
-                }
+            if (probe.isSolid(bank2)) {
+                hasSolidBankAnchor = true;
+            } else if (probe.isPassableAir(bank2) && probe.isSolid(bank2.down())) {
+                floorFills++;
+            } else {
+                return -1;
+            }
+            if (probe.isSolid(bank1)) {
+                hasSolidBankAnchor = true;
+            } else if (probe.isPassableAir(bank1) && probe.isSolid(bank1.down())) {
+                floorFills++;
+            } else if (probe.isStillLava(bank1)) {
+                floorFills++;
+                deepLavaPenalty += 5;
+            } else {
+                return -1;
             }
             for (int up = 1; up <= 3; up++) {
                 BlockPos b1 = bank1.up(up);
@@ -456,14 +473,19 @@ final class PortalCaster {
                     }
                 }
             }
-            if (clearBlocks > 36 || floorFills > 4) return -1;
+            if (clearBlocks > 36 || floorFills > 6) return -1;
         }
-        // 2. Solid stone/floor beneath the backstop cells (a1.offset(inward).down(), a2.offset(inward).down())
-        //    so mining the bottom threshold trench cannot leak side lava from underneath!
-        if (!probe.isSolid(s.a1().offset(s.inward()).down()) || !probe.isSolid(s.a2().offset(s.inward()).down())) {
+        if (!hasSolidBankAnchor) return -1;
+        // 2. Backstop floor beneath a1.offset(inward) & a2.offset(inward) may be solid rock OR deep still lava
+        //    (overhead water during MINE_TRENCH solidifies adjacent deep still lava into obsidian in 5 ticks!).
+        BlockPos bs1Down = s.a1().offset(s.inward()).down();
+        BlockPos bs2Down = s.a2().offset(s.inward()).down();
+        if (!probe.isSubsurfaceFloorOrLava(bs1Down) || !probe.isSubsurfaceFloorOrLava(bs2Down)) {
             return -1;
         }
-        return clearBlocks + floorFills * 2;
+        if (!probe.isSolid(bs1Down)) deepLavaPenalty += 2;
+        if (!probe.isSolid(bs2Down)) deepLavaPenalty += 2;
+        return clearBlocks + floorFills * 2 + deepLavaPenalty;
     }
 
     private CellProbe worldProbe(ClientWorld world) {
@@ -499,6 +521,14 @@ final class PortalCaster {
                 // Never mine a block with fluid directly above or directly on its shore-facing sides!
                 if (!world.getBlockState(pos.up()).getFluidState().isEmpty()) return false;
                 return true;
+            }
+
+            @Override
+            public boolean isSubsurfaceFloorOrLava(BlockPos pos) {
+                BlockState st = perception.getObserved(pos);
+                if (st == null) st = world.getBlockState(pos);
+                return Perception.isSolidSupport(st)
+                    || (st.getFluidState().isIn(FluidTags.LAVA) && st.getFluidState().isStill());
             }
         };
     }
@@ -572,9 +602,16 @@ final class PortalCaster {
             case WAIT_FOOT1 -> tickWaitObsidian(player, world, site.a3(), true, Stage.RECLAIM_FOOT1, "forming right passive obsidian foot");
             case RECLAIM_FOOT1 -> tickReclaimWater(player, world, site.waterFoot1(), site.a3().offset(site.shore(), 2).up(), null, null, Stage.PLACE_S1, "reclaiming water after right foot");
 
-            // Stage 2: zero-flood in-basin backstop casting -> dry trench mining -> bottom threshold pours #1 & #2
-            case PLACE_S1 -> tickPlaceCobble(player, world, site.s1(), site.a1().offset(site.shore()).up(), null, null, true, Stage.PLACE_S2, "clearing interior lava #1");
-            case PLACE_S2 -> tickPlaceCobble(player, world, site.s2(), site.a2().offset(site.shore()).up(), null, null, true, Stage.MINE_S1, "clearing interior lava #2");
+            // Stage 2: zero-flood in-basin backstop casting -> water-overhead trench mining -> bottom threshold pours #1 & #2
+            // On deep y=-55 lava lakes, plug deep lava at a1.down()/a2.down() before WATER_BACK1/2 so it never forms premature passive obsidian!
+            case PLACE_S1 -> (!Perception.isSolidSupport(world.getBlockState(site.a1().down()))
+                    && !world.getBlockState(site.a1().down()).isOf(Blocks.OBSIDIAN))
+                ? tickPlaceCobble(player, world, site.a1().down(), site.a1().offset(site.shore()).up(), null, null, true, Stage.PLACE_S1, "plugging deep lava floor #1")
+                : tickPlaceCobble(player, world, site.s1(), site.a1().offset(site.shore()).up(), null, null, true, Stage.PLACE_S2, "clearing interior lava #1");
+            case PLACE_S2 -> (!Perception.isSolidSupport(world.getBlockState(site.a2().down()))
+                    && !world.getBlockState(site.a2().down()).isOf(Blocks.OBSIDIAN))
+                ? tickPlaceCobble(player, world, site.a2().down(), site.a2().offset(site.shore()).up(), null, null, true, Stage.PLACE_S2, "plugging deep lava floor #2")
+                : tickPlaceCobble(player, world, site.s2(), site.a2().offset(site.shore()).up(), null, null, true, Stage.MINE_S1, "clearing interior lava #2");
             case MINE_S1 -> tickMineSingleBlock(player, world, site.s1(), site.a1().offset(site.shore()).up(),
                 isSolidBackstop(world, site.a1().offset(site.inward())) ? Stage.MINE_S2 : Stage.WATER_BACK1, "opening basin #1 for backstop");
             case WATER_BACK1 -> tickPlaceWater(player, world, site.waterBack1(), site.a1().down(), Direction.UP,
@@ -589,7 +626,8 @@ final class PortalCaster {
             case RECLAIM_BACK2 -> tickReclaimWater(player, world, site.waterBack2(), site.a2().offset(site.shore()).up(), null, null, Stage.MINE_TRENCH, "reclaiming backstop #2 water");
             case MINE_TRENCH -> tickMineTrench(player, world);
             case WATER_TRENCH -> tickPlaceWater(player, world, site.waterTrench(), site.a1().offset(site.inward()), site.shore(),
-                site.a1().offset(site.shore()).up(), null, null, Stage.POUR_BOTTOM1, "pouring enclosed trench water");
+                site.a1().offset(site.shore()).up(), null, null,
+                needsTrenchFloorMine(world) ? Stage.MINE_TRENCH : Stage.POUR_BOTTOM1, "pouring enclosed trench water");
             case POUR_BOTTOM1 -> tickPourLavaCell(player, world, site.a1().down(), site.a1().down().offset(site.inward()), site.shore(),
                 site.a2().offset(site.shore()).up(), null, null, true, Stage.POUR_BOTTOM2, "casting bottom threshold #1");
             case POUR_BOTTOM2 -> tickPourLavaCell(player, world, site.a2().down(), site.a2().down().offset(site.inward()), site.shore(),
@@ -756,11 +794,19 @@ final class PortalCaster {
         return Perception.isSolidSupport(st) && st.getFluidState().isEmpty();
     }
 
+    private static boolean hasSolidHorizontalNeighbor(ClientWorld world, BlockPos pos) {
+        for (Direction d : HORIZONTALS) {
+            if (Perception.isSolidSupport(world.getBlockState(pos.offset(d)))) return true;
+        }
+        return false;
+    }
+
     private BlockPos findNextBankFillCell(ClientWorld world) {
         if (site == null) return null;
         for (BlockPos p : site.bankFillCells()) {
             BlockState st = world.getBlockState(p);
-            if (!Perception.isSolidSupport(st) && Perception.isSolidSupport(world.getBlockState(p.down()))) {
+            if (!Perception.isSolidSupport(st)
+                    && (Perception.isSolidSupport(world.getBlockState(p.down())) || hasSolidHorizontalNeighbor(world, p))) {
                 return p;
             }
         }
@@ -1032,11 +1078,44 @@ final class PortalCaster {
 
     // ===================== STAGE 2: TRENCH MINING =====================
 
+    private boolean needsTrenchFloorMine(ClientWorld world) {
+        for (BlockPos p : new BlockPos[] { site.a1().down(), site.a2().down() }) {
+            BlockState st = world.getBlockState(p);
+            if (!st.isAir() && st.getFluidState().isEmpty() && !st.isOf(Blocks.OBSIDIAN)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private RunStatus tickMineTrench(ClientPlayerEntity player, ClientWorld world) {
         statusText = "mining 2-deep threshold trench";
-        BlockPos[] order = { site.a1(), site.a2(), site.a1().down(), site.a2().down() };
+        // 1. Ensure upper basin cells a1 & a2 are open before pouring overhead trench water.
+        for (BlockPos p : new BlockPos[] { site.a1(), site.a2() }) {
+            BlockState st = world.getBlockState(p);
+            if (!st.isAir() && st.getFluidState().isEmpty() && !st.isOf(Blocks.OBSIDIAN)) {
+                BlockPos dryStand = p.equals(site.a1())
+                    ? site.a1().offset(site.shore()).up()
+                    : site.a2().offset(site.shore()).up();
+                Vec3d aim = motor.findAimPoint(p);
+                if (aim == null || player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(p)) > Motor.REACH_SQ) {
+                    moveToDryGroundSpot(player, world, dryStand, false, true);
+                    motor.requestSneak();
+                } else {
+                    motor.requestSneak();
+                    motor.mineBlock(p, true, false);
+                }
+                return RunStatus.RUNNING;
+            }
+        }
+        // 2. Place water overhead in a1 BEFORE digging a1.down()/a2.down() so water drops in 5 ticks (6x faster than lava)
+        //    and instantly seals any deep y=-56/-57 lava below or behind the trench into solid obsidian walls!
+        if (!isStillWater(world, site.waterTrench())) {
+            setStage(Stage.WATER_TRENCH);
+            return RunStatus.RUNNING;
+        }
         BlockPos nextMine = null;
-        for (BlockPos p : order) {
+        for (BlockPos p : new BlockPos[] { site.a1().down(), site.a2().down() }) {
             BlockState st = world.getBlockState(p);
             if (!st.isAir() && st.getFluidState().isEmpty() && !st.isOf(Blocks.OBSIDIAN)) {
                 nextMine = p;
@@ -1044,12 +1123,19 @@ final class PortalCaster {
             }
         }
         if (nextMine == null) {
-            setStage(Stage.WATER_TRENCH);
+            boolean sealed = isSolidBackstop(world, site.a1().down().offset(site.inward()))
+                && isSolidBackstop(world, site.a2().down().offset(site.inward()));
+            if (sealed || stageTicks >= 25) {
+                setStage(Stage.POUR_BOTTOM1);
+            } else {
+                statusText = "sealing deep lava trench walls";
+                motor.requestSneak();
+            }
             return RunStatus.RUNNING;
         }
 
         // Stand safely sneaking at the dry stone lip directly opposite nextMine so we look cleanly down into the trench!
-        BlockPos dryStand = (nextMine.equals(site.a1()) || nextMine.equals(site.a1().down()))
+        BlockPos dryStand = nextMine.equals(site.a1().down())
             ? site.a1().offset(site.shore()).up()
             : site.a2().offset(site.shore()).up();
         Vec3d aim = motor.findAimPoint(nextMine);
@@ -1364,11 +1450,15 @@ final class PortalCaster {
 
     private boolean moveToDryGroundSpot(ClientPlayerEntity player, ClientWorld world, BlockPos standFeet,
                                         boolean shoreBias, boolean rimPeek) {
+        boolean deepEdgePeek = rimPeek && (stage == Stage.PLACE_S1 || stage == Stage.PLACE_S2)
+            && (!Perception.isSolidSupport(world.getBlockState(site.a1().down()))
+                || !Perception.isSolidSupport(world.getBlockState(site.a2().down())));
+        double peekOffset = deepEdgePeek ? 0.56 : 0.24;
         Vec3d target = rimPeek
             ? new Vec3d(
-                standFeet.getX() + 0.5 + site.inward().getOffsetX() * 0.24,
+                standFeet.getX() + 0.5 + site.inward().getOffsetX() * peekOffset,
                 standFeet.getY(),
-                standFeet.getZ() + 0.5 + site.inward().getOffsetZ() * 0.24)
+                standFeet.getZ() + 0.5 + site.inward().getOffsetZ() * peekOffset)
             : (shoreBias ? shoreBiasedPoint(standFeet) : Vec3d.ofBottomCenter(standFeet));
         double horiz = Math.hypot(player.getX() - target.x, player.getZ() - target.z);
         if (player.getBlockY() == standFeet.getY() && horiz < 0.32) {

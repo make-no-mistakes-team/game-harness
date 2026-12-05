@@ -174,4 +174,59 @@ final class PortalCasterTest {
         assertEquals(-54, site.foot0().getY());
         assertEquals(Direction.SOUTH, site.inward());
     }
+
+    @Test
+    void acceptsDeepAquiferLavaLakeWithMultiBlockLavaUnderTrenchAndCurvedLavaRimNotches() {
+        // Exact Run #83 regression: Minecraft 1.21.4 y=-55 lava aquifer where y=-55, -56, -57 are ALL still lava
+        // under a0..a3 and under the backstop cells, and 2 curved lava notches intrude into bank1!
+        Set<BlockPos> surfaceLava = new HashSet<>();
+        Set<BlockPos> allLava = new HashSet<>();
+        for (int x = 0; x <= 4; x++) {
+            for (int z = 0; z <= 3; z++) {
+                surfaceLava.add(new BlockPos(x, -55, z));
+                for (int y = -55; y >= -57; y--) {
+                    allLava.add(new BlockPos(x, y, z));
+                }
+            }
+        }
+        // Two curved shallow lava notches into bank1 (z=-1) at x=1 and x=2, over solid deepslate at y=-56.
+        // Put lava on the other three sides (x=-1, x=5, z=4) so ONLY the north shore (inward=SOUTH) is a valid dry rim!
+        surfaceLava.add(new BlockPos(1, -55, -1));
+        surfaceLava.add(new BlockPos(2, -55, -1));
+        allLava.add(new BlockPos(1, -55, -1));
+        allLava.add(new BlockPos(2, -55, -1));
+        for (int z = 0; z <= 4; z++) {
+            for (int y = -55; y >= -57; y--) {
+                allLava.add(new BlockPos(-1, y, z));
+                allLava.add(new BlockPos(5, y, z));
+            }
+        }
+        for (int x = 0; x <= 4; x++) {
+            for (int y = -55; y >= -57; y--) {
+                allLava.add(new BlockPos(x, y, 4));
+            }
+        }
+
+        PortalCaster.CellProbe probe = new PortalCaster.CellProbe() {
+            @Override public boolean isStillLava(BlockPos pos) { return surfaceLava.contains(pos); }
+            @Override public boolean isSolid(BlockPos pos) {
+                if (allLava.contains(pos)) return false;
+                return pos.getY() <= -55;
+            }
+            @Override public boolean isPassableAir(BlockPos pos) {
+                return !allLava.contains(pos) && !isSolid(pos);
+            }
+            @Override public boolean isClearableDryBlock(BlockPos pos) {
+                return isSolid(pos) && pos.getY() >= -54;
+            }
+            @Override public boolean isSubsurfaceFloorOrLava(BlockPos pos) {
+                return isSolid(pos) || allLava.contains(pos);
+            }
+        };
+
+        PortalCaster.ShoreSite site = PortalCaster.findBestShoreSite(probe, surfaceLava, new BlockPos(1, -54, -2));
+        assertNotNull(site, "Deep y=-55 aquifer lava lake with lava below a1/a2/backstop and curved rim notches should match");
+        assertEquals(-55, site.foot0().getY());
+        assertEquals(Direction.SOUTH, site.inward());
+    }
 }

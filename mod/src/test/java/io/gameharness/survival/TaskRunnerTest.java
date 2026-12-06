@@ -126,14 +126,15 @@ final class TaskRunnerTest {
         assertTrue(passiveTracked.x > 0.0 && passiveTracked.x < 1.5);
         assertTrue(hostileTracked.x > passiveTracked.x && hostileTracked.x < 2.5);
 
-        // Crosshair already on target within deadzone does not continuously micro-lock every tick
-        assertFalse(Motor.shouldUpdateEntityAim(5.0, true, false, 0));
-        assertFalse(Motor.shouldUpdateEntityAim(3.5, true, true, 0));
-        // Small drift while reaction cooldown is active waits instead of 20Hz aimbot lock
-        assertFalse(Motor.shouldUpdateEntityAim(10.0, false, false, 2));
-        // Large sudden juke still re-acquires promptly
-        assertTrue(Motor.shouldUpdateEntityAim(30.0, false, false, 2));
-        assertTrue(Motor.shouldUpdateEntityAim(25.0, false, true, 1));
+        // Crosshair already on target within wide human deadzone does not continuously micro-lock
+        assertFalse(Motor.shouldUpdateEntityAim(12.0, true, false, 0));
+        assertFalse(Motor.shouldUpdateEntityAim(10.0, true, true, 0));
+        // Small/medium drift while reaction cooldown is active waits instead of 20Hz aimbot lock
+        assertFalse(Motor.shouldUpdateEntityAim(20.0, false, false, 2));
+        assertFalse(Motor.shouldUpdateEntityAim(25.0, false, true, 2));
+        // Large sudden flank turn (> 36 deg) still triggers a corrective flick
+        assertTrue(Motor.shouldUpdateEntityAim(45.0, false, false, 2));
+        assertTrue(Motor.shouldUpdateEntityAim(40.0, false, true, 1));
     }
 
     @Test

@@ -51,6 +51,7 @@ final class CombatPlanner {
         SHIELD_HOLD,
         CREEPER_KITE,
         CREEPER_BLOCK,
+        RETREAT_EAT,
         FLEE,
         EMERGENCY_SHELTER,
         CAUTIOUS_PEEK
@@ -124,17 +125,24 @@ final class CombatPlanner {
         double d = Math.max(0.5, t.dist());
         double base;
         if (t.kind() == ThreatKind.CREEPER && (t.creeperSwelling() || t.creeperFuse() > 0.05f || d < 5.0)) {
-            base = 140.0 + t.creeperFuse() * 110.0 + (t.creeperSwelling() ? 25.0 : 0.0) - d * 6.0;
+            base = 150.0 + t.creeperFuse() * 110.0 + (t.creeperSwelling() ? 25.0 : 0.0) - d * 6.0;
         } else if (t.kind() == ThreatKind.BABY_ZOMBIE && d < 9.5) {
-            base = 108.0 - d * 6.5;
+            base = 118.0 - d * 6.5;
         } else if (t.kind().isRanged()) {
-            base = 78.0 - d * 2.2 + (t.rangedDrawing() ? 20.0 : 0.0) + (d < 4.5 ? 14.0 : 0.0);
+            base = 78.0 - d * 2.2 + (t.rangedDrawing() ? 16.0 : 0.0) + (d < 4.5 ? 18.0 : 0.0);
         } else if (t.kind() == ThreatKind.SPIDER) {
-            base = 82.0 - d * 5.0;
+            base = 84.0 - d * 5.0;
         } else if (t.kind() == ThreatKind.CREEPER) {
             base = 76.0 - d * 4.0;
         } else {
-            base = 80.0 - d * 5.2;
+            base = 82.0 - d * 5.2;
+        }
+        // Any unoccluded melee attacker right on us ALWAYS outscores a distant archer so we never
+        // turn our shield toward a 10m skeleton while a zombie bites our flank!
+        if (!t.occluded() && !t.kind().isRanged()) {
+            if (d <= 2.9) base += 45.0;
+            else if (d <= 4.3) base += 28.0;
+            else if (d <= 5.6) base += 12.0;
         }
         if (t.occluded()) {
             base -= 22.0 + Math.min(30.0, t.memoryAgeTicks() * 0.35);
@@ -245,33 +253,61 @@ final class CombatPlanner {
         boolean underEquipped = ctx.weaponScore() < 6.5; // no sword or axe
         float effHealth = ctx.health() + ctx.armorPoints() * 0.25f;
 
+        // 2b. Mid-combat tactical breather: when injured AND actually hungry (<=17 food stops regen, or <=9.5 HP needing saturation burst),
+        //     create brief separation and eat to rapidly regenerate HP instead of fighting until death or fleeing endlessly!
+        boolean needsFoodNow = (ctx.food() <= 17 && ctx.health() <= 13.5f)
+            || (ctx.food() < 20 && ctx.health() <= 9.5f)
+            || (ctx.food() <= 10 && ctx.health() <= 17.0f);
+        boolean wantMidCombatEat = ctx.hasFood()
+            && needsFoodNow
+            && !ctx.trapped()
+            && ctx.stance() != CombatStance.AGGRESSIVE;
+        if (wantMidCombatEat && (ctx.health() > 7.5f || !canShelter || ctx.bestRetreatScore() >= 3.5)) {
+            return TacticalAction.RETREAT_EAT;
+        }
+
         // 3. Autonomous fight vs flee vs emergency shelter evaluation
         boolean wantEscape;
         if (ctx.stance() == CombatStance.AGGRESSIVE) {
             wantEscape = ctx.health() <= 4.5f || (ctx.health() <= 7.0f && underEquipped && pressure >= 2.0);
         } else if (ctx.stance() == CombatStance.DEFENSIVE) {
-            wantEscape = ctx.health() <= 10.5f
-                || (underEquipped && pressure >= 1.2)
-                || (pressure >= 2.3 && !shieldUsable);
+            wantEscape = (shieldUsable && !underEquipped)
+                ? (ctx.health() <= 8.0f || (ctx.health() <= 10.5f && ctx.hasFood()))
+                : (ctx.health() <= 10.5f || (underEquipped && pressure >= 1.2) || (pressure >= 2.3 && !shieldUsable));
         } else { // AUTO
-            wantEscape = ctx.health() <= 7.5f
-                || (ctx.health() <= 10.0f && (underEquipped || pressure >= 1.5 || !shieldUsable))
-                || (ctx.health() <= 12.0f && underEquipped && pressure >= 1.2)
-                || (pressure >= 3.2 && effHealth < 15.0f && !shieldUsable)
-                || (primary.kind() == ThreatKind.BABY_ZOMBIE && primary.dist() < 6.5
-                    && (ctx.health() <= 9.5f || (underEquipped && ctx.health() <= 13.5f)));
+            if (!underEquipped && shieldUsable) {
+                // Armed + shield ready: kite-fight with shield raised instead of turning our back to flee!
+                wantEscape = ctx.health() <= 6.0f
+                    || (ctx.health() <= 8.5f && ctx.hasFood() && ctx.trapped())
+                    || (pressure >= 4.2 && effHealth < 12.0f && ctx.trapped());
+            } else {
+                wantEscape = ctx.health() <= 7.5f
+                    || (ctx.health() <= 10.0f && (underEquipped || pressure >= 1.5 || !shieldUsable))
+                    || (ctx.health() <= 12.0f && underEquipped && pressure >= 1.2)
+                    || (pressure >= 3.2 && effHealth < 15.0f && !shieldUsable)
+                    || (primary.kind() == ThreatKind.BABY_ZOMBIE && primary.dist() < 6.5
+                        && (ctx.health() <= 9.5f || (underEquipped && ctx.health() <= 13.5f)));
+            }
         }
 
         if (wantEscape) {
+            boolean canHealInShelter = ctx.hasFood() || ctx.food() >= 18;
+            boolean meleeBitingNow = false;
+            for (ThreatInfo t : threats) {
+                if (!t.occluded() && !t.kind().isRanged() && t.dist() <= 3.6) {
+                    meleeBitingNow = true;
+                    break;
+                }
+            }
             if (canShelter) {
-                // Emergency shelter is a true last resort: only when genuinely cornered/hemmed in,
-                // or critically injured WITH food to heal while under heavy/ranged pressure.
-                // On open ground with clear escape bearings, sprinting away to break LOS is far more natural and safer!
+                // Emergency shelter is a true last resort:
+                // - genuinely cornered/hemmed in (will heal if fed, or tunnel out if no food), OR
+                // - critically injured WITH food to heal while under heavy/ranged pressure AND no melee mob already biting us!
+                // Never drop sword+shield in open terrain to stare at the dirt while a spider/zombie is inside 3.6m!
                 boolean hemmedIn = ctx.trapped() || ctx.bestRetreatScore() < 2.0;
-                boolean criticalHealShelter = ctx.health() <= 7.0f && ctx.hasFood()
+                boolean criticalHealShelter = ctx.health() <= 7.5f && canHealInShelter && !meleeBitingNow
                     && (pressure >= 2.2 || (hasRanged && !shieldUsable && pressure >= 1.2));
-                boolean strongShelterCase = hemmedIn || criticalHealShelter;
-                if (strongShelterCase) {
+                if ((hemmedIn && (!meleeBitingNow || ctx.trapped())) || criticalHealShelter) {
                     return TacticalAction.EMERGENCY_SHELTER;
                 }
             }
@@ -287,10 +323,18 @@ final class CombatPlanner {
         }
 
         // 5. Incoming arrow or ranged skeleton engagement with shield
-        if (ctx.incomingArrow() && shieldUsable) {
+        //    Never slow-walk forward in SHIELD_ADVANCE toward a distant skeleton when a close melee mob is on us!
+        boolean hasCloseMelee = false;
+        for (ThreatInfo t : threats) {
+            if (!t.occluded() && !t.kind().isRanged() && t.dist() <= 6.0) {
+                hasCloseMelee = true;
+                break;
+            }
+        }
+        if (ctx.incomingArrow() && shieldUsable && !hasCloseMelee) {
             return TacticalAction.SHIELD_HOLD;
         }
-        if (primary.kind().isRanged() && primary.dist() > 3.1 && shieldUsable) {
+        if (primary.kind().isRanged() && primary.dist() > 3.1 && shieldUsable && !hasCloseMelee) {
             return TacticalAction.SHIELD_ADVANCE;
         }
 
@@ -407,6 +451,9 @@ final class CombatPlanner {
             }
 
             score += clearSteps * 3.5;
+            if (!cliffOrHazard && clearSteps >= 2) {
+                score += antiPincerBonus(px, pz, dx, dz, clearSteps, threats);
+            }
             if (!cliffOrHazard && clearSteps >= 3 && awayDot > -0.15 && score > 4.0) {
                 openBearings++;
             }
@@ -422,8 +469,188 @@ final class CombatPlanner {
     }
 
     /**
-     * Decide whether to seal around feet/corner (fastest when walls exist or plenty of blocks)
-     * vs burrowing 3 blocks down + 1 overhead cap (uses only 1 block when blocks are scarce).
+     * Anti-pincer (cone-consolidation) bonus: when 2+ threats surround or crossfire the player
+     * from wide/opposite angles (where linear repulsion vectors cancel out!), strongly reward
+     * bearings that step OUT of the pincer so all threats consolidate into a single forward arc
+     * blockable by the player's shield!
+     */
+    static double antiPincerBonus(
+        double px,
+        double pz,
+        double dx,
+        double dz,
+        int clearSteps,
+        List<ThreatInfo> threats
+    ) {
+        if (threats == null || threats.size() < 2) return 0.0;
+        double curSpread = threatAngularSpread(px, pz, threats);
+        if (curSpread < Math.toRadians(105.0)) return 0.0;
+        double dist = Math.min(3.5, Math.max(2.0, clearSteps));
+        double nextSpread = threatAngularSpread(px + dx * dist, pz + dz * dist, threats);
+        double improvement = curSpread - nextSpread; // positive = threats narrowed into one side!
+        return Math.max(-6.0, Math.min(18.0, improvement * 14.0));
+    }
+
+    private static double threatAngularSpread(double x, double z, List<ThreatInfo> threats) {
+        double maxAngle = 0.0;
+        int n = threats.size();
+        for (int i = 0; i < n; i++) {
+            ThreatInfo a = threats.get(i);
+            if (a.dist() > 16.0) continue;
+            double ax = a.x() - x, az = a.z() - z;
+            double al = Math.hypot(ax, az);
+            if (al < 0.2) continue;
+            for (int j = i + 1; j < n; j++) {
+                ThreatInfo b = threats.get(j);
+                if (b.dist() > 16.0) continue;
+                double bx = b.x() - x, bz = b.z() - z;
+                double bl = Math.hypot(bx, bz);
+                if (bl < 0.2) continue;
+                double cos = Math.max(-1.0, Math.min(1.0, (ax * bx + az * bz) / (al * bl)));
+                double ang = Math.acos(cos);
+                if (ang > maxAngle) maxAngle = ang;
+            }
+        }
+        return maxAngle;
+    }
+
+    /**
+     * Evaluate 20 compass bearings for active combat kiting: smoothly moves toward open,
+     * obstacle-free terrain with the fewest nearby hostiles while keeping enemies in front
+     * for shield blocking and counter-attacks (avoids backing into cliffs, water, walls, or flanking mobs).
+     */
+    static EscapeAssessment computeCombatKiteBearing(
+        double px,
+        int py,
+        double pz,
+        ThreatInfo primary,
+        List<ThreatInfo> threats,
+        CellProbe probe
+    ) {
+        if (threats == null || threats.isEmpty()) {
+            return new EscapeAssessment(0.0, 1.0, 10.0, 8, false);
+        }
+        double awayX = 0.0;
+        double awayZ = 0.0;
+        for (ThreatInfo t : threats) {
+            if (t.dist() > 14.0) continue;
+            double dx = px - t.x();
+            double dz = pz - t.z();
+            double d = Math.max(0.5, Math.hypot(dx, dz));
+            double kindW = switch (t.kind()) {
+                case CREEPER -> 2.4;
+                case BABY_ZOMBIE -> 1.7;
+                case SPIDER -> 1.3;
+                case SKELETON, RANGED_OTHER -> 0.85;
+                default -> 1.25;
+            };
+            double w = kindW / (d * d);
+            awayX += (dx / d) * w;
+            awayZ += (dz / d) * w;
+        }
+        double awayLen = Math.hypot(awayX, awayZ);
+        double awayAngle = awayLen > 1e-4 ? Math.atan2(awayZ, awayX) : 0.0;
+
+        double bestScore = Double.NEGATIVE_INFINITY;
+        double bestDirX = Math.cos(awayAngle);
+        double bestDirZ = Math.sin(awayAngle);
+        int openBearings = 0;
+
+        for (int i = 0; i < 20; i++) {
+            double ang = i < 16
+                ? awayAngle + (i * Math.PI * 2.0 / 16.0)
+                : ((i - 16) * Math.PI * 0.5);
+            double dx = Math.cos(ang);
+            double dz = Math.sin(ang);
+            double awayDot = awayLen > 1e-4 ? (dx * awayX + dz * awayZ) / awayLen : 1.0;
+
+            // Favor retreating/kiting away from the pack, with a small bonus for slight diagonal strafing
+            // so we naturally arc around obstacles and skeleton arrows instead of backing straight into a wall!
+            double score = awayDot * 7.5 + (awayDot > 0.25 && awayDot < 0.88 ? 1.4 : 0.0);
+
+            int clearSteps = 0;
+            int curY = py;
+            boolean hazard = false;
+
+            for (int step = 1; step <= 4; step++) {
+                double sx = px + dx * step;
+                double sz = pz + dz * step;
+                int bx = (int) Math.floor(sx);
+                int bz = (int) Math.floor(sz);
+
+                CellKind feet = probe.probe(bx, curY, bz);
+                CellKind head = probe.probe(bx, curY + 1, bz);
+                CellKind below = probe.probe(bx, curY - 1, bz);
+                CellKind below2 = probe.probe(bx, curY - 2, bz);
+
+                if (feet == CellKind.HAZARD || head == CellKind.HAZARD || below == CellKind.HAZARD) {
+                    score -= 120.0;
+                    hazard = true;
+                    break;
+                }
+                if (feet == CellKind.WATER || below == CellKind.WATER) {
+                    score -= 32.0;
+                    break;
+                }
+                if (feet == CellKind.SOLID) {
+                    CellKind upHead = probe.probe(bx, curY + 2, bz);
+                    if (head == CellKind.PASSABLE && upHead == CellKind.PASSABLE) {
+                        score -= 0.8;
+                        curY += 1;
+                        clearSteps++;
+                    } else {
+                        score -= 20.0;
+                        break;
+                    }
+                } else if (head == CellKind.SOLID) {
+                    score -= 20.0;
+                    break;
+                } else if (below == CellKind.PASSABLE && below2 == CellKind.PASSABLE) {
+                    score -= 70.0;
+                    hazard = true;
+                    break;
+                } else if (below == CellKind.PASSABLE && below2 == CellKind.SOLID) {
+                    curY -= 1;
+                    clearSteps++;
+                } else if (below == CellKind.SOLID) {
+                    clearSteps++;
+                } else {
+                    score -= 8.0;
+                    break;
+                }
+
+                // Heavy repulsion from stepping near ANY mob along this kite bearing (keeps crowd in front of us!)
+                for (ThreatInfo t : threats) {
+                    double td = Math.hypot(sx - t.x(), sz - t.z());
+                    if (td < 2.8) {
+                        score -= 42.0 / Math.max(0.6, td);
+                    } else if (td < 5.0) {
+                        score -= 12.0 / td;
+                    }
+                }
+            }
+
+            score += clearSteps * 4.0;
+            if (!hazard && clearSteps >= 2) {
+                score += antiPincerBonus(px, pz, dx, dz, clearSteps, threats);
+            }
+            if (!hazard && clearSteps >= 3 && awayDot > -0.20 && score > 4.0) {
+                openBearings++;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestDirX = dx;
+                bestDirZ = dz;
+            }
+        }
+
+        boolean trapped = openBearings == 0 || bestScore < 2.0;
+        return new EscapeAssessment(bestDirX, bestDirZ, bestScore, openBearings, trapped);
+    }
+
+    /**
+     * Decide whether to seal around a tight corner (<= 4 blocks needed: fastest ~1s!)
+     * vs burrowing 2-3 blocks down + 1 overhead cap (~1.5s, uses 1 block, and enables underground escape tunneling!).
      */
     static ShelterMode chooseShelterMode(
         int px,
@@ -447,14 +674,16 @@ final class CombatPlanner {
         int roofBlocks = probe.probe(px, py + 2, pz) == CellKind.SOLID ? 0 : (hasRoofSupport ? 1 : 2);
         int blocksNeededForBox = openWallSlots + roofBlocks;
 
-        // If we already have walls around us (ravine/corner/niche) or enough blocks to box in quickly:
-        if (scaffoldBlocks >= blocksNeededForBox && (blocksNeededForBox <= 6 || scaffoldBlocks >= 10)) {
+        // Only seal a surface box first when natural walls already cover most sides (<= 4 blocks needed)!
+        // Placing 8-10 blocks in open terrain (or on a tree canopy!) takes far too long under attack —
+        // a fast burrow + cap is much faster and lets us tunnel out away from mobs!
+        if (scaffoldBlocks >= blocksNeededForBox && blocksNeededForBox <= 4) {
             return ShelterMode.BOX_OR_CORNER;
         }
         if (floorDiggable && (hasDigTool || scaffoldBlocks < blocksNeededForBox)) {
             return ShelterMode.BURROW_DOWN;
         }
-        if (scaffoldBlocks >= blocksNeededForBox) {
+        if (scaffoldBlocks >= blocksNeededForBox && blocksNeededForBox <= 6) {
             return ShelterMode.BOX_OR_CORNER;
         }
         return floorDiggable ? ShelterMode.BURROW_DOWN : ShelterMode.NONE;

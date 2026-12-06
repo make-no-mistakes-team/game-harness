@@ -50,6 +50,9 @@ interface ScenarioSpec {
   readonly summonCommands: readonly string[];
   readonly initialMobCount: number;
   readonly maxSeconds: number;
+  readonly naturalWorld?: boolean;
+  readonly levelSeed?: string;
+  readonly spreadRange?: readonly [number, number];
   readonly usesModel?: boolean;
   readonly modelObjective?: string;
   readonly evaluate: (m: ScenarioMetrics) => { passed: boolean; reason: string };
@@ -95,6 +98,7 @@ export interface ScenarioMetrics {
   startHp: number;
   endHp: number;
   minHp: number;
+  maxHp: number;
   maxHpAfterShelter: number;
   startFood: number;
   endFood: number;
@@ -538,6 +542,121 @@ const SCENARIOS: Record<string, ScenarioSpec> = {
       };
     },
   },
+
+  survival_horde_gauntlet: {
+    id: "survival_horde_gauntlet",
+    description: "Unpredictable natural Vanilla Survival terrain: 6 simultaneous hostiles (2 zombies, 2 skeletons, spider, creeper) -> kite, shield, eat, kill ALL without dying",
+    startPos: [0.5, 64, 0.5],
+    yaw: 0,
+    pitch: 4,
+    startHp: 20,
+    startFood: 20,
+    startSaturation: 5,
+    naturalWorld: true,
+    spreadRange: [6, 13],
+    kit: [
+      { item: "minecraft:iron_sword", count: 1 },
+      { item: "minecraft:shield", count: 1 },
+      { item: "minecraft:stone_pickaxe", count: 1 },
+      { item: "minecraft:cooked_beef", count: 8 },
+      { item: "minecraft:cobblestone", count: 24 },
+    ],
+    terrainCommands: [],
+    summonCommands: [
+      'summon minecraft:zombie ~ ~2 ~ {PersistenceRequired:1b,Tags:["diag_mob"]}',
+      'summon minecraft:zombie ~ ~2 ~ {PersistenceRequired:1b,Tags:["diag_mob"]}',
+      'summon minecraft:skeleton ~ ~2 ~ {PersistenceRequired:1b,HandItems:[{id:"minecraft:bow",count:1},{}],Tags:["diag_mob"]}',
+      'summon minecraft:skeleton ~ ~2 ~ {PersistenceRequired:1b,HandItems:[{id:"minecraft:bow",count:1},{}],Tags:["diag_mob"]}',
+      'summon minecraft:spider ~ ~2 ~ {PersistenceRequired:1b,Tags:["diag_mob"]}',
+      'summon minecraft:creeper ~ ~2 ~ {PersistenceRequired:1b,Tags:["diag_mob"]}',
+    ],
+    initialMobCount: 6,
+    maxSeconds: 120,
+    evaluate: (m) => {
+      const ok = m.alive && m.deaths === 0 && m.mobsRemaining === 0;
+      return {
+        passed: ok,
+        reason: ok
+          ? `Cleared all 6 hostiles on natural Survival terrain (HP ${m.startHp}->min ${m.minHp}/end ${m.endHp}, shieldBlocks=${m.shieldBlocks}, actions=${m.combatActionsObserved.join(",")})`
+          : `alive=${m.alive} deaths=${m.deaths} killed=${m.mobsKilledServer}/${m.initialMobs} rem=${m.mobsRemaining} minHp=${m.minHp} endHp=${m.endHp} actions=${m.combatActionsObserved.join(",")}`,
+      };
+    },
+  },
+
+  survival_low_hp_eat_and_win: {
+    id: "survival_low_hp_eat_and_win",
+    description: "Unpredictable natural Survival terrain: starts injured (10 HP, hungry) with 5 hostiles (2 zombies, 2 skeletons, spider) -> disengage/eat/heal and kill ALL 5",
+    startPos: [0.5, 64, 0.5],
+    yaw: 0,
+    pitch: 4,
+    startHp: 10,
+    startFood: 12,
+    startSaturation: 0,
+    naturalWorld: true,
+    spreadRange: [7, 13],
+    kit: [
+      { item: "minecraft:stone_sword", count: 1 },
+      { item: "minecraft:shield", count: 1 },
+      { item: "minecraft:stone_pickaxe", count: 1 },
+      { item: "minecraft:cooked_beef", count: 8 },
+      { item: "minecraft:cobblestone", count: 24 },
+    ],
+    terrainCommands: [],
+    summonCommands: [
+      'summon minecraft:zombie ~ ~2 ~ {PersistenceRequired:1b,Tags:["diag_mob"]}',
+      'summon minecraft:zombie ~ ~2 ~ {PersistenceRequired:1b,Tags:["diag_mob"]}',
+      'summon minecraft:skeleton ~ ~2 ~ {PersistenceRequired:1b,HandItems:[{id:"minecraft:bow",count:1},{}],Tags:["diag_mob"]}',
+      'summon minecraft:skeleton ~ ~2 ~ {PersistenceRequired:1b,HandItems:[{id:"minecraft:bow",count:1},{}],Tags:["diag_mob"]}',
+      'summon minecraft:spider ~ ~2 ~ {PersistenceRequired:1b,Tags:["diag_mob"]}',
+    ],
+    initialMobCount: 5,
+    maxSeconds: 120,
+    evaluate: (m) => {
+      const recovered = m.maxHp >= 13.0 || m.endHp >= 12.0;
+      const ok = m.alive && m.deaths === 0 && m.mobsRemaining === 0 && recovered;
+      return {
+        passed: ok,
+        reason: ok
+          ? `Ate/healed mid-fight (HP 10->max ${m.maxHp}/end ${m.endHp}) and killed all 5 hostiles (shieldBlocks=${m.shieldBlocks}, actions=${m.combatActionsObserved.join(",")})`
+          : `alive=${m.alive} deaths=${m.deaths} killed=${m.mobsKilledServer}/${m.initialMobs} rem=${m.mobsRemaining} maxHp=${m.maxHp} endHp=${m.endHp} actions=${m.combatActionsObserved.join(",")}`,
+      };
+    },
+  },
+
+  survival_no_food_escape: {
+    id: "survival_no_food_escape",
+    description: "Unpredictable natural Survival terrain: starts critically hurt (7 HP, NO food) with 4 hostiles -> escape cleanly or burrow-and-tunnel away without dying",
+    startPos: [0.5, 64, 0.5],
+    yaw: 0,
+    pitch: 4,
+    startHp: 7,
+    startFood: 10,
+    startSaturation: 0,
+    naturalWorld: true,
+    spreadRange: [6, 11],
+    kit: [
+      { item: "minecraft:wooden_pickaxe", count: 1 },
+      { item: "minecraft:cobblestone", count: 16 },
+    ],
+    terrainCommands: [],
+    summonCommands: [
+      'summon minecraft:zombie ~ ~2 ~ {PersistenceRequired:1b,Tags:["diag_mob"]}',
+      'summon minecraft:zombie ~ ~2 ~ {PersistenceRequired:1b,Tags:["diag_mob"]}',
+      'summon minecraft:skeleton ~ ~2 ~ {PersistenceRequired:1b,HandItems:[{id:"minecraft:bow",count:1},{}],Tags:["diag_mob"]}',
+      'summon minecraft:spider ~ ~2 ~ {PersistenceRequired:1b,Tags:["diag_mob"]}',
+    ],
+    initialMobCount: 4,
+    maxSeconds: 45,
+    evaluate: (m) => {
+      const ok = m.alive && m.deaths === 0;
+      return {
+        passed: ok,
+        reason: ok
+          ? `Survived low-HP no-food ambush on natural terrain (HP ${m.startHp}->end ${m.endHp}, sealed=${m.shelterEverSealed}, actions=${m.combatActionsObserved.join(",")})`
+          : `alive=${m.alive} deaths=${m.deaths} minHp=${m.minHp} endHp=${m.endHp} sealed=${m.shelterEverSealed} actions=${m.combatActionsObserved.join(",")}`,
+      };
+    },
+  },
 };
 
 const ALL_SCENARIO_IDS = Object.keys(SCENARIOS);
@@ -681,6 +800,13 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
 
   const port = await allocateLoopbackPort();
   await writeFile(path.join(serverDir, "eula.txt"), "eula=true\n");
+  const worldProps = spec.naturalWorld
+    ? [
+        "level-type=minecraft\\:normal",
+        ...(spec.levelSeed ? [`level-seed=${spec.levelSeed}`] : []),
+        "generate-structures=true",
+      ]
+    : poolDiagnosticServerProperties;
   await writeFile(path.join(serverDir, "server.properties"), [
     "server-ip=127.0.0.1",
     `server-port=${port}`,
@@ -697,7 +823,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     "log-ips=false",
     "enable-rcon=false",
     "enable-query=false",
-    ...poolDiagnosticServerProperties,
+    ...worldProps,
     "",
   ].join("\n"));
 
@@ -725,6 +851,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     startHp: spec.startHp,
     endHp: 0,
     minHp: spec.startHp,
+    maxHp: spec.startHp,
     maxHpAfterShelter: 0,
     startFood: spec.startFood,
     endFood: spec.startFood,
@@ -809,9 +936,11 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       "gamerule doFireTick false",
       "gamerule mobGriefing true",
       "weather clear 99999",
-      "time set 14000",
+      "time set 14500",
       "kill @e[type=!minecraft:player]",
-      `setworldspawn ${Math.floor(spec.startPos[0])} ${Math.floor(spec.startPos[1])} ${Math.floor(spec.startPos[2])}`,
+      ...(spec.naturalWorld
+        ? []
+        : [`setworldspawn ${Math.floor(spec.startPos[0])} ${Math.floor(spec.startPos[1])} ${Math.floor(spec.startPos[2])}`]),
       ...spec.terrainCommands,
     ];
     for (const cmd of baseCommands) {
@@ -852,10 +981,12 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       stillOwned: () => true,
       beforeConnect: async (profileName) => {
         playerName = profileName;
-        const uuid = offlineUuid(profileName);
-        const playersDir = path.join(serverDir, "world", "playerdata");
-        await mkdir(playersDir, { recursive: true, mode: 0o700 });
-        await writeFile(path.join(playersDir, `${uuid}.dat`), buildPlayerDat(spec), { mode: 0o600 });
+        if (!spec.naturalWorld) {
+          const uuid = offlineUuid(profileName);
+          const playersDir = path.join(serverDir, "world", "playerdata");
+          await mkdir(playersDir, { recursive: true, mode: 0o700 });
+          await writeFile(path.join(playersDir, `${uuid}.dat`), buildPlayerDat(spec), { mode: 0o600 });
+        }
       },
     }, signal);
     clientProc = launched.child;
@@ -870,12 +1001,40 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       await delay(200);
     }
 
-    // Ensure exact position/orientation and summon hostiles cleanly once client is live & ticking!
-    sendServerCommand(serverProc, `tp ${playerName} ${spec.startPos[0]} ${spec.startPos[1]} ${spec.startPos[2]} ${spec.yaw} ${spec.pitch}`);
-    await delay(150);
-    for (const summon of spec.summonCommands) {
-      sendServerCommand(serverProc, summon);
-      await delay(40);
+    // Ensure exact position/orientation (or kit + natural-terrain surface spread) and summon hostiles cleanly once client is live & ticking!
+    if (spec.naturalWorld) {
+      sendServerCommand(serverProc, `clear ${playerName}`);
+      await delay(60);
+      for (const item of spec.kit) {
+        sendServerCommand(serverProc, `give ${playerName} ${item.item} ${item.count}`);
+        await delay(30);
+      }
+      if (spec.startFood < 20) {
+        sendServerCommand(serverProc, `effect give ${playerName} minecraft:hunger 3 255 true`);
+        await delay(2600);
+        sendServerCommand(serverProc, `effect clear ${playerName}`);
+        await delay(100);
+      }
+      if (spec.startHp < 20) {
+        sendServerCommand(serverProc, `damage ${playerName} ${20 - spec.startHp} minecraft:generic`);
+        await delay(150);
+      }
+      // Give brief night vision only? No — keep 100% honest natural survival night lighting (moonlit)!
+      for (const summon of spec.summonCommands) {
+        sendServerCommand(serverProc, `execute at ${playerName} run ${summon}`);
+        await delay(40);
+      }
+      const [minSpread, maxSpread] = spec.spreadRange ?? [6, 12];
+      await delay(120);
+      sendServerCommand(serverProc, `execute at ${playerName} run spreadplayers ~ ~ ${minSpread} ${maxSpread} false @e[tag=diag_mob]`);
+      await delay(150);
+    } else {
+      sendServerCommand(serverProc, `tp ${playerName} ${spec.startPos[0]} ${spec.startPos[1]} ${spec.startPos[2]} ${spec.yaw} ${spec.pitch}`);
+      await delay(150);
+      for (const summon of spec.summonCommands) {
+        sendServerCommand(serverProc, summon);
+        await delay(40);
+      }
     }
 
     const combatStartMs = Date.now();
@@ -897,6 +1056,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
         if (typeof p.health === "number") {
           metrics.endHp = p.health;
           metrics.minHp = Math.min(metrics.minHp, p.health);
+          metrics.maxHp = Math.max(metrics.maxHp, p.health);
           if (p.shelter_ever_sealed) {
             metrics.maxHpAfterShelter = Math.max(metrics.maxHpAfterShelter, p.health);
           }
@@ -1078,7 +1238,7 @@ async function runParallelBatch(
           scenario: id,
           passed: false,
           reason: `worker crashed (exit=${exitCode}): ${stderr.trim().slice(-300)}`,
-          alive: false, deaths: 0, startHp: 0, endHp: 0, minHp: 0, maxHpAfterShelter: 0,
+          alive: false, deaths: 0, startHp: 0, endHp: 0, minHp: 0, maxHp: 0, maxHpAfterShelter: 0,
           startFood: 0, endFood: 0, minY: 0, damageTaken: 0, initialMobs: 0, mobsRemaining: 0,
           mobsKilledServer: 0, mobsKilledObserved: 0, shieldEquippedEver: false,
           shieldBlocks: 0, shieldBlockingTicks: 0, shelterEverSealed: false,

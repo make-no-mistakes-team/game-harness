@@ -103,6 +103,11 @@ final class ProgressMonitor {
             avoidZones.add(new AvoidZone(pos.toImmutable(), 7, currentTick + AVOID_ZONE_TTL_TICKS, reason));
             while (avoidZones.size() > 12) avoidZones.remove(0);
         }
+        // Immediately consume localEscapeDue so TaskRunner does not fire it 20 times before the next 1s sample!
+        latest = new StallSnapshot(
+            latest.active(), false, latest.durationSec(), latest.bboxSpan(), latest.ySpan(),
+            latest.loopDetected(), latest.diagnosis(), latest.stuckPos(), tier1EscapeTicks.size()
+        );
     }
 
     boolean isInAvoidZone(BlockPos pos, int currentTick) {

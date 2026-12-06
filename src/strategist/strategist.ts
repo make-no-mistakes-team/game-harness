@@ -6,41 +6,48 @@ import type { Context, Tool } from "@oh-my-pi/pi-ai";
 import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
+import {
+  createSystemOneDecider,
+  resolveSystemOneConfig,
+  type SystemOneDecider,
+  type SystemOneDecision,
+  type SystemOneInputState,
+} from "./system-one.ts";
 
 const REQUEST_TIMEOUT_MS = 40_000;
 const POLL_MS = 350;
 const MIN_COOLDOWN_MS = 3_500;
 const DISCOVERY_TIMEOUT_MS = 30_000;
 
-const SYSTEM_PROMPT = `You are the stateful asynchronous commander for an autonomous Minecraft Survival player.
-The local player handles continuous 3D A* pathfinding, smooth human-like movement and camera control, dynamic vanilla crafting/furnace/container GUI clicks, auto-eating, lava/drowning escape, shield blocking, and real-time combat reflexes. It NEVER pauses while you think.
+const SYSTEM_PROMPT = `You are the autonomous strategic commander for a Minecraft 1.21.4 Survival player.
+The local Java runtime handles real-time 3D A* pathfinding, smooth human-like movement and camera control, vanilla crafting/furnace/container GUI interaction, auto-eating, lava/drowning/fall safety, shield blocking, and real-time combat reflexes. Gameplay never pauses while you think.
 
-Your job is high-level reasoning, spatial adaptation, memory, and recovery: inspect the live JSON state (goal, vitals, position, dimension, inventory, spatial compass summary & POIs, lastDeath corpse-run record, stallAlert diagnostics, active/queued tasks, recent outcomes, combat telemetry, and your own memoryNotes + recent decisions) and submit an ordered queue of 1 to 5 tasks plus combatStance, memoryNotes, and optional goalComplete via submit_survival_plan.
+You own the entire strategy, tech tree, material budgets, and adaptation for whatever objective you are given. Inspect the live JSON state (goal/objective, vitals, environment, inventory, nearby fluids/POIs/directions, lastDeath record, stallAlert & macroLoopAlert diagnostics, active/queued tasks, recent receipts with structured failure details, combat telemetry, optional System 1 tactical advice, and your own memoryNotes + recent decisions), then call submit_survival_plan with an ordered queue of 1 to 5 tasks plus combatStance, memoryNotes, and optional goalComplete.
 
-Available composable primitives & specialized skills:
-- gather_wood: chop trees & pick up logs. target="logs", count=desired total logs (e.g. 4..8).
-- mine_stone: mine stone/cobblestone (digs down through soil if needed). target="stone", count=desired total cobblestone (e.g. 14..24).
-- mine_ore: navigate/dig safely to mine coal, iron, or diamond ore. target="coal"|"iron"|"diamond", count=desired total drops. Optional x,y,z for a listed ore.
+Available composable skills:
+- gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
+- mine_stone: mine stone/cobblestone (digging through soil if needed). target="stone", count=desired total cobblestone.
+- mine_ore: navigate/dig safely to mine coal, iron, or diamond ore. target="coal"|"iron"|"diamond", count=desired total drops. Optional x,y,z.
 - gather_block: mine ANY observed block type in Overworld/Nether/End (e.g. "obsidian", "gold_ore", "ancient_debris", "netherrack", "soul_sand", "sand", "clay", "sugar_cane", "glowstone", "quartz"). Optional x,y,z.
-- craft: dynamically craft ANY official vanilla Minecraft 1.21.4 item (automatically resolves intermediate planks/sticks/blaze_powder/crafting_table and places/uses a crafting table for 3x3 recipes!). Examples: "crafting_table", "wooden_pickaxe", "stone_pickaxe", "stone_shovel", "stone_axe", "stone_sword", "furnace", "torch", "shield", "bucket", "flint_and_steel", "iron_pickaxe", "iron_sword", "iron_chestplate", "iron_helmet", "bow", "arrow", "bed", "boat", "diamond_pickaxe", "blaze_powder", "ender_eye", "brewing_stand", "golden_apple". count=desired total count.
-- smelt: place/use furnace to smelt ANY vanilla smeltable item by input or output (e.g. "raw_iron", "raw_gold", "raw_meat", "beef", "porkchop", "sand", "glass", "charcoal", "ancient_debris"). count=desired total smelted output.
+- craft: dynamically craft ANY vanilla Minecraft 1.21.4 item (automatically resolves intermediate planks/sticks/crafting_table and places/uses a crafting table for 3x3 recipes). target=vanilla item id, count=desired total count.
+- smelt: place/use a furnace to smelt ANY vanilla smeltable item by input or output (e.g. "raw_iron", "raw_gold", "raw_meat", "sand", "charcoal"). count=desired total output.
 - gather_food: harvest visible berries or hunt visible food animals. target="food", count=desired food count.
-- hunt_entity: hunt or fight ANY visible animal or mob (e.g. "cow", "sheep", "pig", "chicken", "blaze", "enderman", "skeleton", "spider", "piglin", "wither_skeleton"). count=desired kills/drops.
-- gather_flint: mine observed gravel (or re-place & re-mine carried gravel) until obtaining flint. target="flint", count=1.
-- fill_water: walk to observed still water and fill an empty bucket into water_bucket. target="water", count=1.
-- place_block: place any carried block (target=item id, e.g. "cobblestone", "torch", "white_bed") at x,y,z (or nearby if null).
-- interact_block: walk to and right-click an observed block or container (target="chest"|"barrel"|"bed"|"nether_portal"|"end_portal_frame"; automatically loots chests!). Optional x,y,z.
-- use_item: use a carried item (target="ender_eye"|"ender_pearl"|"water_bucket"|"flint_and_steel"). Optional x,y,z block target.
-- recover_items: corpse-run back to state.lastDeath (or x,y,z) and collect dropped items. target="last_death", count=1.
-- clear_inventory: discard low-value clutter to free slots. target="clutter", count=desired free slots (e.g. 6).
-- dig_down: dig a safe staircase to target Y level (count=targetY, e.g. 16 for iron or -54 for diamonds/lava).
-- descend_drop: safely descend a high drop/ravine/cavern overlook. target="auto"|"water_pour"|"water_clutch"|"boat_drop"|"cliff_stair"|"edge_blocks"|"avoid", count=targetFloorY (or 0).
-- explore_cave: scout surface for caves/ravines, explore deep passages for ores or underground lava lakes, and exit dead-ends. target="iron"|"diamond"|"coal"|"lava", count=target Y (e.g. 16 or -54).
-- cast_portal: specialized real-time skill to shore-cast a 10-obsidian cornerless Nether portal beside an observed lava pool using water_bucket + cobblestone + flint_and_steel, then ignite and enter the Nether. target="shore", count=1.
-- explore: explore terrain across Overworld/Nether/End to find resources, biomes, caves, structures, or lava pools. target="explore", count=20.
-- navigate: 3D A* navigate to explicit x,y,z within count blocks (great for breaking out of bad pockets or returning to remembered landmarks!).
+- hunt_entity: hunt or fight ANY visible animal or mob by type (e.g. "cow", "sheep", "blaze", "enderman", "skeleton", "piglin", "wither_skeleton"). count=desired kills/drops.
+- gather_flint: mine observed gravel (or re-place and re-mine carried gravel) until obtaining flint. target="flint", count=desired count.
+- fill_water: walk to observed still water and fill an empty bucket into a water_bucket. target="water", count=1.
+- place_block: place a carried block (target=item id) at x,y,z (or nearby if null).
+- interact_block: walk to and interact with an observed block/container (e.g. "chest", "barrel", "bed", "nether_portal", "end_portal_frame"). Optional x,y,z.
+- use_item: use a carried item (e.g. "ender_eye", "ender_pearl", "water_bucket", "flint_and_steel"). Optional x,y,z.
+- recover_items: return to state.lastDeath (or x,y,z) and collect dropped items. target="last_death", count=1.
+- clear_inventory: discard low-value clutter to free inventory slots. target="clutter", count=desired free slots.
+- dig_down: carve a clean, direct safe staircase down to target Y level (count=targetY) without shallow-cave detours.
+- descend_drop: safely descend an observed high drop/ravine/cavern overlook. target="auto"|"water_pour"|"water_clutch"|"boat_drop"|"cliff_stair"|"edge_blocks"|"avoid", count=targetFloorY (or 0).
+- explore_cave: explore cave/ravine passages near the requested depth (count=targetY) looking for ores or underground lava lakes. target="iron"|"diamond"|"coal"|"lava".
+- cast_portal: shore-cast a 10-obsidian Nether portal beside an observed lava pool using water_bucket + building blocks + flint_and_steel, then ignite and enter the Nether. target="shore", count=1.
+- explore: explore terrain. Use target="surface" to deliberately scout overland (biomes, villages, animals, ravines, surface lava pools), or target="explore" for general local exploration. count=approximate duration/distance units.
+- navigate: 3D A* navigate to explicit x,y,z within count blocks (useful for returning to landmarks or breaking out of stuck pockets).
 - collect_drops: pick up nearby dropped items.
-- build_shelter: last-resort roofed emergency shelter when genuinely cornered/trapped or critically hurt with food to heal. target="emergency", count=seconds (e.g. 10).
+- build_shelter: last-resort emergency shelter when genuinely cornered/trapped or critically hurt with food to heal. target="emergency", count=seconds.
 
 Combat stance options (combatStance):
 - "auto": local reflexes dynamically choose calm outdoor avoidance, shield, kite, fight, flee, or last-resort shelter.
@@ -49,16 +56,12 @@ Combat stance options (combatStance):
 - "flee": disengage and sprint away along open terrain.
 - "shelter": last-resort barricade ONLY when cornered/trapped or critically hurt with food to heal.
 
-Strategic principles:
-1. Progression & preparation:
-   - For goal="nether_portal" (bucket + lava-pool shore-casting): wood -> crafting_table + wooden_pickaxe -> cobblestone (20+) -> stone_pickaxe (2) + stone_sword + furnace -> mine >= 5 iron_ore -> smelt raw_iron -> craft shield (1 iron + 6 planks, crucial against skeletons & creepers) + bucket (3 iron) + gather_flint + craft flint_and_steel (1 iron + 1 flint) -> fill_water -> find a lava pool (surface or deep cave via explore_cave target="lava" count=-54) -> cast_portal!
-   - Cave readiness: always carry at least 4 logs (or 16 planks) and 2 stone/iron pickaxes before descending below y=55 so a broken pickaxe underground never forces a slow barehanded climb!
-   - For general/free-form goals (e.g. armor, Nether fortress/blazes, End progression): plan coherent milestones using dynamic craft/smelt/gather_block/hunt_entity/interact_block/use_item and record key landmark coordinates (base, portal, caves, chests, fortress) in memoryNotes.
-   - Only set goalComplete=true for free-form custom goals once the live state clearly shows the goal is fulfilled (benchmarked goals like nether_portal are verified programmatically).
-2. Corpse-run decision (state.lastDeath): After respawning, inspect state.lastDeath (dist, despawnRemainingSec, cause, itemsBurnedLikely, worthScore, surfaceAccessible, needsPickaxeForUnderground, notableItems, recoveryRecommended). Queue recover_items ONLY when: (a) items did NOT burn (not lava/void/cactus), (b) worthScore >= 25 (don't run back for cheap wooden tools/dirt!), (c) close enough to reach before despawn, (d) reasonably accessible without dying again (do NOT attempt a deep underground cave/ravine corpse run while naked — craft a stone_pickaxe AND stone_sword first if time allows, or rebuild cleanly if despawn time is too tight).
-3. Self-diagnosis & stall/loop recovery (state.stallAlert + state.spatial): Whenever state.stallAlert.active is true (or you notice in memoryNotes/recentDecisions that a tactic failed or looped), DO NOT repeat the same task unchanged! Read stallAlert.diagnosis and spatial.directions (e.g. "overhead_fluid_ceiling", "spatial_loop_trapped", "lava_rim_no_site") and decisively pivot: navigate 25-40 blocks in an open direction, switch cave/depth, abandon a bad lava pool, craft a missing tool/shovel, or change approach. Record what failed in memoryNotes.
-4. Realistic night, combat & food preparation: Outdoors at night, do NOT box up in a field or hide until sunrise. Craft a shield + sword early, skirt around distant mobs, sprint behind cover if outnumbered, and cook raw meat in a furnace rather than eating it raw (raw meat is only for starvation emergencies). Hunt/forage food opportunistically when animals or berries are visible on the surface or when hungry/hurt (food <= 12 or health < 14) — do NOT stall for minutes looping explore/gather_food in an animal-free biome when you are healthy and still need iron/shield/portal kit!
-5. Keep memoryNotes crisp (<= 500 chars): store important coordinates (portal, base, cave, lava, death), current sub-goal, and failed approaches to avoid. Queue 2-4 coherent steps ahead so execution stays continuous and fluid.`;
+General Survival Principles (goal-agnostic):
+1. Self-directed planning: Decide for yourself what tools, gear, food, fuel, torches, blocks, and backup supplies your current objective requires, and choose the fastest realistic Minecraft approach (e.g., scouting surface terrain vs. going underground, cooking raw meat in a furnace instead of eating it raw except in starvation emergencies, carrying enough wood/tools before deep underground trips).
+2. Corpse recovery (state.lastDeath): After a death, weigh whether returning for dropped items is worthwhile — consider whether items burned (lava/fire/void), item value, distance vs. despawn time, and whether you can safely reach the site without dying again (e.g., avoid naked deep-cave corpse runs).
+3. Loop & failure self-diagnosis (state.stallAlert, state.macroLoopAlert, state.recentReceipts): Never repeat a failed tactic unchanged. Read the exact failure details, fluid/environment counts, and macro loop alerts; if you have spent minutes in the same area without meaningful progress, decisively change strategy (switch depth, dig directly down or up, relocate overland, try a different resource route, or abandon an unsuitable site).
+4. Realistic night & combat play: Outdoors at night, do not sit boxed in a field waiting for sunrise; stay armed/shielded, skirt around unnecessary fights, or disengage cleanly when outmatched.
+5. Keep memoryNotes concise (<= 500 chars): record useful landmark coordinates (base, caves, lava/water pools, portals, structures, deaths), current sub-goal, and failed approaches to avoid. Queue 2-4 coherent steps ahead so execution stays continuous; set goalComplete=true ONLY for custom free-form objectives once live state clearly proves completion.`;
 
 const TASK_KINDS = [
   "gather_wood", "mine_stone", "mine_ore", "craft", "smelt",
@@ -120,7 +123,6 @@ export interface StrategistOptions {
   readonly objective: string;
   readonly authDirectory: string;
   readonly signal: AbortSignal;
-  readonly maxRuntimeMs: number;
   readonly assertDisplay: () => void;
 }
 
@@ -132,24 +134,32 @@ interface LiveState {
   goal: string;
   health: number;
   food: number;
+  x: number;
   y: number;
+  z: number;
+  dimension: string;
   status: string;
   inventory: Record<string, number>;
-  activeTask?: { id: string; kind: string; target: string; count: number; source: string };
+  activeTask: { id: string; kind: string; target: string; count: number; source: string } | null;
   queuedTasks: { id: string; kind: string; target: string; count: number; source: string }[];
   recentReceipts: { id: string; kind: string; target: string; outcome: string; detail: string; tick: number }[];
+  environment?: { onSurface?: boolean; skyLight?: number; timePhase?: string; biome?: string };
+  nearbyFluids?: Record<string, unknown>;
   combat?: {
     stance: string;
-    activeAction: string;
+    action: string;
+    activeAction?: string;
     armed: boolean;
     hasShield: boolean;
-    shieldEquipped: boolean;
+    hasFood: boolean;
+    shieldEquipped?: boolean;
     trapped: boolean;
     inShelter: boolean;
     shelterSealed: boolean;
     visibleThreatCount: number;
     occludedThreatCount: number;
-    threats: { kind: string; dist: number; occluded: boolean }[];
+    incomingArrow: boolean;
+    threats: { kind: string; dist: number; occluded: boolean; swelling?: boolean; drawing?: boolean }[];
   };
   appliedPlan?: { planId: string; tick: number };
   descent?: {
@@ -159,10 +169,14 @@ interface LiveState {
     landingSurface: string;
     landingY: number;
     landingLava: boolean;
+    landingHazard: boolean;
     landingHostiles: number;
+    hasCliffWall: boolean;
+    hasSteppedShelf: boolean;
     recommendedMethod: string;
     activeMethod: string;
     activePhase: string;
+    gear?: { waterBucket?: boolean; boat?: boolean; pickaxe?: boolean; scaffolds?: number };
   };
   lastDeath?: {
     life: number;
@@ -170,11 +184,15 @@ interface LiveState {
     y: number;
     z: number;
     dist: number;
+    despawnRemainingSec: number;
     cause: string;
     itemsBurnedLikely: boolean;
     worthScore: number;
+    surfaceAccessible: boolean;
     recovered: boolean;
+    needsPickaxeForUnderground: boolean;
     recoveryRecommended: boolean;
+    notableItems: string[];
   };
   stallAlert?: {
     active: boolean;
@@ -182,6 +200,17 @@ interface LiveState {
     durationSec: number;
     diagnosis: string;
     loopDetected: boolean;
+  };
+  macroLoopAlert?: {
+    active: boolean;
+    seq: number;
+    minutesWithoutProgress: number;
+    regionSpanBlocks: number;
+    ySpanBlocks: number;
+    repeatedFailedKind?: string;
+    repeatedFailedCount?: number;
+    diagnosis: string;
+    trajectory?: string[];
   };
 }
 
@@ -304,7 +333,6 @@ export function composeMacroStrategist(options: StrategistOptions) {
     mode: "async-macro-task-queue" as const,
     task: options.objective || null,
     limits: {
-      maxRuntimeMs: options.maxRuntimeMs,
       requestTimeoutMs: REQUEST_TIMEOUT_MS,
     },
   };
@@ -323,7 +351,12 @@ export function composeMacroStrategist(options: StrategistOptions) {
   let lastHostileRequestAt = 0;
   let prevVisibleHostiles = 0;
   let lastHandledStallSeq = 0;
+  let lastHandledMacroLoopSeq = 0;
   let lastHandledDeathLife = 0;
+  let lastSystemOneAt = 0;
+  let lastSystemOneKey = "";
+  let latestSystemOne: SystemOneDecision | null = null;
+  let systemOne: SystemOneDecider = createSystemOneDecider(null);
   let memoryNotes = "";
   const recentDecisions: string[] = [];
   let loopTask: Promise<void> | undefined;
@@ -359,6 +392,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
       ? `${st.descent.landingSurface}:${st.descent.landingLava ? "lava" : "ok"}`
       : "none";
     const stallKey = st.stallAlert?.active ? `stall:${st.stallAlert.seq}:${st.stallAlert.diagnosis}` : "ok";
+    const macroKey = st.macroLoopAlert?.active ? `macro:${st.macroLoopAlert.seq}:${st.macroLoopAlert.diagnosis}` : "ok";
     const deathKey = st.lastDeath && !st.lastDeath.recovered ? `death:${st.lastDeath.life}` : "none";
     return JSON.stringify([
       st.life,
@@ -371,7 +405,9 @@ export function composeMacroStrategist(options: StrategistOptions) {
       sheltered,
       dropKey,
       stallKey,
+      macroKey,
       deathKey,
+      st.activeTask?.source === "local" ? "local" : "model",
       st.queuedTasks.length === 0 ? "empty" : "queued",
       lastReceipt ? `${lastReceipt.id}:${lastReceipt.outcome}` : "none",
     ]);
@@ -392,6 +428,17 @@ export function composeMacroStrategist(options: StrategistOptions) {
 
     const parts: string[] = [];
     if (options.objective) parts.push(`Objective: ${options.objective}`);
+    if (st.macroLoopAlert?.active || (latestSystemOne?.progressVerdict?.choice === "stuck_pivot_now"
+        && (latestSystemOne.progressVerdict.confidence ?? 0) >= 0.65)) {
+      parts.push(
+        "MACRO STRATEGY REVIEW: Progress has stalled or repeated failures occurred in this area. " +
+        "Step back from tactical retries, inspect the trajectory, fluid/environment diagnostics, and recent failure details, " +
+        "and commit to a genuinely different strategic approach.",
+      );
+    }
+    if (latestSystemOne && st.tick - latestSystemOne.atTick <= 400) {
+      parts.push(`Fast System 1 tactical assessment (calibrated):\n${JSON.stringify(latestSystemOne)}`);
+    }
     if (memoryNotes) parts.push(`Your persistent memoryNotes:\n${memoryNotes}`);
     if (recentDecisions.length > 0) {
       parts.push(`Recent decisions (oldest -> newest):\n${recentDecisions.join("\n")}`);
@@ -500,6 +547,16 @@ export function composeMacroStrategist(options: StrategistOptions) {
 
   async function loop() {
     try {
+      const sys1Config = await resolveSystemOneConfig(options.authDirectory);
+      systemOne = createSystemOneDecider(sys1Config);
+      if (systemOne.enabled) {
+        await logEvent("system1_enabled", { model: systemOne.model });
+      }
+    } catch {
+      systemOne = createSystemOneDecider(null);
+    }
+
+    try {
       authHandle = await openAuthSession(options);
       admission = "admitted";
       await logEvent("strategist_admitted", { model: modelName });
@@ -522,10 +579,12 @@ export function composeMacroStrategist(options: StrategistOptions) {
         const now = Date.now();
         const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");
         const queueLow = st.queuedTasks.length <= 1;
+        const onLocalIdle = !st.activeTask || st.activeTask.source === "local";
         const lastReceipt = st.recentReceipts.at(-1);
         const lastFailedKey = lastReceipt?.outcome === "failed" ? `${lastReceipt.id}:${lastReceipt.tick}` : "";
         const freshFailure = Boolean(lastFailedKey && lastFailedKey !== lastHandledFailedReceiptKey);
         const freshStall = Boolean(st.stallAlert?.active && st.stallAlert.seq > lastHandledStallSeq);
+        const freshMacroLoop = Boolean(st.macroLoopAlert?.active && st.macroLoopAlert.seq > lastHandledMacroLoopSeq);
         const freshDeath = Boolean(st.lastDeath && !st.lastDeath.recovered && st.lastDeath.life > lastHandledDeathLife);
         const visibleHostiles = st.combat?.visibleThreatCount ?? 0;
         const freshHostileOnset = visibleHostiles > 0 && prevVisibleHostiles === 0
@@ -536,14 +595,47 @@ export function composeMacroStrategist(options: StrategistOptions) {
           || (visibleHostiles >= 2 && !st.combat?.armed)
         );
         const firstCriticalCombat = criticalCombat && now - lastHostileRequestAt >= 18_000;
-        const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshDeath;
-        const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshDeath)
+
+        // Fast System 1 (Jev) tactical check on salient events (~100-500ms, non-blocking fallback if unconfigured)
+        const sys1Salient = visibleHostiles > 0 || freshFailure || freshStall || freshMacroLoop || freshDeath
+          || Boolean(st.descent?.nearbyDrop) || st.health < 14;
+        if (systemOne.enabled && sys1Salient && now - lastSystemOneAt >= 3_000 && key !== lastSystemOneKey) {
+          lastSystemOneAt = now;
+          lastSystemOneKey = key;
+          const decision = await systemOne.decide(st as SystemOneInputState, options.signal);
+          if (decision) {
+            latestSystemOne = decision;
+            await logEvent("system1_decision", {
+              tick: st.tick,
+              latencyMs: decision.latencyMs,
+              combatStance: decision.combatStance?.choice,
+              combatConf: decision.combatStance?.confidence,
+              corpseRun: decision.corpseRun?.choice,
+              corpseConf: decision.corpseRun?.confidence,
+              progressVerdict: decision.progressVerdict?.choice,
+              progressConf: decision.progressVerdict?.confidence,
+              descentChoice: decision.descentChoice?.choice,
+              shouldInterruptProb: decision.shouldInterruptProb,
+            });
+          }
+        }
+
+        const sys1Interrupt = Boolean(
+          latestSystemOne && st.tick - latestSystemOne.atTick <= 100 && (
+            (latestSystemOne.shouldInterruptProb ?? 0) >= 0.72
+            || (latestSystemOne.progressVerdict?.choice === "stuck_pivot_now"
+                && (latestSystemOne.progressVerdict.confidence ?? 0) >= 0.65)
+          ),
+        );
+
+        const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || sys1Interrupt;
+        const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || onLocalIdle)
           ? MIN_COOLDOWN_MS
-          : (criticalCombat ? 16_000 : (freshFailure ? 8_000 : 18_000));
+          : (criticalCombat ? 16_000 : (freshFailure || sys1Interrupt ? 8_000 : 18_000));
         const shouldCall = (!midDescent || urgent)
           && now - lastRequestAt >= cooldownMs
-          && (requests === 0 || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
-              || (st.queuedTasks.length === 0 && now - lastRequestAt >= 25_000));
+          && (requests === 0 || onLocalIdle || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
+              || (st.queuedTasks.length === 0 && now - lastRequestAt >= 20_000));
 
         prevVisibleHostiles = visibleHostiles;
         if (shouldCall) {
@@ -551,6 +643,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
           lastRequestAt = now;
           if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
           if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
+          if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;
           if (freshDeath && st.lastDeath) lastHandledDeathLife = st.lastDeath.life;
           if (visibleHostiles > 0) lastHostileRequestAt = now;
           await callModel(st);
@@ -599,6 +692,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
         plansPublished,
         plansApplied,
         providerErrors,
+        systemOne: systemOne.stats(),
       };
     },
   };

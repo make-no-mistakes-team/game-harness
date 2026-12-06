@@ -116,6 +116,9 @@ public final class AgentClient implements ClientModInitializer {
         tasks = new TaskRunner(client, motor, perception, pathfinder, route, gui, reflexes, descent, caves, portal, goal);
         tasks.attachMonitors(deathMemory, progressMonitor);
         strategist = StrategistBridge.open(directory, goal);
+        if (strategist != null) {
+            tasks.setModelControlled(true);
+        }
         pauses = new AgentPauseEpisodes(directory, 0);
     }
 

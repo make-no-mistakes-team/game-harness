@@ -67,10 +67,22 @@ final class SafeDescentTest {
     void unseenFloorRefusesBlindClutchAndBoatJump() {
         var darkDropWithWater = new SafeDescent.AssessmentInput(
             20, false, false, false, false, false, 0, true, false, true, true, false, true, 24, 20f, true);
-        // With water bucket, unseen floor prefers safe waterfall pour instead of blind MLG jump!
-        var decWater = SafeDescent.evaluateBestMethod(darkDropWithWater, SafeDescent.Method.AUTO);
-        assertTrue(decWater.shouldDescend());
-        assertEquals(SafeDescent.Method.WATER_POUR, decWater.method());
+        // With ONLY 1 water bucket, unseen floor does NOT strand the sole water bucket via WATER_POUR — uses cliff stair instead!
+        var decSingleWater = SafeDescent.evaluateBestMethod(darkDropWithWater, SafeDescent.Method.AUTO);
+        assertTrue(decSingleWater.shouldDescend());
+        assertEquals(SafeDescent.Method.CLIFF_STAIR, decSingleWater.method());
+
+        // With 2+ water buckets (a spare bucket), unseen floor can safely use WATER_POUR!
+        var darkDropSpareWater = new SafeDescent.AssessmentInput(
+            20, false, false, false, false, false, 0, true, false, true, true, false, true, 24, 20f, true, 2);
+        var decSpareWater = SafeDescent.evaluateBestMethod(darkDropSpareWater, SafeDescent.Method.AUTO);
+        assertTrue(decSpareWater.shouldDescend());
+        assertEquals(SafeDescent.Method.WATER_POUR, decSpareWater.method());
+
+        // Explicit WATER_POUR override is still honored even with 1 bucket!
+        var decExplicitPour = SafeDescent.evaluateBestMethod(darkDropWithWater, SafeDescent.Method.WATER_POUR);
+        assertTrue(decExplicitPour.shouldDescend());
+        assertEquals(SafeDescent.Method.WATER_POUR, decExplicitPour.method());
 
         // Even if caller explicitly asked for WATER_CLUTCH on an unseen floor, never blind-jump!
         var decForcedClutch = SafeDescent.evaluateBestMethod(darkDropWithWater, SafeDescent.Method.WATER_CLUTCH);

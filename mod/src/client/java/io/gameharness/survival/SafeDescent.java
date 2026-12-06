@@ -93,8 +93,25 @@ final class SafeDescent {
         boolean hasPickaxe,
         int scaffoldBlocks,
         float health,
-        boolean wantDescend
-    ) {}
+        boolean wantDescend,
+        int waterBucketCount
+    ) {
+        AssessmentInput(
+            int dropDepth, boolean floorObserved, boolean landingLava, boolean landingHazard,
+            boolean landingWater, boolean landingSolidDry, int landingHostiles,
+            boolean hasCliffWall, boolean hasSteppedShelf,
+            boolean hasWaterBucket, boolean hasBoat, boolean canCraftBoat, boolean hasPickaxe,
+            int scaffoldBlocks, float health, boolean wantDescend
+        ) {
+            this(dropDepth, floorObserved, landingLava, landingHazard, landingWater, landingSolidDry,
+                landingHostiles, hasCliffWall, hasSteppedShelf, hasWaterBucket, hasBoat, canCraftBoat,
+                hasPickaxe, scaffoldBlocks, health, wantDescend, hasWaterBucket ? 1 : 0);
+        }
+
+        boolean hasSpareWaterBucket() {
+            return hasWaterBucket && waterBucketCount >= 2;
+        }
+    }
 
     /** Pure decision result from evaluateBestMethod. */
     record Decision(
@@ -277,10 +294,16 @@ final class SafeDescent {
         }
 
         // 5. Unobserved / occluded floor -> NEVER blindly leap with water_clutch or boat_drop!
+        //    Also NEVER auto-strand our sole water bucket on a high cliff via WATER_POUR unless carrying >= 2 buckets
+        //    or explicitly requested by the strategist!
         if (!in.floorObserved()) {
-            if ((pref == Method.WATER_POUR || pref == Method.AUTO) && in.hasWaterBucket()) {
+            if (pref == Method.WATER_POUR && in.hasWaterBucket()) {
                 return new Decision(Method.WATER_POUR, true, "",
-                    "floor unseen; pouring reusable waterfall from ledge");
+                    "floor unseen; pouring waterfall per explicit strategy");
+            }
+            if (pref == Method.AUTO && in.hasSpareWaterBucket()) {
+                return new Decision(Method.WATER_POUR, true, "",
+                    "floor unseen; pouring waterfall using spare water bucket");
             }
             if ((pref == Method.CLIFF_STAIR || pref == Method.AUTO) && in.hasCliffWall() && in.hasPickaxe()) {
                 return new Decision(Method.CLIFF_STAIR, true, "",
@@ -329,14 +352,17 @@ final class SafeDescent {
 
         // 7. AUTO selection: pick best human-like safe descent method for terrain + gear!
         if (in.hasWaterBucket()) {
-            // Very clear dry landing + healthy + no hostiles + drop >= 8..38 -> crisp MLG clutch or reusable waterfall!
+            // Very clear dry landing + healthy + no hostiles + drop >= 8..36 -> crisp MLG clutch (immediately reclaims water at bottom!)
             if (in.landingSolidDry() && in.landingHostiles() == 0 && in.health() >= 14.0f
                     && in.dropDepth() >= 8 && in.dropDepth() <= 36 && !in.hasSteppedShelf()) {
                 return new Decision(Method.WATER_CLUTCH, true, "",
                     "clear observed dry floor with water bucket -> MLG water clutch");
             }
-            return new Decision(Method.WATER_POUR, true, "",
-                "water bucket available -> safe reusable waterfall descent");
+            // Only auto-select WATER_POUR (which leaves source water at the top ledge) when carrying a spare water bucket!
+            if (in.hasSpareWaterBucket()) {
+                return new Decision(Method.WATER_POUR, true, "",
+                    "spare water bucket available -> safe waterfall descent");
+            }
         }
 
         if (in.hasBoat() && (in.landingSolidDry() || in.landingWater()) && in.landingHostiles() <= 1) {
@@ -2247,6 +2273,7 @@ final class SafeDescent {
     }
 
     AssessmentInput buildInput(ClientPlayerEntity player, Overlook ov, boolean wantDescend) {
+        int waterBuckets = GuiHands.countItem(player, Items.WATER_BUCKET);
         return new AssessmentInput(
             ov.dropDepth(),
             ov.floorObserved(),
@@ -2257,13 +2284,14 @@ final class SafeDescent {
             ov.landingHostiles(),
             ov.cliffWallDir() != null,
             ov.hasSteppedShelf(),
-            GuiHands.countItem(player, Items.WATER_BUCKET) > 0,
+            waterBuckets > 0,
             countBoats(player) > 0,
             canCraftBoat(player),
             hasAnyPickaxe(player),
             TaskRunner.scaffoldCount(player),
             player.getHealth(),
-            wantDescend
+            wantDescend,
+            waterBuckets
         );
     }
 

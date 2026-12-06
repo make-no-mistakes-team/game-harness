@@ -43,4 +43,46 @@ final class ProgressMonitorTest {
         }
         assertFalse(ProgressMonitor.analyzeLoop(smelting, 45).loopDetected());
     }
+
+    @Test
+    void macroLoopDetectsMultiMinuteRegionStallAndRepeatedFailures() {
+        Deque<ProgressMonitor.MacroSample> history = new ArrayDeque<>();
+        for (int i = 0; i < 24; i++) {
+            history.addLast(new ProgressMonitor.MacroSample(
+                10000 + i * 200, (i % 5) * 3, -40 + (i % 3), (i % 4) * 3,
+                "minecraft:overworld", 4242, "fill_water"
+            ));
+        }
+        var receipts = java.util.List.of(
+            new TaskRunner.TaskReceipt("r1", "navigate", "west", "failed", "route stuck", 13800),
+            new TaskRunner.TaskReceipt("r2", "navigate", "north", "failed", "route stuck", 14100),
+            new TaskRunner.TaskReceipt("r3", "navigate", "south", "failed", "route stuck", 14500)
+        );
+        var snap = ProgressMonitor.analyzeMacroLoop(history, receipts, 14600, 1);
+        assertTrue(snap.active());
+        assertEquals("repeated_navigate_failures_in_stalled_region", snap.diagnosis());
+        assertEquals(3, snap.repeatedFailedCount());
+
+        // When player changes Y level across 30+ blocks with no failures, macro loop must NOT fire
+        Deque<ProgressMonitor.MacroSample> descending = new ArrayDeque<>();
+        for (int i = 0; i < 24; i++) {
+            descending.addLast(new ProgressMonitor.MacroSample(
+                10000 + i * 200, i * 2, 60 - i * 4, 0,
+                "minecraft:overworld", 4242, "dig_down"
+            ));
+        }
+        assertFalse(ProgressMonitor.analyzeMacroLoop(descending, java.util.List.of(), 14600, 1).active());
+    }
+
+    @Test
+    void lavaEscapeSelectsAdjacentSolidRimInsteadOfPouringIntoLava() {
+        net.minecraft.util.math.BlockPos feet = new net.minecraft.util.math.BlockPos(10, -30, 10);
+        net.minecraft.util.math.BlockPos rim = feet.north();
+        net.minecraft.util.math.BlockPos chosen = SurvivalReflexes.findLavaEscapeWaterSupport(
+            feet,
+            p -> p.equals(rim),
+            p -> p.equals(feet) || p.equals(feet.down())
+        );
+        assertEquals(rim, chosen, "Must aim at adjacent solid rim block when standing inside lava");
+    }
 }

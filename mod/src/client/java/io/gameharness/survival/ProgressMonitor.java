@@ -59,35 +59,64 @@ final class ProgressMonitor {
         int tier1EscapesRecent
     ) {}
 
+    record MacroSample(
+        int tick,
+        int x,
+        int y,
+        int z,
+        String dimension,
+        int meaningfulInvHash,
+        String taskKind
+    ) {}
+
+    record MacroLoopSnapshot(
+        boolean active,
+        int seq,
+        int minutesWithoutProgress,
+        int regionSpanBlocks,
+        int ySpanBlocks,
+        String repeatedFailedKind,
+        int repeatedFailedCount,
+        String diagnosis
+    ) {}
+
     private static final int MAX_SAMPLES = 90;
+    private static final int MAX_MACRO_SAMPLES = 36; // 6 minutes @ 10s cadence
     private static final int AVOID_ZONE_TTL_TICKS = 6000; // 5 minutes
 
     private final Deque<Sample> samples = new ArrayDeque<>(MAX_SAMPLES);
+    private final Deque<MacroSample> macroSamples = new ArrayDeque<>(MAX_MACRO_SAMPLES);
     private final List<AvoidZone> avoidZones = new ArrayList<>();
     private final Deque<Integer> routeStuckTicks = new ArrayDeque<>();
     private final Deque<Integer> tier1EscapeTicks = new ArrayDeque<>();
 
     private int lastSampleTick = -100;
+    private int lastMacroSampleTick = -400;
     private BlockPos progressAnchor;
     private int lastMeaningfulInvHash = Integer.MIN_VALUE;
     private int lastPortalFrameBlocks = -1;
     private int lastProgressTick;
     private int lastLocalEscapeTick = -1000;
     private int lastAlertSequence;
+    private int lastMacroAlertSequence;
     private StallSnapshot latest = new StallSnapshot(false, false, 0, 0, 0, false, "none", BlockPos.ORIGIN, 0);
+    private MacroLoopSnapshot latestMacro = new MacroLoopSnapshot(false, 0, 0, 0, 0, "", 0, "none");
 
     void resetForLife() {
         samples.clear();
+        macroSamples.clear();
         avoidZones.clear();
         routeStuckTicks.clear();
         tier1EscapeTicks.clear();
         lastSampleTick = -100;
+        lastMacroSampleTick = -400;
         progressAnchor = null;
         lastMeaningfulInvHash = Integer.MIN_VALUE;
         lastPortalFrameBlocks = -1;
         lastProgressTick = 0;
         lastLocalEscapeTick = -1000;
         latest = new StallSnapshot(false, false, 0, 0, 0, false, "none", BlockPos.ORIGIN, 0);
+        latestMacro = new MacroLoopSnapshot(false, lastMacroAlertSequence, 0, 0, 0, "", 0, "none");
     }
 
     void recordRouteStuck(int currentTick) {
@@ -223,6 +252,119 @@ final class ProgressMonitor {
         if (llmAlertActive && !wasActive) {
             lastAlertSequence++;
         }
+
+        // Macro multi-minute strategic loop monitor (10-second cadence)
+        if (currentTick - lastMacroSampleTick >= 200) {
+            lastMacroSampleTick = currentTick;
+            String dim = world.getRegistryKey().getValue().toString();
+            int macroInvHash = computeMeaningfulInventoryHash(player, false);
+            macroSamples.addLast(new MacroSample(currentTick, feet.getX(), feet.getY(), feet.getZ(), dim, macroInvHash, taskKind));
+            while (macroSamples.size() > MAX_MACRO_SAMPLES) macroSamples.removeFirst();
+
+            List<TaskRunner.TaskReceipt> receipts = tasks != null ? tasks.recentReceipts() : List.of();
+            boolean wasMacroActive = latestMacro.active();
+            MacroLoopSnapshot evaluated = analyzeMacroLoop(macroSamples, receipts, currentTick, lastMacroAlertSequence);
+            if (evaluated.active() && !wasMacroActive) {
+                lastMacroAlertSequence++;
+                evaluated = new MacroLoopSnapshot(
+                    evaluated.active(), lastMacroAlertSequence, evaluated.minutesWithoutProgress(),
+                    evaluated.regionSpanBlocks(), evaluated.ySpanBlocks(),
+                    evaluated.repeatedFailedKind(), evaluated.repeatedFailedCount(), evaluated.diagnosis()
+                );
+            }
+            latestMacro = evaluated;
+        }
+    }
+
+    /** Pure, unit-testable multi-minute macro loop detector. */
+    static MacroLoopSnapshot analyzeMacroLoop(
+        Deque<MacroSample> history,
+        List<TaskRunner.TaskReceipt> receipts,
+        int currentTick,
+        int seq
+    ) {
+        // Count repeated failures of the same task kind within the last 3 minutes (3600 ticks)
+        java.util.Map<String, Integer> failCounts = new java.util.HashMap<>();
+        String topFailKind = "";
+        int topFailCount = 0;
+        if (receipts != null) {
+            for (TaskRunner.TaskReceipt r : receipts) {
+                if ("failed".equals(r.outcome()) && currentTick - r.tick() <= 3600) {
+                    int c = failCounts.merge(r.kind(), 1, Integer::sum);
+                    if (c > topFailCount) {
+                        topFailCount = c;
+                        topFailKind = r.kind();
+                    }
+                }
+            }
+        }
+
+        int regionSpan = 0;
+        int ySpan = 0;
+        int idleMins = 0;
+        boolean regionStuck = false;
+        if (history != null && history.size() >= 21) { // >= 3.5 minutes of 10s samples
+            List<MacroSample> list = new ArrayList<>(history);
+            int window = Math.min(24, list.size()); // last 4 minutes
+            int start = list.size() - window;
+            int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
+            int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
+            int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+            Set<String> dims = new HashSet<>();
+            Set<Integer> invHashes = new HashSet<>();
+            for (int i = start; i < list.size(); i++) {
+                MacroSample s = list.get(i);
+                minX = Math.min(minX, s.x());
+                maxX = Math.max(maxX, s.x());
+                minY = Math.min(minY, s.y());
+                maxY = Math.max(maxY, s.y());
+                minZ = Math.min(minZ, s.z());
+                maxZ = Math.max(maxZ, s.z());
+                dims.add(s.dimension());
+                invHashes.add(s.meaningfulInvHash());
+            }
+            regionSpan = Math.max(maxX - minX, maxZ - minZ);
+            ySpan = maxY - minY;
+            int spanTicks = list.get(list.size() - 1).tick() - list.get(start).tick();
+            idleMins = Math.max(1, Math.round(spanTicks / 1200f));
+            regionStuck = dims.size() == 1 && invHashes.size() == 1 && regionSpan <= 40 && ySpan <= 14;
+        }
+
+        boolean active = regionStuck || topFailCount >= 3;
+        String diag = "none";
+        if (topFailCount >= 3 && regionStuck) {
+            diag = "repeated_" + topFailKind + "_failures_in_stalled_region";
+        } else if (topFailCount >= 3) {
+            diag = "repeated_" + topFailKind + "_failures";
+        } else if (regionStuck) {
+            diag = "multi_minute_region_stall";
+        }
+        return new MacroLoopSnapshot(active, seq, idleMins, regionSpan, ySpan, topFailKind, topFailCount, diag);
+    }
+
+    MacroLoopSnapshot latestMacro() { return latestMacro; }
+
+    JsonObject toMacroLoopJson() {
+        JsonObject o = new JsonObject();
+        o.addProperty("active", latestMacro.active());
+        o.addProperty("seq", latestMacro.seq());
+        o.addProperty("minutesWithoutProgress", latestMacro.minutesWithoutProgress());
+        o.addProperty("regionSpanBlocks", latestMacro.regionSpanBlocks());
+        o.addProperty("ySpanBlocks", latestMacro.ySpanBlocks());
+        if (!latestMacro.repeatedFailedKind().isEmpty()) {
+            o.addProperty("repeatedFailedKind", latestMacro.repeatedFailedKind());
+            o.addProperty("repeatedFailedCount", latestMacro.repeatedFailedCount());
+        }
+        o.addProperty("diagnosis", latestMacro.diagnosis());
+        JsonArray macroTrail = new JsonArray();
+        List<MacroSample> list = new ArrayList<>(macroSamples);
+        int step = Math.max(1, list.size() / 8);
+        for (int i = Math.max(0, list.size() - step * 8); i < list.size(); i += step) {
+            MacroSample s = list.get(i);
+            macroTrail.add("y=" + s.y() + "@(" + s.x() + "," + s.z() + ")[" + s.taskKind() + "]");
+        }
+        o.add("trajectory", macroTrail);
+        return o;
     }
 
     record LoopMetrics(boolean loopDetected, int windowSec, int bboxSpan, int ySpan, double revisitRatio) {}

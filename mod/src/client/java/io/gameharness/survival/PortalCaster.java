@@ -192,15 +192,22 @@ final class PortalCaster {
             return false;
         }
 
-        /** Shore work-pad floor cells (bank1 + bank2 at y=poolY) that must be solid dry ground before casting. */
+        /** Shore work-pad floor cells (bank1 + bank2 at y=poolY, plus outer pocket curbs on curved rims) that must be solid dry ground before casting. */
         List<BlockPos> bankFillCells() {
-            List<BlockPos> out = new ArrayList<>(8);
+            List<BlockPos> out = new ArrayList<>(12);
+            // Plug deep lava under bank1 cells first if needed so water pockets have solid floors
+            for (int i = 0; i < 4; i++) {
+                out.add(foot0.offset(along, i).offset(shore()).down());
+            }
             for (int i = 0; i < 4; i++) {
                 out.add(foot0.offset(along, i).offset(shore(), 2));
             }
             for (int i = 0; i < 4; i++) {
                 out.add(foot0.offset(along, i).offset(shore()));
             }
+            // Outer containment curbs beside waterFoot0/waterFoot1 (no-op on straight shores where these are already solid!)
+            out.add(waterFoot0().offset(backAlong()));
+            out.add(waterFoot1().offset(along));
             return out;
         }
 
@@ -324,8 +331,10 @@ final class PortalCaster {
     /** True if a valid lava-pool shore site is currently known from honest perception. */
     boolean hasObservedLavaPoolSite(ClientPlayerEntity player, ClientWorld world) {
         if (site != null) return true;
-        if (player == null || world == null || perception.observedLava().size() < 10) return false;
-        return findBestShoreSite(worldProbe(world), perception.observedLava(), player.getBlockPos()) != null;
+        if (player == null || world == null) return false;
+        SiteSearchResult res = findBestShoreSiteDetailed(worldProbe(world), perception.observedLava(), player.getBlockPos());
+        lastScanReport = res.report();
+        return res.site() != null;
     }
 
     void start(ClientPlayerEntity player, ClientWorld world) {
@@ -348,27 +357,79 @@ final class PortalCaster {
         route.clear();
     }
 
+    record ScanReport(
+        int observedLavaTotal,
+        int stillLavaCount,
+        int candidatesChecked,
+        int rejectedFloor,
+        int rejectedFeet,
+        int rejectedCeiling,
+        int rejectedBank,
+        int rejectedNearbyLava,
+        int rejectedPrepLimit,
+        boolean siteFound
+    ) {
+        static final ScanReport EMPTY = new ScanReport(0, 0, 0, 0, 0, 0, 0, 0, 0, false);
+
+        String summary() {
+            if (siteFound) return "valid shore site found (" + stillLavaCount + " still lava)";
+            if (stillLavaCount < 10) {
+                return "only " + stillLavaCount + " still lava sources observed (need >=10; " + observedLavaTotal + " total lava incl. flowing)";
+            }
+            return "no valid shore among " + stillLavaCount + " still lava (checked=" + candidatesChecked
+                + ", floor=" + rejectedFloor + ", feet=" + rejectedFeet + ", ceiling=" + rejectedCeiling
+                + ", bank=" + rejectedBank + ", nearby=" + rejectedNearbyLava + ", prep=" + rejectedPrepLimit + ")";
+        }
+    }
+
+    private ScanReport lastScanReport = ScanReport.EMPTY;
+
+    ScanReport lastScanReport() { return lastScanReport; }
+
     /** Pure, unit-testable shore-site planner over genuinely observed lava cells. */
     static ShoreSite findBestShoreSite(CellProbe probe, Collection<BlockPos> observedLava, BlockPos playerFeet) {
-        if (probe == null || observedLava == null || observedLava.size() < 10 || playerFeet == null) return null;
+        return findBestShoreSiteDetailed(probe, observedLava, playerFeet).site();
+    }
+
+    record SiteSearchResult(ShoreSite site, ScanReport report) {}
+
+    static SiteSearchResult findBestShoreSiteDetailed(CellProbe probe, Collection<BlockPos> observedLava, BlockPos playerFeet) {
+        int totalObs = observedLava == null ? 0 : observedLava.size();
+        if (probe == null || observedLava == null || observedLava.size() < 10 || playerFeet == null) {
+            return new SiteSearchResult(null, new ScanReport(totalObs, 0, 0, 0, 0, 0, 0, 0, 0, false));
+        }
 
         // Collect all still lava sources by Y level
         Set<BlockPos> stillLava = new HashSet<>();
         for (BlockPos p : observedLava) {
             if (probe.isStillLava(p)) stillLava.add(p.toImmutable());
         }
-        if (stillLava.size() < 10) return null;
+        if (stillLava.size() < 10) {
+            return new SiteSearchResult(null, new ScanReport(totalObs, stillLava.size(), 0, 0, 0, 0, 0, 0, 0, false));
+        }
 
         ShoreSite best = null;
         double bestScore = Double.POSITIVE_INFINITY;
+        int checked = 0, rejFloor = 0, rejFeet = 0, rejCeiling = 0, rejBank = 0, rejNearby = 0, rejPrep = 0;
 
         for (BlockPos candidateA0 : stillLava) {
             int poolY = candidateA0.getY();
             for (Direction inward : HORIZONTALS) {
+                checked++;
                 Direction along = inward.rotateYCounterclockwise(); // right-handed: e.g. inward=SOUTH -> along=EAST!
                 ShoreSite cand = new ShoreSite(candidateA0, along, inward);
                 int prepCost = countRequiredBankPrep(probe, cand, stillLava, poolY);
-                if (prepCost < 0) continue;
+                if (prepCost < 0) {
+                    switch (prepCost) {
+                        case -1 -> rejFloor++;
+                        case -2 -> rejFeet++;
+                        case -3 -> rejCeiling++;
+                        case -4 -> rejBank++;
+                        case -5 -> rejPrep++;
+                        default -> rejBank++;
+                    }
+                    continue;
+                }
 
                 // Score: prefer close to player, flat air banks (0 prep), centered along pool rim, and rich in nearby lava sources
                 double dist = Math.sqrt(cand.a1().getSquaredDistance(playerFeet));
@@ -376,7 +437,10 @@ final class PortalCaster {
                 for (BlockPos lv : stillLava) {
                     if (lv.getY() == poolY && lv.getSquaredDistance(cand.a1()) <= 100.0) nearbyLava++;
                 }
-                if (nearbyLava < 10) continue;
+                if (nearbyLava < 10) {
+                    rejNearby++;
+                    continue;
+                }
                 double centerBonus = probe.isStillLava(cand.a0().offset(cand.backAlong()))
                     && probe.isStillLava(cand.a3().offset(along)) ? -2.5 : 0.0;
                 double score = dist + prepCost * 2.5 - Math.min(20, nearbyLava) * 0.15 + centerBonus;
@@ -386,12 +450,15 @@ final class PortalCaster {
                 }
             }
         }
-        return best;
+        ScanReport report = new ScanReport(totalObs, stillLava.size(), checked, rejFloor, rejFeet, rejCeiling, rejBank, rejNearby, rejPrep, best != null);
+        return new SiteSearchResult(best, report);
     }
 
     /**
-     * Returns weighted shore-preparation cost (cleared blocks + 2 * floor fills), or -1 if invalid.
-     * Supports flat diagnostic pools (0 prep), natural raised-rim surface pools, and irregular underground y=-54 caves!
+     * Returns weighted shore-preparation cost (cleared blocks + 2 * floor fills + curb/deep-lava penalties),
+     * or a negative rejection code (-1 floor, -2 feet/inward, -3 ceiling, -4 bank, -5 prep limit).
+     * Strongly prefers 0-prep flat pools (such as diagnose:pool), while also supporting curved natural
+     * surface pools and irregular low-ceiling underground y=-54 lava lakes via CLEAR_BANK cobble prep!
      */
     private static int countRequiredBankPrep(CellProbe probe, ShoreSite s, Set<BlockPos> stillLava, int poolY) {
         int clearBlocks = 0;
@@ -399,13 +466,37 @@ final class PortalCaster {
         int deepLavaPenalty = 0;
         boolean hasSolidBankAnchor = false;
 
-        // 0. Passive water pockets (waterFoot0, waterFoot1) must have solid floors and must NOT leak sideways into lava!
-        //    Shore curb cells directly behind a1/a2 at poolY-1 must also be solid so deep lava under a1/a2 can be plugged cleanly.
-        if (!probe.isSolid(s.waterFoot0().down()) || !probe.isSolid(s.waterFoot1().down())) return -1;
-        if (!probe.isSolid(s.a1().offset(s.shore()).down()) || !probe.isSolid(s.a2().offset(s.shore()).down())) return -1;
-        if (stillLava.contains(s.waterFoot0().offset(s.backAlong()))
-                || stillLava.contains(s.waterFoot1().offset(s.along()))) {
-            return -1;
+        // 0. Passive water pocket floors & shore curb cells: prefer solid rock, but allow plugging deep still lava
+        //    under bank1 during CLEAR_BANK (common along natural y=-54 lava lake shorelines!).
+        for (int i = 0; i < 4; i++) {
+            BlockPos sub = s.foot0().offset(s.along(), i).offset(s.shore()).down();
+            if (!probe.isSolid(sub)) {
+                if (probe.isSubsurfaceFloorOrLava(sub)) {
+                    floorFills++;
+                    deepLavaPenalty += 4;
+                } else {
+                    return -1;
+                }
+            }
+        }
+        // Curved shores: if outer curb beside waterFoot0/waterFoot1 is lava/air, CLEAR_BANK places a containment curb block!
+        BlockPos leftCurb = s.waterFoot0().offset(s.backAlong());
+        if (!probe.isSolid(leftCurb)) {
+            if (stillLava.contains(leftCurb) || (probe.isPassableAir(leftCurb) && probe.isSubsurfaceFloorOrLava(leftCurb.down()))) {
+                floorFills++;
+                deepLavaPenalty += 4;
+            } else {
+                return -4;
+            }
+        }
+        BlockPos rightCurb = s.waterFoot1().offset(s.along());
+        if (!probe.isSolid(rightCurb)) {
+            if (stillLava.contains(rightCurb) || (probe.isPassableAir(rightCurb) && probe.isSubsurfaceFloorOrLava(rightCurb.down()))) {
+                floorFills++;
+                deepLavaPenalty += 4;
+            } else {
+                return -4;
+            }
         }
 
         // 1. Passive feet a0 & a3 must be still lava (floor below a0/a3 can be solid OR deeper lava!).
@@ -414,10 +505,10 @@ final class PortalCaster {
         for (int i = 0; i < 4; i++) {
             BlockPos base = s.foot0().offset(s.along(), i);
             if (i == 0 || i == 3) {
-                if (!stillLava.contains(base)) return -1;
+                if (!stillLava.contains(base)) return -2;
             } else {
                 if (!stillLava.contains(base) && !probe.isPassableAir(base) && !probe.isClearableDryBlock(base)) {
-                    return -1;
+                    return -2;
                 }
                 if (!probe.isSubsurfaceFloorOrLava(base.down(1)) || !probe.isSubsurfaceFloorOrLava(base.down(2))) {
                     return -1;
@@ -427,7 +518,7 @@ final class PortalCaster {
             }
             if (!probe.isPassableAir(base.up(1))) {
                 if (probe.isClearableDryBlock(base.up(1))) clearBlocks++;
-                else return -1;
+                else return -3;
             }
             for (int up = 2; up <= 4; up++) {
                 BlockPos overhead = base.up(up);
@@ -435,19 +526,22 @@ final class PortalCaster {
                 if (probe.isClearableDryBlock(overhead)) {
                     clearBlocks++;
                 } else {
-                    return -1;
+                    return -3;
                 }
             }
-            // Dry solid shore directly behind each base cell (2-deep apron; bank2 standing row must be dry ground,
-            // while bank1 rim may fill up to 4 curved lava-edge notches via CLEAR_BANK with a strong preference for dry rims!)
+            // Dry solid shore directly behind each base cell (2-deep apron; prefer dry ground,
+            // allow bridging over curved/narrow lava edges via CLEAR_BANK when at least one solid anchor exists!)
             BlockPos bank1 = base.offset(s.shore());
             BlockPos bank2 = base.offset(s.shore(), 2);
             if (probe.isSolid(bank2)) {
                 hasSolidBankAnchor = true;
             } else if (probe.isPassableAir(bank2) && probe.isSolid(bank2.down())) {
                 floorFills++;
+            } else if (probe.isStillLava(bank2)) {
+                floorFills++;
+                deepLavaPenalty += 6;
             } else {
-                return -1;
+                return -4;
             }
             if (probe.isSolid(bank1)) {
                 hasSolidBankAnchor = true;
@@ -457,25 +551,25 @@ final class PortalCaster {
                 floorFills++;
                 deepLavaPenalty += 5;
             } else {
-                return -1;
+                return -4;
             }
             for (int up = 1; up <= 3; up++) {
                 BlockPos b1 = bank1.up(up);
                 if (!probe.isPassableAir(b1)) {
                     if (probe.isClearableDryBlock(b1)) clearBlocks++;
-                    else return -1;
+                    else return -3;
                 }
                 if (up <= 2) {
                     BlockPos b2 = bank2.up(up);
                     if (!probe.isPassableAir(b2)) {
                         if (probe.isClearableDryBlock(b2)) clearBlocks++;
-                        else return -1;
+                        else return -3;
                     }
                 }
             }
-            if (clearBlocks > 36 || floorFills > 6) return -1;
+            if (clearBlocks > 56 || floorFills > 12) return -5;
         }
-        if (!hasSolidBankAnchor) return -1;
+        if (!hasSolidBankAnchor) return -4;
         // 2. Backstop floor beneath a1.offset(inward) & a2.offset(inward) may be solid rock OR deep still lava
         //    (overhead water during MINE_TRENCH solidifies adjacent deep still lava into obsidian in 5 ticks!).
         BlockPos bs1Down = s.a1().offset(s.inward()).down();
@@ -745,7 +839,9 @@ final class PortalCaster {
         statusText = "surveying lava pool shoreline";
 
         if (site == null && scanTicks >= 6) {
-            site = findBestShoreSite(worldProbe(world), perception.observedLava(), player.getBlockPos());
+            SiteSearchResult res = findBestShoreSiteDetailed(worldProbe(world), perception.observedLava(), player.getBlockPos());
+            lastScanReport = res.report();
+            site = res.site();
         }
         if (site != null) {
             usedShoreCast = true;

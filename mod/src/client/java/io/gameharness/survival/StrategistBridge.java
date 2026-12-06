@@ -284,8 +284,69 @@ final class StrategistBridge {
             pObj.addProperty("hasFlint", GuiHands.countItem(player, net.minecraft.item.Items.FLINT) > 0);
             pObj.addProperty("hasFlintAndSteel", GuiHands.countItem(player, net.minecraft.item.Items.FLINT_AND_STEEL) > 0);
             pObj.addProperty("lavaPoolObserved", portal.hasObservedLavaPoolSite(player, world));
+            if (portal.lastScanReport() != null) {
+                pObj.addProperty("lastScan", portal.lastScanReport().summary());
+            }
             root.add("portal", pObj);
         }
+
+        // Honest environment & observed fluid summary (helps the model distinguish surface vs cave and still vs flowing lava/water!)
+        JsonObject envObj = new JsonObject();
+        int envSky = world.getLightLevel(net.minecraft.world.LightType.SKY, feet);
+        boolean onSurface = envSky >= 12 && world.isSkyVisible(feet.up());
+        long tod = world.getTimeOfDay() % 24000L;
+        String timePhase = tod < 11500 ? "day" : (tod < 13000 ? "dusk" : (tod < 22800 ? "night" : "dawn"));
+        envObj.addProperty("onSurface", onSurface);
+        envObj.addProperty("skyLight", envSky);
+        envObj.addProperty("timePhase", timePhase);
+        String biomeName = world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown");
+        envObj.addProperty("biome", biomeName);
+        root.add("environment", envObj);
+
+        JsonObject fluids = new JsonObject();
+        int stillLava = 0, flowingLava = 0, stillWater = 0;
+        BlockPos nearStillLava = null;
+        double nearStillLavaSq = Double.POSITIVE_INFINITY;
+        for (BlockPos lp : perception.observedLava()) {
+            var fs = world.getBlockState(lp).getFluidState();
+            if (!fs.isIn(net.minecraft.registry.tag.FluidTags.LAVA)) continue;
+            if (fs.isStill()) {
+                stillLava++;
+                double sq = lp.getSquaredDistance(feet);
+                if (sq < nearStillLavaSq) { nearStillLavaSq = sq; nearStillLava = lp; }
+            } else {
+                flowingLava++;
+            }
+        }
+        BlockPos nearStillWater = null;
+        double nearStillWaterSq = Double.POSITIVE_INFINITY;
+        for (BlockPos wp : perception.observedWater()) {
+            var fs = world.getBlockState(wp).getFluidState();
+            if (!fs.isIn(net.minecraft.registry.tag.FluidTags.WATER) || !fs.isStill()) continue;
+            stillWater++;
+            double sq = wp.getSquaredDistance(feet);
+            if (sq < nearStillWaterSq) { nearStillWaterSq = sq; nearStillWater = wp; }
+        }
+        fluids.addProperty("stillLavaCount", stillLava);
+        fluids.addProperty("flowingLavaCount", flowingLava);
+        if (nearStillLava != null) {
+            JsonObject nl = new JsonObject();
+            nl.addProperty("x", nearStillLava.getX());
+            nl.addProperty("y", nearStillLava.getY());
+            nl.addProperty("z", nearStillLava.getZ());
+            nl.addProperty("dist", Math.round(Math.sqrt(nearStillLavaSq)));
+            fluids.add("nearestStillLava", nl);
+        }
+        fluids.addProperty("stillWaterCount", stillWater);
+        if (nearStillWater != null) {
+            JsonObject nw = new JsonObject();
+            nw.addProperty("x", nearStillWater.getX());
+            nw.addProperty("y", nearStillWater.getY());
+            nw.addProperty("z", nearStillWater.getZ());
+            nw.addProperty("dist", Math.round(Math.sqrt(nearStillWaterSq)));
+            fluids.add("nearestStillWater", nw);
+        }
+        root.add("nearbyFluids", fluids);
 
         // Inventory clutter & tool context so the strategist can coordinate cleanup and shovels/axes!
         JsonObject invSpace = new JsonObject();
@@ -311,6 +372,7 @@ final class StrategistBridge {
         }
         if (progressMonitor != null) {
             root.add("stallAlert", progressMonitor.toAlertJson());
+            root.add("macroLoopAlert", progressMonitor.toMacroLoopJson());
         }
 
         if (!lastAppliedPlanId.isEmpty()) {

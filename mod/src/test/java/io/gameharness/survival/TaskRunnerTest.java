@@ -206,4 +206,15 @@ final class TaskRunnerTest {
         assertEquals(46, TaskRunner.branchWaypointY(49, 16, false, false));
         assertEquals(16, TaskRunner.branchWaypointY(16, 16, false, false));
     }
+
+    @Test
+    void surfaceClimbDetourKeepsStraightHeadingAcrossWideAquiferUnlessBlocked() {
+        // Progressing cleanly under a wide aquifer -> keep same heading instead of walking in a 4-way square loop
+        assertEquals(1, TaskRunner.nextSurfaceClimbDetourDir(1, false, 10.5));
+        assertEquals(1, TaskRunner.nextSurfaceClimbDetourDir(1, false, 5.0));
+        // Blocked or stalled horizontally -> rotate 90 degrees
+        assertEquals(2, TaskRunner.nextSurfaceClimbDetourDir(1, true, 12.0));
+        assertEquals(2, TaskRunner.nextSurfaceClimbDetourDir(1, false, 2.0));
+        assertEquals(0, TaskRunner.nextSurfaceClimbDetourDir(3, true, 0.0));
+    }
 }

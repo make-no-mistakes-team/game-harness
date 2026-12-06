@@ -91,6 +91,42 @@ final class CaveExplorerTest {
     }
 
     @Test
+    void frontierScorerSteersTowardVisibleCaveLightAndAudioCue() {
+        BlockPos player = new BlockPos(0, -24, 0);
+        BlockPos eastGlow = new BlockPos(36, -24, 0);
+        List<CaveExplorer.FrontierCandidate> cands = List.of(
+            new CaveExplorer.FrontierCandidate(new BlockPos(-10, -26, 0), 0, true, false, false),
+            new CaveExplorer.FrontierCandidate(new BlockPos(12, -24, 0), 0, true, false, false)
+        );
+        BlockPos best = CaveExplorer.scoreBestFrontier(cands, player, 90f, -54, 0.0, eastGlow);
+        assertEquals(new BlockPos(12, -24, 0), best);
+    }
+
+    @Test
+    void caveVerdictNeverAbandonsCaveWithVisibleCaveLight() {
+        CaveExplorer.CaveVerdict verdict = CaveExplorer.classifyCaveVerdict(
+            -10, -10, -54, true, 400, 600, false, true);
+        assertEquals(CaveExplorer.CaveVerdict.CONTINUE_EXPLORING, verdict);
+    }
+
+    @Test
+    void dugStaircasesAreRecordedAndPersistAcrossRespawn() {
+        CaveExplorer explorer = new CaveExplorer();
+        explorer.recordManualDescentProgress(new BlockPos(10, 64, -20), 0, 100);
+        explorer.recordManualDescentProgress(new BlockPos(14, 58, -20), 8, 160);
+        assertTrue(explorer.dugStaircases().isEmpty(), "Should wait until >=10 blocks vertical drop");
+        explorer.recordManualDescentProgress(new BlockPos(24, 50, -20), 22, 260);
+        assertEquals(1, explorer.dugStaircases().size());
+        assertEquals(new BlockPos(10, 64, -20), explorer.dugStaircases().get(0).entryPos);
+        assertEquals(new BlockPos(24, 50, -20), explorer.dugStaircases().get(0).deepestPos);
+
+        // Respawn must keep recorded dug staircases so the agent can reuse them!
+        explorer.resetForLife();
+        assertEquals(1, explorer.dugStaircases().size());
+        assertEquals(14, explorer.dugStaircases().get(0).depthDrop());
+    }
+
+    @Test
     void meatSmeltTargetsRecognizeGenericAndSpecificMeats() {
         assertTrue(TaskRunner.isMeatSmeltTarget("raw_meat"));
         assertTrue(TaskRunner.isMeatSmeltTarget("raw_beef"));

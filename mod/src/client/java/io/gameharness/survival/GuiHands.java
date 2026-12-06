@@ -76,6 +76,7 @@ final class GuiHands {
         IRON_LEGGINGS(Items.IRON_LEGGINGS, 1, true, "iii", "i i", "i i"),
         IRON_BOOTS(Items.IRON_BOOTS, 1, true, "i i", "i i"),
         DIAMOND_PICKAXE(Items.DIAMOND_PICKAXE, 1, true, "ddd", " s ", " s "),
+        DIAMOND_AXE(Items.DIAMOND_AXE, 1, true, "dd", "ds", " s"),
         DIAMOND_SWORD(Items.DIAMOND_SWORD, 1, true, "d", "d", "s"),
         FLINT_AND_STEEL(Items.FLINT_AND_STEEL, 1, false, "if"),
         BOAT(null, 1, true, "p p", "ppp");
@@ -915,8 +916,10 @@ final class GuiHands {
         if (st.isEmpty()) return 0;
         Item i = st.getItem();
         if (i == Items.DIAMOND_PICKAXE || i == Items.IRON_PICKAXE || i == Items.STONE_PICKAXE || i == Items.WOODEN_PICKAXE) return 100;
-        if (i == Items.DIAMOND_SWORD || i == Items.IRON_SWORD || i == Items.STONE_SWORD || i == Items.IRON_AXE || i == Items.STONE_AXE) return 95;
-        if (i == Items.IRON_SHOVEL || i == Items.STONE_SHOVEL || i == Items.WOODEN_SHOVEL || i == Items.WOODEN_AXE) return 86;
+        if (i == Items.DIAMOND_SWORD || i == Items.IRON_SWORD || i == Items.STONE_SWORD
+                || i == Items.DIAMOND_AXE || i == Items.IRON_AXE || i == Items.STONE_AXE) return 95;
+        if (i == Items.WOODEN_AXE || i == Items.WOODEN_SWORD) return 90;
+        if (i == Items.IRON_SHOVEL || i == Items.STONE_SHOVEL || i == Items.WOODEN_SHOVEL) return 86;
         if (i == Items.SHIELD || i == Items.FLINT_AND_STEEL) return 88;
         if (i == Items.TORCH || i == Items.WATER_BUCKET || i == Items.BUCKET || i == Items.LAVA_BUCKET) return 84;
         if (Motor.foodScore(st, false) > 0) return 75;

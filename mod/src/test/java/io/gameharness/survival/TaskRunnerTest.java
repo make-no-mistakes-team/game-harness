@@ -115,6 +115,24 @@ final class TaskRunnerTest {
         assertTrue(TaskRunner.surfaceSectorScore(3) < TaskRunner.surfaceSectorScore(1));
         assertNotEquals(TaskRunner.surfaceSectorKey(0, 0), TaskRunner.surfaceSectorKey(8, 0));
         assertEquals(TaskRunner.surfaceSectorKey(1, 2), TaskRunner.surfaceSectorKey(7, 7));
+        assertEquals(TaskRunner.surfaceRegionKey(1, 2), TaskRunner.surfaceRegionKey(31, 31));
+        assertNotEquals(TaskRunner.surfaceRegionKey(0, 0), TaskRunner.surfaceRegionKey(32, 0));
+    }
+
+    @Test
+    void perceptionRenderSightRangeAndAudioCueHelpersWorkHonestly() {
+        assertEquals(64.0, Perception.computeRenderSightRange(4), 0.01);
+        assertEquals(184.0, Perception.computeRenderSightRange(12), 0.01);
+        assertEquals(192.0, Perception.computeRenderSightRange(16), 0.01);
+        assertEquals("lava", Perception.classifyAudioCue("block.lava.pop"));
+        assertEquals("lava", Perception.classifyAudioCue("block.lava.ambient"));
+        assertEquals("water", Perception.classifyAudioCue("block.water.ambient"));
+        assertEquals("food_animal", Perception.classifyAudioCue("entity.cow.ambient"));
+        assertNull(Perception.classifyAudioCue("block.stone.step"));
+        assertEquals("E", Perception.quantizeCompass8(10.0, 0.0));
+        assertEquals("S", Perception.quantizeCompass8(0.0, 10.0));
+        assertEquals("N", Perception.quantizeCompass8(0.0, -10.0));
+        assertEquals("W", Perception.quantizeCompass8(-10.0, 0.0));
     }
 
     @Test

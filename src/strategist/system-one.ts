@@ -49,8 +49,11 @@ export interface SystemOneInputState {
   activeTask: { id: string; kind: string; target: string; count: number; source: string } | null;
   queuedTasks: { id: string; kind: string; target: string; count: number; source: string }[];
   recentReceipts: { id: string; kind: string; target: string; outcome: string; detail: string; tick: number }[];
-  environment?: { onSurface?: boolean; skyLight?: number; timePhase?: string; biome?: string };
+  environment?: Record<string, unknown>;
   nearbyFluids?: Record<string, unknown>;
+  spatial?: Record<string, unknown>;
+  caves?: Record<string, unknown>;
+  portal?: Record<string, unknown>;
   combat?: {
     stance: string;
     action: string;
@@ -227,6 +230,9 @@ function compactStateForSystemOne(st: SystemOneInputState) {
     status: st.status,
     environment: st.environment,
     nearbyFluids: st.nearbyFluids,
+    spatial: st.spatial,
+    caves: st.caves,
+    portal: st.portal,
     inventory: st.inventory,
     activeTask: st.activeTask,
     queuedCount: st.queuedTasks.length,

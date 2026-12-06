@@ -66,6 +66,7 @@ final class CombatPlanner {
         UNKNOWN,
         PASSABLE,
         SOLID,
+        WATER,
         HAZARD
     }
 
@@ -356,6 +357,11 @@ final class CombatPlanner {
                 if (feet == CellKind.HAZARD || head == CellKind.HAZARD || below == CellKind.HAZARD) {
                     score -= 120.0;
                     cliffOrHazard = true;
+                    break;
+                }
+                if (feet == CellKind.WATER || below == CellKind.WATER) {
+                    // Never retreat into deep water/ocean when dry land bearings exist (swimming is much slower than sprinting!)
+                    score -= 35.0;
                     break;
                 }
                 if (feet == CellKind.SOLID) {

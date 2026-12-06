@@ -643,6 +643,7 @@ final class Perception {
             BlockState st = getObserved(x, y, z);
             if (st == null) return CombatPlanner.CellKind.UNKNOWN;
             if (isHazardBlock(st)) return CombatPlanner.CellKind.HAZARD;
+            if (st.getFluidState().isIn(FluidTags.WATER)) return CombatPlanner.CellKind.WATER;
             if (isSolidSupport(st)) return CombatPlanner.CellKind.SOLID;
             if (isPassable(st)) return CombatPlanner.CellKind.PASSABLE;
             return CombatPlanner.CellKind.SOLID;

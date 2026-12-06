@@ -17,9 +17,9 @@ bun run watch:agent --diagnostic
 
 | Command | Scope and declared setup |
 | --- | --- |
-| `bun run diagnose:pool 600` | Shore-cast Nether portal in a flat Normal Survival world beside a 7×6 one-block-deep lava pool (42 sources, tick 1000). Supplied hotbar: water bucket, flint and steel, stone pickaxe, 64 cobblestone, 8 cooked beef. No initial obsidian, frame, or diamonds. `PortalCaster` must cast all ten frame blocks without flooding, reclaim water, light the frame, and enter the Nether (verified via vanilla stats). |
-| `bun run play:agent --diagnostic-reveal-ores <goal> <seconds>` | Ordinary-world diagnostic with disclosed ore-reveal assistance (`claimScope: "ore-assisted-diagnostic"`, `campaignProof: false`). Cannot feed `--continue-from` as an unassisted campaign. |
-| `bun run play:agent <goal> <seconds> --replay-incident <RUN_BASENAME>` | Replays a closed ordinary save on the diagnostic lane with no fixture edits; see [recovery](recovery.md#incident-replay-diagnostic). |
+| `bun run diagnose:pool` | Shore-cast Nether portal in a flat Normal Survival world beside a 7×6 one-block-deep lava pool (42 sources, tick 1000). Supplied hotbar: water bucket, flint and steel, stone pickaxe, 64 cobblestone, 8 cooked beef. No initial obsidian, frame, or diamonds. `PortalCaster` must cast all ten frame blocks without flooding, reclaim water, light the frame, and enter the Nether (verified via vanilla stats). |
+| `bun run play:agent --diagnostic-reveal-ores <goal>` | Ordinary-world diagnostic with disclosed ore-reveal assistance (`claimScope: "ore-assisted-diagnostic"`, `campaignProof: false`). Cannot feed `--continue-from` as an unassisted campaign. |
+| `bun run play:agent <goal> --replay-incident <RUN_BASENAME>` | Replays a closed ordinary save on the diagnostic lane with no fixture edits; see [recovery](recovery.md#incident-replay-diagnostic). |
 
 ## Parallel multi-scenario harnesses
 
@@ -31,7 +31,7 @@ database or primary/parallel/diagnostic lane locks:
 
 | Command | Source and coverage |
 | --- | --- |
-| `bun run diagnose:combat` | [`src/diagnostics/combat.ts`](../../src/diagnostics/combat.ts) — complex-terrain hostile combat, shielding, creeper kiting/blocking, retreat, and emergency shelter scenarios. Outputs to `local/survival-agent/combat-diagnostics/` (or `--out-dir` / `COMBAT_DIAG_OUT_DIR`). |
+| `bun run diagnose:combat` | [`src/diagnostics/combat.ts`](../../src/diagnostics/combat.ts) — complex-terrain hostile combat, shielding, creeper kiting/blocking, retreat, emergency shelter, and natural-world Survival combat gauntlet scenarios (`survival_horde_gauntlet`, `survival_low_hp_eat_and_win`, `survival_no_food_escape`). Outputs to `local/survival-agent/combat-diagnostics/` (or `--out-dir` / `COMBAT_DIAG_OUT_DIR`). |
 | `bun run diagnose:descent` | [`src/diagnostics/descent.ts`](../../src/diagnostics/descent.ts) — high-drop and giant-cave descent scenarios (water clutch/pour, boat drop, carved stairs, edge blocks, lava/unseen-floor refusal). Outputs to `local/survival-agent/descent-diagnostics/` (or `--out-dir` / `DESCENT_DIAG_OUT_DIR`). |
 
 Pass `--list` to print scenario names, `--scenarios <names>` or `--single` to
@@ -50,8 +50,10 @@ sh mod/gradlew -p mod test
 ```
 
 Current JUnit 5 suites under `mod/src/test/java/io/gameharness/survival/` cover
-`CaveExplorerTest`, `CombatPlannerTest`, `InventoryTriageTest`,
-`PortalCasterTest`, `SafeDescentTest`, and `TaskRunnerTest`.
+`CaveExplorerTest`, `CombatPlannerTest`, `DeathMemoryTest`,
+`InventoryTriageTest`, `PathfinderBridgeTest`, `PortalCasterTest`,
+`ProgressMonitorTest`, `SafeDescentTest`, `TaskRunnerTest`, and
+`VanillaRecipeCatalogTest`.
 
 ## Reading stalls and claim limits
 

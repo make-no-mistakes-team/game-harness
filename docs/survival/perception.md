@@ -32,6 +32,12 @@ separate:
 - [`CaveExplorer`](../../mod/src/client/java/io/gameharness/survival/CaveExplorer.java)
   records caves, ravines, and descending frontiers strictly from observed open
   space and exposed dark openings, never from unloaded or occluded cavities.
+- [`StrategistBridge`](../../mod/src/client/java/io/gameharness/survival/StrategistBridge.java)
+  exports only these observed summaries to `state.json`: merged `environment`
+  (observed resources/ores plus `onSurface`, `skyLight`, `timePhase`, and
+  `biome`), `nearbyFluids` (still vs. flowing lava/water), `portal.lastScan`
+  (`ScanReport`), `spatial`, `caves`, `lastDeath`, `stallAlert`, and
+  `macroLoopAlert`.
 
 ## Combat flow geometry
 

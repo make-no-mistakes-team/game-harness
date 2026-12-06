@@ -41,9 +41,19 @@ and TLS environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
 `SSL_CERT_DIR`). Keep loopback addresses direct via `NO_PROXY`.
 
 At run start, `src/strategist/strategist.ts` resolves the explicit
-`PROVIDER/MODEL` selection and enforces the attempt's finite `--macro-requests`
-budget before dispatching each request. Request timeouts, refusals, or
-provider errors never halt the local Java player.
+`PROVIDER/MODEL` selection and dispatches asynchronous requests without a
+per-run request cap. Request timeouts, refusals, or provider errors never halt
+the local Java player.
+
+## Optional System 1 tactical layer
+
+[`src/strategist/system-one.ts`](../../src/strategist/system-one.ts) provides a
+pluggable System 1 decider for fast calibrated tactical evaluations
+(`combatStance`, `corpseRun`, `progressVerdict`, `descentChoice`, and
+`shouldInterrupt`). It activates when `TYPESAFE_API_KEY` is exported or stored
+in `local/runtime/typesafe-api-key.txt` (with optional `TYPESAFE_JEV_MODEL` and
+`TYPESAFE_API_URL`, honoring proxy env vars for non-local URLs). When
+unconfigured, it falls back locally as a no-op without blocking play.
 
 ## Request accounting
 
@@ -59,6 +69,7 @@ was accepted, not that the player achieved a resource goal.
 Sources: [`src/auth/manager.ts`](../../src/auth/manager.ts),
 [`src/auth/session.ts`](../../src/auth/session.ts),
 [`src/auth/worker.ts`](../../src/auth/worker.ts),
-[`src/auth/protocol.ts`](../../src/auth/protocol.ts), and
-[`src/strategist/strategist.ts`](../../src/strategist/strategist.ts).
+[`src/auth/protocol.ts`](../../src/auth/protocol.ts),
+[`src/strategist/strategist.ts`](../../src/strategist/strategist.ts), and
+[`src/strategist/system-one.ts`](../../src/strategist/system-one.ts).
 See [security](security.md) and [pinned packages](../upstream/packages.md).

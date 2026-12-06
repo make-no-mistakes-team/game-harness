@@ -7,12 +7,12 @@ official Launcher profile.
 
 ## Clean continuation
 
-After a wall-time expiry or a
-[confirmed clean stop](play.md#stop-without-losing-the-save):
+After a [confirmed clean stop](play.md#stop-without-losing-the-save) or other
+clean server closure:
 
 ```sh
 RUN_BASENAME='replace-with-the-closed-run-basename'
-bun run play:agent --strategy model --model PROVIDER/MODEL --macro-requests 160 nether_portal 3600 --continue-from "$RUN_BASENAME"
+bun run play:agent --strategy model --model PROVIDER/MODEL nether_portal --continue-from "$RUN_BASENAME"
 ```
 
 The parent must be a recorded ordinary Survival attempt whose server exited
@@ -31,7 +31,7 @@ an already satisfied goal earns no new credit.
 If a host reboot prevented clean closure, recover on the next launch with:
 
 ```sh
-bun run play:agent diamond 1800 --recover-crash-autosave "$RUN_BASENAME"
+bun run play:agent diamond --recover-crash-autosave "$RUN_BASENAME"
 ```
 
 The runner copies the latest eligible vanilla autosave into a new attempt while
@@ -49,7 +49,7 @@ scopes):
 
 ```sh
 export SURVIVAL_AGENT_ORPHAN_SCOPE='replace-with-the-original-user-scope.scope'
-bun run play:agent diamond 1800 --recover-orphan-autosave "$RUN_BASENAME"
+bun run play:agent diamond --recover-orphan-autosave "$RUN_BASENAME"
 ```
 
 Launch on a separate private display (handled automatically by `play:agent`,
@@ -106,7 +106,7 @@ To reproduce a bug from a closed ordinary save without touching campaign
 accounting:
 
 ```sh
-bun run play:agent nether_portal 180 --replay-incident "$RUN_BASENAME"
+bun run play:agent nether_portal --replay-incident "$RUN_BASENAME"
 bun run watch:agent --diagnostic
 ```
 

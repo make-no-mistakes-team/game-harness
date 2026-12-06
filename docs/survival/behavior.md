@@ -58,17 +58,19 @@ Surface exploration favors unvisited dry ground and downhill exits from high
 peaks. Pit and riverbank escape routes survive task handoffs, then allow time
 to walk inland before another climb. Route, target, and descent watchdogs bound
 stalled retries; repeated invalidations give way to a different approach.
-`Motor` keeps bounded camera acceleration, gimbal-safe vertical aiming, and
-lagged off-center entity tracking with a deadzone rather than constant centering.
+`Motor` keeps bounded camera acceleration, gimbal-safe vertical aiming,
+humanized discrete flick-and-hold entity aiming, and calm directional shield
+gaze rather than tick-by-tick entity or arrow lock.
 
 `SafeDescent` handles high drops, cliffs, and steep cave ledges through
 multiple methods: water-bucket clutch or pour-and-descend, boat drops, carved
 cliff stairs, and placed edge blocks, while refusing lava and unseen floors.
-Submerged cliff-stair carving aborts. Water escape favors walkable banks;
-underground drowning escape searches observed 3D air/water passages, then can
-carve a dry overhead breathing pocket without jumping during the break.
-Flooded mining detours rise and move laterally rather than immediately
-descending into the same aquifer.
+It never auto-strands a sole water bucket via `WATER_POUR` unless carrying a
+spare bucket (or explicitly requested). Submerged cliff-stair carving aborts.
+Water escape favors walkable banks; tall-aquifer drowning escape searches
+observed 3D air/water passages and carves a clean overhead breathing pocket
+without jumping during the break. Flooded mining detours rise and move
+laterally rather than immediately descending into the same aquifer.
 
 ### Mining, caves, crafting, and inventory
 
@@ -78,15 +80,17 @@ levels, and auto-crafting torches when lighting dark tunnels. Ordinary observed
 ore pursuit is limited to 64 blocks. Immediate ore mining skips submerged or
 known flood-exposing cuts and retires stalled targets.
 
-`TaskRunner`, `GuiHands`, and `AgentGuiPointer` run timber harvesting, stone
-and ore mining, tool crafting (wooden, stone, iron, and diamond picks plus
-shovels and axes), and smelting with organic cursor pacing. Harvesting favors
-the current reachable trunk and nearby stone columns. Craft admission accounts
-for stick batches and a missing table; failed local crafts receive a cooldown.
-Multi-execution crafts clamp batches to one matching ingredient stack.
-Broken picks can trigger a replacement stone pick and resume the interrupted
-task when materials permit. Surface-seeking chores allow bounded extra climb
-time while making upward progress.
+`TaskRunner`, `VanillaRecipeCatalog`, `GuiHands`, and `AgentGuiPointer` run
+timber harvesting, stone and ore mining, dynamic vanilla 1.21.4 crafting and
+smelting, and container interactions with organic cursor pacing. Harvesting
+favors the current reachable trunk and nearby stone columns. `dig_down` carves
+a direct staircase without shallow-cave hijacks, and `explore` supports
+`surface` scouting. Craft admission accounts for stick batches and a missing
+table; failed local crafts receive a cooldown. Multi-execution crafts clamp
+batches to one matching ingredient stack. Broken picks can trigger a
+replacement stone pick in model-free play and resume when materials permit.
+Surface-seeking chores allow bounded extra climb time while making upward
+progress.
 
 Without coal or charcoal, smelting converts logs to fuel planks as needed.
 Longer smelts overlap nearby chores while tying paid batches to their walked
@@ -99,14 +103,18 @@ food, torches, buckets, and ore during long caving runs.
 ### Combat, shelter, and food
 
 `CombatPlanner` and `SurvivalReflexes` preempt ordinary tasks on hostile
-sighting, actual damage, creeper fuse, suffocation, or embedded feet. Responses
-include shielding, creeper kiting or emergency block placement, dry retreat,
-and building or burrowing into a sealed shelter when cornered. Shelters require
-a present threat or a chance to heal; exits favor soft walls away from threats.
-Visible intruders interrupt shelter building, and trapped players fight
-reachable non-swelling hostiles when fleeing or sheltering is blocked.
-Unreachable melee targets are temporarily ignored after prolonged lack of
-contact, but closing distance or renewed damage restores the threat.
+sighting, actual damage, creeper fuse, lava/fire exposure, suffocation, or
+embedded feet. Responses include backpack auto-equipping for shield and melee
+weapons, shielding, active crowd kiting, creeper kiting or emergency block
+placement, mid-combat eating (`RETREAT_EAT`), dry retreat, and fast burrow,
+opposite-side exit, or `TUNNEL_ESCAPE` emergency shelters when cornered.
+`handleLavaEscape` aims at an adjacent solid rim and immediately reclaims
+poured water once safe. Shelters require a present threat or a chance to heal;
+exits favor soft walls away from threats. Visible intruders interrupt shelter
+building, and trapped players fight reachable non-swelling hostiles when
+fleeing or sheltering is blocked. Unreachable melee targets are temporarily
+ignored after prolonged lack of contact, but closing distance or renewed
+damage restores the threat.
 
 Hurt or hungry players suspend mining to eat carried safe food, hunt or forage
 visible sources, cook raw meat, and recover health before returning underground.
@@ -114,24 +122,37 @@ Cookable raw meat is preserved except during starvation, or at critical health
 when cooking is unavailable. Eating turns away from interactive
 blocks so a held use action does not repeatedly open a workstation.
 
-### Model advice and task continuity
+### Model advice, memory, and task continuity
 
-A replacement plan whose first task matches the active kind, target, and
-position keeps that task without also queuing a duplicate. GUI work, loaded
-smelts, active descent, and portal casting protect their current execution.
-Each failed receipt supplies urgency only once; sustained combat advice is
-rate-limited separately from a new threat onset. Local reflexes keep running.
+`src/strategist/strategist.ts` uses a goal-agnostic `SYSTEM_PROMPT` with no
+hardcoded goal step sequences or fixed material counts. In `--strategy model`
+mode, Java `TaskRunner` does not inject hardcoded goal-specific fallback
+recipes; while awaiting advice it only collects nearby drops or explores while
+local reflexes keep running. An optional System 1 layer
+([`src/strategist/system-one.ts`](../../src/strategist/system-one.ts)) can run
+fast calibrated tactical evaluations (`combatStance`, `corpseRun`,
+`progressVerdict`, `descentChoice`, `shouldInterrupt`) with automatic local
+fallback when unconfigured.
+
+`ProgressMonitor` emits `stallAlert` and multi-minute `macroLoopAlert`
+diagnostics with trajectory, and `DeathMemory` preserves high-value
+unrecovered death records across empty corpse-run deaths. A replacement plan
+whose first task matches the active kind, target, and position keeps that task
+without also queuing a duplicate. GUI work, loaded smelts, active descent, and
+portal casting protect their current execution. Each failed receipt supplies
+urgency only once; sustained combat advice is rate-limited separately from a
+new threat onset.
 
 ### Shore-cast Nether portal
 
 `PortalCaster` builds and lights a ten-obsidian Nether portal directly beside a
 surface or deep (`y = -54`) cave lava pool using a water bucket and cobblestone
-supports — clearing raised rims and avoiding lava flooding — then enters the
-ignited portal. Local preparation retains spare wood, crafts torches when coal
-is available, and adds a spare stone pick when feasible; model advice also
-calls for an early sword, food, and a shield when iron permits. With a casting
-kit ready, lava search skips opportunistic ore detours and surveys unvisited
-rim viewpoints for a shore site.
+supports — supporting curved, deep-lava, and low-ceiling natural shorelines
+while keeping the compact `<= 10`-support path for `diagnose:pool` — then
+enters the ignited portal. Local model-free preparation retains spare wood,
+crafts torches when coal is available, and adds a spare stone pick when
+feasible. With a casting kit ready, lava search skips opportunistic ore
+detours and surveys unvisited rim viewpoints for a shore site.
 
 ## Evidence boundary
 

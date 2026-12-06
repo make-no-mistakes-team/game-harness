@@ -156,6 +156,16 @@ final class StrategistBridge {
         env.addProperty("visibleDrops", perception.visibleDrops().size());
         env.addProperty("nearbyTables", perception.observedTables().size());
         env.addProperty("nearbyFurnaces", perception.observedFurnaces().size());
+        env.addProperty("visibleContainers", perception.observedContainers().size());
+        BlockPos nearChest = perception.nearestObserved(perception.observedContainers(), feet, 48.0, null);
+        if (nearChest != null) {
+            JsonObject nc = new JsonObject();
+            nc.addProperty("x", nearChest.getX());
+            nc.addProperty("y", nearChest.getY());
+            nc.addProperty("z", nearChest.getZ());
+            nc.addProperty("dist", Math.round(Math.sqrt(nearChest.getSquaredDistance(feet))));
+            env.add("nearestContainer", nc);
+        }
         int envSky = world.getLightLevel(net.minecraft.world.LightType.SKY, feet);
         boolean onSurface = envSky >= 12 && world.isSkyVisible(feet.up());
         long tod = world.getTimeOfDay() % 24000L;

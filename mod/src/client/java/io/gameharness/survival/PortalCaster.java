@@ -875,9 +875,8 @@ final class PortalCaster {
             return RunStatus.RUNNING;
         }
 
-        // Close to the lava pool: smoothly sweep gaze across the pool & rim so Perception maps all lava sources!
-        float sweepYaw = player.getYaw() + (scanTicks % 30 < 15 ? 16f : -16f);
-        motor.lookAtAngles(sweepYaw, 28f, Motor.LookMode.SCAN);
+        // Close to the lava pool: discrete curved glances across the pool & rim so Perception maps all lava sources!
+        motor.lookAroundHumanized(player.getYaw(), 28f, 26f, 6f, scanTicks, Motor.LookMode.SCAN);
         if (scanTicks > 180) {
             clearActive();
             return RunStatus.FAILED;

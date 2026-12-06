@@ -3051,6 +3051,31 @@ final class TaskRunner {
             statusText = "looting container";
             return;
         }
+        if (client.currentScreen instanceof FurnaceScreen) {
+            if (gui.state() == GuiHands.State.DONE) {
+                gui.abort();
+                finishActive("completed", "collected from furnace", currentTick);
+                return;
+            }
+            if (gui.state() == GuiHands.State.FAILED) {
+                gui.abort();
+                finishActive("partial", "furnace check ended", currentTick);
+                return;
+            }
+            gui.startFurnaceCollect();
+            statusText = "checking furnace output";
+            return;
+        }
+        if (client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
+            player.closeHandledScreen();
+            client.setScreen(null);
+            finishActive("completed", "interacted with " + active.target(), currentTick);
+            return;
+        }
+        if (activeTicks > 220) {
+            finishActive("partial", "timed out interacting with " + active.target(), currentTick);
+            return;
+        }
         String target = active.target() == null ? "" : active.target().trim().toLowerCase();
         BlockPos bp = active.pos();
         if (bp == null) {
@@ -3074,7 +3099,7 @@ final class TaskRunner {
         }
         motor.lookAtPoint(Vec3d.ofCenter(bp), Motor.LookMode.FINE);
         if (motor.interactBlock(bp)) {
-            if (!target.contains("chest") && !target.contains("barrel")) {
+            if (!target.contains("chest") && !target.contains("barrel") && !target.contains("furnace")) {
                 finishActive("completed", "interacted with " + target, currentTick);
             }
         }
@@ -3209,7 +3234,7 @@ final class TaskRunner {
         if (deathMemory != null && client.world != null
                 && !isLocalTaskOnCooldown(TaskKind.RECOVER_ITEMS, "last_death", lastTick)) {
             String dim = client.world.getRegistryKey().getValue().toString();
-            if (DeathMemory.isRecoveryRecommended(deathMemory.lastDeath(), player.getBlockPos(), dim, lastTick)) {
+            if (DeathMemory.isRecoveryRecommended(deathMemory.lastDeath(), player.getBlockPos(), dim, lastTick, hasAnyPickaxe(player))) {
                 return localTask(TaskKind.RECOVER_ITEMS, "last_death", 1, deathMemory.lastDeath().pos());
             }
         }

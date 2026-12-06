@@ -40,5 +40,13 @@ final class DeathMemoryTest {
         assertFalse(DeathMemory.isRecoveryRecommended(nearbyDeath, new BlockPos(0, 65, 0), "minecraft:overworld", 10500));
         // Already recovered -> false
         assertFalse(DeathMemory.isRecoveryRecommended(nearbyDeath.withRecovered(), new BlockPos(0, 65, 0), "minecraft:overworld", 5200));
+
+        // Deep underground cave death (y=23) is NOT recommended while naked without a pickaxe from surface (y=64)
+        var caveDeath = new DeathMemory.DeathRecord(
+            2, 5000, new BlockPos(-30, 23, -15), "minecraft:overworld", "zombie", false,
+            portalKit, worth, false, false
+        );
+        assertFalse(DeathMemory.isRecoveryRecommended(caveDeath, new BlockPos(0, 64, 0), "minecraft:overworld", 5200, false));
+        assertTrue(DeathMemory.isRecoveryRecommended(caveDeath, new BlockPos(0, 64, 0), "minecraft:overworld", 5200, true));
     }
 }

@@ -388,7 +388,9 @@ final class Perception {
                 continue;
             }
             double distSq = entity.squaredDistanceTo(player);
-            if (distSq > 28.0 * 28.0) continue;
+            boolean isFoodMob = isFoodAnimal(entity);
+            double maxRange = isFoodMob ? 44.0 : 28.0;
+            if (distSq > maxRange * maxRange) continue;
 
             if (entity instanceof PersistentProjectileEntity proj && distSq <= 18.0 * 18.0) {
                 if (isIncomingProjectile(world, player, eye, proj)) {

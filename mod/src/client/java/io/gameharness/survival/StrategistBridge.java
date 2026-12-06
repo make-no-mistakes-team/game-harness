@@ -165,6 +165,33 @@ final class StrategistBridge {
         env.addProperty("timePhase", timePhase);
         String biomeName = world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown");
         env.addProperty("biome", biomeName);
+        env.addProperty("onIslandLikely", runner.isOnIslandLikely());
+        env.addProperty("sightRangeBlocks", Math.round(perception.renderSightRange()));
+        env.addProperty("observedCaveLights", perception.observedCaveLights().size());
+        BlockPos nearLight = perception.nearestCaveLight(feet, 96.0, null);
+        if (nearLight != null) {
+            JsonObject nl = new JsonObject();
+            nl.addProperty("x", nearLight.getX());
+            nl.addProperty("y", nearLight.getY());
+            nl.addProperty("z", nearLight.getZ());
+            nl.addProperty("dist", Math.round(Math.sqrt(nearLight.getSquaredDistance(feet))));
+            env.add("nearestCaveLight", nl);
+        }
+        List<Perception.AudioCue> cues = perception.recentAudioCues((int) tick);
+        if (!cues.isEmpty()) {
+            JsonArray cueArr = new JsonArray();
+            int startIdx = Math.max(0, cues.size() - 6);
+            for (int i = startIdx; i < cues.size(); i++) {
+                Perception.AudioCue c = cues.get(i);
+                JsonObject co = new JsonObject();
+                co.addProperty("kind", c.category());
+                co.addProperty("dir", c.direction());
+                co.addProperty("proximity", c.proximity());
+                co.addProperty("ageSec", Math.max(0, (int) ((tick - c.tick()) / 20)));
+                cueArr.add(co);
+            }
+            env.add("audioCues", cueArr);
+        }
 
         // Nearest ore targets (observed, or diagnostic targets if explicitly enabled!)
         JsonObject ores = new JsonObject();
@@ -275,6 +302,33 @@ final class StrategistBridge {
                 ne.addProperty("ravineLike", nearestEnt.ravineLike);
                 ne.addProperty("minSeenY", nearestEnt.minSeenY);
                 cObj.add("nearestEntrance", ne);
+            }
+            List<CaveExplorer.DugStaircase> shafts = caves.dugStaircases();
+            if (!shafts.isEmpty()) {
+                List<CaveExplorer.DugStaircase> sorted = new ArrayList<>(shafts);
+                sorted.sort((a, b) -> Double.compare(
+                    a.entryPos.getSquaredDistance(feet), b.entryPos.getSquaredDistance(feet)));
+                JsonArray sArr = new JsonArray();
+                int limit = Math.min(4, sorted.size());
+                for (int i = 0; i < limit; i++) {
+                    CaveExplorer.DugStaircase ds = sorted.get(i);
+                    JsonObject so = new JsonObject();
+                    JsonObject entry = new JsonObject();
+                    entry.addProperty("x", ds.entryPos.getX());
+                    entry.addProperty("y", ds.entryPos.getY());
+                    entry.addProperty("z", ds.entryPos.getZ());
+                    so.add("entry", entry);
+                    JsonObject deepest = new JsonObject();
+                    deepest.addProperty("x", ds.deepestPos.getX());
+                    deepest.addProperty("y", ds.deepestPos.getY());
+                    deepest.addProperty("z", ds.deepestPos.getZ());
+                    so.add("deepest", deepest);
+                    so.addProperty("depthDrop", ds.depthDrop());
+                    so.addProperty("distToEntry", Math.round(Math.sqrt(ds.entryPos.getSquaredDistance(feet))));
+                    so.addProperty("distToDeepest", Math.round(Math.sqrt(ds.deepestPos.getSquaredDistance(feet))));
+                    sArr.add(so);
+                }
+                cObj.add("dugStaircases", sArr);
             }
             root.add("caves", cObj);
         }

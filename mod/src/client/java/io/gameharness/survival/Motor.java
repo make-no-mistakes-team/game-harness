@@ -1185,7 +1185,7 @@ final class Motor {
         return speed;
     }
 
-    /** Equip best melee weapon in hotbar (sword > axe > pickaxe). */
+    /** Equip best melee weapon in hotbar (swords and axes are both first-class melee weapons). */
     void selectBestWeapon() {
         var player = client.player;
         if (player == null) return;
@@ -1205,14 +1205,16 @@ final class Motor {
     static double weaponScore(ItemStack stack) {
         if (stack.isEmpty()) return 1.0;
         Item item = stack.getItem();
+        // In Minecraft Java Edition, axes deal high single-hit damage (7-9 dmg) alongside swords (4-7 dmg)
+        // while also doubling as fast wood/crafting-table tools; treat both as first-class combat weapons.
         if (item == Items.DIAMOND_SWORD) return 10.0;
-        if (item == Items.IRON_SWORD) return 9.0;
-        if (item == Items.STONE_SWORD) return 8.0;
+        if (item == Items.DIAMOND_AXE) return 9.9;
+        if (item == Items.IRON_SWORD) return 9.2;
+        if (item == Items.IRON_AXE) return 9.1;
+        if (item == Items.STONE_AXE) return 8.3;
+        if (item == Items.STONE_SWORD) return 8.2;
+        if (item == Items.WOODEN_AXE) return 7.1;
         if (item == Items.WOODEN_SWORD) return 7.0;
-        if (item == Items.DIAMOND_AXE) return 9.2;
-        if (item == Items.IRON_AXE) return 8.5;
-        if (item == Items.STONE_AXE) return 7.8;
-        if (item == Items.WOODEN_AXE) return 6.5;
         if (item == Items.DIAMOND_PICKAXE) return 5.5;
         if (item == Items.IRON_PICKAXE) return 5.0;
         if (item == Items.STONE_PICKAXE) return 4.5;

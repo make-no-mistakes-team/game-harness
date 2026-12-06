@@ -3,6 +3,7 @@ package io.gameharness.survival;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -62,11 +63,41 @@ import net.minecraft.world.chunk.WorldChunk;
  * - Explicit diagnostic-only ore coordinate target reveal (strictly gated behind -Dgh.agent.reveal_ores=true)
  */
 final class Perception {
-    private static final int MEMORY_LIMIT = 48_000;
+    private static final int MEMORY_LIMIT = 96_000;
     private static final double SIGHT_RANGE = 64.0;
+    private static final double MAX_RENDER_SIGHT_RANGE = 192.0;
     private static final int COMBAT_FLOW_TICKS = 100;
     private static final int COMBAT_FLOW_RADIUS = 4;
     private static final int HOSTILE_MEMORY_TICKS = 90; // 4.5s short-term occlusion memory
+    private static final int AUDIO_CUE_TTL_TICKS = 220; // ~11s rolling auditory awareness
+
+    /** Honest directional sound cue matching vanilla subtitles (coarse bearing + proximity bucket, never exact coords). */
+    record AudioCue(String category, String direction, double bearingRad, String proximity, int tick) {}
+
+    static double computeRenderSightRange(int viewDistanceChunks) {
+        return Math.max(SIGHT_RANGE, Math.min(MAX_RENDER_SIGHT_RANGE, viewDistanceChunks * 16.0 - 8.0));
+    }
+
+    static String quantizeCompass8(double dx, double dz) {
+        double deg = Math.toDegrees(Math.atan2(dz, dx)); // 0=E, 90=S, -90=N, +-180=W
+        int sector = (int) Math.floor((deg + 202.5) / 45.0) & 7;
+        return switch (sector) {
+            case 0 -> "W";
+            case 1 -> "NW";
+            case 2 -> "N";
+            case 3 -> "NE";
+            case 4 -> "E";
+            case 5 -> "SE";
+            case 6 -> "S";
+            default -> "SW";
+        };
+    }
+
+    static double quantizeBearingRad(double dx, double dz) {
+        double raw = Math.atan2(dz, dx);
+        double step = Math.PI / 8.0; // 22.5-deg coarse human auditory quantization
+        return Math.round(raw / step) * step;
+    }
 
     enum OreKind { COAL, IRON, DIAMOND }
 
@@ -120,7 +151,11 @@ final class Perception {
     private final Set<BlockPos> observedBerries = new HashSet<>();
     private final Set<BlockPos> observedTables = new HashSet<>();
     private final Set<BlockPos> observedFurnaces = new HashSet<>();
+    private final Set<BlockPos> observedTorches = new HashSet<>();
+    private final Map<Long, BlockPos> observedCaveLights = new HashMap<>(128);
     private final Map<Long, CaveSight> observedCaveSights = new HashMap<>(256);
+    private final java.util.concurrent.ConcurrentLinkedDeque<AudioCue> audioCues = new java.util.concurrent.ConcurrentLinkedDeque<>();
+    private net.minecraft.client.sound.SoundInstanceListener soundListener;
 
     // Explicitly gated diagnostic-only ore targets (NEVER used for terrain/caves/lava!)
     private final Set<BlockPos> diagCoal = new HashSet<>();
@@ -149,6 +184,90 @@ final class Perception {
         this.client = client;
         this.opticalSight = new AgentOpticalSight(client);
         this.diagnosticRevealOres = diagnosticRevealOres;
+        attachSoundListener();
+    }
+
+    private void attachSoundListener() {
+        if (client == null || client.getSoundManager() == null || soundListener != null) return;
+        soundListener = (sound, soundSet, range) -> {
+            var player = client.player;
+            if (player == null || sound == null || sound.getId() == null) return;
+            String path = sound.getId().getPath();
+            String category = classifyAudioCue(path);
+            if (category == null) return;
+            double dx = sound.getX() - player.getX();
+            double dz = sound.getZ() - player.getZ();
+            double dist = Math.hypot(dx, dz);
+            if (dist < 1.5 || dist > 48.0) return;
+            String prox = dist <= 12.0 ? "close" : (dist <= 24.0 ? "medium" : "far");
+            AudioCue cue = new AudioCue(category, quantizeCompass8(dx, dz), quantizeBearingRad(dx, dz), prox, tick);
+            audioCues.addLast(cue);
+            while (audioCues.size() > 16) audioCues.pollFirst();
+        };
+        client.getSoundManager().registerListener(soundListener);
+    }
+
+    void close() {
+        if (client != null && client.getSoundManager() != null && soundListener != null) {
+            client.getSoundManager().unregisterListener(soundListener);
+            soundListener = null;
+        }
+    }
+
+    static String classifyAudioCue(String soundPath) {
+        if (soundPath == null) return null;
+        if (soundPath.contains("lava.pop") || soundPath.contains("lava.ambient")) return "lava";
+        if (soundPath.contains("water.ambient")) return "water";
+        if (soundPath.contains("blaze.ambient") || soundPath.contains("ghast.ambient")) return "nether_mob";
+        if (soundPath.contains("cow.ambient") || soundPath.contains("sheep.ambient")
+                || soundPath.contains("pig.ambient") || soundPath.contains("chicken.ambient")) {
+            return "food_animal";
+        }
+        return null;
+    }
+
+    List<AudioCue> recentAudioCues(int currentTick) {
+        List<AudioCue> out = new ArrayList<>();
+        for (AudioCue c : audioCues) {
+            if (currentTick - c.tick() <= AUDIO_CUE_TTL_TICKS) {
+                out.add(c);
+            }
+        }
+        return out;
+    }
+
+    Double recentLavaAudioBearing(int currentTick) {
+        AudioCue latest = null;
+        for (AudioCue c : audioCues) {
+            if ("lava".equals(c.category()) && currentTick - c.tick() <= AUDIO_CUE_TTL_TICKS) {
+                latest = c;
+            }
+        }
+        return latest != null ? latest.bearingRad() : null;
+    }
+
+    Collection<BlockPos> observedCaveLights() {
+        return observedCaveLights.values();
+    }
+
+    BlockPos nearestCaveLight(BlockPos from, double maxDist, Set<BlockPos> skip) {
+        if (from == null || observedCaveLights.isEmpty()) return null;
+        double bestSq = maxDist * maxDist;
+        BlockPos best = null;
+        for (BlockPos p : observedCaveLights.values()) {
+            if (skip != null && skip.contains(p)) continue;
+            double sq = p.getSquaredDistance(from);
+            if (sq < bestSq && sq >= 4.0 * 4.0) {
+                bestSq = sq;
+                best = p;
+            }
+        }
+        return best;
+    }
+
+    double renderSightRange() {
+        if (client == null || client.options == null) return SIGHT_RANGE;
+        return computeRenderSightRange(client.options.getClampedViewDistance());
     }
 
     boolean isDiagnosticRevealOres() { return diagnosticRevealOres; }
@@ -264,6 +383,21 @@ final class Perception {
         for (int yi = -2; yi <= 2; yi++) {
             castSingleSightRay(world, player, eye, yaw + yi * 14f, MathHelper.clamp(pitch + 28f, -60f, 82f), 10.0);
         }
+
+        // Long-range render-distance vantage sweep (24 rays/tick, 4-phase interleaved = 96 angles every 0.2s)
+        // Strictly LOS-raycasted inside camera FOV up to client render distance (spots distant valleys, oceans, lava lakes, cave lights!)
+        double vantageRange = renderSightRange();
+        if (vantageRange > SIGHT_RANGE + 8.0) {
+            float farYawJitter = (raySweepPhase - 1.5f) * 3.8f;
+            float farPitchJitter = ((raySweepPhase & 1) == 0 ? -2.2f : 2.2f);
+            for (int yi = -2; yi <= 3; yi++) {
+                float ry = yaw + (yi - 0.5f) * 16.5f + farYawJitter;
+                for (int pi = -1; pi <= 2; pi++) {
+                    float rp = MathHelper.clamp(pitch + (pi - 0.3f) * 14.0f + farPitchJitter, -75f, 82f);
+                    castSingleSightRay(world, player, eye, ry, rp, vantageRange);
+                }
+            }
+        }
     }
 
     private void castSingleSightRay(ClientWorld world, ClientPlayerEntity player, Vec3d eye, float yawDeg, float pitchDeg, double range) {
@@ -286,6 +420,7 @@ final class Perception {
             // Require genuine rock walls (or very dark sky<=5) so shaded dirt under dark oak trees is never mistaken for a cave!
             if (isCaveWallBlock(hitState) && frontState.isAir() && frontState.getFluidState().isEmpty()) {
                 int sky = world.getLightLevel(net.minecraft.world.LightType.SKY, front);
+                int blkLight = world.getLightLevel(net.minecraft.world.LightType.BLOCK, front);
                 boolean naturalRock = isNaturalCaveRock(hitState);
                 boolean ravineDrop = naturalRock
                     && front.getY() <= player.getBlockY() - 5
@@ -293,6 +428,14 @@ final class Perception {
                 if ((naturalRock && sky <= 10) || sky <= 5 || ravineDrop) {
                     recordCaveSight(front, sky, ravineDrop);
                 }
+                // Distant natural light glow inside a dark cave (e.g. lava lake glow or mineshaft down a cavern corridor!)
+                if (sky <= 4 && blkLight >= 7 && eye.squaredDistanceTo(Vec3d.ofCenter(front)) >= 6.0 * 6.0
+                        && !isNearKnownTorch(front, 8.0)) {
+                    recordCaveLight(front);
+                }
+            }
+            if (hitState.isOf(Blocks.TORCH) || hitState.isOf(Blocks.WALL_TORCH)) {
+                observedTorches.add(hitPos.toImmutable());
             }
 
             // Sample a few empty cells along the visible ray segment (up to 8m) so air corridors are known to A*
@@ -378,6 +521,9 @@ final class Perception {
         boolean flowActive = tick <= combatFlowUntilTick;
         Set<Integer> currentlyVisibleIds = new HashSet<>();
 
+        double vantageRange = renderSightRange();
+        double animalRange = Math.min(96.0, vantageRange * 0.55);
+        double defaultRange = Math.min(64.0, vantageRange * 0.45);
         for (Entity entity : world.getEntities()) {
             if (entity == player) continue;
             if (!entity.isAlive()) {
@@ -389,7 +535,7 @@ final class Perception {
             }
             double distSq = entity.squaredDistanceTo(player);
             boolean isFoodMob = isFoodAnimal(entity);
-            double maxRange = isFoodMob ? 44.0 : 28.0;
+            double maxRange = isFoodMob ? animalRange : defaultRange;
             if (distSq > maxRange * maxRange) continue;
 
             if (entity instanceof PersistentProjectileEntity proj && distSq <= 18.0 * 18.0) {
@@ -769,7 +915,28 @@ final class Perception {
         observedGravel.removeIf(pos -> pos.getSquaredDistance(p) > 56 * 56);
         observedBerries.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
         observedCaveSights.entrySet().removeIf(e ->
-            e.getValue().pos().getSquaredDistance(p) > 72 * 72 || (tick - e.getValue().tick()) > 3600);
+            e.getValue().pos().getSquaredDistance(p) > 128 * 128 || (tick - e.getValue().tick()) > 3600);
+        observedCaveLights.entrySet().removeIf(e ->
+            e.getValue().getSquaredDistance(p) > 128 * 128 || isNearKnownTorch(e.getValue(), 8.0));
+        while (!audioCues.isEmpty() && tick - audioCues.peekFirst().tick() > AUDIO_CUE_TTL_TICKS) {
+            audioCues.pollFirst();
+        }
+    }
+
+    private boolean isNearKnownTorch(BlockPos pos, double radius) {
+        double rSq = radius * radius;
+        for (BlockPos t : observedTorches) {
+            if (t.getSquaredDistance(pos) <= rSq) return true;
+        }
+        return false;
+    }
+
+    private void recordCaveLight(BlockPos front) {
+        long bucket = BlockPos.asLong(front.getX() >> 2, front.getY() >> 2, front.getZ() >> 2);
+        if (observedCaveLights.size() >= 128 && !observedCaveLights.containsKey(bucket)) {
+            return;
+        }
+        observedCaveLights.put(bucket, front.toImmutable());
     }
 
     private void recordCaveSight(BlockPos front, int skyLight, boolean ravineLike) {

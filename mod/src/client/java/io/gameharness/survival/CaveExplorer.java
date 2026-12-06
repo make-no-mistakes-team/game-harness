@@ -60,6 +60,23 @@ final class CaveExplorer {
         }
     }
 
+    /** A player-carved underground staircase remembered across returns to surface and respawns. */
+    static final class DugStaircase {
+        BlockPos entryPos;
+        BlockPos deepestPos;
+        int lastUsedTick;
+
+        DugStaircase(BlockPos entryPos, BlockPos deepestPos, int tick) {
+            this.entryPos = entryPos.toImmutable();
+            this.deepestPos = deepestPos.toImmutable();
+            this.lastUsedTick = tick;
+        }
+
+        int depthDrop() {
+            return entryPos.getY() - deepestPos.getY();
+        }
+    }
+
     /** Pure frontier candidate for unit-testable underground cave navigation scoring. */
     record FrontierCandidate(
         BlockPos pos,
@@ -72,12 +89,18 @@ final class CaveExplorer {
     private static final int SECTOR_SHIFT = 2; // 4x4x4 coarse visited buckets
     private static final double ENTRANCE_MERGE_HORIZ_SQ = 12.0 * 12.0;
     private static final int MAX_ENTRANCES = 48;
-    private static final int MAX_FRONTIER_DIST = 44;
+    private static final int MAX_FRONTIER_DIST = 72;
 
     private final Set<Long> visitedSectors = new HashSet<>();
     private final Set<Long> unreachableFrontiers = new HashSet<>();
     private final List<Entrance> entrances = new ArrayList<>();
     private final Map<Long, Integer> frontierFailCounts = new HashMap<>();
+    // Persisted across respawns in the same world so the player remembers previously dug staircases!
+    private final List<DugStaircase> dugStaircases = new ArrayList<>();
+    private BlockPos activeStaircaseEntry;
+    private BlockPos activeStaircaseDeepest;
+    private int activeStaircaseStartBroken;
+    private int activeStaircaseLastTick = -1000;
 
     private Mode mode = Mode.SURFACE_SCOUT;
     private Entrance activeEntrance;
@@ -116,6 +139,88 @@ final class CaveExplorer {
         exhaustedCaveCount = 0;
         lastCaveExhaustedTick = -1000;
         brokenInFromDigging = false;
+        // Clear active digging session on respawn, but intentionally KEEP dugStaircases so the agent can reuse them!
+        activeStaircaseEntry = null;
+        activeStaircaseDeepest = null;
+        activeStaircaseStartBroken = 0;
+        activeStaircaseLastTick = -1000;
+    }
+
+    /**
+     * Track a manually carved underground staircase so the strategist can reuse it after returning to surface
+     * or respawning instead of digging a brand-new shaft from scratch.
+     */
+    void recordManualDescentProgress(BlockPos feet, int totalBlocksBroken, int currentTick) {
+        if (feet == null) return;
+        boolean expired = activeStaircaseEntry == null
+            || (currentTick - activeStaircaseLastTick) > 600
+            || activeStaircaseDeepest == null
+            || feet.getSquaredDistance(activeStaircaseDeepest) > 28.0 * 28.0;
+        if (expired) {
+            // Check if we are resuming an existing recorded staircase near its entry or deepest point
+            DugStaircase existing = findNearbyStaircase(feet, 16.0);
+            if (existing != null) {
+                activeStaircaseEntry = existing.entryPos;
+                activeStaircaseDeepest = feet.getY() < existing.deepestPos.getY() ? feet.toImmutable() : existing.deepestPos;
+                activeStaircaseStartBroken = Math.max(0, totalBlocksBroken - 20);
+                existing.lastUsedTick = currentTick;
+            } else {
+                activeStaircaseEntry = feet.toImmutable();
+                activeStaircaseDeepest = feet.toImmutable();
+                activeStaircaseStartBroken = totalBlocksBroken;
+            }
+        }
+        activeStaircaseLastTick = currentTick;
+        if (feet.getY() > activeStaircaseEntry.getY()
+                && Math.hypot(feet.getX() - activeStaircaseEntry.getX(), feet.getZ() - activeStaircaseEntry.getZ()) <= 16.0) {
+            activeStaircaseEntry = feet.toImmutable();
+        }
+        if (feet.getY() < activeStaircaseDeepest.getY()) {
+            activeStaircaseDeepest = feet.toImmutable();
+        }
+        int drop = activeStaircaseEntry.getY() - activeStaircaseDeepest.getY();
+        int carved = totalBlocksBroken - activeStaircaseStartBroken;
+        if (drop >= 10 && carved >= 12) {
+            upsertDugStaircase(activeStaircaseEntry, activeStaircaseDeepest, currentTick);
+        }
+    }
+
+    private DugStaircase findNearbyStaircase(BlockPos pos, double maxDist) {
+        double maxSq = maxDist * maxDist;
+        for (DugStaircase ds : dugStaircases) {
+            if (ds.entryPos.getSquaredDistance(pos) <= maxSq || ds.deepestPos.getSquaredDistance(pos) <= maxSq) {
+                return ds;
+            }
+        }
+        return null;
+    }
+
+    private void upsertDugStaircase(BlockPos entry, BlockPos deepest, int currentTick) {
+        for (DugStaircase ds : dugStaircases) {
+            double hDist = Math.hypot(ds.entryPos.getX() - entry.getX(), ds.entryPos.getZ() - entry.getZ());
+            if (hDist <= 14.0 || ds.deepestPos.getSquaredDistance(deepest) <= 18.0 * 18.0) {
+                if (entry.getY() > ds.entryPos.getY()) ds.entryPos = entry.toImmutable();
+                if (deepest.getY() < ds.deepestPos.getY()) ds.deepestPos = deepest.toImmutable();
+                ds.lastUsedTick = currentTick;
+                return;
+            }
+        }
+        if (dugStaircases.size() >= 8) {
+            // Evict shallowest/oldest staircase
+            DugStaircase evict = dugStaircases.get(0);
+            for (DugStaircase ds : dugStaircases) {
+                if (ds.depthDrop() < evict.depthDrop()
+                        || (ds.depthDrop() == evict.depthDrop() && ds.lastUsedTick < evict.lastUsedTick)) {
+                    evict = ds;
+                }
+            }
+            dugStaircases.remove(evict);
+        }
+        dugStaircases.add(new DugStaircase(entry, deepest, currentTick));
+    }
+
+    List<DugStaircase> dugStaircases() {
+        return List.copyOf(dugStaircases);
     }
 
     static long sectorKey(int x, int y, int z) {
@@ -378,6 +483,11 @@ final class CaveExplorer {
      * keeping only walkable (or near-floor) unvisited cells free of known lava/hazards.
      */
     BlockPos selectBestCaveFrontier(Perception perception, BlockPos playerFeet, float playerYawDeg, int targetOreY) {
+        return selectBestCaveFrontier(perception, playerFeet, playerYawDeg, targetOreY, null, null);
+    }
+
+    BlockPos selectBestCaveFrontier(Perception perception, BlockPos playerFeet, float playerYawDeg, int targetOreY,
+                                    Double audioBearingRad, BlockPos caveLightPos) {
         List<FrontierCandidate> cands = new ArrayList<>();
         for (Perception.CaveSight s : perception.observedCaveSights()) {
             BlockPos pos = s.pos();
@@ -410,16 +520,28 @@ final class CaveExplorer {
             if (isVisitedOrUnreachable(stand)) continue;
             cands.add(new FrontierCandidate(stand, s.skyLight(), hasFloor, false, s.ravineLike()));
         }
-        return scoreBestFrontier(cands, playerFeet, playerYawDeg, targetOreY);
+        return scoreBestFrontier(cands, playerFeet, playerYawDeg, targetOreY, audioBearingRad, caveLightPos);
     }
 
     /** Pure, unit-testable frontier scorer prioritizing deeper unvisited cave passages! */
     static BlockPos scoreBestFrontier(List<FrontierCandidate> candidates, BlockPos playerFeet,
                                       float playerYawDeg, int targetOreY) {
+        return scoreBestFrontier(candidates, playerFeet, playerYawDeg, targetOreY, null, null);
+    }
+
+    /** Pure, unit-testable frontier scorer that also steers toward visible distant cave lights & lava audio cues. */
+    static BlockPos scoreBestFrontier(List<FrontierCandidate> candidates, BlockPos playerFeet,
+                                      float playerYawDeg, int targetOreY,
+                                      Double audioBearingRad, BlockPos caveLightPos) {
         if (candidates == null || candidates.isEmpty()) return null;
         double yawRad = Math.toRadians(playerYawDeg + 90.0);
         double hx = Math.cos(yawRad);
         double hz = Math.sin(yawRad);
+        double playerToLightDist = caveLightPos != null
+            ? Math.sqrt(playerFeet.getSquaredDistance(caveLightPos)) : 0.0;
+        double lx = caveLightPos != null ? (caveLightPos.getX() - playerFeet.getX()) : 0.0;
+        double lz = caveLightPos != null ? (caveLightPos.getZ() - playerFeet.getZ()) : 0.0;
+        double lHoriz = Math.hypot(lx, lz);
 
         BlockPos best = null;
         double bestScore = Double.NEGATIVE_INFINITY;
@@ -432,8 +554,9 @@ final class CaveExplorer {
             double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (dist < 2.5) continue;
             // While still far above our target ore depth, do not chase upward cave shelves/overhangs
-            // (e.g. climbing toward y=75 while searching for y=16 iron or y=-54 lava)!
-            if (playerFeet.getY() > targetOreY + 14 && dy > 4) continue;
+            // unless we are following an actual visible cave light source higher up.
+            boolean allowUpwardForLight = caveLightPos != null && caveLightPos.getY() > playerFeet.getY() + 2;
+            if (!allowUpwardForLight && playerFeet.getY() > targetOreY + 14 && dy > 4) continue;
 
             double score = 0.0;
             // Strongly prefer going DEEPER toward targetOreY!
@@ -454,8 +577,22 @@ final class CaveExplorer {
             if (horiz > 0.5) {
                 double dot = (dx * hx + dz * hz) / horiz;
                 score += dot * 4.5;
+                if (caveLightPos != null && lHoriz > 1.0) {
+                    double dotLight = (dx * lx + dz * lz) / (horiz * lHoriz);
+                    score += dotLight * 28.0;
+                }
+                if (audioBearingRad != null) {
+                    double ax = Math.cos(audioBearingRad);
+                    double az = Math.sin(audioBearingRad);
+                    double dotAudio = (dx * ax + dz * az) / horiz;
+                    score += dotAudio * 18.0;
+                }
             }
-            score -= dist * 0.60;
+            if (caveLightPos != null) {
+                double candToLightDist = Math.sqrt(p.getSquaredDistance(caveLightPos));
+                score += Math.max(-10.0, (playerToLightDist - candToLightDist) * 1.4);
+            }
+            score -= dist * 0.55;
 
             if (score > bestScore) {
                 bestScore = score;
@@ -474,7 +611,15 @@ final class CaveExplorer {
                                            boolean hasUnvisitedFrontier,
                                            int ticksSinceNewSector, int ticksSinceDeeper,
                                            boolean hasVisibleTargetOre) {
-        if (hasVisibleTargetOre) return CaveVerdict.CONTINUE_EXPLORING;
+        return classifyCaveVerdict(currentY, deepestY, targetOreY, hasUnvisitedFrontier,
+            ticksSinceNewSector, ticksSinceDeeper, hasVisibleTargetOre, false);
+    }
+
+    static CaveVerdict classifyCaveVerdict(int currentY, int deepestY, int targetOreY,
+                                           boolean hasUnvisitedFrontier,
+                                           int ticksSinceNewSector, int ticksSinceDeeper,
+                                           boolean hasVisibleTargetOre, boolean hasVisibleCaveLight) {
+        if (hasVisibleTargetOre || hasVisibleCaveLight) return CaveVerdict.CONTINUE_EXPLORING;
         int deepThreshold = targetOreY <= -20 ? -18 : 26;
         // Hard cap on lingering in a shallow horizontal cave pocket without descending deeper:
         // if we are still far above target depth and haven't gone a single block deeper in ~25s,
@@ -498,10 +643,15 @@ final class CaveExplorer {
 
     CaveVerdict evaluateCurrentCave(int currentY, int targetOreY, boolean hasUnvisitedFrontier,
                                     boolean hasVisibleTargetOre, int currentTick) {
+        return evaluateCurrentCave(currentY, targetOreY, hasUnvisitedFrontier, hasVisibleTargetOre, false, currentTick);
+    }
+
+    CaveVerdict evaluateCurrentCave(int currentY, int targetOreY, boolean hasUnvisitedFrontier,
+                                    boolean hasVisibleTargetOre, boolean hasVisibleCaveLight, int currentTick) {
         int sinceSector = lastNewSectorTick < 0 ? 0 : Math.max(0, currentTick - lastNewSectorTick);
         int sinceDeeper = lastDeeperTick < 0 ? 0 : Math.max(0, currentTick - lastDeeperTick);
         CaveVerdict v = classifyCaveVerdict(currentY, caveDeepestY, targetOreY, hasUnvisitedFrontier,
-            sinceSector, sinceDeeper, hasVisibleTargetOre);
+            sinceSector, sinceDeeper, hasVisibleTargetOre, hasVisibleCaveLight);
         // When we broke into an underground cave while already digging down, resume manual digging
         // right from our new location inside the cave instead of climbing all the way back to the surface!
         if (v == CaveVerdict.EXIT_SHALLOW_CAVE && brokenInFromDigging) {

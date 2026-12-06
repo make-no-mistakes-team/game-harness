@@ -423,6 +423,7 @@ public final class AgentClient implements ClientModInitializer {
     private void shutdown(String reason) {
         ended = true;
         if (motor != null) motor.releaseKeys();
+        if (perception != null) perception.close();
         if (strategist != null) strategist.close();
         if (pauses != null) pauses.close(reason);
     }

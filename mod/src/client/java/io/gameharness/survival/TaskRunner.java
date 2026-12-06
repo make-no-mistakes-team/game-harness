@@ -137,6 +137,8 @@ final class TaskRunner {
     private int dryInlandSeekTicks;
     private int exitCaveTicks;
     private double exploreHeadingRad = 0.7;
+    private double surfaceMacroHeadingRad = 0.7;
+    private boolean surfaceMacroHeadingSet;
     private int exploreFlipCount;
     private Vec3d exploreLastPos;
     private int exploreStuckTicks;
@@ -145,11 +147,17 @@ final class TaskRunner {
     private int exploreClimbTicks;
     private int exploreClimbCooldownUntilTick;
     private final Map<Long, Integer> exploredSurfaceSectors = new HashMap<>();
+    private final Map<Long, Integer> exploredSurfaceRegions = new HashMap<>();
     private long lastExploredSectorKey = Long.MIN_VALUE;
+    private long lastExploredRegionKey = Long.MIN_VALUE;
     private int ticksInExploredSector;
     private Vec3d exploreProgressAnchor;
     private int exploreAnchorTicks;
     private int exploreAnchorStalls;
+    private boolean onIslandLikely;
+    private int islandConfinedTicks;
+    private BlockPos caveLightTarget;
+    private int caveLightTargetTicks;
     private BlockPos pitAnchorPos;
     private int pitConfinedTicks;
     private BlockPos lastChoppedLogPos;
@@ -248,10 +256,17 @@ final class TaskRunner {
         surfaceClimbDetourOrigin = null;
         surfaceClimbNextDetourTick = 0;
         exploredSurfaceSectors.clear();
+        exploredSurfaceRegions.clear();
         localTaskFailureCooldownUntil.clear();
         exploreClimbCooldownUntilTick = 0;
         safeDescentCooldownUntilTick = 0;
         lastExploredSectorKey = Long.MIN_VALUE;
+        lastExploredRegionKey = Long.MIN_VALUE;
+        surfaceMacroHeadingSet = false;
+        onIslandLikely = false;
+        islandConfinedTicks = 0;
+        caveLightTarget = null;
+        caveLightTargetTicks = 0;
         ticksInExploredSector = 0;
         exploreProgressAnchor = null;
         exploreAnchorTicks = 0;
@@ -1948,7 +1963,27 @@ final class TaskRunner {
             exploreForResources(player, world, currentTick, "moving to dry land before descending");
             return;
         }
+        // If digging down breaks into an actual open cavern with visible distant cave light or lava,
+        // stop burying straight through stone so the strategist can explore the open cave!
+        BlockPos feet = player.getBlockPos();
+        if (activeTicks > 40 && world.getLightLevel(net.minecraft.world.LightType.SKY, feet) <= 4) {
+            BlockPos glow = perception.nearestCaveLight(feet, 72.0, blacklistedTargets);
+            BlockPos nearLava = perception.nearestObserved(perception.observedLava(), feet, 32.0, null);
+            int openFrontiers = caves != null ? caves.countNearbyUnvisitedFrontiers(perception, feet, 28.0) : 0;
+            if ((glow != null && (caves == null || !caves.isVisitedOrUnreachable(glow)))
+                    || (nearLava != null && openFrontiers >= 4)) {
+                finishActive("partial",
+                    "broke into open cave at y=" + feet.getY()
+                        + (glow != null ? " with visible distant cave light" : " with nearby lava")
+                        + " — explore_cave recommended",
+                    currentTick);
+                return;
+            }
+        }
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, active.safeMode());
+        if (caves != null) {
+            caves.recordManualDescentProgress(feet, rockBrokenCount + soilBlocksBroken, currentTick);
+        }
         RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.reachY(targetY), opts, currentTick);
         statusText = "digging staircase to y=" + targetY;
         if (st == RouteExecutor.Status.STUCK) {
@@ -2031,13 +2066,25 @@ final class TaskRunner {
                 }
             }
             int targetY = active.count() != 0 ? active.count() : -54;
-            // If we are still well above the target deep lava elevation (e.g. y=-54), descend cleanly instead of
-            // wandering shallow caves and detouring for unrelated shallow ores!
-            if (player.getBlockY() > targetY + 12) {
+            if (caves == null) {
                 tickDescentAndBranchMine(player, world, "lava", targetY, currentTick);
                 return;
             }
-            if (caves == null) {
+            BlockPos feet = player.getBlockPos();
+            int skyLight = world.getLightLevel(net.minecraft.world.LightType.SKY, feet);
+            boolean insideCave = skyLight <= 8 || feet.getY() <= 52;
+            BlockPos visibleGlow = perception.nearestCaveLight(feet, 96.0, blacklistedTargets);
+            boolean hasUnvisitedGlow = visibleGlow != null && !caves.isVisitedOrUnreachable(visibleGlow);
+            int openFrontiers = caves.countNearbyUnvisitedFrontiers(perception, feet, 48.0);
+            boolean hasOpenCave = caves.mode() == CaveExplorer.Mode.EXPLORING_CAVE
+                || hasUnvisitedGlow
+                || (insideCave && openFrontiers >= 3);
+            if (insideCave && hasOpenCave && caves.mode() != CaveExplorer.Mode.EXPLORING_CAVE) {
+                caves.beginExploringCave(feet, currentTick, true);
+                route.clear();
+            }
+            // Only bypass cave search to staircase directly down when we are NOT in an open cave with passages or light ahead!
+            if (!hasOpenCave && player.getBlockY() > targetY + 12) {
                 tickDescentAndBranchMine(player, world, "lava", targetY, currentTick);
                 return;
             }
@@ -2223,6 +2270,50 @@ final class TaskRunner {
                 // If overlooking a safe deep cavern/ravine drop, use SafeDescent (waterfall / boat / cliff stair / edge blocks)!
                 if (tryStartCaveSafeDescent(player, world, targetY)) return;
 
+                // Prioritize investigating visible distant cave light glows (often underground lava pools!)
+                Double lavaAudioRad = perception.recentLavaAudioBearing(currentTick);
+                BlockPos visibleGlow = perception.nearestCaveLight(feet, 96.0, blacklistedTargets);
+                if (visibleGlow != null && caves.isVisitedOrUnreachable(visibleGlow)) {
+                    visibleGlow = null;
+                }
+                if (caveLightTarget != null) {
+                    if (caves.isVisitedOrUnreachable(caveLightTarget) || blacklistedTargets.contains(caveLightTarget)
+                            || feet.getSquaredDistance(caveLightTarget) <= 4.5 * 4.5) {
+                        caves.markFrontierUnreachable(caveLightTarget);
+                        caveLightTarget = null;
+                        caveLightTargetTicks = 0;
+                        route.clear();
+                        caves.beginGlance(player.getYaw(), 10);
+                    }
+                }
+                if (caveLightTarget == null && visibleGlow != null
+                        && feet.getSquaredDistance(visibleGlow) <= 28.0 * 28.0) {
+                    caveLightTarget = visibleGlow.toImmutable();
+                    caveLightTargetTicks = 0;
+                    route.clear();
+                }
+                if (caveLightTarget != null) {
+                    caveLightTargetTicks++;
+                    Pathfinder.Options lOpts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+                    RouteExecutor.Status lst = navigateToward(player, Pathfinder.Goal.near(caveLightTarget, 3.5), lOpts, currentTick);
+                    int lDist = (int) Math.round(Math.sqrt(feet.getSquaredDistance(caveLightTarget)));
+                    statusText = "investigating distant cave light (" + lDist + "m)";
+                    if (lst == RouteExecutor.Status.STUCK || caveLightTargetTicks > 200) {
+                        caves.markFrontierUnreachable(caveLightTarget);
+                        blacklistedTargets.add(caveLightTarget);
+                        caveLightTarget = null;
+                        caveLightTargetTicks = 0;
+                        route.clear();
+                    } else if (lst == RouteExecutor.Status.COMPLETE) {
+                        caves.markFrontierUnreachable(caveLightTarget);
+                        caveLightTarget = null;
+                        caveLightTargetTicks = 0;
+                        caves.beginGlance(player.getYaw(), 10);
+                        route.clear();
+                    }
+                    return;
+                }
+
                 BlockPos frontier = caves.activeFrontier();
                 if (frontier != null && (caves.isVisitedOrUnreachable(frontier) || feet.getSquaredDistance(frontier) <= 2.6 * 2.6)) {
                     caves.setActiveFrontier(null);
@@ -2231,7 +2322,7 @@ final class TaskRunner {
                     caves.beginGlance(player.getYaw(), 10);
                 }
                 if (frontier == null) {
-                    frontier = caves.selectBestCaveFrontier(perception, feet, player.getYaw(), targetY);
+                    frontier = caves.selectBestCaveFrontier(perception, feet, player.getYaw(), targetY, lavaAudioRad, visibleGlow);
                     if (frontier != null) {
                         caves.setActiveFrontier(frontier);
                         route.clear();
@@ -2239,7 +2330,7 @@ final class TaskRunner {
                 }
 
                 CaveExplorer.CaveVerdict verdict = caves.evaluateCurrentCave(
-                    feet.getY(), targetY, frontier != null, false, currentTick);
+                    feet.getY(), targetY, frontier != null, false, visibleGlow != null, currentTick);
                 if (verdict == CaveExplorer.CaveVerdict.EXIT_SHALLOW_CAVE) {
                     caves.markActiveEntranceExhausted(currentTick);
                     if (caves.exhaustedCaveCount() >= 3) {
@@ -2357,15 +2448,20 @@ final class TaskRunner {
             }
 
             case DEEP_BRANCH_MINE -> {
-                // If our staircase/branch mine breaks into a genuinely open cave (>= 6 unvisited frontiers!),
-                // explore it for exposed ores and deeper passages before resuming manual digging from our new location!
-                if (caves.canBreakIntoCave(currentTick) && caves.countNearbyUnvisitedFrontiers(perception, feet, 20.0) >= 6) {
-                    BlockPos openCave = caves.selectBestCaveFrontier(perception, feet, player.getYaw(), targetY);
-                    if (openCave != null && openCave.getY() <= feet.getY() + 3) {
+                // If our staircase/branch mine breaks into a genuinely open cave (>= 4 unvisited frontiers)
+                // OR spots a visible distant cave light glow, explore the open cave before digging blindly into stone!
+                Double lavaAudioRad = perception.recentLavaAudioBearing(currentTick);
+                BlockPos visibleGlow = perception.nearestCaveLight(feet, 80.0, blacklistedTargets);
+                boolean hasUnvisitedGlow = visibleGlow != null && !caves.isVisitedOrUnreachable(visibleGlow);
+                if (hasUnvisitedGlow
+                        || (caves.canBreakIntoCave(currentTick) && caves.countNearbyUnvisitedFrontiers(perception, feet, 32.0) >= 4)) {
+                    BlockPos openCave = caves.selectBestCaveFrontier(
+                        perception, feet, player.getYaw(), targetY, lavaAudioRad, hasUnvisitedGlow ? visibleGlow : null);
+                    if (openCave != null && (hasUnvisitedGlow || openCave.getY() <= feet.getY() + 6)) {
                         caves.beginExploringCave(feet, currentTick, true);
                         caves.setActiveFrontier(openCave);
                         route.clear();
-                        statusText = "broke into cave; exploring passages";
+                        statusText = hasUnvisitedGlow ? "spotted cave light; exploring cavern" : "broke into cave; exploring passages";
                         return;
                     }
                 }
@@ -2466,6 +2562,9 @@ final class TaskRunner {
         }
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, safeExcavationMode);
         if (player.getBlockY() > targetY + 3 && descentLateralTicks <= 0) {
+            if (caves != null) {
+                caves.recordManualDescentProgress(player.getBlockPos(), rockBrokenCount + soilBlocksBroken, currentTick);
+            }
             RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.reachY(targetY), opts, currentTick);
             statusText = "descending to y=" + targetY + " for " + oreLabel;
             if (st == RouteExecutor.Status.STUCK) {
@@ -2812,6 +2911,11 @@ final class TaskRunner {
         }
         if (surfaceScout && portal != null && portal.hasObservedLavaPoolSite(player, world)) {
             finishActive("completed", "spotted castable surface lava pool while scouting", currentTick);
+            return;
+        }
+        if (surfaceScout && onIslandLikely && islandConfinedTicks >= 160) {
+            islandConfinedTicks = 0;
+            finishActive("partial", "surrounded by ocean (small island — craft a boat to cross open water or explore underground)", currentTick);
             return;
         }
         if (activeTicks > maxExploreTicks) {
@@ -3347,7 +3451,7 @@ final class TaskRunner {
             }
             return localTask(TaskKind.CRAFT, "furnace", 1, null);
         }
-        if (GuiHands.countItem(player, Items.STONE_SWORD) == 0 && GuiHands.countItem(player, Items.IRON_SWORD) == 0
+        if (Math.max(Motor.bestHotbarWeaponScore(player), Motor.bestBackpackWeaponScore(player)) < 7.0
                 && stone >= 2 && hasWoodForRecipe(1, 0, true, sticks, planks, logs, hasTable)
                 && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_sword", lastTick)) {
             return localTask(TaskKind.CRAFT, "stone_sword", 1, null);
@@ -3723,7 +3827,8 @@ final class TaskRunner {
             }
         }
 
-        // 2b. Record coarse 8x8 surface exploration sectors so we genuinely venture into new terrain instead of circling!
+        // 2b. Record coarse 32x32 surface regions (and 8x8 local sectors) so overland travel strides into new lands
+        //     instead of combing every small patch in a tight radius!
         long sectorKey = surfaceSectorKey(feet.getX(), feet.getZ());
         if (sectorKey != lastExploredSectorKey) {
             lastExploredSectorKey = sectorKey;
@@ -3732,6 +3837,20 @@ final class TaskRunner {
         } else if (++ticksInExploredSector >= 45) {
             ticksInExploredSector = 0;
             exploredSurfaceSectors.merge(sectorKey, 1, (a, b) -> Math.min(12, a + b));
+        }
+        long regionKey = surfaceRegionKey(feet.getX(), feet.getZ());
+        if (regionKey != lastExploredRegionKey) {
+            lastExploredRegionKey = regionKey;
+            exploredSurfaceRegions.merge(regionKey, 1, (a, b) -> Math.min(12, a + b));
+        }
+        if (currentTick % 40 == 0) {
+            int dryDirs = countDryLandDirections(player, world);
+            onIslandLikely = feet.getY() <= 78 && dryDirs <= 2;
+        }
+        if (onIslandLikely) {
+            islandConfinedTicks++;
+        } else {
+            islandConfinedTicks = 0;
         }
 
         // 2c. If latched into climbing out of a pit/overhang, finish climbing ALL the way out into open sky before resuming walking!
@@ -3836,24 +3955,40 @@ final class TaskRunner {
             }
             double turnOffset = (exploreFlipCount % 2 == 1 ? 1.0 : -1.0) * (Math.PI * 0.62 + (exploreFlipCount % 3) * 0.25);
             exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad + turnOffset, true);
+            surfaceMacroHeadingRad = exploreHeadingRad;
+            surfaceMacroHeadingSet = true;
             exploreStuckTicks = 0;
             exploreLastPos = curPos;
         } else if (circling) {
-            // Wandering around the same 14m area: commit decisively to the least-visited dry inland bearing!
+            // Wandering around the same 14m area: commit decisively to an open unvisited dry-land bearing!
             exploreAnchorStalls++;
             exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad, true);
+            surfaceMacroHeadingRad = exploreHeadingRad;
+            surfaceMacroHeadingSet = true;
             exploreProgressAnchor = curPos;
             exploreAnchorTicks = 0;
             exploreFlipCount = 0;
-        } else if (activeTicks <= 2 || headingBad || activeTicks % 180 == 0 || player.horizontalCollision) {
+        } else if (!surfaceMacroHeadingSet || activeTicks <= 2 || headingBad || activeTicks % 360 == 0 || player.horizontalCollision) {
             exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad, headingBad || player.horizontalCollision);
+            if (!surfaceMacroHeadingSet || headingBad) {
+                surfaceMacroHeadingRad = exploreHeadingRad;
+                surfaceMacroHeadingSet = true;
+            }
         }
 
         walkDryHeading(player, world, exploreHeadingRad, currentTick, label);
     }
 
+    boolean isOnIslandLikely() {
+        return onIslandLikely;
+    }
+
     static long surfaceSectorKey(int blockX, int blockZ) {
         return (((long) (blockX >> 3)) << 32) | ((blockZ >> 3) & 0xffffffffL);
+    }
+
+    static long surfaceRegionKey(int blockX, int blockZ) {
+        return (((long) (blockX >> 5)) << 32) | ((blockZ >> 5) & 0xffffffffL);
     }
 
     static double surfaceSectorScore(int visits) {
@@ -3933,10 +4068,11 @@ final class TaskRunner {
         boolean stepUpAhead = headroomClear && shouldStepUpAlongHeading(player, world, headingRad);
         boolean jump = stepUpAhead || (player.horizontalCollision && headroomClear) || player.isTouchingWater();
 
-        // Gently pan gaze left/right (+/- 28 deg) while sprinting forward to scan horizon for forests/caves
+        // Smoothly sweep gaze wide left/right (+/- 54 deg) while marching along the committed dry-land heading
+        // so render-distance vantage sight spots valleys, ravines, and surface lava pools on both flanks!
         float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float scanOffset = (float) (Math.sin(currentTick * 0.055) * 28.0);
-        motor.lookAtAngles(moveYaw + scanOffset, 3.0f, Motor.LookMode.NORMAL);
+        float scanOffset = (float) (Math.sin(currentTick * 0.045) * 54.0);
+        motor.lookAtAngles(moveYaw + scanOffset, 4.0f, Motor.LookMode.NORMAL);
         motor.moveToward(target, !player.isTouchingWater(), jump, false, false);
     }
 
@@ -4034,16 +4170,62 @@ final class TaskRunner {
         return false;
     }
 
+    /** Counts how many of 8 compass directions have continuous dry land rather than open ocean/water. */
+    private int countDryLandDirections(ClientPlayerEntity player, ClientWorld world) {
+        int by = player.getBlockY();
+        int dryCount = 0;
+        int[] probeDists = {6, 14, 24, 36};
+        for (int i = 0; i < 8; i++) {
+            double rad = i * (Math.PI / 4.0);
+            double dx = Math.cos(rad);
+            double dz = Math.sin(rad);
+            int waterHits = 0;
+            int dryHits = 0;
+            for (int dist : probeDists) {
+                int bx = (int) Math.floor(player.getX() + dx * dist);
+                int bz = (int) Math.floor(player.getZ() + dz * dist);
+                for (int dy = 8; dy >= -10; dy--) {
+                    BlockState st = perception.getObserved(bx, by + dy, bz);
+                    if (st == null) continue;
+                    if (st.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.WATER)) {
+                        waterHits++;
+                        break;
+                    }
+                    if (Perception.isSolidSupport(st)) {
+                        dryHits++;
+                        break;
+                    }
+                }
+            }
+            if (waterHits == 0 && dryHits > 0) {
+                dryCount++;
+            } else if (waterHits == 0 && dryHits == 0) {
+                // Unobserved direction — don't falsely call it ocean
+                dryCount++;
+            }
+        }
+        return dryCount;
+    }
+
     private double pickBestDryHeading(ClientPlayerEntity player, ClientWorld world, double currentRad, boolean avoidCurrent) {
         double bestRad = currentRad;
         double bestScore = Double.NEGATIVE_INFINITY;
         int by = player.getBlockY();
-        for (int i = 0; i < 12; i++) {
-            double rad = currentRad + (i * Math.PI * 2.0 / 12.0);
+        Double lavaAudioRad = perception.recentLavaAudioBearing(lastTick);
+        int[] farDists = {20, 28, 36, 44};
+        for (int i = 0; i < 16; i++) {
+            double rad = currentRad + (i * Math.PI * 2.0 / 16.0);
             double dx = Math.cos(rad);
             double dz = Math.sin(rad);
-            // Continuity preference unless we're explicitly escaping a blocked heading
-            double score = avoidCurrent ? -Math.cos(rad - currentRad) * 6.0 : Math.cos(rad - currentRad) * 3.0;
+            // Commit strongly to the active long-range overland heading unless explicitly turning away from water/wall
+            double score;
+            if (avoidCurrent) {
+                score = -Math.cos(rad - currentRad) * 10.0;
+            } else if (surfaceMacroHeadingSet) {
+                score = Math.cos(rad - surfaceMacroHeadingRad) * 24.0 + Math.cos(rad - currentRad) * 4.0;
+            } else {
+                score = Math.cos(rad - currentRad) * 6.0;
+            }
 
             // Check immediate 1-block passability (2-high walls right in front of feet get strongly penalized!)
             boolean blockedClose = false;
@@ -4067,8 +4249,9 @@ final class TaskRunner {
                 continue;
             }
 
-            // Follow terrain elevation progressively so sloped mountain/hill terrain scores cleanly instead of trapping us on flat ledges!
+            // Follow close terrain elevation progressively (2..14 blocks)
             int colY = by;
+            boolean hitWaterClose = false;
             for (int dist = 2; dist <= 14; dist += 2) {
                 int bx = (int) Math.floor(player.getX() + dx * dist);
                 int bz = (int) Math.floor(player.getZ() + dz * dist);
@@ -4077,7 +4260,8 @@ final class TaskRunner {
                     BlockState st = perception.getObserved(bx, colY + dy, bz);
                     if (st == null) continue;
                     if (!st.getFluidState().isEmpty()) {
-                        score -= 18.0; // strongly avoid ocean/rivers!
+                        score -= 22.0; // strongly avoid ocean/rivers!
+                        hitWaterClose = true;
                         foundSurface = true;
                         break;
                     }
@@ -4087,9 +4271,7 @@ final class TaskRunner {
                         if (stepRise >= 3) {
                             score -= 8.0; // sheer cliff
                         } else {
-                            score += 5.0;
-                            // When spawned high on rocky mountain peaks (y > 82), favor descending toward forested valleys
-                            // and avoid climbing even higher into jagged peaks (y > 102)!
+                            score += 4.5;
                             if (by > 82 && surfY < colY) {
                                 score += (by > 96 ? 4.0 : 1.5) * Math.min(3, colY - surfY);
                             } else if (by > 102 && surfY > colY) {
@@ -4102,17 +4284,53 @@ final class TaskRunner {
                     }
                 }
                 if (!foundSurface) {
-                    // Sudden deep drop-off (> 4 blocks below colY) — cautious penalty
-                    score -= 4.0;
+                    score -= 3.0;
                 }
             }
-            // Strongly prefer venturing into unvisited 8x8 surface sectors over looping back across explored ground!
-            int[] noveltyDists = {8, 16, 24};
-            for (int nd : noveltyDists) {
+
+            // Long-range land-vs-ocean probe (20..44 blocks) using honest optical memory so we march across continents
+            // and turn decisively away from wide oceans!
+            for (int dist : farDists) {
+                int bx = (int) Math.floor(player.getX() + dx * dist);
+                int bz = (int) Math.floor(player.getZ() + dz * dist);
+                boolean matched = false;
+                for (int dy = 10; dy >= -10; dy--) {
+                    BlockState st = perception.getObserved(bx, colY + dy, bz);
+                    if (st == null) continue;
+                    if (st.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.WATER)) {
+                        score -= 20.0;
+                        matched = true;
+                        break;
+                    }
+                    if (st.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.LAVA)) {
+                        score += 35.0; // spotted surface lava in that direction!
+                        matched = true;
+                        break;
+                    }
+                    if (Perception.isSolidSupport(st)) {
+                        score += 6.0;
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    score += 1.5; // open unseen horizon beats backtracking
+                }
+            }
+
+            // Bias strongly toward directional vanilla lava audio cues ("Lava pops") when not blocked by water
+            if (lavaAudioRad != null && !hitWaterClose) {
+                score += Math.cos(rad - lavaAudioRad) * 32.0;
+            }
+
+            // Coarse 32x32 overland region novelty (prevents backtracking across already-traversed tracts
+            // WITHOUT combing tiny 8x8 patches in a tight radius!)
+            int[] regionDists = {28, 56};
+            for (int nd : regionDists) {
                 int sx = (int) Math.floor(player.getX() + dx * nd);
                 int sz = (int) Math.floor(player.getZ() + dz * nd);
-                int visits = exploredSurfaceSectors.getOrDefault(surfaceSectorKey(sx, sz), 0);
-                score += surfaceSectorScore(visits);
+                int visits = exploredSurfaceRegions.getOrDefault(surfaceRegionKey(sx, sz), 0);
+                score += visits <= 0 ? 10.0 : -14.0 * Math.min(5, visits);
             }
             if (score > bestScore) {
                 bestScore = score;

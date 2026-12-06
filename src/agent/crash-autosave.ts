@@ -42,7 +42,7 @@ const declarationSchema = z.object({
     auth: z.literal("host-verified-official-launcher"),
   }),
   recording: z.object({ file: z.literal("screen.mp4") }),
-  limits: z.object({ reserveBytes: z.int().positive() }),
+  limits: z.object({ reserveBytes: z.int().nonnegative().optional() }),
   world: z.object({
     type: z.literal("vanilla"), mode: z.literal("survival"), difficulty: z.literal("normal"),
     fresh: z.boolean(), seed: z.literal("random").optional(),
@@ -142,7 +142,7 @@ export async function readPreviousBootReservation(input: Omit<RecoveryInput, "go
       reject("the source is not an eligible previous-boot ordinary run");
     return {
       sourceRun: run,
-      reservation: { bootMs, startedAtMs, priorReserveBytes: declared.limits.reserveBytes },
+      reservation: { bootMs, startedAtMs, priorReserveBytes: declared.limits.reserveBytes ?? 0 },
     };
   } catch (error) {
     signal.throwIfAborted();
@@ -390,7 +390,7 @@ async function readAutosaveEvidence({
         root, rootInode: rootEntry.ino, device, world, profileName: name, goal: declared.goal,
         normalParentRun: declared.world.crashAutosave ? undefined : prior,
       },
-      startedAtMs, priorReserveBytes: declared.limits.reserveBytes,
+      startedAtMs, priorReserveBytes: declared.limits.reserveBytes ?? 0,
       evidence: {
         sourceRun: run, sourceLastObservedTick: progress.data.tick,
         sourceLastActivityAt: new Date(lastActivity).toISOString(),

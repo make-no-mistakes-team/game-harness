@@ -42,7 +42,7 @@ try {
   const state = { v: 2, run: basename(dir), life: 1, tick: 1, goal: "diamond", health: 20,
     food: 20, y: 64, status: "playing", inventory: {}, queuedTasks: [], recentReceipts: [] };
   const strategist = composeMacroStrategist({ model, dir, goal: "diamond", objective: "", authDirectory: root,
-    signal: signal.signal, maxRuntimeMs: 60_000, assertDisplay() {} });
+    signal: signal.signal, assertDisplay() {} });
   await mkdir(join(dir, "strategist"), { recursive: true });
   const save = (value: unknown) => writeFile(join(dir, "strategist/state.json"), JSON.stringify(value));
   await save(state);

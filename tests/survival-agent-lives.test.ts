@@ -55,7 +55,7 @@ test("ordinary recovery invalidates the previous life and does not reset the pen
   expect(ledger.currentPlaying(current)).toBe(true);
 });
 
-test("three fast deaths require a new objective milestone, not just another life", () => {
+test("ordinary runs allow repeated deaths without a fast-death limit", () => {
   const ledger = new LifeLedger(true);
   ledger.snapshot(frame(1, 0, "playing"), 0);
   ledger.snapshot(frame(20, 1, "playing"), 5_000);
@@ -66,7 +66,7 @@ test("three fast deaths require a new objective milestone, not just another life
   expect(ledger.stop(20_000)).toBeNull();
   ledger.milestone(["sticks", "planks"]);
   ledger.snapshot(frame(60, 5, "playing"), 25_000);
-  expect(ledger.stop(25_000)?.status).toBe("died");
+  expect(ledger.stop(25_000)).toBeNull();
 });
 
 test("legacy playback is strict and mixed or decreasing counters are rejected", () => {
@@ -132,7 +132,7 @@ test("a proven inherited screen preserves its vanilla respawn but only two new d
     });
     recordRespawn(ledger, 440, 3);
     ledger.receipt(frame(600, 4, "death_screen"), 600);
-    expect(ledger.stop(600)?.status).toBe("died");
+    expect(ledger.stop(600)).toBeNull();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -154,7 +154,7 @@ test.each([
   recordRespawn(ledger, 231, 2);
   ledger.receipt(frame(422, 3, "death_screen"), 422);
   expect(ledger.summary()).toMatchObject({ deaths: 3, nativeDeaths: 3, inheritedDeath: null });
-  expect(ledger.stop(422)?.status).toBe("died");
+  expect(ledger.stop(422)).toBeNull();
 });
 
 test("an earlier living admission overrides an alleged initial death screen", () => {

@@ -196,8 +196,11 @@ async function proveScope(scope: string, uid: bigint, bootMs: number, root: stri
       `MESSAGE_ID=${startMessage}`, "_SYSTEMD_USER_UNIT=init.scope", `_UID=${uid}`], signal));
     const launches = competing.filter(row => managerRow(row) && time(row) <= startedAt &&
       typeof row.MESSAGE === "string" && play.test(row.MESSAGE.replace(/^Started [^ ]+ - /, "")));
-    if (!scopeMatches || !play.test(description) || !Number.isSafeInteger(declaredSeconds) ||
-        !description.endsWith(` ${goal} ${declaredSeconds}.`) || /--(?:parallel-world|diagnostic|replay-incident)\b/.test(description) ||
+    const goalSuffixMatch = Number.isSafeInteger(declaredSeconds)
+      ? description.endsWith(` ${goal} ${declaredSeconds}.`)
+      : description.endsWith(` ${goal}.`);
+    if (!scopeMatches || !play.test(description) || !goalSuffixMatch ||
+        /--(?:parallel-world|diagnostic|replay-incident)\b/.test(description) ||
         !stopMarkerMatches ||
         launches.length !== 1 || launches[0]!.USER_INVOCATION_ID !== start.USER_INVOCATION_ID)
       throw new Error("the scope does not establish the exact private primary run identity");

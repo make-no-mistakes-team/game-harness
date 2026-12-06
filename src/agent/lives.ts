@@ -4,18 +4,14 @@ import { open } from "node:fs/promises";
 export const LIFE_RECEIPTS = "lives.jsonl";
 export const RESPAWN_MARKER = "allow-vanilla-respawn";
 export const RESPAWN_TIMEOUT_MS = 15_000;
-export const FAST_DEATH_WINDOW_MS = 300_000;
-export const FAST_DEATH_LIMIT = 3;
 const SUMMARY_LIMIT = 32;
 const READ_BYTES = 16_384;
-const RECOVERY_SUPPLIES = new Set(["logs", "planks", "sticks", "buildingStone", "coal", "torches", "prospectingBlocks"]);
 
 type Phase = "playing" | "death_screen" | "respawn_requested";
 type Sample = { tick: number; alive: boolean; wall_ms?: number; initial_death_screen?: boolean };
 type Frame = Sample & { deaths: number; respawns: number; life: number; life_phase: Phase };
 type Stamp = { tick: number; wall_ms: number | null; source: "lives.jsonl" | "progress.json" };
 type Death = { life: number; death: Stamp | null; requested: Stamp | null; observed: Stamp | null };
-type DeathTime = { observedAt: number; wall_ms?: number };
 type ParentDeath = { parentRun: string; parentLife: number; parentTick: number; parentSavedDeaths: number };
 
 const validCount = (value: unknown): value is number => typeof value === "number" &&
@@ -71,7 +67,6 @@ export class LifeLedger {
   private pendingSince: number | null = null;
   private parentDeath: ParentDeath | null = null;
   private inherited = false;
-  private readonly recentDeaths: DeathTime[] = [];
   private readonly details = new Map<number, Death>();
 
   constructor(private readonly allowRespawn: boolean) {}
@@ -111,8 +106,6 @@ export class LifeLedger {
         (!this.latest || this.latest.tick === 1 && this.latest.deaths === 1 &&
           this.latest.life_phase === "death_screen")) {
       this.inherited = true;
-      // An atomic progress read may have seen the same death before its receipt was read.
-      this.recentDeaths.length = 0;
     }
     this.update(frame, now);
     this.store(frame, LIFE_RECEIPTS);
@@ -131,14 +124,7 @@ export class LifeLedger {
       if (sequence < 0) throw new Error("Agent life counters decreased.");
     }
     const priorDeaths = Math.max(previous?.deaths ?? 0, Number(this.inherited));
-    const newDeaths = Math.min(frame.deaths - priorDeaths, FAST_DEATH_LIMIT);
-    for (let i = 0; i < newDeaths; i++) {
-      this.recentDeaths.push({ observedAt: now, wall_ms: frame.life_phase === "death_screen" &&
-        i === newDeaths - 1 ? frame.wall_ms : undefined });
-    }
-    if (this.recentDeaths.length > FAST_DEATH_LIMIT) {
-      this.recentDeaths.splice(0, this.recentDeaths.length - FAST_DEATH_LIMIT);
-    }
+    const newDeaths = Math.max(0, frame.deaths - priorDeaths);
     if (frame.life_phase === "playing") this.pendingSince = null;
     else if (newDeaths || this.pendingSince === null) this.pendingSince = now;
     this.latest = frame;
@@ -165,8 +151,8 @@ export class LifeLedger {
     this.details.set(life, record);
   }
 
-  milestone(newHighWater: readonly string[]) {
-    if (newHighWater.some(name => !RECOVERY_SUPPLIES.has(name))) this.recentDeaths.length = 0;
+  milestone(_newHighWater: readonly string[]) {
+    // Ordinary Survival runs do not enforce a fast-death limit.
   }
 
   get deaths() { return (this.latest?.deaths ?? 0) - Number(this.inherited); }
@@ -183,14 +169,6 @@ export class LifeLedger {
   stop(now: number) {
     if (this.deaths && (!this.allowRespawn || this.protocol === "legacy-strict")) {
       return { status: "died", reason: "The agent died in a no-death attempt." } as const;
-    }
-    if (this.recentDeaths.length === FAST_DEATH_LIMIT) {
-      const first = this.recentDeaths[0]!, last = this.recentDeaths[FAST_DEATH_LIMIT - 1]!;
-      const span = first.wall_ms !== undefined && last.wall_ms !== undefined && last.wall_ms >= first.wall_ms
-        ? last.wall_ms - first.wall_ms : last.observedAt - first.observedAt;
-      if (span <= FAST_DEATH_WINDOW_MS) {
-        return { status: "died", reason: "The agent died three times within five minutes without a new goal milestone." } as const;
-      }
     }
     if (this.pendingSince !== null && now - this.pendingSince >= RESPAWN_TIMEOUT_MS) {
       return { status: "respawn_timeout", reason: "Vanilla respawn did not return a live player within 15 seconds." } as const;

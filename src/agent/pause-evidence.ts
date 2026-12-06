@@ -3,8 +3,8 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 
 const JOURNAL = "native-pause-timeline.tsv";
-const MAX_ROWS = 16_384;
-const MAX_BYTES = 1_024_000;
+const MAX_ROWS = 163_840;
+const MAX_BYTES = 10_240_000;
 const NS_PER_MS = 1_000_000n;
 const PAUSE_STATES = ["idle", "blocked", "aim_unverified", "input_unverified", "unsampled", "mechanical_wait",
   "crack", "route", "gui", "novelty", "safety"] as const;

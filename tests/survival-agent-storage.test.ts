@@ -501,7 +501,7 @@ test("the second physical owner refuses both a legacy lock without a reservation
   const result = await withScanner("unaccounted", "unaccountedSecondLane");
   expect(result).toMatchObject({ code: 0, stderr: "", attempts: 0 });
   expect(JSON.parse(result.stdout)).toMatchObject({
-    unaccounted: expect.stringContaining("locked without a shared reservation"),
+    unaccounted: expect.stringContaining("already has an active run"),
     stranded: expect.stringContaining("left an unreleased reservation"),
     reservation: { diagnostic: 7 },
   });

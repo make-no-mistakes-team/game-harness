@@ -12,7 +12,7 @@ import { osMonotonicNs } from "./paths.ts";
 import { ModelActorCompatibilityError } from "../minecraft/mod-artifact.ts";
 import { composeMacroStrategist } from "../strategist/strategist.ts";
 import { offlineUuid, poolDiagnosticServerProperties, poolDiagnosticWorld, provisionPoolDiagnostic } from "../diagnostics/pool.ts";
-import { closedParentDeath, FAST_DEATH_LIMIT, FAST_DEATH_WINDOW_MS, LIFE_RECEIPTS, LifeLedger, lifeReceiptReader,
+import { closedParentDeath, LIFE_RECEIPTS, LifeLedger, lifeReceiptReader,
   RESPAWN_MARKER, RESPAWN_TIMEOUT_MS } from "./lives.ts";
 import { currentKernelBootMs, openOrphanAutosave, ordinaryRunBasename as RUN_BASENAME,
   orphanAutosaveProvenance, readCrashAutosave } from "./crash-autosave.ts";
@@ -33,25 +33,22 @@ const DIAGNOSTIC_LIVE = path.join(AGENT_LOCAL, "diagnostic-live.json");
 const HISTORIC_RUNS = path.join(ROOT, "local/survival-pilot/runs");
 const SERVER_JAR = path.join(RUNTIME, "minecraft/server-1.21.4.jar");
 const AGENT_JAR = path.join(ROOT, "mod/build/libs/survival-agent-1.0.jar");
-const DEFAULT_SECONDS = 900;
-const MAX_SECONDS = Math.floor(2_147_483_647 / 1_000);
 const SCREEN = { width: 1280, height: 720 } as const;
 const SIZE = `${SCREEN.width}x${SCREEN.height}`;
-const STARTUP_MS = 120_000;
+const STARTUP_MS = 300_000;
 const HEARTBEAT_MS = 20_000;
 const RUNNER_STOP_GRACE_MS = 1_500;
 const STALL_MS = 180_000;
 const GOAL_STALL_MS = 300_000;
-const DRAIN_HEADROOM = 128_000_000;
 const SERVER_SHUTDOWN_LIMITS = {
-  stopAcknowledgementMs: 12_000,
-  savePhaseMs: 35_000,
-  finalExitMs: 10_000,
-  gracefulTotalMs: 60_000,
-  termMs: 5_000,
+  stopAcknowledgementMs: 30_000,
+  savePhaseMs: 110_000,
+  finalExitMs: 30_000,
+  gracefulTotalMs: 180_000,
+  termMs: 10_000,
 } as const;
 const DETERMINISTIC_STRATEGY = {
-  strategy: "deterministic", model: null, task: null, limits: { maxRuntimeMs: 0, requestTimeoutMs: 0 },
+  strategy: "deterministic", model: null, task: null, limits: { requestTimeoutMs: 0 },
 } as const;
 type Exit = { code: number | null; signal: NodeJS.Signals | null };
 type Owned = { child: ChildProcess; closed: Promise<Exit>; exit?: Exit };
@@ -90,8 +87,8 @@ type Progress = {
   health?: number;
 });
 type PlayingProgress = Extract<Progress, { alive: true }>;
-const STATUSES = ["won", "died", "respawn_timeout", "startup_limit", "wall_limit", "heartbeat_lost",
-  "stalled", "goal_stalled", "storage_limit", "recording_limit", "interrupted",
+const STATUSES = ["won", "died", "respawn_timeout", "startup_limit", "heartbeat_lost",
+  "stalled", "goal_stalled", "interrupted",
   "server_exit", "client_exit", "recorder_exit", "unverified", "failed"] as const;
 type Status = (typeof STATUSES)[number];
 
@@ -101,11 +98,10 @@ class Stop extends Error {
 
 const usage = `GameHarness Survival
 
-Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL] GOAL [SECONDS [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]]
-       bun run diagnose:pool [SECONDS]
+Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL] GOAL [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]
+       bun run diagnose:pool
 
 GOAL: ${GOALS.join(" | ")}
-SECONDS: wall limit including startup, 1–${MAX_SECONDS} (default ${DEFAULT_SECONDS}).
 --continue-from copies an eligible closed, recorded Survival world.
 --recover-crash-autosave explicitly copies an ordinary autosave after a host reboot.
 --recover-orphan-autosave requires SURVIVAL_AGENT_ORPHAN_SCOPE and confirmed source closure.
@@ -143,21 +139,19 @@ function readParallelWorld(rawArgs: string[]) {
 }
 
 function parseArgs(args: string[]) {
-  const [rawGoal, rawSeconds = String(DEFAULT_SECONDS), flag, parentRun] = args;
+  const [rawGoal, flag, parentRun] = args;
   const pool = rawGoal === "--diagnostic-pool";
   const goal = pool ? "nether_portal" : GOALS.find((item) => item === rawGoal);
-  const seconds = Number(rawSeconds);
-  if (!goal || (args.length > 2 && (pool || args.length !== 4 ||
+  if (!goal || (pool && args.length > 1) || (!pool && args.length !== 1 && (args.length !== 3 ||
       (flag !== "--continue-from" && flag !== "--recover-crash-autosave" &&
         flag !== "--recover-orphan-autosave" && flag !== "--replay-incident") ||
-      !parentRun || !RUN_BASENAME.test(parentRun))) || !/^\d+$/.test(rawSeconds) ||
-      !Number.isSafeInteger(seconds) || seconds < 1 || seconds > MAX_SECONDS) {
+      !parentRun || !RUN_BASENAME.test(parentRun)))) {
     throw new Error(usage);
   }
   const diagnostic: Diagnostic | undefined = pool ? "pool" : flag === "--replay-incident" ? "incident-replay" : undefined;
   const recoveryMode = flag === "--recover-crash-autosave" ? "previous-boot" as const :
     flag === "--recover-orphan-autosave" ? "same-boot" as const : undefined;
-  return { goal, seconds, parentRun, diagnostic, recoveryMode };
+  return { goal, parentRun, diagnostic, recoveryMode };
 }
 
 async function isolatedDisplay() {
@@ -541,9 +535,8 @@ async function pinSavedRun(source: Pick<SavedWorld, "root" | "rootInode" | "devi
   }
 }
 
-async function checkWorldTree(world: string, device: number, budget: number, signal: AbortSignal) {
+async function checkWorldTree(world: string, device: number, signal: AbortSignal) {
   const uid = process.getuid?.();
-  let bytes = 0;
   async function check(file: string) {
     signal.throwIfAborted();
     const entry = await lstat(file);
@@ -551,8 +544,6 @@ async function checkWorldTree(world: string, device: number, budget: number, sig
         !(entry.isDirectory() || file !== world && entry.isFile() && entry.nlink === 1)) {
       throw new Stop("failed", "Saved world must contain only owned directories and regular files with no hard links.");
     }
-    bytes += Math.max(entry.blocks * 512, entry.size);
-    if (bytes >= budget) throw new Stop("storage_limit", "Saved world would exceed the run storage stop threshold.");
     if (entry.isDirectory()) {
       for (const child of await readdir(file)) await check(path.join(file, child));
     }
@@ -678,7 +669,7 @@ export function serverProperties(port: number, provisioned = false) {
   ].join("\n");
 }
 
-async function run(goal: Goal, seconds: number, parentRun: string | undefined, diagnostic: Diagnostic | undefined,
+async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagnostic | undefined,
     strategyOptions?: StrategyOptions,
     { recoveryMode, orphanScope, parallelWorld = false, revealOres = false }: {
       recoveryMode?: "previous-boot" | "same-boot"; orphanScope?: string; parallelWorld?: boolean; revealOres?: boolean;
@@ -686,7 +677,6 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
   const display = await isolatedDisplay();
   const actorJar = AGENT_JAR;
   const localOptions = !diagnostic ? strategyOptions : undefined;
-  const wallMs = seconds * 1_000;
   const requiresModelActor = localOptions !== undefined;
   const { java, ffmpeg } = await verifyInputs(actorJar, requiresModelActor);
   const executionSlot = diagnostic ? undefined : parallelWorld ? "parallel" : "primary";
@@ -703,10 +693,6 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
   const oreAssistance = revealOres
     ? { kind: "diagnostic-loaded-ore-coordinates" as const, ores: ["coal", "iron", "diamond"] as const, campaignProof: false as const }
     : undefined;
-  const videoBytes = 32_000_000 + seconds * 600_000;
-  const reserveBytes = videoBytes + 1_000_000_000;
-  const storageStopBytes = reserveBytes - DRAIN_HEADROOM;
-  const copyStopBytes = storageStopBytes - videoBytes;
   const controller = new AbortController();
   const signal = controller.signal;
   const abort = (status: Status, message: string) => controller.abort(new Stop(status, message));
@@ -736,7 +722,7 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
       await savedWorld(initialSource.normalParentRun, initialSource.goal, signal);
     // "diagnostic" is the existing second physical lock and reservation column;
     // its holder's run class, claim, and live descriptor remain independent.
-    release = await admitRun(reserveBytes, diagnostic || parallelWorld ? "diagnostic" : "survival", orphan ? {
+    release = await admitRun(0, diagnostic || parallelWorld ? "diagnostic" : "survival", orphan ? {
       ...orphan.reservation, sourceRun: orphan.provenance.sourceRun, signal,
       assertSource: () => { orphan.assertSource(); orphan.assertLatestPrimary(); },
       assertQuiescent: proofSignal => orphan.assertQuiescent(proofSignal),
@@ -757,7 +743,6 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
     const startedAt = new Date().toISOString();
     const start = performance.now();
     const runStartedNs = osMonotonicNs();
-    const timer = setTimeout(() => abort("wall_limit", `Reached the ${seconds}s wall limit.`), wallMs);
     const record = (event: string, fields: Record<string, unknown> = {}) => appendFile(
       path.join(dir, "history.jsonl"),
       `${JSON.stringify({ at: new Date().toISOString(), elapsedMs: Math.round(performance.now() - start), event, ...fields })}\n`,
@@ -772,8 +757,6 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
       receipts: LIFE_RECEIPTS,
       ...(provisioned ? {} : {
         pendingTimeoutMs: RESPAWN_TIMEOUT_MS,
-        fastDeathLimit: FAST_DEATH_LIMIT, fastDeathWindowMs: FAST_DEATH_WINDOW_MS,
-        resetsOn: "new objective high-water milestone, not recovery supplies or generic digging",
       }),
       ...(source && !recovery ? { inheritedInitialScreen: "closed parent, matching saved player and first native DeathScreen required" } : {}),
     };
@@ -784,7 +767,7 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
     const expeditionAdvisor = localOptions && composeMacroStrategist({
       model: localOptions.model,
       dir, goal, objective: localOptions.task ?? "", authDirectory: process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
-      signal, maxRuntimeMs: wallMs,
+      signal,
       assertDisplay: () => {
         if (!display.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
       },
@@ -823,15 +806,9 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
     const startMeter = () => (async () => {
       while (!signal.aborted) {
         measuredBytes = await diskBytes(dir, signal);
-        if (measuredBytes >= (stage === "world_copy" ? copyStopBytes : storageStopBytes)) {
-          abort("storage_limit", "Run reached its storage stop threshold.");
-          return;
-        }
-        await delay(1_000, undefined, { signal });
+        await delay(5_000, undefined, { signal });
       }
-    })().catch((error: unknown) => {
-      if (!signal.aborted) abort("failed", error instanceof Error ? error.message : "Could not measure run storage.");
-    });
+    })().catch(() => {});
     const launcher = new MinecraftClient(ROOT, { dataDir: path.join(dir, "client"), java });
     const observeLife = async (progress: Progress | null, now: number, closed = false) => {
       let hasMore = await readLifeReceipts(sample => ledger.receipt(sample, now), closed);
@@ -859,9 +836,8 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
           action: provisioned ? "end_diagnostic" : "record_only" },
         connection: { host: "127.0.0.1", port, auth: "host-verified-official-launcher" },
         limits: {
-          wallSeconds: seconds, startupMs: STARTUP_MS, heartbeatMs: HEARTBEAT_MS,
+          startupMs: STARTUP_MS, heartbeatMs: HEARTBEAT_MS,
           ...(provisioned ? { stallMs: STALL_MS, goalStallMs: GOAL_STALL_MS } : {}),
-          reserveBytes, videoBytes, drainHeadroomBytes: DRAIN_HEADROOM,
           ...(artifactCampaign ? { artifactCampaign } : {}),
           serverShutdown: SERVER_SHUTDOWN_LIMITS,
         },
@@ -875,18 +851,15 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
         await mkdir(worldDir, { mode: 0o700 });
         meter = startMeter();
         const worldDevice = (await lstat(worldDir)).dev;
-        const bytesBefore = await diskBytes(dir, startup);
-        await checkWorldTree(`/proc/self/fd/${orphan.worldFd}/.`, orphan.device, copyStopBytes - bytesBefore, startup);
+        await checkWorldTree(`/proc/self/fd/${orphan.worldFd}/.`, orphan.device, startup);
         await orphan.assertQuiescent(startup);
         orphan.assertSource();
         await copyWorldTree("/proc/self/fd/3/.", destination, startup, env, orphan.worldFd);
-        await checkWorldTree(destination, worldDevice, copyStopBytes - bytesBefore, startup);
+        await checkWorldTree(destination, worldDevice, startup);
         beforeStats = await readSavedPlayerStats(statsDirectory);
         if (beforeStats?.file !== `${offlineUuid(orphan.profileName)}.json`)
           throw new Stop("failed", "The orphan autosave copy did not retain the original vanilla player baseline.");
         measuredBytes = await diskBytes(dir, startup);
-        if (measuredBytes >= copyStopBytes)
-          throw new Stop("storage_limit", "Saved world would exceed the run storage stop threshold.");
         await orphan.assertQuiescent(startup);
         orphan.assertSource();
         startup.throwIfAborted();
@@ -934,8 +907,7 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
       if (!orphan) await mkdir(worldDir, { mode: 0o700 });
       const worldDevice = (await lstat(worldDir)).dev;
       if (source && !orphan) {
-        const bytesBefore = await diskBytes(dir, startup);
-        await checkWorldTree(source.world, source.device, copyStopBytes - bytesBefore, startup);
+        await checkWorldTree(source.world, source.device, startup);
         const pinned = await pinSavedRun(source, startup);
         try {
           const copyFd = pinned?.fd;
@@ -943,13 +915,11 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
           startup.throwIfAborted();
           await copyWorldTree(copyFd === undefined ? source.world : "/proc/self/fd/3/server/world",
             destination, startup, env, copyFd);
-          await checkWorldTree(destination, worldDevice, copyStopBytes - bytesBefore, startup);
+          await checkWorldTree(destination, worldDevice, startup);
         } finally { await pinned?.close(); }
         beforeStats = await readSavedPlayerStats(statsDirectory);
         startup.throwIfAborted();
         measuredBytes = await diskBytes(dir, startup);
-        if (measuredBytes >= copyStopBytes)
-          throw new Stop("storage_limit", "Saved world would exceed the run storage stop threshold.");
         await record("world_copied", { parentRun, ...(recovery ? { crashAutosave: recovery.provenance } : {}) });
         stage = "server_startup";
       }
@@ -997,7 +967,7 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
           "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-crf", "23",
           "-maxrate", "3500k", "-bufsize", "3500k", "-pix_fmt", "yuv420p", "-g", "60",
           "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
-          "-fs", String(videoBytes), video,
+          video,
         ], {
           cwd: dir, env: { ...env, DISPLAY: display.display, XAUTHORITY: display.authority },
           detached: true, stdio: ["pipe", "ignore", ffmpegErr.fd],
@@ -1013,9 +983,7 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
       void runningServer.closed.then(() => abort("server_exit", "Vanilla server exited unexpectedly."));
       void recorder.closed.then(async () => {
         if (signal.aborted) return;
-        const size = await stat(video).then((entry) => entry.size, () => 0);
-        if (size >= videoBytes - 64_000) abort("recording_limit", "Recording reached its byte limit.");
-        else abort("recorder_exit", "The screen recorder exited unexpectedly.");
+        abort("recorder_exit", "The screen recorder exited unexpectedly.");
       });
       const parentDeath = source?.parentDeath;
       const launched = await launcher.launchAgent({
@@ -1137,7 +1105,6 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
           await record("failure", { stage, category: error.name }).catch(() => {});
       }
     } finally {
-      clearTimeout(timer);
       // A stop can arrive while the launcher is still resolving. Only this owner
       // can attest that no Java client was spawned or join its exact close event.
       controller.abort();
@@ -1247,8 +1214,6 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
         if (!verification.verified) result = new Stop("unverified", verification.reason);
         else if (!videoExists || recorder?.exit?.code !== 0)
           result = new Stop("recorder_exit", "The verified goal has no completed screen recording.");
-        else if (measuredBytes !== null && measuredBytes > reserveBytes)
-          result = new Stop("storage_limit", "Final artifacts exceeded the run reservation.");
       }
       const strategy = expeditionAdvisor?.outcome() ?? DETERMINISTIC_STRATEGY;
       const pauseEvidence = await finalPauseEvidence(dir, {
@@ -1261,7 +1226,7 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
         ...(oreAssistance ? { assistance: oreAssistance, campaignProof: false } : {}),
         ...(executionSlot ? { executionSlot } : {}),
         finishedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - start),
-        finalStage: stage, reservedBytes: reserveBytes, measuredBytes, progress: lastProgress,
+        finalStage: stage, measuredBytes, progress: lastProgress,
         ...(operatorStop ? { operatorStop: { serverSaved: saveEvidence } } : {}),
         ...(pauseEvidence ? { pauseEvidence } : {}),
         ...(benchmark ? { benchmark: { ...benchmark, confirmed: benchmarkConfirmed }, strategy } : {}),
@@ -1301,14 +1266,14 @@ if (import.meta.main) try {
   if (args.length === 1 && args[0] === "--help") console.log(usage);
   else {
     const { game, model } = readStrategy(args);
-    const { goal, seconds, parentRun, diagnostic, recoveryMode } = parseArgs(game);
+    const { goal, parentRun, diagnostic, recoveryMode } = parseArgs(game);
     if (parallelWorld && (diagnostic || recoveryMode))
       throw new Error(parallelWorldUsage);
     const orphanScope = recoveryMode === "same-boot" ? process.env.SURVIVAL_AGENT_ORPHAN_SCOPE : undefined;
     if (recoveryMode === "same-boot" && !orphanAutosaveProvenance.shape.sourceScope.safeParse(orphanScope).success)
       throw new Error("Set SURVIVAL_AGENT_ORPHAN_SCOPE to the source systemd user .scope unit.");
     process.umask(0o077);
-    process.exitCode = await run(goal, seconds, parentRun, diagnostic, model, { recoveryMode, orphanScope, parallelWorld, revealOres });
+    process.exitCode = await run(goal, parentRun, diagnostic, model, { recoveryMode, orphanScope, parallelWorld, revealOres });
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Run failed.");

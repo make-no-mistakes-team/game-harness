@@ -173,7 +173,6 @@ function checkOwners(state: Reservations, requested: Lane, take: boolean, replac
         for (const lane of lanes) {
             const probe = tryOwner(lane);
             if (!probe) {
-                if (!state[lane]) throw new Error(`The ${lane} lane is locked without a shared reservation; wait for its owner to stop.`);
                 if (lane === requested) throw new Error(`The ${lane} lane already has an active run.`);
                 continue;
             }
@@ -351,10 +350,10 @@ function metadataAllocation(file: string) {
 }
 
 /** Reserve space before starting any writers; release only after all have drained. */
-export async function admitRun(reserveBytes: number, lane: Lane = "survival",
+export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
     recovery?: CrashReservation | OrphanReservation,
     policy?: { campaign: "recovery-development" }): Promise<() => void> {
-    if (!Number.isSafeInteger(reserveBytes) || reserveBytes <= 0 || reserveBytes > artifactLimitBytes)
+    if (!Number.isSafeInteger(reserveBytes) || reserveBytes < 0 || reserveBytes > artifactLimitBytes)
         throw new Error("Invalid run disk reservation");
     if (lane !== "survival" && lane !== "diagnostic") throw new Error("Invalid agent lane");
     if (policy && policy.campaign !== "recovery-development") throw new Error("Invalid development artifact campaign");

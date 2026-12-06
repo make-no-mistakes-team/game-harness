@@ -14,9 +14,6 @@ import { MODEL_ACTOR_REBUILD } from "../minecraft/mod-artifact.ts";
 import { AgentVideo, type AgentDisplay } from "./video.ts";
 
 const SYSTEM_PATH = "/usr/bin:/bin";
-const LIMIT_SECONDS: Record<SurvivalAgentGoal, number> = {
-  wooden_pickaxe: 900, stone_pickaxe: 900, iron_pickaxe: 900, diamond: 1800, diamond_pickaxe: 2400, nether_portal: 3600,
-};
 const IDLE: SurvivalAgentSnapshot = {
   phase: "idle", goal: null, strategy: null, model: null, strategyOutcome: null,
   status: "Ready to start a new Survival world.",
@@ -310,13 +307,14 @@ export class SurvivalAgent {
   private async run(attempt: Attempt, tools: { wrapper: string; xvfb: string; ffmpeg: string }, authority: string) {
     const command = [process.execPath, path.join(this.root, "src/agent/run.ts")];
     if (attempt.strategy === "model") command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
-    command.push(attempt.goal, String(LIMIT_SECONDS[attempt.goal]));
+    command.push(attempt.goal);
     const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir };
     for (const key of ["HOME", "LANG", "JAVA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
       "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy"])
       if (process.env[key] !== undefined) env[key] = process.env[key];
     if (attempt.strategy === "model") {
-      for (const key of ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"])
+      for (const key of ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "TYPESAFE_API_KEY", "TYPESAFE_API_URL", "TYPESAFE_JEV_MODEL"])
         if (process.env[key] !== undefined) env[key] = process.env[key];
     }
     // Fedora's xvfb-run exports XAUTHORITY to clients but does not pass -auth

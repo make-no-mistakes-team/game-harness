@@ -88,6 +88,7 @@ final class TaskRunner {
     private final String goal;
     private DeathMemory deathMemory;
     private ProgressMonitor progressMonitor;
+    private BehaviorTracer tracer;
 
     private final ArrayDeque<Task> queue = new ArrayDeque<>();
     private final ArrayDeque<TaskReceipt> recentReceipts = new ArrayDeque<>();
@@ -170,6 +171,11 @@ final class TaskRunner {
     private int soilBlocksBroken;
     private int lastAutoTriageTick = -200;
     private int lastAutoTorchTick = -300;
+    private boolean autoTorchSessionActive;
+    private int opportunisticAnimalId = -1;
+    private int opportunisticAnimalTicks;
+    private int opportunisticFoodCooldownUntilTick;
+    private final Set<Integer> ignoredOpportunisticAnimals = new HashSet<>();
     private int waterFillAimStableTicks;
     private int waterFillCooldownTicks;
     private int waterFillStuckTicks;
@@ -237,6 +243,11 @@ final class TaskRunner {
         blacklistedTargets.clear();
         ignoredDrops.clear();
         dropChaseCounts.clear();
+        autoTorchSessionActive = false;
+        opportunisticAnimalId = -1;
+        opportunisticAnimalTicks = 0;
+        opportunisticFoodCooldownUntilTick = 0;
+        ignoredOpportunisticAnimals.clear();
         dropChaseEntityId = -1;
         dropChaseTicks = 0;
         noMineProgressTicks = 0;
@@ -297,6 +308,10 @@ final class TaskRunner {
         this.progressMonitor = progressMonitor;
     }
 
+    void attachTracer(BehaviorTracer tracer) {
+        this.tracer = tracer;
+    }
+
     void setModelControlled(boolean modelControlled) {
         this.modelControlled = modelControlled;
     }
@@ -353,10 +368,12 @@ final class TaskRunner {
             return;
         }
         // 0a. Close any stray container/workstation screen opened accidentally (e.g. pillaring/placing on a crafting table)
-        //     so Motor.applyKeys() never freezes movement indefinitely!
-        boolean expectsWorkstationScreen = active != null
-            && (active.kind() == TaskKind.CRAFT || active.kind() == TaskKind.SMELT
-                || active.kind() == TaskKind.INTERACT_BLOCK);
+        //     so Motor.applyKeys() never freezes movement indefinitely — while preserving intentionally open crafting sessions!
+        Task upcomingTask = active != null ? active : queue.peekFirst();
+        boolean expectsWorkstationScreen = autoTorchSessionActive
+            || (upcomingTask != null
+                && (upcomingTask.kind() == TaskKind.CRAFT || upcomingTask.kind() == TaskKind.SMELT
+                    || upcomingTask.kind() == TaskKind.INTERACT_BLOCK));
         if (!expectsWorkstationScreen && client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
             player.closeHandledScreen();
             client.setScreen(null);
@@ -393,8 +410,18 @@ final class TaskRunner {
         }
 
         // 0c. Automatic 2x2 torch crafting when entering pitch-dark underground/mountain caves with coal + wood:
-        //     needs NO crafting table, takes ~2 seconds, and lights up staircases & caves for both navigation & visibility!
-        if (!criticalBusy && client.currentScreen == null && currentTick - lastAutoTorchTick >= 120
+        //     batches planks -> sticks -> torches inside ONE single InventoryScreen open!
+        if (autoTorchSessionActive && gui.state() == GuiHands.State.DONE) {
+            gui.acknowledgeDone();
+        } else if (autoTorchSessionActive && gui.state() == GuiHands.State.FAILED) {
+            gui.abort();
+            autoTorchSessionActive = false;
+            lastAutoTorchTick = currentTick;
+        }
+        boolean autoTorchScreenOk = client.currentScreen == null
+            || (autoTorchSessionActive && client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.InventoryScreen);
+        if (!criticalBusy && autoTorchScreenOk
+                && (autoTorchSessionActive || currentTick - lastAutoTorchTick >= 120)
                 && world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()) == 0
                 && world.getLightLevel(net.minecraft.world.LightType.BLOCK, player.getBlockPos()) <= 3
                 && GuiHands.countItem(player, Items.TORCH) == 0
@@ -404,27 +431,34 @@ final class TaskRunner {
             int logs = GuiHands.countLogs(player);
             if (sticks >= 1) {
                 lastAutoTorchTick = currentTick;
+                autoTorchSessionActive = false;
                 int batch = Math.min(2, Math.min(sticks, GuiHands.countItem(player, Items.COAL) + GuiHands.countItem(player, Items.CHARCOAL)));
-                if (gui.startCraft(GuiHands.RecipeId.TORCH, Math.max(1, batch))) {
+                if (gui.startCraft(GuiHands.RecipeId.TORCH, Math.max(1, batch), false)) {
                     gui.tick();
                     statusText = "crafting torches for dark tunnel";
                     return;
                 }
             } else if (planks >= 2) {
-                lastAutoTorchTick = currentTick - 80; // follow up immediately with torch craft once sticks finish!
-                if (gui.startCraft(GuiHands.RecipeId.STICK, 1)) {
+                autoTorchSessionActive = true;
+                if (gui.startCraft(GuiHands.RecipeId.STICK, 1, true)) {
                     gui.tick();
                     statusText = "crafting sticks for torches";
                     return;
                 }
             } else if (logs >= 1) {
-                lastAutoTorchTick = currentTick - 80;
-                if (gui.startCraft(GuiHands.RecipeId.PLANKS, 1)) {
+                autoTorchSessionActive = true;
+                if (gui.startCraft(GuiHands.RecipeId.PLANKS, 1, true)) {
                     gui.tick();
                     statusText = "crafting planks for torches";
                     return;
                 }
+            } else if (autoTorchSessionActive) {
+                autoTorchSessionActive = false;
+                gui.closeOpenScreen();
             }
+        } else if (autoTorchSessionActive) {
+            autoTorchSessionActive = false;
+            gui.closeOpenScreen();
         }
 
         // 1. Always pick up reachable valuable dropped items right next to us (<= 6m, cumulative cap so jumping never resets it!)
@@ -602,6 +636,12 @@ final class TaskRunner {
             exploreFallbackUntilTick = currentTick + 90;
         }
 
+        // 3d. Opportunistic nearby surface food grab: when outdoors, safe, and low on food (< 6 items),
+        //     don't blindly walk right past sheep/chickens/pigs/cows or ripe berries within arm's reach!
+        if (tryOpportunisticNearbyFood(player, world, currentTick)) {
+            return;
+        }
+
         // 4. Execute active task!
         switch (active.kind()) {
             case GATHER_WOOD -> tickGatherWood(player, world, currentTick);
@@ -638,6 +678,11 @@ final class TaskRunner {
         int haveWoodEquiv = haveLogs + GuiHands.countPlanks(player) / 4;
         if (haveLogs >= targetLogs || (active.source().equals("local") && haveWoodEquiv >= targetLogs)) {
             finishActive("completed", "gathered " + haveLogs + " logs", currentTick);
+            return;
+        }
+        // If carrying an axe in the backpack, move it into the hotbar so we never chop bare-handed while owning an axe!
+        if (hasAxe(player) && !ensureToolInHotbar(player, st -> st.getItem() instanceof net.minecraft.item.AxeItem)) {
+            statusText = "moving axe to hotbar";
             return;
         }
 
@@ -703,21 +748,23 @@ final class TaskRunner {
                 }
                 return;
             }
-            // If we spotted distant tree leaves (canopy up to 64m away), steer toward them through exploreForResources
-            // so stuck-wall detection & pit climb-out still run if we are inside a shallow hole/pit!
-            BlockPos leaves = perception.nearestObserved(perception.observedLeaves(), feet, 64.0, blacklistedTargets);
+            // If we spotted distant tree leaves (up to render-distance vantage range), navigate straight toward them
+            // via surface A* instead of handing off to exploreForResources (which could turn away from uphill groves)!
+            BlockPos leaves = perception.nearestObserved(perception.observedLeaves(), feet, 120.0, blacklistedTargets);
             if (leaves != null) {
                 double leafDistSq = leaves.getSquaredDistance(feet);
                 if (leafDistSq <= 36.0) {
                     // Already right next to this leaf canopy and still zero logs visible — it's an already-chopped floating canopy!
                     blacklistNearbyObserved(perception.observedLeaves(), leaves, 5, 6);
-                } else if (exploreStuckTicks == 0 && exploreFlipCount == 0 && !exploreClimbingOut) {
-                    double leafRad = Math.atan2(leaves.getZ() - feet.getZ(), leaves.getX() - feet.getX());
-                    if (!isHeadingIntoWaterOrWall(player, world, leafRad)) {
-                        exploreHeadingRad = leafRad;
+                } else {
+                    RouteExecutor.Status lst = navigateToward(player, Pathfinder.Goal.near(leaves, 5.0),
+                        Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f), currentTick);
+                    statusText = "heading toward visible trees";
+                    if (lst != RouteExecutor.Status.STUCK) {
+                        return;
                     }
-                    exploreForResources(player, world, currentTick, "heading toward visible trees");
-                    return;
+                    blacklistNearbyObserved(perception.observedLeaves(), leaves, 4, 6);
+                    route.clear();
                 }
             }
             // Smoothly look around & walk over dry land to spot trees!
@@ -832,6 +879,15 @@ final class TaskRunner {
         }
     }
 
+    /** True if a sighted log should be considered reachable (never rejects trees standing uphill!). */
+    static boolean isSelectableTreeLog(double horizDist, int dy, boolean hasObservedLogDirectlyBelow) {
+        // Right beside a tree: skip unreachable floating branches >4 blocks straight overhead
+        if (horizDist <= 3.5 && dy > 4) return false;
+        // For distant trees, target the bottom of the trunk rather than upper canopy logs
+        if (horizDist > 4.0 && hasObservedLogDirectlyBelow) return false;
+        return true;
+    }
+
     private BlockPos findBestLogTarget(ClientPlayerEntity player, ClientWorld world) {
         BlockPos feet = player.getBlockPos();
         // First check immediate reach for any observed log (including trunk below if on canopy!)
@@ -841,9 +897,9 @@ final class TaskRunner {
             if (blacklistedTargets.contains(pos)) continue;
             // Verify if close enough to be in loaded memory
             if (pos.getSquaredDistance(feet) <= 25 && !world.getBlockState(pos).isIn(BlockTags.LOGS)) continue;
-            // Skip very high canopy logs (>4 blocks above player) when lower ones exist
             int dy = pos.getY() - feet.getY();
-            if (dy > 4) continue;
+            double horiz = Math.hypot(pos.getX() - feet.getX(), pos.getZ() - feet.getZ());
+            if (!isSelectableTreeLog(horiz, dy, perception.observedLogs().contains(pos.down()))) continue;
             double waterPenalty = 0.0;
             outerWater:
             for (int wx = -1; wx <= 1; wx++) {
@@ -936,8 +992,19 @@ final class TaskRunner {
                 return;
             }
             noMineProgressTicks = 0;
-            Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+            boolean trySurfaceWalk = !isUndergroundOrRoofed(player, world)
+                && activeTargetBlock.getSquaredDistance(player.getBlockPos()) > 5.0 * 5.0
+                && activeTargetBlock.getY() >= player.getBlockY() - 8;
+            Pathfinder.Options opts = trySurfaceWalk
+                ? Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f)
+                : Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
             RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.interactReach(activeTargetBlock, 3.4), opts, currentTick);
+            if (st == RouteExecutor.Status.STUCK && trySurfaceWalk) {
+                replanCooldown = 0;
+                route.clear();
+                st = navigateToward(player, Pathfinder.Goal.interactReach(activeTargetBlock, 3.4),
+                    Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true), currentTick);
+            }
             statusText = "walking to stone";
             if (st == RouteExecutor.Status.COMPLETE) {
                 // Within reach but occluded — clear upper front headroom first if digging low, then mine!
@@ -978,10 +1045,27 @@ final class TaskRunner {
             return;
         }
 
-        // 2. No exposed stone spotted yet — avoid burning a wooden pickaxe through 30+ layers of high Badlands terracotta!
-        BlockState groundUnder = world.getBlockState(player.getBlockPos().down());
+        // 2. No exposed stone spotted yet:
+        //    First check if a nearby surface cave mouth/ravine is already in sight (walk around into it instead of digging dirt right beside it!)
+        BlockPos feetPos = player.getBlockPos();
+        if (!isUndergroundOrRoofed(player, world) && caves != null) {
+            CaveExplorer.Entrance nearEnt = caves.pickBestSurfaceEntrance(feetPos);
+            if (nearEnt != null && nearEnt.pos.getSquaredDistance(feetPos) <= 28.0 * 28.0
+                    && nearEnt.pos.getSquaredDistance(feetPos) > 3.5 * 3.5) {
+                RouteExecutor.Status est = navigateToward(player, Pathfinder.Goal.near(nearEnt.pos, 2.5),
+                    Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f), currentTick);
+                statusText = "walking to nearby cave entrance for stone";
+                if (est != RouteExecutor.Status.STUCK) {
+                    return;
+                }
+                caves.markActiveEntranceExhausted(currentTick);
+                route.clear();
+            }
+        }
+        //    Avoid burning a wooden pickaxe through 30+ layers of actual Badlands terracotta!
+        BlockState groundUnder = world.getBlockState(feetPos.down());
         boolean onHighTerracotta = bestPickaxeTier(player) == 1
-            && (groundUnder.isIn(BlockTags.TERRACOTTA) || player.getBlockY() >= 84)
+            && groundUnder.isIn(BlockTags.TERRACOTTA)
             && activeTicks < 520;
         if (onHighTerracotta) {
             clearRouteForExplore();
@@ -1333,8 +1417,8 @@ final class TaskRunner {
             }
         }
         if (bestImmediate != null) return bestImmediate;
-        // 2. Otherwise nearest observed stone within 24m
-        return perception.nearestObserved(perception.observedStone(), feet, 24.0, blacklistedTargets);
+        // 2. Otherwise nearest observed stone within 48m
+        return perception.nearestObserved(perception.observedStone(), feet, 48.0, blacklistedTargets);
     }
 
     /**
@@ -1386,6 +1470,18 @@ final class TaskRunner {
         return best;
     }
 
+    /** True if the very next queued task is also a CRAFT that can reuse the currently open screen. */
+    private boolean nextQueuedCraftUsesSameScreen(boolean currentlyInCraftingTable) {
+        Task next = queue.peekFirst();
+        if (next == null || next.kind() != TaskKind.CRAFT) return false;
+        if (currentlyInCraftingTable) {
+            // A 3x3 CraftingScreen can craft BOTH 3x3 and 2x2 recipes in the same session!
+            return true;
+        }
+        GuiHands.RecipeId nextRecipe = parseRecipe(next.target());
+        return nextRecipe != null && !nextRecipe.needsTable;
+    }
+
     private void tickCraft(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         GuiHands.RecipeId recipe = parseRecipe(active.target());
         if (recipe == null) {
@@ -1393,11 +1489,21 @@ final class TaskRunner {
             return;
         }
         int desiredTotal = Math.max(1, active.count());
-        if (recipe.output != null && GuiHands.countItem(player, recipe.output) >= desiredTotal) {
-            // Keep crafting table placed if the very next queued task also needs a 3x3 table!
+        boolean alreadyComplete = (recipe.output != null && GuiHands.countItem(player, recipe.output) >= desiredTotal)
+            || (recipe == GuiHands.RecipeId.PLANKS && GuiHands.countPlanks(player) >= desiredTotal)
+            || (recipe == GuiHands.RecipeId.BOAT && SafeDescent.countBoats(player) >= desiredTotal);
+        if (alreadyComplete) {
+            if (gui.state() == GuiHands.State.DONE) {
+                gui.acknowledgeDone();
+            }
+            boolean inTable = client.currentScreen instanceof CraftingScreen;
+            boolean keepOpen = nextQueuedCraftUsesSameScreen(inTable);
+            if (!keepOpen && client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
+                gui.closeOpenScreen();
+            }
             Task next = queue.peekFirst();
             boolean nextNeedsTable = next != null && next.kind() == TaskKind.CRAFT
-                && parseRecipe(next.target()) != null && parseRecipe(next.target()).needsTable;
+                && (parseRecipe(next.target()) == null || parseRecipe(next.target()).needsTable);
             if (!nextNeedsTable && placedTablePos != null && world.getBlockState(placedTablePos).isOf(Blocks.CRAFTING_TABLE)) {
                 workstationToRecover = placedTablePos;
                 recoveringWorkstation = true;
@@ -1406,19 +1512,11 @@ final class TaskRunner {
             finishActive("completed", "crafted " + active.target(), currentTick);
             return;
         }
-        if (recipe == GuiHands.RecipeId.PLANKS && GuiHands.countPlanks(player) >= desiredTotal) {
-            finishActive("completed", "crafted planks", currentTick);
-            return;
-        }
-        if (recipe == GuiHands.RecipeId.BOAT && SafeDescent.countBoats(player) >= desiredTotal) {
-            finishActive("completed", "crafted boat", currentTick);
-            return;
-        }
 
-        // Handle GUI outcome if we just finished a craft attempt
+        // Handle GUI outcome if we just finished a craft sub-step (keeping the screen open for the next step!)
         if (gui.state() == GuiHands.State.DONE) {
-            gui.abort();
-            return; // re-check counts next tick (or proceed to next sub-step)
+            gui.acknowledgeDone();
+            return; // re-check counts next tick inside the SAME open screen!
         }
         if (gui.state() == GuiHands.State.FAILED) {
             String reason = gui.failReason();
@@ -1427,51 +1525,29 @@ final class TaskRunner {
             return;
         }
 
-        // Automatically craft missing wooden intermediates (planks / sticks / crafting_table) inline!
-        if (needsPlanksFor(recipe, player)) {
-            if (GuiHands.countLogs(player) <= 0) {
-                finishActive("failed", "need logs to craft " + active.target(), currentTick);
-                return;
-            }
-            gui.startCraft(GuiHands.RecipeId.PLANKS, Math.min(GuiHands.countLogs(player), 4));
-            statusText = "crafting planks";
+        // Check whether a crafting table is already available (placed nearby or carried) for a 3x3 recipe.
+        // If so, open the crafting table FIRST so planks + sticks + all queued 3x3/2x2 items craft in ONE single session!
+        BlockPos nearbyTable = recipe.needsTable ? findNearbyWorkstation(player, world, Blocks.CRAFTING_TABLE, 10.0) : null;
+        boolean hasTableReady = nearbyTable != null || GuiHands.countItem(player, Items.CRAFTING_TABLE) > 0;
+
+        // Fail fast before placing a crafting table if we don't even have the wood intermediates needed
+        if (needsPlanksFor(recipe, player) && GuiHands.countLogs(player) <= 0) {
+            gui.closeOpenScreen();
+            finishActive("failed", "need logs to craft " + active.target(), currentTick);
             return;
         }
-        if (needsSticksFor(recipe, player)) {
-            if (GuiHands.countPlanks(player) < 2) {
-                if (GuiHands.countLogs(player) > 0) {
-                    gui.startCraft(GuiHands.RecipeId.PLANKS, 1);
-                    statusText = "crafting planks for sticks";
-                    return;
-                }
-                finishActive("failed", "need planks for sticks", currentTick);
-                return;
-            }
-            gui.startCraft(GuiHands.RecipeId.STICK, 1);
-            statusText = "crafting sticks";
+        if (needsSticksFor(recipe, player) && GuiHands.countPlanks(player) < 2 && GuiHands.countLogs(player) <= 0) {
+            gui.closeOpenScreen();
+            finishActive("failed", "need planks for sticks", currentTick);
             return;
         }
 
-        // For 3x3 recipes: ensure a crafting table is placed nearby & open!
-        if (recipe.needsTable) {
-            BlockPos table = findNearbyWorkstation(player, world, Blocks.CRAFTING_TABLE, 10.0);
-            if (table == null) {
-                // Need to craft or place a crafting table!
-                if (GuiHands.countItem(player, Items.CRAFTING_TABLE) <= 0) {
-                    if (GuiHands.countPlanks(player) < 4) {
-                        if (GuiHands.countLogs(player) > 0) {
-                            gui.startCraft(GuiHands.RecipeId.PLANKS, 1);
-                            statusText = "crafting planks for table";
-                            return;
-                        }
-                        finishActive("failed", "need planks for crafting table", currentTick);
-                        return;
-                    }
-                    gui.startCraft(GuiHands.RecipeId.CRAFTING_TABLE, 1);
-                    statusText = "crafting crafting_table";
+        if (recipe.needsTable && hasTableReady) {
+            if (nearbyTable == null) {
+                if (client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
+                    gui.closeOpenScreen();
                     return;
                 }
-                // Place carried crafting table!
                 if (!ensureToolInHotbar(player, st -> st.isOf(Items.CRAFTING_TABLE))) return;
                 int slot = motor.findHotbarItem(Items.CRAFTING_TABLE);
                 BlockPos spot = findPlacementSpotNearPlayer(player, world);
@@ -1490,22 +1566,65 @@ final class TaskRunner {
                 statusText = "placing crafting table";
                 return;
             }
-
-            // Walk into clear line-of-sight & reach of the crafting table and open it!
             if (!(client.currentScreen instanceof CraftingScreen)) {
-                approachAndInteractWorkstation(player, world, table, currentTick, "walking to crafting table", "opening crafting table");
+                if (client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
+                    gui.closeOpenScreen();
+                    return;
+                }
+                approachAndInteractWorkstation(player, world, nearbyTable, currentTick, "walking to crafting table", "opening crafting table");
                 return;
             }
             workstationOpenStuckTicks = 0;
         }
 
-        // Compute how many executions to run
+        boolean inTable = client.currentScreen instanceof CraftingScreen;
+
+        // Craft missing wooden intermediates (planks -> sticks -> crafting_table) ALL in ONE single open GUI session!
+        if (needsPlanksFor(recipe, player)) {
+            boolean needMoreInSameScreen = inTable || !recipe.needsTable || needsSticksFor(recipe, player) || !hasTableReady;
+            gui.startCraft(GuiHands.RecipeId.PLANKS, Math.min(GuiHands.countLogs(player), 4), needMoreInSameScreen);
+            statusText = "crafting planks";
+            return;
+        }
+        if (needsSticksFor(recipe, player)) {
+            if (GuiHands.countPlanks(player) < 2) {
+                gui.startCraft(GuiHands.RecipeId.PLANKS, 1, true);
+                statusText = "crafting planks for sticks";
+                return;
+            }
+            boolean needMoreInSameScreen = inTable || !recipe.needsTable || !hasTableReady;
+            gui.startCraft(GuiHands.RecipeId.STICK, 1, needMoreInSameScreen);
+            statusText = "crafting sticks";
+            return;
+        }
+
+        // If 3x3 recipe still needs a crafting_table crafted in 2x2 inventory, craft it in the SAME inventory session,
+        // then close ONCE so we can place it!
+        if (recipe.needsTable && !hasTableReady) {
+            if (GuiHands.countPlanks(player) < 4) {
+                if (GuiHands.countLogs(player) > 0) {
+                    gui.startCraft(GuiHands.RecipeId.PLANKS, 1, true);
+                    statusText = "crafting planks for table";
+                    return;
+                }
+                gui.closeOpenScreen();
+                finishActive("failed", "need planks for crafting table", currentTick);
+                return;
+            }
+            // Close InventoryScreen once crafting_table is done so we can immediately place it in the world
+            gui.startCraft(GuiHands.RecipeId.CRAFTING_TABLE, 1, false);
+            statusText = "crafting crafting_table";
+            return;
+        }
+
+        // Compute how many executions to run; keep screen open if the next queued craft uses this same screen!
         int haveNow = recipe == GuiHands.RecipeId.PLANKS ? GuiHands.countPlanks(player)
             : recipe == GuiHands.RecipeId.BOAT ? SafeDescent.countBoats(player)
             : (recipe.output != null ? GuiHands.countItem(player, recipe.output) : 0);
         int missing = Math.max(1, desiredTotal - haveNow);
         int execs = Math.max(1, (missing + recipe.batch - 1) / recipe.batch);
-        gui.startCraft(recipe, execs);
+        boolean keepOpen = nextQueuedCraftUsesSameScreen(inTable || recipe.needsTable);
+        gui.startCraft(recipe, execs, keepOpen);
         statusText = "crafting " + active.target();
     }
 
@@ -1520,7 +1639,18 @@ final class TaskRunner {
             haveTarget += invCounts.getOrDefault(outId, 0);
         }
         if (haveTarget >= desiredTotal) {
-            if (placedTablePos != null && world.getBlockState(placedTablePos).isOf(Blocks.CRAFTING_TABLE)) {
+            if (gui.state() == GuiHands.State.DONE) {
+                gui.acknowledgeDone();
+            }
+            boolean inTable = client.currentScreen instanceof CraftingScreen;
+            boolean keepOpen = nextQueuedCraftUsesSameScreen(inTable);
+            if (!keepOpen && client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
+                gui.closeOpenScreen();
+            }
+            Task next = queue.peekFirst();
+            boolean nextNeedsTable = next != null && next.kind() == TaskKind.CRAFT
+                && (parseRecipe(next.target()) == null || parseRecipe(next.target()).needsTable);
+            if (!nextNeedsTable && placedTablePos != null && world.getBlockState(placedTablePos).isOf(Blocks.CRAFTING_TABLE)) {
                 workstationToRecover = placedTablePos;
                 recoveringWorkstation = true;
                 placedTablePos = null;
@@ -1530,7 +1660,7 @@ final class TaskRunner {
         }
 
         if (gui.state() == GuiHands.State.DONE) {
-            gui.abort();
+            gui.acknowledgeDone();
             return;
         }
         if (gui.state() == GuiHands.State.FAILED) {
@@ -1542,6 +1672,7 @@ final class TaskRunner {
 
         VanillaRecipeCatalog.PlannedCraftStep step = catalog.findNextCraftStep(targetClean, invCounts);
         if (step == null) {
+            gui.closeOpenScreen();
             finishActive("failed", "missing ingredients or unknown vanilla recipe for " + active.target(), currentTick);
             return;
         }
@@ -1552,15 +1683,20 @@ final class TaskRunner {
                 if (GuiHands.countItem(player, Items.CRAFTING_TABLE) <= 0) {
                     if (GuiHands.countPlanks(player) < 4) {
                         if (GuiHands.countLogs(player) > 0) {
-                            gui.startCraft(GuiHands.RecipeId.PLANKS, 1);
+                            gui.startCraft(GuiHands.RecipeId.PLANKS, 1, true);
                             statusText = "crafting planks for table";
                             return;
                         }
+                        gui.closeOpenScreen();
                         finishActive("failed", "need planks for crafting table to craft " + active.target(), currentTick);
                         return;
                     }
-                    gui.startCraft(GuiHands.RecipeId.CRAFTING_TABLE, 1);
+                    gui.startCraft(GuiHands.RecipeId.CRAFTING_TABLE, 1, false);
                     statusText = "crafting crafting_table";
+                    return;
+                }
+                if (client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
+                    gui.closeOpenScreen();
                     return;
                 }
                 if (!ensureToolInHotbar(player, st -> st.isOf(Items.CRAFTING_TABLE))) return;
@@ -1582,6 +1718,10 @@ final class TaskRunner {
                 return;
             }
             if (!(client.currentScreen instanceof CraftingScreen)) {
+                if (client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
+                    gui.closeOpenScreen();
+                    return;
+                }
                 approachAndInteractWorkstation(player, world, table, currentTick, "walking to crafting table", "opening crafting table");
                 return;
             }
@@ -1589,7 +1729,9 @@ final class TaskRunner {
         }
         int missing = step.isFinalTarget() ? Math.max(1, desiredTotal - haveTarget) : 1;
         int execs = Math.max(1, (missing + Math.max(1, r.outputCount()) - 1) / Math.max(1, r.outputCount()));
-        gui.startDynamicCraft(r, execs);
+        boolean inTable = r.needsTable() || (client.currentScreen instanceof CraftingScreen);
+        boolean keepOpen = !step.isFinalTarget() || nextQueuedCraftUsesSameScreen(inTable);
+        gui.startDynamicCraft(r, execs, keepOpen);
         statusText = "crafting " + r.outputId();
     }
 
@@ -1824,6 +1966,88 @@ final class TaskRunner {
             return;
         }
         exploreForResources(player, world, currentTick, "looking for food");
+    }
+
+    /**
+     * When safe outdoors with low food (< 6 raw+cooked items), opportunistically harvest ripe berries
+     * or hunt a passive food animal walking right past us (<= 7.5 blocks) instead of ignoring free food!
+     */
+    private boolean tryOpportunisticNearbyFood(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        if (active == null) return false;
+        TaskKind k = active.kind();
+        boolean eligibleTask = k == TaskKind.EXPLORE || k == TaskKind.GATHER_WOOD
+            || k == TaskKind.MINE_STONE || k == TaskKind.NAVIGATE
+            || k == TaskKind.GATHER_FLINT || k == TaskKind.EXPLORE_CAVE;
+        if (!eligibleTask) {
+            opportunisticAnimalId = -1;
+            return false;
+        }
+        if (player.getHealth() < 13.0f || player.isTouchingWater() || player.isInLava()
+                || !perception.visibleHostiles().isEmpty()
+                || isUndergroundOrRoofed(player, world)
+                || GuiHands.countEdibleFood(player, true) >= 6) {
+            opportunisticAnimalId = -1;
+            return false;
+        }
+
+        // 1. Instant harvest if standing right beside ripe sweet berries (<= 4.5m)
+        BlockPos nearBerry = perception.nearestObserved(perception.observedBerries(), player.getBlockPos(), 4.5, blacklistedTargets);
+        if (nearBerry != null && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(nearBerry)) <= Motor.REACH_SQ
+                && motor.findAimPoint(nearBerry) != null) {
+            motor.interactBlock(nearBerry);
+            statusText = "grabbing nearby sweet berries";
+            return true;
+        }
+
+        // 2. Continue or start a crisp, bounded grab on an arm's-reach passive food animal (<= 7.5m)
+        List<AnimalEntity> animals = perception.visibleFoodAnimals();
+        AnimalEntity quarry = null;
+        if (opportunisticAnimalId >= 0) {
+            for (AnimalEntity a : animals) {
+                if (a.getId() == opportunisticAnimalId && a.isAlive() && player.distanceTo(a) <= 10.0) {
+                    quarry = a;
+                    break;
+                }
+            }
+            if (quarry == null || ++opportunisticAnimalTicks > 90) {
+                if (quarry != null) {
+                    ignoredOpportunisticAnimals.add(opportunisticAnimalId);
+                }
+                opportunisticAnimalId = -1;
+                opportunisticAnimalTicks = 0;
+                opportunisticFoodCooldownUntilTick = currentTick + 50;
+                return false;
+            }
+        } else if (currentTick >= opportunisticFoodCooldownUntilTick) {
+            for (AnimalEntity a : animals) {
+                if (!a.isAlive() || ignoredOpportunisticAnimals.contains(a.getId())) continue;
+                if (player.distanceTo(a) <= 7.5 && Math.abs(a.getY() - player.getY()) <= 2.2) {
+                    quarry = a;
+                    opportunisticAnimalId = a.getId();
+                    opportunisticAnimalTicks = 0;
+                    route.clear();
+                    if (tracer != null) {
+                        tracer.event("opportunistic_food", "animal", a.getType().getName().getString(),
+                            "dist", Math.round(player.distanceTo(a) * 10.0) / 10.0);
+                    }
+                    break;
+                }
+            }
+        }
+        if (quarry == null) return false;
+
+        motor.selectBestWeapon();
+        double hRad = Math.atan2(quarry.getZ() - player.getZ(), quarry.getX() - player.getX());
+        boolean needHop = shouldStepUpAlongHeading(player, world, hRad) || player.horizontalCollision || player.isTouchingWater();
+        if (player.distanceTo(quarry) <= 3.3) {
+            motor.attackEntity(quarry, 0.90f, false);
+            motor.moveToward(quarry.getPos(), false, needHop, false, false);
+        } else {
+            motor.aimAtEntity(quarry, false);
+            motor.moveToward(quarry.getPos(), !player.isTouchingWater(), needHop, false, false);
+        }
+        statusText = "grabbing nearby " + quarry.getType().getName().getString() + " for food";
+        return true;
     }
 
     static boolean isSurfaceSeekingTask(TaskKind kind) {
@@ -3933,11 +4157,10 @@ final class TaskRunner {
             exploreStuckTicks++;
         }
 
-        boolean stuck = exploreStuckTicks >= 24;
+        boolean stuck = exploreStuckTicks >= 20;
         boolean circling = exploreAnchorTicks >= 160;
         boolean headingBad = isHeadingIntoWaterOrWall(player, world, exploreHeadingRad);
         if (stuck) {
-            // Force a decisive turn away from the jammed heading and avoid re-picking the same wall!
             exploreFlipCount++;
             // If repeatedly trapped in tight terrain (2+ consecutive stuck turns), latch a full A* climb-out!
             if (exploreFlipCount >= 2 && currentTick >= exploreClimbCooldownUntilTick) {
@@ -3953,27 +4176,37 @@ final class TaskRunner {
                 statusText = "climbing out of tight terrain";
                 return;
             }
-            double turnOffset = (exploreFlipCount % 2 == 1 ? 1.0 : -1.0) * (Math.PI * 0.62 + (exploreFlipCount % 3) * 0.25);
-            exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad + turnOffset, true);
-            surfaceMacroHeadingRad = exploreHeadingRad;
-            surfaceMacroHeadingSet = true;
+            // First sidestep smoothly around the local obstacle while preserving our committed overland direction!
+            double prevRad = exploreHeadingRad;
+            exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad, true, true);
+            traceHeadingChange("stuck", prevRad, exploreHeadingRad, true);
             exploreStuckTicks = 0;
             exploreLastPos = curPos;
         } else if (circling) {
-            // Wandering around the same 14m area: commit decisively to an open unvisited dry-land bearing!
+            // Truly blocked/looping in a 14m pocket: pick a NEW open dry-land macro heading (preferring flanks over 180-deg backtrack)!
             exploreAnchorStalls++;
-            exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad, true);
+            double prevRad = exploreHeadingRad;
+            exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad, true, false);
             surfaceMacroHeadingRad = exploreHeadingRad;
             surfaceMacroHeadingSet = true;
+            traceHeadingChange("circling", prevRad, exploreHeadingRad, false);
             exploreProgressAnchor = curPos;
             exploreAnchorTicks = 0;
             exploreFlipCount = 0;
-        } else if (!surfaceMacroHeadingSet || activeTicks <= 2 || headingBad || activeTicks % 360 == 0 || player.horizontalCollision) {
-            exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad, headingBad || player.horizontalCollision);
-            if (!surfaceMacroHeadingSet || headingBad) {
+        } else if (!surfaceMacroHeadingSet || activeTicks <= 2 || headingBad || activeTicks % 360 == 0) {
+            // NEVER trigger a U-turn on a 1-tick horizontalCollision brush!
+            // If headingBad is due to a local tree/rock/lip, sidestep around it while keeping surfaceMacroHeadingRad;
+            // only replace surfaceMacroHeadingRad when initializing or facing wide water/ocean ahead!
+            boolean wideWater = headingBad && isHeadingIntoWideWater(player, exploreHeadingRad);
+            boolean preserve = !wideWater && surfaceMacroHeadingSet;
+            double prevRad = exploreHeadingRad;
+            String reason = !surfaceMacroHeadingSet ? "init" : (wideWater ? "wideWater" : (headingBad ? "headingBad" : "periodic"));
+            exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad, headingBad, preserve);
+            if (!surfaceMacroHeadingSet || wideWater) {
                 surfaceMacroHeadingRad = exploreHeadingRad;
                 surfaceMacroHeadingSet = true;
             }
+            traceHeadingChange(reason, prevRad, exploreHeadingRad, preserve);
         }
 
         walkDryHeading(player, world, exploreHeadingRad, currentTick, label);
@@ -4147,7 +4380,19 @@ final class TaskRunner {
         if (hasDangerousDropAhead(world, bx1, by, bz1)) return true;
         int bx2 = (int) Math.floor(player.getX() + dx * 2.15);
         int bz2 = (int) Math.floor(player.getZ() + dz * 2.15);
-        if (Perception.isPassable(atFeet) && hasDangerousDropAhead(world, bx2, by, bz2)) return true;
+        if (Perception.isPassable(atFeet)) {
+            // Compute actual ground level at step 1 so gentle 1-2 block/step descending hillsides
+            // are NEVER misclassified as 4-block sheer cliffs!
+            int step1Y = by;
+            for (int drop = 1; drop <= 3; drop++) {
+                BlockState below = world.getBlockState(new BlockPos(bx1, by - drop, bz1));
+                if (Perception.isSolidSupport(below)) {
+                    step1Y = by - drop + 1;
+                    break;
+                }
+            }
+            if (hasDangerousDropAhead(world, bx2, step1Y, bz2)) return true;
+        }
 
         // Track surface elevation step-by-step so gentle 1-block-per-step hillsides are climbable while sheer cliffs & water are avoided!
         int prevY = by;
@@ -4207,7 +4452,69 @@ final class TaskRunner {
         return dryCount;
     }
 
+    /** True when observed blocks 6..28m along `rad` show open water/ocean rather than a small local rock/tree. */
+    private boolean isHeadingIntoWideWater(ClientPlayerEntity player, double rad) {
+        double dx = Math.cos(rad);
+        double dz = Math.sin(rad);
+        int by = player.getBlockY();
+        int waterHits = 0;
+        int[] dists = {6, 12, 20, 28};
+        for (int dist : dists) {
+            int bx = (int) Math.floor(player.getX() + dx * dist);
+            int bz = (int) Math.floor(player.getZ() + dz * dist);
+            for (int dy = 4; dy >= -8; dy--) {
+                BlockState st = perception.getObserved(bx, by + dy, bz);
+                if (st == null) continue;
+                if (st.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.WATER)) {
+                    waterHits++;
+                    break;
+                }
+                if (Perception.isSolidSupport(st)) break;
+            }
+        }
+        return waterHits >= 2;
+    }
+
+    static double wrapAngleRad(double a) {
+        while (a > Math.PI) a -= Math.PI * 2.0;
+        while (a < -Math.PI) a += Math.PI * 2.0;
+        return a;
+    }
+
+    /**
+     * Pure heading-continuity scorer that NEVER rewards irrational 180-degree U-turns:
+     * - When dodging a local obstacle (`preserveMacro=true`), keeps pulling forward along `macroRad`
+     *   while penalizing only the narrow blocked cone around `currentRad` (smooth 45-65 deg sidestep).
+     * - When switching macro direction (`avoidBlockedCone=true, preserveMacro=false`), prefers open
+     *   +-90 deg flanks over 180-deg backtracking.
+     */
+    static double headingContinuityScore(double candidateRad, double currentRad, double macroRad,
+                                         boolean hasMacro, boolean avoidBlockedCone, boolean preserveMacro) {
+        double curDiff = Math.abs(wrapAngleRad(candidateRad - currentRad));
+        if (avoidBlockedCone && preserveMacro && hasMacro) {
+            double score = Math.cos(candidateRad - macroRad) * 20.0;
+            if (curDiff < 0.60) {
+                score -= 28.0; // sidestep around local tree/rock without abandoning macro heading!
+            }
+            return score;
+        }
+        if (avoidBlockedCone) {
+            double forwardPenalty = Math.max(0.0, Math.cos(candidateRad - currentRad)) * 22.0;
+            double backtrackPenalty = Math.max(0.0, -Math.cos(candidateRad - currentRad)) * 8.0;
+            return -forwardPenalty - backtrackPenalty;
+        }
+        if (hasMacro) {
+            return Math.cos(candidateRad - macroRad) * 24.0 + Math.cos(candidateRad - currentRad) * 4.0;
+        }
+        return Math.cos(candidateRad - currentRad) * 6.0;
+    }
+
     private double pickBestDryHeading(ClientPlayerEntity player, ClientWorld world, double currentRad, boolean avoidCurrent) {
+        return pickBestDryHeading(player, world, currentRad, avoidCurrent, false);
+    }
+
+    private double pickBestDryHeading(ClientPlayerEntity player, ClientWorld world, double currentRad,
+                                      boolean avoidCurrent, boolean preserveMacro) {
         double bestRad = currentRad;
         double bestScore = Double.NEGATIVE_INFINITY;
         int by = player.getBlockY();
@@ -4217,15 +4524,8 @@ final class TaskRunner {
             double rad = currentRad + (i * Math.PI * 2.0 / 16.0);
             double dx = Math.cos(rad);
             double dz = Math.sin(rad);
-            // Commit strongly to the active long-range overland heading unless explicitly turning away from water/wall
-            double score;
-            if (avoidCurrent) {
-                score = -Math.cos(rad - currentRad) * 10.0;
-            } else if (surfaceMacroHeadingSet) {
-                score = Math.cos(rad - surfaceMacroHeadingRad) * 24.0 + Math.cos(rad - currentRad) * 4.0;
-            } else {
-                score = Math.cos(rad - currentRad) * 6.0;
-            }
+            double score = headingContinuityScore(
+                rad, currentRad, surfaceMacroHeadingRad, surfaceMacroHeadingSet, avoidCurrent, preserveMacro);
 
             // Check immediate 1-block passability (2-high walls right in front of feet get strongly penalized!)
             boolean blockedClose = false;
@@ -4272,10 +4572,9 @@ final class TaskRunner {
                             score -= 8.0; // sheer cliff
                         } else {
                             score += 4.5;
-                            if (by > 82 && surfY < colY) {
-                                score += (by > 96 ? 4.0 : 1.5) * Math.min(3, colY - surfY);
-                            } else if (by > 102 && surfY > colY) {
-                                score -= 3.5 * Math.min(3, surfY - colY);
+                            // Only gently discourage climbing even higher on extreme barren snow peaks (y > 145)
+                            if (by > 145 && surfY > colY) {
+                                score -= 2.5 * Math.min(3, surfY - colY);
                             }
                         }
                         colY = surfY;
@@ -4923,8 +5222,26 @@ final class TaskRunner {
         return best;
     }
 
+    private void traceHeadingChange(String reason, double oldRad, double newRad, boolean preserveMacro) {
+        if (tracer == null) return;
+        double diffDeg = Math.abs(Math.toDegrees(wrapAngleRad(newRad - oldRad)));
+        if (diffDeg < 12.0 && !"init".equals(reason)) return;
+        tracer.event("heading_change",
+            "reason", reason,
+            "oldDeg", Math.round(Math.toDegrees(wrapAngleRad(oldRad))),
+            "newDeg", Math.round(Math.toDegrees(wrapAngleRad(newRad))),
+            "macroDeg", Math.round(Math.toDegrees(wrapAngleRad(surfaceMacroHeadingRad))));
+    }
+
     private void finishActive(String outcome, String detail, int tick) {
         if (active != null) {
+            if (tracer != null) {
+                tracer.event("task_finish",
+                    "kind", active.kind().name().toLowerCase(),
+                    "target", active.target(),
+                    "outcome", outcome,
+                    "detail", detail);
+            }
             if ("failed".equals(outcome) && "local".equals(active.source())) {
                 localTaskFailureCooldownUntil.put(
                     localCooldownKey(active.kind(), active.target()),

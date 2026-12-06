@@ -629,7 +629,7 @@ final class Pathfinder {
         // Surface navigation must walk over hills instead of carving pointless dirt/rock trenches!
         if (!opts.allowTerrainDigging) return -1.0;
         if (st.isIn(BlockTags.DIRT) || st.isOf(Blocks.GRAVEL) || st.isOf(Blocks.SAND) || st.isOf(Blocks.CLAY)) {
-            return 14.0 + gravelPenalty;
+            return 22.0 + gravelPenalty;
         }
         if (st.isIn(BlockTags.LOGS)) return 18.0;
         if (st.isOf(Blocks.OBSIDIAN)) return -1.0; // never casually tunnel through obsidian!

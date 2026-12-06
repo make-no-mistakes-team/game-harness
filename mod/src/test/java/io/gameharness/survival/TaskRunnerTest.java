@@ -109,6 +109,33 @@ final class TaskRunnerTest {
     }
 
     @Test
+    void treeLogSelectorAcceptsUphillDistantTreesAndTargetsTrunkBase() {
+        // Distant cherry tree on top of a +12 block hill MUST be selectable at its trunk base!
+        assertTrue(TaskRunner.isSelectableTreeLog(16.0, 12, false));
+        // Distant upper trunk log with observed base log directly underneath defers to the trunk base
+        assertFalse(TaskRunner.isSelectableTreeLog(16.0, 13, true));
+        // Right beside a tree: skip unreachable floating canopy branches >4 blocks straight overhead
+        assertFalse(TaskRunner.isSelectableTreeLog(2.0, 6, false));
+        assertTrue(TaskRunner.isSelectableTreeLog(2.0, 3, true));
+    }
+
+    @Test
+    void headingContinuitySidestepsObstaclesWithoutRewarding180UTurns() {
+        double macro = 0.0; // marching East
+        // Dodging a local tree directly ahead (currentRad=0): a 45-deg sidestep must outrank a 180-deg U-turn!
+        double blockedAhead = TaskRunner.headingContinuityScore(0.0, 0.0, macro, true, true, true);
+        double sidestep45 = TaskRunner.headingContinuityScore(Math.PI / 4.0, 0.0, macro, true, true, true);
+        double uTurn180 = TaskRunner.headingContinuityScore(Math.PI, 0.0, macro, true, true, true);
+        assertTrue(sidestep45 > blockedAhead, "45-deg sidestep must beat blocked forward cone");
+        assertTrue(sidestep45 > uTurn180 + 20.0, "Local obstacle sidestep must strongly beat 180-deg U-turn");
+
+        // Switching macro heading (e.g. ocean coastline): +-90-deg flank must beat 180-deg backtracking!
+        double flank90 = TaskRunner.headingContinuityScore(Math.PI / 2.0, 0.0, macro, true, true, false);
+        double backtrack180 = TaskRunner.headingContinuityScore(Math.PI, 0.0, macro, true, true, false);
+        assertTrue(flank90 > backtrack180, "Flank turn must outrank 180-deg backtrack");
+    }
+
+    @Test
     void surfaceExplorationPenalizesRevisitedSectorsAndRewardsUnvisitedLand() {
         assertTrue(TaskRunner.surfaceSectorScore(0) > 0.0);
         assertTrue(TaskRunner.surfaceSectorScore(1) < 0.0);

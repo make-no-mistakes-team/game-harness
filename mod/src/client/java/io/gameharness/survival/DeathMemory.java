@@ -251,10 +251,24 @@ final class DeathMemory {
         String currentDim,
         int currentTick
     ) {
+        return isRecoveryRecommended(rec, currentPos, currentDim, currentTick, true);
+    }
+
+    static boolean isRecoveryRecommended(
+        DeathRecord rec,
+        BlockPos currentPos,
+        String currentDim,
+        int currentTick,
+        boolean hasPickaxe
+    ) {
         if (rec == null || rec.recovered()) return false;
         if (!rec.dimension().equals(currentDim)) return false;
         if (rec.itemsBurnedLikely()) return false;
         if (rec.worthScore() < 25) return false;
+        // Do not send a naked freshly-respawned player to stare down a deep underground cave/ravine drop!
+        if (!rec.surfaceAccessible() && !hasPickaxe && (currentPos.getY() - rec.pos().getY()) > 16) {
+            return false;
+        }
         int ageTicks = Math.max(0, currentTick - rec.deathTick());
         int remainingSec = Math.max(0, (DESPAWN_TICKS - ageTicks) / 20);
         if (remainingSec < 40) return false;
@@ -266,7 +280,7 @@ final class DeathMemory {
         return (dist / speed) + 15.0 < remainingSec;
     }
 
-    JsonObject toJson(BlockPos currentPos, String currentDim, int currentTick) {
+    JsonObject toJson(BlockPos currentPos, String currentDim, int currentTick, boolean hasPickaxe) {
         if (lastDeath == null) return null;
         JsonObject o = new JsonObject();
         o.addProperty("life", lastDeath.life());
@@ -285,7 +299,9 @@ final class DeathMemory {
         o.addProperty("worthScore", lastDeath.worthScore());
         o.addProperty("surfaceAccessible", lastDeath.surfaceAccessible());
         o.addProperty("recovered", lastDeath.recovered());
-        o.addProperty("recoveryRecommended", isRecoveryRecommended(lastDeath, currentPos, currentDim, currentTick));
+        boolean needsPick = !lastDeath.surfaceAccessible() && !hasPickaxe && (currentPos.getY() - lastDeath.pos().getY()) > 16;
+        o.addProperty("needsPickaxeForUnderground", needsPick);
+        o.addProperty("recoveryRecommended", isRecoveryRecommended(lastDeath, currentPos, currentDim, currentTick, hasPickaxe));
         JsonArray items = new JsonArray();
         for (var e : lastDeath.notableItems().entrySet()) {
             items.add(e.getKey() + "x" + e.getValue());

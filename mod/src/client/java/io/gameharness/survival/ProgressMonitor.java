@@ -150,13 +150,16 @@ final class ProgressMonitor {
         pruneOld(tier1EscapeTicks, currentTick - 2400);
 
         BlockPos feet = player.getBlockPos();
-        int invHash = computeMeaningfulInventoryHash(player);
         String taskKind = tasks != null && tasks.activeTask() != null
             ? tasks.activeTask().kind().name().toLowerCase() : "idle";
+        boolean includeBulkMining = taskKind.equals("mine_stone") || taskKind.equals("gather_block")
+            || taskKind.equals("gather_flint") || taskKind.equals("dig_down");
+        int invHash = computeMeaningfulInventoryHash(player, includeBulkMining);
         String status = reflexes != null && reflexes.activeStatus() != null
             ? reflexes.activeStatus()
             : (tasks != null ? tasks.statusText() : "");
-        boolean legitimateWait = isLegitimateWaitStatus(status, reflexes);
+        boolean furnaceActive = tasks != null && tasks.activeSmeltFurnacePos() != null;
+        boolean legitimateWait = furnaceActive || isLegitimateWaitStatus(status, reflexes);
 
         int portalFrames = portal != null ? portal.frameBlocks() : 0;
 
@@ -270,7 +273,8 @@ final class ProgressMonitor {
     private static boolean isLegitimateWaitStatus(String status, SurvivalReflexes reflexes) {
         if (status != null) {
             String lo = status.toLowerCase();
-            if (lo.startsWith("waiting for furnace") || lo.contains("healing inside sealed shelter")
+            if (lo.startsWith("waiting for furnace") || lo.contains("while smelting")
+                    || lo.contains("healing inside sealed shelter")
                     || lo.contains("eating inside sealed shelter")) {
                 return true;
             }
@@ -278,15 +282,15 @@ final class ProgressMonitor {
         return reflexes != null && reflexes.shelterSealed();
     }
 
-    /** Hash non-bulk items so digging cobblestone/dirt in a circle does not mask a spatial loop. */
-    private static int computeMeaningfulInventoryHash(ClientPlayerEntity player) {
+    /** Hash inventory items; exclude bulk stone/dirt unless the active task is explicitly mining stone/blocks/staircases. */
+    private static int computeMeaningfulInventoryHash(ClientPlayerEntity player, boolean includeBulkMining) {
         int h = 1;
         var inv = player.getInventory();
         for (int i = 0; i < inv.size(); i++) {
             ItemStack st = inv.getStack(i);
             if (st.isEmpty()) continue;
             Item item = st.getItem();
-            if (isBulkMiningByproduct(item)) continue;
+            if (!includeBulkMining && isBulkMiningByproduct(item)) continue;
             h = 31 * h + Item.getRawId(item);
             h = 31 * h + st.getCount();
         }

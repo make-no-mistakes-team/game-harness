@@ -306,7 +306,7 @@ final class StrategistBridge {
         // V3: Honest spatial compass summary, death-item recovery memory, and universal stall/loop alert
         root.add("spatial", perception.buildSpatialSummary(player, world));
         if (deathMemory != null) {
-            JsonObject ld = deathMemory.toJson(feet, world.getRegistryKey().getValue().toString(), (int) tick);
+            JsonObject ld = deathMemory.toJson(feet, world.getRegistryKey().getValue().toString(), (int) tick, TaskRunner.hasAnyPickaxe(player));
             if (ld != null) root.add("lastDeath", ld);
         }
         if (progressMonitor != null) {

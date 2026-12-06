@@ -4,7 +4,6 @@ import { SURVIVAL_AGENT_GOALS, survivalModelIdentity, type SurvivalAgentGoal,
 export interface StrategyOptions {
   strategy: "model";
   model: SurvivalModelSelection;
-  maxRequests: number;
   task?: string;
 }
 function namedGoal(task: string): SurvivalAgentGoal | undefined {
@@ -29,12 +28,10 @@ export function readModelSelection(value: string | undefined): SurvivalModelSele
 export function readStrategy(args: string[]): { game: string[]; model?: StrategyOptions } {
   if (args[0] !== "--strategy") return { game: args };
   if (args[1] !== "model") throw new Error("Expected --strategy model. Omit it for model-free play.");
-  let i = 2, maxRequests: number | undefined, task: string | undefined, model: SurvivalModelSelection | undefined;
-  while (["--macro-requests", "--task", "--model"].includes(args[i] ?? "")) {
+  let i = 2, task: string | undefined, model: SurvivalModelSelection | undefined;
+  while (["--task", "--model"].includes(args[i] ?? "")) {
     const option = args[i++], value = args[i++];
     if (option === "--model" && model === undefined) model = readModelSelection(value);
-    else if (option === "--macro-requests" && maxRequests === undefined && value !== undefined &&
-        /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))) maxRequests = Number(value);
     else if (option === "--task" && task === undefined && value?.trim() && value.length <= 2048 &&
         !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) task = value;
     else throw new Error(`Invalid or repeated ${option}.`);
@@ -49,5 +46,5 @@ export function readStrategy(args: string[]): { game: string[]; model?: Strategy
   const taskGoal = task && namedGoal(task);
   if (taskGoal && taskGoal !== goal) throw new Error(`--task names ${taskGoal}, but the selected goal is ${goal}.`);
   if (task && !taskGoal) throw new Error("Local Model accepts only the selected built-in goal; custom constrained programs are no longer supported.");
-  return { game, model: { strategy: "model", model, maxRequests: maxRequests ?? 8, ...(task ? { task } : {}) } };
+  return { game, model: { strategy: "model", model, ...(task ? { task } : {}) } };
 }

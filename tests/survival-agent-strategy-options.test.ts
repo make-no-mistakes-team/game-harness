@@ -24,21 +24,21 @@ test("model strategy never substitutes for an absent or malformed selection", ()
     "--model", "openai-codex/b", "diamond"])).toThrow("Invalid or repeated --model");
 });
 
-test("ordinary Model uses local controls with the vanilla goal and no skill trials", () => {
+test("ordinary Model uses local controls with the vanilla goal and no request cap", () => {
   expect(readStrategy(["--strategy", "model", "--model", "openai-codex/fixture-strategy-a", "iron_pickaxe"])).toEqual({
     game: ["iron_pickaxe"],
-    model: { strategy: "model", model: { provider: "openai-codex", modelId: "fixture-strategy-a" }, maxRequests: 8 },
+    model: { strategy: "model", model: { provider: "openai-codex", modelId: "fixture-strategy-a" } },
   });
 });
 
-test("the canonical diamond task keeps a finite local Model continuation in the selected save", () => {
+test("the canonical diamond task keeps local Model continuation in the selected save", () => {
   const game = ["diamond", "7200", "--continue-from", "2026-11-20T12-00-00.000Z-diamond-abcdef"];
   expect(readStrategy([
-    "--strategy", "model", "--model", "openai-codex/fixture-strategy-a", "--macro-requests", "160",
+    "--strategy", "model", "--model", "openai-codex/fixture-strategy-a",
     "--task", "Obtain a diamond in Survival.", ...game,
   ])).toEqual({
     game,
-    model: { strategy: "model", model: { provider: "openai-codex", modelId: "fixture-strategy-a" }, maxRequests: 160,
+    model: { strategy: "model", model: { provider: "openai-codex", modelId: "fixture-strategy-a" },
       task: "Obtain a diamond in Survival." },
   });
 });
@@ -70,16 +70,8 @@ test("model-free and frozen diagnostic arguments pass through without selecting 
     .toThrow("not an incident replay");
 });
 
-test("a run cannot select a non-finite request budget or repeat its control flag", () => {
-  for (const value of ["0", "Infinity", "9007199254740992"]) {
-    expect(() => readStrategy(["--strategy", "model", "--model", "openai-codex/fixture-strategy-a", "--macro-requests", value, "diamond"]))
-      .toThrow("Invalid or repeated --macro-requests");
-  }
-
-});
-
-test("retired work-program and skill-study controls are rejected rather than routed to another driver", () => {
-  for (const option of ["--control", "--skill-trials", "--startup"])
+test("retired request-cap and work-program controls are rejected rather than routed to another driver", () => {
+  for (const option of ["--macro-requests", "--control", "--skill-trials", "--startup"])
     expect(() => readStrategy(["--strategy", "model", "--model", "fixture/model", option, "allow", "diamond"]))
       .toThrow("supported strategy options");
 });

@@ -691,7 +691,6 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
         objective: spec.modelObjective ?? "",
         authDirectory: runtimeDir,
         signal,
-        maxRequests: 4,
         maxRuntimeMs: (overrideSeconds ?? spec.maxSeconds) * 1000,
         assertDisplay: () => {},
       });

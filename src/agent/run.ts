@@ -51,7 +51,7 @@ const SERVER_SHUTDOWN_LIMITS = {
   termMs: 5_000,
 } as const;
 const DETERMINISTIC_STRATEGY = {
-  strategy: "deterministic", model: null, task: null, limits: { maxRequests: 0, maxRuntimeMs: 0, requestTimeoutMs: 0 },
+  strategy: "deterministic", model: null, task: null, limits: { maxRuntimeMs: 0, requestTimeoutMs: 0 },
 } as const;
 type Exit = { code: number | null; signal: NodeJS.Signals | null };
 type Owned = { child: ChildProcess; closed: Promise<Exit>; exit?: Exit };
@@ -101,7 +101,7 @@ class Stop extends Error {
 
 const usage = `GameHarness Survival
 
-Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL [--macro-requests N]] GOAL [SECONDS [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]]
+Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL] GOAL [SECONDS [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]]
        bun run diagnose:pool [SECONDS]
 
 GOAL: ${GOALS.join(" | ")}
@@ -784,7 +784,7 @@ async function run(goal: Goal, seconds: number, parentRun: string | undefined, d
     const expeditionAdvisor = localOptions && composeMacroStrategist({
       model: localOptions.model,
       dir, goal, objective: localOptions.task ?? "", authDirectory: process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
-      signal, maxRequests: localOptions.maxRequests, maxRuntimeMs: wallMs,
+      signal, maxRuntimeMs: wallMs,
       assertDisplay: () => {
         if (!display.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
       },

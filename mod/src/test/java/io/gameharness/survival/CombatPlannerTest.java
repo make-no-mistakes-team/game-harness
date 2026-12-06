@@ -128,15 +128,21 @@ final class CombatPlannerTest {
     }
 
     @Test
-    void shelterModePrefersBoxInCornerOrAmpleBlocksAndBurrowWhenScarce() {
+    void shelterModePrefersFastCornerBoxOrBurrowOverSlowTenBlockOpenBox() {
         CombatPlanner.CellProbe openFlat = (x, y, z) -> y <= 63 ? CombatPlanner.CellKind.SOLID : CombatPlanner.CellKind.PASSABLE;
+        // On open flat ground with a dig tool, fast 2-block BURROW_DOWN beats slow 10-block box!
         assertEquals(
-            CombatPlanner.ShelterMode.BOX_OR_CORNER,
+            CombatPlanner.ShelterMode.BURROW_DOWN,
             CombatPlanner.chooseShelterMode(0, 64, 0, 16, true, true, openFlat)
         );
         assertEquals(
             CombatPlanner.ShelterMode.BURROW_DOWN,
             CombatPlanner.chooseShelterMode(0, 64, 0, 3, true, true, openFlat)
+        );
+        // When floor is undiggable (e.g. tree canopy/obsidian) in completely open air (10 blocks needed), skip slow box!
+        assertEquals(
+            CombatPlanner.ShelterMode.NONE,
+            CombatPlanner.chooseShelterMode(0, 64, 0, 16, true, false, openFlat)
         );
 
         // Ravine corner (3 walls already solid up to y+2): only needs 3 blocks -> BOX_OR_CORNER!
@@ -149,6 +155,50 @@ final class CombatPlannerTest {
             CombatPlanner.ShelterMode.BOX_OR_CORNER,
             CombatPlanner.chooseShelterMode(0, 64, 0, 4, true, true, corner)
         );
+    }
+
+    @Test
+    void injuredArmedPlayerWithFoodUsesRetreatEatAndKiteBearingSteersIntoOpenSpace() {
+        var z1 = threat(1, CombatPlanner.ThreatKind.ZOMBIE, 0.5, 4.5, 4.0, 0f, false, false, false, 0);
+        var z2 = threat(2, CombatPlanner.ThreatKind.ZOMBIE, 3.5, 2.5, 3.6, 0f, false, false, false, 0);
+        var hurtWithFood = new CombatPlanner.CombatContext(
+            11f, 20f, 15, true, 8.0, true, true, 0, 16, true, false, 12.0,
+            CombatPlanner.CombatStance.AUTO, List.of(z1, z2), false
+        );
+        assertEquals(CombatPlanner.TacticalAction.RETREAT_EAT, CombatPlanner.decideAction(hurtWithFood));
+
+        // Same hurt armed+shielded player with full food (20) keeps kite-fighting instead of turning back to flee!
+        var hurtFullFood = new CombatPlanner.CombatContext(
+            10f, 20f, 20, true, 8.0, true, true, 0, 16, true, false, 12.0,
+            CombatPlanner.CombatStance.AUTO, List.of(z1, z2), false
+        );
+        assertEquals(CombatPlanner.TacticalAction.FIGHT, CombatPlanner.decideAction(hurtFullFood));
+
+        // Kite bearing steers into open NW space away from mobs to the S and E
+        CombatPlanner.CellProbe flat = (x, y, z) -> y <= 63 ? CombatPlanner.CellKind.SOLID : CombatPlanner.CellKind.PASSABLE;
+        var kite = CombatPlanner.computeCombatKiteBearing(0.5, 64, 0.5, z1, List.of(z1, z2), flat);
+        assertFalse(kite.trapped());
+        assertTrue(kite.dirX() < 0.25 && kite.dirZ() < 0.25,
+            "Kite bearing should steer away from S+E mobs toward open NW space, got (" + kite.dirX() + "," + kite.dirZ() + ")");
+
+        // Close melee zombie (2.4m) MUST outscore distant drawing skeleton (9m) and stay in FIGHT (not SHIELD_ADVANCE!)
+        var closeZombie = threat(3, CombatPlanner.ThreatKind.ZOMBIE, 2.4, 0.0, 2.4, 0f, false, false, false, 0);
+        var farSkel = threat(4, CombatPlanner.ThreatKind.SKELETON, 0.0, 9.0, 9.0, 0f, false, true, false, 0);
+        assertTrue(CombatPlanner.scoreThreat(closeZombie) > CombatPlanner.scoreThreat(farSkel));
+        var mixedCtx = new CombatPlanner.CombatContext(
+            18f, 20f, 20, true, 9.0, true, true, 0, 16, true, false, 12.0,
+            CombatPlanner.CombatStance.AUTO, List.of(closeZombie, farSkel), false
+        );
+        assertEquals(CombatPlanner.TacticalAction.FIGHT, CombatPlanner.decideAction(mixedCtx));
+
+        // Anti-pincer check: flanked by two skeletons on opposite sides (W and E),
+        // kite/escape bearing MUST break out perpendicular (N or S) so both end up in front of shield!
+        var skelWest = threat(5, CombatPlanner.ThreatKind.SKELETON, -4.5, 0.5, 5.0, 0f, false, true, false, 0);
+        var skelEast = threat(6, CombatPlanner.ThreatKind.SKELETON, 5.5, 0.5, 5.0, 0f, false, true, false, 0);
+        var antiPincer = CombatPlanner.computeCombatKiteBearing(0.5, 64, 0.5, skelWest, List.of(skelWest, skelEast), flat);
+        assertFalse(antiPincer.trapped());
+        assertTrue(Math.abs(antiPincer.dirZ()) > 0.7,
+            "Should break perpendicular out of E/W skeleton crossfire, got (" + antiPincer.dirX() + "," + antiPincer.dirZ() + ")");
     }
 
     @Test

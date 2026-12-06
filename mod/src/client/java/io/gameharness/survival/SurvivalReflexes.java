@@ -1680,8 +1680,8 @@ final class SurvivalReflexes {
         boolean holdMinSafety = (canHealInside || !burrowed) ? shelterSealedTicks < 80 : shelterSealedTicks < 20;
 
         if ((holdForStrategist || recoveringHp || holdMinSafety) && shelterSealedTicks < 320) {
-            // Gently glance around inside while regenerating HP
-            motor.lookAtAngles(player.getYaw() + (float) Math.sin(shelterSealedTicks * 0.08) * 1.5f, 4f, Motor.LookMode.SCAN);
+            // Discrete natural glances inside shelter while regenerating HP (never sinusoidal!)
+            motor.lookAroundHumanized(player.getYaw(), 4f, 14f, 4f, shelterSealedTicks, Motor.LookMode.SCAN);
             activeStatus = recoveringHp ? "healing inside sealed shelter" : "holding inside sealed shelter";
             return true;
         }

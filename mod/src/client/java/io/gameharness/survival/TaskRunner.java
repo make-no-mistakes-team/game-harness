@@ -176,6 +176,9 @@ final class TaskRunner {
     private int opportunisticAnimalTicks;
     private int opportunisticFoodCooldownUntilTick;
     private final Set<Integer> ignoredOpportunisticAnimals = new HashSet<>();
+    private final Set<BlockPos> lootedContainers = new HashSet<>();
+    private BlockPos opportunisticMinePos;
+    private int opportunisticMineTicks;
     private int waterFillAimStableTicks;
     private int waterFillCooldownTicks;
     private int waterFillStuckTicks;
@@ -248,6 +251,8 @@ final class TaskRunner {
         opportunisticAnimalTicks = 0;
         opportunisticFoodCooldownUntilTick = 0;
         ignoredOpportunisticAnimals.clear();
+        opportunisticMinePos = null;
+        opportunisticMineTicks = 0;
         dropChaseEntityId = -1;
         dropChaseTicks = 0;
         noMineProgressTicks = 0;
@@ -636,9 +641,11 @@ final class TaskRunner {
             exploreFallbackUntilTick = currentTick + 90;
         }
 
-        // 3d. Opportunistic nearby surface food grab: when outdoors, safe, and low on food (< 6 items),
-        //     don't blindly walk right past sheep/chickens/pigs/cows or ripe berries within arm's reach!
-        if (tryOpportunisticNearbyFood(player, world, currentTick)) {
+        // 3d. Generalized opportunistic nearby resource grab (NOT hardcoded to food only!):
+        //     When safe during traversal/gathering, grab arm's-reach chests/barrels, exposed valuable ores
+        //     (diamond/gold/iron/coal with suitable pickaxe), still water with an empty bucket, wood if nearly woodless,
+        //     or nearby berries/food animals when low on food!
+        if (tryOpportunisticNearbyResource(player, world, currentTick)) {
             return;
         }
 
@@ -1864,8 +1871,7 @@ final class TaskRunner {
                 statusText = "returning to furnace (" + Math.max(0, remTicks / 20) + "s)";
                 return;
             }
-            float scanYaw = (float) (player.getYaw() + Math.sin(currentTick * 0.04) * 18.0);
-            motor.lookAtAngles(scanYaw, 2.0f, Motor.LookMode.SCAN);
+            motor.lookAroundHumanized(player.getYaw(), 2.0f, 22.0f, 5.0f, currentTick, Motor.LookMode.SCAN);
             statusText = "waiting for furnace (" + Math.max(0, remTicks / 20) + "s)";
             return;
         }
@@ -1969,10 +1975,15 @@ final class TaskRunner {
     }
 
     /**
-     * When safe outdoors with low food (< 6 raw+cooked items), opportunistically harvest ripe berries
-     * or hunt a passive food animal walking right past us (<= 7.5 blocks) instead of ignoring free food!
+     * Generalized opportunistic nearby resource pickup (NOT hardcoded to food alone!):
+     * While safely traversing or gathering, grabs arm's-reach high-value opportunities encountered along the way:
+     *  1) Unopened loot chests / barrels (ruined portals, villages, dungeons, mineshafts)
+     *  2) Exposed valuable ores directly within reach when carrying a suitable pickaxe (diamond, gold, iron, coal)
+     *  3) Still water within reach when carrying an empty bucket (and 0 water buckets)
+     *  4) Ripe sweet berries or passive food animals right beside us when low on food
+     *  5) A nearby log when critically short on wood
      */
-    private boolean tryOpportunisticNearbyFood(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+    private boolean tryOpportunisticNearbyResource(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (active == null) return false;
         TaskKind k = active.kind();
         boolean eligibleTask = k == TaskKind.EXPLORE || k == TaskKind.GATHER_WOOD
@@ -1980,74 +1991,210 @@ final class TaskRunner {
             || k == TaskKind.GATHER_FLINT || k == TaskKind.EXPLORE_CAVE;
         if (!eligibleTask) {
             opportunisticAnimalId = -1;
+            opportunisticMinePos = null;
             return false;
         }
         if (player.getHealth() < 13.0f || player.isTouchingWater() || player.isInLava()
                 || !perception.visibleHostiles().isEmpty()
-                || isUndergroundOrRoofed(player, world)
-                || GuiHands.countEdibleFood(player, true) >= 6) {
+                || client.currentScreen != null) {
             opportunisticAnimalId = -1;
+            opportunisticMinePos = null;
             return false;
         }
 
-        // 1. Instant harvest if standing right beside ripe sweet berries (<= 4.5m)
-        BlockPos nearBerry = perception.nearestObserved(perception.observedBerries(), player.getBlockPos(), 4.5, blacklistedTargets);
-        if (nearBerry != null && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(nearBerry)) <= Motor.REACH_SQ
-                && motor.findAimPoint(nearBerry) != null) {
-            motor.interactBlock(nearBerry);
-            statusText = "grabbing nearby sweet berries";
+        // If a loot container screen was just opened opportunistically, shift-loot it cleanly!
+        if (client.currentScreen instanceof GenericContainerScreen) {
+            gui.startLootOpenContainer();
+            gui.tick();
+            statusText = "looting nearby container";
             return true;
         }
 
-        // 2. Continue or start a crisp, bounded grab on an arm's-reach passive food animal (<= 7.5m)
-        List<AnimalEntity> animals = perception.visibleFoodAnimals();
-        AnimalEntity quarry = null;
-        if (opportunisticAnimalId >= 0) {
-            for (AnimalEntity a : animals) {
-                if (a.getId() == opportunisticAnimalId && a.isAlive() && player.distanceTo(a) <= 10.0) {
-                    quarry = a;
-                    break;
-                }
-            }
-            if (quarry == null || ++opportunisticAnimalTicks > 90) {
-                if (quarry != null) {
-                    ignoredOpportunisticAnimals.add(opportunisticAnimalId);
-                }
-                opportunisticAnimalId = -1;
-                opportunisticAnimalTicks = 0;
-                opportunisticFoodCooldownUntilTick = currentTick + 50;
-                return false;
-            }
-        } else if (currentTick >= opportunisticFoodCooldownUntilTick) {
-            for (AnimalEntity a : animals) {
-                if (!a.isAlive() || ignoredOpportunisticAnimals.contains(a.getId())) continue;
-                if (player.distanceTo(a) <= 7.5 && Math.abs(a.getY() - player.getY()) <= 2.2) {
-                    quarry = a;
-                    opportunisticAnimalId = a.getId();
-                    opportunisticAnimalTicks = 0;
-                    route.clear();
-                    if (tracer != null) {
-                        tracer.event("opportunistic_food", "animal", a.getType().getName().getString(),
-                            "dist", Math.round(player.distanceTo(a) * 10.0) / 10.0);
-                    }
-                    break;
-                }
-            }
-        }
-        if (quarry == null) return false;
+        BlockPos feet = player.getBlockPos();
 
-        motor.selectBestWeapon();
-        double hRad = Math.atan2(quarry.getZ() - player.getZ(), quarry.getX() - player.getX());
-        boolean needHop = shouldStepUpAlongHeading(player, world, hRad) || player.horizontalCollision || player.isTouchingWater();
-        if (player.distanceTo(quarry) <= 3.3) {
-            motor.attackEntity(quarry, 0.90f, false);
-            motor.moveToward(quarry.getPos(), false, needHop, false, false);
-        } else {
-            motor.aimAtEntity(quarry, false);
-            motor.moveToward(quarry.getPos(), !player.isTouchingWater(), needHop, false, false);
+        // 1. Unopened chest/barrel directly within reach (<= 4.5m): open & loot free gear/resources!
+        BlockPos nearChest = perception.nearestObserved(perception.observedContainers(), feet, 4.5, lootedContainers);
+        if (nearChest != null && !blacklistedTargets.contains(nearChest)
+                && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(nearChest)) <= Motor.REACH_SQ
+                && motor.findAimPoint(nearChest) != null) {
+            motor.lookAtPoint(Vec3d.ofCenter(nearChest), Motor.LookMode.FINE);
+            if (motor.interactBlock(nearChest)) {
+                lootedContainers.add(nearChest.toImmutable());
+                if (tracer != null) tracer.event("opportunistic_resource", "kind", "container", "pos", nearChest.toShortString());
+            }
+            statusText = "opening nearby loot container";
+            return true;
         }
-        statusText = "grabbing nearby " + quarry.getType().getName().getString() + " for food";
-        return true;
+
+        // 2. Continue or grab an arm's-reach exposed valuable ore (diamond/gold/iron/coal) on surface cliffs or caves!
+        int pickTier = bestPickaxeTier(player);
+        if (opportunisticMinePos != null) {
+            BlockState ost = world.getBlockState(opportunisticMinePos);
+            boolean stillValid = isOpportunisticOreBlock(ost, pickTier, player)
+                && !blacklistedTargets.contains(opportunisticMinePos)
+                && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(opportunisticMinePos)) <= Motor.REACH_SQ
+                && motor.findAimPoint(opportunisticMinePos) != null;
+            if (!stillValid || ++opportunisticMineTicks > 95) {
+                if (opportunisticMineTicks > 95) blacklistedTargets.add(opportunisticMinePos);
+                opportunisticMinePos = null;
+                opportunisticMineTicks = 0;
+            } else {
+                boolean broken = motor.mineBlock(opportunisticMinePos, true, true);
+                statusText = "mining nearby exposed ore";
+                if (broken) {
+                    rockBrokenCount++;
+                    perception.markOreRetired(opportunisticMinePos);
+                    blacklistedTargets.add(opportunisticMinePos);
+                    opportunisticMinePos = null;
+                    opportunisticMineTicks = 0;
+                }
+                return true;
+            }
+        } else if (pickTier >= 1 && k != TaskKind.GATHER_WOOD) {
+            BlockPos ore = findArmReachOpportunisticOre(player, world, pickTier);
+            if (ore != null) {
+                opportunisticMinePos = ore.toImmutable();
+                opportunisticMineTicks = 0;
+                if (tracer != null) {
+                    tracer.event("opportunistic_resource", "kind", "ore",
+                        "block", Registries.BLOCK.getId(world.getBlockState(ore).getBlock()).getPath(),
+                        "pos", ore.toShortString());
+                }
+                motor.mineBlock(opportunisticMinePos, true, true);
+                statusText = "mining nearby exposed ore";
+                return true;
+            }
+        }
+
+        // 3. Still water directly within reach while carrying an empty bucket (and 0 water buckets): fill it on the spot!
+        if (GuiHands.countItem(player, Items.BUCKET) > 0 && GuiHands.countItem(player, Items.WATER_BUCKET) == 0
+                && motor.findHotbarItem(Items.BUCKET) >= 0) {
+            BlockPos water = findArmReachStillWater(player, world);
+            if (water != null) {
+                int slot = motor.findHotbarItem(Items.BUCKET);
+                player.getInventory().selectedSlot = slot;
+                motor.lookAtPoint(Vec3d.ofCenter(water), Motor.LookMode.FINE);
+                if (motor.currentAimErrorDeg() <= 8.0) {
+                    motor.requestUseOnce();
+                    if (tracer != null) tracer.event("opportunistic_resource", "kind", "water_bucket", "pos", water.toShortString());
+                }
+                statusText = "scooping nearby water into bucket";
+                return true;
+            }
+        }
+
+        // 4. Surface-only opportunistic food (berries or arm's-reach food animals when low on food)
+        if (!isUndergroundOrRoofed(player, world) && GuiHands.countEdibleFood(player, true) < 6) {
+            BlockPos nearBerry = perception.nearestObserved(perception.observedBerries(), feet, 4.5, blacklistedTargets);
+            if (nearBerry != null && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(nearBerry)) <= Motor.REACH_SQ
+                    && motor.findAimPoint(nearBerry) != null) {
+                motor.interactBlock(nearBerry);
+                if (tracer != null) tracer.event("opportunistic_resource", "kind", "sweet_berries", "pos", nearBerry.toShortString());
+                statusText = "grabbing nearby sweet berries";
+                return true;
+            }
+
+            List<AnimalEntity> animals = perception.visibleFoodAnimals();
+            AnimalEntity quarry = null;
+            if (opportunisticAnimalId >= 0) {
+                for (AnimalEntity a : animals) {
+                    if (a.getId() == opportunisticAnimalId && a.isAlive() && player.distanceTo(a) <= 10.0) {
+                        quarry = a;
+                        break;
+                    }
+                }
+                if (quarry == null || ++opportunisticAnimalTicks > 90) {
+                    if (quarry != null) {
+                        ignoredOpportunisticAnimals.add(opportunisticAnimalId);
+                    }
+                    opportunisticAnimalId = -1;
+                    opportunisticAnimalTicks = 0;
+                    opportunisticFoodCooldownUntilTick = currentTick + 50;
+                    return false;
+                }
+            } else if (currentTick >= opportunisticFoodCooldownUntilTick) {
+                for (AnimalEntity a : animals) {
+                    if (!a.isAlive() || ignoredOpportunisticAnimals.contains(a.getId())) continue;
+                    if (player.distanceTo(a) <= 7.5 && Math.abs(a.getY() - player.getY()) <= 2.2) {
+                        quarry = a;
+                        opportunisticAnimalId = a.getId();
+                        opportunisticAnimalTicks = 0;
+                        route.clear();
+                        if (tracer != null) {
+                            tracer.event("opportunistic_resource", "kind", "food_animal",
+                                "animal", a.getType().getName().getString(),
+                                "dist", Math.round(player.distanceTo(a) * 10.0) / 10.0);
+                        }
+                        break;
+                    }
+                }
+            }
+            if (quarry != null) {
+                motor.selectBestWeapon();
+                double hRad = Math.atan2(quarry.getZ() - player.getZ(), quarry.getX() - player.getX());
+                boolean needHop = shouldStepUpAlongHeading(player, world, hRad) || player.horizontalCollision || player.isTouchingWater();
+                if (player.distanceTo(quarry) <= 3.3) {
+                    motor.attackEntity(quarry, 0.90f, false);
+                    motor.moveToward(quarry.getPos(), false, needHop, false, false);
+                } else {
+                    motor.aimAtEntity(quarry, false);
+                    motor.moveToward(quarry.getPos(), !player.isTouchingWater(), needHop, false, false);
+                }
+                statusText = "grabbing nearby " + quarry.getType().getName().getString() + " for food";
+                return true;
+            }
+        } else {
+            opportunisticAnimalId = -1;
+        }
+        return false;
+    }
+
+    private static boolean isOpportunisticOreBlock(BlockState st, int pickTier, ClientPlayerEntity player) {
+        Block b = st.getBlock();
+        if (b == Blocks.DIAMOND_ORE || b == Blocks.DEEPSLATE_DIAMOND_ORE) return pickTier >= 3;
+        if (b == Blocks.GOLD_ORE || b == Blocks.DEEPSLATE_GOLD_ORE) return pickTier >= 3;
+        if (b == Blocks.IRON_ORE || b == Blocks.DEEPSLATE_IRON_ORE) {
+            return pickTier >= 2 && (GuiHands.countItem(player, Items.RAW_IRON) + GuiHands.countItem(player, Items.IRON_INGOT)) < 16;
+        }
+        if (b == Blocks.COAL_ORE || b == Blocks.DEEPSLATE_COAL_ORE) {
+            return pickTier >= 1 && GuiHands.countItem(player, Items.COAL) < 12;
+        }
+        return false;
+    }
+
+    private BlockPos findArmReachOpportunisticOre(ClientPlayerEntity player, ClientWorld world, int pickTier) {
+        BlockPos feet = player.getBlockPos();
+        BlockPos.Mutable m = new BlockPos.Mutable();
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dy = 0; dy <= 3; dy++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    m.set(feet.getX() + dx, feet.getY() + dy, feet.getZ() + dz);
+                    if (blacklistedTargets.contains(m)) continue;
+                    BlockState st = world.getBlockState(m);
+                    if (!isOpportunisticOreBlock(st, pickTier, player)) continue;
+                    if (perception.isNearKnownLava(m.getX(), m.getY(), m.getZ())
+                            || perception.isNearKnownFluidAboveOrSide(m.getX(), m.getY(), m.getZ())) continue;
+                    if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(m)) <= Motor.REACH_SQ
+                            && motor.findAimPoint(m) != null) {
+                        return m.toImmutable();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private BlockPos findArmReachStillWater(ClientPlayerEntity player, ClientWorld world) {
+        BlockPos feet = player.getBlockPos();
+        for (BlockPos w : perception.observedWater()) {
+            if (w.getSquaredDistance(feet) > 4.2 * 4.2) continue;
+            var fs = world.getBlockState(w).getFluidState();
+            if (fs.isIn(net.minecraft.registry.tag.FluidTags.WATER) && fs.isStill()
+                    && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(w)) <= Motor.REACH_SQ) {
+                return w;
+            }
+        }
+        return null;
     }
 
     static boolean isSurfaceSeekingTask(TaskKind kind) {
@@ -2484,9 +2631,7 @@ final class TaskRunner {
             case EXPLORING_CAVE -> {
                 // Brief natural pause-glance at cave bends to map dark branches & ores on walls
                 if (caves.tickGlance()) {
-                    float phase = (14 - caves.glanceTicks()) / 14.0f;
-                    float sweep = (float) Math.sin(phase * Math.PI * 2.0) * 46.0f;
-                    motor.lookAtAngles(caves.glanceBaseYaw() + sweep, 14.0f, Motor.LookMode.SCAN);
+                    motor.lookAroundHumanized(caves.glanceBaseYaw(), 12.0f, 48.0f, 9.0f, currentTick, Motor.LookMode.SCAN);
                     statusText = "scanning cave passages (y=" + feet.getY() + ")";
                     return;
                 }
@@ -2665,10 +2810,9 @@ final class TaskRunner {
                     return;
                 }
                 exploreForResources(player, world, currentTick, "scouting surface for caves & ravines");
-                // Tilt gaze slightly downward over hillsides/cliffs so cave mouths and ravines pop right into sight!
+                // Discrete curved downward glances over hillsides/cliffs so cave mouths and ravines pop right into sight!
                 float moveYaw = (float) (Math.toDegrees(Math.atan2(Math.sin(exploreHeadingRad), Math.cos(exploreHeadingRad))) - 90.0);
-                float scanOffset = (float) (Math.sin(currentTick * 0.065) * 38.0);
-                motor.lookAtAngles(moveYaw + scanOffset, 12.0f, Motor.LookMode.NORMAL);
+                motor.lookAroundHumanized(moveYaw, 12.0f, 42.0f, 7.0f, currentTick, Motor.LookMode.NORMAL);
             }
 
             case DEEP_BRANCH_MINE -> {
@@ -4301,11 +4445,10 @@ final class TaskRunner {
         boolean stepUpAhead = headroomClear && shouldStepUpAlongHeading(player, world, headingRad);
         boolean jump = stepUpAhead || (player.horizontalCollision && headroomClear) || player.isTouchingWater();
 
-        // Smoothly sweep gaze wide left/right (+/- 54 deg) while marching along the committed dry-land heading
-        // so render-distance vantage sight spots valleys, ravines, and surface lava pools on both flanks!
+        // Humanized discrete curved glances left/right while marching along the committed dry-land heading
+        // (holds each gaze fixation still instead of robotic continuous sine-wave camera panning!)
         float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float scanOffset = (float) (Math.sin(currentTick * 0.045) * 54.0);
-        motor.lookAtAngles(moveYaw + scanOffset, 4.0f, Motor.LookMode.NORMAL);
+        motor.lookAroundHumanized(moveYaw, 4.0f, 52.0f, 8.0f, currentTick, Motor.LookMode.NORMAL);
         motor.moveToward(target, !player.isTouchingWater(), jump, false, false);
     }
 

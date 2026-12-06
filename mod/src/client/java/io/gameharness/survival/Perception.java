@@ -144,11 +144,13 @@ final class Perception {
     private final Set<BlockPos> observedStone = new HashSet<>();
     private final Set<BlockPos> observedCoal = new HashSet<>();
     private final Set<BlockPos> observedIron = new HashSet<>();
+    private final Set<BlockPos> observedGold = new HashSet<>();
     private final Set<BlockPos> observedDiamond = new HashSet<>();
     private final Set<BlockPos> observedWater = new HashSet<>();
     private final Set<BlockPos> observedLava = new HashSet<>();
     private final Set<BlockPos> observedGravel = new HashSet<>();
     private final Set<BlockPos> observedBerries = new HashSet<>();
+    private final Set<BlockPos> observedContainers = new HashSet<>();
     private final Set<BlockPos> observedTables = new HashSet<>();
     private final Set<BlockPos> observedFurnaces = new HashSet<>();
     private final Set<BlockPos> observedTorches = new HashSet<>();
@@ -818,10 +820,12 @@ final class Perception {
         updateIndex(observedStone, imm, b == Blocks.STONE || b == Blocks.COBBLESTONE || b == Blocks.DEEPSLATE);
         updateIndex(observedCoal, imm, b == Blocks.COAL_ORE || b == Blocks.DEEPSLATE_COAL_ORE);
         updateIndex(observedIron, imm, b == Blocks.IRON_ORE || b == Blocks.DEEPSLATE_IRON_ORE);
+        updateIndex(observedGold, imm, b == Blocks.GOLD_ORE || b == Blocks.DEEPSLATE_GOLD_ORE || b == Blocks.NETHER_GOLD_ORE);
         updateIndex(observedDiamond, imm, b == Blocks.DIAMOND_ORE || b == Blocks.DEEPSLATE_DIAMOND_ORE);
         updateIndex(observedWater, imm, state.getFluidState().isIn(FluidTags.WATER));
         updateIndex(observedLava, imm, state.getFluidState().isIn(FluidTags.LAVA));
         updateIndex(observedGravel, imm, b == Blocks.GRAVEL);
+        updateIndex(observedContainers, imm, b == Blocks.CHEST || b == Blocks.TRAPPED_CHEST || b == Blocks.BARREL);
         updateIndex(observedTables, imm, b == Blocks.CRAFTING_TABLE);
         updateIndex(observedFurnaces, imm, b == Blocks.FURNACE);
         boolean ripeBerry = b == Blocks.SWEET_BERRY_BUSH && state.contains(SweetBerryBushBlock.AGE)
@@ -1173,7 +1177,9 @@ final class Perception {
     Set<BlockPos> observedStone() { return observedStone; }
     Set<BlockPos> observedCoal() { return observedCoal; }
     Set<BlockPos> observedIron() { return observedIron; }
+    Set<BlockPos> observedGold() { return observedGold; }
     Set<BlockPos> observedDiamond() { return observedDiamond; }
+    Set<BlockPos> observedContainers() { return observedContainers; }
     Set<BlockPos> observedWater() { return observedWater; }
     Set<BlockPos> observedLava() { return observedLava; }
     Set<BlockPos> observedGravel() { return observedGravel; }

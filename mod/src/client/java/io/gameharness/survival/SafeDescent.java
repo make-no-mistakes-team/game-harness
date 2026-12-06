@@ -673,9 +673,8 @@ final class SafeDescent {
 
             motor.requestSneak();
             peekBrinkTicks++;
-            float sweepPitch = peekBrinkTicks < 10 ? 54f : (peekBrinkTicks < 22 ? 68f : 80f);
-            float sweepYaw = lookYaw + (float) Math.sin(peekBrinkTicks * 0.35) * 18f;
-            motor.lookAtAngles(sweepYaw, sweepPitch, Motor.LookMode.SCAN);
+            float sweepPitch = peekBrinkTicks < 10 ? 54f : (peekBrinkTicks < 22 ? 68f : 79f);
+            motor.lookAroundHumanized(lookYaw, sweepPitch, 22f, 6f, peekBrinkTicks, Motor.LookMode.SCAN);
 
             boolean seenEnough = (activeOverlook.floorObserved() && peekBrinkTicks >= 12)
                 || (activeOverlook.landingLava() && peekBrinkTicks >= 6)
@@ -686,9 +685,8 @@ final class SafeDescent {
                 return RunStatus.RUNNING;
             }
         } else {
-            // Look around downward to locate nearby drop edge
-            float scanYaw = player.getYaw() + (peekTicks * 14f);
-            motor.lookAtAngles(scanYaw, 45f, Motor.LookMode.SCAN);
+            // Discrete curved glances downward to locate nearby drop edge (never a robotic turntable spin!)
+            motor.lookAroundHumanized(player.getYaw(), 46f, 65f, 10f, peekTicks, Motor.LookMode.SCAN);
             if (peekTicks < 32) {
                 statusText = "scanning for cavern overlook";
                 return RunStatus.RUNNING;

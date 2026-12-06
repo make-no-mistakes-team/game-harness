@@ -66,6 +66,14 @@ final class Motor {
     private double gestureArcSign = 1.0;
     private double gestureArcMag = 0.0;
     private double gestureInitialDist = 0.0;
+    // Humanized discrete saccade-and-fixation glance state (eliminates all robotic sine-wave camera pans!)
+    private float glanceYawOffset;
+    private float glancePitchOffset;
+    private int glanceHoldUntilTick = -1;
+    private boolean glanceOnSide;
+    private int glanceLastSide = 1;
+    private float glanceAnchorBaseYaw = Float.NaN;
+    private int glanceLastTick = -100;
     private long gestureSeq;
     private long lastFrameNs;
 
@@ -268,9 +276,10 @@ final class Motor {
         }
 
         // Subtle organic perpendicular arc mid-turn (fades smoothly to 0 near target)
+        // Guarantees mouse turns curve organically instead of drawing razor-straight mathematical lines!
         double dirY = dist > 1e-6 ? dy / dist : 0;
         double dirP = dist > 1e-6 ? dp / dist : 0;
-        if (gestureInitialDist > 18.0 && dist > 6.0 && lookMode != LookMode.FINE) {
+        if (gestureInitialDist > 10.0 && dist > 3.0 && lookMode != LookMode.FINE) {
             double progress = MathHelper.clamp(1.0 - dist / gestureInitialDist, 0.0, 1.0);
             double bell = Math.sin(progress * Math.PI);
             double perp = gestureArcSign * gestureArcMag * bell;
@@ -335,7 +344,50 @@ final class Motor {
         double requested = 0.78 + 0.36 * u1;
         gestureEffort = 0.4 * gestureEffort + 0.6 * requested;
         gestureArcSign = (h2 & 1L) == 0 ? 1.0 : -1.0;
-        gestureArcMag = (mode == LookMode.COMBAT ? 0.085 : 0.11) * (0.3 + 0.7 * u2);
+        gestureArcMag = (mode == LookMode.COMBAT ? 0.10 : 0.17) * (0.45 + 0.55 * u2);
+    }
+
+    /**
+     * Humanized discrete saccade-and-fixation looking around:
+     * Holds each gaze fixation STILL for a varied human dwell (never drags along a robotic sine wave!),
+     * then flicks with curved wrist-arc motion to a new discrete yaw+pitch point (natural vertical variation,
+     * never a flat straight horizontal line!).
+     */
+    void lookAroundHumanized(float baseYaw, float basePitch, float maxYawOffset, float pitchSpread,
+                             int currentTick, LookMode mode) {
+        boolean reset = glanceHoldUntilTick < 0
+            || currentTick - glanceLastTick > 8
+            || Float.isNaN(glanceAnchorBaseYaw)
+            || Math.abs(MathHelper.wrapDegrees(baseYaw - glanceAnchorBaseYaw)) > 38.0f;
+        glanceLastTick = currentTick;
+        if (reset || currentTick >= glanceHoldUntilTick) {
+            long h1 = mix(seed ^ (currentTick * 0x9e3779b97f4a7c15L) ^ (gestureSeq * 0xbf58476d1ce4e5b9L));
+            long h2 = mix(h1 ^ 0x94d049bb133111ebL);
+            long h3 = mix(h2 ^ 0x517cc1b727220a95L);
+            double uYaw = ((h1 >>> 11) & ((1L << 53) - 1)) * 0x1.0p-53;
+            double uPitch = ((h2 >>> 11) & ((1L << 53) - 1)) * 0x1.0p-53;
+            double uHold = ((h3 >>> 11) & ((1L << 53) - 1)) * 0x1.0p-53;
+
+            glanceAnchorBaseYaw = baseYaw;
+            if (reset || glanceOnSide) {
+                // Return to a natural forward fixation (small organic offset + varied pitch, hold 1.1-2.5s)
+                glanceOnSide = false;
+                glanceYawOffset = (float) ((uYaw - 0.5) * Math.min(18.0, maxYawOffset * 0.35));
+                glancePitchOffset = (float) ((uPitch - 0.5) * pitchSpread * 1.1);
+                glanceHoldUntilTick = currentTick + 22 + (int) Math.round(uHold * 28.0);
+            } else {
+                // Flick to a discrete left or right side glance with organic vertical pitch variation, hold 0.55-1.15s
+                glanceOnSide = true;
+                if (((h3 >>> 2) & 3L) != 0L) {
+                    glanceLastSide = -glanceLastSide;
+                }
+                double frac = 0.48 + 0.52 * uYaw;
+                glanceYawOffset = (float) (glanceLastSide * maxYawOffset * frac);
+                glancePitchOffset = (float) ((uPitch - 0.45) * 2.0 * pitchSpread);
+                glanceHoldUntilTick = currentTick + 11 + (int) Math.round(uHold * 12.0);
+            }
+            lookAtAngles(baseYaw + glanceYawOffset, basePitch + glancePitchOffset, mode);
+        }
     }
 
     private static long mix(long v) {

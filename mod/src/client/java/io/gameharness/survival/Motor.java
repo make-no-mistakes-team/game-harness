@@ -1012,6 +1012,15 @@ final class Motor {
         return best;
     }
 
+    static double bestBackpackWeaponScore(ClientPlayerEntity player) {
+        if (player == null) return 1.0;
+        double best = 1.0;
+        for (int i = 9; i < 36; i++) {
+            best = Math.max(best, weaponScore(player.getInventory().getStack(i)));
+        }
+        return best;
+    }
+
     static String bestHotbarWeaponName(ClientPlayerEntity player) {
         if (player == null) return "hand";
         int bestSlot = -1;

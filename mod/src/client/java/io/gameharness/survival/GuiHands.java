@@ -122,6 +122,7 @@ final class GuiHands {
     private boolean pendingHotbarSwap;
     private Predicate<ItemStack> pendingHotbarPredicate;
     private boolean pendingEquipOffhand;
+    private boolean activeEquipOffhandJob;
     private Predicate<ItemStack> pendingOffhandPredicate;
     private boolean pendingFurnaceLoad;
     private Item pendingSmeltInput;
@@ -137,6 +138,7 @@ final class GuiHands {
     State state() { return state; }
     String failReason() { return failReason; }
     boolean isBusy() { return state == State.WORKING; }
+    boolean isEquippingOffhand() { return state == State.WORKING && activeEquipOffhandJob; }
 
     private void clearState() {
         actions.clear();
@@ -146,6 +148,7 @@ final class GuiHands {
         pendingDynamicRecipe = null;
         pendingHotbarSwap = false;
         pendingEquipOffhand = false;
+        activeEquipOffhandJob = false;
         pendingFurnaceLoad = false;
         pendingFurnaceCollect = false;
         pendingLootContainer = false;
@@ -232,6 +235,7 @@ final class GuiHands {
     boolean startEquipOffhand(Predicate<ItemStack> pred) {
         clearState();
         pendingEquipOffhand = true;
+        activeEquipOffhandJob = true;
         pendingOffhandPredicate = pred;
         needOpenInventory = !(client.currentScreen instanceof InventoryScreen);
         closeWhenDone = true;

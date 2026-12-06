@@ -229,4 +229,45 @@ final class PortalCasterTest {
         assertEquals(-55, site.foot0().getY());
         assertEquals(Direction.SOUTH, site.inward());
     }
+
+    @Test
+    void naturalCurvedLavaRimAndScanReportDiagnosticsWork() {
+        Set<BlockPos> pool = new HashSet<>();
+        // Curved deep lava lake at y=-54 where lava wraps around the outer side of waterFoot0 (-1, -54, -1)
+        // AND bank1 cells sit over deep lava (-55) — previously rejected!
+        for (int x = -1; x <= 4; x++) {
+            for (int z = 0; z <= 3; z++) {
+                pool.add(new BlockPos(x, -54, z));
+            }
+        }
+        pool.add(new BlockPos(-1, -54, -1)); // curved lava touching left of waterFoot0!
+
+        PortalCaster.CellProbe probe = new PortalCaster.CellProbe() {
+            @Override public boolean isStillLava(BlockPos pos) { return pool.contains(pos); }
+            @Override public boolean isSolid(BlockPos pos) {
+                if (pool.contains(pos)) return false;
+                if (pos.getY() == -55 && pos.getZ() >= -1 && pos.getZ() <= 3) return false; // deep lava under bank1!
+                return pos.getY() <= -54;
+            }
+            @Override public boolean isPassableAir(BlockPos pos) {
+                return !pool.contains(pos) && !isSolid(pos) && pos.getY() > -54;
+            }
+            @Override public boolean isClearableDryBlock(BlockPos pos) {
+                return false;
+            }
+            @Override public boolean isSubsurfaceFloorOrLava(BlockPos pos) {
+                return isSolid(pos) || pos.getY() == -55;
+            }
+        };
+
+        PortalCaster.SiteSearchResult res = PortalCaster.findBestShoreSiteDetailed(probe, pool, new BlockPos(1, -53, -2));
+        assertNotNull(res.site(), "Curved deep-lava natural shoreline should now be accepted via CLEAR_BANK curb/floor fills");
+        assertTrue(res.report().siteFound());
+
+        // Fewer than 10 still lava sources reports exact structured count
+        Set<BlockPos> tiny = Set.of(new BlockPos(0, -54, 0), new BlockPos(1, -54, 0));
+        PortalCaster.SiteSearchResult tinyRes = PortalCaster.findBestShoreSiteDetailed(probe, tiny, new BlockPos(0, -53, -2));
+        assertNull(tinyRes.site());
+        assertTrue(tinyRes.report().summary().contains("only 0 still lava") || tinyRes.report().summary().contains("need >=10"));
+    }
 }

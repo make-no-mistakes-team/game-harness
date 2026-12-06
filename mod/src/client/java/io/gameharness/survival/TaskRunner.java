@@ -106,6 +106,7 @@ final class TaskRunner {
     private BlockPos lastOccludedTarget;
     private String statusText = "starting";
     private boolean safeExcavationMode = true;
+    private boolean modelControlled = false;
     private int localSeq;
 
     // Task-specific transient state
@@ -281,8 +282,17 @@ final class TaskRunner {
         this.progressMonitor = progressMonitor;
     }
 
+    void setModelControlled(boolean modelControlled) {
+        this.modelControlled = modelControlled;
+    }
+
+    boolean isModelControlled() {
+        return modelControlled;
+    }
+
     /** Accept a new macro plan from the asynchronous LLM strategist without stalling! */
     void applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode, SafeDescent.Method descentMethod, int currentTick) {
+        this.modelControlled = true;
         if (progressMonitor != null) progressMonitor.acknowledgePlanApplied(currentTick);
         if (safeMode != null) this.safeExcavationMode = safeMode;
         if (descent != null && descentMethod != null) {
@@ -1933,25 +1943,6 @@ final class TaskRunner {
                 }
             }
         }
-        // If we break into an unvisited cave while digging down (horizontal or sloping!), explore it first!
-        // If it dead-ends without reaching targetY, CaveExplorer transitions right back to manual digging from the new spot!
-        if (caves != null) {
-            if (caves.mode() == CaveExplorer.Mode.EXPLORING_CAVE) {
-                tickCaveSearch(player, world, Perception.OreKind.DIAMOND, targetY, currentTick);
-                return;
-            }
-            BlockPos feet = player.getBlockPos();
-            if (caves.canBreakIntoCave(currentTick) && caves.countNearbyUnvisitedFrontiers(perception, feet, 20.0) >= 6) {
-                BlockPos caveSpot = caves.selectBestCaveFrontier(perception, feet, player.getYaw(), targetY);
-                if (caveSpot != null && caveSpot.getY() <= feet.getY() + 3) {
-                    caves.beginExploringCave(feet, currentTick, true);
-                    caves.setActiveFrontier(caveSpot);
-                    route.clear();
-                    statusText = "broke into cave while digging; exploring";
-                    return;
-                }
-            }
-        }
         if (isWetSurfaceSpot(player, world)) {
             clearRouteForExplore();
             exploreForResources(player, world, currentTick, "moving to dry land before descending");
@@ -2040,6 +2031,12 @@ final class TaskRunner {
                 }
             }
             int targetY = active.count() != 0 ? active.count() : -54;
+            // If we are still well above the target deep lava elevation (e.g. y=-54), descend cleanly instead of
+            // wandering shallow caves and detouring for unrelated shallow ores!
+            if (player.getBlockY() > targetY + 12) {
+                tickDescentAndBranchMine(player, world, "lava", targetY, currentTick);
+                return;
+            }
             if (caves == null) {
                 tickDescentAndBranchMine(player, world, "lava", targetY, currentTick);
                 return;
@@ -2797,24 +2794,31 @@ final class TaskRunner {
             finishActive("completed", "cast, ignited, and entered nether portal", currentTick);
         } else if (st == PortalCaster.RunStatus.FAILED) {
             portalRetryAfterTick = currentTick + PORTAL_RETRY_COOLDOWN_TICKS;
-            finishActive("failed", "portal casting failed at " + portal.stage().name().toLowerCase(), currentTick);
+            String scanDetail = portal.lastScanReport() != null ? " — " + portal.lastScanReport().summary() : "";
+            finishActive("failed", "portal casting failed at " + portal.stage().name().toLowerCase() + scanDetail, currentTick);
         }
     }
 
     private void tickExplore(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        boolean surfaceScout = "surface".equalsIgnoreCase(active.target());
+        int maxExploreTicks = active.count() > 0 ? Math.max(200, Math.min(1800, active.count() * 20)) : 300;
         if (isUndergroundOrRoofed(player, world)) {
-            if (activeTicks > 650) {
+            if (activeTicks > Math.max(650, maxExploreTicks)) {
                 finishActive("completed", "finished climbing toward surface", currentTick);
                 return;
             }
             climbToSurface(player, world, currentTick, "climbing out to surface to explore");
             return;
         }
-        if (activeTicks > 300) {
-            finishActive("completed", "explored terrain", currentTick);
+        if (surfaceScout && portal != null && portal.hasObservedLavaPoolSite(player, world)) {
+            finishActive("completed", "spotted castable surface lava pool while scouting", currentTick);
             return;
         }
-        exploreForResources(player, world, currentTick, "exploring surroundings");
+        if (activeTicks > maxExploreTicks) {
+            finishActive("completed", surfaceScout ? "scouted surface terrain" : "explored terrain", currentTick);
+            return;
+        }
+        exploreForResources(player, world, currentTick, surfaceScout ? "scouting surface terrain" : "exploring surroundings");
     }
 
     private void tickNavigate(ClientPlayerEntity player, ClientWorld world, int currentTick) {
@@ -3215,6 +3219,16 @@ final class TaskRunner {
      * guaranteeing ZERO idle pauses during model latency or model-free play!
      */
     private Task planNextLocalTask(ClientPlayerEntity player) {
+        // In model-driven runs, Java NEVER injects hardcoded goal recipes or material counts.
+        // While awaiting the next async model plan, only perform pure, goal-agnostic continuity
+        // (pick up nearby drops or gently survey surroundings so the player never freezes).
+        if (modelControlled) {
+            if (client.world != null && findNearbyValuableDrop(player, 8.0) != null) {
+                return localTask(TaskKind.COLLECT_DROPS, "drops", 1, null);
+            }
+            String mode = (client.world != null && !isUndergroundOrRoofed(player, client.world)) ? "surface" : "explore";
+            return localTask(TaskKind.EXPLORE, mode, 12, null);
+        }
         int logs = GuiHands.countLogs(player);
         int planks = GuiHands.countPlanks(player);
         int sticks = GuiHands.countItem(player, Items.STICK);

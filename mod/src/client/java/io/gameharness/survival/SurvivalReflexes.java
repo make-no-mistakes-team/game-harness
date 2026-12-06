@@ -140,6 +140,9 @@ final class SurvivalReflexes {
         tunnelOrigin = null;
         tunnelTicks = 0;
         tunnelTargetSteps = 5;
+        emergencyWaterPos = null;
+        emergencyWaterTicks = 0;
+        emergencyWaterAimStableTicks = 0;
     }
 
     String activeStatus() { return activeStatus; }
@@ -205,6 +208,20 @@ final class SurvivalReflexes {
             handleLavaEscape(player, world);
             activeStatus = "escaping lava";
             return true;
+        }
+
+        // 0b. Immediately reclaim water poured by handleLavaEscape once out of fire/lava and safe!
+        if (emergencyWaterTicks > 0) {
+            emergencyWaterTicks--;
+            if (GuiHands.countItem(player, Items.WATER_BUCKET) > 0 || GuiHands.countItem(player, Items.BUCKET) <= 0) {
+                emergencyWaterPos = null;
+                emergencyWaterTicks = 0;
+            } else if (!player.isInLava() && !player.isOnFire() && !hasCloseHostileThreat(player, 6.0)) {
+                if (tickReclaimEmergencyWater(player, world)) {
+                    activeStatus = "reclaiming emergency water";
+                    return true;
+                }
+            }
         }
 
         // 1. Reactive water-bucket MLG fall clutch & reclaim (delegated to SafeDescent; skips active intentional descent / boat rides!)
@@ -2029,18 +2046,146 @@ final class SurvivalReflexes {
         }
     }
 
+    private BlockPos emergencyWaterPos;
+    private int emergencyWaterTicks;
+    private int emergencyWaterAimStableTicks;
+
+    private boolean hasCloseHostileThreat(ClientPlayerEntity player, double maxDist) {
+        if (perception == null || player == null) return false;
+        double maxSq = maxDist * maxDist;
+        for (var m : perception.visibleHostiles()) {
+            if (m != null && m.isAlive() && player.squaredDistanceTo(m) <= maxSq) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Picks a solid adjacent block (rim or floor) to pour quench water onto instead of aiming straight into lava. */
+    static BlockPos findLavaEscapeWaterSupport(BlockPos feet, java.util.function.Predicate<BlockPos> isSolidSupport,
+                                               java.util.function.Predicate<BlockPos> isLava) {
+        if (!isLava.test(feet) && isSolidSupport.test(feet.down())) {
+            return feet.down();
+        }
+        for (Direction d : Direction.Type.HORIZONTAL) {
+            BlockPos side = feet.offset(d);
+            if (isSolidSupport.test(side)) return side;
+        }
+        for (Direction d : Direction.Type.HORIZONTAL) {
+            BlockPos rimFloor = feet.offset(d).down();
+            if (!isLava.test(feet.offset(d)) && isSolidSupport.test(rimFloor)) return rimFloor;
+        }
+        for (Direction d : Direction.Type.HORIZONTAL) {
+            BlockPos sideUp = feet.offset(d).up();
+            if (isSolidSupport.test(sideUp)) return sideUp;
+        }
+        return isSolidSupport.test(feet.down()) ? feet.down() : null;
+    }
+
     private void handleLavaEscape(ClientPlayerEntity player, ClientWorld world) {
         int waterSlot = motor.findHotbarItem(Items.WATER_BUCKET);
+        BlockPos feet = player.getBlockPos();
         if (waterSlot >= 0) {
             player.getInventory().selectedSlot = waterSlot;
-            motor.lookAtAngles(player.getYaw(), 82f, Motor.LookMode.COMBAT);
-            if (player.getPitch() > 65f && client.interactionManager != null) {
-                client.interactionManager.interactItem(player, Hand.MAIN_HAND);
-                player.swingHand(Hand.MAIN_HAND);
+            BlockPos support = findLavaEscapeWaterSupport(
+                feet,
+                p -> Perception.isSolidSupport(world.getBlockState(p)),
+                p -> world.getBlockState(p).getFluidState().isIn(FluidTags.LAVA)
+            );
+            if (support != null) {
+                Vec3d aimPoint = support.equals(feet.down())
+                    ? new Vec3d(support.getX() + 0.5, support.getY() + 1.0, support.getZ() + 0.5)
+                    : Vec3d.ofCenter(support);
+                motor.lookAtPoint(aimPoint, Motor.LookMode.COMBAT);
+                if (motor.currentAimErrorDeg() < 18.0 && client.interactionManager != null) {
+                    var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
+                    if (res.isAccepted()) {
+                        player.swingHand(Hand.MAIN_HAND);
+                        emergencyWaterPos = feet.toImmutable();
+                        emergencyWaterTicks = 180;
+                        emergencyWaterAimStableTicks = 0;
+                    }
+                }
+            } else {
+                motor.lookAtAngles(player.getYaw(), 78f, Motor.LookMode.COMBAT);
+                if (player.getPitch() > 62f && client.interactionManager != null) {
+                    var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
+                    if (res.isAccepted()) {
+                        player.swingHand(Hand.MAIN_HAND);
+                        emergencyWaterPos = feet.toImmutable();
+                        emergencyWaterTicks = 180;
+                        emergencyWaterAimStableTicks = 0;
+                    }
+                }
             }
         }
         Vec3d bestExit = findSafeEscapeDirection(player, world, player.getPos(), true);
         motor.moveToward(bestExit, true, true, false, false);
+    }
+
+    private boolean tickReclaimEmergencyWater(ClientPlayerEntity player, ClientWorld world) {
+        int bucketSlot = motor.findHotbarItem(Items.BUCKET);
+        if (bucketSlot < 0) return false;
+        BlockPos anchor = emergencyWaterPos != null ? emergencyWaterPos : player.getBlockPos();
+        BlockPos bestSource = null;
+        double bestDistSq = 4.6 * 4.6;
+        Vec3d eye = player.getEyePos();
+        for (int dx = -4; dx <= 4; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dz = -4; dz <= 4; dz++) {
+                    BlockPos p = anchor.add(dx, dy, dz);
+                    var fs = world.getBlockState(p).getFluidState();
+                    if (!fs.isIn(FluidTags.WATER) || !fs.isStill()) continue;
+                    Vec3d target = new Vec3d(p.getX() + 0.5, p.getY() + 0.85, p.getZ() + 0.5);
+                    double sq = eye.squaredDistanceTo(target);
+                    if (sq >= bestDistSq) continue;
+                    var hit = world.raycast(new net.minecraft.world.RaycastContext(
+                        eye, target, net.minecraft.world.RaycastContext.ShapeType.OUTLINE,
+                        net.minecraft.world.RaycastContext.FluidHandling.SOURCE_ONLY, player));
+                    if (hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK
+                            && world.getBlockState(hit.getBlockPos()).getFluidState().isIn(FluidTags.WATER)
+                            && world.getBlockState(hit.getBlockPos()).getFluidState().isStill()) {
+                        bestDistSq = sq;
+                        bestSource = hit.getBlockPos().toImmutable();
+                    }
+                }
+            }
+        }
+        if (bestSource == null) {
+            if (emergencyWaterTicks < 140) {
+                emergencyWaterPos = null;
+                emergencyWaterTicks = 0;
+            }
+            return false;
+        }
+        player.getInventory().selectedSlot = bucketSlot;
+        Vec3d aim = new Vec3d(bestSource.getX() + 0.5, bestSource.getY() + 0.85, bestSource.getZ() + 0.5);
+        motor.lookAtPoint(aim, Motor.LookMode.FINE);
+        Vec3d end = eye.add(player.getRotationVec(1.0f).multiply(4.6));
+        var hit = world.raycast(new net.minecraft.world.RaycastContext(
+            eye, end, net.minecraft.world.RaycastContext.ShapeType.OUTLINE,
+            net.minecraft.world.RaycastContext.FluidHandling.SOURCE_ONLY, player));
+        boolean onWater = hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK
+            && world.getBlockState(hit.getBlockPos()).getFluidState().isIn(FluidTags.WATER)
+            && world.getBlockState(hit.getBlockPos()).getFluidState().isStill()
+            && motor.currentAimErrorDeg() < 3.0;
+        if (onWater) {
+            emergencyWaterAimStableTicks++;
+            if (emergencyWaterAimStableTicks >= 2 && client.interactionManager != null) {
+                var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
+                if (res.isAccepted()) {
+                    player.swingHand(Hand.MAIN_HAND);
+                    emergencyWaterAimStableTicks = 0;
+                    if (GuiHands.countItem(player, Items.WATER_BUCKET) > 0) {
+                        emergencyWaterPos = null;
+                        emergencyWaterTicks = 0;
+                    }
+                }
+            }
+        } else {
+            emergencyWaterAimStableTicks = 0;
+        }
+        return true;
     }
 
     private int drownEscapeTicks;

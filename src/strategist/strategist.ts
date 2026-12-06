@@ -52,6 +52,7 @@ Combat stance options (combatStance):
 Strategic principles:
 1. Progression & preparation:
    - For goal="nether_portal" (bucket + lava-pool shore-casting): wood -> crafting_table + wooden_pickaxe -> cobblestone (20+) -> stone_pickaxe (2) + stone_sword + furnace -> mine >= 5 iron_ore -> smelt raw_iron -> craft shield (1 iron + 6 planks, crucial against skeletons & creepers) + bucket (3 iron) + gather_flint + craft flint_and_steel (1 iron + 1 flint) -> fill_water -> find a lava pool (surface or deep cave via explore_cave target="lava" count=-54) -> cast_portal!
+   - Cave readiness: always carry at least 4 logs (or 16 planks) and 2 stone/iron pickaxes before descending below y=55 so a broken pickaxe underground never forces a slow barehanded climb!
    - For general/free-form goals (e.g. armor, Nether fortress/blazes, End progression): plan coherent milestones using dynamic craft/smelt/gather_block/hunt_entity/interact_block/use_item and record key landmark coordinates (base, portal, caves, chests, fortress) in memoryNotes.
    - Only set goalComplete=true for free-form custom goals once the live state clearly shows the goal is fulfilled (benchmarked goals like nether_portal are verified programmatically).
 2. Corpse-run decision (state.lastDeath): After respawning, inspect state.lastDeath (dist, despawnRemainingSec, cause, itemsBurnedLikely, worthScore, surfaceAccessible, needsPickaxeForUnderground, notableItems, recoveryRecommended). Queue recover_items ONLY when: (a) items did NOT burn (not lava/void/cactus), (b) worthScore >= 25 (don't run back for cheap wooden tools/dirt!), (c) close enough to reach before despawn, (d) reasonably accessible without dying again (do NOT attempt a deep underground cave/ravine corpse run while naked — craft a stone_pickaxe AND stone_sword first if time allows, or rebuild cleanly if despawn time is too tight).
@@ -119,7 +120,6 @@ export interface StrategistOptions {
   readonly objective: string;
   readonly authDirectory: string;
   readonly signal: AbortSignal;
-  readonly maxRequests: number;
   readonly maxRuntimeMs: number;
   readonly assertDisplay: () => void;
 }
@@ -304,7 +304,6 @@ export function composeMacroStrategist(options: StrategistOptions) {
     mode: "async-macro-task-queue" as const,
     task: options.objective || null,
     limits: {
-      maxRequests: options.maxRequests,
       maxRuntimeMs: options.maxRuntimeMs,
       requestTimeoutMs: REQUEST_TIMEOUT_MS,
     },
@@ -542,7 +541,6 @@ export function composeMacroStrategist(options: StrategistOptions) {
           ? MIN_COOLDOWN_MS
           : (criticalCombat ? 16_000 : (freshFailure ? 8_000 : 18_000));
         const shouldCall = (!midDescent || urgent)
-          && requests < options.maxRequests
           && now - lastRequestAt >= cooldownMs
           && (requests === 0 || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
               || (st.queuedTasks.length === 0 && now - lastRequestAt >= 25_000));

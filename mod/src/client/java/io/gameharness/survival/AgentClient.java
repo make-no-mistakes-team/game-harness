@@ -52,6 +52,7 @@ public final class AgentClient implements ClientModInitializer {
     private DeathMemory deathMemory;
     private ProgressMonitor progressMonitor;
     private StrategistBridge strategist;
+    private BehaviorTracer tracer;
     private AgentPauseEpisodes pauses;
     private boolean modelDeclaredGoalComplete;
 
@@ -115,6 +116,9 @@ public final class AgentClient implements ClientModInitializer {
         progressMonitor = new ProgressMonitor();
         tasks = new TaskRunner(client, motor, perception, pathfinder, route, gui, reflexes, descent, caves, portal, goal);
         tasks.attachMonitors(deathMemory, progressMonitor);
+        tracer = new BehaviorTracer(directory, startWallMs);
+        gui.attachTracer(tracer);
+        tasks.attachTracer(tracer);
         strategist = StrategistBridge.open(directory, goal);
         if (strategist != null) {
             tasks.setModelControlled(true);
@@ -230,8 +234,11 @@ public final class AgentClient implements ClientModInitializer {
         }
         motor.applyKeys();
 
-        // 6. Publish pause-timeline evidence
+        // 6. Publish pause-timeline evidence & structured behavior trace
         samplePauseTimeline(player, reflexActive);
+        if (tracer != null) {
+            tracer.sample(client, player, perception, tasks, reflexes, caves, portal, tick);
+        }
 
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!
         if (strategist != null && (tick % 15 == 0 || tick <= 2)) {
@@ -425,6 +432,7 @@ public final class AgentClient implements ClientModInitializer {
         if (motor != null) motor.releaseKeys();
         if (perception != null) perception.close();
         if (strategist != null) strategist.close();
+        if (tracer != null) tracer.close();
         if (pauses != null) pauses.close(reason);
     }
 }

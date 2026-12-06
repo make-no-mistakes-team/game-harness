@@ -99,6 +99,7 @@ final class GuiHands {
 
     private final MinecraftClient client;
     private final AgentGuiPointer pointer = new AgentGuiPointer();
+    private BehaviorTracer tracer;
     private final ArrayDeque<GuiAction> actions = new ArrayDeque<>();
 
     private State state = State.IDLE;
@@ -112,6 +113,7 @@ final class GuiHands {
     private double curGuiX, curGuiY;
     private boolean curPosInit;
     private boolean closeWhenDone;
+    private boolean screenAlreadyOpen;
     private int jobTicks;
     private final java.util.Random pacingRng = new java.util.Random();
 
@@ -136,6 +138,10 @@ final class GuiHands {
         this.client = client;
     }
 
+    void attachTracer(BehaviorTracer tracer) {
+        this.tracer = tracer;
+    }
+
     State state() { return state; }
     String failReason() { return failReason; }
     boolean isBusy() { return state == State.WORKING; }
@@ -156,10 +162,26 @@ final class GuiHands {
         pendingDropSlots = null;
         needOpenInventory = false;
         closeWhenDone = false;
+        screenAlreadyOpen = false;
         closeAfterNs = 0L;
         waitUntilNs = 0L;
         screenOpenedBeatPending = false;
         state = State.IDLE;
+    }
+
+    /** Reset finished GUI job state WITHOUT closing an intentionally open crafting screen. */
+    void acknowledgeDone() {
+        clearState();
+    }
+
+    /** Close any currently open HandledScreen cleanly via ESC without disturbing other state. */
+    void closeOpenScreen() {
+        if (client.currentScreen instanceof HandledScreen<?> hs) {
+            if (tracer != null) {
+                tracer.event("gui_screen_close", "screen", hs.getClass().getSimpleName());
+            }
+            sendKey(GLFW_KEY_ESCAPE);
+        }
     }
 
     void abort() {
@@ -171,29 +193,49 @@ final class GuiHands {
 
     /** Start crafting `executions` batches of `recipe`. For 3x3 recipes, caller must open CraftingScreen first! */
     boolean startCraft(RecipeId recipe, int executions) {
+        return startCraft(recipe, executions, false);
+    }
+
+    boolean startCraft(RecipeId recipe, int executions, boolean keepScreenOpen) {
         clearState();
         if (recipe == null || executions <= 0) return false;
         pendingRecipe = recipe;
         pendingRecipeExecs = executions;
-        needOpenInventory = !recipe.needsTable && !(client.currentScreen instanceof InventoryScreen)
-            && !(client.currentScreen instanceof CraftingScreen);
-        closeWhenDone = true;
+        boolean hasCraftScreen = (client.currentScreen instanceof CraftingScreen)
+            || (!recipe.needsTable && client.currentScreen instanceof InventoryScreen);
+        screenAlreadyOpen = hasCraftScreen;
+        needOpenInventory = !recipe.needsTable && !hasCraftScreen;
+        closeWhenDone = !keepScreenOpen;
         state = State.WORKING;
         jobTicks = 0;
+        if (tracer != null) {
+            tracer.event("gui_craft_start", "recipe", recipe.name().toLowerCase(), "execs", executions,
+                "keepOpen", keepScreenOpen, "alreadyOpen", screenAlreadyOpen);
+        }
         return true;
     }
 
     /** Start crafting ANY vanilla recipe loaded from {@link VanillaRecipeCatalog} via genuine GUI clicks! */
     boolean startDynamicCraft(VanillaRecipeCatalog.CraftingRecipe recipe, int executions) {
+        return startDynamicCraft(recipe, executions, false);
+    }
+
+    boolean startDynamicCraft(VanillaRecipeCatalog.CraftingRecipe recipe, int executions, boolean keepScreenOpen) {
         clearState();
         if (recipe == null || executions <= 0) return false;
         pendingDynamicRecipe = recipe;
         pendingRecipeExecs = executions;
-        needOpenInventory = !recipe.needsTable() && !(client.currentScreen instanceof InventoryScreen)
-            && !(client.currentScreen instanceof CraftingScreen);
-        closeWhenDone = true;
+        boolean hasCraftScreen = (client.currentScreen instanceof CraftingScreen)
+            || (!recipe.needsTable() && client.currentScreen instanceof InventoryScreen);
+        screenAlreadyOpen = hasCraftScreen;
+        needOpenInventory = !recipe.needsTable() && !hasCraftScreen;
+        closeWhenDone = !keepScreenOpen;
         state = State.WORKING;
         jobTicks = 0;
+        if (tracer != null) {
+            tracer.event("gui_craft_start", "recipe", recipe.outputId(), "execs", executions,
+                "keepOpen", keepScreenOpen, "alreadyOpen", screenAlreadyOpen);
+        }
         return true;
     }
 
@@ -345,14 +387,14 @@ final class GuiHands {
             if (jobTicks > 15) fail("screen_not_open");
             return;
         }
-        if (jobTicks == 1) {
+        if (jobTicks == 1 && !screenAlreadyOpen) {
             screenOpenedBeatPending = true;
         }
 
         // Step 3: Build click queue once screen is open & synced
         if (actions.isEmpty() && activeAction == null) {
             if (pendingRecipe != null) {
-                if (screen instanceof CraftingScreen && jobTicks < 4) {
+                if (screen instanceof CraftingScreen && !screenAlreadyOpen && jobTicks < 4) {
                     return; // wait briefly for server inventory slot sync on newly opened crafting table
                 }
                 if (!planCraftActions(screen, pendingRecipe, pendingRecipeExecs)) {
@@ -365,7 +407,7 @@ final class GuiHands {
                     screenOpenedBeatPending = false;
                 }
             } else if (pendingDynamicRecipe != null) {
-                if (screen instanceof CraftingScreen && jobTicks < 4) {
+                if (screen instanceof CraftingScreen && !screenAlreadyOpen && jobTicks < 4) {
                     return;
                 }
                 if (!planDynamicCraftActions(screen, pendingDynamicRecipe, pendingRecipeExecs)) {
@@ -606,8 +648,14 @@ final class GuiHands {
     }
 
     private void finish() {
+        boolean closed = false;
+        String scr = client.currentScreen != null ? client.currentScreen.getClass().getSimpleName() : "none";
         if (closeWhenDone && client.currentScreen instanceof HandledScreen<?>) {
             sendKey(GLFW_KEY_ESCAPE);
+            closed = true;
+        }
+        if (tracer != null) {
+            tracer.event("gui_job_done", "closed", closed, "screen", scr);
         }
         state = State.DONE;
         closeWhenDone = false;
@@ -615,6 +663,9 @@ final class GuiHands {
 
     private void fail(String reason) {
         failReason = reason;
+        if (tracer != null) {
+            tracer.event("gui_job_fail", "reason", reason);
+        }
         actions.clear();
         activeAction = null;
         if (client.currentScreen instanceof HandledScreen<?>) {

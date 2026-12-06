@@ -49,4 +49,23 @@ final class DeathMemoryTest {
         assertFalse(DeathMemory.isRecoveryRecommended(caveDeath, new BlockPos(0, 64, 0), "minecraft:overworld", 5200, false));
         assertTrue(DeathMemory.isRecoveryRecommended(caveDeath, new BlockPos(0, 64, 0), "minecraft:overworld", 5200, true));
     }
+
+    @Test
+    void nakedCorpseRunDeathPreservesPreviousHighValueDeathRecord() {
+        var portalKit = Map.of("water_bucket", 1, "shield", 1, "flint_and_steel", 1, "iron_ingot", 2);
+        int kitWorth = DeathMemory.scoreInventoryWorth(portalKit, false);
+        var prev = new DeathMemory.DeathRecord(
+            4, 44000, new BlockPos(-24, 65, 23), "minecraft:overworld", "skeleton", false,
+            portalKit, kitWorth, true, false
+        );
+        // Empty corpse-run death 60s later preserves the active portal kit death record
+        assertTrue(DeathMemory.shouldPreservePreviousDeath(prev, 0, false, 45200));
+        // Minor stone-tool death still preserves a much higher-worth kit
+        assertTrue(DeathMemory.shouldPreservePreviousDeath(prev, 15, false, 45200));
+        // Another comparable/higher-worth death replaces it
+        assertFalse(DeathMemory.shouldPreservePreviousDeath(prev, kitWorth, false, 45200));
+        // Expired or already-recovered previous death is not preserved
+        assertFalse(DeathMemory.shouldPreservePreviousDeath(prev, 0, false, 49800));
+        assertFalse(DeathMemory.shouldPreservePreviousDeath(prev.withRecovered(), 0, false, 45200));
+    }
 }

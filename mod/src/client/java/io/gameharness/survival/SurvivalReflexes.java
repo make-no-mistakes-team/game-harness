@@ -52,6 +52,7 @@ final class SurvivalReflexes {
     private int eatingTicks;
     private int hurtLookTicks;
     private float hurtLookYaw;
+    private int equipAutoCooldownTicks;
 
     // Combat state & telemetry
     private CombatPlanner.CombatStance combatStance = CombatPlanner.CombatStance.AUTO;
@@ -107,6 +108,7 @@ final class SurvivalReflexes {
         engageTargetLastHealth = -1f;
         unreachableMobIgnoreUntil.clear();
         hurtLookTicks = 0;
+        equipAutoCooldownTicks = 0;
         creeperRetreatTicks = 0;
         fleeStuckTicks = 0;
         fleeLastPos = null;
@@ -174,6 +176,7 @@ final class SurvivalReflexes {
         if (recentBlockTicks > 0) recentBlockTicks--;
         if (shelterCooldownTicks > 0) shelterCooldownTicks--;
         if (manualShelterTicks > 0) manualShelterTicks--;
+        if (equipAutoCooldownTicks > 0) equipAutoCooldownTicks--;
         strafeFlipTicks++;
         if (strafeFlipTicks >= 28) {
             strafeFlipTicks = 0;
@@ -280,13 +283,33 @@ final class SurvivalReflexes {
             return true;
         }
 
-        // 4a. When out of immediate danger, move a hotbar shield cleanly to offhand so we're ready!
-        if (client.currentScreen == null && !player.getOffHandStack().isOf(Items.SHIELD)) {
-            int hs = motor.findHotbarShield();
-            if (hs >= 0) {
-                player.getInventory().selectedSlot = hs;
-                if (motor.swapHands()) {
+        // 4a. When out of immediate danger, equip carried shield to offhand and move best melee weapon to hotbar!
+        if (client.currentScreen == null && !gui.isBusy()) {
+            if (!player.getOffHandStack().isOf(Items.SHIELD)) {
+                int hs = motor.findHotbarShield();
+                if (hs >= 0) {
+                    player.getInventory().selectedSlot = hs;
+                    if (motor.swapHands()) {
+                        activeStatus = "equipping shield";
+                        return true;
+                    }
+                } else if (equipAutoCooldownTicks <= 0 && GuiHands.countItem(player, Items.SHIELD) > 0) {
+                    equipAutoCooldownTicks = 40;
+                    gui.startEquipOffhand(st -> st.isOf(Items.SHIELD));
+                    gui.tick();
                     activeStatus = "equipping shield";
+                    return true;
+                }
+            }
+            if (equipAutoCooldownTicks <= 0) {
+                double backpackWeapon = Motor.bestBackpackWeaponScore(player);
+                double hotbarWeapon = Motor.bestHotbarWeaponScore(player);
+                if (backpackWeapon >= 6.5 && backpackWeapon > hotbarWeapon + 0.05) {
+                    equipAutoCooldownTicks = 40;
+                    double targetScore = backpackWeapon;
+                    gui.startHotbarSwap(st -> Motor.weaponScore(st) >= targetScore - 0.01);
+                    gui.tick();
+                    activeStatus = "moving weapon to hotbar";
                     return true;
                 }
             }
@@ -310,6 +333,7 @@ final class SurvivalReflexes {
             return true;
         } else {
             hurtLookTicks = 0;
+        equipAutoCooldownTicks = 0;
         }
 
         // 5. Auto-eat carried food when hurt or hungry (never while a hostile is swinging on us).
@@ -441,11 +465,16 @@ final class SurvivalReflexes {
                 return true;
             }
         }
-        // If shield is in backpack and nearest threat is still > 7m away, equip via inventory screen!
-        if (hotbarShield < 0 && GuiHands.countItem(player, Items.SHIELD) > 0 && !gui.isBusy()) {
+        // If shield is in backpack and nearest threat is still > 7.5m away, equip via inventory screen (and let it finish if > 5.5m)!
+        if (hotbarShield < 0 && GuiHands.countItem(player, Items.SHIELD) > 0) {
             double nearest = Double.POSITIVE_INFINITY;
             for (CombatPlanner.ThreatInfo t : threats) nearest = Math.min(nearest, t.dist());
-            if (nearest > 7.5) {
+            if (gui.isEquippingOffhand() && nearest > 5.5) {
+                gui.tick();
+                return true;
+            }
+            if (!gui.isBusy() && equipAutoCooldownTicks <= 0 && nearest > 7.5) {
+                equipAutoCooldownTicks = 40;
                 gui.startEquipOffhand(st -> st.isOf(Items.SHIELD));
                 gui.tick();
                 return true;
@@ -1617,9 +1646,21 @@ final class SurvivalReflexes {
     private void handleDrownEscape(ClientPlayerEntity player, ClientWorld world) {
         BlockPos feet = player.getBlockPos();
         drownEscapeTicks++;
+        // 0. If breathable air already exists straight overhead (dy=2..4) through clear water, swim straight up into it!
+        for (int dy = 2; dy <= 4; dy++) {
+            BlockPos check = feet.up(dy);
+            BlockState st = world.getBlockState(check);
+            if (!Perception.isPassable(st)) break;
+            if (st.getFluidState().isEmpty() && !Perception.isHazardBlock(st)) {
+                motor.requestJump();
+                motor.moveToward(Vec3d.ofCenter(check), false, true, false, false);
+                return;
+            }
+        }
+
         // 1. Perception-honest 3D BFS through observed passable (water/air) cells to the nearest breathable air cell!
-        //    If BFS hasn't gotten our head into air within 3 seconds (or air <= 110), fall through to carving an overhead air pocket!
-        if (drownEscapeTicks <= 60 && player.getAir() > 110) {
+        //    If BFS hasn't gotten our head into air within 2.5 seconds (or air <= 150), fall through immediately to carving an overhead air pocket!
+        if (drownEscapeTicks <= 50 && player.getAir() > 150) {
             BlockPos step = findDrownEscapeStep(
                 feet,
                 12,
@@ -1637,31 +1678,39 @@ final class SurvivalReflexes {
                 return;
             }
         }
-        // 2. Trapped beneath a solid flooded cave ceiling (or BFS took too long):
-        //    if an air pocket already exists right overhead, swim up into it; otherwise keep feet planted
-        //    (NO jump — avoids vanilla's 5x airborne mining penalty!) and carve a 1-block breathing cavity upward!
-        BlockPos ceiling = feet.up(2);
-        BlockState ceilState = world.getBlockState(ceiling);
-        if (Perception.isPassable(ceilState) && ceilState.getFluidState().isEmpty() && !Perception.isHazardBlock(ceilState)) {
-            motor.requestJump();
-            motor.moveToward(Vec3d.ofCenter(ceiling), false, true, false, false);
+
+        // 2. Trapped beneath a solid flooded cave ceiling (2..4 blocks overhead):
+        //    Scan dy=2..4 for the FIRST solid ceiling block so 3-4 block tall flooded caves never bob up/down resetting mining progress!
+        //    Keep feet planted (NO jump — avoids vanilla's 5x airborne mining penalty!) and carve a 1-block breathing cavity upward!
+        BlockPos reachableCeiling = findReachableDryCeiling(world, feet);
+        if (reachableCeiling != null) {
+            motor.mineBlock(reachableCeiling, true, false);
             return;
         }
-        if (isSafeDryRoof(world, ceiling) && motor.findAimPoint(ceiling) != null) {
-            motor.mineBlock(ceiling, true, false);
-            return;
+
+        // 2a. Last-resort emergency breath refill: if air is critically low (<= 55) and carrying an empty bucket,
+        //     scoop the water source right at head height to momentarily grab breath!
+        if (player.getAir() <= 55) {
+            int bucketSlot = motor.findHotbarItem(Items.BUCKET);
+            if (bucketSlot >= 0) {
+                player.getInventory().selectedSlot = bucketSlot;
+                motor.lookAtAngles(player.getYaw(), -15f, Motor.LookMode.COMBAT);
+                motor.requestUseOnce();
+                return;
+            }
         }
-        // 2b. If directly above is water/unmineable, check if an adjacent cell has a dry mineable roof to swim under and carve!
+
+        // 2b. If directly above has no dry mineable roof, swim horizontally under an adjacent column (dy=2..4) that does!
         for (Direction d : Direction.Type.HORIZONTAL) {
             BlockPos adj = feet.offset(d);
             if (Perception.isPassable(world.getBlockState(adj))
                     && Perception.isPassable(world.getBlockState(adj.up()))
-                    && isSafeDryRoof(world, adj.up(2))) {
-                motor.requestJump();
-                motor.moveToward(Vec3d.ofCenter(adj), false, true, false, true);
+                    && findReachableDryCeiling(world, adj) != null) {
+                motor.moveToward(Vec3d.ofCenter(adj), false, false, false, true);
                 return;
             }
         }
+
         // 3. Fallback: swim straight upward (if water above, reach either air or a mineable roof!)
         motor.requestJump();
         if (Perception.isPassable(world.getBlockState(feet.up(2)))) {
@@ -1670,6 +1719,19 @@ final class SurvivalReflexes {
         }
         Vec3d bank = findSafeEscapeDirection(player, world, player.getPos(), false);
         motor.moveToward(bank, false, true, false, true);
+    }
+
+    private BlockPos findReachableDryCeiling(ClientWorld world, BlockPos feet) {
+        for (int dy = 2; dy <= 4; dy++) {
+            BlockPos candidate = feet.up(dy);
+            BlockState st = world.getBlockState(candidate);
+            if (Perception.isPassable(st)) continue;
+            if (isSafeDryRoof(world, candidate) && motor.findAimPoint(candidate) != null) {
+                return candidate;
+            }
+            return null; // first solid ceiling is unmineable or water-logged above
+        }
+        return null;
     }
 
     private boolean isObservedSwimPassable(BlockPos pos) {

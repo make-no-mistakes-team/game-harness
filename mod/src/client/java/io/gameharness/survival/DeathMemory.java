@@ -147,10 +147,29 @@ final class DeathMemory {
         boolean burned = areItemsLikelyDestroyed(cause);
         Map<String, Integer> notable = extractNotableItems(lastAliveInv);
         int worth = scoreInventoryWorth(lastAliveInv, burned);
-        lastDeath = new DeathRecord(
-            life, currentTick, pos, dim, cause, burned, notable, worth, lastSurfaceAccessible, false
-        );
+        if (!shouldPreservePreviousDeath(lastDeath, worth, burned, currentTick)) {
+            lastDeath = new DeathRecord(
+                life, currentTick, pos, dim, cause, burned, notable, worth, lastSurfaceAccessible, false
+            );
+        }
         ticksNearDeathSite = 0;
+    }
+
+    /**
+     * Never let an empty or low-value death during a corpse run overwrite an active,
+     * unrecovered, unburned high-value death record that still has time before despawn.
+     */
+    static boolean shouldPreservePreviousDeath(
+        DeathRecord prev,
+        int newWorth,
+        boolean newBurned,
+        int currentTick
+    ) {
+        if (prev == null || prev.recovered() || prev.itemsBurnedLikely()) return false;
+        if (prev.worthScore() < 25) return false;
+        int remaining = DESPAWN_TICKS - Math.max(0, currentTick - prev.deathTick());
+        if (remaining <= 300) return false;
+        return newBurned || newWorth < 20 || newWorth * 2 < prev.worthScore();
     }
 
     void markRecovered() {

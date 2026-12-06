@@ -104,11 +104,20 @@ test("createSystemOneDecider falls back cleanly when disabled and parses System 
   const decision = await decider.decide({
     ...baseState(),
     health: 10,
+    environment: { visibleLogs: 4, onSurface: true, timePhase: "day" },
+    spatial: { directions: { north: "open" } },
+    caves: { inCave: false, unexploredEntrances: 2 },
+    portal: { active: false, hasKit: true, lavaPoolObserved: false },
     stallAlert: { active: true, seq: 1, durationSec: 45, diagnosis: "spatial_loop_trapped", loopDetected: true },
   }, new AbortController().signal);
 
   expect(capturedAuth).toBe("Bearer ts_test_key");
   expect(capturedBody.model).toBe("jev-latest");
+  const sentState = capturedBody.state as Record<string, unknown>;
+  expect(sentState.environment).toEqual({ visibleLogs: 4, onSurface: true, timePhase: "day" });
+  expect(sentState.spatial).toEqual({ directions: { north: "open" } });
+  expect(sentState.caves).toEqual({ inCave: false, unexploredEntrances: 2 });
+  expect(sentState.portal).toEqual({ active: false, hasKit: true, lavaPoolObserved: false });
   expect(decision?.combatStance?.choice).toBe("defensive");
   expect(decision?.combatStance?.confidence).toBe(0.84);
   expect(decision?.progressVerdict?.choice).toBe("stuck_pivot_now");

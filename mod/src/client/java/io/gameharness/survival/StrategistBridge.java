@@ -156,6 +156,15 @@ final class StrategistBridge {
         env.addProperty("visibleDrops", perception.visibleDrops().size());
         env.addProperty("nearbyTables", perception.observedTables().size());
         env.addProperty("nearbyFurnaces", perception.observedFurnaces().size());
+        int envSky = world.getLightLevel(net.minecraft.world.LightType.SKY, feet);
+        boolean onSurface = envSky >= 12 && world.isSkyVisible(feet.up());
+        long tod = world.getTimeOfDay() % 24000L;
+        String timePhase = tod < 11500 ? "day" : (tod < 13000 ? "dusk" : (tod < 22800 ? "night" : "dawn"));
+        env.addProperty("onSurface", onSurface);
+        env.addProperty("skyLight", envSky);
+        env.addProperty("timePhase", timePhase);
+        String biomeName = world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown");
+        env.addProperty("biome", biomeName);
 
         // Nearest ore targets (observed, or diagnostic targets if explicitly enabled!)
         JsonObject ores = new JsonObject();
@@ -290,19 +299,7 @@ final class StrategistBridge {
             root.add("portal", pObj);
         }
 
-        // Honest environment & observed fluid summary (helps the model distinguish surface vs cave and still vs flowing lava/water!)
-        JsonObject envObj = new JsonObject();
-        int envSky = world.getLightLevel(net.minecraft.world.LightType.SKY, feet);
-        boolean onSurface = envSky >= 12 && world.isSkyVisible(feet.up());
-        long tod = world.getTimeOfDay() % 24000L;
-        String timePhase = tod < 11500 ? "day" : (tod < 13000 ? "dusk" : (tod < 22800 ? "night" : "dawn"));
-        envObj.addProperty("onSurface", onSurface);
-        envObj.addProperty("skyLight", envSky);
-        envObj.addProperty("timePhase", timePhase);
-        String biomeName = world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown");
-        envObj.addProperty("biome", biomeName);
-        root.add("environment", envObj);
-
+        // Honest observed fluid summary (helps the model distinguish still vs flowing lava/water!)
         JsonObject fluids = new JsonObject();
         int stillLava = 0, flowingLava = 0, stillWater = 0;
         BlockPos nearStillLava = null;

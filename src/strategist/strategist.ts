@@ -143,8 +143,11 @@ interface LiveState {
   activeTask: { id: string; kind: string; target: string; count: number; source: string } | null;
   queuedTasks: { id: string; kind: string; target: string; count: number; source: string }[];
   recentReceipts: { id: string; kind: string; target: string; outcome: string; detail: string; tick: number }[];
-  environment?: { onSurface?: boolean; skyLight?: number; timePhase?: string; biome?: string };
+  environment?: Record<string, unknown>;
   nearbyFluids?: Record<string, unknown>;
+  spatial?: Record<string, unknown>;
+  caves?: Record<string, unknown>;
+  portal?: Record<string, unknown>;
   combat?: {
     stance: string;
     action: string;

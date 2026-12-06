@@ -27,11 +27,11 @@ bun run build
 Launch a fresh Survival run from the terminal:
 
 ```sh
-bun run play:agent --strategy model --model PROVIDER/MODEL --macro-requests 160 diamond 7200
+bun run play:agent --strategy model --model PROVIDER/MODEL diamond
 ```
 
 Replace `PROVIDER/MODEL` with an authenticated catalog model. For model-free
-play, use `bun run play:agent diamond 7200` without strategy options. Watch the
+play, use `bun run play:agent diamond` without strategy options. Watch the
 live private display in another terminal with `bun run watch:agent`.
 
 For the minimal desktop launcher and live viewer (account login, EULA consent,

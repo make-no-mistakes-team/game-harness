@@ -12,7 +12,7 @@ See [playing Survival](../survival/play.md) and
 | --- | --- |
 | `mod/` | Fabric 1.21.4 client mod (`mod/gradlew`, `mod/build.gradle`, `mod/settings.gradle`), JUnit 5 suites under `mod/src/test/java/io/gameharness/survival/`, and launcher helpers in `mod/bootstrap/` (`Bootstrap.java`, `launcher-auth.py`). |
 | `src/agent/` | CLI runner (`run.ts`), option parsing (`strategy-options.ts`), SQLite admission/storage (`storage.ts`, `storage-campaign.ts`, `paths.ts`), continuation and recovery (`crash-autosave.ts`, `orphan-source.ts`, `release-orphan.ts`, `operator-stop.ts`), life/pause tracking (`lives.ts`, `pause-evidence.ts`), verification (`verify.ts`), and local stream/review servers (`watch.ts`, `reviews.ts`). |
-| `src/strategist/` | Asynchronous macro strategist (`strategist.ts`) connecting authenticated providers to the Java mod's bridge. |
+| `src/strategist/` | Goal-agnostic asynchronous macro strategist (`strategist.ts`) and optional System 1 tactical decider (`system-one.ts`) wired to `StrategistBridge`. |
 | `src/minecraft/` | Managed Fabric client/server launch and artifact handling (`client.ts`, `fabric-profile.ts`, `server-artifact.ts`, `mod-artifact.ts`, `java-network.ts`, `launch-fault.ts`). |
 | `src/auth/` | Provider authentication, credential store, session drain, and inference transport (`manager.ts`, `worker.ts`, `protocol.ts`, `network.ts`, `session.ts`, `inference.ts`). |
 | `src/diagnostics/` | Prepared single-mechanism and parallel test runners (`pool.ts`, `combat.ts`, `descent.ts`). |
@@ -31,17 +31,19 @@ All gameplay execution runs inside the Minecraft client under
 | Module | Responsibility |
 | --- | --- |
 | `AgentClient` | Client tick entry point, lifecycle hooks, telemetry snapshots, and bridge wiring. |
-| `TaskRunner` | Top-level Survival progression loop: wood, stone, ores, crafting, smelting, food, and goal transitions. |
-| `Motor` | Bounded variable-speed camera aiming, gimbal-safe pitch/yaw handling, and movement keys. |
-| `Perception`, `AgentOpticalSight` | Camera-projected block/entity observation, baked-model alpha ray checks, and local terrain memory. |
+| `TaskRunner` | Top-level Survival progression loop: wood, stone, ores, crafting, smelting, food, and goal transitions (goal-agnostic drop/explore continuity when `--strategy model` awaits advice). |
+| `VanillaRecipeCatalog` | Dynamic vanilla 1.21.4 crafting and smelting recipe resolution. |
+| `Motor` | Bounded variable-speed camera aiming, humanized discrete flick-and-hold entity aim, calm directional shield gaze, gimbal-safe pitch/yaw handling, and movement keys. |
+| `Perception`, `AgentOpticalSight` | Camera-projected block/entity observation, baked-model alpha ray checks, spatial summary, and local terrain memory. |
 | `Pathfinder`, `RouteExecutor` | 3D A* path planning, headroom/staircase checks, pillar execution, and unreachable target blacklisting. |
 | `GuiHands`, `AgentGuiPointer`, `AgentCraftClick`, `AgentFurnaceSync` | Organic cursor movement, inventory/crafting/furnace interactions, and mixed-stack batch clamping. |
-| `SurvivalReflexes`, `CombatPlanner` | Hostile threat scoring, combat-flow escape checks, shielding, creeper kiting, emergency shelters, and gravel suffocation recovery. |
-| `SafeDescent` | Multi-method high-drop and cliff descent (water clutch/pour, boat drop, stairs, edge blocks) with lava/unseen-floor refusal. |
+| `SurvivalReflexes`, `CombatPlanner` | Hostile threat scoring, combat-flow escape checks, backpack auto-equip, shielding, active crowd kiting, `RETREAT_EAT`, `TUNNEL_ESCAPE` / burrow shelters, lava/water discipline, and gravel suffocation recovery. |
+| `SafeDescent` | Multi-method high-drop and cliff descent (water clutch/pour with sole-bucket protection, boat drop, stairs, edge blocks) with lava/unseen-floor refusal and tall-aquifer breathing pockets. |
 | `CaveExplorer` | Perception-honest cave, ravine, and descending frontier tracking plus tunnel lighting. |
-| `PortalCaster` | Single-bucket shore-cast Nether portal builder for surface and deep (`y = -54`) lava pools, ignition, and entry. |
+| `PortalCaster` | Single-bucket shore-cast Nether portal builder for curved, deep-lava (`y = -54`), and low-ceiling natural shorelines plus compact `diagnose:pool` casting, ignition, and entry. |
+| `DeathMemory`, `ProgressMonitor` | Death-site tracking (preserving high-value unrecovered records across empty corpse-run deaths) plus `stallAlert` and multi-minute `macroLoopAlert` trajectory diagnostics. |
 | `InventoryTriage` | Automated clutter disposal while protecting tools, fuel, food, torches, buckets, and ore. |
-| `StrategistBridge`, `AgentPauseEpisodes` | Non-blocking advice intake from `src/strategist/strategist.ts` and pause-window telemetry. |
+| `StrategistBridge`, `AgentPauseEpisodes` | Non-blocking `state.json` publishing (`environment`, `nearbyFluids`, `portal.lastScan`, `spatial`, `caves`, `lastDeath`, `stallAlert`, `macroLoopAlert`), advice intake, and pause-window telemetry. |
 
 ## Host and UI process boundaries
 

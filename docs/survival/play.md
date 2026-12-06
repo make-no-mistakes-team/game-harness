@@ -11,35 +11,42 @@ explicit EULA consent, and server download).
 
 ```sh
 bun run build:agent
-bun run play:agent diamond 1800
+bun run play:agent diamond
 ```
 
 Available goals (owned by [`src/shared/goals.ts`](../../src/shared/goals.ts)):
 `wooden_pickaxe`, `stone_pickaxe`, `iron_pickaxe`, `diamond`,
-`diamond_pickaxe`, and `nether_portal`. The final numeric argument bounds wall
-time in seconds including startup (default `900`, up to `2,147,483`). Only a
-verified goal exits `0`; startup, recording, storage, heartbeat, and progress
-failures report distinct exit states.
+`diamond_pickaxe`, and `nether_portal`. Runs have no wall-time or per-run
+recording/storage cap; `STARTUP_MS` is 5 minutes (`300,000 ms`), graceful
+server shutdown (`SERVER_SHUTDOWN_LIMITS`) is bounded at 3 minutes
+(`180,000 ms`), and global storage caps (`300 GB` / `400 GB` plus a `1 GB`
+free-disk floor) still apply. Only a verified goal exits `0`; startup,
+heartbeat, stall, process-exit, and verification failures report distinct exit
+states.
 
 ## Add asynchronous model advice
 
 After connecting a supported model account in the desktop launcher:
 
 ```sh
-bun run play:agent --strategy model --model PROVIDER/MODEL --macro-requests 160 diamond 7200
+bun run play:agent --strategy model --model PROVIDER/MODEL diamond
 ```
 
 Replace `PROVIDER/MODEL` with a connected provider-qualified model identifier.
 Place strategy flags **before** the goal and continuation/recovery flags
-**after** the seconds argument. The default request budget is `8`; always set a
-finite positive limit per attempt.
+**after** the goal. Runs have no per-run request cap.
 
 Local execution starts immediately and keeps playing if the strategist is slow,
-abstains, hits its request cap, or loses connectivity. Advice selects a macro
-task or target direction at safe transitions via `StrategistBridge`; it cannot
-inject raw clicks, spend items directly, or pause combat reflexes. Routine
-prompts send goal, inventory, health, hunger, visible environment, task queue,
-and available methods as text. Requests count toward account usage.
+abstains, or loses connectivity. In `--strategy model` mode, Java `TaskRunner`
+does not inject hardcoded goal-specific fallback recipes; while awaiting advice,
+it only collects nearby drops or explores while local safety reflexes stay
+active. Advice selects a macro task queue or target direction at safe
+transitions via `StrategistBridge`; it cannot inject raw clicks, spend items
+directly, or pause combat reflexes. Routine prompts send `state.json` (goal,
+vitals, inventory, merged `environment`, `nearbyFluids`, `portal.lastScan`,
+`spatial`, `caves`, `lastDeath`, `stallAlert`, `macroLoopAlert`, task queue,
+receipts, and optional System 1 tactical advice). Requests count toward account
+usage; see [providers](../reference/providers.md) for System 1 configuration.
 
 ## Minimal desktop launcher and viewer
 
@@ -65,7 +72,8 @@ Each launch prints its private attempt directory under `local/survival-agent/`.
 Inspect `screen.mp4` at 1× speed alongside `outcome.json`, `events.jsonl`, and
 `history.jsonl`. Never commit or publish raw run paths or payloads.
 `pauseEvidence` flags long stalls and clusters of short stops separately from
-provider overlap.
+provider overlap (pause-timeline journal bounds are `163,840` rows / `10,240,000`
+bytes).
 
 ## Stop without losing the save
 
@@ -93,7 +101,7 @@ win.
 Run a second fresh or cleanly continued Survival world in parallel:
 
 ```sh
-bun run play:agent --parallel-world --strategy model --model PROVIDER/MODEL --macro-requests 160 nether_portal 7200
+bun run play:agent --parallel-world --strategy model --model PROVIDER/MODEL nether_portal
 bun run watch:agent --parallel-world
 ```
 

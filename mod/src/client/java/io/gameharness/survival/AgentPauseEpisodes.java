@@ -20,7 +20,7 @@ final class AgentPauseEpisodes {
         Work(String state) { this.state = state; }
     }
 
-    private static final int MAX_ROWS = 16_384;
+    private static final int MAX_ROWS = 163_840;
     private static final long HEARTBEAT_NS = 500_000_000L;
     private static final long MAX_WITNESS_INTERVAL_NS = 150_000_000L;
     private BufferedWriter out;

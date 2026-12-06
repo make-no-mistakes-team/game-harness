@@ -741,6 +741,25 @@ final class Motor {
         return false;
     }
 
+    /** Right-click a specific block with the hotbar item in `slot` (e.g. flint_and_steel, water_bucket, ender_eye on frame). */
+    boolean useItemOnBlock(BlockPos pos, int slot) {
+        var player = client.player;
+        if (player == null || slot < 0 || slot >= 9) return false;
+        player.getInventory().selectedSlot = slot;
+        return interactBlock(pos);
+    }
+
+    /** Trigger a single main-hand item use (e.g. throwing an ender eye or ender pearl). */
+    void requestUseOnce() {
+        var player = client.player;
+        if (player == null || client.interactionManager == null || useCooldownTicks > 0) return;
+        var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
+        if (res.isAccepted()) {
+            player.swingHand(Hand.MAIN_HAND);
+            useCooldownTicks = 6;
+        }
+    }
+
     /** Smoothly aim at and attack an entity when weapon cooldown is ready. */
     boolean attackEntity(Entity target) {
         return attackEntity(target, 0.90f, false);

@@ -263,8 +263,13 @@ final class CombatPlanner {
 
         if (wantEscape) {
             if (canShelter) {
-                boolean strongShelterCase = ctx.trapped()
-                    || (ctx.health() <= 10.5f && (pressure >= 1.8 || (hasRanged && pressure >= 1.2) || (hasFast && underEquipped)));
+                // Emergency shelter is a true last resort: only when genuinely cornered/hemmed in,
+                // or critically injured WITH food to heal while under heavy/ranged pressure.
+                // On open ground with clear escape bearings, sprinting away to break LOS is far more natural and safer!
+                boolean hemmedIn = ctx.trapped() || ctx.bestRetreatScore() < 2.0;
+                boolean criticalHealShelter = ctx.health() <= 7.0f && ctx.hasFood()
+                    && (pressure >= 2.2 || (hasRanged && !shieldUsable && pressure >= 1.2));
+                boolean strongShelterCase = hemmedIn || criticalHealShelter;
                 if (strongShelterCase) {
                     return TacticalAction.EMERGENCY_SHELTER;
                 }

@@ -263,7 +263,11 @@ final class SurvivalReflexes {
         }
 
         // 4. Hostile mob combat, shielding, tactical retreat, or autonomous emergency shelter!
-        boolean hasNearbyThreat = incomingArrow || hasThreatWithin(threats, 14.5);
+        boolean openOutdoors = world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()) >= 10
+            && player.getBlockY() >= 55;
+        boolean recentlyHurt = currentTick - perception.lastHurtTick() <= 60;
+        boolean hasNearbyThreat = incomingArrow
+            || hasImminentThreat(threats, openOutdoors, recentlyHurt, player.getHealth());
 
         if (hasNearbyThreat) {
             // Equip carried hotbar shield into offhand in 1 tick via vanilla F-key swap!
@@ -450,13 +454,62 @@ final class SurvivalReflexes {
         return false;
     }
 
-    private static boolean hasThreatWithin(List<CombatPlanner.ThreatInfo> threats, double maxDist) {
+    /**
+     * Decide whether an observed hostile requires preempting normal gameplay.
+     * Outdoors in open terrain, calm distant mobs (8-15m) are skirted around instead of hijacking every task.
+     */
+    static boolean shouldPreemptForThreat(
+        CombatPlanner.ThreatInfo t,
+        boolean openOutdoors,
+        boolean recentlyHurt,
+        float health
+    ) {
+        if (t == null) return false;
+        double d = t.dist();
+        if (!t.occluded()) {
+            if (t.kind() == CombatPlanner.ThreatKind.CREEPER && (t.creeperSwelling() || d <= 7.5)) return true;
+            if (t.kind().isRanged()) {
+                double rangedLimit = t.rangedDrawing() ? 18.0 : (openOutdoors ? 14.0 : 18.0);
+                if (d <= rangedLimit) return true;
+            }
+            if (t.kind().isFast() && d <= (openOutdoors ? 9.0 : 12.0)) return true;
+            double meleeLimit = (openOutdoors && !recentlyHurt && health >= 12.0f) ? 7.5 : 12.5;
+            return d <= meleeLimit;
+        }
+        // Occluded mob: only hold guard if close underground or right after taking damage
+        double occLimit = (openOutdoors && !recentlyHurt) ? 5.5 : 9.5;
+        return d <= occLimit;
+    }
+
+    private static boolean hasImminentThreat(
+        List<CombatPlanner.ThreatInfo> threats,
+        boolean openOutdoors,
+        boolean recentlyHurt,
+        float health
+    ) {
         for (CombatPlanner.ThreatInfo t : threats) {
-            if (!t.occluded() && t.dist() <= maxDist) return true;
-            if (!t.occluded() && t.kind().isRanged() && t.dist() <= 20.0) return true;
-            if (t.occluded() && t.dist() <= Math.min(maxDist, 10.5)) return true;
+            if (shouldPreemptForThreat(t, openOutdoors, recentlyHurt, health)) return true;
         }
         return false;
+    }
+
+    /** Compute a soft horizontal repulsion vector away from ambient outdoor hostiles (7.5-15m) so navigation skirts them cleanly. */
+    Vec3d softHostileRepulsion(ClientPlayerEntity player) {
+        if (player == null) return Vec3d.ZERO;
+        double rx = 0.0, rz = 0.0;
+        for (LivingEntity h : perception.visibleHostiles()) {
+            if (h == null || !h.isAlive()) continue;
+            double dx = player.getX() - h.getX();
+            double dz = player.getZ() - h.getZ();
+            double dist = Math.hypot(dx, dz);
+            if (dist > 0.25 && dist <= 15.0) {
+                double weight = (15.0 - dist) / 15.0;
+                rx += (dx / dist) * weight;
+                rz += (dz / dist) * weight;
+            }
+        }
+        double len = Math.hypot(rx, rz);
+        return len > 1e-3 ? new Vec3d(rx / len, 0.0, rz / len) : Vec3d.ZERO;
     }
 
     // ===================== COMBAT ENGINE =====================
@@ -1254,14 +1307,11 @@ final class SurvivalReflexes {
         boolean recoveringHp = hp < 16.0f && (foodLevel >= 18 || GuiHands.countEdibleFood(player, allowShelterRaw) > 0);
         boolean holdForStrategist = combatStance == CombatPlanner.CombatStance.SHELTER || manualShelterTicks > 0;
         boolean holdMinSafety = shelterSealedTicks < 100;
-        boolean holdSurfaceNight = shouldHoldShelterUntilDawn(
-            world.getTimeOfDay(), feet.getY(), hp, Motor.bestHotbarWeaponScore(player), shelterSealedTicks);
 
-        if (((holdForStrategist || recoveringHp || holdMinSafety) && shelterSealedTicks < 420) || holdSurfaceNight) {
-            // Gently glance around inside while regenerating HP or waiting out night
+        if ((holdForStrategist || recoveringHp || holdMinSafety) && shelterSealedTicks < 360) {
+            // Gently glance around inside while regenerating HP
             motor.lookAtAngles(player.getYaw() + (float) Math.sin(shelterSealedTicks * 0.08) * 1.5f, 4f, Motor.LookMode.SCAN);
-            activeStatus = recoveringHp ? "healing inside sealed shelter"
-                : (holdSurfaceNight ? "waiting for dawn inside sealed shelter" : "holding inside sealed shelter");
+            activeStatus = recoveringHp ? "healing inside sealed shelter" : "holding inside sealed shelter";
             return true;
         }
 
@@ -1315,14 +1365,6 @@ final class SurvivalReflexes {
     /** Wait briefly after breaking a burrow roof so the falling item drop reaches inventory before pillar-out checks. */
     static boolean shouldWaitForUnsealedRoofDrop(int hotbarBlockSlot, int roofWaitTicks) {
         return hotbarBlockSlot < 0 && roofWaitTicks < 16;
-    }
-
-    /** Hold inside a sealed surface shelter during night when unarmed or critically injured instead of stepping into zombies. */
-    static boolean shouldHoldShelterUntilDawn(long timeOfDay, int feetY, float health, double weaponScore, int sealedTicks) {
-        long tod = Math.floorMod(timeOfDay, 24000L);
-        boolean isNight = tod >= 13000L && tod < 22700L;
-        boolean vulnerable = weaponScore <= 1.5 || health < 12.0f;
-        return feetY >= 55 && isNight && vulnerable && sealedTicks < 1800;
     }
 
     /** True only when sheltering actually protects against a present threat or allows healing (food >= 18 or carried food). */

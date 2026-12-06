@@ -5,7 +5,10 @@ import io.gameharness.survival.mixin.AgentKeyboardAccess;
 import io.gameharness.survival.mixin.AgentMouseAccess;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.MinecraftClient;
@@ -13,6 +16,7 @@ import net.minecraft.client.gui.screen.DeathScreen;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.ingame.CraftingScreen;
 import net.minecraft.client.gui.screen.ingame.FurnaceScreen;
+import net.minecraft.client.gui.screen.ingame.GenericContainerScreen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.client.gui.widget.ButtonWidget;
@@ -21,9 +25,11 @@ import net.minecraft.client.util.Window;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.AbstractCraftingScreenHandler;
 import net.minecraft.screen.FurnaceScreenHandler;
+import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.text.TranslatableTextContent;
@@ -110,6 +116,7 @@ final class GuiHands {
 
     // Pending job descriptors
     private RecipeId pendingRecipe;
+    private VanillaRecipeCatalog.CraftingRecipe pendingDynamicRecipe;
     private int pendingRecipeExecs;
     private boolean needOpenInventory;
     private boolean pendingHotbarSwap;
@@ -120,6 +127,7 @@ final class GuiHands {
     private Item pendingSmeltInput;
     private int pendingSmeltCount;
     private boolean pendingFurnaceCollect;
+    private boolean pendingLootContainer;
     private List<Integer> pendingDropSlots;
 
     GuiHands(MinecraftClient client) {
@@ -135,10 +143,12 @@ final class GuiHands {
         activeAction = null;
         clickedActive = false;
         pendingRecipe = null;
+        pendingDynamicRecipe = null;
         pendingHotbarSwap = false;
         pendingEquipOffhand = false;
         pendingFurnaceLoad = false;
         pendingFurnaceCollect = false;
+        pendingLootContainer = false;
         pendingDropSlots = null;
         needOpenInventory = false;
         closeWhenDone = false;
@@ -167,6 +177,43 @@ final class GuiHands {
         state = State.WORKING;
         jobTicks = 0;
         return true;
+    }
+
+    /** Start crafting ANY vanilla recipe loaded from {@link VanillaRecipeCatalog} via genuine GUI clicks! */
+    boolean startDynamicCraft(VanillaRecipeCatalog.CraftingRecipe recipe, int executions) {
+        clearState();
+        if (recipe == null || executions <= 0) return false;
+        pendingDynamicRecipe = recipe;
+        pendingRecipeExecs = executions;
+        needOpenInventory = !recipe.needsTable() && !(client.currentScreen instanceof InventoryScreen)
+            && !(client.currentScreen instanceof CraftingScreen);
+        closeWhenDone = true;
+        state = State.WORKING;
+        jobTicks = 0;
+        return true;
+    }
+
+    /** Loot items from an already-opened chest/barrel container screen via genuine shift-clicks. */
+    boolean startLootOpenContainer() {
+        clearState();
+        pendingLootContainer = true;
+        closeWhenDone = true;
+        state = State.WORKING;
+        jobTicks = 0;
+        return true;
+    }
+
+    static Map<String, Integer> inventoryCounts(ClientPlayerEntity player) {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        if (player == null) return map;
+        var inv = player.getInventory();
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getStack(i);
+            if (st.isEmpty()) continue;
+            String id = Registries.ITEM.getId(st.getItem()).getPath();
+            map.merge(id, st.getCount(), Integer::sum);
+        }
+        return map;
     }
 
     /** Start moving an item matching `pred` from backpack into a hotbar slot. */
@@ -308,6 +355,42 @@ final class GuiHands {
                     return;
                 }
                 pendingRecipe = null;
+                if (screenOpenedBeatPending) {
+                    waitUntilNs = System.nanoTime() + randMs(90, 140);
+                    screenOpenedBeatPending = false;
+                }
+            } else if (pendingDynamicRecipe != null) {
+                if (screen instanceof CraftingScreen && jobTicks < 4) {
+                    return;
+                }
+                if (!planDynamicCraftActions(screen, pendingDynamicRecipe, pendingRecipeExecs)) {
+                    fail("missing_dynamic_ingredients_or_grid");
+                    return;
+                }
+                pendingDynamicRecipe = null;
+                if (screenOpenedBeatPending) {
+                    waitUntilNs = System.nanoTime() + randMs(90, 140);
+                    screenOpenedBeatPending = false;
+                }
+            } else if (pendingLootContainer) {
+                if (!(screen instanceof GenericContainerScreen)
+                        || !(screen.getScreenHandler() instanceof GenericContainerScreenHandler csh)) {
+                    fail("not_container_screen");
+                    return;
+                }
+                if (jobTicks < 4) return;
+                int containerSlots = csh.getRows() * 9;
+                for (int i = 0; i < containerSlots && i < csh.slots.size(); i++) {
+                    Slot s = csh.getSlot(i);
+                    if (s.hasStack()) {
+                        actions.add(new GuiAction(s, ClickKind.SHIFT_RESULT));
+                    }
+                }
+                pendingLootContainer = false;
+                if (actions.isEmpty()) {
+                    finish();
+                    return;
+                }
                 if (screenOpenedBeatPending) {
                     waitUntilNs = System.nanoTime() + randMs(90, 140);
                     screenOpenedBeatPending = false;
@@ -663,6 +746,80 @@ final class GuiHands {
         }
 
         // Finally shift-click the output slot to collect all crafted items!
+        actions.add(new GuiAction(handler.getOutputSlot(), ClickKind.SHIFT_RESULT));
+        return true;
+    }
+
+    /** Plan genuine vanilla GUI clicks for any dynamic {@link VanillaRecipeCatalog.CraftingRecipe}. */
+    private boolean planDynamicCraftActions(
+        HandledScreen<?> screen,
+        VanillaRecipeCatalog.CraftingRecipe recipe,
+        int executions
+    ) {
+        if (!(screen.getScreenHandler() instanceof AbstractCraftingScreenHandler handler)) return false;
+        int gridW = handler.getWidth();
+        int gridH = handler.getHeight();
+        if (recipe.width() > gridW || recipe.height() > gridH) return false;
+
+        List<Slot> inputSlots = handler.getInputSlots();
+        for (Slot s : inputSlots) {
+            if (s.hasStack()) {
+                actions.add(new GuiAction(s, ClickKind.SHIFT_RESULT));
+            }
+        }
+
+        List<Slot> invSlots = new ArrayList<>();
+        for (Slot s : handler.slots) {
+            if (s.inventory == client.player.getInventory() && s.getIndex() >= 0 && s.getIndex() < 36) {
+                invSlots.add(s);
+            }
+        }
+        int[] avail = new int[invSlots.size()];
+        for (int i = 0; i < invSlots.size(); i++) avail[i] = invSlots.get(i).getStack().getCount();
+
+        // Execute 1 batch per GUI cycle (or up to 4 for planks/torches) to stay safe against mixed stacks
+        int effExecs = Math.max(1, Math.min(executions, recipe.outputCount() >= 4 ? 4 : 1));
+        for (int r = 0; r < recipe.height(); r++) {
+            for (int c = 0; c < recipe.width(); c++) {
+                Set<String> allowed = recipe.cells().get(r * recipe.width() + c);
+                if (allowed == null || allowed.isEmpty()) continue;
+                int gridIndex = r * gridW + c;
+                if (gridIndex >= inputSlots.size()) return false;
+                Slot targetSlot = inputSlots.get(gridIndex);
+
+                int chosenIdx = -1;
+                for (int i = 0; i < invSlots.size(); i++) {
+                    if (avail[i] < effExecs) continue;
+                    String itemId = Registries.ITEM.getId(invSlots.get(i).getStack().getItem()).getPath();
+                    if (allowed.contains(itemId)) {
+                        chosenIdx = i;
+                        break;
+                    }
+                }
+                if (chosenIdx < 0 && effExecs > 1) {
+                    // Retry cleanly with single batch
+                    actions.clear();
+                    return planDynamicCraftActions(screen, recipe, 1);
+                }
+                if (chosenIdx < 0) {
+                    actions.clear();
+                    return false;
+                }
+
+                Slot src = invSlots.get(chosenIdx);
+                actions.add(new GuiAction(src, ClickKind.LEFT));
+                int inHand = avail[chosenIdx];
+                avail[chosenIdx] = 0;
+                for (int k = 0; k < effExecs; k++) {
+                    actions.add(new GuiAction(targetSlot, ClickKind.RIGHT));
+                    inHand--;
+                }
+                if (inHand > 0) {
+                    actions.add(new GuiAction(src, ClickKind.LEFT));
+                    avail[chosenIdx] = inHand;
+                }
+            }
+        }
         actions.add(new GuiAction(handler.getOutputSlot(), ClickKind.SHIFT_RESULT));
         return true;
     }

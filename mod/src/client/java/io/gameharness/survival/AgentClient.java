@@ -27,7 +27,7 @@ import net.minecraft.world.GameMode;
  * autonomous survival reflexes, high-level tasks, and async LLM strategy.
  */
 public final class AgentClient implements ClientModInitializer {
-    private static final Set<String> SUPPORTED_GOALS = Set.of(
+    private static final Set<String> VERIFIED_BENCHMARK_GOALS = Set.of(
         "wooden_pickaxe", "stone_pickaxe", "iron_pickaxe", "diamond", "diamond_pickaxe", "nether_portal"
     );
 
@@ -49,8 +49,11 @@ public final class AgentClient implements ClientModInitializer {
     private PortalCaster portal;
     private SurvivalReflexes reflexes;
     private TaskRunner tasks;
+    private DeathMemory deathMemory;
+    private ProgressMonitor progressMonitor;
     private StrategistBridge strategist;
     private AgentPauseEpisodes pauses;
+    private boolean modelDeclaredGoalComplete;
 
     private long tick;
     private int life = 1;
@@ -69,8 +72,8 @@ public final class AgentClient implements ClientModInitializer {
         String outDir = System.getProperty("gh.agent.dir", System.getenv("GH_AGENT_DIR"));
         goal = System.getProperty("gh.agent.goal", System.getenv("GH_AGENT_GOAL"));
         if (outDir == null && goal == null) return;
-        if (outDir == null || goal == null || !SUPPORTED_GOALS.contains(goal)) {
-            throw new IllegalArgumentException("Expected valid gh.agent.dir and supported gh.agent.goal");
+        if (outDir == null || goal == null || goal.isBlank()) {
+            throw new IllegalArgumentException("Expected valid gh.agent.dir and non-empty gh.agent.goal");
         }
         directory = Path.of(outDir).toAbsolutePath();
         if (!Files.isDirectory(directory)) {
@@ -108,7 +111,10 @@ public final class AgentClient implements ClientModInitializer {
         caves = new CaveExplorer();
         portal = new PortalCaster(client, motor, perception, pathfinder, route, gui);
         reflexes = new SurvivalReflexes(client, motor, perception, gui, descent);
+        deathMemory = new DeathMemory();
+        progressMonitor = new ProgressMonitor();
         tasks = new TaskRunner(client, motor, perception, pathfinder, route, gui, reflexes, descent, caves, portal, goal);
+        tasks.attachMonitors(deathMemory, progressMonitor);
         strategist = StrategistBridge.open(directory, goal);
         pauses = new AgentPauseEpisodes(directory, 0);
     }
@@ -138,6 +144,10 @@ public final class AgentClient implements ClientModInitializer {
             if (!wasDead) {
                 wasDead = true;
                 deaths++;
+                if (deathMemory != null) {
+                    String dim = client.world.getRegistryKey().getValue().toString();
+                    deathMemory.recordDeath(life, (int) tick, player.getBlockPos(), dim);
+                }
                 writeLifeReceipt(false, "death_screen");
                 appendEvent("death", "Player died at " + player.getBlockPos().toShortString());
             }
@@ -157,6 +167,7 @@ public final class AgentClient implements ClientModInitializer {
             perception.resetForLife();
             reflexes.resetForLife();
             tasks.resetForLife();
+            if (progressMonitor != null) progressMonitor.resetForLife();
             writeLifeReceipt(true, "playing");
             appendEvent("respawn", "Respawned into life " + life);
         }
@@ -173,6 +184,7 @@ public final class AgentClient implements ClientModInitializer {
 
         // 3. Tick perception (sight rays + optical sight + combat flow + optional diagnostic ore scan)
         perception.tick((int) tick);
+        if (deathMemory != null) deathMemory.observeAlive(player, client.world, perception, (int) tick);
         descent.tickTelemetry(player, client.world, (int) tick);
         if (portal != null) portal.tickTelemetry(client.world);
         int skyLight = client.world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos());
@@ -180,11 +192,17 @@ public final class AgentClient implements ClientModInitializer {
         if (tick % 4 == 0) {
             caves.ingestObservations(perception.observedCaveSights(), player.getBlockPos(), skyLight, (int) tick);
         }
+        if (progressMonitor != null) {
+            progressMonitor.tick(player, client.world, perception, tasks, reflexes, portal, (int) tick);
+        }
 
         // 4. Poll any new macro plan from the async LLM strategist!
         if (strategist != null) {
             StrategistBridge.IncomingPlan plan = strategist.pollNewPlan(tick);
             if (plan != null) {
+                if (plan.goalComplete() && !VERIFIED_BENCHMARK_GOALS.contains(goal)) {
+                    modelDeclaredGoalComplete = true;
+                }
                 if (plan.combatStance() != null && !plan.combatStance().isEmpty()) {
                     reflexes.setCombatStance(CombatPlanner.CombatStance.parse(plan.combatStance()));
                 }
@@ -214,7 +232,8 @@ public final class AgentClient implements ClientModInitializer {
 
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!
         if (strategist != null && (tick % 15 == 0 || tick <= 2)) {
-            strategist.publishState(player, client.world, perception, tasks, reflexes, descent, caves, portal, life, tick);
+            strategist.publishState(player, client.world, perception, tasks, reflexes, descent, caves, portal,
+                deathMemory, progressMonitor, life, tick);
         }
         long nowMs = System.currentTimeMillis();
         if (tick % 5 == 0 || nowMs - lastProgressWriteMs >= 250) {
@@ -232,7 +251,7 @@ public final class AgentClient implements ClientModInitializer {
             case "diamond" -> GuiHands.countItem(player, Items.DIAMOND) > 0;
             case "diamond_pickaxe" -> GuiHands.countItem(player, Items.DIAMOND_PICKAXE) > 0;
             case "nether_portal" -> player.getWorld().getRegistryKey().getValue().toString().equals("minecraft:the_nether");
-            default -> false;
+            default -> modelDeclaredGoalComplete;
         };
     }
 

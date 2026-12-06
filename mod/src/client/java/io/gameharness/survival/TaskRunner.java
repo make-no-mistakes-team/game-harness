@@ -15,15 +15,19 @@ import net.minecraft.block.LeavesBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.CraftingScreen;
 import net.minecraft.client.gui.screen.ingame.FurnaceScreen;
+import net.minecraft.client.gui.screen.ingame.GenericContainerScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.passive.AnimalEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -50,7 +54,13 @@ final class TaskRunner {
         EXPLORE,
         NAVIGATE,
         COLLECT_DROPS,
-        BUILD_SHELTER
+        BUILD_SHELTER,
+        GATHER_BLOCK,
+        HUNT_ENTITY,
+        PLACE_BLOCK,
+        INTERACT_BLOCK,
+        USE_ITEM,
+        RECOVER_ITEMS
     }
 
     record Task(
@@ -76,6 +86,8 @@ final class TaskRunner {
     private final CaveExplorer caves;
     private final PortalCaster portal;
     private final String goal;
+    private DeathMemory deathMemory;
+    private ProgressMonitor progressMonitor;
 
     private final ArrayDeque<Task> queue = new ArrayDeque<>();
     private final ArrayDeque<TaskReceipt> recentReceipts = new ArrayDeque<>();
@@ -264,8 +276,14 @@ final class TaskRunner {
     BlockPos activeSmeltFurnacePos() { return smeltLoaded ? placedFurnacePos : null; }
     int activeSmeltRemainingTicks(int currentTick) { return smeltLoaded ? Math.max(0, smeltReadyTick - currentTick) : 0; }
 
+    void attachMonitors(DeathMemory deathMemory, ProgressMonitor progressMonitor) {
+        this.deathMemory = deathMemory;
+        this.progressMonitor = progressMonitor;
+    }
+
     /** Accept a new macro plan from the asynchronous LLM strategist without stalling! */
     void applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode, SafeDescent.Method descentMethod, int currentTick) {
+        if (progressMonitor != null) progressMonitor.acknowledgePlanApplied(currentTick);
         if (safeMode != null) this.safeExcavationMode = safeMode;
         if (descent != null && descentMethod != null) {
             descent.setPreferredMethod(descentMethod);
@@ -312,7 +330,8 @@ final class TaskRunner {
         // 0a. Close any stray container/workstation screen opened accidentally (e.g. pillaring/placing on a crafting table)
         //     so Motor.applyKeys() never freezes movement indefinitely!
         boolean expectsWorkstationScreen = active != null
-            && (active.kind() == TaskKind.CRAFT || active.kind() == TaskKind.SMELT);
+            && (active.kind() == TaskKind.CRAFT || active.kind() == TaskKind.SMELT
+                || active.kind() == TaskKind.INTERACT_BLOCK);
         if (!expectsWorkstationScreen && client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
             player.closeHandledScreen();
             client.setScreen(null);
@@ -539,6 +558,25 @@ final class TaskRunner {
             return;
         }
 
+        // 3c. Universal Tier-1 anti-stall / loop escape (from ProgressMonitor) before executing active task!
+        if (progressMonitor != null && progressMonitor.latest().localEscapeDue()
+                && active.kind() != TaskKind.CRAFT && active.kind() != TaskKind.SMELT
+                && active.kind() != TaskKind.CAST_PORTAL && active.kind() != TaskKind.DESCEND_DROP) {
+            var snap = progressMonitor.latest();
+            progressMonitor.recordLocalEscapeHandled(player.getBlockPos(), snap.diagnosis(), currentTick);
+            if (activeTargetBlock != null) {
+                blacklistedTargets.add(activeTargetBlock);
+                activeTargetBlock = null;
+            }
+            route.clear();
+            replanCooldown = 0;
+            surfaceClimbDetourTicks = 0;
+            surfaceClimbDetourTarget = null;
+            branchDirIndex = (branchDirIndex + 1) & 3;
+            exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad + Math.PI * 0.72, true);
+            exploreFallbackUntilTick = currentTick + 90;
+        }
+
         // 4. Execute active task!
         switch (active.kind()) {
             case GATHER_WOOD -> tickGatherWood(player, world, currentTick);
@@ -558,6 +596,12 @@ final class TaskRunner {
             case NAVIGATE -> tickNavigate(player, world, currentTick);
             case COLLECT_DROPS -> tickCollectDrops(player, world, currentTick);
             case BUILD_SHELTER -> tickBuildShelter(player, world, currentTick);
+            case GATHER_BLOCK -> tickGatherBlock(player, world, currentTick);
+            case HUNT_ENTITY -> tickHuntEntity(player, world, currentTick);
+            case PLACE_BLOCK -> tickPlaceBlock(player, world, currentTick);
+            case INTERACT_BLOCK -> tickInteractBlock(player, world, currentTick);
+            case USE_ITEM -> tickUseItem(player, world, currentTick);
+            case RECOVER_ITEMS -> tickRecoverItems(player, world, currentTick);
         }
     }
 
@@ -1320,7 +1364,7 @@ final class TaskRunner {
     private void tickCraft(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         GuiHands.RecipeId recipe = parseRecipe(active.target());
         if (recipe == null) {
-            finishActive("failed", "unknown recipe " + active.target(), currentTick);
+            tickDynamicCraft(player, world, currentTick);
             return;
         }
         int desiredTotal = Math.max(1, active.count());
@@ -1440,11 +1484,95 @@ final class TaskRunner {
         statusText = "crafting " + active.target();
     }
 
+    private void tickDynamicCraft(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        String targetClean = VanillaRecipeCatalog.stripNamespace(active.target().trim().toLowerCase());
+        int desiredTotal = Math.max(1, active.count());
+        Map<String, Integer> invCounts = GuiHands.inventoryCounts(player);
+        VanillaRecipeCatalog catalog = VanillaRecipeCatalog.get();
+
+        int haveTarget = 0;
+        for (String outId : catalog.resolveTargetIds(targetClean)) {
+            haveTarget += invCounts.getOrDefault(outId, 0);
+        }
+        if (haveTarget >= desiredTotal) {
+            if (placedTablePos != null && world.getBlockState(placedTablePos).isOf(Blocks.CRAFTING_TABLE)) {
+                workstationToRecover = placedTablePos;
+                recoveringWorkstation = true;
+                placedTablePos = null;
+            }
+            finishActive("completed", "crafted " + active.target(), currentTick);
+            return;
+        }
+
+        if (gui.state() == GuiHands.State.DONE) {
+            gui.abort();
+            return;
+        }
+        if (gui.state() == GuiHands.State.FAILED) {
+            String reason = gui.failReason();
+            gui.abort();
+            finishActive("failed", "dynamic craft gui failed: " + reason, currentTick);
+            return;
+        }
+
+        VanillaRecipeCatalog.PlannedCraftStep step = catalog.findNextCraftStep(targetClean, invCounts);
+        if (step == null) {
+            finishActive("failed", "missing ingredients or unknown vanilla recipe for " + active.target(), currentTick);
+            return;
+        }
+        VanillaRecipeCatalog.CraftingRecipe r = step.recipe();
+        if (r.needsTable()) {
+            BlockPos table = findNearbyWorkstation(player, world, Blocks.CRAFTING_TABLE, 10.0);
+            if (table == null) {
+                if (GuiHands.countItem(player, Items.CRAFTING_TABLE) <= 0) {
+                    if (GuiHands.countPlanks(player) < 4) {
+                        if (GuiHands.countLogs(player) > 0) {
+                            gui.startCraft(GuiHands.RecipeId.PLANKS, 1);
+                            statusText = "crafting planks for table";
+                            return;
+                        }
+                        finishActive("failed", "need planks for crafting table to craft " + active.target(), currentTick);
+                        return;
+                    }
+                    gui.startCraft(GuiHands.RecipeId.CRAFTING_TABLE, 1);
+                    statusText = "crafting crafting_table";
+                    return;
+                }
+                if (!ensureToolInHotbar(player, st -> st.isOf(Items.CRAFTING_TABLE))) return;
+                int slot = motor.findHotbarItem(Items.CRAFTING_TABLE);
+                BlockPos spot = findPlacementSpotNearPlayer(player, world);
+                if (spot == null) {
+                    if (clearAlcoveForWorkstation(player, world)) {
+                        statusText = "clearing space for crafting table";
+                        return;
+                    }
+                    exploreForResources(player, world, currentTick, "finding space to place crafting table");
+                    return;
+                }
+                if (motor.placeBlockAt(spot, slot)) {
+                    placedTablePos = spot;
+                    perception.recordObserved(spot, Blocks.CRAFTING_TABLE.getDefaultState(), false);
+                }
+                statusText = "placing crafting table";
+                return;
+            }
+            if (!(client.currentScreen instanceof CraftingScreen)) {
+                approachAndInteractWorkstation(player, world, table, currentTick, "walking to crafting table", "opening crafting table");
+                return;
+            }
+            workstationOpenStuckTicks = 0;
+        }
+        int missing = step.isFinalTarget() ? Math.max(1, desiredTotal - haveTarget) : 1;
+        int execs = Math.max(1, (missing + Math.max(1, r.outputCount()) - 1) / Math.max(1, r.outputCount()));
+        gui.startDynamicCraft(r, execs);
+        statusText = "crafting " + r.outputId();
+    }
+
     private void tickSmelt(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         boolean meatTarget = isMeatSmeltTarget(active.target());
         if (smeltInputItem == null || (!smeltLoaded && GuiHands.countItem(player, smeltInputItem) <= 0)) {
             smeltInputItem = resolveSmeltInput(active.target(), player);
-            smeltOutputItem = smeltInputItem == Items.RAW_IRON ? Items.IRON_INGOT : cookedOf(smeltInputItem);
+            smeltOutputItem = resolveSmeltOutput(smeltInputItem);
         }
         Item inputItem = smeltInputItem;
         Item outputItem = smeltOutputItem;
@@ -2748,6 +2876,313 @@ final class TaskRunner {
         statusText = "building shelter";
     }
 
+    // ===================== COMPOSABLE V3 SURVIVAL PRIMITIVES =====================
+
+    /** Mine ANY observed block matching active.target() (obsidian, gold_ore, ancient_debris, netherrack, sand, etc.). */
+    private void tickGatherBlock(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        String target = active.target() == null ? "" : active.target().trim().toLowerCase();
+        int desired = Math.max(1, active.count());
+        int have = countMatchingItemByName(player, target);
+        if (have >= desired) {
+            finishActive("completed", "gathered " + have + " " + target, currentTick);
+            return;
+        }
+        BlockPos feet = player.getBlockPos();
+        if (activeTargetBlock == null || !Perception.matchesBlockTarget(world.getBlockState(activeTargetBlock), target)) {
+            BlockPos prev = activeTargetBlock;
+            if (active.pos() != null && Perception.matchesBlockTarget(world.getBlockState(active.pos()), target)
+                    && !blacklistedTargets.contains(active.pos())) {
+                activeTargetBlock = active.pos();
+            } else {
+                List<BlockPos> near = perception.findNearestObservedBlocks(
+                    st -> Perception.matchesBlockTarget(st, target), feet, 56.0, 4, blacklistedTargets
+                );
+                activeTargetBlock = near.isEmpty() ? null : near.get(0);
+            }
+            if (!Objects.equals(prev, activeTargetBlock)) {
+                route.clear();
+                noMineProgressTicks = 0;
+            }
+        }
+        if (activeTargetBlock != null) {
+            if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(activeTargetBlock)) <= Motor.REACH_SQ
+                    && motor.findAimPoint(activeTargetBlock) != null) {
+                boolean broken = motor.mineBlock(activeTargetBlock, true, false);
+                statusText = "mining " + target;
+                if (broken) {
+                    activeTargetBlock = null;
+                    noMineProgressTicks = 0;
+                } else if (motor.breakingProgress() > 0.01f) {
+                    noMineProgressTicks = 0;
+                } else if (++noMineProgressTicks > 55) {
+                    blacklistedTargets.add(activeTargetBlock);
+                    activeTargetBlock = null;
+                    noMineProgressTicks = 0;
+                }
+                return;
+            }
+            Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, active.safeMode());
+            RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.interactReach(activeTargetBlock, 3.3), opts, currentTick);
+            statusText = "approaching " + target;
+            if (st == RouteExecutor.Status.COMPLETE) {
+                if (!handleOccludedTargetComplete(player, world, activeTargetBlock, true, "clearing view to " + target)) {
+                    blacklistedTargets.add(activeTargetBlock);
+                    activeTargetBlock = null;
+                }
+            } else if (st == RouteExecutor.Status.STUCK) {
+                blacklistedTargets.add(activeTargetBlock);
+                activeTargetBlock = null;
+                route.clear();
+            }
+            return;
+        }
+        if (active.pos() != null && feet.getSquaredDistance(active.pos()) > 6.0 * 6.0) {
+            Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, active.safeMode());
+            RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.near(active.pos(), 4.0), opts, currentTick);
+            statusText = "traveling toward " + target;
+            if (st == RouteExecutor.Status.STUCK) {
+                finishActive("partial", "could not reach " + target + " area", currentTick);
+            }
+            return;
+        }
+        exploreForResources(player, world, currentTick, "searching for " + target);
+    }
+
+    /** Hunt or engage ANY visible living entity matching active.target() (cow, sheep, blaze, enderman, spider, etc.). */
+    private void tickHuntEntity(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        String target = active.target() == null ? "food" : active.target().trim().toLowerCase();
+        if (target.equals("food") || target.equals("animal") || target.equals("meat")) {
+            tickGatherFood(player, world, currentTick);
+            return;
+        }
+        // Collect nearby dropped loot first!
+        if (!perception.visibleDrops().isEmpty()) {
+            ItemEntity drop = perception.visibleDrops().get(0);
+            if (drop.squaredDistanceTo(player) <= 10.0 * 10.0) {
+                motor.moveToward(drop.getPos(), true, player.horizontalCollision, false, true);
+                statusText = "collecting drops from " + target;
+                return;
+            }
+        }
+        LivingEntity best = null;
+        double bestSq = 28.0 * 28.0;
+        for (LivingEntity le : perception.visibleLiving()) {
+            if (le == null || !le.isAlive()) continue;
+            String eid = Registries.ENTITY_TYPE.getId(le.getType()).getPath();
+            if (!eid.equals(target) && !eid.contains(target)) continue;
+            double dSq = le.squaredDistanceTo(player);
+            if (dSq < bestSq) {
+                bestSq = dSq;
+                best = le;
+            }
+        }
+        if (best != null) {
+            motor.selectBestWeapon();
+            motor.aimAtEntity(best, false);
+            double dist = Math.sqrt(bestSq);
+            if (dist <= 3.1) {
+                motor.attackEntity(best, 0.88f, true);
+                statusText = "fighting " + target;
+            } else {
+                motor.moveToward(best.getPos(), dist > 4.5, player.horizontalCollision, false, true);
+                statusText = "approaching " + target;
+            }
+            return;
+        }
+        if (activeTicks > 500) {
+            finishActive("partial", "no " + target + " spotted nearby", currentTick);
+            return;
+        }
+        exploreForResources(player, world, currentTick, "searching for " + target);
+    }
+
+    /** Place any carried block matching active.target() at active.pos() (or an adjacent spot if pos is null). */
+    private void tickPlaceBlock(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        String target = VanillaRecipeCatalog.stripNamespace(active.target() == null ? "" : active.target().trim().toLowerCase());
+        Item item = Registries.ITEM.get(Identifier.ofVanilla(target));
+        if (item == Items.AIR || GuiHands.countItem(player, item) <= 0) {
+            finishActive("failed", "not carrying block " + target, currentTick);
+            return;
+        }
+        if (!ensureToolInHotbar(player, st -> st.isOf(item))) {
+            statusText = "moving " + target + " to hotbar";
+            return;
+        }
+        int slot = motor.findHotbarItem(item);
+        BlockPos spot = active.pos() != null ? active.pos() : findPlacementSpotNearPlayer(player, world);
+        if (spot == null) {
+            finishActive("failed", "no valid placement spot for " + target, currentTick);
+            return;
+        }
+        if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(spot)) > 4.2 * 4.2) {
+            Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+            RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.interactReach(spot, 3.5), opts, currentTick);
+            statusText = "moving near placement spot for " + target;
+            if (st == RouteExecutor.Status.STUCK) {
+                finishActive("failed", "cannot reach placement spot for " + target, currentTick);
+            }
+            return;
+        }
+        if (motor.placeBlockAt(spot, slot)) {
+            perception.recordObserved(spot, world.getBlockState(spot), false);
+            finishActive("completed", "placed " + target + " at " + spot.toShortString(), currentTick);
+            return;
+        }
+        statusText = "placing " + target;
+        if (activeTicks > 120) {
+            finishActive("failed", "failed to place " + target + " at " + spot.toShortString(), currentTick);
+        }
+    }
+
+    /** Approach and right-click a block (chest, barrel, bed, portal, end_portal_frame, etc.); auto-loots opened chests! */
+    private void tickInteractBlock(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        if (client.currentScreen instanceof GenericContainerScreen) {
+            if (gui.state() == GuiHands.State.DONE) {
+                gui.abort();
+                finishActive("completed", "looted " + active.target(), currentTick);
+                return;
+            }
+            if (gui.state() == GuiHands.State.FAILED) {
+                gui.abort();
+                finishActive("partial", "container loot ended", currentTick);
+                return;
+            }
+            gui.startLootOpenContainer();
+            statusText = "looting container";
+            return;
+        }
+        String target = active.target() == null ? "" : active.target().trim().toLowerCase();
+        BlockPos bp = active.pos();
+        if (bp == null) {
+            List<BlockPos> near = perception.findNearestObservedBlocks(
+                st -> Perception.matchesBlockTarget(st, target), player.getBlockPos(), 40.0, 2, blacklistedTargets
+            );
+            bp = near.isEmpty() ? null : near.get(0);
+        }
+        if (bp == null) {
+            finishActive("failed", "no observed " + target + " to interact with", currentTick);
+            return;
+        }
+        if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bp)) > 3.8 * 3.8 || motor.findAimPoint(bp) == null) {
+            Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+            RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.interactReach(bp, 3.2), opts, currentTick);
+            statusText = "approaching " + target;
+            if (st == RouteExecutor.Status.STUCK) {
+                finishActive("failed", "cannot reach " + target, currentTick);
+            }
+            return;
+        }
+        motor.lookAtPoint(Vec3d.ofCenter(bp), Motor.LookMode.FINE);
+        if (motor.interactBlock(bp)) {
+            if (!target.contains("chest") && !target.contains("barrel")) {
+                finishActive("completed", "interacted with " + target, currentTick);
+            }
+        }
+        statusText = "interacting with " + target;
+    }
+
+    /** Select and right-click/use a carried item (ender_eye, water_bucket, flint_and_steel, ender_pearl, etc.). */
+    private void tickUseItem(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        String target = VanillaRecipeCatalog.stripNamespace(active.target() == null ? "" : active.target().trim().toLowerCase());
+        Item item = Registries.ITEM.get(Identifier.ofVanilla(target));
+        if (item == Items.AIR || GuiHands.countItem(player, item) <= 0) {
+            finishActive("failed", "not carrying item " + target, currentTick);
+            return;
+        }
+        if (!ensureToolInHotbar(player, st -> st.isOf(item))) {
+            statusText = "moving " + target + " to hotbar";
+            return;
+        }
+        int slot = motor.findHotbarItem(item);
+        if (slot < 0) {
+            finishActive("failed", "failed selecting " + target, currentTick);
+            return;
+        }
+        player.getInventory().selectedSlot = slot;
+        if (active.pos() != null) {
+            if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(active.pos())) > 4.2 * 4.2) {
+                Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+                navigateToward(player, Pathfinder.Goal.interactReach(active.pos(), 3.4), opts, currentTick);
+                statusText = "approaching target for " + target;
+                return;
+            }
+            motor.lookAtPoint(Vec3d.ofCenter(active.pos()), Motor.LookMode.FINE);
+            if (motor.useItemOnBlock(active.pos(), slot)) {
+                finishActive("completed", "used " + target + " on " + active.pos().toShortString(), currentTick);
+                return;
+            }
+        } else {
+            motor.lookAtAngles(player.getYaw(), -12.0f, Motor.LookMode.FINE);
+            if (activeTicks >= 6) {
+                motor.requestUseOnce();
+                finishActive("completed", "used " + target, currentTick);
+                return;
+            }
+        }
+        statusText = "using " + target;
+    }
+
+    /** Corpse run: travel to last death location, sweep all visible drops, and clear DeathMemory when recovered. */
+    private void tickRecoverItems(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        BlockPos targetPos = active.pos();
+        if (targetPos == null && deathMemory != null && deathMemory.lastDeath() != null) {
+            var rec = deathMemory.lastDeath();
+            if (rec.recovered() || rec.itemsBurnedLikely()) {
+                finishActive("completed", "nothing left to recover at death site", currentTick);
+                return;
+            }
+            targetPos = rec.pos();
+        }
+        if (targetPos == null) {
+            finishActive("failed", "no death coordinates recorded", currentTick);
+            return;
+        }
+        BlockPos feet = player.getBlockPos();
+        // Always vacuum any visible item drops along the way near the death site!
+        if (feet.getSquaredDistance(targetPos) <= 14.0 * 14.0 && !perception.visibleDrops().isEmpty()) {
+            ItemEntity nearestDrop = perception.visibleDrops().get(0);
+            if (nearestDrop.getBlockPos().getSquaredDistance(targetPos) <= 14.0 * 14.0) {
+                Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+                navigateToward(player, Pathfinder.Goal.near(nearestDrop.getBlockPos(), 1.2), opts, currentTick);
+                statusText = "collecting dropped items from death site";
+                return;
+            }
+        }
+        if (feet.getSquaredDistance(targetPos) <= 4.5 * 4.5) {
+            if (deathMemory != null) deathMemory.markRecovered();
+            finishActive("completed", "reached death location and collected drops", currentTick);
+            return;
+        }
+        Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+        RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.near(targetPos, 3.0), opts, currentTick);
+        statusText = "returning to death site (" + Math.round(Math.sqrt(feet.getSquaredDistance(targetPos))) + "m)";
+        if (st == RouteExecutor.Status.STUCK) {
+            // Walk overland toward the death bearing if local A* hit a temporary horizon edge
+            double rad = Math.atan2(targetPos.getZ() - feet.getZ(), targetPos.getX() - feet.getX());
+            walkDryHeading(player, world, rad, currentTick, "traveling overland toward death site");
+        }
+    }
+
+    private static int countMatchingItemByName(ClientPlayerEntity player, String target) {
+        String clean = VanillaRecipeCatalog.stripNamespace(target);
+        Map<String, Integer> counts = GuiHands.inventoryCounts(player);
+        if (counts.containsKey(clean)) return counts.get(clean);
+        int total = 0;
+        for (var e : counts.entrySet()) {
+            String k = e.getKey();
+            if (clean.equals("iron_ore") && (k.equals("raw_iron") || k.equals("iron_ingot"))) total += e.getValue();
+            else if (clean.equals("gold_ore") && (k.equals("raw_gold") || k.equals("gold_ingot"))) total += e.getValue();
+            else if (clean.equals("copper_ore") && (k.equals("raw_copper") || k.equals("copper_ingot"))) total += e.getValue();
+            else if (clean.equals("diamond_ore") && k.equals("diamond")) total += e.getValue();
+            else if (clean.equals("coal_ore") && k.equals("coal")) total += e.getValue();
+            else if (clean.equals("redstone_ore") && k.equals("redstone")) total += e.getValue();
+            else if (clean.equals("lapis_ore") && k.equals("lapis_lazuli")) total += e.getValue();
+            else if (clean.equals("nether_quartz_ore") && k.equals("quartz")) total += e.getValue();
+            else if (k.contains(clean)) total += e.getValue();
+        }
+        return total;
+    }
+
     // ===================== SMART LOCAL CONTINUITY PLANNER =====================
 
     /**
@@ -2769,6 +3204,15 @@ final class TaskRunner {
             || findNearbyWorkstation(player, client.world, Blocks.CRAFTING_TABLE, 10.0) != null;
         boolean hasFurnace = GuiHands.countItem(player, Items.FURNACE) > 0
             || findNearbyWorkstation(player, client.world, Blocks.FURNACE, 12.0) != null;
+
+        // 00. Corpse-run recovery: if we died nearby with valuable unburned gear, go grab it first!
+        if (deathMemory != null && client.world != null
+                && !isLocalTaskOnCooldown(TaskKind.RECOVER_ITEMS, "last_death", lastTick)) {
+            String dim = client.world.getRegistryKey().getValue().toString();
+            if (DeathMemory.isRecoveryRecommended(deathMemory.lastDeath(), player.getBlockPos(), dim, lastTick)) {
+                return localTask(TaskKind.RECOVER_ITEMS, "last_death", 1, deathMemory.lastDeath().pos());
+            }
+        }
 
         // 0a. Nether portal goal shortcut: if carrying the complete shore-casting kit (water_bucket, flint_and_steel, pickaxe, >=9 blocks)
         //     and a lava pool is observed (or portal cast is already underway), cast the shore portal immediately!
@@ -3137,6 +3581,7 @@ final class TaskRunner {
             if (plan.isEmpty()) {
                 if (plan.complete()) return RouteExecutor.Status.COMPLETE;
                 replanCooldown = 6;
+                if (progressMonitor != null) progressMonitor.recordRouteStuck(currentTick);
                 return RouteExecutor.Status.STUCK;
             }
             replanCooldown = 6;
@@ -3425,6 +3870,15 @@ final class TaskRunner {
         }
         double dx = Math.cos(headingRad);
         double dz = Math.sin(headingRad);
+        // Calmly skirt around ambient outdoor night hostiles (7.5-15m) instead of freezing or boxing up!
+        Vec3d repulse = reflexes != null ? reflexes.softHostileRepulsion(player) : Vec3d.ZERO;
+        if (repulse.lengthSquared() > 1e-4) {
+            dx = dx * 0.72 + repulse.x * 0.45;
+            dz = dz * 0.72 + repulse.z * 0.45;
+            double len = Math.max(1e-4, Math.hypot(dx, dz));
+            dx /= len;
+            dz /= len;
+        }
         Vec3d target = player.getPos().add(dx * 10.0, 0, dz * 10.0);
 
         // If a low tree leaf block right over a 1-block grass step is blocking headroom, clear it cleanly in 1 swing!
@@ -4353,14 +4807,40 @@ final class TaskRunner {
     }
 
     private static Item resolveSmeltInput(String target, ClientPlayerEntity p) {
-        if (!isMeatSmeltTarget(target)) return Items.RAW_IRON;
-        String clean = target.toLowerCase().replace("minecraft:", "").trim();
-        if (clean.contains("beef") && GuiHands.countItem(p, Items.BEEF) > 0) return Items.BEEF;
-        if (clean.contains("pork") && GuiHands.countItem(p, Items.PORKCHOP) > 0) return Items.PORKCHOP;
-        if (clean.contains("mutton") && GuiHands.countItem(p, Items.MUTTON) > 0) return Items.MUTTON;
-        if (clean.contains("chicken") && GuiHands.countItem(p, Items.CHICKEN) > 0) return Items.CHICKEN;
-        if (clean.contains("rabbit") && GuiHands.countItem(p, Items.RABBIT) > 0) return Items.RABBIT;
-        return findBestRawMeat(p);
+        if (isMeatSmeltTarget(target)) {
+            String clean = target.toLowerCase().replace("minecraft:", "").trim();
+            if (clean.contains("beef") && GuiHands.countItem(p, Items.BEEF) > 0) return Items.BEEF;
+            if (clean.contains("pork") && GuiHands.countItem(p, Items.PORKCHOP) > 0) return Items.PORKCHOP;
+            if (clean.contains("mutton") && GuiHands.countItem(p, Items.MUTTON) > 0) return Items.MUTTON;
+            if (clean.contains("chicken") && GuiHands.countItem(p, Items.CHICKEN) > 0) return Items.CHICKEN;
+            if (clean.contains("rabbit") && GuiHands.countItem(p, Items.RABBIT) > 0) return Items.RABBIT;
+            return findBestRawMeat(p);
+        }
+        // Dynamic vanilla smelting lookup for ANY smeltable item (raw_iron, raw_gold, sand->glass, log->charcoal, ancient_debris, etc.)!
+        Map<String, Integer> inv = GuiHands.inventoryCounts(p);
+        VanillaRecipeCatalog.SmeltingRecipe sr = VanillaRecipeCatalog.get().findSmeltingRecipe(target, inv);
+        if (sr != null) {
+            String pickedId = sr.pickInputFrom(inv);
+            if (pickedId != null) {
+                Item item = Registries.ITEM.get(Identifier.ofVanilla(pickedId));
+                if (item != Items.AIR) return item;
+            }
+        }
+        return Items.RAW_IRON;
+    }
+
+    private static Item resolveSmeltOutput(Item input) {
+        if (input == null) return null;
+        if (input == Items.RAW_IRON) return Items.IRON_INGOT;
+        Item meat = cookedOf(input);
+        if (meat != null) return meat;
+        String inId = Registries.ITEM.getId(input).getPath();
+        String outId = VanillaRecipeCatalog.get().smeltOutputFor(inId);
+        if (outId != null) {
+            Item out = Registries.ITEM.get(Identifier.ofVanilla(outId));
+            if (out != Items.AIR) return out;
+        }
+        return null;
     }
 
     private static Item findBestRawMeat(ClientPlayerEntity p) {

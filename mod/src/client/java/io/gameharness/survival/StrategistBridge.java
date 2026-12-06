@@ -35,6 +35,7 @@ final class StrategistBridge {
         Boolean safeExcavation,
         String combatStance,
         SafeDescent.Method descentMethod,
+        boolean goalComplete,
         List<TaskRunner.Task> tasks
     ) {}
 
@@ -76,7 +77,8 @@ final class StrategistBridge {
 
     void publishState(ClientPlayerEntity player, ClientWorld world, Perception perception,
                       TaskRunner runner, SurvivalReflexes reflexes, SafeDescent descent, CaveExplorer caves,
-                      PortalCaster portal, int life, long tick) {
+                      PortalCaster portal, DeathMemory deathMemory, ProgressMonitor progressMonitor,
+                      int life, long tick) {
         if (closed || player == null || world == null) return;
         JsonObject root = new JsonObject();
         root.addProperty("v", 2);
@@ -301,6 +303,16 @@ final class StrategistBridge {
         tools.addProperty("soilBroken", runner.soilBlocksBroken());
         root.add("tools", tools);
 
+        // V3: Honest spatial compass summary, death-item recovery memory, and universal stall/loop alert
+        root.add("spatial", perception.buildSpatialSummary(player, world));
+        if (deathMemory != null) {
+            JsonObject ld = deathMemory.toJson(feet, world.getRegistryKey().getValue().toString(), (int) tick);
+            if (ld != null) root.add("lastDeath", ld);
+        }
+        if (progressMonitor != null) {
+            root.add("stallAlert", progressMonitor.toAlertJson());
+        }
+
         if (!lastAppliedPlanId.isEmpty()) {
             JsonObject app = new JsonObject();
             app.addProperty("planId", lastAppliedPlanId);
@@ -392,7 +404,9 @@ final class StrategistBridge {
                 tasks.add(new TaskRunner.Task(planId + "-" + (++idx), kind, target, count, pos, safe, "model"));
             }
         }
-        return new IncomingPlan(planId, rationale, replace, safeMode, combatStance, descentMethod, tasks);
+        boolean goalComplete = obj.has("goalComplete") && obj.get("goalComplete").isJsonPrimitive()
+            && obj.get("goalComplete").getAsBoolean();
+        return new IncomingPlan(planId, rationale, replace, safeMode, combatStance, descentMethod, goalComplete, tasks);
     }
 
     private static TaskRunner.TaskKind parseKind(String raw) {

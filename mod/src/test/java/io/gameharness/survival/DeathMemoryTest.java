@@ -1,0 +1,44 @@
+package io.gameharness.survival;
+
+import java.util.Map;
+import net.minecraft.util.math.BlockPos;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class DeathMemoryTest {
+    @Test
+    void lavaAndVoidDeathsAreNotRecommendedForCorpseRun() {
+        var inv = Map.of("diamond_pickaxe", 1, "water_bucket", 1, "shield", 1);
+        assertTrue(DeathMemory.areItemsLikelyDestroyed("lava"));
+        assertTrue(DeathMemory.areItemsLikelyDestroyed("void"));
+        assertEquals(0, DeathMemory.scoreInventoryWorth(inv, true));
+
+        var lavaDeath = new DeathMemory.DeathRecord(
+            1, 1000, new BlockPos(10, 64, 10), "minecraft:overworld", "lava", true,
+            inv, 0, true, false
+        );
+        assertFalse(DeathMemory.isRecoveryRecommended(lavaDeath, new BlockPos(0, 64, 0), "minecraft:overworld", 1100));
+    }
+
+    @Test
+    void cheapWoodenKitIsSkippedWhileIronPortalKitNearbyIsRecommended() {
+        var woodOnly = Map.of("wooden_pickaxe", 1, "dirt", 32, "stick", 4);
+        assertTrue(DeathMemory.scoreInventoryWorth(woodOnly, false) < 25);
+
+        var portalKit = Map.of("water_bucket", 1, "shield", 1, "flint_and_steel", 1, "iron_ingot", 3);
+        int worth = DeathMemory.scoreInventoryWorth(portalKit, false);
+        assertTrue(worth >= 70, "Expected high worthScore for iron/portal kit, got " + worth);
+
+        var nearbyDeath = new DeathMemory.DeathRecord(
+            1, 5000, new BlockPos(60, 65, -20), "minecraft:overworld", "skeleton", false,
+            portalKit, worth, true, false
+        );
+        assertTrue(DeathMemory.isRecoveryRecommended(nearbyDeath, new BlockPos(0, 65, 0), "minecraft:overworld", 5200));
+        // Too far away or nearly despawned -> not recommended
+        assertFalse(DeathMemory.isRecoveryRecommended(nearbyDeath, new BlockPos(300, 65, 300), "minecraft:overworld", 5200));
+        assertFalse(DeathMemory.isRecoveryRecommended(nearbyDeath, new BlockPos(0, 65, 0), "minecraft:overworld", 10500));
+        // Already recovered -> false
+        assertFalse(DeathMemory.isRecoveryRecommended(nearbyDeath.withRecovered(), new BlockPos(0, 65, 0), "minecraft:overworld", 5200));
+    }
+}

@@ -206,21 +206,28 @@ final class CombatPlannerTest {
     }
 
     @Test
-    void burrowUnsealWaitsForRoofDropAndNightShelterHoldsWhenVulnerable() {
+    void burrowUnsealWaitsForRoofDropAndOpenGroundPrefersFleeOverBunkering() {
         assertTrue(SurvivalReflexes.shouldWaitForUnsealedRoofDrop(-1, 0));
         assertTrue(SurvivalReflexes.shouldWaitForUnsealedRoofDrop(-1, 15));
         assertFalse(SurvivalReflexes.shouldWaitForUnsealedRoofDrop(-1, 16));
         assertFalse(SurvivalReflexes.shouldWaitForUnsealedRoofDrop(3, 0));
 
-        // Surface night + unarmed or low HP -> stay safely sealed until dawn (capped at 1800 ticks)
-        assertTrue(SurvivalReflexes.shouldHoldShelterUntilDawn(20934L, 66, 8.5f, 1.0, 420));
-        assertTrue(SurvivalReflexes.shouldHoldShelterUntilDawn(18000L, 64, 20.0f, 1.0, 500));
-        assertTrue(SurvivalReflexes.shouldHoldShelterUntilDawn(18000L, 64, 10.0f, 5.0, 500));
-        // Dawn, daytime, underground, armed+healthy, or past cap -> unseal normally
-        assertFalse(SurvivalReflexes.shouldHoldShelterUntilDawn(22800L, 66, 8.5f, 1.0, 420));
-        assertFalse(SurvivalReflexes.shouldHoldShelterUntilDawn(6000L, 66, 8.5f, 1.0, 420));
-        assertFalse(SurvivalReflexes.shouldHoldShelterUntilDawn(18000L, 20, 8.5f, 1.0, 420));
-        assertFalse(SurvivalReflexes.shouldHoldShelterUntilDawn(18000L, 66, 16.0f, 5.0, 420));
-        assertFalse(SurvivalReflexes.shouldHoldShelterUntilDawn(18000L, 66, 8.5f, 1.0, 1800));
+        // Open terrain at 9 HP with clear escape route (bestRetreatScore=12) -> FLEE instead of boxing up in a field!
+        var z1 = threat(1, CombatPlanner.ThreatKind.ZOMBIE, 0, 5.0, 5.0, 0f, false, false, false, 0);
+        var z2 = threat(2, CombatPlanner.ThreatKind.ZOMBIE, 2, 5.0, 5.4, 0f, false, false, false, 0);
+        var openFieldHurt = new CombatPlanner.CombatContext(
+            9f, 20f, 16, false, 3.5, false, false, 0, 20, true, false, 12.0,
+            CombatPlanner.CombatStance.AUTO, List.of(z1, z2), false
+        );
+        assertEquals(CombatPlanner.TacticalAction.FLEE, CombatPlanner.decideAction(openFieldHurt));
+
+        // Calm distant outdoor zombie (11m away) does not hijack tasks when healthy & not recently hurt
+        var distantZombie = threat(3, CombatPlanner.ThreatKind.ZOMBIE, 0, 11.0, 11.0, 0f, false, false, false, 0);
+        assertFalse(SurvivalReflexes.shouldPreemptForThreat(distantZombie, true, false, 18.0f));
+        // Close zombie (6m) or drawing skeleton (14m) DOES preempt
+        var closeZombie = threat(4, CombatPlanner.ThreatKind.ZOMBIE, 0, 6.0, 6.0, 0f, false, false, false, 0);
+        var drawingSkel = threat(5, CombatPlanner.ThreatKind.SKELETON, 0, 14.0, 14.0, 0f, false, true, false, 0);
+        assertTrue(SurvivalReflexes.shouldPreemptForThreat(closeZombie, true, false, 18.0f));
+        assertTrue(SurvivalReflexes.shouldPreemptForThreat(drawingSkel, true, false, 18.0f));
     }
 }

@@ -12,55 +12,58 @@ const POLL_MS = 350;
 const MIN_COOLDOWN_MS = 3_500;
 const DISCOVERY_TIMEOUT_MS = 30_000;
 
-const SYSTEM_PROMPT = `You are the asynchronous macro strategist for an autonomous Minecraft Survival player.
-The local player handles continuous 3D A* pathfinding, smooth human-like movement and camera control, crafting/furnace GUI clicks, auto-eating, lava/drowning escape, shield blocking, emergency shelter construction, and real-time combat reflexes. It NEVER pauses while you think.
+const SYSTEM_PROMPT = `You are the stateful asynchronous commander for an autonomous Minecraft Survival player.
+The local player handles continuous 3D A* pathfinding, smooth human-like movement and camera control, dynamic vanilla crafting/furnace/container GUI clicks, auto-eating, lava/drowning escape, shield blocking, and real-time combat reflexes. It NEVER pauses while you think.
 
-Your job is high-level macro strategy: inspect the live JSON state (goal, vitals, position, inventory, active/queued tasks, recent outcomes, visible environment, combat telemetry, and any available ore targets) and submit a crisp ordered queue of 1 to 5 macro tasks plus combatStance via submit_survival_plan.
+Your job is high-level reasoning, spatial adaptation, memory, and recovery: inspect the live JSON state (goal, vitals, position, dimension, inventory, spatial compass summary & POIs, lastDeath corpse-run record, stallAlert diagnostics, active/queued tasks, recent outcomes, combat telemetry, and your own memoryNotes + recent decisions) and submit an ordered queue of 1 to 5 tasks plus combatStance, memoryNotes, and optional goalComplete via submit_survival_plan.
 
-Available task kinds:
+Available composable primitives & specialized skills:
 - gather_wood: chop trees & pick up logs. target="logs", count=desired total logs (e.g. 4..8).
-- mine_stone: mine stone/cobblestone (digs down through soil if needed). target="stone", count=desired total cobblestone (e.g. 14..20).
-- mine_ore: navigate/dig safely to mine coal, iron, or diamond ore. target="coal"|"iron"|"diamond", count=desired total drops (e.g. coal=6, iron=4, diamond=3). Optional x,y,z to pick a specific listed ore coordinate.
-- craft: craft an item (automatically crafts missing planks/sticks/crafting_table and places/uses a crafting table for 3x3 recipes!). target=recipe name ("crafting_table", "wooden_pickaxe", "stone_pickaxe", "stone_shovel", "stone_axe", "stone_sword", "furnace", "torch", "iron_pickaxe", "iron_shovel", "iron_axe", "iron_sword", "bucket", "flint_and_steel", "shield", "diamond_pickaxe"), count=desired total count.
-- smelt: place/use furnace to smelt raw_iron into iron_ingot or raw_meat into cooked meat. target="raw_iron"|"raw_meat", count=desired total cooked/smelted items.
-- gather_food: harvest visible berries or hunt visible food animals. target="food", count=desired food count (e.g. 4).
-- gather_flint: mine observed gravel (or re-place & re-mine carried gravel blocks) until obtaining flint for flint_and_steel. target="flint", count=1.
-- fill_water: walk to observed still water and fill an empty bucket into a water_bucket. target="water", count=1.
-- clear_inventory: discard low-value clutter (seeds, flowers, rotten flesh, excess decorative stone, surplus stacks of dirt/cobble while preserving tools, ores, food, fuel, wood, and 1 stack of scaffold) to free inventory space. target="clutter", count=desired free slots (e.g. 6).
-- dig_down: dig a safe navigable staircase down to a target Y level (count=targetY, e.g. 16 for iron or -54 for diamonds). Automatically enters caves encountered along the way.
-- descend_drop: evaluate and safely descend a nearby high drop, ravine, or giant cavern overlook. target="auto"|"water_pour"|"water_clutch"|"boat_drop"|"cliff_stair"|"edge_blocks"|"avoid", count=targetFloorY (or 0 to descend to the observed cavern floor).
-- explore_cave: scout the surface for cave entrances and ravines, enter and explore deep passages for exposed ores or underground lava lakes, and exit shallow dead-end caves to search for deeper caves or ravines. target="iron"|"diamond"|"coal"|"lava", count=desired target Y (e.g. 16 for iron, -54 for diamond/lava).
-- cast_portal: approach an observed lava pool, shore-cast a 10-obsidian cornerless Nether portal using a water bucket, cobblestone supports, and flint & steel, then ignite and enter the Nether. target="shore", count=1.
-- explore: explore terrain to find trees, stone, caves, lava pools, or food animals. target="explore", count=20.
-- navigate: 3D A* navigate to x,y,z within count blocks.
+- mine_stone: mine stone/cobblestone (digs down through soil if needed). target="stone", count=desired total cobblestone (e.g. 14..24).
+- mine_ore: navigate/dig safely to mine coal, iron, or diamond ore. target="coal"|"iron"|"diamond", count=desired total drops. Optional x,y,z for a listed ore.
+- gather_block: mine ANY observed block type in Overworld/Nether/End (e.g. "obsidian", "gold_ore", "ancient_debris", "netherrack", "soul_sand", "sand", "clay", "sugar_cane", "glowstone", "quartz"). Optional x,y,z.
+- craft: dynamically craft ANY official vanilla Minecraft 1.21.4 item (automatically resolves intermediate planks/sticks/blaze_powder/crafting_table and places/uses a crafting table for 3x3 recipes!). Examples: "crafting_table", "wooden_pickaxe", "stone_pickaxe", "stone_shovel", "stone_axe", "stone_sword", "furnace", "torch", "shield", "bucket", "flint_and_steel", "iron_pickaxe", "iron_sword", "iron_chestplate", "iron_helmet", "bow", "arrow", "bed", "boat", "diamond_pickaxe", "blaze_powder", "ender_eye", "brewing_stand", "golden_apple". count=desired total count.
+- smelt: place/use furnace to smelt ANY vanilla smeltable item by input or output (e.g. "raw_iron", "raw_gold", "raw_meat", "beef", "porkchop", "sand", "glass", "charcoal", "ancient_debris"). count=desired total smelted output.
+- gather_food: harvest visible berries or hunt visible food animals. target="food", count=desired food count.
+- hunt_entity: hunt or fight ANY visible animal or mob (e.g. "cow", "sheep", "pig", "chicken", "blaze", "enderman", "skeleton", "spider", "piglin", "wither_skeleton"). count=desired kills/drops.
+- gather_flint: mine observed gravel (or re-place & re-mine carried gravel) until obtaining flint. target="flint", count=1.
+- fill_water: walk to observed still water and fill an empty bucket into water_bucket. target="water", count=1.
+- place_block: place any carried block (target=item id, e.g. "cobblestone", "torch", "white_bed") at x,y,z (or nearby if null).
+- interact_block: walk to and right-click an observed block or container (target="chest"|"barrel"|"bed"|"nether_portal"|"end_portal_frame"; automatically loots chests!). Optional x,y,z.
+- use_item: use a carried item (target="ender_eye"|"ender_pearl"|"water_bucket"|"flint_and_steel"). Optional x,y,z block target.
+- recover_items: corpse-run back to state.lastDeath (or x,y,z) and collect dropped items. target="last_death", count=1.
+- clear_inventory: discard low-value clutter to free slots. target="clutter", count=desired free slots (e.g. 6).
+- dig_down: dig a safe staircase to target Y level (count=targetY, e.g. 16 for iron or -54 for diamonds/lava).
+- descend_drop: safely descend a high drop/ravine/cavern overlook. target="auto"|"water_pour"|"water_clutch"|"boat_drop"|"cliff_stair"|"edge_blocks"|"avoid", count=targetFloorY (or 0).
+- explore_cave: scout surface for caves/ravines, explore deep passages for ores or underground lava lakes, and exit dead-ends. target="iron"|"diamond"|"coal"|"lava", count=target Y (e.g. 16 or -54).
+- cast_portal: specialized real-time skill to shore-cast a 10-obsidian cornerless Nether portal beside an observed lava pool using water_bucket + cobblestone + flint_and_steel, then ignite and enter the Nether. target="shore", count=1.
+- explore: explore terrain across Overworld/Nether/End to find resources, biomes, caves, structures, or lava pools. target="explore", count=20.
+- navigate: 3D A* navigate to explicit x,y,z within count blocks (great for breaking out of bad pockets or returning to remembered landmarks!).
 - collect_drops: pick up nearby dropped items.
-- build_shelter: dig into ground/wall or rapidly box in a fully roofed emergency shelter (spider-proof & arrow-proof), eat carried food to regenerate HP safely inside, and hold until healed/safe. target="emergency", count=hold duration in seconds (e.g. 10).
+- build_shelter: last-resort roofed emergency shelter when genuinely cornered/trapped or critically hurt with food to heal. target="emergency", count=seconds (e.g. 10).
 
 Combat stance options (combatStance):
-- "auto": local reflexes dynamically choose fight, shield, kite, flee, or emergency shelter.
-- "aggressive": press melee/ranged offense aggressively while healthy and armed.
-- "defensive": prioritize shield blocking, cautious spacing, and earlier withdrawal/shelter if hurt.
-- "flee": disengage and sprint away from hostiles along safe combat-flow terrain (burrows/shelters if trapped).
-- "shelter": immediately build/burrow a roofed emergency shelter, seal inside, and eat food to recover HP.
+- "auto": local reflexes dynamically choose calm outdoor avoidance, shield, kite, fight, flee, or last-resort shelter.
+- "aggressive": press offense when healthy and armed.
+- "defensive": prioritize shield blocking and cautious spacing.
+- "flee": disengage and sprint away along open terrain.
+- "shelter": last-resort barricade ONLY when cornered/trapped or critically hurt with food to heal.
 
-Strategic rules:
-1. Respect Minecraft's tech tree:
-   - For pickaxe/diamond goals: wood -> crafting_table + wooden_pickaxe -> cobblestone -> stone_pickaxe + furnace (+ stone_sword) -> coal/torches + iron_ore -> smelt raw_iron -> iron_pickaxe (+ shield when iron & planks allow) -> diamond_ore (3 diamonds) -> diamond_pickaxe.
-   - For goal="nether_portal" (bucket + lava-pool shore-casting!): wood -> crafting_table + wooden_pickaxe -> cobblestone (20+) -> stone_pickaxe (2) + stone_sword + furnace -> mine >= 5 iron_ore -> smelt raw_iron -> craft shield (1 iron + 6 planks, crucial against skeletons & creepers) + bucket (3 iron) + gather_flint + craft flint_and_steel (1 iron + 1 flint) -> fill_water (water_bucket) -> find a lava pool (surface or deep cave via explore_cave target="lava" count=-54) -> cast_portal! You do NOT need diamonds or obsidian mining for shore-cast nether_portal.
-2. Craft stone_shovel when anticipating significant dirt/gravel digging (e.g. gather_flint, thick soil hills, or state.tools.soilBroken >= 5 and !hasShovel) and stone_axe when doing heavy wood gathering (or needing a strong weapon/shield breaker) if stone & sticks are available.
-3. Monitor state.inventorySpace: if cluttered (freeSlots <= 3) before mining ores, flint, or casting a portal, queue clear_inventory (target="clutter", count=6) so drops are never left behind.
-4. Always craft a stone_sword early (before entering dark caves or night), craft a shield as soon as iron & planks allow (it blocks skeleton arrows and creeper blasts), and before descending deep underground (especially for lava at y=-54), carry a sword, shield if available, spare wood (>= 3 logs or >= 12 planks/sticks), >= 2 stone pickaxes, torches if coal is available, and food.
-5. When exploring underground or digging down: prefer explore_cave whenever caves.unvisitedFrontiers > 0 rather than rigid dig_down so caves along the way are explored for exposed ores and deeper passages! If a cave dead-ends without reaching target depth, resume digging down from the new location.
-6. Choose excavationMode="safe_staircase" when health < 14, near lava, or descending deep; "fast" only when healthy and clear.
-7. Combat & survival triage: inspect state.combat (visibleThreatCount, threats, armed, shieldEquipped, trapped, scaffoldBlocks, health, hasFood). If health is low (<= 11) and facing multiple/mixed hostiles (or trapped / under-equipped), set combatStance="shelter" (and replaceQueue=true with build_shelter first if blocks are carried!) or combatStance="flee" so the player survives and heals. NEVER queue build_shelter or set combatStance="shelter" when visibleThreatCount == 0 and the player cannot regenerate (food < 18 and !hasFood) — sheltering without a threat or food wastes time in a loop; keep moving to gather food or progress safely.
-8. When state.descent.nearbyDrop is true, inspect state.descent and set descentMethod ("water_clutch", "water_pour", "boat_drop", "cliff_stair", "edge_blocks", or "avoid" — NEVER water_clutch/boat_drop into lava or unobserved floor).
-9. Prioritize gather_food (and smelt raw_meat into cooked steak/porkchops whenever carrying a furnace and fuel — raw meat is only for true starvation emergencies) when health < 12 or food <= 10, or while on the surface preparing for deep caving / a lava-pool hunt with foodCount == 0 and animals or berries visible (or food <= 14).
-10. During long smelts (activeFurnace present), do not interrupt unless urgent. Do not repeat a failed task unchanged — adapt! Queue 2-4 coherent steps ahead so transitions stay seamless.`;
+Strategic principles:
+1. Progression & preparation:
+   - For goal="nether_portal" (bucket + lava-pool shore-casting): wood -> crafting_table + wooden_pickaxe -> cobblestone (20+) -> stone_pickaxe (2) + stone_sword + furnace -> mine >= 5 iron_ore -> smelt raw_iron -> craft shield (1 iron + 6 planks, crucial against skeletons & creepers) + bucket (3 iron) + gather_flint + craft flint_and_steel (1 iron + 1 flint) -> fill_water -> find a lava pool (surface or deep cave via explore_cave target="lava" count=-54) -> cast_portal!
+   - For general/free-form goals (e.g. armor, Nether fortress/blazes, End progression): plan coherent milestones using dynamic craft/smelt/gather_block/hunt_entity/interact_block/use_item and record key landmark coordinates (base, portal, caves, chests, fortress) in memoryNotes.
+   - Only set goalComplete=true for free-form custom goals once the live state clearly shows the goal is fulfilled (benchmarked goals like nether_portal are verified programmatically).
+2. Corpse-run decision (state.lastDeath): After respawning, inspect state.lastDeath (dist, despawnRemainingSec, cause, itemsBurnedLikely, worthScore, surfaceAccessible, notableItems, recoveryRecommended). Queue recover_items ONLY when: (a) items did NOT burn (not lava/void/cactus), (b) worthScore >= 25 (don't run back for cheap wooden tools/dirt!), (c) close enough to reach before despawn, (d) reasonably accessible without dying again (grab quick wood/stone weapon first if hostile-packed or night).
+3. Self-diagnosis & stall/loop recovery (state.stallAlert + state.spatial): Whenever state.stallAlert.active is true (or you notice in memoryNotes/recentDecisions that a tactic failed or looped), DO NOT repeat the same task unchanged! Read stallAlert.diagnosis and spatial.directions (e.g. "overhead_fluid_ceiling", "spatial_loop_trapped", "lava_rim_no_site") and decisively pivot: navigate 25-40 blocks in an open direction, switch cave/depth, abandon a bad lava pool, craft a missing tool/shovel, or change approach. Record what failed in memoryNotes.
+4. Realistic night & combat play: Outdoors at night, do NOT box up in a field or hide until sunrise. Prefer crafting a shield + sword early, skirting around distant mobs, sprinting behind cover if outnumbered, and cooking raw meat into steak/porkchops in a furnace (raw meat is only for true starvation emergencies).
+5. Keep memoryNotes crisp (<= 500 chars): store important coordinates (portal, base, cave, lava, death), current sub-goal, and failed approaches to avoid. Queue 2-4 coherent steps ahead so execution stays continuous and fluid.`;
 
 const TASK_KINDS = [
   "gather_wood", "mine_stone", "mine_ore", "craft", "smelt",
   "gather_food", "gather_flint", "fill_water", "clear_inventory",
   "dig_down", "descend_drop", "explore_cave", "cast_portal", "explore", "navigate", "collect_drops", "build_shelter",
+  "gather_block", "hunt_entity", "place_block", "interact_block", "use_item", "recover_items",
 ] as const;
 
 const COMBAT_STANCES = ["auto", "aggressive", "defensive", "flee", "shelter"] as const;
@@ -78,13 +81,15 @@ const PLAN_TOOL: Tool = {
   parameters: {
     type: "object",
     additionalProperties: false,
-    required: ["rationale", "replaceQueue", "excavationMode", "combatStance", "descentMethod", "tasks"],
+    required: ["rationale", "memoryNotes", "replaceQueue", "excavationMode", "combatStance", "descentMethod", "goalComplete", "tasks"],
     properties: {
-      rationale: { type: "string", description: "Concise 1-2 sentence explanation of the macro plan." },
+      rationale: { type: "string", description: "Concise 1-2 sentence explanation of this decision." },
+      memoryNotes: { type: "string", description: "Persistent compact notebook carried to future turns: landmark coords (base/cave/lava/portal/death), current milestone, and failed approaches to avoid." },
       replaceQueue: { type: "boolean", description: "True to replace queued tasks now; false to append smoothly." },
       excavationMode: { type: "string", enum: ["safe_staircase", "fast"] },
       combatStance: { type: "string", enum: [...COMBAT_STANCES] },
       descentMethod: { type: "string", enum: [...DESCENT_METHODS], description: "Preferred method for high drops/caverns (use 'auto' when no drop is active)." },
+      goalComplete: { type: "boolean", description: "Set true ONLY for custom free-form goals once live state clearly proves completion; keep false for benchmark goals like nether_portal." },
       tasks: {
         type: "array",
         minItems: 1,
@@ -159,14 +164,35 @@ interface LiveState {
     activeMethod: string;
     activePhase: string;
   };
+  lastDeath?: {
+    life: number;
+    x: number;
+    y: number;
+    z: number;
+    dist: number;
+    cause: string;
+    itemsBurnedLikely: boolean;
+    worthScore: number;
+    recovered: boolean;
+    recoveryRecommended: boolean;
+  };
+  stallAlert?: {
+    active: boolean;
+    seq: number;
+    durationSec: number;
+    diagnosis: string;
+    loopDetected: boolean;
+  };
 }
 
 interface ParsedPlan {
   rationale: string;
+  memoryNotes: string;
   replaceQueue: boolean;
   excavationMode: "safe_staircase" | "fast";
   combatStance: CombatStance;
   descentMethod: DescentMethod;
+  goalComplete: boolean;
   tasks: { kind: string; target: string; count: number; x: number | null; y: number | null; z: number | null }[];
 }
 
@@ -177,6 +203,8 @@ function parsePlanArgs(raw: string): ParsedPlan | null {
     if (o.excavationMode !== "safe_staircase" && o.excavationMode !== "fast") return null;
     const combatStance: CombatStance = COMBAT_STANCES.includes(o.combatStance) ? o.combatStance : "auto";
     const descentMethod: DescentMethod = DESCENT_METHODS.includes(o.descentMethod) ? o.descentMethod : "auto";
+    const memoryNotes = typeof o.memoryNotes === "string" ? o.memoryNotes.slice(0, 600) : "";
+    const goalComplete = typeof o.goalComplete === "boolean" ? o.goalComplete : false;
     if (!Array.isArray(o.tasks) || o.tasks.length < 1 || o.tasks.length > 5) return null;
     const tasks = [];
     for (const t of o.tasks) {
@@ -189,10 +217,12 @@ function parsePlanArgs(raw: string): ParsedPlan | null {
     }
     return {
       rationale: o.rationale.slice(0, 400),
+      memoryNotes,
       replaceQueue: o.replaceQueue,
       excavationMode: o.excavationMode,
       combatStance,
       descentMethod,
+      goalComplete,
       tasks,
     };
   } catch {
@@ -293,6 +323,10 @@ export function composeMacroStrategist(options: StrategistOptions) {
   let lastRequestAt = 0;
   let lastHostileRequestAt = 0;
   let prevVisibleHostiles = 0;
+  let lastHandledStallSeq = 0;
+  let lastHandledDeathLife = 0;
+  let memoryNotes = "";
+  const recentDecisions: string[] = [];
   let loopTask: Promise<void> | undefined;
   let authHandle: Awaited<ReturnType<typeof openAuthSession>> | undefined;
   let stopped = false;
@@ -325,16 +359,20 @@ export function composeMacroStrategist(options: StrategistOptions) {
     const dropKey = st.descent?.nearbyDrop
       ? `${st.descent.landingSurface}:${st.descent.landingLava ? "lava" : "ok"}`
       : "none";
+    const stallKey = st.stallAlert?.active ? `stall:${st.stallAlert.seq}:${st.stallAlert.diagnosis}` : "ok";
+    const deathKey = st.lastDeath && !st.lastDeath.recovered ? `death:${st.lastDeath.life}` : "none";
     return JSON.stringify([
       st.life,
       tier,
-      iron >= 3 ? 3 : iron,
+      iron >= 5 ? 5 : iron,
       diamonds >= 3 ? 3 : diamonds,
       lowHp,
       threatBucket,
       trapped,
       sheltered,
       dropKey,
+      stallKey,
+      deathKey,
       st.queuedTasks.length === 0 ? "empty" : "queued",
       lastReceipt ? `${lastReceipt.id}:${lastReceipt.outcome}` : "none",
     ]);
@@ -353,9 +391,14 @@ export function composeMacroStrategist(options: StrategistOptions) {
     const reqSignal = AbortSignal.any([options.signal, session.signal, reqAbort.signal]);
     requests++;
 
-    const userText = options.objective
-      ? `Objective: ${options.objective}\nLive state:\n${JSON.stringify(st)}`
-      : `Live state:\n${JSON.stringify(st)}`;
+    const parts: string[] = [];
+    if (options.objective) parts.push(`Objective: ${options.objective}`);
+    if (memoryNotes) parts.push(`Your persistent memoryNotes:\n${memoryNotes}`);
+    if (recentDecisions.length > 0) {
+      parts.push(`Recent decisions (oldest -> newest):\n${recentDecisions.join("\n")}`);
+    }
+    parts.push(`Live state:\n${JSON.stringify(st)}`);
+    const userText = parts.join("\n\n");
 
     const context: Context = {
       systemPrompt: [SYSTEM_PROMPT],
@@ -396,16 +439,25 @@ export function composeMacroStrategist(options: StrategistOptions) {
       }
 
       const planId = randomUUID();
+      if (parsed.memoryNotes) {
+        memoryNotes = parsed.memoryNotes;
+      }
+      const taskSummary = parsed.tasks.map(t => `${t.kind}(${t.target}x${t.count}${t.x !== null ? `@${t.x},${t.y},${t.z}` : ""})`).join(" -> ");
+      recentDecisions.push(`t=${st.tick} life=${st.life} [${parsed.combatStance}]: ${taskSummary} | ${parsed.rationale}`);
+      while (recentDecisions.length > 6) recentDecisions.shift();
+
       const wire = {
         v: 2,
         run: runId,
         planId,
         basisTick: st.tick,
         rationale: parsed.rationale,
+        memoryNotes: parsed.memoryNotes,
         replaceQueue: parsed.replaceQueue,
         excavationMode: parsed.excavationMode,
         combatStance: parsed.combatStance,
         descentMethod: parsed.descentMethod,
+        goalComplete: parsed.goalComplete,
         tasks: parsed.tasks,
       };
       const tmp = join(stratDir, `.plan-${planId}.tmp`);
@@ -474,6 +526,8 @@ export function composeMacroStrategist(options: StrategistOptions) {
         const lastReceipt = st.recentReceipts.at(-1);
         const lastFailedKey = lastReceipt?.outcome === "failed" ? `${lastReceipt.id}:${lastReceipt.tick}` : "";
         const freshFailure = Boolean(lastFailedKey && lastFailedKey !== lastHandledFailedReceiptKey);
+        const freshStall = Boolean(st.stallAlert?.active && st.stallAlert.seq > lastHandledStallSeq);
+        const freshDeath = Boolean(st.lastDeath && !st.lastDeath.recovered && st.lastDeath.life > lastHandledDeathLife);
         const visibleHostiles = st.combat?.visibleThreatCount ?? 0;
         const freshHostileOnset = visibleHostiles > 0 && prevVisibleHostiles === 0
           && now - lastHostileRequestAt >= 25_000;
@@ -483,8 +537,8 @@ export function composeMacroStrategist(options: StrategistOptions) {
           || (visibleHostiles >= 2 && !st.combat?.armed)
         );
         const firstCriticalCombat = criticalCombat && now - lastHostileRequestAt >= 18_000;
-        const urgent = criticalCombat || freshFailure || freshHostileOnset;
-        const cooldownMs = (firstCriticalCombat || freshHostileOnset)
+        const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshDeath;
+        const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshDeath)
           ? MIN_COOLDOWN_MS
           : (criticalCombat ? 16_000 : (freshFailure ? 8_000 : 18_000));
         const shouldCall = (!midDescent || urgent)
@@ -498,6 +552,8 @@ export function composeMacroStrategist(options: StrategistOptions) {
           lastTriggerKey = key;
           lastRequestAt = now;
           if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
+          if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
+          if (freshDeath && st.lastDeath) lastHandledDeathLife = st.lastDeath.life;
           if (visibleHostiles > 0) lastHostileRequestAt = now;
           await callModel(st);
         }

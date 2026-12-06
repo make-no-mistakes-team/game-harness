@@ -1,12 +1,17 @@
 package io.gameharness.survival;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
+import net.minecraft.registry.Registries;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -129,6 +134,7 @@ final class Perception {
     private final Map<Integer, RememberedHostile> hostileMemory = new HashMap<>();
     private final List<Entity> incomingProjectiles = new ArrayList<>();
     private final List<AnimalEntity> visibleFoodAnimals = new ArrayList<>();
+    private final List<LivingEntity> visibleLiving = new ArrayList<>();
     private final List<ItemEntity> visibleDrops = new ArrayList<>();
     private final Set<Integer> seenHostileIds = new HashSet<>();
     private int observedHostileKills;
@@ -154,6 +160,7 @@ final class Perception {
         hostileMemory.clear();
         incomingProjectiles.clear();
         visibleFoodAnimals.clear();
+        visibleLiving.clear();
         visibleDrops.clear();
         seenHostileIds.clear();
         lastHurtTick = -100;
@@ -363,6 +370,7 @@ final class Perception {
         visibleHostiles.clear();
         incomingProjectiles.clear();
         visibleFoodAnimals.clear();
+        visibleLiving.clear();
         visibleDrops.clear();
 
         Vec3d eye = player.getEyePos();
@@ -414,7 +422,13 @@ final class Perception {
                 AnimalEntity animal = (AnimalEntity) entity;
                 if (!animal.isBaby() && canSeeEntity(world, player, eye, look, animal, false)) {
                     visibleFoodAnimals.add(animal);
+                    visibleLiving.add(animal);
                 }
+            } else if (entity instanceof LivingEntity living && canSeeEntity(world, player, eye, look, living, false)) {
+                visibleLiving.add(living);
+            }
+            if (entity instanceof LivingEntity living && visibleHostiles.contains(living)) {
+                visibleLiving.add(living);
             }
         }
 
@@ -464,6 +478,7 @@ final class Perception {
 
         visibleHostiles.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(player)));
         visibleFoodAnimals.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(player)));
+        visibleLiving.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(player)));
         visibleDrops.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(player)));
     }
 
@@ -811,7 +826,177 @@ final class Perception {
 
     List<LivingEntity> visibleHostiles() { return visibleHostiles; }
     List<AnimalEntity> visibleFoodAnimals() { return visibleFoodAnimals; }
+    List<LivingEntity> visibleLiving() { return visibleLiving; }
     List<ItemEntity> visibleDrops() { return visibleDrops; }
+
+    /** Search ONLY genuinely observed voxel memory for any matching block within maxDist (100% honest, zero X-ray). */
+    List<BlockPos> findNearestObservedBlocks(
+        Predicate<BlockState> match,
+        BlockPos from,
+        double maxDist,
+        int limit,
+        Set<BlockPos> skip
+    ) {
+        if (match == null || from == null) return List.of();
+        double maxSq = maxDist * maxDist;
+        List<BlockPos> found = new ArrayList<>();
+        for (var e : memory.entrySet()) {
+            BlockState st = e.getValue().state();
+            if (st == null || st.isAir() || !match.test(st)) continue;
+            BlockPos bp = BlockPos.fromLong(e.getKey());
+            if (skip != null && skip.contains(bp)) continue;
+            if (bp.getSquaredDistance(from) <= maxSq) {
+                found.add(bp);
+            }
+        }
+        found.sort(Comparator.comparingDouble(p -> p.getSquaredDistance(from)));
+        return found.size() > limit ? found.subList(0, limit) : found;
+    }
+
+    /** Match a flexible block target string (exact id, tag alias, or suffix like "iron_ore", "logs", "obsidian"). */
+    static boolean matchesBlockTarget(BlockState st, String rawTarget) {
+        if (st == null || st.isAir() || rawTarget == null || rawTarget.isBlank()) return false;
+        String t = VanillaRecipeCatalog.stripNamespace(rawTarget.trim().toLowerCase());
+        Block b = st.getBlock();
+        String id = Registries.BLOCK.getId(b).getPath();
+        if (id.equals(t)) return true;
+        return switch (t) {
+            case "log", "logs", "wood" -> st.isIn(BlockTags.LOGS);
+            case "stone", "cobblestone" -> b == Blocks.STONE || b == Blocks.COBBLESTONE || b == Blocks.DEEPSLATE || b == Blocks.COBBLED_DEEPSLATE;
+            case "coal", "coal_ore" -> b == Blocks.COAL_ORE || b == Blocks.DEEPSLATE_COAL_ORE;
+            case "iron", "iron_ore", "raw_iron" -> b == Blocks.IRON_ORE || b == Blocks.DEEPSLATE_IRON_ORE;
+            case "gold", "gold_ore", "raw_gold" -> b == Blocks.GOLD_ORE || b == Blocks.DEEPSLATE_GOLD_ORE || b == Blocks.NETHER_GOLD_ORE;
+            case "diamond", "diamond_ore" -> b == Blocks.DIAMOND_ORE || b == Blocks.DEEPSLATE_DIAMOND_ORE;
+            case "copper", "copper_ore" -> b == Blocks.COPPER_ORE || b == Blocks.DEEPSLATE_COPPER_ORE;
+            case "redstone", "redstone_ore" -> b == Blocks.REDSTONE_ORE || b == Blocks.DEEPSLATE_REDSTONE_ORE;
+            case "lapis", "lapis_ore" -> b == Blocks.LAPIS_ORE || b == Blocks.DEEPSLATE_LAPIS_ORE;
+            case "quartz", "nether_quartz_ore" -> b == Blocks.NETHER_QUARTZ_ORE;
+            case "ancient_debris", "debris" -> b == Blocks.ANCIENT_DEBRIS;
+            case "chest", "container" -> b == Blocks.CHEST || b == Blocks.TRAPPED_CHEST || b == Blocks.BARREL;
+            case "bed" -> st.isIn(BlockTags.BEDS);
+            case "wool" -> st.isIn(BlockTags.WOOL);
+            case "leaves" -> st.isIn(BlockTags.LEAVES);
+            default -> id.endsWith("_" + t) || id.contains(t);
+        };
+    }
+
+    /**
+     * Build a compact, 100% honest local spatial summary from observed voxels and visible entities
+     * so the async LLM commander understands local geometry, fluids, blockers, entities, and POIs.
+     */
+    JsonObject buildSpatialSummary(ClientPlayerEntity player, ClientWorld world) {
+        JsonObject out = new JsonObject();
+        if (player == null || world == null) return out;
+        BlockPos feet = player.getBlockPos();
+        out.addProperty("skyLight", world.getLightLevel(net.minecraft.world.LightType.SKY, feet));
+        out.addProperty("blockLight", world.getLightLevel(net.minecraft.world.LightType.BLOCK, feet));
+        out.addProperty("underSky", world.isSkyVisible(feet));
+        out.addProperty("inWater", player.isTouchingWater());
+        out.addProperty("inLava", player.isInLava());
+        world.getBiome(feet).getKey().ifPresent(k -> out.addProperty("biome", k.getValue().getPath()));
+
+        // Immediate cardinal + vertical terrain status (strictly from observed blocks)
+        JsonObject dirs = new JsonObject();
+        Direction[] card = {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST};
+        String[] labels = {"N", "E", "S", "W"};
+        for (int i = 0; i < 4; i++) {
+            dirs.addProperty(labels[i], summarizeDirection(feet, card[i]));
+        }
+        BlockState above2 = getObserved(feet.up(2));
+        BlockState above3 = getObserved(feet.up(3));
+        String upSummary = "open";
+        if (above2 != null && !above2.getFluidState().isEmpty() || above3 != null && !above3.getFluidState().isEmpty()) {
+            upSummary = "overhead_fluid";
+        } else if (above2 != null && !isPassable(above2)) {
+            upSummary = "solid_" + Registries.BLOCK.getId(above2.getBlock()).getPath();
+        }
+        dirs.addProperty("up", upSummary);
+        BlockState below = getObserved(feet.down());
+        dirs.addProperty("down", below == null ? "unseen" : Registries.BLOCK.getId(below.getBlock()).getPath());
+        out.add("directions", dirs);
+
+        // Visible living entities (compact type@dist list)
+        JsonArray ents = new JsonArray();
+        for (int i = 0; i < Math.min(8, visibleLiving.size()); i++) {
+            LivingEntity le = visibleLiving.get(i);
+            String eid = Registries.ENTITY_TYPE.getId(le.getType()).getPath();
+            int dist = (int) Math.round(Math.sqrt(le.squaredDistanceTo(player)));
+            ents.add(eid + "@" + dist + "m");
+        }
+        out.add("visibleEntities", ents);
+
+        // Notable observed POIs (chests, portals, obsidian, spawners, lava, gold/debris/diamond, beds)
+        Map<String, BlockPos> nearestPoi = new LinkedHashMap<>();
+        Map<String, Double> nearestPoiDist = new HashMap<>();
+        for (var e : memory.entrySet()) {
+            BlockState st = e.getValue().state();
+            if (st == null || st.isAir()) continue;
+            String tag = classifyNotablePoi(st);
+            if (tag == null) continue;
+            BlockPos bp = BlockPos.fromLong(e.getKey());
+            double dSq = bp.getSquaredDistance(feet);
+            if (dSq > 56.0 * 56.0) continue;
+            if (!nearestPoiDist.containsKey(tag) || dSq < nearestPoiDist.get(tag)) {
+                nearestPoiDist.put(tag, dSq);
+                nearestPoi.put(tag, bp);
+            }
+        }
+        JsonArray pois = new JsonArray();
+        for (var e : nearestPoi.entrySet()) {
+            BlockPos p = e.getValue();
+            int d = (int) Math.round(Math.sqrt(nearestPoiDist.get(e.getKey())));
+            JsonObject po = new JsonObject();
+            po.addProperty("kind", e.getKey());
+            po.addProperty("x", p.getX());
+            po.addProperty("y", p.getY());
+            po.addProperty("z", p.getZ());
+            po.addProperty("dist", d);
+            pois.add(po);
+        }
+        out.add("notablePOIs", pois);
+        return out;
+    }
+
+    private String summarizeDirection(BlockPos feet, Direction d) {
+        BlockPos p1 = feet.offset(d);
+        BlockState sFeet = getObserved(p1);
+        BlockState sHead = getObserved(p1.up());
+        BlockState sFloor = getObserved(p1.down());
+        if (sFeet == null && sHead == null) return "unseen";
+        if (sFeet != null && sFeet.getFluidState().isIn(FluidTags.LAVA)) return "lava";
+        if (sFeet != null && sFeet.getFluidState().isIn(FluidTags.WATER)) return "water";
+        if (sFeet != null && !isPassable(sFeet)) {
+            BlockState sUp2 = getObserved(p1.up(2));
+            if (sHead != null && isPassable(sHead) && (sUp2 == null || isPassable(sUp2))) {
+                return "step_up";
+            }
+            return "wall";
+        }
+        if (sFloor != null && isPassable(sFloor)) {
+            BlockState sFloor2 = getObserved(p1.down(2));
+            if (sFloor2 != null && sFloor2.getFluidState().isIn(FluidTags.LAVA)) return "lava_drop";
+            if (sFloor2 != null && isPassable(sFloor2)) return "drop";
+            return "step_down";
+        }
+        return "open";
+    }
+
+    private static String classifyNotablePoi(BlockState st) {
+        Block b = st.getBlock();
+        if (b == Blocks.CHEST || b == Blocks.TRAPPED_CHEST || b == Blocks.BARREL) return "chest";
+        if (b == Blocks.NETHER_PORTAL) return "nether_portal";
+        if (b == Blocks.END_PORTAL || b == Blocks.END_PORTAL_FRAME) return "end_portal";
+        if (b == Blocks.SPAWNER) return "spawner";
+        if (b == Blocks.OBSIDIAN || b == Blocks.CRYING_OBSIDIAN) return "obsidian";
+        if (b == Blocks.LAVA) return "lava";
+        if (b == Blocks.GOLD_ORE || b == Blocks.DEEPSLATE_GOLD_ORE || b == Blocks.NETHER_GOLD_ORE) return "gold_ore";
+        if (b == Blocks.ANCIENT_DEBRIS) return "ancient_debris";
+        if (b == Blocks.BREWING_STAND) return "brewing_stand";
+        if (b == Blocks.ENCHANTING_TABLE) return "enchanting_table";
+        if (st.isIn(BlockTags.BEDS)) return "bed";
+        if (b == Blocks.NETHER_BRICKS) return "nether_fortress";
+        return null;
+    }
 
     Set<BlockPos> observedLogs() { return observedLogs; }
     Set<BlockPos> observedLeaves() { return observedLeaves; }

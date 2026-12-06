@@ -229,5 +229,15 @@ final class CombatPlannerTest {
         var drawingSkel = threat(5, CombatPlanner.ThreatKind.SKELETON, 0, 14.0, 14.0, 0f, false, true, false, 0);
         assertTrue(SurvivalReflexes.shouldPreemptForThreat(closeZombie, true, false, 18.0f));
         assertTrue(SurvivalReflexes.shouldPreemptForThreat(drawingSkel, true, false, 18.0f));
+
+        // Escape bearing avoids retreating into deep water/ocean when dry inland bearings exist
+        CombatPlanner.CellProbe oceanNorth = (x, y, z) -> {
+            if (z <= -1 && y <= 63) return CombatPlanner.CellKind.WATER;
+            if (y <= 63) return CombatPlanner.CellKind.SOLID;
+            return CombatPlanner.CellKind.PASSABLE;
+        };
+        var zombieSouth = threat(6, CombatPlanner.ThreatKind.ZOMBIE, 0.5, 4.5, 4.0, 0f, false, false, false, 0);
+        var esc = CombatPlanner.evaluateEscapeBearings(0.5, 64, 0.5, List.of(zombieSouth), oceanNorth);
+        assertTrue(esc.dirZ() > -0.5, "Should avoid retreating straight north into ocean, got dir=(" + esc.dirX() + "," + esc.dirZ() + ")");
     }
 }

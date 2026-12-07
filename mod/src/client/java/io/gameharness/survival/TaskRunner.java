@@ -1560,7 +1560,7 @@ final class TaskRunner {
             Task next = queue.peekFirst();
             boolean nextNeedsTable = next != null && next.kind() == TaskKind.CRAFT
                 && (parseRecipe(next.target()) == null || parseRecipe(next.target()).needsTable);
-            if (!nextNeedsTable && placedTablePos != null && world.getBlockState(placedTablePos).isOf(Blocks.CRAFTING_TABLE)) {
+            if (!keepOpen && !nextNeedsTable && placedTablePos != null && world.getBlockState(placedTablePos).isOf(Blocks.CRAFTING_TABLE)) {
                 workstationToRecover = placedTablePos;
                 recoveringWorkstation = true;
                 placedTablePos = null;
@@ -1723,7 +1723,7 @@ final class TaskRunner {
             Task next = queue.peekFirst();
             boolean nextNeedsTable = next != null && next.kind() == TaskKind.CRAFT
                 && (parseRecipe(next.target()) == null || parseRecipe(next.target()).needsTable);
-            if (!nextNeedsTable && placedTablePos != null && world.getBlockState(placedTablePos).isOf(Blocks.CRAFTING_TABLE)) {
+            if (!keepOpen && !nextNeedsTable && placedTablePos != null && world.getBlockState(placedTablePos).isOf(Blocks.CRAFTING_TABLE)) {
                 workstationToRecover = placedTablePos;
                 recoveringWorkstation = true;
                 placedTablePos = null;
@@ -2470,19 +2470,33 @@ final class TaskRunner {
             exploreForResources(player, world, currentTick, "moving to dry land before descending");
             return;
         }
-        // If digging down breaks into an actual open cavern with visible distant cave light or lava,
-        // stop burying straight through stone so the strategist can explore the open cave!
+        // If digging down breaks into (or is right beside) an open natural cave/ravine with unvisited passages,
+        // visible cave light, or lava, IMMEDIATELY stop burying through solid stone and explore the natural cave!
         BlockPos feet = player.getBlockPos();
-        if (activeTicks > 40 && world.getLightLevel(net.minecraft.world.LightType.SKY, feet) <= 4) {
+        if (activeTicks > 20 && world.getLightLevel(net.minecraft.world.LightType.SKY, feet) <= 6) {
             BlockPos glow = perception.nearestCaveLight(feet, 72.0, blacklistedTargets);
             BlockPos nearLava = perception.nearestObserved(perception.observedLava(), feet, 32.0, null);
-            int openFrontiers = caves != null ? caves.countNearbyUnvisitedFrontiers(perception, feet, 28.0) : 0;
-            if ((glow != null && (caves == null || !caves.isVisitedOrUnreachable(glow)))
-                    || (nearLava != null && openFrontiers >= 4)) {
+            int openFrontiers = caves != null ? caves.countNearbyUnvisitedFrontiers(perception, feet, 34.0) : 0;
+            boolean canEnter = caves == null || caves.canBreakIntoCave(currentTick);
+            CaveExplorer.Entrance nearRavine = (caves != null && canEnter) ? caves.pickBestSurfaceEntrance(feet) : null;
+            boolean closeUnexploredRavine = nearRavine != null && nearRavine.ravineLike
+                && nearRavine.pos.getSquaredDistance(feet) <= 28.0 * 28.0
+                && nearRavine.minSeenY < feet.getY() - 3;
+            boolean hasUnvisitedGlow = glow != null && (caves == null || !caves.isVisitedOrUnreachable(glow));
+            if (shouldBreakIntoOpenCaveFromDigDown(hasUnvisitedGlow, nearLava != null, openFrontiers, canEnter, closeUnexploredRavine)) {
+                if (caves != null) {
+                    if (closeUnexploredRavine && openFrontiers < 4) {
+                        caves.beginApproachEntrance(nearRavine, currentTick);
+                    } else {
+                        caves.beginExploringCave(feet, currentTick, true);
+                    }
+                }
+                String reason = hasUnvisitedGlow ? "with visible distant cave light"
+                    : (nearLava != null ? "with nearby lava"
+                        : (closeUnexploredRavine ? "beside an unexplored deep ravine"
+                            : "with " + openFrontiers + " open cave passages"));
                 finishActive("partial",
-                    "broke into open cave at y=" + feet.getY()
-                        + (glow != null ? " with visible distant cave light" : " with nearby lava")
-                        + " — explore_cave recommended",
+                    "broke into open natural cave at y=" + feet.getY() + " " + reason + " — explore_cave recommended",
                     currentTick);
                 return;
             }
@@ -2799,8 +2813,7 @@ final class TaskRunner {
                 }
                 if (caveLightTarget != null) {
                     caveLightTargetTicks++;
-                    Pathfinder.Options lOpts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
-                    RouteExecutor.Status lst = navigateToward(player, Pathfinder.Goal.near(caveLightTarget, 3.5), lOpts, currentTick);
+                    RouteExecutor.Status lst = navigateWalkFirstInOpenCave(player, Pathfinder.Goal.near(caveLightTarget, 3.5), currentTick);
                     int lDist = (int) Math.round(Math.sqrt(feet.getSquaredDistance(caveLightTarget)));
                     statusText = "investigating distant cave light (" + lDist + "m)";
                     if (lst == RouteExecutor.Status.STUCK || caveLightTargetTicks > 200) {
@@ -2864,8 +2877,7 @@ final class TaskRunner {
                 }
 
                 int fTicks = caves.incrementFrontierTicks();
-                Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
-                RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.near(frontier, 2.2), opts, currentTick);
+                RouteExecutor.Status st = navigateWalkFirstInOpenCave(player, Pathfinder.Goal.near(frontier, 2.2), currentTick);
                 statusText = "exploring cave toward y=" + frontier.getY() + " (" + desiredOre.name().toLowerCase() + ")";
                 if (st == RouteExecutor.Status.STUCK || fTicks > 220) {
                     caves.markFrontierUnreachable(frontier);
@@ -2952,20 +2964,29 @@ final class TaskRunner {
             }
 
             case DEEP_BRANCH_MINE -> {
-                // If our staircase/branch mine breaks into a genuinely open cave (>= 4 unvisited frontiers)
-                // OR spots a visible distant cave light glow, explore the open cave before digging blindly into stone!
+                // ALWAYS prefer exploring an open natural cave/ravine over digging solid rock!
                 Double lavaAudioRad = perception.recentLavaAudioBearing(currentTick);
                 BlockPos visibleGlow = perception.nearestCaveLight(feet, 80.0, blacklistedTargets);
                 boolean hasUnvisitedGlow = visibleGlow != null && !caves.isVisitedOrUnreachable(visibleGlow);
                 if (hasUnvisitedGlow
-                        || (caves.canBreakIntoCave(currentTick) && caves.countNearbyUnvisitedFrontiers(perception, feet, 32.0) >= 4)) {
+                        || (caves.canBreakIntoCave(currentTick) && caves.countNearbyUnvisitedFrontiers(perception, feet, 42.0) >= 4)) {
                     BlockPos openCave = caves.selectBestCaveFrontier(
                         perception, feet, player.getYaw(), targetY, lavaAudioRad, hasUnvisitedGlow ? visibleGlow : null);
-                    if (openCave != null && (hasUnvisitedGlow || openCave.getY() <= feet.getY() + 6)) {
+                    if (openCave != null && (hasUnvisitedGlow || openCave.getY() <= feet.getY() + 8)) {
                         caves.beginExploringCave(feet, currentTick, true);
                         caves.setActiveFrontier(openCave);
                         route.clear();
                         statusText = hasUnvisitedGlow ? "spotted cave light; exploring cavern" : "broke into cave; exploring passages";
+                        return;
+                    }
+                }
+                if (caves.canBreakIntoCave(currentTick)) {
+                    CaveExplorer.Entrance nearEnt = caves.pickBestSurfaceEntrance(feet);
+                    if (nearEnt != null && nearEnt.pos.getSquaredDistance(feet) <= 44.0 * 44.0
+                            && (nearEnt.ravineLike || nearEnt.minSeenY < feet.getY() - 2)) {
+                        caves.beginApproachEntrance(nearEnt, currentTick);
+                        route.clear();
+                        statusText = nearEnt.ravineLike ? "heading into nearby ravine" : "entering nearby natural cave";
                         return;
                     }
                 }
@@ -5604,6 +5625,34 @@ final class TaskRunner {
         consecutivePlanFailures = 0;
         exploreFallbackUntilTick = 0;
         route.clear();
+    }
+
+    /** Pure helper: dig_down must immediately yield to explore_cave when breaking into any real natural cave/ravine. */
+    static boolean shouldBreakIntoOpenCaveFromDigDown(boolean hasUnvisitedGlow, boolean hasNearLava,
+                                                      int openFrontiers, boolean canBreakIntoCave,
+                                                      boolean closeUnexploredRavine) {
+        if (hasUnvisitedGlow) return true;
+        if (hasNearLava && openFrontiers >= 4) return true;
+        if (canBreakIntoCave && (openFrontiers >= 8 || closeUnexploredRavine)) return true;
+        return false;
+    }
+
+    /**
+     * Inside open natural caves, prefer a 100% walkable natural path (stepping down ledges without breaking stone!)
+     * and ONLY fall back to terrain-mining A* when no walkable path exists!
+     */
+    private RouteExecutor.Status navigateWalkFirstInOpenCave(ClientPlayerEntity player, Pathfinder.Goal goal, int currentTick) {
+        if (!route.hasPlan() && replanCooldown <= 0) {
+            Pathfinder.Options walkOpts = Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f);
+            Pathfinder.Plan walkPlan = pathfinder.search(perception, player, player.getBlockPos(), goal, walkOpts);
+            if (!walkPlan.isEmpty() && walkPlan.complete()) {
+                replanCooldown = 6;
+                consecutivePlanFailures = 0;
+                route.setPlan(walkPlan);
+            }
+        }
+        Pathfinder.Options mineOpts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+        return navigateToward(player, goal, mineOpts, currentTick);
     }
 
     /** Pure helper: prevent 1-tick headingBad ping-pong in tight terrain while reacting immediately to wide water. */

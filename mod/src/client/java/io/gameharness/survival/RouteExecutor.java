@@ -87,14 +87,16 @@ final class RouteExecutor {
             return Status.COMPLETE;
         }
 
-        // Track physical progress so we never hang on an unexpected obstacle
+        // Track genuine horizontal or grounded-elevation progress so jumping up and down in place
+        // against a 2+ block high wall NEVER resets totalStuckTicks!
         Vec3d pos = player.getPos();
-        if (lastProgressPos == null || pos.squaredDistanceTo(lastProgressPos) > 0.08 || motor.isMining()) {
+        if (lastProgressPos == null
+                || hasMadeRealRouteProgress(lastProgressPos, pos, player.isOnGround(), motor.isMining())) {
             lastProgressPos = pos;
             totalStuckTicks = 0;
         } else {
             totalStuckTicks++;
-            if (totalStuckTicks > 48) {
+            if (totalStuckTicks > 32) {
                 clear();
                 return Status.STUCK;
             }
@@ -128,8 +130,8 @@ final class RouteExecutor {
         ticksOnStep++;
         int stepTimeout = (step.kind() == Pathfinder.MoveKind.BRIDGE
                 || (step.kind() == Pathfinder.MoveKind.PILLAR && step.toBreak().isEmpty())) ? 55
-            : (step.toBreak().isEmpty() ? 140
-                : (TaskRunner.hasAnyPickaxe(player) ? 210 : (240 * step.toBreak().size() + 140)));
+            : (step.toBreak().isEmpty() ? (player.isTouchingWater() ? 75 : 42)
+                : (TaskRunner.hasAnyPickaxe(player) ? 180 : (240 * step.toBreak().size() + 120)));
         if (ticksOnStep > stepTimeout) {
             clear();
             return Status.STUCK;
@@ -270,6 +272,30 @@ final class RouteExecutor {
             }
         }
 
+        // 4b. Immediate physical jumpability & live obstruction check (detects 2+ block high walls in 1 tick, never 7-12s!)
+        if (step.kind() != Pathfinder.MoveKind.PILLAR) {
+            // Physically impossible to jump onto a ledge > 1.32 blocks above grounded/swimming feet
+            if ((player.isOnGround() || player.isTouchingWater())
+                    && isPhysicallyUnjumpableLedge(player.getY(), step.to().getY())) {
+                BlockPos to = step.to();
+                perception.recordObserved(to, world.getBlockState(to), false);
+                perception.recordObserved(to.down(), world.getBlockState(to.down()), false);
+                clear();
+                return Status.INVALIDATED;
+            }
+            // All planned blocks in step.toBreak() are already broken, yet destination feet or head is STILL solid!
+            BlockPos to = step.to();
+            BlockState toFeet = world.getBlockState(to);
+            BlockState toHead = world.getBlockState(to.up());
+            if ((!Perception.isPassable(toFeet) && toFeet.getFluidState().isEmpty())
+                    || (!Perception.isPassable(toHead) && toHead.getFluidState().isEmpty())) {
+                perception.recordObserved(to, toFeet, false);
+                perception.recordObserved(to.up(), toHead, false);
+                clear();
+                return Status.INVALIDATED;
+            }
+        }
+
         // 5. Continuous human-like locomotion with multi-step lookahead!
         Vec3d steerTarget = computeLookaheadTarget(stepIndex);
         // If brushing low leaves overhead while stepping up onto raised terrain, clear the leaf block cleanly!
@@ -337,6 +363,23 @@ final class RouteExecutor {
                 return;
             }
         }
+    }
+
+    /**
+     * Pure helper: vertical jumping in place against a 2+ block high wall must NEVER count as progress.
+     * Only horizontal displacement (>= 0.35m) or grounded elevation change (>= 0.75m) or active mining resets stuck ticks!
+     */
+    static boolean hasMadeRealRouteProgress(Vec3d lastPos, Vec3d curPos, boolean onGround, boolean isMining) {
+        if (isMining || lastPos == null || curPos == null) return true;
+        double dx = curPos.x - lastPos.x;
+        double dz = curPos.z - lastPos.z;
+        if (dx * dx + dz * dz > 0.12) return true;
+        return onGround && Math.abs(curPos.y - lastPos.y) >= 0.75;
+    }
+
+    /** Vanilla Minecraft max jump height is ~1.25 blocks; any non-pillar destination > 1.32 blocks above feet is impossible. */
+    static boolean isPhysicallyUnjumpableLedge(double playerY, int destBlockY) {
+        return (destBlockY - playerY) > 1.32;
     }
 
     /** Pure helper: once crosshair raycast confirms UP face of floor below feet, accept any downward pitch >= 70 deg. */

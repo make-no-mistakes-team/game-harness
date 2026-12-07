@@ -102,6 +102,20 @@ final class TaskRunnerTest {
     }
 
     @Test
+    void fleeHysteresisAndStaleExplorePlanGuardWorkCleanly() {
+        assertTrue(SurvivalReflexes.shouldHoldFleeHysteresis(100, 140, 13.0));
+        assertFalse(SurvivalReflexes.shouldHoldFleeHysteresis(100, 140, 21.0));
+        assertFalse(SurvivalReflexes.shouldHoldFleeHysteresis(145, 140, 13.0));
+
+        assertTrue(TaskRunner.shouldPreserveLockedResourceTask(
+            TaskRunner.TaskKind.GATHER_WOOD, true, TaskRunner.TaskKind.EXPLORE));
+        assertFalse(TaskRunner.shouldPreserveLockedResourceTask(
+            TaskRunner.TaskKind.GATHER_WOOD, false, TaskRunner.TaskKind.EXPLORE));
+        assertFalse(TaskRunner.shouldPreserveLockedResourceTask(
+            TaskRunner.TaskKind.GATHER_WOOD, true, TaskRunner.TaskKind.BUILD_SHELTER));
+    }
+
+    @Test
     void logScoringCommitsToSameTreeTrunkBeforeSwitchingToAnotherTree() {
         double upperTrunkSameTree = TaskRunner.scoreLogTarget(2.5, 2, 0.0, true);
         double otherTreeCloser = TaskRunner.scoreLogTarget(1.5, 0, 0.0, false);

@@ -61,6 +61,7 @@ final class SurvivalReflexes {
     private int creeperRetreatTicks;
     private int fleeStuckTicks;
     private Vec3d fleeLastPos;
+    private int fleeLatchUntilTick = -1;
     private int retreatEatTicks;
     private int strafeFlipTicks;
     private int strafeSign = 1;
@@ -119,6 +120,7 @@ final class SurvivalReflexes {
         creeperRetreatTicks = 0;
         fleeStuckTicks = 0;
         fleeLastPos = null;
+        fleeLatchUntilTick = -1;
         retreatEatTicks = 0;
         recentBlockTicks = 0;
         lastShieldDamage = -1;
@@ -300,8 +302,9 @@ final class SurvivalReflexes {
         boolean openOutdoors = world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()) >= 10
             && player.getBlockY() >= 55;
         boolean recentlyHurt = currentTick - perception.lastHurtTick() <= 60;
-        boolean hasNearbyThreat = incomingArrow
-            || hasImminentThreat(threats, openOutdoors, recentlyHurt, player.getHealth());
+        boolean imminentThreat = hasImminentThreat(threats, openOutdoors, recentlyHurt, player.getHealth());
+        boolean fleeLatched = shouldHoldFleeHysteresis(currentTick, fleeLatchUntilTick, nearestThreatDist(threats));
+        boolean hasNearbyThreat = incomingArrow || imminentThreat || fleeLatched;
 
         if (hasNearbyThreat) {
             // Equip carried hotbar shield into offhand in 1 tick via vanilla F-key swap!
@@ -567,6 +570,20 @@ final class SurvivalReflexes {
         return d <= occLimit;
     }
 
+    static double nearestThreatDist(List<CombatPlanner.ThreatInfo> threats) {
+        double best = Double.POSITIVE_INFINITY;
+        if (threats == null) return best;
+        for (CombatPlanner.ThreatInfo t : threats) {
+            if (t != null && t.dist() < best) best = t.dist();
+        }
+        return best;
+    }
+
+    /** Hysteresis: once fleeing, keep retreating until latch expires or threats are >=20m away (prevents 0.3s ping-pong). */
+    static boolean shouldHoldFleeHysteresis(int currentTick, int fleeLatchUntilTick, double nearestThreatDist) {
+        return currentTick < fleeLatchUntilTick && nearestThreatDist < 20.0;
+    }
+
     private static boolean hasImminentThreat(
         List<CombatPlanner.ThreatInfo> threats,
         boolean openOutdoors,
@@ -671,9 +688,15 @@ final class SurvivalReflexes {
                 executeCreeperKite(player, primary, liveTarget, threats);
             }
             case RETREAT_EAT -> {
+                if (nearestThreatDist(threats) <= 13.5) {
+                    fleeLatchUntilTick = Math.max(fleeLatchUntilTick, currentTick + 45);
+                }
                 executeRetreatEat(player, world, threats, hasShield && shieldReady, incomingArrow);
             }
             case FLEE -> {
+                if (nearestThreatDist(threats) <= 13.5) {
+                    fleeLatchUntilTick = Math.max(fleeLatchUntilTick, currentTick + 45);
+                }
                 executeFlee(player, threats, hasShield && shieldReady, incomingArrow);
             }
             case SHIELD_HOLD -> {

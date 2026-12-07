@@ -970,12 +970,13 @@ final class GuiHands {
         if (i == Items.DIAMOND_SWORD || i == Items.IRON_SWORD || i == Items.STONE_SWORD
                 || i == Items.DIAMOND_AXE || i == Items.IRON_AXE || i == Items.STONE_AXE) return 95;
         if (i == Items.WOODEN_AXE || i == Items.WOODEN_SWORD) return 90;
-        if (i == Items.IRON_SHOVEL || i == Items.STONE_SHOVEL || i == Items.WOODEN_SHOVEL) return 86;
+        if (i == Items.DIAMOND_SHOVEL || i == Items.IRON_SHOVEL || i == Items.STONE_SHOVEL || i == Items.WOODEN_SHOVEL) return 86;
         if (i == Items.SHIELD || i == Items.FLINT_AND_STEEL) return 88;
         if (i == Items.TORCH || i == Items.WATER_BUCKET || i == Items.BUCKET || i == Items.LAVA_BUCKET) return 84;
         if (Motor.foodScore(st, false) > 0) return 75;
         if (Motor.foodScore(st, true) >= 3) return 58;
-        if (i == Items.COBBLESTONE || i == Items.COBBLED_DEEPSLATE || i == Items.DIRT) return 60;
+        if (Motor.scaffoldDisposableRank(i) < 10) return 62;
+        if (i == Items.COBBLESTONE || i == Items.COBBLED_DEEPSLATE) return 56;
         if (i == Items.CRAFTING_TABLE || i == Items.FURNACE) return 55;
         return 10;
     }

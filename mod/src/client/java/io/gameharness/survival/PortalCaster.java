@@ -323,9 +323,15 @@ final class PortalCaster {
 
     static int countSupportBlocks(ClientPlayerEntity player) {
         if (player == null) return 0;
-        return GuiHands.countItem(player, Items.COBBLESTONE)
-            + GuiHands.countItem(player, Items.COBBLED_DEEPSLATE)
-            + GuiHands.countItem(player, Items.DIRT);
+        int total = 0;
+        var inv = player.getInventory();
+        for (int i = 0; i < inv.size(); i++) {
+            ItemStack st = inv.getStack(i);
+            if (!st.isEmpty() && Motor.isNonFlammableScaffoldItem(st.getItem())) {
+                total += st.getCount();
+            }
+        }
+        return total;
     }
 
     /** True if a valid lava-pool shore site is currently known from honest perception. */
@@ -1902,13 +1908,23 @@ final class PortalCaster {
     }
 
     private int ensureCobbleHotbar(ClientPlayerEntity player) {
-        Item[] order = { Items.COBBLESTONE, Items.COBBLED_DEEPSLATE, Items.DIRT };
-        for (Item item : order) {
-            int slot = motor.findHotbarItem(item);
-            if (slot >= 0) return slot;
-        }
+        int slot = motor.findHotbarNonFlammableScaffold();
+        if (slot >= 0) return slot;
         if (countSupportBlocks(player) > 0 && !gui.isBusy()) {
-            gui.startHotbarSwap(st -> st.isOf(Items.COBBLESTONE) || st.isOf(Items.COBBLED_DEEPSLATE) || st.isOf(Items.DIRT));
+            boolean hasCheapInBackpack = false;
+            var inv = player.getInventory();
+            for (int i = 9; i < 36; i++) {
+                ItemStack st = inv.getStack(i);
+                if (!st.isEmpty() && Motor.scaffoldDisposableRank(st.getItem()) < 20) {
+                    hasCheapInBackpack = true;
+                    break;
+                }
+            }
+            if (hasCheapInBackpack) {
+                gui.startHotbarSwap(st -> !st.isEmpty() && Motor.scaffoldDisposableRank(st.getItem()) < 20);
+            } else {
+                gui.startHotbarSwap(st -> !st.isEmpty() && Motor.isNonFlammableScaffoldItem(st.getItem()));
+            }
         }
         return -1;
     }

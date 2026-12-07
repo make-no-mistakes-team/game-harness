@@ -358,4 +358,29 @@ final class TaskRunnerTest {
         assertTrue(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.COAL, 8, 8, true, 10));
         assertFalse(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.COAL, 16, 16, true, 10));
     }
+
+    @Test
+    void scaffoldRankingUsesMostDisposableBlocksBeforeCobblestoneAndPlanks() {
+        int dirt = Motor.scaffoldDisposableRankById("dirt");
+        int netherrack = Motor.scaffoldDisposableRankById("netherrack");
+        int granite = Motor.scaffoldDisposableRankById("granite");
+        int andesite = Motor.scaffoldDisposableRankById("andesite");
+        int terracotta = Motor.scaffoldDisposableRankById("red_terracotta");
+        int deepslate = Motor.scaffoldDisposableRankById("cobbled_deepslate");
+        int cobble = Motor.scaffoldDisposableRankById("cobblestone");
+        int planks = Motor.scaffoldDisposableRankById("oak_planks");
+
+        assertTrue(dirt < netherrack);
+        assertTrue(netherrack < granite);
+        assertEquals(granite, andesite);
+        assertTrue(granite < terracotta);
+        assertTrue(terracotta < deepslate);
+        assertTrue(deepslate < cobble);
+        assertTrue(cobble < planks);
+        assertTrue(Motor.isNonFlammableScaffoldPath("dirt"));
+        assertTrue(Motor.isNonFlammableScaffoldPath("granite"));
+        assertTrue(Motor.isNonFlammableScaffoldPath("cobblestone"));
+        assertFalse(Motor.isNonFlammableScaffoldPath("oak_planks"));
+        assertEquals(Integer.MAX_VALUE, Motor.scaffoldDisposableRankById("iron_ingot"));
+    }
 }

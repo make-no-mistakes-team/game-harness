@@ -1385,38 +1385,74 @@ final class Motor {
         return -1;
     }
 
-    static boolean isScaffoldItem(Item item) {
-        if (item == Items.COBBLESTONE || item == Items.COBBLED_DEEPSLATE || item == Items.DIRT
-                || item == Items.NETHERRACK || item == Items.GRANITE || item == Items.DIORITE
-                || item == Items.ANDESITE || item == Items.TUFF || item == Items.SANDSTONE
-                || item == Items.RED_SANDSTONE || item == Items.TERRACOTTA
-                || item == Items.OAK_PLANKS || item == Items.SPRUCE_PLANKS || item == Items.BIRCH_PLANKS
-                || item == Items.JUNGLE_PLANKS || item == Items.ACACIA_PLANKS || item == Items.DARK_OAK_PLANKS
-                || item == Items.CHERRY_PLANKS || item == Items.MANGROVE_PLANKS) {
-            return true;
+    /**
+     * Disposable-first ranking for movement scaffolding (pillaring, bridging, descending, shelters, molds):
+     * lower rank = more "useless" / disposable block (used FIRST), preserving cobblestone and wood planks!
+     * Returns Integer.MAX_VALUE if the item is not a safe solid scaffold block.
+     */
+    static int scaffoldDisposableRank(Item item) {
+        if (item == null) return Integer.MAX_VALUE;
+        return scaffoldDisposableRankById(net.minecraft.registry.Registries.ITEM.getId(item).getPath());
+    }
+
+    /** Pure, registry-free disposable ranking by vanilla item path (e.g. "dirt", "granite", "cobblestone"). */
+    static int scaffoldDisposableRankById(String path) {
+        if (path == null || path.isEmpty()) return Integer.MAX_VALUE;
+        if (path.equals("dirt")) return 0;
+        if (path.equals("coarse_dirt") || path.equals("rooted_dirt") || path.equals("mud")) return 1;
+        if (path.equals("netherrack")) return 2;
+        if (path.equals("granite") || path.equals("diorite") || path.equals("andesite")
+                || path.equals("tuff") || path.equals("calcite") || path.equals("dripstone_block")
+                || path.equals("basalt") || path.equals("smooth_basalt")) {
+            return 3;
         }
-        return item instanceof net.minecraft.item.BlockItem bi
-            && bi.getBlock().getDefaultState().isIn(net.minecraft.registry.tag.BlockTags.TERRACOTTA);
+        if (path.equals("terracotta") || path.endsWith("_terracotta")
+                || path.equals("sandstone") || path.equals("red_sandstone")) {
+            return 4;
+        }
+        if (path.equals("stone") || path.equals("deepslate")) return 5;
+        if (path.equals("cobbled_deepslate") || path.equals("blackstone")) return 10;
+        if (path.equals("cobblestone")) return 20;
+        if (path.endsWith("_planks")) return 40;
+        return Integer.MAX_VALUE;
+    }
+
+    static boolean isNonFlammableScaffoldItem(Item item) {
+        return scaffoldDisposableRank(item) <= 20;
+    }
+
+    static boolean isNonFlammableScaffoldPath(String path) {
+        return scaffoldDisposableRankById(path) <= 20;
+    }
+
+    static boolean isScaffoldItem(Item item) {
+        return scaffoldDisposableRank(item) < Integer.MAX_VALUE;
     }
 
     int findHotbarScaffold() {
+        return findHotbarScaffold(false);
+    }
+
+    int findHotbarNonFlammableScaffold() {
+        return findHotbarScaffold(true);
+    }
+
+    private int findHotbarScaffold(boolean nonFlammableOnly) {
         var player = client.player;
         if (player == null) return -1;
-        Item[] preferred = {
-            Items.COBBLESTONE, Items.COBBLED_DEEPSLATE, Items.DIRT, Items.NETHERRACK,
-            Items.GRANITE, Items.DIORITE, Items.ANDESITE, Items.TUFF, Items.TERRACOTTA,
-            Items.SANDSTONE, Items.RED_SANDSTONE, Items.OAK_PLANKS,
-            Items.SPRUCE_PLANKS, Items.BIRCH_PLANKS, Items.JUNGLE_PLANKS, Items.ACACIA_PLANKS, Items.DARK_OAK_PLANKS
-        };
-        for (Item item : preferred) {
-            int slot = findHotbarItem(item);
-            if (slot >= 0) return slot;
-        }
+        int bestSlot = -1;
+        int bestRank = Integer.MAX_VALUE;
         for (int i = 0; i < 9; i++) {
             ItemStack st = player.getInventory().getStack(i);
-            if (!st.isEmpty() && isScaffoldItem(st.getItem())) return i;
+            if (st.isEmpty()) continue;
+            int rank = scaffoldDisposableRank(st.getItem());
+            if (nonFlammableOnly && rank > 20) continue;
+            if (rank < bestRank) {
+                bestRank = rank;
+                bestSlot = i;
+            }
         }
-        return -1;
+        return bestSlot;
     }
 
     /** Find best edible food in hotbar (prefers cooked/safe food; avoids rotten flesh/spider eye/raw chicken unless emergency). */

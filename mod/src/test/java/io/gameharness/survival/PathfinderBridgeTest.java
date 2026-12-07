@@ -61,4 +61,22 @@ class PathfinderBridgeTest {
         assertFalse(RouteExecutor.shouldCheckPillarHeadroom(false, false));
         assertFalse(RouteExecutor.shouldCheckPillarHeadroom(false, true));
     }
+
+    @Test
+    void walkingAroundOpenCaveLedgeBeatsBreakingStoneInFloor() {
+        // Stone break ticks with stone pickaxe = 11.25 -> rockDigCost + openFloorTrenchPenalty must beat walking 8 blocks + 1-block drop!
+        double singleStoneTrench = 7.5 + Pathfinder.rockDigCost(11.25, 0.0) + Pathfinder.openFloorTrenchPenalty();
+        double walkAroundAndDrop = 8 * 4.2 + 8.7;
+        assertTrue(walkAroundAndDrop < singleStoneTrench,
+            "Walking 8 blocks around a cave ledge (" + walkAroundAndDrop + ") must be strictly cheaper than digging a stone floor trench (" + singleStoneTrench + ")");
+    }
+
+    @Test
+    void digDownYieldsImmediatelyToOpenNaturalCavesAndRavines() {
+        assertTrue(TaskRunner.shouldBreakIntoOpenCaveFromDigDown(false, false, 10, true, false));
+        assertTrue(TaskRunner.shouldBreakIntoOpenCaveFromDigDown(false, false, 0, true, true));
+        assertTrue(TaskRunner.shouldBreakIntoOpenCaveFromDigDown(true, false, 0, false, false));
+        assertFalse(TaskRunner.shouldBreakIntoOpenCaveFromDigDown(false, false, 2, true, false));
+        assertFalse(TaskRunner.shouldBreakIntoOpenCaveFromDigDown(false, false, 12, false, false));
+    }
 }

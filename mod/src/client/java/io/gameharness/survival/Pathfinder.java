@@ -517,7 +517,8 @@ final class Pathfinder {
             if (enclosedUndergroundRoof) return;
         }
         // Favor continuing straight along the same walkable 45-degree staircase heading across steps AND replans,
-        // and strongly penalize undercutting a column whose y+1 is already air (which would chew into our own stairs!).
+        // penalize carving a 1-block trench into an open cave floor when natural walkable steps exist nearby,
+        // and strongly penalize undercutting a column whose y+1 is already air!
         double turnPenalty = 0.0;
         if (prevStep != null && prevStep.kind() == MoveKind.STAIR_DOWN) {
             int pdx = prevStep.to().getX() - prevStep.from().getX();
@@ -525,6 +526,11 @@ final class Pathfinder {
             if (pdx != cdx || pdz != cdz) turnPenalty = 12.0;
         } else if (prevStep == null && (opts.preferStairDx != 0 || opts.preferStairDz != 0)) {
             if (opts.preferStairDx != cdx || opts.preferStairDz != cdz) turnPenalty = 12.0;
+        }
+        if (cHead == 0.0 && cMid == 0.0 && cLow > 0.0) {
+            // Breaking ONLY the floor block in an open cave/room: heavily penalize so A* walks over to
+            // a natural 1-block step-down nearby instead of chopping random holes into the cave floor!
+            turnPenalty += openFloorTrenchPenalty();
         }
         if (cHead == 0.0 && cMid > 0.0) {
             BlockState aboveHead = p.getObserved(nx, y + 2, nz);
@@ -642,7 +648,17 @@ final class Pathfinder {
         }
         double speed = bestHotbarSpeed(player, st);
         double breakTicks = Math.min(90.0, (hardness * 30.0) / Math.max(1.0, speed));
-        return 10.0 + breakTicks * 0.45 + gravelPenalty;
+        return rockDigCost(breakTicks, gravelPenalty);
+    }
+
+    /** Pure cost helper: breaking solid rock must always lose to walking ~8-10 blocks around an open cave ledge. */
+    static double rockDigCost(double breakTicks, double gravelPenalty) {
+        return 28.0 + breakTicks * 1.15 + gravelPenalty;
+    }
+
+    /** Extra penalty when carving a 1-block STAIR_DOWN pit into a flat open cave floor instead of walking to a step-down. */
+    static double openFloorTrenchPenalty() {
+        return 26.0;
     }
 
     private static double estimatedStoneDigTicks(ClientPlayerEntity player) {

@@ -797,12 +797,103 @@ final class Motor {
         return false;
     }
 
-    /** Right-click a specific block with the hotbar item in `slot` (e.g. flint_and_steel, water_bucket, ender_eye on frame). */
+    /**
+     * Right-click a specific block or target air/fluid cell with the hotbar item in `slot`
+     * (e.g. water_bucket, lava_bucket, bucket, flint_and_steel, ender_eye on frame).
+     * Handles both `interactBlock` items and vanilla `BucketItem` (`interactItem`) cleanly,
+     * resolving an adjacent solid support face whenever `pos` is an air/fluid cell.
+     */
     boolean useItemOnBlock(BlockPos pos, int slot) {
         var player = client.player;
-        if (player == null || slot < 0 || slot >= 9) return false;
+        var world = client.world;
+        if (player == null || world == null || client.interactionManager == null || pos == null || slot < 0 || slot >= 9) {
+            return false;
+        }
         player.getInventory().selectedSlot = slot;
-        return interactBlock(pos);
+        ItemStack held = player.getInventory().getStack(slot);
+        BlockState targetState = world.getBlockState(pos);
+
+        if (held.getItem() instanceof net.minecraft.item.BucketItem) {
+            // Empty bucket scooping a fluid source
+            if (held.isOf(Items.BUCKET)) {
+                if (targetState.getFluidState().isEmpty()) return false;
+                lookAtPoint(Vec3d.ofCenter(pos), LookMode.FINE);
+                if (currentAimErrorDeg() <= 8.0 && useCooldownTicks <= 0) {
+                    var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
+                    if (res.isAccepted()) {
+                        player.swingHand(Hand.MAIN_HAND);
+                        useCooldownTicks = 6;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            // Filled water/lava bucket pouring into an air/replaceable/fluid cell OR against a solid block
+            BlockPos clickBlock;
+            Direction expectedFace = null;
+            Vec3d aim;
+            if (targetState.isAir() || targetState.isReplaceable() || !targetState.getFluidState().isEmpty()) {
+                PlacementHit hit = findPlacementHit(pos, true);
+                if (hit == null) return false;
+                clickBlock = hit.support();
+                expectedFace = hit.face();
+                aim = hit.point();
+            } else {
+                aim = findAimPoint(pos);
+                if (aim == null) return false;
+                clickBlock = pos;
+            }
+            lookAtPoint(aim, LookMode.FINE);
+            HitResult ch = client.crosshairTarget;
+            if (ch instanceof BlockHitResult bhr
+                    && bhr.getType() == HitResult.Type.BLOCK
+                    && bhr.getBlockPos().equals(clickBlock)
+                    && (expectedFace == null || bhr.getSide() == expectedFace)
+                    && useCooldownTicks <= 0) {
+                var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
+                if (res.isAccepted()) {
+                    player.swingHand(Hand.MAIN_HAND);
+                    useCooldownTicks = 6;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Non-bucket items: if target cell is air/replaceable (e.g. flint_and_steel on an air cell), aim at support face
+        BlockPos clickBlock = pos;
+        Vec3d aim = null;
+        if (targetState.isAir() || targetState.isReplaceable()) {
+            PlacementHit hit = findPlacementHit(pos, true);
+            if (hit != null) {
+                clickBlock = hit.support();
+                aim = hit.point();
+            }
+        }
+        if (aim == null) {
+            aim = findAimPoint(clickBlock);
+        }
+        if (aim == null) return false;
+        lookAtPoint(aim, LookMode.FINE);
+        HitResult ch = client.crosshairTarget;
+        if (ch instanceof BlockHitResult bhr
+                && bhr.getType() == HitResult.Type.BLOCK
+                && bhr.getBlockPos().equals(clickBlock)
+                && useCooldownTicks <= 0) {
+            var res = client.interactionManager.interactBlock(player, Hand.MAIN_HAND, bhr);
+            if (res.isAccepted()) {
+                player.swingHand(Hand.MAIN_HAND);
+                useCooldownTicks = 5;
+                return true;
+            }
+            var itemRes = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
+            if (itemRes.isAccepted()) {
+                player.swingHand(Hand.MAIN_HAND);
+                useCooldownTicks = 6;
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Trigger a single main-hand item use (e.g. throwing an ender eye or ender pearl). */

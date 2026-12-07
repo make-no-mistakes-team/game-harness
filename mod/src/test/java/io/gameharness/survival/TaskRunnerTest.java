@@ -294,4 +294,26 @@ final class TaskRunnerTest {
         assertEquals(2, TaskRunner.nextSurfaceClimbDetourDir(1, false, 2.0));
         assertEquals(0, TaskRunner.nextSurfaceClimbDetourDir(3, true, 0.0));
     }
+
+    @Test
+    void headingBadCooldownPreventsOneTickPingPongWhileAllowingImmediateWideWaterTurns() {
+        assertFalse(TaskRunner.shouldFlipForHeadingBad(105, 100, false));
+        assertFalse(TaskRunner.shouldFlipForHeadingBad(111, 100, false));
+        assertTrue(TaskRunner.shouldFlipForHeadingBad(112, 100, false));
+        assertTrue(TaskRunner.shouldFlipForHeadingBad(101, 100, true));
+    }
+
+    @Test
+    void preserveLockedResourceTaskYieldsWhenHurtOrFarAway() {
+        assertTrue(TaskRunner.shouldPreserveLockedResourceTask(
+            TaskRunner.TaskKind.GATHER_WOOD, true, TaskRunner.TaskKind.EXPLORE, 18.0f, 6.0 * 6.0));
+        // Must yield immediately to retreat navigate plans when hurt (< 12 HP) or target is far (> 14m)
+        assertFalse(TaskRunner.shouldPreserveLockedResourceTask(
+            TaskRunner.TaskKind.GATHER_WOOD, true, TaskRunner.TaskKind.NAVIGATE, 9.0f, 5.0 * 5.0));
+        assertFalse(TaskRunner.shouldPreserveLockedResourceTask(
+            TaskRunner.TaskKind.MINE_ORE, true, TaskRunner.TaskKind.EXPLORE, 20.0f, 18.0 * 18.0));
+        // Concrete non-move plans always preempt
+        assertFalse(TaskRunner.shouldPreserveLockedResourceTask(
+            TaskRunner.TaskKind.GATHER_WOOD, true, TaskRunner.TaskKind.CRAFT, 20.0f, 3.0 * 3.0));
+    }
 }

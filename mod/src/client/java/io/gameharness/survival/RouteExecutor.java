@@ -33,11 +33,16 @@ final class RouteExecutor {
     private int lastStairDx;
     private int lastStairDz;
     private int lastStairTick = -1000;
+    private int blocksBrokenCount;
 
     RouteExecutor(MinecraftClient client, Motor motor, Perception perception) {
         this.client = client;
         this.motor = motor;
         this.perception = perception;
+    }
+
+    int blocksBrokenCount() {
+        return blocksBrokenCount;
     }
 
     int stairHintDx(int currentTick) {
@@ -165,7 +170,9 @@ final class RouteExecutor {
                 if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bp)) > Motor.REACH_SQ) {
                     motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, false, false);
                 }
-                motor.mineBlock(bp, true, true);
+                if (motor.mineBlock(bp, true, true)) {
+                    blocksBrokenCount++;
+                }
                 return Status.RUNNING;
             }
         }

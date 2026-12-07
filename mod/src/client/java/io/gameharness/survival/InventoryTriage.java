@@ -93,6 +93,13 @@ final class InventoryTriage {
         return freeSlots(player) <= 2;
     }
 
+    /** True for low-value Tier-1 junk (rotten flesh, spider eyes, seeds, flowers, etc.) that should never be chased as drops. */
+    static boolean isJunkItem(Item item) {
+        if (item == null || item == Items.AIR) return false;
+        String path = Registries.ITEM.getId(item).getPath();
+        return TIER1_JUNK.contains(path);
+    }
+
     static List<Integer> chooseSlotsToDiscard(ClientPlayerEntity player, String goal, int desiredFreeSlots) {
         if (player == null) return List.of();
         int free = freeSlots(player);

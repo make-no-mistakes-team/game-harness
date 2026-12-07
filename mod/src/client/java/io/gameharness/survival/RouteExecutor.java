@@ -272,19 +272,22 @@ final class RouteExecutor {
             }
         }
 
-        // 4b. Immediate physical jumpability & live obstruction check (detects 2+ block high walls in 1 tick, never 7-12s!)
+        // 4b. Immediate physical jumpability & live obstruction check (detects 2+ high walls & 1.5-block fences/walls in 1 tick!)
         if (step.kind() != Pathfinder.MoveKind.PILLAR) {
-            // Physically impossible to jump onto a ledge > 1.32 blocks above grounded/swimming feet
+            BlockPos to = step.to();
+            BlockPos floorBelowTo = to.down();
+            BlockState floorState = world.getBlockState(floorBelowTo);
+            double floorTopY = floorBelowTo.getY()
+                + Math.max(1.0, floorState.getCollisionShape(world, floorBelowTo).getMax(net.minecraft.util.math.Direction.Axis.Y));
+            // Physically impossible to jump onto a ledge > 1.25 blocks above grounded/swimming feet (e.g. 2-high ledge or 1.5-tall fence/wall!)
             if ((player.isOnGround() || player.isTouchingWater())
-                    && isPhysicallyUnjumpableLedge(player.getY(), step.to().getY())) {
-                BlockPos to = step.to();
+                    && isPhysicallyUnjumpableSurface(player.getY(), floorTopY)) {
                 perception.recordObserved(to, world.getBlockState(to), false);
-                perception.recordObserved(to.down(), world.getBlockState(to.down()), false);
+                perception.recordObserved(floorBelowTo, floorState, false);
                 clear();
                 return Status.INVALIDATED;
             }
             // All planned blocks in step.toBreak() are already broken, yet destination feet or head is STILL solid!
-            BlockPos to = step.to();
             BlockState toFeet = world.getBlockState(to);
             BlockState toHead = world.getBlockState(to.up());
             if ((!Perception.isPassable(toFeet) && toFeet.getFluidState().isEmpty())
@@ -377,9 +380,13 @@ final class RouteExecutor {
         return onGround && Math.abs(curPos.y - lastPos.y) >= 0.75;
     }
 
-    /** Vanilla Minecraft max jump height is ~1.25 blocks; any non-pillar destination > 1.32 blocks above feet is impossible. */
+    /** Vanilla Minecraft max jump height is ~1.25 blocks; any non-pillar surface > 1.30 blocks above feet (2-high ledge or 1.5-tall fence/wall) is unjumpable. */
+    static boolean isPhysicallyUnjumpableSurface(double playerY, double destSurfaceTopY) {
+        return (destSurfaceTopY - playerY) > 1.30;
+    }
+
     static boolean isPhysicallyUnjumpableLedge(double playerY, int destBlockY) {
-        return (destBlockY - playerY) > 1.32;
+        return isPhysicallyUnjumpableSurface(playerY, destBlockY);
     }
 
     /** Pure helper: once crosshair raycast confirms UP face of floor below feet, accept any downward pitch >= 70 deg. */

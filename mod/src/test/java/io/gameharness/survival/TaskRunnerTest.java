@@ -111,9 +111,11 @@ final class TaskRunnerTest {
         assertTrue(RouteExecutor.hasMadeRealRouteProgress(base, new net.minecraft.util.math.Vec3d(10.5, 20.8, -5.0), true, false));
         assertTrue(RouteExecutor.hasMadeRealRouteProgress(base, new net.minecraft.util.math.Vec3d(10.0, 21.8, -5.0), true, false));
 
-        // 2-block ledge (dy=2.0) is physically impossible to jump; 1-block step-up (dy=1.0) is jumpable
+        // 2-block ledge (dy=2.0) AND 1.5-block fence/wall collision shape (dy=1.5) are unjumpable; 1-block step-up (dy=1.0) is jumpable
         assertTrue(RouteExecutor.isPhysicallyUnjumpableLedge(20.0, 22));
+        assertTrue(RouteExecutor.isPhysicallyUnjumpableSurface(20.0, 21.5));
         assertFalse(RouteExecutor.isPhysicallyUnjumpableLedge(20.0, 21));
+        assertFalse(RouteExecutor.isPhysicallyUnjumpableSurface(20.0, 21.0));
     }
 
     @Test

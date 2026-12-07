@@ -4465,14 +4465,14 @@ final class TaskRunner {
             return;
         }
 
-        // Crisp 3-point shoulder-width proactive jump over 1-block ledges (never jump uselessly into a 2+ block high wall!)
+        // Crisp 3-point shoulder-width proactive jump over 1-block ledges (never jump uselessly into 2-high walls or 1.5-tall fences/walls!)
         boolean headroomClear = motor.hasJumpHeadroom(player);
-        boolean twoHighWallAhead = isTwoHighWallAhead(player, world, headingRad);
-        if (twoHighWallAhead && player.horizontalCollision) {
-            exploreStuckTicks += 4; // sidestep in ~0.25s instead of rubbing against an unjumpable 2-high wall!
+        boolean unjumpableAhead = isUnjumpableObstacleAhead(player, world, headingRad);
+        if (unjumpableAhead && player.horizontalCollision) {
+            exploreStuckTicks += 4; // sidestep in ~0.25s instead of rubbing against an unjumpable wall/fence!
         }
-        boolean stepUpAhead = headroomClear && !twoHighWallAhead && shouldStepUpAlongHeading(player, world, headingRad);
-        boolean jump = stepUpAhead || (!twoHighWallAhead && player.horizontalCollision && headroomClear) || player.isTouchingWater();
+        boolean stepUpAhead = headroomClear && !unjumpableAhead && shouldStepUpAlongHeading(player, world, headingRad);
+        boolean jump = stepUpAhead || (!unjumpableAhead && player.horizontalCollision && headroomClear) || player.isTouchingWater();
 
         // Humanized discrete curved glances left/right while marching along the committed dry-land heading
         // (holds each gaze fixation still instead of robotic continuous sine-wave camera panning!)
@@ -4481,13 +4481,17 @@ final class TaskRunner {
         motor.moveToward(target, !player.isTouchingWater(), jump, false, false);
     }
 
-    /** True when an unjumpable 2+ block high solid wall sits immediately ahead along headingRad. */
-    private boolean isTwoHighWallAhead(ClientPlayerEntity player, ClientWorld world, double headingRad) {
+    /** True when an unjumpable obstacle sits immediately ahead: 2+ block solid wall OR >1.25-block collision shape (fences, stone walls, closed gates). */
+    private boolean isUnjumpableObstacleAhead(ClientPlayerEntity player, ClientWorld world, double headingRad) {
         double dx = Math.cos(headingRad);
         double dz = Math.sin(headingRad);
         int by = player.getBlockY();
         BlockPos ahead = BlockPos.ofFloored(player.getX() + dx * 0.95, by, player.getZ() + dz * 0.95);
-        return !Perception.isPassable(world.getBlockState(ahead))
+        BlockState stFeet = world.getBlockState(ahead);
+        if (stFeet.getCollisionShape(world, ahead).getMax(Direction.Axis.Y) > 1.25) {
+            return true;
+        }
+        return !Perception.isPassable(stFeet)
             && !Perception.isPassable(world.getBlockState(ahead.up()));
     }
 
@@ -4558,6 +4562,7 @@ final class TaskRunner {
         int bz1 = (int) Math.floor(player.getZ() + dz * 1.15);
         BlockState atFeet = world.getBlockState(new BlockPos(bx1, by, bz1));
         BlockState atHead = world.getBlockState(new BlockPos(bx1, by + 1, bz1));
+        if (atFeet.getCollisionShape(world, new BlockPos(bx1, by, bz1)).getMax(Direction.Axis.Y) > 1.25) return true;
         if (!Perception.isPassable(atFeet) && !Perception.isPassable(atHead)) return true;
         if (hasDangerousDropAhead(world, bx1, by, bz1)) return true;
         int bx2 = (int) Math.floor(player.getX() + dx * 2.15);

@@ -250,10 +250,12 @@ final class Motor {
         double nearGain;
         switch (lookMode) {
             case COMBAT -> {
-                maxSpeed = 400.0 * gestureEffort;
-                accel = 2850.0 * gestureEffort;
-                brake = 2400.0 * gestureEffort;
-                nearGain = 14.5;
+                // Brisk human emergency reflex speed (~0.24s for 180-deg shield whip-around)
+                // while preserving velocity-carrying acceleration, braking, and wrist curvature!
+                maxSpeed = 820.0 * gestureEffort;
+                accel = 6400.0 * gestureEffort;
+                brake = 5200.0 * gestureEffort;
+                nearGain = 22.0;
             }
             case FINE -> {
                 maxSpeed = 280.0 * gestureEffort;

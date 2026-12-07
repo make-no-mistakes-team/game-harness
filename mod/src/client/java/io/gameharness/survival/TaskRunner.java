@@ -162,6 +162,7 @@ final class TaskRunner {
     private BlockPos pitAnchorPos;
     private int pitConfinedTicks;
     private BlockPos lastChoppedLogPos;
+    private BlockPos lastMinedBlockPos;
     private BlockPos lastLogMiningFallbackTarget;
     private Vec3d canopyLastPos;
     private int canopyStuckTicks;
@@ -231,6 +232,7 @@ final class TaskRunner {
         queue.clear();
         active = null;
         activeTargetBlock = null;
+        lastMinedBlockPos = null;
         smeltCraftingFuelPlanks = false;
         placedTablePos = null;
         placedFurnacePos = null;
@@ -515,28 +517,43 @@ final class TaskRunner {
         }
 
         // 1. Always pick up reachable valuable dropped items right next to us (<= 6m, cumulative cap so jumping never resets it!)
+        //    Also collect drops while a furnace is actively smelting with >5s left (so drops from smelt chores never pile up!).
         if (active != null) activeTicks++;
-        if (active == null || (active.kind() != TaskKind.CRAFT && active.kind() != TaskKind.SMELT
-                && active.kind() != TaskKind.DESCEND_DROP && active.kind() != TaskKind.CAST_PORTAL)) {
+        boolean allowDropPickup = active == null
+            || (active.kind() != TaskKind.CRAFT
+                && active.kind() != TaskKind.DESCEND_DROP
+                && active.kind() != TaskKind.CAST_PORTAL
+                && (active.kind() != TaskKind.SMELT
+                    || (smeltLoaded && !smeltCollecting && client.currentScreen == null && currentTick < smeltReadyTick - 100)));
+        if (allowDropPickup) {
             ItemEntity nearbyValuable = findNearbyValuableDrop(player, 6.0);
             if (nearbyValuable != null) {
                 int eid = nearbyValuable.getId();
                 boolean highValue = isHighValueDrop(nearbyValuable.getStack().getItem());
-                int maxChase = highValue ? 75 : 28;
+                int maxChase = highValue ? 80 : 42;
                 int total = dropChaseCounts.getOrDefault(eid, 0) + 1;
                 dropChaseCounts.put(eid, total);
                 if (total > maxChase || player.distanceTo(nearbyValuable) < 0.75) {
                     ignoredDrops.add(eid);
                     route.clear();
-                } else if (highValue && (total > 12 || player.horizontalCollision)) {
-                    // High-value drop (iron/diamond/workstation) may be inside a 1-block mining pocket:
-                    // dig/pathfind cleanly into pickup range instead of walking into the wall!
-                    Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, safeExcavationMode);
+                } else if (total > 10 || player.horizontalCollision) {
+                    // Drop may sit behind a furnace/table or inside a 1-block mining pocket:
+                    // walk around obstacles first, and only dig if high-value & no walkable detour exists!
+                    boolean allowDig = highValue && total > 24;
+                    Pathfinder.Options opts = allowDig
+                        ? Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, safeExcavationMode)
+                        : Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f);
                     RouteExecutor.Status dst = navigateToward(player, Pathfinder.Goal.near(nearbyValuable.getBlockPos(), 1.0), opts, currentTick);
                     statusText = "retrieving " + nearbyValuable.getStack().getItem().getName().getString();
                     if (dst == RouteExecutor.Status.STUCK) {
-                        ignoredDrops.add(eid);
-                        route.clear();
+                        if (!allowDig && highValue) {
+                            route.clear();
+                            replanCooldown = 0;
+                            dropChaseCounts.put(eid, Math.max(total, 25));
+                        } else {
+                            ignoredDrops.add(eid);
+                            route.clear();
+                        }
                     }
                     return;
                 } else {
@@ -1025,16 +1042,26 @@ final class TaskRunner {
             }
             if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(activeTargetBlock)) <= Motor.REACH_SQ
                     && motor.findAimPoint(activeTargetBlock) != null) {
-                BlockPos headroomFirst = findHeadroomBlockerForLowTarget(player, world, activeTargetBlock);
-                if (headroomFirst != null) {
-                    motor.mineBlock(headroomFirst, true, false);
-                    statusText = "clearing headroom before mining stone";
+                BlockPos frontFirst = findFrontPassageBlocker(player, world, activeTargetBlock);
+                if (frontFirst != null) {
+                    if (motor.mineBlock(frontFirst, true, false)) {
+                        rockBrokenCount++;
+                        lastMinedBlockPos = frontFirst;
+                        noMineProgressTicks = 0;
+                    } else if (motor.breakingProgress() > 0.01f) {
+                        noMineProgressTicks = 0;
+                    } else if (++noMineProgressTicks > 40) {
+                        blacklistedTargets.add(frontFirst);
+                        noMineProgressTicks = 0;
+                    }
+                    statusText = "clearing passage before mining stone";
                     return;
                 }
                 boolean broken = motor.mineBlock(activeTargetBlock, true, true);
                 statusText = "mining stone";
                 if (broken) {
                     rockBrokenCount++;
+                    lastMinedBlockPos = activeTargetBlock;
                     noMineProgressTicks = 0;
                     activeTargetBlock = null;
                 } else if (motor.breakingProgress() > 0.01f) {
@@ -1063,18 +1090,28 @@ final class TaskRunner {
             }
             statusText = "walking to stone";
             if (st == RouteExecutor.Status.COMPLETE) {
-                // Within reach but occluded — clear upper front headroom first if digging low, then mine!
+                // Within reach but occluded — clear front passage/headroom first, then mine!
                 if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(activeTargetBlock)) <= Motor.REACH_SQ) {
-                    BlockPos headroomFirst = findHeadroomBlockerForLowTarget(player, world, activeTargetBlock);
-                    if (headroomFirst != null) {
-                        motor.mineBlock(headroomFirst, true, false);
-                        statusText = "clearing headroom before mining stone";
+                    BlockPos frontFirst = findFrontPassageBlocker(player, world, activeTargetBlock);
+                    if (frontFirst != null) {
+                        if (motor.mineBlock(frontFirst, true, false)) {
+                            rockBrokenCount++;
+                            lastMinedBlockPos = frontFirst;
+                            noMineProgressTicks = 0;
+                        } else if (motor.breakingProgress() > 0.01f) {
+                            noMineProgressTicks = 0;
+                        } else if (++noMineProgressTicks > 40) {
+                            blacklistedTargets.add(frontFirst);
+                            noMineProgressTicks = 0;
+                        }
+                        statusText = "clearing passage before mining stone";
                         return;
                     }
                     boolean broken = motor.mineBlock(activeTargetBlock, true, true);
                     statusText = "mining stone";
                     if (broken) {
                         rockBrokenCount++;
+                        lastMinedBlockPos = activeTargetBlock;
                         activeTargetBlock = null;
                     } else if (motor.breakingProgress() > 0.01f) {
                         noMineProgressTicks = 0;
@@ -1165,8 +1202,17 @@ final class TaskRunner {
             have += GuiHands.countItem(player, Items.IRON_INGOT);
         }
         if (have >= active.count()) {
-            finishActive("completed", "collected " + have + " " + active.target(), currentTick);
-            return;
+            // Don't abandon remaining exposed ore blocks of the exact same vein sitting right in front of us!
+            BlockPos adjacentVeinOre = findImmediateReachableOre(player, world, oreKind);
+            boolean hasArmReachVein = adjacentVeinOre != null
+                && lastMinedBlockPos != null
+                && adjacentVeinOre.getSquaredDistance(lastMinedBlockPos) <= 2.6 * 2.6
+                && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(adjacentVeinOre)) <= 3.5 * 3.5;
+            if (!shouldFinishExposedOreVein(oreKind, have, active.count(), hasArmReachVein, InventoryTriage.freeSlots(player))) {
+                finishActive("completed", "collected " + have + " " + active.target(), currentTick);
+                return;
+            }
+            activeTargetBlock = adjacentVeinOre;
         }
 
         // Verify required pickaxe tier is carried & in hotbar!
@@ -1304,16 +1350,26 @@ final class TaskRunner {
                 noMineProgressTicks = 0;
                 return;
             }
-            BlockPos headroomFirst = findHeadroomBlockerForLowTarget(player, world, immediateOre);
-            if (headroomFirst != null) {
-                motor.mineBlock(headroomFirst, true, false);
-                statusText = "clearing headroom for " + active.target() + " ore";
+            BlockPos frontFirst = findFrontPassageBlocker(player, world, immediateOre);
+            if (frontFirst != null) {
+                if (motor.mineBlock(frontFirst, true, false)) {
+                    rockBrokenCount++;
+                    lastMinedBlockPos = frontFirst;
+                    noMineProgressTicks = 0;
+                } else if (motor.breakingProgress() > 0.01f) {
+                    noMineProgressTicks = 0;
+                } else if (++noMineProgressTicks > 40) {
+                    blacklistedTargets.add(frontFirst);
+                    noMineProgressTicks = 0;
+                }
+                statusText = "clearing passage for " + active.target() + " ore";
                 return;
             }
             boolean broken = motor.mineBlock(immediateOre, true);
             statusText = "mining " + active.target() + " ore";
             if (broken) {
                 rockBrokenCount++;
+                lastMinedBlockPos = immediateOre;
                 perception.markOreRetired(immediateOre);
                 blacklistedTargets.add(immediateOre);
                 if (immediateOre.equals(activeTargetBlock)) activeTargetBlock = null;
@@ -1352,16 +1408,26 @@ final class TaskRunner {
                 route.clear();
                 return;
             }
-            BlockPos headroomFirst = findHeadroomBlockerForLowTarget(player, world, activeTargetBlock);
-            if (headroomFirst != null) {
-                motor.mineBlock(headroomFirst, true, false);
-                statusText = "clearing headroom for " + active.target() + " ore";
+            BlockPos frontFirst = findFrontPassageBlocker(player, world, activeTargetBlock);
+            if (frontFirst != null) {
+                if (motor.mineBlock(frontFirst, true, false)) {
+                    rockBrokenCount++;
+                    lastMinedBlockPos = frontFirst;
+                    noMineProgressTicks = 0;
+                } else if (motor.breakingProgress() > 0.01f) {
+                    noMineProgressTicks = 0;
+                } else if (++noMineProgressTicks > 40) {
+                    blacklistedTargets.add(frontFirst);
+                    noMineProgressTicks = 0;
+                }
+                statusText = "clearing passage for " + active.target() + " ore";
                 return;
             }
             boolean broken = motor.mineBlock(activeTargetBlock, true, true);
             statusText = "mining " + active.target() + " ore";
             if (broken) {
                 rockBrokenCount++;
+                lastMinedBlockPos = activeTargetBlock;
                 noMineProgressTicks = 0;
                 perception.markOreRetired(activeTargetBlock);
                 blacklistedTargets.add(activeTargetBlock);
@@ -1418,40 +1484,101 @@ final class TaskRunner {
     }
 
     /**
-     * When directly mining a block at or below feet level ahead of us, ensure the upper-front face block
-     * (headroom) is cleared first so we never dig an unwalkable 1-block mousehole we cannot step forward into!
+     * Pure decision helper: when mining a target block at least 2 blocks away horizontally, decide whether a solid
+     * foot-level block directly in front of the player must be broken FIRST so we carve front-to-back into a walkable
+     * passage and can step forward to pick up drops instead of reaching over a waist/shin wall.
      */
-    private BlockPos findHeadroomBlockerForLowTarget(ClientPlayerEntity player, ClientWorld world, BlockPos target) {
+    static boolean shouldClearFrontFootBlocker(int horizManhattan, int targetDy, boolean frontFootSolidSafe,
+                                               boolean frontFloorSolid, boolean canStepOverFrontFoot) {
+        if (horizManhattan < 2 || !frontFootSolidSafe || !frontFloorSolid) return false;
+        if (targetDy <= 0) return true;
+        return targetDy == 1 && !canStepOverFrontFoot;
+    }
+
+    /**
+     * Pure decision helper: finish remaining exposed arm's-reach blocks of the same ore vein right in front of us
+     * (capped cleanly and respecting free inventory space) instead of walking away mid-vein.
+     */
+    static boolean shouldFinishExposedOreVein(Perception.OreKind oreKind, int have, int targetCount,
+                                              boolean hasArmReachVeinOre, int freeSlots) {
+        if (!hasArmReachVeinOre || freeSlots < 2) return false;
+        int maxExtra = switch (oreKind) {
+            case DIAMOND -> 6;
+            case IRON -> 5;
+            case COAL -> have < 16 ? 4 : 0;
+        };
+        return have < targetCount + maxExtra;
+    }
+
+    private boolean isSafePassageBlocker(ClientPlayerEntity player, ClientWorld world, BlockPos cand) {
+        if (blacklistedTargets.contains(cand)) return false;
+        BlockState st = world.getBlockState(cand);
+        if (Perception.isPassable(st) || !st.getFluidState().isEmpty()) return false;
+        if (Perception.isUnbreakable(st) || Perception.isHazardBlock(st)) return false;
+        if (st.isOf(Blocks.CRAFTING_TABLE) || st.isOf(Blocks.FURNACE) || st.isOf(Blocks.CHEST) || st.isOf(Blocks.OBSIDIAN)) {
+            return false;
+        }
+        // Never break the support block directly underneath a placed workstation or chest!
+        BlockState above = world.getBlockState(cand.up());
+        if (above.isOf(Blocks.CRAFTING_TABLE) || above.isOf(Blocks.FURNACE) || above.isOf(Blocks.CHEST)) {
+            return false;
+        }
+        if (perception.isNearKnownLava(cand.getX(), cand.getY(), cand.getZ())) return false;
+        if (perception.isNearKnownFluidAboveOrSide(cand.getX(), cand.getY(), cand.getZ())) return false;
+        if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(cand)) > Motor.REACH_SQ) return false;
+        return motor.findAimPoint(cand) != null;
+    }
+
+    /**
+     * Ensures front-to-back mining into a walkable 2-high opening:
+     * 1) When mining at or below feet level ahead, clears blocking headroom first so we never dig a 1-high mousehole.
+     * 2) When reaching >= 2 blocks horizontally across a closer foot-level solid block directly in front of us,
+     *    clears that closer front column (headroom then foot block) FIRST so drops behind it are immediately walkable!
+     */
+    private BlockPos findFrontPassageBlocker(ClientPlayerEntity player, ClientWorld world, BlockPos target) {
         BlockPos feet = player.getBlockPos();
-        if (target.getY() > feet.getY()) return null;
         int dx = target.getX() - feet.getX();
         int dz = target.getZ() - feet.getZ();
+        int dy = target.getY() - feet.getY();
         if (dx == 0 && dz == 0) return null;
 
         int stepX = feet.getX() + (Math.abs(dx) >= Math.abs(dz) ? Integer.signum(dx) : 0);
         int stepZ = feet.getZ() + (Math.abs(dz) > Math.abs(dx) ? Integer.signum(dz) : 0);
-        BlockPos[] candidates = {
-            new BlockPos(stepX, feet.getY() + 1, stepZ),
-            new BlockPos(target.getX(), feet.getY() + 1, target.getZ())
-        };
-        for (BlockPos cand : candidates) {
-            if (cand.equals(target)) continue;
-            BlockState st = world.getBlockState(cand);
-            if (Perception.isPassable(st) || !st.getFluidState().isEmpty()) continue;
-            if (Perception.isUnbreakable(st) || Perception.isHazardBlock(st)) continue;
-            if (st.isOf(Blocks.CRAFTING_TABLE) || st.isOf(Blocks.FURNACE) || st.isOf(Blocks.OBSIDIAN)) continue;
-            if (perception.isNearKnownLava(cand.getX(), cand.getY(), cand.getZ())) continue;
-            if (perception.isNearKnownFluidAboveOrSide(cand.getX(), cand.getY(), cand.getZ())) continue;
-            if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(cand)) > Motor.REACH_SQ) continue;
-            if (motor.findAimPoint(cand) != null) return cand;
+        BlockPos frontHead = new BlockPos(stepX, feet.getY() + 1, stepZ);
+        BlockPos frontFoot = new BlockPos(stepX, feet.getY(), stepZ);
+
+        // 1. Always clear blocking headroom directly ahead (or above low targets) first
+        if (dy <= 0) {
+            if (!frontHead.equals(target) && isSafePassageBlocker(player, world, frontHead)) {
+                return frontHead;
+            }
+            BlockPos targetHead = new BlockPos(target.getX(), feet.getY() + 1, target.getZ());
+            if (!targetHead.equals(target) && isSafePassageBlocker(player, world, targetHead)) {
+                return targetHead;
+            }
+        }
+
+        // 2. Never reach >= 2 blocks horizontally over a solid front foot-level block directly in front of our shins!
+        int horizManhattan = Math.abs(dx) + Math.abs(dz);
+        if (horizManhattan >= 2 && dy >= -1 && dy <= 1) {
+            if (!frontHead.equals(target) && isSafePassageBlocker(player, world, frontHead)) {
+                return frontHead;
+            }
+            boolean frontFootSafe = !frontFoot.equals(target) && isSafePassageBlocker(player, world, frontFoot);
+            boolean frontFloorSolid = Perception.isSolidSupport(world.getBlockState(frontFoot.down()));
+            boolean canStepOver = Perception.isPassable(world.getBlockState(feet.up(2)))
+                && Perception.isPassable(world.getBlockState(frontHead))
+                && Perception.isPassable(world.getBlockState(frontHead.up()));
+            if (shouldClearFrontFootBlocker(horizManhattan, dy, frontFootSafe, frontFloorSolid, canStepOver)) {
+                return frontFoot;
+            }
         }
         return null;
     }
 
     private BlockPos findBestStoneTarget(ClientPlayerEntity player, ClientWorld world) {
         BlockPos feet = player.getBlockPos();
-        // 1. Prefer directly aimable stone within reach, strongly favoring face-level (dy=+1) BEFORE feet/low blocks
-        //    so we always carve a clean walkable 2-high gallery instead of a 1-high ankle hole!
+        // 1. Prefer directly aimable stone within reach, carving column-by-column front-to-back & adjacent to the last broken block!
         BlockPos underFeet = feet.down();
         BlockPos bestImmediate = null;
         double bestImmScore = Double.POSITIVE_INFINITY;
@@ -1466,7 +1593,10 @@ final class TaskRunner {
             boolean upperSolid = !Perception.isPassable(world.getBlockState(new BlockPos(pos.getX(), feet.getY() + 1, pos.getZ())));
             if (dy < 0 && upperSolid) continue; // never dig under a solid face block!
             double horizDist = Math.hypot((pos.getX() + 0.5) - player.getX(), (pos.getZ() + 0.5) - player.getZ());
-            double score = scoreStoneTarget(horizDist, dy, upperSolid);
+            double distToLast = lastMinedBlockPos == null ? Double.POSITIVE_INFINITY : Math.sqrt(pos.getSquaredDistance(lastMinedBlockPos));
+            boolean sameColAsLast = lastMinedBlockPos != null
+                && pos.getX() == lastMinedBlockPos.getX() && pos.getZ() == lastMinedBlockPos.getZ();
+            double score = scoreAdjacentMineTarget(horizDist, dy, upperSolid, distToLast, sameColAsLast);
             if (score < bestImmScore) {
                 bestImmScore = score;
                 bestImmediate = pos;
@@ -1482,27 +1612,47 @@ final class TaskRunner {
      * reaching deeper into farther columns so the player naturally walks forward and collects drops.
      */
     static double scoreStoneTarget(double horizDist, int dy, boolean upperSolid) {
-        double colCost = horizDist * 2.2;
+        return scoreAdjacentMineTarget(horizDist, dy, upperSolid, Double.POSITIVE_INFINITY, false);
+    }
+
+    /**
+     * Coherent front-to-back & adjacency-aware block scoring:
+     * strongly prefers the nearest horizontal column and blocks directly adjacent to the previously mined block
+     * (same XZ column first, then face-adjacent neighbors) instead of zigzagging across distant walls.
+     */
+    static double scoreAdjacentMineTarget(double horizDist, int dy, boolean upperSolid,
+                                          double distToLastMined, boolean sameColumnAsLastMined) {
+        double colCost = horizDist * 2.6;
         double heightPenalty;
         if (dy == 1) {
             heightPenalty = 0.0;
         } else if (dy == 0) {
-            heightPenalty = upperSolid ? 2.4 : 0.15;
+            heightPenalty = upperSolid ? 2.6 : 0.15;
         } else if (dy == 2) {
-            heightPenalty = 2.2;
+            heightPenalty = 2.4;
         } else if (dy < 0) {
-            heightPenalty = 4.5;
+            heightPenalty = 4.8;
         } else {
-            heightPenalty = 3.0;
+            heightPenalty = 3.5;
         }
-        return colCost + heightPenalty;
+        double continuityBonus = 0.0;
+        if (sameColumnAsLastMined) {
+            continuityBonus = -2.8;
+        } else if (distToLastMined <= 1.05) {
+            continuityBonus = -2.2;
+        } else if (distToLastMined <= 1.5) {
+            continuityBonus = -1.1;
+        } else if (distToLastMined <= 2.3) {
+            continuityBonus = -0.4;
+        }
+        return colCost + heightPenalty + continuityBonus;
     }
 
     private BlockPos findImmediateReachableOre(ClientPlayerEntity player, ClientWorld world, Perception.OreKind kind) {
         if (player.isSubmergedInWater()) return null;
         BlockPos feet = player.getBlockPos();
         BlockPos best = null;
-        double bestDistSq = Motor.REACH_SQ;
+        double bestScore = Double.POSITIVE_INFINITY;
         BlockPos.Mutable m = new BlockPos.Mutable();
         for (int dx = -4; dx <= 4; dx++) {
             for (int dy = -2; dy <= 4; dy++) {
@@ -1516,8 +1666,18 @@ final class TaskRunner {
                         continue;
                     }
                     double dSq = player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(m));
-                    if (dSq < bestDistSq && motor.findAimPoint(m) != null) {
-                        bestDistSq = dSq;
+                    if (dSq >= Motor.REACH_SQ || motor.findAimPoint(m) == null) continue;
+                    double horizDist = Math.hypot((m.getX() + 0.5) - player.getX(), (m.getZ() + 0.5) - player.getZ());
+                    double distToLast = lastMinedBlockPos == null ? Double.POSITIVE_INFINITY : Math.sqrt(m.getSquaredDistance(lastMinedBlockPos));
+                    boolean sameColAsLast = lastMinedBlockPos != null
+                        && m.getX() == lastMinedBlockPos.getX() && m.getZ() == lastMinedBlockPos.getZ();
+                    double score = horizDist * 2.2 + Math.abs(dy - 1) * 0.35;
+                    if (sameColAsLast) score -= 2.4;
+                    else if (distToLast <= 1.05) score -= 2.2;
+                    else if (distToLast <= 1.8) score -= 1.2;
+                    else if (distToLast <= 2.5) score -= 0.4;
+                    if (score < bestScore) {
+                        bestScore = score;
                         best = m.toImmutable();
                     }
                 }
@@ -2710,16 +2870,26 @@ final class TaskRunner {
             if (bonusOre != null) {
                 if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bonusOre)) <= Motor.REACH_SQ
                         && motor.findAimPoint(bonusOre) != null) {
-                    BlockPos headroomFirst = findHeadroomBlockerForLowTarget(player, world, bonusOre);
-                    if (headroomFirst != null) {
-                        motor.mineBlock(headroomFirst, true, false);
-                        statusText = "clearing headroom for cave ore";
+                    BlockPos frontFirst = findFrontPassageBlocker(player, world, bonusOre);
+                    if (frontFirst != null) {
+                        if (motor.mineBlock(frontFirst, true, false)) {
+                            rockBrokenCount++;
+                            lastMinedBlockPos = frontFirst;
+                            noMineProgressTicks = 0;
+                        } else if (motor.breakingProgress() > 0.01f) {
+                            noMineProgressTicks = 0;
+                        } else if (++noMineProgressTicks > 40) {
+                            blacklistedTargets.add(frontFirst);
+                            noMineProgressTicks = 0;
+                        }
+                        statusText = "clearing passage for cave ore";
                         return;
                     }
                     boolean broken = motor.mineBlock(bonusOre, true, true);
                     statusText = "mining exposed cave ore";
                     if (broken) {
                         rockBrokenCount++;
+                        lastMinedBlockPos = bonusOre;
                         perception.markOreRetired(bonusOre);
                         blacklistedTargets.add(bonusOre);
                         noMineProgressTicks = 0;
@@ -5402,16 +5572,26 @@ final class TaskRunner {
 
         int remSec = Math.max(0, remTicks / 20);
         if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(smeltChoreTarget)) <= Motor.REACH_SQ) {
-            BlockPos headroomFirst = findHeadroomBlockerForLowTarget(player, world, smeltChoreTarget);
-            if (headroomFirst != null) {
-                motor.mineBlock(headroomFirst, true, false);
-                statusText = "clearing headroom while smelting (" + remSec + "s)";
+            BlockPos frontFirst = findFrontPassageBlocker(player, world, smeltChoreTarget);
+            if (frontFirst != null) {
+                if (motor.mineBlock(frontFirst, true, false)) {
+                    rockBrokenCount++;
+                    lastMinedBlockPos = frontFirst;
+                    smeltChoreNoProgressTicks = 0;
+                } else if (motor.breakingProgress() > 0.01f) {
+                    smeltChoreNoProgressTicks = 0;
+                } else if (++smeltChoreNoProgressTicks > 40) {
+                    blacklistedTargets.add(frontFirst);
+                    smeltChoreNoProgressTicks = 0;
+                }
+                statusText = "clearing passage while smelting (" + remSec + "s)";
                 return true;
             }
             boolean broken = motor.mineBlock(smeltChoreTarget, true, true);
             statusText = "mining nearby while smelting (" + remSec + "s)";
             if (broken) {
                 rockBrokenCount++;
+                lastMinedBlockPos = smeltChoreTarget;
                 perception.markOreRetired(smeltChoreTarget);
                 blacklistedTargets.add(smeltChoreTarget);
                 smeltChoreTarget = null;
@@ -5447,19 +5627,14 @@ final class TaskRunner {
         int pickTier = bestPickaxeTier(player);
 
         // 1. Nearby visible/revealed iron ore (if stone+ pickaxe) or coal ore (if wooden+ pickaxe) within 9.5m of furnace
+        //    Pick closest to player & adjacent to lastMinedBlockPos so we finish veins front-to-back cleanly!
         if (pickTier >= 2) {
-            for (BlockPos pos : perception.nearestOreTargets(Perception.OreKind.IRON, furnace, 4, blacklistedTargets)) {
-                if (pos.getSquaredDistance(furnace) <= 9.5 * 9.5 && !perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ())) {
-                    return pos;
-                }
-            }
+            BlockPos bestIron = pickBestNearbyOreForSmeltChore(player, furnace, Perception.OreKind.IRON);
+            if (bestIron != null) return bestIron;
         }
-        if (pickTier >= 1 && GuiHands.countItem(player, Items.COAL) < 8) {
-            for (BlockPos pos : perception.nearestOreTargets(Perception.OreKind.COAL, furnace, 4, blacklistedTargets)) {
-                if (pos.getSquaredDistance(furnace) <= 9.5 * 9.5 && !perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ())) {
-                    return pos;
-                }
-            }
+        if (pickTier >= 1 && GuiHands.countItem(player, Items.COAL) < 12) {
+            BlockPos bestCoal = pickBestNearbyOreForSmeltChore(player, furnace, Perception.OreKind.COAL);
+            if (bestCoal != null) return bestCoal;
         }
         // 2. Nearby visible logs if carrying fewer than 6 logs
         if (GuiHands.countLogs(player) < 6) {
@@ -5468,29 +5643,68 @@ final class TaskRunner {
                 return log;
             }
         }
-        // 3. Nearby exposed stone block (if pickaxe carried & low-to-moderate cobblestone) — never under feet or furnace!
-        if (pickTier >= 1 && GuiHands.countStone(player) < 64) {
+        // 3. Nearby exposed stone ONLY if genuinely low on cobblestone (< 20): natural furnace waits need no pointless rock chewing!
+        //    Score by player proximity & adjacency to lastMinedBlockPos (NEVER raw distance to furnace!) so mining stays coherent.
+        if (pickTier >= 1 && GuiHands.countStone(player) < 20) {
             BlockPos bestStone = null;
-            double bestDistSq = 7.5 * 7.5;
+            double bestScore = Double.POSITIVE_INFINITY;
             for (BlockPos pos : perception.observedStone()) {
                 if (blacklistedTargets.contains(pos) || pos.equals(underFeet) || pos.equals(furnace) || pos.equals(furnace.down())) continue;
                 if (pos.getY() < feet.getY() || pos.getY() > feet.getY() + 2) continue;
-                double dFurn = pos.getSquaredDistance(furnace);
-                if (dFurn > bestDistSq) continue;
+                if (pos.getSquaredDistance(furnace) > 7.5 * 7.5) continue;
                 if (!isStoneBlock(world.getBlockState(pos))) continue;
                 if (perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ())) continue;
-                if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(pos)) <= Motor.REACH_SQ && motor.findAimPoint(pos) == null) continue;
-                bestDistSq = dFurn;
-                bestStone = pos;
+                if (perception.isNearKnownFluidAboveOrSide(pos.getX(), pos.getY(), pos.getZ())) continue;
+                double eyeDistSq = player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(pos));
+                if (eyeDistSq <= Motor.REACH_SQ && motor.findAimPoint(pos) == null) continue;
+                int dy = pos.getY() - feet.getY();
+                boolean upperSolid = !Perception.isPassable(world.getBlockState(new BlockPos(pos.getX(), feet.getY() + 1, pos.getZ())));
+                double horizDist = Math.hypot((pos.getX() + 0.5) - player.getX(), (pos.getZ() + 0.5) - player.getZ());
+                double distToLast = lastMinedBlockPos == null ? Double.POSITIVE_INFINITY : Math.sqrt(pos.getSquaredDistance(lastMinedBlockPos));
+                boolean sameColAsLast = lastMinedBlockPos != null
+                    && pos.getX() == lastMinedBlockPos.getX() && pos.getZ() == lastMinedBlockPos.getZ();
+                double score = scoreAdjacentMineTarget(horizDist, dy, upperSolid, distToLast, sameColAsLast);
+                if (eyeDistSq > Motor.REACH_SQ) score += 2.5;
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestStone = pos;
+                }
             }
             if (bestStone != null) return bestStone;
         }
         return null;
     }
 
+    private BlockPos pickBestNearbyOreForSmeltChore(ClientPlayerEntity player, BlockPos furnace, Perception.OreKind kind) {
+        BlockPos best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (BlockPos pos : perception.nearestOreTargets(kind, player.getBlockPos(), 8, blacklistedTargets)) {
+            if (pos.getSquaredDistance(furnace) > 9.5 * 9.5) continue;
+            if (perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ())
+                    || perception.isNearKnownFluidAboveOrSide(pos.getX(), pos.getY(), pos.getZ())) {
+                continue;
+            }
+            double horizDist = Math.hypot((pos.getX() + 0.5) - player.getX(), (pos.getZ() + 0.5) - player.getZ());
+            int dy = pos.getY() - player.getBlockY();
+            double distToLast = lastMinedBlockPos == null ? Double.POSITIVE_INFINITY : Math.sqrt(pos.getSquaredDistance(lastMinedBlockPos));
+            boolean sameColAsLast = lastMinedBlockPos != null
+                && pos.getX() == lastMinedBlockPos.getX() && pos.getZ() == lastMinedBlockPos.getZ();
+            double score = horizDist * 2.2 + Math.abs(dy - 1) * 0.4;
+            if (sameColAsLast) score -= 2.4;
+            else if (distToLast <= 1.05) score -= 2.2;
+            else if (distToLast <= 1.8) score -= 1.2;
+            if (score < bestScore) {
+                bestScore = score;
+                best = pos;
+            }
+        }
+        return best;
+    }
+
     private BlockPos findPlacementSpotNearPlayer(ClientPlayerEntity player, ClientWorld world) {
         BlockPos feet = player.getBlockPos();
-        // Pass 1: air/replaceable cell on solid support (dy 0, -1, 1) that doesn't intersect player hitbox
+        BlockPos bestSpot = null;
+        double bestScore = Double.NEGATIVE_INFINITY;
         int[] dyOrder = {0, -1, 1};
         for (int r = 1; r <= 2; r++) {
             for (int dx = -r; dx <= r; dx++) {
@@ -5501,28 +5715,65 @@ final class TaskRunner {
                         BlockState st = world.getBlockState(cand);
                         if (!st.isAir() && !st.isReplaceable()) continue;
                         if (!st.getFluidState().isEmpty()) continue;
-                        if (!Perception.isSolidSupport(world.getBlockState(cand.down()))) continue;
-                        if (motor.findPlacementHit(cand) != null) return cand;
+                        boolean solidFloor = Perception.isSolidSupport(world.getBlockState(cand.down()));
+                        if (!solidFloor && dy < 0) continue;
+                        if (motor.findPlacementHit(cand) == null) continue;
+                        double score = scoreWorkstationPlacement(player, world, cand, solidFloor);
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestSpot = cand;
+                        }
                     }
                 }
             }
         }
-        // Pass 2: tight tunnel fallback — crafting tables & furnaces can attach to any adjacent solid face!
-        for (int r = 1; r <= 2; r++) {
-            for (int dx = -r; dx <= r; dx++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    if (dx == 0 && dz == 0) continue;
-                    for (int dy = 0; dy <= 1; dy++) {
-                        BlockPos cand = feet.add(dx, dy, dz);
-                        BlockState st = world.getBlockState(cand);
-                        if (!st.isAir() && !st.isReplaceable()) continue;
-                        if (!st.getFluidState().isEmpty()) continue;
-                        if (motor.findPlacementHit(cand) != null) return cand;
-                    }
+        return bestSpot;
+    }
+
+    private double scoreWorkstationPlacement(ClientPlayerEntity player, ClientWorld world, BlockPos cand, boolean hasSolidFloor) {
+        double score = hasSolidFloor ? 12.0 : 0.0;
+        BlockPos feet = player.getBlockPos();
+        int dy = cand.getY() - feet.getY();
+        if (dy == 0) score += 3.0;
+        else if (dy == -1) score += 1.0;
+        else score -= 1.0;
+        score -= Math.sqrt(cand.getSquaredDistance(feet)) * 0.8;
+
+        // Avoid plugging a narrow 1-wide corridor/mined doorway when an open wall-side cell exists!
+        boolean nsOpen = Perception.isPassable(world.getBlockState(cand.north())) && Perception.isPassable(world.getBlockState(cand.south()));
+        boolean ewOpen = Perception.isPassable(world.getBlockState(cand.east())) && Perception.isPassable(world.getBlockState(cand.west()));
+        boolean nsWall = !Perception.isPassable(world.getBlockState(cand.north())) && !Perception.isPassable(world.getBlockState(cand.south()));
+        boolean ewWall = !Perception.isPassable(world.getBlockState(cand.east())) && !Perception.isPassable(world.getBlockState(cand.west()));
+        if ((nsOpen && ewWall) || (ewOpen && nsWall)) {
+            score -= 14.0;
+        } else {
+            int passableSides = 0;
+            if (Perception.isPassable(world.getBlockState(cand.north()))) passableSides++;
+            if (Perception.isPassable(world.getBlockState(cand.south()))) passableSides++;
+            if (Perception.isPassable(world.getBlockState(cand.east()))) passableSides++;
+            if (Perception.isPassable(world.getBlockState(cand.west()))) passableSides++;
+            if (passableSides >= 2) score += 2.5;
+        }
+
+        // Strongly avoid placing a workstation on top of or directly in front of uncollected item drops!
+        Vec3d candCenter = Vec3d.ofCenter(cand);
+        Vec3d pPos = player.getPos();
+        for (ItemEntity drop : perception.visibleDrops()) {
+            if (ignoredDrops.contains(drop.getId())) continue;
+            double dropDistSq = drop.getPos().squaredDistanceTo(candCenter);
+            if (dropDistSq <= 1.6 * 1.6) {
+                score -= 45.0;
+            } else if (dropDistSq <= 3.2 * 3.2) {
+                Vec3d toDrop = drop.getPos().subtract(pPos);
+                Vec3d toCand = candCenter.subtract(pPos);
+                if (toDrop.x * toCand.x + toDrop.z * toCand.z > 0.25 && toCand.horizontalLengthSquared() < toDrop.horizontalLengthSquared()) {
+                    score -= 35.0;
+                } else {
+                    score -= 12.0;
                 }
             }
         }
-        return null;
+        return score;
     }
 
     /** When in a tight 1x2 tunnel with no free placement cell, carve a 1-block wall alcove for our workstation! */
@@ -5547,7 +5798,7 @@ final class TaskRunner {
 
     private static boolean isHighValueDrop(Item it) {
         return it == Items.DIAMOND || it == Items.RAW_IRON || it == Items.IRON_INGOT
-            || it == Items.FLINT
+            || it == Items.COAL || it == Items.FLINT
             || it == Items.CRAFTING_TABLE || it == Items.FURNACE;
     }
 
@@ -5555,7 +5806,9 @@ final class TaskRunner {
         double rSq = radius * radius;
         ItemEntity best = null;
         double bestScore = Double.POSITIVE_INFINITY;
-        boolean wantStone = (active != null && active.kind() == TaskKind.MINE_STONE) || GuiHands.countStone(player) < 14;
+        boolean wantStone = (active != null && active.kind() == TaskKind.MINE_STONE)
+            || (active != null && active.kind() == TaskKind.SMELT && GuiHands.countStone(player) < 32)
+            || GuiHands.countStone(player) < 14;
         boolean wantGravel = active != null && active.kind() == TaskKind.GATHER_FLINT;
         for (ItemEntity item : perception.visibleDrops()) {
             if (ignoredDrops.contains(item.getId())) continue;
@@ -5619,6 +5872,7 @@ final class TaskRunner {
         }
         active = null;
         activeTargetBlock = null;
+        lastMinedBlockPos = null;
         smeltCraftingFuelPlanks = false;
         useItemAttemptTicks = 0;
         smeltDryRetryTicks = 0;

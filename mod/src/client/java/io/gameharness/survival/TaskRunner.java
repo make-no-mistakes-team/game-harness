@@ -4465,16 +4465,30 @@ final class TaskRunner {
             return;
         }
 
-        // Crisp 3-point shoulder-width proactive jump over 1-block ledges (never bonk solid low ceilings!)
+        // Crisp 3-point shoulder-width proactive jump over 1-block ledges (never jump uselessly into a 2+ block high wall!)
         boolean headroomClear = motor.hasJumpHeadroom(player);
-        boolean stepUpAhead = headroomClear && shouldStepUpAlongHeading(player, world, headingRad);
-        boolean jump = stepUpAhead || (player.horizontalCollision && headroomClear) || player.isTouchingWater();
+        boolean twoHighWallAhead = isTwoHighWallAhead(player, world, headingRad);
+        if (twoHighWallAhead && player.horizontalCollision) {
+            exploreStuckTicks += 4; // sidestep in ~0.25s instead of rubbing against an unjumpable 2-high wall!
+        }
+        boolean stepUpAhead = headroomClear && !twoHighWallAhead && shouldStepUpAlongHeading(player, world, headingRad);
+        boolean jump = stepUpAhead || (!twoHighWallAhead && player.horizontalCollision && headroomClear) || player.isTouchingWater();
 
         // Humanized discrete curved glances left/right while marching along the committed dry-land heading
         // (holds each gaze fixation still instead of robotic continuous sine-wave camera panning!)
         float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         motor.lookAroundHumanized(moveYaw, 4.0f, 52.0f, 8.0f, currentTick, Motor.LookMode.NORMAL);
         motor.moveToward(target, !player.isTouchingWater(), jump, false, false);
+    }
+
+    /** True when an unjumpable 2+ block high solid wall sits immediately ahead along headingRad. */
+    private boolean isTwoHighWallAhead(ClientPlayerEntity player, ClientWorld world, double headingRad) {
+        double dx = Math.cos(headingRad);
+        double dz = Math.sin(headingRad);
+        int by = player.getBlockY();
+        BlockPos ahead = BlockPos.ofFloored(player.getX() + dx * 0.95, by, player.getZ() + dz * 0.95);
+        return !Perception.isPassable(world.getBlockState(ahead))
+            && !Perception.isPassable(world.getBlockState(ahead.up()));
     }
 
     /** 3-point shoulder-width check for a clean climbable 1-block step-up directly along headingRad. */

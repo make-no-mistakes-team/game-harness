@@ -102,6 +102,21 @@ final class TaskRunnerTest {
     }
 
     @Test
+    void routeExecutorRejectsInPlaceJumpingAsProgressAndDetectsUnjumpableLedges() {
+        var base = new net.minecraft.util.math.Vec3d(10.0, 20.8, -5.0);
+        // Jumping 0.6 blocks straight up in place against a 2-high wall MUST NOT reset stuck ticks!
+        var midJump = new net.minecraft.util.math.Vec3d(10.05, 21.4, -5.02);
+        assertFalse(RouteExecutor.hasMadeRealRouteProgress(base, midJump, false, false));
+        // Real horizontal step (0.5m) or grounded step-up (1.0m) DOES count as progress
+        assertTrue(RouteExecutor.hasMadeRealRouteProgress(base, new net.minecraft.util.math.Vec3d(10.5, 20.8, -5.0), true, false));
+        assertTrue(RouteExecutor.hasMadeRealRouteProgress(base, new net.minecraft.util.math.Vec3d(10.0, 21.8, -5.0), true, false));
+
+        // 2-block ledge (dy=2.0) is physically impossible to jump; 1-block step-up (dy=1.0) is jumpable
+        assertTrue(RouteExecutor.isPhysicallyUnjumpableLedge(20.0, 22));
+        assertFalse(RouteExecutor.isPhysicallyUnjumpableLedge(20.0, 21));
+    }
+
+    @Test
     void fleeHysteresisAndStaleExplorePlanGuardWorkCleanly() {
         assertTrue(SurvivalReflexes.shouldHoldFleeHysteresis(100, 140, 13.0));
         assertFalse(SurvivalReflexes.shouldHoldFleeHysteresis(100, 140, 21.0));

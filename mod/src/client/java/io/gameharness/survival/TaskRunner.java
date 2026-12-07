@@ -346,9 +346,19 @@ final class TaskRunner {
                 boolean sameActive = active.kind() == firstNew.kind()
                     && java.util.Objects.equals(active.target(), firstNew.target())
                     && java.util.Objects.equals(active.pos(), firstNew.pos());
+                boolean preserveLockedResource = shouldPreserveLockedResourceTask(
+                    active.kind(), activeTargetBlock != null, firstNew.kind());
                 if (sameActive) {
                     // Already executing this exact task — avoid duplicating it at the head of queue!
                     startIndex = 1;
+                } else if (preserveLockedResource) {
+                    // Active resource task already locked onto a visible target (e.g. approaching/chopping a tree)
+                    // during the LLM's async latency — let it grab the target instead of letting a stale explore/navigate yank it away!
+                    if (tracer != null) {
+                        tracer.event("plan_preserved_active",
+                            "active", active.kind().name().toLowerCase(),
+                            "incoming", firstNew.kind().name().toLowerCase());
+                    }
                 } else if (!gui.isBusy() && !smeltLoaded && !descentBusy && !portalBusy) {
                     finishActive("replaced", "superseded by model plan", currentTick);
                 }
@@ -2195,6 +2205,21 @@ final class TaskRunner {
             }
         }
         return null;
+    }
+
+    /**
+     * Prevents a stale async explore/navigate plan (computed ~7s earlier before a tree/ore/stone was spotted)
+     * from yanking the player off a concrete resource target it has already locked onto!
+     */
+    static boolean shouldPreserveLockedResourceTask(TaskKind activeKind, boolean hasLockedTargetBlock, TaskKind incomingHeadKind) {
+        if (!hasLockedTargetBlock || activeKind == null || incomingHeadKind == null) return false;
+        boolean incomingIsGenericMove = incomingHeadKind == TaskKind.EXPLORE || incomingHeadKind == TaskKind.NAVIGATE;
+        if (!incomingIsGenericMove) return false;
+        return activeKind == TaskKind.GATHER_WOOD
+            || activeKind == TaskKind.MINE_STONE
+            || activeKind == TaskKind.MINE_ORE
+            || activeKind == TaskKind.GATHER_BLOCK
+            || activeKind == TaskKind.GATHER_FLINT;
     }
 
     static boolean isSurfaceSeekingTask(TaskKind kind) {

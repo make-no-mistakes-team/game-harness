@@ -2007,25 +2007,34 @@ final class TaskRunner {
             return;
         }
 
-        // 1. Check visible sweet berry bushes first (quick, safe food!)
+        // 1. Check visible sweet berry bushes first (quick, safe food — keep clear of thorns!)
         BlockPos berry = perception.nearestObserved(perception.observedBerries(), player.getBlockPos(), 20.0, blacklistedTargets);
         if (berry != null) {
-            if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(berry)) <= Motor.REACH_SQ
+            BlockState bstState = world.getBlockState(berry);
+            boolean ripe = bstState.isOf(Blocks.SWEET_BERRY_BUSH)
+                && bstState.contains(net.minecraft.block.SweetBerryBushBlock.AGE)
+                && bstState.get(net.minecraft.block.SweetBerryBushBlock.AGE) >= 2;
+            if (!ripe) {
+                blacklistedTargets.add(berry);
+            } else if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(berry)) <= Motor.REACH_SQ
                     && motor.findAimPoint(berry) != null) {
-                motor.interactBlock(berry);
+                if (motor.interactBlock(berry)) {
+                    blacklistedTargets.add(berry);
+                }
                 statusText = "harvesting sweet berries";
                 return;
-            }
-            RouteExecutor.Status bst = navigateToward(player, Pathfinder.Goal.interactReach(berry, 3.2),
-                Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f), currentTick);
-            statusText = "walking to berry bush";
-            if (bst == RouteExecutor.Status.STUCK || bst == RouteExecutor.Status.COMPLETE) {
-                if (bst == RouteExecutor.Status.STUCK || !handleOccludedTargetComplete(player, world, berry, false, "clearing view to berry bush")) {
-                    blacklistedTargets.add(berry);
-                    route.clear();
+            } else {
+                RouteExecutor.Status bst = navigateToward(player, Pathfinder.Goal.interactReach(berry, 3.0),
+                    Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f), currentTick);
+                statusText = "walking to berry bush";
+                if (bst == RouteExecutor.Status.STUCK || bst == RouteExecutor.Status.COMPLETE) {
+                    if (bst == RouteExecutor.Status.STUCK || !handleOccludedTargetComplete(player, world, berry, false, "clearing view to berry bush")) {
+                        blacklistedTargets.add(berry);
+                        route.clear();
+                    }
                 }
+                return;
             }
-            return;
         }
 
         // 2. Hunt nearest visible passive food animal!
@@ -2177,13 +2186,25 @@ final class TaskRunner {
 
         // 4. Surface-only opportunistic food (berries or arm's-reach food animals when low on food)
         if (!isUndergroundOrRoofed(player, world) && GuiHands.countEdibleFood(player, true) < 6) {
-            BlockPos nearBerry = perception.nearestObserved(perception.observedBerries(), feet, 4.5, blacklistedTargets);
+            BlockPos nearBerry = (player.getHealth() >= 8.0f || player.getHungerManager().getFoodLevel() <= 6)
+                ? perception.nearestObserved(perception.observedBerries(), feet, 4.2, blacklistedTargets)
+                : null;
             if (nearBerry != null && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(nearBerry)) <= Motor.REACH_SQ
                     && motor.findAimPoint(nearBerry) != null) {
-                motor.interactBlock(nearBerry);
-                if (tracer != null) tracer.event("opportunistic_resource", "kind", "sweet_berries", "pos", nearBerry.toShortString());
-                statusText = "grabbing nearby sweet berries";
-                return true;
+                BlockState bSt = world.getBlockState(nearBerry);
+                boolean ripe = bSt.isOf(Blocks.SWEET_BERRY_BUSH)
+                    && bSt.contains(net.minecraft.block.SweetBerryBushBlock.AGE)
+                    && bSt.get(net.minecraft.block.SweetBerryBushBlock.AGE) >= 2;
+                if (!ripe) {
+                    blacklistedTargets.add(nearBerry);
+                } else {
+                    if (motor.interactBlock(nearBerry)) {
+                        blacklistedTargets.add(nearBerry);
+                        if (tracer != null) tracer.event("opportunistic_resource", "kind", "sweet_berries", "pos", nearBerry.toShortString());
+                    }
+                    statusText = "grabbing nearby sweet berries";
+                    return true;
+                }
             }
 
             List<AnimalEntity> animals = perception.visibleFoodAnimals();
@@ -3771,14 +3792,26 @@ final class TaskRunner {
             return;
         }
         BlockPos feet = player.getBlockPos();
-        // Always vacuum any visible item drops along the way near the death site!
+        // Always vacuum any visible item drops along the way near the death site — clearing thorny bushes first!
         if (feet.getSquaredDistance(targetPos) <= 14.0 * 14.0 && !perception.visibleDrops().isEmpty()) {
             ItemEntity nearestDrop = perception.visibleDrops().get(0);
             if (nearestDrop.getBlockPos().getSquaredDistance(targetPos) <= 14.0 * 14.0) {
-                Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
-                navigateToward(player, Pathfinder.Goal.near(nearestDrop.getBlockPos(), 1.2), opts, currentTick);
-                statusText = "collecting dropped items from death site";
-                return;
+                BlockPos dp = nearestDrop.getBlockPos();
+                BlockState dpSt = world.getBlockState(dp);
+                if (dpSt.isOf(Blocks.SWEET_BERRY_BUSH)) {
+                    if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(dp)) <= Motor.REACH_SQ) {
+                        motor.mineBlock(dp, true, false);
+                        statusText = "clearing berry bush around dropped items";
+                        return;
+                    }
+                } else if (Perception.isHazardBlock(dpSt) || Perception.isHazardBlock(world.getBlockState(dp.down()))) {
+                    // Never walk into lava/fire/cactus to grab a drop
+                } else {
+                    Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+                    navigateToward(player, Pathfinder.Goal.near(dp, 1.2), opts, currentTick);
+                    statusText = "collecting dropped items from death site";
+                    return;
+                }
             }
         }
         if (feet.getSquaredDistance(targetPos) <= 4.5 * 4.5) {
@@ -4319,8 +4352,8 @@ final class TaskRunner {
             return;
         }
 
-        // 2. If standing on canopy leaves, look for dry ground/water below or punch straight through 1-2 leaf blocks!
-        if (world.getBlockState(feet.down()).getBlock() instanceof LeavesBlock) {
+        // 2. If standing on canopy leaves (and not mid climb-out), look for dry ground/water below or punch through leaves!
+        if (!exploreClimbingOut && world.getBlockState(feet.down()).getBlock() instanceof LeavesBlock) {
             if (descendFromTreeCanopy(player, world)) {
                 statusText = "descending from tree canopy";
                 return;
@@ -5507,9 +5540,15 @@ final class TaskRunner {
             if (ignoredDrops.contains(item.getId())) continue;
             double dSq = item.squaredDistanceTo(player);
             if (dSq > rSq) continue;
-            // Don't chase drops perched high up in tree canopies or deep pits!
+            // Don't chase drops perched high up in tree canopies, deep pits, or sitting inside hazard blocks (berry bushes/cacti/lava)!
             double dy = item.getY() - player.getY();
             if (dy > 1.5 || dy < -2.4) continue;
+            BlockPos dropPos = item.getBlockPos();
+            if (client.world != null
+                    && (Perception.isHazardBlock(client.world.getBlockState(dropPos))
+                        || Perception.isHazardBlock(client.world.getBlockState(dropPos.down())))) {
+                continue;
+            }
             Item it = item.getStack().getItem();
             if (InventoryTriage.isJunkItem(it)) continue;
             boolean high = isHighValueDrop(it);

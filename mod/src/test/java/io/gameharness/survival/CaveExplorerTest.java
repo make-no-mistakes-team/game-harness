@@ -135,4 +135,39 @@ final class CaveExplorerTest {
         assertTrue(TaskRunner.isMeatSmeltTarget("chicken"));
         assertFalse(TaskRunner.isMeatSmeltTarget("raw_iron"));
     }
+
+    @Test
+    void darkOakForestShadeIsNotTreatedAsNaturalCave() {
+        // Surface under thick Dark Oak leaves (skyLight=6, no rock roof) -> NOT a cave!
+        assertFalse(CaveExplorer.isInsideNaturalCave(66, 6, false));
+        assertFalse(CaveExplorer.isInsideNaturalCave(63, 4, false));
+        // Actual shaded rock-roofed cave entrance or deep underground -> IS a cave
+        assertTrue(CaveExplorer.isInsideNaturalCave(60, 4, true));
+        assertTrue(CaveExplorer.isInsideNaturalCave(50, 0, false));
+    }
+
+    @Test
+    void reachingFrontierMarksSectorVisitedAndExhaustedPocketSealsItsCells() {
+        CaveExplorer explorer = new CaveExplorer();
+        BlockPos entry = new BlockPos(112, 62, 65);
+        BlockPos pocket = new BlockPos(109, 57, 72);
+        BlockPos frontierA = new BlockPos(108, 55, 72);
+        BlockPos frontierB = new BlockPos(111, 59, 71);
+
+        explorer.beginExploringCave(entry, 100);
+        explorer.setActiveFrontier(frontierA);
+        assertFalse(explorer.isVisitedOrUnreachable(frontierA));
+        explorer.markFrontierVisited(frontierA);
+        assertTrue(explorer.isVisitedOrUnreachable(frontierA));
+        assertNull(explorer.activeFrontier());
+
+        List<Perception.CaveSight> sights = List.of(
+            new Perception.CaveSight(frontierB, 57, 4, false, 150),
+            new Perception.CaveSight(new BlockPos(150, 40, 120), 30, 0, false, 150)
+        );
+        explorer.markCavePocketExhausted(sights, pocket, 200);
+        assertTrue(explorer.isVisitedOrUnreachable(frontierB), "Exhausted pocket edge cell must be sealed");
+        assertTrue(explorer.isNearExhaustedEntrance(pocket, 18.0), "Pocket area must be marked exhausted");
+        assertFalse(explorer.isVisitedOrUnreachable(new BlockPos(150, 40, 120)), "Distant real cave must remain unvisited");
+    }
 }

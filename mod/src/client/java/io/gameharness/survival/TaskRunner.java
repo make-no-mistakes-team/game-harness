@@ -2753,7 +2753,7 @@ final class TaskRunner {
             }
             BlockPos feet = player.getBlockPos();
             int skyLight = world.getLightLevel(net.minecraft.world.LightType.SKY, feet);
-            boolean insideCave = skyLight <= 8 || feet.getY() <= 52;
+            boolean insideCave = CaveExplorer.isInsideNaturalCave(feet.getY(), skyLight, hasRockRoofAbove(world, feet));
             BlockPos visibleGlow = perception.nearestCaveLight(feet, 96.0, blacklistedTargets);
             boolean hasUnvisitedGlow = visibleGlow != null && !caves.isVisitedOrUnreachable(visibleGlow);
             int openFrontiers = caves.countNearbyUnvisitedFrontiers(perception, feet, 48.0);
@@ -2851,7 +2851,7 @@ final class TaskRunner {
                                 Perception.OreKind desiredOre, int targetY, int currentTick) {
         BlockPos feet = player.getBlockPos();
         int skyLight = world.getLightLevel(net.minecraft.world.LightType.SKY, feet);
-        boolean insideCave = skyLight <= 8 || feet.getY() <= 52;
+        boolean insideCave = CaveExplorer.isInsideNaturalCave(feet.getY(), skyLight, hasRockRoofAbove(world, feet));
 
         // 0. If currently executing a SafeDescent into a cavern or ravine, let it finish cleanly!
         if (descent != null && descent.isActivelyDescending()) {
@@ -3004,7 +3004,7 @@ final class TaskRunner {
 
                 BlockPos frontier = caves.activeFrontier();
                 if (frontier != null && (caves.isVisitedOrUnreachable(frontier) || feet.getSquaredDistance(frontier) <= 2.6 * 2.6)) {
-                    caves.setActiveFrontier(null);
+                    caves.markFrontierVisited(frontier);
                     frontier = null;
                     route.clear();
                     caves.beginGlance(player.getYaw(), 10);
@@ -3020,7 +3020,7 @@ final class TaskRunner {
                 CaveExplorer.CaveVerdict verdict = caves.evaluateCurrentCave(
                     feet.getY(), targetY, frontier != null, false, visibleGlow != null, currentTick);
                 if (verdict == CaveExplorer.CaveVerdict.EXIT_SHALLOW_CAVE) {
-                    caves.markActiveEntranceExhausted(currentTick);
+                    caves.markCavePocketExhausted(perception.observedCaveSights(), feet, currentTick);
                     if (caves.exhaustedCaveCount() >= 3) {
                         caves.setMode(CaveExplorer.Mode.DEEP_BRANCH_MINE, currentTick);
                         statusText = "3 shallow caves checked; digging staircase";
@@ -3053,7 +3053,7 @@ final class TaskRunner {
                     caves.markFrontierUnreachable(frontier);
                     route.clear();
                 } else if (st == RouteExecutor.Status.COMPLETE) {
-                    caves.setActiveFrontier(null);
+                    caves.markFrontierVisited(frontier);
                     caves.beginGlance(player.getYaw(), 10);
                     route.clear();
                 }
@@ -3105,7 +3105,7 @@ final class TaskRunner {
             }
 
             case SURFACE_SCOUT -> {
-                if (insideCave) {
+                if (insideCave && (feet.getY() <= 46 || !caves.isNearExhaustedEntrance(feet, 18.0))) {
                     caves.beginExploringCave(feet, currentTick);
                     route.clear();
                     return;
@@ -3166,7 +3166,7 @@ final class TaskRunner {
     }
 
     /** True if a genuine stone/deepslate/dirt cave roof sits above `feet` (ignoring tree leaves/logs). */
-    private static boolean hasRockRoofAbove(ClientWorld world, BlockPos feet) {
+    static boolean hasRockRoofAbove(ClientWorld world, BlockPos feet) {
         for (int dy = 2; dy <= 14; dy++) {
             BlockState st = world.getBlockState(feet.up(dy));
             if (st.isAir() || st.getBlock() instanceof LeavesBlock || st.isIn(BlockTags.LOGS)) continue;

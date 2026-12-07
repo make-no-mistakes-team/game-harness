@@ -265,8 +265,18 @@ final class CaveExplorer {
         return false;
     }
 
+    /** Pure helper: true when genuinely underground/inside a rock-roofed cave (never surface forest/dark-oak shade!). */
+    static boolean isInsideNaturalCave(int feetY, int skyLight, boolean hasRockRoofAbove) {
+        if (feetY <= 52) return true;
+        return skyLight <= 8 && hasRockRoofAbove;
+    }
+
     /** Record player movement & update visited sectors + cave depth tracking. */
     void recordPlayerPosition(BlockPos feet, int skyLight, int currentTick) {
+        recordPlayerPosition(feet, skyLight, skyLight <= 8, currentTick);
+    }
+
+    void recordPlayerPosition(BlockPos feet, int skyLight, boolean hasRockRoofAbove, int currentTick) {
         long sk = sectorKey(feet);
         if (visitedSectors.add(sk)) {
             lastNewSectorTick = currentTick;
@@ -274,7 +284,7 @@ final class CaveExplorer {
         // Also mark immediate neighboring vertical sector if standing at a slope
         visitedSectors.add(sectorKey(feet.getX(), feet.getY() + 1, feet.getZ()));
 
-        boolean insideCave = skyLight <= 8 || feet.getY() <= 52;
+        boolean insideCave = isInsideNaturalCave(feet.getY(), skyLight, hasRockRoofAbove);
         if (insideCave) {
             if (caveEnterTick < 0) {
                 caveEnterTick = currentTick;
@@ -309,6 +319,10 @@ final class CaveExplorer {
     }
 
     private void registerEntrance(BlockPos pos, int minFloorY, boolean ravineLike, int currentTick) {
+        // Never spawn a fresh entrance right beside an already-exhausted shallow cave pocket!
+        if (!ravineLike && isNearExhaustedEntrance(pos, 16.0)) {
+            return;
+        }
         Entrance nearest = null;
         double bestSq = ENTRANCE_MERGE_HORIZ_SQ;
         for (Entrance e : entrances) {
@@ -414,6 +428,65 @@ final class CaveExplorer {
     }
 
     boolean isBrokenInFromDigging() { return brokenInFromDigging; }
+
+    boolean isNearExhaustedEntrance(BlockPos pos, double radius) {
+        if (pos == null) return false;
+        double rSq = radius * radius;
+        for (Entrance e : entrances) {
+            if (!e.exhausted) continue;
+            double dx = e.pos.getX() - pos.getX();
+            double dz = e.pos.getZ() - pos.getZ();
+            if (dx * dx + dz * dz <= rSq && Math.abs(e.pos.getY() - pos.getY()) <= 18) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Completely seal off an exhausted shallow cave pocket (both around entry and around where exploration ended)
+     * so its remaining edge cells never pull the player back down the same dead-end staircase.
+     */
+    void markCavePocketExhausted(Collection<Perception.CaveSight> sights, BlockPos feet, int currentTick) {
+        BlockPos entryBeforeClear = caveEntryPos;
+        markActiveEntranceExhausted(currentTick);
+        if (feet != null) {
+            boolean coveredFeet = false;
+            for (Entrance e : entrances) {
+                if (e.pos.getSquaredDistance(feet) <= 18.0 * 18.0) {
+                    if (!e.exhausted) {
+                        e.exhausted = true;
+                        e.exhaustedTick = currentTick;
+                    }
+                    coveredFeet = true;
+                }
+            }
+            if (!coveredFeet) {
+                Entrance synthetic = new Entrance(feet, caveDeepestY, false, currentTick);
+                synthetic.exhausted = true;
+                synthetic.exhaustedTick = currentTick;
+                entrances.add(synthetic);
+            }
+        }
+        if (sights != null) {
+            double sealSq = 16.0 * 16.0;
+            for (Perception.CaveSight s : sights) {
+                if ((feet != null && s.pos().getSquaredDistance(feet) <= sealSq)
+                        || (entryBeforeClear != null && s.pos().getSquaredDistance(entryBeforeClear) <= sealSq)) {
+                    visitedSectors.add(sectorKey(s.pos()));
+                }
+            }
+        }
+    }
+
+    void markFrontierVisited(BlockPos pos) {
+        if (pos == null) return;
+        visitedSectors.add(sectorKey(pos));
+        if (pos.equals(activeFrontier)) {
+            activeFrontier = null;
+            activeFrontierTicks = 0;
+        }
+    }
 
     void markActiveEntranceExhausted(int currentTick) {
         if (activeEntrance != null && !activeEntrance.exhausted) {

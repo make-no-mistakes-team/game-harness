@@ -1761,19 +1761,22 @@ final class SafeDescent {
             return RunStatus.COMPLETED;
         }
 
-        // Ensure scaffold blocks in hotbar!
-        if (!ensureItemInHotbar(player, SafeDescent::isScaffoldStack)) {
-            if (TaskRunner.scaffoldCount(player) <= 0) {
-                // Out of scaffolds: if already descended onto a lower shelf, complete cleanly!
-                if (feet.getY() <= startY - 3 && player.isOnGround()) {
-                    descentCompletedEver = true;
+        // Ensure scaffold blocks in hotbar (preferring disposable dirt/granite/andesite before cobblestone)!
+        if (motor.findHotbarScaffold() < 0) {
+            if (!ensureItemInHotbar(player, st -> !st.isEmpty() && Motor.scaffoldDisposableRank(st.getItem()) < 20)
+                    && !ensureItemInHotbar(player, SafeDescent::isScaffoldStack)) {
+                if (TaskRunner.scaffoldCount(player) <= 0) {
+                    // Out of scaffolds: if already descended onto a lower shelf, complete cleanly!
+                    if (feet.getY() <= startY - 3 && player.isOnGround()) {
+                        descentCompletedEver = true;
+                        clearActive();
+                        return RunStatus.COMPLETED;
+                    }
                     clearActive();
-                    return RunStatus.COMPLETED;
+                    return RunStatus.FAILED;
                 }
-                clearActive();
-                return RunStatus.FAILED;
+                return RunStatus.RUNNING;
             }
-            return RunStatus.RUNNING;
         }
         int scafSlot = motor.findHotbarScaffold();
         if (scafSlot < 0) {
@@ -2411,11 +2414,7 @@ final class SafeDescent {
     }
 
     static boolean isScaffoldStack(ItemStack st) {
-        if (st.isEmpty()) return false;
-        Item it = st.getItem();
-        return it == Items.COBBLESTONE || it == Items.COBBLED_DEEPSLATE || it == Items.DIRT
-            || it == Items.NETHERRACK || it == Items.GRANITE || it == Items.DIORITE
-            || it == Items.ANDESITE || it == Items.TUFF || st.isIn(ItemTags.PLANKS);
+        return !st.isEmpty() && Motor.isScaffoldItem(st.getItem());
     }
 
     static int countBoats(ClientPlayerEntity player) {

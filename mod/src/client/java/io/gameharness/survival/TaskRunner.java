@@ -24,6 +24,7 @@ import net.minecraft.entity.passive.AnimalEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.item.ShovelItem;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.registry.tag.ItemTags;
@@ -416,12 +417,25 @@ final class TaskRunner {
         if (waterFillCooldownTicks > 0) waterFillCooldownTicks--;
 
         // Track soil/gravel breaking while mining so we anticipate crafting a shovel when digging through earth!
+        // Also move a carried backpack shovel into the hotbar automatically once we start digging soil/gravel/sand.
         if (motor.isMining() && client.crosshairTarget instanceof net.minecraft.util.hit.BlockHitResult bhr
                 && bhr.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK
-                && motor.breakingProgress() > 0.72f
-                && world.getBlockState(bhr.getBlockPos()).isIn(BlockTags.SHOVEL_MINEABLE)
-                && currentTick % 6 == 0) {
-            soilBlocksBroken++;
+                && world.getBlockState(bhr.getBlockPos()).isIn(BlockTags.SHOVEL_MINEABLE)) {
+            if (motor.breakingProgress() > 0.72f && currentTick % 6 == 0) {
+                soilBlocksBroken++;
+            }
+            if (hasShovel(player) && !gui.isBusy() && client.currentScreen == null) {
+                boolean shovelInHotbar = false;
+                for (int i = 0; i < 9; i++) {
+                    if (player.getInventory().getStack(i).getItem() instanceof ShovelItem) {
+                        shovelInHotbar = true;
+                        break;
+                    }
+                }
+                if (!shovelInHotbar) {
+                    gui.startHotbarSwap(st -> st.getItem() instanceof ShovelItem);
+                }
+            }
         }
 
         // 0b. If we are turning away to discard inventory clutter behind us (so we don't immediately re-pickup
@@ -3322,6 +3336,12 @@ final class TaskRunner {
         if (GuiHands.countItem(player, Items.FLINT) >= want || GuiHands.countItem(player, Items.FLINT_AND_STEEL) > 0) {
             placedGravelPos = null;
             finishActive("completed", "obtained flint", currentTick);
+            return;
+        }
+
+        // Keep a carried shovel in hotbar when digging gravel for flint!
+        if (hasShovel(player) && !ensureToolInHotbar(player, st -> st.getItem() instanceof ShovelItem)) {
+            statusText = "moving shovel to hotbar";
             return;
         }
 

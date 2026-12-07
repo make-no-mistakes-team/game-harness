@@ -316,4 +316,46 @@ final class TaskRunnerTest {
         assertFalse(TaskRunner.shouldPreserveLockedResourceTask(
             TaskRunner.TaskKind.GATHER_WOOD, true, TaskRunner.TaskKind.CRAFT, 20.0f, 3.0 * 3.0));
     }
+
+    @Test
+    void adjacentMineScoringCarvesColumnByColumnWithoutZigzagging() {
+        // After breaking face block at (1,65,0): foot block directly beneath (same column) beats adjacent neighbor,
+        // and both strongly beat a random distant zigzag block 3 ahead, 1 right, +1 up!
+        double sameColFoot = TaskRunner.scoreAdjacentMineTarget(1.0, 0, false, 1.0, true);
+        double adjacentFace = TaskRunner.scoreAdjacentMineTarget(1.41, 1, true, 1.0, false);
+        double deeperAdjacentFace = TaskRunner.scoreAdjacentMineTarget(2.0, 1, true, 1.0, false);
+        double randomZigzagFar = TaskRunner.scoreAdjacentMineTarget(3.16, 2, true, 2.45, false);
+
+        assertTrue(sameColFoot < adjacentFace, "Same-column foot block must finish before moving sideways");
+        assertTrue(adjacentFace < deeperAdjacentFace, "Closer adjacent column must beat deeper column");
+        assertTrue(deeperAdjacentFace + 4.0 < randomZigzagFar, "Coherent adjacent block must crush random distant zigzag");
+    }
+
+    @Test
+    void frontFootBlockerClearsCloserShinWallBeforeReachingTwoBlocksDeep() {
+        // Reaching 2 blocks horizontally at foot level (dy=0) over a solid front foot block -> MUST clear front foot block first!
+        assertTrue(TaskRunner.shouldClearFrontFootBlocker(2, 0, true, true, true));
+        assertTrue(TaskRunner.shouldClearFrontFootBlocker(3, 0, true, true, true));
+        // Reaching 2 blocks horizontally at face level (dy=1) under a low ceiling -> MUST clear front foot block first!
+        assertTrue(TaskRunner.shouldClearFrontFootBlocker(2, 1, true, true, false));
+        // Open-air natural 1-block terrace step where player CAN step up onto it to mine dy=1 -> don't break floor step unnecessarily
+        assertFalse(TaskRunner.shouldClearFrontFootBlocker(2, 1, true, true, true));
+        // Never break a bridge with no solid floor underneath, or when target is already 1 block away
+        assertFalse(TaskRunner.shouldClearFrontFootBlocker(2, 0, true, false, false));
+        assertFalse(TaskRunner.shouldClearFrontFootBlocker(1, 0, true, true, false));
+    }
+
+    @Test
+    void exposedOreVeinFinishesArmReachBlocksWithinCapAndInventorySpace() {
+        // Reached target 7 iron, exposed vein block right in front of crosshair, plenty of inventory -> finish the vein!
+        assertTrue(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.IRON, 7, 7, true, 10));
+        assertTrue(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.IRON, 11, 7, true, 10));
+        // Stop cleanly once vein cap (+5 for iron) or no arm's-reach vein ore or inventory nearly full
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.IRON, 12, 7, true, 10));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.IRON, 7, 7, false, 10));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.IRON, 7, 7, true, 1));
+        // Coal finishes arm's-reach vein while < 16 coal, stops once well-stocked
+        assertTrue(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.COAL, 8, 8, true, 10));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.COAL, 16, 16, true, 10));
+    }
 }

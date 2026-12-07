@@ -955,12 +955,13 @@ final class TaskRunner {
             return;
         }
 
-        // Ensure a pickaxe is in hotbar!
-        if (!ensureToolInHotbar(player, st -> st.getItem() instanceof net.minecraft.item.PickaxeItem)) {
-            if (!hasAnyPickaxe(player)) {
-                finishActive("failed", "no pickaxe carried", currentTick);
-                return;
-            }
+        // Ensure highest-tier carried pickaxe is in hotbar (never settle for wooden_pickaxe while stone/iron/diamond sits in backpack!)
+        int bestPickTier = bestPickaxeTier(player);
+        if (bestPickTier <= 0) {
+            finishActive("failed", "no pickaxe carried", currentTick);
+            return;
+        }
+        if (!ensureToolInHotbar(player, st -> pickaxeTier(st.getItem()) >= bestPickTier)) {
             return; // hotbar swap in progress
         }
 
@@ -2305,7 +2306,8 @@ final class TaskRunner {
                 return false;
             }
         }
-        if (!ensureToolInHotbar(player, st -> st.getItem() instanceof net.minecraft.item.PickaxeItem)) {
+        int bestPickTier = bestPickaxeTier(player);
+        if (!ensureToolInHotbar(player, st -> pickaxeTier(st.getItem()) >= Math.max(1, bestPickTier))) {
             statusText = "moving pickaxe to hotbar";
             return false;
         }

@@ -259,6 +259,23 @@ final class SurvivalReflexes {
             return true;
         }
 
+        // 1c. Contact hazard block escape (sweet berry bush, cactus, powder snow, campfire, magma, wither rose):
+        //     step immediately onto adjacent safe ground (or clear the berry bush at feet) instead of standing in thorns!
+        if (isStandingInContactHazard(world, feetPos)) {
+            closeScreenIfOpen();
+            BlockPos safeStep = findAdjacentSafeExitFromHazard(world, feetPos);
+            if (safeStep != null) {
+                boolean stepUp = safeStep.getY() > feetPos.getY();
+                motor.moveToward(Vec3d.ofBottomCenter(safeStep), false, stepUp, false, false);
+            } else if (feetSt.isOf(Blocks.SWEET_BERRY_BUSH)) {
+                motor.mineBlock(feetPos, true, false);
+            } else {
+                motor.requestJump();
+            }
+            activeStatus = "stepping out of hazard block";
+            return true;
+        }
+
         // 2. Drowning / underwater breath emergency!
         if (!player.isSubmergedInWater()) {
             drownEscapeTicks = 0;
@@ -378,8 +395,10 @@ final class SurvivalReflexes {
         }
 
         // 4b. Recently hurt by an unseen attacker — whip camera around to locate threat (raise shield if carried)!
+        //     Never mistake environmental contact hazards (sweet berry bushes, cacti, magma, powder snow) for a mob ambush.
         if (currentTick - perception.lastHurtTick() <= 16 && threats.isEmpty()
-                && !player.isInLava() && !player.isSubmergedInWater() && player.fallDistance < 2.0f) {
+                && !player.isInLava() && !player.isSubmergedInWater() && player.fallDistance < 2.0f
+                && !isNearContactHazard(world, feetPos)) {
             closeScreenIfOpen();
             if (hurtLookTicks <= 0) {
                 hurtLookYaw = player.getYaw() + 145f;
@@ -2488,5 +2507,61 @@ final class SurvivalReflexes {
             }
         }
         return best != null ? Vec3d.ofBottomCenter(best) : origin.add(3.0, 1.0, 0.0);
+    }
+
+    static boolean isContactHazardBlock(BlockState st) {
+        if (st == null) return false;
+        var b = st.getBlock();
+        return b == Blocks.SWEET_BERRY_BUSH
+            || b == Blocks.CACTUS
+            || b == Blocks.POWDER_SNOW
+            || b == Blocks.CAMPFIRE
+            || b == Blocks.SOUL_CAMPFIRE
+            || b == Blocks.MAGMA_BLOCK
+            || b == Blocks.WITHER_ROSE
+            || b == Blocks.FIRE
+            || b == Blocks.SOUL_FIRE;
+    }
+
+    private static boolean isStandingInContactHazard(ClientWorld world, BlockPos feetPos) {
+        if (world == null || feetPos == null) return false;
+        if (isContactHazardBlock(world.getBlockState(feetPos))) return true;
+        if (isContactHazardBlock(world.getBlockState(feetPos.up()))) return true;
+        var below = world.getBlockState(feetPos.down()).getBlock();
+        return below == Blocks.MAGMA_BLOCK || below == Blocks.CAMPFIRE || below == Blocks.SOUL_CAMPFIRE;
+    }
+
+    private static boolean isNearContactHazard(ClientWorld world, BlockPos feetPos) {
+        if (world == null || feetPos == null) return false;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    if (isContactHazardBlock(world.getBlockState(feetPos.add(dx, dy, dz)))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static BlockPos findAdjacentSafeExitFromHazard(ClientWorld world, BlockPos feetPos) {
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+        int[] dys = {0, 1, -1};
+        for (int dy : dys) {
+            for (int[] d : dirs) {
+                BlockPos cand = feetPos.add(d[0], dy, d[1]);
+                BlockState f = world.getBlockState(cand);
+                BlockState h = world.getBlockState(cand.up());
+                BlockState below = world.getBlockState(cand.down());
+                if (!isContactHazardBlock(f) && !isContactHazardBlock(h) && !isContactHazardBlock(below)
+                        && Perception.isPassable(f) && Perception.isPassable(h)
+                        && f.getFluidState().isEmpty()
+                        && Perception.isSolidSupport(below)) {
+                    return cand;
+                }
+            }
+        }
+        return null;
     }
 }

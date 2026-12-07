@@ -62,6 +62,7 @@ final class SurvivalReflexes {
     private int fleeStuckTicks;
     private Vec3d fleeLastPos;
     private int fleeLatchUntilTick = -1;
+    private int blockedFightLatchUntilTick = -1;
     private int retreatEatTicks;
     private int strafeFlipTicks;
     private int strafeSign = 1;
@@ -121,6 +122,7 @@ final class SurvivalReflexes {
         fleeStuckTicks = 0;
         fleeLastPos = null;
         fleeLatchUntilTick = -1;
+        blockedFightLatchUntilTick = -1;
         retreatEatTicks = 0;
         recentBlockTicks = 0;
         lastShieldDamage = -1;
@@ -672,10 +674,11 @@ final class SurvivalReflexes {
                     return;
                 }
                 if (shouldFightInsteadOfBlockedFlee(
-                        lastEscape.trapped(),
+                        lastEscape.trapped() || currentTick < blockedFightLatchUntilTick,
                         primary != null && liveTarget != null,
                         primary != null ? primary.dist() : Double.POSITIVE_INFINITY,
                         primary != null && primary.creeperSwelling())) {
+                    if (lastEscape.trapped()) blockedFightLatchUntilTick = Math.max(blockedFightLatchUntilTick, currentTick + 18);
                     executeMeleeFight(player, primary, liveTarget, threats, hasShield && shieldReady);
                     return;
                 }
@@ -800,12 +803,13 @@ final class SurvivalReflexes {
                 return;
             }
         }
-        if (lastEscape.trapped() && shelterCooldownTicks > 0) {
+        if ((lastEscape.trapped() || lastTickSeen < blockedFightLatchUntilTick) && shelterCooldownTicks > 0) {
             CombatPlanner.ThreatInfo primary = CombatPlanner.pickPrimaryThreat(threats);
             LivingEntity liveTarget = primary == null ? null : perception.findVisibleHostileById(primary.entityId());
             if (shouldFightInsteadOfBlockedFlee(true, primary != null && liveTarget != null,
                     primary != null ? primary.dist() : Double.POSITIVE_INFINITY,
                     primary != null && primary.creeperSwelling())) {
+                if (lastEscape.trapped()) blockedFightLatchUntilTick = Math.max(blockedFightLatchUntilTick, lastTickSeen + 18);
                 executeMeleeFight(player, primary, liveTarget, threats, shieldUsable);
                 return;
             }

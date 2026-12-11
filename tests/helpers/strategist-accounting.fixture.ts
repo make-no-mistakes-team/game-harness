@@ -95,7 +95,6 @@ try {
   if (result.plansApplied !== 1 || result.plansPublished !== 2) throw new Error(JSON.stringify(result));
   console.log("one applied plan, two published plans, repeated stop: counted once; summary, rationale and failed-call cleanup verified");
 
-
   const nextDir = join(root, "changed");
   const changed = composeMacroStrategist({ model, dir: nextDir, goal: "diamond", objective: "", authDirectory: root,
     signal: signal.signal, assertDisplay() {} });

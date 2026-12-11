@@ -38,7 +38,11 @@ if (!app.requestSingleInstanceLock()) {
 function externalUrl(value) {
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password || url.port)
+    if (url.username || url.password) return null;
+    if (origin && url.origin === origin &&
+        /^\/licenses\/[A-Za-z0-9_.-]+$/.test(url.pathname) && !url.search && !url.hash)
+      return url.href;
+    if (url.protocol !== "https:" || url.port)
       return null;
     const oauth = [
       "auth.openai.com",
@@ -95,7 +99,7 @@ async function start() {
     height: 900,
     minWidth: 1000,
     minHeight: 650,
-    backgroundColor: "#08050b",
+    backgroundColor: "#1d2426",
     title: "GameHarness",
     show: false,
     autoHideMenuBar: true,

@@ -1,141 +1,486 @@
-import "@fontsource/jura/latin-500.css";
-import "@fontsource/jura/latin-700.css";
-import "@fontsource/jura/cyrillic-500.css";
-import "@fontsource/jura/cyrillic-700.css";
-import "@fontsource/ibm-plex-mono/latin-400.css";
-import "@fontsource/ibm-plex-mono/latin-500.css";
-import "@fontsource/ibm-plex-mono/cyrillic-400.css";
-import "@fontsource/ibm-plex-mono/cyrillic-500.css";
+import "@fontsource/nunito/latin-600.css";
+import "@fontsource/nunito/latin-700.css";
+import "@fontsource/nunito/latin-800.css";
+import "@fontsource/nunito/cyrillic-600.css";
+import "@fontsource/nunito/cyrillic-700.css";
+import "@fontsource/nunito/cyrillic-800.css";
+import "@fontsource/pixelify-sans/latin-500.css";
 import "./styles.css";
-import { fetchState, mutate, openSession } from "./api.ts";
-import { SurvivalAgentView } from "./survival-agent-view.ts";
+import { SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThought } from "../../src/shared/goals.ts";
+import type { SurvivalReadiness, SurvivalRun } from "../../src/shared/gui.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
+import { ApiError, fetchJev, fetchReadiness, fetchState, fetchSurvivalAgent, fetchThoughts, mutate, openSession, removeJev, saveJev,
+  startSurvivalAgent, stopSurvivalAgent, type JevState } from "./api.ts";
+import { itemImage, spriteImage } from "./art.ts";
+import { clock, deaths, freshFeed, pathList, resultLabel, thoughtFeed, vitals } from "./components.ts";
+import { h, reconcile } from "./dom.ts";
+import { HistoryView } from "./history.ts";
+import { GOAL_ICONS, GOAL_NAMES, Ladder } from "./milestones.ts";
+import { ReplayView } from "./replay.ts";
+import { AgentVideo } from "./video.ts";
 
+type Launcher = Awaited<ReturnType<typeof fetchState>>;
+type Modal = "settings" | "inventory" | "history" | "replay" | null;
+type Continuation = Pick<SurvivalRun, "run" | "goal" | "won" | "canContinue">;
+const store = {
+  get<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(`gh.${key}`) ?? "null") ?? fallback; } catch { return fallback; } },
+  set(key: string, value: unknown) { try { localStorage.setItem(`gh.${key}`, JSON.stringify(value)); } catch { /* storage may be unavailable */ } },
+};
 const root = document.querySelector<HTMLDivElement>("#app");
 if (!root) throw new Error("Application mount is missing.");
-root.innerHTML = `
-<a class="skip-link" href="#run-controls">Skip to run controls</a>
-<main class="workspace show-survival-agent">
-  <header class="workspace-header"><h1>GameHarness</h1><span id="connection" role="status">Connecting to local service…</span><nav aria-label="Workspace"><button id="reconnect" type="button">Reconnect</button><button id="settings-open" type="button">Settings</button><button id="sidebar-toggle" type="button" aria-expanded="true" aria-controls="context-panel">Hide panel</button></nav></header>
-  <div id="request-error" class="notice error" role="alert" hidden></div>
-  <div class="work-area" id="work-area">
-    <section class="game-console" aria-label="Authentic Minecraft player video">
-      <div class="console-topline"><h2>Minecraft <span class="muted">/ player view</span></h2><span id="survival-agent-video-status" role="status"></span></div>
-      <div class="viewer" id="viewer"><img id="survival-agent-video" width="960" height="540" alt="Read-only gameplay from GameHarness" draggable="false" hidden><div class="viewer-empty" id="survival-agent-empty"><h3 id="survival-agent-video-message">No live video</h3></div></div>
-      <div class="viewer-foot"><span id="survival-agent-video-detail"></span><button id="survival-agent-video-retry" type="button" hidden>Reconnect video</button></div>
-    </section>
-    <aside class="context-panel" id="context-panel" aria-label="Current goal and player">
-      <div class="context-overview"><section><h2 id="survival-agent-goal-heading">Current goal</h2><p id="survival-agent-task"></p></section><section id="survival-agent-activity"><h2 id="survival-agent-action-heading">Agent activity</h2><p id="survival-agent-action"></p></section><section><h2>Player</h2><p id="survival-agent-player"></p></section></div>
-      <section class="usage-summary"><h2>Strategy</h2><p id="survival-agent-model"></p><p id="survival-agent-strategy-outcome" hidden></p></section>
-    </aside>
-  </div>
-  <section class="run-toolbar" id="run-controls" aria-label="Run controls" tabindex="-1"><div class="run-control-state"><strong id="survival-agent-phase" role="status">No agent running</strong><span id="survival-agent-hint">Choose a goal in Settings.</span><span id="survival-agent-control-error" class="error" role="alert" hidden></span></div><div class="button-row"><button id="survival-agent-check" type="button" hidden>Check status</button><button id="survival-agent-choose" class="primary" type="button">Choose goal</button><button id="survival-agent-stop" class="danger" type="button" disabled>Stop agent</button></div></section>
-  <footer><span class="muted">Read-only video · no manual gameplay</span></footer>
-</main>
-<dialog id="settings-dialog" aria-labelledby="settings-title"><div class="dialog-header"><h2 id="settings-title">Settings</h2><button id="settings-close" type="button">Close</button></div><div class="dialog-body settings-grid">
-  <section aria-labelledby="survival-agent-heading"><h3 id="survival-agent-heading" tabindex="-1">Minecraft Survival Agent</h3><form id="survival-agent-form">
-    <label for="survival-agent-strategy">Agent strategy</label><div class="input-row"><select id="survival-agent-strategy" required><option value="deterministic" selected>Deterministic (no model)</option><option value="model">Model</option></select></div>
-    <div id="survival-agent-model-field" hidden><label for="survival-agent-model-input">Strategy model</label><div class="input-row"><select id="survival-agent-model-input" disabled><option value="">Connect OpenAI first</option></select></div></div>
-    <p id="survival-agent-strategy-disclosure" class="muted" hidden>Model strategy sends your goal, inventory, player status, visible environment and task queue to the selected provider through your connected account. Requests count toward your account usage. The player continues without a reply.</p>
-    <label for="survival-agent-goal">Agent goal</label><div class="input-row"><select id="survival-agent-goal" required></select><button id="survival-agent-start" type="submit" class="primary" disabled>Start in new world</button></div><p id="survival-agent-start-status" role="status" hidden></p><p id="survival-agent-start-error" class="error" role="alert" hidden></p><button id="survival-agent-start-check" type="button" hidden>Check status</button></form></section>
-  <section><h3>OpenAI connection</h3><p id="account-description">Connect your own account to discover models.</p><div class="button-row"><button id="login-browser" type="button">Connect in browser</button><button id="login-device" type="button">Use device code</button><button id="refresh-models" type="button" hidden>Refresh models</button><button id="logout" type="button" hidden>Disconnect account</button></div><div id="login-flow" hidden><p id="login-instructions"></p><a id="authorize-link" class="button primary" target="_blank" rel="noopener noreferrer" hidden>Continue in browser</a><p class="muted">Complete authorization in your browser, then return here.</p><form id="auth-form" hidden><label id="auth-input-label" for="auth-input">Authorization response</label><div class="input-row"><input id="auth-input" autocomplete="off" spellcheck="false" maxlength="16000"><button id="auth-submit" type="submit">Submit response</button></div></form><button id="cancel-login" type="button">Cancel authorization</button></div><p id="auth-error" class="error" role="alert" hidden></p></section>
+let launcher: Launcher | null = null, jev: JevState | null = null, readiness: SurvivalReadiness | null = null;
+let agent: SurvivalAgentSnapshot | null = null;
+let online = false, known = false, snapshotFresh = false, readinessFresh = false, busy = false;
+let startError: string | null = null, requestError: string | null = null, setupError: string | null = null, connectionError: string | null = null;
+let presentation = false, modal: Modal = null, dismissedEnd: string | null = null, continued: Continuation | null = null;
+let returnFocus: HTMLElement | null = null;
+let stopArmed = 0, mutationEpoch = 0;
+let thoughts: SurvivalThought[] = [], thoughtsRun: string | null = null, liveThought: string | null = null, thoughtsUnavailable = false;
+const storedGoal = store.get<SurvivalAgentGoal>("goal", "diamond_pickaxe");
+const storedMode = store.get<"deterministic" | "model">("mode", "model");
+const prefs = { goal: SURVIVAL_AGENT_GOALS.includes(storedGoal) ? storedGoal : "diamond_pickaxe" as SurvivalAgentGoal,
+  mode: storedMode === "deterministic" ? "deterministic" as const : "model" as const, model: store.get<string>("model", "") };
+const ladder = new Ladder(), feedState = freshFeed();
+const frame = h("img", { class: "v", alt: "Minecraft gameplay", draggable: false, hidden: true });
+const video = new AgentVideo(frame, render);
+const history = new HistoryView(render), replay = new ReplayView(render);
+const active = () => agent?.phase === "starting" || agent?.phase === "playing" || agent?.phase === "stopping";
+const models = () => launcher?.auth.authenticated && launcher.auth.status === "ready"
+  ? launcher.auth.models.filter(model => model.provider === launcher!.auth.provider) : [];
+const errorText = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 
-  <section><h3>Isolated Minecraft world</h3><p id="world-description" role="status">Checking EULA consent.</p><p class="muted">Uses your official Launcher account for an isolated client. Personal worlds are not changed.</p><label id="eula-row" class="check-row"><input id="eula" type="checkbox"><span>I accept the <a href="https://www.minecraft.net/en-us/eula" target="_blank" rel="noopener noreferrer">Minecraft EULA</a> for this local server.</span></label><button id="prepare-game" type="button" disabled>Prepare server</button><p id="game-error" class="error" role="alert" hidden></p></section>
-  <section><h3>Control &amp; licenses</h3><p>Start opens a new Survival world. Stop agent saves and closes that world's owned processes. Video receives no manual gameplay input.</p><p><a href="/licenses/Jura-LICENSE.txt" target="_blank" rel="noopener">Jura license</a> · <a href="/licenses/IBM-Plex-Mono-LICENSE.txt" target="_blank" rel="noopener">IBM Plex Mono license</a></p></section>
-</div></dialog>`;
-
-function el<T extends HTMLElement = HTMLElement>(id: string): T {
-  const node = document.getElementById(id);
-  if (!node) throw new Error(`Missing interface element: ${id}`);
-  return node as T;
+// Each poll owns one timer and one in-flight request. Commands never create another loop.
+let agentTimer = 0, setupTimer = 0, agentPolling = false, pollAgain = false;
+let setupRequest: Promise<void> | null = null, thoughtAbort: AbortController | null = null;
+function acceptSnapshot(next: SurvivalAgentSnapshot) {
+  agent = next; known = true; snapshotFresh = true; online = true; connectionError = null;
+  if (next.run !== thoughtsRun) {
+    thoughtAbort?.abort(); thoughtAbort = null;
+    thoughtsRun = next.run; thoughts = []; liveThought = null; thoughtsUnavailable = false;
+    feedState.stick = true; feedState.visible = 80; feedState.prepending = false; feedState.followTop = null;
+  }
+  if (!active()) liveThought = null;
+  ladder.update(next);
+  if (next.phase === "playing" && next.run) {
+    if (video.run !== next.run || video.state !== "lost") video.setRun(next.run);
+  } else if (next.run && (next.phase === "stopping" || next.phase === "ended")) video.finish(next.run);
+  else if (next.phase === "starting" && video.run !== next.run) video.setRun(null);
 }
-function text(id: string, value: string) { el(id).textContent = value; }
-function errorText(id: string, value: string | null) { text(id, value ?? ""); el(id).hidden = !value; }
-const dialog = el<HTMLDialogElement>("settings-dialog");
-let dialogOrigin: HTMLElement | null = null;
-function openSettings() { if (!dialog.open) { dialogOrigin = document.activeElement as HTMLElement; dialog.showModal(); } }
-function closeSettings() { dialog.close(); }
-dialog.addEventListener("close", () => { dialogOrigin?.focus({ preventScroll: true }); });
-el("settings-open").addEventListener("click", openSettings);
-el("settings-close").addEventListener("click", closeSettings);
-el("sidebar-toggle").addEventListener("click", () => {
-  const panel = el("context-panel"); panel.hidden = !panel.hidden;
-  el("work-area").classList.toggle("panel-hidden", panel.hidden);
-  el("sidebar-toggle").setAttribute("aria-expanded", String(!panel.hidden));
-  text("sidebar-toggle", panel.hidden ? "Show panel" : "Hide panel");
-});
-let state: Awaited<ReturnType<typeof fetchState>> | null = null;
-let online = false, pending = false, generation = 0, timer = 0;
-const agent = new SurvivalAgentView({ el, text, errorText, openSettings, closeSettings, updateControls });
-function updateControls() {
-  const busy = pending || !online || agent.locksModel;
-  for (const id of ["login-browser", "login-device", "logout", "refresh-models"]) el<HTMLButtonElement>(id).disabled = busy;
-  el<HTMLButtonElement>("prepare-game").disabled = busy || !!state?.preparing ||
-    !(state?.eulaAccepted || el<HTMLInputElement>("eula").checked);
-  el<HTMLButtonElement>("cancel-login").disabled = pending || !online;
-  el<HTMLButtonElement>("auth-submit").disabled = pending || !online || !state?.auth.login?.prompt;
-}
-function renderAuth(auth: AuthState) {
-  agent.setAuth(auth);
-  text("account-description", auth.account_label ? `Connected: ${auth.account_label}` :
-    auth.status === "discovering" ? "Discovering models…" : "Connect your own account to discover models.");
-  const login = auth.login;
-  el("login-flow").hidden = !login;
-  el("logout").hidden = el("refresh-models").hidden = !auth.authenticated;
-  text("login-instructions", login?.instructions ?? "");
-  const link = el<HTMLAnchorElement>("authorize-link"); link.hidden = !login?.url;
-  if (login?.url) link.href = login.url; else link.removeAttribute("href");
-  el("auth-form").hidden = !login?.prompt;
-  const input = el<HTMLInputElement>("auth-input");
-  input.type = login?.prompt?.secret ? "password" : "text";
-  input.required = !login?.prompt?.allow_empty;
-  text("auth-input-label", login?.prompt?.label ?? "Authorization response");
-  errorText("auth-error", auth.error);
-}
-async function refresh(epoch: number) {
+async function pollAgent() {
+  window.clearTimeout(agentTimer);
+  if (agentPolling) { pollAgain = true; return; }
+  agentPolling = true;
+  const epoch = mutationEpoch;
   try {
-    const next = await fetchState();
-    if (epoch !== generation) return;
-    state = next; online = true;
-    text("connection", "Local service connected");
-    renderAuth(next.auth);
-    el("eula-row").hidden = next.eulaAccepted;
-    text("world-description", next.preparing ? "Preparing the Minecraft server…" : next.eulaAccepted ? "Minecraft EULA consent saved." : "Accept the EULA before preparing the server.");
-    errorText("game-error", next.preparationError);
-    agent.setModelConflict(next.preparing ? "Wait for server preparation to finish." : !next.eulaAccepted ? "Accept the Minecraft EULA and prepare the server first." : null);
-    agent.connect();
+    const next = await fetchSurvivalAgent(AbortSignal.timeout(6000));
+    if (epoch === mutationEpoch) {
+      acceptSnapshot(next);
+      if (next.strategy === "model" && next.run) void pollThoughts(next.run);
+    }
   } catch (error) {
-    if (epoch !== generation) return;
-    online = false; text("connection", "Local service unavailable");
-    errorText("request-error", error instanceof Error ? error.message : "Reconnect to inspect local state.");
-    agent.disconnect();
+    if (epoch === mutationEpoch) { snapshotFresh = false; online = false; connectionError = errorText(error, "The local service is unavailable."); }
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      try { await openSession(); } catch { /* the next poll keeps the disconnected state truthful */ }
+    }
   } finally {
-    if (epoch === generation) { updateControls(); timer = window.setTimeout(() => void refresh(epoch), 1500); }
+    agentPolling = false; render();
+    const delay = pollAgain ? 0 : active() ? 800 : 3000;
+    pollAgain = false; agentTimer = window.setTimeout(() => void pollAgent(), delay);
   }
 }
+async function pollThoughts(run: string) {
+  if (thoughtAbort) return;
+  const controller = thoughtAbort = new AbortController();
+  let changed = false;
+  try {
+    const next = await fetchThoughts(thoughts.length, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]));
+    if (controller.signal.aborted || thoughtsRun !== run) return;
+    const nextLive = active() ? next.live : null;
+    changed = next.items.length > 0 || liveThought !== nextLive || thoughtsUnavailable;
+    for (const thought of next.items) thoughts.push(thought);
+    liveThought = nextLive; thoughtsUnavailable = false;
+  } catch {
+    if (!controller.signal.aborted && thoughtsRun === run) { changed = !thoughtsUnavailable || liveThought !== null; thoughtsUnavailable = true; liveThought = null; }
+  } finally { if (thoughtAbort === controller) thoughtAbort = null; if (changed) render(); }
+}
+function refreshSetup(): Promise<void> {
+  if (setupRequest) return setupRequest;
+  setupRequest = (async () => {
+    const [state, key, ready] = await Promise.allSettled([fetchState(), fetchJev(), fetchReadiness()]);
+    if (state.status === "fulfilled") launcher = state.value;
+    if (key.status === "fulfilled") jev = key.value;
+    if (ready.status === "fulfilled") { readiness = ready.value; readinessFresh = true; setupError = null; }
+    else { readinessFresh = false; setupError = "Minecraft readiness unavailable. Try again in Settings."; }
+    if (state.status === "rejected") { readinessFresh = false; setupError = errorText(state.reason, "Setup unavailable."); }
+  })().finally(() => { setupRequest = null; render(); });
+  return setupRequest;
+}
+async function pollSetup() {
+  window.clearTimeout(setupTimer);
+  await refreshSetup();
+  setupTimer = window.setTimeout(() => void pollSetup(), active() ? 5000 : 2500);
+}
 async function connect() {
-  const epoch = ++generation; window.clearTimeout(timer); online = false; updateControls();
-  try { await openSession(); if (epoch !== generation) return; errorText("request-error", null); await refresh(epoch); }
-  catch (error) { if (epoch !== generation) return; errorText("request-error", error instanceof Error ? error.message : "Reconnect to the local service."); text("connection", "Local service unavailable"); }
+  try { await openSession(); online = true; requestError = null; }
+  catch (error) { online = false; connectionError = errorText(error, "Cannot reach the local service."); render(); window.setTimeout(() => void connect(), 2000); return; }
+  void pollSetup(); void pollAgent();
 }
 async function command(path: string, body: unknown = {}) {
-  if (pending || !online) return;
-  pending = true; updateControls(); errorText("request-error", null);
+  if (busy) return;
+  busy = true; requestError = null; render();
   try { await mutate(path, body); }
-  catch (error) { errorText("request-error", error instanceof Error ? error.message : "Check local state before retrying."); }
-  finally { pending = false; window.clearTimeout(timer); await refresh(generation); }
+  catch (error) { requestError = errorText(error, "The request failed."); }
+  finally { busy = false; await refreshSetup(); }
 }
-el("reconnect").addEventListener("click", () => void connect());
-for (const [id, mode] of [["login-browser", "browser"], ["login-device", "device"]])
-  el(id!).addEventListener("click", () => void command("/v1/auth/login", { mode }));
-el("logout").addEventListener("click", () => void command("/v1/auth/logout"));
-el("refresh-models").addEventListener("click", () => void command("/v1/auth/refresh"));
-el("cancel-login").addEventListener("click", () => { if (state?.auth.login) void command("/v1/auth/cancel", { login_id: state.auth.login.id }); });
-el("auth-form").addEventListener("submit", event => {
-  event.preventDefault(); if (!state?.auth.login) return;
-  const input = el<HTMLInputElement>("auth-input"), value = input.value; input.value = "";
-  void command("/v1/auth/input", { login_id: state.auth.login.id, value });
+
+function startBlocker(): string | null {
+  if (!online) return "Reconnecting to the local service…";
+  if (!known || !snapshotFresh) return "Checking the player…";
+  if (active()) return "A run is already in progress.";
+  if (!launcher || !readiness || !readinessFresh) return setupError ?? "Checking setup…";
+  if (readiness.laneBusy) return "A terminal run is in progress.";
+  if (launcher.preparing) return "Preparing the Minecraft server…";
+  if (!launcher.eulaAccepted) return "Accept the Minecraft EULA in Settings to continue.";
+  const missing = readiness.checks.find(check => !check.ready);
+  if (missing) return `${missing.label} — not ready.`;
+  if (prefs.mode === "model") {
+    if (!launcher.auth.authenticated) return "Connect OpenAI in Settings to use a model.";
+    if (launcher.auth.status === "discovering") return "Discovering models…";
+    if (!models().some(model => `${model.provider}/${model.id}` === prefs.model)) return "Choose a model.";
+  }
+  return null;
+}
+async function start() {
+  if (busy || startBlocker()) return;
+  const selected = models().find(model => `${model.provider}/${model.id}` === prefs.model);
+  const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
+    ...(prefs.mode === "model" && selected ? { model: { provider: selected.provider, modelId: selected.id } } : {}),
+    ...(continued ? { continueFrom: continued.run } : {}) };
+  busy = true; startError = null; requestError = null; mutationEpoch++; render();
+  try {
+    const next = await startSurvivalAgent(input);
+    dismissedEnd = null; continued = null; acceptSnapshot(next);
+  } catch (error) { startError = errorText(error, "The run could not start."); }
+  finally { busy = false; render(); void pollAgent(); }
+}
+async function stop() {
+  if (busy || !active()) return;
+  if (performance.now() > stopArmed) {
+    stopArmed = performance.now() + 3000; render(); window.setTimeout(render, 3100); return;
+  }
+  stopArmed = 0; busy = true; requestError = null; mutationEpoch++; render();
+  try { acceptSnapshot(await stopSurvivalAgent()); }
+  catch (error) { requestError = errorText(error, "Stop failed. Check player status before trying again."); }
+  finally { busy = false; render(); void pollAgent(); }
+}
+function newRun() {
+  dismissedEnd = agent?.run ?? null; continued = null; startError = null;
+  if (presentation) leavePresentation();
+  closeModal(); render();
+}
+function continueRun(run: Continuation) {
+  if (!run.canContinue || active() || busy) return;
+  continued = run;
+  const index = SURVIVAL_AGENT_GOALS.indexOf(run.goal);
+  prefs.goal = run.won === true ? SURVIVAL_AGENT_GOALS[Math.min(index + 1, SURVIVAL_AGENT_GOALS.length - 1)]! : run.goal;
+  store.set("goal", prefs.goal);
+  dismissedEnd = agent?.run ?? null; startError = null;
+  if (presentation) leavePresentation();
+  closeModal(); render();
+}
+function currentRun(): Continuation | null {
+  if (!agent?.run || !agent.goal || !agent.strategy) return null;
+  return { run: agent.run, goal: agent.goal, won: agent.won, canContinue: agent.canContinue === true };
+}
+
+function openModal(next: Exclude<Modal, null>) {
+  if (!modal) returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (modal === "replay" && next !== "replay") replay.close();
+  modal = next; render();
+  if (next === "history") history.open();
+  if (next === "settings") void refreshSetup();
+}
+function closeModal() {
+  if (!modal) return;
+  if (modal === "replay") replay.close();
+  if (modal === "history") history.close();
+  modal = null; render();
+  const target = returnFocus?.isConnected ? returnFocus : document.getElementById("history-open") ?? document.getElementById("start-run");
+  target?.focus({ preventScroll: true }); returnFocus = null;
+}
+function openReplay(id: string) {
+  if (!modal) returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  history.close(); modal = "replay"; void replay.open(id);
+}
+function endLabel(snapshot: SurvivalAgentSnapshot) {
+  if (snapshot.result || snapshot.won === true) return resultLabel(snapshot.result, snapshot.won);
+  const status = snapshot.status.toLowerCase();
+  if (status.includes("crash")) return "Game crashed";
+  if (status.includes("died")) return "Died";
+  if (status.includes("stopped")) return "Stopped";
+  if (status.includes("fail") || status.includes("could not") || status.includes("did not")) return "Failed";
+  return "Unknown";
+}
+function liveLabel() {
+  if (!snapshotFresh) return "Stale";
+  if (agent?.phase === "ended") return endLabel(agent);
+  if (agent?.phase === "starting") return "Starting";
+  if (agent?.phase === "stopping") return "Stopping";
+  return video.state === "live" ? "Live" : video.state === "lost" ? "Stale" : "Unknown";
+}
+function liveStatus() { const label = liveLabel(); return h("span", { class: `live${label === "Live" ? " is-live" : ""}`, role: "status" }, label === "Live" ? h("i", { "aria-hidden": "true" }) : null, label); }
+function wordmark() { return h("b", { class: "wm" }, "Game", h("span", {}, "Harness")); }
+function header() {
+  return h("header", {}, wordmark(), agent && active() ? liveStatus() : null,
+    agent && active() ? h("time", { class: "clock" }, clock(agent.elapsedMs)) : null,
+    agent?.continuedFrom && active() ? h("span", { class: "continued" }, "Continued") : null,
+    h("nav", { "aria-label": "GameHarness" },
+      h("button", { id: "history-open", class: "btn", onclick: () => openModal("history") }, "History"),
+      h("button", { id: "settings-open", class: "btn", onclick: () => openModal("settings") }, "Settings"),
+      active() ? h("button", { id: "present-open", class: "btn", onclick: () => void enterPresentation() }, "Present") : null));
+}
+async function enterPresentation() {
+  closeModal(); presentation = true; render();
+  try { await document.documentElement.requestFullscreen(); } catch { /* in-window presentation remains available */ }
+}
+function leavePresentation() {
+  presentation = false;
+  if (document.fullscreenElement) void document.exitFullscreen();
+  render(); document.getElementById("present-open")?.focus({ preventScroll: true });
+}
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && modal) { event.preventDefault(); closeModal(); }
+  else if (event.key === "Escape" && presentation) { event.preventDefault(); leavePresentation(); }
+  else if (event.key === "Escape" && stopArmed) { stopArmed = 0; render(); }
+  else if ((event.key === "e" || event.key === "E") && !event.repeat && modal === "inventory") { event.preventDefault(); closeModal(); }
+  else if ((event.key === "e" || event.key === "E") && !event.repeat && active() && !presentation && !modal && agent?.slots &&
+    !(event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLElement && event.target.isContentEditable)) {
+    event.preventDefault(); openModal("inventory");
+  }
 });
-el("eula").addEventListener("change", updateControls);
-el("prepare-game").addEventListener("click", () => void command("/v1/server/prepare", { accept_eula: !!state?.eulaAccepted || el<HTMLInputElement>("eula").checked }));
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement && presentation) { presentation = false; render(); } });
+
+function stopButton() {
+  const armed = performance.now() < stopArmed;
+  return h("button", { id: "stop-run", class: `btn stop${armed ? " armed" : ""}`, disabled: busy || agent?.phase === "stopping", onclick: () => void stop() },
+    agent?.phase === "stopping" ? "Stopping…" : armed ? "Stop? Confirm" : "Stop run");
+}
+function endCard() {
+  const snapshot = agent!;
+  return h("div", { class: "endcard", role: "region", "aria-label": "Run result" },
+    h("h2", { class: snapshot.won === true ? "ok" : "" }, endLabel(snapshot)),
+    h("p", {}, `${clock(snapshot.elapsedMs)} · ${deaths(snapshot.deaths)}`),
+    h("p", { class: "end-milestones" }, `Milestones observed: ${ladder.count}/${ladder.steps.length}`),
+    h("div", { class: "row" }, h("button", { id: "new-run", class: "btn", onclick: newRun }, "New run"),
+      snapshot.canContinue === true ? h("button", { id: "continue-run", class: "btn", onclick: () => { const run = currentRun(); if (run) continueRun(run); } }, "Continue this world") : null,
+      snapshot.run ? h("button", { id: "watch-replay", class: "btn", onclick: () => openReplay(snapshot.run!) }, "Watch replay") : null));
+}
+function videoSurface() {
+  const snapshot = agent!;
+  const picture = h("div", { class: "vid" }, h("div", { id: "live-picture", "data-preserve": "true" }));
+  if (!video.hasFrame) picture.append(h("div", { class: "vid-empty" }, snapshot.phase === "starting" ? "Preparing the new world…" :
+    snapshot.phase === "stopping" ? "Saving the world…" : snapshot.phase === "ended" ? "Video unavailable" : video.state === "lost" ? "Video interrupted" : "Waiting for video…"));
+  if (snapshot.phase === "playing" && (video.state === "lost" || !snapshotFresh)) picture.append(h("div", { class: "frame-status" },
+    h("span", {}, "Stale"), video.state === "lost" ? h("button", { class: "btn", id: "retry-video", onclick: () => { if (agent?.run) { video.setRun(agent.run, true); render(); } } }, "Reconnect video") : null));
+  if (snapshot.phase === "ended" && dismissedEnd !== snapshot.run) picture.append(endCard());
+  return picture;
+}
+function runScreen() {
+  const snapshot = agent!;
+  const left = h("div", { class: `left${snapshot.strategy === "model" ? "" : " player-only"}` }, h("section", { class: "frame", "aria-label": "Minecraft gameplay" }, videoSurface()));
+  if (snapshot.strategy === "model") left.append(thoughtFeed({ id: "live-feed", thoughts, live: liveThought, waiting: active(), loading: snapshot.thoughtCount > thoughts.length, state: feedState,
+    changed: render, unavailable: thoughtsUnavailable }));
+  const aside = h("aside", {}, h("div", { class: "goal" }, h("h2", {}, GOAL_NAMES[snapshot.goal ?? "diamond_pickaxe"])),
+    snapshot.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
+    h("div", { class: "raise ladder-panel" }, pathList(ladder)),
+    h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
+      h("div", { class: "meta" }, h("span", {}, "Deaths ", h("b", {}, snapshot.deaths === null ? "Unknown" : String(snapshot.deaths))))),
+    h("button", { id: "inventory-open", class: "btn invb", disabled: !snapshot.slots, onclick: () => openModal("inventory") }, h("span", {}, "Inventory"), h("kbd", {}, "E")),
+    h("div", { class: "foot" }, h("span", { class: "model" }, snapshot.strategy === "model" ? `${snapshot.model ?? "Unknown"} · With model` : "Player only"), active() ? stopButton() : null));
+  return h("main", { id: "run-screen" }, left, aside);
+}
+
+function inventoryDialog() {
+  const slots = agent?.slots;
+  const texture = spriteImage("gui/container/inventory", 768, "inventory-texture px");
+  const crafting = agent?.craftingSlots;
+  const box = h("div", { class: "invwrap" }, texture, h("span", { class: "ttl" }, crafting ? "Crafting" : "Crafting unavailable"));
+  if (slots) {
+    const place = (slot: (typeof slots)[number], x: number, y: number, label: string) => {
+      const cell = h("div", { class: `it${slot ? " occupied" : ""}`, role: "img", "aria-label": `${label}: ${slot ? `${slot.id.replace(/^minecraft:/, "").replace(/_/g, " ")}, ${slot.count}` : "empty"}` });
+      cell.style.left = `${x * 3}px`; cell.style.top = `${y * 3}px`;
+      if (slot) { cell.append(itemImage(slot.id, 48)); if (slot.count > 1) cell.append(h("b", {}, String(slot.count))); }
+      box.append(cell);
+    };
+    for (let index = 0; index < 9; index++) place(slots[index] ?? null, 8 + 18 * index, 142, `Hotbar ${index + 1}`);
+    for (let index = 9; index < 36; index++) place(slots[index] ?? null, 8 + 18 * ((index - 9) % 9), 84 + 18 * Math.floor((index - 9) / 9), `Inventory ${index - 8}`);
+    place(slots[39] ?? null, 8, 8, "Head"); place(slots[38] ?? null, 8, 26, "Chest");
+    place(slots[37] ?? null, 8, 44, "Legs"); place(slots[36] ?? null, 8, 62, "Feet"); place(slots[40] ?? null, 77, 62, "Offhand");
+    if (crafting) {
+      place(crafting[0] ?? null, 154, 28, "Crafting result");
+      for (let index = 1; index < 5; index++) place(crafting[index] ?? null, 98 + 18 * ((index - 1) % 2), 18 + 18 * Math.floor((index - 1) / 2), `Crafting ${index}`);
+    }
+  }
+  return h("dialog", { id: "inventory-dialog", class: "inventory-dialog raise", "aria-labelledby": "inventory-title", oncancel: (event: Event) => { event.preventDefault(); closeModal(); } },
+    h("div", { class: "dialog-heading" }, h("h2", { id: "inventory-title" }, "Inventory"), h("button", { class: "btn", id: "inventory-close", onclick: closeModal }, "Close")),
+    slots ? box : h("p", { class: "muted" }, "Inventory unavailable"));
+}
+
+let eventBanner: string | null = null, bannerTimer = 0;
+let observedRun: string | null = null, observedDeaths: number | null = null, observedMilestones = new Set<number>();
+function observeEvents() {
+  if (!agent) return;
+  if (agent.run !== observedRun) {
+    observedRun = agent.run; observedDeaths = agent.deaths; observedMilestones = new Set(ladder.steps.map((_, index) => index).filter(index => ladder.done(index))); return;
+  }
+  let banner: string | null = null;
+  if (observedDeaths !== null && agent.deaths !== null && agent.deaths > observedDeaths) banner = "Died";
+  for (let index = 0; index < ladder.steps.length; index++) if (ladder.done(index) && !observedMilestones.has(index)) { observedMilestones.add(index); banner = ladder.steps[index]!.label; }
+  observedDeaths = agent.deaths;
+  if (banner && active()) {
+    eventBanner = banner; window.clearTimeout(bannerTimer);
+    bannerTimer = window.setTimeout(() => { eventBanner = null; render(); }, 3500);
+  }
+}
+function presentationScreen() {
+  const snapshot = agent!;
+  const current = ladder.current, now = ladder.steps[current], next = ladder.steps.slice(current + 1).find((_, offset) => !ladder.done(current + offset + 1));
+  const caption = liveThought ?? thoughts.at(-1)?.text;
+  return h("div", { class: "pv", id: "presentation-screen" }, videoSurface(),
+    h("div", { class: "ptop" },
+      h("div", { class: "pchain" }, pathList(ladder, true),
+        h("p", {}, snapshot.won === true ? "Goal verified" : now ? h("span", {}, "Now ", h("b", {}, now.label)) : "Unknown",
+          snapshot.won !== true && next ? h("span", {}, " › next ", h("i", {}, next.label)) : null)),
+      h("div", { class: "pr" }, liveStatus(), h("div", { class: "presentation-vitals" }, ...vitals(snapshot.health, snapshot.food, true)), h("time", { class: "clock" }, clock(snapshot.elapsedMs)))),
+    snapshot.strategy === "model" && caption ? h("div", { class: "cap3" }, h("p", {}, caption, liveThought ? h("b", { class: "caret", "aria-hidden": "true" }) : null)) : null,
+    eventBanner ? h("div", { class: "event-banner", role: "status" }, eventBanner) : null,
+    h("button", { id: "present-exit", class: "pexit btn", onclick: leavePresentation }, "Exit (Esc)"));
+}
+
+function launcherScreen() {
+  // Art routes require the local session established before setup is loaded.
+  if (!launcher) return h("div", { class: "launch", id: "launcher-screen", role: "status" }, "Connecting to the local service…");
+  const blocker = startBlocker();
+  const goals = h("div", { class: "goals", role: "group", "aria-label": "Goal" });
+  for (const goal of SURVIVAL_AGENT_GOALS) goals.append(h("button", { id: `goal-${goal}`, class: `g${prefs.goal === goal ? " sel" : ""}`, "aria-pressed": String(prefs.goal === goal),
+    onclick: () => { prefs.goal = goal; store.set("goal", goal); startError = null; render(); } }, spriteImage(GOAL_ICONS[goal], 36), h("span", {}, GOAL_NAMES[goal])));
+  const modes = h("div", { class: "mode", role: "group", "aria-label": "Player mode" }, ...(["deterministic", "model"] as const).map(mode =>
+    h("button", { id: `mode-${mode}`, class: `btn${prefs.mode === mode ? " sel" : ""}`, "aria-pressed": String(prefs.mode === mode), onclick: () => { prefs.mode = mode; store.set("mode", mode); startError = null; render(); } }, mode === "model" ? "With model" : "Player only")));
+  const select = h("select", { id: "model-select", onchange: (event: Event) => { prefs.model = (event.currentTarget as HTMLSelectElement).value; store.set("model", prefs.model); startError = null; render(); } },
+    h("option", { value: "", selected: !models().some(model => `${model.provider}/${model.id}` === prefs.model) }, models().length ? "Choose a model" : "No models yet"),
+    ...models().map(model => h("option", { value: `${model.provider}/${model.id}`, selected: prefs.model === `${model.provider}/${model.id}` }, model.name)));
+  return h("div", { class: "launch", id: "launcher-screen" }, h("div", { class: "lp raise" },
+    h("h2", {}, continued ? "Continue this world" : "New run"),
+    continued ? h("div", { class: "continue-source" }, h("span", { class: "continued" }, "Continued"), h("span", {}, GOAL_NAMES[continued.goal]),
+      h("button", { class: "btn", id: "detach-world", onclick: () => { continued = null; render(); } }, "New run")) : null,
+    goals, modes,
+    prefs.mode === "model" ? h("div", { class: "sel-row" }, h("label", { for: "model-select" }, "Model"), h("div", { class: "select inset" }, select)) : null,
+    prefs.mode === "model" ? h("p", { class: "note" }, "Sends inventory, status and what the player sees to OpenAI.") : null,
+    h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : "Start run"),
+    blocker || startError ? h("div", { class: `blocker${startError ? " bad" : ""}`, role: "status" }, h("span", {}, startError ?? blocker),
+      blocker && (!readinessFresh || !launcher?.eulaAccepted || readiness?.checks.some(check => !check.ready) || prefs.mode === "model" && !launcher?.auth.authenticated)
+        ? h("button", { class: "text-button", id: "blocker-settings", onclick: () => openModal("settings") }, "Settings") : null) : null));
+}
+
+function settingsDialog() {
+  const auth: AuthState | undefined = launcher?.auth;
+  const lock = active() || busy || !!readiness?.laneBusy;
+  const section = (title: string, ...children: (Node | null)[]) => h("section", {}, h("h3", {}, title), ...children);
+  const login = auth?.login;
+  const dialog = h("dialog", { id: "settings-dialog", class: "settings raise", "aria-labelledby": "settings-title", oncancel: (event: Event) => { event.preventDefault(); closeModal(); } },
+    h("div", { class: "dialog-heading" }, h("h2", { id: "settings-title" }, "Settings"), h("button", { class: "btn", id: "settings-close", onclick: closeModal }, "Close")),
+    section("OpenAI",
+      h("p", { class: "muted" }, auth?.account_label ? `Connected: ${auth.account_label}` : auth?.authenticated ? "Connected" : auth?.status === "discovering" ? "Discovering models…" : "Not connected"),
+      h("div", { class: "row" },
+        !auth?.authenticated ? h("button", { class: "btn", id: "connect-openai", disabled: lock, onclick: () => void command("/v1/auth/login", { mode: "browser" }) }, "Connect in browser") : null,
+        !auth?.authenticated ? h("button", { class: "btn", id: "device-openai", disabled: lock, onclick: () => void command("/v1/auth/login", { mode: "device" }) }, "Use device code") : null,
+        auth?.authenticated ? h("button", { class: "btn", id: "refresh-models", disabled: lock, onclick: () => void command("/v1/auth/refresh") }, "Refresh models") : null,
+        auth?.authenticated ? h("button", { class: "btn", id: "disconnect-openai", disabled: lock, onclick: () => void command("/v1/auth/logout") }, "Disconnect") : null),
+      login ? h("div", { class: "flow", id: `login-${login.id}` }, h("p", {}, login.instructions ?? ""),
+        login.url ? h("a", { class: "btn", href: login.url, target: "_blank", rel: "noopener noreferrer" }, "Continue in browser") : null,
+        login.prompt ? h("form", { class: "auth-input", onsubmit: (event: Event) => {
+          event.preventDefault(); const input = document.getElementById("auth-input") as HTMLInputElement | null;
+          if (input) { const value = input.value; input.value = ""; void command("/v1/auth/input", { login_id: login.id, value }); }
+        } }, h("label", { for: "auth-input" }, login.prompt.label), h("div", { class: "row" },
+          h("input", { type: login.prompt.secret ? "password" : "text", id: "auth-input", autocomplete: "off", required: !login.prompt.allow_empty, disabled: busy }),
+          h("button", { class: "btn", type: "submit", disabled: busy }, "Submit"))) : null,
+        h("button", { class: "btn", id: "cancel-auth", disabled: busy, onclick: () => void command("/v1/auth/cancel", { login_id: login.id }) }, "Cancel")) : null,
+      auth?.error ? h("p", { class: "bad", role: "alert" }, auth.error) : null),
+    section("Jev", h("p", { class: "muted" }, jev ? jev.connected ? jev.source === "environment" ? "Connected (environment)" : "Connected" : "Not connected" : "Unknown"),
+      h("form", { class: "jev-form", onsubmit: (event: Event) => {
+        event.preventDefault(); const input = document.getElementById("jev-key") as HTMLInputElement | null;
+        if (input?.value.trim()) { const key = input.value.trim(); input.value = ""; void saveJevKey(key); }
+      } }, h("label", { for: "jev-key" }, "Jev key"), h("div", { class: "row" },
+        h("input", { type: "password", autocomplete: "off", spellcheck: false, id: "jev-key", maxLength: 512, required: true, disabled: lock }),
+        h("button", { class: "btn", type: "submit", id: "save-jev", disabled: lock }, "Save"),
+        h("button", { class: "btn", type: "button", id: "remove-jev", disabled: lock || !jev?.connected || jev.source === "environment", onclick: () => void removeJevKey() }, "Remove")))),
+    section("Minecraft", readiness && readinessFresh ? h("ul", { class: "checks" }, ...readiness.checks.map(check => h("li", { class: check.ready ? "ok" : "missing", "data-key": check.id },
+      h("span", { class: "check-symbol", "aria-hidden": "true" }, check.ready ? "✓" : "✗"), h("span", { class: "sr-only" }, check.ready ? "Ready: " : "Not ready: "), check.label)))
+      : h("p", { class: "muted", role: "status" }, setupError ?? "Checking readiness…"),
+      launcher && !launcher.eulaAccepted ? h("label", { class: "check" }, h("input", { type: "checkbox", id: "eula", disabled: lock }), "I accept the ",
+        h("a", { href: "https://www.minecraft.net/en-us/eula", target: "_blank", rel: "noopener noreferrer" }, "Minecraft EULA")) : null,
+      h("div", { class: "row" }, h("button", { class: "btn", id: "prepare-server", disabled: lock || !!launcher?.preparing, onclick: () => {
+        const checkbox = document.getElementById("eula") as HTMLInputElement | null;
+        if (launcher?.eulaAccepted || checkbox?.checked) void command("/v1/server/prepare", { accept_eula: true });
+        else { checkbox?.focus(); requestError = "Accept the Minecraft EULA to prepare the server."; render(); }
+      } }, launcher?.preparing ? "Preparing…" : launcher?.eulaAccepted ? "Prepare server again" : "Accept and prepare"),
+      h("button", { class: "btn", id: "refresh-readiness", disabled: busy, onclick: () => void refreshSetup() }, "Check again")),
+      launcher?.preparationError ? h("p", { class: "bad", role: "alert" }, launcher.preparationError) : null),
+    section("About / licenses", h("p", { class: "muted" }, "GameHarness"),
+      h("p", { class: "muted" }, h("a", { href: "/licenses/Nunito-LICENSE.txt", target: "_blank", rel: "noopener" }, "Nunito"), " · ",
+        h("a", { href: "/licenses/Pixelify-Sans-LICENSE.txt", target: "_blank", rel: "noopener" }, "Pixelify Sans"), ". Minecraft artwork is read from your own installation and is not included.")),
+    requestError || connectionError ? h("p", { class: "bad", role: "alert" }, requestError ?? connectionError) : null);
+  return dialog;
+}
+async function saveJevKey(key: string) {
+  if (busy || active()) return;
+  busy = true; requestError = null; render();
+  try { jev = await saveJev(key); } catch (error) { requestError = errorText(error, "Could not save the key."); }
+  finally { busy = false; render(); }
+}
+async function removeJevKey() {
+  if (busy || active() || jev?.source === "environment") return;
+  busy = true; requestError = null; render();
+  try { jev = await removeJev(); } catch (error) { requestError = errorText(error, "Could not remove the key."); }
+  finally { busy = false; render(); }
+}
+
+let rendering = false;
+function render() {
+  if (rendering) return;
+  rendering = true;
+  try {
+    observeEvents();
+    const feedPositions = ["live-feed", "replay-feed"].map(id => {
+      const node = document.getElementById(id);
+      return { id, node, top: node?.scrollTop ?? 0, height: node?.scrollHeight ?? 0 };
+    });
+    const running = !!agent && (active() || agent.phase === "ended" && dismissedEnd !== agent.run && agent.run !== null);
+    const screen = h("div", { class: `H${presentation ? " presenting" : ""}`, id: "hearth" });
+    if (presentation && running) screen.append(presentationScreen());
+    else { if (presentation) presentation = false; screen.append(header(), running ? runScreen() : launcherScreen()); }
+    const dialog = modal === "settings" ? settingsDialog() : modal === "inventory" ? inventoryDialog()
+      : modal === "history" ? history.view(closeModal, openReplay, continueRun, active() || busy)
+      : modal === "replay" ? replay.view(closeModal, () => { replay.close(); modal = "history"; render(); }, continueRun, active() || busy) : null;
+    if (dialog) screen.append(dialog);
+    if ((requestError || connectionError) && modal !== "settings" && !presentation) screen.append(h("div", { class: "toast", role: "alert" },
+      h("span", {}, requestError ?? connectionError), h("button", { class: "text-button", onclick: () => { requestError = null; connectionError = null; render(); } }, "Dismiss")));
+    reconcile(root!, [screen]);
+    const picture = document.getElementById("live-picture");
+    if (picture && !picture.contains(frame)) picture.append(frame);
+    if (!running && video.run !== null) video.setRun(null);
+    for (const prior of feedPositions) {
+      const node = document.getElementById(prior.id);
+      if (!node) continue;
+      const state = prior.id === "live-feed" ? feedState : replay.feed;
+      if (state.prepending) { node.scrollTop = prior.top + node.scrollHeight - prior.height; state.prepending = false; }
+      else if (state.stick && prior.id === "live-feed") node.scrollTop = node.scrollHeight;
+      else if (node === prior.node) node.scrollTop = prior.top;
+    }
+    if (modal === "replay") replay.mount();
+    const mountedDialog = root!.querySelector<HTMLDialogElement>("dialog");
+    if (mountedDialog && !mountedDialog.open) mountedDialog.showModal();
+  } finally { rendering = false; }
+}
+render();
 void connect();

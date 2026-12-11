@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
-  type SurvivalAgentSnapshot, type SurvivalAgentStart } from "../../src/shared/goals.ts";
+  type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThoughts } from "../../src/shared/goals.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
+import type { SurvivalReadiness, SurvivalReplay, SurvivalRun } from "../../src/shared/gui.ts";
 const nullableText = z.string().nullable();
 const auth: z.ZodType<AuthState> = z.object({
   status: z.enum([
@@ -148,12 +149,32 @@ const survivalAgentSnapshot: z.ZodType<SurvivalAgentSnapshot> = z.object({
   status: z.string(), won: z.boolean().nullable(), run: nullableText,
   elapsedMs: z.number().nonnegative(), health: z.number().nullable(), food: z.number().nullable(),
   deaths: z.number().int().nonnegative().nullable(),
+  slots: z.array(z.object({ id: z.string(), count: z.number().int().positive() }).nullable()).nullable(),
+  craftingSlots: z.array(z.object({ id: z.string(), count: z.number().int().positive() }).nullable()).length(5).nullable().optional(),
+  thoughtCount: z.number().int().nonnegative(),
+  result: nullableText.optional(), continuedFrom: nullableText.optional(), canContinue: z.boolean().optional(),
+  inventory: z.record(z.string(), z.number().nonnegative()).nullable().optional(),
 });
+
+const thought = z.object({ n: z.number().int(), atMs: z.number(), text: z.string(), source: z.enum(["summary", "rationale"]) });
+const thoughts: z.ZodType<SurvivalThoughts> = z.object({
+  items: z.array(thought),
+  live: z.string().nullable(),
+});
+export async function fetchThoughts(after: number, signal: AbortSignal): Promise<SurvivalThoughts> {
+  return thoughts.parse(await request(`/v1/survival-agent/thoughts?after=${after}`, undefined, undefined, signal));
+}
+
+const jevState = z.object({ connected: z.boolean(), source: z.enum(["environment", "file"]).nullable() });
+export type JevState = z.infer<typeof jevState>;
+export async function fetchJev(): Promise<JevState> { return jevState.parse(await request("/v1/jev")); }
+export async function saveJev(key: string): Promise<JevState> { return jevState.parse(await request("/v1/jev", { key })); }
+export async function removeJev(): Promise<JevState> { return jevState.parse(await request("/v1/jev/remove", {})); }
 
 function survivalAgentResponse(value: unknown): SurvivalAgentSnapshot {
   const parsed = survivalAgentSnapshot.safeParse(value);
   if (!parsed.success)
-    throw new ApiError("Minecraft Survival Agent status could not be read. Check status before starting again.", 0, "invalid_agent");
+    throw new ApiError("Player status could not be read. Reconnect before starting again.", 0, "invalid_agent");
   return parsed.data;
 }
 
@@ -171,3 +192,32 @@ export async function stopSurvivalAgent(): Promise<SurvivalAgentSnapshot> {
 
 const launcherState = z.object({ auth, eulaAccepted: z.boolean(), preparing: z.boolean(), preparationError: nullableText });
 export async function fetchState() { return launcherState.parse(await request("/v1/state")); }
+
+const run: z.ZodType<SurvivalRun> = z.object({
+  run: z.string(), goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
+  model: nullableText, startedAt: z.string(), durationMs: z.number().nonnegative().nullable(),
+  deaths: z.number().int().nonnegative().nullable(), result: z.string(), won: z.boolean().nullable(),
+  continuedFrom: nullableText, canContinue: z.boolean(), hasVideo: z.boolean(),
+});
+const readiness: z.ZodType<SurvivalReadiness> = z.object({
+  checks: z.array(z.object({ id: z.string(), label: z.string(), ready: z.boolean() })), laneBusy: z.boolean(),
+});
+const replay: z.ZodType<SurvivalReplay> = z.object({
+  run, thoughts: z.array(thought), videoOffsetMs: z.number().nullable(),
+  timeline: z.array(z.object({
+    atMs: z.number().nonnegative(), inventory: z.record(z.string(), z.number().nonnegative()).nullable(),
+    slots: z.array(z.object({ id: z.string(), count: z.number().int().positive() }).nullable()).nullable(),
+    health: z.number().nullable(), food: z.number().nullable(), deaths: z.number().int().nonnegative().nullable(),
+    won: z.boolean().nullable(),
+  })),
+});
+export async function fetchReadiness() { return readiness.parse(await request("/v1/readiness", undefined, undefined, AbortSignal.timeout(8000))); }
+export async function fetchHistory(goal: SurvivalAgentStart["goal"] | "", before: string | null, signal: AbortSignal) {
+  const query = new URLSearchParams();
+  if (goal) query.set("goal", goal);
+  if (before) query.set("before", before);
+  return z.object({ items: z.array(run), next: nullableText }).parse(await request(`/v1/history?${query}`, undefined, undefined, signal));
+}
+export async function fetchReplay(id: string, signal: AbortSignal) {
+  return replay.parse(await request(`/v1/history/${encodeURIComponent(id)}`, undefined, undefined, signal));
+}

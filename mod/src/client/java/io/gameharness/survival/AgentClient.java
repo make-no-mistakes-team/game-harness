@@ -27,6 +27,7 @@ import net.minecraft.world.GameMode;
  * autonomous survival reflexes, high-level tasks, and async LLM strategy.
  */
 public final class AgentClient implements ClientModInitializer {
+    private static final boolean REPORT_GUI_SLOTS = Boolean.getBoolean("gh.agent.gui_slots");
     private static final Set<String> VERIFIED_BENCHMARK_GOALS = Set.of(
         "wooden_pickaxe", "stone_pickaxe", "iron_pickaxe", "diamond", "diamond_pickaxe", "nether_portal"
     );
@@ -379,43 +380,43 @@ public final class AgentClient implements ClientModInitializer {
                 obj.addProperty("mobs_killed", perception.observedHostileKills());
             }
             JsonObject inv = new JsonObject();
+            JsonArray slots = REPORT_GUI_SLOTS ? new JsonArray(41) : null;
             var pinv = player.getInventory();
             for (int i = 0; i < pinv.size(); i++) {
                 ItemStack st = pinv.getStack(i);
-                if (st.isEmpty()) continue;
+                if (st.isEmpty()) {
+                    if (slots != null) slots.add(com.google.gson.JsonNull.INSTANCE);
+                    continue;
+                }
                 String id = Registries.ITEM.getId(st.getItem()).toString();
                 inv.addProperty(id, st.getCount() + (inv.has(id) ? inv.get(id).getAsInt() : 0));
+                if (slots != null) slots.add(slotData(id, st.getCount()));
             }
             obj.add("inventory", inv);
-            // Slot layout for the desktop inventory view: 0-8 hotbar, 9-35 main, 36-39 armor (feet..head), 40 offhand.
-            JsonArray slots = new JsonArray();
-            for (int i = 0; i < pinv.size(); i++) {
-                ItemStack st = pinv.getStack(i);
-                if (st.isEmpty()) { slots.add(com.google.gson.JsonNull.INSTANCE); continue; }
-                JsonObject slot = new JsonObject();
-                slot.addProperty("id", Registries.ITEM.getId(st.getItem()).toString());
-                slot.addProperty("count", st.getCount());
-                slots.add(slot);
+            if (slots != null) {
+                obj.add("slots", slots);
+                // Persistent player handler only: result then 2x2 inputs. Never open a screen.
+                JsonArray craftingSlots = new JsonArray(5);
+                for (int i = 0; i < 5; i++) {
+                    ItemStack st = player.playerScreenHandler.getSlot(i).getStack();
+                    craftingSlots.add(st.isEmpty() ? com.google.gson.JsonNull.INSTANCE
+                        : slotData(Registries.ITEM.getId(st.getItem()).toString(), st.getCount()));
+                }
+                obj.add("craftingSlots", craftingSlots);
             }
-            obj.add("slots", slots);
-            // Read the persistent player handler only; never open a screen or recompute recipes.
-            // 0 is the result; 1-4 are the 2x2 crafting inputs in row-major order.
-            JsonArray craftingSlots = new JsonArray(5);
-            for (int i = 0; i < 5; i++) {
-                ItemStack st = player.playerScreenHandler.getSlot(i).getStack();
-                if (st.isEmpty()) { craftingSlots.add(com.google.gson.JsonNull.INSTANCE); continue; }
-                JsonObject slot = new JsonObject();
-                slot.addProperty("id", Registries.ITEM.getId(st.getItem()).toString());
-                slot.addProperty("count", st.getCount());
-                craftingSlots.add(slot);
-            }
-            obj.add("craftingSlots", craftingSlots);
         }
         try {
             Path tmp = directory.resolve(".progress.tmp");
             Files.writeString(tmp, obj.toString() + "\n", StandardCharsets.UTF_8);
             Files.move(tmp, directory.resolve("progress.json"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException ignored) {}
+    }
+
+    private static JsonObject slotData(String id, int count) {
+        JsonObject slot = new JsonObject();
+        slot.addProperty("id", id);
+        slot.addProperty("count", count);
+        return slot;
     }
 
     private void writeLifeReceipt(boolean alive, String phase) {

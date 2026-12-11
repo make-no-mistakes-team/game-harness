@@ -149,7 +149,8 @@ for (const environment of [false, true]) {
     // environment, reads real credentials or contacts an existing backend.
     const source = `
       import assert from "node:assert/strict";
-      import { readFile, stat, writeFile } from "node:fs/promises";
+      import { chmod, readFile, stat, symlink, unlink, writeFile } from "node:fs/promises";
+      import { resolveSystemOneConfig } from ${JSON.stringify(new URL("../src/strategist/system-one.ts", import.meta.url).href)};
       import { join } from "node:path";
       import { createApplication } from ${JSON.stringify(new URL("../src/server/index.ts", import.meta.url).href)};
       const root = process.env.GUI_JEV_FIXTURE_ROOT;
@@ -174,6 +175,15 @@ for (const environment of [false, true]) {
           assert.deepEqual(await status(), { connected: true, source: "environment" });
         } else {
           assert.deepEqual(await status(), { connected: false, source: null });
+          await writeFile(file, "fixture-private-key");
+          await chmod(file, 0o644);
+          assert.equal(await resolveSystemOneConfig(root), null);
+          assert.deepEqual(await status(), { connected: false, source: null });
+          await unlink(file);
+          await writeFile(file + ".other", "fixture-private-key", { mode: 0o600 });
+          await symlink(file + ".other", file);
+          assert.equal(await resolveSystemOneConfig(root), null);
+          assert.deepEqual(await status(), { connected: false, source: null });
         }
         const save = await fetch(origin + "/v1/jev", { method: "POST", headers,
           body: JSON.stringify({ key: "fixture-private-key" }) });
@@ -183,6 +193,7 @@ for (const environment of [false, true]) {
           assert.equal((await stat(file)).mode & 0o777, 0o600);
           assert.equal(await readFile(file, "utf8"), "TYPESAFE_API_KEY=fixture-private-key\\n");
           assert.deepEqual(await status(), { connected: true, source: "file" });
+          assert.equal((await resolveSystemOneConfig(root))?.apiKey, "fixture-private-key");
         }
         const remove = await fetch(origin + "/v1/jev/remove", { method: "POST", headers, body: "{}" });
         assert.equal(remove.status, ${environment ? 409 : 200});

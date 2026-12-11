@@ -50,10 +50,15 @@ the local Java player.
 [`src/strategist/system-one.ts`](../../src/strategist/system-one.ts) provides a
 pluggable System 1 decider for fast calibrated tactical evaluations
 (`combatStance`, `corpseRun`, `progressVerdict`, `descentChoice`, and
-`shouldInterrupt`). It activates when `TYPESAFE_API_KEY` is exported or stored
-in `local/runtime/typesafe-api-key.txt` (with optional `TYPESAFE_JEV_MODEL` and
-`TYPESAFE_API_URL`, honoring proxy env vars for non-local URLs). When
-unconfigured, it falls back locally as a no-op without blocking play.
+`shouldInterrupt`). Set `TYPESAFE_API_KEY` or save the key in **Settings → Jev**.
+The environment variable takes precedence. The CLI defaults to
+`local/runtime/typesafe-api-key.txt`; the desktop uses its own runtime directory
+unless both use the same `GAMEHARNESS_DATA_DIR`. For a manually created file,
+use `chmod 600`. GameHarness ignores links, files owned by another user, and
+files accessible to other users. Without a usable key, play continues locally.
+
+`TYPESAFE_JEV_MODEL` and `TYPESAFE_API_URL` override the defaults. Requests to
+non-local URLs honor the proxy environment variables.
 
 ## Request accounting
 

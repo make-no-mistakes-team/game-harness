@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 
-test("stopping cannot count an already observed last plan twice when an earlier plan was never applied", async () => {
+for (const mode of ["cli", "desktop"]) test(`${mode}: summary policy and applied plans survive failed calls and repeated stop`, async () => {
   const child = Bun.spawn([process.execPath, new URL("./helpers/strategist-accounting.fixture.ts", import.meta.url).pathname], {
+    env: { ...process.env, GAMEHARNESS_GUI_TELEMETRY: mode === "desktop" ? "1" : "", TYPESAFE_API_KEY: "" },
     stdout: "pipe", stderr: "pipe",
   });
   const [code, stdout, stderr] = await Promise.all([

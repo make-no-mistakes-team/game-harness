@@ -3,8 +3,8 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { SurvivalThought } from "../shared/goals.ts";
+import { displayThought } from "../strategist/thought-text.ts";
 
-const MAX_TEXT = 1200;
 
 /** Wall-clock start encoded in a run directory name such as 2026-12-07T03-22-42.241Z-goal-abc123. */
 export function runStartMs(run: string): number | null {
@@ -44,7 +44,7 @@ export class ThoughtLog {
     try {
       handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const info = await handle.stat();
-      if (!info.isFile() || info.uid !== process.getuid?.()) return;
+      if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1) return;
       const identity = `${info.dev}:${info.ino}`;
       let replaced = identity !== this.identity || info.size < this.offset;
       if (!replaced && this.checkpoint.length) {
@@ -80,7 +80,7 @@ export class ThoughtLog {
         if (this.pending.length > 256 * 1024) { this.pending = ""; this.discarding = true; }
       }
     } catch { /* The strategist may not have started yet. */ }
-    finally { await handle?.close(); }
+    finally { await handle?.close().catch(() => {}); }
   }
 
   private accept(line: string) {
@@ -90,7 +90,7 @@ export class ThoughtLog {
       if (value.event !== "plan_published" || typeof value.at !== "string") return;
       const summary = typeof value.summary === "string" ? value.summary.trim() : "";
       const rationale = typeof value.rationale === "string" ? value.rationale.trim() : "";
-      const text = (summary || rationale).slice(0, MAX_TEXT);
+      const text = displayThought(summary || rationale);
       const at = Date.parse(value.at);
       if (!text || !Number.isFinite(at)) return;
       const key = `${value.at}\0${text}`;
@@ -106,10 +106,10 @@ export class ThoughtLog {
     try {
       handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const info = await handle.stat();
-      if (!info.isFile() || info.size > 8192 || info.uid !== process.getuid?.()) { this.live = null; return; }
+      if (!info.isFile() || info.size > 8192 || info.uid !== process.getuid?.() || info.nlink !== 1) { this.live = null; return; }
       const value = JSON.parse(await handle.readFile("utf8")) as { text?: unknown; done?: unknown };
-      this.live = value.done === false && typeof value.text === "string" && value.text.trim() ? value.text.slice(-MAX_TEXT) : null;
+      this.live = value.done === false && typeof value.text === "string" ? displayThought(value.text) || null : null;
     } catch { this.live = null; }
-    finally { await handle?.close(); }
+    finally { await handle?.close().catch(() => {}); }
   }
 }

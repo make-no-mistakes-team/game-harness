@@ -182,7 +182,7 @@ function startupFailure(line: string) {
   return undefined;
 }
 
-/** Owns exactly one fresh desktop agent run; standalone CLI runs keep authority over their own processes. */
+/** Owns one desktop attempt; standalone CLI runs keep authority over their own processes. */
 export class SurvivalAgent {
   private active: Attempt | null = null;
   private last = IDLE;
@@ -210,8 +210,9 @@ export class SurvivalAgent {
   }
 
   /** Model thoughts after the given index, plus the summary currently being written, if any. */
-  thoughts(after: number): SurvivalThoughts {
-    const log = this.active?.thoughts ?? this.lastThoughts;
+  thoughts(run: string | null, after: number): SurvivalThoughts {
+    const log = this.active ? this.active.thoughts : this.lastThoughts;
+    if (!run || run !== (this.active ? this.active.view.run : this.last.run)) return { items: [], live: null };
     if (!log) return { items: [], live: null };
     return { items: log.items.slice(Math.max(0, after)), live: this.active ? log.live : null };
   }
@@ -318,7 +319,7 @@ export class SurvivalAgent {
       const authority = path.join(temporary, "Xauthority");
       await (await open(authority, "wx", 0o600)).close();
       attempt.stop.signal.throwIfAborted();
-      attempt.view.status = "Starting Minecraft in a fresh Normal Survival world.";
+      attempt.view.status = attempt.continueFrom ? "Loading the saved Survival world." : "Starting Minecraft in a fresh Normal Survival world.";
       status = await this.run(attempt, tools, authority);
     } catch (error) {
       attempt.view.result = attempt.stop.signal.aborted ? "interrupted" : "failed";
@@ -327,7 +328,7 @@ export class SurvivalAgent {
     } finally {
       attempt.display = null;
       await attempt.video.close();
-      await attempt.timeline?.close();
+      await attempt.timeline?.close().catch(() => { attempt.timelineFailed = true; });
       if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => {});
     }
     const canContinue = attempt.view.run ? await new RunHistory(this.root).canContinue(attempt.view.run) : false;
@@ -342,7 +343,7 @@ export class SurvivalAgent {
     if (attempt.strategy === "model") command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
     command.push(attempt.goal);
     if (attempt.continueFrom) command.push("--continue-from", attempt.continueFrom);
-    const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir };
+    const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir, GAMEHARNESS_GUI_TELEMETRY: "1" };
     for (const key of ["HOME", "LANG", "JAVA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
       "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy", "SURVIVAL_AGENT_ARTIFACT_CAMPAIGN"])
       if (process.env[key] !== undefined) env[key] = process.env[key];

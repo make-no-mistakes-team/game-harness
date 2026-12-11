@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const root = await mkdtemp(join(tmpdir(), "gameharness-strategist-"));
 const signal = new AbortController();
 const model = { provider: "fixture", modelId: "accounting" };
+const desktop = process.env.GAMEHARNESS_GUI_TELEMETRY === "1";
 let now = 100_000;
 let calls = 0;
 Date.now = () => now;
@@ -16,7 +17,8 @@ mock.module("../../src/auth/manager.ts", () => ({
       models: [{ id: model.modelId, provider: model.provider }] }),
     createInferenceSession: () => ({
       signal: signal.signal, model, getApiKey: () => "", sessionId: "test",
-      streamFn: () => {
+      streamFn: (_model: unknown, _context: unknown, options: { hideThinkingSummary: boolean }) => {
+        if (options.hideThinkingSummary !== !desktop) throw new Error("Wrong provider summary mode");
         const call = ++calls;
         return {
           async *[Symbol.asyncIterator]() {
@@ -68,11 +70,15 @@ try {
   now += 30_000;
   await save({ ...state, tick: 4, inventory: { raw_iron: 5 }, appliedPlan: { planId: second.planId, tick: 3 } });
   await until(async () => strategist.outcome().providerErrors, n => n === 1);
-  await until(async () => JSON.parse(await readFile(join(dir, "strategist/thinking.json"), "utf8")),
-    value => value.done === true && value.text === "");
+  const preview = join(dir, "strategist/thinking.json");
+  if (desktop) {
+    await until(async () => JSON.parse(await readFile(preview, "utf8")), value => value.done === true && value.text === "");
+  } else if (await Bun.file(preview).exists()) {
+    throw new Error("CLI runs must not write desktop previews");
+  }
   const events = (await readFile(join(dir, "strategist/events.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
   const published = events.filter(event => event.event === "plan_published");
-  if (published.length !== 2 || published[0].summary !== "Look for reachable timber." ||
+  if (published.length !== 2 || published[0].summary !== (desktop ? "Look for reachable timber." : undefined) ||
       published[1].summary !== undefined || published[1].rationale !== "gather") {
     throw new Error("Published thoughts must prefer summaries, retain rationale fallback, and omit failed calls.");
   }

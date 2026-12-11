@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 
 const DEFAULT_API_URL = "https://api.typesafe.ai/v1/systemone";
@@ -134,12 +135,15 @@ export function parseApiKeyText(raw: string): string | null {
 export async function resolveSystemOneConfig(authDirectory: string): Promise<SystemOneConfig | null> {
   let apiKey = process.env.TYPESAFE_API_KEY?.trim() || null;
   if (!apiKey) {
+    let file;
     try {
-      const fileText = await readFile(join(authDirectory, "typesafe-api-key.txt"), "utf8");
-      apiKey = parseApiKeyText(fileText);
+      file = await open(join(authDirectory, "typesafe-api-key.txt"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const info = await file.stat();
+      if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1 || (info.mode & 0o077) !== 0 || info.size > 4096) return null;
+      apiKey = parseApiKeyText(await file.readFile("utf8"));
     } catch {
-      apiKey = null;
-    }
+      return null;
+    } finally { await file?.close(); }
   }
   if (!apiKey) return null;
 

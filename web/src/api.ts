@@ -161,8 +161,9 @@ const thoughts: z.ZodType<SurvivalThoughts> = z.object({
   items: z.array(thought),
   live: z.string().nullable(),
 });
-export async function fetchThoughts(after: number, signal: AbortSignal): Promise<SurvivalThoughts> {
-  return thoughts.parse(await request(`/v1/survival-agent/thoughts?after=${after}`, undefined, undefined, signal));
+export async function fetchThoughts(run: string, after: number, signal: AbortSignal): Promise<SurvivalThoughts> {
+  const query = new URLSearchParams({ run, after: String(after) });
+  return thoughts.parse(await request(`/v1/survival-agent/thoughts?${query}`, undefined, undefined, signal));
 }
 
 const jevState = z.object({ connected: z.boolean(), source: z.enum(["environment", "file"]).nullable() });

@@ -442,6 +442,7 @@ export class MinecraftClient {
       `-Djava.io.tmpdir=${tmp}`,
       `-Dgh.agent.dir=${config.evidenceDir}`,
       `-Dgh.agent.goal=${config.goal}`,
+      ...(process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? ["-Dgh.agent.gui_slots=true"] : []),
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
       // launchAgent's sole caller starts this exact loopback server with max-players=1.
       `-Dgh.agent.ownedSinglePlayerPort=${config.port}`,

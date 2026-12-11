@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Context, Tool } from "@oh-my-pi/pi-ai";
 import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
+import { displayThought } from "./thought-text.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
   createSystemOneDecider,
@@ -322,13 +323,35 @@ async function openAuthSession(options: StrategistOptions) {
   }
 }
 
-/** Atomic, size-bounded live reasoning summary for the desktop thoughts feed. */
-async function writeLiveThought(dir: string, value: { at: string; text: string; done: boolean }) {
-  const tmp = join(dir, ".thinking.tmp");
-  try {
-    await writeFile(tmp, JSON.stringify(value) + "\n", { mode: 0o600 });
-    await rename(tmp, join(dir, "thinking.json"));
-  } catch { /* Live display only; never affects play. */ }
+/** One writer and one replaceable preview. Never wait for the display on the advice path. */
+function liveThoughtWriter(dir: string) {
+  const tmp = join(dir, `.thinking-${randomUUID()}.tmp`);
+  const target = join(dir, "thinking.json");
+  let pending: { text: string; done: boolean } | undefined;
+  let writing: Promise<void> | undefined;
+  async function flush() {
+    try {
+      while (pending) {
+        const value = pending;
+        pending = undefined;
+        await writeFile(tmp, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600 });
+        await rename(tmp, target);
+      }
+    } catch {
+      // Discard a failed preview rather than leaving an earlier call visible.
+      await Promise.all([tmp, target].map(file => unlink(file).catch(() => {})));
+      pending = undefined;
+    } finally {
+      writing = undefined;
+    }
+  }
+  return {
+    publish(text: string, done: boolean) {
+      pending = { text: displayThought(text), done };
+      writing ??= flush();
+    },
+    drain: () => writing,
+  };
 }
 
 export function composeMacroStrategist(options: StrategistOptions) {
@@ -338,6 +361,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
   const planPath = join(stratDir, "plan.json");
   const eventsPath = join(stratDir, "events.jsonl");
   const modelName = survivalModelIdentity(options.model);
+  const preview = process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? liveThoughtWriter(stratDir) : null;
 
   const declaration = {
     strategy: "model" as const,
@@ -468,28 +492,28 @@ export function composeMacroStrategist(options: StrategistOptions) {
 
     let thinking = "";
     try {
-      await writeLiveThought(stratDir, { at: new Date().toISOString(), text: "", done: false });
+      preview?.publish("", false);
       let toolArgs = "";
       const stream = await authHandle.track(Promise.resolve(session.streamFn(session.model, context, {
         apiKey: session.getApiKey(session.model),
         sessionId: session.sessionId,
         signal: reqSignal,
         reasoning: session.thinkingLevel,
-        hideThinkingSummary: false,
+        hideThinkingSummary: !preview,
         toolChoice: "required",
         cacheRetention: "none",
       })));
       // The model's own reasoning summary is shown to the operator as its "thoughts".
-      let lastLive = 0;
-      const publishLive = async (done: boolean) => {
-        lastLive = performance.now();
-        await writeLiveThought(stratDir, { at: new Date().toISOString(), text: thinking, done });
-      };
+      let lastLive = -Infinity;
       for await (const ev of stream) {
+        if (!preview || thinking.length >= 1200) continue;
         if (ev.type === "thinking_start" && thinking) thinking = `${thinking}\n\n`.slice(0, 1200);
         if (ev.type === "thinking_delta") {
           thinking = (thinking + ev.delta).slice(0, 1200);
-          if (performance.now() - lastLive > 250) await publishLive(false);
+          if (performance.now() - lastLive > 250) {
+            lastLive = performance.now();
+            preview.publish(thinking, false);
+          }
         }
       }
       const msg = await stream.result();
@@ -550,8 +574,8 @@ export function composeMacroStrategist(options: StrategistOptions) {
         planId,
         basisTick: st.tick,
         latencyMs: Math.round(performance.now() - startedMs),
-        rationale: parsed.rationale,
-        ...(thinking.trim() ? { summary: thinking.trim().slice(0, 1200) } : {}),
+        rationale: displayThought(parsed.rationale),
+        ...(thinking.trim() ? { summary: displayThought(thinking) } : {}),
         excavationMode: parsed.excavationMode,
         combatStance: parsed.combatStance,
         descentMethod: parsed.descentMethod,
@@ -569,7 +593,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
       }
     } finally {
       clearTimeout(timer);
-      await writeLiveThought(stratDir, { at: new Date().toISOString(), text: "", done: true });
+      preview?.publish("", true);
     }
   }
 
@@ -698,6 +722,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
           plansApplied++;
         }
         await authHandle?.close();
+        await preview?.drain();
         drain = "closed";
       } catch {
         drain = "failed";

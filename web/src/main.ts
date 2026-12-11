@@ -93,7 +93,7 @@ async function pollThoughts(run: string) {
   const controller = thoughtAbort = new AbortController();
   let changed = false;
   try {
-    const next = await fetchThoughts(thoughts.length, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]));
+    const next = await fetchThoughts(run, thoughts.length, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]));
     if (controller.signal.aborted || thoughtsRun !== run) return;
     const nextLive = active() ? next.live : null;
     changed = next.items.length > 0 || liveThought !== nextLive || thoughtsUnavailable;

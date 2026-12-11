@@ -3,6 +3,9 @@ import { appendFile, mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ThoughtLog } from "../src/server/thoughts.ts";
+import { SurvivalAgent } from "../src/server/survival-agent.ts";
+import { AgentVideo } from "../src/server/video.ts";
+import { displayThought } from "../src/strategist/thought-text.ts";
 
 const start = Date.parse("2026-12-01T10:00:00.000Z");
 const line = (n: number, text = `Thought ${n}`) => JSON.stringify({ event: "plan_published", at: new Date(start + n).toISOString(), rationale: text }) + "\n";
@@ -55,4 +58,30 @@ test("thoughts preserve split UTF-8, recover truncation/replacement and discard 
     await log.poll();
     expect(log.live).toBeNull();
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("private material is withheld from summaries and historical rationales", () => {
+  for (const text of ["Authorization: Bearer abc", "device code: xyz", "Open /home/example/key", "sk-example", "ts_live_example"])
+    expect(displayThought(text)).toBe("[redacted]");
+  expect(displayThought("Mine 3/5 ore near 10, 25, -40.")).toBe("Mine 3/5 ore near 10, 25, -40.");
+});
+
+test("a new run never advances its feed cursor using the preceding run's thoughts", () => {
+  const agent = new SurvivalAgent("/unused", "/unused");
+  const log = new ThoughtLog("/unused", start);
+  log.items.push({ n: 0, atMs: 1, text: "Previous run", source: "rationale" });
+  agent["lastThoughts"] = log;
+  agent["last"] = { ...agent.snapshot(), run: "previous", phase: "ended" };
+  expect(agent.thoughts("previous", 0).items).toEqual(log.items);
+  agent["active"] = {
+    goal: "diamond", strategy: "model", began: performance.now(), stop: new AbortController(),
+    done: Promise.resolve(), display: null, video: new AgentVideo(), thoughts: null,
+    view: { ...agent.snapshot(), run: "next", phase: "starting" },
+    timeline: null, timelineStart: null, timelineLast: null, timelineFailed: false,
+  };
+  expect(agent.thoughts("next", 0)).toEqual({ items: [], live: null });
+  agent["active"].thoughts = new ThoughtLog("/unused", start);
+  agent["active"].thoughts.live = "New run";
+  expect(agent.thoughts("previous", 0)).toEqual({ items: [], live: null });
+  expect(agent.thoughts("next", 0)).toEqual({ items: [], live: "New run" });
 });

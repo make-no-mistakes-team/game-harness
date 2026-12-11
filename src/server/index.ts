@@ -8,7 +8,7 @@ import { APP_PORT, DATA_DIR, PROJECT_ROOT } from "../agent/paths.ts";
 import { privateJson } from "../minecraft/client.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
 import { SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES } from "../shared/goals.ts";
-import { parseApiKeyText } from "../strategist/system-one.ts";
+import { resolveSystemOneConfig } from "../strategist/system-one.ts";
 import { GameArt } from "./game-art.ts";
 import { AgentRequestFault, SurvivalAgent } from "./survival-agent.ts";
 import { HistoryFault, RunHistory, runNameValid } from "./history.ts";
@@ -60,15 +60,7 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
   const jevFile = path.join(directory, "typesafe-api-key.txt");
   async function jevStatus() {
     if (process.env.TYPESAFE_API_KEY?.trim()) return { connected: true, source: "environment" as const };
-    let file, key: string | null = null;
-    try {
-      file = await open(jevFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      const info = await file.stat();
-      if (info.isFile() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0 && info.size <= 4096)
-        key = parseApiKeyText(await file.readFile("utf8"));
-    } catch { /* Missing or unsuitable credentials are not connected. */ }
-    finally { await file?.close(); }
-    return key ? { connected: true, source: "file" as const } : { connected: false, source: null };
+    return await resolveSystemOneConfig(directory) ? { connected: true, source: "file" as const } : { connected: false, source: null };
   }
   function session(request: Request) {
     const key = /(?:^|;\s*)gh_session=([a-f0-9]{64})(?:;|$)/.exec(request.headers.get("cookie") ?? "")?.[1];
@@ -117,7 +109,7 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
               case "GET /v1/history": return json(await history.list(url.searchParams.get("goal"), url.searchParams.get("before")));
               case "GET /v1/survival-agent/thoughts": {
                 const after = Number(url.searchParams.get("after") ?? 0);
-                return json(agent.thoughts(Number.isSafeInteger(after) && after >= 0 ? after : 0));
+                return json(agent.thoughts(url.searchParams.get("run"), Number.isSafeInteger(after) && after >= 0 ? after : 0));
               }
               case "GET /v1/jev": return json(await jevStatus());
               case "POST /v1/jev": {

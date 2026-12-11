@@ -520,7 +520,8 @@ function launcherScreen() {
     prefs.mode === "model" ? h("div", { class: "sel-row" }, h("label", { for: "model-select" }, "Model"), h("div", { class: "select inset" }, select)) : null,
     prefs.mode === "model" ? h("p", { class: "note" }, jev?.connected
       ? "Sends inventory, status and what the player sees to OpenAI and Jev."
-      : "Sends inventory, status and what the player sees to OpenAI.") : null,
+      : "Sends inventory, status and what the player sees to OpenAI.",
+      !continued && world === "lan" ? " Messages addressed to the agent may also go to OpenAI." : null) : null,
     h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : !continued && world === "lan" ? "Join LAN world" : "Start run"),
     startError ? h("div", { class: "blocker bad", role: "alert" }, startError) : null,
     blocker ? h("div", { class: "blocker", role: "status" }, h("span", {}, blocker),

@@ -9,7 +9,7 @@ import type { SurvivalReplay, SurvivalReplayPoint, SurvivalRun } from "../shared
 import { ThoughtLog } from "./thoughts.ts";
 
 type RecordValue = Record<string, any>;
-const statuses = new Set(["won", "goal_reported", "died", "respawn_timeout", "startup_limit", "heartbeat_lost", "stalled", "goal_stalled", "interrupted", "server_exit", "client_exit", "recorder_exit", "unverified", "failed", "wall_limit", "storage_limit", "recording_limit"]);
+const statuses = new Set(["won", "goal_reported", "player_task_completed", "died", "respawn_timeout", "startup_limit", "heartbeat_lost", "stalled", "goal_stalled", "interrupted", "server_exit", "client_exit", "recorder_exit", "unverified", "failed", "wall_limit", "storage_limit", "recording_limit"]);
 export class HistoryFault extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }

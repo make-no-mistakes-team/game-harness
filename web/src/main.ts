@@ -100,11 +100,6 @@ root.innerHTML = `
         <h2 id="survival-agent-action-heading">Agent activity</h2>
         <p id="survival-agent-action"></p>
       </section>
-      <section id="model-decision" hidden>
-        <h2>Model decision</h2>
-        <p id="model-decision-summary"></p>
-        <p id="model-decision-status" class="field-help"></p>
-      </section>
       <section id="survival-agent-vitals" hidden>
         <h2 id="survival-agent-vitals-heading">Player</h2>
         <dl class="player-vitals">

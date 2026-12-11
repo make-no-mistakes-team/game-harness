@@ -112,18 +112,6 @@ function agentVitals(view: SurvivalAgentSnapshot, progress: Record<string, unkno
   view.status = /^[a-zA-Z0-9_:()'.,;!? -]{1,180}$/.test(activity) ? activity : "Playing Survival.";
 }
 
-/** Only the model's player-facing tool argument can appear in the desktop view. */
-export function modelDecision(plan: Record<string, unknown> | null, progress: Record<string, unknown> | null,
-    run: string, goal: SurvivalAgentGoal, revision: number): SurvivalAgentSnapshot["modelDecision"] {
-  if (!plan || plan.run !== run || plan.goal !== goal || plan.goalRevision !== revision ||
-      typeof plan.planId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(plan.planId) ||
-      typeof plan.rationale !== "string" || !Array.isArray(plan.tasks) || !plan.tasks.length) return;
-  const line = plan.rationale.replace(/\s+/g, " ").trim();
-  if (!line) return;
-  const summary = line.length <= 200 ? line : line.slice(0, 199).replace(/\s+\S*$/, "").trimEnd() + "…";
-  return { summary, applied: progress?.goalRevision === revision && progress.goal === goal && progress.appliedPlanId === plan.planId };
-}
-
 function modelOutcome(outcome: Record<string, unknown>): SurvivalAgentSnapshot["strategyOutcome"] {
   const strategy = outcome.strategy as Record<string, unknown> | null | undefined;
   if (strategy?.strategy !== "model" || (typeof strategy.model !== "string" || !strategy.model.includes("/"))) return null;
@@ -574,22 +562,14 @@ export class SurvivalAgent {
         attempt.goal = view.goal = next;
         view.goalRevision++;
         delete view.pendingGoal;
-        delete view.modelDecision;
       }
     }
     agentVitals(view, progress);
-    if (view.strategy === "model" && view.goalRevision !== undefined) {
-      const plan = await readJson(path.join(dir, "strategist", "plan.json"));
-      const decision = modelDecision(plan, progress, run, attempt.goal, view.goalRevision);
-      if (decision) view.modelDecision = decision;
-      else delete view.modelDecision;
-    }
   }
 
   private async run(attempt: Attempt, tools: LaunchTools, authority: string, segment: Segment = {}): Promise<SegmentResult> {
     delete attempt.view.goalRevision;
     delete attempt.view.pendingGoal;
-    delete attempt.view.modelDecision;
     const command = [process.execPath, path.join(this.root, "src/agent/run.ts")];
     if (attempt.strategy === "model") command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
     command.push(attempt.goal);

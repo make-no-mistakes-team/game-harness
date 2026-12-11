@@ -459,17 +459,14 @@ final class StrategistBridge {
         lastAppliedTick = -1;
     }
 
-    IncomingPlan pollNewPlan() {
+    IncomingPlan pollNewPlan(long currentTick) {
         IncomingPlan p = incomingPlan.getAndSet(null);
         if (p == null || p.goalRevision() != goalRevision || p.planId().equals(lastAppliedPlanId)
                 || !(goal.equals(p.goal()) || goalRevision == 0 && p.goal().isEmpty())) return null;
+        lastAppliedPlanId = p.planId();
+        lastAppliedRationale = p.rationale();
+        lastAppliedTick = currentTick;
         return p;
-    }
-
-    void acknowledge(IncomingPlan plan, long tick) {
-        lastAppliedPlanId = plan.planId();
-        lastAppliedRationale = plan.rationale();
-        lastAppliedTick = tick;
     }
 
     String lastAppliedPlanId() { return lastAppliedPlanId; }

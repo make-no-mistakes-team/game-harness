@@ -48,7 +48,6 @@ export interface SurvivalAgentSnapshot {
   goal: SurvivalAgentGoal | null;
   goalRevision?: number;
   pendingGoal?: SurvivalAgentGoal;
-  modelDecision?: { summary: string; applied: boolean };
   strategy: SurvivalAgentStrategy | null;
   model: string | null;
   /** Projected only from the finalized model-strategy outcome. */

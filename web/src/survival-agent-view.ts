@@ -507,10 +507,6 @@ export class SurvivalAgentView {
       liveGoal.disabled = editor.hidden || !this.known || !this.online || !!s.pendingGoal || this.command !== null;
       el<HTMLButtonElement>("live-goal-apply").disabled = liveGoal.disabled || liveGoal.value === s.goal;
       text("live-goal-status", !editor.hidden && s.pendingGoal ? `Switching to ${goalNames[s.pendingGoal]}…` : "");
-      const decision = s.phase === "playing" && s.strategy === "model" ? s.modelDecision : undefined;
-      el("model-decision").hidden = !decision;
-      text("model-decision-summary", decision?.summary ?? "");
-      text("model-decision-status", !decision ? "" : decision.applied ? "Applied by agent" : "Sent to agent");
       el("survival-agent-activity").hidden = s.phase !== "playing";
       text("survival-agent-action-heading", this.known ? "Agent activity" : "Last reported activity");
       text("survival-agent-action", s.status.trim() || "No activity reported.");

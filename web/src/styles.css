@@ -384,7 +384,7 @@ label { font-weight: 700; }
 #live-goal-form { margin-top: 6px; }
 .live-goal-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .live-goal-fields select { min-width: 0; flex: 1 1 9rem; }
-#model-decision-status, #live-goal-status:not(:empty) { margin-top: 4px; }
+#live-goal-status:not(:empty) { margin-top: 4px; }
 #survival-agent-action::first-letter { text-transform: uppercase; }
 #survival-agent-strategy-outcome { margin-top: 4px; }
 

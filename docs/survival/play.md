@@ -73,12 +73,7 @@ after a local host leaves. The guest only needs the port.
 
 Under **Current goal**, choose **Change goal**, select the new objective and
 press **Set goal**. The heading updates when the running player accepts it.
-Inventory, elapsed time and the model request budget carry over. With model
-strategy, **Model decision** shows the latest proposed action and its reason.
-**Applied by agent** appears when the player accepts the plan.
-
-The player can respawn repeatedly during ordinary play. Death-based stop rules
-apply to diagnostic runs.
+Inventory, elapsed time and the model request budget carry over.
 
 ## Watch and inspect runs
 

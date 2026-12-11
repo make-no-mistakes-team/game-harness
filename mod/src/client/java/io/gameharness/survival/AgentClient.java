@@ -215,7 +215,7 @@ public final class AgentClient implements ClientModInitializer {
 
         // 4. Poll any new macro plan from the async LLM strategist!
         if (strategist != null) {
-            StrategistBridge.IncomingPlan plan = strategist.pollNewPlan();
+            StrategistBridge.IncomingPlan plan = strategist.pollNewPlan(tick);
             if (plan != null) {
                 if (plan.goalComplete() && !VERIFIED_BENCHMARK_GOALS.contains(goal)) {
                     modelDeclaredGoalComplete = true;
@@ -229,7 +229,6 @@ public final class AgentClient implements ClientModInitializer {
                     reflexes.requestManualShelter(holdSec * 20);
                 }
                 tasks.applyModelPlan(plan.tasks(), plan.replaceQueue(), plan.safeExcavation(), plan.descentMethod(), (int) tick);
-                strategist.acknowledge(plan, tick);
                 appendEvent("model_plan_applied", plan.planId()
                     + " [stance=" + (plan.combatStance().isEmpty() ? "unchanged" : plan.combatStance())
                     + ", descent=" + (plan.descentMethod() == null ? "unchanged" : plan.descentMethod().wireName())
@@ -325,8 +324,6 @@ public final class AgentClient implements ClientModInitializer {
         obj.addProperty("tick", Math.max(1L, tick));
         obj.addProperty("goal", goal);
         obj.addProperty("goalRevision", goalRevision);
-        if (strategist != null && !strategist.lastAppliedPlanId().isEmpty())
-            obj.addProperty("appliedPlanId", strategist.lastAppliedPlanId());
         obj.addProperty("status", status);
         obj.addProperty("won", won && alive);
         obj.addProperty("alive", alive);

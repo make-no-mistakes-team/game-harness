@@ -58,6 +58,9 @@ export interface SystemOneInputState {
   combat?: {
     stance: string;
     action: string;
+    activeAction?: string;
+    shieldEquipped?: boolean;
+    armor?: number;
     armed: boolean;
     hasShield: boolean;
     hasFood: boolean;
@@ -74,6 +77,7 @@ export interface SystemOneInputState {
     dropDepth: number;
     floorObserved: boolean;
     landingSurface: string;
+    landingY?: number;
     landingLava: boolean;
     landingHazard: boolean;
     landingHostiles: number;
@@ -92,6 +96,7 @@ export interface SystemOneInputState {
     worthScore: number;
     surfaceAccessible: boolean;
     recovered: boolean;
+    sameDimension?: boolean;
     needsPickaxeForUnderground: boolean;
     notableItems: string[];
   };
@@ -174,7 +179,8 @@ export function buildSystemOneQuestions(st: SystemOneInputState): Record<string,
     };
   }
 
-  if (st.lastDeath && !st.lastDeath.recovered) {
+  if (st.lastDeath && !st.lastDeath.recovered && st.lastDeath.sameDimension !== false
+      && st.lastDeath.despawnRemainingSec > 0) {
     questions.corpseRun = {
       type: "choice",
       instructions: "Decide whether returning to the last death location to recover dropped items is worthwhile and safe.",
@@ -186,8 +192,7 @@ export function buildSystemOneQuestions(st: SystemOneInputState): Record<string,
     };
   }
 
-  const hasFailures = st.recentReceipts.some((r) => r.outcome === "failed");
-  if (st.stallAlert?.active || st.macroLoopAlert?.active || hasFailures) {
+  if (st.stallAlert?.active || st.macroLoopAlert?.active || st.recentReceipts.at(-1)?.outcome === "failed") {
     questions.progressVerdict = {
       type: "choice",
       instructions: "Judge whether the player is genuinely making progress or stuck/looping and needs a different strategy.",
@@ -249,28 +254,31 @@ function compactStateForSystemOne(st: SystemOneInputState) {
   };
 }
 
-function parseChoiceAnswer(raw: unknown): SystemOneChoiceAnswer | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
+function probability(value: unknown): value is number {
+  return typeof value === "number" && value >= 0 && value <= 1;
+}
+
+function parseChoiceAnswer(question: SystemOneQuestion | undefined, raw: unknown): SystemOneChoiceAnswer | undefined {
+  if (question?.type !== "choice" || !raw || typeof raw !== "object") return undefined;
   const obj = raw as Record<string, unknown>;
   const choice = typeof obj.choice === "string" ? obj.choice : undefined;
-  if (!choice) return undefined;
+  if (!choice || !Object.hasOwn(question.criteria, choice)) return undefined;
   const probabilities: Record<string, number> = {};
   if (obj.probabilities && typeof obj.probabilities === "object") {
     for (const [k, v] of Object.entries(obj.probabilities as Record<string, unknown>)) {
-      if (typeof v === "number" && Number.isFinite(v)) probabilities[k] = v;
+      if (Object.hasOwn(question.criteria, k) && probability(v)) probabilities[k] = v;
     }
   }
-  const confidence = typeof obj.confidence === "number" && Number.isFinite(obj.confidence)
-    ? obj.confidence
-    : (probabilities[choice] ?? 0.5);
+  const confidence = obj.confidence ?? probabilities[choice];
+  if (!probability(confidence)) return undefined;
   return { choice, confidence, probabilities };
 }
 
 function parseNoulProb(raw: unknown): number | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.noul === "number" && Number.isFinite(obj.noul)) return obj.noul;
-  if (typeof obj.probability === "number" && Number.isFinite(obj.probability)) return obj.probability;
+  if (probability(obj.noul)) return obj.noul;
+  if (probability(obj.probability)) return obj.probability;
   return undefined;
 }
 
@@ -299,6 +307,7 @@ export function createSystemOneDecider(config: SystemOneConfig | null): SystemOn
     enabled: true,
     model: config.model,
     async decide(st: SystemOneInputState, signal: AbortSignal): Promise<SystemOneDecision | null> {
+      if (signal.aborted) return null;
       const questions = buildSystemOneQuestions(st);
       const started = performance.now();
       const timeoutCtrl = new AbortController();
@@ -322,25 +331,33 @@ export function createSystemOneDecider(config: SystemOneConfig | null): SystemOn
         if (config.proxy) fetchOpts.proxy = config.proxy;
 
         const resp = await fetchImpl(config.apiUrl, fetchOpts);
+        if (reqSignal.aborted) throw reqSignal.reason;
         if (!resp.ok) {
           errors++;
           return null;
         }
         const json = await resp.json() as { answers?: Record<string, unknown> };
+        if (reqSignal.aborted) throw reqSignal.reason;
         const answers = json?.answers;
         if (!answers || typeof answers !== "object") {
           errors++;
           return null;
         }
-        return {
+        const decision: SystemOneDecision = {
           atTick: st.tick,
           latencyMs: Math.round(performance.now() - started),
-          combatStance: parseChoiceAnswer(answers.combatStance),
-          corpseRun: parseChoiceAnswer(answers.corpseRun),
-          progressVerdict: parseChoiceAnswer(answers.progressVerdict),
-          descentChoice: parseChoiceAnswer(answers.descentChoice),
+          combatStance: parseChoiceAnswer(questions.combatStance, answers.combatStance),
+          corpseRun: parseChoiceAnswer(questions.corpseRun, answers.corpseRun),
+          progressVerdict: parseChoiceAnswer(questions.progressVerdict, answers.progressVerdict),
+          descentChoice: parseChoiceAnswer(questions.descentChoice, answers.descentChoice),
           shouldInterruptProb: parseNoulProb(answers.shouldInterrupt),
         };
+        if (!decision.combatStance && !decision.corpseRun && !decision.progressVerdict
+            && !decision.descentChoice && decision.shouldInterruptProb === undefined) {
+          errors++;
+          return null;
+        }
+        return decision;
       } catch {
         if (!signal.aborted) errors++;
         return null;
@@ -351,5 +368,107 @@ export function createSystemOneDecider(config: SystemOneConfig | null): SystemOn
     stats() {
       return { enabled: true, model: config.model, calls, errors };
     },
+  };
+}
+
+// Match the circumstances that made the advice relevant, not just its timestamp.
+function tacticalContext(st: SystemOneInputState): string {
+  const combat = st.combat;
+  const drop = st.descent;
+  const death = st.lastDeath;
+  const receipt = st.recentReceipts.at(-1);
+  return JSON.stringify([
+    st.life, st.dimension, st.goal, st.status, st.activeTask, st.queuedTasks, st.inventory,
+    receipt?.id, receipt?.tick, receipt?.outcome, st.health, st.food,
+    st.stallAlert?.active && st.stallAlert.seq, st.macroLoopAlert?.active && st.macroLoopAlert.seq,
+    combat && [combat.visibleThreatCount, combat.occludedThreatCount, combat.incomingArrow,
+      combat.armed, combat.hasShield, combat.shieldEquipped, combat.armor, combat.hasFood,
+      combat.trapped, combat.inShelter, combat.shelterSealed, combat.activeAction ?? combat.action,
+      combat.threats.map(t => [t.kind, t.occluded, t.swelling, t.drawing, t.dist <= 4])],
+    drop?.nearbyDrop && [Math.floor(st.x), Math.floor(st.y), Math.floor(st.z), drop],
+    death && [death.life, death.recovered, death.sameDimension, death.despawnRemainingSec > 0,
+      death.needsPickaxeForUnderground, death.itemsBurnedLikely, death.surfaceAccessible],
+  ]);
+}
+
+interface TacticalSample {
+  id: number;
+  context: string;
+  tick: number;
+  started: number;
+  decision?: SystemOneDecision;
+  discarded?: "context_changed" | "expired" | "unavailable";
+}
+
+/** One speculative call at a time. Never hold a macro request for an answer. */
+export function createSystemOneAdvisor(
+  decider: SystemOneDecider,
+  signal: AbortSignal,
+  logEvent: (event: string, fields: Record<string, unknown>) => Promise<void>,
+) {
+  let pending: Promise<void> | undefined;
+  let sample: TacticalSample | undefined;
+  let sequence = 0;
+  let lastStarted = -Infinity;
+
+  async function evaluate(st: SystemOneInputState, basis: TacticalSample) {
+    const decision = await decider.decide(st, signal);
+    const fields = { decisionId: basis.id, tick: st.tick, life: st.life };
+    if (!decision) {
+      basis.discarded = "unavailable";
+      await logEvent(signal.aborted ? "system1_cancelled" : "system1_error", fields);
+      return;
+    }
+    basis.decision = decision;
+    await logEvent("system1_decision", {
+      ...fields,
+      latencyMs: decision.latencyMs,
+      combatStance: decision.combatStance?.choice,
+      combatConf: decision.combatStance?.confidence,
+      corpseRun: decision.corpseRun?.choice,
+      corpseConf: decision.corpseRun?.confidence,
+      progressVerdict: decision.progressVerdict?.choice,
+      progressConf: decision.progressVerdict?.confidence,
+      descentChoice: decision.descentChoice?.choice,
+      descentConf: decision.descentChoice?.confidence,
+      shouldInterruptProb: decision.shouldInterruptProb,
+    });
+  }
+
+  function invalidate(st: SystemOneInputState, now: number, context: string) {
+    if (!sample || sample.discarded) return;
+    if (context !== sample.context) sample.discarded = "context_changed";
+    else if (st.tick < sample.tick || st.tick - sample.tick > 100 || now - sample.started > 5_000) {
+      sample.discarded = "expired";
+    }
+  }
+
+  return {
+    observe(st: SystemOneInputState, prefetch: boolean, now = performance.now()) {
+      if (signal.aborted || (!sample && !prefetch)) return;
+      const context = tacticalContext(st);
+      invalidate(st, now, context);
+      if (!prefetch || pending || now - lastStarted < 3_000 || sample?.context === context) return;
+      lastStarted = now;
+      sample = { id: ++sequence, context, tick: st.tick, started: now };
+      pending = evaluate(st, sample).finally(() => { pending = undefined; });
+    },
+    take(st: SystemOneInputState, now = performance.now()) {
+      if (!sample || signal.aborted) return;
+      invalidate(st, now, tacticalContext(st));
+      const basis = sample;
+      sample = undefined;
+      const decision = basis.discarded ? undefined : basis.decision;
+      return {
+        decision,
+        evidence: {
+          decisionId: basis.id,
+          ageTicks: st.tick - basis.tick,
+          ageMs: Math.round(now - basis.started),
+          status: basis.discarded ?? (decision ? "included" : "pending"),
+        },
+      };
+    },
+    async drain() { await pending; },
   };
 }

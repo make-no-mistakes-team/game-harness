@@ -47,10 +47,17 @@ the local Java player.
 
 ## Optional System 1 tactical layer
 
-[`src/strategist/system-one.ts`](../../src/strategist/system-one.ts) provides a
-pluggable System 1 decider for fast calibrated tactical evaluations
-(`combatStance`, `corpseRun`, `progressVerdict`, `descentChoice`, and
-`shouldInterrupt`). Set `TYPESAFE_API_KEY` or save the key in **Settings → Jev**.
+Jev can suggest how to respond to threats, drops, a death or a stall.
+The strategist never waits for a hint. It may include one recent answer in
+one request if the situation still matches. It discards stale replies and
+doesn't let Jev force an interruption or a change of plan.
+
+To trace a hint, match its decision ID to the request's `systemOne` record,
+then match the published plan ID to `plan_applied`. Inclusion proves the
+strategist received the hint, not that it followed it. See the
+[historical comparison](../evidence/survival.md#jev-and-the-7-december-nether-entry).
+
+Set `TYPESAFE_API_KEY` or save the key in **Settings → Jev**.
 The environment variable takes precedence. The CLI defaults to
 `local/runtime/typesafe-api-key.txt`; the desktop uses its own runtime directory
 unless both use the same `GAMEHARNESS_DATA_DIR`. For a manually created file,

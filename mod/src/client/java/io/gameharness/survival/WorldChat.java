@@ -11,11 +11,11 @@ import java.util.regex.Pattern;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.network.message.MessageType;
 import net.minecraft.network.message.SignedMessage;
+import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.text.Text;
 import net.minecraft.text.TranslatableTextContent;
 
@@ -47,11 +47,11 @@ final class WorldChat {
 
     static String addressed(String text, String name, int players) {
         String clean = text.strip();
-        if (clean.isBlank() || clean.startsWith(REPLY_PREFIX) || clean.startsWith("/")) return "";
         Matcher mention = Pattern.compile("^@?" + Pattern.quote(name) + "(?:\\s*[,!:;]\\s*|\\s+|$)",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(clean);
-        if (mention.find()) return clean.substring(mention.end()).strip();
-        return players == 2 && !clean.startsWith("@") ? clean : "";
+        if (mention.find()) clean = clean.substring(mention.end()).strip();
+        else if (players != 2 || clean.startsWith("@")) return "";
+        return clean.startsWith(REPLY_PREFIX) || clean.startsWith("/") ? "" : clean;
     }
 
     void receive(Text decorated, SignedMessage signed, GameProfile sender, MessageType.Parameters params, Instant timestamp) {
@@ -150,6 +150,7 @@ final class WorldChat {
         String base = PlayerTasks.Job.sessionLabel(goal, ru);
         return switch (intent.action()) {
             case HELLO -> ru ? "Привет! Чем помочь?" : "Hi! What can I help with?";
+            case THANKS -> ru ? "Пожалуйста!" : "You’re welcome!";
             case STATUS -> active() == null ? (ru ? "Моя цель — " : "My goal is ") + base + "."
                 : (ru ? "Сейчас выполняю «" : "Working on ") + active().request.label(ru)
                     + (ru ? "». Основная цель — " : ". My main goal is ") + base + ".";

@@ -82,6 +82,7 @@ final class PlayerChatTest {
         assertEquals("", WorldChat.addressed("hello everyone", "HarnessAgent", 3));
         assertEquals("", WorldChat.addressed("HarnessAgent2, chop logs", "HarnessAgent", 3));
         assertEquals("", WorldChat.addressed("@someone hi", "HarnessAgent", 2));
+        assertEquals("", WorldChat.addressed("@HarnessAgent, /stop", "HarnessAgent", 3));
         assertEquals("", WorldChat.addressed("↪ Hi! What can I help with?", "HarnessAgent", 2));
     }
 }

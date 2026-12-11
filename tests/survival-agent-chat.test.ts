@@ -8,7 +8,7 @@ test("chat accepts a bounded in-game task or a plain reply", () => {
     expect(readChatAnswer(JSON.stringify({ ...request, ...changes }))).toBeUndefined();
   const say = { action: "say", job: "none", count: 1, after: "resume", reply: "Привет!" } as const;
   expect(readChatAnswer(JSON.stringify(say))).toEqual(say);
-  for (const reply of ["/stop", "", "a".repeat(241)])
+  for (const reply of ["/stop", "\u202e/stop", "", "a".repeat(241)])
     expect(readChatAnswer(JSON.stringify({ ...say, reply }))).toBeUndefined();
   expect(playerMessage.safeParse({ id: 1, text: "а что потом?" }).success).toBe(true);
   expect(playerMessage.safeParse({ id: -1, text: "hi" }).success).toBe(false);

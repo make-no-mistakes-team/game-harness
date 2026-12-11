@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-test("stopping cannot count an already observed last plan twice when an earlier plan was never applied", async () => {
+test("the strategist accounts for plans, superseded goals and chat requests in one session", async () => {
   const child = Bun.spawn([process.execPath, new URL("./helpers/strategist-accounting.fixture.ts", import.meta.url).pathname], {
     stdout: "pipe", stderr: "pipe",
   });
@@ -10,4 +10,5 @@ test("stopping cannot count an already observed last plan twice when an earlier 
   expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
   expect(stdout).toContain("counted once");
   expect(stdout).toContain("superseded reply discarded, request accounting preserved");
-});
+  expect(stdout).toContain("chat answered once, request accounting preserved");
+}, 15_000);

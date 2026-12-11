@@ -377,6 +377,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
   let goalRevision = 0;
   let pendingRequest: AbortController | undefined;
   let lastChatId = 0;
+  let unsentReply: ChatAnswer | { action: "unavailable" } | undefined;
   let lastWorkRevision = 0;
   const matchesGoal = (state: LiveState) => state.goal === goal && (state.goalRevision ?? 0) === goalRevision;
   const spans: ProviderPendingSpan[] = [];
@@ -506,7 +507,10 @@ export function composeMacroStrategist(options: StrategistOptions) {
       }
       if (chat) {
         const answer = readChatAnswer(toolArgs);
-        if (!answer) { providerErrors++; await logEvent("chat_reply_invalid", { id: chat.id }); }
+        if (!answer) {
+          providerErrors++;
+          await logEvent("chat_reply_invalid", { id: chat.id });
+        }
         return answer;
       }
       const parsed = toolArgs ? parsePlanArgs(toolArgs) : null;
@@ -612,19 +616,31 @@ export function composeMacroStrategist(options: StrategistOptions) {
         }
 
         const message = playerMessage.safeParse(st.playerChat).data;
-        if (message && message.id > lastChatId) {
-          lastChatId = message.id;
-          const answer = authHandle ? await callModel(st, message) : undefined;
-          if (!options.signal.aborted && !stopped && matchesGoal(st)) {
-            await privateJson(join(stratDir, "chat-reply.json"), {
-              run: runId, goalRevision, id: message.id, ...(answer ?? { action: "unavailable" }),
-            });
-          }
+        if (message) {
+          await answerPlayer(st, message);
         } else if (authHandle && !st.playerTask) {
           await considerPlan(st);
         }
       }
       await delay(POLL_MS, undefined, { signal: options.signal }).catch(() => {});
+    }
+  }
+
+  async function answerPlayer(st: LiveState, message: PlayerMessage) {
+    if (message.id < lastChatId) return;
+    if (message.id > lastChatId) {
+      lastChatId = message.id;
+      unsentReply = undefined;
+      const answer = authHandle ? await callModel(st, message) : undefined;
+      if (options.signal.aborted || stopped || !matchesGoal(st)) return;
+      unsentReply = answer ?? { action: "unavailable" };
+    }
+    if (!unsentReply) return;
+    try {
+      await privateJson(join(stratDir, "chat-reply.json"), { run: runId, goalRevision, id: message.id, ...unsentReply });
+      unsentReply = undefined;
+    } catch {
+      // Retry the same answer while the native player still has this message pending.
     }
   }
 
@@ -717,6 +733,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
       latestSystemOne = null;
       lastSystemOneAt = 0;
       lastSystemOneKey = "";
+      unsentReply = undefined;
       pendingRequest?.abort();
     },
     async start() {

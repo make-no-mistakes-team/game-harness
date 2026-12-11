@@ -407,7 +407,7 @@ final class TaskRunner {
         }
     }
 
-    void tick(int currentTick, PlayerTasks.Work request) {
+    void tick(int currentTick, PlayerTasks.Work work) {
         var player = client.player;
         var world = client.world;
         if (player == null || world == null || !player.isAlive()) return;
@@ -653,7 +653,7 @@ final class TaskRunner {
         if (active == null) {
             active = queue.pollFirst();
             if (active == null) {
-                active = planNextLocalTask(player, request);
+                active = planNextLocalTask(player, work);
             }
             activeTicks = 0;
             activeTargetBlock = null;
@@ -4085,16 +4085,16 @@ final class TaskRunner {
      * Produces the next logical survival task whenever the LLM queue is empty,
      * guaranteeing ZERO idle pauses during model latency or model-free play!
      */
-    private Task planNextLocalTask(ClientPlayerEntity player, PlayerTasks.Work request) {
-        if (request != null) {
-            PlayerTasks.Job job = request.request.job();
+    private Task planNextLocalTask(ClientPlayerEntity player, PlayerTasks.Work work) {
+        if (work != null) {
+            PlayerTasks.Job job = work.request.job();
             if (job == PlayerTasks.Job.LOGS || (job == PlayerTasks.Job.STONE && hasAnyPickaxe(player))) {
                 TaskKind kind = job == PlayerTasks.Job.LOGS ? TaskKind.GATHER_WOOD : TaskKind.MINE_STONE;
-                return new Task("player-" + ++localSeq, kind, job.id(), request.inventoryTarget(), null, true, "player");
+                return new Task("player-" + ++localSeq, kind, job.id(), work.inventoryTarget(), null, true, "player");
             }
         }
         // Between autonomous model plans, use goal-agnostic continuity. A player assignment has its own objective.
-        if (modelControlled && request == null) {
+        if (modelControlled && work == null) {
             if (client.world != null && findNearbyValuableDrop(player, 8.0) != null) {
                 return localTask(TaskKind.COLLECT_DROPS, "drops", 1, null);
             }
@@ -4112,8 +4112,8 @@ final class TaskRunner {
         int diamonds = GuiHands.countItem(player, Items.DIAMOND);
         int pickTier = bestPickaxeTier(player);
         // A better tool in inventory does not satisfy a request for a particular pickaxe.
-        if (request != null) {
-            pickTier = switch (request.request.job()) {
+        if (work != null) {
+            pickTier = switch (work.request.job()) {
                 case WOODEN_PICKAXE -> 0;
                 case STONE_PICKAXE -> Math.min(pickTier, 1);
                 case IRON_PICKAXE -> Math.min(pickTier, 2);
@@ -4184,7 +4184,7 @@ final class TaskRunner {
 
         // 1. Stone pickaxe immediately whenever we already carry cobblestone + enough wood
         //    (e.g. if our stone pickaxe broke deep underground while still holding logs/sticks & cobble!)
-        if ((request == null || request.request.job() != PlayerTasks.Job.WOODEN_PICKAXE)
+        if ((work == null || work.request.job() != PlayerTasks.Job.WOODEN_PICKAXE)
                 && pickTier < 2 && canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)
                 && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", lastTick)) {
             if (!hasTable && !isLocalTaskOnCooldown(TaskKind.CRAFT, "crafting_table", lastTick)) {

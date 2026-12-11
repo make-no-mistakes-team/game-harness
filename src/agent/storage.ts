@@ -384,6 +384,9 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
     policy?: { campaign: "recovery-development" }, writerLease?: WriterLeaseReceipt): Promise<() => void> {
     if (!Number.isSafeInteger(reserveBytes) || reserveBytes < 0 || reserveBytes > artifactLimitBytes)
         throw new Error("Invalid run disk reservation");
+    // A positive writer charge is the liveness marker in existing admission databases.
+    // Use one accounting byte for an uncapped LAN guest; the shared free-space floor still applies.
+    if (writerLease && reserveBytes === 0) reserveBytes = 1;
     if (lane !== "survival" && lane !== "diagnostic") throw new Error("Invalid agent lane");
     if (policy && policy.campaign !== "recovery-development") throw new Error("Invalid development artifact campaign");
     const crash = recovery && "bootMs" in recovery ? recovery : undefined;

@@ -19,7 +19,7 @@ const commands = {
       const run = "local/survival-agent/runs/2026-11-23T14-05-01.000Z-diamond-Ab1Cd2";
       await mkdir(run, { recursive: true, mode: 0o700 });
       const lease = await createWriterLease(run, AbortSignal.timeout(3000));
-      await admitRun(7, process.env.CASE, undefined, undefined, lease.receipt);
+      await admitRun(Number(process.env.WRITER_BYTES ?? 7), process.env.CASE, undefined, undefined, lease.receipt);
       const worker = spawn("/usr/bin/sleep", ["15"], { detached: true, stdio: ["ignore", "ignore", "ignore", lease.fd] });
       await Bun.write(Bun.stdout, String(worker.pid));
       process.kill(process.pid, "SIGKILL");
@@ -35,7 +35,7 @@ const commands = {
         release();
         return "unexpectedly admitted";
       }, error => error.message);
-      if (!blocked.includes("left an unreleased reservation") || state()[lane] !== 7) throw new Error(blocked);
+      if (!blocked.includes("left an unreleased reservation") || state()[lane] !== (Number(process.env.WRITER_BYTES ?? 7) || 1)) throw new Error(blocked);
     } finally { process.kill(pid, "SIGTERM"); }
     try {
       let release;
@@ -353,7 +353,7 @@ const commands = {
   `,
 };
 
-async function withScanner(scenario: string, command: keyof typeof commands = "admission", campaign = false) {
+async function withScanner(scenario: string, command: keyof typeof commands = "admission", campaign = false, writerBytes = 7) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), "survival-admission-"));
   try {
     // Use the real entry point and ledger in a temporary checkout. Only the
@@ -428,7 +428,7 @@ esac
     `], {
       cwd: project, stdout: "pipe", stderr: "pipe",
       env: {
-        PATH: `${join(project, "bin")}:/usr/bin:/bin`, CASE: scenario, SCAN_LOG: scans, SCAN_PID: join(project, "scanner-pid"),
+        PATH: `${join(project, "bin")}:/usr/bin:/bin`, CASE: scenario, WRITER_BYTES: String(writerBytes), SCAN_LOG: scans, SCAN_PID: join(project, "scanner-pid"),
         GAMEHARNESS_EVALUATION_RUNTIME_ROOT: join(project, "runtime"),
         GAMEHARNESS_EVALUATION_REPORTS_ROOT: join(project, "reports"),
         GAMEHARNESS_EVALUATION_GOVERNANCE_ROOT: join(project, "governance"),
@@ -460,9 +460,9 @@ test("admission refuses repeated vanished entries after bounded full scans", asy
   });
 });
 
-for (const lane of ["survival", "diagnostic"] as const) {
-  test.skipIf(process.platform !== "linux")(`a crashed ${lane} runner stays charged until its inherited writer closes`, async () => {
-    const result = await withScanner(lane, "trackedRelease");
+for (const lane of ["survival", "diagnostic"] as const) for (const writerBytes of [0, 7]) {
+  test.skipIf(process.platform !== "linux")(`a crashed ${lane} runner requesting ${writerBytes} bytes stays charged until its writer closes`, async () => {
+    const result = await withScanner(lane, "trackedRelease", false, writerBytes);
     expect(result).toMatchObject({ code: 0, stderr: "", attempts: 2 });
     expect(JSON.parse(result.stdout)).toEqual({
       admitted: { survival: 0, diagnostic: 0, [lane]: 11 },

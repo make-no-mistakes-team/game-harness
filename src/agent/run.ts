@@ -783,7 +783,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     }
     // "diagnostic" is the existing second physical lock and reservation column;
     // its holder's run class, claim, and live descriptor remain independent.
-    release = await admitRun(0, diagnostic || parallelWorld ? "diagnostic" : "survival", orphan ? {
+    const reserveBytes = existing?.bytes ?? 0;
+    release = await admitRun(reserveBytes, diagnostic || parallelWorld ? "diagnostic" : "survival", orphan ? {
       ...orphan.reservation, sourceRun: orphan.provenance.sourceRun, signal,
       assertSource: () => { orphan.assertSource(); orphan.assertLatestPrimary(); },
       assertQuiescent: proofSignal => orphan.assertQuiescent(proofSignal),

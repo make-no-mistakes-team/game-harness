@@ -119,7 +119,7 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
   try {
     lease = await createWriterLease(directory, signal);
     // A retained world occupies the existing second local slot. The agent can
-    // reconnect through the normal primary LAN runner with its remaining budget.
+    // reconnect through the normal primary LAN runner after each clean drain.
     release = await admitRun(reserve, "diagnostic", undefined, undefined, lease.receipt);
     const port = await loopbackPort();
     await mkdir(serverDir, { mode: 0o700 });

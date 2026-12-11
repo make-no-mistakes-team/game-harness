@@ -4,6 +4,7 @@ import path from "node:path";
 import { evaluationPaths } from "./paths.ts";
 import { campaignBytes, campaignInventory, campaignRoots, createCampaignTables,
     developmentArtifactLimitBytes, hasCampaign } from "./storage-campaign.ts";
+import { openDrainedWriters, type WriterLeaseReceipt } from "./writer-lease.ts";
 
 const project = path.resolve(import.meta.dir, "../..");
 const local = path.join(project, "local");
@@ -14,6 +15,7 @@ const admissionRoot = path.join(local, "survival-pilot");
 export const artifactLimitBytes = 300_000_000_000;
 type Lane = "survival" | "diagnostic";
 type Reservations = { generation: number } & Record<Lane, number>;
+type TrackedReservation = WriterLeaseReceipt & { lane: Lane; bytes: number };
 type CrashReservation = { bootMs: number; startedAtMs: number; priorReserveBytes: number };
 export type OrphanReservation = {
     kind: "same-boot-orphan-autosave";
@@ -195,6 +197,33 @@ function checkOwners(state: Reservations, requested: Lane, take: boolean, replac
     }
 }
 
+async function reclaimDrainedReservations(ledger: Database) {
+    const leases = ledger.query<TrackedReservation, []>("SELECT lane, run, identity, bytes FROM reservation_writers").all();
+    for (const lease of leases) {
+        const lane = lease.lane;
+        if (lane !== "survival" && lane !== "diagnostic") continue;
+        let owner = tryOwner(lane, false);
+        if (!owner) continue;
+        try {
+            const writers = await openDrainedWriters(path.join(artifactRoot, "runs"), lease, AbortSignal.timeout(4_000))
+                .catch(() => null);
+            if (!writers) continue;
+            try {
+                ledger.transaction(() => {
+                    const current = ledger.query<TrackedReservation, [Lane]>(
+                        "SELECT lane, run, identity, bytes FROM reservation_writers WHERE lane = ?").get(lane);
+                    if (current?.run !== lease.run || current.identity !== lease.identity || current.bytes !== lease.bytes) return;
+                    const released = ledger.query(`UPDATE reservations SET ${lane} = 0, generation = generation + 1 ` +
+                        `WHERE id = 1 AND ${lane} = ? AND ${lane} > 0`).run(lease.bytes);
+                    if (released.changes) ledger.query("DELETE FROM reservation_writers WHERE lane = ?").run(lane);
+                    owner!.close();
+                    owner = undefined;
+                }).immediate();
+            } finally { await writers.close(); }
+        } finally { owner?.close(); }
+    }
+}
+
 function recoveryLedgerFiles(ledgerPath: string, kind: "crash" | "orphan") {
     const invalid = () => new Error(`Cannot tie storage admission to the prior ${kind} autosave.`);
     const root = lstatSync(admissionRoot);
@@ -352,9 +381,12 @@ function metadataAllocation(file: string) {
 /** Reserve space before starting any writers; release only after all have drained. */
 export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
     recovery?: CrashReservation | OrphanReservation,
-    policy?: { campaign: "recovery-development" }): Promise<() => void> {
+    policy?: { campaign: "recovery-development" }, writerLease?: WriterLeaseReceipt): Promise<() => void> {
     if (!Number.isSafeInteger(reserveBytes) || reserveBytes < 0 || reserveBytes > artifactLimitBytes)
         throw new Error("Invalid run disk reservation");
+    // A positive writer charge is the liveness marker in existing admission databases.
+    // Use one accounting byte for an uncapped LAN guest; the shared free-space floor still applies.
+    if (writerLease && reserveBytes === 0) reserveBytes = 1;
     if (lane !== "survival" && lane !== "diagnostic") throw new Error("Invalid agent lane");
     if (policy && policy.campaign !== "recovery-development") throw new Error("Invalid development artifact campaign");
     const crash = recovery && "bootMs" in recovery ? recovery : undefined;
@@ -385,6 +417,13 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
             INSERT INTO reservations (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
         `);
         if (policy && !recovery) createCampaignTables(ledger);
+        if (writerLease) ledger.exec(`CREATE TABLE IF NOT EXISTS reservation_writers (
+            lane TEXT PRIMARY KEY CHECK (lane IN ('survival', 'diagnostic')),
+            run TEXT NOT NULL, identity TEXT NOT NULL, bytes INTEGER NOT NULL CHECK (bytes > 0)
+        ) STRICT`);
+        const tracksWriters = !!ledger.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'reservation_writers'").get();
+        if (tracksWriters && !recovery) await reclaimDrainedReservations(ledger);
+        const removeWriters = tracksWriters ? ledger.query("DELETE FROM reservation_writers WHERE lane = ?") : undefined;
         const roots = evaluationPaths(project);
         // The legacy policy intentionally retains its historical total cap.
         // Only explicitly authorized development runs use the durable baseline.
@@ -471,6 +510,9 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
             } else {
                 write.run(reserveBytes);
             }
+            removeWriters?.run(lane);
+            if (writerLease) ledger.query("INSERT INTO reservation_writers(lane, run, identity, bytes) VALUES (?, ?, ?, ?)")
+                .run(lane, writerLease.run, writerLease.identity, reserveBytes);
             return true;
         });
         if (policy) {
@@ -498,6 +540,7 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
         }
         const release = ledger.transaction(() => {
             write.run(0);
+            removeWriters?.run(lane);
             owner!.close();
             owner = undefined;
         });

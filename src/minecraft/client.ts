@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { DATA_DIR } from "../agent/paths.ts";
 import { z } from "zod";
+import { canonicalPlayerId } from "./existing-world.ts";
 import { javaProxyArguments } from "./java-network.ts";
 import { OfficialSessionUnavailableError } from "./launch-fault.ts";
 import { requireModelActorWire, ModelActorCompatibilityError } from "./mod-artifact.ts";
@@ -277,14 +278,17 @@ export class MinecraftClient {
     await this.verifyOfficialSession(signal);
   }
 
-  private async verifyOfficialSession(signal: AbortSignal) {
+  private async verifyOfficialSession(signal: AbortSignal, profileId?: string) {
     signal.throwIfAborted();
+    const pinned = profileId === undefined ? undefined : canonicalPlayerId(profileId);
+    if (profileId !== undefined && !pinned) throw new OfficialSessionUnavailableError();
     const credentials = Promise.withResolvers<Buffer>();
     const reader = spawn(
       "/usr/bin/python3",
       [
         path.join(this.projectRoot, "mod/bootstrap/launcher-auth.py"),
         this.source,
+        ...(pinned ? [pinned] : []),
       ],
       {
         stdio: ["ignore", "pipe", "pipe"],
@@ -324,6 +328,7 @@ export class MinecraftClient {
         .parse(JSON.parse(credentialBuffer.toString("utf8")));
       credentialBuffer.fill(0);
       for (const bytes of chunks) bytes.fill(0);
+      if (pinned && canonicalPlayerId(account.profile.id) !== pinned) throw new OfficialSessionUnavailableError();
       // Verify cached candidates against the official service; never substitute an offline profile.
       for (const candidate of account.tokens) {
         const auth = await fetch(
@@ -337,7 +342,8 @@ export class MinecraftClient {
         const actual = z
           .object({ id: z.string(), name: z.string() })
           .parse(await auth.json());
-        if (actual.id === account.profile.id && actual.name === account.profile.name) {
+        const matchedId = pinned ? canonicalPlayerId(actual.id) === pinned : actual.id === account.profile.id;
+        if (matchedId && actual.name === account.profile.name) {
           signal.throwIfAborted();
           return { accessToken: candidate, profile: account.profile };
         }
@@ -404,13 +410,16 @@ export class MinecraftClient {
       authority: string;
       stillOwned: () => boolean;
       revealOresDiagnostic?: boolean;
+      joinLan?: boolean;
+      profileId?: string;
+      writerFd?: number;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
-      beforeConnect?: (profileName: string) => Promise<void>;
+      beforeConnect?: (profileName: string, profileId: string) => Promise<void>;
     },
     signal: AbortSignal,
   ) {
     config.onSetup?.("client_session_check");
-    const { accessToken, profile } = await this.verifyOfficialSession(signal);
+    const { accessToken, profile } = await this.verifyOfficialSession(signal, config.profileId);
     config.onSetup?.("client_dependencies");
     const tmp = path.join(this.directory, "tmp");
     await mkdir(tmp, { mode: 0o700 });
@@ -428,7 +437,7 @@ export class MinecraftClient {
     config.onSetup?.("client_startup");
     if (config.beforeConnect) {
       signal.throwIfAborted();
-      await config.beforeConnect(profile.name);
+      await config.beforeConnect(profile.name, profile.id);
     }
     signal.throwIfAborted();
     if (!config.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
@@ -443,8 +452,8 @@ export class MinecraftClient {
       `-Dgh.agent.dir=${config.evidenceDir}`,
       `-Dgh.agent.goal=${config.goal}`,
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
-      // launchAgent's sole caller starts this exact loopback server with max-players=1.
-      `-Dgh.agent.ownedSinglePlayerPort=${config.port}`,
+      // Only GameHarness-owned servers reserve the entire world for one player.
+      ...(config.joinLan ? [] : [`-Dgh.agent.ownedSinglePlayerPort=${config.port}`]),
       "-cp",
       libraries.join(path.delimiter),
       path.join(this.projectRoot,
@@ -452,13 +461,13 @@ export class MinecraftClient {
     ], {
       cwd: this.directory,
       detached: true,
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe", ...(config.writerFd === undefined ? [] : [config.writerFd])],
       env: {
         PATH: "/usr/bin:/bin", HOME: this.directory, TMPDIR: tmp, LANG: "C.UTF-8",
         ALSOFT_DRIVERS: "null",
         DISPLAY: config.display, XAUTHORITY: config.authority,
       },
-    });
+    }) as ChildProcessWithoutNullStreams;
     const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
       (resolve) => child.once("close", (code, signal) => resolve({ code, signal })),
     );

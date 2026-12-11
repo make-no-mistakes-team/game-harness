@@ -90,6 +90,14 @@ ordinary terminal runs and a goal filter. On synchronized recordings, use
 If **Replay timing unknown** appears, use the video's own controls. Replays
 show only the footage, thoughts and progress samples recorded.
 
+### Play in an existing save
+
+Close the world in Minecraft. Choose **Existing save** under **World**,
+enter the folder containing `level.dat` and start the run. The terminal
+equivalent is `--world SAVE_DIRECTORY` after the goal. GameHarness plays
+in a copy. After a clean stop it saves changes back and keeps a backup.
+If the original changed during play, it keeps the working copy for recovery.
+
 ### Join a LAN world
 
 Open a Survival world to LAN in Minecraft Java 1.21.4 on this computer.

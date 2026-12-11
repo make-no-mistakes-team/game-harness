@@ -114,6 +114,12 @@ save folder and choose **When the host leaves**. After a clean save, you
 can rejoin from **Multiplayer → Direct Connection** using the address
 shown in GameHarness. **Save and close world** writes back the changes.
 
+### Change the goal during play
+
+Select the next goal in the operator view and click **Change goal**.
+The heading updates when the agent accepts it. The agent keeps its
+inventory. Elapsed time and model requests count from the start of the run.
+
 ## Watch and inspect runs
 
 Run `bun run watch:agent` in a second terminal.

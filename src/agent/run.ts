@@ -119,7 +119,8 @@ GOAL: ${GOALS.join(" | ")}
 --diagnostic-reveal-ores exposes loaded ore coordinates and cannot establish campaign proof or be continued.
 --parallel-world uses the second lane for ordinary fresh or clean continuation runs.
 Model advice is asynchronous; local play continues without a reply.
-Build with bun run build:agent first; requires Java 21, FFmpeg, EULA consent and an official Launcher session.
+Build with bun run build:agent first. Install Java 21, FFmpeg and Minecraft 1.21.4.
+Hosting a world requires EULA consent. Use an official Launcher session unless joining as a LAN guest.
 Stop with bun run stop:agent RUN_BASENAME. Only a verified goal exits 0.`;
 
 type Diagnostic = "pool" | "incident-replay";

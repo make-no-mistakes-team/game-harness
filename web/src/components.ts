@@ -67,15 +67,17 @@ export function vitals(health: number | null, food: number | null, big = false) 
   });
 }
 
-export interface FeedState { stick: boolean; visible: number; prepending: boolean; followTop: number | null }
-export const freshFeed = (): FeedState => ({ stick: true, visible: 80, prepending: false, followTop: null });
+export interface FeedState { stick: boolean; first: number; visible: number; prepending: boolean; followTop: number | null }
+export const freshFeed = (): FeedState => ({ stick: true, first: 0, visible: 80, prepending: false, followTop: null });
 
 export function thoughtFeed(options: {
   id: string; thoughts: SurvivalThought[]; live?: string | null; waiting?: boolean; loading?: boolean; state: FeedState;
   changed: () => void; activeIndex?: number; seek?: (atMs: number) => void; canSeek?: (atMs: number) => boolean; unavailable?: boolean; followCurrent?: boolean;
+  preserveRows?: boolean;
 }) {
   const { id, thoughts, state, activeIndex, seek } = options;
-  const start = Math.max(0, thoughts.length - state.visible);
+  const start = options.followCurrent ? state.first : Math.max(0, thoughts.length - state.visible);
+  const end = Math.min(thoughts.length, start + state.visible);
   const scroller = h("div", { id, class: "fw", tabIndex: 0, "aria-label": "Model thoughts",
     onscroll: (event: Event) => {
       const target = event.currentTarget as HTMLElement;
@@ -84,13 +86,19 @@ export function thoughtFeed(options: {
         : target.scrollHeight - target.scrollTop - target.clientHeight < 40;
       const jump = target.parentElement?.querySelector<HTMLButtonElement>(".jump");
       if (jump) jump.hidden = state.stick;
+      if (!state.stick && end < thoughts.length && target.scrollHeight - target.scrollTop - target.clientHeight < 120) {
+        state.visible += 100; options.changed();
+      }
     } });
   if (start > 0) scroller.append(h("button", { class: "earlier", id: `${id}-earlier`, onclick: () => {
-    state.visible += 100; state.prepending = true; state.stick = false; options.changed();
-    if (state.visible >= thoughts.length) document.getElementById(id)?.focus({ preventScroll: true });
+    const count = Math.min(start, 100);
+    if (options.followCurrent) state.first -= count;
+    state.visible += count; state.prepending = true; state.stick = false; state.followTop = null; options.changed();
+    if (start === count) document.getElementById(id)?.focus({ preventScroll: true });
   } }, "Show earlier"));
   const list = h("ul", { class: "feed" });
-  for (let index = start; index < thoughts.length; index++) {
+  if (options.preserveRows) list.dataset.preserve = "true";
+  else for (let index = start; index < end; index++) {
     const thought = thoughts[index]!;
     const content = h("p", {}, thought.text);
     list.append(h("li", { "data-key": String(thought.n), class: `${index === activeIndex ? "current" : ""}${activeIndex !== undefined && index > activeIndex ? " future" : ""}` },
@@ -99,7 +107,7 @@ export function thoughtFeed(options: {
         : h("time", {}, clock(thought.atMs)), seek ? null : content));
   }
   if (options.live) list.append(h("li", { class: "new", "data-key": "live" }, h("time", {}, "now"), h("p", {}, options.live, h("b", { class: "caret", "aria-hidden": "true" }))));
-  else if (!thoughts.length) list.append(h("li", { class: "empty" }, h("p", {}, options.unavailable ? "Thoughts unavailable" : options.loading ? "Loading thoughts…" : options.waiting ? "Waiting for the model's first thought…" : "No thoughts recorded.")));
+  else if (!thoughts.length && !options.preserveRows) list.append(h("li", { class: "empty" }, h("p", {}, options.unavailable ? "Thoughts unavailable" : options.loading ? "Loading thoughts…" : options.waiting ? "Waiting for the model's first thought…" : "No thoughts recorded.")));
   scroller.append(list);
   const latest =
     h("button", { id: `${id}-latest`, class: "jump", hidden: state.stick, onclick: () => {

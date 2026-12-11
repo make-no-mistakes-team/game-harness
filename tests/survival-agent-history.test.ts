@@ -75,6 +75,24 @@ test("history keeps missing evidence unknown and does not invent an inventory ti
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("replay rejects provisional wins and ignores a different attempt's final progress", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-replay-proof-"));
+  try {
+    const dir = await fixture(root), history = new RunHistory(root);
+    const progress = { tick: 40, health: 16, won: true };
+    const outcome = { schemaVersion: 1, goal: declaration.goal, startedAt, status: "won", durationMs: 9000, progress };
+    await writeFile(join(dir, "gui-timeline.jsonl"), JSON.stringify({ ...progress, atMs: 5000 }) + "\n");
+    const project = async (fields: object) => {
+      await writeFile(join(dir, "outcome.json"), JSON.stringify({ ...outcome, ...fields }));
+      return (await history.replay(run)).timeline.map(point => point.won);
+    };
+    expect(await project({ status: "unverified" })).toEqual([false, false]);
+    expect(await project({ verification: { verified: false } })).toEqual([false, false]);
+    expect(await project({ verification: { verified: true } })).toEqual([true, true]);
+    expect(await project({ startedAt: "2026-12-01T10:01:00Z", verification: { verified: true } })).toEqual([false]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("ordinary history pages all short attempts and excludes diagnostic declarations", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-pages-"));
   try {

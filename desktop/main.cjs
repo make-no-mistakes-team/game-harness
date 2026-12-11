@@ -52,7 +52,7 @@ function externalUrl(value) {
     ].includes(url.hostname);
     const eula =
       url.hostname === "www.minecraft.net" &&
-      url.pathname === "/eula" &&
+      url.pathname === "/en-us/eula" &&
       !url.search &&
       !url.hash;
     return oauth || eula ? url.href : null;

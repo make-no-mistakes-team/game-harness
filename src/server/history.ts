@@ -40,8 +40,10 @@ function ordinary(declared: RecordValue | null): declared is RecordValue {
     declared.campaignProof !== false && declared.claimScope !== "ore-assisted-diagnostic" && !declared.assistance &&
     typeof declared.startedAt === "string" && Number.isFinite(Date.parse(declared.startedAt));
 }
-export function replayPoint(progress: RecordValue, atMs: number): SurvivalReplayPoint {
-  return { atMs, inventory: inventory(progress.inventory), slots: slots(progress.slots), health: number(progress.health, 20), food: number(progress.food, 20), deaths: deaths(progress.deaths), won: typeof progress.won === "boolean" ? progress.won : null };
+export function replayPoint(progress: RecordValue, atMs: number, verified = false): SurvivalReplayPoint {
+  // A native claim is provisional until the runner verifies the saved world.
+  return { atMs, inventory: inventory(progress.inventory), slots: slots(progress.slots), health: number(progress.health, 20),
+    food: number(progress.food, 20), deaths: deaths(progress.deaths), won: typeof progress.won === "boolean" ? verified && progress.won : null };
 }
 async function regular(directory: FileHandle, name: string) {
   const file = await open(`/proc/self/fd/${directory.fd}/${name}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -100,8 +102,7 @@ export class RunHistory {
     } catch { throw missing(); }
     finally { await root?.close(); }
   }
-  private async project(run: string, dir: FileHandle): Promise<SurvivalRun | null> {
-    const declared = await record(dir, "declaration.json"), outcome = await record(dir, "outcome.json");
+  private async project(run: string, dir: FileHandle, declared: RecordValue | null, outcome: RecordValue | null): Promise<SurvivalRun | null> {
     if (!ordinary(declared)) return null;
     const finalized = outcome?.schemaVersion === 1 && outcome.goal === declared.goal && outcome.startedAt === declared.startedAt ? outcome : null;
     const result = machineResult(finalized);
@@ -137,7 +138,13 @@ export class RunHistory {
     for (const name of names) {
       if (before && name >= before) continue;
       let dir;
-      try { dir = await this.directory(name); const item = await this.project(name, dir); if (item && (!goal || item.goal === goal)) items.push(item); }
+      try {
+        dir = await this.directory(name);
+        const declaration = await record(dir, "declaration.json");
+        if (goal && declaration?.goal !== goal) continue;
+        const item = await this.project(name, dir, declaration, await record(dir, "outcome.json"));
+        if (item) items.push(item);
+      }
       catch { /* Invalid directories are not recorded ordinary runs. */ }
       finally { await dir?.close(); }
       if (items.length === 51) break;
@@ -147,20 +154,25 @@ export class RunHistory {
   async replay(run: string): Promise<SurvivalReplay> {
     const dir = await this.directory(run);
     try {
-      const item = await this.project(run, dir);
+      const declaration = await record(dir, "declaration.json");
+      const candidate = await record(dir, "outcome.json");
+      const item = await this.project(run, dir, declaration, candidate);
       if (!item) throw missing();
       const start = Date.parse(item.startedAt), timeline: SurvivalReplayPoint[] = [];
       let videoOffsetMs: number | null = null, finalProgressAt: number | null = null;
-      const outcome = await record(dir, "outcome.json");
+      const outcome = item.result === "unknown" ? null : candidate;
       await rows(dir, "history.jsonl", row => {
         const at = number(row.elapsedMs) ?? (typeof row.at === "string" ? number(Date.parse(row.at) - start) : null);
         if (at === null) return;
         if (row.event === "recorder_started" && videoOffsetMs === null) videoOffsetMs = at;
         if (outcome?.progress?.tick === row.tick) finalProgressAt = at;
-        if (row.progress && typeof row.progress === "object") timeline.push(replayPoint(row.progress, at));
+        if (row.progress && typeof row.progress === "object") timeline.push(replayPoint(row.progress, at, item.won === true));
       });
-      await rows(dir, "gui-timeline.jsonl", row => { if (number(row.atMs) !== null) timeline.push(replayPoint(row, row.atMs)); });
-      if (outcome?.progress && number(outcome.durationMs) !== null) timeline.push(replayPoint(outcome.progress, finalProgressAt ?? outcome.durationMs));
+      await rows(dir, "gui-timeline.jsonl", row => {
+        if (number(row.atMs) !== null) timeline.push(replayPoint(row, row.atMs, item.won === true));
+      });
+      if (outcome?.progress && number(outcome.durationMs) !== null)
+        timeline.push(replayPoint(outcome.progress, finalProgressAt ?? outcome.durationMs, item.won === true));
       timeline.sort((a, b) => a.atMs - b.atMs);
       // The strategist directory must itself be a real child, not a link to private data.
       let strategist;

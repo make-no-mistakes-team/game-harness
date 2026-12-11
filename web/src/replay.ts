@@ -16,6 +16,8 @@ export class ReplayView {
   private atMs = 0;
   private point = -1;
   private activeThought = -1;
+  private markerExtent = 0;
+  private rowsKey = "";
   private readonly ladder = new Ladder();
   private changed: () => void;
 
@@ -33,7 +35,8 @@ export class ReplayView {
   async open(id: string) {
     this.close(); this.selected = id; this.loading = true; this.error = null; this.data = null;
     this.atMs = 0; this.point = -1; this.activeThought = -1; this.ladder.reset();
-    this.feed.visible = 80; this.feed.stick = true; this.feed.followTop = null;
+    Object.assign(this.feed, freshFeed());
+    this.markerExtent = 0; this.rowsKey = "";
     const controller = this.controller = new AbortController();
     this.changed();
     try {
@@ -45,7 +48,7 @@ export class ReplayView {
         this.media.src = `/v1/history/${encodeURIComponent(id)}/video`;
         this.media.load();
       }
-      this.atMs = data.videoOffsetMs ?? 0;
+      this.atMs = data.run.hasVideo ? data.videoOffsetMs ?? 0 : 0;
       this.project();
     } catch (error) {
       if (!controller.signal.aborted) this.error = error instanceof Error ? error.message : "Replay could not be loaded.";
@@ -61,11 +64,11 @@ export class ReplayView {
   mount() {
     const target = document.getElementById("replay-media");
     if (target && this.data?.run.hasVideo && !target.contains(this.media)) target.append(this.media);
-    if (this.feed.stick && this.activeThought >= 0) {
-      const row = document.querySelector<HTMLElement>("#replay-feed .current");
+    if (this.feed.stick) {
       const scroller = document.getElementById("replay-feed");
-      if (row && scroller) {
-        scroller.scrollTop = Math.max(0, row.offsetTop + Math.min(row.offsetHeight, scroller.clientHeight) - scroller.clientHeight);
+      if (scroller) {
+        const row = scroller.querySelector<HTMLElement>(".current");
+        scroller.scrollTop = row ? Math.max(0, row.offsetTop + Math.min(row.offsetHeight, scroller.clientHeight) - scroller.clientHeight) : 0;
         this.feed.followTop = scroller.scrollTop;
       }
     }
@@ -76,7 +79,7 @@ export class ReplayView {
     return Number.isFinite(this.media.duration) ? this.media.duration * 1000 : 0;
   }
   private updateTime() {
-    if (!this.data || !this.synced) return;
+    if (!this.data?.run.hasVideo || !this.synced) return;
     this.atMs = this.media.currentTime * 1000 + this.data.videoOffsetMs!;
     this.project(); this.changed();
   }
@@ -100,7 +103,6 @@ export class ReplayView {
     let low = 0, high = data.thoughts.length;
     while (low < high) { const mid = (low + high) >>> 1; if (data.thoughts[mid]!.atMs <= this.atMs) low = mid + 1; else high = mid; }
     this.activeThought = low - 1;
-    if (this.feed.stick && this.activeThought >= 0) this.feed.visible = Math.max(this.feed.visible, data.thoughts.length - this.activeThought + 20);
   }
   private seek(atMs: number) {
     if (!this.data) return;
@@ -109,7 +111,7 @@ export class ReplayView {
       if (seconds < 0 || seconds > this.media.duration) return;
       this.media.currentTime = seconds;
     } else if (this.data.run.hasVideo) return;
-    this.atMs = atMs; this.project(); this.changed();
+    this.feed.stick = true; this.atMs = atMs; this.project(); this.changed();
   }
   private canSeek(atMs: number) {
     if (!this.data) return false;
@@ -137,28 +139,40 @@ export class ReplayView {
     if (!data.run.hasVideo || this.mediaError) picture.append(h("div", { class: "vid-empty" }, "Video unavailable"));
     left.append(picture);
     if (data.run.hasVideo && !this.synced) left.append(h("p", { class: "muted", role: "status" }, "Replay timing unknown"));
-    const offset = data.videoOffsetMs ?? 0;
-    const extent = data.run.hasVideo ? this.lengthMs : data.run.durationMs ?? data.timeline.at(-1)?.atMs ?? data.thoughts.at(-1)?.atMs ?? 0;
+    const offset = data.run.hasVideo ? data.videoOffsetMs ?? 0 : 0;
+    const extent = data.run.hasVideo ? this.lengthMs : Math.max(data.run.durationMs ?? 0, data.timeline.at(-1)?.atMs ?? 0, data.thoughts.at(-1)?.atMs ?? 0);
     const seekable = (!data.run.hasVideo || this.synced) && !this.mediaError && extent > 0;
     const markerStrip = h("div", { class: "replay-markers", "aria-label": "Thought markers" });
-    for (const thought of data.thoughts) {
-      if (!this.canSeek(thought.atMs) || !extent) continue;
+    // Recording and thoughts are immutable for this replay. Reuse mounted nodes between ticks.
+    const markerExtent = seekable ? extent : 0;
+    if (this.markerExtent === markerExtent) markerStrip.dataset.preserve = "true";
+    else if (seekable) for (const thought of data.thoughts) {
+      if (!this.canSeek(thought.atMs)) continue;
       const marker = h("button", { class: "replay-marker", "data-key": String(thought.n), title: clock(thought.atMs),
         "aria-label": `Thought at ${clock(thought.atMs)}`, onclick: () => this.seek(thought.atMs) });
       marker.style.left = `${Math.max(0, Math.min(100, (thought.atMs - offset) / extent * 100))}%`;
       markerStrip.append(marker);
     }
+    this.markerExtent = markerExtent;
     left.append(h("div", { class: "replay-controls" },
       data.run.hasVideo && this.synced ? h("button", { class: "btn", id: "replay-play", disabled: this.mediaError || !extent,
         onclick: () => { if (this.media.paused) void this.media.play().catch(() => { this.mediaError = true; this.changed(); }); else this.media.pause(); } }, this.media.paused ? "Play" : "Pause") : null,
       h("div", { class: "replay-track" }, h("input", { id: "replay-time", type: "range", min: offset, max: offset + Math.max(1, extent), step: 100,
         value: Math.max(offset, Math.min(offset + extent, this.atMs)), disabled: !seekable, "aria-label": "Replay time", "aria-valuetext": clock(this.atMs),
-        oninput: (event: Event) => { this.feed.stick = true; this.seek(Number((event.currentTarget as HTMLInputElement).value)); } }), markerStrip),
+        oninput: (event: Event) => this.seek(Number((event.currentTarget as HTMLInputElement).value)) }), markerStrip),
       h("time", {}, clock(this.atMs))));
-    if (data.run.strategy === "model") left.append(thoughtFeed({ id: "replay-feed", thoughts: data.thoughts, state: this.feed, changed: this.changed, followCurrent: true,
-      activeIndex: this.synced || !data.run.hasVideo ? this.activeThought : -1,
-      seek: this.synced || !data.run.hasVideo ? atMs => { this.feed.stick = true; this.seek(atMs); } : undefined,
-      canSeek: atMs => this.canSeek(atMs) }));
+    if (data.run.strategy === "model") {
+      if (this.feed.stick) {
+        this.feed.first = Math.max(0, this.activeThought - 20);
+        this.feed.visible = 80;
+      }
+      const key = `${this.feed.first}:${this.feed.visible}:${this.activeThought}:${markerExtent}`;
+      left.append(thoughtFeed({ id: "replay-feed", thoughts: data.thoughts, state: this.feed, changed: this.changed, followCurrent: true,
+        activeIndex: this.activeThought, preserveRows: key === this.rowsKey,
+        seek: this.synced || !data.run.hasVideo ? atMs => this.seek(atMs) : undefined,
+        canSeek: atMs => this.canSeek(atMs) }));
+      this.rowsKey = key;
+    }
     const aside = h("aside", { class: "replay-rail" },
       h("p", { class: "replay-result" }, resultLabel(data.run.result, data.run.won)),
       h("p", { class: "muted" }, `${duration(data.run.durationMs)} · ${deaths(data.run.deaths)}`),

@@ -45,6 +45,10 @@ const frame = h("img", { class: "v", alt: "Minecraft gameplay", draggable: false
 const video = new AgentVideo(frame, render);
 const history = new HistoryView(render), replay = new ReplayView(render);
 const active = () => agent?.phase === "starting" || agent?.phase === "playing" || agent?.phase === "stopping";
+const changesLocked = () => !snapshotFresh || busy || active();
+const setupLocked = () => changesLocked() || !!readiness?.laneBusy;
+const stopLocked = () => !snapshotFresh || busy || !active() || agent?.phase === "stopping";
+const firstGoal = (run: Continuation) => SURVIVAL_AGENT_GOALS.indexOf(run.goal) + (run.won === true ? 1 : 0);
 const models = () => launcher?.auth.authenticated && launcher.auth.status === "ready"
   ? launcher.auth.models.filter(model => model.provider === launcher!.auth.provider) : [];
 const errorText = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
@@ -53,11 +57,15 @@ const errorText = (error: unknown, fallback: string) => error instanceof Error ?
 let agentTimer = 0, setupTimer = 0, agentPolling = false, pollAgain = false;
 let setupRequest: Promise<void> | null = null, thoughtAbort: AbortController | null = null;
 function acceptSnapshot(next: SurvivalAgentSnapshot) {
+  const transition = !agent || agent.run !== next.run || agent.phase !== next.phase || next.elapsedMs < agent.elapsedMs;
+  if (transition) stopArmed = 0;
+  if (transition && next.phase === "ended" && !next.run && next.result !== "interrupted") startError = next.status;
+  if (next.run && agent?.run !== next.run) continued = null;
   agent = next; known = true; snapshotFresh = true; online = true; connectionError = null;
   if (next.run !== thoughtsRun) {
     thoughtAbort?.abort(); thoughtAbort = null;
     thoughtsRun = next.run; thoughts = []; liveThought = null; thoughtsUnavailable = false;
-    feedState.stick = true; feedState.visible = 80; feedState.prepending = false; feedState.followTop = null;
+    Object.assign(feedState, freshFeed());
   }
   if (!active()) liveThought = null;
   ladder.update(next);
@@ -78,7 +86,7 @@ async function pollAgent() {
       if (next.strategy === "model" && next.run) void pollThoughts(next.run);
     }
   } catch (error) {
-    if (epoch === mutationEpoch) { snapshotFresh = false; online = false; connectionError = errorText(error, "The local service is unavailable."); }
+    if (epoch === mutationEpoch) { stopArmed = 0; snapshotFresh = false; online = false; connectionError = errorText(error, "The local service is unavailable."); }
     if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
       try { await openSession(); } catch { /* the next poll keeps the disconnected state truthful */ }
     }
@@ -126,7 +134,7 @@ async function connect() {
   void pollSetup(); void pollAgent();
 }
 async function command(path: string, body: unknown = {}) {
-  if (busy) return;
+  if (setupLocked()) return;
   busy = true; requestError = null; render();
   try { await mutate(path, body); }
   catch (error) { requestError = errorText(error, "The request failed."); }
@@ -137,6 +145,7 @@ function startBlocker(): string | null {
   if (!online) return "Reconnecting to the local service…";
   if (!known || !snapshotFresh) return "Checking the player…";
   if (active()) return "A run is already in progress.";
+  if (continued && SURVIVAL_AGENT_GOALS.indexOf(prefs.goal) < firstGoal(continued)) return "No higher goal is available for this world.";
   if (!launcher || !readiness || !readinessFresh) return setupError ?? "Checking setup…";
   if (readiness.laneBusy) return "A terminal run is in progress.";
   if (launcher.preparing) return "Preparing the Minecraft server…";
@@ -156,22 +165,22 @@ async function start() {
   const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
     ...(prefs.mode === "model" && selected ? { model: { provider: selected.provider, modelId: selected.id } } : {}),
     ...(continued ? { continueFrom: continued.run } : {}) };
-  busy = true; startError = null; requestError = null; mutationEpoch++; render();
+  busy = true; stopArmed = 0; startError = null; requestError = null; mutationEpoch++; render();
   try {
     const next = await startSurvivalAgent(input);
-    dismissedEnd = null; continued = null; acceptSnapshot(next);
-  } catch (error) { startError = errorText(error, "The run could not start."); }
-  finally { busy = false; render(); void pollAgent(); }
+    dismissedEnd = null; acceptSnapshot(next);
+  } catch (error) { snapshotFresh = false; startError = errorText(error, "The run could not start."); }
+  finally { mutationEpoch++; busy = false; render(); void pollAgent(); }
 }
 async function stop() {
-  if (busy || !active()) return;
-  if (performance.now() > stopArmed) {
+  if (stopLocked()) return;
+  if (performance.now() >= stopArmed) {
     stopArmed = performance.now() + 3000; render(); window.setTimeout(render, 3100); return;
   }
   stopArmed = 0; busy = true; requestError = null; mutationEpoch++; render();
   try { acceptSnapshot(await stopSurvivalAgent()); }
-  catch (error) { requestError = errorText(error, "Stop failed. Check player status before trying again."); }
-  finally { busy = false; render(); void pollAgent(); }
+  catch (error) { snapshotFresh = false; requestError = errorText(error, "Stop failed. Check player status before trying again."); }
+  finally { mutationEpoch++; busy = false; render(); void pollAgent(); }
 }
 function newRun() {
   dismissedEnd = agent?.run ?? null; continued = null; startError = null;
@@ -179,10 +188,9 @@ function newRun() {
   closeModal(); render();
 }
 function continueRun(run: Continuation) {
-  if (!run.canContinue || active() || busy) return;
+  if (!run.canContinue || changesLocked()) return;
   continued = run;
-  const index = SURVIVAL_AGENT_GOALS.indexOf(run.goal);
-  prefs.goal = run.won === true ? SURVIVAL_AGENT_GOALS[Math.min(index + 1, SURVIVAL_AGENT_GOALS.length - 1)]! : run.goal;
+  prefs.goal = SURVIVAL_AGENT_GOALS[firstGoal(run)] ?? run.goal;
   store.set("goal", prefs.goal);
   dismissedEnd = agent?.run ?? null; startError = null;
   if (presentation) leavePresentation();
@@ -212,18 +220,9 @@ function openReplay(id: string) {
   if (!modal) returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   history.close(); modal = "replay"; void replay.open(id);
 }
-function endLabel(snapshot: SurvivalAgentSnapshot) {
-  if (snapshot.result || snapshot.won === true) return resultLabel(snapshot.result, snapshot.won);
-  const status = snapshot.status.toLowerCase();
-  if (status.includes("crash")) return "Game crashed";
-  if (status.includes("died")) return "Died";
-  if (status.includes("stopped")) return "Stopped";
-  if (status.includes("fail") || status.includes("could not") || status.includes("did not")) return "Failed";
-  return "Unknown";
-}
 function liveLabel() {
   if (!snapshotFresh) return "Stale";
-  if (agent?.phase === "ended") return endLabel(agent);
+  if (agent?.phase === "ended") return resultLabel(agent.result, agent.won);
   if (agent?.phase === "starting") return "Starting";
   if (agent?.phase === "stopping") return "Stopping";
   return video.state === "live" ? "Live" : video.state === "lost" ? "Stale" : "Unknown";
@@ -253,7 +252,7 @@ document.addEventListener("keydown", event => {
   else if (event.key === "Escape" && presentation) { event.preventDefault(); leavePresentation(); }
   else if (event.key === "Escape" && stopArmed) { stopArmed = 0; render(); }
   else if ((event.key === "e" || event.key === "E") && !event.repeat && modal === "inventory") { event.preventDefault(); closeModal(); }
-  else if ((event.key === "e" || event.key === "E") && !event.repeat && active() && !presentation && !modal && agent?.slots &&
+  else if ((event.key === "e" || event.key === "E") && !event.repeat && !presentation && !modal && document.querySelector("#inventory-open:enabled") &&
     !(event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLElement && event.target.isContentEditable)) {
     event.preventDefault(); openModal("inventory");
   }
@@ -262,24 +261,27 @@ document.addEventListener("fullscreenchange", () => { if (!document.fullscreenEl
 
 function stopButton() {
   const armed = performance.now() < stopArmed;
-  return h("button", { id: "stop-run", class: `btn stop${armed ? " armed" : ""}`, disabled: busy || agent?.phase === "stopping", onclick: () => void stop() },
+  return h("button", { id: "stop-run", class: `btn stop${armed ? " armed" : ""}`, disabled: stopLocked(), onclick: () => void stop() },
     agent?.phase === "stopping" ? "Stopping…" : armed ? "Stop? Confirm" : "Stop run");
 }
 function endCard() {
   const snapshot = agent!;
   return h("div", { class: "endcard", role: "region", "aria-label": "Run result" },
-    h("h2", { class: snapshot.won === true ? "ok" : "" }, endLabel(snapshot)),
+    h("h2", { class: snapshot.won === true ? "ok" : "" }, resultLabel(snapshot.result, snapshot.won)),
+    snapshot.won !== true && snapshot.result !== "interrupted" && snapshot.result !== "died" && snapshot.result !== "wall_limit"
+      ? h("p", { class: "bad", role: "status" }, snapshot.status) : null,
     h("p", {}, `${clock(snapshot.elapsedMs)} · ${deaths(snapshot.deaths)}`),
     h("p", { class: "end-milestones" }, `Milestones observed: ${ladder.count}/${ladder.steps.length}`),
     h("div", { class: "row" }, h("button", { id: "new-run", class: "btn", onclick: newRun }, "New run"),
-      snapshot.canContinue === true ? h("button", { id: "continue-run", class: "btn", onclick: () => { const run = currentRun(); if (run) continueRun(run); } }, "Continue this world") : null,
+      snapshot.canContinue === true ? h("button", { id: "continue-run", class: "btn", disabled: changesLocked(), onclick: () => { const run = currentRun(); if (run) continueRun(run); } }, "Continue this world") : null,
       snapshot.run ? h("button", { id: "watch-replay", class: "btn", onclick: () => openReplay(snapshot.run!) }, "Watch replay") : null));
 }
 function videoSurface() {
   const snapshot = agent!;
   const picture = h("div", { class: "vid" }, h("div", { id: "live-picture", "data-preserve": "true" }));
-  if (!video.hasFrame) picture.append(h("div", { class: "vid-empty" }, snapshot.phase === "starting" ? "Preparing the new world…" :
-    snapshot.phase === "stopping" ? "Saving the world…" : snapshot.phase === "ended" ? "Video unavailable" : video.state === "lost" ? "Video interrupted" : "Waiting for video…"));
+  if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
+    snapshot.phase === "starting" ? snapshot.status : snapshot.phase === "stopping" ? "Saving the world…" :
+    video.state === "lost" ? "Video interrupted" : "Waiting for video…"));
   if (snapshot.phase === "playing" && (video.state === "lost" || !snapshotFresh)) picture.append(h("div", { class: "frame-status" },
     h("span", {}, "Stale"), video.state === "lost" ? h("button", { class: "btn", id: "retry-video", onclick: () => { if (agent?.run) { video.setRun(agent.run, true); render(); } } }, "Reconnect video") : null));
   if (snapshot.phase === "ended" && dismissedEnd !== snapshot.run) picture.append(endCard());
@@ -290,13 +292,15 @@ function runScreen() {
   const left = h("div", { class: `left${snapshot.strategy === "model" ? "" : " player-only"}` }, h("section", { class: "frame", "aria-label": "Minecraft gameplay" }, videoSurface()));
   if (snapshot.strategy === "model") left.append(thoughtFeed({ id: "live-feed", thoughts, live: liveThought, waiting: active(), loading: snapshot.thoughtCount > thoughts.length, state: feedState,
     changed: render, unavailable: thoughtsUnavailable }));
+  const advice = snapshot.strategyOutcome === "provider_unavailable" ? "Advice unavailable"
+    : snapshot.strategyOutcome === "no_advice_applied" ? "No advice applied" : "With model";
   const aside = h("aside", {}, h("div", { class: "goal" }, h("h2", {}, GOAL_NAMES[snapshot.goal ?? "diamond_pickaxe"])),
     snapshot.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
     h("div", { class: "raise ladder-panel" }, pathList(ladder)),
     h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
       h("div", { class: "meta" }, h("span", {}, "Deaths ", h("b", {}, snapshot.deaths === null ? "Unknown" : String(snapshot.deaths))))),
     h("button", { id: "inventory-open", class: "btn invb", disabled: !snapshot.slots, onclick: () => openModal("inventory") }, h("span", {}, "Inventory"), h("kbd", {}, "E")),
-    h("div", { class: "foot" }, h("span", { class: "model" }, snapshot.strategy === "model" ? `${snapshot.model ?? "Unknown"} · With model` : "Player only"), active() ? stopButton() : null));
+    h("div", { class: "foot" }, h("span", { class: "model" }, snapshot.strategy === "model" ? `${snapshot.model ?? "Unknown"} · ${advice}` : "Player only"), active() ? stopButton() : null));
   return h("main", { id: "run-screen" }, left, aside);
 }
 
@@ -362,7 +366,8 @@ function launcherScreen() {
   if (!launcher) return h("div", { class: "launch", id: "launcher-screen", role: "status" }, "Connecting to the local service…");
   const blocker = startBlocker();
   const goals = h("div", { class: "goals", role: "group", "aria-label": "Goal" });
-  for (const goal of SURVIVAL_AGENT_GOALS) goals.append(h("button", { id: `goal-${goal}`, class: `g${prefs.goal === goal ? " sel" : ""}`, "aria-pressed": String(prefs.goal === goal),
+  const minimum = continued ? firstGoal(continued) : 0;
+  for (const [index, goal] of SURVIVAL_AGENT_GOALS.entries()) goals.append(h("button", { id: `goal-${goal}`, class: `g${prefs.goal === goal ? " sel" : ""}`, "aria-pressed": String(prefs.goal === goal), disabled: index < minimum,
     onclick: () => { prefs.goal = goal; store.set("goal", goal); startError = null; render(); } }, spriteImage(GOAL_ICONS[goal], 36), h("span", {}, GOAL_NAMES[goal])));
   const modes = h("div", { class: "mode", role: "group", "aria-label": "Player mode" }, ...(["deterministic", "model"] as const).map(mode =>
     h("button", { id: `mode-${mode}`, class: `btn${prefs.mode === mode ? " sel" : ""}`, "aria-pressed": String(prefs.mode === mode), onclick: () => { prefs.mode = mode; store.set("mode", mode); startError = null; render(); } }, mode === "model" ? "With model" : "Player only")));
@@ -375,16 +380,19 @@ function launcherScreen() {
       h("button", { class: "btn", id: "detach-world", onclick: () => { continued = null; render(); } }, "New run")) : null,
     goals, modes,
     prefs.mode === "model" ? h("div", { class: "sel-row" }, h("label", { for: "model-select" }, "Model"), h("div", { class: "select inset" }, select)) : null,
-    prefs.mode === "model" ? h("p", { class: "note" }, "Sends inventory, status and what the player sees to OpenAI.") : null,
+    prefs.mode === "model" ? h("p", { class: "note" }, jev?.connected
+      ? "Sends inventory, status and what the player sees to OpenAI and Jev."
+      : "Sends inventory, status and what the player sees to OpenAI.") : null,
     h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : "Start run"),
-    blocker || startError ? h("div", { class: `blocker${startError ? " bad" : ""}`, role: "status" }, h("span", {}, startError ?? blocker),
+    startError ? h("div", { class: "blocker bad", role: "alert" }, startError) : null,
+    blocker ? h("div", { class: "blocker", role: "status" }, h("span", {}, blocker),
       blocker && (!readinessFresh || !launcher?.eulaAccepted || readiness?.checks.some(check => !check.ready) || prefs.mode === "model" && !launcher?.auth.authenticated)
         ? h("button", { class: "text-button", id: "blocker-settings", onclick: () => openModal("settings") }, "Settings") : null) : null));
 }
 
 function settingsDialog() {
   const auth: AuthState | undefined = launcher?.auth;
-  const lock = active() || busy || !!readiness?.laneBusy;
+  const lock = setupLocked(), jevLocked = lock || jev?.source === "environment";
   const section = (title: string, ...children: (Node | null)[]) => h("section", {}, h("h3", {}, title), ...children);
   const login = auth?.login;
   const dialog = h("dialog", { id: "settings-dialog", class: "settings raise", "aria-labelledby": "settings-title", oncancel: (event: Event) => { event.preventDefault(); closeModal(); } },
@@ -402,18 +410,18 @@ function settingsDialog() {
           event.preventDefault(); const input = document.getElementById("auth-input") as HTMLInputElement | null;
           if (input) { const value = input.value; input.value = ""; void command("/v1/auth/input", { login_id: login.id, value }); }
         } }, h("label", { for: "auth-input" }, login.prompt.label), h("div", { class: "row" },
-          h("input", { type: login.prompt.secret ? "password" : "text", id: "auth-input", autocomplete: "off", required: !login.prompt.allow_empty, disabled: busy }),
-          h("button", { class: "btn", type: "submit", disabled: busy }, "Submit"))) : null,
-        h("button", { class: "btn", id: "cancel-auth", disabled: busy, onclick: () => void command("/v1/auth/cancel", { login_id: login.id }) }, "Cancel")) : null,
+          h("input", { type: login.prompt.secret ? "password" : "text", id: "auth-input", autocomplete: "off", required: !login.prompt.allow_empty, disabled: lock }),
+          h("button", { class: "btn", type: "submit", disabled: lock }, "Submit"))) : null,
+        h("button", { class: "btn", id: "cancel-auth", disabled: lock, onclick: () => void command("/v1/auth/cancel", { login_id: login.id }) }, "Cancel")) : null,
       auth?.error ? h("p", { class: "bad", role: "alert" }, auth.error) : null),
     section("Jev", h("p", { class: "muted" }, jev ? jev.connected ? jev.source === "environment" ? "Connected (environment)" : "Connected" : "Not connected" : "Unknown"),
       h("form", { class: "jev-form", onsubmit: (event: Event) => {
         event.preventDefault(); const input = document.getElementById("jev-key") as HTMLInputElement | null;
         if (input?.value.trim()) { const key = input.value.trim(); input.value = ""; void saveJevKey(key); }
       } }, h("label", { for: "jev-key" }, "Jev key"), h("div", { class: "row" },
-        h("input", { type: "password", autocomplete: "off", spellcheck: false, id: "jev-key", maxLength: 512, required: true, disabled: lock }),
-        h("button", { class: "btn", type: "submit", id: "save-jev", disabled: lock }, "Save"),
-        h("button", { class: "btn", type: "button", id: "remove-jev", disabled: lock || !jev?.connected || jev.source === "environment", onclick: () => void removeJevKey() }, "Remove")))),
+        h("input", { type: "password", autocomplete: "off", spellcheck: false, id: "jev-key", maxLength: 512, required: true, disabled: jevLocked }),
+        h("button", { class: "btn", type: "submit", id: "save-jev", disabled: jevLocked }, "Save"),
+        h("button", { class: "btn", type: "button", id: "remove-jev", disabled: jevLocked || !jev?.connected, onclick: () => void removeJevKey() }, "Remove")))),
     section("Minecraft", readiness && readinessFresh ? h("ul", { class: "checks" }, ...readiness.checks.map(check => h("li", { class: check.ready ? "ok" : "missing", "data-key": check.id },
       h("span", { class: "check-symbol", "aria-hidden": "true" }, check.ready ? "✓" : "✗"), h("span", { class: "sr-only" }, check.ready ? "Ready: " : "Not ready: "), check.label)))
       : h("p", { class: "muted", role: "status" }, setupError ?? "Checking readiness…"),
@@ -433,13 +441,13 @@ function settingsDialog() {
   return dialog;
 }
 async function saveJevKey(key: string) {
-  if (busy || active()) return;
+  if (setupLocked() || jev?.source === "environment") return;
   busy = true; requestError = null; render();
   try { jev = await saveJev(key); } catch (error) { requestError = errorText(error, "Could not save the key."); }
   finally { busy = false; render(); }
 }
 async function removeJevKey() {
-  if (busy || active() || jev?.source === "environment") return;
+  if (setupLocked() || jev?.source === "environment") return;
   busy = true; requestError = null; render();
   try { jev = await removeJev(); } catch (error) { requestError = errorText(error, "Could not remove the key."); }
   finally { busy = false; render(); }
@@ -460,8 +468,8 @@ function render() {
     if (presentation && running) screen.append(presentationScreen());
     else { if (presentation) presentation = false; screen.append(header(), running ? runScreen() : launcherScreen()); }
     const dialog = modal === "settings" ? settingsDialog() : modal === "inventory" ? inventoryDialog()
-      : modal === "history" ? history.view(closeModal, openReplay, continueRun, active() || busy)
-      : modal === "replay" ? replay.view(closeModal, () => { replay.close(); modal = "history"; render(); }, continueRun, active() || busy) : null;
+      : modal === "history" ? history.view(closeModal, openReplay, continueRun, changesLocked())
+      : modal === "replay" ? replay.view(closeModal, () => openModal("history"), continueRun, changesLocked()) : null;
     if (dialog) screen.append(dialog);
     if ((requestError || connectionError) && modal !== "settings" && !presentation) screen.append(h("div", { class: "toast", role: "alert" },
       h("span", {}, requestError ?? connectionError), h("button", { class: "text-button", onclick: () => { requestError = null; connectionError = null; render(); } }, "Dismiss")));

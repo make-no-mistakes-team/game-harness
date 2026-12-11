@@ -76,6 +76,27 @@ press **Set goal**. The heading updates when the running player accepts it.
 The agent keeps its inventory. Elapsed time and model requests are counted
 from the start of the session.
 
+### Talk to the agent in Minecraft
+
+Open the regular in-game chat. When you and the agent are the only players,
+you can write directly. In a larger group, start with the agent's profile
+name, for example `HarnessAgent, what are you doing?`. Replies appear in
+the same public chat.
+
+Try `Chop 4 logs then return to diamonds`. The agent acknowledges the request,
+cuts and collects the wood, and tells you when it resumes. A newer request
+takes priority as soon as the current action can yield safely. Use `cancel request` to drop the current
+request or `mine 2 stone then stop` to end the run after that job. **Change
+goal** in the desktop panel clears outstanding requests and sets the session
+goal directly.
+
+Local chat understands common English and Russian greetings, status questions,
+and requests for wood, building stone or any of the six Survival goals. With
+model strategy, other addressed messages can go to the selected provider for
+a conversational reply or task interpretation. These calls count toward the
+session’s model usage. Player assignments and conversation context last for
+the current connection.
+
 ## Watch and inspect runs
 
 In a second terminal:

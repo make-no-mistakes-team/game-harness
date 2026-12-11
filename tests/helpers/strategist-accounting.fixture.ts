@@ -8,6 +8,8 @@ const root = await mkdtemp(join(tmpdir(), "gameharness-strategist-"));
 const signal = new AbortController();
 const model = { provider: "fixture", modelId: "accounting" };
 let hold: { entered: () => void; release: Promise<void> } | undefined;
+const dispatches: { tool: string; input: string }[] = [];
+let noToolReply = false;
 let now = 100_000;
 Date.now = () => now;
 mock.module("../../src/auth/manager.ts", () => ({
@@ -16,21 +18,29 @@ mock.module("../../src/auth/manager.ts", () => ({
       models: [{ id: model.modelId, provider: model.provider }] }),
     createInferenceSession: () => ({
       signal: signal.signal, model, getApiKey: () => "", sessionId: "test",
-      streamFn: () => ({
-        async *[Symbol.asyncIterator]() {},
-        result: async () => {
-          const wait = hold;
-          if (wait) {
-            hold = undefined;
-            wait.entered();
-            await wait.release;
-          }
-          return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
-            rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
-            tasks: [{ kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null }],
-          } }] };
-        },
-      }),
+      streamFn: (_: unknown, context: { tools: { name: string }[]; messages: { content: string }[] }) => {
+        const tool = context.tools[0]!.name;
+        dispatches.push({ tool, input: context.messages[0]!.content });
+        return {
+          async *[Symbol.asyncIterator]() {},
+          result: async () => {
+            const wait = hold;
+            if (wait) {
+              hold = undefined;
+              wait.entered();
+              await wait.release;
+            }
+            if (noToolReply) return { content: [] };
+            if (tool === "answer_player") return { content: [{ type: "toolCall", name: tool, arguments: {
+              action: "say", reply: "Hello!", job: "none", count: 1, after: "resume",
+            } }] };
+            return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
+              rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
+              tasks: [{ kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null }],
+            } }] };
+          },
+        };
+      },
     }),
     close: async () => {},
   }) },
@@ -97,6 +107,40 @@ try {
   if (changed.outcome().requests !== 3 || changed.outcome().plansPublished !== 2)
     throw new Error("Goal changes lost cumulative request accounting");
   console.log("superseded reply discarded, request accounting preserved");
+
+  const chatDir = join(root, "chat");
+  const chat = composeMacroStrategist({ model, dir: chatDir, goal: "diamond", objective: "", authDirectory: root,
+    signal: signal.signal, assertDisplay() {} });
+  const dirPath = join(chatDir, "strategist");
+  await mkdir(dirPath, { recursive: true });
+  const writeState = (fields: object) => writeFile(join(dirPath, "state.json"),
+    JSON.stringify({ ...state, run: "chat", ...fields }));
+  const file = (name: string) => readFile(join(dirPath, name), "utf8").then(text => JSON.parse(text));
+  dispatches.length = 0;
+  await writeState({ playerChat: { id: 1, text: "question-only-in-chat", sender: "unused-player-identity" } });
+  await chat.start();
+  try {
+    await until(() => file("chat-reply.json"), r => r.id === 1 && r.action === "say" && r.goalRevision === 0);
+    await delay(800); // The actor hasn't consumed the reply yet.
+    if (dispatches.length !== 1 || dispatches[0]!.tool !== "answer_player" ||
+        !dispatches[0]!.input.includes("question-only-in-chat") || dispatches[0]!.input.includes("unused-player-identity"))
+      throw new Error("Chat was forwarded or charged incorrectly");
+    await writeState({ playerTask: "logs × 1", workRevision: 1 });
+    await delay(800);
+    if (chat.outcome().requests !== 1) throw new Error("A macro plan interrupted a player task");
+    await writeState({ workRevision: 2 });
+    await until(() => file("plan.json"), p => p.workRevision === 2);
+    if (dispatches[1]?.tool !== "submit_survival_plan" || dispatches[1].input.includes("question-only-in-chat"))
+      throw new Error("The resumed objective did not get a clean macro prompt");
+    await writeState({ workRevision: 2, playerChat: { id: 2, text: "another question" } });
+    await until(() => file("chat-reply.json"), r => r.id === 2 && r.action === "say");
+    if (chat.outcome().requests !== 3) throw new Error("Chat lost cumulative request accounting");
+    noToolReply = true;
+    await writeState({ workRevision: 2, playerChat: { id: 3, text: "one more question" } });
+    await until(() => file("chat-reply.json"), r => r.id === 3 && r.action === "unavailable");
+    if (chat.outcome().requests !== 4) throw new Error("An unavailable chat reply was not counted");
+  } finally { await chat.stop(); }
+  console.log("chat answered once, request accounting preserved");
 } finally {
   signal.abort();
   await rm(root, { recursive: true, force: true });

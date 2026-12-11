@@ -135,7 +135,7 @@ root.innerHTML = `
           <label for="survival-agent-model-input">Strategy model</label>
           <select id="survival-agent-model-input" disabled><option value="">Connect OpenAI first</option></select>
         </div>
-        <p id="survival-agent-strategy-disclosure" class="field-help" hidden>Model strategy sends your goal, inventory, player status, visible environment and task queue to the selected provider through your connected account. Requests count toward your account usage. The player continues without a reply.</p>
+        <p id="survival-agent-strategy-disclosure" class="field-help" hidden>Model strategy sends your goal, inventory, player status, visible environment and task queue to the selected provider. In shared worlds it can also send chat addressed to the agent. Requests count toward your account usage. The player continues without a reply.</p>
         <div class="field">
           <label for="survival-agent-world-source">World</label>
           <select id="survival-agent-world-source">

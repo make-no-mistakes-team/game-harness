@@ -67,6 +67,7 @@ type Progress = {
   tick: number;
   goal: string;
   goalRevision?: number;
+  playerTaskStop?: boolean;
   status: string;
   won: boolean;
   wall_ms?: number;
@@ -91,7 +92,7 @@ type Progress = {
   health?: number;
 });
 type PlayingProgress = Extract<Progress, { alive: true }>;
-const STATUSES = ["won", "goal_reported", "died", "respawn_timeout", "startup_limit", "heartbeat_lost",
+const STATUSES = ["won", "goal_reported", "player_task_completed", "died", "respawn_timeout", "startup_limit", "heartbeat_lost",
   "stalled", "goal_stalled", "interrupted",
   "server_exit", "client_exit", "recorder_exit", "unverified", "failed"] as const;
 type Status = (typeof STATUSES)[number];
@@ -729,7 +730,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
   const display = await isolatedDisplay();
   const actorJar = AGENT_JAR;
   const localOptions = !diagnostic ? strategyOptions : undefined;
-  const requiresModelActor = localOptions !== undefined || lanGuest;
+  const requiresModelActor = localOptions !== undefined || lanPort !== undefined;
   const managedServer = lanPort === undefined;
   const { java, ffmpeg } = await verifyInputs(actorJar, requiresModelActor, managedServer);
   const executionSlot = diagnostic ? undefined : parallelWorld ? "parallel" : "primary";
@@ -1187,6 +1188,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           }
           if (provisioned && progress.stall_phase === "blocked")
             throw new Stop("stalled", progress.stall_detail || "Local recovery could not complete the diagnostic.");
+          if (lanPort && !diagnostic && !revealOres && progress.playerTaskStop === true && !progress.won)
+            throw new Stop("player_task_completed", "Completed the player's final chat request.");
           if (progress.won && retainsGoal(goal, progress)) {
             claimProgress = progress;
             goalClaim = { life: ledger.life!, tick: progress.tick, wall_ms: progress.wall_ms ?? null, deaths: ledger.deaths };

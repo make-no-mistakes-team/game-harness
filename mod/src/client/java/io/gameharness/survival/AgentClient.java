@@ -10,15 +10,15 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.util.Set;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.event.client.player.ClientPlayerBlockBreakEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.DeathScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
 import net.minecraft.registry.Registries;
 import net.minecraft.world.GameMode;
 
@@ -28,10 +28,6 @@ import net.minecraft.world.GameMode;
  * autonomous survival reflexes, high-level tasks, and async LLM strategy.
  */
 public final class AgentClient implements ClientModInitializer {
-    private static final Set<String> VERIFIED_BENCHMARK_GOALS = Set.of(
-        "wooden_pickaxe", "stone_pickaxe", "iron_pickaxe", "diamond", "diamond_pickaxe", "nether_portal"
-    );
-
     private static AgentClient active;
 
     private Path directory;
@@ -43,6 +39,7 @@ public final class AgentClient implements ClientModInitializer {
     private boolean allowRespawn;
 
     private LocalLanJoin lanJoin;
+    private WorldChat chat;
     private Motor motor;
     private Perception perception;
     private Pathfinder pathfinder;
@@ -92,6 +89,12 @@ public final class AgentClient implements ClientModInitializer {
         if (port != null) lanJoin = new LocalLanJoin(port);
         startWallMs = System.currentTimeMillis();
         active = this;
+
+        if (Boolean.getBoolean("gh.agent.playerChat")) {
+            chat = new WorldChat();
+            ClientReceiveMessageEvents.CHAT.register(chat::receive);
+            ClientPlayerBlockBreakEvents.AFTER.register((world, player, pos, state) -> chat.mined(state));
+        }
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> shutdown("actor_exit"));
@@ -188,8 +191,23 @@ public final class AgentClient implements ClientModInitializer {
             appendEvent("respawn", "Respawned into life " + life);
         }
 
-        // 2. Check goal victory!
-        if (hasAchievedGoal(player)) {
+        if (chat != null) {
+            int before = chat.revision();
+            chat.tick(player, goal, goalRevision, (int) tick, strategist, tasks.canReplaceTask());
+            if (chat.stopping()) {
+                publishProgress(client, "finished player request", false, "playing");
+                shutdown("player_task_completed");
+                return;
+            }
+            if (chat.revision() != before) {
+                String next = chat.active() == null ? goal : chat.active().request.job().id();
+                tasks.setGoal(next, (int) tick);
+                appendEvent("player_task_changed", next);
+            }
+        }
+
+        // A temporary assignment takes precedence even if the primary goal becomes achievable.
+        if ((chat == null || chat.active() == null) && hasAchievedGoal(player)) {
             motor.releaseKeys();
             publishProgress(client, "goal verified: " + goal, true, "playing");
             appendEvent("goal_won", "Achieved goal " + goal + " at tick " + tick);
@@ -214,10 +232,10 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 4. Poll any new macro plan from the async LLM strategist!
-        if (strategist != null) {
-            StrategistBridge.IncomingPlan plan = strategist.pollNewPlan(tick);
+        if (strategist != null && (chat == null || chat.active() == null)) {
+            StrategistBridge.IncomingPlan plan = strategist.pollNewPlan(tick, chat == null ? 0 : chat.revision());
             if (plan != null) {
-                if (plan.goalComplete() && !VERIFIED_BENCHMARK_GOALS.contains(goal)) {
+                if (plan.goalComplete() && !PlayerTasks.Job.sessionGoal(goal)) {
                     modelDeclaredGoalComplete = true;
                 }
                 if (plan.combatStance() != null && !plan.combatStance().isEmpty()) {
@@ -240,7 +258,7 @@ public final class AgentClient implements ClientModInitializer {
         motor.beginTick();
         boolean reflexActive = reflexes.tick((int) tick);
         if (!reflexActive) {
-            tasks.tick((int) tick);
+            tasks.tick((int) tick, chat == null ? null : chat.active());
         }
         motor.applyKeys();
 
@@ -253,7 +271,7 @@ public final class AgentClient implements ClientModInitializer {
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!
         if (strategist != null && (tick % 15 == 0 || tick <= 2)) {
             strategist.publishState(player, client.world, perception, tasks, reflexes, descent, caves, portal,
-                deathMemory, progressMonitor, life, tick);
+                deathMemory, progressMonitor, life, tick, chat);
         }
         long nowMs = System.currentTimeMillis();
         if (tick % 5 == 0 || nowMs - lastProgressWriteMs >= 250) {
@@ -264,15 +282,8 @@ public final class AgentClient implements ClientModInitializer {
     }
 
     private boolean hasAchievedGoal(ClientPlayerEntity player) {
-        return switch (goal) {
-            case "wooden_pickaxe" -> GuiHands.countItem(player, Items.WOODEN_PICKAXE) > 0;
-            case "stone_pickaxe" -> GuiHands.countItem(player, Items.STONE_PICKAXE) > 0;
-            case "iron_pickaxe" -> GuiHands.countItem(player, Items.IRON_PICKAXE) > 0;
-            case "diamond" -> GuiHands.countItem(player, Items.DIAMOND) > 0;
-            case "diamond_pickaxe" -> GuiHands.countItem(player, Items.DIAMOND_PICKAXE) > 0;
-            case "nether_portal" -> player.getWorld().getRegistryKey().getValue().toString().equals("minecraft:the_nether");
-            default -> modelDeclaredGoalComplete;
-        };
+        PlayerTasks.Job job = PlayerTasks.Job.named(goal);
+        return job != null && !job.counted() ? job.measure(player) > 0 : modelDeclaredGoalComplete;
     }
 
     private void samplePauseTimeline(ClientPlayerEntity player, boolean reflexActive) {
@@ -305,7 +316,8 @@ public final class AgentClient implements ClientModInitializer {
             if (!directory.getFileName().toString().equals(request.get("run").getAsString())
                     || !Integer.toString(goalRevision + 1).equals(request.get("revision").getAsString())) return;
             String next = request.get("goal").getAsString();
-            if (!VERIFIED_BENCHMARK_GOALS.contains(next) || next.equals(goal)) return;
+            if (!PlayerTasks.Job.sessionGoal(next) || next.equals(goal)) return;
+            if (chat != null) chat.baseChanged(MinecraftClient.getInstance().player);
             tasks.setGoal(next, (int) tick);
             goal = next;
             modelDeclaredGoalComplete = false;
@@ -324,6 +336,7 @@ public final class AgentClient implements ClientModInitializer {
         obj.addProperty("tick", Math.max(1L, tick));
         obj.addProperty("goal", goal);
         obj.addProperty("goalRevision", goalRevision);
+        if (chat != null && chat.stopping()) obj.addProperty("playerTaskStop", true);
         obj.addProperty("status", status);
         obj.addProperty("won", won && alive);
         obj.addProperty("alive", alive);

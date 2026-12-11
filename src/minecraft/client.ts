@@ -40,7 +40,7 @@ export const JAVA = process.env.JAVA_HOME
 export const LOADER = FABRIC_CLIENT_LOADER;
 export const FABRIC_API = "0.119.4+1.21.4";
 const CLIENT_OPTIONS =
-  "version:4189\npauseOnLostFocus:false\nmaxFps:60\nenableVsync:false\nfullscreen:false\nrenderDistance:6\nsimulationDistance:6\nautoJump:false\nshowSubtitles:true\nchatVisibility:2\nonboardAccessibility:false\nskipMultiplayerWarning:true\njoinedFirstServer:true\ntutorialStep:none\n";
+  "version:4189\npauseOnLostFocus:false\nmaxFps:60\nenableVsync:false\nfullscreen:false\nrenderDistance:6\nsimulationDistance:6\nautoJump:false\nshowSubtitles:true\nonboardAccessibility:false\nskipMultiplayerWarning:true\njoinedFirstServer:true\ntutorialStep:none\n";
 
 export interface ClientOptions {
   dataDir?: string;
@@ -437,9 +437,10 @@ export class MinecraftClient {
       this.source, this.dataDir, signal, path.join(config.runtimeCache, "native-libraries"),
     );
     const assetsDir = await prepareAgentAssets(this.source, this.directory, assetIndex);
+    const playerChat = config.joinLan && !config.revealOresDiagnostic;
     await writeFile(
       path.join(this.directory, "options.txt"),
-      CLIENT_OPTIONS,
+      CLIENT_OPTIONS + `chatVisibility:${playerChat ? 0 : 2}\n`,
       { mode: 0o600 },
     );
     config.onSetup?.("client_startup");
@@ -459,6 +460,7 @@ export class MinecraftClient {
       `-Djava.io.tmpdir=${tmp}`,
       `-Dgh.agent.dir=${config.evidenceDir}`,
       `-Dgh.agent.goal=${config.goal}`,
+      ...(playerChat ? ["-Dgh.agent.playerChat=true"] : []),
       ...(config.lanGuest ? [`-Dgh.agent.localLanPort=${config.port}`] : []),
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
       // Only GameHarness-owned servers reserve the entire world for one player.

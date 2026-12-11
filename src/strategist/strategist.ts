@@ -5,6 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Context, Tool } from "@oh-my-pi/pi-ai";
 import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
+import { privateJson } from "../minecraft/client.ts";
+import { CHAT_PROMPT, CHAT_TOOL, playerMessage, readChatAnswer, type PlayerMessage, type ChatAnswer } from "./player-chat.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
   createSystemOneDecider,
@@ -135,6 +137,9 @@ interface LiveState {
   tick: number;
   goal: string;
   goalRevision?: number;
+  workRevision?: number;
+  playerTask?: string;
+  playerChat?: unknown;
   health: number;
   food: number;
   x: number;
@@ -371,6 +376,9 @@ export function composeMacroStrategist(options: StrategistOptions) {
   let goal = options.goal;
   let goalRevision = 0;
   let pendingRequest: AbortController | undefined;
+  let lastChatId = 0;
+  let unsentReply: ChatAnswer | { action: "unavailable" } | undefined;
+  let lastWorkRevision = 0;
   const matchesGoal = (state: LiveState) => state.goal === goal && (state.goalRevision ?? 0) === goalRevision;
   const spans: ProviderPendingSpan[] = [];
 
@@ -423,19 +431,8 @@ export function composeMacroStrategist(options: StrategistOptions) {
     ]);
   }
 
-  async function callModel(st: LiveState): Promise<void> {
-    if (!authHandle || options.signal.aborted || stopped || !matchesGoal(st)) return;
-    const { session } = authHandle;
-    if (!session.streamFn) return;
-    options.assertDisplay();
-
-    const startedNs = osMonotonicNs();
-    const startedMs = performance.now();
-    const reqAbort = pendingRequest = new AbortController();
-    const timer = setTimeout(() => reqAbort.abort(), REQUEST_TIMEOUT_MS);
-    const reqSignal = AbortSignal.any([options.signal, session.signal, reqAbort.signal]);
-    requests++;
-
+  function macroPrompt(st: LiveState): string {
+    const { playerChat: _message, ...game } = st;
     const parts: string[] = [];
     if (goalRevision === 0 && options.objective) parts.push(`Objective: ${options.objective}`);
     if (st.macroLoopAlert?.active || (latestSystemOne?.progressVerdict?.choice === "stuck_pivot_now"
@@ -453,13 +450,33 @@ export function composeMacroStrategist(options: StrategistOptions) {
     if (recentDecisions.length > 0) {
       parts.push(`Recent decisions (oldest -> newest):\n${recentDecisions.join("\n")}`);
     }
-    parts.push(`Live state:\n${JSON.stringify(st)}`);
-    const userText = parts.join("\n\n");
+    parts.push(`Live state:\n${JSON.stringify(game)}`);
+    return parts.join("\n\n");
+  }
+
+  async function callModel(st: LiveState, chat?: PlayerMessage): Promise<ChatAnswer | undefined> {
+    if (!authHandle || options.signal.aborted || stopped || !matchesGoal(st)) return;
+    const { session } = authHandle;
+    if (!session.streamFn) return;
+    options.assertDisplay();
+
+    const startedNs = osMonotonicNs();
+    const startedMs = performance.now();
+    const reqAbort = pendingRequest = new AbortController();
+    const timer = setTimeout(() => reqAbort.abort(), REQUEST_TIMEOUT_MS);
+    const reqSignal = AbortSignal.any([options.signal, session.signal, reqAbort.signal]);
+    requests++;
+
+    const tool = chat ? CHAT_TOOL : PLAN_TOOL;
+    const userText = chat ? JSON.stringify({
+      message: chat.text, previousMessage: chat.previousMessage, previousReply: chat.previousReply,
+      goal, playerTask: st.playerTask, activity: st.status, inventory: st.inventory, health: st.health, food: st.food,
+    }) : macroPrompt(st);
 
     const context: Context = {
-      systemPrompt: [SYSTEM_PROMPT],
+      systemPrompt: [chat ? CHAT_PROMPT : SYSTEM_PROMPT],
       messages: [{ role: "user", content: userText, timestamp: Date.now() }],
-      tools: [PLAN_TOOL],
+      tools: [tool],
     };
 
     try {
@@ -482,11 +499,19 @@ export function composeMacroStrategist(options: StrategistOptions) {
 
       if (reqSignal.aborted || !matchesGoal(st) || stopped) return;
       const calls = msg.content.filter(b => b.type === "toolCall");
-      if (calls.length >= 1 && calls[0]?.name === PLAN_TOOL.name) {
+      if (calls.length >= 1 && calls[0]?.name === tool.name) {
         const rawArgs = typeof calls[0].arguments === "string"
           ? calls[0].arguments
           : JSON.stringify(calls[0].arguments ?? {});
         toolArgs = rawArgs;
+      }
+      if (chat) {
+        const answer = readChatAnswer(toolArgs);
+        if (!answer) {
+          providerErrors++;
+          await logEvent("chat_reply_invalid", { id: chat.id });
+        }
+        return answer;
       }
       const parsed = toolArgs ? parsePlanArgs(toolArgs) : null;
       if (!parsed) {
@@ -508,6 +533,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
         run: runId,
         goal: st.goal,
         goalRevision: st.goalRevision ?? 0,
+        workRevision: st.workRevision ?? 0,
         planId,
         basisTick: st.tick,
         rationale: parsed.rationale,
@@ -535,7 +561,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
       plansPublished++;
       await logEvent("plan_published", {
         planId,
-        goal: st.goal, goalRevision: st.goalRevision ?? 0,
+        goal: st.goal, goalRevision: st.goalRevision ?? 0, workRevision: st.workRevision ?? 0,
         basisTick: st.tick,
         latencyMs: Math.round(performance.now() - startedMs),
         rationale: parsed.rationale,
@@ -578,7 +604,6 @@ export function composeMacroStrategist(options: StrategistOptions) {
     } catch (err) {
       admission = "unavailable";
       await logEvent("strategist_unavailable", { reason: err instanceof Error ? err.message : "unknown" });
-      return;
     }
 
     while (!options.signal.aborted && !stopped) {
@@ -590,82 +615,111 @@ export function composeMacroStrategist(options: StrategistOptions) {
           await logEvent("plan_applied", { planId: seenApplied, tick: st.appliedPlan.tick });
         }
 
-        const key = computeTriggerKey(st);
-        const now = Date.now();
-        const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");
-        const queueLow = st.queuedTasks.length <= 1;
-        const onLocalIdle = !st.activeTask || st.activeTask.source === "local";
-        const lastReceipt = st.recentReceipts.at(-1);
-        const lastFailedKey = lastReceipt?.outcome === "failed" ? `${lastReceipt.id}:${lastReceipt.tick}` : "";
-        const freshFailure = Boolean(lastFailedKey && lastFailedKey !== lastHandledFailedReceiptKey);
-        const freshStall = Boolean(st.stallAlert?.active && st.stallAlert.seq > lastHandledStallSeq);
-        const freshMacroLoop = Boolean(st.macroLoopAlert?.active && st.macroLoopAlert.seq > lastHandledMacroLoopSeq);
-        const freshDeath = Boolean(st.lastDeath && !st.lastDeath.recovered && st.lastDeath.life > lastHandledDeathLife);
-        const visibleHostiles = st.combat?.visibleThreatCount ?? 0;
-        const freshHostileOnset = visibleHostiles > 0 && prevVisibleHostiles === 0
-          && now - lastHostileRequestAt >= 25_000;
-        const criticalCombat = visibleHostiles > 0 && !st.combat?.shelterSealed && (
-          st.health < 12
-          || Boolean(st.combat?.trapped)
-          || (visibleHostiles >= 2 && !st.combat?.armed)
-        );
-        const firstCriticalCombat = criticalCombat && now - lastHostileRequestAt >= 18_000;
-
-        // Fast System 1 (Jev) tactical check on salient events (~100-500ms, non-blocking fallback if unconfigured)
-        const sys1Salient = visibleHostiles > 0 || freshFailure || freshStall || freshMacroLoop || freshDeath
-          || Boolean(st.descent?.nearbyDrop) || st.health < 14;
-        if (systemOne.enabled && sys1Salient && now - lastSystemOneAt >= 3_000 && key !== lastSystemOneKey) {
-          lastSystemOneAt = now;
-          lastSystemOneKey = key;
-          const decision = await systemOne.decide(st as SystemOneInputState, options.signal);
-          if (!matchesGoal(st)) continue;
-          if (decision) {
-            latestSystemOne = decision;
-            await logEvent("system1_decision", {
-              tick: st.tick,
-              latencyMs: decision.latencyMs,
-              combatStance: decision.combatStance?.choice,
-              combatConf: decision.combatStance?.confidence,
-              corpseRun: decision.corpseRun?.choice,
-              corpseConf: decision.corpseRun?.confidence,
-              progressVerdict: decision.progressVerdict?.choice,
-              progressConf: decision.progressVerdict?.confidence,
-              descentChoice: decision.descentChoice?.choice,
-              shouldInterruptProb: decision.shouldInterruptProb,
-            });
-          }
-        }
-
-        const sys1Interrupt = Boolean(
-          latestSystemOne && st.tick - latestSystemOne.atTick <= 100 && (
-            (latestSystemOne.shouldInterruptProb ?? 0) >= 0.72
-            || (latestSystemOne.progressVerdict?.choice === "stuck_pivot_now"
-                && (latestSystemOne.progressVerdict.confidence ?? 0) >= 0.65)
-          ),
-        );
-
-        const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || sys1Interrupt;
-        const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || onLocalIdle)
-          ? MIN_COOLDOWN_MS
-          : (criticalCombat ? 16_000 : (freshFailure || sys1Interrupt ? 8_000 : 18_000));
-        const shouldCall = (!midDescent || urgent)
-          && now - lastRequestAt >= cooldownMs
-          && (lastRequestAt === 0 || onLocalIdle || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
-              || (st.queuedTasks.length === 0 && now - lastRequestAt >= 20_000));
-
-        prevVisibleHostiles = visibleHostiles;
-        if (shouldCall) {
-          lastTriggerKey = key;
-          lastRequestAt = now;
-          if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
-          if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
-          if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;
-          if (freshDeath && st.lastDeath) lastHandledDeathLife = st.lastDeath.life;
-          if (visibleHostiles > 0) lastHostileRequestAt = now;
-          await callModel(st);
+        const message = playerMessage.safeParse(st.playerChat).data;
+        if (message) {
+          await answerPlayer(st, message);
+        } else if (authHandle && !st.playerTask) {
+          await considerPlan(st);
         }
       }
       await delay(POLL_MS, undefined, { signal: options.signal }).catch(() => {});
+    }
+  }
+
+  async function answerPlayer(st: LiveState, message: PlayerMessage) {
+    if (message.id < lastChatId) return;
+    if (message.id > lastChatId) {
+      lastChatId = message.id;
+      unsentReply = undefined;
+      const answer = authHandle ? await callModel(st, message) : undefined;
+      if (options.signal.aborted || stopped || !matchesGoal(st)) return;
+      unsentReply = answer ?? { action: "unavailable" };
+    }
+    if (!unsentReply) return;
+    try {
+      await privateJson(join(stratDir, "chat-reply.json"), { run: runId, goalRevision, id: message.id, ...unsentReply });
+      unsentReply = undefined;
+    } catch {
+      // Retry the same answer while the native player still has this message pending.
+    }
+  }
+
+  async function considerPlan(st: LiveState) {
+    const workChanged = (st.workRevision ?? 0) !== lastWorkRevision;
+    const key = computeTriggerKey(st);
+    const now = Date.now();
+    const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");
+    const queueLow = st.queuedTasks.length <= 1;
+    const onLocalIdle = !st.activeTask || st.activeTask.source === "local";
+    const lastReceipt = st.recentReceipts.at(-1);
+    const lastFailedKey = lastReceipt?.outcome === "failed" ? `${lastReceipt.id}:${lastReceipt.tick}` : "";
+    const freshFailure = Boolean(lastFailedKey && lastFailedKey !== lastHandledFailedReceiptKey);
+    const freshStall = Boolean(st.stallAlert?.active && st.stallAlert.seq > lastHandledStallSeq);
+    const freshMacroLoop = Boolean(st.macroLoopAlert?.active && st.macroLoopAlert.seq > lastHandledMacroLoopSeq);
+    const freshDeath = Boolean(st.lastDeath && !st.lastDeath.recovered && st.lastDeath.life > lastHandledDeathLife);
+    const visibleHostiles = st.combat?.visibleThreatCount ?? 0;
+    const freshHostileOnset = visibleHostiles > 0 && prevVisibleHostiles === 0
+      && now - lastHostileRequestAt >= 25_000;
+    const criticalCombat = visibleHostiles > 0 && !st.combat?.shelterSealed && (
+      st.health < 12
+      || Boolean(st.combat?.trapped)
+      || (visibleHostiles >= 2 && !st.combat?.armed)
+    );
+    const firstCriticalCombat = criticalCombat && now - lastHostileRequestAt >= 18_000;
+
+    // Fast System 1 (Jev) tactical check on salient events (~100-500ms, non-blocking fallback if unconfigured)
+    const sys1Salient = visibleHostiles > 0 || freshFailure || freshStall || freshMacroLoop || freshDeath
+      || Boolean(st.descent?.nearbyDrop) || st.health < 14;
+    if (systemOne.enabled && sys1Salient && now - lastSystemOneAt >= 3_000 && key !== lastSystemOneKey) {
+      lastSystemOneAt = now;
+      lastSystemOneKey = key;
+      const decision = await systemOne.decide(st as SystemOneInputState, options.signal);
+      if (!matchesGoal(st)) return;
+      if (decision) {
+        latestSystemOne = decision;
+        await logEvent("system1_decision", {
+          tick: st.tick,
+          latencyMs: decision.latencyMs,
+          combatStance: decision.combatStance?.choice,
+          combatConf: decision.combatStance?.confidence,
+          corpseRun: decision.corpseRun?.choice,
+          corpseConf: decision.corpseRun?.confidence,
+          progressVerdict: decision.progressVerdict?.choice,
+          progressConf: decision.progressVerdict?.confidence,
+          descentChoice: decision.descentChoice?.choice,
+          shouldInterruptProb: decision.shouldInterruptProb,
+        });
+      }
+    }
+
+    const sys1Interrupt = Boolean(
+      latestSystemOne && st.tick - latestSystemOne.atTick <= 100 && (
+        (latestSystemOne.shouldInterruptProb ?? 0) >= 0.72
+        || (latestSystemOne.progressVerdict?.choice === "stuck_pivot_now"
+            && (latestSystemOne.progressVerdict.confidence ?? 0) >= 0.65)
+      ),
+    );
+
+    const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || sys1Interrupt;
+    const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || onLocalIdle)
+      ? MIN_COOLDOWN_MS
+      : (criticalCombat ? 16_000 : (freshFailure || sys1Interrupt ? 8_000 : 18_000));
+    const shouldCall = (!midDescent || urgent)
+      && (workChanged || now - lastRequestAt >= cooldownMs)
+      && (workChanged || lastRequestAt === 0 || onLocalIdle || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
+          || (st.queuedTasks.length === 0 && now - lastRequestAt >= 20_000));
+
+    prevVisibleHostiles = visibleHostiles;
+    if (shouldCall) {
+      lastWorkRevision = st.workRevision ?? 0;
+      lastTriggerKey = key;
+      lastRequestAt = now;
+      if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
+      if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
+      if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;
+      if (freshDeath && st.lastDeath) lastHandledDeathLife = st.lastDeath.life;
+      if (visibleHostiles > 0) lastHostileRequestAt = now;
+      await callModel(st);
     }
   }
 
@@ -679,6 +733,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
       latestSystemOne = null;
       lastSystemOneAt = 0;
       lastSystemOneKey = "";
+      unsentReply = undefined;
       pendingRequest?.abort();
     },
     async start() {

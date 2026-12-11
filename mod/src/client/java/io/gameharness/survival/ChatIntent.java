@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 
 /** The local vocabulary also works when a model is unavailable. */
 record ChatIntent(Action action, PlayerTasks.Job job, int count, boolean stopAfter) {
-    enum Action { HELLO, STATUS, HELP, CANCEL, ASSIGN }
+    enum Action { HELLO, THANKS, STATUS, HELP, CANCEL, ASSIGN }
     private static final Pattern COURTESY = Pattern.compile(
         "^(?:(?:привет|пожалуйста|помоги мне|помоги|можешь|сейчас|hi|hello|please|can you|could you|help me) +)+");
     private static final Pattern VERB = Pattern.compile(
@@ -19,6 +19,7 @@ record ChatIntent(Action action, PlayerTasks.Job job, int count, boolean stopAft
         String n = text.toLowerCase(Locale.ROOT).replace('ё','е').replace('_',' ')
             .replaceAll("[,.;:!?]+", " ").strip().replaceAll("\\s+", " ");
         if (n.matches("привет(?:ик)?|здравствуй|hello|hi|hey")) return simple(Action.HELLO);
+        if (n.matches("спасибо(?: большое)?|thanks|thank you")) return simple(Action.THANKS);
         if (n.matches("помощь|что ты умеешь|команды|help|what can you do")) return simple(Action.HELP);
         if (n.matches("статус|что (?:ты )?делаешь|какая (?:у тебя )?цель|status|what are you doing|what is your goal"))
             return simple(Action.STATUS);
@@ -42,7 +43,7 @@ record ChatIntent(Action action, PlayerTasks.Job job, int count, boolean stopAft
         }
         subject = subject.replaceFirst("^(?:a |an |some |the |мне |немного )","").strip();
         PlayerTasks.Job job;
-        if (subject.matches("дерев(?:о|а)|древесин[уаы]|бревн(?:а|о)?|trees?|wood|logs?")) job = PlayerTasks.Job.LOGS;
+        if (subject.matches("дерев(?:о|а|ья|ьев)|древесин[уаы]|бревн(?:а|о)?|бревен|trees?|wood|logs?")) job = PlayerTasks.Job.LOGS;
         else if (subject.matches("кам(?:ень|ня|ни)|булыжник(?:а|ов|и)?|cobblestone|stone")) job = PlayerTasks.Job.STONE;
         else if (subject.matches("алмаз(?:ы|ов)?|diamonds?")) job = PlayerTasks.Job.DIAMOND;
         else if (subject.matches("(?:a )?(?:nether )?portal|the nether|nether|портал(?: в (?:незер|ад))?")) job = PlayerTasks.Job.NETHER_PORTAL;

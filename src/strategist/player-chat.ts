@@ -13,7 +13,7 @@ export type PlayerMessage = z.infer<typeof playerMessage>;
 
 const answer = z.object({
   action: z.enum(["say", "assign", "cancel", "status"]),
-  reply: z.string().trim().max(240),
+  reply: z.string().max(240).transform(text => text.replace(/[\p{Cc}\p{Cf}§]/gu, " ").replace(/\s+/g, " ").trim()),
   job: z.enum(["none", ...jobs]),
   count: z.int().min(1).max(64),
   after: z.enum(["resume", "stop"]),

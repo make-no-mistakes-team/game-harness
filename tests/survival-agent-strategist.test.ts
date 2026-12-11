@@ -12,4 +12,5 @@ for (const mode of ["cli", "desktop"]) test(`${mode}: summary policy and applied
   expect(stdout).toContain("counted once");
   expect(stdout).toContain("summary, rationale and failed-call cleanup verified");
   expect(stdout).toContain("superseded reply discarded, request accounting preserved");
-});
+  expect(stdout).toContain("chat answered once, request accounting preserved");
+}, 15_000);

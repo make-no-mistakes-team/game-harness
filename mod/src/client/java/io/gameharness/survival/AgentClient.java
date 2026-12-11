@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -36,9 +37,12 @@ public final class AgentClient implements ClientModInitializer {
     private Path directory;
     private Path runnerStopMarker;
     private String goal;
+    private int goalRevision;
+    private Path goalRequest;
     private boolean diagnosticRevealOres;
     private boolean allowRespawn;
 
+    private LocalLanJoin lanJoin;
     private Motor motor;
     private Perception perception;
     private Pathfinder pathfinder;
@@ -80,9 +84,12 @@ public final class AgentClient implements ClientModInitializer {
         if (!Files.isDirectory(directory)) {
             throw new IllegalStateException("Missing private agent directory: " + directory);
         }
+        goalRequest = directory.resolve("goal-request.json");
         runnerStopMarker = directory.resolve("runner-stop-" + directory.getFileName());
         diagnosticRevealOres = Boolean.parseBoolean(System.getProperty("gh.agent.reveal_ores", "false"));
         allowRespawn = Files.isRegularFile(directory.resolve("allow-vanilla-respawn"), LinkOption.NOFOLLOW_LINKS);
+        Integer port = Integer.getInteger("gh.agent.localLanPort");
+        if (port != null) lanJoin = new LocalLanJoin(port);
         startWallMs = System.currentTimeMillis();
         active = this;
 
@@ -137,12 +144,14 @@ public final class AgentClient implements ClientModInitializer {
             return;
         }
 
+        if (lanJoin != null && client.world == null) lanJoin.tick(client);
         if (client.world == null || client.player == null) return;
         if (client.interactionManager == null || client.interactionManager.getCurrentGameMode() != GameMode.SURVIVAL) return;
 
         initSubsystems(client);
         tick++;
         ClientPlayerEntity player = client.player;
+        if (tick % 5 == 0) acceptGoalRequest();
 
         // 1. Handle death & vanilla respawn cleanly!
         if (!player.isAlive() || player.getHealth() <= 0f || client.currentScreen instanceof DeathScreen) {
@@ -287,12 +296,34 @@ public final class AgentClient implements ClientModInitializer {
         lastPitch = player.getPitch();
     }
 
+    private void acceptGoalRequest() {
+        if (!Files.isRegularFile(goalRequest, LinkOption.NOFOLLOW_LINKS)) return;
+        try (var input = Files.newInputStream(goalRequest, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] bytes = input.readNBytes(1025);
+            if (bytes.length > 1024) return;
+            var request = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
+            if (!directory.getFileName().toString().equals(request.get("run").getAsString())
+                    || !Integer.toString(goalRevision + 1).equals(request.get("revision").getAsString())) return;
+            String next = request.get("goal").getAsString();
+            if (!VERIFIED_BENCHMARK_GOALS.contains(next) || next.equals(goal)) return;
+            tasks.setGoal(next, (int) tick);
+            goal = next;
+            modelDeclaredGoalComplete = false;
+            goalRevision++;
+            if (strategist != null) strategist.setGoal(next, goalRevision);
+            lastProgressWriteMs = 0;
+        } catch (IOException | RuntimeException ignored) {
+            // An absent or incomplete request leaves the current objective active.
+        }
+    }
+
     private void publishProgress(MinecraftClient client, String status, boolean won, String lifePhase) {
         ClientPlayerEntity player = client.player;
         boolean alive = "playing".equals(lifePhase) && player != null && player.isAlive() && player.getHealth() > 0f;
         JsonObject obj = new JsonObject();
         obj.addProperty("tick", Math.max(1L, tick));
         obj.addProperty("goal", goal);
+        obj.addProperty("goalRevision", goalRevision);
         obj.addProperty("status", status);
         obj.addProperty("won", won && alive);
         obj.addProperty("alive", alive);
@@ -432,6 +463,7 @@ public final class AgentClient implements ClientModInitializer {
         ended = true;
         if (motor != null) motor.releaseKeys();
         if (perception != null) perception.close();
+        if (lanJoin != null) lanJoin.close();
         if (strategist != null) strategist.close();
         if (tracer != null) tracer.close();
         if (pauses != null) pauses.close(reason);

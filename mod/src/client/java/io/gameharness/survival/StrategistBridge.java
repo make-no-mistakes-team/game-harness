@@ -30,6 +30,8 @@ import net.minecraft.util.math.BlockPos;
 final class StrategistBridge {
     record IncomingPlan(
         String planId,
+        String goal,
+        int goalRevision,
         String rationale,
         boolean replaceQueue,
         Boolean safeExcavation,
@@ -43,12 +45,13 @@ final class StrategistBridge {
     private final Path stateFile;
     private final Path planFile;
     private final String runId;
-    private final String goal;
+    private String goal;
+    private int goalRevision;
     private final ScheduledExecutorService io;
     private final AtomicReference<String> pendingStateJson = new AtomicReference<>();
     private final AtomicReference<IncomingPlan> incomingPlan = new AtomicReference<>();
 
-    private String lastAppliedPlanId = "";
+    private volatile String lastAppliedPlanId = "";
     private String lastAppliedRationale = "";
     private long lastAppliedTick = -1;
     private volatile boolean closed;
@@ -86,6 +89,7 @@ final class StrategistBridge {
         root.addProperty("life", life);
         root.addProperty("tick", tick);
         root.addProperty("goal", goal);
+        root.addProperty("goalRevision", goalRevision);
         root.addProperty("health", Math.round(player.getHealth() * 10.0) / 10.0);
         root.addProperty("maxHealth", player.getMaxHealth());
         root.addProperty("food", player.getHungerManager().getFoodLevel());
@@ -446,9 +450,19 @@ final class StrategistBridge {
         pendingStateJson.set(root.toString());
     }
 
+    void setGoal(String next, int revision) {
+        goal = next;
+        goalRevision = revision;
+        incomingPlan.set(null);
+        lastAppliedPlanId = "";
+        lastAppliedRationale = "";
+        lastAppliedTick = -1;
+    }
+
     IncomingPlan pollNewPlan(long currentTick) {
         IncomingPlan p = incomingPlan.getAndSet(null);
-        if (p == null || p.planId().equals(lastAppliedPlanId)) return null;
+        if (p == null || p.goalRevision() != goalRevision || p.planId().equals(lastAppliedPlanId)
+                || !(goal.equals(p.goal()) || goalRevision == 0 && p.goal().isEmpty())) return null;
         lastAppliedPlanId = p.planId();
         lastAppliedRationale = p.rationale();
         lastAppliedTick = currentTick;
@@ -529,7 +543,8 @@ final class StrategistBridge {
         }
         boolean goalComplete = obj.has("goalComplete") && obj.get("goalComplete").isJsonPrimitive()
             && obj.get("goalComplete").getAsBoolean();
-        return new IncomingPlan(planId, rationale, replace, safeMode, combatStance, descentMethod, goalComplete, tasks);
+        return new IncomingPlan(planId, str(obj, "goal"), obj.has("goalRevision") ? obj.get("goalRevision").getAsInt() : 0,
+            rationale, replace, safeMode, combatStance, descentMethod, goalComplete, tasks);
     }
 
     private static TaskRunner.TaskKind parseKind(String raw) {

@@ -1,23 +1,26 @@
-import { Database } from "bun:sqlite";
 import { execFile, spawn } from "node:child_process";
-import { constants, existsSync, readFileSync, readlinkSync } from "node:fs";
-import { access, mkdtemp, open, realpath, rm, stat } from "node:fs/promises";
+import { constants, readFileSync, readlinkSync } from "node:fs";
+import { access, mkdtemp, open, realpath, rm, stat, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { requestOperatorStop } from "../agent/operator-stop.ts";
 import { survivalModelIdentity, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
-  type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart } from "../shared/goals.ts";
+  type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalThoughts, type SurvivalAgentStart } from "../shared/goals.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
 import { MODEL_ACTOR_REBUILD } from "../minecraft/mod-artifact.ts";
 import { AgentVideo, type AgentDisplay } from "./video.ts";
+import { ThoughtLog } from "./thoughts.ts";
+import { inventory, machineResult, replayPoint, RunHistory, slots } from "./history.ts";
+import { laneBusy } from "./readiness.ts";
 
 const SYSTEM_PATH = "/usr/bin:/bin";
 const IDLE: SurvivalAgentSnapshot = {
   phase: "idle", goal: null, strategy: null, model: null, strategyOutcome: null,
   status: "Ready to start a new Survival world.",
   won: null, run: null, elapsedMs: 0, health: null, food: null, deaths: null,
+  slots: null, craftingSlots: null, thoughtCount: 0, inventory: null, result: null, continuedFrom: null, canContinue: false,
 };
 const LAUNCHER_REQUIRED = "Sign in and launch Minecraft 1.21.4 in the official Launcher, then try again.";
 const EULA_REQUIRED = "Accept the Minecraft EULA in GameHarness settings, then try again.";
@@ -38,14 +41,19 @@ type Attempt = SurvivalAgentStart & {
   view: SurvivalAgentSnapshot;
   display: AgentDisplay | null;
   video: AgentVideo;
+  thoughts: ThoughtLog | null;
+  timeline: FileHandle | null;
+  timelineStart: number | null;
+  timelineLast: string | null;
+  timelineFailed: boolean;
 };
 
-async function readJson(file: string): Promise<Record<string, unknown> | null> {
+async function readJson(file: string, maxBytes = 64 * 1024): Promise<Record<string, unknown> | null> {
   try {
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = await handle.stat();
-      if (!info.isFile() || info.size > 64 * 1024 || info.uid !== process.getuid?.()) return null;
+      if (!info.isFile() || info.size > maxBytes || info.uid !== process.getuid?.()) return null;
       const result = JSON.parse(await handle.readFile("utf8"));
       return result && typeof result === "object" && !Array.isArray(result) ? result : null;
     } finally { await handle.close(); }
@@ -87,8 +95,16 @@ function agentVitals(view: SurvivalAgentSnapshot, progress: Record<string, unkno
   if (typeof deaths === "number" && Number.isSafeInteger(deaths) && deaths >= 0)
     view.deaths = deaths;
   view.health = typeof health === "number" && Number.isFinite(health) && health >= 0 && health <= 20 ? health : null;
+  view.slots = slots(progress.slots);
+  view.craftingSlots = slots(progress.craftingSlots, 5);
+  view.inventory = inventory(progress.inventory);
   view.food = typeof food === "number" && Number.isInteger(food) && food >= 0 && food <= 20 ? food : null;
   if (view.phase === "stopping") return;
+  if (progress.won === true) {
+    view.phase = "stopping";
+    view.status = "Saving the world and verifying the goal.";
+    return;
+  }
   view.phase = "playing";
   const activity = typeof status === "string" ? status.replace(/\b(\d+)\/(\d+)\b/g, "$1 of $2") : "";
   // The native mod supplies its own activity label, not logs or arbitrary file/connection details.
@@ -170,6 +186,7 @@ function startupFailure(line: string) {
 export class SurvivalAgent {
   private active: Attempt | null = null;
   private last = IDLE;
+  private lastThoughts: ThoughtLog | null = null;
   private closed = false;
   private readonly runs: string;
 
@@ -179,13 +196,33 @@ export class SurvivalAgent {
 
   busy(): boolean { return this.active !== null; }
 
+  private async pollThoughts(attempt: Attempt) {
+    const run = attempt.view.run;
+    if (!run || attempt.strategy !== "model") return;
+    if (!attempt.thoughts) {
+      const declaration = await readJson(path.join(this.runs, run, "declaration.json"));
+      const start = typeof declaration?.startedAt === "string" ? Date.parse(declaration.startedAt) : NaN;
+      if (!Number.isFinite(start)) return;
+      attempt.thoughts = new ThoughtLog(path.join(this.runs, run), start);
+    }
+    await attempt.thoughts.poll();
+    attempt.view.thoughtCount = attempt.thoughts.items.length;
+  }
+
+  /** Model thoughts after the given index, plus the summary currently being written, if any. */
+  thoughts(after: number): SurvivalThoughts {
+    const log = this.active?.thoughts ?? this.lastThoughts;
+    if (!log) return { items: [], live: null };
+    return { items: log.items.slice(Math.max(0, after)), live: this.active ? log.live : null };
+  }
+
   snapshot(): SurvivalAgentSnapshot {
     const attempt = this.active;
     if (!attempt) return { ...this.last };
     return { ...attempt.view, elapsedMs: Math.round(performance.now() - attempt.began) };
   }
 
-  start({ goal, strategy, model }: SurvivalAgentStart): SurvivalAgentSnapshot {
+  start({ goal, strategy, model, continueFrom }: SurvivalAgentStart): SurvivalAgentSnapshot {
     if (this.closed) throw new AgentRequestFault(503, "unavailable", "Minecraft Survival Agent is shutting down.");
     if (this.active) throw new AgentRequestFault(409, "busy", "Stop the current agent run first.");
     let identity: string | null = null;
@@ -197,10 +234,11 @@ export class SurvivalAgent {
     }
     this.assertOrdinaryLaneAvailable();
     const attempt: Attempt = {
-      goal, strategy, ...(model ? { model: { ...model } } : {}), began: performance.now(), stop: new AbortController(), done: Promise.resolve(),
+      goal, strategy, ...(model ? { model: { ...model } } : {}), ...(continueFrom ? { continueFrom } : {}),
+      began: performance.now(), stop: new AbortController(), done: Promise.resolve(),
       view: { ...IDLE, goal, strategy, model: identity,
-        phase: "starting", status: "Checking Minecraft prerequisites." },
-      display: null, video: new AgentVideo(),
+        continuedFrom: continueFrom ?? null, phase: "starting", status: "Checking Minecraft prerequisites." },
+      display: null, video: new AgentVideo(), thoughts: null, timeline: null, timelineStart: null, timelineLast: null, timelineFailed: false,
     };
     this.active = attempt;
     attempt.done = this.execute(attempt);
@@ -235,23 +273,13 @@ export class SurvivalAgent {
   }
 
   private assertOrdinaryLaneAvailable() {
-    // Probe the same SQLite write lock the CLI holds. The child still owns the
-    // authoritative atomic admission, including races after this early check.
-    const lock = path.join(this.root, "local/survival-pilot/owner.sqlite");
-    if (!existsSync(lock)) return;
-    let owner: Database | undefined;
-    try {
-      owner = new Database(lock, { readwrite: true });
-      owner.run("PRAGMA busy_timeout = 0");
-      owner.run("BEGIN IMMEDIATE");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "SQLITE_BUSY")
-        throw new AgentRequestFault(409, "busy", LANE_BUSY);
-      throw new AgentRequestFault(409, "unavailable", "Minecraft Survival Agent could not inspect the ordinary lane lock.");
-    } finally { owner?.close(); }
+    // The runner still owns atomic admission, including races after this probe.
+    if (laneBusy(this.root)) throw new AgentRequestFault(409, "busy", LANE_BUSY);
   }
 
   private async prerequisites(attempt: Attempt) {
+    if (attempt.continueFrom && !await new RunHistory(this.root).canContinue(attempt.continueFrom, attempt.goal))
+      throw new AgentLaunchFault("This world is not eligible for clean continuation with the selected goal.");
     const tools = Object.fromEntries(["xvfb-run", "Xvfb", "xauth", "ffmpeg"].map((name) =>
       [name, Bun.which(name, { PATH: SYSTEM_PATH })]));
     if (!tools["xvfb-run"] || !tools.Xvfb || !tools.xauth || !tools.ffmpeg)
@@ -293,14 +321,19 @@ export class SurvivalAgent {
       attempt.view.status = "Starting Minecraft in a fresh Normal Survival world.";
       status = await this.run(attempt, tools, authority);
     } catch (error) {
+      attempt.view.result = attempt.stop.signal.aborted ? "interrupted" : "failed";
       status = attempt.stop.signal.aborted ? "Agent stopped before Minecraft started." :
         error instanceof AgentLaunchFault ? error.message : "Minecraft Survival Agent could not start. Check the local setup and try again.";
     } finally {
       attempt.display = null;
       await attempt.video.close();
+      await attempt.timeline?.close();
       if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => {});
     }
-    this.last = { ...this.snapshot(), phase: "ended", status };
+    const canContinue = attempt.view.run ? await new RunHistory(this.root).canContinue(attempt.view.run) : false;
+    this.last = { ...this.snapshot(), ...(attempt.view.elapsedMs > 0 ? { elapsedMs: attempt.view.elapsedMs } : {}),
+      phase: "ended", status, canContinue, result: attempt.view.result ?? "unknown" };
+    this.lastThoughts = attempt.thoughts;
     this.active = null;
   }
 
@@ -308,9 +341,10 @@ export class SurvivalAgent {
     const command = [process.execPath, path.join(this.root, "src/agent/run.ts")];
     if (attempt.strategy === "model") command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
     command.push(attempt.goal);
+    if (attempt.continueFrom) command.push("--continue-from", attempt.continueFrom);
     const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir };
     for (const key of ["HOME", "LANG", "JAVA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-      "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy"])
+      "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy", "SURVIVAL_AGENT_ARTIFACT_CAMPAIGN"])
       if (process.env[key] !== undefined) env[key] = process.env[key];
     if (attempt.strategy === "model") {
       for (const key of ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
@@ -370,7 +404,12 @@ export class SurvivalAgent {
           stopPublished = true;
         }
       }
-      if (attempt.view.run) agentVitals(attempt.view, await readJson(path.join(this.runs, attempt.view.run, "progress.json")));
+      if (attempt.view.run) {
+        agentVitals(attempt.view, await readJson(path.join(this.runs, attempt.view.run, "progress.json")));
+        if (attempt.view.phase === "stopping") await attempt.video.close();
+        await this.recordTimeline(attempt);
+        await this.pollThoughts(attempt);
+      }
       await delay(200);
     }
     attempt.display = null;
@@ -387,18 +426,53 @@ export class SurvivalAgent {
     }
     if (attempt.view.run) {
       const run = path.join(this.runs, attempt.view.run);
+      await this.pollThoughts(attempt);
       agentVitals(attempt.view, await readJson(path.join(run, "progress.json")));
-      const outcome = await readJson(path.join(run, "outcome.json"));
+      await this.recordTimeline(attempt);
+      const outcome = await readJson(path.join(run, "outcome.json"), 16 * 1024 * 1024);
       if (outcome?.schemaVersion === 1 && outcome.goal === attempt.goal && typeof outcome.status === "string") {
-        const { strategyOutcome, won, local } = projectSurvivalResult(outcome, attempt.strategy, exit.code, attempt.view.model);
+        const { strategyOutcome, won } = projectSurvivalResult(outcome, attempt.strategy, exit.code, attempt.view.model);
         attempt.view.strategyOutcome = strategyOutcome;
-        attempt.view.won = won;
+        attempt.view.result = machineResult(outcome);
+        attempt.view.won = attempt.view.result === "unknown" ? null : won;
+        if (attempt.view.result === "won" && !won) attempt.view.result = "unverified";
+        const duration = outcome.durationMs;
+        if (typeof duration === "number" && Number.isFinite(duration) && duration >= 0)
+          attempt.view.elapsedMs = duration;
         if (outcome.finalStage === "macro_startup" && strategyOutcome === "provider_unavailable")
           return `Could not start model strategy. Check the connected account and selected model ${attempt.view.model}.`;
         return outcome.status === "won" && !attempt.view.won ? "The agent’s goal could not be verified." : outcomeStatus(outcome);
       }
     }
     return startupStatus ?? "Minecraft did not report a closed agent outcome. Check Xvfb and the local Minecraft installation.";
+  }
+
+  private async recordTimeline(attempt: Attempt) {
+    if (!attempt.view.run || attempt.view.health === null || attempt.timelineFailed) return;
+    try {
+      const run = path.join(this.runs, attempt.view.run);
+      if (attempt.timelineStart === null) {
+        const declaration = await readJson(path.join(run, "declaration.json"));
+        const start = typeof declaration?.startedAt === "string" ? Date.parse(declaration.startedAt) : NaN;
+        if (!Number.isFinite(start)) return;
+        attempt.timelineStart = start;
+        attempt.timeline = await open(path.join(run, "gui-timeline.jsonl"),
+          constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      }
+      const point = replayPoint(attempt.view, 0);
+      const key = JSON.stringify(point);
+      if (key === attempt.timelineLast) return;
+      attempt.timelineLast = key;
+      point.atMs = Math.max(0, Date.now() - attempt.timelineStart);
+      await attempt.timeline!.write(`${JSON.stringify(point)}\n`);
+    } catch {
+      // Keep supervising owned children; an observer write failure must never
+      // unwind the monitor and strand Minecraft or its recording process.
+      attempt.timelineFailed = true;
+      attempt.view.phase = "stopping";
+      attempt.view.status = "Replay recording failed. Stopping the run and saving the world.";
+      attempt.stop.abort();
+    }
   }
 
   private async verifyDisplay(proc: NonNullable<ReturnType<typeof readProcess>>, args: string[],

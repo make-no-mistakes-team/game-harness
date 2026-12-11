@@ -27,6 +27,7 @@ export interface SurvivalAgentStart {
   goal: SurvivalAgentGoal;
   strategy: SurvivalAgentStrategy;
   model?: SurvivalModelSelection;
+  continueFrom?: string;
 }
 
 export interface SurvivalAgentSnapshot {
@@ -46,4 +47,26 @@ export interface SurvivalAgentSnapshot {
   food: number | null;
   /** Deaths observed in this attempt, not the starting world's lifetime count. */
   deaths: number | null;
+  /** Player inventory by slot: 0-8 hotbar, 9-35 main, 36-39 armor (feet to head), 40 offhand. */
+  slots: (SurvivalSlot | null)[] | null;
+  /** Number of finished model thoughts available from the thoughts endpoint. */
+  thoughtCount: number;
+  result?: string | null;
+  continuedFrom?: string | null;
+  canContinue?: boolean;
+  inventory?: Record<string, number> | null;
+  /** Native personal crafting slots: result at 0, then the 2x2 inputs at 1-4. */
+  craftingSlots?: (SurvivalSlot | null)[] | null;
 }
+
+export interface SurvivalSlot { id: string; count: number }
+
+/** One line of the model's own reasoning, in run time. Never a plan, counter or failure. */
+export interface SurvivalThought {
+  n: number;
+  atMs: number;
+  text: string;
+  source: "summary" | "rationale";
+}
+
+export interface SurvivalThoughts { items: SurvivalThought[]; live: string | null }

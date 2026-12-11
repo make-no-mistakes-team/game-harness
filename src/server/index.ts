@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { AuthManager } from "../auth/manager.ts";
@@ -7,15 +8,20 @@ import { APP_PORT, DATA_DIR, PROJECT_ROOT } from "../agent/paths.ts";
 import { privateJson } from "../minecraft/client.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
 import { SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES } from "../shared/goals.ts";
+import { parseApiKeyText } from "../strategist/system-one.ts";
+import { GameArt } from "./game-art.ts";
 import { AgentRequestFault, SurvivalAgent } from "./survival-agent.ts";
+import { HistoryFault, RunHistory, runNameValid } from "./history.ts";
+import { eulaAccepted, Readiness } from "./readiness.ts";
 
 const headers = {
   "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
-  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
 };
 const empty = z.strictObject({});
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
+  continueFrom: z.string().refine(runNameValid).optional(),
   model: z.strictObject({ provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
     modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/) }).optional() });
 class HttpError extends Error {
@@ -37,6 +43,9 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const auth = await AuthManager.create(directory, () => {});
   const agent = new SurvivalAgent(projectRoot, directory);
+  const history = new RunHistory(projectRoot);
+  const readiness = new Readiness(projectRoot, directory);
+  const art = new GameArt();
   const sessions = new Map<string, { csrf: string; expires: number }>();
   const controller = new AbortController();
   let closing = false, preparing: Promise<void> | undefined, preparationError: string | null = null;
@@ -46,10 +55,20 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
     throw new Error("The desktop backend requires its launcher instance nonce.");
   }
   async function consent() {
-    const value = await readFile(path.join(directory, "provisioning-consent.json"), "utf8")
-      .then(text => JSON.parse(text)).catch(() => null);
-    return value?.eulaAccepted === true && value.minecraftVersion === "1.21.4" &&
-      value.eulaUrl === "https://www.minecraft.net/en-us/eula";
+    return eulaAccepted(projectRoot, directory);
+  }
+  const jevFile = path.join(directory, "typesafe-api-key.txt");
+  async function jevStatus() {
+    if (process.env.TYPESAFE_API_KEY?.trim()) return { connected: true, source: "environment" as const };
+    let file, key: string | null = null;
+    try {
+      file = await open(jevFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const info = await file.stat();
+      if (info.isFile() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0 && info.size <= 4096)
+        key = parseApiKeyText(await file.readFile("utf8"));
+    } catch { /* Missing or unsuitable credentials are not connected. */ }
+    finally { await file?.close(); }
+    return key ? { connected: true, source: "file" as const } : { connected: false, source: null };
   }
   function session(request: Request) {
     const key = /(?:^|;\s*)gh_session=([a-f0-9]{64})(?:;|$)/.exec(request.headers.get("cookie") ?? "")?.[1];
@@ -94,15 +113,51 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
               case "GET /v1/state": return json({ auth: auth.snapshot(), eulaAccepted: await consent(),
                 preparing: !!preparing, preparationError });
               case "GET /v1/survival-agent": return json(agent.snapshot());
+              case "GET /v1/readiness": return json(await readiness.snapshot(agent.busy()));
+              case "GET /v1/history": return json(await history.list(url.searchParams.get("goal"), url.searchParams.get("before")));
+              case "GET /v1/survival-agent/thoughts": {
+                const after = Number(url.searchParams.get("after") ?? 0);
+                return json(agent.thoughts(Number.isSafeInteger(after) && after >= 0 ? after : 0));
+              }
+              case "GET /v1/jev": return json(await jevStatus());
+              case "POST /v1/jev": {
+                requireIdle();
+                if (process.env.TYPESAFE_API_KEY?.trim()) throw new HttpError(409, "environment_key", "Jev is configured by the environment.");
+                const input = await body(request, z.strictObject({ key: z.string().trim().regex(/^[\x21-\x7e]{8,512}$/) }));
+                const tmp = `${jevFile}.${randomBytes(12).toString("hex")}.tmp`;
+                try {
+                  const file = await open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+                  try { await file.writeFile(`TYPESAFE_API_KEY=${input.key}\n`); }
+                  finally { await file.close(); }
+                  await rename(tmp, jevFile);
+                } finally { await rm(tmp, { force: true }); }
+                return json(await jevStatus());
+              }
+              case "POST /v1/jev/remove": {
+                requireIdle(); await body(request, empty);
+                if (process.env.TYPESAFE_API_KEY?.trim()) throw new HttpError(409, "environment_key", "Jev is configured by the environment.");
+                await rm(jevFile, { force: true });
+                return json(await jevStatus());
+              }
+              case "GET /v1/art": {
+                const png = art.png(url.searchParams.get("k") ?? "");
+                if (!png) throw new HttpError(404, "not_found", "Game art is unavailable.");
+                return new Response(new Uint8Array(png), { headers: { ...headers, "Content-Type": "image/png", "Cache-Control": "private, max-age=86400" } });
+              }
               case "POST /v1/survival-agent/start": {
                 if (preparing) throw new HttpError(409, "busy", "Wait for Minecraft server preparation to finish.");
                 const input = await body(request, startBody);
+                if (input.continueFrom && !await history.canContinue(input.continueFrom, input.goal))
+                  throw new HttpError(400, "ineligible_continuation", "This world cannot continue with the selected goal.");
                 if (input.model) {
                   const catalog = auth.snapshot();
                   if (catalog.status !== "ready" || !catalog.authenticated ||
                       !catalog.models.some(model => model.provider === input.model!.provider && model.id === input.model!.modelId))
                     throw new HttpError(400, "model_unavailable", "Choose a model from the connected account's catalog.");
                 }
+                const ready = await readiness.snapshot(agent.busy());
+                if (ready.laneBusy) throw new HttpError(409, "busy", "A command-line run is using Minecraft.");
+                if (ready.checks.some(check => !check.ready)) throw new HttpError(409, "not_ready", "Complete Minecraft setup before starting a run.");
                 return json(agent.start(input), 202);
               }
               case "POST /v1/survival-agent/stop": await body(request, empty); return json(agent.stop(), 202);
@@ -142,6 +197,13 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
               case "POST /v1/auth/logout": requireIdle(); await body(request, empty); await auth.logout(); return json(auth.snapshot());
               case "POST /v1/auth/refresh": requireIdle(); await body(request, empty); await auth.refreshModels(); return json(auth.snapshot());
             }
+            const replay = /^\/v1\/history\/([^/]+)(\/video)?$/.exec(url.pathname);
+            if (replay && (request.method === "GET" || request.method === "HEAD" && replay[2])) {
+              let run: string;
+              try { run = decodeURIComponent(replay[1]!); }
+              catch { throw new HttpError(400, "invalid_run", "The run identifier is invalid."); }
+              return replay[2] ? await history.video(run, request, headers) : json(await history.replay(run));
+            }
             throw new HttpError(404, "not_found", "API route not found.");
           }
           // Never serve arbitrary checkout paths, source, credentials or evidence.
@@ -152,7 +214,7 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
           if (!await file.exists()) throw new HttpError(404, "not_found", "Build the GameHarness UI first.");
           return new Response(file, { headers });
         } catch (error) {
-          if (error instanceof HttpError || error instanceof AgentRequestFault)
+          if (error instanceof HttpError || error instanceof AgentRequestFault || error instanceof HistoryFault)
             return json({ error: { code: error.code, message: error.message } }, error.status);
           return json({ error: { code: "service_failure", message: "The local operation failed. Check setup and try again." } }, 500);
         }

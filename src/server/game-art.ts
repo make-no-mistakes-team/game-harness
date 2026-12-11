@@ -12,7 +12,6 @@ const MAX_ENTRY = 2 * 1024 * 1024;
 
 export function artEntry(key: string): string | null {
   if (!KEY.test(key) || key.includes("//") || key.includes("..")) return null;
-  if (key.startsWith("gui/sprites/")) return `assets/minecraft/textures/${key}.png`;
   return `assets/minecraft/textures/${key}.png`;
 }
 
@@ -47,6 +46,7 @@ export class GameArt {
       for (let i = tail.length - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
       if (eocd < 0) throw new Error("not a zip");
       const count = tail.readUInt16LE(eocd + 10), cdSize = tail.readUInt32LE(eocd + 12), cdOffset = tail.readUInt32LE(eocd + 16);
+      if (cdSize > 32 * 1024 * 1024 || cdOffset + cdSize > size) throw new Error("invalid central directory");
       const cd = this.read(fd, cdOffset, cdSize);
       let p = 0;
       for (let n = 0; n < count && p + 46 <= cd.length && cd.readUInt32LE(p) === 0x02014b50; n++) {
@@ -77,7 +77,8 @@ export class GameArt {
         if (header.readUInt32LE(0) === 0x04034b50) {
           const start = entry.offset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
           const data = this.read(fd, start, entry.compressed);
-          result = entry.method === 0 ? data : entry.method === 8 ? inflateRawSync(data) : null;
+          result = entry.method === 0 ? data : entry.method === 8 ? inflateRawSync(data, { maxOutputLength: MAX_ENTRY }) : null;
+          if (result?.length !== entry.size) result = null;
         }
       } catch { result = null; }
       finally { if (fd !== undefined) closeSync(fd); }

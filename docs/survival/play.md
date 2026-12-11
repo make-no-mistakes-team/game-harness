@@ -73,7 +73,8 @@ after a local host leaves. The guest only needs the port.
 
 Under **Current goal**, choose **Change goal**, select the new objective and
 press **Set goal**. The heading updates when the running player accepts it.
-Inventory, elapsed time and the model request budget carry over.
+The agent keeps its inventory. Elapsed time and model requests are counted
+from the start of the session.
 
 ## Watch and inspect runs
 

@@ -424,7 +424,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
   }
 
   async function callModel(st: LiveState): Promise<void> {
-    if (!authHandle || options.signal.aborted || stopped) return;
+    if (!authHandle || options.signal.aborted || stopped || !matchesGoal(st)) return;
     const { session } = authHandle;
     if (!session.streamFn) return;
     options.assertDisplay();
@@ -618,6 +618,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
           lastSystemOneAt = now;
           lastSystemOneKey = key;
           const decision = await systemOne.decide(st as SystemOneInputState, options.signal);
+          if (!matchesGoal(st)) continue;
           if (decision) {
             latestSystemOne = decision;
             await logEvent("system1_decision", {
@@ -675,6 +676,9 @@ export function composeMacroStrategist(options: StrategistOptions) {
       goalRevision = revision;
       lastRequestAt = lastHostileRequestAt = prevVisibleHostiles = 0;
       lastTriggerKey = "";
+      latestSystemOne = null;
+      lastSystemOneAt = 0;
+      lastSystemOneKey = "";
       pendingRequest?.abort();
     },
     async start() {

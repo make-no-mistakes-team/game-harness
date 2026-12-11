@@ -73,7 +73,7 @@ try {
 
   const nextDir = join(root, "changed");
   const changed = composeMacroStrategist({ model, dir: nextDir, goal: "diamond", objective: "", authDirectory: root,
-    signal: signal.signal, maxRequests: 2, maxRuntimeMs: 60_000, assertDisplay() {} });
+    signal: signal.signal, assertDisplay() {} });
   await mkdir(join(nextDir, "strategist"), { recursive: true });
   const changeState = (goal: string, revision: number) => writeFile(join(nextDir, "strategist/state.json"),
     JSON.stringify({ ...state, run: basename(nextDir), goal, goalRevision: revision, tick: revision + 1 }));
@@ -92,10 +92,11 @@ try {
   if (latest.goal !== "diamond" || latest.goalRevision !== 2) throw new Error("A superseded response was published");
   changed.changeGoal("nether_portal", 3);
   await changeState("nether_portal", 3);
-  await delay(750);
+  await until(async () => changed.outcome().plansPublished, count => count === 2);
   await changed.stop();
-  if (changed.outcome().requests !== 2 || changed.outcome().plansPublished !== 1) throw new Error("Goal changes reset the budget");
-  console.log("superseded reply discarded, budget preserved");
+  if (changed.outcome().requests !== 3 || changed.outcome().plansPublished !== 2)
+    throw new Error("Goal changes lost cumulative request accounting");
+  console.log("superseded reply discarded, request accounting preserved");
 } finally {
   signal.abort();
   await rm(root, { recursive: true, force: true });

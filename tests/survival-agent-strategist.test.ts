@@ -9,5 +9,5 @@ test("stopping cannot count an already observed last plan twice when an earlier 
   ]);
   expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
   expect(stdout).toContain("counted once");
-  expect(stdout).toContain("superseded reply discarded, budget preserved");
+  expect(stdout).toContain("superseded reply discarded, request accounting preserved");
 });

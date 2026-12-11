@@ -16,8 +16,8 @@ See [playing Survival](../survival/play.md) and
 | `src/minecraft/` | Managed Fabric client/server launch and artifact handling (`client.ts`, `fabric-profile.ts`, `server-artifact.ts`, `mod-artifact.ts`, `java-network.ts`, `launch-fault.ts`). |
 | `src/auth/` | Provider authentication, credential store, session drain, and inference transport (`manager.ts`, `worker.ts`, `protocol.ts`, `network.ts`, `session.ts`, `inference.ts`). |
 | `src/diagnostics/` | Prepared single-mechanism and parallel test runners (`pool.ts`, `combat.ts`, `descent.ts`). |
-| `src/shared/` | Shared goal and auth contracts (`goals.ts`, `auth-types.ts`). |
-| `src/server/`, `web/`, `desktop/` | Minimal local HTTP/video server (`index.ts`, `survival-agent.ts`, `video.ts`), browser UI, and Electron shell for auth, EULA consent, launch, and live viewing. |
+| `src/shared/` | Goal, auth, inventory, thoughts, and GUI history/readiness contracts. |
+| `src/server/`, `web/`, `desktop/` | Authenticated local HTTP/video server, operator and Presentation views, inventory, history/replay, and Electron process ownership. |
 | `scripts/`, `tests/` | Check and desktop launch scripts (`check.ts`, `dev.ts`, `start.ts`, `desktop.ts`) and Bun test suites. |
 
 Private runtime state, credentials, worlds, and recordings stay gitignored
@@ -54,8 +54,13 @@ optionally runs `src/strategist/strategist.ts` alongside play. Clean shutdown
 drains the server and writes `outcome.json` before `src/agent/verify.ts` reads
 saved vanilla statistics.
 
-The minimal desktop app (`desktop/` + `web/` + `src/server/`) is a launcher
-and read-only viewer for the same v2 agent, plus account login and EULA setup.
-It never injects raw gameplay input or hijacks a terminal-owned run.
+The desktop app (`desktop/` + `web/` + `src/server/`) starts one owned run and
+provides read-only live viewing, inventory slots, model summaries, replay, and
+clean continuation. It never injects raw gameplay input or hijacks a
+terminal-owned run. The server reads game artwork from the user's installed
+Minecraft jar; the application does not redistribute those textures.
+Provider summaries are captured separately from the player's activity and
+verified result. Replay exposes recorded operator data without expanding the
+model's observation rights.
 See [providers](providers.md) and [security](security.md) for auth and
 isolation boundaries.

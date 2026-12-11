@@ -118,4 +118,12 @@ final class MiningFaceTest {
         assertNull(face.target());
         assertNull(face.vein());
     }
+
+    @Test
+    void diagonalCutUsesTheOpenApproachRatherThanReachingAsideToDigAnotherWall() {
+        var feet = BlockPos.ORIGIN;
+        assertEquals(feet.south(), TaskRunner.passageStep(feet, 1, 1, feet.south()::equals));
+        assertEquals(feet.west(), TaskRunner.passageStep(feet, -1, 1, feet.west()::equals));
+        assertEquals(feet.north(), TaskRunner.passageStep(feet, 0, -2, feet.east()::equals));
+    }
 }

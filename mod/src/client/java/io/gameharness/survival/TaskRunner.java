@@ -1535,6 +1535,26 @@ final class TaskRunner {
         return false;
     }
 
+    static BlockPos passageStep(BlockPos feet, int dx, int dz, java.util.function.Predicate<BlockPos> clear) {
+        BlockPos x = feet.add(Integer.signum(dx), 0, 0);
+        BlockPos z = feet.add(0, 0, Integer.signum(dz));
+        if (dx == 0) return z;
+        if (dz == 0) return x;
+        // A diagonal target can already have an open approach on one side of the corner.
+        // Don't cut an unrelated wall on the other side just because X won a tie.
+        BlockPos primary = Math.abs(dx) >= Math.abs(dz) ? x : z;
+        BlockPos other = primary == x ? z : x;
+        return !clear.test(primary) && clear.test(other) ? other : primary;
+    }
+
+    private boolean dryPassage(BlockPos foot) {
+        BlockState body = perception.getObserved(foot);
+        BlockState head = perception.getObserved(foot.up());
+        return Perception.isPassable(body) && body.getFluidState().isEmpty()
+            && Perception.isPassable(head) && head.getFluidState().isEmpty()
+            && Perception.isSolidSupport(perception.getObserved(foot.down()));
+    }
+
     /**
      * Ensures front-to-back mining into a walkable 2-high opening:
      * 1) When mining at or below feet level ahead, clears blocking headroom first so we never dig a 1-high mousehole.
@@ -1548,28 +1568,14 @@ final class TaskRunner {
         int dy = target.getY() - feet.getY();
         if (dx == 0 && dz == 0) return null;
 
-        int stepX = feet.getX() + (Math.abs(dx) >= Math.abs(dz) ? Integer.signum(dx) : 0);
-        int stepZ = feet.getZ() + (Math.abs(dz) > Math.abs(dx) ? Integer.signum(dz) : 0);
-        BlockPos frontHead = new BlockPos(stepX, feet.getY() + 1, stepZ);
-        BlockPos frontFoot = new BlockPos(stepX, feet.getY(), stepZ);
-
-        // 1. Always clear blocking headroom directly ahead (or above low targets) first
-        if (dy <= 0) {
-            if (!frontHead.equals(target) && isSafePassageBlocker(player, world, frontHead)) {
-                return frontHead;
-            }
-            BlockPos targetHead = new BlockPos(target.getX(), feet.getY() + 1, target.getZ());
-            if (!targetHead.equals(target) && isSafePassageBlocker(player, world, targetHead)) {
-                return targetHead;
-            }
-        }
-
-        // 2. Never reach >= 2 blocks horizontally over a solid front foot-level block directly in front of our shins!
+        BlockPos frontFoot = passageStep(feet, dx, dz, this::dryPassage);
+        BlockPos frontHead = frontFoot.up();
+        // Finish the near column before aiming at the far column's head.
         int horizManhattan = Math.abs(dx) + Math.abs(dz);
+        if (dy <= 0 || dy == 1 && horizManhattan >= 2) {
+            if (!frontHead.equals(target) && isSafePassageBlocker(player, world, frontHead)) return frontHead;
+        }
         if (horizManhattan >= 2 && dy >= -1 && dy <= 1) {
-            if (!frontHead.equals(target) && isSafePassageBlocker(player, world, frontHead)) {
-                return frontHead;
-            }
             boolean frontFootSafe = !frontFoot.equals(target) && isSafePassageBlocker(player, world, frontFoot);
             boolean frontFloorSolid = Perception.isSolidSupport(perception.getObserved(frontFoot.down()));
             boolean canStepOver = Perception.isPassable(perception.getObserved(feet.up(2)))
@@ -1578,6 +1584,10 @@ final class TaskRunner {
             if (shouldClearFrontFootBlocker(horizManhattan, dy, frontFootSafe, frontFloorSolid, canStepOver)) {
                 return frontFoot;
             }
+        }
+        if (dy <= 0) {
+            BlockPos targetHead = new BlockPos(target.getX(), feet.getY() + 1, target.getZ());
+            if (!targetHead.equals(frontHead) && isSafePassageBlocker(player, world, targetHead)) return targetHead;
         }
         return null;
     }

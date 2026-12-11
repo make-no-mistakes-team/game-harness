@@ -48,13 +48,35 @@ vitals, inventory, merged `environment`, `nearbyFluids`, `portal.lastScan`,
 receipts, and optional System 1 tactical advice). Requests count toward account
 usage; see [providers](../reference/providers.md) for System 1 configuration.
 
-## Minimal desktop launcher and viewer
+## Desktop workspace
 
-Run `bun run start` (or `bun run dev` / `bun run desktop`) to open the minimal
-desktop launcher. It handles provider login, Minecraft EULA consent, server
-preparation, goal/strategy selection, start/stop controls, and a read-only live
-view of the active client. It will not take over an already running CLI
-attempt.
+Run `bun run start` (or `bun run dev` / `bun run desktop`). In **New run**,
+choose a goal and **Player only** or **With model**, select a connected model
+when needed, then **Start run**. Settings holds OpenAI authentication, the
+optional Jev key, Minecraft readiness, EULA consent, and licenses.
+The GUI starts one run and cannot attach to a terminal-owned attempt.
+
+The operator view shows real gameplay, progress, health, food, and deaths.
+**Inventory** (or **E**) shows reported slot contents in Minecraft's inventory
+layout, including armor, offhand, and the 2×2 crafting slots. The character
+preview is omitted. Artwork comes from your installed client, not bundled game
+assets. The inventory view is read-only and sends no gameplay input.
+
+**Model thoughts** shows the provider's reasoning summary, or the model's
+rationale if no summary was supplied. These are the model's statements, not
+verified game facts. Scroll up to read older thoughts; **Latest** returns to
+the newest entry. Player-only runs have no thoughts feed. **Present** switches
+to the larger viewing layout; **Esc** returns to the operator view.
+
+**Stop run** asks for confirmation before saving and closing the owned world.
+Wait for the final outcome. **Goal verified** requires the runner's completed
+vanilla verification; an inventory item alone is not a verified result.
+**Continue this world** is available only for eligible cleanly closed runs.
+
+**History** lists ordinary attempts, including terminal runs, with a goal
+filter. Open **Watch replay** for the recording and recorded thoughts; selecting
+a thought seeks to its time. Older runs without slot or thought recordings
+cannot reconstruct that missing data.
 
 ## Watch and inspect runs
 

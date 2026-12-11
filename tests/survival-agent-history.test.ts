@@ -1,0 +1,210 @@
+import { expect, test } from "bun:test";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createApplication } from "../src/server/index.ts";
+import { RunHistory, slots, videoRange } from "../src/server/history.ts";
+
+const run = "2026-12-01T10-00-00.000Z-wooden_pickaxe-Ab1Cd2";
+const startedAt = "2026-12-01T10:00:00.000Z";
+const declaration = { schemaVersion: 1, goal: "wooden_pickaxe", startedAt, minecraftVersion: "1.21.4", agentJarSha256: "a".repeat(64),
+  connection: { host: "127.0.0.1", auth: "host-verified-official-launcher" }, recording: { file: "screen.mp4" },
+  world: { type: "vanilla", mode: "survival", difficulty: "normal", fresh: true, seed: "random" },
+  strategy: { strategy: "deterministic", model: null } };
+async function fixture(root: string, name = run) {
+  const dir = join(root, "local/survival-agent/runs", name);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await writeFile(join(dir, "declaration.json"), JSON.stringify(declaration));
+  return dir;
+}
+
+test("native crafting telemetry preserves five real slots and rejects invalid layouts or stacks", () => {
+  const crafting = [
+    { id: "minecraft:crafting_table", count: 1 },
+    { id: "minecraft:oak_planks", count: 2 },
+    { id: "minecraft:oak_planks", count: 2 },
+    null,
+    null,
+  ];
+  expect(slots(crafting, 5)).toEqual(crafting);
+  expect(slots([null, null, null, null, null], 5)).toEqual([null, null, null, null, null]);
+  expect(slots(undefined, 5)).toBeNull();
+  expect(slots(crafting)).toBeNull();
+  expect(slots(crafting.slice(0, 4), 5)).toBeNull();
+  expect(slots([...crafting, null], 5)).toBeNull();
+  for (const count of [0, -1, 1.5, 100, "2", Number.NaN]) {
+    expect(slots([{ id: "minecraft:oak_planks", count }, null, null, null, null], 5)).toBeNull();
+  }
+  expect(slots([{ id: "not-an-item", count: 1 }, null, null, null, null], 5)).toBeNull();
+  const player = Array.from({ length: 41 }, () => null);
+  expect(slots(player)).toEqual(player);
+  expect(slots(player, 5)).toBeNull();
+});
+
+test("single byte ranges cover open ends, suffixes, clamping and rejection", () => {
+  expect(videoRange(null, 10)).toBeNull();
+  expect(videoRange("bytes=2-5", 10)).toEqual({ start: 2, end: 5 });
+  expect(videoRange("bytes=6-", 10)).toEqual({ start: 6, end: 9 });
+  expect(videoRange("bytes=-3", 10)).toEqual({ start: 7, end: 9 });
+  expect(videoRange("bytes=-30", 10)).toEqual({ start: 0, end: 9 });
+  expect(videoRange("bytes=2-50", 10)).toEqual({ start: 2, end: 9 });
+  for (const range of ["bytes=10-", "bytes=4-2", "bytes=-0", "bytes=0-1,4-5", "bytes=-", "bytes=9007199254740992-"])
+    expect(videoRange(range, 10)).toBe(false);
+  expect(videoRange("bytes=0-", 0)).toBe(false);
+});
+
+test("history keeps missing evidence unknown and does not invent an inventory timeline", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-history-"));
+  try {
+    const dir = await fixture(root), history = new RunHistory(root);
+    expect((await history.list(null, null)).items[0]).toMatchObject({ result: "unknown", won: null, durationMs: null, deaths: null, canContinue: false });
+    const replay = await history.replay(run);
+    expect(replay.timeline).toEqual([]);
+    expect(replay.thoughts).toEqual([]);
+    expect(replay.videoOffsetMs).toBeNull();
+    await writeFile(join(dir, "history.jsonl"), `${JSON.stringify({ event: "recorder_started", elapsedMs: 3700 })}\n`);
+    await writeFile(join(dir, "outcome.json"), JSON.stringify({ schemaVersion: 1, goal: declaration.goal, startedAt,
+      status: "interrupted", durationMs: 9000, progress: { tick: 40, health: 16, food: 12, deaths: 1, won: false } }));
+    const final = await history.replay(run);
+    expect(final.videoOffsetMs).toBe(3700);
+    expect(final.timeline).toEqual([{ atMs: 9000, inventory: null, slots: null, health: 16, food: 12, deaths: 1, won: false }]);
+    await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, strategy: undefined }));
+    expect((await history.replay(run)).run.strategy).toBe("deterministic");
+    await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, strategy: { strategy: "terra", model: "historical-model" } }));
+    expect((await history.replay(run)).run).toMatchObject({ strategy: "model", model: "historical-model" });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("ordinary history pages all short attempts and excludes diagnostic declarations", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-pages-"));
+  try {
+    for (let n = 0; n < 52; n++) await fixture(root, `2026-12-01T10-00-${String(n).padStart(2, "0")}.000Z-wooden_pickaxe-Ab1Cd2`);
+    const diagnostic = await fixture(root, "2026-12-01T11-00-00.000Z-wooden_pickaxe-Ab1Cd2");
+    await writeFile(join(diagnostic, "declaration.json"), JSON.stringify({ ...declaration, campaignProof: false }));
+    const history = new RunHistory(root), first = await history.list("wooden_pickaxe", null);
+    expect(first.items).toHaveLength(50);
+    expect(first.next).toBe(first.items[49]!.run);
+    const second = await history.list("wooden_pickaxe", first.next);
+    expect(second.items).toHaveLength(2);
+    expect(second.next).toBeNull();
+    expect(first.items.some(item => item.run === second.items[0]!.run)).toBe(false);
+    expect((await history.list("diamond", null)).items).toEqual([]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("continuation uses the runner's clean-save and selected-goal authority", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-clean-world-"));
+  try {
+    const dir = await fixture(root), history = new RunHistory(root);
+    await chmod(dir, 0o700);
+    await mkdir(join(dir, "server/world/region"), { recursive: true, mode: 0o700 });
+    for (const name of ["level.dat", "session.lock"]) await writeFile(join(dir, "server/world", name), "save");
+    await writeFile(join(dir, "screen.mp4"), "recording");
+    const outcome = { schemaVersion: 1, goal: declaration.goal, startedAt, finishedAt: "2026-12-01T10:01:00.000Z", status: "won",
+      progress: null, verification: { verified: true }, exits: { server: { code: 0, signal: null } } };
+    await writeFile(join(dir, "outcome.json"), JSON.stringify(outcome));
+    await writeFile(join(dir, "history.jsonl"), JSON.stringify({ event: "closed", status: "won", at: outcome.finishedAt }) + "\n");
+    expect(await history.canContinue(run, "stone_pickaxe")).toBe(true);
+    expect(await history.canContinue(run, "wooden_pickaxe")).toBe(false);
+    await writeFile(join(dir, "outcome.json"), JSON.stringify({ ...outcome, operatorStop: { serverSaved: false } }));
+    expect(await history.canContinue(run, "stone_pickaxe")).toBe(false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("authenticated replay serves exact ranges and rejects run/file symlinks", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-media-"));
+  const app = await createApplication({ directory: join(root, "data"), projectRoot: root, port: 0, nonce: null });
+  const origin = `http://127.0.0.1:${app.server.port}`;
+  try {
+    const dir = await fixture(root);
+    await writeFile(join(dir, "screen.mp4"), "0123456789");
+    const endpoint = `${origin}/v1/history/${run}/video`;
+    expect((await fetch(endpoint)).status).toBe(401);
+    const session = await fetch(`${origin}/v1/session`), cookie = session.headers.get("set-cookie")!.split(";")[0]!;
+    const partial = await fetch(endpoint, { headers: { cookie, range: "bytes=3-5" } });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get("content-range")).toBe("bytes 3-5/10");
+    expect(partial.headers.get("content-type")).toBe("video/mp4");
+    expect(partial.headers.get("content-security-policy")).toContain("media-src 'self'");
+    expect(await partial.text()).toBe("345");
+    const invalid = await fetch(endpoint, { headers: { cookie, range: "bytes=20-" } });
+    expect(invalid.status).toBe(416);
+    expect(invalid.headers.get("content-range")).toBe("bytes */10");
+    expect((await fetch(`${origin}/v1/history/not-a-run`, { headers: { cookie } })).status).toBe(400);
+    await rm(join(dir, "screen.mp4"));
+    await writeFile(join(root, "private.txt"), "private credential");
+    await symlink(join(root, "private.txt"), join(dir, "screen.mp4"));
+    expect((await fetch(endpoint, { headers: { cookie } })).status).toBe(404);
+    const linked = "2026-12-01T10-00-01.000Z-wooden_pickaxe-Ab1Cd2";
+    await symlink(dir, join(root, "local/survival-agent/runs", linked));
+    expect((await fetch(`${origin}/v1/history/${linked}`, { headers: { cookie } })).status).toBe(404);
+    expect((await fetch(`${origin}/v1/history`, { headers: { cookie } })).status).toBe(200);
+  } finally { await app.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+for (const environment of [false, true]) {
+  test(`Jev ${environment ? "environment precedence refuses mutation" : "private Save/GET/Remove lifecycle"}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "gameharness-jev-"));
+    // Both branches run in isolated processes: no test mutates the suite's
+    // environment, reads real credentials or contacts an existing backend.
+    const source = `
+      import assert from "node:assert/strict";
+      import { readFile, stat, writeFile } from "node:fs/promises";
+      import { join } from "node:path";
+      import { createApplication } from ${JSON.stringify(new URL("../src/server/index.ts", import.meta.url).href)};
+      const root = process.env.GUI_JEV_FIXTURE_ROOT;
+      const app = await createApplication({ directory: root, projectRoot: root, port: 0, nonce: null });
+      const origin = "http://127.0.0.1:" + app.server.port;
+      const file = join(root, "typesafe-api-key.txt");
+      try {
+        const session = await fetch(origin + "/v1/session");
+        const cookie = session.headers.get("set-cookie").split(";")[0];
+        const { csrf_token } = await session.json();
+        const headers = { cookie, "x-csrf-token": csrf_token, "content-type": "application/json" };
+        const status = async () => {
+          const response = await fetch(origin + "/v1/jev", { headers });
+          assert.equal(response.status, 200);
+          const text = await response.text();
+          assert.equal(text.includes("fixture-private-key"), false);
+          assert.equal(text.includes("fixture-environment-key"), false);
+          return JSON.parse(text);
+        };
+        if (${environment}) {
+          await writeFile(file, "TYPESAFE_API_KEY=fixture-private-key\\n", { mode: 0o600 });
+          assert.deepEqual(await status(), { connected: true, source: "environment" });
+        } else {
+          assert.deepEqual(await status(), { connected: false, source: null });
+        }
+        const save = await fetch(origin + "/v1/jev", { method: "POST", headers,
+          body: JSON.stringify({ key: "fixture-private-key" }) });
+        assert.equal(save.status, ${environment ? 409 : 200});
+        if (!${environment}) {
+          assert.deepEqual(await save.json(), { connected: true, source: "file" });
+          assert.equal((await stat(file)).mode & 0o777, 0o600);
+          assert.equal(await readFile(file, "utf8"), "TYPESAFE_API_KEY=fixture-private-key\\n");
+          assert.deepEqual(await status(), { connected: true, source: "file" });
+        }
+        const remove = await fetch(origin + "/v1/jev/remove", { method: "POST", headers, body: "{}" });
+        assert.equal(remove.status, ${environment ? 409 : 200});
+        assert.deepEqual(await status(), ${environment ? '{ connected: true, source: "environment" }' : '{ connected: false, source: null }'});
+        if (${environment}) {
+          assert.equal(await readFile(file, "utf8"), "TYPESAFE_API_KEY=fixture-private-key\\n");
+        } else {
+          assert.deepEqual(await remove.json(), { connected: false, source: null });
+          await assert.rejects(stat(file), { code: "ENOENT" });
+        }
+      } finally { await app.close(); }
+    `;
+    try {
+      const child = Bun.spawn([process.execPath, "--eval", source], {
+        env: { ...process.env, TYPESAFE_API_KEY: environment ? "fixture-environment-key" : "",
+          GAMEHARNESS_DESKTOP: "0", GUI_JEV_FIXTURE_ROOT: root },
+        stdout: "pipe", stderr: "pipe",
+      });
+      const [exit, stdout, stderr] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ]);
+      expect({ exit, stdout, stderr }).toEqual({ exit: 0, stdout: "", stderr: "" });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+}

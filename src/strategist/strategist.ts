@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { appendFile, lstat, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Context, Tool } from "@oh-my-pi/pi-ai";
@@ -322,6 +322,15 @@ async function openAuthSession(options: StrategistOptions) {
   }
 }
 
+/** Atomic, size-bounded live reasoning summary for the desktop thoughts feed. */
+async function writeLiveThought(dir: string, value: { at: string; text: string; done: boolean }) {
+  const tmp = join(dir, ".thinking.tmp");
+  try {
+    await writeFile(tmp, JSON.stringify(value) + "\n", { mode: 0o600 });
+    await rename(tmp, join(dir, "thinking.json"));
+  } catch { /* Live display only; never affects play. */ }
+}
+
 export function composeMacroStrategist(options: StrategistOptions) {
   const runId = basename(options.dir);
   const stratDir = join(options.dir, "strategist");
@@ -457,19 +466,31 @@ export function composeMacroStrategist(options: StrategistOptions) {
       tools: [PLAN_TOOL],
     };
 
+    let thinking = "";
     try {
+      await writeLiveThought(stratDir, { at: new Date().toISOString(), text: "", done: false });
       let toolArgs = "";
       const stream = await authHandle.track(Promise.resolve(session.streamFn(session.model, context, {
         apiKey: session.getApiKey(session.model),
         sessionId: session.sessionId,
         signal: reqSignal,
         reasoning: session.thinkingLevel,
-        hideThinkingSummary: true,
+        hideThinkingSummary: false,
         toolChoice: "required",
         cacheRetention: "none",
       })));
-      for await (const _ev of stream) {
-        // drain streaming events
+      // The model's own reasoning summary is shown to the operator as its "thoughts".
+      let lastLive = 0;
+      const publishLive = async (done: boolean) => {
+        lastLive = performance.now();
+        await writeLiveThought(stratDir, { at: new Date().toISOString(), text: thinking, done });
+      };
+      for await (const ev of stream) {
+        if (ev.type === "thinking_start" && thinking) thinking = `${thinking}\n\n`.slice(0, 1200);
+        if (ev.type === "thinking_delta") {
+          thinking = (thinking + ev.delta).slice(0, 1200);
+          if (performance.now() - lastLive > 250) await publishLive(false);
+        }
       }
       const msg = await stream.result();
       const finishedNs = osMonotonicNs();
@@ -530,6 +551,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
         basisTick: st.tick,
         latencyMs: Math.round(performance.now() - startedMs),
         rationale: parsed.rationale,
+        ...(thinking.trim() ? { summary: thinking.trim().slice(0, 1200) } : {}),
         excavationMode: parsed.excavationMode,
         combatStance: parsed.combatStance,
         descentMethod: parsed.descentMethod,
@@ -547,6 +569,7 @@ export function composeMacroStrategist(options: StrategistOptions) {
       }
     } finally {
       clearTimeout(timer);
+      await writeLiveThought(stratDir, { at: new Date().toISOString(), text: "", done: true });
     }
   }
 

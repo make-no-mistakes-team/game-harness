@@ -8,6 +8,7 @@ const root = await mkdtemp(join(tmpdir(), "gameharness-strategist-"));
 const signal = new AbortController();
 const model = { provider: "fixture", modelId: "accounting" };
 let now = 100_000;
+let calls = 0;
 Date.now = () => now;
 mock.module("../../src/auth/manager.ts", () => ({
   AuthManager: { create: async () => ({
@@ -15,13 +16,21 @@ mock.module("../../src/auth/manager.ts", () => ({
       models: [{ id: model.modelId, provider: model.provider }] }),
     createInferenceSession: () => ({
       signal: signal.signal, model, getApiKey: () => "", sessionId: "test",
-      streamFn: () => ({
-        async *[Symbol.asyncIterator]() {},
-        result: async () => ({ content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
-          rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
-          tasks: [{ kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null }],
-        } }] }),
-      }),
+      streamFn: () => {
+        const call = ++calls;
+        return {
+          async *[Symbol.asyncIterator]() {
+            if (call !== 2) yield { type: "thinking_delta", delta: call === 1 ? "Look for reachable timber." : "This call will fail." };
+          },
+          result: async () => {
+            if (call === 3) throw new Error("provider failure");
+            return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
+              rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
+              tasks: [{ kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null }],
+            } }] };
+          },
+        };
+      },
     }),
     close: async () => {},
   }) },
@@ -56,11 +65,22 @@ try {
   if (first.planId === second.planId) throw new Error("Expected two distinct published plans");
   await save({ ...state, appliedPlan: { planId: second.planId, tick: 3 } });
   await until(async () => strategist.outcome().plansApplied, n => n === 1);
+  now += 30_000;
+  await save({ ...state, tick: 4, inventory: { raw_iron: 5 }, appliedPlan: { planId: second.planId, tick: 3 } });
+  await until(async () => strategist.outcome().providerErrors, n => n === 1);
+  await until(async () => JSON.parse(await readFile(join(dir, "strategist/thinking.json"), "utf8")),
+    value => value.done === true && value.text === "");
+  const events = (await readFile(join(dir, "strategist/events.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  const published = events.filter(event => event.event === "plan_published");
+  if (published.length !== 2 || published[0].summary !== "Look for reachable timber." ||
+      published[1].summary !== undefined || published[1].rationale !== "gather") {
+    throw new Error("Published thoughts must prefer summaries, retain rationale fallback, and omit failed calls.");
+  }
   await strategist.stop();
   await strategist.stop();
   const result = strategist.outcome();
   if (result.plansApplied !== 1 || result.plansPublished !== 2) throw new Error(JSON.stringify(result));
-  console.log("one applied plan, two published plans, repeated stop: counted once");
+  console.log("one applied plan, two published plans, repeated stop: counted once; summary, rationale and failed-call cleanup verified");
 } finally {
   signal.abort();
   await rm(root, { recursive: true, force: true });

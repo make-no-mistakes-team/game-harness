@@ -387,6 +387,29 @@ public final class AgentClient implements ClientModInitializer {
                 inv.addProperty(id, st.getCount() + (inv.has(id) ? inv.get(id).getAsInt() : 0));
             }
             obj.add("inventory", inv);
+            // Slot layout for the desktop inventory view: 0-8 hotbar, 9-35 main, 36-39 armor (feet..head), 40 offhand.
+            JsonArray slots = new JsonArray();
+            for (int i = 0; i < pinv.size(); i++) {
+                ItemStack st = pinv.getStack(i);
+                if (st.isEmpty()) { slots.add(com.google.gson.JsonNull.INSTANCE); continue; }
+                JsonObject slot = new JsonObject();
+                slot.addProperty("id", Registries.ITEM.getId(st.getItem()).toString());
+                slot.addProperty("count", st.getCount());
+                slots.add(slot);
+            }
+            obj.add("slots", slots);
+            // Read the persistent player handler only; never open a screen or recompute recipes.
+            // 0 is the result; 1-4 are the 2x2 crafting inputs in row-major order.
+            JsonArray craftingSlots = new JsonArray(5);
+            for (int i = 0; i < 5; i++) {
+                ItemStack st = player.playerScreenHandler.getSlot(i).getStack();
+                if (st.isEmpty()) { craftingSlots.add(com.google.gson.JsonNull.INSTANCE); continue; }
+                JsonObject slot = new JsonObject();
+                slot.addProperty("id", Registries.ITEM.getId(st.getItem()).toString());
+                slot.addProperty("count", st.getCount());
+                craftingSlots.add(slot);
+            }
+            obj.add("craftingSlots", craftingSlots);
         }
         try {
             Path tmp = directory.resolve(".progress.tmp");

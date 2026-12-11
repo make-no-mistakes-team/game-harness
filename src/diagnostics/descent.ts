@@ -34,6 +34,7 @@ const SIZE = `${SCREEN.width}x${SCREEN.height}`;
 interface KitItem {
   readonly item: string;
   readonly count: number;
+  readonly offhand?: boolean;
 }
 
 interface InitialPlanDirective {
@@ -81,6 +82,8 @@ interface ProgressSnapshot {
   descent_drop_depth?: number;
   descent_landing_surface?: string;
   water_clutch_landed?: boolean;
+  shield_equipped?: boolean;
+  shield_blocking_ticks?: number;
   water_reclaimed?: boolean;
   boat_dropped?: boolean;
   boat_reclaimed?: boolean;
@@ -112,6 +115,8 @@ export interface ScenarioMetrics {
   descentCompleted: boolean;
   descentRefused: string;
   waterClutchLanded: boolean;
+  pouredWithShield: boolean;
+  shieldBlockingTicks: number;
   waterReclaimed: boolean;
   boatDropped: boolean;
   boatReclaimed: boolean;
@@ -237,7 +242,7 @@ const SCENARIOS: Record<string, ScenarioSpec> = {
 
   water_pour_cavern: {
     id: "water_pour_cavern",
-    description: "24-block underground cavern overlook with water_bucket -> pour waterfall at edge, ride stream safely (0 fall dmg)",
+    description: "24-block cavern: pour with an offhand shield, recover the sole water bucket and ride the receding stream",
     startPos: [0.5, 88, -1.5],
     floorY: 64,
     yaw: 0,
@@ -249,6 +254,7 @@ const SCENARIOS: Record<string, ScenarioSpec> = {
       { item: "minecraft:iron_pickaxe", count: 1 },
       { item: "minecraft:cobblestone", count: 16 },
       { item: "minecraft:cooked_beef", count: 4 },
+      { item: "minecraft:shield", count: 1, offhand: true },
     ],
     terrainCommands: carveCavernShell(88, 64),
     initialPlan: {
@@ -262,12 +268,16 @@ const SCENARIOS: Record<string, ScenarioSpec> = {
       const ok = m.alive && m.deaths === 0
         && m.endY <= 66.5
         && m.fallDamageTaken <= 0.01
-        && m.methodUsed === "water_pour";
+        && m.damageTaken <= 0.01
+        && m.methodUsed === "water_pour" && m.descentCompleted
+        && m.pouredWithShield && m.shieldBlockingTicks === 0
+        && m.phasesObserved.includes("pour_ride") && !m.waterClutchLanded
+        && m.waterReclaimed && m.finalWaterBuckets === 1;
       return {
         passed: ok,
         reason: ok
-          ? `Poured waterfall & rode 24-block cavern descent cleanly (fallDmg=${m.fallDamageTaken}, HP=${m.endHp}, endY=${m.endY.toFixed(1)})`
-          : `alive=${m.alive} endY=${m.endY.toFixed(1)} fallDmg=${m.fallDamageTaken} method=${m.methodUsed}`,
+          ? `Recovered water with offhand shield and rode 24-block waterfall (fallDmg=${m.fallDamageTaken}, HP=${m.endHp}, endY=${m.endY.toFixed(1)})`
+          : `alive=${m.alive} endY=${m.endY.toFixed(1)} damage=${m.damageTaken} fallDmg=${m.fallDamageTaken} method=${m.methodUsed} completed=${m.descentCompleted} shield=${m.pouredWithShield} blockedTicks=${m.shieldBlockingTicks} reclaimed=${m.waterReclaimed} buckets=${m.finalWaterBuckets} phases=${m.phasesObserved.join(",")}`,
       };
     },
   },
@@ -512,8 +522,8 @@ function buildPlayerDat(spec: ScenarioSpec): Buffer {
     nbtTag(3, "foodLevel", nbtInt(spec.startFood)),
     nbtTag(5, "foodSaturationLevel", nbtFloat(5)),
     nbtTag(3, "SelectedItemSlot", nbtInt(0)),
-    nbtList("Inventory", 10, spec.kit.map(({ item, count }, slot) => Buffer.concat([
-      nbtTag(1, "Slot", Buffer.from([slot])),
+    nbtList("Inventory", 10, spec.kit.map(({ item, count, offhand }, slot) => Buffer.concat([
+      nbtTag(1, "Slot", Buffer.from([offhand ? -106 : slot])),
       nbtTag(8, "id", nbtText(item)),
       nbtTag(3, "count", nbtInt(count)),
       END,
@@ -663,6 +673,8 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     descentCompleted: false,
     descentRefused: "",
     waterClutchLanded: false,
+    pouredWithShield: false,
+    shieldBlockingTicks: 0,
     waterReclaimed: false,
     boatDropped: false,
     boatReclaimed: false,
@@ -700,6 +712,8 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
         run: path.basename(runDir),
         planId: `diag-${spec.id}-1`,
         basisTick: 1,
+        basisLife: 1,
+        basisDimension: "minecraft:overworld",
         rationale: spec.initialPlan.rationale,
         replaceQueue: true,
         excavationMode: "safe_staircase",
@@ -852,6 +866,13 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
         if (prog.descent_completed) metrics.descentCompleted = true;
         if (prog.descent_refused) metrics.descentRefused = prog.descent_refused;
         if (prog.water_clutch_landed) metrics.waterClutchLanded = true;
+        if (prog.descent_phase === "pour_wait_stream" && prog.shield_equipped
+            && prog.inventory?.["minecraft:bucket"] === 1 && !prog.inventory["minecraft:water_bucket"]) {
+          metrics.pouredWithShield = true;
+        }
+        if (typeof prog.shield_blocking_ticks === "number") {
+          metrics.shieldBlockingTicks = Math.max(metrics.shieldBlockingTicks, prog.shield_blocking_ticks);
+        }
         if (prog.water_reclaimed) metrics.waterReclaimed = true;
         if (prog.boat_dropped) metrics.boatDropped = true;
         if (prog.boat_reclaimed) metrics.boatReclaimed = true;
@@ -928,9 +949,14 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     ac.abort();
     await stopProcessGroup(clientProc, undefined, 2500);
     await stopProcessGroup(recorderProc, "q", 3500);
-    await stopProcessGroup(serverProc, "stop\n", 8000);
+    await stopProcessGroup(serverProc, "stop\n", 45_000);
     await serverLogFd.close().catch(() => {});
     await ffmpegLogFd.close().catch(() => {});
+    if (metrics.passed && (serverProc?.exitCode !== 0 || recorderProc?.exitCode !== 0
+        || !clientProc || clientProc.exitCode === null && clientProc.signalCode === null)) {
+      metrics.passed = false;
+      metrics.reason = "Diagnostic shutdown or recording incomplete";
+    }
     await writeFile(path.join(runDir, "result.json"), JSON.stringify(metrics, null, 2) + "\n", { mode: 0o600 });
   }
 
@@ -1016,6 +1042,8 @@ async function runParallelBatch(
           descentCompleted: false,
           descentRefused: "",
           waterClutchLanded: false,
+          pouredWithShield: false,
+          shieldBlockingTicks: 0,
           waterReclaimed: false,
           boatDropped: false,
           boatReclaimed: false,

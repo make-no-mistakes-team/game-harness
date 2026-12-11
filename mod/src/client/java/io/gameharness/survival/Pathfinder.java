@@ -26,6 +26,9 @@ import net.minecraft.util.math.Direction;
 final class Pathfinder {
     private static final int MAX_EXPANSIONS = 3_500;
     private static final int MIN_PARTIAL_DIST_SQ = 9; // >= 3 blocks
+    private FloodResponse flood;
+
+    void setFloodResponse(FloodResponse flood) { this.flood = flood; }
 
     enum MoveKind {
         WALK, DIAGONAL, STEP_UP, DROP, DIG_WALK, STAIR_DOWN, DIG_DOWN, PILLAR, BRIDGE, SWIM
@@ -264,6 +267,7 @@ final class Pathfinder {
             generateNeighbors(perception, player, cur.x, cur.y, cur.z, cur.viaStep, opts, neighbors);
 
             for (Step step : neighbors) {
+                if (flood != null && flood.blocks(step)) continue;
                 long nk = step.to().asLong();
                 double ng = cur.g + step.cost();
                 Node existing = nodes.get(nk);
@@ -624,7 +628,9 @@ final class Pathfinder {
             if (aboveWater != null && !aboveWater.getFluidState().isEmpty()) return -1.0;
         }
         // Avoid breaking our own placed workstations
-        if (st.isOf(Blocks.CRAFTING_TABLE) || st.isOf(Blocks.FURNACE)) return -1.0;
+        if (st.isOf(Blocks.CRAFTING_TABLE) || st.isOf(Blocks.FURNACE)
+                || st.getBlock() instanceof net.minecraft.block.ChestBlock
+                || st.getBlock() instanceof net.minecraft.block.BedBlock) return -1.0;
 
         // Avoid breaking directly underneath falling blocks (gravel/sand) if possible (high penalty)
         BlockState above = p.getObserved(x, y + 1, z);

@@ -35,7 +35,7 @@ import net.minecraft.world.RaycastContext;
  *
  * Supported descent methods:
  *  1. WATER_CLUTCH : intentional & reactive MLG water-bucket fall clutch + water reclaim
- *  2. WATER_POUR   : pour waterfall on drop lip, ride stream down cleanly, exit to dry floor
+ *  2. WATER_POUR   : pour at the lip, recover the source, ride the receding stream to the floor
  *  3. BOAT_DROP    : place & mount wooden boat, steer off ledge (0 fall dmg), dismount & recover boat
  *  4. CLIFF_STAIR  : hug solid cliff wall & carve covered walkable switchback staircase downward
  *  5. EDGE_BLOCKS  : sneak edge block-placement (shelf bridging & wall-side step-down shelves)
@@ -144,7 +144,7 @@ final class SafeDescent {
         // Water clutch
         CLUTCH_PREP, CLUTCH_JUMP, CLUTCH_FALL, CLUTCH_RECLAIM,
         // Water pour
-        POUR_APPROACH, POUR_PLACE, POUR_WAIT_STREAM, POUR_RIDE, POUR_EXIT,
+        POUR_APPROACH, POUR_PLACE, POUR_WAIT_STREAM, POUR_RECLAIM, POUR_RIDE, POUR_EXIT,
         // Boat drop
         BOAT_PREP, BOAT_PLACE, BOAT_MOUNT, BOAT_STEER_OFF, BOAT_FALL, BOAT_DISMOUNT, BOAT_BREAK, BOAT_COLLECT,
         // Cliff staircase
@@ -182,16 +182,14 @@ final class SafeDescent {
     private int peekBrinkTicks;
     private String statusText = "";
 
-    // Water clutch state (shared between intentional & reactive clutch!)
-    private BlockPos placedClutchWater;
-    private int clutchReclaimTicks;
+    // A placed bucket is recovered from its exact source, using the slot emptied by the pour.
+    private WaterPickup pickup;
     private int clutchSettleTicks;
     private boolean reactiveClutchActive;
 
     // Water pour state
-    private BlockPos waterfallSourcePos;
-    private BlockPos waterfallDropCol;
-    private int pourWaitTicks;
+    private boolean rodeStream;
+    private boolean waterLanding;
 
     // Boat drop state
     private int placedBoatEntityId = -1;
@@ -358,7 +356,7 @@ final class SafeDescent {
                 return new Decision(Method.WATER_CLUTCH, true, "",
                     "clear observed dry floor with water bucket -> MLG water clutch");
             }
-            // Only auto-select WATER_POUR (which leaves source water at the top ledge) when carrying a spare water bucket!
+            // Keep a reserve for AUTO: even a careful source recovery can be interrupted.
             if (in.hasSpareWaterBucket()) {
                 return new Decision(Method.WATER_POUR, true, "",
                     "spare water bucket available -> safe waterfall descent");
@@ -399,8 +397,6 @@ final class SafeDescent {
     void resetForLife() {
         clearActive();
         reactiveClutchActive = false;
-        placedClutchWater = null;
-        clutchReclaimTicks = 0;
         clutchSettleTicks = 0;
         lastTrackedHealth = Float.NaN;
         wasAirborneHigh = false;
@@ -416,6 +412,16 @@ final class SafeDescent {
     Overlook lastOverlook() { return lastOverlook; }
     Decision lastDecision() { return lastDecision; }
     boolean isActivelyDescending() { return phase != Phase.IDLE; }
+
+    /** Critical movement only. Scouting, gearing up and working on solid ground remain interruptible. */
+    boolean ownsDescentMovement() {
+        return switch (phase) {
+            case POUR_PLACE, POUR_WAIT_STREAM, POUR_RECLAIM, POUR_RIDE,
+                 CLUTCH_JUMP, CLUTCH_FALL, BOAT_STEER_OFF, BOAT_FALL, BOAT_DISMOUNT -> true;
+            default -> false;
+        };
+    }
+
     boolean isInBoatDrop() { return activeMethod == Method.BOAT_DROP && phase != Phase.IDLE; }
     boolean isReactiveClutchActive() { return reactiveClutchActive; }
     String activePhaseName() { return phase.name().toLowerCase(Locale.ROOT); }
@@ -503,8 +509,8 @@ final class SafeDescent {
         }
 
         // 1. Reclaim water placed by a reactive clutch once landed safely!
-        if (placedClutchWater != null) {
-            if (stepReclaimClutchWater(player, world)) {
+        if (pickup != null) {
+            if (stepReclaimClutchWater(player) == RunStatus.RUNNING) {
                 reactiveClutchActive = true;
                 statusText = "reclaiming clutch water";
                 return true;
@@ -518,7 +524,7 @@ final class SafeDescent {
                 && player.getVelocity().y < -0.46 && player.fallDistance > 3.2f) {
             int waterSlot = motor.findHotbarItem(Items.WATER_BUCKET);
             if (waterSlot >= 0) {
-                if (stepMidAirWaterClutch(player, world, waterSlot, true)) {
+                if (stepMidAirWaterClutch(player, world, waterSlot)) {
                     reactiveClutchActive = true;
                     lastExecutedMethod = Method.WATER_CLUTCH.wireName();
                     statusText = "water-bucket fall clutch";
@@ -534,6 +540,7 @@ final class SafeDescent {
 
     void startDescent(ClientPlayerEntity player, ClientWorld world, Method methodRequest, int desiredFloorY, BlockPos hintPos) {
         clearActive();
+        refusedHazard = "";
         this.requestedMethod = (methodRequest == null || methodRequest == Method.AUTO) ? preferredMethod : methodRequest;
         this.targetFloorY = desiredFloorY;
         this.startY = player.getBlockY();
@@ -555,12 +562,10 @@ final class SafeDescent {
         phaseTicks = 0;
         totalTicks = 0;
         peekTicks = 0;
-        placedClutchWater = null;
-        clutchReclaimTicks = 0;
+        pickup = null;
         clutchSettleTicks = 0;
-        waterfallSourcePos = null;
-        waterfallDropCol = null;
-        pourWaitTicks = 0;
+        rodeStream = false;
+        waterLanding = false;
         placedBoatEntityId = -1;
         boatLandedTicks = 0;
         boatBreakHits = 0;
@@ -610,7 +615,7 @@ final class SafeDescent {
 
         // Universal physical-progress watchdog: never hang motionless against a snagged ledge corner
         // or trapped in an interrupted underwater/unbreakable mining loop!
-        if (phase != Phase.PEEKING && phase != Phase.POUR_WAIT_STREAM) {
+        if (phase != Phase.PEEKING && phase != Phase.POUR_WAIT_STREAM && phase != Phase.POUR_RECLAIM) {
             Vec3d pos = player.getPos();
             if (lastProgressPos == null || pos.squaredDistanceTo(lastProgressPos) > 0.12) {
                 lastProgressPos = pos;
@@ -621,17 +626,29 @@ final class SafeDescent {
             }
         }
 
+        // A hit can knock us off the lip before we choose to leave. Don't keep backing into
+        // the wall trying to scoop an unreachable source or hand movement back to combat.
+        if ((phase == Phase.POUR_WAIT_STREAM || phase == Phase.POUR_RECLAIM)
+                && player.getY() < activeOverlook.takeoffPos().getY() - 0.75) {
+            if (!pickup.sent || recoverSource(player) != RunStatus.COMPLETED) {
+                refusedHazard = "displaced_before_recovery";
+                pickup = null;
+            }
+            setPhase(Phase.POUR_RIDE);
+        }
+
         return switch (phase) {
             case PEEKING -> tickPeeking(player, world);
             case CLUTCH_PREP -> tickClutchPrep(player, world);
             case CLUTCH_JUMP -> tickClutchJump(player, world);
             case CLUTCH_FALL -> tickClutchFall(player, world);
-            case CLUTCH_RECLAIM -> tickClutchReclaim(player, world);
+            case CLUTCH_RECLAIM -> tickClutchReclaim(player);
             case POUR_APPROACH -> tickPourApproach(player, world);
-            case POUR_PLACE -> tickPourPlace(player, world);
-            case POUR_WAIT_STREAM -> tickPourWaitStream(player, world);
+            case POUR_PLACE -> tickPourPlace(player);
+            case POUR_WAIT_STREAM -> tickPourWaitStream(player);
+            case POUR_RECLAIM -> tickPourReclaim(player);
             case POUR_RIDE -> tickPourRide(player, world);
-            case POUR_EXIT -> tickPourExit(player, world);
+            case POUR_EXIT -> tickPourExit(player);
             case BOAT_PREP -> tickBoatPrep(player, world);
             case BOAT_PLACE -> tickBoatPlace(player, world);
             case BOAT_MOUNT -> tickBoatMount(player, world);
@@ -821,9 +838,9 @@ final class SafeDescent {
         int waterSlot = motor.findHotbarItem(Items.WATER_BUCKET);
 
         // If water was already placed and we landed safely in water or on ground -> reclaim!
-        if (placedClutchWater != null) {
+        if (pickup != null) {
             if (player.isTouchingWater() || player.isOnGround()) {
-                waterClutchLandedEver = true;
+                if (player.isTouchingWater()) waterClutchLandedEver = true;
                 clutchSettleTicks++;
                 // Wait 4 ticks in water so server registers 0 fall damage before scooping!
                 if (clutchSettleTicks >= 4) {
@@ -852,14 +869,7 @@ final class SafeDescent {
         }
 
         if (waterSlot >= 0) {
-            stepMidAirWaterClutch(player, world, waterSlot, false);
-        } else if (motor.findHotbarItem(Items.BUCKET) >= 0) {
-            // Bucket already emptied -> water placed!
-            BlockPos nearbyWater = findNearbyStillWater(world, player.getBlockPos(), 3);
-            if (nearbyWater != null) {
-                placedClutchWater = nearbyWater;
-                clutchSettleTicks = 0;
-            }
+            stepMidAirWaterClutch(player, world, waterSlot);
         }
 
         if (phaseTicks > 180) {
@@ -869,23 +879,14 @@ final class SafeDescent {
         return RunStatus.RUNNING;
     }
 
-    private RunStatus tickClutchReclaim(ClientPlayerEntity player, ClientWorld world) {
+    private RunStatus tickClutchReclaim(ClientPlayerEntity player) {
         statusText = "reclaiming clutch water";
-        if (GuiHands.countItem(player, Items.WATER_BUCKET) > 0) {
-            waterReclaimedEver = true;
-            descentCompletedEver = true;
+        RunStatus result = stepReclaimClutchWater(player);
+        if (result != RunStatus.RUNNING) {
+            if (result == RunStatus.COMPLETED) descentCompletedEver = true;
             clearActive();
-            return RunStatus.COMPLETED;
         }
-        if (!stepReclaimClutchWater(player, world)) {
-            if (GuiHands.countItem(player, Items.WATER_BUCKET) > 0) {
-                waterReclaimedEver = true;
-            }
-            descentCompletedEver = true;
-            clearActive();
-            return RunStatus.COMPLETED;
-        }
-        return RunStatus.RUNNING;
+        return result;
     }
 
     /**
@@ -893,27 +894,32 @@ final class SafeDescent {
      * Smoothly tracks the solid block directly below the player's falling trajectory via
      * Motor.LookMode.COMBAT (no snap!) and right-clicks within vanilla block reach (~4.45m from eye).
      */
-    private boolean stepMidAirWaterClutch(ClientPlayerEntity player, ClientWorld world, int waterSlot, boolean reactive) {
+    private boolean stepMidAirWaterClutch(ClientPlayerEntity player, ClientWorld world, int waterSlot) {
         // Predict landing block directly below current/next-tick XZ using observed blocks (or immediate vertical column)
         double predX = player.getX() + player.getVelocity().x * 1.5;
         double predZ = player.getZ() + player.getVelocity().z * 1.5;
-        BlockPos landing = findFallingLandingBlock(player, world, predX, predZ);
+        BlockPos landing = findFallingLandingBlock(player, predX, predZ);
         if (landing == null) {
-            landing = findFallingLandingBlock(player, world, player.getX(), player.getZ());
+            landing = findFallingLandingBlock(player, player.getX(), player.getZ());
+        }
+        if (landing == null && player.getPitch() > 60f) {
+            BlockHitResult sight = raycastPlayerLook(player, world, 8.0, RaycastContext.FluidHandling.ANY);
+            if (sight.getType() == HitResult.Type.BLOCK && sight.getSide() == Direction.UP) {
+                BlockPos hit = sight.getBlockPos();
+                BlockState state = world.getBlockState(hit);
+                perception.recordObserved(hit, state, false);
+                if (Perception.isSolidSupport(state)) landing = hit;
+            }
         }
         if (landing == null) {
-            // Still high up above scan range — smoothly look straight down ahead of time!
-            if (!reactive) {
-                player.getInventory().selectedSlot = waterSlot;
-                motor.lookAtAngles(player.getYaw(), 86.5f, Motor.LookMode.COMBAT);
-                return true;
-            }
-            return false;
+            // Look down to acquire the real landing rather than probing unobserved terrain.
+            player.getInventory().selectedSlot = waterSlot;
+            motor.lookAtAngles(player.getYaw(), 86.5f, Motor.LookMode.COMBAT);
+            return true;
         }
 
         // If landing is already water, no need to place!
-        if (world.getBlockState(landing).getFluidState().isIn(FluidTags.WATER)
-                || world.getBlockState(landing.up()).getFluidState().isIn(FluidTags.WATER)) {
+        if (observedWater(landing) || observedWater(landing.up())) {
             return false;
         }
 
@@ -929,105 +935,81 @@ final class SafeDescent {
         // Vanilla block reach is 4.5 blocks from eye (~2.88 blocks from feet straight down).
         // Trigger as soon as we're within reach (<= 4.45m from eye or <= 3.1m from feet) and aiming down!
         if ((eyeDistToGround <= 4.45 || feetDistToGround <= 3.1) && player.getPitch() > 60f) {
-            BlockHitResult ray = raycastPlayerLook(player, world, 4.5, RaycastContext.FluidHandling.NONE);
-            boolean hitGood = ray.getType() == HitResult.Type.BLOCK
-                && ray.getBlockPos().getY() <= landing.getY() + 1
-                && ray.getSide() == Direction.UP;
-            if (!hitGood && client.crosshairTarget instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
-                ray = bhr;
-                hitGood = bhr.getBlockPos().getY() <= landing.getY() + 1;
-            }
-            if (hitGood && client.interactionManager != null) {
-                var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
-                if (res.isAccepted()) {
-                    player.swingHand(Hand.MAIN_HAND);
-                    placedClutchWater = ray.getBlockPos().offset(ray.getSide());
-                    clutchReclaimTicks = 0;
-                    clutchSettleTicks = 0;
-                    waterClutchLandedEver = true;
-                }
+            BlockPos source = landing.up();
+            if (motor.useBucket(waterSlot, source)) {
+                pickup = new WaterPickup(waterSlot, source);
+                clutchSettleTicks = 0;
             }
         }
         return true;
     }
 
-    /** Smoothly aim at placed clutch water source and scoop it back into empty bucket. */
-    private boolean stepReclaimClutchWater(ClientPlayerEntity player, ClientWorld world) {
-        clutchReclaimTicks++;
-        if (GuiHands.countItem(player, Items.WATER_BUCKET) > 0) {
+    /** An accepted click is not a receipt. In particular, never re-use the refilled bucket. */
+    static final class WaterPickup {
+        enum Step { WAIT, SCOOP, CONFIRMED, EXPIRED }
+
+        final int slot;
+        final BlockPos source;
+        private boolean sent;
+        private int ticks;
+
+        WaterPickup(int slot, BlockPos source) {
+            this.slot = slot;
+            this.source = source;
+        }
+
+        void accepted() { sent = true; }
+
+        Step next(boolean emptyInSlot, boolean waterInSlot, boolean stillSource) {
+            if (sent && waterInSlot && !stillSource) return Step.CONFIRMED;
+            if (++ticks > 45) return Step.EXPIRED;
+            return !sent && emptyInSlot && stillSource ? Step.SCOOP : Step.WAIT;
+        }
+    }
+
+    private RunStatus recoverSource(ClientPlayerEntity player) {
+        var stack = player.getInventory().getStack(pickup.slot);
+        BlockState source = perception.getObserved(pickup.source);
+        boolean still = source != null && source.getFluidState().isIn(FluidTags.WATER)
+            && source.getFluidState().isStill();
+        WaterPickup.Step step = pickup.next(stack.isOf(Items.BUCKET),
+            source != null && stack.isOf(Items.WATER_BUCKET), still);
+        if (step == WaterPickup.Step.CONFIRMED) {
             waterReclaimedEver = true;
-            placedClutchWater = null;
-            return false;
+            pickup = null;
+            return RunStatus.COMPLETED;
         }
-        if (clutchReclaimTicks > 55) {
-            placedClutchWater = null;
-            return false;
+        if (step == WaterPickup.Step.EXPIRED) {
+            pickup = null;
+            return RunStatus.FAILED;
         }
-        // Wait until player has safely landed & zeroed fall distance
-        if (!player.isTouchingWater() && !player.isOnGround() && clutchReclaimTicks < 18) {
-            return true;
+        if (step == WaterPickup.Step.SCOOP && motor.useBucket(pickup.slot, pickup.source)) {
+            pickup.accepted();
+        } else if (!pickup.sent) {
+            // Don't spin back toward our feet if the existing ray already collected the source.
+            motor.lookAtPoint(Vec3d.ofCenter(pickup.source), Motor.LookMode.FINE);
         }
-        if (clutchReclaimTicks < 4) {
-            return true;
-        }
-
-        // Verify source block location (fallback: search nearby still water source within 3 blocks!)
-        if (placedClutchWater == null || !world.getBlockState(placedClutchWater).getFluidState().isStill()
-                || !world.getBlockState(placedClutchWater).getFluidState().isIn(FluidTags.WATER)) {
-            BlockPos found = findNearbyStillWater(world, player.getBlockPos(), 3);
-            if (found == null) {
-                placedClutchWater = null;
-                return false;
-            }
-            placedClutchWater = found;
-        }
-
-        int bucketSlot = motor.findHotbarItem(Items.BUCKET);
-        if (bucketSlot < 0) {
-            placedClutchWater = null;
-            return false;
-        }
-        player.getInventory().selectedSlot = bucketSlot;
-
-        Vec3d srcCenter = new Vec3d(placedClutchWater.getX() + 0.5, placedClutchWater.getY() + 0.35, placedClutchWater.getZ() + 0.5);
-        if (player.getEyePos().distanceTo(srcCenter) > 4.2) {
-            motor.moveToward(Vec3d.ofBottomCenter(placedClutchWater), false, false, false, false);
-        }
-        motor.lookAtPoint(srcCenter, Motor.LookMode.COMBAT);
-
-        // Verify fluid ray actually hits the still water source before clicking!
-        BlockHitResult fluidHit = raycastPlayerLook(player, world, 4.5, RaycastContext.FluidHandling.SOURCE_ONLY);
-        boolean hitsSource = fluidHit.getType() == HitResult.Type.BLOCK
-            && world.getBlockState(fluidHit.getBlockPos()).getFluidState().isStill()
-            && world.getBlockState(fluidHit.getBlockPos()).getFluidState().isIn(FluidTags.WATER);
-
-        if ((hitsSource || motor.currentAimErrorDeg() < 10.0) && client.interactionManager != null && clutchReclaimTicks % 3 == 0) {
-            var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
-            if (res.isAccepted()) {
-                player.swingHand(Hand.MAIN_HAND);
-                if (GuiHands.countItem(player, Items.WATER_BUCKET) > 0) {
-                    waterReclaimedEver = true;
-                    placedClutchWater = null;
-                    return false;
-                }
-            }
-        }
-        return true;
+        return RunStatus.RUNNING;
     }
 
-    private BlockPos findFallingLandingBlock(ClientPlayerEntity player, ClientWorld world, double x, double z) {
+    private RunStatus stepReclaimClutchWater(ClientPlayerEntity player) {
+        // Never scoop the cushion out from under an airborne player.
+        if (!player.isTouchingWater() && !player.isOnGround()) {
+            if (++clutchSettleTicks <= 20) return RunStatus.RUNNING;
+            pickup = null;
+            return RunStatus.FAILED;
+        }
+        if (++clutchSettleTicks < 4) return RunStatus.RUNNING;
+        return recoverSource(player);
+    }
+
+    private BlockPos findFallingLandingBlock(ClientPlayerEntity player, double x, double z) {
         int bx = MathHelper.floor(x);
         int bz = MathHelper.floor(z);
         int startBy = player.getBlockY();
         for (int dy = 1; dy <= 38; dy++) {
             int y = startBy - dy;
             BlockState st = perception.getObserved(bx, y, bz);
-            // Within close 6-block physical proximity during fast fall, also allow immediate downward sight check
-            if (st == null && dy <= 8) {
-                BlockPos probe = new BlockPos(bx, y, bz);
-                st = world.getBlockState(probe);
-                perception.recordObserved(probe, st, false);
-            }
             if (st == null) continue;
             if (st.getFluidState().isIn(FluidTags.WATER)) return new BlockPos(bx, y, bz);
             if (Perception.isSolidSupport(st)) return new BlockPos(bx, y, bz);
@@ -1051,156 +1033,196 @@ final class SafeDescent {
             return RunStatus.FAILED;
         }
 
-        // Stand 1 block back from the takeoff lip so we can look at the top face of takeoffPos.down() cleanly!
-        Direction back = activeOverlook.dropDir().getOpposite();
-        BlockPos standPos = activeOverlook.takeoffPos().offset(back);
-        BlockState standFloor = world.getBlockState(standPos.down());
-        Vec3d standTarget = Perception.isSolidSupport(standFloor)
-            ? Vec3d.ofBottomCenter(standPos)
-            : Vec3d.ofBottomCenter(activeOverlook.takeoffPos());
-
-        double dist = Math.hypot(player.getX() - standTarget.x, player.getZ() - standTarget.z);
-        Vec3d lipTop = new Vec3d(
-            activeOverlook.takeoffPos().getX() + 0.5 + activeOverlook.dropDir().getOffsetX() * 0.25,
-            activeOverlook.takeoffPos().getY(),
-            activeOverlook.takeoffPos().getZ() + 0.5 + activeOverlook.dropDir().getOffsetZ() * 0.25
-        );
-        motor.lookAtPoint(lipTop, Motor.LookMode.FINE);
-
-        if (dist > 0.55 && phaseTicks < 60) {
-            motor.moveToward(standTarget, false, false, true, false);
-            return RunStatus.RUNNING;
-        }
+        // A shelf seen several blocks out, or the task's requested Y, is not our landing.
+        // Peek straight down the actual column before the waterfall obscures it.
+        holdPourPosition(player, 0.63);
+        motor.lookAtAngles(dirToYaw(activeOverlook.dropDir()), 89.2f, Motor.LookMode.FINE);
+        if (phaseTicks > 65) return refusePour("unseen_floor");
+        if (!player.isOnGround() || player.getPitch() < 80f) return RunStatus.RUNNING;
+        BlockHitResult sight = raycastPlayerLook(player, world, 50.0, RaycastContext.FluidHandling.ANY);
+        BlockPos floor = sight.getBlockPos();
+        BlockPos col = activeOverlook.dropCol();
+        if (sight.getType() != HitResult.Type.BLOCK || sight.getSide() != Direction.UP
+                || floor.getX() != col.getX() || floor.getZ() != col.getZ()) return RunStatus.RUNNING;
+        BlockState surface = world.getBlockState(floor);
+        perception.recordObserved(floor, surface, false);
+        if (surface.getFluidState().isIn(FluidTags.LAVA)) return refusePour("lava_landing");
+        waterLanding = surface.getFluidState().isIn(FluidTags.WATER);
+        if (!waterLanding && !Perception.isSolidSupport(surface)) return refusePour("hazard_landing");
+        targetFloorY = floor.getY() + 1;
+        if (col.getY() - targetFloorY < 4) return refusePour("shallow_drop");
         setPhase(Phase.POUR_PLACE);
         return RunStatus.RUNNING;
     }
 
-    private RunStatus tickPourPlace(ClientPlayerEntity player, ClientWorld world) {
+    private RunStatus tickPourPlace(ClientPlayerEntity player) {
         statusText = "pouring waterfall at edge";
-        int waterSlot = motor.findHotbarItem(Items.WATER_BUCKET);
-        if (waterSlot < 0) {
-            // Already poured!
-            waterfallSourcePos = activeOverlook.takeoffPos();
-            waterfallDropCol = activeOverlook.dropCol();
-            pourWaitTicks = 0;
-            setPhase(Phase.POUR_WAIT_STREAM);
+        holdPourPosition(player, 0.0);
+        BlockPos lip = activeOverlook.takeoffPos();
+        int slot = motor.findHotbarItem(Items.WATER_BUCKET);
+        if (slot < 0 || phaseTicks > 45) return refusePour("pour_unavailable");
+        if (!player.isOnGround() || player.getPos().squaredDistanceTo(Vec3d.ofBottomCenter(lip)) > 0.08) {
             return RunStatus.RUNNING;
         }
-        player.getInventory().selectedSlot = waterSlot;
-        motor.requestSneak();
-
-        // Aim at the top face of the solid lip block (takeoffPos.down()) near its front edge
-        BlockPos lipBlock = activeOverlook.takeoffPos().down();
-        Vec3d aim = new Vec3d(
-            lipBlock.getX() + 0.5 + activeOverlook.dropDir().getOffsetX() * 0.2,
-            lipBlock.getY() + 1.0,
-            lipBlock.getZ() + 0.5 + activeOverlook.dropDir().getOffsetZ() * 0.2
-        );
-        motor.lookAtPoint(aim, Motor.LookMode.FINE);
-
-        BlockHitResult ray = raycastPlayerLook(player, world, 4.5, RaycastContext.FluidHandling.NONE);
-        if (ray.getType() == HitResult.Type.BLOCK
-                && ray.getBlockPos().equals(lipBlock)
-                && ray.getSide() == Direction.UP
-                && client.interactionManager != null) {
-            var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
-            if (res.isAccepted()) {
-                player.swingHand(Hand.MAIN_HAND);
-                waterfallSourcePos = activeOverlook.takeoffPos();
-                waterfallDropCol = activeOverlook.dropCol();
-                pourWaitTicks = 0;
-                setPhase(Phase.POUR_WAIT_STREAM);
-                return RunStatus.RUNNING;
-            }
+        String hazard = pourHazard(player);
+        if (!hazard.isEmpty()) return refusePour(hazard);
+        BlockState cell = perception.getObserved(lip);
+        if (cell == null || !cell.isAir() || !Perception.isSolidSupport(perception.getObserved(lip.down()))) {
+            return refusePour("unsafe_lip");
         }
-        if (phaseTicks > 70) {
-            clearActive();
-            return RunStatus.FAILED;
+        motor.lookAtAngles(dirToYaw(activeOverlook.dropDir()), 86f, Motor.LookMode.FINE);
+        if (motor.useBucket(slot, lip)) {
+            pickup = new WaterPickup(slot, lip);
+            setPhase(Phase.POUR_WAIT_STREAM);
         }
         return RunStatus.RUNNING;
     }
 
-    private RunStatus tickPourWaitStream(ClientPlayerEntity player, ClientWorld world) {
-        statusText = "waiting for waterfall stream";
-        pourWaitTicks++;
+    /** Crouch at the edge and counter the current without Motor.moveToward's automatic swim jump. */
+    private void holdPourPosition(ClientPlayerEntity player, double forward) {
         motor.requestSneak();
-        // Watch the waterfall cascade down to the cavern floor before stepping in!
-        Vec3d dropLook = new Vec3d(
-            waterfallDropCol.getX() + 0.5,
-            Math.max(waterfallDropCol.getY() - 10.0, targetFloorY),
-            waterfallDropCol.getZ() + 0.5
-        );
-        motor.lookAtPoint(dropLook, Motor.LookMode.SCAN);
+        BlockPos lip = activeOverlook.takeoffPos();
+        Direction dir = activeOverlook.dropDir();
+        steerInWater(player, lip.getX() + 0.5 + dir.getOffsetX() * forward,
+            lip.getZ() + 0.5 + dir.getOffsetZ() * forward);
+    }
 
-        // Minecraft falling water propagates downward at 1 block per 5 ticks.
-        // Wait until the water column reaches near the cavern floor (or observed water near bottom)
-        // so the player NEVER outruns the falling water front!
-        int estDepth = activeOverlook != null ? Math.max(8, activeOverlook.dropDepth()) : 24;
-        int minWait = Math.min(135, Math.max(45, estDepth * 5 + 8));
-        boolean waterNearBottom = targetFloorY != Integer.MIN_VALUE
-            && (world.getBlockState(new BlockPos(waterfallDropCol.getX(), targetFloorY, waterfallDropCol.getZ())).getFluidState().isIn(FluidTags.WATER)
-                || world.getBlockState(new BlockPos(waterfallDropCol.getX(), targetFloorY + 1, waterfallDropCol.getZ())).getFluidState().isIn(FluidTags.WATER));
-        if ((waterNearBottom && pourWaitTicks >= 25) || pourWaitTicks >= minWait) {
-            setPhase(Phase.POUR_RIDE);
+    private void steerInWater(ClientPlayerEntity player, double x, double z) {
+        // Brake before reaching center. Waiting for an overshoot can take us out of a one-block stream.
+        Vec3d v = player.getVelocity();
+        double lead = player.isTouchingWater() ? 3.5 : 1.5;
+        double dx = x - player.getX() - lead * v.x;
+        double dz = z - player.getZ() - lead * v.z;
+        if (dx * dx + dz * dz > 0.008) motor.moveRelativeToYaw(dx, dz, false, false);
+    }
+
+    private boolean observedWater(BlockPos pos) {
+        BlockState state = perception.getObserved(pos);
+        return state != null && state.getFluidState().isIn(FluidTags.WATER);
+    }
+
+    private String pourHazard(ClientPlayerEntity player) {
+        BlockPos col = activeOverlook.dropCol();
+        if (isLandingLavaObserved(col, targetFloorY)) return "lava_landing";
+        for (int y = col.getY(); y >= targetFloorY - 1; y--) {
+            BlockState state = perception.getObserved(col.getX(), y, col.getZ());
+            if (Perception.isHazardBlock(state)) return "hazard_landing";
+        }
+        int nearby = 0;
+        for (LivingEntity mob : perception.visibleHostiles()) {
+            if (mob.squaredDistanceTo(player) < 3.0 * 3.0) return "hostile_at_lip";
+            if (mob.squaredDistanceTo(col.getX() + 0.5, targetFloorY, col.getZ() + 0.5) <= 49.0) nearby++;
+        }
+        if (player.getHealth() < 12f && (nearby > 0 || perception.hasIncomingArrow())) return "hostile_landing_low_hp";
+        return "";
+    }
+
+    private RunStatus refusePour(String reason) {
+        motor.requestSneak();
+        refusedHazard = reason;
+        clearActive();
+        return RunStatus.REFUSED;
+    }
+
+    static boolean streamReady(int elapsed, int depth, boolean overEdge, boolean belowLip) {
+        // Five ticks to spread onto the adjacent cell, then five per block down.
+        return overEdge && belowLip && elapsed >= (depth + 1) * 5 + 5;
+    }
+
+    private RunStatus tickPourWaitStream(ClientPlayerEntity player) {
+        statusText = "waiting for waterfall stream";
+        holdPourPosition(player, 0.36);
+        motor.lookAtAngles(dirToYaw(activeOverlook.dropDir()), 79f, Motor.LookMode.SCAN);
+        BlockPos col = activeOverlook.dropCol();
+        int depth = col.getY() - targetFloorY;
+        String hazard = pourHazard(player);
+        if (!hazard.isEmpty()) refusedHazard = hazard;
+        boolean belowLip = observedWater(col.down());
+        if (phaseTicks > depth * 5 + 40 || (phaseTicks > 30 && (!observedWater(pickup.source) || !belowLip))) {
+            refusedHazard = "missing_waterfall";
+        }
+        if (!refusedHazard.isEmpty() || streamReady(phaseTicks, depth, observedWater(col), belowLip)) {
+            setPhase(Phase.POUR_RECLAIM);
         }
         return RunStatus.RUNNING;
+    }
+
+    private RunStatus tickPourReclaim(ClientPlayerEntity player) {
+        statusText = "reclaiming waterfall source";
+        if (refusedHazard.isEmpty()) refusedHazard = pourHazard(player);
+        holdPourPosition(player, refusedHazard.isEmpty() ? 0.45 : 0.0);
+        RunStatus result = recoverSource(player);
+        if (result == RunStatus.RUNNING) return result;
+        if (result == RunStatus.FAILED) return refusePour("water_pickup_unconfirmed");
+        if (!refusedHazard.isEmpty()) return refusePour(refusedHazard);
+        if (!observedWater(activeOverlook.dropCol().down())) return refusePour("missing_waterfall");
+        setPhase(Phase.POUR_RIDE);
+        return RunStatus.RUNNING;
+    }
+
+    static boolean landedFromWaterfall(boolean rodeStream, boolean supported, double y, int landingY) {
+        return rodeStream && supported && y <= landingY + 0.5;
     }
 
     private RunStatus tickPourRide(ClientPlayerEntity player, ClientWorld world) {
         statusText = "riding waterfall into cavern";
-        // Stay tightly centered inside the vertical waterfall column (waterfallDropCol XZ) while sinking smoothly!
-        double cx = waterfallDropCol.getX() + 0.5;
-        double cz = waterfallDropCol.getZ() + 0.5;
-        // Look gently downward/forward to observe the cavern floor
-        Vec3d floorLook = new Vec3d(cx + activeOverlook.dropDir().getOffsetX() * 2.0,
-            Math.min(player.getY() - 4.0, targetFloorY + 0.5),
-            cz + activeOverlook.dropDir().getOffsetZ() * 2.0);
-        motor.lookAtPoint(floorLook, Motor.LookMode.NORMAL);
-
-        double horizDist = Math.hypot(player.getX() - cx, player.getZ() - cz);
-        // Gentle brake if sinking fast in water; steer tightly toward column center if drifting out!
-        boolean brakeJump = player.isTouchingWater() && player.getVelocity().y < -0.26;
-        if (horizDist > 0.20 || !player.isTouchingWater()) {
-            motor.moveRelativeToYaw(cx - player.getX(), cz - player.getZ(), false, brakeJump);
-        } else if (brakeJump) {
-            motor.requestJump();
-        }
-
-        // Check if we reached the cavern floor!
-        boolean reachedFloor = (player.isOnGround() && player.getY() <= startY - 4.0)
-            || (player.getY() <= targetFloorY + 1.2 && player.getVelocity().y > -0.05);
-        if (reachedFloor && phaseTicks > 25) {
+        BlockPos col = activeOverlook.dropCol();
+        boolean belowLip = player.getY() < col.getY() - 0.75;
+        if (belowLip && player.isTouchingWater()) rodeStream = true;
+        boolean inPool = waterLanding && player.isTouchingWater() && player.getY() <= targetFloorY;
+        if (landedFromWaterfall(rodeStream, player.isOnGround() || inPool, player.getY(), targetFloorY)) {
             setPhase(Phase.POUR_EXIT);
             return RunStatus.RUNNING;
         }
-        if (phaseTicks > 480) {
-            setPhase(Phase.POUR_EXIT);
+        if (player.isOnGround()) {
+            if (belowLip || phaseTicks > 25) return refusePour("blocked_waterfall");
+            String hazard = pourHazard(player);
+            if (!hazard.isEmpty()) return refusePour(hazard);
+            if (!observedWater(col.down())) return refusePour("missing_waterfall");
         }
+        steerInWater(player, col.getX() + 0.5, col.getZ() + 0.5);
+        if (!player.isTouchingWater() && player.fallDistance > 2.5f) {
+            // Stay centered if we catch the stream again before needing an emergency clutch.
+            int slot = motor.findHotbarItem(Items.WATER_BUCKET);
+            if (slot >= 0 && stepMidAirWaterClutch(player, world, slot)) {
+                if (pickup != null) {
+                    activeMethod = Method.WATER_CLUTCH;
+                    lastExecutedMethod = activeMethod.wireName();
+                    setPhase(Phase.CLUTCH_FALL);
+                }
+                return RunStatus.RUNNING;
+            }
+        }
+        motor.lookAtAngles(dirToYaw(activeOverlook.dropDir()), 71f, Motor.LookMode.NORMAL);
+        // Release sneak to cross the lip, then sink with the receding front instead of swimming up.
+        if (belowLip && player.isTouchingWater()) motor.requestSneak();
         return RunStatus.RUNNING;
     }
 
-    private RunStatus tickPourExit(ClientPlayerEntity player, ClientWorld world) {
+    static RunStatus waterfallExit(boolean grounded, boolean inPool, boolean submerged, int exitTicks) {
+        // A swim stroke out of the column briefly lifts the player off the floor.
+        // Neither the jump nor wet feet alone are evidence of a failed or completed exit.
+        if (!submerged && (grounded || inPool)) return RunStatus.COMPLETED;
+        return exitTicks < 60 ? RunStatus.RUNNING : RunStatus.FAILED;
+    }
+
+    private RunStatus tickPourExit(ClientPlayerEntity player) {
         statusText = "exiting waterfall onto cavern floor";
-        // Find nearest dry solid floor tile outside the waterfall column!
-        BlockPos dry = findNearestDryFloor(player, world, 6);
-        if (dry != null) {
-            double d = Math.hypot(player.getX() - (dry.getX() + 0.5), player.getZ() - (dry.getZ() + 0.5));
-            if (d <= 0.75 && !player.isTouchingWater()) {
-                descentCompletedEver = true;
-                clearActive();
-                return RunStatus.COMPLETED;
+        if (player.isTouchingWater() && phaseTicks <= 25) {
+            BlockPos dry = findAdjacentDryFloor(player.getBlockPos());
+            if (dry != null) {
+                motor.moveToward(Vec3d.ofBottomCenter(dry), false, player.horizontalCollision, false, true);
+                return RunStatus.RUNNING;
             }
-            motor.moveToward(Vec3d.ofBottomCenter(dry), false, player.horizontalCollision, false, true);
-        } else if (!player.isTouchingWater() || phaseTicks > 65) {
-            descentCompletedEver = true;
-            clearActive();
-            return RunStatus.COMPLETED;
-        } else {
-            // Swim away from cliff wall along dropDir
-            Vec3d out = player.getPos().add(activeOverlook.dropDir().getOffsetX() * 4.0, 0, activeOverlook.dropDir().getOffsetZ() * 4.0);
-            motor.moveToward(out, false, player.horizontalCollision, false, true);
+            if (waterLanding) motor.requestJump();
         }
-        return RunStatus.RUNNING;
+        RunStatus settled = waterfallExit(player.isOnGround(), waterLanding && player.isTouchingWater(),
+            player.isSubmergedInWater(), phaseTicks);
+        if (settled == RunStatus.RUNNING) return settled;
+        clearActive();
+        if (settled == RunStatus.FAILED || !refusedHazard.isEmpty()) return RunStatus.FAILED;
+        descentCompletedEver = true;
+        return RunStatus.COMPLETED;
     }
 
     // ===================== METHOD 3: BOAT DROP DESCENT =====================
@@ -2323,50 +2345,16 @@ final class SafeDescent {
         return world.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, fluid, player));
     }
 
-    private BlockPos findNearbyStillWater(ClientWorld world, BlockPos origin, int radius) {
-        BlockPos best = null;
-        double bestSq = Double.POSITIVE_INFINITY;
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dy = -2; dy <= 2; dy++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    BlockPos p = origin.add(dx, dy, dz);
-                    var fs = world.getBlockState(p).getFluidState();
-                    if (fs.isIn(FluidTags.WATER) && fs.isStill()) {
-                        double sq = p.getSquaredDistance(origin);
-                        if (sq < bestSq) {
-                            bestSq = sq;
-                            best = p;
-                        }
-                    }
-                }
-            }
+    private BlockPos findAdjacentDryFloor(BlockPos feet) {
+        for (Direction direction : Direction.Type.HORIZONTAL) {
+            BlockPos cand = feet.offset(direction);
+            BlockState f = perception.getObserved(cand);
+            BlockState h = perception.getObserved(cand.up());
+            if (f != null && f.isAir() && h != null && h.isAir()
+                    && Perception.isSolidSupport(perception.getObserved(cand.down()))
+                    && !perception.isNearKnownLava(cand.getX(), cand.getY(), cand.getZ())) return cand;
         }
-        return best;
-    }
-
-    private BlockPos findNearestDryFloor(ClientPlayerEntity player, ClientWorld world, int radius) {
-        BlockPos feet = player.getBlockPos();
-        BlockPos best = null;
-        double bestSq = Double.POSITIVE_INFINITY;
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dz = -radius; dz <= radius; dz++) {
-                for (int dy = -1; dy <= 1; dy++) {
-                    BlockPos cand = feet.add(dx, dy, dz);
-                    BlockState f = world.getBlockState(cand);
-                    BlockState h = world.getBlockState(cand.up());
-                    BlockState b = world.getBlockState(cand.down());
-                    if (f.isAir() && f.getFluidState().isEmpty() && h.isAir() && Perception.isSolidSupport(b)
-                            && !perception.isNearKnownLava(cand.getX(), cand.getY(), cand.getZ())) {
-                        double sq = cand.getSquaredDistance(feet);
-                        if (sq < bestSq) {
-                            bestSq = sq;
-                            best = cand;
-                        }
-                    }
-                }
-            }
-        }
-        return best;
+        return null;
     }
 
     private AbstractBoatEntity getTrackedBoat(ClientPlayerEntity player, ClientWorld world) {

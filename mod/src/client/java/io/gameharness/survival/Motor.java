@@ -3,6 +3,8 @@ package io.gameharness.survival;
 import io.gameharness.survival.mixin.AgentKeyboardAccess;
 import io.gameharness.survival.mixin.AgentMiningAccess;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.IntToDoubleFunction;
+import net.fabricmc.fabric.api.event.client.player.ClientPlayerBlockBreakEvents;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -18,6 +20,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.AxeItem;
 import net.minecraft.item.BlockItem;
+import net.minecraft.item.BucketItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -103,20 +106,63 @@ final class Motor {
     private boolean wantUse;
 
     // Telemetry
-    private boolean holdingMining;
     private int attackCooldownTicks;
     private int useCooldownTicks;
+    private int bucketRetryTicks;
     private int jumpCooldownTicks;
     private int swapCooldownTicks;
     private double totalYawTravel;
     private double totalPitchTravel;
+    private final CutHistory cuts = new CutHistory();
+    private ClientWorld miningWorld;
 
     Motor(MinecraftClient client) {
         this.client = client;
+        // The motor is installed once by AgentClient. Vanilla consumes the held attack on
+        // the next tick, and may actually break a mask rather than the requested target.
+        ClientPlayerBlockBreakEvents.AFTER.register((world, player, pos, state) -> {
+            if (wantAttack && world == miningWorld && player == client.player) cuts.confirm(pos);
+        });
+    }
+
+    static final class CutHistory {
+        private BlockPos pending;
+        private BlockPos lastBlock;
+        private int lastTick = -1;
+
+        void confirm(BlockPos pos) { pending = pos.toImmutable(); }
+
+        void beginTick(int tick) {
+            if (pending == null) return;
+            lastBlock = pending;
+            lastTick = tick;
+            pending = null;
+        }
+
+        BlockPos lastBlock() { return lastBlock; }
+        int lastTick() { return lastTick; }
+
+        void reset() {
+            pending = lastBlock = null;
+            lastTick = -1;
+        }
+    }
+
+    BlockPos lastBrokenBlock() { return cuts.lastBlock(); }
+    int lastBrokenTick() { return cuts.lastTick(); }
+
+    void resetForLife() {
+        cuts.reset();
+        miningWorld = client.world;
+        cachedAimBlock = null;
+        wantAttack = wantUse = false;
+        attackCooldownTicks = useCooldownTicks = bucketRetryTicks = jumpCooldownTicks = swapCooldownTicks = 0;
     }
 
     /** Called at the start of every client tick before setting new desires. */
-    void beginTick() {
+    void beginTick(int currentTick) {
+        if (miningWorld != client.world) resetForLife();
+        cuts.beginTick(currentTick);
         wantForward = false;
         wantBack = false;
         wantLeft = false;
@@ -126,7 +172,7 @@ final class Motor {
         wantSneak = false;
         wantAttack = false;
         wantUse = false;
-        holdingMining = false;
+        if (bucketRetryTicks > 0) bucketRetryTicks--;
         if (attackCooldownTicks > 0) attackCooldownTicks--;
         if (useCooldownTicks > 0) useCooldownTicks--;
         if (jumpCooldownTicks > 0) jumpCooldownTicks--;
@@ -169,7 +215,6 @@ final class Motor {
         opts.attackKey.setPressed(false);
         opts.useKey.setPressed(false);
         wantForward = wantBack = wantLeft = wantRight = wantJump = wantSprint = wantSneak = wantAttack = wantUse = false;
-        holdingMining = false;
     }
 
     void clearAim() {
@@ -493,7 +538,10 @@ final class Motor {
 
     void requestJump() { wantJump = true; }
     void requestSneak() { wantSneak = true; }
-    void requestHoldUse() { wantUse = true; }
+    void requestHoldUse() {
+        // Buckets are one-shot, ray-checked interactions, never continuous shield/food gestures.
+        wantUse = client.player != null && !(client.player.getMainHandStack().getItem() instanceof BucketItem);
+    }
 
     /** Direct boat steering controls (boats turn via left/right keys and row via forward/back). */
     void steerBoat(boolean forward, boolean back, boolean left, boolean right) {
@@ -668,49 +716,41 @@ final class Motor {
         }
         lookAtPoint(aim, LookMode.NORMAL);
 
-        // Check live crosshair for early-strike overlap!
-        HitResult ch = client.crosshairTarget;
-        if (ch instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
-            BlockPos hitPos = bhr.getBlockPos();
-            BlockState hitState = world.getBlockState(hitPos);
-            if (hitPos.equals(pos)) {
-                selectBestToolFor(state);
-                wantAttack = true;
-                holdingMining = true;
-            } else if (allowClearMask && isClearableMask(hitState)) {
-                selectBestToolFor(hitState);
-                wantAttack = true;
-                holdingMining = true;
-            } else if (allowDigObstructor && occluded && isSafeObstructorToDig(hitState)) {
-                selectBestToolFor(hitState);
-                wantAttack = true;
-                holdingMining = true;
-            } else {
-                selectBestToolFor(state);
-            }
-        } else {
-            selectBestToolFor(state);
+        if (!(client.crosshairTarget instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK
+                || player.getEyePos().squaredDistanceTo(hit.getPos()) > REACH_SQ) return false;
+        BlockPos hitPos = hit.getBlockPos();
+        BlockState contact = hitPos.equals(pos) ? state : world.getBlockState(hitPos);
+        if (!hitPos.equals(pos)) {
+            // A leaf or soft block swept past during a turn is not necessarily in our way.
+            if (!occluded || !(allowClearMask && isClearableMask(contact)
+                    || allowDigObstructor && isSafeObstructorToDig(contact))
+                    || !rayHitsBlock(world, player, player.getEyePos(), aim, hitPos)) return false;
         }
+        var inv = player.getInventory();
+        int slot = miningSlot(inv.selectedSlot, contact.isAir(), !contact.getFluidState().isEmpty(),
+            contact.getHardness(world, hitPos), i -> toolScore(inv.getStack(i), contact));
+        if (slot < 0) return false;
+        if (slot != inv.selectedSlot) inv.selectedSlot = slot;
+        wantAttack = true;
         return false;
     }
 
     private static boolean isSafeObstructorToDig(BlockState state) {
         if (state.isAir() || !state.getFluidState().isEmpty()) return false;
         if (Perception.isHazardBlock(state) || Perception.isUnbreakable(state)) return false;
+        if (state.getBlock() instanceof net.minecraft.block.ChestBlock || state.getBlock() instanceof net.minecraft.block.BedBlock) return false;
         if (state.isOf(Blocks.CRAFTING_TABLE) || state.isOf(Blocks.FURNACE) || state.isOf(Blocks.OBSIDIAN)) return false;
         return state.getHardness(null, BlockPos.ORIGIN) <= 5.0f;
     }
 
     static boolean isClearableMask(BlockState state) {
-        return state.getBlock() instanceof LeavesBlock
-            || state.isReplaceable()
-            || state.isOf(Blocks.SNOW)
-            || state.isOf(Blocks.VINE)
-            || state.isOf(Blocks.COBWEB);
+        return !state.isAir() && state.getFluidState().isEmpty()
+            && (state.getBlock() instanceof LeavesBlock || state.isReplaceable()
+                || state.isOf(Blocks.SNOW) || state.isOf(Blocks.VINE) || state.isOf(Blocks.COBWEB));
     }
 
     /**
-     * Place a block from the currently selected hotbar slot at `placePos`.
+     * Aim first; commit the hotbar selection only when the placement can be attempted.
      * Returns true once the block is placed (or placePos is already solid).
      */
     boolean placeBlockAt(BlockPos placePos, int hotbarSlot) {
@@ -721,28 +761,9 @@ final class Motor {
         if (!existing.isAir() && !existing.isReplaceable()) return true;
         if (hotbarSlot < 0 || hotbarSlot > 8) return false;
 
-        player.getInventory().selectedSlot = hotbarSlot;
         boolean nonSolid = player.getInventory().getStack(hotbarSlot).isOf(Items.TORCH);
         PlacementHit hit = findPlacementHit(placePos, nonSolid);
-        if (hit == null) return false;
-
-        lookAtPoint(hit.point(), LookMode.FINE);
-        HitResult ch = client.crosshairTarget;
-        if (ch instanceof BlockHitResult bhr
-                && bhr.getType() == HitResult.Type.BLOCK
-                && bhr.getBlockPos().equals(hit.support())
-                && bhr.getSide() == hit.face()
-                && useCooldownTicks <= 0) {
-            if (client.interactionManager != null) {
-                var res = client.interactionManager.interactBlock(player, Hand.MAIN_HAND, bhr);
-                if (res.isAccepted()) {
-                    player.swingHand(Hand.MAIN_HAND);
-                    useCooldownTicks = 3;
-                    return true;
-                }
-            }
-        }
-        return false;
+        return hit != null && placeBlockAgainst(hit.support(), hit.face(), hit.point(), hotbarSlot);
     }
 
     /** Place a block from `hotbarSlot` directly against an explicit visible support face point. */
@@ -752,24 +773,23 @@ final class Motor {
         if (player == null || world == null || support == null || face == null || aimPoint == null) return false;
         if (hotbarSlot < 0 || hotbarSlot > 8) return false;
 
-        player.getInventory().selectedSlot = hotbarSlot;
         lookAtPoint(aimPoint, LookMode.FINE);
-        HitResult ch = client.crosshairTarget;
-        if (ch instanceof BlockHitResult bhr
-                && bhr.getType() == HitResult.Type.BLOCK
-                && bhr.getBlockPos().equals(support)
-                && bhr.getSide() == face
-                && useCooldownTicks <= 0) {
-            if (client.interactionManager != null) {
-                var res = client.interactionManager.interactBlock(player, Hand.MAIN_HAND, bhr);
-                if (res.isAccepted()) {
-                    player.swingHand(Hand.MAIN_HAND);
-                    useCooldownTicks = 3;
-                    return true;
-                }
-            }
-        }
-        return false;
+        BlockHitResult hit = readyPlacement(client.crosshairTarget, support, face, useCooldownTicks, player.isUsingItem());
+        if (hit == null || client.interactionManager == null) return false;
+        player.getInventory().selectedSlot = hotbarSlot;
+        var result = client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
+        if (!result.isAccepted()) return false;
+        player.swingHand(Hand.MAIN_HAND);
+        useCooldownTicks = 3;
+        return true;
+    }
+
+    static BlockHitResult readyPlacement(HitResult crosshair, BlockPos support, Direction face,
+                                         int cooldown, boolean usingItem) {
+        if (cooldown > 0 || usingItem || !(crosshair instanceof BlockHitResult hit)
+                || hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(support)
+                || hit.getSide() != face) return null;
+        return hit;
     }
 
     /** Right-click an interactive block (crafting table, furnace, door, etc.). */
@@ -778,6 +798,8 @@ final class Motor {
         var world = client.world;
         if (player == null || world == null) return false;
         Vec3d aim = findAimPoint(pos);
+        if (world.getBlockState(pos).getBlock() instanceof net.minecraft.block.BedBlock
+                && !net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())) return false;
         if (aim == null) return false;
         lookAtPoint(aim, LookMode.FINE);
         HitResult ch = client.crosshairTarget;
@@ -809,24 +831,15 @@ final class Motor {
         if (player == null || world == null || client.interactionManager == null || pos == null || slot < 0 || slot >= 9) {
             return false;
         }
-        player.getInventory().selectedSlot = slot;
         ItemStack held = player.getInventory().getStack(slot);
         BlockState targetState = world.getBlockState(pos);
 
-        if (held.getItem() instanceof net.minecraft.item.BucketItem) {
+        if (held.getItem() instanceof BucketItem) {
             // Empty bucket scooping a fluid source
             if (held.isOf(Items.BUCKET)) {
-                if (targetState.getFluidState().isEmpty()) return false;
+                if (!targetState.getFluidState().isStill()) return false;
                 lookAtPoint(Vec3d.ofCenter(pos), LookMode.FINE);
-                if (currentAimErrorDeg() <= 8.0 && useCooldownTicks <= 0) {
-                    var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
-                    if (res.isAccepted()) {
-                        player.swingHand(Hand.MAIN_HAND);
-                        useCooldownTicks = 6;
-                        return true;
-                    }
-                }
-                return false;
+                return useBucket(slot, pos);
             }
             // Filled water/lava bucket pouring into an air/replaceable/fluid cell OR against a solid block
             BlockPos clickBlock;
@@ -848,14 +861,8 @@ final class Motor {
             if (ch instanceof BlockHitResult bhr
                     && bhr.getType() == HitResult.Type.BLOCK
                     && bhr.getBlockPos().equals(clickBlock)
-                    && (expectedFace == null || bhr.getSide() == expectedFace)
-                    && useCooldownTicks <= 0) {
-                var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
-                if (res.isAccepted()) {
-                    player.swingHand(Hand.MAIN_HAND);
-                    useCooldownTicks = 6;
-                    return true;
-                }
+                    && (expectedFace == null || bhr.getSide() == expectedFace)) {
+                return useBucket(slot, clickBlock.offset(bhr.getSide()));
             }
             return false;
         }
@@ -880,6 +887,7 @@ final class Motor {
                 && bhr.getType() == HitResult.Type.BLOCK
                 && bhr.getBlockPos().equals(clickBlock)
                 && useCooldownTicks <= 0) {
+            player.getInventory().selectedSlot = slot;
             var res = client.interactionManager.interactBlock(player, Hand.MAIN_HAND, bhr);
             if (res.isAccepted()) {
                 player.swingHand(Hand.MAIN_HAND);
@@ -894,6 +902,45 @@ final class Motor {
             }
         }
         return false;
+    }
+
+    /** A bucket must never fall through to vanilla's offhand use, even on a missed scoop. */
+    boolean useBucket(int slot, BlockPos expectedCell) {
+        var player = client.player;
+        var world = client.world;
+        var interactions = client.interactionManager;
+        if (player == null || world == null || interactions == null || client.currentScreen != null
+                || expectedCell == null || slot < 0 || slot >= 9) return false;
+        var inv = player.getInventory();
+        var stack = inv.getStack(slot);
+        if (!(stack.getItem() instanceof BucketItem) || player.getItemCooldownManager().isCoolingDown(stack)) return false;
+        boolean scoop = stack.isOf(Items.BUCKET);
+        boolean clutch = stack.isOf(Items.WATER_BUCKET) && !player.isOnGround() && player.getVelocity().y < -0.15;
+        if (bucketRetryTicks > 0 && !clutch) return false;
+        Vec3d eye = player.getEyePos();
+        Vec3d end = eye.add(player.getRotationVec(1.0f).multiply(player.getBlockInteractionRange()));
+        var hit = world.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE,
+            scoop ? RaycastContext.FluidHandling.SOURCE_ONLY : RaycastContext.FluidHandling.NONE, player));
+        if (!matchesBucketHit(hit, expectedCell, scoop, scoop && hit.getType() == HitResult.Type.BLOCK
+                && world.getFluidState(hit.getBlockPos()).isStill())) return false;
+        if (player.isUsingItem()) {
+            if (!player.getActiveItem().isOf(Items.SHIELD)) return false;
+            interactions.stopUsingItem(player);
+        }
+        wantUse = false;
+        inv.selectedSlot = slot;
+        var result = interactions.interactItem(player, Hand.MAIN_HAND);
+        bucketRetryTicks = 3;
+        if (!result.isAccepted()) return false;
+        player.swingHand(Hand.MAIN_HAND);
+        useCooldownTicks = 6;
+        return true;
+    }
+
+    static boolean matchesBucketHit(BlockHitResult ray, BlockPos expectedCell, boolean scoop, boolean stillSource) {
+        if (ray.getType() != HitResult.Type.BLOCK) return false;
+        return scoop ? stillSource && expectedCell.equals(ray.getBlockPos())
+            : expectedCell.equals(ray.getBlockPos().offset(ray.getSide()));
     }
 
     /** Trigger a single main-hand item use (e.g. throwing an ender eye or ender pearl). */
@@ -1139,8 +1186,12 @@ final class Motor {
     }
 
     /** Trigger vanilla swap-hands key (F) to move a hotbar shield cleanly into the offhand. */
-    boolean swapHands() {
-        if (client.currentScreen != null || swapCooldownTicks > 0) return false;
+    boolean swapHands(int shieldSlot) {
+        if (client.currentScreen != null || swapCooldownTicks > 0 || client.player == null
+                || shieldSlot < 0 || shieldSlot >= 9 || !client.player.getInventory().getStack(shieldSlot).isOf(Items.SHIELD)) {
+            return false;
+        }
+        client.player.getInventory().selectedSlot = shieldSlot;
         Window win = client.getWindow();
         int scan = glfwGetKeyScancode(GLFW_KEY_F);
         ((AgentKeyboardAccess) client.keyboard).agent$onKey(win.getHandle(), GLFW_KEY_F, scan, GLFW_PRESS, 0);
@@ -1273,32 +1324,28 @@ final class Motor {
         return net.minecraft.registry.Registries.ITEM.getId(player.getInventory().getStack(bestSlot).getItem()).getPath();
     }
 
-    /** Equip the fastest suitable tool in hotbar (0..8) for breaking `state`. */
-    void selectBestToolFor(BlockState state) {
-        var player = client.player;
-        if (player == null) return;
-        PlayerInventory inv = player.getInventory();
-        int bestSlot = inv.selectedSlot;
-        float bestScore = toolScore(inv.getStack(bestSlot), state);
-
+    // The old rendered hit can briefly point at freshly broken air. It is replaceable,
+    // but isn't a mask to attack. Real zero-hardness masks cost no tool durability.
+    static int miningSlot(int selected, boolean air, boolean fluid, float hardness, IntToDoubleFunction score) {
+        if (air || fluid || hardness < 0) return -1;
+        if (hardness == 0) return selected;
+        int best = selected;
+        double bestScore = score.applyAsDouble(selected);
         for (int i = 0; i < 9; i++) {
-            float s = toolScore(inv.getStack(i), state);
-            if (s > bestScore + 0.05f) {
-                bestScore = s;
-                bestSlot = i;
+            if (i == selected) continue;
+            double candidate = score.applyAsDouble(i);
+            if (candidate > bestScore + 0.05) {
+                bestScore = candidate;
+                best = i;
             }
         }
-        inv.selectedSlot = bestSlot;
+        return best;
     }
 
     static float toolScore(ItemStack stack, BlockState state) {
         float speed = stack.getMiningSpeedMultiplier(state);
         boolean suitable = !state.isToolRequired() || stack.isSuitableFor(state);
         if (!suitable) return 0.1f;
-        // Prefer empty hand / non-tool for trivial instant-break blocks to save tool durability
-        if (state.getHardness(null, BlockPos.ORIGIN) == 0.0f) {
-            return stack.isEmpty() ? 2.0f : (stack.isDamageable() ? 0.5f : 1.5f);
-        }
         // Prefer the matching tool type; conserve iron/diamond pickaxes on stone-tier rock when carrying a stone pickaxe!
         if (state.isIn(BlockTags.PICKAXE_MINEABLE)) {
             if (stack.getItem() instanceof PickaxeItem) {
@@ -1320,12 +1367,8 @@ final class Motor {
             }
         } else if (state.isIn(BlockTags.AXE_MINEABLE)) {
             if (stack.getItem() instanceof AxeItem) return 10.0f + speed;
-            if (stack.isEmpty() || !stack.isDamageable()) return 2.0f;
-            return 1.0f;
         } else if (state.isIn(BlockTags.SHOVEL_MINEABLE)) {
             if (stack.getItem() instanceof ShovelItem) return 10.0f + speed;
-            if (stack.isEmpty() || !stack.isDamageable()) return 2.0f;
-            return 1.0f;
         }
         return speed;
     }
@@ -1370,6 +1413,7 @@ final class Motor {
     int findHotbarItem(Item item) {
         var player = client.player;
         if (player == null) return -1;
+        if (player.getMainHandStack().isOf(item)) return player.getInventory().selectedSlot;
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getStack(i).isOf(item)) return i;
         }
@@ -1490,8 +1534,7 @@ final class Motor {
     }
 
     boolean isMining() {
-        if (client.interactionManager == null) return holdingMining;
-        return holdingMining || ((AgentMiningAccess) client.interactionManager).agent$breakingProgress() > 0f;
+        return wantAttack || breakingProgress() > 0f;
     }
 
     float breakingProgress() {

@@ -74,8 +74,10 @@ route's assumptions. These local safety observations correct the next plan;
 they do not authorize a wider hidden-terrain search. Cobwebs are not passable,
 and fences, walls, and fence gates are not ordinary supporting treads.
 
-World or life transitions clear prior spatial memory and hypotheses. Repeated
-glances at the same unchanged block do not manufacture fresh authority.
+Respawn clears local terrain and route hypotheses. The player remembers its
+own camp placements and last observed cache contents as landmarks, not live
+world state. It must return and check them. Repeated glances at an unchanged
+block do not manufacture fresh authority.
 
 ## Keep outcomes separate
 

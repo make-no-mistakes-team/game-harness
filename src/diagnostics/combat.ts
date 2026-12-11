@@ -1171,9 +1171,14 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     ac.abort();
     await stopProcessGroup(clientProc, undefined, 2500);
     await stopProcessGroup(recorderProc, "q", 3500);
-    await stopProcessGroup(serverProc, "stop\n", 8000);
+    await stopProcessGroup(serverProc, "stop\n", 45_000);
     await serverLogFd.close().catch(() => {});
     await ffmpegLogFd.close().catch(() => {});
+    if (metrics.passed && (serverProc?.exitCode !== 0 || recorderProc?.exitCode !== 0
+        || !clientProc || clientProc.exitCode === null && clientProc.signalCode === null)) {
+      metrics.passed = false;
+      metrics.reason = "Diagnostic shutdown or recording incomplete";
+    }
     await writeFile(path.join(runDir, "result.json"), JSON.stringify(metrics, null, 2) + "\n", { mode: 0o600 });
   }
 

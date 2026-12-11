@@ -346,17 +346,13 @@ final class TaskRunnerTest {
     }
 
     @Test
-    void exposedOreVeinFinishesArmReachBlocksWithinCapAndInventorySpace() {
-        // Reached target 7 iron, exposed vein block right in front of crosshair, plenty of inventory -> finish the vein!
-        assertTrue(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.IRON, 7, 7, true, 10));
-        assertTrue(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.IRON, 11, 7, true, 10));
-        // Stop cleanly once vein cap (+5 for iron) or no arm's-reach vein ore or inventory nearly full
-        assertFalse(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.IRON, 12, 7, true, 10));
-        assertFalse(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.IRON, 7, 7, false, 10));
-        assertFalse(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.IRON, 7, 7, true, 1));
-        // Coal finishes arm's-reach vein while < 16 coal, stops once well-stocked
-        assertTrue(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.COAL, 8, 8, true, 10));
-        assertFalse(TaskRunner.shouldFinishExposedOreVein(Perception.OreKind.COAL, 16, 16, true, 10));
+    void exposedOreContinuationRespectsToolInventoryAndFuelNeeds() {
+        assertTrue(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.IRON, 2, 0, 10));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.IRON, 1, 0, 10));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.IRON, 2, 0, 1));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.DIAMOND, 2, 0, 10));
+        assertTrue(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.COAL, 1, 8, 10));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.COAL, 1, 16, 10));
     }
 
     @Test

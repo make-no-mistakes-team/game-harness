@@ -173,6 +173,7 @@ public final class AgentClient implements ClientModInitializer {
             respawns++;
             life = respawns + 1;
             perception.resetForLife();
+            motor.resetForLife();
             reflexes.resetForLife();
             tasks.resetForLife();
             if (progressMonitor != null) progressMonitor.resetForLife();
@@ -206,8 +207,8 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 4. Poll any new macro plan from the async LLM strategist!
-        if (strategist != null) {
-            StrategistBridge.IncomingPlan plan = strategist.pollNewPlan(tick);
+        if (strategist != null && !player.isSleeping()) {
+            StrategistBridge.IncomingPlan plan = strategist.pollNewPlan(tick, life, client.world.getRegistryKey().getValue().toString());
             if (plan != null) {
                 if (plan.goalComplete() && !VERIFIED_BENCHMARK_GOALS.contains(goal)) {
                     modelDeclaredGoalComplete = true;
@@ -215,7 +216,7 @@ public final class AgentClient implements ClientModInitializer {
                 if (plan.combatStance() != null && !plan.combatStance().isEmpty()) {
                     reflexes.setCombatStance(CombatPlanner.CombatStance.parse(plan.combatStance()));
                 }
-                if (plan.replaceQueue() && !plan.tasks().isEmpty()
+                if (!descent.ownsDescentMovement() && plan.replaceQueue() && !plan.tasks().isEmpty()
                         && plan.tasks().get(0).kind() == TaskRunner.TaskKind.BUILD_SHELTER) {
                     int holdSec = plan.tasks().get(0).count() > 0 ? Math.min(30, plan.tasks().get(0).count()) : 10;
                     reflexes.requestManualShelter(holdSec * 20);
@@ -229,8 +230,8 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 5. Run motor tick -> survival reflexes -> foreground tasks!
-        motor.beginTick();
-        boolean reflexActive = reflexes.tick((int) tick);
+        motor.beginTick((int) tick);
+        boolean reflexActive = !player.isSleeping() && reflexes.tick((int) tick);
         if (!reflexActive) {
             tasks.tick((int) tick);
         }

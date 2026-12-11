@@ -30,6 +30,8 @@ import net.minecraft.util.math.BlockPos;
 final class StrategistBridge {
     record IncomingPlan(
         String planId,
+        int basisLife,
+        String basisDimension,
         String rationale,
         boolean replaceQueue,
         Boolean safeExcavation,
@@ -37,7 +39,11 @@ final class StrategistBridge {
         SafeDescent.Method descentMethod,
         boolean goalComplete,
         List<TaskRunner.Task> tasks
-    ) {}
+    ) {
+        boolean matches(int life, String dimension) {
+            return basisLife == life && dimension.equals(basisDimension);
+        }
+    }
 
     private final Path dir;
     private final Path stateFile;
@@ -48,7 +54,7 @@ final class StrategistBridge {
     private final AtomicReference<String> pendingStateJson = new AtomicReference<>();
     private final AtomicReference<IncomingPlan> incomingPlan = new AtomicReference<>();
 
-    private String lastAppliedPlanId = "";
+    private volatile String lastAppliedPlanId = "";
     private String lastAppliedRationale = "";
     private long lastAppliedTick = -1;
     private volatile boolean closed;
@@ -118,6 +124,16 @@ final class StrategistBridge {
             inv.addProperty(id, st.getCount() + (inv.has(id) ? inv.get(id).getAsInt() : 0));
         }
         root.add("inventory", inv);
+        root.add("armor", ArmorKit.describe(player));
+        root.add("camp", runner.campState((int) tick));
+        var survey = runner.surfaceSurvey();
+        JsonObject surface = new JsonObject();
+        surface.addProperty("phase", survey.phase());
+        surface.addProperty("netBlocks", survey.netBlocks());
+        surface.addProperty("requiredBlocks", survey.requiredBlocks());
+        surface.addProperty("bearingDegrees", survey.bearingDegrees());
+        surface.addProperty("blockedBearings", survey.blockedBearings());
+        root.add("surfaceSurvey", surface);
 
         // Active & queued tasks
         TaskRunner.Task active = runner.activeTask();
@@ -446,9 +462,10 @@ final class StrategistBridge {
         pendingStateJson.set(root.toString());
     }
 
-    IncomingPlan pollNewPlan(long currentTick) {
+    IncomingPlan pollNewPlan(long currentTick, int life, String dimension) {
         IncomingPlan p = incomingPlan.getAndSet(null);
         if (p == null || p.planId().equals(lastAppliedPlanId)) return null;
+        if (!p.matches(life, dimension)) return null;
         lastAppliedPlanId = p.planId();
         lastAppliedRationale = p.rationale();
         lastAppliedTick = currentTick;
@@ -529,7 +546,9 @@ final class StrategistBridge {
         }
         boolean goalComplete = obj.has("goalComplete") && obj.get("goalComplete").isJsonPrimitive()
             && obj.get("goalComplete").getAsBoolean();
-        return new IncomingPlan(planId, rationale, replace, safeMode, combatStance, descentMethod, goalComplete, tasks);
+        int basisLife = obj.get("basisLife").getAsInt();
+        return new IncomingPlan(planId, basisLife, str(obj, "basisDimension"), rationale, replace,
+            safeMode, combatStance, descentMethod, goalComplete, tasks);
     }
 
     private static TaskRunner.TaskKind parseKind(String raw) {

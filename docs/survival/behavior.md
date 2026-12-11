@@ -65,12 +65,11 @@ gaze rather than tick-by-tick entity or arrow lock.
 `SafeDescent` handles high drops, cliffs, and steep cave ledges through
 multiple methods: water-bucket clutch or pour-and-descend, boat drops, carved
 cliff stairs, and placed edge blocks, while refusing lava and unseen floors.
-It never auto-strands a sole water bucket via `WATER_POUR` unless carrying a
-spare bucket (or explicitly requested). Submerged cliff-stair carving aborts.
-Water escape favors walkable banks; tall-aquifer drowning escape searches
-observed 3D air/water passages and carves a clean overhead breathing pocket
-without jumping during the break. Flooded mining detours rise and move
-laterally rather than immediately descending into the same aquifer.
+A waterfall descent aims the empty bucket at the poured source and checks
+inventory for its return. Combat yields during the committed ride. Lava,
+suffocation and critical air still take priority. After a fresh cut floods a
+confined passage, the player tries to plug the inlet and redirects excavation.
+A short observed swim to breathable air can take priority over sealing.
 
 ### Mining, caves, crafting, and inventory
 
@@ -83,9 +82,9 @@ known flood-exposing cuts and retires stalled targets.
 `TaskRunner`, `VanillaRecipeCatalog`, `GuiHands`, and `AgentGuiPointer` run
 timber harvesting, stone and ore mining, dynamic vanilla 1.21.4 crafting and
 smelting, and container interactions with organic cursor pacing. Harvesting
-favors the current reachable trunk and nearby stone columns. `dig_down` carves
-a direct staircase without shallow-cave hijacks, and `explore` supports
-`surface` scouting. Craft admission accounts for stick batches and a missing
+follows confirmed cuts across task changes. The player finishes reachable
+connected ore and groups adjacent stone cuts before chasing drops. `dig_down`
+carves a direct staircase. Craft admission accounts for stick batches and a missing
 table; failed local crafts receive a cooldown. Multi-execution crafts clamp
 batches to one matching ingredient stack. Broken picks can trigger a
 replacement stone pick in model-free play and resume when materials permit.
@@ -97,8 +96,21 @@ Longer smelts overlap nearby chores while tying paid batches to their walked
 route and actual pickup. Temporary workstation recovery also pursues the
 dropped table or furnace; stray workstation screens close outside GUI work.
 
-`InventoryTriage` discards low-value clutter while preserving tools, fuel,
-food, torches, buckets, and ore during long caving runs.
+`InventoryTriage` preserves gear and supplies. The player equips better armor
+when safe. The strategist sees worn pieces and an iron budget for upgrades.
+
+### Sleep and camp
+
+In the Overworld, use `sleep:portable` to recover a bed after dawn or
+`sleep:anchor` to leave it for respawn. A temporary bed replaces an existing
+spawn, so the player won't use one while keeping a camp bed.
+
+`camp:establish` places a carried chest and stores spare supplies. Nearby
+respawns try the cache first. `camp:smelt` leaves iron cooking while the
+player explores. Return with `camp:return` to check the output or
+`camp:resupply` to take supplies. Travel can unload the furnace, so elapsed
+time alone never proves a batch finished. `camp:pack` empties containers
+before dismantling them and removes the bed last. Camp memory lasts for the run.
 
 ### Combat, shelter, and food
 
@@ -127,12 +139,10 @@ blocks so a held use action does not repeatedly open a workstation.
 `src/strategist/strategist.ts` uses a goal-agnostic `SYSTEM_PROMPT` with no
 hardcoded goal step sequences or fixed material counts. In `--strategy model`
 mode, Java `TaskRunner` does not inject hardcoded goal-specific fallback
-recipes; while awaiting advice it only collects nearby drops or explores while
-local reflexes keep running. An optional System 1 layer
-([`src/strategist/system-one.ts`](../../src/strategist/system-one.ts)) can run
-fast calibrated tactical evaluations (`combatStance`, `corpseRun`,
-`progressVerdict`, `descentChoice`, `shouldInterrupt`) with automatic local
-fallback when unconfigured.
+recipes. Local reflexes, equipment and resupply continue while advice is
+pending. Plans from another life or dimension are rejected. Optional
+[Jev hints](../reference/providers.md#optional-system-1-tactical-layer)
+neither schedule plans nor override local actions.
 
 `ProgressMonitor` emits `stallAlert` and multi-minute `macroLoopAlert`
 diagnostics with trajectory, and `DeathMemory` preserves high-value
@@ -146,13 +156,12 @@ new threat onset.
 ### Shore-cast Nether portal
 
 `PortalCaster` builds and lights a ten-obsidian Nether portal directly beside a
-surface or deep (`y = -54`) cave lava pool using a water bucket and cobblestone
-supports — supporting curved, deep-lava, and low-ceiling natural shorelines
-while keeping the compact `<= 10`-support path for `diagnose:pool` — then
-enters the ignited portal. Local model-free preparation retains spare wood,
-crafts torches when coal is available, and adds a spare stone pick when
-feasible. With a casting kit ready, lava search skips opportunistic ore
-detours and surveys unvisited rim viewpoints for a shore site.
+surface or deep (`y = -54`) cave lava pool with water and nonflammable
+supports, including curved pools and low ceilings. It keeps the compact
+`<= 10`-support path for `diagnose:pool`. The lava survey aims for 350 blocks
+of net overland progress before falling back to caves. Circling doesn't count.
+The player can investigate an observed pool sooner or switch after repeated
+blocked bearings at a physical barrier.
 
 ## Evidence boundary
 

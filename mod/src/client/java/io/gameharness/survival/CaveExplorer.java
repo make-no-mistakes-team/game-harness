@@ -252,6 +252,16 @@ final class CaveExplorer {
         }
     }
 
+    /** Returning to land is not a failed entrance. Keep the map, not the last cave's live route. */
+    void resumeSurfaceScout(int currentTick) {
+        setMode(Mode.SURFACE_SCOUT, currentTick);
+        activeEntrance = null;
+        caveEntryPos = null;
+        caveEnterTick = -1;
+        brokenInFromDigging = false;
+        if (surfaceScoutStartTick < 0) surfaceScoutStartTick = currentTick;
+    }
+
     void beginGlance(float baseYaw, int ticks) {
         this.glanceBaseYaw = baseYaw;
         this.glanceTicks = ticks;

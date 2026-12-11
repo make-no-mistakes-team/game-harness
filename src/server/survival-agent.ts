@@ -466,12 +466,9 @@ export class SurvivalAgent {
       point.atMs = Math.max(0, Date.now() - attempt.timelineStart);
       await attempt.timeline!.write(`${JSON.stringify(point)}\n`);
     } catch {
-      // Keep supervising owned children; an observer write failure must never
-      // unwind the monitor and strand Minecraft or its recording process.
+      // Disable optional replay telemetry without interrupting gameplay or
+      // unwinding supervision of the owned processes.
       attempt.timelineFailed = true;
-      attempt.view.phase = "stopping";
-      attempt.view.status = "Replay recording failed. Stopping the run and saving the world.";
-      attempt.stop.abort();
     }
   }
 

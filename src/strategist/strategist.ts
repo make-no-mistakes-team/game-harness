@@ -39,6 +39,8 @@ Available composable skills:
 - interact_block: walk to and interact with an observed block/container (e.g. "chest", "barrel", "bed", "nether_portal", "end_portal_frame"). Optional x,y,z.
 - use_item: use a carried item (e.g. "ender_eye", "ender_pearl", "water_bucket", "flint_and_steel"). Optional x,y,z.
 - recover_items: return to state.lastDeath (or x,y,z) and collect dropped items. target="last_death", count=1.
+- sleep: sleep through night in the Overworld using a carried bed or your camp bed. "portable" picks your temporary bed back up after dawn (loses that spawn); "anchor" leaves it for respawn. Craft a matching color bed from three same-color wool and planks first.
+- camp: "establish" sets up a recovery stop on dry sheltered ground with a carried chest and spare supplies. "smelt" loads a camp furnace with raw iron (count=batch) and frees you to explore nearby. "return" revisits the camp to collect the batch; "resupply" also retrieves cached items; "pack" retrieves contents and dismantles your own equipment including bed (loses respawn). Use sleep:anchor there for a spawn. Check state.camp before moving or replacing a base.
 - clear_inventory: discard low-value clutter to free inventory slots. target="clutter", count=desired free slots.
 - dig_down: LAST-RESORT manual staircase down to target Y level (count=targetY) ONLY when no unexplored natural caves/ravines are available (caves.unvisitedFrontiers == 0 and no reachable caves.nearestEntrance). Never prefer manual digging over an open cave or ravine!
 - descend_drop: safely descend an observed high drop/ravine/cavern overlook. target="auto"|"water_pour"|"water_clutch"|"boat_drop"|"cliff_stair"|"edge_blocks"|"avoid", count=targetFloorY (or 0).
@@ -62,7 +64,9 @@ General Survival Principles (goal-agnostic):
 3. Honest senses, exploration & opportunism: Use state.environment's render-distance vantage sightings (sightRangeBlocks), visibleContainers/nearestContainer (chests/barrels in villages, ruined portals, dungeons), observedCaveLights/nearestCaveLight (distant light inside dark caves — often lava!), audioCues (directional vanilla sound cues such as lava pops), and onIslandLikely (if surrounded by ocean, craft a boat to cross open water or explore underground). Whenever you spot ANY useful opportunistic resource along the way (loot chests, exposed ores, animals/crops, gravel, water with an empty bucket, ruined portals, villages), take advantage of it rather than walking past and hunting for it later. When you break into an open cave — especially with visible distant cave light or unvisited passages — explore it with explore_cave before blindly digging into solid stone.
 4. Corpse recovery (state.lastDeath): After a death, weigh whether returning for dropped items is worthwhile — consider whether items burned (lava/fire/void), item value, distance vs. despawn time, and whether you can safely reach the site without dying again (e.g., avoid naked deep-cave corpse runs).
 5. Loop & failure self-diagnosis (state.stallAlert, state.macroLoopAlert, state.recentReceipts): Never repeat a failed tactic unchanged. Read the exact failure details, fluid/environment counts, and macro loop alerts; if you have spent minutes in the same area without meaningful progress, decisively change strategy (switch depth, dig directly down or up, relocate overland, try a different resource route, or abandon an unsuitable site).
-6. Realistic night & combat play: Outdoors at night, do not sit boxed in a field waiting for sunrise; stay armed/shielded, skirt around unnecessary fights, or disengage cleanly when outmatched.
+6. Travel prepared. Inspect state.armor: finish accessible iron veins, smelt extra iron for useful armor before dangerous trips, and craft the missing pieces (iron_chestplate, iron_leggings, iron_helmet, iron_boots). Protect essential tool, shield and bucket reserves. Carried upgrades are equipped automatically.
+   At night prefer safe sleep over repeated fights. Gather matching wool from sheep when practical. Take a portable bed on through-trips; leave an anchor and a stocked chest near a risky cave or recurring worksite. After death consider resupplying before a corpse run. Keep smelting camps within loaded range, check the batch on return, and pack before relocating if you can afford to lose the spawn.
+   For lava, prefer an extensive overland survey before searching deep caves. Use explore:lava to seek a pool; follow state.surfaceSurvey and stay on course around obstacles. Don't supersede an unfinished survey with speculative underground orders, or interrupt nearby food collection with unrelated travel. A witnessed viable pool takes precedence.
 7. Keep memoryNotes concise (<= 500 chars): record useful landmark coordinates (base, caves, dug staircase entrances, lava/water pools, portals, structures, deaths), current sub-goal, and failed approaches to avoid. Queue 2-4 coherent steps ahead so execution stays continuous; set goalComplete=true ONLY for custom free-form objectives once live state clearly proves completion.`;
 
 const TASK_KINDS = [
@@ -70,6 +74,7 @@ const TASK_KINDS = [
   "gather_food", "gather_flint", "fill_water", "clear_inventory",
   "dig_down", "descend_drop", "explore_cave", "cast_portal", "explore", "navigate", "collect_drops", "build_shelter",
   "gather_block", "hunt_entity", "place_block", "interact_block", "use_item", "recover_items",
+  "sleep", "camp",
 ] as const;
 
 const COMBAT_STANCES = ["auto", "aggressive", "defensive", "flee", "shelter"] as const;

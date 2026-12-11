@@ -59,9 +59,7 @@ final class SurvivalReflexes {
     private CombatPlanner.TacticalAction lastAction = CombatPlanner.TacticalAction.FIGHT;
     private CombatPlanner.EscapeAssessment lastEscape = new CombatPlanner.EscapeAssessment(1, 0, 10.0, 8, false);
     private int creeperRetreatTicks;
-    private int fleeStuckTicks;
-    private Vec3d fleeLastPos;
-    private int fleeLatchUntilTick = -1;
+    private final RetreatCourse retreat = new RetreatCourse();
     private int blockedFightLatchUntilTick = -1;
     private int retreatEatTicks;
     private int strafeFlipTicks;
@@ -95,7 +93,10 @@ final class SurvivalReflexes {
     private double shelterThreatDirZ;
     private boolean shelterThreatKnown;
     private BlockPos tunnelOrigin;
-    private int tunnelTicks;
+    private TunnelSafety tunnel;
+    private final java.util.EnumSet<Direction> failedExits = java.util.EnumSet.noneOf(Direction.class);
+    private BlockPos tunnelPlug;
+    private BlockPos stairLanding;
     private int tunnelTargetSteps;
 
     SurvivalReflexes(MinecraftClient client, Motor motor, Perception perception, GuiHands gui, SafeDescent descent) {
@@ -107,6 +108,7 @@ final class SurvivalReflexes {
     }
 
     void resetForLife() {
+        flood.reset();
         activeStatus = null;
         combatStance = CombatPlanner.CombatStance.AUTO;
         eating = false;
@@ -119,9 +121,9 @@ final class SurvivalReflexes {
         hurtLookTicks = 0;
         equipAutoCooldownTicks = 0;
         creeperRetreatTicks = 0;
-        fleeStuckTicks = 0;
-        fleeLastPos = null;
-        fleeLatchUntilTick = -1;
+        retreat.reset();
+        lastAction = CombatPlanner.TacticalAction.FIGHT;
+        lastEscape = new CombatPlanner.EscapeAssessment(1, 0, 10.0, 8, false);
         blockedFightLatchUntilTick = -1;
         retreatEatTicks = 0;
         recentBlockTicks = 0;
@@ -142,7 +144,10 @@ final class SurvivalReflexes {
         shelterThreatDirZ = 0.0;
         shelterThreatKnown = false;
         tunnelOrigin = null;
-        tunnelTicks = 0;
+        tunnel = null;
+        tunnelPlug = null;
+        stairLanding = null;
+        failedExits.clear();
         tunnelTargetSteps = 5;
         emergencyWaterPos = null;
         emergencyWaterTicks = 0;
@@ -156,6 +161,7 @@ final class SurvivalReflexes {
     }
     String activeActionName() { return lastAction.name().toLowerCase(); }
     CombatPlanner.EscapeAssessment lastEscape() { return lastEscape; }
+    Vec3d consumeRetreatHeading(int currentTick) { return retreat.consumeHeading(currentTick); }
     int shieldBlocks() { return shieldBlocks; }
     int shieldBlockingTicks() { return shieldBlockingTicks; }
     float damageTaken() { return damageTaken; }
@@ -192,6 +198,8 @@ final class SurvivalReflexes {
         var world = client.world;
         if (player == null || world == null || !player.isAlive()) return false;
 
+        flood.advance(currentTick);
+        boolean committedDrop = descent != null && descent.ownsDescentMovement();
         trackVitalsAndShield(player);
         if (creeperRetreatTicks > 0) creeperRetreatTicks--;
         if (recentBlockTicks > 0) recentBlockTicks--;
@@ -209,13 +217,14 @@ final class SurvivalReflexes {
                 player.getBlockX(), player.getBlockY(), player.getBlockZ()))) {
             shelterState = ShelterState.NONE;
             closeScreenIfOpen();
+            if (committedDrop) descent.clearActive();
             handleLavaEscape(player, world);
             activeStatus = "escaping lava";
             return true;
         }
 
         // 0b. Immediately reclaim water poured by handleLavaEscape once out of fire/lava and safe!
-        if (emergencyWaterTicks > 0) {
+        if (!committedDrop && emergencyWaterTicks > 0) {
             emergencyWaterTicks--;
             if (GuiHands.countItem(player, Items.WATER_BUCKET) > 0 || GuiHands.countItem(player, Items.BUCKET) <= 0) {
                 emergencyWaterPos = null;
@@ -247,6 +256,7 @@ final class SurvivalReflexes {
             feetPos.getY()
         );
         if (insideWall || feetEmbedded) {
+            if (committedDrop) descent.clearActive();
             abortShelter(60);
             closeScreenIfOpen();
             BlockPos headPos = feetPos.up();
@@ -276,6 +286,13 @@ final class SurvivalReflexes {
             return true;
         }
 
+        // A committed drop owns the body, even if a hostile appears mid-stream.
+        if (committedDrop) {
+            if (!player.isSubmergedInWater() || player.getAir() >= 80) return false;
+            descent.clearActive();
+        }
+        if (handleFlood(player, currentTick)) return true;
+
         // 2. Drowning / underwater breath emergency!
         if (!player.isSubmergedInWater()) {
             drownEscapeTicks = 0;
@@ -302,14 +319,14 @@ final class SurvivalReflexes {
             GuiHands.countEdibleFood(player, true)
         );
         if (shelterState != ShelterState.NONE) {
-            if (tickShelter(player, world, currentTick)) {
+            if (tickShelter(player, world, currentTick, threats)) {
                 return true;
             }
         } else if (combatStance == CombatPlanner.CombatStance.SHELTER
                 && Motor.countShelterBlocks(player) >= 1) {
             if (shelterUseful) {
                 beginShelter(player, world);
-                if (shelterState != ShelterState.NONE && tickShelter(player, world, currentTick)) {
+                if (shelterState != ShelterState.NONE && tickShelter(player, world, currentTick, threats)) {
                     return true;
                 }
             } else {
@@ -322,8 +339,12 @@ final class SurvivalReflexes {
             && player.getBlockY() >= 55;
         boolean recentlyHurt = currentTick - perception.lastHurtTick() <= 60;
         boolean imminentThreat = hasImminentThreat(threats, openOutdoors, recentlyHurt, player.getHealth());
-        boolean fleeLatched = shouldHoldFleeHysteresis(currentTick, fleeLatchUntilTick, nearestThreatDist(threats));
-        boolean hasNearbyThreat = incomingArrow || imminentThreat || fleeLatched;
+        boolean fleeLatched = retreat.active(currentTick, nearestThreatDist(threats));
+        if (!fleeLatched) retreat.release(currentTick);
+        boolean threatLocated = incomingArrow || !perception.visibleHostiles().isEmpty();
+        if (fleeLatched || threatLocated) hurtLookTicks = 0;
+        boolean hasNearbyThreat = incomingArrow || fleeLatched
+            || (imminentThreat && (threatLocated || recentlyHurt || !retreat.handingOff(currentTick)));
 
         if (hasNearbyThreat) {
             // Equip carried hotbar shield into offhand in 1 tick via vanilla F-key swap!
@@ -334,19 +355,10 @@ final class SurvivalReflexes {
             closeScreenIfOpen();
             // Blind back-attack check: if we JUST took damage and NO currently visible threat is close melee (<= 4.0m)
             // or actively drawing a bow in front of us, whip around briefly with shield raised to spot the flanker!
-            if (currentTick - perception.lastHurtTick() <= 6 && hurtLookTicks <= 0
+            if (!fleeLatched && !threatLocated && currentTick - perception.lastHurtTick() <= 6 && hurtLookTicks <= 0
                     && !player.isInLava() && !player.isSubmergedInWater() && player.fallDistance < 2.0f) {
-                boolean explainedByFrontThreat = incomingArrow;
-                for (CombatPlanner.ThreatInfo t : threats) {
-                    if (!t.occluded() && (t.dist() <= 4.2 || (t.kind().isRanged() && t.dist() <= 16.0))) {
-                        explainedByFrontThreat = true;
-                        break;
-                    }
-                }
-                if (!explainedByFrontThreat) {
-                    hurtLookYaw = player.getYaw() + 145f;
-                    hurtLookTicks = 10;
-                }
+                hurtLookYaw = player.getYaw() + 145f;
+                hurtLookTicks = 10;
             }
             if (hurtLookTicks > 0) {
                 hurtLookTicks--;
@@ -358,7 +370,7 @@ final class SurvivalReflexes {
                 activeStatus = "checking behind after flank hit";
                 return true;
             }
-            handleHostileEncounter(player, world, threats, incomingArrow, currentTick);
+            handleHostileEncounter(player, world, threats, incomingArrow, currentTick, fleeLatched);
             return true;
         }
 
@@ -367,8 +379,7 @@ final class SurvivalReflexes {
             if (!player.getOffHandStack().isOf(Items.SHIELD)) {
                 int hs = motor.findHotbarShield();
                 if (hs >= 0) {
-                    player.getInventory().selectedSlot = hs;
-                    if (motor.swapHands()) {
+                    if (motor.swapHands(hs)) {
                         activeStatus = "equipping shield";
                         return true;
                     }
@@ -541,8 +552,7 @@ final class SurvivalReflexes {
         if (player.getOffHandStack().isOf(Items.SHIELD)) return false;
         int hotbarShield = motor.findHotbarShield();
         if (hotbarShield >= 0 && client.currentScreen == null) {
-            player.getInventory().selectedSlot = hotbarShield;
-            if (motor.swapHands()) {
+            if (motor.swapHands(hotbarShield)) {
                 return true;
             }
         }
@@ -600,9 +610,9 @@ final class SurvivalReflexes {
         return best;
     }
 
-    /** Hysteresis: once fleeing, keep retreating until latch expires or threats are >=20m away (prevents 0.3s ping-pong). */
+    /** A lost sight line is not confirmed separation. The flight lease still expires without fresh contact. */
     static boolean shouldHoldFleeHysteresis(int currentTick, int fleeLatchUntilTick, double nearestThreatDist) {
-        return currentTick < fleeLatchUntilTick && nearestThreatDist < 20.0;
+        return currentTick < fleeLatchUntilTick && (nearestThreatDist < 20.0 || nearestThreatDist == Double.POSITIVE_INFINITY);
     }
 
     private static boolean hasImminentThreat(
@@ -643,10 +653,11 @@ final class SurvivalReflexes {
         ClientWorld world,
         List<CombatPlanner.ThreatInfo> threats,
         boolean incomingArrow,
-        int currentTick
+        int currentTick,
+        boolean fleeLatched
     ) {
         lastEscape = CombatPlanner.evaluateEscapeBearings(
-            player.getX(), player.getBlockY(), player.getZ(), threats, perception.combatFlowProbe()
+            player.getX(), player.getBlockY(), player.getZ(), threats, perception.combatFlowProbe(), fleeLatched ? retreat : null
         );
 
         boolean hasShield = Motor.hasShieldEquipped(player);
@@ -673,12 +684,12 @@ final class SurvivalReflexes {
             incomingArrow
         );
 
-        CombatPlanner.TacticalAction action = CombatPlanner.decideAction(ctx);
-        lastAction = action;
-        if (action != CombatPlanner.TacticalAction.FLEE) {
-            fleeStuckTicks = 0;
-            fleeLastPos = null;
+        CombatPlanner.TacticalAction action = CombatPlanner.decideAction(ctx, fleeLatched);
+        if (action == CombatPlanner.TacticalAction.EMERGENCY_SHELTER && retreat.displaced()
+                && !hasFood && !incomingArrow && perception.visibleHostiles().isEmpty()) {
+            action = CombatPlanner.TacticalAction.FLEE;
         }
+        lastAction = action;
         if (action != CombatPlanner.TacticalAction.RETREAT_EAT) {
             retreatEatTicks = 0;
         }
@@ -688,8 +699,7 @@ final class SurvivalReflexes {
         switch (action) {
             case EMERGENCY_SHELTER -> {
                 beginShelter(player, world);
-                if (shelterState != ShelterState.NONE) {
-                    tickShelter(player, world, currentTick);
+                if (shelterState != ShelterState.NONE && tickShelter(player, world, currentTick, threats)) {
                     return;
                 }
                 if (shouldFightInsteadOfBlockedFlee(
@@ -710,15 +720,9 @@ final class SurvivalReflexes {
                 executeCreeperKite(player, primary, liveTarget, threats);
             }
             case RETREAT_EAT -> {
-                if (nearestThreatDist(threats) <= 13.5) {
-                    fleeLatchUntilTick = Math.max(fleeLatchUntilTick, currentTick + 45);
-                }
                 executeRetreatEat(player, world, threats, hasShield && shieldReady, incomingArrow);
             }
             case FLEE -> {
-                if (nearestThreatDist(threats) <= 13.5) {
-                    fleeLatchUntilTick = Math.max(fleeLatchUntilTick, currentTick + 45);
-                }
                 executeFlee(player, threats, hasShield && shieldReady, incomingArrow);
             }
             case SHIELD_HOLD -> {
@@ -802,8 +806,8 @@ final class SurvivalReflexes {
                 motor.faceDirectionCoarse(arrow.getPos(), 24.0);
                 motor.selectShieldFriendlyMainHand();
                 motor.requestHoldUse();
-                boolean jump = shouldJumpDirection(player, lastEscape.dirX(), lastEscape.dirZ());
-                motor.moveRelativeToYaw(lastEscape.dirX(), lastEscape.dirZ(), false, jump);
+                if (!lastEscape.trapped()) motor.moveRelativeToYaw(lastEscape.dirX(), lastEscape.dirZ(), false,
+                    shouldJumpDirection(player, lastEscape.dirX(), lastEscape.dirZ()));
                 activeStatus = "blocking arrow during retreat";
                 return;
             }
@@ -816,13 +820,13 @@ final class SurvivalReflexes {
                 motor.faceDirectionCoarse(new Vec3d(primary.x(), primary.y() + 1.1, primary.z()), 22.0);
                 motor.selectShieldFriendlyMainHand();
                 motor.requestHoldUse();
-                boolean jump = shouldJumpDirection(player, lastEscape.dirX(), lastEscape.dirZ());
-                motor.moveRelativeToYaw(lastEscape.dirX(), lastEscape.dirZ(), false, jump);
+                if (!lastEscape.trapped()) motor.moveRelativeToYaw(lastEscape.dirX(), lastEscape.dirZ(), false,
+                    shouldJumpDirection(player, lastEscape.dirX(), lastEscape.dirZ()));
                 activeStatus = "guarding flank during retreat";
                 return;
             }
         }
-        if ((lastEscape.trapped() || lastTickSeen < blockedFightLatchUntilTick) && shelterCooldownTicks > 0) {
+        if (lastEscape.trapped() || lastTickSeen < blockedFightLatchUntilTick) {
             CombatPlanner.ThreatInfo primary = CombatPlanner.pickPrimaryThreat(threats);
             LivingEntity liveTarget = primary == null ? null : perception.findVisibleHostileById(primary.entityId());
             if (shouldFightInsteadOfBlockedFlee(true, primary != null && liveTarget != null,
@@ -833,34 +837,42 @@ final class SurvivalReflexes {
                 return;
             }
         }
-        Vec3d pos = player.getPos();
-        if (fleeLastPos == null || Math.hypot(pos.x - fleeLastPos.x, pos.z - fleeLastPos.z) > 0.45) {
-            fleeLastPos = pos;
-            fleeStuckTicks = 0;
-        } else if (++fleeStuckTicks >= 40) {
-            // Physically wedged while fleeing (e.g., narrow cave/staircase blocked by hostile):
-            // seal off immediately if we can shelter, otherwise fight/knock back a non-swelling melee threat!
-            fleeStuckTicks = 0;
-            fleeLastPos = pos;
-            int blocks = Motor.countShelterBlocks(player);
-            boolean canShelter = blocks >= 1 && (blocks >= 4 || Motor.hasDigTool(player));
-            if (canShelter && client.world != null) {
+        if (lastEscape.trapped()) {
+            if (!player.isOnGround() && !player.isTouchingWater()) {
+                activeStatus = "landing during retreat";
+                return;
+            }
+            if (perception.visibleHostiles().isEmpty() && retreat.inspectFloor()) {
+                float bearing = (float) Math.toDegrees(Math.atan2(-retreat.dirX(), retreat.dirZ()));
+                motor.lookAtAngles(bearing, 32f, Motor.LookMode.NORMAL);
+                activeStatus = "checking retreat footing";
+                return;
+            }
+            retreat.release(lastTickSeen);
+            if (retreat.handingOff(lastTickSeen) && perception.visibleHostiles().isEmpty() && !incomingArrow) {
+                activeStatus = "leaving pursuit behind";
+                return;
+            }
+            if (!threats.isEmpty() && shelterCooldownTicks == 0 && Motor.countShelterBlocks(player) > 0) {
                 beginShelter(player, client.world);
                 if (shelterState != ShelterState.NONE) {
                     activeStatus = "sealing shelter after blocked retreat";
                     return;
                 }
             }
-            CombatPlanner.ThreatInfo primary = CombatPlanner.pickPrimaryThreat(threats);
-            LivingEntity liveTarget = primary == null ? null : perception.findVisibleHostileById(primary.entityId());
-            if (primary != null && liveTarget != null && primary.dist() <= 3.8
-                    && (lastEscape.trapped() || player.getHealth() >= 8.0f)) {
-                executeMeleeFight(player, primary, liveTarget, threats, shieldUsable);
-                return;
-            }
+            // No witnessed route: never drive the least-bad ray into a drop or a wall.
+            executeCautiousPeek(player, CombatPlanner.pickPrimaryThreat(threats), shieldUsable);
+            return;
         }
+        boolean contact = incomingArrow;
+        for (CombatPlanner.ThreatInfo t : threats) {
+            if (!t.occluded() && t.dist() <= 18.0) contact = true;
+        }
+        retreat.follow(lastEscape, lastTickSeen, player.getX(), player.getZ(), contact);
         Vec3d escapePos = player.getPos().add(lastEscape.dirX() * 6.0, 0, lastEscape.dirZ() * 6.0);
-        motor.moveToward(escapePos, true, shouldJumpToward(player, escapePos), false, true);
+        boolean runout = CombatPlanner.hasRunout(player.getX(), player.getBlockY(), player.getZ(), lastEscape,
+            perception.combatFlowProbe());
+        motor.moveToward(escapePos, runout, shouldJumpToward(player, escapePos), false, true);
         activeStatus = "retreating from hostile";
     }
 
@@ -1016,16 +1028,8 @@ final class SurvivalReflexes {
             }
         }
 
-        // Otherwise sprint-create separation along the safest open bearing (weaving sideways if a skeleton is watching!)
-        double sx = lastEscape.dirX();
-        double sz = lastEscape.dirZ();
-        if (nearestRanged < 14.0) {
-            sx = sx * 0.80 + (-sz * strafeSign) * 0.55;
-            sz = sz * 0.80 + (sx * strafeSign) * 0.55;
-        }
-        Vec3d escapePos = player.getPos().add(sx * 6.0, 0, sz * 6.0);
-        motor.moveToward(escapePos, true, shouldJumpToward(player, escapePos), false, true);
-        activeStatus = "creating space to eat";
+        executeFlee(player, threats, shieldUsable, incomingArrow);
+        if (!lastEscape.trapped() && !incomingArrow) activeStatus = "creating space to eat";
     }
 
     private void executeShieldHold(
@@ -1306,6 +1310,10 @@ final class SurvivalReflexes {
         shelterState = ShelterState.NONE;
         shelterBuildTicks = 0;
         shelterBlockedTicks = 0;
+        tunnel = null;
+        tunnelPlug = null;
+        stairLanding = null;
+        tunnelOrigin = null;
         burrowPillarBase = null;
         burrowRoofWaitTicks = 0;
         shelterCooldownTicks = Math.max(shelterCooldownTicks, cooldownTicks);
@@ -1315,7 +1323,8 @@ final class SurvivalReflexes {
     }
 
     private void beginShelter(ClientPlayerEntity player, ClientWorld world) {
-        if (player == null || world == null || shelterCooldownTicks > 0) return;
+        if (player == null || world == null || shelterCooldownTicks > 0 || !player.isOnGround()
+                || player.isTouchingWater()) return;
         BlockPos feet = player.getBlockPos();
         int blocks = Motor.countShelterBlocks(player);
         boolean hasDig = Motor.hasDigTool(player);
@@ -1327,14 +1336,8 @@ final class SurvivalReflexes {
         if (mode == CombatPlanner.ShelterMode.NONE) {
             return;
         }
-        // On open ground, never start a slow 3-block burrow down while a visible melee mob is already inside 3.6m biting us!
-        if (!lastEscape.trapped() && mode == CombatPlanner.ShelterMode.BURROW_DOWN) {
-            for (CombatPlanner.ThreatInfo t : perception.activeThreats(player)) {
-                if (!t.occluded() && !t.kind().isRanged() && t.dist() <= 3.6) {
-                    return;
-                }
-            }
-        }
+        if (CombatPlanner.shelterBreach(perception.activeThreats(player), false, false)) return;
+        retreat.release(lastTickSeen);
         shelterState = ShelterState.BUILDING;
         shelterMode = mode;
         shelterAnchor = feet.toImmutable();
@@ -1346,7 +1349,11 @@ final class SurvivalReflexes {
         burrowPillarBase = null;
         burrowRoofWaitTicks = 0;
         tunnelOrigin = null;
-        tunnelTicks = 0;
+        tunnel = null;
+        tunnelPlug = null;
+        stairLanding = null;
+        failedExits.clear();
+        shelterThreatKnown = false;
         tunnelTargetSteps = 5;
         recordShelterThreatVector(player);
     }
@@ -1372,7 +1379,23 @@ final class SurvivalReflexes {
         }
     }
 
-    private boolean tickShelter(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+    private boolean tickShelter(ClientPlayerEntity player, ClientWorld world, int currentTick,
+                                List<CombatPlanner.ThreatInfo> threats) {
+        BlockPos feet = player.getBlockPos();
+        boolean exiting = shelterState == ShelterState.TUNNEL_ESCAPE || shelterState == ShelterState.UNSEALING;
+        boolean belowRim = shelterMode == CombatPlanner.ShelterMode.BURROW_DOWN && feet.getY() < shelterStartY;
+        if (findVisibleShelterIntruder(feet, shelterState != ShelterState.SEALED_HEALING) != null
+                || CombatPlanner.shelterBreach(threats, exiting,
+                    perception.hasIncomingArrow() || currentTick - perception.lastHurtTick() <= 3,
+                    belowRim ? shelterStartY : Integer.MAX_VALUE)) {
+            // The mouth of the passage matters, not just the single cell containing the player.
+            // Hand off immediately, before any more digging, GUI work, or re-burrowing.
+            abortShelter(120);
+            blockedFightLatchUntilTick = currentTick + 18;
+            hurtLookTicks = 0;
+            if (gui.isBusy()) gui.abort();
+            return false;
+        }
         // Allow GuiHands hotbar swaps (for blocks or food) inside shelter!
         if (gui.isBusy()) {
             gui.tick();
@@ -1381,28 +1404,6 @@ final class SurvivalReflexes {
         }
         if (gui.state() == GuiHands.State.DONE || gui.state() == GuiHands.State.FAILED) {
             gui.abort();
-        }
-
-        BlockPos feet = player.getBlockPos();
-
-        // If a visible hostile dropped into the shelter/burrow column (or is standing right on the burrow cap),
-        // never hold building blocks passively: knock it off the cap or abort shelter to fight immediately!
-        LivingEntity intruder = findVisibleShelterIntruder(feet, shelterState != ShelterState.SEALED_HEALING);
-        if (intruder != null) {
-            if (shelterState != ShelterState.BUILDING || intruder.getY() < feet.getY() + 1.75) {
-                abortShelter(120);
-                return false;
-            }
-            shelterBlockedTicks++;
-            if (shelterBlockedTicks > 24) {
-                abortShelter(120);
-                return false;
-            }
-            motor.selectBestWeapon();
-            motor.aimAtEntity(intruder, true);
-            motor.attackEntity(intruder, 0.72f, true);
-            activeStatus = "clearing mob from shelter roof";
-            return true;
         }
 
         if (isShelterSealed(world, feet)) {
@@ -1513,22 +1514,11 @@ final class SurvivalReflexes {
             if (isSolidWall(world.getBlockState(target))) continue;
 
             // Check if a hostile mob is standing inside this target wall cell!
-            List<Entity> blockers = world.getOtherEntities(player, new Box(target),
-                e -> e instanceof LivingEntity && e.isAlive());
-            if (!blockers.isEmpty()) {
-                shelterBlockedTicks++;
-                if (shelterBlockedTicks > 24 && canBurrowDown(world, feet)) {
-                    shelterMode = CombatPlanner.ShelterMode.BURROW_DOWN;
-                    shelterStartY = feet.getY();
-                    shelterBlockedTicks = 0;
-                    activeStatus = "switching to emergency burrow";
-                    return true;
+            for (LivingEntity blocker : perception.visibleHostiles()) {
+                if (blocker.isAlive() && blocker.getBoundingBox().intersects(new Box(target))) {
+                    abortShelter(100);
+                    return false;
                 }
-                // Knock the blocking mob back so we can seal!
-                motor.selectBestWeapon();
-                motor.attackEntity(blockers.get(0), 0.65f);
-                activeStatus = "clearing doorway to seal shelter";
-                return true;
             }
 
             // Skip wall cells hanging over air/ravine with no adjacent placement face so we seal supported walls first!
@@ -1639,7 +1629,12 @@ final class SurvivalReflexes {
         boolean wallsClosed = allCardinalWallsSolid(world, feet, 0) && allCardinalWallsSolid(world, feet, 1);
         boolean canCapNow = wallsClosed && motor.findPlacementHit(feet.up(2)) != null;
 
-        if (depth >= 3 || canCapNow) {
+        // A two-deep trench on level ground has sky over its first horizontal cut.
+        // Prefer a third layer when the pressure has eased; otherwise take the immediate cap.
+        boolean needDeeperCover = depth == 2 && shelterThreatKnown && perception.visibleHostiles().isEmpty()
+            && player.getHungerManager().getFoodLevel() < 18 && GuiHands.countEdibleFood(player, true) == 0
+            && lastTickSeen - perception.lastHurtTick() > 30 && !perception.hasIncomingArrow();
+        if (depth >= 3 || (canCapNow && (!needDeeperCover || !canBurrowDown(world, feet)))) {
             BlockPos roof = feet.up(2);
             if (!isSolidWall(world.getBlockState(roof))) {
                 if (motor.placeBlockAt(roof, blockSlot)) {
@@ -1734,16 +1729,19 @@ final class SurvivalReflexes {
 
         // Choose exit direction AWAY from live + remembered threats!
         unsealDir = pickSafeUnsealDir(player, world, feet);
+        if (unsealDir == null) {
+            abortShelter(100);
+            return false;
+        }
         burrowPillarBase = null;
         burrowRoofWaitTicks = 0;
 
         // If burrowed underground and threats were overhead/nearby (or we couldn't heal up to >= 16 HP),
         // dig a clean horizontal escape tunnel away from the mobs and surface elsewhere instead of popping straight back into them!
-        if (burrowed && (shelterThreatKnown || hp < 16.0f || !canHealInside)
-                && canStartEscapeTunnel(world, feet, unsealDir)) {
+        if (burrowed && (shelterThreatKnown || hp < 16.0f || !canHealInside)) {
             shelterState = ShelterState.TUNNEL_ESCAPE;
             tunnelOrigin = feet.toImmutable();
-            tunnelTicks = 0;
+            tunnel = new TunnelSafety();
             tunnelTargetSteps = hp < 14.0f ? 6 : 4;
             activeStatus = "tunneling away from threats (" + unsealDir.getName() + ")";
             return true;
@@ -1756,71 +1754,170 @@ final class SurvivalReflexes {
         return true;
     }
 
-    private boolean canStartEscapeTunnel(ClientWorld world, BlockPos feet, Direction dir) {
-        if (world == null || feet == null || dir == null) return false;
-        BlockPos nextFeet = feet.offset(dir);
-        BlockPos nextHead = nextFeet.up();
-        BlockState s0 = world.getBlockState(nextFeet);
-        BlockState s1 = world.getBlockState(nextHead);
-        if (Perception.isUnbreakable(s0) || Perception.isUnbreakable(s1)) return false;
-        if (Perception.isHazardBlock(s0) || Perception.isHazardBlock(s1)) return false;
-        if (!s0.getFluidState().isEmpty() || !s1.getFluidState().isEmpty()) return false;
-        return !perception.isNearKnownLava(nextFeet.getX(), nextFeet.getY(), nextFeet.getZ());
-    }
-
     /**
      * Dig a 2-high horizontal escape tunnel away from the enemies, then staircase cleanly back up
      * to `shelterStartY` several blocks away from where we burrowed!
      */
     private boolean tickShelterTunnelEscape(ClientPlayerEntity player, ClientWorld world) {
-        tunnelTicks++;
         BlockPos feet = player.getBlockPos();
-        if (tunnelOrigin == null) tunnelOrigin = feet.toImmutable();
-
-        int horizDist = Math.abs(feet.getX() - tunnelOrigin.getX()) + Math.abs(feet.getZ() - tunnelOrigin.getZ());
-        // Finished escaping once we reach original surface level away from the burrow, or timed out safely
-        if ((feet.getY() >= shelterStartY && horizDist >= 3) || tunnelTicks > 260) {
-            shelterState = ShelterState.NONE;
-            tunnelOrigin = null;
-            if (combatStance == CombatPlanner.CombatStance.SHELTER) {
-                combatStance = CombatPlanner.CombatStance.AUTO;
-            }
+        int distance = Math.abs(feet.getX() - tunnelOrigin.getX()) + Math.abs(feet.getZ() - tunnelOrigin.getZ());
+        if (feet.getY() >= shelterStartY && distance >= 3 && player.isOnGround()) {
+            abortShelter(40);
             return false;
         }
+        if (player.isTouchingWater() || feet.getY() < tunnelOrigin.getY()) {
+            abortShelter(100);
+            return false;
+        }
+        if (tunnelPlug != null) return resealTunnel(player, world, feet);
+        if (!player.isOnGround()) {
+            if (stairLanding != null) {
+                motor.moveToward(Vec3d.ofBottomCenter(stairLanding), false, false, false, true);
+            }
+            activeStatus = "landing on escape stair";
+            return true;
+        }
+        stairLanding = null;
 
-        boolean climbingUp = horizDist >= tunnelTargetSteps;
-        BlockPos stepFeet = climbingUp ? feet.offset(unsealDir).up() : feet.offset(unsealDir);
-        BlockPos stepHead = stepFeet.up();
-        BlockPos headroomAbove = climbingUp ? feet.up(2) : null;
-
-        // Abort tunnel gracefully to standard unseal if we hit lava, fluid, or unbreakable rock
-        if (!isSafeTunnelBlock(world, stepFeet) || !isSafeTunnelBlock(world, stepHead)
-                || (headroomAbove != null && !isSafeTunnelBlock(world, headroomAbove))) {
-            shelterState = ShelterState.UNSEALING;
-            shelterAnchor = feet.toImmutable();
-            shelterUnsealTicks = 0;
-            activeStatus = "switching tunnel to vertical exit";
+        BlockPos next = feet.offset(unsealDir);
+        if (distance >= tunnelTargetSteps) return climbEscapeStair(player, world, feet, next);
+        BlockPos ceiling = feet.up(2);
+        if (tunnelCover(world, ceiling) != CombatPlanner.CellKind.SOLID) {
+            if (!tunnel.allow(TunnelSafety.Action.CAP, ceiling.asLong()) || !placeTunnelCover(world, ceiling)) {
+                abortShelter(100);
+                return false;
+            }
+            activeStatus = "repairing escape tunnel roof";
             return true;
         }
 
-        if (headroomAbove != null && !Perception.isPassable(world.getBlockState(headroomAbove))) {
-            motor.mineBlock(headroomAbove, true, false);
-            activeStatus = "clearing escape stair headroom";
+        // Only inspect the next ceiling once its underside is exposed. Previously witnessed
+        // open sky is a reason to turn before removing even the top half of the wall.
+        BlockPos head = next.up(), roof = head.up();
+        CombatPlanner.CellKind headKind = tunnelFace(world, head);
+        CombatPlanner.CellKind feetKind = tunnelFace(world, next);
+        boolean openHead = headKind == CombatPlanner.CellKind.PASSABLE;
+        boolean openFeet = feetKind == CombatPlanner.CellKind.PASSABLE;
+        CombatPlanner.CellKind cover = openHead ? exposedCover(player, world, roof, Direction.DOWN)
+            : perception.combatFlowProbe().probe(roof.getX(), roof.getY(), roof.getZ());
+        TunnelSafety.Action action = TunnelSafety.next(headKind, feetKind, cover,
+            openHead && closedTunnelSides(player, world, head),
+            openFeet && closedTunnelSides(player, world, next)
+                && exposedCover(player, world, next.down(), Direction.UP) == CombatPlanner.CellKind.SOLID);
+        if (action == TunnelSafety.Action.RESEAL || !tunnel.allow(action, next.asLong())) {
+            tunnelPlug = next;
+            return resealTunnel(player, world, feet);
+        }
+        switch (action) {
+            case CAP -> {
+                if (!placeTunnelCover(world, roof)) {
+                    tunnelPlug = next;
+                    return resealTunnel(player, world, feet);
+                }
+                activeStatus = "covering exposed tunnel roof";
+            }
+            case CUT_HEAD, CUT_FEET -> {
+                motor.mineBlock(action == TunnelSafety.Action.CUT_HEAD ? head : next, false, false);
+                activeStatus = "digging escape tunnel (" + distance + "/" + tunnelTargetSteps + ")";
+            }
+            case ADVANCE -> {
+                motor.moveToward(Vec3d.ofBottomCenter(next), false, false, false, true);
+                activeStatus = "moving through covered escape tunnel";
+            }
+        }
+        return true;
+    }
+
+    private CombatPlanner.CellKind tunnelFace(ClientWorld world, BlockPos pos) {
+        if (!isSafeTunnelBlock(world, pos)) return CombatPlanner.CellKind.HAZARD;
+        return Perception.isPassable(world.getBlockState(pos)) ? CombatPlanner.CellKind.PASSABLE : CombatPlanner.CellKind.SOLID;
+    }
+
+    private static CombatPlanner.CellKind tunnelCover(ClientWorld world, BlockPos pos) {
+        BlockState state = world.getBlockState(pos);
+        if (isSolidWall(state) && state.isFullCube(world, pos)) return CombatPlanner.CellKind.SOLID;
+        if (state.getFluidState().isEmpty() && !Perception.isHazardBlock(state)
+                && (state.isAir() || state.isReplaceable())) return CombatPlanner.CellKind.PASSABLE;
+        return CombatPlanner.CellKind.HAZARD;
+    }
+
+    private static CombatPlanner.CellKind exposedCover(ClientPlayerEntity player, ClientWorld world,
+                                                        BlockPos pos, Direction face) {
+        Vec3d end = Vec3d.ofCenter(pos).add(Vec3d.of(face.getVector()).multiply(0.48));
+        BlockHitResult hit = world.raycast(new net.minecraft.world.RaycastContext(player.getEyePos(), end,
+            net.minecraft.world.RaycastContext.ShapeType.COLLIDER, net.minecraft.world.RaycastContext.FluidHandling.ANY, player));
+        if (hit.getType() == HitResult.Type.BLOCK && !hit.getBlockPos().equals(pos)) return CombatPlanner.CellKind.UNKNOWN;
+        return tunnelCover(world, pos);
+    }
+
+    private boolean closedTunnelSides(ClientPlayerEntity player, ClientWorld world, BlockPos exposed) {
+        for (Direction side : CARDINALS) {
+            if (side == unsealDir.getOpposite()) continue;
+            if (exposedCover(player, world, exposed.offset(side), side.getOpposite()) != CombatPlanner.CellKind.SOLID) return false;
+        }
+        return true;
+    }
+
+    /** A use receipt is not a roof. The caller must observe a solid block on a later tick. */
+    private boolean placeTunnelCover(ClientWorld world, BlockPos pos) {
+        int slot = motor.findHotbarShelterBlock();
+        if (slot < 0 || !world.getBlockState(pos).isReplaceable() || motor.findPlacementHit(pos) == null) return false;
+        if (motor.placeBlockAt(pos, slot) && tunnelCover(world, pos) == CombatPlanner.CellKind.SOLID) {
+            shelterBlocksPlaced++;
+            perception.recordObserved(pos, world.getBlockState(pos), false);
+        }
+        return true;
+    }
+
+    private boolean resealTunnel(ClientPlayerEntity player, ClientWorld world, BlockPos feet) {
+        for (int dy = 1; dy >= 0; dy--) {
+            BlockPos gap = tunnelPlug.up(dy);
+            if (tunnelCover(world, gap) == CombatPlanner.CellKind.SOLID) continue;
+            if (!tunnel.allow(TunnelSafety.Action.RESEAL, gap.asLong()) || !placeTunnelCover(world, gap)) {
+                abortShelter(100);
+                return false;
+            }
+            activeStatus = "closing breached escape tunnel";
             return true;
         }
-        if (!Perception.isPassable(world.getBlockState(stepHead))) {
-            motor.mineBlock(stepHead, true, false);
-            activeStatus = climbingUp ? "digging escape staircase up" : "digging escape tunnel (" + horizDist + "/" + tunnelTargetSteps + ")";
-            return true;
+        // Never uncap the original burrow as the automatic fallback to a failed dig.
+        tunnelPlug = null;
+        failedExits.add(unsealDir);
+        unsealDir = pickSafeUnsealDir(player, world, feet);
+        if (unsealDir == null) {
+            abortShelter(100);
+            return false;
         }
-        if (!Perception.isPassable(world.getBlockState(stepFeet))) {
-            motor.mineBlock(stepFeet, true, false);
-            activeStatus = climbingUp ? "digging escape staircase up" : "digging escape tunnel (" + horizDist + "/" + tunnelTargetSteps + ")";
-            return true;
+        activeStatus = "rerouting covered escape";
+        return true;
+    }
+
+    private boolean climbEscapeStair(ClientPlayerEntity player, ClientWorld world, BlockPos feet, BlockPos step) {
+        BlockPos landing = step.up();
+        if (!isSolidWall(world.getBlockState(step)) || !isSafeTunnelBlock(world, landing)
+                || !isSafeTunnelBlock(world, feet.up(2))) {
+            tunnelPlug = step;
+            return resealTunnel(player, world, feet);
         }
-        // Step smoothly into the cleared tunnel/stair cell (jumping up 1 block when staircasing!)
-        motor.moveToward(Vec3d.ofBottomCenter(stepFeet), false, climbingUp || player.horizontalCollision, false, true);
-        activeStatus = climbingUp ? "climbing escape staircase" : "moving through escape tunnel";
+        BlockPos cut = !Perception.isPassable(world.getBlockState(landing)) ? landing
+            : !Perception.isPassable(world.getBlockState(feet.up(2))) ? feet.up(2) : landing.up();
+        if (!isSafeTunnelBlock(world, cut)) {
+            tunnelPlug = step;
+            return resealTunnel(player, world, feet);
+        }
+        boolean walk = Perception.isPassable(world.getBlockState(cut));
+        if (!tunnel.allow(walk ? TunnelSafety.Action.ADVANCE : TunnelSafety.Action.CLEAR_STAIR, cut.asLong())) {
+            tunnelPlug = step;
+            return resealTunnel(player, world, feet);
+        }
+        if (walk) {
+            stairLanding = landing;
+            motor.moveToward(Vec3d.ofBottomCenter(landing), false, true, false, true);
+            activeStatus = "climbing escape staircase";
+        } else {
+            motor.mineBlock(cut, false, false);
+            activeStatus = "digging escape staircase up";
+        }
         return true;
     }
 
@@ -1828,7 +1925,8 @@ final class SurvivalReflexes {
         BlockState st = world.getBlockState(pos);
         if (Perception.isUnbreakable(st) || Perception.isHazardBlock(st)) return false;
         if (!st.getFluidState().isEmpty()) return false;
-        return !perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ());
+        return !perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ())
+            && !perception.isNearKnownFluidAboveOrSide(pos.getX(), pos.getY(), pos.getZ());
     }
 
     /** True when a hostile bounding box overlaps the player's 1x1 shelter column (optionally including the roof cell). */
@@ -1956,7 +2054,6 @@ final class SurvivalReflexes {
                 if (Math.hypot(player.getX() - center.x, player.getZ() - center.z) > 0.15) {
                     motor.moveToward(center, false, false, true, false);
                 } else {
-                    player.getInventory().selectedSlot = blockSlot;
                     Vec3d downPoint = new Vec3d(burrowPillarBase.getX() + 0.5, burrowPillarBase.getY() - 0.01, burrowPillarBase.getZ() + 0.5);
                     motor.lookAtPoint(downPoint, Motor.LookMode.FINE);
                     boolean aimedAtFloor = player.getPitch() >= 84.0f
@@ -2004,16 +2101,16 @@ final class SurvivalReflexes {
     private Direction pickSafeUnsealDir(ClientPlayerEntity player, ClientWorld world, BlockPos feet) {
         // Prefer breaking out / tunneling OPPOSITE both live threats and the remembered threat vector when we sealed!
         List<CombatPlanner.ThreatInfo> threats = perception.activeThreats(player);
-        Direction best = Direction.SOUTH;
+        Direction best = null;
         float bestScore = Float.POSITIVE_INFINITY;
         for (Direction d : CARDINALS) {
+            if (failedExits.contains(d)) continue;
             BlockPos p0 = feet.offset(d);
             BlockPos p1 = feet.up().offset(d);
             BlockState s0 = world.getBlockState(p0);
             BlockState s1 = world.getBlockState(p1);
-            if (Perception.isUnbreakable(s0) || Perception.isUnbreakable(s1)) continue;
-            if (!s0.getFluidState().isEmpty() || !s1.getFluidState().isEmpty()) continue;
-            if (Perception.isHazardBlock(s0) || Perception.isHazardBlock(s1)) continue;
+            if (!failedExits.isEmpty() && (!isSolidWall(s0) || !isSolidWall(s1))) continue;
+            if (!isSafeTunnelBlock(world, p0) || !isSafeTunnelBlock(world, p1)) continue;
             float score = s0.getHardness(world, p0) + s1.getHardness(world, p1);
             if (s0.isToolRequired() && !Motor.hasDigTool(player)) score += 30.0f;
             if (s1.isToolRequired() && !Motor.hasDigTool(player)) score += 30.0f;
@@ -2254,11 +2351,75 @@ final class SurvivalReflexes {
         return out;
     }
 
-    private boolean isSafeDryRoof(ClientWorld world, BlockPos pos) {
-        BlockState st = world.getBlockState(pos);
-        BlockState above = perception.getObserved(pos.getX(), pos.getY() + 1, pos.getZ());
-        return !st.isAir()
-            && st.getFluidState().isEmpty()
+    final FloodResponse flood = new FloodResponse();
+
+    private FloodResponse.Cell floodSight(BlockPos pos) {
+        return FloodResponse.classify(perception.getObserved(pos));
+    }
+
+    private boolean handleFlood(ClientPlayerEntity player, int currentTick) {
+        BlockPos feet = player.getBlockPos();
+        boolean intentional = emergencyWaterTicks > 0 || (descent != null
+            && (descent.isActivelyDescending() || descent.isReactiveClutchActive()));
+        FloodResponse.Action action = flood.observe(feet, player.isTouchingWater() || player.isSubmergedInWater(),
+            motor.lastBrokenBlock(), motor.lastBrokenTick(), intentional, this::floodSight);
+        if (intentional || (action == FloodResponse.Action.NONE && !(player.isSubmergedInWater() && flood.near(feet)))) {
+            return false;
+        }
+        // Never delay actual breath, combat or shelter emergencies for a dry-shaft repair.
+        if (player.getAir() < 250 || inShelter() || player.isOnFire() || perception.hasIncomingArrow()
+                || currentTick - perception.lastHurtTick() <= 10 || hasCloseHostileThreat(player, 8.0)) {
+            flood.stopSealing();
+            return false;
+        }
+        if (action == FloodResponse.Action.DRAIN) {
+            activeStatus = "holding below sealed water breach";
+            return true;
+        }
+        if (action == FloodResponse.Action.SEAL) {
+            if (gui.isBusy() && flood.swapping()) {
+                gui.tick();
+                activeStatus = "readying blocks for water breach";
+                return true;
+            }
+            if (gui.isBusy() || client.currentScreen != null) gui.abort();
+            int slot = motor.findHotbarScaffold();
+            if (slot < 0 && !flood.swapping()) {
+                for (int i = 9; i < 36; i++) {
+                    if (!Motor.isScaffoldItem(player.getInventory().getStack(i).getItem())) continue;
+                    flood.startSwap();
+                    gui.startHotbarSwap(stack -> Motor.isScaffoldItem(stack.getItem()));
+                    gui.tick();
+                    activeStatus = "readying blocks for water breach";
+                    return true;
+                }
+            }
+            if (slot >= 0) {
+                BlockPos mouth = flood.breach();
+                if (player.getBoundingBox().intersects(new Box(mouth))) {
+                    // Clear the placement cell instead of jumping into the incoming stream.
+                    motor.requestSneak();
+                    motor.moveRelativeToYaw(feet.getX() + 0.5 - player.getX(), feet.getZ() + 0.5 - player.getZ(), false, false);
+                } else {
+                    motor.placeBlockAt(mouth, slot);
+                }
+                activeStatus = "plugging fresh water breach";
+                return true;
+            }
+            flood.stopSealing();
+        }
+        if (!player.isSubmergedInWater()) return false;
+        handleDrownEscape(player, client.world);
+        activeStatus = "escaping flooded tunnel";
+        return true;
+    }
+
+    private boolean isSafeDryRoof(BlockPos pos) {
+        BlockState st = perception.getObserved(pos);
+        BlockState above = perception.getObserved(pos.up());
+        return st != null && !flood.protects(pos) && Perception.isSolidSupport(st)
+            && !(st.getBlock() instanceof net.minecraft.block.FallingBlock)
+            && !perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ())
             && !Perception.isUnbreakable(st)
             && !Perception.isHazardBlock(st)
             && !st.isOf(Blocks.OBSIDIAN)
@@ -2268,16 +2429,23 @@ final class SurvivalReflexes {
     private void handleDrownEscape(ClientPlayerEntity player, ClientWorld world) {
         BlockPos feet = player.getBlockPos();
         drownEscapeTicks++;
-        // 0. If breathable air already exists straight overhead (dy=2..4) through clear water, swim straight up into it!
-        for (int dy = 2; dy <= 4; dy++) {
+        boolean breached = flood.near(feet);
+        if (breached) {
+            BlockPos escape = flood.closeExit(feet, this::floodSight);
+            if (escape != null) {
+                swimStep(player, feet, escape);
+                return;
+            }
+        }
+        // A visible patch of air must be connected by passable water, not merely above a wall.
+        for (int dy = 2; !breached && dy <= 4; dy++) {
             BlockPos check = feet.up(dy);
-            BlockState st = world.getBlockState(check);
-            if (!Perception.isPassable(st)) break;
-            if (st.getFluidState().isEmpty() && !Perception.isHazardBlock(st)) {
+            if (isObservedBreathableAir(check)) {
                 motor.requestJump();
                 motor.moveToward(Vec3d.ofCenter(check), false, true, false, false);
                 return;
             }
+            if (floodSight(check) != FloodResponse.Cell.WATER) break;
         }
 
         // 1. Perception-honest 3D BFS through observed passable (water/air) cells to the nearest breathable air cell!
@@ -2286,17 +2454,12 @@ final class SurvivalReflexes {
             BlockPos step = findDrownEscapeStep(
                 feet,
                 12,
-                pos -> isObservedSwimPassable(pos),
-                pos -> isObservedBreathableAir(pos.up())
+                pos -> (!breached || (!flood.protects(pos) && !flood.protects(pos.up()))) && isObservedSwimPassable(pos),
+                pos -> isObservedBreathableAir(pos.up()) && (floodSight(pos) == FloodResponse.Cell.WATER
+                    || Perception.isSolidSupport(perception.getObserved(pos.down())))
             );
             if (step != null) {
-                boolean ceilingSolid = isObservedSolid(feet.up(2));
-                boolean needJump = step.getY() > feet.getY()
-                    || (step.getY() == feet.getY() && !ceilingSolid && player.getY() < step.getY() - 0.05);
-                if (needJump) {
-                    motor.requestJump();
-                }
-                motor.moveToward(Vec3d.ofCenter(step), false, needJump, false, true);
+                swimStep(player, feet, step);
                 return;
             }
         }
@@ -2304,7 +2467,7 @@ final class SurvivalReflexes {
         // 2. Trapped beneath a solid flooded cave ceiling (2..4 blocks overhead):
         //    Scan dy=2..4 for the FIRST solid ceiling block so 3-4 block tall flooded caves never bob up/down resetting mining progress!
         //    Keep feet planted (NO jump — avoids vanilla's 5x airborne mining penalty!) and carve a 1-block breathing cavity upward!
-        BlockPos reachableCeiling = findReachableDryCeiling(world, feet);
+        BlockPos reachableCeiling = findReachableDryCeiling(feet);
         if (reachableCeiling != null) {
             motor.mineBlock(reachableCeiling, true, false);
             return;
@@ -2314,28 +2477,34 @@ final class SurvivalReflexes {
         //     scoop the water source right at head height to momentarily grab breath!
         if (player.getAir() <= 55) {
             int bucketSlot = motor.findHotbarItem(Items.BUCKET);
-            if (bucketSlot >= 0) {
-                player.getInventory().selectedSlot = bucketSlot;
-                motor.lookAtAngles(player.getYaw(), -15f, Motor.LookMode.COMBAT);
-                motor.requestUseOnce();
-                return;
-            }
+            BlockPos eyes = BlockPos.ofFloored(player.getEyePos());
+            BlockState water = perception.getObserved(eyes);
+            if (bucketSlot >= 0 && water != null && water.getFluidState().isIn(FluidTags.WATER)
+                    && water.getFluidState().isStill() && motor.useBucket(bucketSlot, eyes)) return;
         }
 
         // 2b. If directly above has no dry mineable roof, swim horizontally under an adjacent column (dy=2..4) that does!
         for (Direction d : Direction.Type.HORIZONTAL) {
             BlockPos adj = feet.offset(d);
-            if (Perception.isPassable(world.getBlockState(adj))
-                    && Perception.isPassable(world.getBlockState(adj.up()))
-                    && findReachableDryCeiling(world, adj) != null) {
-                motor.moveToward(Vec3d.ofCenter(adj), false, false, false, true);
+            if (isObservedSwimPassable(adj) && !flood.protects(adj) && !flood.protects(adj.up())
+                    && findReachableDryCeiling(adj) != null) {
+                swimStep(player, feet, adj);
+                return;
+            }
+        }
+
+        if (breached) {
+            if (carveLateralEscape(player, feet)) return;
+            if (drownEscapeTicks <= 12 && player.getAir() > 55) {
+                // Look for a real exit through the inlet before committing to a blind last resort.
+                motor.lookAtPoint(Vec3d.ofCenter(flood.breach()), Motor.LookMode.NORMAL);
                 return;
             }
         }
 
         // 3. Fallback: swim straight upward (if water above, reach either air or a mineable roof!)
         motor.requestJump();
-        if (Perception.isPassable(world.getBlockState(feet.up(2)))) {
+        if (Perception.isPassable(perception.getObserved(feet.up(2)))) {
             motor.moveToward(Vec3d.ofCenter(feet.up(2)), false, true, false, true);
             return;
         }
@@ -2343,12 +2512,47 @@ final class SurvivalReflexes {
         motor.moveToward(bank, false, true, false, true);
     }
 
-    private BlockPos findReachableDryCeiling(ClientWorld world, BlockPos feet) {
+    private void swimStep(ClientPlayerEntity player, BlockPos feet, BlockPos step) {
+        // moveToward automatically jumps in water, including under an overhang. Here vertical
+        // input must match the witnessed passage, even when it first goes down.
+        int dy = step.getY() - feet.getY();
+        Vec3d target = Vec3d.ofCenter(step);
+        motor.moveRelativeToYaw(target.x - player.getX(), target.z - player.getZ(), false, dy > 0);
+        if (dy > 0) motor.requestJump();
+        if (dy < 0) motor.requestSneak();
+        if (step.getX() != feet.getX() || step.getZ() != feet.getZ()) motor.lookAtPoint(target, Motor.LookMode.NORMAL);
+    }
+
+    /** A failed cap must not turn into a blind ascent up the inlet. Cut a level escape instead. */
+    private boolean carveLateralEscape(ClientPlayerEntity player, BlockPos feet) {
+        for (Direction d : CARDINALS) {
+            BlockPos side = feet.offset(d);
+            if (flood.protects(side) || flood.protects(side.up())) continue;
+            boolean supported = Perception.isSolidSupport(perception.getObserved(side.down()));
+            boolean openHead = Perception.isPassable(perception.getObserved(side.up()));
+            // A head-height probe is safe while stationary; don't cut the lower wall or step
+            // out over an unwitnessed drop.
+            if (openHead && !supported) continue;
+            BlockPos cut = openHead ? side : side.up();
+            if (isSafeDryRoof(cut) && motor.findAimPoint(cut) != null) {
+                motor.mineBlock(cut, false, false);
+                return true;
+            }
+            if (isObservedSwimPassable(side)) {
+                swimStep(player, feet, side);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private BlockPos findReachableDryCeiling(BlockPos feet) {
         for (int dy = 2; dy <= 4; dy++) {
             BlockPos candidate = feet.up(dy);
-            BlockState st = world.getBlockState(candidate);
+            if (flood.protects(candidate)) return null;
+            BlockState st = perception.getObserved(candidate);
             if (Perception.isPassable(st)) continue;
-            if (isSafeDryRoof(world, candidate) && motor.findAimPoint(candidate) != null) {
+            if (isSafeDryRoof(candidate) && motor.findAimPoint(candidate) != null) {
                 return candidate;
             }
             return null; // first solid ceiling is unmineable or water-logged above
@@ -2359,10 +2563,7 @@ final class SurvivalReflexes {
     private boolean isObservedSwimPassable(BlockPos pos) {
         BlockState f = perception.getObserved(pos.getX(), pos.getY(), pos.getZ());
         BlockState h = perception.getObserved(pos.getX(), pos.getY() + 1, pos.getZ());
-        if (f == null || h == null) return false;
-        if (!Perception.isPassable(f) || !Perception.isPassable(h)) return false;
-        if (Perception.isHazardBlock(f) || Perception.isHazardBlock(h)) return false;
-        return !f.getFluidState().isIn(FluidTags.LAVA) && !h.getFluidState().isIn(FluidTags.LAVA);
+        return Perception.isPassable(f) && Perception.isPassable(h) && !f.blocksMovement() && !h.blocksMovement();
     }
 
     private boolean isObservedBreathableAir(BlockPos headPos) {
@@ -2370,9 +2571,9 @@ final class SurvivalReflexes {
         return h != null && Perception.isPassable(h) && h.getFluidState().isEmpty() && !Perception.isHazardBlock(h);
     }
 
-    private boolean isObservedSolid(BlockPos pos) {
-        BlockState s = perception.getObserved(pos.getX(), pos.getY(), pos.getZ());
-        return s != null && !Perception.isPassable(s);
+    static BlockPos findDrownEscapeStep(BlockPos start, int maxRadius, Predicate<BlockPos> passable,
+                                        Predicate<BlockPos> breathable) {
+        return findDrownEscapeStep(start, maxRadius, passable, breathable, Integer.MAX_VALUE);
     }
 
     /**
@@ -2383,7 +2584,8 @@ final class SurvivalReflexes {
         BlockPos start,
         int maxRadius,
         Predicate<BlockPos> passable,
-        Predicate<BlockPos> breathable
+        Predicate<BlockPos> breathable,
+        int maxSteps
     ) {
         int[][] dirs = {
             {0, 1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}
@@ -2395,6 +2597,7 @@ final class SurvivalReflexes {
         firstStep.put(origin, origin);
         int maxRadiusSq = maxRadius * maxRadius;
         int explored = 0;
+        int depth = 0, remainingAtDepth = 1;
 
         while (!queue.isEmpty() && explored < 500) {
             BlockPos cur = queue.poll();
@@ -2402,7 +2605,7 @@ final class SurvivalReflexes {
             if (!cur.equals(origin) && breathable.test(cur)) {
                 return firstStep.get(cur);
             }
-            for (int[] d : dirs) {
+            if (depth < maxSteps) for (int[] d : dirs) {
                 BlockPos next = cur.add(d[0], d[1], d[2]);
                 if (firstStep.containsKey(next)) continue;
                 if (next.getSquaredDistance(origin) > maxRadiusSq) continue;
@@ -2410,6 +2613,10 @@ final class SurvivalReflexes {
                 BlockPos step = cur.equals(origin) ? next : firstStep.get(cur);
                 firstStep.put(next, step);
                 queue.add(next);
+            }
+            if (--remainingAtDepth == 0) {
+                depth++;
+                remainingAtDepth = queue.size();
             }
         }
         return null;
@@ -2431,19 +2638,18 @@ final class SurvivalReflexes {
 
         BlockState feet = perception.getObserved(bx, by, bz);
         BlockState head = perception.getObserved(bx, by + 1, bz);
-        BlockState below = perception.getObserved(bx, by - 1, bz);
-        BlockState below2 = perception.getObserved(bx, by - 2, bz);
-
-        if (Perception.isHazardBlock(feet) || Perception.isHazardBlock(below)) return false;
-        if (feet != null && !Perception.isPassable(feet)) {
-            // Allow 1-block step-up only when head & upHead are clear
+        if (feet == null || !feet.getFluidState().isEmpty() || !Perception.isPassable(head)
+                || !head.getFluidState().isEmpty()) return false;
+        if (!Perception.isPassable(feet)) {
             BlockState upHead = perception.getObserved(bx, by + 2, bz);
-            if (!(Perception.isSolidSupport(feet) && Perception.isPassable(head) && Perception.isPassable(upHead))) {
+            if (!Perception.isSolidSupport(feet) || !Perception.isPassable(upHead)
+                    || !upHead.getFluidState().isEmpty()) return false;
+        } else {
+            BlockState below = perception.getObserved(bx, by - 1, bz);
+            if (!Perception.isSolidSupport(below) && (!Perception.isPassable(below)
+                    || !below.getFluidState().isEmpty() || !Perception.isSolidSupport(perception.getObserved(bx, by - 2, bz)))) {
                 return false;
             }
-        } else {
-            if (head != null && !Perception.isPassable(head)) return false;
-            if (!(Perception.isSolidSupport(below) || Perception.isSolidSupport(below2))) return false;
         }
 
         // Avoid stepping right into a SECOND hostile!

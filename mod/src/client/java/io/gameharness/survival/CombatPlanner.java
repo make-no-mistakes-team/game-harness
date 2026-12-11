@@ -185,6 +185,16 @@ final class CombatPlanner {
         return pressure;
     }
 
+    /** A passing loss of sight or a new plan must not turn a runner back into the pack. */
+    static TacticalAction decideAction(CombatContext ctx, boolean retreating) {
+        TacticalAction action = decideAction(ctx);
+        if (!retreating) return action;
+        return switch (action) {
+            case CAUTIOUS_PEEK, FIGHT, SHIELD_ADVANCE -> TacticalAction.FLEE;
+            default -> action;
+        };
+    }
+
     /** Decide tactical combat response from health, gear, threats, combat-flow terrain, and strategist stance. */
     static TacticalAction decideAction(CombatContext ctx) {
         List<ThreatInfo> threats = ctx.threats();
@@ -252,6 +262,13 @@ final class CombatPlanner {
         double pressure = threatPressure(threats);
         boolean underEquipped = ctx.weaponScore() < 6.5; // no sword or axe
         float effHealth = ctx.health() + ctx.armorPoints() * 0.25f;
+
+        // A short shuffle against the back wall isn't space for a full bite. Start
+        // enclosing the position while the attackers are still outside the doorway.
+        if (canShelter && ctx.health() <= 9 && underEquipped && !shieldUsable
+                && (ctx.trapped() || (ctx.hasFood() && ctx.bestRetreatScore() < 5)) && pressure >= 1.2) {
+            return TacticalAction.EMERGENCY_SHELTER;
+        }
 
         // 2b. Mid-combat tactical breather: when injured AND actually hungry (<=17 food stops regen, or <=9.5 HP needing saturation burst),
         //     create brief separation and eat to rapidly regenerate HP instead of fighting until death or fleeing endlessly!
@@ -341,11 +358,27 @@ final class CombatPlanner {
         return TacticalAction.FIGHT;
     }
 
-    /**
-     * Evaluate 16 compass bearings around the player using combat-flow nearest-surface observations
-     * (within 4 blocks, stopping at the first solid barrier).
-     * Avoids cliffs/drop-offs, hazards, walls, and backing into secondary hostiles.
-     */
+    /** A visible attacker in the doorway is already inside the defensive perimeter. */
+    static boolean shelterBreach(List<ThreatInfo> threats, boolean exiting, boolean hitOrProjectile) {
+        return shelterBreach(threats, exiting, hitOrProjectile, Integer.MAX_VALUE);
+    }
+
+    static boolean shelterBreach(List<ThreatInfo> threats, boolean exiting, boolean hitOrProjectile, int burrowRimY) {
+        if (exiting && hitOrProjectile) return true;
+        for (ThreatInfo t : threats) {
+            // Once below the rim, distance alone cannot tell an attacker outside the shaft
+            // from one inside. Actual column overlap is checked separately, including the cap.
+            if (!exiting && t.y() >= burrowRimY) continue;
+            // A corner wall is itself an emergency blast defence. Do not cancel it merely
+            // because the creeper outside it is close; actual column overlap still interrupts.
+            if (!exiting && t.kind() == ThreatKind.CREEPER) continue;
+            if (!t.occluded() && (t.dist() <= 3.8 || (exiting && t.kind().isRanged() && t.dist() <= 18))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static EscapeAssessment evaluateEscapeBearings(
         double px,
         int py,
@@ -353,7 +386,13 @@ final class CombatPlanner {
         List<ThreatInfo> threats,
         CellProbe probe
     ) {
-        // Compute threat-weighted escape vector away from ALL active threats
+        return evaluateEscapeBearings(px, py, pz, threats, probe, null);
+    }
+
+    /** Evaluate observed treads only; a retained heading is a candidate, never a safety override. */
+    static EscapeAssessment evaluateEscapeBearings(
+        double px, int py, double pz, List<ThreatInfo> threats, CellProbe probe, RetreatCourse course
+    ) {
         double awayX = 0.0;
         double awayZ = 0.0;
         for (ThreatInfo t : threats) {
@@ -367,105 +406,111 @@ final class CombatPlanner {
         double awayLen = Math.hypot(awayX, awayZ);
         double awayAngle = awayLen > 1e-4 ? Math.atan2(awayZ, awayX) : 0.0;
 
+        boolean steering = course != null && (course.dirX() != 0 || course.dirZ() != 0);
         double bestScore = Double.NEGATIVE_INFINITY;
-        double bestDirX = Math.cos(awayAngle);
-        double bestDirZ = Math.sin(awayAngle);
+        double bestDirX = 0, bestDirZ = 0;
         int openBearings = 0;
-
-        // Evaluate 16 rays relative to awayAngle PLUS the 4 exact axis-aligned cardinals
-        // so narrow 1-wide staircases and tunnels are never missed by slightly off-axis rays!
-        for (int i = 0; i < 20; i++) {
-            double ang = i < 16
-                ? awayAngle + (i * Math.PI * 2.0 / 16.0)
-                : ((i - 16) * Math.PI * 0.5);
-            double dx = Math.cos(ang);
-            double dz = Math.sin(ang);
+        int startX = (int) Math.floor(px), startZ = (int) Math.floor(pz);
+        // Include exact cardinals for one-wide passages, and the previous bearing so small
+        // changes to the threat centroid need not produce a new camera target every tick.
+        for (int i = steering ? -1 : 0; i < 20; i++) {
+            double ang = i < 16 ? awayAngle + i * Math.PI / 8 : (i - 16) * Math.PI / 2;
+            double dx = i < 0 ? course.dirX() : Math.cos(ang);
+            double dz = i < 0 ? course.dirZ() : Math.sin(ang);
+            if (course != null && course.blocked(dx, dz)) continue;
             double awayDot = awayLen > 1e-4 ? (dx * awayX + dz * awayZ) / awayLen : 1.0;
             double score = awayDot * 6.0;
+            if (steering) score += 3 * (dx * course.dirX() + dz * course.dirZ()) + (i < 0 ? 1.5 : 0);
 
-            int clearSteps = 0;
-            int curY = py;
-            boolean cliffOrHazard = false;
-
+            int x = startX, y = py, z = startZ;
+            int clear = 0;
+            boolean intercepted = false;
             for (int step = 1; step <= 4; step++) {
-                double sx = px + dx * step;
-                double sz = pz + dz * step;
-                int bx = (int) Math.floor(sx);
-                int bz = (int) Math.floor(sz);
-
-                CellKind feet = probe.probe(bx, curY, bz);
-                CellKind head = probe.probe(bx, curY + 1, bz);
-                CellKind below = probe.probe(bx, curY - 1, bz);
-                CellKind below2 = probe.probe(bx, curY - 2, bz);
-
-                if (feet == CellKind.HAZARD || head == CellKind.HAZARD || below == CellKind.HAZARD) {
-                    score -= 120.0;
-                    cliffOrHazard = true;
-                    break;
-                }
-                if (feet == CellKind.WATER || below == CellKind.WATER) {
-                    // Never retreat into deep water/ocean when dry land bearings exist (swimming is much slower than sprinting!)
-                    score -= 35.0;
-                    break;
-                }
-                if (feet == CellKind.SOLID) {
-                    // Check 1-block step-up
-                    CellKind upHead = probe.probe(bx, curY + 2, bz);
-                    if (head == CellKind.PASSABLE && upHead == CellKind.PASSABLE) {
-                        score -= 1.2;
-                        curY += 1;
-                        clearSteps++;
-                    } else {
-                        score -= 22.0;
-                        break;
-                    }
-                } else if (head == CellKind.SOLID) {
-                    score -= 22.0;
-                    break;
-                } else if (below == CellKind.PASSABLE && below2 == CellKind.PASSABLE) {
-                    // Drop-off >= 2 blocks (cliff/ravine)! Never back off a cliff!
-                    score -= 70.0;
-                    cliffOrHazard = true;
-                    break;
-                } else if (below == CellKind.PASSABLE && below2 == CellKind.SOLID) {
-                    // Safe 1-block step-down
-                    curY -= 1;
-                    clearSteps++;
-                } else if (below == CellKind.SOLID) {
-                    clearSteps++;
-                } else {
-                    // Unobserved floor beyond first barrier — treat conservatively (do not assume safe)
-                    score -= 10.0;
-                    break;
-                }
-
-                // Penalize stepping close to ANY threat along this bearing (prevents backing into a second mob!)
+                double sx = px + dx * step, sz = pz + dz * step;
+                int bx = (int) Math.floor(sx), bz = (int) Math.floor(sz);
+                if (bx == x && bz == z) continue;
+                int nextY = dryTread(probe, bx, y, bz);
+                if (nextY == Integer.MIN_VALUE) break;
+                if (bx != x && bz != z && (dryTread(probe, x, y, bz) == Integer.MIN_VALUE
+                        || dryTread(probe, bx, y, z) == Integer.MIN_VALUE)) break;
                 for (ThreatInfo t : threats) {
                     double td = Math.hypot(sx - t.x(), sz - t.z());
-                    if (td < 2.6) {
-                        score -= 36.0 / Math.max(0.6, td);
-                    } else if (td < 4.5 && step >= 2) {
-                        score -= 10.0 / td;
+                    double start = Math.hypot(px - t.x(), pz - t.z());
+                    if (td < 2.6 && td < start) {
+                        intercepted = true;
+                        break;
                     }
+                    if (td < 4.5 && step >= 2) score -= 10.0 / Math.max(1, td);
+                }
+                if (intercepted) break;
+                if (nextY > y) score -= 1.2;
+                x = bx;
+                y = nextY;
+                z = bz;
+                clear++;
+            }
+            if (intercepted || clear == 0) continue;
+            // A one-wide dogleg is usable even when no straight ray sees the entire route.
+            if (clear == 1) {
+                if (i < 16) continue;
+                if (!hasSideExit(probe, x, y, z, x - startX, z - startZ, threats)) {
+                    // A runner at a forest bend can edge one dry step forward to see past
+                    // foliage. This is not a viable escape for somebody cornered at onset.
+                    if (!steering || !course.displaced() || awayDot < -0.2
+                            || dx * course.dirX() + dz * course.dirZ() < -0.2) continue;
+                    score -= 4;
                 }
             }
-
-            score += clearSteps * 3.5;
-            if (!cliffOrHazard && clearSteps >= 2) {
-                score += antiPincerBonus(px, pz, dx, dz, clearSteps, threats);
-            }
-            if (!cliffOrHazard && clearSteps >= 3 && awayDot > -0.15 && score > 4.0) {
-                openBearings++;
-            }
+            if (clear >= 2) score += antiPincerBonus(px, pz, dx, dz, clear, threats);
+            // Diagonal samples can share a voxel. A fourth distinct cell should not pull
+            // an already clear three-cell escape back and forth toward cardinal axes.
+            score += Math.min(3, clear) * 3.5;
+            if (awayDot < -0.2 && (score < 6.0 || (!steering && awayDot < -0.45))) continue;
+            if (steering && course.displaced() && awayLen <= 1e-4
+                    && dx * course.dirX() + dz * course.dirZ() < -0.65) continue;
+            openBearings++;
             if (score > bestScore) {
                 bestScore = score;
                 bestDirX = dx;
                 bestDirZ = dz;
             }
         }
+        return new EscapeAssessment(bestDirX, bestDirZ, openBearings == 0 ? -100 : bestScore,
+            openBearings, openBearings == 0);
+    }
 
-        boolean trapped = openBearings == 0 || bestScore < 2.0;
-        return new EscapeAssessment(bestDirX, bestDirZ, bestScore, openBearings, trapped);
+    static boolean hasRunout(double px, int py, double pz, EscapeAssessment route, CellProbe probe) {
+        int first = dryTread(probe, (int) Math.floor(px + route.dirX()), py, (int) Math.floor(pz + route.dirZ()));
+        return first != Integer.MIN_VALUE && dryTread(probe, (int) Math.floor(px + route.dirX() * 2),
+            first, (int) Math.floor(pz + route.dirZ() * 2)) != Integer.MIN_VALUE;
+    }
+
+    private static int dryTread(CellProbe probe, int x, int y, int z) {
+        if (probe.probe(x, y + 1, z) != CellKind.PASSABLE) return Integer.MIN_VALUE;
+        CellKind feet = probe.probe(x, y, z);
+        if (feet == CellKind.SOLID && probe.probe(x, y + 2, z) == CellKind.PASSABLE) return y + 1;
+        if (feet != CellKind.PASSABLE) return Integer.MIN_VALUE;
+        CellKind floor = probe.probe(x, y - 1, z);
+        if (floor == CellKind.SOLID) return y;
+        if (floor == CellKind.PASSABLE && probe.probe(x, y - 2, z) == CellKind.SOLID) return y - 1;
+        return Integer.MIN_VALUE;
+    }
+
+    private static boolean hasSideExit(CellProbe probe, int x, int y, int z, int dx, int dz, List<ThreatInfo> threats) {
+        for (int side = -1; side <= 1; side += 2) {
+            int tx = x + dz * side, tz = z - dx * side;
+            int ty = dryTread(probe, tx, y, tz);
+            if (ty == Integer.MIN_VALUE || dryTread(probe, tx + dz * side, ty, tz - dx * side) == Integer.MIN_VALUE) continue;
+            boolean clear = true;
+            for (ThreatInfo t : threats) {
+                double start = Math.hypot(x - dx + 0.5 - t.x(), z - dz + 0.5 - t.z());
+                double end = Math.hypot(tx + dz * side + 0.5 - t.x(), tz - dx * side + 0.5 - t.z());
+                if (Math.hypot(tx + 0.5 - t.x(), tz + 0.5 - t.z()) < 2.8
+                        || end < 2.8 || end + 0.6 < start) clear = false;
+            }
+            if (clear) return true;
+        }
+        return false;
     }
 
     /**

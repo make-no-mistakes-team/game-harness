@@ -23,6 +23,7 @@ final class RouteExecutor {
     private final MinecraftClient client;
     private final Motor motor;
     private final Perception perception;
+    private FloodResponse flood;
 
     private Pathfinder.Plan plan;
     private int stepIndex;
@@ -30,6 +31,7 @@ final class RouteExecutor {
     private int totalStuckTicks;
     private Vec3d lastProgressPos;
     private int lastTorchTick = -200;
+    private int torchAimTicks;
     private int lastStairDx;
     private int lastStairDz;
     private int lastStairTick = -1000;
@@ -39,6 +41,10 @@ final class RouteExecutor {
         this.client = client;
         this.motor = motor;
         this.perception = perception;
+    }
+
+    void setFloodResponse(FloodResponse flood) {
+        this.flood = flood;
     }
 
     int blocksBrokenCount() {
@@ -113,25 +119,11 @@ final class RouteExecutor {
             return Status.COMPLETE;
         }
 
-        // Opportunistic torch placement in dark underground tunnels (skip during PILLAR so we don't occupy our own pillar cell!)
-        if (allowTorches && currentTick - lastTorchTick >= 40 && player.isOnGround()
-                && plan.steps().get(stepIndex).kind() != Pathfinder.MoveKind.PILLAR) {
-            BlockPos feet = player.getBlockPos();
-            if (world.getLightLevel(LightType.SKY, feet) == 0
-                    && world.getLightLevel(LightType.BLOCK, feet) <= 2
-                    && world.getBlockState(feet).isAir()
-                    && Perception.isSolidSupport(world.getBlockState(feet.down()))) {
-                int torchSlot = motor.findHotbarItem(Items.TORCH);
-                if (torchSlot >= 0) {
-                    if (motor.placeBlockAt(feet, torchSlot)) {
-                        lastTorchTick = currentTick;
-                    }
-                    return Status.RUNNING;
-                }
-            }
-        }
-
         Pathfinder.Step step = plan.steps().get(stepIndex);
+        if (flood != null && flood.blocks(step)) {
+            clear();
+            return Status.INVALIDATED;
+        }
         ticksOnStep++;
         int stepTimeout = (step.kind() == Pathfinder.MoveKind.BRIDGE
                 || (step.kind() == Pathfinder.MoveKind.PILLAR && step.toBreak().isEmpty())) ? 55
@@ -177,6 +169,26 @@ final class RouteExecutor {
             }
         }
 
+        // Light a dark passage between cuts, never by interrupting a swing or a bridge.
+        if (allowTorches && currentTick - lastTorchTick >= 40 && player.isOnGround()
+                && step.toPlace().isEmpty() && !motor.isMining() && !player.isUsingItem()) {
+            BlockPos feet = player.getBlockPos();
+            if (world.getLightLevel(LightType.SKY, feet) == 0
+                    && world.getLightLevel(LightType.BLOCK, feet) <= 2
+                    && world.getBlockState(feet).isAir()
+                    && Perception.isSolidSupport(world.getBlockState(feet.down()))) {
+                int torchSlot = motor.findHotbarItem(Items.TORCH);
+                if (torchSlot >= 0) {
+                    if (motor.placeBlockAt(feet, torchSlot) || ++torchAimTicks >= 14) {
+                        lastTorchTick = currentTick;
+                        torchAimTicks = 0;
+                    }
+                    return Status.RUNNING;
+                }
+            }
+        }
+        torchAimTicks = 0;
+
         // 3. Place any required scaffold blocks (PILLAR / BRIDGE)
         if (!step.toPlace().isEmpty()) {
             int scaffoldSlot = motor.findHotbarScaffold();
@@ -220,6 +232,7 @@ final class RouteExecutor {
                             // would falsely trip offset(0, 0.30, 0) and abort right before placing the block!):
                             if (!Perception.isPassable(overSt) && overSt.getFluidState().isEmpty()
                                     && !Perception.isUnbreakable(overSt) && !Perception.isHazardBlock(overSt)
+                                    && (flood == null || !flood.protects(overhead))
                                     && !perception.isNearKnownLava(overhead.getX(), overhead.getY(), overhead.getZ())) {
                                 motor.mineBlock(overhead, true, false);
                             } else if (centerDist > 0.06) {
@@ -229,9 +242,8 @@ final class RouteExecutor {
                                 return Status.STUCK;
                             }
                         } else {
-                            // Select scaffold and look straight down (89 deg) onto placePos.down() TOP face.
-                            // Using 89 deg avoids sneak-eye-height pitch shortfalls (<84 deg) and gimbal yaw flips!
-                            player.getInventory().selectedSlot = scaffoldSlot;
+                            // Select the scaffold only when placing it at the jump apex.
+                            // Using 89 deg avoids sneak-eye-height pitch shortfalls and gimbal yaw flips.
                             Vec3d downPoint = new Vec3d(placePos.getX() + 0.5, placePos.getY() - 0.01, placePos.getZ() + 0.5);
                             motor.lookAtAngles(player.getYaw(), 89.0f, Motor.LookMode.FINE);
                             boolean aimedAtFloor = isPillarFloorAimed(
@@ -442,6 +454,7 @@ final class RouteExecutor {
         int baseDz = first.to().getZ() - first.from().getZ();
         for (int i = idx + 1; i < Math.min(steps.size(), idx + 4); i++) {
             Pathfinder.Step next = steps.get(i);
+            if (flood != null && flood.blocks(next)) break;
             if (!next.toBreak().isEmpty() || !next.toPlace().isEmpty()) break;
             if (next.kind() != Pathfinder.MoveKind.WALK && next.kind() != Pathfinder.MoveKind.DIAGONAL) break;
             if (next.to().getY() != first.to().getY()) break;
@@ -471,7 +484,8 @@ final class RouteExecutor {
         // Proactive seamless jump when the NEXT step is a STEP_UP and we're closing in smoothly
         if (plan != null && stepIndex + 1 < plan.steps().size()) {
             Pathfinder.Step next = plan.steps().get(stepIndex + 1);
-            if (next.kind() == Pathfinder.MoveKind.STEP_UP && next.toBreak().isEmpty()) {
+            if (next.kind() == Pathfinder.MoveKind.STEP_UP && next.toBreak().isEmpty()
+                    && (flood == null || !flood.blocks(next))) {
                 double nextDist = Math.hypot(player.getX() - (next.to().getX() + 0.5), player.getZ() - (next.to().getZ() + 0.5));
                 if (player.getY() < next.to().getY() - 0.08 && nextDist < 1.10 && player.isOnGround()
                         && motor.hasJumpHeadroom(player)) {
@@ -494,7 +508,9 @@ final class RouteExecutor {
             return false;
         }
         if (idx + 1 < plan.steps().size()) {
-            Pathfinder.MoveKind nextKind = plan.steps().get(idx + 1).kind();
+            Pathfinder.Step next = plan.steps().get(idx + 1);
+            if (flood != null && flood.blocks(next)) return false;
+            Pathfinder.MoveKind nextKind = next.kind();
             if (nextKind == Pathfinder.MoveKind.BRIDGE || nextKind == Pathfinder.MoveKind.PILLAR
                     || nextKind == Pathfinder.MoveKind.DROP) {
                 return false;

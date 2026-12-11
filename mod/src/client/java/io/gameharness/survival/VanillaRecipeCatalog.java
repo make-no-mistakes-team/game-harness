@@ -128,6 +128,12 @@ final class VanillaRecipeCatalog {
         return matches;
     }
 
+    // The generic request is for an additional bed. Recoloring an existing bed with dye
+    // changes its id but supplies no new sleeping place. Keep that option for exact colors.
+    private static boolean matchesTarget(String target, CraftingRecipe recipe) {
+        return !"bed".equalsIgnoreCase(stripNamespace(target.trim())) || recipe.needsTable();
+    }
+
     /** Find a vanilla crafting recipe for `target` that can be crafted immediately from `invCounts`. */
     CraftingRecipe findCraftableRecipe(String target, Map<String, Integer> invCounts) {
         for (String outId : resolveTargetIds(target)) {
@@ -136,7 +142,7 @@ final class VanillaRecipeCatalog {
             // Prefer 2x2 recipes first when both exist
             CraftingRecipe best = null;
             for (CraftingRecipe r : list) {
-                if (r.canCraftFrom(invCounts)) {
+                if (matchesTarget(target, r) && r.canCraftFrom(invCounts)) {
                     if (best == null || (!r.needsTable() && best.needsTable())) {
                         best = r;
                     }
@@ -172,6 +178,7 @@ final class VanillaRecipeCatalog {
             List<CraftingRecipe> list = craftByOutput.get(outId);
             if (list != null) {
                 for (CraftingRecipe r : list) {
+                    if (!matchesTarget(target, r)) continue;
                     // Find which ingredient cell is currently missing from invCounts
                     Map<String, Integer> rem = new HashMap<>(invCounts);
                     Set<String> missingCell = null;

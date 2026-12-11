@@ -161,6 +161,7 @@ export async function decideLanExit(policy: LanExitPolicy, signal: AbortSignal, 
 function outcomeStatus(outcome: Record<string, unknown>, guest = false) {
   switch (outcome.status) {
     case "won": return "Goal reached and verified.";
+    case "player_task_completed": return "Completed the player’s chat request and stopped.";
     case "goal_reported": return "The agent reported reaching its goal in the LAN world.";
     case "died": return "The agent died before reaching the goal.";
     case "interrupted": return outcome.claimScope === "local-lan" ? "Agent disconnected from the LAN world." : "Agent stopped.";

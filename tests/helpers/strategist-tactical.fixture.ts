@@ -1,0 +1,124 @@
+import { mock } from "bun:test";
+import { strict as assert } from "node:assert";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Run in a child so neither the module overrides nor the controlled clock affect other tests.
+let now = 100_000;
+Date.now = () => now;
+Object.defineProperty(performance, "now", { value: () => now });
+let poll = Promise.withResolvers<() => void>();
+const waitForPoll = () => new Promise<void>(resume => poll.resolve(resume));
+async function advance(ms: number) {
+  const resume = await poll.promise;
+  poll = Promise.withResolvers<() => void>();
+  now += ms;
+  resume();
+  await poll.promise;
+}
+
+const dir = await mkdtemp(join(tmpdir(), "strategist-tactical-"));
+const state = { v: 2, run: "run", life: 1, tick: 20, goal: "diamond", dimension: "minecraft:overworld",
+  health: 9, food: 20, x: 0, y: 64, z: 0, status: "playing", inventory: {}, activeTask: null,
+  queuedTasks: [], recentReceipts: [] };
+const mailbox = join(dir, "run/strategist");
+const save = () => writeFile(join(mailbox, "state.json"), JSON.stringify(state));
+const model = { provider: "fixture", modelId: "advice" };
+const signal = new AbortController().signal;
+const prompts: string[] = [];
+let tacticalCalls = 0;
+const slow = Promise.withResolvers<Response>();
+const reply = () => Response.json({ answers: { combatStance: { choice: "flee", confidence: 0.9 }, shouldInterrupt: { noul: 1 } } });
+globalThis.fetch = (async () => ++tacticalCalls === 1 ? slow.promise : reply()) as unknown as typeof fetch;
+mock.module("../../src/auth/manager.ts", () => ({
+  AuthManager: { create: async () => ({
+    snapshot: () => ({ status: "ready", authenticated: true, provider: model.provider,
+      models: [{ id: model.modelId, provider: model.provider }] }),
+    createInferenceSession: () => ({
+      signal, model, getApiKey: () => "", sessionId: "test",
+      streamFn: (_model: unknown, ctx: { messages: { content: string }[] }) => {
+        const call = prompts.push(ctx.messages[0]!.content);
+        return {
+          async *[Symbol.asyncIterator]() {},
+          result: async () => {
+            if (call === 2 || call === 3) return { stopReason: "error", errorStatus: 429,
+              errorMessage: "do not log this payload", content: [] };
+            if (call === 4) {
+              state.life++;
+              state.tick += 25;
+              await save();
+            }
+            return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
+              rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
+              memoryNotes: call === 4 ? "stale memory" : "",
+              tasks: [{ kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null }],
+            } }] };
+          },
+        };
+      },
+    }),
+    close: async () => {},
+  }) },
+}));
+
+const { composeMacroStrategist } = await import("../../src/strategist/strategist.ts");
+const strategist = composeMacroStrategist({ model, dir: join(dir, "run"), goal: "diamond", objective: "",
+  authDirectory: dir, signal, assertDisplay() {} }, waitForPoll);
+try {
+  await mkdir(join(dir, "auth"));
+  await writeFile(join(dir, "auth/gameharness.sqlite"), "");
+  await mkdir(mailbox, { recursive: true });
+  await save();
+  await strategist.start();
+  await poll.promise;
+  assert.equal(prompts.length, 1);
+  await advance(500);
+  assert.equal(tacticalCalls, 1);
+  await advance(3000); // Pending evaluation cannot hold request 2.
+  assert.equal(prompts.length, 2);
+  assert(!prompts[1]!.includes("shouldInterruptProb"));
+  slow.resolve(reply());
+  // Keep the game clock fixed while the first call drains and the next sample arrives.
+  await advance(500);
+  for (let i = 0; i < 100; i++) {
+    if (tacticalCalls >= 2 && (await readFile(join(mailbox, "events.jsonl"), "utf8")).includes('"decisionId":2')) break;
+    await advance(0);
+  }
+  await advance(3000); // First error uses the ordinary cooldown.
+  assert.equal(prompts.length, 3);
+  assert(prompts[2]!.includes("shouldInterruptProb"));
+  await advance(3500);
+  assert.equal(prompts.length, 3);
+  await advance(4500); // Repeated provider error waited 8s; life changes during request 4.
+  assert.equal(prompts.length, 4);
+  assert.equal(strategist.outcome().plansPublished, 1);
+  await advance(3500); // Valid transport reset backoff, even though its plan was stale.
+  assert.equal(prompts.length, 5);
+  assert(!prompts[4]!.includes("stale memory"));
+  const plan = JSON.parse(await readFile(join(mailbox, "plan.json"), "utf8"));
+  assert.equal(plan.basisLife, 2);
+  assert.equal(plan.basisDimension, state.dimension);
+  await writeFile(join(mailbox, "state.json"), JSON.stringify({ ...state, appliedPlan: { planId: plan.planId, tick: 50 } }));
+  const closing = strategist.stop();
+  (await poll.promise)();
+  await closing;
+  await strategist.stop();
+  const log = await readFile(join(mailbox, "events.jsonl"), "utf8");
+  assert(!log.includes("do not log this payload"));
+  const events = log.trim().split("\n").map(line => JSON.parse(line));
+  const errors = events.filter(row => row.event === "plan_invalid");
+  assert.equal(errors[0].systemOne.status, "pending");
+  assert.equal(errors[1].systemOne.status, "included");
+  assert.equal(errors[1].httpStatus, 429);
+  assert.equal(errors[1].backoffMs, 8000);
+  assert(events.some(row => row.event === "system1_decision" && row.decisionId === errors[1].systemOne.decisionId));
+  assert(events.some(row => row.event === "plan_discarded" && row.request === 4));
+  assert.deepEqual(events.filter(row => row.event === "plan_applied").map(row => row.planId), [plan.planId]);
+  assert.equal(strategist.outcome().providerErrors, 2);
+  assert.equal(strategist.outcome().requests, 5);
+  assert.equal(strategist.providerTimeline().length, 5);
+  console.log("macro receipts reconciled");
+} finally {
+  await rm(dir, { recursive: true, force: true });
+}

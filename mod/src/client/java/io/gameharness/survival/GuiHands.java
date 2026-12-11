@@ -50,6 +50,8 @@ import static org.lwjgl.glfw.GLFW.glfwSetCursorPos;
  */
 final class GuiHands {
     enum State { IDLE, WORKING, DONE, FAILED }
+    enum CacheMode { DEPOSIT, WITHDRAW, PACK_ALL }
+    record CacheResult(int moved, boolean empty, boolean full, Map<String, Integer> contents) {}
 
     enum RecipeId {
         PLANKS(null, 4, false, "l"),
@@ -95,7 +97,36 @@ final class GuiHands {
     }
 
     private enum ClickKind { LEFT, RIGHT, SHIFT_RESULT, THROW_STACK }
-    private record GuiAction(Slot slot, ClickKind kind) {}
+    private record GuiAction(Slot slot, ClickKind kind, ItemStack expectedSlot, ItemStack expectedCursor,
+                             int slotCount, int cursorCount) {
+        GuiAction(Slot slot, ClickKind kind) { this(slot, kind, null, null, 0, 0); }
+
+        GuiAction(Slot slot, ClickKind kind, ItemStack stack, ItemStack cursor) {
+            this(slot, kind, stack, cursor, stack.getCount(), cursor.getCount());
+        }
+
+        // All clicks in a split share one snapshot; only the expected counts change.
+        GuiAction(Slot slot, ClickKind kind, ItemStack stack, int slotCount, int cursorCount) {
+            this(slot, kind, stack, stack, slotCount, cursorCount);
+        }
+
+        private static boolean matches(ItemStack actual, ItemStack type, int count) {
+            return actual.getCount() == count && (count == 0 || ItemStack.areItemsAndComponentsEqual(actual, type));
+        }
+
+        boolean ready(ScreenHandler handler) {
+            return expectedSlot == null || (slot.id < handler.slots.size() && handler.getSlot(slot.id) == slot
+                && matches(slot.getStack(), expectedSlot, slotCount)
+                && matches(handler.getCursorStack(), expectedCursor, cursorCount));
+        }
+    }
+
+    private record ArmorSwap(Slot source, Slot armor, ItemStack upgrade, ItemStack displaced) {
+        boolean confirmed(ScreenHandler handler) {
+            return handler.getCursorStack().isEmpty() && ItemStack.areEqual(armor.getStack(), upgrade)
+                && ItemStack.areEqual(source.getStack(), displaced);
+        }
+    }
 
     private final MinecraftClient client;
     private final AgentGuiPointer pointer = new AgentGuiPointer();
@@ -133,6 +164,10 @@ final class GuiHands {
     private boolean pendingFurnaceCollect;
     private boolean pendingLootContainer;
     private List<Integer> pendingDropSlots;
+    private CampTransfer camp;
+    private CacheResult cacheResult;
+    private ArmorSwap armorSwap;
+    private boolean pendingArmor;
 
     GuiHands(MinecraftClient client) {
         this.client = client;
@@ -146,6 +181,14 @@ final class GuiHands {
     String failReason() { return failReason; }
     boolean isBusy() { return state == State.WORKING; }
     boolean isEquippingOffhand() { return state == State.WORKING && activeEquipOffhandJob; }
+    CacheResult cacheResult() { return cacheResult; }
+
+    int campItemsRemaining() {
+        if (cacheResult == null) return -1;
+        int remaining = 0;
+        for (int count : cacheResult.contents().values()) remaining += count;
+        return remaining;
+    }
 
     private void clearState() {
         actions.clear();
@@ -160,6 +203,10 @@ final class GuiHands {
         pendingFurnaceCollect = false;
         pendingLootContainer = false;
         pendingDropSlots = null;
+        camp = null;
+        cacheResult = null;
+        armorSwap = null;
+        pendingArmor = false;
         needOpenInventory = false;
         closeWhenDone = false;
         screenAlreadyOpen = false;
@@ -249,6 +296,25 @@ final class GuiHands {
         return true;
     }
 
+    boolean startCacheTransfer(CacheMode mode) {
+        if (isBusy() || mode == null || !(client.currentScreen instanceof GenericContainerScreen screen)) return false;
+        return startCampJob(new CampTransfer(screen.getScreenHandler(), mode));
+    }
+
+    boolean startFurnaceUnload() {
+        if (isBusy() || !(client.currentScreen instanceof FurnaceScreen screen)) return false;
+        return startCampJob(new CampTransfer(screen.getScreenHandler()));
+    }
+
+    private boolean startCampJob(CampTransfer transfer) {
+        clearState();
+        camp = transfer;
+        closeWhenDone = true;
+        state = State.WORKING;
+        jobTicks = 0;
+        return true;
+    }
+
     static Map<String, Integer> inventoryCounts(ClientPlayerEntity player) {
         Map<String, Integer> map = new LinkedHashMap<>();
         if (player == null) return map;
@@ -281,6 +347,31 @@ final class GuiHands {
         activeEquipOffhandJob = true;
         pendingOffhandPredicate = pred;
         needOpenInventory = !(client.currentScreen instanceof InventoryScreen);
+        closeWhenDone = true;
+        state = State.WORKING;
+        jobTicks = 0;
+        return true;
+    }
+
+    /** PlayerInventory indices, not screen slot ids. Return replaced gear to the vacated slot. */
+    boolean startEquipArmor(int sourceIndex, int armorIndex) {
+        if (isBusy() || client.player == null || sourceIndex < 0 || sourceIndex >= 36
+                || armorIndex < 36 || armorIndex >= 40
+                || (client.currentScreen != null && !(client.currentScreen instanceof InventoryScreen))) return false;
+        var handler = client.player.playerScreenHandler;
+        if (client.player.currentScreenHandler != handler || !handler.getCursorStack().isEmpty()) return false;
+        Slot source = null, armor = null;
+        for (Slot slot : handler.slots) {
+            if (slot.inventory != client.player.getInventory()) continue;
+            if (slot.getIndex() == sourceIndex) source = slot;
+            if (slot.getIndex() == armorIndex) armor = slot;
+        }
+        if (source == null || armor == null || source.getStack().getCount() != 1
+                || !armor.canInsert(source.getStack()) || !armor.canTakeItems(client.player)) return false;
+        clearState();
+        armorSwap = new ArmorSwap(source, armor, source.getStack().copy(), armor.getStack().copy());
+        pendingArmor = true;
+        needOpenInventory = client.currentScreen == null;
         closeWhenDone = true;
         state = State.WORKING;
         jobTicks = 0;
@@ -387,6 +478,11 @@ final class GuiHands {
             if (jobTicks > 15) fail("screen_not_open");
             return;
         }
+        if ((camp != null && (screen.getScreenHandler() != camp.handler || player.currentScreenHandler != camp.handler))
+                || (armorSwap != null && !(screen instanceof InventoryScreen))) {
+            fail("inventory_screen_changed");
+            return;
+        }
         if (jobTicks == 1 && !screenAlreadyOpen) {
             screenOpenedBeatPending = true;
         }
@@ -419,6 +515,17 @@ final class GuiHands {
                     waitUntilNs = System.nanoTime() + randMs(90, 140);
                     screenOpenedBeatPending = false;
                 }
+            } else if (camp != null) {
+                tickCampTransfer();
+            } else if (pendingArmor) {
+                ArmorSwap swap = armorSwap;
+                actions.add(new GuiAction(swap.source(), ClickKind.LEFT, swap.upgrade(), ItemStack.EMPTY));
+                actions.add(new GuiAction(swap.armor(), ClickKind.LEFT, swap.displaced(), swap.upgrade()));
+                if (!swap.displaced().isEmpty()) {
+                    actions.add(new GuiAction(swap.source(), ClickKind.LEFT, ItemStack.EMPTY, swap.displaced()));
+                }
+                pendingArmor = false;
+                waitUntilNs = System.nanoTime() + randMs(85, 130);
             } else if (pendingLootContainer) {
                 if (!(screen instanceof GenericContainerScreen)
                         || !(screen.getScreenHandler() instanceof GenericContainerScreenHandler csh)) {
@@ -519,9 +626,83 @@ final class GuiHands {
                     return;
                 }
                 if (now < closeAfterNs) return;
+                if (armorSwap != null && !armorSwap.confirmed(screen.getScreenHandler())) {
+                    fail("armor_swap_unconfirmed");
+                    return;
+                }
                 finish();
                 return;
             }
+        }
+    }
+
+    private void tickCampTransfer() {
+        long now = System.nanoTime();
+        if (!camp.synced() || now < waitUntilNs || now < closeAfterNs) return;
+        if (!camp.confirm()) {
+            fail("camp_transfer_unconfirmed");
+            return;
+        }
+        CampTransfer.Move move = camp.next();
+        if (move != null) {
+            closeAfterNs = 0;
+            if (screenOpenedBeatPending) {
+                waitUntilNs = now + randMs(90, 140);
+                screenOpenedBeatPending = false;
+            }
+            if (move.quickMove()) {
+                actions.add(new GuiAction(move.source(), ClickKind.SHIFT_RESULT, move.stack(), ItemStack.EMPTY));
+            } else {
+                planSplit(move);
+            }
+            return;
+        }
+        // Check the synchronized slots again after the last click before authorizing dismantling.
+        if (closeAfterNs == 0) {
+            closeAfterNs = now + randMs(160, 230);
+            return;
+        }
+        cacheResult = camp.result();
+        if (tracer != null) {
+            tracer.event("gui_camp_transfer", "mode", camp.mode.name(), "moved", cacheResult.moved(),
+                "remaining", campItemsRemaining(), "full", cacheResult.full());
+        }
+        finish();
+    }
+
+    private void planSplit(CampTransfer.Move move) {
+        Slot source = move.source(), target = move.destination();
+        ItemStack stack = move.stack();
+        int count = stack.getCount(), amount = move.amount();
+        int half = (count + 1) / 2;
+        int held = amount <= half ? half : count;
+        actions.add(new GuiAction(source, held == half ? ClickKind.RIGHT : ClickKind.LEFT, stack, ItemStack.EMPTY));
+        int stored = target.getStack().getCount();
+        // A common 64 -> 16 split takes six clicks instead of eighteen. Split on the
+        // source side so an interruption can never leave excess supplies in the cache.
+        if (amount > 4 && amount == (half + 1) / 2) {
+            for (Slot staging : camp.handler.slots) {
+                if (staging.inventory != source.inventory || staging.hasStack() || !staging.canInsert(stack)) continue;
+                actions.add(new GuiAction(staging, ClickKind.LEFT, stack, 0, half));
+                actions.add(new GuiAction(staging, ClickKind.RIGHT, stack, half, 0));
+                actions.add(new GuiAction(target, ClickKind.LEFT, stack, stored, amount));
+                actions.add(new GuiAction(staging, ClickKind.LEFT, stack, half - amount, 0));
+                actions.add(new GuiAction(source, ClickKind.LEFT, stack, count - half, half - amount));
+                return;
+            }
+        }
+        // Choose the shorter gesture: put back excess singles, or place the requested singles.
+        if (held - amount <= amount) {
+            while (held > amount) {
+                actions.add(new GuiAction(source, ClickKind.RIGHT, stack, count - held, held));
+                held--;
+            }
+            actions.add(new GuiAction(target, ClickKind.LEFT, stack, stored, held));
+        } else {
+            for (int i = 0; i < amount; i++) {
+                actions.add(new GuiAction(target, ClickKind.RIGHT, stack, stored + i, held - i));
+            }
+            actions.add(new GuiAction(source, ClickKind.LEFT, stack, count - held, held - amount));
         }
     }
 
@@ -573,6 +754,10 @@ final class GuiHands {
         boolean readyToClick = pointer.settled
             || (pointer.braking && pointer.inside(pointer.x, pointer.y) && (now - actionStartedNs) >= 75_000_000L);
         if (!clickedActive && readyToClick) {
+            if (!activeAction.ready(screen.getScreenHandler())) {
+                fail("inventory_slot_changed");
+                return;
+            }
             executeClick(screen, activeAction, pointer.x, pointer.y);
             clickedActive = true;
             // Organic varied human inter-click rhythm (including occasional tiny visual-check micro-beats!)
@@ -835,6 +1020,7 @@ final class GuiHands {
 
         // Execute 1 batch per GUI cycle (or up to 4 for planks/torches) to stay safe against mixed stacks
         int effExecs = Math.max(1, Math.min(executions, recipe.outputCount() >= 4 ? 4 : 1));
+        int heldSource = -1;
         for (int r = 0; r < recipe.height(); r++) {
             for (int c = 0; c < recipe.width(); c++) {
                 Set<String> allowed = recipe.cells().get(r * recipe.width() + c);
@@ -862,19 +1048,21 @@ final class GuiHands {
                     return false;
                 }
 
-                Slot src = invSlots.get(chosenIdx);
-                actions.add(new GuiAction(src, ClickKind.LEFT));
-                int inHand = avail[chosenIdx];
-                avail[chosenIdx] = 0;
-                for (int k = 0; k < effExecs; k++) {
-                    actions.add(new GuiAction(targetSlot, ClickKind.RIGHT));
-                    inHand--;
+                // Fill consecutive cells from one pickup, including across empty cells in
+                // the chest and armor patterns. Change stacks only when the recipe needs it.
+                if (chosenIdx != heldSource) {
+                    if (heldSource >= 0 && avail[heldSource] > 0) {
+                        actions.add(new GuiAction(invSlots.get(heldSource), ClickKind.LEFT));
+                    }
+                    actions.add(new GuiAction(invSlots.get(chosenIdx), ClickKind.LEFT));
+                    heldSource = chosenIdx;
                 }
-                if (inHand > 0) {
-                    actions.add(new GuiAction(src, ClickKind.LEFT));
-                    avail[chosenIdx] = inHand;
-                }
+                for (int k = 0; k < effExecs; k++) actions.add(new GuiAction(targetSlot, ClickKind.RIGHT));
+                avail[chosenIdx] -= effExecs;
             }
+        }
+        if (heldSource >= 0 && avail[heldSource] > 0) {
+            actions.add(new GuiAction(invSlots.get(heldSource), ClickKind.LEFT));
         }
         actions.add(new GuiAction(handler.getOutputSlot(), ClickKind.SHIFT_RESULT));
         return true;

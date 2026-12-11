@@ -24,7 +24,7 @@ import net.minecraft.registry.tag.ItemTags;
  * Classifies all 36 main-inventory slots into protection & discard tiers so full
  * inventories never prevent picking up diamonds, iron, flint, food, or workstations.
  * Never discards tools, weapons, shields, buckets, flint & steel, ores/ingots,
- * fuel, torches, workstations, wood, good food, or the last stack of scaffold blocks.
+ * fuel, torches, workstations, camp supplies, wood, good food, or the last scaffold stack.
  */
 final class InventoryTriage {
     record SlotInfo(
@@ -41,8 +41,8 @@ final class InventoryTriage {
     private static final Set<String> ALWAYS_KEEP = Set.of(
         "crafting_table", "furnace", "torch", "coal", "charcoal",
         "raw_iron", "iron_ingot", "diamond", "obsidian",
-        "bucket", "water_bucket", "lava_bucket", "flint_and_steel", "flint",
-        "shield", "stick", "bow"
+        "bucket", "flint_and_steel", "flint", "shield", "stick", "bow",
+        "leather", "shears", "chest", "trapped_chest", "barrel"
     );
 
     private static final Set<String> TIER1_JUNK = Set.of(
@@ -52,9 +52,9 @@ final class InventoryTriage {
         "oxeye_daisy", "cornflower", "lily_of_the_valley", "pink_petals",
         "sunflower", "lilac", "rose_bush", "peony", "short_grass", "tall_grass",
         "fern", "large_fern", "dead_bush", "vine", "lily_pad", "kelp", "seagrass",
-        "rotten_flesh", "spider_eye", "poisonous_potato", "bone", "string",
+        "rotten_flesh", "spider_eye", "poisonous_potato", "bone",
         "feather", "ink_sac", "glow_ink_sac", "slime_ball", "snowball", "egg",
-        "leather", "gunpowder", "amethyst_shard", "moss_block", "moss_carpet",
+        "gunpowder", "amethyst_shard", "moss_block", "moss_carpet",
         "azalea", "flowering_azalea", "hanging_roots", "spore_blossom",
         "big_dripleaf", "small_dripleaf", "clay_ball", "sugar_cane",
         "raw_copper", "copper_ingot", "redstone", "lapis_lazuli",
@@ -142,7 +142,7 @@ final class InventoryTriage {
                 || item instanceof ArmorItem || SafeDescent.isBoatStack(st);
             boolean isWood = st.isIn(ItemTags.LOGS) || st.isIn(ItemTags.PLANKS);
             boolean goodFood = Motor.foodScore(st, true) >= 3;
-            boolean prot = isTool || isWood || goodFood || ALWAYS_KEEP.contains(path)
+            boolean prot = isTool || isWood || goodFood
                 || (path.equals("arrow") && hasBow)
                 || (goal != null && path.equals(goal));
             boolean isScaffold = BULK_SCAFFOLD.contains(path);
@@ -162,8 +162,10 @@ final class InventoryTriage {
         // Count total stacks of each item & find the single best scaffold stack to ALWAYS preserve
         Map<String, Integer> stackCounts = new HashMap<>();
         SlotInfo primaryScaffold = null;
+        boolean hasBed = false;
         for (SlotInfo s : slots) {
             stackCounts.merge(s.itemPath(), 1, Integer::sum);
+            if (s.itemPath().endsWith("_bed")) hasBed = true;
             if (s.isScaffold()) {
                 if (primaryScaffold == null
                         || scaffoldKeepRank(s.itemPath(), s.count()) > scaffoldKeepRank(primaryScaffold.itemPath(), primaryScaffold.count())) {
@@ -182,6 +184,9 @@ final class InventoryTriage {
             if (primaryScaffold != null && s.invIndex() == primaryScaffold.invIndex()) continue;
 
             String p = s.itemPath();
+            if (ALWAYS_KEEP.contains(p) || p.endsWith("_bucket") || p.endsWith("_bed")) continue;
+            // Keep each colour separate until a bed is ready: mixed wool cannot form a bed.
+            if (!hasBed && (p.endsWith("_wool") || p.equals("string"))) continue;
             int prio = -1;
 
             if (TIER1_JUNK.contains(p) || p.endsWith("_sapling") || p.endsWith("_leaves")

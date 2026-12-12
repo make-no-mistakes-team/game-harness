@@ -1,0 +1,32 @@
+plugins { id 'fabric-loom' version '1.9.2' }
+
+base { archivesName = 'gameharness-copilot' }
+version = '1.0'
+group = 'io.gameharness'
+
+repositories { mavenCentral() }
+dependencies {
+    minecraft 'com.mojang:minecraft:1.21.4'
+    mappings 'net.fabricmc:yarn:1.21.4+build.8:v2'
+    modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+    modImplementation 'net.fabricmc.fabric-api:fabric-api:0.119.4+1.21.4'
+}
+
+loom {
+    splitEnvironmentSourceSets()
+    mods { gameharness_copilot { sourceSet sourceSets.main; sourceSet sourceSets.client } }
+    runs {
+        client {
+            runDir '../local/copilot'
+            programArgs '--username', 'Captain', '--width', '1152', '--height', '720'
+        }
+    }
+}
+
+// Reuse the skills without loading the autonomous tick or render callbacks.
+sourceSets.client.java {
+    srcDir '../mod/src/client/java'
+    exclude '**/AgentClient.java', '**/AgentRenderMixin.java'
+}
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+tasks.withType(JavaCompile).configureEach { options.release = 21 }

@@ -37,6 +37,7 @@ final class StrategistBridge {
         Boolean safeExcavation,
         String combatStance,
         SafeDescent.Method descentMethod,
+        String waitStyle,
         boolean goalComplete,
         List<TaskRunner.Task> tasks
     ) {
@@ -363,6 +364,8 @@ final class StrategistBridge {
             JsonObject pObj = new JsonObject();
             pObj.addProperty("active", portal.isActive());
             pObj.addProperty("stage", portal.stage().name().toLowerCase());
+            pObj.addProperty("committed", portal.isCommitted());
+            pObj.addProperty("hasFrameKit", PortalCaster.hasFrameKit(player));
             pObj.addProperty("frameBlocks", portal.frameBlocks());
             pObj.addProperty("ignited", portal.ignited());
             pObj.addProperty("hasKit", PortalCaster.hasCastingKit(player));
@@ -548,7 +551,7 @@ final class StrategistBridge {
             && obj.get("goalComplete").getAsBoolean();
         int basisLife = obj.get("basisLife").getAsInt();
         return new IncomingPlan(planId, basisLife, str(obj, "basisDimension"), rationale, replace,
-            safeMode, combatStance, descentMethod, goalComplete, tasks);
+            safeMode, combatStance, descentMethod, str(obj, "waitStyle"), goalComplete, tasks);
     }
 
     private static TaskRunner.TaskKind parseKind(String raw) {

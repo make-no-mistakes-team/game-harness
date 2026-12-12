@@ -2,14 +2,98 @@ package io.gameharness.survival;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 
 /** A short-lived work face, separate from both navigation and the strategist's task queue. */
 final class MiningFace {
     enum Kind {
-        STONE, OTHER, IRON, COAL, DIAMOND, GOLD;
+        STONE, OTHER, HARD, IRON, COAL, DIAMOND, GOLD;
 
-        boolean ore() { return this != STONE && this != OTHER; }
+        boolean ore() { return this != STONE && this != OTHER && this != HARD; }
+    }
+
+    /** A task may scout for an unspecified resource, but a deposit isn't a request to dig elsewhere. */
+    static final class Pursuit {
+        private BlockPos destination;
+        private double closest;
+        private int stalled;
+        private int looking;
+        private int nextSurvey;
+        private final List<BlockPos> blocked = new ArrayList<>(2);
+
+        boolean canSearchElsewhere(BlockPos requested) {
+            return requested == null && destination == null;
+        }
+
+        void focus(BlockPos goal, BlockPos feet) {
+            if (goal.equals(destination)) return;
+            destination = goal.toImmutable();
+            closest = goal.getSquaredDistance(feet);
+            stalled = 0;
+            nextSurvey = 0;
+            blocked.clear();
+        }
+
+        boolean advance(BlockPos goal, BlockPos feet) {
+            focus(goal, feet);
+            double distance = goal.getSquaredDistance(feet);
+            if (distance < closest) {
+                closest = distance;
+                stalled = 0;
+            }
+            return ++stalled <= 220;
+        }
+
+        boolean anotherStance(BlockPos feet) {
+            if (blocked.size() >= 2 || blocked.contains(feet)) return false;
+            blocked.add(feet.toImmutable());
+            return true;
+        }
+
+        Pathfinder.Goal stance(BlockPos target, boolean aboveWater, Predicate<BlockPos> dry) {
+            Pathfinder.Goal reach = Pathfinder.Goal.interactReach(target, 3.4);
+            return new Pathfinder.Goal() {
+                @Override public boolean isSatisfied(int x, int y, int z) {
+                    if (!reach.isSatisfied(x, y, z) || aboveWater && y <= target.getY()) return false;
+                    if (x == target.getX() && z == target.getZ() && y == target.getY() + 1) return false;
+                    if (blocked.isEmpty() && dry == null) return true;
+                    BlockPos feet = new BlockPos(x, y, z);
+                    return !blocked.contains(feet) && (dry == null || dry.test(feet));
+                }
+
+                @Override public double heuristic(int x, int y, int z) {
+                    return reach.heuristic(x, y, z);
+                }
+            };
+        }
+
+        // A generic resource survey scans the entire optical memory. Wait for a new ray sweep.
+        boolean surveyDue(int tick) {
+            if (tick < nextSurvey) return false;
+            nextSurvey = tick + 4;
+            return true;
+        }
+
+        boolean inspect() { return ++looking <= 24; }
+
+        void reset() {
+            destination = null;
+            blocked.clear();
+            looking = 0;
+            nextSurvey = 0;
+        }
+    }
+
+    static boolean supports(Box box, BlockPos pos) {
+        return pos.getY() < box.minY && pos.getY() + 1 >= box.minY - 0.1
+            && pos.getX() < box.maxX && pos.getX() + 1 > box.minX
+            && pos.getZ() < box.maxZ && pos.getZ() + 1 > box.minZ;
+    }
+
+    static boolean readyToCut(boolean grounded, boolean wet, boolean lava, int air) {
+        return grounded && !wet && !lava && air >= 280;
     }
 
     private BlockPos target;
@@ -18,6 +102,7 @@ final class MiningFace {
     private Kind cutKind;
     private int started;
     private int progressTick;
+    private float damage;
     private BlockPos last;
     private Kind lastKind;
     private int lastTick;
@@ -39,12 +124,19 @@ final class MiningFace {
             started = progressTick = tick;
             cut = block.toImmutable();
             cutKind = material;
-        } else if (progress > 0.01f) {
+            damage = 0;
+        } else if (progress > damage) {
+            damage = progress;
             progressTick = tick;
         }
         target = goal.toImmutable();
         targetKind = kind;
-        return tick - started <= 130 && tick - progressTick <= 45;
+        // A diamond pick needs about 188 uninterrupted ticks for obsidian on dry ground.
+        return tick - started <= (material == Kind.HARD ? 280 : 130) && tick - progressTick <= 45;
+    }
+
+    boolean working(int tick) {
+        return cut != null && damage > 0 && tick - progressTick <= 5;
     }
 
     // Motor reports the previous attack before the planner sees air and discards the old target.
@@ -70,6 +162,7 @@ final class MiningFace {
 
     boolean wasOreCut() { return last != null && lastKind.ore(); }
     boolean freshOpening(int tick) { return last != null && tick - lastTick < 4; }
+    boolean awaitingDrop(int tick) { return last != null && tick - lastTick <= 14; }
 
     // At most one witnessed tread per opening. Commit to it, rather than changing direction on each
     // camera update. A successful cut (not a plan change) renews the short adjustment window.

@@ -1,0 +1,33 @@
+package io.gameharness.survival;
+
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.util.math.BlockPos;
+
+/** Pre-click evidence for a single accepted use. The last item may be gone by the next tick. */
+record ItemUse(Item item, int count, int damage, int food, Item exchangedFor, int exchangeCount,
+               BlockPos cell, int tick) {
+    boolean confirmed(int carried, int currentDamage, int hunger, int received) {
+        if (food >= 0) return carried < count && hunger > food;
+        if (exchangedFor != null) return carried < count && received > exchangeCount;
+        return carried < count || currentDamage > damage;
+    }
+
+    static boolean canEat(ItemStack stack, float health, int hunger, boolean canCook, boolean hasSafeFood) {
+        if (hunger >= 20) return false;
+        boolean emergency = !hasSafeFood && SurvivalReflexes.shouldAllowEmergencyRawFood(health, hunger, canCook);
+        return Motor.foodScore(stack, emergency) > 0;
+    }
+
+    static boolean validBucketTarget(Item item, BlockState observed) {
+        if (observed == null) return false;
+        if (item == Items.BUCKET) {
+            return (observed.isOf(Blocks.WATER) || observed.isOf(Blocks.LAVA)) && observed.getFluidState().isStill();
+        }
+        // Pour against a rim or into open space, not into a stream or a source.
+        return observed.getFluidState().isEmpty();
+    }
+}

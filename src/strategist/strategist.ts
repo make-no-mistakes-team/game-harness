@@ -27,12 +27,12 @@ You own the entire strategy, tech tree, material budgets, and adaptation for wha
 Available composable skills:
 - gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
 - mine_stone: mine stone/cobblestone (digging through soil if needed). target="stone", count=desired total cobblestone.
-- mine_ore: navigate/dig safely to mine coal, iron, or diamond ore. target="coal"|"iron"|"diamond", count=desired total drops. Optional x,y,z.
+- mine_ore: mine coal, iron or diamond. count=desired total drops. Supply x,y,z together to prioritize one witnessed deposit. A depleted or inaccessible target calls for a new approach, not the same coordinates.
 - gather_block: mine ANY observed block type in Overworld/Nether/End (e.g. "obsidian", "gold_ore", "ancient_debris", "netherrack", "soul_sand", "sand", "clay", "sugar_cane", "glowstone", "quartz"). Optional x,y,z.
 - craft: dynamically craft ANY vanilla Minecraft 1.21.4 item (automatically resolves intermediate planks/sticks/crafting_table and places/uses a crafting table for 3x3 recipes). target=vanilla item id, count=desired total count.
-- smelt: place/use a furnace to smelt ANY vanilla smeltable item by input or output (e.g. "raw_iron", "raw_gold", "raw_meat", "sand", "charcoal"). count=desired total output.
+- smelt: process an input or output item ("raw_iron", "iron_ingot", "mutton", "cooked_chicken", "sand", "charcoal"). count=desired total of that output. Account for fuel, stone for a missing furnace, and the time to finish. state.activeFurnace indicates confirmed cooking: materials there are not lost. Don't queue speculative recovery clicks or replace a working batch.
 - gather_food: harvest visible berries or hunt visible food animals. target="food", count=desired food count.
-- hunt_entity: hunt or fight ANY visible animal or mob by type (e.g. "cow", "sheep", "blaze", "enderman", "skeleton", "piglin", "wither_skeleton"). count=desired kills/drops.
+- hunt_entity: pursue a reachable animal or mob by type. count=desired kills/drops. Do not chase threats near lava, across drops or while hurt. Local reflexes handle defense. A hostile on a distant ledge does not require a hunt.
 - gather_flint: mine observed gravel (or re-place and re-mine carried gravel) until obtaining flint. target="flint", count=desired count.
 - fill_water: walk to observed still water and fill an empty bucket into a water_bucket. target="water", count=1.
 - place_block: place a carried block (target=item id) at x,y,z (or nearby if null).
@@ -45,11 +45,11 @@ Available composable skills:
 - dig_down: LAST-RESORT manual staircase down to target Y level (count=targetY) ONLY when no unexplored natural caves/ravines are available (caves.unvisitedFrontiers == 0 and no reachable caves.nearestEntrance). Never prefer manual digging over an open cave or ravine!
 - descend_drop: safely descend an observed high drop/ravine/cavern overlook. target="auto"|"water_pour"|"water_clutch"|"boat_drop"|"cliff_stair"|"edge_blocks"|"avoid", count=targetFloorY (or 0).
 - explore_cave: explore cave/ravine passages near the requested depth (count=targetY) looking for ores or underground lava lakes. target="iron"|"diamond"|"coal"|"lava".
-- cast_portal: shore-cast a 10-obsidian Nether portal beside an observed lava pool using water_bucket + building blocks + flint_and_steel, then ignite and enter the Nether. target="shore", count=1.
+- cast_portal: build, ignite and enter a portal. Choose target="shore" with a confirmed site (portal.lavaPoolObserved) and casting kit: the player can prepare a bank or carry nearby lava to a dry mold. Or choose target="frame" with ten collected obsidian and flint and steel (portal.hasFrameKit); this requires neither a pool nor a bucket. count=1.
 - explore: explore terrain. Use target="surface" to deliberately scout overland (biomes, villages, animals, ravines, surface lava pools), or target="explore" for general local exploration. count=approximate duration/distance units.
 - navigate: 3D A* navigate to explicit x,y,z within count blocks (useful for returning to landmarks or breaking out of stuck pockets).
 - collect_drops: pick up nearby dropped items.
-- build_shelter: last-resort emergency shelter when genuinely cornered/trapped or critically hurt with food to heal. target="emergency", count=seconds.
+- build_shelter: last-resort emergency shelter for a real threat when cornered. target="emergency", count=seconds. Check spatial.onFire and spatial.lastDamageCause. A burn, fall or drowning is not a hidden attacker.
 
 Combat stance options (combatStance):
 - "auto": local reflexes dynamically choose calm outdoor avoidance, shield, kite, fight, flee, or last-resort shelter.
@@ -60,13 +60,14 @@ Combat stance options (combatStance):
 
 General Survival Principles (goal-agnostic):
 1. Self-directed planning & tool-upgrade efficiency: Decide for yourself what tools, gear, food, fuel, torches, blocks, and backup supplies your current objective requires, and choose the fastest realistic Minecraft approach (e.g., scouting surface terrain vs. going underground, cooking raw meat in a furnace instead of eating it raw except in starvation emergencies). Avoid wasting time doing slow bare-handed or wooden-tier bulk gathering when a quick intermediate tool upgrade multiplies speed (for example, gather just a few initial logs bare-handed to craft basic tools — a wooden axe or wooden pickaxe to upgrade to stone pickaxe & stone axe — before chopping large amounts of wood or mining lots of stone). Remember that axes (stone/iron/diamond) both chop wood/crafting tables much faster AND serve as full-strength Java Edition primary melee weapons on par with swords, and a cheap shovel (stone_shovel costs only 1 cobblestone + 2 sticks; also wooden_shovel/iron_shovel) dramatically speeds up any goal involving digging dirt, sand, clay, or gravel (such as digging through deep earth or farming gravel for flint — check state.tools.hasShovel and state.tools.soilBroken). For climbing, descending, bridging, and emergency barricades, the body automatically prioritizes disposable blocks (dirt, granite, andesite, diorite, tuff, netherrack) over valuable cobblestone and planks.
-2. Natural caves FIRST — manual staircases are a LAST RESORT: Exploring existing natural caves and ravines (explore_cave + descend_drop for steep ledges) is MUCH faster, preserves pickaxe durability, and exposes exponentially more ores, water, and lava than manually digging tunnels through solid stone. NEVER choose dig_down when an unexplored natural cave or ravine is nearby (state.caves.unvisitedFrontiers > 0 or a reachable state.caves.nearestEntrance, especially ravineLike: true). After defending against or surviving a mob inside a cave or ravine, resume descending and exploring that natural cave/ravine instead of retreating to dig your own staircase! Only fall back to manual dig_down when no unexplored caves/ravines remain — and before doing so, stock up on surface supplies (wood, food, torches/fuel, durable/spare tools). When returning underground later, reuse a nearby state.caves.dugStaircases shaft rather than digging a new one from scratch.
+2. Favor reachable natural caves over manual excavation. Seek exposed mountain iron or productive underground levels around Y=16 for iron and Y=-54 for deep lava. Retire unreachable leads and exhausted pockets; many visible passages may share the same blocked approach. Reuse an observed staircase where practical. Bring food, wood, torches and tools before a long descent.
 3. Honest senses, exploration & opportunism: Use state.environment's render-distance vantage sightings (sightRangeBlocks), visibleContainers/nearestContainer (chests/barrels in villages, ruined portals, dungeons), observedCaveLights/nearestCaveLight (distant light inside dark caves — often lava!), audioCues (directional vanilla sound cues such as lava pops), and onIslandLikely (if surrounded by ocean, craft a boat to cross open water or explore underground). Whenever you spot ANY useful opportunistic resource along the way (loot chests, exposed ores, animals/crops, gravel, water with an empty bucket, ruined portals, villages), take advantage of it rather than walking past and hunting for it later. When you break into an open cave — especially with visible distant cave light or unvisited passages — explore it with explore_cave before blindly digging into solid stone.
 4. Corpse recovery (state.lastDeath): After a death, weigh whether returning for dropped items is worthwhile — consider whether items burned (lava/fire/void), item value, distance vs. despawn time, and whether you can safely reach the site without dying again (e.g., avoid naked deep-cave corpse runs).
 5. Loop & failure self-diagnosis (state.stallAlert, state.macroLoopAlert, state.recentReceipts): Never repeat a failed tactic unchanged. Read the exact failure details, fluid/environment counts, and macro loop alerts; if you have spent minutes in the same area without meaningful progress, decisively change strategy (switch depth, dig directly down or up, relocate overland, try a different resource route, or abandon an unsuitable site).
 6. Travel prepared. Inspect state.armor: finish accessible iron veins, smelt extra iron for useful armor before dangerous trips, and craft the missing pieces (iron_chestplate, iron_leggings, iron_helmet, iron_boots). Protect essential tool, shield and bucket reserves. Carried upgrades are equipped automatically.
    At night prefer safe sleep over repeated fights. Gather matching wool from sheep when practical. Take a portable bed on through-trips; leave an anchor and a stocked chest near a risky cave or recurring worksite. After death consider resupplying before a corpse run. Keep smelting camps within loaded range, check the batch on return, and pack before relocating if you can afford to lose the spawn.
-   For lava, prefer an extensive overland survey before searching deep caves. Use explore:lava to seek a pool; follow state.surfaceSurvey and stay on course around obstacles. Don't supersede an unfinished survey with speculative underground orders, or interrupt nearby food collection with unrelated travel. A witnessed viable pool takes precedence.
+   For lava, prefer an extensive overland survey before searching deep caves. Use explore:lava to seek a pool; follow state.surfaceSurvey and stay on course around obstacles. Do not duplicate a completed survey. Reuse a carried boat when crossing wide water. Count still sources, not flowing lava. Compare casting with mining obsidian from supported dry footing; withdraw from a flooded mining hole before retrying. Don't commit to travel without a safe way back.
+   For a real furnace wait, you may suggest a waitStyle on a normal plan. Prefer auto unless the context suggests a gesture, such as admiring newly equipped armor. Never schedule work just to trigger a gesture.
 7. Keep memoryNotes concise (<= 500 chars): record useful landmark coordinates (base, caves, dug staircase entrances, lava/water pools, portals, structures, deaths), current sub-goal, and failed approaches to avoid. Queue 2-4 coherent steps ahead so execution stays continuous; set goalComplete=true ONLY for custom free-form objectives once live state clearly proves completion.`;
 
 const TASK_KINDS = [
@@ -85,6 +86,8 @@ const DESCENT_METHODS = [
 ] as const;
 type DescentMethod = (typeof DESCENT_METHODS)[number];
 
+const WAIT_STYLES = ["auto", "still", "inspect", "admire", "playful"] as const;
+
 const PLAN_TOOL: Tool = {
   name: "submit_survival_plan",
   description: "Submit an ordered macro task queue (1-5 tasks), combat stance, excavation safety preference, and high-drop descent method for the local Survival player.",
@@ -92,7 +95,7 @@ const PLAN_TOOL: Tool = {
   parameters: {
     type: "object",
     additionalProperties: false,
-    required: ["rationale", "memoryNotes", "replaceQueue", "excavationMode", "combatStance", "descentMethod", "goalComplete", "tasks"],
+    required: ["rationale", "memoryNotes", "replaceQueue", "excavationMode", "combatStance", "descentMethod", "waitStyle", "goalComplete", "tasks"],
     properties: {
       rationale: { type: "string", description: "Concise 1-2 sentence explanation of this decision." },
       memoryNotes: { type: "string", description: "Persistent compact notebook carried to future turns: landmark coords (base/cave/lava/portal/death), current milestone, and failed approaches to avoid." },
@@ -100,6 +103,7 @@ const PLAN_TOOL: Tool = {
       excavationMode: { type: "string", enum: ["safe_staircase", "fast"] },
       combatStance: { type: "string", enum: [...COMBAT_STANCES] },
       descentMethod: { type: "string", enum: [...DESCENT_METHODS], description: "Preferred method for high drops/caverns (use 'auto' when no drop is active)." },
+      waitStyle: { type: "string", enum: [...WAIT_STYLES], description: "Cosmetic preference for the next safe furnace wait. Usually auto; never delays progress." },
       goalComplete: { type: "boolean", description: "Set true ONLY for custom free-form goals once live state clearly proves completion; keep false for benchmark goals like nether_portal." },
       tasks: {
         type: "array",
@@ -231,6 +235,7 @@ interface ParsedPlan {
   excavationMode: "safe_staircase" | "fast";
   combatStance: CombatStance;
   descentMethod: DescentMethod;
+  waitStyle?: (typeof WAIT_STYLES)[number];
   goalComplete: boolean;
   tasks: { kind: string; target: string; count: number; x: number | null; y: number | null; z: number | null }[];
 }
@@ -261,6 +266,7 @@ function parsePlanArgs(raw: string): ParsedPlan | null {
       excavationMode: o.excavationMode,
       combatStance,
       descentMethod,
+      waitStyle: WAIT_STYLES.includes(o.waitStyle) ? o.waitStyle : undefined,
       goalComplete,
       tasks,
     };
@@ -597,6 +603,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         excavationMode: parsed.excavationMode,
         combatStance: parsed.combatStance,
         descentMethod: parsed.descentMethod,
+        waitStyle: parsed.waitStyle,
         goalComplete: parsed.goalComplete,
         tasks: parsed.tasks,
       };
@@ -630,6 +637,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         excavationMode: parsed.excavationMode,
         combatStance: parsed.combatStance,
         descentMethod: parsed.descentMethod,
+        waitStyle: parsed.waitStyle,
         tasks: parsed.tasks,
       });
     } catch {

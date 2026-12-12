@@ -25,7 +25,7 @@ final class CampTest {
     @Test
     void delayedOrdersCannotFollowThePlayerIntoANewLifeOrDimension() {
         var plan = new StrategistBridge.IncomingPlan("old", 2, "minecraft:overworld", "", true, true, "auto",
-            null, false, List.of(new TaskRunner.Task("old-1", TaskRunner.TaskKind.CAMP, "pack", 1, null, true, "model")));
+            null, "auto", false, List.of(new TaskRunner.Task("old-1", TaskRunner.TaskKind.CAMP, "pack", 1, null, true, "model")));
         assertFalse(plan.matches(3, "minecraft:overworld"));
         assertFalse(plan.matches(2, "minecraft:the_nether"));
         assertTrue(plan.matches(2, "minecraft:overworld"));

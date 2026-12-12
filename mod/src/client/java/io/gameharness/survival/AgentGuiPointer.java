@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import java.util.SplittableRandom;
+import net.minecraft.screen.slot.Slot;
 
 /** One gesture in GUI-scaled coordinates with natural human speed, curve, and landing variability. */
 final class AgentGuiPointer {
@@ -56,7 +57,7 @@ final class AgentGuiPointer {
         double anchorX = left + width * .5, anchorY = top + height * .5;
         double halfX = width * .5 - insetX, halfY = height * .5 - insetY;
         if (!precise) {
-            // Favor the incoming side, open a lane toward the next target, AND add organic human target jitter!
+            // Choose one entry lane for this approach; never add noise to frame samples.
             double dx = fromX - anchorX, dy = fromY - anchorY;
             double nx = nextX - anchorX, ny = nextY - anchorY;
             double in = Math.max(Math.abs(dx), Math.abs(dy));
@@ -116,6 +117,84 @@ final class AgentGuiPointer {
             ? (2.5 + rng.nextDouble() * 4.2) : 0.0;
         endControlX = entryX - (landingX - entryX) * exitFactor + ux * overshoot + perpX * bowMag * bowEndShare;
         endControlY = entryY - (landingY - entryY) * exitFactor + uy * overshoot + perpY * bowMag * bowEndShare;
+    }
+
+    Stroke stroke(long now, Slot[] slots) {
+        return new Stroke(now, slots, x, y, left, top, vx, vy, rng);
+    }
+
+    /** One time-parametrized Hermite spline. Neighboring legs share velocity,
+     * not a separate launch and stop at each cell. Times are in milliseconds. */
+    static final class Stroke {
+        private final double[] px, py, tx, ty, time;
+        private int leg;
+        private long frame;
+        private double elapsed, until;
+        double x, y;
+
+        Stroke(long now, Slot[] slots, double startX, double startY, double left, double top,
+               double vx, double vy, SplittableRandom rng) {
+            frame = now;
+            int n = slots.length;
+            px = new double[n];
+            py = new double[n];
+            tx = new double[n];
+            ty = new double[n];
+            time = new double[n];
+            x = px[0] = startX;
+            y = py[0] = startY;
+            // A correlated drift across the stroke, not independently jittered targets.
+            double angle = rng.nextDouble(Math.PI * 2), radius = rng.nextDouble(1.5, 3.5);
+            double dx = radius * Math.cos(angle), dy = radius * Math.sin(angle);
+            double bow = rng.nextDouble(1.0, 2.4) * (rng.nextBoolean() ? 1 : -1);
+            double pace = rng.nextDouble(.20, .30); // scaled pixels per ms
+            for (int i = 1; i < n; i++) {
+                double arc = bow * Math.sin(Math.PI * i / (n - 1));
+                px[i] = left + slots[i].x - slots[0].x + 8 + dx - dy * arc / radius;
+                py[i] = top + slots[i].y - slots[0].y + 8 + dy + dx * arc / radius;
+                double distance = Math.hypot(px[i] - px[i - 1], py[i] - py[i - 1]);
+                double weight = 1 + (i == 1 ? .23 : 0) + (i == n - 1 ? .26 : 0);
+                time[i] = time[i - 1] + Math.max(55, distance * weight / pace);
+            }
+            for (int i = 1; i < n - 1; i++) {
+                boolean corner = slots[i - 1].x != slots[i + 1].x && slots[i - 1].y != slots[i + 1].y;
+                double gain = (corner ? .76 : 1.06) / (time[i + 1] - time[i - 1]);
+                tx[i] = (px[i + 1] - px[i - 1]) * gain;
+                ty[i] = (py[i + 1] - py[i - 1]) * gain;
+            }
+            // Carry some incoming motion and ease out along the last leg. The
+            // transverse bow keeps even a short two-cell swipe visibly curved.
+            for (int i = 0; i < n; i += n - 1) {
+                int a = i == 0 ? 0 : n - 2, b = a + 1;
+                double ax = px[b] - px[a], ay = py[b] - py[a];
+                double dt = time[b] - time[a], gain = i == 0 ? .55 : .32;
+                double bend = (i == 0 ? bow : -bow) * 2 / Math.hypot(ax, ay);
+                tx[i] = (gain * ax - bend * ay) / dt;
+                ty[i] = (gain * ay + bend * ax) / dt;
+            }
+            tx[0] += bounded(vx * .00022, .038);
+            ty[0] += bounded(vy * .00022, .038);
+        }
+
+        boolean finished() { return leg == time.length - 1; }
+
+        // A hitch must not skip hit-tests or teleport the displayed cursor across
+        // the recipe. Deliver the intervening drag samples before drawing this frame.
+        boolean sample(long now) {
+            if (frame != now) {
+                until = Math.min(time[time.length - 1], elapsed + Math.min(42, (now - frame) * 1e-6));
+                frame = now;
+            }
+            if (elapsed >= until || finished()) return false;
+            int i = leg, j = i + 1;
+            elapsed = Math.min(until, Math.min(time[j], elapsed + 9));
+            double dt = time[j] - time[i], t = (elapsed - time[i]) / dt, u = 1 - t;
+            double blend = t * t * (3 - 2 * t), a = dt * t * u * u, b = -dt * t * t * u;
+            x = px[i] + (px[j] - px[i]) * blend + a * tx[i] + b * tx[j];
+            y = py[i] + (py[j] - py[i]) * blend + a * ty[i] + b * ty[j];
+            if (elapsed >= time[j]) leg++;
+            return true;
+        }
     }
 
     private double chord(double x, double y, double ux, double uy) {

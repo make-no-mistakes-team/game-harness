@@ -74,6 +74,22 @@ final class ProgressMonitorTest {
         assertFalse(ProgressMonitor.analyzeMacroLoop(descending, java.util.List.of(), 14600, 1).active());
     }
 
+    @Test void travelWithoutMovementReplansThenReleasesTheTaskButWorkAndRealStepsResetIt() {
+        var watch = new ProgressMonitor.TravelWatch();
+        var none = ProgressMonitor.TravelWatch.Response.NONE;
+        for (int tick = 1; tick <= 59; tick++) {
+            assertEquals(none, watch.observe(true, 1, -24, (tick % 2) * 0.1));
+        }
+        assertEquals(ProgressMonitor.TravelWatch.Response.REPLAN, watch.observe(true, 1, -24, 0));
+        for (int tick = 61; tick <= 119; tick++) assertEquals(none, watch.observe(true, 1, -24, 0));
+        assertEquals(ProgressMonitor.TravelWatch.Response.ABANDON, watch.observe(true, 1, -24, 0));
+        for (int tick = 0; tick < 220; tick++) {
+            assertEquals(none, watch.observe(false, 1, -24, 0));
+            assertEquals(none, watch.observe(true, 1, -24, 0));
+        }
+        for (int tick = 0; tick < 200; tick++) assertEquals(none, watch.observe(true, 1, -24 - tick / 40, 0));
+    }
+
     @Test
     void lavaEscapeSelectsAdjacentSolidRimInsteadOfPouringIntoLava() {
         net.minecraft.util.math.BlockPos feet = new net.minecraft.util.math.BlockPos(10, -30, 10);

@@ -147,9 +147,29 @@ final class ProgressMonitor {
         return false;
     }
 
-    void acknowledgePlanApplied(int currentTick) {
-        // Give a newly applied LLM plan a clean 15s grace window before re-alerting
-        lastProgressTick = Math.max(lastProgressTick, currentTick - 100);
+    /** A new waypoint, heading or plan is not physical progress. Count only uninterrupted
+     * foreground travel, never time spent in a screen, in combat or on a long cut. */
+    static final class TravelWatch {
+        enum Response { NONE, REPLAN, ABANDON }
+        private double x, y, z;
+        private int stationary;
+
+        Response observe(boolean travelling, double px, double py, double pz) {
+            double dx = px - x, dy = py - y, dz = pz - z;
+            if (!travelling || stationary == 0 || dx * dx + dy * dy + dz * dz >= 0.64) {
+                x = px;
+                y = py;
+                z = pz;
+                stationary = travelling ? 1 : 0;
+                return Response.NONE;
+            }
+            if (++stationary == 60) return Response.REPLAN;
+            if (stationary >= 120) {
+                stationary = 0;
+                return Response.ABANDON;
+            }
+            return Response.NONE;
+        }
     }
 
     StallSnapshot latest() {
@@ -187,8 +207,8 @@ final class ProgressMonitor {
         String status = reflexes != null && reflexes.activeStatus() != null
             ? reflexes.activeStatus()
             : (tasks != null ? tasks.statusText() : "");
-        boolean furnaceActive = tasks != null && tasks.activeSmeltFurnacePos() != null;
-        boolean legitimateWait = furnaceActive || isLegitimateWaitStatus(status, reflexes);
+        boolean legitimateWait = (tasks != null && tasks.confirmedSmeltWait(currentTick - 1))
+            || isLegitimateWaitStatus(status, reflexes);
 
         int portalFrames = portal != null ? portal.frameBlocks() : 0;
 
@@ -223,7 +243,7 @@ final class ProgressMonitor {
         // Analyze rolling 45s window for spatial loops (e.g. square-detour loop under aquifer or surface circling!)
         LoopMetrics loop = analyzeLoop(samples, 45);
         int noProgressSec = Math.max(0, (currentTick - lastProgressTick) / 20);
-        boolean stuckRouteBurst = routeStuckTicks.size() >= 5;
+        boolean stuckRouteBurst = !legitimateWait && routeStuckTicks.size() >= 5;
         boolean loopStall = loop.loopDetected() && !legitimateWait;
 
         int effectiveStallSec = loopStall ? Math.max(noProgressSec, loop.windowSec()) : noProgressSec;
@@ -234,7 +254,7 @@ final class ProgressMonitor {
             && (noProgressSec >= 35 || (loopStall && loop.windowSec() >= 40) || tier1EscapeTicks.size() >= 2);
 
         String diagnosis = (localEscapeDue || llmAlertActive)
-            ? diagnoseBlocker(player, world, perception, status, taskKind, loopStall, stuckRouteBurst)
+            ? diagnoseBlocker(player, perception, status, taskKind, loopStall, stuckRouteBurst)
             : "none";
 
         boolean wasActive = latest.active();
@@ -254,6 +274,14 @@ final class ProgressMonitor {
         }
 
         // Macro multi-minute strategic loop monitor (10-second cadence)
+        // A paid batch isn't a spatial loop. Don't carry its stationary samples
+        // into the first step away from the furnace either.
+        if (legitimateWait) {
+            macroSamples.clear();
+            routeStuckTicks.clear();
+            latestMacro = new MacroLoopSnapshot(false, lastMacroAlertSequence, 0, 0, 0, "", 0, "none");
+            return;
+        }
         if (currentTick - lastMacroSampleTick >= 200) {
             lastMacroSampleTick = currentTick;
             String dim = world.getRegistryKey().getValue().toString();
@@ -289,7 +317,7 @@ final class ProgressMonitor {
         int topFailCount = 0;
         if (receipts != null) {
             for (TaskRunner.TaskReceipt r : receipts) {
-                if ("failed".equals(r.outcome()) && currentTick - r.tick() <= 3600) {
+                if (("failed".equals(r.outcome()) || "timeout".equals(r.outcome())) && currentTick - r.tick() <= 3600) {
                     int c = failCounts.merge(r.kind(), 1, Integer::sum);
                     if (c > topFailCount) {
                         topFailCount = c;
@@ -415,8 +443,7 @@ final class ProgressMonitor {
     private static boolean isLegitimateWaitStatus(String status, SurvivalReflexes reflexes) {
         if (status != null) {
             String lo = status.toLowerCase();
-            if (lo.startsWith("waiting for furnace") || lo.contains("while smelting")
-                    || lo.contains("healing inside sealed shelter")
+            if (lo.contains("healing inside sealed shelter")
                     || lo.contains("eating inside sealed shelter")) {
                 return true;
             }
@@ -449,7 +476,6 @@ final class ProgressMonitor {
 
     private static String diagnoseBlocker(
         ClientPlayerEntity player,
-        ClientWorld world,
         Perception perception,
         String status,
         String taskKind,
@@ -461,8 +487,7 @@ final class ProgressMonitor {
         if (feet.getY() < 60 && perception != null) {
             for (int dy = 2; dy <= 4; dy++) {
                 BlockPos above = feet.up(dy);
-                if (perception.isNearKnownFluidAboveOrSide(above.getX(), above.getY(), above.getZ())
-                        || !world.getBlockState(above).getFluidState().isEmpty()) {
+                if (perception.isNearKnownFluidAboveOrSide(above.getX(), above.getY(), above.getZ())) {
                     return "overhead_fluid_ceiling";
                 }
             }
@@ -470,18 +495,18 @@ final class ProgressMonitor {
         // Check for confined 2-high pit without non-falling scaffolds
         int blockedSides = 0;
         for (Direction d : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
-            BlockState s0 = world.getBlockState(feet.offset(d));
-            BlockState s1 = world.getBlockState(feet.up().offset(d));
-            if (!Perception.isPassable(s0) && !Perception.isPassable(s1)) {
+            if (perception == null) break;
+            BlockState s0 = perception.getObserved(feet.offset(d));
+            BlockState s1 = perception.getObserved(feet.up().offset(d));
+            if (s0 != null && s1 != null && !Perception.isPassable(s0) && !Perception.isPassable(s1)) {
                 blockedSides++;
             }
         }
         if (blockedSides == 4 && Motor.countShelterBlocks(player) == 0) {
             return "confined_pit_no_scaffolds";
         }
-        if (status != null && status.toLowerCase().contains("lava")) {
-            return "lava_rim_no_site";
-        }
+        if ("cast_portal".equals(taskKind)) return "portal_build_blocked";
+        if (status != null && status.startsWith("surveying observed lava")) return "lava_rim_no_site";
         if (loopStall) {
             return "spatial_loop_trapped";
         }

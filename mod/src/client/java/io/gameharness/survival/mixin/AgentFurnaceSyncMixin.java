@@ -14,24 +14,36 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(ScreenHandler.class)
 abstract class AgentFurnaceSyncMixin implements AgentFurnaceSync {
     @Unique private boolean agent$furnaceContentsSynced;
-    @Unique private long agent$furnaceOutputUpdates;
+    @Unique private int agent$burnTicks;
+    @Unique private int agent$cookTicks;
+    @Unique private int agent$recipeTicks;
 
     @Override
     public boolean agent$furnaceContentsSynced() { return agent$furnaceContentsSynced; }
 
     @Override
-    public long agent$furnaceOutputUpdates() { return agent$furnaceOutputUpdates; }
+    public int agent$furnaceBurnTicks() { return agent$burnTicks; }
+
+    @Override
+    public int agent$furnaceCookTicks() { return agent$cookTicks; }
+
+    @Override
+    public int agent$furnaceRecipeTicks() { return agent$recipeTicks; }
 
     @Inject(method = "updateSlotStacks", at = @At("RETURN"))
     private void agent$furnaceContents(int revision, List<ItemStack> contents, ItemStack cursor, CallbackInfo callback) {
-        if ((Object) this instanceof FurnaceScreenHandler) {
-            agent$furnaceContentsSynced = true;
-            ++agent$furnaceOutputUpdates;
-        }
+        if ((Object) this instanceof FurnaceScreenHandler) agent$furnaceContentsSynced = true;
     }
 
-    @Inject(method = "setStackInSlot", at = @At("RETURN"))
-    private void agent$furnaceSlot(int slot, int revision, ItemStack stack, CallbackInfo callback) {
-        if (slot == 2 && (Object) this instanceof FurnaceScreenHandler) ++agent$furnaceOutputUpdates;
+    // Same four vanilla screen properties as the flame and progress bars. Keep the ticks
+    // rather than rounding their displayed fractions, especially for the last item.
+    @Inject(method = "setProperty", at = @At("RETURN"))
+    private void agent$furnaceProperty(int id, int value, CallbackInfo callback) {
+        if (!((Object) this instanceof FurnaceScreenHandler)) return;
+        switch (id) {
+            case 0 -> agent$burnTicks = value;
+            case 2 -> agent$cookTicks = value;
+            case 3 -> agent$recipeTicks = value;
+        }
     }
 }

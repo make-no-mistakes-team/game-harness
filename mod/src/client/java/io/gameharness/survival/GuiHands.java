@@ -96,10 +96,18 @@ final class GuiHands {
         }
     }
 
-    private enum ClickKind { LEFT, RIGHT, SHIFT_RESULT, THROW_STACK }
-    private record GuiAction(Slot slot, ClickKind kind, ItemStack expectedSlot, ItemStack expectedCursor,
-                             int slotCount, int cursorCount) {
+    enum ClickKind { LEFT, RIGHT, SHIFT_RESULT, THROW_STACK }
+    record GuiAction(Slot slot, ClickKind kind, ItemStack expectedSlot, ItemStack expectedCursor,
+                     int slotCount, int cursorCount, Slot[] drag) {
         GuiAction(Slot slot, ClickKind kind) { this(slot, kind, null, null, 0, 0); }
+
+        GuiAction(Slot slot, ClickKind kind, ItemStack stack, ItemStack cursor, int slotCount, int cursorCount) {
+            this(slot, kind, stack, cursor, slotCount, cursorCount, null);
+        }
+
+        GuiAction(Slot[] drag, ItemStack stack, int layer, int count) {
+            this(drag[0], ClickKind.RIGHT, stack, stack, layer, count, drag);
+        }
 
         GuiAction(Slot slot, ClickKind kind, ItemStack stack, ItemStack cursor) {
             this(slot, kind, stack, cursor, stack.getCount(), cursor.getCount());
@@ -114,10 +122,27 @@ final class GuiHands {
             return actual.getCount() == count && (count == 0 || ItemStack.areItemsAndComponentsEqual(actual, type));
         }
 
+        private boolean slotReady(ScreenHandler handler, Slot target) {
+            return target.id >= 0 && target.id < handler.slots.size() && handler.getSlot(target.id) == target
+                && target.isEnabled() && matches(target.getStack(), expectedSlot, slotCount);
+        }
+
         boolean ready(ScreenHandler handler) {
-            return expectedSlot == null || (slot.id < handler.slots.size() && handler.getSlot(slot.id) == slot
-                && matches(slot.getStack(), expectedSlot, slotCount)
-                && matches(handler.getCursorStack(), expectedCursor, cursorCount));
+            if (expectedSlot == null) return true;
+            if (!matches(handler.getCursorStack(), expectedCursor, cursorCount)) return false;
+            if (drag == null) return slotReady(handler, slot);
+            if (cursorCount < drag.length) return false;
+            for (Slot target : drag) {
+                if (!slotReady(handler, target) || !target.canInsert(expectedCursor)
+                        || !handler.canInsertIntoSlot(target) || slotCount >= target.getMaxItemCount(expectedCursor)) return false;
+            }
+            return true;
+        }
+
+        boolean dragApplied(ScreenHandler handler) {
+            if (!matches(handler.getCursorStack(), expectedCursor, cursorCount - drag.length)) return false;
+            for (Slot target : drag) if (!matches(target.getStack(), expectedSlot, slotCount + 1)) return false;
+            return true;
         }
     }
 
@@ -136,7 +161,10 @@ final class GuiHands {
     private State state = State.IDLE;
     private String failReason = "";
     private GuiAction activeAction;
-    private boolean clickedActive;
+    private HandledScreen<?> craftingScreen;
+    private CraftGestures craft;
+    private AgentGuiPointer.Stroke stroke;
+    private int visitedSlots;
     private long actionStartedNs;
     private long waitUntilNs;
     private long closeAfterNs;
@@ -158,12 +186,15 @@ final class GuiHands {
     private boolean pendingEquipOffhand;
     private boolean activeEquipOffhandJob;
     private Predicate<ItemStack> pendingOffhandPredicate;
-    private boolean pendingFurnaceLoad;
-    private Item pendingSmeltInput;
-    private int pendingSmeltCount;
-    private boolean pendingFurnaceCollect;
+    private FurnaceScreenHandler furnaceHandler;
+    private Item furnaceItem;
+    private int furnaceCount;
+    private int furnaceBefore;
+    private FurnaceBatch.Load furnaceLoad;
     private boolean pendingLootContainer;
-    private List<Integer> pendingDropSlots;
+    private List<InventoryTriage.Discard> pendingDropSlots;
+    private boolean discarding;
+    final InventoryTriage.DiscardMemory discarded = new InventoryTriage.DiscardMemory();
     private CampTransfer camp;
     private CacheResult cacheResult;
     private ArmorSwap armorSwap;
@@ -181,6 +212,7 @@ final class GuiHands {
     String failReason() { return failReason; }
     boolean isBusy() { return state == State.WORKING; }
     boolean isEquippingOffhand() { return state == State.WORKING && activeEquipOffhandJob; }
+    boolean finishedDiscard() { return discarding && (state == State.DONE || state == State.FAILED); }
     CacheResult cacheResult() { return cacheResult; }
 
     int campItemsRemaining() {
@@ -191,18 +223,22 @@ final class GuiHands {
     }
 
     private void clearState() {
+        cancelDrag();
+        craftingScreen = null;
+        craft = null;
         actions.clear();
         activeAction = null;
-        clickedActive = false;
         pendingRecipe = null;
         pendingDynamicRecipe = null;
         pendingHotbarSwap = false;
         pendingEquipOffhand = false;
         activeEquipOffhandJob = false;
-        pendingFurnaceLoad = false;
-        pendingFurnaceCollect = false;
+        furnaceHandler = null;
+        furnaceItem = null;
+        furnaceLoad = null;
         pendingLootContainer = false;
         pendingDropSlots = null;
+        discarding = false;
         camp = null;
         cacheResult = null;
         armorSwap = null;
@@ -223,6 +259,7 @@ final class GuiHands {
 
     /** Close any currently open HandledScreen cleanly via ESC without disturbing other state. */
     void closeOpenScreen() {
+        cancelDrag();
         if (client.currentScreen instanceof HandledScreen<?> hs) {
             if (tracer != null) {
                 tracer.event("gui_screen_close", "screen", hs.getClass().getSimpleName());
@@ -380,21 +417,27 @@ final class GuiHands {
 
     /** Start loading input + best fuel into an already-open FurnaceScreen. */
     boolean startFurnaceLoad(Item input, int count) {
+        return startFurnaceLoad(input, count, false);
+    }
+
+    boolean startFurnaceLoad(Item input, int count, boolean keepOpen) {
+        if (isBusy() || input == null || count <= 0 || !(client.currentScreen instanceof FurnaceScreen screen)) return false;
         clearState();
-        pendingFurnaceLoad = true;
-        pendingSmeltInput = input;
-        pendingSmeltCount = count;
-        closeWhenDone = true;
+        furnaceHandler = screen.getScreenHandler();
+        furnaceItem = input;
+        furnaceCount = count;
+        closeWhenDone = !keepOpen;
         state = State.WORKING;
         jobTicks = 0;
         return true;
     }
 
     /** Start discarding cluttered inventory stacks by hovering each slot and sending vanilla Ctrl+Q (THROW full stack). */
-    boolean startDropSlots(List<Integer> inventoryIndices) {
+    boolean startDropSlots(List<InventoryTriage.Discard> drops) {
         clearState();
-        if (inventoryIndices == null || inventoryIndices.isEmpty()) return false;
-        pendingDropSlots = new ArrayList<>(inventoryIndices);
+        if (drops == null || drops.isEmpty()) return false;
+        pendingDropSlots = drops;
+        discarding = true;
         needOpenInventory = !(client.currentScreen instanceof InventoryScreen);
         closeWhenDone = true;
         state = State.WORKING;
@@ -404,8 +447,10 @@ final class GuiHands {
 
     /** Start collecting output from an already-open FurnaceScreen. */
     boolean startFurnaceCollect() {
+        if (isBusy() || !(client.currentScreen instanceof FurnaceScreen screen)) return false;
         clearState();
-        pendingFurnaceCollect = true;
+        furnaceHandler = screen.getScreenHandler();
+        furnaceCount = 0;
         closeWhenDone = true;
         state = State.WORKING;
         jobTicks = 0;
@@ -417,8 +462,8 @@ final class GuiHands {
         ButtonWidget btn = findRespawnButton(screen);
         if (btn == null) return;
         Window win = client.getWindow();
-        double scaleX = (double) win.getFramebufferWidth() / Math.max(1, win.getScaledWidth());
-        double scaleY = (double) win.getFramebufferHeight() / Math.max(1, win.getScaledHeight());
+        double scaleX = (double) win.getWidth() / Math.max(1, win.getScaledWidth());
+        double scaleY = (double) win.getHeight() / Math.max(1, win.getScaledHeight());
         long now = System.nanoTime();
         if (!curPosInit) {
             curGuiX = screen.width * 0.5;
@@ -474,6 +519,10 @@ final class GuiHands {
         }
 
         // Step 2: Ensure expected HandledScreen is open
+        if (craftingScreen != null && !craftScreenActive()) {
+            fail("craft_screen_changed");
+            return;
+        }
         if (!(client.currentScreen instanceof HandledScreen<?> screen)) {
             if (jobTicks > 15) fail("screen_not_open");
             return;
@@ -489,28 +538,12 @@ final class GuiHands {
 
         // Step 3: Build click queue once screen is open & synced
         if (actions.isEmpty() && activeAction == null) {
-            if (pendingRecipe != null) {
-                if (screen instanceof CraftingScreen && !screenAlreadyOpen && jobTicks < 4) {
-                    return; // wait briefly for server inventory slot sync on newly opened crafting table
-                }
-                if (!planCraftActions(screen, pendingRecipe, pendingRecipeExecs)) {
-                    fail("missing_ingredients_or_grid");
+            if (pendingRecipe != null || pendingDynamicRecipe != null) {
+                if (screen instanceof CraftingScreen && !screenAlreadyOpen && jobTicks < 4) return;
+                if (!prepareCraft(screen)) {
+                    fail(pendingRecipe != null ? "missing_ingredients_or_grid" : "missing_dynamic_ingredients_or_grid");
                     return;
                 }
-                pendingRecipe = null;
-                if (screenOpenedBeatPending) {
-                    waitUntilNs = System.nanoTime() + randMs(90, 140);
-                    screenOpenedBeatPending = false;
-                }
-            } else if (pendingDynamicRecipe != null) {
-                if (screen instanceof CraftingScreen && !screenAlreadyOpen && jobTicks < 4) {
-                    return;
-                }
-                if (!planDynamicCraftActions(screen, pendingDynamicRecipe, pendingRecipeExecs)) {
-                    fail("missing_dynamic_ingredients_or_grid");
-                    return;
-                }
-                pendingDynamicRecipe = null;
                 if (screenOpenedBeatPending) {
                     waitUntilNs = System.nanoTime() + randMs(90, 140);
                     screenOpenedBeatPending = false;
@@ -569,44 +602,12 @@ final class GuiHands {
                     waitUntilNs = System.nanoTime() + randMs(85, 130);
                     screenOpenedBeatPending = false;
                 }
-            } else if (pendingFurnaceLoad) {
-                if (!(screen instanceof FurnaceScreen) || !(screen.getScreenHandler() instanceof FurnaceScreenHandler fsh)) {
-                    fail("not_furnace_screen");
+            } else if (furnaceHandler != null) {
+                if (screen.getScreenHandler() != furnaceHandler || player.currentScreenHandler != furnaceHandler) {
+                    fail("furnace_screen_changed");
                     return;
                 }
-                if (!((AgentFurnaceSync) fsh).agent$furnaceContentsSynced()) {
-                    return; // wait a couple ticks for server slot sync
-                }
-                if (!planFurnaceLoadActions(fsh, pendingSmeltInput, pendingSmeltCount)) {
-                    fail("furnace_load_unavailable");
-                    return;
-                }
-                pendingFurnaceLoad = false;
-                if (screenOpenedBeatPending) {
-                    waitUntilNs = System.nanoTime() + randMs(95, 145);
-                    screenOpenedBeatPending = false;
-                }
-            } else if (pendingFurnaceCollect) {
-                if (!(screen instanceof FurnaceScreen) || !(screen.getScreenHandler() instanceof FurnaceScreenHandler fsh)) {
-                    fail("not_furnace_screen");
-                    return;
-                }
-                if (!((AgentFurnaceSync) fsh).agent$furnaceContentsSynced()) {
-                    return;
-                }
-                Slot outSlot = fsh.getSlot(2);
-                if (outSlot.hasStack()) {
-                    actions.add(new GuiAction(outSlot, ClickKind.SHIFT_RESULT));
-                }
-                pendingFurnaceCollect = false;
-                if (actions.isEmpty()) {
-                    finish();
-                    return;
-                }
-                if (screenOpenedBeatPending) {
-                    waitUntilNs = System.nanoTime() + randMs(95, 145);
-                    screenOpenedBeatPending = false;
-                }
+                tickFurnaceTransfer();
             } else if (pendingDropSlots != null) {
                 planDropSlotsActions(screen, pendingDropSlots);
                 pendingDropSlots = null;
@@ -713,6 +714,10 @@ final class GuiHands {
     /** Called every render frame (60fps) for smooth, skilled human-paced GUI cursor motion and clicks! */
     void renderFrame() {
         if (state != State.WORKING) return;
+        if (craftingScreen != null && !craftScreenActive()) {
+            fail("craft_screen_changed");
+            return;
+        }
         if (!(client.currentScreen instanceof HandledScreen<?> screen)) return;
         long now = System.nanoTime();
         if (now < waitUntilNs) return;
@@ -720,29 +725,48 @@ final class GuiHands {
         if (activeAction == null) {
             activeAction = actions.poll();
             if (activeAction == null) return;
-            clickedActive = false;
             actionStartedNs = now;
             pointer.reset();
         }
 
         Window win = client.getWindow();
-        double scaleX = (double) win.getFramebufferWidth() / Math.max(1, win.getScaledWidth());
-        double scaleY = (double) win.getFramebufferHeight() / Math.max(1, win.getScaledHeight());
+        double scaleX = (double) win.getWidth() / Math.max(1, win.getScaledWidth());
+        double scaleY = (double) win.getHeight() / Math.max(1, win.getScaledHeight());
         AgentHandledScreenAccess acc = (AgentHandledScreenAccess) screen;
         double slotLeft = acc.agent$x() + activeAction.slot().x;
         double slotTop = acc.agent$y() + activeAction.slot().y;
+        boolean sameGeometry = pointer.matches(slotLeft, slotTop, 16, 16, scaleX, scaleY);
+        if (stroke != null && sameGeometry) {
+            if (!advanceDrag(screen, acc, now)) fail("craft_drag_interrupted");
+            return;
+        }
+        if (stroke != null) {
+            // A resized/repositioned grid invalidates the entire preview, not
+            // the recipe. No items have moved until the successful release.
+            cancelDrag();
+            pointer.reset();
+            actionStartedNs = now;
+        }
+        if (scaleX <= 0 || scaleY <= 0) {
+            return;
+        }
 
-        if (!curPosInit) {
+        if (craftingScreen != null && !sameGeometry) {
+            curGuiX = client.mouse.getX() / scaleX;
+            curGuiY = client.mouse.getY() / scaleY;
+            curPosInit = true;
+        } else if (!curPosInit) {
             curGuiX = screen.width * 0.5;
             curGuiY = screen.height * 0.5;
             curPosInit = true;
         }
 
         GuiAction next = actions.peek();
-        double nextX = next != null ? acc.agent$x() + next.slot().x + 8.0 : slotLeft + 8.0;
-        double nextY = next != null ? acc.agent$y() + next.slot().y + 8.0 : slotTop + 8.0;
+        Slot toward = activeAction.drag() != null ? activeAction.drag()[1] : next != null ? next.slot() : activeAction.slot();
+        double nextX = acc.agent$x() + toward.x + 8.0;
+        double nextY = acc.agent$y() + toward.y + 8.0;
 
-        if (!pointer.matches(slotLeft, slotTop, 16.0, 16.0, scaleX, scaleY)) {
+        if (!sameGeometry) {
             pointer.plan(now, curGuiX, curGuiY, slotLeft, slotTop, 16.0, 16.0, scaleX, scaleY,
                 false, pointer.vx * 0.35, pointer.vy * 0.35, nextX, nextY);
         }
@@ -753,13 +777,34 @@ final class GuiHands {
 
         boolean readyToClick = pointer.settled
             || (pointer.braking && pointer.inside(pointer.x, pointer.y) && (now - actionStartedNs) >= 75_000_000L);
-        if (!clickedActive && readyToClick) {
-            if (!activeAction.ready(screen.getScreenHandler())) {
+        if (readyToClick) {
+            if (!activeAction.ready(screen.getScreenHandler()) || (craftingScreen != null
+                    && (acc.agent$cursorDragging() || acc.agent$slotAt(pointer.x, pointer.y) != activeAction.slot()))) {
                 fail("inventory_slot_changed");
                 return;
             }
+            if (activeAction.drag() != null) {
+                stroke = pointer.stroke(now, activeAction.drag());
+                visitedSlots = 0;
+                if (!screen.mouseClicked(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_RIGHT)
+                        || !acc.agent$cursorDragging() || !acc.agent$cursorDragSlots().isEmpty()) fail("craft_drag_rejected");
+                return;
+            }
+            if (craft != null && activeAction.kind() == ClickKind.SHIFT_RESULT) {
+                if (!craft.gridComplete() || !screen.getScreenHandler().getCursorStack().isEmpty()) {
+                    fail("craft_grid_changed");
+                    return;
+                }
+                // Vanilla's result arrives from the server, not from local drag prediction.
+                if (!expectedResult(activeAction.slot().getStack())) {
+                    if (now - actionStartedNs > 2_000_000_000L) fail("craft_result_missing");
+                    return;
+                }
+                pendingRecipe = null;
+                pendingDynamicRecipe = null;
+            }
             executeClick(screen, activeAction, pointer.x, pointer.y);
-            clickedActive = true;
+            if (state != State.WORKING) return;
             // Organic varied human inter-click rhythm (including occasional tiny visual-check micro-beats!)
             boolean rapidPlace = activeAction.kind() == ClickKind.RIGHT && next != null && next.kind() == ClickKind.RIGHT;
             boolean takingResult = activeAction.kind() == ClickKind.SHIFT_RESULT;
@@ -788,15 +833,17 @@ final class GuiHands {
                     net.minecraft.screen.slot.SlotActionType.THROW,
                     client.player
                 );
+                Item item = action.expectedSlot().getItem();
+                discarded.record(item, client.player.getBlockPos(), client.player.age);
+                if (tracer != null) tracer.event("discard_attempt", "item", Registries.ITEM.getId(item).getPath(),
+                    "count", action.slotCount(), "slot", action.slot().getIndex());
             }
             return;
         }
         if (action.kind() == ClickKind.SHIFT_RESULT) {
-            if (screen instanceof AgentCraftClick craftClick && screen.getScreenHandler() instanceof AbstractCraftingScreenHandler) {
-                if (craftClick.agent$shiftClickResult(action.slot(), x, y)) {
-                    screen.mouseReleased(x, y, GLFW_MOUSE_BUTTON_LEFT);
-                    return;
-                }
+            if (craftingScreen != null) {
+                if (!((AgentCraftClick) screen).agent$shiftClick(action.slot(), x, y)) fail("craft_shift_rejected");
+                return;
             }
             // Fallback for FurnaceScreen / non-craft shift-click: quick-move via InteractionManager
             if (client.interactionManager != null && client.player != null) {
@@ -819,8 +866,9 @@ final class GuiHands {
         curGuiX = guiX;
         curGuiY = guiY;
         Window win = client.getWindow();
-        double rawX = guiX * win.getFramebufferWidth() / Math.max(1.0, win.getScaledWidth());
-        double rawY = guiY * win.getFramebufferHeight() / Math.max(1.0, win.getScaledHeight());
+        // GLFW cursor positions use window units, not HiDPI framebuffer pixels.
+        double rawX = guiX * win.getWidth() / Math.max(1.0, win.getScaledWidth());
+        double rawY = guiY * win.getHeight() / Math.max(1.0, win.getScaledHeight());
         glfwSetCursorPos(win.getHandle(), rawX, rawY);
         ((AgentMouseAccess) client.mouse).agent$onCursorPos(win.getHandle(), rawX, rawY);
     }
@@ -847,228 +895,99 @@ final class GuiHands {
     }
 
     private void fail(String reason) {
+        cancelDrag();
         failReason = reason;
         if (tracer != null) {
             tracer.event("gui_job_fail", "reason", reason);
         }
         actions.clear();
         activeAction = null;
-        if (client.currentScreen instanceof HandledScreen<?>) {
+        if (client.currentScreen instanceof HandledScreen<?> && (craftingScreen == null || client.currentScreen == craftingScreen)) {
             sendKey(GLFW_KEY_ESCAPE);
         }
         state = State.FAILED;
     }
 
-    /** Plan exact vanilla clicks to execute `recipe` `executions` times on the open crafting grid. */
-    private boolean planCraftActions(HandledScreen<?> screen, RecipeId recipe, int executions) {
-        if (!(screen.getScreenHandler() instanceof AbstractCraftingScreenHandler handler)) return false;
-        int gridW = handler.getWidth();
-        int gridH = handler.getHeight();
-        if (recipe.rows.length > gridH) return false;
-        for (String r : recipe.rows) if (r.length() > gridW) return false;
+    private boolean craftScreenActive() {
+        return client.currentScreen == craftingScreen && client.player != null
+            && client.player.currentScreenHandler == craftingScreen.getScreenHandler()
+            && client.isWindowFocused() && client.getOverlay() == null
+            && !client.options.getTouchscreen().getValue() && !Screen.hasShiftDown();
+    }
 
-        // Clear cursor or leftover grid items first? If grid isn't empty, return them to inventory.
-        List<Slot> inputSlots = handler.getInputSlots();
-        for (Slot s : inputSlots) {
-            if (s.hasStack()) {
-                actions.add(new GuiAction(s, ClickKind.SHIFT_RESULT));
+    private boolean prepareCraft(HandledScreen<?> screen) {
+        if (!(screen.getScreenHandler() instanceof AbstractCraftingScreenHandler handler)
+                || !handler.getCursorStack().isEmpty()) return false;
+        if (craftingScreen == null) {
+            craftingScreen = screen;
+            if (!craftScreenActive()) return false;
+            // Shift-moving a previous recipe's remainders can merge into any source.
+            // Only snapshot the inventory once the grid has actually been cleared.
+            for (Slot slot : handler.getInputSlots()) {
+                if (slot.hasStack()) actions.add(new GuiAction(slot, ClickKind.SHIFT_RESULT, slot.getStack().copy(), ItemStack.EMPTY));
             }
+            if (!actions.isEmpty()) return true;
         }
-
-        // Gather main player inventory slots only (0..35): never pull ingredients from armor or offhand slots!
-        List<Slot> invSlots = new ArrayList<>();
-        for (Slot s : handler.slots) {
-            if (s.inventory == client.player.getInventory() && s.getIndex() >= 0 && s.getIndex() < 36) {
-                invSlots.add(s);
-            }
-        }
-
-        // Track remaining counts per inventory slot as we plan
-        int[] avail = new int[invSlots.size()];
-        for (int i = 0; i < invSlots.size(); i++) avail[i] = invSlots.get(i).getStack().getCount();
-
-        // Determine how many executions we can actually afford (cap at requested executions)
-        // Map each recipe symbol to list of grid cells needing it
-        List<Integer> cells = new ArrayList<>();
-        List<Character> syms = new ArrayList<>();
-        for (int r = 0; r < recipe.rows.length; r++) {
-            String row = recipe.rows[r];
-            for (int c = 0; c < row.length(); c++) {
-                char ch = row.charAt(c);
-                if (ch != ' ') {
-                    cells.add(r * gridW + c);
-                    syms.add(ch);
-                }
-            }
-        }
-
-        // For each distinct symbol, find matching inventory slot(s) and allocate `executions` items per cell
-        // Special case for BOAT: all planks must be same wood species!
-        Item lockedSpecies = null;
-        if (recipe == RecipeId.BOAT) {
-            for (int i = 0; i < invSlots.size(); i++) {
-                ItemStack st = invSlots.get(i).getStack();
-                if (st.isIn(ItemTags.PLANKS) && avail[i] >= 5) {
-                    lockedSpecies = st.getItem();
-                    break;
-                }
-            }
-            if (lockedSpecies == null) return false;
-        }
-
-        // Only stack executions > 1 when all items for each cell come from a single stack (avoids mixed-species collision!)
-        int effExecs = recipe == RecipeId.PLANKS ? executions : (recipe == RecipeId.TORCH ? Math.min(executions, 4) : 1);
-        // Clamp multi-execution batch to what a single matching stack can supply per cell
-        // (avoids mixed-species collision such as 3 birch_log + 3 oak_log when requesting 4 planks).
-        if (effExecs > 1) {
-            for (char sym : new char[]{'l', 'p', 's', 'r', 'c', 'i', 'd', 'f'}) {
-                int perExec = 0;
-                for (char s : syms) if (s == sym) perExec++;
-                if (perExec == 0) continue;
-                int totalHave = 0;
-                int maxSlot = 0;
-                for (int i = 0; i < invSlots.size(); i++) {
-                    if (matchesSymbol(invSlots.get(i).getStack(), sym, lockedSpecies)) {
-                        totalHave += avail[i];
-                        if (avail[i] > maxSlot) maxSlot = avail[i];
-                    }
-                }
-                effExecs = Math.min(effExecs, Math.min(totalHave / perExec, maxSlot));
-            }
-            if (effExecs <= 0) return false;
-        }
-
-        // Group cells by symbol so we pick up a stack once and right-click drop into each matching cell
-        for (char sym : new char[]{'l', 'p', 's', 'r', 'c', 'i', 'd', 'f'}) {
-            List<Integer> symCells = new ArrayList<>();
-            for (int k = 0; k < syms.size(); k++) {
-                if (syms.get(k) == sym) symCells.add(cells.get(k));
-            }
-            if (symCells.isEmpty()) continue;
-
-            int neededTotal = symCells.size() * effExecs;
-            // Find source slots matching symbol
-            int cellIdx = 0;
-            int placedInCurrentCell = 0;
-
-            for (int i = 0; i < invSlots.size() && cellIdx < symCells.size(); i++) {
-                ItemStack st = invSlots.get(i).getStack();
-                if (avail[i] <= 0 || !matchesSymbol(st, sym, lockedSpecies)) continue;
-                // For effExecs > 1, require a single stack large enough to fill the entire cell cleanly
-                if (effExecs > 1 && (placedInCurrentCell > 0 || avail[i] < effExecs)) continue;
-
-                Slot src = invSlots.get(i);
-                actions.add(new GuiAction(src, ClickKind.LEFT)); // pick up stack
-
-                int inHand = avail[i];
-                avail[i] = 0;
-
-                while (inHand > 0 && cellIdx < symCells.size()) {
-                    Slot targetGridSlot = inputSlots.get(symCells.get(cellIdx));
-                    actions.add(new GuiAction(targetGridSlot, ClickKind.RIGHT)); // place 1
-                    inHand--;
-                    neededTotal--;
-                    placedInCurrentCell++;
-                    if (placedInCurrentCell >= effExecs) {
-                        cellIdx++;
-                        placedInCurrentCell = 0;
-                    }
-                }
-                if (inHand > 0) {
-                    // Put remaining stack back into src slot!
-                    actions.add(new GuiAction(src, ClickKind.LEFT));
-                    avail[i] = inHand;
-                }
-            }
-            if (cellIdx < symCells.size()) {
-                actions.clear();
-                return false;
-            }
-        }
-
-        // Finally shift-click the output slot to collect all crafted items!
-        actions.add(new GuiAction(handler.getOutputSlot(), ClickKind.SHIFT_RESULT));
+        craft = pendingRecipe != null
+            ? CraftGestures.plan(handler, client.player.getInventory(), pendingRecipe, pendingRecipeExecs)
+            : CraftGestures.plan(handler, client.player.getInventory(), pendingDynamicRecipe, pendingRecipeExecs);
+        if (craft == null) return false;
+        actions.addAll(craft.actions);
         return true;
     }
 
-    /** Plan genuine vanilla GUI clicks for any dynamic {@link VanillaRecipeCatalog.CraftingRecipe}. */
-    private boolean planDynamicCraftActions(
-        HandledScreen<?> screen,
-        VanillaRecipeCatalog.CraftingRecipe recipe,
-        int executions
-    ) {
-        if (!(screen.getScreenHandler() instanceof AbstractCraftingScreenHandler handler)) return false;
-        int gridW = handler.getWidth();
-        int gridH = handler.getHeight();
-        if (recipe.width() > gridW || recipe.height() > gridH) return false;
-
-        List<Slot> inputSlots = handler.getInputSlots();
-        for (Slot s : inputSlots) {
-            if (s.hasStack()) {
-                actions.add(new GuiAction(s, ClickKind.SHIFT_RESULT));
-            }
+    private boolean expectedResult(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        if (pendingDynamicRecipe != null) {
+            return Registries.ITEM.getId(stack.getItem()).getPath().equals(pendingDynamicRecipe.outputId());
         }
+        if (pendingRecipe.output != null) return stack.isOf(pendingRecipe.output);
+        return stack.isIn(pendingRecipe == RecipeId.PLANKS ? ItemTags.PLANKS : ItemTags.BOATS);
+    }
 
-        List<Slot> invSlots = new ArrayList<>();
-        for (Slot s : handler.slots) {
-            if (s.inventory == client.player.getInventory() && s.getIndex() >= 0 && s.getIndex() < 36) {
-                invSlots.add(s);
-            }
+    private boolean advanceDrag(HandledScreen<?> screen, AgentHandledScreenAccess acc, long now) {
+        ScreenHandler handler = screen.getScreenHandler();
+        if (!acc.agent$cursorDragging() || !activeAction.ready(handler)) return false;
+        Slot[] path = activeAction.drag();
+        Set<Slot> selected = acc.agent$cursorDragSlots();
+        while (stroke.sample(now)) {
+            Slot hit = acc.agent$slotAt(stroke.x, stroke.y);
+            if (visitedSlots < path.length && hit == path[visitedSlots]) visitedSlots++;
+            else if (visitedSlots == 0 || hit != path[visitedSlots - 1]) return false;
+            if (!screen.mouseDragged(stroke.x, stroke.y, GLFW_MOUSE_BUTTON_RIGHT,
+                    stroke.x - pointer.x, stroke.y - pointer.y) || !selected.contains(hit)) return false;
+            pointer.x = stroke.x;
+            pointer.y = stroke.y;
         }
-        int[] avail = new int[invSlots.size()];
-        for (int i = 0; i < invSlots.size(); i++) avail[i] = invSlots.get(i).getStack().getCount();
-
-        // Execute 1 batch per GUI cycle (or up to 4 for planks/torches) to stay safe against mixed stacks
-        int effExecs = Math.max(1, Math.min(executions, recipe.outputCount() >= 4 ? 4 : 1));
-        int heldSource = -1;
-        for (int r = 0; r < recipe.height(); r++) {
-            for (int c = 0; c < recipe.width(); c++) {
-                Set<String> allowed = recipe.cells().get(r * recipe.width() + c);
-                if (allowed == null || allowed.isEmpty()) continue;
-                int gridIndex = r * gridW + c;
-                if (gridIndex >= inputSlots.size()) return false;
-                Slot targetSlot = inputSlots.get(gridIndex);
-
-                int chosenIdx = -1;
-                for (int i = 0; i < invSlots.size(); i++) {
-                    if (avail[i] < effExecs) continue;
-                    String itemId = Registries.ITEM.getId(invSlots.get(i).getStack().getItem()).getPath();
-                    if (allowed.contains(itemId)) {
-                        chosenIdx = i;
-                        break;
-                    }
-                }
-                if (chosenIdx < 0 && effExecs > 1) {
-                    // Retry cleanly with single batch
-                    actions.clear();
-                    return planDynamicCraftActions(screen, recipe, 1);
-                }
-                if (chosenIdx < 0) {
-                    actions.clear();
-                    return false;
-                }
-
-                // Fill consecutive cells from one pickup, including across empty cells in
-                // the chest and armor patterns. Change stacks only when the recipe needs it.
-                if (chosenIdx != heldSource) {
-                    if (heldSource >= 0 && avail[heldSource] > 0) {
-                        actions.add(new GuiAction(invSlots.get(heldSource), ClickKind.LEFT));
-                    }
-                    actions.add(new GuiAction(invSlots.get(chosenIdx), ClickKind.LEFT));
-                    heldSource = chosenIdx;
-                }
-                for (int k = 0; k < effExecs; k++) actions.add(new GuiAction(targetSlot, ClickKind.RIGHT));
-                avail[chosenIdx] -= effExecs;
-            }
-        }
-        if (heldSource >= 0 && avail[heldSource] > 0) {
-            actions.add(new GuiAction(invSlots.get(heldSource), ClickKind.LEFT));
-        }
-        actions.add(new GuiAction(handler.getOutputSlot(), ClickKind.SHIFT_RESULT));
+        pointer.observe(now, pointer.x, pointer.y);
+        movePointerTo(pointer.x, pointer.y);
+        if (!stroke.finished()) return true;
+        if (visitedSlots != path.length || selected.size() != path.length) return false;
+        for (Slot slot : path) if (!selected.contains(slot)) return false;
+        if (!screen.mouseReleased(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_RIGHT)
+                || acc.agent$cursorDragging() || !activeAction.dragApplied(handler)) return false;
+        stroke = null;
+        activeAction = null;
+        waitUntilNs = now + randMs(38, 84);
         return true;
     }
 
-    private static boolean matchesSymbol(ItemStack stack, char sym, Item lockedSpecies) {
+    private void cancelDrag() {
+        if (stroke == null) return;
+        stroke = null;
+        // Only the screen saw the press. Cancel its uncommitted preview before
+        // releasing, or vanilla could place a partial recipe (or drop the stack).
+        AgentHandledScreenAccess acc = (AgentHandledScreenAccess) craftingScreen;
+        if (!acc.agent$cursorDragging()) return;
+        acc.agent$cursorDragSlots().clear();
+        acc.agent$setCursorDragging(false);
+        if (client.currentScreen == craftingScreen) {
+            acc.agent$setCancelNextRelease(true);
+            craftingScreen.mouseReleased(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_RIGHT);
+        }
+    }
+
+    static boolean matchesSymbol(ItemStack stack, char sym, Item lockedSpecies) {
         if (stack.isEmpty()) return false;
         if (lockedSpecies != null && sym == 'p') return stack.isOf(lockedSpecies);
         return switch (sym) {
@@ -1138,13 +1057,13 @@ final class GuiHands {
         return true;
     }
 
-    private void planDropSlotsActions(HandledScreen<?> screen, List<Integer> invIndices) {
+    private void planDropSlotsActions(HandledScreen<?> screen, List<InventoryTriage.Discard> drops) {
         ScreenHandler handler = screen.getScreenHandler();
         var inv = client.player.getInventory();
-        for (int idx : invIndices) {
+        for (var drop : drops) {
             for (Slot s : handler.slots) {
-                if (s.inventory == inv && s.getIndex() == idx && s.hasStack()) {
-                    actions.add(new GuiAction(s, ClickKind.THROW_STACK));
+                if (s.inventory == inv && s.getIndex() == drop.index() && s.hasStack()) {
+                    actions.add(drop.action(s));
                     break;
                 }
             }
@@ -1169,90 +1088,103 @@ final class GuiHands {
         return 10;
     }
 
-    private boolean planFurnaceLoadActions(FurnaceScreenHandler handler, Item input, int maxCount) {
-        Slot inputSlot = handler.getSlot(0);
-        Slot fuelSlot = handler.getSlot(1);
-        Slot outSlot = handler.getSlot(2);
-        var inv = client.player.getInventory();
-
-        // Collect any existing output first
-        if (outSlot.hasStack()) {
-            actions.add(new GuiAction(outSlot, ClickKind.SHIFT_RESULT));
-        }
-
-        // Load input item if input slot is empty or same item
-        Slot srcInput = null;
-        for (Slot s : handler.slots) {
-            if (s.inventory == inv && s.getStack().isOf(input)) {
-                srcInput = s;
-                break;
-            }
-        }
-        boolean inputAlreadyLoaded = inputSlot.hasStack() && inputSlot.getStack().isOf(input);
-        if (srcInput != null && (!inputSlot.hasStack() || inputSlot.getStack().isOf(input))) {
-            int space = inputSlot.hasStack()
-                ? inputSlot.getStack().getMaxCount() - inputSlot.getStack().getCount()
-                : srcInput.getStack().getMaxCount();
-            int toMove = Math.min(Math.min(srcInput.getStack().getCount(), maxCount), Math.max(0, space));
-            if (toMove <= 0) {
-                // Input slot already full of this item: nothing to move.
-            } else if (toMove == srcInput.getStack().getCount()) {
-                actions.add(new GuiAction(srcInput, ClickKind.LEFT));
-                actions.add(new GuiAction(inputSlot, ClickKind.LEFT));
-            } else {
-                actions.add(new GuiAction(srcInput, ClickKind.LEFT));
-                for (int k = 0; k < toMove; k++) {
-                    actions.add(new GuiAction(inputSlot, ClickKind.RIGHT));
-                }
-                actions.add(new GuiAction(srcInput, ClickKind.LEFT));
-            }
-        } else if (!inputSlot.hasStack()) {
-            return false;
-        }
-
-        // Load fuel if fuel slot is empty (coal > charcoal > planks > logs > sticks)
-        if (!fuelSlot.hasStack()) {
-            Slot bestFuel = findBestFuelSlot(handler, inv);
-            if (bestFuel == null) return false;
-            int fuelNeeded = fuelNeeded(bestFuel.getStack(), Math.max(1, maxCount));
-            if (fuelNeeded >= bestFuel.getStack().getCount()) {
-                actions.add(new GuiAction(bestFuel, ClickKind.LEFT));
-                actions.add(new GuiAction(fuelSlot, ClickKind.LEFT));
-            } else {
-                actions.add(new GuiAction(bestFuel, ClickKind.LEFT));
-                for (int k = 0; k < fuelNeeded; k++) {
-                    actions.add(new GuiAction(fuelSlot, ClickKind.RIGHT));
-                }
-                actions.add(new GuiAction(bestFuel, ClickKind.LEFT));
-            }
-        }
-        return !actions.isEmpty() || inputAlreadyLoaded;
+    FurnaceBatch readFurnace(FurnaceScreenHandler handler) {
+        AgentFurnaceSync sync = (AgentFurnaceSync) handler;
+        if (!sync.agent$furnaceContentsSynced()) return null;
+        ItemStack fuel = handler.getSlot(1).getStack();
+        int recipe = sync.agent$furnaceRecipeTicks();
+        return new FurnaceBatch(handler.getSlot(0).getStack().getCount(), handler.getSlot(2).getStack().getCount(),
+            sync.agent$furnaceBurnTicks(), fuel.getCount() * client.world.getFuelRegistry().getFuelTicks(fuel),
+            sync.agent$furnaceCookTicks(), recipe > 0 ? recipe : 200);
     }
 
-    private static Slot findBestFuelSlot(FurnaceScreenHandler handler, net.minecraft.entity.player.PlayerInventory inv) {
-        Slot best = null;
-        int bestRank = -1;
-        for (Slot s : handler.slots) {
-            if (s.inventory != inv || !s.hasStack()) continue;
-            ItemStack st = s.getStack();
-            int rank = st.isOf(Items.COAL) || st.isOf(Items.CHARCOAL) ? 5
-                : st.isIn(ItemTags.PLANKS) ? 4
-                : st.isIn(ItemTags.LOGS) ? 3
-                : st.isOf(Items.STICK) ? 2 : -1;
-            if (rank > bestRank) {
-                bestRank = rank;
-                best = s;
+    private void tickFurnaceTransfer() {
+        FurnaceBatch batch = readFurnace(furnaceHandler);
+        if (batch == null) return;
+        long now = System.nanoTime();
+        if (furnaceCount == 0) {
+            Slot output = furnaceHandler.getSlot(2);
+            if (!output.hasStack()) {
+                fail("furnace_output_empty");
+                return;
             }
+            furnaceItem = output.getStack().getItem();
+            furnaceCount = -output.getStack().getCount();
+            furnaceBefore = countItem(client.player, furnaceItem);
+            actions.add(new GuiAction(output, ClickKind.SHIFT_RESULT, output.getStack().copy(), ItemStack.EMPTY));
+        } else if (furnaceCount > 0 && furnaceLoad == null) {
+            furnaceBefore = countItem(client.player, furnaceItem);
+            furnaceLoad = planFurnaceLoad(batch);
+            if (furnaceLoad == null) {
+                fail("furnace_load_unavailable");
+                return;
+            }
+        } else {
+            if (closeAfterNs == 0) closeAfterNs = now + randMs(160, 230);
+            if (now < closeAfterNs) return;
+            int carried = countItem(client.player, furnaceItem);
+            boolean confirmed = furnaceLoad != null
+                ? (batch.raw() == 0 || furnaceHandler.getSlot(0).getStack().isOf(furnaceItem))
+                    && batch.confirmsLoad(furnaceLoad, furnaceBefore, carried)
+                : carried - furnaceBefore >= -furnaceCount;
+            if (confirmed && furnaceHandler.getCursorStack().isEmpty()) finish();
+            else if (now - closeAfterNs > 1_000_000_000L) fail("furnace_transfer_unconfirmed");
+            return;
         }
-        return best;
+        waitUntilNs = now + randMs(95, 145);
+        screenOpenedBeatPending = false;
     }
 
-    private static int fuelNeeded(ItemStack fuel, int itemsToSmelt) {
-        int ticksNeeded = itemsToSmelt * 200;
-        int perUnit = (fuel.isOf(Items.COAL) || fuel.isOf(Items.CHARCOAL)) ? 1600
-            : (fuel.isIn(ItemTags.PLANKS) || fuel.isIn(ItemTags.LOGS)) ? 300
-            : 100;
-        return Math.max(1, (ticksNeeded + perUnit - 1) / perUnit);
+    private FurnaceBatch.Load planFurnaceLoad(FurnaceBatch batch) {
+        Slot input = furnaceHandler.getSlot(0), fuel = furnaceHandler.getSlot(1);
+        if (input.hasStack() && !input.getStack().isOf(furnaceItem)) return null;
+        Slot source = null, fuelSource = null;
+        int fuelRank = 0, fuelTicks = 0;
+        for (Slot slot : furnaceHandler.slots) {
+            if (slot.inventory != client.player.getInventory() || !slot.hasStack()) continue;
+            ItemStack stack = slot.getStack();
+            if (stack.isOf(furnaceItem)) {
+                if (source == null || stack.getCount() > source.getStack().getCount()) source = slot;
+                continue; // never spend the requested input as fuel (e.g. logs for charcoal)
+            }
+            if (fuel.hasStack() && !ItemStack.areItemsAndComponentsEqual(stack, fuel.getStack())) continue;
+            int rank = fuelRank(stack);
+            if (rank == 0 || rank < fuelRank) continue;
+            int ticks = client.world.getFuelRegistry().getFuelTicks(stack);
+            if (ticks > 0 && (rank > fuelRank || stack.getCount() > fuelSource.getStack().getCount())) {
+                fuelRank = rank;
+                fuelSource = slot;
+                fuelTicks = ticks;
+            }
+        }
+        int availableFuel = fuelSource == null ? 0 : Math.min(fuelSource.getStack().getCount(),
+            fuel.getMaxItemCount(fuelSource.getStack()) - fuel.getStack().getCount());
+        var plan = batch.plan(furnaceCount, source == null ? 0 : source.getStack().getCount(), availableFuel, fuelTicks);
+        if (plan == null) return null;
+        // Fill fuel first so it cannot burn away underneath a sequence of split clicks.
+        if (plan.fuel() > 0) moveIntoFurnace(fuelSource, fuel, plan.fuel());
+        if (plan.input() > 0) moveIntoFurnace(source, input, plan.input());
+        return plan;
+    }
+
+    private void moveIntoFurnace(Slot source, Slot destination, int amount) {
+        ItemStack stack = source.getStack().copy();
+        int count = stack.getCount(), stored = destination.getStack().getCount();
+        int half = (count + 1) / 2;
+        int held = amount <= half ? half : count;
+        actions.add(new GuiAction(source, held == half ? ClickKind.RIGHT : ClickKind.LEFT, stack, ItemStack.EMPTY));
+        if (held - amount <= amount || destination.id == 1 && furnaceHandler.getSlot(0).hasStack()) {
+            while (held > amount) {
+                actions.add(new GuiAction(source, ClickKind.RIGHT, stack, count - held, held));
+                held--;
+            }
+            actions.add(new GuiAction(destination, ClickKind.LEFT, stack, stored, held));
+        } else {
+            for (int i = 0; i < amount; i++) {
+                actions.add(new GuiAction(destination, ClickKind.RIGHT, stack, stored + i, held - i));
+            }
+            actions.add(new GuiAction(source, ClickKind.LEFT, stack, count - held, held - amount));
+        }
     }
 
     /** Utility: total count of an item across entire player inventory. */
@@ -1290,11 +1222,36 @@ final class GuiHands {
         return countItem(player, Items.COBBLESTONE) + countItem(player, Items.COBBLED_DEEPSLATE) + countItem(player, Items.BLACKSTONE);
     }
 
+    private static int fuelRank(ItemStack stack) {
+        if (stack.isOf(Items.COAL) || stack.isOf(Items.CHARCOAL)) return 4;
+        if (stack.isIn(ItemTags.PLANKS)) return 3;
+        if (stack.isIn(ItemTags.LOGS)) return 2;
+        return stack.isOf(Items.STICK) ? 1 : 0;
+    }
+
     static int countFuelUnits(ClientPlayerEntity player) {
-        return countItem(player, Items.COAL) * 8
-            + countItem(player, Items.CHARCOAL) * 8
-            + (countPlanks(player) * 3) / 2
-            + (countLogs(player) * 3) / 2;
+        int ticks = 0;
+        var fuels = player.getWorld().getFuelRegistry();
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = player.getInventory().getStack(i);
+            if (!stack.isEmpty() && fuelRank(stack) > 0) ticks += fuels.getFuelTicks(stack) * stack.getCount();
+        }
+        return ticks / 200;
+    }
+
+    static boolean needsFuelPlanks(ClientPlayerEntity player, Item input, int requested) {
+        var fuels = player.getWorld().getFuelRegistry();
+        int planks = 0, logs = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = player.getInventory().getStack(i);
+            if (stack.isEmpty() || !fuels.isFuel(stack)) continue;
+            if (stack.isOf(Items.COAL) || stack.isOf(Items.CHARCOAL)) return false;
+            if (stack.isIn(ItemTags.LOGS)) logs += stack.getCount();
+            if (stack.isIn(ItemTags.PLANKS)) planks += stack.getCount();
+        }
+        // For charcoal, retain the requested logs rather than crafting away the input.
+        return logs > (input.getRegistryEntry().isIn(ItemTags.LOGS) ? requested : 0)
+            && planks < Math.ceilDiv(requested * 200, 300);
     }
 
     static int countEdibleFood(ClientPlayerEntity player, boolean allowRaw) {

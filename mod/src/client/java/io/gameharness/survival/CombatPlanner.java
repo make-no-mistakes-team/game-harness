@@ -92,7 +92,19 @@ final class CombatPlanner {
         boolean rangedDrawing,
         boolean occluded,
         int memoryAgeTicks
-    ) {}
+    ) {
+        boolean primed() {
+            return kind == ThreatKind.CREEPER && (creeperSwelling || creeperFuse > 0.05f);
+        }
+
+        boolean blastRisk() {
+            if (kind != ThreatKind.CREEPER) return false;
+            // Turning away isn't evidence a fuse stopped. Guard for the remaining
+            // vanilla fuse plus a short observation margin, never the full mob memory.
+            if (primed()) return dist <= 6.5 && (!occluded || memoryAgeTicks <= 30 * (1 - creeperFuse) + 3);
+            return dist <= 5 && (!occluded || memoryAgeTicks <= 8);
+        }
+    }
 
     record CombatContext(
         float health,
@@ -154,10 +166,13 @@ final class CombatPlanner {
     /** Pick highest-priority threat from visible + remembered threats. */
     static ThreatInfo pickPrimaryThreat(List<ThreatInfo> threats) {
         ThreatInfo best = null;
+        int bestPriority = -1;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (ThreatInfo t : threats) {
+            int priority = t.blastRisk() ? (t.primed() ? 3 : 2) : (t.occluded() ? 0 : 1);
             double s = scoreThreat(t);
-            if (best == null || (best.occluded() && !t.occluded()) || (best.occluded() == t.occluded() && s > bestScore)) {
+            if (priority > bestPriority || (priority == bestPriority && s > bestScore)) {
+                bestPriority = priority;
                 bestScore = s;
                 best = t;
             }
@@ -191,7 +206,7 @@ final class CombatPlanner {
         TacticalAction action = decideAction(ctx);
         if (!retreating) return action;
         return switch (action) {
-            case CAUTIOUS_PEEK, FIGHT, RUSH, SHIELD_ADVANCE -> TacticalAction.FLEE;
+            case CAUTIOUS_PEEK, FIGHT, RUSH, SHIELD_ADVANCE, CREEPER_KITE -> TacticalAction.FLEE;
             default -> action;
         };
     }
@@ -208,45 +223,26 @@ final class CombatPlanner {
         }
 
         ThreatInfo primary = pickPrimaryThreat(threats);
+        if (primary.blastRisk()) {
+            // Raise the shield before turning or waiting for the fuse to run down:
+            // vanilla blocking doesn't take effect on the first use tick.
+            if (shieldUsable && (primary.primed() || primary.dist() <= 3.2 || ctx.trapped()
+                    || ctx.bestRetreatScore() < 1.5)) return TacticalAction.CREEPER_BLOCK;
+            if (!primary.primed() && !primary.occluded() && !ctx.trapped() && threats.size() == 1
+                    && !ctx.incomingArrow() && ctx.stance() != CombatStance.FLEE && ctx.stance() != CombatStance.SHELTER
+                    && ctx.weaponScore() >= 6.5 && ctx.health() >= 14 && primary.dist() <= 3.9) {
+                return TacticalAction.CREEPER_KITE;
+            }
+            return TacticalAction.FLEE;
+        }
+        if (primary.kind() == ThreatKind.CREEPER && !primary.occluded()) return TacticalAction.FLEE;
         boolean anyVisible = false;
         boolean hasRanged = false;
         int shooters = 0;
-        ThreatInfo urgentCreeper = null;
         for (ThreatInfo t : threats) {
             if (!t.occluded()) anyVisible = true;
             if (t.kind().isRanged() && t.dist() <= 14.0) hasRanged = true;
             if (!t.occluded() && t.kind().isRanged() && t.dist() <= 18) shooters++;
-            if (t.kind() == ThreatKind.CREEPER && !t.occluded()
-                    && (t.creeperSwelling() || t.creeperFuse() > 0.05f || t.dist() < 5.0)) {
-                if (urgentCreeper == null || t.dist() < urgentCreeper.dist()) {
-                    urgentCreeper = t;
-                }
-            }
-        }
-
-        // A live fuse outranks an earlier request to build a shelter.
-        if (urgentCreeper != null) {
-            boolean swelling = urgentCreeper.creeperSwelling() || urgentCreeper.creeperFuse() > 0.08f;
-            if ((ctx.trapped() || ctx.bestRetreatScore() < 1.5 || urgentCreeper.creeperFuse() >= 0.45f)
-                    && urgentCreeper.dist() < 5.2 && shieldUsable) {
-                return TacticalAction.CREEPER_BLOCK;
-            }
-            if (swelling && urgentCreeper.dist() < 6.2) {
-                if (ctx.trapped() && shieldUsable) return TacticalAction.CREEPER_BLOCK;
-                if (ctx.trapped() && canShelter && urgentCreeper.creeperFuse() < 0.35f) {
-                    return TacticalAction.EMERGENCY_SHELTER;
-                }
-                return TacticalAction.FLEE;
-            }
-            if (ctx.stance() != CombatStance.FLEE && ctx.weaponScore() >= 6.5
-                    && ctx.health() >= 10.0f && !ctx.trapped() && urgentCreeper.dist() <= 4.4) {
-                return TacticalAction.CREEPER_KITE;
-            }
-            if (ctx.trapped()) {
-                if (shieldUsable) return TacticalAction.CREEPER_BLOCK;
-                if (canShelter) return TacticalAction.EMERGENCY_SHELTER;
-            }
-            return TacticalAction.FLEE;
         }
 
         if (ctx.stance() == CombatStance.SHELTER && ctx.health() < ctx.maxHealth() && anyVisible) {
@@ -385,19 +381,40 @@ final class CombatPlanner {
     }
 
     static boolean shelterBreach(List<ThreatInfo> threats, boolean exiting, boolean hitOrProjectile, int burrowRimY) {
-        if (exiting && hitOrProjectile) return true;
+        if (hitOrProjectile) return true;
         for (ThreatInfo t : threats) {
+            if (t.blastRisk()) return true;
             // Once below the rim, distance alone cannot tell an attacker outside the shaft
             // from one inside. Actual column overlap is checked separately, including the cap.
             if (!exiting && t.y() >= burrowRimY) continue;
-            // A corner wall is itself an emergency blast defence. Do not cancel it merely
-            // because the creeper outside it is close; actual column overlap still interrupts.
-            if (!exiting && t.kind() == ThreatKind.CREEPER) continue;
             if (!t.occluded() && (t.dist() <= 3.8 || (exiting && t.kind().isRanged() && t.dist() <= 18))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** A dig commits the player to facing down for several hits before a cap is possible. */
+    static boolean safeToBurrow(List<ThreatInfo> threats, boolean underFire) {
+        if (underFire) return false;
+        for (ThreatInfo t : threats) {
+            if (t.dist() <= (t.kind().isRanged() ? 16 : t.kind().isFast() ? 10 : 7)) return false;
+        }
+        return true;
+    }
+
+    /** Size a gap for the remaining use time. A camera turn alone isn't cover. */
+    static boolean canFinishBite(double px, int py, double pz, List<ThreatInfo> threats, CellProbe probe,
+                                 int ticksLeft, boolean underFire) {
+        if (underFire) return false;
+        for (ThreatInfo t : threats) {
+            if (t.blastRisk()) return false;
+            double gap = t.kind().isRanged() ? (t.rangedDrawing() ? 18 : 16)
+                : 2.8 + ticksLeft * (t.kind().isFast() ? 0.23 : 0.14);
+            if (t.dist() > gap) continue;
+            if (!t.occluded() || !breaksSight((int) Math.floor(px), py, (int) Math.floor(pz), t, probe)) return false;
+        }
+        return true;
     }
 
     record Approach(double dx, double dz, boolean jump, boolean runout) {}
@@ -480,7 +497,10 @@ final class CombatPlanner {
     ) {
         double awayX = 0.0;
         double awayZ = 0.0;
+        ThreatInfo primary = pickPrimaryThreat(threats);
+        boolean blast = primary != null && primary.blastRisk();
         for (ThreatInfo t : threats) {
+            if (blast && t != primary) continue;
             double dx = px - t.x();
             double dz = pz - t.z();
             double d = Math.max(0.5, Math.hypot(dx, dz));
@@ -504,6 +524,7 @@ final class CombatPlanner {
             double dz = i < 0 ? course.dirZ() : Math.sin(ang);
             if (course != null && course.blocked(dx, dz)) continue;
             double awayDot = awayLen > 1e-4 ? (dx * awayX + dz * awayZ) / awayLen : 1.0;
+            if (blast && awayDot < -1e-6) continue;
             double score = awayDot * 6.0;
             if (steering) score += 3 * (dx * course.dirX() + dz * course.dirZ()) + (i < 0 ? 1.5 : 0);
 
@@ -541,16 +562,22 @@ final class CombatPlanner {
                 if (!hasSideExit(probe, x, y, z, x - startX, z - startZ, threats)) {
                     // A runner at a forest bend can edge one dry step forward to see past
                     // foliage. This is not a viable escape for somebody cornered at onset.
-                    if (!steering || !course.displaced() || awayDot < -0.2
-                            || dx * course.dirX() + dz * course.dirZ() < -0.2) continue;
+                    boolean separating = blast && awayDot > 0.2
+                        && dryStep(probe, startX, py, startZ, x, z) != Integer.MIN_VALUE;
+                    if (!separating && (!steering || !course.displaced() || awayDot < -0.2
+                            || dx * course.dirX() + dz * course.dirZ() < -0.2)) continue;
                     score -= 4;
                 }
             }
-            if (clear >= 2) score += antiPincerBonus(px, pz, dx, dz, clear, threats);
-            // A bend behind a witnessed wall is better than a long straight shooting lane.
-            for (ThreatInfo t : threats) {
-                if (t.kind().isRanged() && !t.occluded() && t.dist() <= 18
-                        && breaksSight(x, y, z, t, probe)) score += 12;
+            if (blast) {
+                score += awayDot * 10;
+            } else {
+                if (clear >= 2) score += antiPincerBonus(px, pz, dx, dz, clear, threats);
+                // A bend behind a witnessed wall is better than a long straight shooting lane.
+                for (ThreatInfo t : threats) {
+                    if (t.kind().isRanged() && !t.occluded() && t.dist() <= 18
+                            && breaksSight(x, y, z, t, probe)) score += 12;
+                }
             }
             // Diagonal samples can share a voxel. A fourth distinct cell should not pull
             // an already clear three-cell escape back and forth toward cardinal axes.

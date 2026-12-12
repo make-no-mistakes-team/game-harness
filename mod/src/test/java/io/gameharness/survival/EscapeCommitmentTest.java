@@ -45,6 +45,8 @@ final class EscapeCommitmentTest {
         var east = CombatPlanner.evaluateEscapeBearings(0.5, 64, 0.5, List.of(skeleton(-5, 0.5, false)), FLAT);
         course.follow(east, 10, 0, 0, true);
         course.follow(east, 40, 8, 0, false);
+        assertFalse(course.canRecover(40));
+        assertTrue(course.canRecover(60));
         CombatPlanner.CellProbe bend = (x, y, z) -> x == 9 && z == 0 ? FLAT.probe(x, y, z) : UNKNOWN;
         var step = CombatPlanner.evaluateEscapeBearings(8.5, 64, 0.5, List.of(), bend, course);
         assertFalse(step.trapped());
@@ -133,6 +135,35 @@ final class EscapeCommitmentTest {
         var next = CombatPlanner.evaluateEscapeBearings(0.5, 64, 0.5, threats, bend, course);
         assertFalse(next.trapped());
         assertTrue(next.dirZ() > 0.95);
+    }
+
+    @Test
+    void anIncomingBlastOverridesAnOldBearingAndACloserFlanker() {
+        var course = new RetreatCourse();
+        var east = CombatPlanner.evaluateEscapeBearings(0.5, 64, 0.5, List.of(skeleton(-5, 0.5, false)), FLAT);
+        course.follow(east, 10, 0.5, 0.5, true);
+        var blast = new CombatPlanner.ThreatInfo(2, CombatPlanner.ThreatKind.CREEPER, 4.5, 64, 0.5,
+            0, 0, 0, 4, 0.6f, true, false, false, 0);
+        var route = CombatPlanner.evaluateEscapeBearings(0.5, 64, 0.5,
+            List.of(blast, skeleton(-1, 0.5, false)), FLAT, course);
+        assertFalse(route.trapped());
+        assertTrue(route.dirX() <= 1e-6);
+        CombatPlanner.CellProbe pocket = (x, y, z) -> x == -1 && z == 0 ? FLAT.probe(x, y, z) : UNKNOWN;
+        var singleStep = CombatPlanner.evaluateEscapeBearings(0.5, 64, 0.5, List.of(blast), pocket, course);
+        assertFalse(singleStep.trapped());
+        assertTrue(singleStep.dirX() < -0.95);
+        assertFalse(CombatPlanner.hasRunout(0.5, 64, 0.5, singleStep, pocket));
+    }
+
+    @Test
+    void aCoveredMealDoesNotPoisonTheEscapeWatchdogOrRenewItsLease() {
+        var course = new RetreatCourse();
+        var east = CombatPlanner.evaluateEscapeBearings(0.5, 64, 0.5, List.of(skeleton(-5, 0.5, false)), FLAT);
+        course.follow(east, 10, 0.5, 0.5, true);
+        for (int tick = 11; tick <= 43; tick++) course.pause(tick);
+        course.follow(east, 44, 0.5, 0.5, false);
+        assertFalse(course.blocked(1, 0));
+        assertFalse(course.active(101, Double.POSITIVE_INFINITY));
     }
 
     @Test

@@ -32,6 +32,11 @@ final class RetreatCourse {
 
     boolean displaced() { return displaced; }
 
+    /** A runner needs actual separation and sustained quiet before slowing for food. */
+    boolean canRecover(int tick) {
+        return displaced && tick >= until - 45;
+    }
+
     boolean handingOff(int tick) { return tick <= handoffUntil; }
 
     void reset() {
@@ -56,6 +61,11 @@ final class RetreatCourse {
 
     boolean inspectFloor() {
         return checkpoint >= 0 && failures < 2 && ++lostFloorTicks <= 6;
+    }
+
+    /** Deliberate item use isn't a failed movement attempt or new hostile contact. */
+    void pause(int tick) {
+        if (checkpoint >= 0) checkpoint = tick;
     }
 
     void follow(CombatPlanner.EscapeAssessment route, int tick, double x, double z, boolean contact) {

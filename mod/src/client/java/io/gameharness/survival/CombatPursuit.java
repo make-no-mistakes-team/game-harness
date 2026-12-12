@@ -7,6 +7,7 @@ import java.util.Map;
 final class CombatPursuit {
     private static final class Contact {
         double bestRange = Double.POSITIVE_INFINITY;
+        double lastGroundRange = Double.POSITIVE_INFINITY;
         float health = Float.NaN;
         int lastProgress;
         int lastSeen;
@@ -23,7 +24,9 @@ final class CombatPursuit {
 
     void observe(int id, int tick, double range, float health, boolean grounded) {
         Contact c = contacts.computeIfAbsent(id, key -> new Contact());
-        if (Float.isNaN(c.health) || tick - c.lastSeen > 90 || health < c.health - 0.1f) {
+        boolean fresh = Float.isNaN(c.health) || tick - c.lastSeen > 90;
+        if (grounded || fresh) c.lastGroundRange = range;
+        if (fresh || health < c.health - 0.1f) {
             c.lastProgress = tick;
             c.bestRange = range;
         } else if (grounded && range < c.bestRange - 0.55) {
@@ -47,6 +50,9 @@ final class CombatPursuit {
     void retire(int id, int tick) {
         Contact c = contacts.computeIfAbsent(id, key -> new Contact());
         c.lastSeen = tick;
+        // After retreating, renewed closure is relative to the separation we
+        // achieved, not the closest encounter earlier in the fight.
+        c.bestRange = c.lastGroundRange;
         c.retiredUntil = tick + 240;
     }
 
@@ -62,7 +68,7 @@ final class CombatPursuit {
             // Re-engagement can immediately be vetoed again by a blocked route.
             c.retiredUntil = 0;
             c.lastProgress = c.lastSeen = tick;
-            c.bestRange = range;
+            c.bestRange = c.lastGroundRange = range;
             return false;
         }
         return true;

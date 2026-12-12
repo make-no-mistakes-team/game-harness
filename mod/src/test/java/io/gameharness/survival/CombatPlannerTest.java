@@ -223,13 +223,64 @@ final class CombatPlannerTest {
     }
 
     @Test
-    void trappedUnshieldedCreeperTriggersEmergencyShelterWhenBlocksAvailable() {
+    void trappedUnshieldedCreeperNeverStartsAMultiBlockShelter() {
         var calmCreeper = threat(1, CombatPlanner.ThreatKind.CREEPER, 0.5, 2.5, 2.1, 0.0f, false, false, false, 0);
         var trappedNoShield = new CombatPlanner.CombatContext(
             20f, 20f, 20, false, 4.0, false, false, 0, 27, true, true, -20.0,
             CombatPlanner.CombatStance.DEFENSIVE, List.of(calmCreeper), false
         );
-        assertEquals(CombatPlanner.TacticalAction.EMERGENCY_SHELTER, CombatPlanner.decideAction(trappedNoShield));
+        assertEquals(CombatPlanner.TacticalAction.FLEE, CombatPlanner.decideAction(trappedNoShield));
+    }
+
+    @Test
+    void aFreshFuseOwnsTheShieldEvenWithAnArrowAndCloserTargets() {
+        var baby = threat(1, CombatPlanner.ThreatKind.BABY_ZOMBIE, -1, 0, 1, 0, false, false, false, 0);
+        var closer = threat(2, CombatPlanner.ThreatKind.CREEPER, 0, -2, 2, 0, false, false, false, 0);
+        for (int age : List.of(0, 4, 12)) {
+            var fuse = threat(3, CombatPlanner.ThreatKind.CREEPER, 4, 0, 4, 0.04f, true, false, age > 0, age);
+            var pack = List.of(baby, closer, fuse);
+            assertEquals(fuse, CombatPlanner.pickPrimaryThreat(pack));
+            assertTrue(SurvivalReflexes.shouldPreemptForThreat(fuse, true, false, 20));
+            assertTrue(CombatPlanner.shelterBreach(List.of(fuse), false, false, 64));
+            for (boolean ready : List.of(false, true)) {
+                var context = new CombatPlanner.CombatContext(8, 20, 15, true, 9, true, ready, 0, 16, true,
+                    false, 12, CombatPlanner.CombatStance.SHELTER, pack, true);
+                assertEquals(ready ? CombatPlanner.TacticalAction.CREEPER_BLOCK : CombatPlanner.TacticalAction.FLEE,
+                    CombatPlanner.decideAction(context, true));
+            }
+        }
+    }
+
+    @Test
+    void anUnshieldedRunnerDoesNotChargeBackIntoACreeperOrDigUnderPressure() {
+        var close = threat(1, CombatPlanner.ThreatKind.CREEPER, 3.5, 0, 3.5, 0, false, false, false, 0);
+        var context = new CombatPlanner.CombatContext(18, 20, 18, true, 9, false, false, 0, 16, true,
+            false, 12, CombatPlanner.CombatStance.AUTO, List.of(close), false);
+        assertEquals(CombatPlanner.TacticalAction.FLEE, CombatPlanner.decideAction(context, true));
+        assertTrue(CombatPlanner.shelterBreach(List.of(close), false, false));
+        assertTrue(CombatPlanner.shelterBreach(List.of(), false, true));
+        var fast = threat(2, CombatPlanner.ThreatKind.BABY_ZOMBIE, 8, 0, 8, 0, false, false, false, 0);
+        var shooter = threat(3, CombatPlanner.ThreatKind.SKELETON, 12, 0, 12, 0, false, true, false, 0);
+        assertFalse(CombatPlanner.safeToBurrow(List.of(fast), false));
+        assertFalse(CombatPlanner.safeToBurrow(List.of(shooter), false));
+        assertFalse(CombatPlanner.safeToBurrow(List.of(), true));
+        assertTrue(CombatPlanner.safeToBurrow(List.of(), false));
+    }
+
+    @Test
+    void aBiteNeedsTimeToFinishNotJustOneTickOfLostSight() {
+        var archer = threat(1, CombatPlanner.ThreatKind.SKELETON, 8.5, 0.5, 8, 0, false, true, true, 4);
+        var zombie = threat(2, CombatPlanner.ThreatKind.ZOMBIE, 4.5, 0.5, 4, 0, false, false, false, 0);
+        var fuse = threat(3, CombatPlanner.ThreatKind.CREEPER, 4.5, 0.5, 4, 0.6f, true, false, false, 0);
+        CombatPlanner.CellProbe flat = (x, y, z) -> y < 64 ? CombatPlanner.CellKind.SOLID : CombatPlanner.CellKind.PASSABLE;
+        CombatPlanner.CellProbe wall = (x, y, z) -> x == 1 ? CombatPlanner.CellKind.SOLID : flat.probe(x, y, z);
+        assertFalse(CombatPlanner.canFinishBite(0.5, 64, 0.5, List.of(archer), flat, 32, false));
+        assertTrue(CombatPlanner.canFinishBite(0.5, 64, 0.5, List.of(archer), wall, 32, false));
+        assertFalse(CombatPlanner.canFinishBite(0.5, 64, 0.5, List.of(zombie), flat, 32, false));
+        assertTrue(CombatPlanner.canFinishBite(0.5, 64, 0.5, List.of(zombie), flat, 4, false));
+        assertTrue(CombatPlanner.canFinishBite(0.5, 64, 0.5, List.of(), flat, 1, false));
+        assertFalse(CombatPlanner.canFinishBite(0.5, 64, 0.5, List.of(fuse), wall, 1, false));
+        assertFalse(CombatPlanner.canFinishBite(0.5, 64, 0.5, List.of(archer), wall, 5, true));
     }
 
     @Test

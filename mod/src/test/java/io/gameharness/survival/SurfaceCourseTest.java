@@ -1,0 +1,143 @@
+package io.gameharness.survival;
+
+import static io.gameharness.survival.ShoreExit.Cell.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+import org.junit.jupiter.api.Test;
+
+final class SurfaceCourseTest {
+    private static Vec3d at(int x, int z) { return new Vec3d(x + 0.5, 64, z + 0.5); }
+
+    @Test void retracingLongForaysTriggersOnceAndDoesNotReleaseAtTheOldTurnaround() {
+        for (int reach : new int[]{30, 42, 55}) {
+            SurfaceCourse course = new SurfaceCourse();
+            int tick = 0;
+            for (int x = 0; x <= reach; x++) course.tick(at(x, 0), tick += 4);
+            assertFalse(course.selecting());
+            for (int x = reach; x >= 0; x--) course.tick(at(x, 2), tick += 4);
+            assertEquals(1, course.snapshot().loops());
+            assertTrue(course.snapshot().recentPathBlocks() >= 48);
+            assertTrue(course.snapshot().recentNetBlocks() < 5);
+            assertTrue(course.loopDetected(tick));
+            course.commit(at(0, 2), Math.PI / 2);
+            for (int z = 2; z <= 55; z++) {
+                course.tick(at(0, z), tick += 4);
+                course.advance(at(0, z));
+            }
+            assertTrue(course.committed());
+            assertEquals(Math.PI / 2, course.bearingOr(-Math.PI / 2));
+            assertFalse(course.allows(at(0, 55), -Math.PI / 2, tick));
+            assertTrue(course.allows(at(0, 55), Math.PI / 4, tick));
+            for (int z = 56; z <= 80; z++) course.tick(at(0, z), tick += 4);
+            assertFalse(course.committed());
+            assertFalse(course.loopDetected(tick));
+        }
+    }
+
+    @Test void failedLaunchSuppressesNearbyReplaysThroughLongPausesAndChangesOfBearing() {
+        SurfaceCourse course = new SurfaceCourse();
+        course.failedBank(at(0, 0), 0, 10, "launch blocked");
+        assertTrue(course.excludesLaunch(at(10, -5), 2600));
+        assertFalse(course.excludesLaunch(at(40, 0), 2600));
+        assertFalse(course.allows(at(0, 0), 0, 2600));
+        assertTrue(course.allows(at(0, 0), Math.PI, 2600));
+        course.failedBank(at(1, 2), 0.3, 2700, "launch blocked");
+        assertTrue(course.loopDetected(2701));
+        assertFalse(course.loopDetected(3901));
+        course.commit(at(1, 2), Math.PI);
+        assertFalse(course.allows(at(-15, 2), 0, 3901));
+        course.reset();
+        assertFalse(course.excludesLaunch(at(0, 0), 3901));
+        assertEquals(0, course.snapshot().bankFailures());
+    }
+
+    @Test void changingPlansAndSidewaysPacingCannotManufactureEscapeProgress() {
+        SurfaceCourse course = new SurfaceCourse();
+        course.failedBank(at(0, 0), 0, 1, "blocked");
+        for (double bearing : new double[]{Math.PI, Math.PI / 2, -Math.PI / 2}) {
+            assertTrue(course.selecting());
+            course.commit(at(0, 0), bearing);
+            for (int i = 0; i < 160 && course.committed(); i++) {
+                course.bearingOr(i % 2 == 0 ? 0 : Math.PI);
+                course.advance(at(i % 3, i % 4));
+            }
+            assertFalse(course.allows(at(0, 0), bearing, 25));
+        }
+        assertTrue(course.takeImpasse());
+        assertFalse(course.takeImpasse(), "one physical impasse, one partial receipt");
+    }
+
+    @Test void noVisibleExitAlsoYieldsInsteadOfRotatingForever() {
+        SurfaceCourse course = new SurfaceCourse();
+        course.failedBank(at(0, 0), 0, 1, "blocked");
+        for (int i = 0; i < 160 && course.selecting(); i++) course.advance(at(0, 0));
+        assertTrue(course.takeImpasse());
+    }
+
+    @Test void treeAndItsCanopyRemainRetiredAfterAnUnplannedSwim() {
+        SurfaceCourse course = new SurfaceCourse();
+        BlockPos trunk = new BlockPos(10, 64, 0);
+        course.pursueTree(trunk, 20);
+        course.enteredWater(at(0, 0), 21);
+        assertTrue(course.avoidTree(trunk.up(3), at(-3, 0), 80));
+        assertTrue(course.avoidTree(trunk.east(3).up(6), at(-3, 0), 360));
+        assertFalse(course.avoidTree(trunk, at(9, 0), 360), "a reachable trunk on the new bank is fair game");
+        assertFalse(course.avoidTree(trunk.west(17), at(-3, 0), 360));
+        course.reset();
+        assertFalse(course.avoidTree(trunk, at(-3, 0), 361));
+    }
+
+    @Test void crossingRequiresEveryWaterCellAndAProvenDryRunout() {
+        BlockPos feet = new BlockPos(0, 64, 0);
+        ShoreExit.Probe stream = p -> {
+            if (p.getZ() != 0) return BLOCKED;
+            if (p.getY() >= 64) return OPEN;
+            return p.getX() > 0 && p.getX() < 6 ? WATER : SOLID;
+        };
+        SurfaceCourse course = new SurfaceCourse();
+        for (BlockPos hole : new BlockPos[]{feet.east(2).down(), feet.east(4), feet.east(5).up(),
+                feet.east(6).down(), feet.east(7).down()}) {
+            assertFalse(course.startSwim(feet, 0, 1, p -> p.equals(hole) ? BLOCKED : stream.at(p)));
+        }
+        assertFalse(course.startSwim(feet, 0, 1, p -> p.getX() >= 6 && p.getY() < 64 ? WATER : stream.at(p)));
+        assertTrue(course.startSwim(feet, 0, 1, stream));
+        BlockPos target = feet.east(6);
+        assertEquals(target, course.swimTarget(at(1, 0), false, 5, stream));
+        assertEquals(target, course.swimTarget(at(5, 0), false, 38, stream));
+        assertNull(course.swimTarget(at(6, 0), true, 44, stream));
+        assertFalse(course.startSwim(target, Math.PI, 45, stream), "do not swim straight back");
+    }
+
+    @Test void movementBeforeACommittedTurnDoesNotCountAsAnotherFailedForay() {
+        SurfaceCourse course = new SurfaceCourse();
+        for (int x = 0; x <= 54; x++) course.tick(at(x, 0), 4 * x);
+        course.failedBank(at(54, 0), 0, 217, "could not launch");
+        course.commit(at(54, 0), Math.PI);
+        for (int x = 54; x >= 0; x--) {
+            course.tick(at(x, 1), 218 + 4 * (54 - x));
+            course.advance(at(x, 1));
+        }
+        assertTrue(course.committed(), "the only way inland can retrace the inbound leg");
+        assertEquals(0, course.snapshot().loops());
+        assertTrue(course.headingScore(at(0, 1), Math.PI) > course.headingScore(at(0, 1), Math.PI / 2));
+    }
+
+    @Test void aSwimAbortsOnNewObstructionsOrNoProgressAndDoesNotRelaunchAtOnce() {
+        BlockPos feet = new BlockPos(0, 64, 0);
+        ShoreExit.Probe stream = p -> {
+            if (p.getZ() != 0) return BLOCKED;
+            if (p.getY() >= 64) return OPEN;
+            return p.getX() >= 3 && p.getX() < 7 ? WATER : SOLID;
+        };
+        SurfaceCourse course = new SurfaceCourse();
+        assertTrue(course.startSwim(feet, 0, 1, stream));
+        assertEquals(feet.east(7), course.swimTarget(at(1, 0), true, 5, stream));
+        assertNull(course.swimTarget(at(2, 0), true, 10, p -> p.equals(feet.east(5)) ? BLOCKED : stream.at(p)));
+        assertFalse(course.startSwim(feet, 0, 12, stream));
+        assertTrue(course.startSwim(feet, 0, 250, stream));
+        assertNotNull(course.swimTarget(at(3, 0), false, 255, stream));
+        assertNull(course.swimTarget(at(3, 0), false, 295, stream));
+    }
+}

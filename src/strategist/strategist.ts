@@ -27,26 +27,26 @@ You own the entire strategy, tech tree, material budgets, and adaptation for wha
 Available composable skills:
 - gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
 - mine_stone: mine stone/cobblestone (digging through soil if needed). target="stone", count=desired total cobblestone.
-- mine_ore: mine coal, iron or diamond. count=desired total drops. Supply x,y,z together to prioritize one witnessed deposit. A depleted or inaccessible target calls for a new approach, not the same coordinates.
+- mine_ore: mine coal, iron or diamond. count=desired total RAW drops in inventory; carried ingots do not count. Supply x,y,z together to prioritize one witnessed deposit. A depleted or inaccessible target calls for a new approach, not the same coordinates.
 - gather_block: mine ANY observed block type in Overworld/Nether/End (e.g. "obsidian", "gold_ore", "ancient_debris", "netherrack", "soul_sand", "sand", "clay", "sugar_cane", "glowstone", "quartz"). Optional x,y,z.
 - craft: dynamically craft ANY vanilla Minecraft 1.21.4 item (automatically resolves intermediate planks/sticks/crafting_table and places/uses a crafting table for 3x3 recipes). target=vanilla item id, count=desired total count.
 - smelt: process an input or output item ("raw_iron", "iron_ingot", "mutton", "cooked_chicken", "sand", "charcoal"). count=desired total of that output. Account for fuel, stone for a missing furnace, and the time to finish. state.activeFurnace indicates confirmed cooking: materials there are not lost. Don't queue speculative recovery clicks or replace a working batch.
 - gather_food: harvest visible berries or hunt visible food animals. target="food", count=desired food count.
 - hunt_entity: pursue a reachable animal or mob by type. count=desired kills/drops. Do not chase threats near lava, across drops or while hurt. Local reflexes handle defense. A hostile on a distant ledge does not require a hunt.
 - gather_flint: mine observed gravel (or re-place and re-mine carried gravel) until obtaining flint. target="flint", count=desired count.
-- fill_water: walk to observed still water and fill an empty bucket into a water_bucket. target="water", count=1.
+- fill_water: fill an empty bucket. Underground, follow a witnessed source, flow or water sound before spending time climbing out. Optional x,y,z for a known water lead. Check nearbyFluids, inventory and the next destination.
 - place_block: place a carried block (target=item id) at x,y,z (or nearby if null).
 - interact_block: walk to and interact with an observed block/container (e.g. "chest", "barrel", "bed", "nether_portal", "end_portal_frame"). Optional x,y,z.
 - use_item: use a carried item (e.g. "ender_eye", "ender_pearl", "water_bucket", "flint_and_steel"). Optional x,y,z.
 - recover_items: return to state.lastDeath (or x,y,z) and collect dropped items. target="last_death", count=1.
-- sleep: sleep through night in the Overworld using a carried bed or your camp bed. "portable" picks your temporary bed back up after dawn (loses that spawn); "anchor" leaves it for respawn. Craft a matching color bed from three same-color wool and planks first.
+- sleep: request sleep only when environment.canSleepNow and a safe Overworld site and bed are available. "portable" retrieves the bed after dawn (loses that spawn); "anchor" keeps it for respawn. Craft a matching color bed from three same-color wool and planks first.
 - camp: "establish" sets up a recovery stop on dry sheltered ground with a carried chest and spare supplies. "smelt" loads a camp furnace with raw iron (count=batch) and frees you to explore nearby. "return" revisits the camp to collect the batch; "resupply" also retrieves cached items; "pack" retrieves contents and dismantles your own equipment including bed (loses respawn). Use sleep:anchor there for a spawn. Check state.camp before moving or replacing a base.
 - clear_inventory: discard low-value clutter to free inventory slots. target="clutter", count=desired free slots.
-- dig_down: LAST-RESORT manual staircase down to target Y level (count=targetY) ONLY when no unexplored natural caves/ravines are available (caves.unvisitedFrontiers == 0 and no reachable caves.nearestEntrance). Never prefer manual digging over an open cave or ravine!
+- dig_down: excavate a staircase down to target Y (count=targetY). Compare the cost with reachable natural caves. An entrance you cannot reach or an exhausted pocket is not a useful alternative.
 - descend_drop: safely descend an observed high drop/ravine/cavern overlook. target="auto"|"water_pour"|"water_clutch"|"boat_drop"|"cliff_stair"|"edge_blocks"|"avoid", count=targetFloorY (or 0).
 - explore_cave: explore cave/ravine passages near the requested depth (count=targetY) looking for ores or underground lava lakes. target="iron"|"diamond"|"coal"|"lava".
 - cast_portal: build, ignite and enter a portal. Choose target="shore" with a confirmed site (portal.lavaPoolObserved) and casting kit: the player can prepare a bank or carry nearby lava to a dry mold. Or choose target="frame" with ten collected obsidian and flint and steel (portal.hasFrameKit); this requires neither a pool nor a bucket. count=1.
-- explore: explore terrain. Use target="surface" to deliberately scout overland (biomes, villages, animals, ravines, surface lava pools), or target="explore" for general local exploration. count=approximate duration/distance units.
+- explore: target="surface" for general overland scouting, "explore" for local exploration. For a surface lava expedition use "lava": count is your revisable target net land displacement from the survey origin (0 = no distance target). Optional x,y,z is a heading toward a landmark, not a destination. To shorten, extend or redirect, replace with an updated order. You can switch to caves, another route or other work at any time.
 - navigate: 3D A* navigate to explicit x,y,z within count blocks (useful for returning to landmarks or breaking out of stuck pockets).
 - collect_drops: pick up nearby dropped items.
 - build_shelter: last-resort emergency shelter for a real threat when cornered. target="emergency", count=seconds. Check spatial.onFire and spatial.lastDamageCause. A burn, fall or drowning is not a hidden attacker.
@@ -61,12 +61,12 @@ Combat stance options (combatStance):
 General Survival Principles (goal-agnostic):
 1. Self-directed planning & tool-upgrade efficiency: Decide for yourself what tools, gear, food, fuel, torches, blocks, and backup supplies your current objective requires, and choose the fastest realistic Minecraft approach (e.g., scouting surface terrain vs. going underground, cooking raw meat in a furnace instead of eating it raw except in starvation emergencies). Avoid wasting time doing slow bare-handed or wooden-tier bulk gathering when a quick intermediate tool upgrade multiplies speed (for example, gather just a few initial logs bare-handed to craft basic tools — a wooden axe or wooden pickaxe to upgrade to stone pickaxe & stone axe — before chopping large amounts of wood or mining lots of stone). Remember that axes (stone/iron/diamond) both chop wood/crafting tables much faster AND serve as full-strength Java Edition primary melee weapons on par with swords, and a cheap shovel (stone_shovel costs only 1 cobblestone + 2 sticks; also wooden_shovel/iron_shovel) dramatically speeds up any goal involving digging dirt, sand, clay, or gravel (such as digging through deep earth or farming gravel for flint — check state.tools.hasShovel and state.tools.soilBroken). For climbing, descending, bridging, and emergency barricades, the body automatically prioritizes disposable blocks (dirt, granite, andesite, diorite, tuff, netherrack) over valuable cobblestone and planks.
 2. Favor reachable natural caves over manual excavation. Seek exposed mountain iron or productive underground levels around Y=16 for iron and Y=-54 for deep lava. Retire unreachable leads and exhausted pockets; many visible passages may share the same blocked approach. Reuse an observed staircase where practical. Bring food, wood, torches and tools before a long descent.
-3. Honest senses, exploration & opportunism: Use state.environment's render-distance vantage sightings (sightRangeBlocks), visibleContainers/nearestContainer (chests/barrels in villages, ruined portals, dungeons), observedCaveLights/nearestCaveLight (distant light inside dark caves — often lava!), audioCues (directional vanilla sound cues such as lava pops), and onIslandLikely (if surrounded by ocean, craft a boat to cross open water or explore underground). Whenever you spot ANY useful opportunistic resource along the way (loot chests, exposed ores, animals/crops, gravel, water with an empty bucket, ruined portals, villages), take advantage of it rather than walking past and hunting for it later. When you break into an open cave — especially with visible distant cave light or unvisited passages — explore it with explore_cave before blindly digging into solid stone.
+3. Use observed resources, containers, terrain, lights and directional sounds. Balance detour cost against need. A useful cave or lava sound can justify a change of strategy; no fixed surface distance or depth is required. Don't plan a duplicate tool, furnace or boat if one is already carried or being recovered. Check raw inputs and output already in inventory before queuing smelts or dependent crafts.
 4. Corpse recovery (state.lastDeath): After a death, weigh whether returning for dropped items is worthwhile — consider whether items burned (lava/fire/void), item value, distance vs. despawn time, and whether you can safely reach the site without dying again (e.g., avoid naked deep-cave corpse runs).
 5. Loop & failure self-diagnosis (state.stallAlert, state.macroLoopAlert, state.recentReceipts): Never repeat a failed tactic unchanged. Read the exact failure details, fluid/environment counts, and macro loop alerts; if you have spent minutes in the same area without meaningful progress, decisively change strategy (switch depth, dig directly down or up, relocate overland, try a different resource route, or abandon an unsuitable site).
 6. Travel prepared. Inspect state.armor: finish accessible iron veins, smelt extra iron for useful armor before dangerous trips, and craft the missing pieces (iron_chestplate, iron_leggings, iron_helmet, iron_boots). Protect essential tool, shield and bucket reserves. Carried upgrades are equipped automatically.
    At night prefer safe sleep over repeated fights. Gather matching wool from sheep when practical. Take a portable bed on through-trips; leave an anchor and a stocked chest near a risky cave or recurring worksite. After death consider resupplying before a corpse run. Keep smelting camps within loaded range, check the batch on return, and pack before relocating if you can afford to lose the spawn.
-   For lava, prefer an extensive overland survey before searching deep caves. Use explore:lava to seek a pool; follow state.surfaceSurvey and stay on course around obstacles. Do not duplicate a completed survey. Reuse a carried boat when crossing wide water. Count still sources, not flowing lava. Compare casting with mining obsidian from supported dry footing; withdraw from a flooded mining hole before retrying. Don't commit to travel without a safe way back.
+   Choose between surface travel and cave exploration yourself. A long overland expedition can pay off in open terrain, but not when spending food on the same shoreline. Compare surfaceSurvey.recentPathBlocks with recentNetBlocks, newTerrainRecently, obstacle, bankFailures, time of day, resources and caves.nearestEntrance. Bearings are degrees from east toward south. A loop or failed launch calls for a different bank, a committed new course or an underground alternative. Let a viable detour finish. Water crossings don't count as dry travel. Seek still lava, not flowing lava; consider obsidian mining from dry footing.
    For a real furnace wait, you may suggest a waitStyle on a normal plan. Prefer auto unless the context suggests a gesture, such as admiring newly equipped armor. Never schedule work just to trigger a gesture.
 7. Keep memoryNotes concise (<= 500 chars): record useful landmark coordinates (base, caves, dug staircase entrances, lava/water pools, portals, structures, deaths), current sub-goal, and failed approaches to avoid. Queue 2-4 coherent steps ahead so execution stays continuous; set goalComplete=true ONLY for custom free-form objectives once live state clearly proves completion.`;
 
@@ -159,6 +159,7 @@ interface LiveState {
   spatial?: Record<string, unknown>;
   caves?: Record<string, unknown>;
   portal?: Record<string, unknown>;
+  surfaceSurvey?: { phase: string; course: string; loops: number; bankFailures: number; newTerrainRecently: boolean };
   combat?: {
     stance: string;
     action: string;
@@ -468,6 +469,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       deathKey,
       st.activeTask?.source === "local" ? "local" : "model",
       st.queuedTasks.length === 0 ? "empty" : "queued",
+      st.surfaceSurvey?.course, st.surfaceSurvey?.loops, st.surfaceSurvey?.bankFailures,
       lastReceipt ? `${lastReceipt.id}:${lastReceipt.outcome}` : "none",
     ]);
   }
@@ -699,8 +701,16 @@ export function composeMacroStrategist(options: StrategistOptions,
         const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");
         const queueLow = st.queuedTasks.length <= 1;
         const onLocalIdle = !st.activeTask || st.activeTask.source === "local";
-        const lastReceipt = st.recentReceipts.at(-1);
-        const lastFailedKey = lastReceipt?.outcome === "failed" ? `${lastReceipt.id}:${lastReceipt.tick}` : "";
+        // Multiple receipts can arrive between snapshots. A later successful no-op
+        // must not mask a blocked recipe, impasse or timeout.
+        let lastFailedKey = "";
+        for (let i = st.recentReceipts.length - 1; i >= 0; i--) {
+          const r = st.recentReceipts[i]!;
+          if (r.outcome === "failed" || r.outcome === "timeout" || r.outcome === "blocked") {
+            lastFailedKey = `${r.id}:${r.tick}`;
+            break;
+          }
+        }
         const freshFailure = Boolean(lastFailedKey && lastFailedKey !== lastHandledFailedReceiptKey);
         const freshStall = Boolean(st.stallAlert?.active && st.stallAlert.seq > lastHandledStallSeq);
         const freshMacroLoop = Boolean(st.macroLoopAlert?.active && st.macroLoopAlert.seq > lastHandledMacroLoopSeq);
@@ -721,7 +731,8 @@ export function composeMacroStrategist(options: StrategistOptions,
           : (criticalCombat ? 16_000 : (freshFailure ? 8_000 : 18_000));
         const eligible = (!midDescent || urgent)
           && (requests === 0 || onLocalIdle || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
-              || (st.queuedTasks.length === 0 && now - lastRequestAt >= 20_000));
+              || ((st.queuedTasks.length === 0 || st.surfaceSurvey?.phase === "surveying")
+                && now - lastRequestAt >= 20_000));
 
         prevVisibleHostiles = visibleHostiles;
         const waitMs = Math.max(lastRequestAt + cooldownMs, retryAt) - now;

@@ -2,7 +2,10 @@ package io.gameharness.survival;
 
 import static io.gameharness.survival.ShoreExit.Cell.*;
 import static org.junit.jupiter.api.Assertions.*;
+import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
@@ -33,5 +36,89 @@ final class BoatCrossingTest {
         for (var cell : new ShoreExit.Cell[] { SOLID, BLOCKED }) {
             assertNull(BoatCrossing.landing(BEACH, 62, 0, p -> p.getX() >= 2 ? cell : p.getY() > 62 ? OPEN : WATER));
         }
+    }
+
+    @Test
+    void raisedBankNeedsAnOffCenterHitClearOfTheLipAndWithinBoardingReach() {
+        Vec3d eye = new Vec3d(0, 65.62, 0.5);
+        BlockPos firstWater = new BlockPos(1, 62, 0);
+        Vec3d target = BoatCrossing.findAim(eye, firstWater, 8.0 / 9, 4.5, 3,
+            p -> BoatCrossing.hull(p).minX > 1);
+        assertNotNull(target);
+        assertTrue(target.x > 1.6875);
+        assertTrue(eye.distanceTo(BoatCrossing.boardingPoint(eye, target)) < 3);
+        // The item reaches the next column, but the entity crosshair cannot.
+        assertNull(BoatCrossing.findAim(eye, firstWater.east(), 8.0 / 9, 4.5, 3, p -> true));
+    }
+
+    @Test
+    void whenTheBankHidesTheRimStepToItsEdgeBeforeSpendingTheBoat() {
+        BlockPos water = new BlockPos(1, 62, 0);
+        Box lip = new Box(0, 62, 0, 1, 64, 1);
+        Vec3d pos = new Vec3d(0.05, 64, 0.5);
+        Vec3d eye = pos.add(0, 1.62, 0);
+        Vec3d point = new Vec3d(1.8, 62 + 8.0 / 9, 0.5);
+        assertTrue(lip.raycast(eye, point).isEmpty());
+        assertTrue(lip.raycast(eye, BoatCrossing.boardingPoint(eye, point)).isPresent());
+        Vec3d step = BoatCrossing.approach(pos, water,
+            p -> p.getX() != 0 ? BLOCKED : p.getY() < 64 ? SOLID : OPEN);
+        assertNotNull(step);
+        assertEquals(BlockPos.ofFloored(pos), BlockPos.ofFloored(step));
+        Vec3d closer = step.add(0, 1.62, 0);
+        assertTrue(lip.raycast(closer, BoatCrossing.boardingPoint(closer, point)).isEmpty());
+    }
+
+    @Test
+    void steeringBrakesAQuickTurnAcrossTheYawBoundary() {
+        assertTrue(BoatCrossing.steeringError(12, -177, -177) > 5);
+        assertTrue(BoatCrossing.steeringError(12, -177, 178) < -5);
+        assertTrue(BoatCrossing.steeringError(-12, 177, -178) > 5);
+    }
+
+    @Test
+    void explicitCourseDoesNotTurnBackToWaterBehindTheDestination() {
+        ShoreExit.Probe westBay = p -> p.getY() > 62 ? OPEN : p.getX() < 0 ? WATER : SOLID;
+        assertNull(BoatCrossing.launch(BEACH, 0, true, westBay));
+        assertNotNull(BoatCrossing.launch(BEACH, Math.PI, true, westBay));
+    }
+
+    @Test
+    void onlyAnUnobstructedWaterTopIsAPlacement() {
+        BlockPos cell = new BlockPos(2, 62, 0);
+        Vec3d top = Vec3d.ofBottomCenter(cell).add(0, 8.0 / 9, 0);
+        assertTrue(BoatCrossing.matchesTop(new BlockHitResult(top, Direction.UP, cell, false), cell));
+        assertFalse(BoatCrossing.matchesTop(new BlockHitResult(top, Direction.WEST, cell, false), cell));
+        assertFalse(BoatCrossing.matchesTop(new BlockHitResult(top, Direction.UP, cell.west(), false), cell));
+        assertFalse(BoatCrossing.matchesTop(BlockHitResult.createMissed(top, Direction.UP, cell), cell));
+        assertNull(BoatCrossing.findAim(BEACH.add(0, 1.62, 0), cell, 8.0 / 9, 4.5, 3, p -> false));
+    }
+
+    @Test
+    void repositionUsesOnlyWitnessedDryFootingAndHeadroom() {
+        BlockPos feet = new BlockPos(0, 64, 0);
+        BlockPos water = new BlockPos(3, 62, 0);
+        ShoreExit.Probe step = p -> p.getX() != 1 || p.getZ() != 0 ? BLOCKED : p.getY() > 62 ? OPEN : SOLID;
+        assertEquals(feet.east().down(), BoatCrossing.bankStep(feet, water, step));
+        assertNull(BoatCrossing.bankStep(feet, water, p -> p.getY() == 65 ? BLOCKED : step.at(p)));
+        assertNull(BoatCrossing.bankStep(feet, water, p -> p.getY() == 62 ? WATER : OPEN));
+    }
+
+    @Test
+    void boardingRequiresAFreshHullAtTheActualHitAndAConsumedBoat() {
+        Vec3d contact = new Vec3d(2.4, 62.89, 0.6);
+        Vec3d floating = contact.add(0, -0.46, 0);
+        assertTrue(BoatCrossing.newHull(contact, floating, 5, 6, 2, 1));
+        assertFalse(BoatCrossing.newHull(contact, floating, 5, 6, 2, 2));
+        assertFalse(BoatCrossing.newHull(contact, floating, 80, 6, 2, 1));
+        assertFalse(BoatCrossing.newHull(contact, floating.add(1.2, 0, 0), 5, 6, 2, 1));
+    }
+
+    @Test
+    void landAtASingleRaisedLipButNotATwoBlockWallOrCoveredChannel() {
+        var lip = new BlockPos(2, 64, 0);
+        ShoreExit.Probe bank = p -> p.getX() >= 2 ? p.getY() < 64 ? SOLID : OPEN : p.getY() == 62 ? WATER : OPEN;
+        assertEquals(lip, BoatCrossing.landing(BEACH, 62, 0, bank));
+        assertNull(BoatCrossing.landing(BEACH, 62, 0, p -> p.equals(lip) ? SOLID : bank.at(p)));
+        assertNull(BoatCrossing.landing(BEACH, 62, 0, p -> p.equals(new BlockPos(1, 63, 0)) ? BLOCKED : bank.at(p)));
     }
 }

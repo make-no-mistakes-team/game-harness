@@ -57,7 +57,10 @@ Bridge and lava-ledge approaches suppress sprinting and use sneak protection.
 Surface travel weighs a short visible jump, a step, a cut through an
 obstacle and a detour. A water exit stays active through landing and the
 first steps inland. Retargeting a ledge does not erase a blocked approach.
-The player can use a boat to cross open water and recover it on shore.
+For open water the player checks both launch and boarding reach. A boat
+in the water is not a successful crossing. The player must board, row,
+reach a safe landing and get ashore. Failed banks and return loops count
+against the route even if the strategist changes the waypoint.
 `Motor` keeps bounded camera acceleration, gimbal-safe vertical aiming,
 humanized discrete flick-and-hold entity aiming, and calm directional shield
 gaze rather than tick-by-tick entity or arrow lock.
@@ -168,10 +171,12 @@ material and reachable sources. A failed approach can rule out a site.
 
 `cast_portal:frame` uses ten carried obsidian blocks and flint and steel.
 It needs a suitable building site but no lava pool. Both routes require
-ignition and entry. The surface search aims for 350 net overland blocks
-before a cave fallback. Loops and swimming do not add to that distance.
-The player can investigate an observed pool sooner or switch after repeated
-blocked bearings at a physical barrier.
+ignition and entry. The strategist decides whether and how far to scout
+overland. It can revise a distance or heading, leave the distance open,
+or switch to a cave without crossing a minimum distance. The survey
+reports dry displacement separately from distance walked, time without
+gains and recent visits to new terrain. A trip back to the same bank is
+not progress, even when it takes a long route.
 
 ## Evidence boundary
 

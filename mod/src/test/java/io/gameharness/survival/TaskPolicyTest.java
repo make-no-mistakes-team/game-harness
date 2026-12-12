@@ -9,9 +9,45 @@ import net.minecraft.util.math.BlockPos;
 import org.junit.jupiter.api.Test;
 
 class TaskPolicyTest {
+    @Test void delayedPlanCannotRepeatTheSameCraftButCanIncreaseItsTarget() {
+        var q = new ArrayDeque<Task>();
+        Task pick = new Task("a", CRAFT, "stone_pickaxe", 1, null, true, "model");
+        Task spare = new Task("b", CRAFT, "stone_pickaxe", 2, null, true, "model");
+        TaskPolicy.append(q, pick, pick);
+        TaskPolicy.append(q, pick, spare);
+        TaskPolicy.append(q, pick, spare);
+        assertArrayEquals(new Task[] {spare}, q.toArray());
+    }
+
+    @Test void missingInputsBlockTablePlacementButAllowFundedIntermediates() {
+        String[] pick = {"iii", " s ", " s "};
+        assertEquals("iron_ingot 2/3", TaskPolicy.missingIngredient(pick, true, true, 1, 0, 0, 0, 2, 0, 0, 0));
+        assertNotNull(TaskPolicy.missingIngredient(pick, true, false, 1, 0, 0, 0, 3, 0, 0, 0));
+        assertNull(TaskPolicy.missingIngredient(pick, true, false, 1, 2, 0, 0, 3, 0, 0, 0));
+        assertEquals("flint", TaskPolicy.missingIngredient(new String[]{"if"}, false, false, 0, 0, 0, 0, 1, 0, 0, 0));
+    }
+
+    @Test void brokenFurnaceIsNotCollectedJustBecauseItsDropDisappeared() {
+        var claim = new PickupClaim(BlockPos.ORIGIN, 1, 100);
+        assertEquals(PickupClaim.Result.APPROACH, claim.observe(104, 1, null, false));
+        assertEquals(PickupClaim.Result.WAIT, claim.observe(108, 1, BlockPos.ORIGIN.east(), true));
+        assertEquals(BlockPos.ORIGIN.east(), claim.target());
+        assertEquals(PickupClaim.Result.WAIT, claim.observe(114, 1, null, true));
+        assertEquals(PickupClaim.Result.COLLECTED, claim.observe(115, 2, null, true));
+    }
+
+    @Test void occludedFlintKeepsItsLastKnownPositionButCannotBlockWorkForever() {
+        var claim = new PickupClaim(BlockPos.ORIGIN, 0, 100);
+        claim.observe(110, 0, BlockPos.ORIGIN.west(), false);
+        assertEquals(PickupClaim.Result.APPROACH, claim.observe(138, 0, null, false));
+        assertEquals(BlockPos.ORIGIN.west(), claim.target());
+        assertEquals(PickupClaim.Result.EXPIRED, claim.observe(142, 0, null, false));
+        assertEquals(PickupClaim.Result.EXPIRED, claim.observe(191, 0, BlockPos.ORIGIN, false));
+    }
+
     @Test void delayedSurveyCannotDuplicateTravelOrDiscardLaterFoodOrders() {
         var tasks = new ArrayDeque<Task>();
-        Task survey = new Task("a", EXPLORE, "lava", 350, null, true, "model");
+        Task survey = new Task("a", EXPLORE, "lava", 180, null, true, "model");
         Task food = new Task("b", USE_ITEM, "rotten_flesh", 1, null, true, "model");
         TaskPolicy.append(tasks, survey, new Task("c", EXPLORE, "lava_pool", 400, null, true, "model"));
         TaskPolicy.append(tasks, survey, food);

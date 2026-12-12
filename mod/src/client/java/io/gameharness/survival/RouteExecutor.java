@@ -406,7 +406,7 @@ final class RouteExecutor {
             if (i + 1 < steps.size() && steps.get(i + 1).kind() == Pathfinder.MoveKind.RUN_JUMP
                     && !player.isOnGround()) continue;
             boolean tightTurn = flat(s) && i + 1 < steps.size() && needsCenter(s, steps.get(i + 1));
-            if (reached(player, s, tightTurn)) {
+            if (reached(player.getPos(), player.isOnGround(), s, tightTurn, i + 1 == steps.size())) {
                 if (s.kind() == Pathfinder.MoveKind.STAIR_DOWN) {
                     int dx = s.to().getX() - s.from().getX();
                     int dz = s.to().getZ() - s.from().getZ();
@@ -473,21 +473,23 @@ final class RouteExecutor {
         return dx * (next.to().getX() - step.to().getX()) + dz * (next.to().getZ() - step.to().getZ()) <= 0;
     }
 
-    private static boolean reached(ClientPlayerEntity player, Pathfinder.Step step, boolean tightTurn) {
+    static boolean reached(Vec3d pos, boolean grounded, Pathfinder.Step step, boolean tightTurn, boolean terminal) {
         BlockPos dest = step.to();
         Pathfinder.MoveKind kind = step.kind();
-        double dx = player.getX() - (dest.getX() + 0.5);
-        double dz = player.getZ() - (dest.getZ() + 0.5);
-        double dy = player.getY() - dest.getY();
+        double dx = pos.x - (dest.getX() + 0.5);
+        double dz = pos.z - (dest.getZ() + 0.5);
+        double dy = pos.y - dest.getY();
         if (kind == Pathfinder.MoveKind.PILLAR) {
             return (dx * dx + dz * dz) <= 0.44 * 0.44 && dy >= -0.05 && dy <= 0.65;
         }
         if (kind == Pathfinder.MoveKind.RUN_JUMP) {
             int sx = (dest.getX() - step.from().getX()) / 2, sz = (dest.getZ() - step.from().getZ()) / 2;
-            return player.isOnGround() && Math.abs(dy) <= .1 && Math.abs(dx * sz - dz * sx) <= .48
+            return grounded && Math.abs(dy) <= .1 && Math.abs(dx * sz - dz * sx) <= .48
                 && dx * sx + dz * sz >= -.48 && dx * sx + dz * sz <= 1.48;
         }
-        double horizTol = tightTurn ? .21 : flat(step) ? .58 : .44;
+        // The lookahead tolerance can straddle two cells. At a segment end this would
+        // replan from the old cell or report COMPLETE outside the waypoint radius.
+        double horizTol = tightTurn ? .21 : !flat(step) ? .44 : terminal ? .48 : .58;
         return (dx * dx + dz * dz) <= horizTol * horizTol && Math.abs(dy) <= 0.65;
     }
 

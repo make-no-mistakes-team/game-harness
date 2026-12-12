@@ -38,13 +38,22 @@ final class CanopyExit {
     }
 
     private static boolean clearApproach(BlockPos feet, int dx, int dz, int steps, Probe probe) {
-        for (int i = 1; i < steps; i++) {
-            BlockPos mid = feet.add((int) Math.round(dx * i / (double) steps), 0,
+        BlockPos previous = feet;
+        for (int i = 1; i <= steps; i++) {
+            BlockPos next = feet.add((int) Math.round(dx * i / (double) steps), 0,
                 (int) Math.round(dz * i / (double) steps));
-            if (probe.at(mid) != Cell.OPEN || probe.at(mid.up()) != Cell.OPEN) return false;
-            Cell floor = probe.at(mid.down());
-            if (floor != Cell.GROUND && floor != Cell.LEAF) return false;
+            int sx = next.getX() - previous.getX(), sz = next.getZ() - previous.getZ();
+            if (sx != 0 && sz != 0 && (!tread(previous.add(sx, 0, 0), probe)
+                    || !tread(previous.add(0, 0, sz), probe))) return false;
+            if (i < steps && !tread(next, probe)) return false;
+            previous = next;
         }
         return true;
+    }
+
+    private static boolean tread(BlockPos feet, Probe probe) {
+        if (probe.at(feet) != Cell.OPEN || probe.at(feet.up()) != Cell.OPEN) return false;
+        Cell floor = probe.at(feet.down());
+        return floor == Cell.GROUND || floor == Cell.LEAF;
     }
 }

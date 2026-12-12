@@ -40,7 +40,57 @@ record FurnaceBatch(int raw, int cooked, int burnTicks, int storedFuelTicks, int
             && (action(true) == Action.CHECK_LATER || raw == 0 && cooked > 0);
     }
 
+    boolean confirmsTake(FurnaceBatch previous, int before, int carried) {
+        // A camp furnace can produce another result while the collect gesture settles.
+        return confirmsCollection(cooked == previous.raw - raw, previous.cooked, before, carried);
+    }
+
     static boolean confirmsCollection(boolean empty, int expected, int before, int carried) {
-        return empty && carried - before >= expected;
+        return empty && expected > 0 && carried - before == expected;
+    }
+
+    /** One task can unload several stacks. Keep verified output even if a later GUI job
+     * replaces the transfer result or a hunger reflex eats part of the batch. */
+    static final class Output {
+        private int collected;
+        private int pending;
+        private int before;
+        private int meals = -1;
+
+        void expect(int cooked, int carried) {
+            pending = cooked;
+            before = carried;
+        }
+
+        // A bite between meat batches meets the food need; burning some of a
+        // charcoal batch, by contrast, does not meet a carried-charcoal quota.
+        void countMeals(int available) {
+            meals = Math.max(meals, available);
+        }
+
+        boolean confirmMove(int slot, int moved) {
+            return slot != 2 || receive(moved);
+        }
+
+        private boolean receive(int moved) {
+            if (moved <= 0 || moved > pending) return false;
+            pending -= moved;
+            before += moved;
+            collected += moved;
+            if (meals >= 0) meals += moved;
+            return true;
+        }
+
+        // Only a freshly inspected empty furnace can reconcile a click interrupted
+        // before its normal slot confirmation. Never infer collection from time.
+        boolean reconcileEmpty(int carried) {
+            return pending == 0 || confirmsCollection(true, pending, before, carried) && receive(pending);
+        }
+
+        int collected() { return collected; }
+
+        int remaining(int requested, int carried) {
+            return Math.max(0, Math.max(1, requested) - Math.max(meals, carried));
+        }
     }
 }

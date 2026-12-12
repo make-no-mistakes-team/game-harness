@@ -21,6 +21,9 @@ import net.minecraft.screen.slot.Slot;
 /** Assign whole cells to physical stacks before planning pickups, exchanges and right drags. */
 final class CraftGestures {
     private final List<Slot> grid;
+    private final PlayerInventory inventory;
+    private ItemStack result;
+    private int before;
     private final int width;
     private final List<Slot> sources = new ArrayList<>();
     // One bit per eligible inventory slot. A recipe has at most nine cells and 36 sources.
@@ -33,6 +36,7 @@ final class CraftGestures {
     final List<GuiAction> actions = new ArrayList<>();
 
     private CraftGestures(AbstractCraftingScreenHandler handler, PlayerInventory inventory) {
+        this.inventory = inventory;
         width = handler.getWidth();
         grid = handler.getInputSlots();
         for (Slot slot : handler.slots) {
@@ -184,6 +188,32 @@ final class CraftGestures {
                     : actual.getCount() != layers || !ItemStack.areItemsAndComponentsEqual(actual, expected[i])) return false;
         }
         return true;
+    }
+
+    void beginCollection(ItemStack output) {
+        result = output.copy();
+        before = carriedResult();
+    }
+
+    // A quick-move can be accepted by the screen but leave the output in
+    // place (full pack). Conversely, a pickup alone cannot spend the grid.
+    boolean collected() {
+        if (result == null || carriedResult() < before + result.getCount()) return false;
+        for (int i = 0; i < grid.size(); i++) {
+            if (expected[i] == null) continue;
+            ItemStack actual = grid.get(i).getStack();
+            if (actual.getCount() >= layers && ItemStack.areItemsAndComponentsEqual(actual, expected[i])) return false;
+        }
+        return true;
+    }
+
+    private int carriedResult() {
+        int count = 0;
+        for (int i = 0; i < PlayerInventory.MAIN_SIZE; i++) {
+            ItemStack stack = inventory.getStack(i);
+            if (ItemStack.areItemsAndComponentsEqual(stack, result)) count += stack.getCount();
+        }
+        return count;
     }
 
     private boolean allocate() {

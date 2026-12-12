@@ -50,12 +50,26 @@ final class InventoryTriageTest {
         );
 
         List<Integer> needFlint = InventoryTriage.selectDiscardIndices(slots, "nether_portal", false, 3);
-        assertFalse(needFlint.contains(9), "Must keep 1 stack of gravel when flint is still needed");
-        assertTrue(needFlint.contains(10), "Surplus 2nd gravel stack may be dropped");
+        assertTrue(needFlint.contains(9), "The smaller gravel stack may be dropped");
+        assertFalse(needFlint.contains(10), "Keep the larger gravel reserve until an igniter is available");
         assertTrue(needFlint.contains(11));
 
         List<Integer> hasFlint = InventoryTriage.selectDiscardIndices(slots, "nether_portal", true, 3);
         assertTrue(hasFlint.contains(9), "May drop gravel once flint/flint_and_steel is already owned");
         assertTrue(hasFlint.contains(10));
+    }
+
+    @Test
+    void smallCobbleStackDoesNotDisplaceWorkingScaffoldsOrDepleteCraftingStone() {
+        var slots = List.of(
+            new InventoryTriage.SlotInfo(0, "dirt", 5, false, false, true),
+            new InventoryTriage.SlotInfo(9, "cobblestone", 1, false, false, true),
+            new InventoryTriage.SlotInfo(10, "cobbled_deepslate", 12, false, false, true),
+            new InventoryTriage.SlotInfo(11, "dirt", 64, false, false, true),
+            new InventoryTriage.SlotInfo(12, "granite", 63, false, false, true),
+            new InventoryTriage.SlotInfo(13, "wheat_seeds", 2, false, false, false),
+            new InventoryTriage.SlotInfo(14, "flint", 1, false, false, false)
+        );
+        assertEquals(List.of(13), InventoryTriage.selectDiscardIndices(slots, "diamond", true, 16));
     }
 }

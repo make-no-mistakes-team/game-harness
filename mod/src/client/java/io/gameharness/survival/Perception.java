@@ -158,6 +158,14 @@ final class Perception {
     private final Map<Long, BlockPos> observedCaveLights = new HashMap<>(128);
     private final Map<Long, CaveSight> observedCaveSights = new HashMap<>(256);
     private final java.util.concurrent.ConcurrentLinkedDeque<AudioCue> audioCues = new java.util.concurrent.ConcurrentLinkedDeque<>();
+    // Keep the listener's position, not the sound's. A bearing from another part of a cave is misleading.
+    record WaterSound(AudioCue cue, BlockPos heardAt) {
+        AudioCue nearby(BlockPos feet, int now) {
+            return now - cue.tick() <= AUDIO_CUE_TTL_TICKS && heardAt.getSquaredDistance(feet) <= 12 * 12
+                ? cue : null;
+        }
+    }
+    private volatile WaterSound waterSound;
     private net.minecraft.client.sound.SoundInstanceListener soundListener;
 
     // Explicitly gated diagnostic-only ore targets (NEVER used for terrain/caves/lava!)
@@ -230,8 +238,13 @@ final class Perception {
             double dz = sound.getZ() - player.getZ();
             double dist = Math.hypot(dx, dz);
             if (dist < 1.5 || dist > 48.0) return;
+            if ("water".equals(category)) {
+                dist = Math.hypot(dist, sound.getY() - player.getEyeY());
+                if (dist > range) return;
+            }
             String prox = dist <= 12.0 ? "close" : (dist <= 24.0 ? "medium" : "far");
             AudioCue cue = new AudioCue(category, quantizeCompass8(dx, dz), quantizeBearingRad(dx, dz), prox, tick);
+            if ("water".equals(category)) waterSound = new WaterSound(cue, player.getBlockPos());
             audioCues.addLast(cue);
             while (audioCues.size() > 16) audioCues.pollFirst();
         };
@@ -265,6 +278,11 @@ final class Perception {
             }
         }
         return out;
+    }
+
+    AudioCue recentWaterAudio(int currentTick) {
+        WaterSound heard = waterSound;
+        return heard == null || client.player == null ? null : heard.nearby(client.player.getBlockPos(), currentTick);
     }
 
     Double recentLavaAudioBearing(int currentTick) {
@@ -304,6 +322,8 @@ final class Perception {
     boolean isDiagnosticRevealOres() { return diagnosticRevealOres; }
 
     void resetForLife() {
+        audioCues.clear();
+        waterSound = null;
         combatFlowMemory.clear();
         combatFlowUntilTick = -1;
         visibleHostiles.clear();

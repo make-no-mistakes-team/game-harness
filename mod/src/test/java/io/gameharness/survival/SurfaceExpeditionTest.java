@@ -9,7 +9,7 @@ final class SurfaceExpeditionTest {
     @Test
     void aVerifiedPoolCanInterruptSearchWithoutDiscardingTheBearingIfCastingFails() {
         SurfaceSurvey survey = new SurfaceSurvey();
-        survey.request();
+        survey.request(160, Vec3d.ZERO, null);
         for (int x = 0; x <= 80; x++) survey.observe(new Vec3d(x, 65, 0), x, true, 0);
         survey.poolFound(true);
         assertFalse(survey.pending());
@@ -22,23 +22,26 @@ final class SurfaceExpeditionTest {
     }
 
     @Test
-    void circlesAndTaskChangesCannotBuyUndergroundFallback() {
+    void circlesAndTaskChangesCannotManufactureProgress() {
         SurfaceSurvey survey = new SurfaceSurvey();
-        survey.request();
+        survey.request(0, Vec3d.ZERO, null);
         for (int tick = 0; tick < 5000; tick++) {
-            if (tick % 120 == 0) survey.request();
+            if (tick % 120 == 0) survey.request(0, Vec3d.ZERO, null);
             double a = tick / 100.0;
             survey.observe(new Vec3d(20 * Math.sin(a), 70, 20 * Math.cos(a)), tick, true, 0);
         }
         assertTrue(survey.pending());
         assertTrue(survey.snapshot().netBlocks() <= 40);
         assertEquals(0, survey.snapshot().bearingDegrees());
+        assertTrue(survey.snapshot().distanceWalked() > 900);
+        assertFalse(survey.snapshot().newTerrainRecently());
+        assertTrue(survey.snapshot().secondsWithoutGain() > 150);
     }
 
     @Test
     void detourCountsNetDryTravelNotWaterOrUndergroundRelocation() {
         SurfaceSurvey survey = new SurfaceSurvey();
-        survey.request();
+        survey.request(353, Vec3d.ZERO, null);
         for (int x = 0; x <= 250; x++) survey.observe(new Vec3d(x, 70, 0), x, true, 0);
         survey.observe(new Vec3d(500, 35, 0), 900, false, 1);
         for (int z = 0; z <= 200; z++) survey.observe(new Vec3d(500, 70, z), 1000 + z, true, 1);
@@ -46,35 +49,34 @@ final class SurfaceExpeditionTest {
         assertEquals(320, survey.snapshot().netBlocks());
         for (int z = 201; z <= 250; z++) survey.observe(new Vec3d(500, 70, z), 1000 + z, true, 1);
         assertEquals("complete", survey.snapshot().phase());
-        survey.request();
-        assertFalse(survey.pending());
-    }
-
-    @Test
-    void impasseNeedsPhysicalEvidenceOnDistinctAttemptsAtTheSamePocket() {
-        SurfaceSurvey survey = new SurfaceSurvey();
-        survey.request();
-        for (int t = 0; t < 900; t++) {
-            survey.observe(Vec3d.ZERO, t, true, 0);
-            survey.obstruction(0, true);
-            survey.obstruction(t * 0.1, false);
-        }
+        survey.request(500, Vec3d.ZERO, null);
         assertTrue(survey.pending());
-        for (int t = 900; t < 1200; t++) {
-            survey.observe(Vec3d.ZERO, t, true, 0);
-            if (t % 60 == 0) survey.obstruction(t / 60 * Math.PI / 2, true);
-        }
-        assertEquals("impasse", survey.snapshot().phase());
+        assertEquals(353, survey.snapshot().netBlocks());
+        survey.pause();
+        assertFalse(survey.underway());
+        survey.request(90, Vec3d.ZERO, null);
+        assertTrue(survey.reached());
     }
 
     @Test
-    void staleUndergroundAdviceDoesNotOverrideFieldworkOrRetargetAnOreRequest() {
-        assertTrue(SurfaceSurvey.fallbackOrder(TaskRunner.TaskKind.DIG_DOWN, "lava"));
-        assertTrue(SurfaceSurvey.fallbackOrder(TaskRunner.TaskKind.EXPLORE_CAVE, "lava_pool"));
-        assertTrue(SurfaceSurvey.fallbackOrder(TaskRunner.TaskKind.DESCEND_DROP, "cliff_stair"));
-        assertFalse(SurfaceSurvey.fallbackOrder(TaskRunner.TaskKind.EXPLORE_CAVE, "iron"));
-        assertFalse(SurfaceSurvey.fallbackOrder(TaskRunner.TaskKind.DIG_DOWN, "diamond"));
-        assertFalse(SurfaceSurvey.fallbackOrder(TaskRunner.TaskKind.RECOVER_ITEMS, "last_death"));
+    void modelCanChangeCourseOrLeaveImmediatelyDespiteOpenGround() {
+        var survey = new SurfaceSurvey();
+        survey.request(1000, Vec3d.ZERO, null);
+        for (int tick = 0; tick <= 420; tick++) survey.observe(new Vec3d(tick, 67, 0), tick, true, 0);
+        assertTrue(survey.pending());
+        assertEquals(420, survey.snapshot().netBlocks());
+        survey.request(0, new Vec3d(420.5, 67, .5), new BlockPos(410, 65, 0));
+        assertEquals(180, survey.snapshot().bearingDegrees());
+        assertTrue(survey.headingScore(new Vec3d(420, 67, 0), Math.PI) > survey.headingScore(new Vec3d(420, 67, 0), 0));
+        survey.pause();
+        assertFalse(survey.pending());
+        assertEquals("paused", survey.snapshot().phase());
+        survey.request(0, Vec3d.ZERO, null);
+        survey.obstruction(0, true);
+        survey.obstruction(Math.PI, true);
+        assertEquals(2, survey.snapshot().blockedBearings());
+        survey.blocked();
+        assertEquals("impasse", survey.snapshot().phase());
     }
 
     @Test

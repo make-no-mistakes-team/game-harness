@@ -1,64 +1,128 @@
 # Survival diagnostics
 
-Prepared trials isolate one mechanic under declared starting conditions. They
-do not prove random-world resource discovery or the combined
-[Survival acceptance target](behavior.md). Diagnostic worlds can never become
-continuation parents.
+To check one mechanic, start with a [Java test](#java-unit-tests). To see it
+in Minecraft, complete [setup](../setup.md) and follow the
+[run and evidence rules](../development/model-runs.md) first. Diagnostics
+cannot establish [ordinary Survival progress](behavior.md) or supply a
+continuation world.
 
 ## Single-lane diagnostics
 
-Single-lane diagnostics share the second execution slot (mutually exclusive
-with `--parallel-world`; a primary ordinary run may continue beside them).
-Watch them locally on `http://127.0.0.1:4382/`:
+The prepared pool and [incident replay](recovery.md#incident-replay-diagnostic)
+share the second slot with `--parallel-world`. Run only one of the three at
+a time. An ordinary primary attempt can continue alongside it. Pool and
+replay reject `SURVIVAL_AGENT_ARTIFACT_CAMPAIGN` and model strategy flags.
+They have no `stop:agent` channel. Start the viewer in another terminal and
+open `http://127.0.0.1:4382/` locally:
 
 ```sh
 bun run watch:agent --diagnostic
 ```
 
-| Command | Scope and declared setup |
-| --- | --- |
-| `bun run diagnose:pool` | Shore-cast Nether portal in a flat Normal Survival world beside a 7×6 one-block-deep lava pool (42 sources, tick 1000). Supplied hotbar: water bucket, flint and steel, stone pickaxe, 64 cobblestone, 8 cooked beef. No initial obsidian, frame, or diamonds. `PortalCaster` must cast all ten frame blocks without flooding, reclaim water, light the frame, and enter the Nether (verified via vanilla stats). |
-| `bun run play:agent --diagnostic-reveal-ores <goal>` | Ordinary-world diagnostic with disclosed ore-reveal assistance (`claimScope: "ore-assisted-diagnostic"`, `campaignProof: false`). Cannot feed `--continue-from` as an unassisted campaign. |
-| `bun run play:agent <goal> --replay-incident <RUN_BASENAME>` | Replays a closed ordinary save on the diagnostic lane with no fixture edits; see [recovery](recovery.md#incident-replay-diagnostic). |
+For the [pool trial](../../src/diagnostics/pool.ts), run:
+
+```sh
+bun run diagnose:pool
+```
+
+The player starts in flat Normal Survival beside a 7×6 pool one block deep
+(42 lava sources, time set to tick 1000 before join). The player gets
+a stone pickaxe, water bucket, flint and steel, 64 cobblestone and 8 cooked
+beef. There is no starting obsidian, mold, frame or diamond supply.
+
+The [verifier](../../src/agent/verify.ts) requires the compact shore cast
+(two passive cells and eight pours), ignition and Nether entry. It checks
+frame geometry and saved vanilla statistics. The trial allows at most ten
+support blocks and no obsidian mining or placement, diamond pickaxe use,
+crafting or breakage, or deaths. Inspect the video for flooding and water
+recovery; a pass alone doesn't establish either.
+
+### Ore assistance uses the ordinary slot
+
+```sh
+bun run play:agent --diagnostic-reveal-ores diamond
+```
+
+This exposes loaded coal, iron and diamond ore coordinates. The run uses
+the primary slot and `bun run watch:agent` by default, **not** the diagnostic
+viewer. If you select `--parallel-world`, use `bun run watch:agent --parallel-world`.
+The [ordinary stop command](play.md#stop-without-losing-the-save) applies.
+Even a verified result carries `claimScope: "ore-assisted-diagnostic"` and
+`campaignProof: false`.
 
 ## Parallel multi-scenario harnesses
 
-Two standalone harnesses test v2 combat and high-drop descent across multiple
-prepared terrains in parallel. Each scenario creates its own private `Xvfb`
-display, ephemeral loopback port, isolated client directory, 30 fps `screen.mp4`
-recording, and telemetry verification without using the shared admission
-database or primary/parallel/diagnostic lane locks:
+Use `--list` to inspect cases without launching Minecraft. **Don't use
+`--help` here.** Both parsers ignore unknown flags, and an unfiltered
+command starts the full batch. Each batch includes a model-required case
+that fails without an explicit model.
 
-| Command | Source and coverage |
-| --- | --- |
-| `bun run diagnose:combat` | [`src/diagnostics/combat.ts`](../../src/diagnostics/combat.ts) — complex-terrain hostile combat, shielding, creeper kiting/blocking, retreat, emergency shelter, and natural-world Survival combat gauntlet scenarios (`survival_horde_gauntlet`, `survival_low_hp_eat_and_win`, `survival_no_food_escape`). Outputs to `local/survival-agent/combat-diagnostics/` (or `--out-dir` / `COMBAT_DIAG_OUT_DIR`). |
-| `bun run diagnose:descent` | [`src/diagnostics/descent.ts`](../../src/diagnostics/descent.ts) — high-drop and giant-cave descent scenarios (water clutch/pour, boat drop, carved stairs, edge blocks, lava/unseen-floor refusal). Outputs to `local/survival-agent/descent-diagnostics/` (or `--out-dir` / `DESCENT_DIAG_OUT_DIR`). |
+```sh
+bun run diagnose:combat --list
+bun run diagnose:descent --list
+```
 
-Pass `--list` to print scenario names, `--scenarios <names>` or `--single` to
-filter, `--concurrency <n>` to cap parallel worlds, `--seconds <n>` to adjust
-per-scenario wall time, and `--model PROVIDER/MODEL` to include live strategist
-advice. Because these standalone batches bypass `storage.ts` admission, clean
-up old diagnostic directories manually when finished.
+These workers write `eula=true` without the ordinary runner's consent
+check. Accept the EULA before running them. They use `GAMEHARNESS_DATA_DIR`
+or `local/runtime` for the server JAR and model authentication. They bypass
+shared slot locks and storage admission. Check free space and set a safe
+`--concurrency` for the host; combat caps it at four, descent has no such cap.
+
+Choose unique, comma-separated IDs from the list. Use `--scenarios` even
+for one case. These examples each start one model-free scenario:
+
+```sh
+bun run diagnose:combat --scenarios zombie_uneven --concurrency 1
+bun run diagnose:descent --scenarios lava_pit_refusal --concurrency 1
+```
+
+- [Combat](../../src/diagnostics/combat.ts) exercises shielding, kiting,
+  retreat and shelter. Even the `survival_` cases on natural terrain use
+  supplied kits and summoned mobs. Some also set hunger or inflict damage.
+- [Descent](../../src/diagnostics/descent.ts) prepares cliffs and caverns
+  for water, boat, stair and block descents. In `lava_pit_refusal`, the
+  fixture requests a water clutch. Refusing the jump and staying safe is
+  the expected result.
+
+Only `model_combat_decision` and `model_descent_decision` start live advice.
+For a model case, add `--model PROVIDER/MODEL` using a connected
+model ID. These workers supply their own objectives. The other cases ignore
+`--model`. Set `--seconds` to a positive number to change the observation
+window after setup, not the total process lifetime. Descent enforces a
+ten-second minimum.
+
+The batch launcher gives each worker a separate Xvfb display, loopback
+port, client directory and 30 fps recording. **Never invoke `--single`
+on your desktop.** It's a worker entry point that takes `--run-dir` and
+trusts the inherited display.
+
+By default, private batches go under `local/survival-agent/` in
+`combat-diagnostics/` or `descent-diagnostics/`. `COMBAT_DIAG_OUT_DIR` and
+`DESCENT_DIAG_OUT_DIR` override those roots. If using `--out-dir`, supply a
+private absolute path: combat adds a batch subdirectory, descent writes
+the batch directly there. Never reuse a batch directory. A failed worker
+could leave an old `result.json` looking current.
+
+Read `summary.json` for the batch and `result.json` for each completed
+scenario. A failed case makes the batch exit nonzero. Confirm all workers
+have stopped before reviewing or removing any authorized artifacts.
 
 ## Java unit tests
 
-Fast deterministic verification of v2 Java mechanics runs without launching
-Minecraft:
+Run a focused JUnit test without launching Minecraft, for example:
 
 ```sh
-sh mod/gradlew -p mod test
+sh mod/gradlew -p mod test --tests 'io.gameharness.survival.PortalCasterTest'
 ```
 
-Current JUnit 5 suites under `mod/src/test/java/io/gameharness/survival/` cover
-`CaveExplorerTest`, `CombatPlannerTest`, `DeathMemoryTest`,
-`InventoryTriageTest`, `PathfinderBridgeTest`, `PortalCasterTest`,
-`ProgressMonitorTest`, `SafeDescentTest`, `TaskRunnerTest`, and
-`VanillaRecipeCatalogTest`.
+Choose another class from the [Java tests](../../mod/src/test/java/io/gameharness/survival/)
+or run `bun run test:mod` for the full mod suite.
 
 ## Reading stalls and claim limits
 
-Inspect `outcome.json` → `pauseEvidence` together with 1× `screen.mp4` playback
-to separate useful work, legitimate waits (such as smelting), obstructions, and
-idle gaps. A moving camera, a completed craft, or a passing prepared scenario
-never substitutes for fresh-world campaign evidence. Keep declared assistance,
-starting kits, and failure counts attached to every diagnostic report.
+For runner-managed diagnostics, compare `outcome.json` and its `pauseEvidence`
+when present with `screen.mp4` at 1× speed. For standalone batches, pair the
+scenario result with its recording. Distinguish useful work and waits such
+as smelting from obstructions and idle gaps. Camera motion alone proves
+no progress. Report the starting kit, assistance, time allowance and failures
+alongside each result. Keep recordings, worlds and raw reports private.

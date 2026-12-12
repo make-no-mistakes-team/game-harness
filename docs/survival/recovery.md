@@ -1,138 +1,154 @@
 # Continue or recover a Survival campaign
 
-A new attempt can copy a recorded ordinary world from this checkout. It never
-accepts an arbitrary external directory, imports a seed or map, or replays an
-unfinished command. Always pass the printed **run basename** under the same
-official Launcher profile.
+**Preserve the interrupted run before launching another world.** A new run
+can replace the live marker or make the source too old to recover. If still
+running, [stop it normally](play.md#stop-without-losing-the-save).
+
+Work from the same checkout with the same official Launcher profile. Set
+`RUN_BASENAME` to the last component of the printed attempt directory:
+
+```sh
+RUN_BASENAME='replace-with-the-printed-run-basename'
+```
+
+The [runner](../../src/agent/run.ts) copies the vanilla world into a new
+attempt with its own server and recording. It accepts no external path or seed.
+Keep [run artifacts private](../reference/security.md). Never edit a save,
+marker or ledger to pass an admission check.
 
 ## Clean continuation
 
-After a [confirmed clean stop](play.md#stop-without-losing-the-save) or other
-clean server closure:
+Use `--continue-from` for an ordinary, unassisted run with a clean server
+exit, matching declaration and outcome, a final `closed` history entry and a
+nonempty `screen.mp4`. Operator stops also require `operatorStop.serverSaved`
+to be true. Keep the directory intact: the runner rejects links in the world
+tree. Diagnostic worlds cannot become parents.
+
+Choose the same goal if unfinished, or a later goal in the
+[CLI goal order](../../src/shared/goals.ts). A verified win rules out the
+same goal. For example, after a `diamond` win:
 
 ```sh
-RUN_BASENAME='replace-with-the-closed-run-basename'
-bun run play:agent --strategy model --model PROVIDER/MODEL nether_portal --continue-from "$RUN_BASENAME"
+bun run play:agent diamond_pickaxe --continue-from "$RUN_BASENAME"
 ```
 
-The parent must be a recorded ordinary Survival attempt whose server exited
-cleanly and whose declaration carries campaign provenance (prepared diagnostics
-and `--diagnostic-reveal-ores` runs cannot be continued as ordinary campaigns).
-The runner copies the vanilla world, inventory, and statistics into a fresh
-attempt directory with new server and recording owners.
+For [model advice](play.md), put `--strategy model --model PROVIDER/MODEL`
+before the goal, using a connected model ID. An optional `--task` before
+the goal accepts only [recognized wording](../../src/agent/strategy-options.ts)
+for that goal. Custom objectives and constraints are unsupported. Follow the
+goal with one source flag and the basename. There is no duration argument.
 
-The new attempt records `world.fresh: false` and `world.parentRun`. Saved
-vanilla statistics corroborate cumulative progress across the chain, but a
-continued win is never reported as an uninterrupted fresh-world win. Reloading
-an already satisfied goal earns no new credit.
+Check `world.fresh: false` and `world.parentRun` in the new declaration.
+The inventory and saved statistics carry over; the pending plan does not.
+The [verifier](../../src/agent/verify.ts) compares against the copied save.
+For example, earlier diamonds can count toward a diamond pickaxe, but the
+player must craft the pickaxe in this attempt. Report a continuation as such.
 
 ## Reuse a portal world
 
-After a verified Nether entry and clean shutdown, the runner saves a private
-checkpoint of the vanilla world, including the player, inventory, dimensions,
-advancements and statistics. It also keeps a lit ten-block frame if you stop
-cleanly before entry. That stop does not count as a win.
+A portal checkpoint is the exception to goal order. After a clean shutdown
+of an unassisted `nether_portal` attempt, look for `Portal checkpoint saved`.
+The runner tries to preserve a verified entry or a confirmed operator stop
+with the player alive and the ten-block frame lit. Stopping before entry
+earns no win. If checkpointing fails, keep the original run intact.
 
-For a verified win, choose **Continue this world** in History and select a
-different goal. From the terminal, use the original run basename even if
-the recording has since been removed:
+For a **different** goal the runner looks for the checkpoint first. Use
+**Continue this world** in History when offered, or pass the original
+basename even if the run has since rotated out of History:
 
 ```sh
-bun run play:agent --strategy model --model PROVIDER/MODEL diamond_pickaxe --continue-from "$RUN_BASENAME"
+bun run play:agent diamond --continue-from "$RUN_BASENAME"
 ```
 
-Choose a goal the player hasn't already met. The new attempt starts from
-a copy, so you can reuse the same checkpoint for another task. You need
-the original Launcher profile and checkout. The recording stays with the
-original attempt. If checkpoint creation fails, keep that attempt intact.
+The checkpoint contains the vanilla save and private proof of closure,
+without the client, recording or model transcripts. Reuse it for other goals.
+To finish `nether_portal` after ignition, keep the original recorded run:
+the same goal uses that run, never the checkpoint.
+
+## Before recovering an autosave
+
+Both recovery flags require an interrupted **primary** run with its active
+`live.json` marker, no outcome or closing claim, evidence that the player
+joined and reported progress without winning, a recording and an intact
+vanilla autosave. Keep any parents. The [autosave checks](../../src/agent/crash-autosave.ts)
+reject a continuation that went backwards in goal order via a portal checkpoint.
+
+Use the same or a later goal. Neither recovery flag accepts `--parallel-world`.
+Only state Minecraft wrote to disk survives; the video may show later progress.
+The new attempt records `world.crashAutosave` and inherits no win or life
+receipts. After a clean close, continue from the **new** basename.
 
 ## Host-reboot autosave recovery
 
-If a host reboot prevented clean closure, recover on the next launch with:
+The interrupted run must be the latest across both ordinary slots, with no
+tie. Its files and active marker must predate this boot. For an unfinished
+`diamond` attempt:
 
 ```sh
 bun run play:agent diamond --recover-crash-autosave "$RUN_BASENAME"
 ```
 
-The runner copies the latest eligible vanilla autosave into a new attempt while
-leaving the interrupted directory untouched. Only what Minecraft actually saved
-to disk survives; video may show later progress that never flushed. Prior goal
-claims and lifecycle receipts do not transfer. Once the recovered attempt
-closes cleanly, switch back to `--continue-from`.
-
 ## Same-boot orphan recovery
 
-When a primary runner process dies without a host reboot, its incomplete run
-cannot use `--continue-from`. Same-boot recovery requires the original run to
-have launched inside an isolated **systemd user scope** (including transient
-scopes):
+**Only for runs with a nonzero storage reservation.** The current runner
+requests zero bytes, so even a systemd scope can't satisfy the [reservation
+check](../../src/agent/storage.ts). Preserve the files. Eligibility after a
+reboot is separate and not guaranteed.
+
+For an older eligible run, use the latest primary and its exact original
+systemd user `.scope` unit. [Source checks](../../src/agent/orphan-source.ts)
+require journal evidence of startup within 120 seconds of scope creation
+and of exit, an empty scope, no old display, server listener or source
+writer, and an exclusive vanilla world lock. A missing process name or a
+new scope with the same name proves nothing. A separate parallel run can
+remain active only if its ownership and reservation agree.
+
+Use a private Xvfb display **above the old display number**. Automatic
+selection in `play:agent` can reuse the old number and block recovery.
+For example, if the old number was below 120:
 
 ```sh
-export SURVIVAL_AGENT_ORPHAN_SCOPE='replace-with-the-original-user-scope.scope'
-bun run play:agent diamond --recover-orphan-autosave "$RUN_BASENAME"
+SOURCE_SCOPE='replace-with-the-original-user-scope.scope'
+SURVIVAL_AGENT_ORPHAN_SCOPE="$SOURCE_SCOPE" \
+  xvfb-run -a -n 120 -s '-screen 0 1280x720x24 -nolisten tcp' \
+  bun src/agent/run.ts diamond --recover-orphan-autosave "$RUN_BASENAME"
 ```
-
-Launch on a separate private display (handled automatically by `play:agent`,
-including nested `TMPDIR` Xauthority files). Before copying,
-[`src/agent/orphan-source.ts`](../../src/agent/orphan-source.ts) proves that
-the exact original scope has stopped, checks read-only client asset links and
-indices, and acquires the vanilla world lock. Merely checking that a process
-name is absent is insufficient. Scope attribution allows up to 120 seconds of
-pre-flight startup warmup; it still requires proof of the original scope's
-startup and exit. An unrelated `--parallel-world` slot can keep running untouched.
-
-Lost unsaved progress stays lost; no in-memory state, pending plan, or prior
-claim carries over. Crash and orphan recovery cannot combine with
-`--parallel-world`.
 
 ## Release a stranded reservation
 
-If an interrupted run is **not** going to be recovered, release its lingering
-storage reservation explicitly rather than editing SQLite by hand. Choose the
-proof that matches the interruption.
+Use [release-orphan](../../src/agent/release-orphan.ts) only to abandon
+recovery of an attributed **nonzero** primary reservation. Current runs
+have no charge to clear. Release changes accounting only: it doesn't delete
+files, recover progress, verify a goal or enable `--continue-from`.
 
-For a **same-boot orphan**, supply the original stopped user scope:
+On the same boot, the full [orphan and autosave checks](#same-boot-orphan-recovery)
+still apply. Supply the original stopped scope:
 
 ```sh
-bun run release-orphan "$RUN_BASENAME" --scope "$SURVIVAL_AGENT_ORPHAN_SCOPE"
+bun run release-orphan "$RUN_BASENAME" --scope "$SOURCE_SCOPE"
 ```
 
-[`src/agent/release-orphan.ts`](../../src/agent/release-orphan.ts) verifies the
-stopped scope through the same ownership proof as orphan recovery, then calls
-`releaseOrphanReservation` in [`src/agent/storage.ts`](../../src/agent/storage.ts)
-to clear the attributed reservation.
-
-For a **previous-boot crash**, omit the scope and unset any inherited scope
-setting:
+After a reboot, omit the scope and unset any inherited scope setting:
 
 ```sh
 env -u SURVIVAL_AGENT_ORPHAN_SCOPE bun run release-orphan "$RUN_BASENAME"
 ```
 
-This route requires the unique latest ordinary run, its private active marker
-and declaration unchanged since before this kernel boot, no completed outcome,
-and an unchanged storage ledger attributable to that reservation. An active
-Survival owner, a diagnostic reservation, or newer ledger activity blocks
-release.
-
-Previous-boot release does not require playable region files: it can clear
-accounting even when the autosave cannot be recovered. Neither release route
-recovers progress, verifies a goal, deletes the retained run, or makes an
-incomplete save eligible for `--continue-from`.
+This route does not need playable region files. It still requires the
+unique latest ordinary run, its unchanged pre-boot active marker and
+declaration, no outcome and a matching ledger charge. An active primary
+owner, a second-slot reservation or newer ledger activity blocks release.
 
 ## Incident replay (diagnostic)
 
-To reproduce a bug from a closed ordinary save without touching campaign
-accounting:
+Incident replay starts the current player on a copy, without fixture edits.
+It doesn't play video or reproduce the original inputs. The `--continue-from`
+source and goal checks apply. For an unfinished `nether_portal` run:
 
 ```sh
 bun run play:agent nether_portal --replay-incident "$RUN_BASENAME"
-bun run watch:agent --diagnostic
 ```
 
-Incident replay runs on the diagnostic lane (`http://127.0.0.1:4382/`) with no
-fixture edits and records `world.type: "vanilla-incident-replay"` and
-`world.fresh: false`. It cannot combine with model strategy flags, and its save
-cannot become a continuation parent. See [`src/agent/run.ts`](../../src/agent/run.ts)
-and [`src/agent/crash-autosave.ts`](../../src/agent/crash-autosave.ts) for
-exact admission checks.
+The copy records `world.type: "vanilla-incident-replay"` and
+`world.fresh: false`. Use the [diagnostic viewer](diagnostics.md#single-lane-diagnostics).
+Omit model flags and `--parallel-world`.

@@ -22,6 +22,7 @@ import org.lwjgl.glfw.GLFW;
 public final class CoPilotClient implements ClientModInitializer {
     private static CoPilotClient instance;
     private KeyBinding toggle;
+    private boolean toggleHeld;
     private ClientWorld world;
     private ClientPlayerEntity captain;
     private CoPilotPartner partner;
@@ -52,6 +53,15 @@ public final class CoPilotClient implements ClientModInitializer {
             && client.interactionManager != null && client.interactionManager.getCurrentGameMode() == GameMode.SURVIVAL;
     }
 
+    boolean togglePressed(KeyBinding binding) {
+        // Vanilla counts OS autorepeats as presses. Drain them even on release or in a menu.
+        boolean pressed = false;
+        while (binding.wasPressed()) pressed = true;
+        boolean firstPress = pressed && !toggleHeld;
+        toggleHeld = binding.isPressed();
+        return firstPress;
+    }
+
     private void onTick(MinecraftClient client) {
         if (world != client.world || captain != client.player) {
             leaveWorld();
@@ -59,7 +69,7 @@ public final class CoPilotClient implements ClientModInitializer {
             captain = client.player;
         }
         if (partner != null && !playable(client)) disable(client);
-        if (toggle.wasPressed() && client.currentScreen == null && client.isWindowFocused()) {
+        if (togglePressed(toggle) && client.currentScreen == null && client.isWindowFocused()) {
             if (partner != null) {
                 disable(client);
             } else if (playable(client)) {
@@ -67,6 +77,8 @@ public final class CoPilotClient implements ClientModInitializer {
                     // Motor installs one block-break listener for the lifetime of this client.
                     perception = new Perception(client, false);
                     motor = new Motor(client, perception);
+                    // This mode uses only visible blocks. Do not retain an audio listener when idle.
+                    perception.close();
                 }
                 motor.resetForLife();
                 perception.resetForLife();
@@ -88,6 +100,7 @@ public final class CoPilotClient implements ClientModInitializer {
         }
         motor.beginTick(tick);
         partner.tick(tick);
+        if (partner.finished()) partner = null;
     }
 
     private void disable(MinecraftClient client) {

@@ -29,7 +29,7 @@ final class CoPilotPartner {
     private String previousHint = "";
     private int repeatHintAt;
     private int nextHintAt;
-    private boolean done;
+    private boolean finished;
 
     CoPilotPartner(MinecraftClient client, Motor motor, Perception perception) {
         this.client = client;
@@ -44,6 +44,8 @@ final class CoPilotPartner {
         motor.clearAim();
         crafting.interrupt();
     }
+
+    boolean finished() { return finished; }
 
     void renderFrame() {
         if (client.currentScreen == null) motor.steerFrame();
@@ -66,13 +68,11 @@ final class CoPilotPartner {
             return;
         }
         crafting.screenClosed();
-        if (done) return;
-
         var player = client.player;
         if (GuiHands.countItem(player, Items.WOODEN_PICKAXE) > 0) {
             motor.clearAim();
             log = null;
-            done = true;
+            finished = true;
             say(client, "Деревянная кирка готова! Дальше мышь твоя.");
             return;
         }

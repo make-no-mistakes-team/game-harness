@@ -30,3 +30,15 @@ sourceSets.client.java {
 }
 java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 tasks.withType(JavaCompile).configureEach { options.release = 21 }
+
+dependencies {
+    testImplementation sourceSets.client.output
+    testImplementation 'net.fabricmc:fabric-loader-junit:0.16.10'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+tasks.named('test') {
+    useJUnitPlatform()
+    classpath += sourceSets.client.runtimeClasspath
+    workingDir layout.buildDirectory.dir('test-game').get().asFile
+    doFirst { workingDir.mkdirs() }
+}

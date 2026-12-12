@@ -30,8 +30,8 @@ delayed, absent, or exhausted.
   seal an emergency shelter without waiting on a model reply.
 - Food seeking, cooking, eating, and healing before resuming deep mining at low
   health.
-- Useful local work while advice is pending or furnaces smelt. Legitimate waits
-  need no fake fidgeting.
+- Useful nearby work or a quiet wait while a furnace burns. A glance, a
+  crouch or a change of view during a safe wait never counts as progress.
 
 Judge full recordings at **1× speed** alongside movement, contact, look, pause,
 and provider receipts.
@@ -54,10 +54,10 @@ They step down onto safe one- or two-block dry drops instead of bridging,
 penalize deep unsupported bridges, and reject bridges over observed open lava.
 Bridge and lava-ledge approaches suppress sprinting and use sneak protection.
 
-Surface exploration favors unvisited dry ground and downhill exits from high
-peaks. Pit and riverbank escape routes survive task handoffs, then allow time
-to walk inland before another climb. Route, target, and descent watchdogs bound
-stalled retries; repeated invalidations give way to a different approach.
+Surface travel weighs a short visible jump, a step, a cut through an
+obstacle and a detour. A water exit stays active through landing and the
+first steps inland. Retargeting a ledge does not erase a blocked approach.
+The player can use a boat to cross open water and recover it on shore.
 `Motor` keeps bounded camera acceleration, gimbal-safe vertical aiming,
 humanized discrete flick-and-hold entity aiming, and calm directional shield
 gaze rather than tick-by-tick entity or arrow lock.
@@ -79,22 +79,29 @@ levels, and auto-crafting torches when lighting dark tunnels. Ordinary observed
 ore pursuit is limited to 64 blocks. Immediate ore mining skips submerged or
 known flood-exposing cuts and retires stalled targets.
 
-`TaskRunner`, `VanillaRecipeCatalog`, `GuiHands`, and `AgentGuiPointer` run
-timber harvesting, stone and ore mining, dynamic vanilla 1.21.4 crafting and
-smelting, and container interactions with organic cursor pacing. Harvesting
-follows confirmed cuts across task changes. The player finishes reachable
-connected ore and groups adjacent stone cuts before chasing drops. `dig_down`
-carves a direct staircase. Craft admission accounts for stick batches and a missing
-table; failed local crafts receive a cooldown. Multi-execution crafts clamp
-batches to one matching ingredient stack. Broken picks can trigger a
-replacement stone pick in model-free play and resume when materials permit.
+The player crafts through the vanilla inventory and crafting table.
+A right drag distributes ingredients
+through connected crafting cells. A backpack exchange can leave the remainder
+in the next ingredient’s slot. The player checks the grid before taking the
+result. Mining follows confirmed cuts across task changes and favors adjacent
+blocks. A coordinate names a witnessed deposit, not permission to mine an
+unrelated shaft. The player needs dry, supported footing to mine obsidian.
+`dig_down` carves a direct staircase. The player can craft missing sticks,
+a table or a replacement pick and resume work. A failed local craft has a
+cooldown. Each cell in a batch receives compatible items from one stack.
 Surface-seeking chores allow bounded extra climb time while making upward
 progress.
 
-Without coal or charcoal, smelting converts logs to fuel planks as needed.
-Longer smelts overlap nearby chores while tying paid batches to their walked
-route and actual pickup. Temporary workstation recovery also pursues the
-dropped table or furnace; stray workstation screens close outside GUI work.
+When a recipe needs a furnace, the player can gather missing stone and craft
+one. The wait starts after the furnace shows input, burning fuel and cooking
+progress. The player reopens it to check the batch and collects the output
+before packing up. An interrupted batch keeps its location, not its timer.
+
+The strategist can suggest a `waitStyle` for the next safe furnace wait:
+`auto`, `still`, `inspect`, `admire` or `playful`. The player can stay still
+regardless of the suggestion. A sidestep requires a clear, level area and
+full hunger. Gestures never jump, sprint or use items. Danger and collection
+take priority; first-person view resumes before other actions.
 
 `InventoryTriage` preserves gear and supplies. The player equips better armor
 when safe. The strategist sees worn pieces and an iron budget for upgrades.
@@ -114,14 +121,15 @@ before dismantling them and removes the bed last. Camp memory lasts for the run.
 
 ### Combat, shelter, and food
 
-`CombatPlanner` and `SurvivalReflexes` preempt ordinary tasks on hostile
-sighting, actual damage, creeper fuse, lava/fire exposure, suffocation, or
-embedded feet. Responses include backpack auto-equipping for shield and melee
-weapons, shielding, active crowd kiting, creeper kiting or emergency block
-placement, mid-combat eating (`RETREAT_EAT`), dry retreat, and fast burrow,
-opposite-side exit, or `TUNNEL_ESCAPE` emergency shelters when cornered.
-`handleLavaEscape` aims at an adjacent solid rim and immediately reclaims
-poured water once safe. Shelters require a present threat or a chance to heal;
+`CombatPlanner` and `SurvivalReflexes` distinguish an attack from a fall,
+contact damage or a burn. The player tries to extinguish lingering fire
+after leaving lava. Only a plausible attack prompts a look behind.
+Against a lone skeleton, a healthy player can rush over clear ground.
+An archer above melee reach calls for a step up, a flank, cover or retreat.
+Shield impacts alone do not count as closing the distance.
+
+The player aims emergency water at solid ground and reclaims it when safe.
+Shelters require a present threat or a chance to heal;
 exits favor soft walls away from threats. Visible intruders interrupt shelter
 building, and trapped players fight reachable non-swelling hostiles when
 fleeing or sheltering is blocked. Unreachable melee targets are temporarily
@@ -144,30 +152,34 @@ pending. Plans from another life or dimension are rejected. Optional
 [Jev hints](../reference/providers.md#optional-system-1-tactical-layer)
 neither schedule plans nor override local actions.
 
-`ProgressMonitor` emits `stallAlert` and multi-minute `macroLoopAlert`
-diagnostics with trajectory, and `DeathMemory` preserves high-value
-unrecovered death records across empty corpse-run deaths. A replacement plan
-whose first task matches the active kind, target, and position keeps that task
-without also queuing a duplicate. GUI work, loaded smelts, active descent, and
-portal casting protect their current execution. Each failed receipt supplies
-urgency only once; sustained combat advice is rate-limited separately from a
-new threat onset.
+`ProgressMonitor` reports stalled routes and repeated failures. Changing a
+waypoint does not reset physical progress. `DeathMemory` preserves valuable
+unrecovered drops across empty corpse runs. Repeated survey requests share a
+course. GUI gestures, paid smelts, active descents and committed construction
+finish before unrelated work. A new plan can interrupt a site survey.
 
-### Shore-cast Nether portal
+### Portal construction
 
-`PortalCaster` builds and lights a ten-obsidian Nether portal directly beside a
-surface or deep (`y = -54`) cave lava pool with water and nonflammable
-supports, including curved pools and low ceilings. It keeps the compact
-`<= 10`-support path for `diagnose:pool`. The lava survey aims for 350 blocks
-of net overland progress before falling back to caves. Circling doesn't count.
+The strategist chooses the route. `cast_portal:shore` can prepare a bank
+at a witnessed pool or carry lava from separate sources to a dry mold.
+The compact shore method forms two cells passively and pours eight. The
+dry mold requires ten pours. A site must have safe footing, enough support
+material and reachable sources. A failed approach can rule out a site.
+
+`cast_portal:frame` uses ten carried obsidian blocks and flint and steel.
+It needs a suitable building site but no lava pool. Both routes require
+ignition and entry. The surface search aims for 350 net overland blocks
+before a cave fallback. Loops and swimming do not add to that distance.
 The player can investigate an observed pool sooner or switch after repeated
 blocked bearings at a physical barrier.
 
 ## Evidence boundary
 
-The player relies on optical sight, [combat-flow geometry](perception.md#combat-flow-geometry),
-and local hypotheses; world seeds and server cheats are excluded. Goal
-verification reads saved vanilla statistics after clean server closure:
+The player relies on optical sight and local terrain hypotheses.
+After a clean save, `resourcePickups` compares blocks mined with items
+picked up during the attempt. These counts cannot identify individual
+drops: other loot, enchantments and repeat pickups can change the totals.
+Goal verification uses saved vanilla statistics:
 
 - `diamond`: live inventory plus newly mined diamond ore and diamond pickup.
 - `diamond_pickaxe`: crafted and carried pickaxe backed by diamond provenance

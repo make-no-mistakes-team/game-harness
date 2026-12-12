@@ -92,6 +92,11 @@ not which prompts contained advice or what would have happened without it.
 Measuring benefit requires comparable runs with and without advice under the
 same budgets, build and macro model, including failures and interruptions.
 
+On 11 December a fresh, uncapped Normal attempt stopped at the second death
+(7,913.784 s, 174 requests). Life 2 crafted a diamond pickaxe and collected
+three obsidian but died in lava before building a portal. Two of 162 applied
+plans had a Jev hint in the prompt. This confirms exposure, not benefit.
+
 ## Recovery checkpoint, 24 November 2026
 
 The initial recovery attempt stopped after **217.180 seconds** with full

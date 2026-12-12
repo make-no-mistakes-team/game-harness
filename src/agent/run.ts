@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants, lstatSync, readFileSync } from "node:fs";
-import { access, appendFile, chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { access, appendFile, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -102,7 +102,7 @@ Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strat
        bun run diagnose:pool
 
 GOAL: ${GOALS.join(" | ")}
---continue-from copies an eligible closed, recorded Survival world.
+--continue-from copies an eligible closed Survival world or saved portal checkpoint.
 --recover-crash-autosave explicitly copies an ordinary autosave after a host reboot.
 --recover-orphan-autosave requires SURVIVAL_AGENT_ORPHAN_SCOPE and confirmed source closure.
 --replay-incident uses the diagnostic lane; it is not fresh gameplay.
@@ -360,6 +360,27 @@ async function drainVanillaServer(owned: Owned | undefined) {
 
 export async function savedWorld(parentRun: string, goal: Goal, signal: AbortSignal,
     roots: readonly string[] = [RUNS, HISTORIC_RUNS]) {
+  if (!RUN_BASENAME.test(parentRun)) throw new Error("Invalid Survival run identifier.");
+  if (goal !== "nether_portal" && parentRun.includes("-nether_portal-") && roots[0]) {
+    const checkpoints = path.join(path.dirname(roots[0]), "checkpoints");
+    if (await existsDirectoryEntry(path.join(checkpoints, parentRun))) {
+      return closedWorld(parentRun, signal, [checkpoints], "checkpoint");
+    }
+  }
+  return closedWorld(parentRun, signal, roots, goal);
+}
+
+async function existsDirectoryEntry(file: string) {
+  try { await lstat(file); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function closedWorld(parentRun: string, signal: AbortSignal, roots: readonly string[],
+    goal: Goal | "checkpoint" | "archive") {
+  const portalSave = goal === "archive" || goal === "checkpoint";
   const invalid = () => new Error(`Cannot continue from ${parentRun}: expected a unique closed, recorded Survival attempt with a clean save and an eligible goal.`);
   try {
     let runsRoot: string | undefined;
@@ -372,7 +393,7 @@ export async function savedWorld(parentRun: string, goal: Goal, signal: AbortSig
       if (runsRoot) throw invalid();
       runsRoot = candidate;
     }
-    if (!runsRoot) throw invalid();
+    if (!runsRoot || await realpath(runsRoot) !== path.resolve(runsRoot)) throw invalid();
     const historic = runsRoot === HISTORIC_RUNS;
     const root = path.join(runsRoot, parentRun);
     const server = path.join(root, "server");
@@ -399,12 +420,14 @@ export async function savedWorld(parentRun: string, goal: Goal, signal: AbortSig
     const readRecord = async (name: string) => {
       const file = path.join(root, name);
       const entry = await regular(file);
-      if (entry.size > 64_000) throw invalid();
+      // Long runs include pause evidence in the final outcome.
+      if (entry.size > (name === "outcome.json" ? 16 * 1024 * 1024 : 64_000)) throw invalid();
       return JSON.parse(await readFile(file, { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW, signal }));
     };
     const declaration = await readRecord("declaration.json");
     const outcome = await readRecord("outcome.json");
-    if (declaration.claimScope === "ore-assisted-diagnostic" || declaration.campaignProof === false)
+    if (declaration.claimScope === "ore-assisted-diagnostic" || declaration.campaignProof === false ||
+        declaration.assistance || outcome.assistance || outcome.campaignProof === false)
       throw invalid();
     // Historical declarations keep their original field name; new runs never write it.
     const jarSha256 = historic ? declaration?.pilotJarSha256 : declaration?.agentJarSha256;
@@ -429,7 +452,8 @@ export async function savedWorld(parentRun: string, goal: Goal, signal: AbortSig
           JSON.stringify(orphanAutosaveProvenance.parse(recordedRecovery)) !== orphanProof) throw invalid();
     }
     const parentTier = GOALS.indexOf(declaration?.goal);
-    if (declaration?.schemaVersion !== 1 || parentTier < 0 || parentTier > GOALS.indexOf(goal) ||
+    if (declaration?.schemaVersion !== 1 || parentTier < 0 ||
+        (portalSave ? declaration.goal !== "nether_portal" : parentTier > GOALS.indexOf(goal)) ||
         declaration.minecraftVersion !== "1.21.4" ||
         typeof jarSha256 !== "string" || !/^[a-f0-9]{64}$/.test(jarSha256) ||
         declaration.connection?.host !== "127.0.0.1" ||
@@ -442,6 +466,16 @@ export async function savedWorld(parentRun: string, goal: Goal, signal: AbortSig
           (goal === declaration.goal || outcome.verification?.verified !== true)) ||
         (outcome.operatorStop !== undefined && outcome.operatorStop?.serverSaved !== true) ||
         outcome.exits?.server?.code !== 0 || outcome.exits.server.signal !== null) throw invalid();
+    if (portalSave) {
+      const progress = outcome.progress;
+      const entered = outcome.status === "won" && progress?.won === true &&
+        progress.dimension === "minecraft:the_nether";
+      const lit = outcome.status === "interrupted" && outcome.operatorStop?.serverSaved === true;
+      if ((!entered && !lit) || progress?.alive !== true || progress.goal !== "nether_portal" ||
+          progress.frame_blocks !== 10 || progress.ignited !== true ||
+          !["fresh-attempt", "continuation-chain"].includes(declaration.claimScope) ||
+          outcome.claimScope !== declaration.claimScope) throw invalid();
+    }
     // An attempt that joined must have the vanilla player save directories.
     if (outcome.progress !== null) {
       for (const child of ["playerdata", "stats"]) {
@@ -471,12 +505,42 @@ export async function savedWorld(parentRun: string, goal: Goal, signal: AbortSig
       if (bytesRead !== tail.length || !text.endsWith("\n")) throw invalid();
       const closed = JSON.parse(text.slice(text.lastIndexOf("\n", text.length - 2) + 1, -1));
       if (closed?.event !== "closed" || closed.status !== outcome.status || !time(closed.at)) throw invalid();
+      if (portalSave) {
+        const lines = text.trimEnd().split("\n");
+        const drain = JSON.parse(lines[lines.length - 2] ?? "null");
+        if (drain?.event !== "server_drained" || drain.dimensionsSaved !== true || drain.escalation !== null)
+          throw invalid();
+      }
     } finally { await file.close(); }
-    await regular(path.join(root, "screen.mp4"));
+    if (goal !== "checkpoint") await regular(path.join(root, "screen.mp4"));
     await regular(path.join(world, "level.dat"));
     await regular(path.join(world, "session.lock"));
+    if (portalSave) {
+      const advancements = await lstat(path.join(world, "advancements"));
+      if (!advancements.isDirectory() || advancements.dev !== device || advancements.uid !== uid) throw invalid();
+      const stats = await readSavedPlayerStats(path.join(world, "stats"));
+      if (!stats || (outcome.status === "won" && !stats.netherCriterion)) throw invalid();
+      await regular(path.join(world, "playerdata", stats.file.replace(/\.json$/, ".dat")));
+      if (outcome.status === "won") {
+        for (const name of ["DIM-1", "DIM-1/region"]) {
+          const entry = await lstat(path.join(world, name));
+          if (!entry.isDirectory() || entry.dev !== device || entry.uid !== uid) throw invalid();
+        }
+        const regions = path.join(world, "DIM-1/region");
+        const chunk = (await readdir(regions)).find(name => /^r\.-?\d+\.-?\d+\.mca$/.test(name));
+        if (!chunk) throw invalid();
+        await regular(path.join(regions, chunk));
+      }
+      if (goal === "checkpoint") {
+        const receipt = await readRecord("checkpoint.json");
+        if (receipt.version !== 1 || receipt.run !== parentRun || receipt.startedAt !== declaration.startedAt ||
+            receipt.finishedAt !== outcome.finishedAt || receipt.player !== stats.file ||
+            receipt.entered !== (outcome.status === "won")) throw invalid();
+      }
+    }
     const hadDeath = outcome.status === "died" || (outcome.lifecycle?.deaths ?? 0) > 0;
-    return { root, rootInode, device, world, historic, progress: hadDeath ? null : outcome.progress as Progress | null,
+    return { root, rootInode, device, world, historic, checkpoint: goal === "checkpoint",
+      progress: hadDeath ? null : outcome.progress as Progress | null,
       parentDeath: closedParentDeath(parentRun, outcome) };
   } catch {
     signal.throwIfAborted();
@@ -561,6 +625,57 @@ async function copyWorldTree(source: string, destination: string, signal: AbortS
   const exit = await copier.closed;
   signal.throwIfAborted();
   if (exit.code !== 0) throw new Stop("failed", "Could not copy the saved Survival world.");
+}
+
+/** Publish only after the vanilla save and the final close receipt. Unlike a run,
+ * the checkpoint contains no client, recording, credentials or model transcripts. */
+export async function preservePortalWorld(run: string, runs = RUNS): Promise<string> {
+  if (!RUN_BASENAME.test(run) || !run.includes("-nether_portal-")) throw new Error("Invalid portal run identifier.");
+  const signal = AbortSignal.timeout(STARTUP_MS);
+  const checkpoints = path.join(path.dirname(runs), "checkpoints");
+  const destination = path.join(checkpoints, run);
+  if (await existsDirectoryEntry(destination)) {
+    await closedWorld(run, signal, [checkpoints], "checkpoint");
+    return destination;
+  }
+  const source = await closedWorld(run, signal, [runs], "archive");
+  await mkdir(checkpoints, { recursive: true, mode: 0o700 });
+  const root = await lstat(checkpoints);
+  if (!root.isDirectory() || root.uid !== process.getuid?.() || (root.mode & 0o077) ||
+      await realpath(checkpoints) !== path.resolve(checkpoints)) throw new Error("Expected private checkpoint storage.");
+  await checkWorldTree(source.world, source.device, signal);
+  const bytes = await diskBytes(source.world, signal);
+  const space = await statfs(checkpoints, { bigint: true });
+  if (space.bavail * space.bsize < BigInt(bytes) + 1024n ** 3n) throw new Error("Insufficient checkpoint space.");
+  const pinned = await pinSavedRun(source, signal);
+  if (!pinned) throw new Error("Portal save changed before checkpointing.");
+  let staging: string | undefined;
+  try {
+    staging = await mkdtemp(path.join(checkpoints, ".saving-"));
+    await mkdir(path.join(staging, "server"), { mode: 0o700 });
+    const copy = path.join(staging, "server/world");
+    await copyWorldTree("/proc/self/fd/3/server/world", copy, signal, { PATH: "/usr/bin:/bin" }, pinned.fd);
+    await checkWorldTree(copy, root.dev, signal);
+    const stats = await readSavedPlayerStats(path.join(copy, "stats"));
+    if (!stats) throw new Error("Missing checkpoint player.");
+    for (const name of ["declaration.json", "history.jsonl", "outcome.json"]) {
+      const data = await pinned.read(name, 16 * 1024 * 1024);
+      if (!data) throw new Error(`Missing checkpoint evidence: ${name}`);
+      await writeFile(path.join(staging, name), data, { mode: 0o600, flag: "wx" });
+      if (name === "outcome.json") {
+        const { startedAt, finishedAt, status } = JSON.parse(data);
+        await privateJson(path.join(staging, "checkpoint.json"), {
+          version: 1, run, startedAt, finishedAt, player: stats.file, entered: status === "won",
+        });
+      }
+    }
+    await rename(staging, destination);
+    staging = undefined;
+    return destination;
+  } finally {
+    await pinned.close();
+    if (staging) await rm(staging, { recursive: true, force: true });
+  }
 }
 
 async function readProgress(file: string): Promise<Progress | null> {
@@ -735,7 +850,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       throw new Error("Crash autosave source changed during exclusive admission.");
     const recovery = orphan ?? crash;
     const source = recovery ? {
-      ...recovery, historic: false, progress: null, parentDeath: null,
+      ...recovery, historic: false, checkpoint: false, progress: null, parentDeath: null,
     } : parentRun ? await savedWorld(parentRun, goal, signal) : null;
     const dir = await mkdtemp(path.join(runs, `${new Date().toISOString().replaceAll(":", "-")}-${goal}-`));
     const runDevice = (await lstat(dir)).dev;
@@ -911,7 +1026,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         const pinned = await pinSavedRun(source, startup);
         try {
           const copyFd = pinned?.fd;
-          if (recovery && copyFd === undefined) throw new Stop("failed", "Could not pin the original crash autosave run.");
+          if ((recovery || source.checkpoint) && copyFd === undefined)
+            throw new Stop("failed", "Could not pin the original saved world.");
           startup.throwIfAborted();
           await copyWorldTree(copyFd === undefined ? source.world : "/proc/self/fd/3/server/world",
             destination, startup, env, copyFd);
@@ -998,6 +1114,9 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         } : recovery ? async (profileName) => {
           if (profileName !== recovery.profileName || beforeStats?.file !== `${offlineUuid(profileName)}.json`)
             throw new Stop("failed", "The verified official profile does not own the copied autosave player.");
+        } : source?.checkpoint ? async (profileName) => {
+          if (beforeStats?.file !== `${offlineUuid(profileName)}.json`)
+            throw new Stop("failed", "Use the official Launcher profile that owns the portal checkpoint.");
         } : parentDeath ? async (profileName) => {
           const baseline = savedDeathDelta(null, beforeStats);
           if (baseline && /^[A-Za-z0-9_]{1,16}$/.test(profileName)) {
@@ -1243,6 +1362,17 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       await privateJson(path.join(dir, "outcome.json"), outcome);
       await record("closed", { status: outcome.status });
       canRelease = drained && liveClosed;
+      if (canRelease && serverSaved && goal === "nether_portal" && !diagnostic && !revealOres &&
+          (benchmarkConfirmed || (result === operatorStop && lastProgress?.alive &&
+            lastProgress.ignited && lastProgress.frame_blocks === 10))) {
+        try {
+          await preservePortalWorld(live.run);
+          console.log(`Portal checkpoint saved. Continue with a different goal using --continue-from ${live.run}`);
+        } catch (error) {
+          console.error(`Portal checkpoint failed; keep original run ${live.run}:`,
+            error instanceof Error ? error.message : "unknown error");
+        }
+      }
       console.log(JSON.stringify(outcome));
     }
     return receivedSignal === "SIGINT" ? 130 : receivedSignal === "SIGTERM" ? 143 :

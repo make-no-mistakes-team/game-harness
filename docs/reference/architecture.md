@@ -1,66 +1,111 @@
 # Architecture and ownership
 
-GameHarness pairs a local Java 21 Fabric 1.21.4 Survival player with an
-asynchronous TypeScript strategist and host runner. Model selection is
-provider-agnostic; local gameplay continues without waiting for model replies.
-See [playing Survival](../survival/play.md) and
-[behavior](../survival/behavior.md).
+A model might ask the player to fill a bucket at a remembered spring. The
+Java client can find the bank unsafe, try another angle, or report that the
+source is no longer reachable. The host can record that the plan arrived
+without claiming the bucket filled. Those are three distinct decisions.
 
-## Repository layout
+Read [the behavior contract](../survival/behavior.md) for what good play
+looks like. Use [the contributor workflow](../development/workflow.md)
+to trace an actual attempt.
 
-| Path | Ownership |
+## One attempt, several clocks
+
+[The CLI runner](../../src/agent/run.ts) owns the attempt. The desktop starts
+the same runner through [its manager](../../src/server/survival-agent.ts).
+Each launch uses a private Xvfb display, a managed vanilla 1.21.4 server,
+a Fabric client and an FFmpeg recorder. The server owns the world. The
+player lives in the client. The recorder captures the private display.
+
+- **World:** a fresh save or a copy of an [eligible parent](../survival/recovery.md).
+  A checkpoint can outlive the recording it came from.
+- **Attempt:** one launch, one goal, one recording and one final outcome.
+  Storage admission and run ownership are separate from provider sessions.
+- **Life:** ordinary Survival can respawn within the attempt. The [life ledger](../../src/agent/lives.ts)
+  reconciles client receipts with saved death counts. A plan for a previous
+  life or dimension is stale.
+
+The host uses wall time for supervision. The player acts on game ticks.
+Recording starts before `agent_ready`; video timestamps, plan latency and
+simulation ticks need alignment before comparing events.
+
+## Decision loop
+
+```mermaid
+flowchart LR
+  World[Vanilla world] -->|Client state| Player[Fabric player]
+  Player -->|Game inputs| World
+  Player -->|Observed state and receipts| Strategy[Optional strategist]
+  Strategy -->|Task queue and preferences| Player
+  Player -->|Progress and life events| Host[Runner]
+  World -->|Saved statistics after shutdown| Host
+  Host -->|Outcome| History[History and replay]
+```
+
+The two modes share the same local skills. In **Player only**, `TaskRunner`
+chooses work with its own progression rules. In **With model**, the
+[TypeScript strategist](../../src/strategist/strategist.ts) asks the selected
+model for structured tasks. It can request a target, a quantity, an observed
+coordinate, or a movement or combat preference. It cannot issue raw input.
+The [provider reference](providers.md) covers supported accounts, optional
+Jev hints, failures and call accounting.
+
+[StrategistBridge](../../mod/src/client/java/io/gameharness/survival/StrategistBridge.java)
+exchanges snapshots and plans through the attempt's private `strategist/`
+directory. `state.json` is the latest state, not a stream of every tick.
+The host writes `plan.json` after validating the reply and checking context.
+Java checks the run, life and dimension. `plan_applied` acknowledges receipt;
+the player may skip completed work, defer a switch or reject an unsafe action.
+
+A replacement can supersede an obsolete journey once a committed interaction
+or crossing finishes. Appending work does not interrupt an active model task.
+If the queue empties underground, the local player can inspect nearby leads
+without automatically climbing to the surface. Model unavailability does not
+activate the separate Player only progression planner.
+
+## Client ownership
+
+[AgentClient](../../mod/src/client/java/io/gameharness/survival/AgentClient.java)
+updates perception and progress, polls for advice, and gives immediate safety
+reflexes priority over foreground work. It applies the resulting input and
+publishes telemetry. Frame callbacks steer camera and cursor motion between
+ticks. The [client package](../../mod/src/client/java/io/gameharness/survival/)
+contains the following starting points:
+
+| Question | Start here |
 | --- | --- |
-| `mod/` | Fabric 1.21.4 client mod (`mod/gradlew`, `mod/build.gradle`, `mod/settings.gradle`), JUnit 5 suites under `mod/src/test/java/io/gameharness/survival/`, and launcher helpers in `mod/bootstrap/` (`Bootstrap.java`, `launcher-auth.py`). |
-| `src/agent/` | CLI runner (`run.ts`), option parsing (`strategy-options.ts`), SQLite admission/storage (`storage.ts`, `storage-campaign.ts`, `paths.ts`), continuation and recovery (`crash-autosave.ts`, `orphan-source.ts`, `release-orphan.ts`, `operator-stop.ts`), life/pause tracking (`lives.ts`, `pause-evidence.ts`), verification (`verify.ts`), and local stream/review servers (`watch.ts`, `reviews.ts`). |
-| `src/strategist/` | Goal-agnostic asynchronous macro strategist (`strategist.ts`) and optional System 1 tactical decider (`system-one.ts`) wired to `StrategistBridge`. |
-| `src/minecraft/` | Managed Fabric client/server launch and artifact handling (`client.ts`, `fabric-profile.ts`, `server-artifact.ts`, `mod-artifact.ts`, `java-network.ts`, `launch-fault.ts`). |
-| `src/auth/` | Provider authentication, credential store, session drain, and inference transport (`manager.ts`, `worker.ts`, `protocol.ts`, `network.ts`, `session.ts`, `inference.ts`). |
-| `src/diagnostics/` | Prepared single-mechanism and parallel test runners (`pool.ts`, `combat.ts`, `descent.ts`). |
-| `src/shared/` | Goal, auth, inventory, thoughts, and GUI history/readiness contracts. |
-| `src/server/`, `web/`, `desktop/` | Authenticated local HTTP/video server, operator and Presentation views, inventory, history/replay, and Electron process ownership. |
-| `scripts/`, `tests/` | Check and desktop launch scripts (`check.ts`, `dev.ts`, `start.ts`, `desktop.ts`) and Bun test suites. |
+| Why could it see or remember that? | `Perception`, `AgentOpticalSight`, [observation limits](../survival/perception.md) |
+| Why did it start, interrupt or repeat a task? | `TaskRunner`, `TaskPolicy`, `ProgressMonitor`, `BehaviorTracer` |
+| Why that path, landing or crossing? | `Pathfinder`, `RouteExecutor`, `TerrainPassage`, `SurfaceCourse`, `TravelProgress`, `BoatCrossing`, `ShoreExit` |
+| Why did the camera or movement change? | `Motor`, `FootingGuard`, `SafeDescent`, `SurvivalReflexes` |
+| What directed a search or a cut? | `SurfaceSurvey`, `CaveExplorer`, `LavaSearch`, `WaterSearch`, `MiningFace`, `OreRecovery` |
+| Why was an item used, kept or dropped? | `GuiHands`, `CraftCapacity`, `CraftGestures`, `InventoryTriage`, `FurnaceBatch`, `FurnacePastime` |
+| What happened during danger or recovery? | `CombatPlanner`, `CombatPursuit`, `RetreatCourse`, `FloodResponse`, `FoodRecovery`, `DeathMemory` |
+| How did it use a site? | `Camp`, `BedRest`, `PortalWorksite`, `PortalCaster` |
 
-Private runtime state, credentials, worlds, and recordings stay gitignored
-under `local/runtime/`, `local/survival-agent/`, and `local/survival-pilot/`.
+## What survives a transition
 
-## v2 Java Survival mod
+A replacement plan doesn't erase failed terrain approaches. Respawn resets
+local actions but can retain [observations and landmarks](../survival/perception.md#what-survives-respawn).
+A clean continuation copies the save, not the live controller, the model's
+notebook or the pending queue. [Expedition experience](../../src/strategist/experience.ts)
+can carry numerical costs between ordinary runs in the same lane. See
+[data boundaries](security.md#data-boundaries) before moving application data.
 
-All gameplay execution runs inside the Minecraft client under
-`mod/src/client/java/io/gameharness/survival/`:
+## Verification and viewing
 
-| Module | Responsibility |
-| --- | --- |
-| `AgentClient` | Client tick entry point, lifecycle hooks, telemetry snapshots, and bridge wiring. |
-| `TaskRunner` | Top-level Survival progression loop: wood, stone, ores, crafting, smelting, food, and goal transitions (goal-agnostic drop/explore continuity when `--strategy model` awaits advice). |
-| `VanillaRecipeCatalog` | Dynamic vanilla 1.21.4 crafting and smelting recipe resolution. |
-| `Motor` | Bounded variable-speed camera aiming, humanized discrete flick-and-hold entity aim, calm directional shield gaze, gimbal-safe pitch/yaw handling, and movement keys. |
-| `Perception`, `AgentOpticalSight` | Camera-projected block/entity observation, baked-model alpha ray checks, spatial summary, and local terrain memory. |
-| `Pathfinder`, `RouteExecutor` | 3D A* path planning, headroom/staircase checks, pillar execution, and unreachable target blacklisting. |
-| `GuiHands`, `AgentGuiPointer`, `AgentCraftClick`, `AgentFurnaceSync` | Organic cursor movement, inventory/crafting/furnace interactions, and mixed-stack batch clamping. |
-| `SurvivalReflexes`, `CombatPlanner` | Hostile threat scoring, combat-flow escape checks, backpack auto-equip, shielding, active crowd kiting, `RETREAT_EAT`, `TUNNEL_ESCAPE` / burrow shelters, lava/water discipline, and gravel suffocation recovery. |
-| `SafeDescent` | Multi-method high-drop and cliff descent (water clutch/pour with sole-bucket protection, boat drop, stairs, edge blocks) with lava/unseen-floor refusal and tall-aquifer breathing pockets. |
-| `CaveExplorer` | Perception-honest cave, ravine, and descending frontier tracking plus tunnel lighting. |
-| `PortalCaster` | Single-bucket shore-cast Nether portal builder for curved, deep-lava (`y = -54`), and low-ceiling natural shorelines plus compact `diagnose:pool` casting, ignition, and entry. |
-| `DeathMemory`, `ProgressMonitor` | Death-site tracking (preserving high-value unrecovered records across empty corpse-run deaths) plus `stallAlert` and multi-minute `macroLoopAlert` trajectory diagnostics. |
-| `InventoryTriage` | Automated clutter disposal while protecting tools, fuel, food, torches, buckets, and ore. |
-| `StrategistBridge`, `AgentPauseEpisodes` | Non-blocking `state.json` publishing (`environment`, `nearbyFluids`, `portal.lastScan`, `spatial`, `caves`, `lastDeath`, `stallAlert`, `macroLoopAlert`), advice intake, and pause-window telemetry. |
+A client goal claim begins shutdown. The runner checks that the claim
+survived on the current life, confirms the server save and calls the
+[verifier](../../src/agent/verify.ts). For continuations, the host takes a
+baseline before play. Saved statistics are evidence for the host, never input
+to the player. A completed recording is also required for a win. The runner
+then writes `outcome.json`, records `closed`, and can attempt a separate
+[portal checkpoint](../survival/recovery.md#reuse-a-portal-world).
 
-## Host and UI process boundaries
-
-`src/agent/run.ts` supervises one attempt at a time per lane: it validates
-admission and artifact budgets via `src/agent/storage.ts`, launches an isolated
-`Xvfb` display, managed 1.21.4 server, FFmpeg recorder, and Fabric client, and
-optionally runs `src/strategist/strategist.ts` alongside play. Clean shutdown
-drains the server and writes `outcome.json` before `src/agent/verify.ts` reads
-saved vanilla statistics.
-
-The desktop app (`desktop/` + `web/` + `src/server/`) starts one owned run and
-provides read-only live viewing, inventory slots, model summaries, replay, and
-clean continuation. It never injects raw gameplay input or hijacks a
-terminal-owned run. The server reads game artwork from the user's installed
-Minecraft jar; the application does not redistribute those textures.
-Provider summaries are captured separately from the player's activity and
-verified result. Replay exposes recorded operator data without expanding the
-model's observation rights.
-See [providers](providers.md) and [security](security.md) for auth and
-isolation boundaries.
+[Electron](../../desktop/main.cjs) owns the window and local backend.
+[The backend](../../src/server/index.ts) serves the operator workspace,
+[video](../../src/server/video.ts) and [history](../../src/server/history.ts).
+The [renderer](../../web/src/main.ts) doesn't control the player's keys or
+camera. [Milestone frames](../../web/src/milestones.ts) reflect observed items;
+they don't impose a crafting order. The last frame depends on verification.
+Provider summaries, observed actions and the final result can disagree.

@@ -1,87 +1,150 @@
 # Survival perception and terrain hypotheses
 
-The Survival player does not receive hidden chunk maps, buried ore positions,
-world seeds, or server-only state. It is also not framebuffer-only: the client
-combines baked-geometry optical sight, short-range combat flow geometry, and
-explicit local terrain hypotheses.
+In ordinary Survival, **observed** means the local Java player recorded a
+block or entity. It does not mean a human could see it on screen. The mod
+reads Minecraft client state directly, including cells outside the player's
+view. It neither relies on pixels alone nor reproduces human perception.
+
+Ordinary play must not use a world seed, server-only knowledge or a search
+of loaded chunks for hidden resources. Keep local checks tied to a gameplay
+decision. The [ore diagnostic](#diagnostic-exception) is an exception.
 
 ## What counts as observed
 
-Outside active combat flow, [`Perception`](../../mod/src/client/java/io/gameharness/survival/Perception.java)
-and [`AgentOpticalSight`](../../mod/src/client/java/io/gameharness/survival/AgentOpticalSight.java)
-admit blocks and entities through current camera projection, range, light, and
-ray visibility. A chunk loaded by Minecraft is not observed until the camera
-actually sees it.
+[`Perception`](../../mod/src/client/java/io/gameharness/survival/Perception.java) combines several inputs:
 
-Optical sight inspects loaded baked block models and sprite alpha. Glass and
-panes can transmit sight; leaf cutouts depend on the active texture and
-graphics mode (`FAST` leaves stay opaque). Magnified cutouts sample texture
-alpha conservatively, and unsupported models default to opaque. This is a fast
-optical approximation, not GPU framebuffer reconstruction.
+- **Body and crosshair.** The mod records full block states in a 3×3 column
+  around the player's feet, from one block below to two above (36 cells).
+  It also records the block under the crosshair and the cell against its hit
+  face. The body check needs neither a clear view nor literal contact. Even
+  an occluded neighboring ore can enter the ordinary resource index this way.
+- **Block rays.** A fan from the player's eyes follows yaw and pitch. It
+  samples block outlines and fluids, the cell next to a hit face, and some
+  intervening open space. A sparser sweep can reach farther as client view
+  distance increases. These rays do not test every screen pixel or apply
+  a general minimum brightness. Light helps classify likely cave openings
+  and glows; a glow alone does not identify lava or reveal the cave beyond.
+- **Player and surroundings.** The controller reads position, movement,
+  health, hunger, damage events, inventory and open menus. It can query
+  local light, sky exposure, biome and time. For example, `TaskRunner`
+  checks the column overhead for a roof without looking up.
 
-Visual sight, physical reach, collision, and vanilla item-use rays stay
-separate:
+When the first ray hits leaves, plain glass or a cell containing fluid,
+[`AgentOpticalSight`](../../mod/src/client/java/io/gameharness/survival/AgentOpticalSight.java)
+can trace a second ray using baked models and sprite alpha. It supports
+glass, panes and leaves, attenuates sight through water and stops at lava.
+Leaves stay opaque on Fast graphics. Unsupported models keep their ordinary
+outline. Without viewport data from the tick loop, the conservative texture
+mask can miss small gaps.
 
-- Seeing ore through glass or behind leaves does not allow striking through the
-  barrier. Natural leaves blocking a targeted log may be cleared by hand while
-  keeping the log objective.
-- A visible face point is kept for aiming and revalidation instead of being
-  replaced with the block center.
-- Seeing a floor, lava pool, or water surface does not prove a traversable path
-  or safe landing.
-- [`CaveExplorer`](../../mod/src/client/java/io/gameharness/survival/CaveExplorer.java)
-  records caves, ravines, and descending frontiers strictly from observed open
-  space and exposed dark openings, never from unloaded or occluded cavities.
-- [`StrategistBridge`](../../mod/src/client/java/io/gameharness/survival/StrategistBridge.java)
-  exports only these observed summaries to `state.json`: merged `environment`
-  (observed resources/ores plus `onSurface`, `skyLight`, `timePhase`, and
-  `biome`), `nearbyFluids` (still vs. flowing lava/water), `portal.lastScan`
-  (`ScanReport`), `spatial`, `caves`, `lastDeath`, `stallAlert`, and
-  `macroLoopAlert`.
+Sight does not grant reach. [`Motor`](../../mod/src/client/java/io/gameharness/survival/Motor.java)
+can reuse an off-center face point while it remains reachable and unobstructed.
+Mining checks the live crosshair. A leaf in front of a log may need clearing;
+seeing ore through glass does not let the pickaxe pass through it.
+
+## Entities and object tracking
+
+The mod filters client entities by range, a broad forward angle and collision
+rays rather than texture transparency. Hostiles within five blocks (seven
+during combat flow) and incoming projectiles can qualify from behind the
+player if a collision ray is clear.
+
+After losing sight of a hostile, the player can estimate its position from
+its last position and velocity for up to 90 ticks. It checks the entity ID
+for disappearance or death and can forget a visibly empty spot sooner.
+Disappearance can increment `mobs_killed`, so that counter alone cannot
+prove the player killed a mob.
+
+Ore recovery remembers a drop's last sighting and checks for an inventory
+gain. Boat handling differs by task: `BoatCrossing` uses crosshair hits and
+visible drops, but [`SafeDescent`](../../mod/src/client/java/io/gameharness/survival/SafeDescent.java)
+can follow a boat by ID and search nearby client entities for boats and
+boat drops without a sight check.
 
 ## Combat flow geometry
 
-Confirmed hostile contact can activate a short-lived local geometry check
-within four blocks of the player, including behind the camera. It reports
-nearby floor, steps, walls, ceilings, and cliffs only up to the first solid
-barrier; closed cavities beyond solid walls remain unknown.
+A visible hostile within 18 blocks, an incoming projectile or a damage event
+classified as an attack can renew a 100-tick window. Ambient sounds and fall
+damage alone do not open it. Short rays sweep in all directions, including
+behind the player, to about four blocks or the first collider or fluid.
 
-Flow geometry exposes no block materials, ores, chests, dropped items, or
-hidden mobs, and unidentified liquid cannot authorize a dry step. Its receipts
-let `CombatPlanner` and `SurvivalReflexes` step back, block, or dodge without
-waiting for a full camera turn. They expire when the encounter ends and never
-populate the exploration map. Ambient sounds or fall damage alone cannot
-activate combat flow; attacks, mining, and block placement still require normal
-reach and contact checks.
+The combat planner classifies cells as solid, passable, hazardous, water
+or unknown. The cache itself holds full block states. `getObserved` checks
+it before ordinary memory, so other callers can read those states too.
+Each tick clears the cache. The sweep does not write its hits directly to
+the resource indexes.
+
+## Water and lava sounds
+
+The mod listens to Minecraft sound events, not recordings or subtitle text.
+It recognizes ambient water, ambient or popping lava and selected mob calls.
+It uses event coordinates to check range and compute a coarse horizontal
+bearing and distance band. For fluids it saves the listener's position
+rather than the source coordinates.
+
+[`WaterSearch`](../../mod/src/client/java/io/gameharness/survival/WaterSearch.java)
+can turn toward a cue or favor a known dry passage. The local water cue is
+usable for up to 220 ticks within 12 blocks of the listening point.
+[`LavaSearch`](../../mod/src/client/java/io/gameharness/survival/LavaSearch.java)
+can use a cue for up to 360 ticks within 10 blocks and five vertical blocks
+of that point. It can finish a short probe after the sound stops. A bearing
+can also bias a staircase or branch.
+
+A cue gives no source height, stillness, pool size or safe route. Silence
+doesn't rule out fluid. A bucket still needs a reachable source.
 
 ## What counts as inferred
 
-Ordinary digging and resource work may rely on explicit, qualitative local
-hypotheses:
+[`Pathfinder`](../../mod/src/client/java/io/gameharness/survival/Pathfinder.java)
+can plan a tunnel or staircase as if soil or rock continues into unknown
+cells, including beneath a proposed step. A portal survey can likewise
+assume rock continues under a covered bank. Neither assumption identifies
+an ore or establishes safe footing.
 
-- Soil caps can conceal base rock when starting stone collection.
-- Base rock continues around an active mine face or downward staircase.
-- A visible tree trunk column may continue one block downward.
+[`RouteExecutor`](../../mod/src/client/java/io/gameharness/survival/RouteExecutor.java)
+reads live client blocks before executing the next step, including clearance,
+corners and support. A failed check can record the destination's feet, head
+and floor cells, or a blocked cut and the cell above it, without a camera
+ray. These corrections feed the same memory as sight. Cobwebs block travel;
+fences, walls and gates do not count as ordinary supporting steps.
 
-Hypotheses never reveal specific hidden ore, cave pockets, loot, or a
-guaranteed safe floor. When a cut exposes air, water, lava, gravel, or a drop,
-real physics and fresh observations immediately override the assumption and
-trigger descent, retreat, or suffocation recovery.
+## What survives respawn
 
-Live route safety checks can record the planned destination's feet, head, and
-floor cells, or a blocked cut and the cell above it, when they disprove a
-route's assumptions. These local safety observations correct the next plan;
-they do not authorize a wider hidden-terrain search. Cobwebs are not passable,
-and fences, walls, and fence gates are not ordinary supporting treads.
+Respawn clears the active route, current entity lists, hostile estimates,
+combat geometry and sound cues. It **does not clear the block map**, resource
+indexes or cached cave sightings. `CaveExplorer` resets its search but keeps
+recorded staircases. Camp landmarks, last-seen supplies and death recovery
+records can also survive within the run.
 
-Respawn clears local terrain and route hypotheses. The player remembers its
-own camp placements and last observed cache contents as landmarks, not live
-world state. It must return and check them. Repeated glances at an unchanged
-block do not manufacture fresh authority.
+Memory can go stale. The block map keys entries by coordinates alone, without
+a dimension. Recheck sites after a dimension change. The player has to
+reopen camp containers to check their contents.
+
+## What the model receives
+
+In model mode, [`StrategistBridge`](../../mod/src/client/java/io/gameharness/survival/StrategistBridge.java)
+periodically writes `strategist/state.json`. The [strategist](../../src/strategist/strategist.ts)
+sends that snapshot as text with the objective and available planning history.
+It includes position, health, inventory, tasks, recent results and local
+assessments. The optional [tactical advisor](../../src/strategist/system-one.ts)
+gets a subset. Neither receives raw chunks, the block map, video or audio.
+
+`environment.visibleLava` counts remembered cells, not lava on screen.
+`nearbyFluids` distinguishes still and flowing fluids. `environment.audioCues`
+reports up to six recent sounds by kind, compass direction, proximity and
+age. Ore targets and landmarks can include exact coordinates. `combat.threats`
+marks estimates as `occluded`; `portal.lastScan` summarizes site selection.
+A reply can arrive after the scene has changed.
+
+## Diagnostic exception
+
+`--diagnostic-reveal-ores` scans nearby loaded chunks for coal, iron and
+diamond ore coordinates, including buried blocks. These targets can reach
+local selection and the model's ore list without revealing intervening
+terrain. The [assisted run](diagnostics.md) cannot prove ordinary discovery
+or serve as a continuation parent.
 
 ## Keep outcomes separate
 
-A predicted foothold is not a witnessed tread. A planned water clutch is not
-wet contact. Controller intent, inventory changes, verified goal statistics,
-and 1× visual inspection remain distinct evidence classes; see
-[behavior](behavior.md).
+A planned water clutch is not wet contact. See [behavior and acceptance](behavior.md)
+for how to weigh intent, inventory changes, saved statistics and 1× video.

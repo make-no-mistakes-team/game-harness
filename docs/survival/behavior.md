@@ -1,195 +1,173 @@
 # Survival behavior and acceptance
 
-The acceptance target is **diamonds and Nether entry in the same fresh Normal
-Survival campaign**, with purposeful local play independent of model latency.
-User-reported defects — slow camera movement, multi-second stalls, and erratic
-target switching — are ground truth, never overridden by passing unit tests or
-prepared fixtures. No retained run establishes this combined target yet.
+## What we're building
 
-The local Java mod owns movement, mining, crafting, combat, descent, cave
-exploration, inventory management, and portal casting. A configured model
-advises asynchronously on macro goals; ordinary play continues when advice is
-delayed, absent, or exhausted.
+The goal is a player that can **beat Minecraft from scratch**. Start in a
+fresh, random Normal Survival world with no supplied kit or hidden map. Find
+resources, build and use a Nether portal, get what the player needs in the
+Nether, locate and activate an End portal, and defeat the Ender Dragon.
+The route is the player's decision. Mining diamonds, for example, isn't a
+prerequisite for casting a Nether portal.
+
+The same player should handle a gameplay request written in plain language.
+“Gather enough iron for two picks” and “Find a dungeon” need different plans,
+but both rely on exploration, tool use and evidence of completion. The aim
+is a high chance of success across unfamiliar worlds without writing a new
+walkthrough for each request. Designing attractive houses or engineering
+redstone systems is outside that reliability target.
+
+**Current scope:** The launcher and CLI accept [six built-in milestones](play.md#start-from-a-terminal).
+They test parts of Survival. The CLI's `--task` can restate a selected goal;
+it doesn't open up arbitrary tasks. The current player has no verified
+Dragon objective. [Recorded outcomes](../evidence/survival.md) show how far
+individual attempts got. A capability in the code isn't a success rate.
+
+## Who decides what
+
+In **With model**, the selected model decides priorities, budgets, routes
+and when to change plans. It might choose a cave over a surface expedition,
+reserve wood for a replacement pick, or abandon an unsafe lava bank. It
+sends a short queue of tasks, not executable programs or mouse coordinates.
+We want those skills to work across models. The [available provider](../reference/providers.md)
+limits which models can currently play.
+
+The Java player owns perception and execution every tick. It can finish a
+swing, settle a paid furnace batch, flee, eat or pursue a nearby lead while
+inference is pending. A safe handoff should release obsolete work promptly.
+A detour must serve the requested destination. A failed approach to a river
+is a reason to try another crossing, not proof the entire region is exhausted.
+
+**Player only** uses a local progression planner with the same execution
+skills. A model run with a slow or unavailable provider does not turn into
+Player only. See [architecture](../reference/architecture.md) for where the
+two paths meet and [perception](perception.md) for what each can know.
 
 ## What must be visible in play
 
-- Smooth turns with natural variation in speed and effort, not one identical
-  camera trajectory for every gesture.
-- Off-center reachable aim points. Mining may start before the camera fully
-  settles when the live crosshair already hits the intended block safely.
-- Continuous travel across visible or walked treads on arbitrary bearings,
-  without stopping, re-zeroing aim, or calling a model at every waypoint.
-- Stable target commitment rather than oscillating left and right across
-  nearby blocks.
-- Decisive canopy and ledge exits: leave elevated foliage for a witnessed dry
-  landing (even with modest survivable fall damage) rather than wandering a
-  treetop indefinitely.
-- Excavation and descent under explicit local terrain hypotheses, updating
-  immediately from real falls, lava exposure, collisions, or damage.
-- Reflexive threat response that preempts chores: shield, fight, retreat, or
-  seal an emergency shelter without waiting on a model reply.
-- Food seeking, cooking, eating, and healing before resuming deep mining at low
-  health.
-- Useful nearby work or a quiet wait while a furnace burns. A glance, a
-  crouch or a change of view during a safe wait never counts as progress.
+Judge a sequence at normal speed, including the transition into and out of
+the action. User-observed defects stand even when a test passes.
 
-Judge full recordings at **1× speed** alongside movement, contact, look, pause,
-and provider receipts.
+- Aim at reachable points with natural changes of speed and effort. A swing
+  may start as soon as the crosshair hits the intended block safely. Avoid
+  fixed tempo, snapping to centers, repeated camera resets and hotbar flicker.
+- Move continuously when the route is clear. Leave a canopy or ledge for a
+  witnessed landing instead of oscillating between approach and descent.
+  Don't call the model for every step.
+- Finish adjacent useful blocks and collect their drops. Don't spin between
+  unrelated faces or keep cutting stone just to stay busy.
+- Respond to danger without waiting for a model reply. Stop ordinary chores
+  when the player needs cover, food, healing or breathable air.
+- Let genuine waits be quiet. A playful glance, crouch or change of view
+  is fine when safe. It doesn't count as progress.
 
-## Local v2 execution contract
+## Local execution contract
 
-The local rules are implemented by the v2 mod in
-[`mod/src/client/java/io/gameharness/survival/`](../../mod/src/client/java/io/gameharness/survival/)
-and the [asynchronous strategist](../../src/strategist/strategist.ts).
-See [perception](perception.md) for observation and hypothesis limits;
-implemented behavior does not establish campaign completion.
+The following describes controller behavior to exercise in real play.
+Failures worth testing include a delayed reply, lost sight of a target,
+missing materials, a changed landing and death during a task.
 
 ### Movement, camera, and descent
 
-`Pathfinder` and `RouteExecutor` plan 3D routes over witnessed or previously
-walked treads and clear headroom before lower cuts. Tool-required rock normally
-requires a pickaxe; a trapped underground player without one can attempt a
-costly bare-handed escape. Placement plans count usable hotbar scaffolds only.
-They step down onto safe one- or two-block dry drops instead of bridging,
-penalize deep unsupported bridges, and reject bridges over observed open lava.
-Bridge and lava-ledge approaches suppress sprinting and use sneak protection.
+Plan from observed or previously walked ground. The player can clear
+headroom, cut steps, bridge to a visible landing or climb with blocks.
+Move disposable material into the hotbar before planning placements. Prefer
+an easy step down to a bridge and avoid open lava. On a narrow crossing,
+suppress sprinting and protect the edge. Recheck support as the route changes.
 
-Sky at the bottom of a ravine does not make it an exit. The player can cut
-steps, bridge to a visible landing, or swim to a bank with room to walk.
-Detours must advance the requested journey. Returning to the same landing
-doesn't count, even after a waypoint change. Boat travel requires a reachable
-launch, boarding, rowing and a safe landing, not just placing a boat.
-`Motor` keeps bounded camera acceleration, gimbal-safe vertical aiming,
-humanized discrete flick-and-hold entity aiming, and calm directional shield
-gaze rather than tick-by-tick entity or arrow lock.
+Sky at the bottom of a ravine doesn't mean the player has reached the rim.
+For water, look for a breathable crossing and a bank with room to walk on.
+A boat trip includes boarding, rowing and reaching land. Keep steering
+through the first steps ashore rather than immediately returning to the water.
 
-`SafeDescent` handles high drops, cliffs, and steep cave ledges through
-multiple methods: water-bucket clutch or pour-and-descend, boat drops, carved
-cliff stairs, and placed edge blocks, while refusing lava and unseen floors.
-A waterfall descent aims the empty bucket at the poured source and checks
-inventory for its return. Combat yields during the committed ride. Lava,
-suffocation and critical air still take priority. After a fresh cut floods a
-confined passage, the player tries to plug the inlet and redirects excavation.
-A short observed swim to breathable air can take priority over sealing.
+At a high drop the player can use a water clutch, a waterfall, a boat, cliff
+stairs or placed blocks. Refuse an unseen or hazardous landing. A waterfall
+ride keeps control through the descent and checks that the bucket reclaimed
+the source. In a flooded tunnel, seal the inlet or swim to a nearby observed
+air pocket. Fire, suffocation and critically low air take priority.
 
 ### Mining, caves, crafting, and inventory
 
-The player searches observed cave openings and retires failed approaches.
-An exhausted pocket does not rule out a new depth. Lava sounds guide short
-probes, not exact coordinates. A flow calls for a safe view of its upper
-edge, not a plunge or a cut through the ceiling. `dig_down` keeps the
-staircase heading past stale openings. Return trips can reuse known steps.
+An ore coordinate identifies a deposit, not permission to dig an unrelated
+shaft. Ordinary local pursuit is limited to 64 blocks. For elevated ore,
+find or build a stance within pickup range. Avoid submerged or flood-exposing
+cuts and mine obsidian from supported dry ground. A cut starts a search for
+the drop. Check inventory gains before counting it as collected.
 
-Ordinary ore pursuit is limited to 64 blocks. A coordinate names a witnessed
-deposit, not permission to mine an unrelated shaft. Mining favors adjacent
-blocks and skips submerged or flood-exposing cuts. Obsidian requires dry
-footing. The player can craft a replacement pick and resume a cut.
+A fresh cave search needs a chance to investigate the requested area.
+Old stairwell openings shouldn't pull an explicit excavation back uphill.
+Lava sounds guide short probes; flowing lava calls for a safe view of the
+upper bank. Neither identifies a usable pool. A bucket needs an actual
+source and a clear use ray. Recheck nearby sources before walking back to an
+old waypoint.
 
-The player crafts through the vanilla inventory or table, checks the grid and
-reserves room for the result, intermediate products and cursor returns. A
-right drag distributes ingredients across adjacent cells. A backpack exchange
-can leave the remainder in the next ingredient’s slot.
+Use the vanilla inventory or crafting table. A right drag can distribute
+ingredients across adjacent cells. A backpack exchange can leave the remainder
+in the next ingredient's slot. Reserve room for intermediate products, the
+result and the cursor stack. Clear excess rubble before it crowds out useful
+stock. In a confined stair the player can cut a side pocket for discards.
+Repeating a failed transfer without freeing space isn't recovery.
 
-For ore above a ledge, the player looks for footing within pickup range
-and can build an approach. A confirmed cut starts a search for the drop.
-Only a matching inventory gain counts as collection.
-
-The player can make a furnace from gathered stone. Confirmed cooking starts
-the wait. Consecutive jobs can share the furnace and remaining heat. After
-an interruption the player checks the furnace rather than trusting a timer.
-
-The strategist may suggest a `waitStyle`. Quiet waits and stationary gestures
-are possible on a secure tread. Sidesteps require level space and full hunger.
-Gestures never jump, sprint or use items. First-person control returns before
-danger response or collection.
-
-The player clears surplus rubble before it crowds out supplies. A cramped
-stair may need a side pocket for discards. Automatic crafting waits for room
-instead of repeating a failed transfer. Gear and requested stock are protected.
+The player can make a furnace, load it and check that cooking has started.
+Compatible orders can share a furnace and remaining heat. On return, inspect
+the contents rather than assuming a timer proves completion. During a real
+wait, stationary gestures require stable footing. Sidesteps also require
+level space and full hunger. Restore first-person control before collection
+or danger response.
 
 ### Sleep and camp
 
-In the Overworld, use `sleep:portable` to recover a bed after dawn or
-`sleep:anchor` to leave it for respawn. A temporary bed replaces an existing
-spawn, so the player won't use one while keeping a camp bed.
+`sleep:portable` retrieves a temporary bed after dawn, losing that spawn.
+`sleep:anchor` leaves the bed for respawn. Portable sleep should leave
+an existing camp bed in place.
 
-`camp:establish` places a carried chest and stores spare supplies. Nearby
-respawns try the cache first. `camp:smelt` leaves iron cooking while the
-player explores. Return with `camp:return` to check the output or
-`camp:resupply` to take supplies. Travel can unload the furnace, so elapsed
-time alone never proves a batch finished. `camp:pack` empties containers
-before dismantling them and removes the bed last. Camp memory lasts for the run.
+`camp:establish` sets up a sheltered supply cache. `camp:smelt` can leave a
+batch cooking during nearby work. `camp:return` checks the furnace and
+`camp:resupply` can reclaim cached items. `camp:pack` retrieves contents and
+removes the player's equipment, including the bed last. Travel can unload
+the furnace. Camp landmarks are remembered within the run.
 
 ### Combat, shelter, and food
 
-`CombatPlanner` and `SurvivalReflexes` distinguish an attack from a fall,
-contact damage or a burn. The player tries to extinguish lingering fire
-after leaving lava. Only a plausible attack prompts a look behind.
-Against a lone skeleton, a healthy player can rush over clear ground.
-An archer above melee reach calls for a step up, a flank, cover or retreat.
-Losing sight of a trident thrower does not end a retreat between volleys.
+Distinguish a fall or burn from an attack. Extinguish fire when safe.
+A healthy player can rush a lone skeleton over clear ground. An archer above
+reach calls for a step up, flank, cover or retreat. Blocking a shot doesn't
+close the distance. A trident thrower can remain dangerous between volleys
+even after losing sight of it. Don't release retreat just because melee
+pursuit failed. Abandon exposed shelter work if an intruder can get in.
 
-The player aims emergency water at solid ground and reclaims it when safe.
-Shelters require a present threat or a chance to heal;
-exits favor soft walls away from threats. Visible intruders interrupt shelter
-building, and trapped players fight reachable non-swelling hostiles when
-fleeing or sheltering is blocked. Unreachable melee targets are temporarily
-ignored after prolonged lack of contact, but closing distance or renewed
-damage restores the threat.
+Hunt, fish, forage, cook and eat before a shortage becomes an emergency.
+Preserve cookable meat unless starving or critically hurt with no way to cook.
+Turn away from interactive blocks to eat. Weigh the cost of leaving a deep
+mine against food already carried. Reuse known stairs where possible. If no
+pick or replacement materials remain, digging out by hand can take minutes.
 
-An injured player without enough food to heal can interrupt ordinary work
-to hunt, fish, gather ripe crops or berries, or cook a meal.
-Cookable raw meat is preserved except during starvation, or at critical health
-when cooking is unavailable. Eating turns away from interactive
-blocks so a held use action does not repeatedly open a workstation.
+## Memory and evidence
 
-### Model advice, memory, and task continuity
+The model sees tool wear, recent events and a materials estimate for a new
+staircase. Ordinary model runs keep numerical costs of tool loss and return
+trips [separately for each lane](../reference/security.md#model-requests-and-memory).
+These estimates inform decisions. They don't train the model or impose a fixed
+wood quota. A new world gets no coordinates or model notes from another world.
 
-In model mode the strategist chooses the route and supplies. Local reflexes
-and equipment management continue during inference. Optional
-[Jev hints](../reference/providers.md#optional-system-1-tactical-layer)
-neither schedule plans nor override local actions.
-
-The strategist sees tool wear, recent events and a materials estimate for a
-new staircase. Ordinary runs retain numerical costs of tool loss and return
-trips separately for each lane. No locations or model notes cross worlds.
-Diagnostic runs do not contribute. The estimate is advice, not a quota.
-
-New plans skip work completed during inference and take over after committed
-actions. Plans from another life or dimension are rejected. A waypoint change
-doesn't reset physical progress. Death recovery tracks elapsed item lifetime
-and progress toward the site, even when a trip starts empty-handed.
+A death starts a new life, not necessarily a new attempt. Compare the value
+of recovery with distance, danger and estimated item lifetime. A new plan
+must match the current life and dimension. A continuation copies an eligible
+save into a new attempt; it isn't a fresh start.
 
 ### Portal construction
 
-The strategist chooses the route. `cast_portal:shore` can prepare a bank
-at a witnessed pool or carry lava from separate sources to a dry mold.
-The compact shore method forms two cells passively and pours eight. The
-dry mold requires ten pours. A site must have safe footing, enough support
-material and reachable sources. A failed approach can rule out a site.
-
-`cast_portal:frame` uses ten carried obsidian blocks and flint and steel.
-It needs a suitable building site but no lava pool. Both routes require
-ignition and entry. The strategist decides whether and how far to scout
-overland. It can revise a distance or heading, leave the distance open,
-or switch to a cave without crossing a minimum distance. The survey
-reports dry displacement separately from distance walked, time without
-gains and recent visits to new terrain. A trip back to the same bank is
-not progress, even when it takes a long route.
+`cast_portal:shore` can prepare a bank or carry lava from nearby sources to a
+dry mold. The compact shore method forms two cells passively and pours eight;
+the dry mold needs ten pours. `cast_portal:frame` uses ten carried obsidian
+blocks. Both need a viable site, ignition and entry. The strategist can
+revise a surface survey's distance and heading, keep the distance open or
+choose a cave immediately. Backtracking cancels dry displacement.
 
 ## Evidence boundary
 
-The player relies on optical sight and local terrain hypotheses.
-After a clean save, `resourcePickups` compares blocks mined with items
-picked up during the attempt. These counts cannot identify individual
-drops: other loot, enchantments and repeat pickups can change the totals.
-Goal verification uses saved vanilla statistics:
-
-- `diamond`: live inventory plus newly mined diamond ore and diamond pickup.
-- `diamond_pickaxe`: crafted and carried pickaxe backed by diamond provenance
-  (fresh or valid continuation chain).
-- `nether_portal`: constructed, lit, and entered portal, not ten obsidian or a
-  found ruined portal.
-
-Clean continuations are not fresh-world wins. See [diagnostics](diagnostics.md)
-and [Survival evidence](../evidence/survival.md) for prepared tests and outcomes.
+Check the [goal criteria](play.md#start-from-a-terminal) and the final outcome.
+After a clean save, `resourcePickups` compares blocks mined with items picked
+up. Other loot, enchantments and repeat pickups can change the totals. Counts
+can't identify individual drops. Separate [prepared trials](diagnostics.md)
+from ordinary attempts, and use [1× review](../development/model-runs.md#manual-review)
+to judge how the player moved.

@@ -1,16 +1,44 @@
-# Ordinary Survival evidence and unresolved feedback
+# Survival evidence
 
-Retained declarations, outcomes, and clean server-drain receipts establish a
-fresh-world diamond pickaxe on **26 November 2026** and shore-cast Nether entry
-on **1 December 2026**, in separate Normal Survival worlds. No retained run
-establishes both in one fresh campaign. These goal receipts do not establish
-1× motion approval or reliable performance across worlds. Exact model
-identities and complete attempt accounting stay in private evidence.
+The player has crafted a diamond pickaxe and entered the Nether in
+**separate fresh Normal Survival worlds**. These results don't establish
+both in one campaign, reliable performance across seeds, or a full game
+through the Ender Dragon. A server-verified result also says nothing about
+how natural the player looked. See the [product contract](../survival/behavior.md)
+and [review criteria](../development/model-runs.md#manual-review).
+
+## Interrupted portal trials, 12 December 2026
+
+Three fresh Normal worlds used model strategy with Jev enabled and no ore
+reveal. Each had an external 90-minute window from player readiness, with
+no request cap. **All three were stopped early by the operator.** Each
+saved cleanly with zero frame blocks reported at closure and no verified
+entry. None reached its deadline.
+
+| Trial in start order | Ready to stop request accepted | Macro requests / published / applied | Deaths | Iron mined / raw iron picked up |
+| --- | ---: | ---: | ---: | ---: |
+| First | 49 min 51 s | 82 / 80 / 76 | 1 | 15 / 10 |
+| Second | 12 min 29 s | 24 / 24 / 24 | 0 | 11 / 3 |
+| Third | 79 min 57 s | 122 / 114 / 107 | 1 | 40 / 40 |
+
+These are elapsed times rounded to the nearest second, excluding startup
+and shutdown. The builds and worlds differed. The third trial's saved
+totals match even though some task reports preceded the final pickup.
+Matching totals alone don't identify individual drops.
+
+In the third trial the player assembled a casting kit but kept returning
+to the same bank. Short cave searches, repeated inventory failures and
+the cost of escaping without a pickaxe also consumed time. A Drowned
+killed the player before construction. The recovery task timed out before
+reaching the equipment. Subsequent controller changes have offline
+regression coverage; these attempts predate those changes. They cannot
+show that the new build resolves the failures.
 
 ## Verified goals and later failures
 
-These attempts used local execution with asynchronous model advice. Durations
-include startup and shutdown; allocations are wall seconds / model requests.
+These earlier trials also used local execution with model advice.
+Unlike the table above, durations include startup and shutdown. Allocations
+are wall seconds / model requests. Dates are in 2026.
 
 | Attempt | Allocation and consumption | Verified outcome and limit |
 | --- | --- | --- |
@@ -20,82 +48,10 @@ include startup and shutdown; allocations are wall seconds / model requests.
 | Fresh Nether attempt, 2 December | 3,600 s / 60 requests; **3,605.610 s**, 22 requests and 20 applied plans, 2 provider errors | Wall limit with one death/respawn, no frame blocks or ignition, and player still in the Overworld. Goal unverified. |
 
 Both ordinary wins closed with all dimensions saved and no shutdown escalation.
-The later wall-limited attempt shows that a successful portal run did not
-eliminate progression failures. No footage was newly approved from these
-receipts; the earlier visual feedback below remains in force.
-
-## Jev and the 7 December Nether entry
-
-The fresh Normal attempt on 7 December verified ten frame blocks, new ignition
-and first entry after **24 deaths and respawns** in 24,764.347 s. The strategist
-published 565 plans and Java acknowledged 532. Of 1,630 macro requests, 1,065
-logged `plan_invalid` (1,043 with stop reason `error`, 22 with `toolUse`).
-Jev returned 1,732 tactical assessments without a recorded transport error.
-The win does not establish that Jev helped.
-
-Invalid events lack a basis tick. Estimate dispatch as event time minus
-latency and count the latest Jev reply within 20 s before dispatch (allow
-1 ms for rounding): 1,015/1,043 `error`, 17/22 `toolUse` and 484/565 published
-plans. All `error` stops clustered from 07:25 to 09:19 UTC. In that interval
-56/61 published plans also had a recent reply. The median `error` latency
-was 413 ms versus 9,915 ms for publications overall. The logs cannot identify
-the provider failure or separate Jev exposure from changes in request rate.
-
-The comparison includes retained fresh Normal Nether attempts started 5–7
-December UTC with strategist events, a closed strategist, server drain and a
-final outcome. One incomplete attempt was excluded. The earlier cohort had no
-Jev events. Its wall limits were 3,600–5,400 s, with 60 or 120 macro requests
-or no request cap. The Jev runs had neither cap. Worlds, builds and the macro
-model varied; nine of ten Jev attempts were interrupted.
-
-| Tactical layer | Attempts / wall hours | Macro requests / published / applied | Deaths | Verified entries |
-| --- | ---: | ---: | ---: | ---: |
-| No Jev recorded | 13 / 5.76 | 351 / 323 / 320 | 19 | 0 |
-| Jev enabled | 10 / 11.34 | 2,212 / 1,116 / 1,041 | 45 | 1 |
-
-Across the ten runs, the strategist awaited 2,533 tactical calls for a total
-of 920.301 s (median 321 ms, nearest-rank p95 597 ms, maximum 4,944 ms).
-Java kept playing. This measures time on the planner's path, not player idle
-time. Of the 1,041 applications in final outcomes, 1,040 had a logged
-`plan_applied` event. Join those to `plan_published` by plan ID within each
-attempt. Take the last `system1_decision` before publication in event order.
-The old prompt rule admitted ages of 0–400 ticks at the plan's `basisTick`:
-889 applications qualified, 647 at age zero. Of those 889, 564 also met the
-100-tick interruption rule (probability ≥0.72 or pivot confidence ≥0.65).
-Other triggers could already have required the same request.
-
-| Assessment | All answers | Among the 889 eligible applications |
-| --- | ---: | --- |
-| Combat | 1,595 | 423/576 matched the stance, including 222 `auto` matches. Excluding `auto` advice, 122/181 matched at confidence ≥0.65 and 79/142 below. |
-| Descent | 1,400 | 99/344 matched the method. None of 14 clutch suggestions matched. Descent confidence was not logged. |
-| Death recovery | 1,645 | Queues included `recover_items` after 4/16 immediate recovery, 59/122 gear-first and 1/350 abandon recommendations. |
-| Progress | 1,476 | 595/680 called for a pivot, 382 at confidence ≥0.65. A different first task need not mean a new strategy. |
-
-The old pivot instruction had **no age check**: 39 additional applications
-followed a qualifying verdict older than 400 ticks, up to 4,875. Respawn
-receipts place two eligible assessments in a previous life at request time.
-Another failure arose during inference: 22 plans crossed a respawn between
-basis and application, nine in the winning run. One asked the player to swim
-up for air after the drowning near 32:06 had already cost that life.
-
-In the winning run, 41 of 75 eligible flee suggestions matched the plan.
-Before the next application or 100 ticks, whichever came first, the trace
-reported retreat in 25 of those 41 cases and 13 of the other 34. Near 38:12
-retreat preceded the matching plan; the local burrow also preceded the shelter
-suggestion. Near 14:31 Jev favored a clutch, the plan chose a pour, and combat
-interrupted the waterfall ride. Around 1:30:50 the planner explicitly rejected
-a clutch, replaced a pig hunt with cliff stairs and the descent completed.
-
-These are trace times adjusted by about ten seconds for recorder startup.
-The historical logs establish agreement and occasional explicit disagreement,
-not which prompts contained advice or what would have happened without it.
-Measuring benefit requires comparable runs with and without advice under the
-same budgets, build and macro model, including failures and interruptions.
-
-On 11 December a fresh, uncapped Normal attempt stopped at the second death
-(7,913.784 s, 174 requests). Life 2 crafted a diamond pickaxe and collected
-three obsidian but died in lava before building a portal. Two of 162 applied
-plans had a Jev hint in the prompt. This confirms exposure, not benefit.
+The [Jev analysis](jev.md) covers a slower verified entry after repeated
+deaths and a later attempt that obtained diamonds but never completed the
+portal. Neither the presence of tactical advice nor agreement with a plan
+establishes that the advice helped.
 
 ## Recovery checkpoint, 24 November 2026
 
@@ -174,9 +130,6 @@ establish cave, combat, or fresh-world generalization.
 
 ## Review and acceptance
 
-Scored footage uses 1× speed with no internal cuts or overlays, startup
-reported separately, and independent judgments for task verification and
-purposeful rhythm. Remaining acceptance demands diamonds **and** Nether entry
-in one fresh campaign, purposeful local play independent of advice, natural
-off-center aim and continuous travel, combat/shelter reflexes, and reliable
-food/healing within the [perception boundary](../survival/perception.md).
+The rejected motion examples remain open until representative footage shows
+otherwise. Judge new work against the [play criteria](../survival/behavior.md#what-must-be-visible-in-play),
+not a threshold inferred from these old measurements.

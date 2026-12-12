@@ -52,6 +52,7 @@ mock.module("../../src/auth/manager.ts", () => ({
             return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
               rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
               memoryNotes: call === 4 ? "stale memory" : "",
+              waitStyle: call === 4 ? "admire" : "still",
               tasks: [{ kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null }],
             } }] };
           },
@@ -99,6 +100,7 @@ try {
   const plan = JSON.parse(await readFile(join(mailbox, "plan.json"), "utf8"));
   assert.equal(plan.basisLife, 2);
   assert.equal(plan.basisDimension, state.dimension);
+  assert.equal(plan.waitStyle, "still");
   await writeFile(join(mailbox, "state.json"), JSON.stringify({ ...state, appliedPlan: { planId: plan.planId, tick: 50 } }));
   const closing = strategist.stop();
   (await poll.promise)();

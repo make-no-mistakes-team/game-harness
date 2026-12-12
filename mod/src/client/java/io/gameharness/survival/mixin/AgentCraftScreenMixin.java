@@ -17,38 +17,40 @@ import static org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_LEFT;
 
 @Mixin(HandledScreen.class)
 abstract class AgentCraftScreenMixin implements AgentCraftClick {
-    @Unique private boolean agent$resultShift;
-    @Unique private boolean agent$resultShiftPolled;
+    @Unique private boolean agent$craftShift;
+    @Unique private boolean agent$craftShiftPolled;
 
     @Override
-    public final boolean agent$shiftClickResult(Slot result, double x, double y) {
+    public final boolean agent$shiftClick(Slot slot, double x, double y) {
         var client = MinecraftClient.getInstance();
         var screen = (HandledScreen<?>) (Object) this;
-        if (agent$resultShift || !client.isOnThread() || client.currentScreen != screen
+        if (agent$craftShift || !client.isOnThread() || client.currentScreen != screen
                 || !client.isWindowFocused() || client.getOverlay() != null || client.player == null
                 || !(screen instanceof InventoryScreen || screen instanceof CraftingScreen)
                 || !(screen.getScreenHandler() instanceof AbstractCraftingScreenHandler handler)
-                || client.player.currentScreenHandler != handler || result != handler.getOutputSlot()
-                || ((AgentHandledScreenAccess) screen).agent$slotAt(x, y) != result
-                || !handler.getCursorStack().isEmpty() || !result.hasStack() || !result.isEnabled()) return false;
-        agent$resultShift = true;
-        agent$resultShiftPolled = false;
+                || client.player.currentScreenHandler != handler
+                || (slot != handler.getOutputSlot() && !handler.getInputSlots().contains(slot))
+                || ((AgentHandledScreenAccess) screen).agent$slotAt(x, y) != slot
+                || !handler.getCursorStack().isEmpty() || !slot.hasStack() || !slot.isEnabled()) return false;
+        agent$craftShift = true;
+        agent$craftShiftPolled = false;
         try {
-            return screen.mouseClicked(x, y, GLFW_MOUSE_BUTTON_LEFT) && agent$resultShiftPolled;
+            return screen.mouseClicked(x, y, GLFW_MOUSE_BUTTON_LEFT) && agent$craftShiftPolled;
         } finally {
-            agent$resultShift = false;
-            agent$resultShiftPolled = false;
+            agent$craftShift = false;
+            agent$craftShiftPolled = false;
+            screen.mouseReleased(x, y, GLFW_MOUSE_BUTTON_LEFT);
         }
     }
 
     @Redirect(method = "mouseClicked", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/util/InputUtil;isKeyPressed(JI)Z"))
-    private boolean agent$checkResultShift(long window, int key) {
-        if (agent$resultShift && key == InputUtil.GLFW_KEY_LEFT_SHIFT) {
+    private boolean agent$checkCraftShift(long window, int key) {
+        if (agent$craftShift && key == InputUtil.GLFW_KEY_LEFT_SHIFT) {
             var client = MinecraftClient.getInstance();
             if (client.isOnThread() && client.currentScreen == (Object) this
                     && window == client.getWindow().getHandle()) {
-                agent$resultShiftPolled = true;
+                agent$craftShiftPolled = true;
                 return true;
             }
         }

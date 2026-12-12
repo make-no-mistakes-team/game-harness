@@ -2,11 +2,9 @@ package io.gameharness.survival;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import net.minecraft.block.BlockState;
 import net.minecraft.util.math.BlockPos;
@@ -94,7 +92,6 @@ final class CaveExplorer {
     private final Set<Long> visitedSectors = new HashSet<>();
     private final Set<Long> unreachableFrontiers = new HashSet<>();
     private final List<Entrance> entrances = new ArrayList<>();
-    private final Map<Long, Integer> frontierFailCounts = new HashMap<>();
     // Persisted across respawns in the same world so the player remembers previously dug staircases!
     private final List<DugStaircase> dugStaircases = new ArrayList<>();
     private BlockPos activeStaircaseEntry;
@@ -117,13 +114,18 @@ final class CaveExplorer {
     private float glanceBaseYaw;
     private int exhaustedCaveCount;
     private int lastCaveExhaustedTick = -1000;
+    private BlockPos exhaustedPocket;
+    private BlockPos progressAnchor;
+    private int progressCuts;
+    private int stalledSearchTicks;
+    private BlockPos probeStart;
+    private int probeStartCuts;
     private boolean brokenInFromDigging;
 
     void resetForLife() {
         visitedSectors.clear();
         unreachableFrontiers.clear();
         entrances.clear();
-        frontierFailCounts.clear();
         mode = Mode.SURFACE_SCOUT;
         activeEntrance = null;
         caveEntryPos = null;
@@ -138,6 +140,10 @@ final class CaveExplorer {
         glanceTicks = 0;
         exhaustedCaveCount = 0;
         lastCaveExhaustedTick = -1000;
+        exhaustedPocket = null;
+        progressAnchor = null;
+        stalledSearchTicks = 0;
+        probeStart = null;
         brokenInFromDigging = false;
         // Clear active digging session on respawn, but intentionally KEEP dugStaircases so the agent can reuse them!
         activeStaircaseEntry = null;
@@ -369,7 +375,7 @@ final class CaveExplorer {
         Entrance best = null;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (Entrance e : entrances) {
-            if (e.exhausted) continue;
+            if (e.exhausted || isVisitedOrUnreachable(e.pos)) continue;
             double dist = Math.sqrt(e.pos.getSquaredDistance(playerFeet));
             if (dist > 72.0) continue;
             double score = scoreEntrance(playerFeet, e);
@@ -394,9 +400,7 @@ final class CaveExplorer {
 
     void beginApproachEntrance(Entrance entrance, int currentTick) {
         this.activeEntrance = entrance;
-        this.mode = Mode.APPROACHING_ENTRANCE;
-        this.activeFrontier = null;
-        this.activeFrontierTicks = 0;
+        setMode(Mode.APPROACHING_ENTRANCE, currentTick);
         if (surfaceScoutStartTick < 0) surfaceScoutStartTick = currentTick;
     }
 
@@ -412,29 +416,83 @@ final class CaveExplorer {
         this.lastNewSectorTick = currentTick;
         this.lastDeeperTick = currentTick;
         this.brokenInFromDigging = fromUndergroundDigging;
-        this.mode = Mode.EXPLORING_CAVE;
-        this.activeFrontier = null;
-        this.activeFrontierTicks = 0;
+        setMode(Mode.EXPLORING_CAVE, currentTick);
     }
 
     boolean canBreakIntoCave(int currentTick) {
         return (currentTick - lastCaveExhaustedTick) >= 400;
     }
 
+    // A cooldown alone lets the same wall win again when the next plan arrives.
+    // A newly exposed lower passage need not wait for the full scouting cooldown.
+    boolean readyForLead(BlockPos feet, int currentTick) {
+        return exhaustedPocket == null || feet.getY() <= exhaustedPocket.getY() - 3
+            || feet.getSquaredDistance(exhaustedPocket) >= (canBreakIntoCave(currentTick) ? 9 : 36);
+    }
+
+    // Count only search work, not time spent fighting, crafting or waiting for gear.
+    // Nearby Y targets, replans, jumping in place and task handoffs are not progress.
+    void trackSearchProgress(BlockPos feet, int confirmedCuts) {
+        if (progressAnchor == null || confirmedCuts != progressCuts || feet.getSquaredDistance(progressAnchor) >= 4) {
+            progressAnchor = feet.toImmutable();
+            progressCuts = confirmedCuts;
+            stalledSearchTicks = 0;
+        } else {
+            stalledSearchTicks++;
+        }
+    }
+
+    boolean searchStalled() { return stalledSearchTicks >= 60; }
+    boolean takeSearchBlockage() {
+        if (stalledSearchTicks < 120) return false;
+        // A later order may now have better gear. Keep the failed pocket retired,
+        // but don't fail every subsequent order on its first tick.
+        stalledSearchTicks = 0;
+        return true;
+    }
+
+    // explore_cave names an altitude to investigate, not an unlimited strip mine.
+    // Only spend a short probe at productive depths; changing tasks does not renew it.
+    boolean allowExplorationProbe(String target, int targetY, BlockPos feet, int confirmedCuts) {
+        boolean productive = switch (target) {
+            case "lava" -> targetY <= -51;
+            case "diamond" -> targetY <= -45;
+            case "iron" -> Math.abs(targetY - 16) <= 8;
+            case "coal" -> targetY >= 40;
+            default -> false;
+        };
+        if (!productive) return false;
+        if (probeStart == null || feet.getSquaredDistance(probeStart) > 24 * 24) {
+            probeStart = feet.toImmutable();
+            probeStartCuts = confirmedCuts;
+        }
+        return confirmedCuts - probeStartCuts < 24 && feet.getSquaredDistance(probeStart) < 12 * 12;
+    }
+
+    BlockPos nearbyGlow(Collection<BlockPos> lights, BlockPos feet, Set<BlockPos> skip) {
+        BlockPos best = null;
+        double bestSq = 28 * 28;
+        for (BlockPos light : lights) {
+            double sq = feet.getSquaredDistance(light);
+            if (sq <= 4.5 * 4.5 || sq > bestSq || skip.contains(light) || isVisitedOrUnreachable(light)) continue;
+            best = light;
+            bestSq = sq;
+        }
+        return best;
+    }
+
     /** Transition cleanly from an exhausted/dead-end cave into deep manual digging without immediately re-entering the same pocket. */
     void finishCaveIntoDeepMine(Perception perception, BlockPos feet, int currentTick) {
-        this.lastCaveExhaustedTick = currentTick;
-        this.brokenInFromDigging = false;
-        this.activeFrontier = null;
-        this.activeFrontierTicks = 0;
-        this.mode = Mode.DEEP_BRANCH_MINE;
-        if (perception != null && feet != null) {
-            for (Perception.CaveSight s : perception.observedCaveSights()) {
-                if (s.pos().getSquaredDistance(feet) <= 14.0 * 14.0) {
-                    visitedSectors.add(sectorKey(s.pos()));
-                }
+        exhaustedPocket = feet.toImmutable();
+        lastCaveExhaustedTick = currentTick;
+        if (activeEntrance != null) markActiveEntranceExhausted(currentTick);
+        if (perception != null) {
+            for (Perception.CaveSight sight : perception.observedCaveSights()) {
+                if (sight.pos().getSquaredDistance(feet) <= 14 * 14) visitedSectors.add(sectorKey(sight.pos()));
             }
         }
+        brokenInFromDigging = false;
+        setMode(Mode.DEEP_BRANCH_MINE, currentTick);
     }
 
     boolean isBrokenInFromDigging() { return brokenInFromDigging; }
@@ -459,6 +517,7 @@ final class CaveExplorer {
      */
     void markCavePocketExhausted(Collection<Perception.CaveSight> sights, BlockPos feet, int currentTick) {
         BlockPos entryBeforeClear = caveEntryPos;
+        exhaustedPocket = feet == null ? null : feet.toImmutable();
         markActiveEntranceExhausted(currentTick);
         if (feet != null) {
             boolean coveredFeet = false;
@@ -513,7 +572,7 @@ final class CaveExplorer {
                     markedAny = true;
                 }
             }
-            if (!markedAny) {
+            if (!markedAny && !isNearExhaustedEntrance(caveEntryPos, 18)) {
                 Entrance synthetic = new Entrance(caveEntryPos, caveDeepestY, false, currentTick);
                 synthetic.exhausted = true;
                 synthetic.exhaustedTick = currentTick;
@@ -535,12 +594,7 @@ final class CaveExplorer {
 
     void markFrontierUnreachable(BlockPos pos) {
         if (pos == null) return;
-        long key = pos.asLong();
-        int fails = frontierFailCounts.getOrDefault(key, 0) + 1;
-        frontierFailCounts.put(key, fails);
-        if (fails >= 1) {
-            unreachableFrontiers.add(sectorKey(pos));
-        }
+        unreachableFrontiers.add(sectorKey(pos));
         if (pos.equals(activeFrontier)) {
             activeFrontier = null;
             activeFrontierTicks = 0;
@@ -563,10 +617,31 @@ final class CaveExplorer {
 
     /**
      * Build live frontier candidates from genuinely observed cave air cells in Perception,
-     * keeping only walkable (or near-floor) unvisited cells free of known lava/hazards.
+     * keeping only unvisited treads with witnessed support and no known obstruction.
      */
     BlockPos selectBestCaveFrontier(Perception perception, BlockPos playerFeet, float playerYawDeg, int targetOreY) {
         return selectBestCaveFrontier(perception, playerFeet, playerYawDeg, targetOreY, null, null);
+    }
+
+    // A sight is air in front of rock. A wall face, ceiling or water column
+    // alone does not give the navigator a destination.
+    BlockPos observedTread(Perception perception, BlockPos pos) {
+        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+        BlockState cell = perception.getObserved(pos);
+        if (!Perception.isPassable(cell) || !cell.getFluidState().isEmpty()) return null;
+        for (int drop = 0; drop <= 4; drop++) {
+            BlockState below = perception.getObserved(x, y - drop - 1, z);
+            if (below == null || !below.getFluidState().isEmpty()) return null;
+            if (Perception.isSolidSupport(below)) {
+                BlockState head = perception.getObserved(x, y - drop + 1, z);
+                if (head != null && (!Perception.isPassable(head) || !head.getFluidState().isEmpty())) return null;
+                BlockPos stand = pos.down(drop);
+                if (isVisitedOrUnreachable(stand) || perception.isNearKnownLava(x, y - drop, z)) return null;
+                return stand;
+            }
+            if (!Perception.isPassable(below)) return null;
+        }
+        return null;
     }
 
     BlockPos selectBestCaveFrontier(Perception perception, BlockPos playerFeet, float playerYawDeg, int targetOreY,
@@ -580,28 +655,8 @@ final class CaveExplorer {
             // Must be cave/underground air or ravine drop (not bright flat surface hills!)
             if (s.skyLight() > 11 && !s.ravineLike() && pos.getY() >= playerFeet.getY() - 3) continue;
 
-            // Snap down 1..3 observed air cells to find a standing floor cell if visible
-            BlockPos stand = pos;
-            boolean hasFloor = false;
-            boolean nearHazard = perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ());
-            for (int drop = 0; drop <= 4; drop++) {
-                BlockPos below = pos.down(drop + 1);
-                BlockState bs = perception.getObserved(below);
-                if (bs == null) break;
-                if (Perception.isHazardBlock(bs)) {
-                    nearHazard = true;
-                    break;
-                }
-                if (Perception.isSolidSupport(bs)) {
-                    stand = pos.down(drop);
-                    hasFloor = true;
-                    break;
-                }
-                if (!Perception.isPassable(bs)) break;
-            }
-            if (nearHazard) continue;
-            if (isVisitedOrUnreachable(stand)) continue;
-            cands.add(new FrontierCandidate(stand, s.skyLight(), hasFloor, false, s.ravineLike()));
+            BlockPos stand = observedTread(perception, pos);
+            if (stand != null) cands.add(new FrontierCandidate(stand, s.skyLight(), true, false, s.ravineLike()));
         }
         return scoreBestFrontier(cands, playerFeet, playerYawDeg, targetOreY, audioBearingRad, caveLightPos);
     }
@@ -629,7 +684,7 @@ final class CaveExplorer {
         BlockPos best = null;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (FrontierCandidate c : candidates) {
-            if (c.nearHazard()) continue;
+            if (c.nearHazard() || !c.hasSolidFloor()) continue;
             BlockPos p = c.pos();
             double dx = p.getX() - playerFeet.getX();
             double dy = p.getY() - playerFeet.getY();
@@ -641,18 +696,12 @@ final class CaveExplorer {
             boolean allowUpwardForLight = caveLightPos != null && caveLightPos.getY() > playerFeet.getY() + 2;
             if (!allowUpwardForLight && playerFeet.getY() > targetOreY + 14 && dy > 4) continue;
 
-            double score = 0.0;
-            // Strongly prefer going DEEPER toward targetOreY!
-            if (playerFeet.getY() > targetOreY + 4) {
-                score += (-dy) * 3.8;
-            } else {
-                // Already near/at target depth: prefer staying near targetOreY rather than climbing out!
-                score -= Math.abs(p.getY() - targetOreY) * 1.6;
-            }
+            // Reward closing the depth gap, not overshooting it into an unrelated chasm.
+            double depthWeight = playerFeet.getY() > targetOreY + 4 ? 3.8 : 1.6;
+            double score = -Math.abs(p.getY() - targetOreY) * depthWeight;
             if (c.skyLight() == 0) score += 12.0;          // Genuine dark interior cave passage
             else if (c.skyLight() <= 6) score += 6.0;
             if (c.ravineLike()) score += 10.0;
-            if (c.hasSolidFloor()) score += 8.0;           // Known safe solid footing
             if (p.getY() <= targetOreY + 14) score += 14.0;// Already entering prime ore strata!
 
             // Smooth forward flow along tunnels (avoids ping-ponging)
@@ -702,7 +751,7 @@ final class CaveExplorer {
                                            boolean hasUnvisitedFrontier,
                                            int ticksSinceNewSector, int ticksSinceDeeper,
                                            boolean hasVisibleTargetOre, boolean hasVisibleCaveLight) {
-        if (hasVisibleTargetOre || hasVisibleCaveLight) return CaveVerdict.CONTINUE_EXPLORING;
+        if (hasVisibleTargetOre || (hasUnvisitedFrontier && hasVisibleCaveLight)) return CaveVerdict.CONTINUE_EXPLORING;
         int deepThreshold = targetOreY <= -20 ? -18 : 26;
         // Hard cap on lingering in a shallow horizontal cave pocket without descending deeper:
         // if we are still far above target depth and haven't gone a single block deeper in ~25s,
@@ -754,7 +803,7 @@ final class CaveExplorer {
 
     int countUnexploredEntrances() {
         int c = 0;
-        for (Entrance e : entrances) if (!e.exhausted) c++;
+        for (Entrance e : entrances) if (!e.exhausted && !isVisitedOrUnreachable(e.pos)) c++;
         return c;
     }
 
@@ -766,7 +815,8 @@ final class CaveExplorer {
         double maxSq = maxDist * maxDist;
         int c = 0;
         for (Perception.CaveSight s : perception.observedCaveSights()) {
-            if (!isVisitedOrUnreachable(s.pos()) && s.pos().getSquaredDistance(playerFeet) <= maxSq) {
+            if (s.pos().getSquaredDistance(playerFeet) <= maxSq && !isVisitedOrUnreachable(s.pos())
+                    && observedTread(perception, s.pos()) != null) {
                 c++;
             }
         }

@@ -1,5 +1,6 @@
 package io.gameharness.survival;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -17,6 +18,8 @@ import net.minecraft.item.ShovelItem;
 import net.minecraft.item.SwordItem;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.screen.slot.Slot;
+import net.minecraft.util.math.BlockPos;
 
 /**
  * Intelligent inventory clutter detection and discard triage.
@@ -38,6 +41,33 @@ final class InventoryTriage {
 
     private record RankedCandidate(int invIndex, String itemPath, int priority, int count) {}
 
+    record Discard(int index, ItemStack expected) {
+        GuiHands.GuiAction action(Slot slot) {
+            return new GuiHands.GuiAction(slot, GuiHands.ClickKind.THROW_STACK, expected, ItemStack.EMPTY);
+        }
+    }
+
+    /** Entity ids can change as drops merge: remember the stack type and throw site instead. */
+    static final class DiscardMemory {
+        private record Thrown(Item item, BlockPos origin, int age) {}
+        private final ArrayDeque<Thrown> throwsByAge = new ArrayDeque<>();
+
+        void record(Item item, BlockPos origin, int age) {
+            if (throwsByAge.size() >= 72) throwsByAge.removeFirst();
+            throwsByAge.addLast(new Thrown(item, origin.toImmutable(), age));
+        }
+
+        boolean near(Item item, BlockPos pos, int age) {
+            while (!throwsByAge.isEmpty() && age - throwsByAge.getFirst().age() >= 6000) throwsByAge.removeFirst();
+            for (Thrown thrown : throwsByAge) {
+                if (thrown.item() == item && pos.getSquaredDistance(thrown.origin()) <= 36) return true;
+            }
+            return false;
+        }
+
+        void clear() { throwsByAge.clear(); }
+    }
+
     private static final Set<String> ALWAYS_KEEP = Set.of(
         "crafting_table", "furnace", "torch", "coal", "charcoal",
         "raw_iron", "iron_ingot", "diamond", "obsidian",
@@ -58,7 +88,7 @@ final class InventoryTriage {
         "azalea", "flowering_azalea", "hanging_roots", "spore_blossom",
         "big_dripleaf", "small_dripleaf", "clay_ball", "sugar_cane",
         "raw_copper", "copper_ingot", "redstone", "lapis_lazuli",
-        "raw_gold", "gold_ingot", "emerald", "glow_lichen", "sculk", "sculk_vein"
+        "glow_lichen", "sculk", "sculk_vein"
     );
 
     private static final Set<String> TIER2_REDUNDANT_ROCK = Set.of(
@@ -90,7 +120,14 @@ final class InventoryTriage {
     }
 
     static boolean isCluttered(ClientPlayerEntity player) {
-        return freeSlots(player) <= 2;
+        if (player == null) return false;
+        int free = 0, bulk = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = player.getInventory().getStack(i);
+            if (stack.isEmpty()) free++;
+            else if (BULK_SCAFFOLD.contains(Registries.ITEM.getId(stack.getItem()).getPath()) && ++bulk >= 4) return true;
+        }
+        return free <= 2;
     }
 
     /** True for low-value Tier-1 junk (rotten flesh, spider eyes, seeds, flowers, etc.) that should never be chased as drops. */
@@ -104,12 +141,10 @@ final class InventoryTriage {
         if (player == null) return List.of();
         int free = freeSlots(player);
         int needToDrop = Math.max(0, desiredFreeSlots - free);
-        if (needToDrop == 0) return List.of();
-
         List<SlotInfo> slots = snapshotSlots(player, goal);
         boolean hasFlintAndSteel = GuiHands.countItem(player, Items.FLINT_AND_STEEL) > 0
             || GuiHands.countItem(player, Items.FLINT) > 0;
-        return selectDiscardIndices(slots, goal, hasFlintAndSteel, needToDrop);
+        return selectForSpace(slots, goal, hasFlintAndSteel, needToDrop);
     }
 
     static List<String> summarizeDiscardCandidates(ClientPlayerEntity player, String goal, int limit) {
@@ -141,7 +176,7 @@ final class InventoryTriage {
                 || item instanceof AxeItem || item instanceof ShovelItem
                 || item instanceof ArmorItem || SafeDescent.isBoatStack(st);
             boolean isWood = st.isIn(ItemTags.LOGS) || st.isIn(ItemTags.PLANKS);
-            boolean goodFood = Motor.foodScore(st, true) >= 3;
+            boolean goodFood = Motor.foodScore(st, true) > 0 && item != Items.ROTTEN_FLESH;
             boolean prot = isTool || isWood || goodFood
                 || (path.equals("arrow") && hasBow)
                 || (goal != null && path.equals(goal));
@@ -149,6 +184,19 @@ final class InventoryTriage {
             slots.add(new SlotInfo(i, path, st.getCount(), prot, goodFood, isScaffold));
         }
         return slots;
+    }
+
+    static List<Integer> selectForSpace(List<SlotInfo> slots, String goal, boolean igniter, int need) {
+        int bulk = 0;
+        for (SlotInfo slot : slots) if (slot.isScaffold()) bulk++;
+        if (bulk < 4) return selectDiscardIndices(slots, goal, igniter, need);
+
+        // Keep two working stacks between cleanups. Don't spend this extra allowance on unrelated items.
+        var excess = selectDiscardIndices(slots.stream().filter(SlotInfo::isScaffold).toList(), goal, igniter, bulk - 2);
+        if (excess.size() >= need) return excess;
+        var drops = selectDiscardIndices(slots, goal, igniter, need);
+        for (int slot : excess) if (!drops.contains(slot)) drops.add(slot);
+        return drops;
     }
 
     /**
@@ -179,7 +227,7 @@ final class InventoryTriage {
         List<RankedCandidate> ranked = new ArrayList<>();
 
         for (SlotInfo s : slots) {
-            if (s.protectedItem()) continue;
+            if (s.protectedItem() || s.isFood()) continue;
             if (goal != null && s.itemPath().equals(goal)) continue;
             if (primaryScaffold != null && s.invIndex() == primaryScaffold.invIndex()) continue;
 
@@ -212,10 +260,7 @@ final class InventoryTriage {
                 if (stackCounts.getOrDefault("cobblestone", 0) >= 2) {
                     prio = 50;
                 }
-            } else {
-                // Unknown non-protected misc item (e.g. poppy/biome drop not listed above)
-                prio = 30;
-            }
+            } // Unknown items may be rare loot or equipment. Only throw known clutter.
 
             if (prio >= 0) {
                 ranked.add(new RankedCandidate(s.invIndex(), p, prio, s.count()));

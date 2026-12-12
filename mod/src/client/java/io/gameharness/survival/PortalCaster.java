@@ -1,12 +1,14 @@
 package io.gameharness.survival;
 
+import io.gameharness.survival.PortalWorksite.Method;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
@@ -21,16 +23,12 @@ import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 
 /**
- * Perception-honest single-bucket Nether portal shore-caster.
- *
- * Builds a complete 10-obsidian cornerless Nether portal directly on the shore of an
- * observed lava pool using at most 9 cobblestone support blocks (2 passive feet + 8 lava pours),
- * reclaims the water bucket, ignites the portal with flint & steel, and enters the Nether.
+ * Local execution of a requested portal build. The compact shore cast shares its
+ * upper mold and ignition with a freestanding bucket cast and a mined frame.
  */
 final class PortalCaster {
     enum RunStatus { RUNNING, COMPLETED, FAILED }
@@ -39,6 +37,10 @@ final class PortalCaster {
         IDLE,
         SCAN_SITE,
         CLEAR_BANK,
+        PREPARE_DRY,
+        PLACE_FRAME,
+        WATER_MOLD_LEFT, POUR_MOLD_LEFT, RECLAIM_MOLD_LEFT,
+        WATER_MOLD_RIGHT, POUR_MOLD_RIGHT, RECLAIM_MOLD_RIGHT,
         // Stage 1: zero-flood y=poolY shore pits to cast 2 passive feet (a0, a3) with ZERO pool flooding!
         MINE_FOOT0_PIT,
         WATER_FOOT0,
@@ -106,6 +108,7 @@ final class PortalCaster {
         boolean isSolid(BlockPos pos);
         boolean isPassableAir(BlockPos pos);
         default boolean isClearableDryBlock(BlockPos pos) { return false; }
+        default boolean unknown(BlockPos pos) { return false; }
         default boolean isSubsurfaceFloorOrLava(BlockPos pos) { return isSolid(pos) || isStillLava(pos); }
     }
 
@@ -149,6 +152,14 @@ final class PortalCaster {
             return all;
         }
 
+        BlockPos dryStep() { return a0().offset(shore(), 2); }
+        BlockPos dryTower() { return a1().offset(shore(), 2).up(); }
+
+        List<BlockPos> frameBuildOrder() {
+            return List.of(a1().down(), a2().down(), a0(), a3(), a0().up(), a3().up(),
+                dryTower().down(), a0().up(2), a3().up(2), dryStep(), dryTower(), s9(), a1().up(3), a2().up(3));
+        }
+
         List<BlockPos> interiorCells() {
             return List.of(
                 a1(), a2(),
@@ -187,14 +198,15 @@ final class PortalCaster {
         BlockPos waterLintel2() { return a3().up(3); }
 
         boolean isFrameOrInterior(BlockPos pos) {
-            for (BlockPos p : allFrameCells()) if (p.equals(pos)) return true;
-            for (BlockPos p : interiorCells()) if (p.equals(pos)) return true;
-            return false;
+            int y = pos.getY() - foot0.getY();
+            if (y < -1 || y > 3) return false;
+            BlockPos base = pos.down(y);
+            return base.equals(a1()) || base.equals(a2()) || y >= 0 && y <= 2 && (base.equals(a0()) || base.equals(a3()));
         }
 
         /** Shore work-pad floor cells (bank1 + bank2 at y=poolY, plus outer pocket curbs on curved rims) that must be solid dry ground before casting. */
         List<BlockPos> bankFillCells() {
-            List<BlockPos> out = new ArrayList<>(12);
+            List<BlockPos> out = new ArrayList<>(14);
             // Plug deep lava under bank1 cells first if needed so water pockets have solid floors
             for (int i = 0; i < 4; i++) {
                 out.add(foot0.offset(along, i).offset(shore()).down());
@@ -249,6 +261,19 @@ final class PortalCaster {
 
     private Stage stage = Stage.IDLE;
     private ShoreSite site;
+    private PortalWorksite work;
+    private boolean frameRequested;
+    private boolean committed;
+    private int currentTick;
+    private final Set<ShoreSite> rejectedSites = new HashSet<>();
+    private int retrySitesAt;
+    private BlockPos preparationTarget;
+    private int preparationSince;
+    private int frameIndex;
+    private List<BlockPos> frameOrder = List.of();
+    private BlockPos lavaStand;
+    private BlockPos pendingPour;
+    private BlockPos pendingPlacement;
     private int stageTicks;
     private int totalTicks;
     private int bucketCooldownTicks;
@@ -266,8 +291,12 @@ final class PortalCaster {
     private final LinkedHashSet<BlockPos> observedPassiveCells = new LinkedHashSet<>();
     private final LinkedHashSet<BlockPos> observedPouredCells = new LinkedHashSet<>();
     private int latchedFrameBlocks;
+    private List<BlockPos> plannedFrame = List.of();
     private boolean latchedIgnited;
     private boolean usedShoreCast;
+    private BlockPos lastSurveyFeet;
+    private int lastSurveyAge;
+    private boolean moldCast;
 
     PortalCaster(MinecraftClient client, Motor motor, Perception perception,
                  Pathfinder pathfinder, RouteExecutor route, GuiHands gui) {
@@ -283,6 +312,12 @@ final class PortalCaster {
         stage = Stage.IDLE;
         site = null;
         stageTicks = 0;
+        work = null;
+        plannedFrame = frameOrder = List.of();
+        committed = false;
+        rejectedSites.clear();
+        lastSurveyFeet = null;
+        lastScanReport = ScanReport.EMPTY;
         totalTicks = 0;
         bucketCooldownTicks = 0;
         aimStableTicks = 0;
@@ -297,6 +332,9 @@ final class PortalCaster {
     }
 
     boolean isActive() { return stage != Stage.IDLE; }
+    boolean isCommitted() { return isActive() && committed; }
+    boolean hasActiveWater() { return isActive() && activeWaterPos != null; }
+    String castMethod() { return moldCast ? "mold" : "shore"; }
     Stage stage() { return stage; }
     ShoreSite site() { return site; }
     String statusText() { return statusText; }
@@ -309,12 +347,15 @@ final class PortalCaster {
     List<BlockPos> castPassiveCells() { return new ArrayList<>(observedPassiveCells); }
     List<BlockPos> castPouredCells() { return new ArrayList<>(observedPouredCells); }
 
+    static boolean hasFrameKit(ClientPlayerEntity player) {
+        return player != null && GuiHands.countItem(player, Items.OBSIDIAN) >= 10
+            && GuiHands.countItem(player, Items.FLINT_AND_STEEL) > 0;
+    }
+
     /** True if the player carries the core shore-casting kit (bucket w/ water, flint & steel, pickaxe, >= 9 cobble/blocks). */
     static boolean hasCastingKit(ClientPlayerEntity player) {
         if (player == null) return false;
-        boolean hasBucket = GuiHands.countItem(player, Items.WATER_BUCKET) > 0
-            || GuiHands.countItem(player, Items.BUCKET) > 0
-            || GuiHands.countItem(player, Items.LAVA_BUCKET) > 0;
+        boolean hasBucket = GuiHands.countItem(player, Items.WATER_BUCKET) > 0;
         boolean hasFlint = GuiHands.countItem(player, Items.FLINT_AND_STEEL) > 0;
         boolean hasPick = TaskRunner.bestPickaxeTier(player) >= 1;
         boolean hasBlocks = countSupportBlocks(player) >= 9;
@@ -336,31 +377,50 @@ final class PortalCaster {
 
     /** True if a valid lava-pool shore site is currently known from honest perception. */
     boolean hasObservedLavaPoolSite(ClientPlayerEntity player, ClientWorld world) {
-        if (site != null) return true;
+        if (isActive() && site != null && !frameRequested) return true;
         if (player == null || world == null) return false;
-        SiteSearchResult res = findBestShoreSiteDetailed(worldProbe(world), perception.observedLava(), player.getBlockPos());
-        lastScanReport = res.report();
-        return res.site() != null;
+        BlockPos feet = player.getBlockPos();
+        if (feet.equals(lastSurveyFeet) && player.age - lastSurveyAge < 8) return lastScanReport.siteFound();
+        lastSurveyFeet = feet;
+        lastSurveyAge = player.age;
+        return survey(player, false) != null;
     }
 
-    void start(ClientPlayerEntity player, ClientWorld world) {
-        if (stage != Stage.IDLE && site != null) return;
-        stage = Stage.SCAN_SITE;
-        stageTicks = 0;
-        totalTicks = 0;
-        scanTicks = 0;
-        pourConfirmTicks = 0;
-        activeLavaScoopTarget = null;
-        lavaScoopStuckTicks = 0;
+    void start(ClientPlayerEntity player, ClientWorld world, boolean frame) {
+        if (isActive()) return;
+        frameRequested = frame;
+        setStage(Stage.SCAN_SITE);
+        totalTicks = scanTicks = bucketCooldownTicks = frameIndex = 0;
+        activeWaterPos = pendingPour = pendingPlacement = preparationTarget = null;
         skippedLavaCells.clear();
-        statusText = "scanning lava pool shore";
+        statusText = frame ? "surveying a dry frame site" : "scanning lava pool shore";
     }
 
     void clearActive() {
         stage = Stage.IDLE;
-        statusText = "";
+        committed = false;
+        site = null;
+        work = null;
+        plannedFrame = frameOrder = List.of();
+        activeWaterPos = null;
+        lastSurveyFeet = null;
+        skippedLavaCells.clear();
         activeRouteDest = null;
         route.clear();
+    }
+
+    private RunStatus fail(String reason) {
+        statusText = failure(stage, reason);
+        if (site != null) {
+            rejectedSites.add(site);
+            retrySitesAt = currentTick + 600;
+        }
+        clearActive();
+        return RunStatus.FAILED;
+    }
+
+    static String failure(Stage stage, String reason) {
+        return "portal " + stage.name().toLowerCase(java.util.Locale.ROOT) + ": " + reason;
     }
 
     record ScanReport(
@@ -378,7 +438,7 @@ final class PortalCaster {
         static final ScanReport EMPTY = new ScanReport(0, 0, 0, 0, 0, 0, 0, 0, 0, false);
 
         String summary() {
-            if (siteFound) return "valid shore site found (" + stillLavaCount + " still lava)";
+            if (siteFound) return "candidate worksite (" + stillLavaCount + " still lava observed)";
             if (stillLavaCount < 10) {
                 return "only " + stillLavaCount + " still lava sources observed (need >=10; " + observedLavaTotal + " total lava incl. flowing)";
             }
@@ -400,8 +460,13 @@ final class PortalCaster {
     record SiteSearchResult(ShoreSite site, ScanReport report) {}
 
     static SiteSearchResult findBestShoreSiteDetailed(CellProbe probe, Collection<BlockPos> observedLava, BlockPos playerFeet) {
+        return findBestShoreSiteDetailed(probe, observedLava, playerFeet, site -> true);
+    }
+
+    private static SiteSearchResult findBestShoreSiteDetailed(CellProbe probe, Collection<BlockPos> observedLava,
+                                                               BlockPos playerFeet, Predicate<ShoreSite> eligible) {
         int totalObs = observedLava == null ? 0 : observedLava.size();
-        if (probe == null || observedLava == null || observedLava.size() < 10 || playerFeet == null) {
+        if (probe == null || observedLava == null || playerFeet == null) {
             return new SiteSearchResult(null, new ScanReport(totalObs, 0, 0, 0, 0, 0, 0, 0, 0, false));
         }
 
@@ -424,6 +489,10 @@ final class PortalCaster {
                 checked++;
                 Direction along = inward.rotateYCounterclockwise(); // right-handed: e.g. inward=SOUTH -> along=EAST!
                 ShoreSite cand = new ShoreSite(candidateA0, along, inward);
+                if (!PortalWorksite.nearBank(cand, playerFeet)) {
+                    rejNearby++;
+                    continue;
+                }
                 int prepCost = countRequiredBankPrep(probe, cand, stillLava, poolY);
                 if (prepCost < 0) {
                     switch (prepCost) {
@@ -441,9 +510,9 @@ final class PortalCaster {
                 double dist = Math.sqrt(cand.a1().getSquaredDistance(playerFeet));
                 int nearbyLava = 0;
                 for (BlockPos lv : stillLava) {
-                    if (lv.getY() == poolY && lv.getSquaredDistance(cand.a1()) <= 100.0) nearbyLava++;
+                    if (lv.getSquaredDistance(cand.a1()) <= 20 * 20) nearbyLava++;
                 }
-                if (nearbyLava < 10) {
+                if (nearbyLava < 10 || !eligible.test(cand)) {
                     rejNearby++;
                     continue;
                 }
@@ -476,7 +545,7 @@ final class PortalCaster {
         //    under bank1 during CLEAR_BANK (common along natural y=-54 lava lake shorelines!).
         for (int i = 0; i < 4; i++) {
             BlockPos sub = s.foot0().offset(s.along(), i).offset(s.shore()).down();
-            if (!probe.isSolid(sub)) {
+            if (!probe.isSolid(sub) && !probe.unknown(sub)) {
                 if (probe.isSubsurfaceFloorOrLava(sub)) {
                     floorFills++;
                     deepLavaPenalty += 4;
@@ -487,7 +556,7 @@ final class PortalCaster {
         }
         // Curved shores: if outer curb beside waterFoot0/waterFoot1 is lava/air, CLEAR_BANK places a containment curb block!
         BlockPos leftCurb = s.waterFoot0().offset(s.backAlong());
-        if (!probe.isSolid(leftCurb)) {
+        if (!probe.isSolid(leftCurb) && !(probe.unknown(leftCurb) && probe.isClearableDryBlock(leftCurb.up()))) {
             if (stillLava.contains(leftCurb) || (probe.isPassableAir(leftCurb) && probe.isSubsurfaceFloorOrLava(leftCurb.down()))) {
                 floorFills++;
                 deepLavaPenalty += 4;
@@ -496,7 +565,7 @@ final class PortalCaster {
             }
         }
         BlockPos rightCurb = s.waterFoot1().offset(s.along());
-        if (!probe.isSolid(rightCurb)) {
+        if (!probe.isSolid(rightCurb) && !(probe.unknown(rightCurb) && probe.isClearableDryBlock(rightCurb.up()))) {
             if (stillLava.contains(rightCurb) || (probe.isPassableAir(rightCurb) && probe.isSubsurfaceFloorOrLava(rightCurb.down()))) {
                 floorFills++;
                 deepLavaPenalty += 4;
@@ -519,16 +588,16 @@ final class PortalCaster {
                 if (!probe.isSubsurfaceFloorOrLava(base.down(1)) || !probe.isSubsurfaceFloorOrLava(base.down(2))) {
                     return -1;
                 }
-                if (!probe.isSolid(base.down(1))) deepLavaPenalty += 2;
-                if (!probe.isSolid(base.down(2))) deepLavaPenalty += 1;
+                if (!probe.unknown(base.down()) && !probe.isSolid(base.down())) deepLavaPenalty += 2;
+                if (!probe.unknown(base.down(2)) && !probe.isSolid(base.down(2))) deepLavaPenalty++;
             }
-            if (!probe.isPassableAir(base.up(1))) {
+            if (!probe.unknown(base.up()) && !probe.isPassableAir(base.up(1))) {
                 if (probe.isClearableDryBlock(base.up(1))) clearBlocks++;
                 else return -3;
             }
             for (int up = 2; up <= 4; up++) {
                 BlockPos overhead = base.up(up);
-                if (probe.isPassableAir(overhead)) continue;
+                if (probe.unknown(overhead) || probe.isPassableAir(overhead)) continue;
                 if (probe.isClearableDryBlock(overhead)) {
                     clearBlocks++;
                 } else {
@@ -539,7 +608,7 @@ final class PortalCaster {
             // allow bridging over curved/narrow lava edges via CLEAR_BANK when at least one solid anchor exists!)
             BlockPos bank1 = base.offset(s.shore());
             BlockPos bank2 = base.offset(s.shore(), 2);
-            if (probe.isSolid(bank2)) {
+            if (probe.isSolid(bank2) || probe.unknown(bank2) && probe.isClearableDryBlock(bank2.up())) {
                 hasSolidBankAnchor = true;
             } else if (probe.isPassableAir(bank2) && probe.isSolid(bank2.down())) {
                 floorFills++;
@@ -549,7 +618,7 @@ final class PortalCaster {
             } else {
                 return -4;
             }
-            if (probe.isSolid(bank1)) {
+            if (probe.isSolid(bank1) || probe.unknown(bank1) && probe.isClearableDryBlock(bank1.up())) {
                 hasSolidBankAnchor = true;
             } else if (probe.isPassableAir(bank1) && probe.isSolid(bank1.down())) {
                 floorFills++;
@@ -561,13 +630,13 @@ final class PortalCaster {
             }
             for (int up = 1; up <= 3; up++) {
                 BlockPos b1 = bank1.up(up);
-                if (!probe.isPassableAir(b1)) {
+                if (!probe.unknown(b1) && !probe.isPassableAir(b1)) {
                     if (probe.isClearableDryBlock(b1)) clearBlocks++;
                     else return -3;
                 }
                 if (up <= 2) {
                     BlockPos b2 = bank2.up(up);
-                    if (!probe.isPassableAir(b2)) {
+                    if (!probe.unknown(b2) && !probe.isPassableAir(b2)) {
                         if (probe.isClearableDryBlock(b2)) clearBlocks++;
                         else return -3;
                     }
@@ -588,8 +657,11 @@ final class PortalCaster {
         return clearBlocks + floorFills * 2 + deepLavaPenalty;
     }
 
-    private CellProbe worldProbe(ClientWorld world) {
+    private CellProbe observedProbe() {
         return new CellProbe() {
+            @Override
+            public boolean unknown(BlockPos pos) { return perception.getObserved(pos) == null; }
+
             @Override
             public boolean isStillLava(BlockPos pos) {
                 BlockState st = perception.getObserved(pos);
@@ -600,58 +672,50 @@ final class PortalCaster {
             @Override
             public boolean isSolid(BlockPos pos) {
                 BlockState st = perception.getObserved(pos);
-                if (st == null) st = world.getBlockState(pos);
                 return Perception.isSolidSupport(st);
             }
 
             @Override
             public boolean isPassableAir(BlockPos pos) {
                 BlockState st = perception.getObserved(pos);
-                if (st == null) st = world.getBlockState(pos);
-                return st.isAir() || (st.isReplaceable() && st.getFluidState().isEmpty());
+                return st != null && (st.isAir() || st.isReplaceable() && st.getFluidState().isEmpty()
+                    && !Perception.isHazardBlock(st));
             }
 
             @Override
             public boolean isClearableDryBlock(BlockPos pos) {
                 BlockState st = perception.getObserved(pos);
-                if (st == null) st = world.getBlockState(pos);
-                if (st.isAir() || !st.getFluidState().isEmpty()) return false;
-                if (Perception.isUnbreakable(st) || Perception.isHazardBlock(st)) return false;
-                if (st.isOf(Blocks.OBSIDIAN)) return false;
-                // Never mine a block with fluid directly above or directly on its shore-facing sides!
-                if (!world.getBlockState(pos.up()).getFluidState().isEmpty()) return false;
-                return true;
+                return canCut(st) && !perception.isNearKnownFluidAboveOrSide(pos.getX(), pos.getY(), pos.getZ());
             }
 
             @Override
             public boolean isSubsurfaceFloorOrLava(BlockPos pos) {
                 BlockState st = perception.getObserved(pos);
-                if (st == null) st = world.getBlockState(pos);
-                return Perception.isSolidSupport(st)
+                // Covered rock may continue under a bank. This is a hypothesis, never a tread.
+                return st == null || Perception.isSolidSupport(st)
                     || (st.getFluidState().isIn(FluidTags.LAVA) && st.getFluidState().isStill());
             }
         };
     }
 
+    private static boolean canCut(BlockState st) {
+        return st != null && !st.isAir() && st.getFluidState().isEmpty() && !st.hasBlockEntity()
+            && !st.isOf(Blocks.CRAFTING_TABLE) && !(st.getBlock() instanceof net.minecraft.block.BedBlock)
+            && !Perception.isUnbreakable(st) && !Perception.isHazardBlock(st)
+            && !st.isOf(Blocks.OBSIDIAN) && st.getHardness(null, BlockPos.ORIGIN) <= 5;
+    }
+
     /** Refresh latched Overworld portal telemetry every tick (never resets upon entering Nether!). */
     void tickTelemetry(ClientWorld world) {
-        if (world == null || site == null) return;
+        if (world == null || site == null || !committed) return;
         if (!"minecraft:overworld".equals(world.getRegistryKey().getValue().toString())) return;
 
         int obsCount = 0;
-        for (BlockPos p : site.passiveCells()) {
-            if (world.getBlockState(p).isOf(Blocks.OBSIDIAN)) {
-                observedPassiveCells.add(p);
-                obsCount++;
-            }
+        for (BlockPos p : plannedFrame) {
+            if (world.getBlockState(p).isOf(Blocks.OBSIDIAN)) obsCount++;
         }
-        for (BlockPos p : site.pouredCells()) {
-            if (world.getBlockState(p).isOf(Blocks.OBSIDIAN)) {
-                observedPouredCells.add(p);
-                obsCount++;
-            }
-        }
-        latchedFrameBlocks = Math.max(latchedFrameBlocks, obsCount);
+        latchedFrameBlocks = obsCount;
+        if (obsCount != 10) return;
         for (BlockPos inner : site.interiorCells()) {
             if (world.getBlockState(inner).isOf(Blocks.NETHER_PORTAL)) {
                 latchedIgnited = true;
@@ -662,20 +726,21 @@ final class PortalCaster {
 
     /** Advance portal shore-casting by one 20-TPS tick. */
     RunStatus tick(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        this.currentTick = currentTick;
         if (player == null || world == null || !player.isAlive()) {
-            return RunStatus.FAILED;
+            return fail("player or world unavailable");
         }
         if ("minecraft:the_nether".equals(world.getRegistryKey().getValue().toString())) {
             statusText = "arrived in the nether";
+            clearActive();
             return RunStatus.COMPLETED;
         }
         if (bucketCooldownTicks > 0) bucketCooldownTicks--;
         totalTicks++;
         stageTicks++;
 
-        if (totalTicks > 4200) {
-            clearActive();
-            return RunStatus.FAILED;
+        if (totalTicks > 4200 || stageTicks > 360 && stage != Stage.CLEAR_BANK) {
+            return fail("no progress while " + statusText);
         }
         if (gui.isBusy()) {
             gui.tick();
@@ -688,6 +753,20 @@ final class PortalCaster {
         RunStatus res = switch (stage) {
             case IDLE, SCAN_SITE -> tickScanSite(player, world);
             case CLEAR_BANK -> tickClearBank(player, world);
+            case PREPARE_DRY -> tickPrepareDry(player, world);
+            case PLACE_FRAME -> tickPlaceFrame(player, world);
+            case WATER_MOLD_LEFT -> tickPlaceWater(player, world, site.a1(), site.a1().offset(site.inward()), site.shore(),
+                site.a1().offset(site.shore(), 2), null, null, Stage.POUR_MOLD_LEFT, "wetting left mold");
+            case POUR_MOLD_LEFT -> tickPourLavaCell(player, world, site.a0(), site.a0().down(), Direction.UP,
+                site.a0().offset(site.shore(), 2), null, null, false, Stage.RECLAIM_MOLD_LEFT, "casting left foot");
+            case RECLAIM_MOLD_LEFT -> tickReclaimWater(player, world, site.a1(), site.a1().offset(site.shore(), 2),
+                null, null, Stage.WATER_MOLD_RIGHT, "reclaiming left mold water");
+            case WATER_MOLD_RIGHT -> tickPlaceWater(player, world, site.a2(), site.a2().offset(site.inward()), site.shore(),
+                site.a2().offset(site.shore(), 2), null, null, Stage.POUR_MOLD_RIGHT, "wetting right mold");
+            case POUR_MOLD_RIGHT -> tickPourLavaCell(player, world, site.a3(), site.a3().down(), Direction.UP,
+                site.a3().offset(site.shore(), 2), null, null, false, Stage.RECLAIM_MOLD_RIGHT, "casting right foot");
+            case RECLAIM_MOLD_RIGHT -> tickReclaimWater(player, world, site.a2(), site.a2().offset(site.shore(), 2),
+                null, null, Stage.PLACE_S3, "reclaiming right mold water");
 
             // Stage 1: zero-flood y=poolY shore pits cast a0 & a3 passively without touching any other lava!
             case MINE_FOOT0_PIT -> tickMineSingleBlock(player, world, site.waterFoot0(), site.a0().offset(site.shore(), 2).up(), Stage.WATER_FOOT0, "digging left shore water pocket");
@@ -700,7 +779,11 @@ final class PortalCaster {
             case WATER_FOOT1 -> tickPlaceWater(player, world, site.waterFoot1(), site.waterFoot1().down(), Direction.UP,
                 site.a3().offset(site.shore(), 2).up(), null, null, Stage.WAIT_FOOT1, "pouring water for right passive foot");
             case WAIT_FOOT1 -> tickWaitObsidian(player, world, site.a3(), true, Stage.RECLAIM_FOOT1, "forming right passive obsidian foot");
-            case RECLAIM_FOOT1 -> tickReclaimWater(player, world, site.waterFoot1(), site.a3().offset(site.shore(), 2).up(), null, null, Stage.PLACE_S1, "reclaiming water after right foot");
+            case RECLAIM_FOOT1 -> tickReclaimWater(player, world, site.waterFoot1(), site.a3().offset(site.shore(), 2).up(), null, null,
+                isStillLava(world, site.a1()) || isStillLava(world, site.a2()) ? Stage.PLACE_S1
+                : backstopResumeStage(isSolidBackstop(world, site.a1().offset(site.inward())),
+                    isSolidBackstop(world, site.a2().offset(site.inward())), isStillLava(world, site.a2())),
+                "reclaiming water after right foot");
 
             // Stage 2: zero-flood in-basin backstop casting -> water-overhead trench mining -> bottom threshold pours #1 & #2
             // On deep y=-55 lava lakes, plug deep lava at a1.down()/a2.down() before WATER_BACK1/2 so it never forms premature passive obsidian!
@@ -726,58 +809,59 @@ final class PortalCaster {
             case RECLAIM_BACK2 -> tickReclaimWater(player, world, site.waterBack2(), site.a2().offset(site.shore()).up(), null, null, Stage.MINE_TRENCH, "reclaiming backstop #2 water");
             case MINE_TRENCH -> tickMineTrench(player, world);
             case WATER_TRENCH -> tickPlaceWater(player, world, site.waterTrench(), site.a1().offset(site.inward()), site.shore(),
-                site.a1().offset(site.shore()).up(), null, null,
+                workStand(site.a1(), 1), null, null,
                 needsTrenchFloorMine(world) ? Stage.MINE_TRENCH : Stage.POUR_BOTTOM1, "pouring enclosed trench water");
             case POUR_BOTTOM1 -> tickPourLavaCell(player, world, site.a1().down(), site.a1().down().offset(site.inward()), site.shore(),
-                site.a2().offset(site.shore()).up(), null, null, true, Stage.POUR_BOTTOM2, "casting bottom threshold #1");
+                workStand(site.a2(), 1), null, null, true, Stage.POUR_BOTTOM2, "casting bottom threshold #1");
             case POUR_BOTTOM2 -> tickPourLavaCell(player, world, site.a2().down(), site.a2().down().offset(site.inward()), site.shore(),
-                site.a2().offset(site.shore()).up(), null, null, true, Stage.RECLAIM_TRENCH, "casting bottom threshold #2");
-            case RECLAIM_TRENCH -> tickReclaimWater(player, world, site.waterTrench(), site.a1().offset(site.shore()).up(), null, null, Stage.MINE_DRAIN1, "reclaiming trench water");
+                workStand(site.a2(), 1), null, null, true, Stage.RECLAIM_TRENCH, "casting bottom threshold #2");
+            case RECLAIM_TRENCH -> tickReclaimWater(player, world, site.waterTrench(), workStand(site.a1(), 1), null, null, Stage.MINE_DRAIN1, "reclaiming trench water");
 
             // Stage 3a: open shore drain gutter + cast left pillar layer-by-layer (y=64 then y=65) so ZERO water crosses a0!
-            case MINE_DRAIN1 -> tickMineSingleBlock(player, world, site.a1().offset(site.shore()), site.a1().offset(site.shore(), 2).up(), Stage.MINE_DRAIN2, "digging shore drain gutter #1");
-            case MINE_DRAIN2 -> tickMineSingleBlock(player, world, site.a2().offset(site.shore()), site.a2().offset(site.shore(), 2).up(), Stage.PLACE_S3, "digging shore drain gutter #2");
-            case PLACE_S3 -> tickPlaceCobble(player, world, site.s3(), site.a1().offset(site.shore(), 2).up(), null, null, false, Stage.WATER_LEFT1, "placing left waterfall backstop #1");
+            case MINE_DRAIN1 -> tickMineSingleBlock(player, world, workStand(site.a1(), 1).down(), workStand(site.a1(), 2), Stage.MINE_DRAIN2, "digging drain gutter #1");
+            case MINE_DRAIN2 -> tickMineSingleBlock(player, world, workStand(site.a2(), 1).down(), workStand(site.a2(), 2), moldCast ? Stage.WATER_MOLD_LEFT : Stage.PLACE_S3, "digging drain gutter #2");
+            case PLACE_S3 -> tickPlaceCobble(player, world, site.s3(), workStand(site.a1(), 2), null, null, false, Stage.WATER_LEFT1, "placing left waterfall backstop #1");
             case WATER_LEFT1 -> tickPlaceWater(player, world, site.waterLeft1(), site.s3(), site.shore(),
-                site.a1().offset(site.shore(), 2).up(), null, null, Stage.POUR_LEFT1, "pouring left pillar water #1");
+                workStand(site.a1(), 2), null, null, Stage.POUR_LEFT1, "pouring left pillar water #1");
             case POUR_LEFT1 -> tickPourLavaCell(player, world, site.a0().up(1), site.a0(), Direction.UP,
-                site.a0().offset(site.shore(), 2).up(), null, null, false, Stage.RECLAIM_LEFT1, "casting left pillar #1");
-            case RECLAIM_LEFT1 -> tickReclaimWater(player, world, site.waterLeft1(), site.a1().offset(site.shore(), 2).up(), null, null, Stage.PLACE_S4, "reclaiming left pillar water #1");
-            case PLACE_S4 -> tickPlaceCobble(player, world, site.s4(), site.a1().offset(site.shore(), 2).up(), null, null, false, Stage.WATER_LEFT2, "placing left waterfall backstop #2");
+                workStand(site.a0(), 2), null, null, false, Stage.RECLAIM_LEFT1, "casting left pillar #1");
+            case RECLAIM_LEFT1 -> tickReclaimWater(player, world, site.waterLeft1(), workStand(site.a1(), 2), null, null, Stage.PLACE_S4, "reclaiming left pillar water #1");
+            case PLACE_S4 -> tickPlaceCobble(player, world, site.s4(), workStand(site.a1(), 2), moldCast ? step() : null, null, false, Stage.WATER_LEFT2, "placing left waterfall backstop #2");
             case WATER_LEFT2 -> tickPlaceWater(player, world, site.waterLeft2(), site.s4(), site.shore(),
-                site.a1().offset(site.shore(), 2).up(), null, null, Stage.POUR_LEFT2, "pouring left pillar water #2");
+                workStand(site.a1(), 2), null, null, Stage.POUR_LEFT2, "pouring left pillar water #2");
             case POUR_LEFT2 -> tickPourLavaCell(player, world, site.a0().up(2), site.a0().up(1), Direction.UP,
-                site.a0().offset(site.shore(), 2).up(), null, null, false, Stage.RECLAIM_LEFT2, "casting left pillar #2");
-            case RECLAIM_LEFT2 -> tickReclaimWater(player, world, site.waterLeft2(), site.a1().offset(site.shore(), 2).up(), null, null, Stage.PLACE_S5, "reclaiming left pillar water #2");
+                workStand(site.a0(), 2), moldCast ? step() : null, null, false, Stage.RECLAIM_LEFT2, "casting left pillar #2");
+            case RECLAIM_LEFT2 -> tickReclaimWater(player, world, site.waterLeft2(), workStand(site.a1(), 2), null, null, Stage.PLACE_S5, "reclaiming left pillar water #2");
 
             // Stage 3b: cast right pillar layer-by-layer (y=64 then y=65) so ZERO water crosses a3!
-            case PLACE_S5 -> tickPlaceCobble(player, world, site.s5(), site.a2().offset(site.shore(), 2).up(), null, null, false, Stage.WATER_RIGHT1, "placing right waterfall backstop #1");
+            case PLACE_S5 -> tickPlaceCobble(player, world, site.s5(), workStand(site.a2(), 2), null, null, false, Stage.WATER_RIGHT1, "placing right waterfall backstop #1");
             case WATER_RIGHT1 -> tickPlaceWater(player, world, site.waterRight1(), site.s5(), site.shore(),
-                site.a2().offset(site.shore(), 2).up(), null, null, Stage.POUR_RIGHT1, "pouring right pillar water #1");
+                workStand(site.a2(), 2), null, null, Stage.POUR_RIGHT1, "pouring right pillar water #1");
             case POUR_RIGHT1 -> tickPourLavaCell(player, world, site.a3().up(1), site.a3(), Direction.UP,
-                site.a3().offset(site.shore(), 2).up(), null, null, false, Stage.RECLAIM_RIGHT1, "casting right pillar #1");
-            case RECLAIM_RIGHT1 -> tickReclaimWater(player, world, site.waterRight1(), site.a2().offset(site.shore(), 2).up(), null, null, Stage.PLACE_S6, "reclaiming right pillar water #1");
-            case PLACE_S6 -> tickPlaceCobble(player, world, site.s6(), site.a2().offset(site.shore(), 2).up(), null, null, false, Stage.WATER_RIGHT2, "placing right waterfall backstop #2");
+                workStand(site.a3(), 2), null, null, false, Stage.RECLAIM_RIGHT1, "casting right pillar #1");
+            case RECLAIM_RIGHT1 -> tickReclaimWater(player, world, site.waterRight1(), workStand(site.a2(), 2), null, null, Stage.PLACE_S6, "reclaiming right pillar water #1");
+            case PLACE_S6 -> tickPlaceCobble(player, world, site.s6(), workStand(site.a2(), 2), moldCast ? step() : null, null, false, Stage.WATER_RIGHT2, "placing right waterfall backstop #2");
             case WATER_RIGHT2 -> tickPlaceWater(player, world, site.waterRight2(), site.s6(), site.shore(),
-                site.a2().offset(site.shore(), 2).up(), null, null, Stage.POUR_RIGHT2, "pouring right pillar water #2");
+                workStand(site.a2(), 2), null, null, Stage.POUR_RIGHT2, "pouring right pillar water #2");
             case POUR_RIGHT2 -> tickPourLavaCell(player, world, site.a3().up(2), site.a3().up(1), Direction.UP,
-                site.a3().offset(site.shore(), 2).up(), null, null, false, Stage.RECLAIM_RIGHT2, "casting right pillar #2");
-            case RECLAIM_RIGHT2 -> tickReclaimWater(player, world, site.waterRight2(), site.a2().offset(site.shore(), 2).up(), null, null, Stage.PLACE_S7, "reclaiming right pillar water #2");
+                workStand(site.a3(), 2), moldCast ? step() : null, null, false, Stage.RECLAIM_RIGHT2, "casting right pillar #2");
+            case RECLAIM_RIGHT2 -> tickReclaimWater(player, world, site.waterRight2(), workStand(site.a2(), 2), null, null, Stage.PLACE_S7, "reclaiming right pillar water #2");
 
-            // Stage 4: single 1-high shore step (#7 at z=0), back column top (#8), corner (#9) + lintel pours #1 & #2
-            case PLACE_S7 -> tickPlaceCobble(player, world, site.s7(), site.a2().offset(site.shore(), 2).up(), null, null, false, Stage.PLACE_S8, "placing shore step-up block");
-            case PLACE_S8 -> tickPlaceCobble(player, world, site.s8(), site.s7().up(), site.s7(), null, false, Stage.PLACE_S9, "placing lintel waterfall backstop");
-            case PLACE_S9 -> tickPlaceCobble(player, world, site.s9(), site.s7().up(), site.s7(), null, false, Stage.WATER_LINTEL1, "placing upper corner support");
+            // A recessed shore already gives one block of elevation; dry molds need a second step.
+            case PLACE_S7 -> moldCast ? buildDryStair(player, world)
+                : tickPlaceCobble(player, world, step(), workStand(site.a2(), 2), null, null, false, Stage.PLACE_S8, "placing shore step-up block");
+            case PLACE_S8 -> tickPlaceCobble(player, world, site.s8(), site.s7().up(), upperStep(), upperTower(), false, Stage.PLACE_S9, "placing lintel waterfall backstop");
+            case PLACE_S9 -> tickPlaceCobble(player, world, site.s9(), site.s7().up(), upperStep(), upperTower(), false, Stage.WATER_LINTEL1, "placing upper corner support");
             case WATER_LINTEL1 -> tickPlaceWater(player, world, site.waterLintel1(), site.s8(), site.shore(),
-                site.s7().up(), site.s7(), null, Stage.POUR_LINTEL1, "pouring drained lintel waterfall #1");
+                site.s7().up(), upperStep(), upperTower(), Stage.POUR_LINTEL1, "pouring drained lintel waterfall #1");
             case POUR_LINTEL1 -> tickPourLavaCell(player, world, site.a1().up(3), site.s9(), site.along(),
-                site.a2().offset(site.shore(), 2).up(), null, null, false, Stage.RECLAIM_LINTEL1, "casting top lintel #1");
-            case RECLAIM_LINTEL1 -> tickReclaimWater(player, world, site.waterLintel1(), site.a2().offset(site.shore(), 2).up(), site.s7(), null, Stage.WATER_LINTEL2, "reclaiming lintel water #1");
+                workStand(site.a2(), 2), null, null, false, Stage.RECLAIM_LINTEL1, "casting top lintel #1");
+            case RECLAIM_LINTEL1 -> tickReclaimWater(player, world, site.waterLintel1(), workStand(site.a2(), 2), upperStep(), upperTower(), Stage.WATER_LINTEL2, "reclaiming lintel water #1");
             case WATER_LINTEL2 -> tickPlaceWater(player, world, site.waterLintel2(), site.a3().up(2), Direction.UP,
-                site.s7().up(), site.s7(), null, Stage.POUR_LINTEL2, "pouring final lintel water");
+                site.s7().up(), upperStep(), upperTower(), Stage.POUR_LINTEL2, "pouring final lintel water");
             case POUR_LINTEL2 -> tickPourLavaCell(player, world, site.a2().up(3), site.a1().up(3), site.along(),
-                site.a3().offset(site.shore(), 2).up(), null, null, false, Stage.RECLAIM_LINTEL2, "casting top lintel #2");
-            case RECLAIM_LINTEL2 -> tickReclaimWater(player, world, site.waterLintel2(), site.a3().offset(site.shore(), 2).up(), site.s7(), null, Stage.DRAIN_INTERIOR, "reclaiming final water");
+                workStand(site.a3(), 2), null, null, false, Stage.RECLAIM_LINTEL2, "casting top lintel #2");
+            case RECLAIM_LINTEL2 -> tickReclaimWater(player, world, site.waterLintel2(), workStand(site.a3(), 2), upperStep(), upperTower(), Stage.DRAIN_INTERIOR, "reclaiming final water");
 
             // Stage 5: drain, ignite, enter Nether!
             case DRAIN_INTERIOR -> tickDrainInterior(player, world);
@@ -794,26 +878,23 @@ final class PortalCaster {
         return res;
     }
 
-    private Stage determineResumeStage(ClientWorld world) {
-        if (!world.getBlockState(site.a0()).isOf(Blocks.OBSIDIAN)) {
-            if (findNextBankFillCell(world) != null || findNextBankClearBlock(world) != null) return Stage.CLEAR_BANK;
-            return Stage.MINE_FOOT0_PIT;
-        }
-        if (!world.getBlockState(site.a3()).isOf(Blocks.OBSIDIAN)) return Stage.MINE_FOOT1_PIT;
-        if (!world.getBlockState(site.a1().down()).isOf(Blocks.OBSIDIAN)
-                || !world.getBlockState(site.a2().down()).isOf(Blocks.OBSIDIAN)) {
-            return backstopResumeStage(
-                isSolidBackstop(world, site.a1().offset(site.inward())),
-                isSolidBackstop(world, site.a2().offset(site.inward())),
-                world.getBlockState(site.a2()).getFluidState().isIn(FluidTags.LAVA));
-        }
-        if (!world.getBlockState(site.a0().up(1)).isOf(Blocks.OBSIDIAN)) return Stage.MINE_DRAIN1;
-        if (!world.getBlockState(site.a0().up(2)).isOf(Blocks.OBSIDIAN)) return Stage.PLACE_S4;
-        if (!world.getBlockState(site.a3().up(1)).isOf(Blocks.OBSIDIAN)) return Stage.PLACE_S5;
-        if (!world.getBlockState(site.a3().up(2)).isOf(Blocks.OBSIDIAN)) return Stage.PLACE_S6;
-        if (!world.getBlockState(site.a1().up(3)).isOf(Blocks.OBSIDIAN)) return Stage.PLACE_S7;
-        if (!world.getBlockState(site.a2().up(3)).isOf(Blocks.OBSIDIAN)) return Stage.WATER_LINTEL2;
-        return Stage.DRAIN_INTERIOR;
+    private BlockPos workStand(BlockPos base, int depth) {
+        BlockPos pad = base.offset(site.shore(), depth);
+        return work.method() == Method.SHORE ? pad.up() : pad;
+    }
+
+    private BlockPos step() {
+        return workStand(site.a1(), 2);
+    }
+
+    private BlockPos upperStep() { return moldCast ? site.dryStep() : step(); }
+    private BlockPos upperTower() { return moldCast ? site.dryTower() : null; }
+
+    private RunStatus buildDryStair(ClientPlayerEntity player, ClientWorld world) {
+        if (!isSolidBackstop(world, site.dryStep())) return prepareCell(player, world, site.dryStep(), true);
+        if (!isSolidBackstop(world, site.dryTower())) return prepareCell(player, world, site.dryTower(), true);
+        setStage(Stage.PLACE_S8);
+        return RunStatus.RUNNING;
     }
 
     /**
@@ -835,57 +916,84 @@ final class PortalCaster {
         activeLavaScoopTarget = null;
         activeRouteDest = null;
         lavaScoopStuckTicks = 0;
+        preparationTarget = null;
         route.clear();
     }
 
     // ===================== STAGE 0: SCAN OBSERVED LAVA POOL =====================
 
+    private PortalWorksite survey(ClientPlayerEntity player, boolean building) {
+        CellProbe probe = observedProbe();
+        BlockPos feet = player.getBlockPos();
+        int available = building ? countSupportBlocks(player) : Integer.MAX_VALUE;
+        if (building && frameRequested) return PortalWorksite.findDry(probe, feet, Method.FRAME, available, rejectedSites);
+        Collection<BlockPos> lava = perception.observedLava();
+        Map<BlockPos, BlockPos> sources = lava.size() < 10 ? Map.of() : PortalWorksite.sources(probe, lava, feet, skippedLavaCells);
+        SiteSearchResult result = findBestShoreSiteDetailed(probe, lava, feet, candidate -> {
+            if (rejectedSites.contains(candidate)) return false;
+            PortalWorksite shore = PortalWorksite.shore(probe, candidate);
+            return shore.supports() <= available && shore.enoughSources(sources.keySet());
+        });
+        lastScanReport = result.report();
+        if (result.site() != null) return PortalWorksite.shore(probe, result.site());
+        if (sources.size() < 10) return null;
+        PortalWorksite dry = PortalWorksite.findDry(probe, feet, Method.MOLD, available, rejectedSites);
+        if (dry != null) {
+            ScanReport r = result.report();
+            lastScanReport = new ScanReport(r.observedLavaTotal(), r.stillLavaCount(), r.candidatesChecked(),
+                r.rejectedFloor(), r.rejectedFeet(), r.rejectedCeiling(), r.rejectedBank(),
+                r.rejectedNearbyLava(), r.rejectedPrepLimit(), true);
+        }
+        return dry;
+    }
+
     private RunStatus tickScanSite(ClientPlayerEntity player, ClientWorld world) {
         scanTicks++;
-        statusText = "surveying lava pool shoreline";
-
-        if (site == null && scanTicks >= 6) {
-            SiteSearchResult res = findBestShoreSiteDetailed(worldProbe(world), perception.observedLava(), player.getBlockPos());
-            lastScanReport = res.report();
-            site = res.site();
+        if (currentTick >= retrySitesAt) rejectedSites.clear();
+        if (frameRequested ? !hasFrameKit(player) : !hasCastingKit(player)) {
+            return fail(frameRequested ? "need ten obsidian and flint and steel"
+                : "need a water bucket, flint and steel, pickaxe and nonflammable supports");
         }
-        if (site != null) {
-            usedShoreCast = true;
-            setStage(determineResumeStage(world));
-            return RunStatus.RUNNING;
-        }
-
-        // If we spotted a distant lava pool (> 6m away), walk safely up to its dry rim so Perception sees the full pool!
-        BlockPos nearestLava = perception.nearestObserved(perception.observedLava(), player.getBlockPos(), 48.0, null);
-        if (nearestLava != null && player.getBlockPos().getSquaredDistance(nearestLava) > 5.5 * 5.5) {
-            statusText = "approaching observed lava pool";
-            Pathfinder.Options opts = Pathfinder.Options.mining(TaskRunner.scaffoldCount(player), player.getHealth() > 10f, true);
-            if (!route.hasPlan()) {
-                Pathfinder.Plan plan = pathfinder.search(perception, player, player.getBlockPos(),
-                    Pathfinder.Goal.near(nearestLava.up(), 4.2), opts);
-                if (!plan.isEmpty()) {
-                    route.setPlan(plan);
-                } else {
-                    motor.lookAtPoint(Vec3d.ofCenter(nearestLava), Motor.LookMode.SCAN);
-                }
-            } else {
-                RouteExecutor.Status st = route.tick(totalTicks, true);
-                if (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
-                    route.clear();
-                }
+        if (player.isOnGround() && (scanTicks == 1 || scanTicks % 12 == 0)) {
+            work = survey(player, true);
+            if (work != null) {
+                site = work.site();
+                plannedFrame = site.allFrameCells();
+                usedShoreCast = !frameRequested;
+                moldCast = work.method() == Method.MOLD;
+                observedPassiveCells.clear();
+                observedPouredCells.clear();
+                latchedFrameBlocks = 0;
+                latchedIgnited = false;
+                statusText = "preparing " + (frameRequested ? "frame" : castMethod()) + " site";
+                setStage(Stage.CLEAR_BANK);
+                return RunStatus.RUNNING;
             }
-            if (scanTicks > 360) {
-                clearActive();
-                return RunStatus.FAILED;
-            }
-            return RunStatus.RUNNING;
         }
-
-        // Close to the lava pool: discrete curved glances across the pool & rim so Perception maps all lava sources!
-        motor.lookAroundHumanized(player.getYaw(), 28f, 26f, 6f, scanTicks, Motor.LookMode.SCAN);
-        if (scanTicks > 180) {
-            clearActive();
-            return RunStatus.FAILED;
+        BlockPos feet = player.getBlockPos();
+        BlockPos lava = frameRequested ? null : perception.nearestObserved(perception.observedLava(), feet, 48, null);
+        if (lava != null && feet.getSquaredDistance(lava) > 5.5 * 5.5) {
+            statusText = "seeking a witnessed route to the lava rim";
+            if (!route.hasPlan() && (scanTicks == 1 || scanTicks % 20 == 0)) {
+                Pathfinder.Plan plan = pathfinder.search(perception, player, feet, Pathfinder.Goal.near(lava.up(), 3),
+                    Pathfinder.Options.travel(0, false));
+                if (!plan.isEmpty()) route.setPlan(plan);
+                else return fail("no witnessed approach to lava rim; elevation difference "
+                    + Math.abs(feet.getY() - lava.getY()) + " blocks");
+            }
+            if (route.hasPlan()) {
+                RouteExecutor.Status st = route.tick(currentTick, true);
+                if (st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
+                    return fail("blocked approach to lava rim");
+                }
+                if (st == RouteExecutor.Status.COMPLETE) route.clear();
+            } else motor.lookAtPoint(Vec3d.ofCenter(lava), Motor.LookMode.SCAN);
+        } else {
+            statusText = frameRequested ? "surveying a dry frame pad" : "checking dry paths to lava sources";
+            motor.lookAroundHumanized(player.getYaw(), 32f, 35f, 9f, scanTicks, Motor.LookMode.SCAN);
+            if (scanTicks > 100) return fail(frameRequested
+                ? "no safe dry pad with room for a recessed threshold, step and corner supports"
+                : "no reachable, supplied shore or mold; " + lastScanReport.summary());
         }
         return RunStatus.RUNNING;
     }
@@ -895,106 +1003,174 @@ final class PortalCaster {
         return Perception.isSolidSupport(st) && st.getFluidState().isEmpty();
     }
 
-    private static boolean hasSolidHorizontalNeighbor(ClientWorld world, BlockPos pos) {
-        for (Direction d : HORIZONTALS) {
-            if (Perception.isSolidSupport(world.getBlockState(pos.offset(d)))) return true;
-        }
-        return false;
-    }
-
-    private BlockPos findNextBankFillCell(ClientWorld world) {
-        if (site == null) return null;
-        for (BlockPos p : site.bankFillCells()) {
-            BlockState st = world.getBlockState(p);
-            if (!Perception.isSolidSupport(st)
-                    && (Perception.isSolidSupport(world.getBlockState(p.down())) || hasSolidHorizontalNeighbor(world, p))) {
-                return p;
-            }
-        }
-        return null;
-    }
-
-    private BlockPos findNextBankClearBlock(ClientWorld world) {
-        if (site == null) return null;
-        for (BlockPos p : site.bankClearCells()) {
-            BlockState st = world.getBlockState(p);
-            if (!st.isAir() && !(st.isReplaceable() && st.getFluidState().isEmpty())
-                    && st.getFluidState().isEmpty() && !Perception.isUnbreakable(st) && !st.isOf(Blocks.OBSIDIAN)) {
-                return p;
-            }
-        }
-        return null;
-    }
-
     private RunStatus tickClearBank(ClientPlayerEntity player, ClientWorld world) {
-        statusText = "clearing lava shore work pad";
-        if (stageTicks > 800) {
-            // Proceed even if a stubborn overhead block remained
-            setStage(Stage.MINE_FOOT0_PIT);
-            return RunStatus.RUNNING;
+        if (!PortalWorksite.nearBank(site, player.getBlockPos())) return fail("left work pad before preparation");
+        CellProbe probe = observedProbe();
+        BlockPos occluded = null;
+        for (BlockPos p : work.clear()) {
+            if (probe.unknown(p) || probe.isPassableAir(p)) continue;
+            if (!probe.isClearableDryBlock(p)) return fail("unsafe bank obstruction at " + p.toShortString());
+            if (underfoot(player, p) || motor.findAimPoint(p) == null) {
+                if (occluded == null) occluded = p;
+                continue;
+            }
+            return prepareCell(player, world, p, false);
         }
-        // 1. Fill any 1-block notch/dip in bank1 or bank2 at y=poolY so the dry shore pad & water-pocket walls are solid!
-        BlockPos fillTarget = findNextBankFillCell(world);
-        if (fillTarget != null) {
-            statusText = "leveling lava shore floor";
-            int cobbleSlot = ensureCobbleHotbar(player);
-            if (cobbleSlot >= 0) {
-                if (motor.findPlacementHit(fillTarget) != null) {
-                    motor.requestSneak();
-                    if (bucketCooldownTicks <= 0 && motor.placeBlockAt(fillTarget, cobbleSlot)) {
-                        bucketCooldownTicks = 5;
-                    }
-                    return RunStatus.RUNNING;
+        if (occluded != null) return prepareCell(player, world, occluded, false);
+        for (BlockPos p : work.fill()) {
+            if (probe.isSolid(p)) continue;
+            if (probe.unknown(p)) {
+                // Covered subfloors are checked on exposure. Never step onto the cap
+                // hypothesis or place into an unobserved hole.
+                if (p.getY() < site.a0().getY()) continue;
+                if (probe.isClearableDryBlock(p.up())) return prepareCell(player, world, p.up(), false);
+                if (!p.equals(preparationTarget)) {
+                    preparationTarget = p;
+                    preparationSince = totalTicks;
                 }
-                Pathfinder.Options opts = Pathfinder.Options.mining(TaskRunner.scaffoldCount(player), player.getHealth() > 10f, true);
-                if (!route.hasPlan() || activeRouteDest == null || !activeRouteDest.equals(fillTarget)) {
-                    Pathfinder.Plan plan = pathfinder.search(perception, player, player.getBlockPos(),
-                        Pathfinder.Goal.interactReach(fillTarget, 3.2), opts);
-                    if (!plan.isEmpty()) {
-                        route.setPlan(plan);
-                        activeRouteDest = fillTarget;
-                    } else {
-                        moveToDryGroundSpot(player, world, fillTarget.offset(site.shore()).up(), false, true);
-                    }
-                } else {
-                    RouteExecutor.Status st = route.tick(totalTicks, true);
-                    if (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
-                        route.clear();
-                        activeRouteDest = null;
-                    }
-                }
+                if (totalTicks - preparationSince > 30) return fail("cannot verify bank floor at " + p.toShortString());
+                motor.lookAtPoint(Vec3d.ofCenter(p), Motor.LookMode.SCAN);
+                statusText = "inspecting exposed bank floor";
                 return RunStatus.RUNNING;
             }
+            if (!probe.isPassableAir(p) && !probe.isStillLava(p)) return fail("unsafe floor at " + p.toShortString());
+            return prepareCell(player, world, p, true);
         }
-        // 2. Clear raised bank blocks & overhead cave rock top-down!
-        BlockPos target = findNextBankClearBlock(world);
-        if (target == null) {
+        if (work.method() == Method.SHORE) {
+            if (!probe.isStillLava(site.a0()) || !probe.isStillLava(site.a3())) return fail("passive foot source lost");
+            BlockPos stand = workStand(site.a0(), 2);
+            if (!player.getBlockPos().equals(stand)) {
+                if (!stand.equals(preparationTarget)) {
+                    preparationTarget = stand;
+                    preparationSince = totalTicks;
+                    route.clear();
+                }
+                if (totalTicks - preparationSince > 100) return fail("no safe route to the prepared bank");
+                statusText = "approaching the prepared bank";
+                navigateDryAroundPool(player, world, stand);
+                return RunStatus.RUNNING;
+            }
             setStage(Stage.MINE_FOOT0_PIT);
-            return RunStatus.RUNNING;
+        } else setStage(Stage.PREPARE_DRY);
+        return RunStatus.RUNNING;
+    }
+
+    private RunStatus prepareCell(ClientPlayerEntity player, ClientWorld world, BlockPos target, boolean fill) {
+        if (!target.equals(preparationTarget)) {
+            preparationTarget = target;
+            preparationSince = totalTicks;
+            route.clear();
+        } else if (totalTicks - preparationSince > (frameRequested && !fill ? 340 : 100)) {
+            return fail("cannot reach " + (fill ? "support" : "safe cut") + " at " + target.toShortString());
         }
-        Vec3d aim = motor.findAimPoint(target);
-        if (aim != null && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(target)) <= Motor.REACH_SQ) {
-            motor.mineBlock(target, true, false);
-            return RunStatus.RUNNING;
-        }
-        // Approach safely along the dry shore side (offset toward shore from target)
-        BlockPos stand = new BlockPos(target.getX(), site.foot0().getY() + 1, target.getZ()).offset(site.shore(), 1);
-        Pathfinder.Options opts = Pathfinder.Options.mining(TaskRunner.scaffoldCount(player), player.getHealth() > 10f, true);
-        if (!route.hasPlan() || activeRouteDest == null || !activeRouteDest.equals(target)) {
-            Pathfinder.Plan plan = pathfinder.search(perception, player, player.getBlockPos(),
-                Pathfinder.Goal.interactReach(target, 3.2), opts);
-            if (!plan.isEmpty()) {
-                route.setPlan(plan);
-                activeRouteDest = target;
-            } else {
-                moveToDryGroundSpot(player, world, stand, false, true);
+        statusText = (fill ? "leveling work pad " : "clearing work pad ") + target.toShortString();
+        if (fill) {
+            int slot = ensureCobbleHotbar(player);
+            if (slot < 0) return gui.isBusy() ? RunStatus.RUNNING : fail("missing support for work pad");
+            if (motor.findPlacementHit(target) != null) {
+                motor.requestSneak();
+                place(target, slot);
+                return RunStatus.RUNNING;
             }
+        } else if (!underfoot(player, target) && motor.findAimPoint(target) != null) {
+            if (!safeCut(world, target)) return fail("unsafe cut at " + target.toShortString());
+            if (world.getBlockState(target).isToolRequired() && TaskRunner.bestPickaxeTier(player) > 0) {
+                boolean equipped = false;
+                for (int i = 0; i < 9; i++) {
+                    if (TaskRunner.pickaxeTier(player.getInventory().getStack(i).getItem()) > 0) {
+                        equipped = true;
+                        break;
+                    }
+                }
+                if (!equipped && gui.startHotbarSwap(stack -> TaskRunner.pickaxeTier(stack.getItem()) > 0)) {
+                    return RunStatus.RUNNING;
+                }
+            }
+            motor.requestSneak();
+            motor.mineBlock(target, false, false);
+            return RunStatus.RUNNING;
+        }
+        BlockPos stand = workStand(site.a1(), 2);
+        if (stand.equals(player.getBlockPos()) || target.equals(stand.down()) || target.equals(stand)) stand = workStand(site.a2(), 2);
+        navigateDryAroundPool(player, world, stand);
+        return RunStatus.RUNNING;
+    }
+
+    private static boolean underfoot(ClientPlayerEntity player, BlockPos p) {
+        return player.getBoundingBox().offset(0, -0.1, 0).intersects(new net.minecraft.util.math.Box(p));
+    }
+
+    private boolean safeCut(ClientWorld world, BlockPos target) {
+        BlockState above = world.getBlockState(target.up());
+        return canCut(world.getBlockState(target)) && !(above.getBlock() instanceof net.minecraft.block.FallingBlock)
+            && above.getFluidState().isEmpty()
+            && !perception.isNearKnownFluidAboveOrSide(target.getX(), target.getY(), target.getZ());
+    }
+
+    private void place(BlockPos target, int slot) {
+        if (bucketCooldownTicks > 0) return;
+        Motor.PlacementHit hit = motor.findPlacementHit(target);
+        if (hit != null && motor.placeBlockAgainst(hit.support(), hit.face(), hit.point(), slot)) {
+            committed = true;
+            pendingPlacement = target;
+            bucketCooldownTicks = 5;
+        }
+    }
+
+    private RunStatus tickPrepareDry(ClientPlayerEntity player, ClientWorld world) {
+        for (BlockPos base : List.of(site.a1(), site.a2())) {
+            BlockPos threshold = base.down();
+            if (!world.getBlockState(threshold).isAir()) return prepareCell(player, world, threshold, false);
+            if (!Perception.isSolidSupport(world.getBlockState(threshold.down()))) {
+                return fail("exposed unsafe threshold floor at " + threshold.toShortString());
+            }
+        }
+        if (frameRequested) {
+            frameOrder = site.frameBuildOrder();
+            setStage(Stage.PLACE_FRAME);
         } else {
-            RouteExecutor.Status st = route.tick(totalTicks, true);
-            if (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
-                route.clear();
-                activeRouteDest = null;
+            for (BlockPos base : List.of(site.a1(), site.a2())) {
+                BlockPos back = base.offset(site.inward());
+                if (!isSolidBackstop(world, back)) return prepareCell(player, world, back, true);
             }
+            if (!isSolidBackstop(world, step())) return prepareCell(player, world, step(), true);
+            setStage(Stage.WATER_TRENCH);
+        }
+        return RunStatus.RUNNING;
+    }
+
+    private RunStatus tickPlaceFrame(ClientPlayerEntity player, ClientWorld world) {
+        if (frameIndex == frameOrder.size()) {
+            setStage(Stage.DRAIN_INTERIOR);
+            return RunStatus.RUNNING;
+        }
+        BlockPos target = frameOrder.get(frameIndex);
+        boolean support = !site.isFrameOrInterior(target);
+        BlockState state = world.getBlockState(target);
+        if (target.getY() <= site.a0().getY() && !Perception.isSolidSupport(world.getBlockState(target.down()))) {
+            return fail("lost frame footing at " + target.toShortString());
+        }
+        if (support ? Perception.isSolidSupport(state) : state.isOf(Blocks.OBSIDIAN)) {
+            if (!support && !target.equals(pendingPlacement)) return fail("unexpected existing obsidian");
+            frameIndex++;
+            setStage(Stage.PLACE_FRAME);
+            return RunStatus.RUNNING;
+        }
+        if (!state.isReplaceable() || !state.getFluidState().isEmpty()) return fail("blocked frame at " + target.toShortString());
+        statusText = (support ? "placing frame support " : "placing obsidian ") + target.toShortString();
+        int slot = support ? ensureCobbleHotbar(player) : ensureItemInHotbar(player, Items.OBSIDIAN);
+        if (slot < 0) return gui.isBusy() ? RunStatus.RUNNING : fail("missing material for " + statusText);
+        if (motor.findPlacementHit(target) != null) {
+            motor.requestSneak();
+            place(target, slot);
+        } else if (target.equals(site.s9())) {
+            climbTwoStepTower(player, world, site.dryStep(), site.dryTower());
+        } else if (target.getY() == site.a0().getY() + 2) {
+            climbOneStepBlock(player, world, step());
+        } else {
+            BlockPos stand = workStand(target.down(target.getY() - site.a0().getY()), 2);
+            if (support || stand.equals(step())) stand = workStand(site.a2(), 2);
+            moveToDryGroundSpot(player, world, stand, false, false);
         }
         return RunStatus.RUNNING;
     }
@@ -1006,32 +1182,27 @@ final class PortalCaster {
                                       boolean rimPeek, Stage nextStage, String label) {
         statusText = label;
         BlockState existing = world.getBlockState(targetPos);
-        if (!existing.isAir() && !existing.isReplaceable() && existing.getFluidState().isEmpty()) {
+        if (Perception.isSolidSupport(existing)) {
             setStage(nextStage);
             return RunStatus.RUNNING;
         }
         int cobbleSlot = ensureCobbleHotbar(player);
         if (cobbleSlot < 0) {
             if (gui.isBusy()) return RunStatus.RUNNING;
-            clearActive();
-            return RunStatus.FAILED;
+            return fail("missing support for " + label);
         }
 
         // If we already have a clean unobstructed placement raycast right now, hold steady and place!
         if (motor.findPlacementHit(targetPos) != null) {
             if (climbTower != null || climbStep != null || rimPeek) motor.requestSneak();
-            if (bucketCooldownTicks <= 0 && motor.placeBlockAt(targetPos, cobbleSlot)) {
-                bucketCooldownTicks = 5;
-            }
+            place(targetPos, cobbleSlot);
             return RunStatus.RUNNING;
         }
 
         boolean positioned = positionForAction(player, world, standPos, climbStep, climbTower, rimPeek);
         if (positioned) {
             if (climbTower != null || climbStep != null || rimPeek) motor.requestSneak();
-            if (bucketCooldownTicks <= 0 && motor.placeBlockAt(targetPos, cobbleSlot)) {
-                bucketCooldownTicks = 5;
-            }
+            place(targetPos, cobbleSlot);
         }
         return RunStatus.RUNNING;
     }
@@ -1065,8 +1236,7 @@ final class PortalCaster {
                 return RunStatus.RUNNING;
             }
             if (stageTicks < 25) return RunStatus.RUNNING;
-            clearActive();
-            return RunStatus.FAILED;
+            return fail("water bucket unavailable: " + statusText);
         }
 
         BucketPlaceAim aim = findExplicitFaceAim(player, world, supportPos, clickFace);
@@ -1079,8 +1249,7 @@ final class PortalCaster {
             player.getInventory().selectedSlot = waterSlot;
             motor.lookAtPoint(aim.point(), Motor.LookMode.FINE);
             if (bucketCooldownTicks <= 0 && verifySettledBucketPlace(player, world, aim.support(), aim.face())) {
-                useHeldBucket(player);
-                activeWaterPos = waterPos;
+                if (useHeldBucket(player)) activeWaterPos = waterPos;
             }
             return RunStatus.RUNNING;
         }
@@ -1092,15 +1261,13 @@ final class PortalCaster {
             player.getInventory().selectedSlot = waterSlot;
             motor.lookAtPoint(aim.point(), Motor.LookMode.FINE);
             if (bucketCooldownTicks <= 0 && verifySettledBucketPlace(player, world, aim.support(), aim.face())) {
-                useHeldBucket(player);
-                activeWaterPos = waterPos;
+                if (useHeldBucket(player)) activeWaterPos = waterPos;
             }
         } else {
             aimStableTicks = 0;
         }
         if (stageTicks > 220) {
-            clearActive();
-            return RunStatus.FAILED;
+            return fail("no safe water placement ray: " + statusText);
         }
         return RunStatus.RUNNING;
     }
@@ -1108,21 +1275,42 @@ final class PortalCaster {
     private RunStatus tickMineSingleBlock(ClientPlayerEntity player, ClientWorld world, BlockPos targetPos,
                                           BlockPos standPos, Stage nextStage, String label) {
         statusText = label;
+        boolean foot = stage == Stage.MINE_FOOT0_PIT || stage == Stage.MINE_FOOT1_PIT;
+        if (foot) {
+            if (!isStillLava(world, targetPos.offset(site.inward()))) return fail("passive foot source changed");
+            if (!isSolidBackstop(world, standPos.down()) || !Perception.isPassable(world.getBlockState(standPos))
+                    || !world.getBlockState(standPos).getFluidState().isEmpty()) return fail("lost dry pocket stance");
+            if (!player.getBlockPos().equals(standPos) || !player.isOnGround()) {
+                if (stageTicks > 100) return fail("cannot reach dry pocket stance");
+                navigateDryAroundPool(player, world, standPos);
+                return RunStatus.RUNNING;
+            }
+        }
         BlockState st = world.getBlockState(targetPos);
         if (st.isAir() || !st.getFluidState().isEmpty()) {
+            if ((foot || stage == Stage.MINE_DRAIN1 || stage == Stage.MINE_DRAIN2)
+                    && !Perception.isSolidSupport(world.getBlockState(targetPos.down()))) {
+                BlockPos bottom = targetPos.down();
+                if (work.method() == Method.SHORE && (world.getBlockState(bottom).isAir() || isStillLava(world, bottom))) {
+                    return prepareCell(player, world, bottom, true);
+                }
+                return fail("unsafe pocket floor at " + targetPos.toShortString());
+            }
             setStage(nextStage);
             return RunStatus.RUNNING;
         }
         Vec3d aim = motor.findAimPoint(targetPos);
-        if (aim == null || player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(targetPos)) > Motor.REACH_SQ) {
+        if (underfoot(player, targetPos) || aim == null) {
             moveToDryGroundSpot(player, world, standPos, false, true);
         } else {
             motor.requestSneak();
-            motor.mineBlock(targetPos, true, false);
+            if (!canCut(st) || world.getBlockState(targetPos.up()).getBlock() instanceof net.minecraft.block.FallingBlock) {
+                return fail("unsafe pocket cut at " + targetPos.toShortString());
+            }
+            motor.mineBlock(targetPos, false, false);
         }
-        if (stageTicks > 240) {
-            clearActive();
-            return RunStatus.FAILED;
+        if (stageTicks > 120) {
+            return fail("no safe mining stance: " + statusText);
         }
         return RunStatus.RUNNING;
     }
@@ -1136,9 +1324,7 @@ final class PortalCaster {
             setStage(nextStage);
             return RunStatus.RUNNING;
         }
-        if (stageTicks > 55) {
-            setStage(nextStage);
-        }
+        if (stageTicks > 55) return fail("obsidian did not form at " + targetPos.toShortString());
         return RunStatus.RUNNING;
     }
 
@@ -1146,7 +1332,7 @@ final class PortalCaster {
                                        BlockPos standPos, BlockPos climbStep, BlockPos climbTower,
                                        Stage nextStage, String label) {
         statusText = label;
-        if (GuiHands.countItem(player, Items.WATER_BUCKET) > 0) {
+        if (!isStillWater(world, waterPos) && GuiHands.countItem(player, Items.WATER_BUCKET) > 0) {
             activeWaterPos = null;
             setStage(nextStage);
             return RunStatus.RUNNING;
@@ -1157,17 +1343,13 @@ final class PortalCaster {
         }
         BlockPos actualWater = isStillWater(world, waterPos) ? waterPos : findNearbyStillWater(world, waterPos, 3);
         if (actualWater == null) {
-            if (stageTicks > 25) {
-                activeWaterPos = null;
-                setStage(nextStage);
-            }
+            if (stageTicks > 25) return fail("lost water source while " + label);
             return RunStatus.RUNNING;
         }
         int emptySlot = ensureItemInHotbar(player, Items.BUCKET);
         if (emptySlot < 0) {
             if (gui.isBusy() || stageTicks < 20) return RunStatus.RUNNING;
-            clearActive();
-            return RunStatus.FAILED;
+            return fail("no empty bucket for water: " + statusText);
         }
 
         // First try scooping directly from current position if water source is in clean unobstructed reach!
@@ -1175,8 +1357,7 @@ final class PortalCaster {
             if (climbTower != null || climbStep != null) motor.requestSneak();
             tryScoopLiquid(player, world, actualWater, true);
             if (stageTicks > 180) {
-                clearActive();
-                return RunStatus.FAILED;
+                return fail("cannot recover source water: " + statusText);
             }
             return RunStatus.RUNNING;
         }
@@ -1198,8 +1379,7 @@ final class PortalCaster {
         if (climbTower != null || climbStep != null || rimPeek) motor.requestSneak();
         tryScoopLiquid(player, world, actualWater, true);
         if (stageTicks > 180) {
-            clearActive();
-            return RunStatus.FAILED;
+            return fail("water source out of reach: " + statusText);
         }
         return RunStatus.RUNNING;
     }
@@ -1226,7 +1406,8 @@ final class PortalCaster {
                     ? site.a1().offset(site.shore()).up()
                     : site.a2().offset(site.shore()).up();
                 Vec3d aim = motor.findAimPoint(p);
-                if (aim == null || player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(p)) > Motor.REACH_SQ) {
+                if (!canCut(st)) return fail("blocked threshold basin");
+                if (aim == null || underfoot(player, p)) {
                     moveToDryGroundSpot(player, world, dryStand, false, true);
                     motor.requestSneak();
                 } else {
@@ -1253,7 +1434,7 @@ final class PortalCaster {
         if (nextMine == null) {
             boolean sealed = isSolidBackstop(world, site.a1().down().offset(site.inward()))
                 && isSolidBackstop(world, site.a2().down().offset(site.inward()));
-            if (sealed || stageTicks >= 25) {
+            if (sealed) {
                 setStage(Stage.POUR_BOTTOM1);
             } else {
                 statusText = "sealing deep lava trench walls";
@@ -1267,7 +1448,8 @@ final class PortalCaster {
             ? site.a1().offset(site.shore()).up()
             : site.a2().offset(site.shore()).up();
         Vec3d aim = motor.findAimPoint(nextMine);
-        if (aim == null || player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(nextMine)) > Motor.REACH_SQ) {
+        if (!canCut(world.getBlockState(nextMine))) return fail("cannot open threshold trench");
+        if (aim == null || underfoot(player, nextMine)) {
             moveToDryGroundSpot(player, world, dryStand, false, true);
             motor.requestSneak();
         } else {
@@ -1284,6 +1466,8 @@ final class PortalCaster {
                                        BlockPos standPos, BlockPos climbStep, BlockPos climbTower,
                                        boolean rimPeek, Stage nextStage, String label) {
         if (world.getBlockState(targetCell).isOf(Blocks.OBSIDIAN)) {
+            if (!targetCell.equals(pendingPour)) return fail("obsidian formed before a verified pour at " + targetCell.toShortString());
+            pendingPour = null;
             observedPouredCells.add(targetCell);
             setStage(nextStage);
             return RunStatus.RUNNING;
@@ -1296,6 +1480,7 @@ final class PortalCaster {
             motor.lookAtPoint(Vec3d.ofCenter(targetCell), Motor.LookMode.FINE);
             return RunStatus.RUNNING;
         }
+        if (targetCell.equals(pendingPour)) return fail("lava did not solidify at " + targetCell.toShortString());
 
         // Step A: Need a lava bucket? Go scoop one safely from an untouched pool source!
         int lavaSlot = ensureItemInHotbar(player, Items.LAVA_BUCKET);
@@ -1306,6 +1491,14 @@ final class PortalCaster {
 
         // Step B: Check if water is ready & we already have a clean pouring raycast!
         statusText = label;
+        if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(targetCell)) > 5.5 * 5.5) {
+            positionForAction(player, world, standPos, climbStep, climbTower, rimPeek);
+            return RunStatus.RUNNING;
+        }
+        if (player.getBoundingBox().intersects(new net.minecraft.util.math.Box(targetCell))) {
+            navigateDryAroundPool(player, world, standPos);
+            return RunStatus.RUNNING;
+        }
         BucketPlaceAim aim = findExplicitFaceAim(player, world, preferredSupport, preferredFace);
         if (aim == null) {
             aim = findAnyBucketPlaceAim(player, world, targetCell);
@@ -1317,8 +1510,10 @@ final class PortalCaster {
             player.getInventory().selectedSlot = lavaSlot;
             motor.lookAtPoint(aim.point(), Motor.LookMode.FINE);
             if (bucketCooldownTicks <= 0 && verifySettledBucketPlace(player, world, aim.support(), aim.face())) {
-                useHeldBucket(player);
-                pourConfirmTicks = 12;
+                if (useHeldBucket(player)) {
+                    pendingPour = targetCell;
+                    pourConfirmTicks = 12;
+                }
             }
             return RunStatus.RUNNING;
         }
@@ -1336,8 +1531,10 @@ final class PortalCaster {
             player.getInventory().selectedSlot = lavaSlot;
             motor.lookAtPoint(aim.point(), Motor.LookMode.FINE);
             if (bucketCooldownTicks <= 0 && verifySettledBucketPlace(player, world, aim.support(), aim.face())) {
-                useHeldBucket(player);
-                pourConfirmTicks = 12;
+                if (useHeldBucket(player)) {
+                    pendingPour = targetCell;
+                    pourConfirmTicks = 12;
+                }
             }
         } else {
             aimStableTicks = 0;
@@ -1351,79 +1548,49 @@ final class PortalCaster {
         int emptySlot = ensureItemInHotbar(player, Items.BUCKET);
         if (emptySlot < 0) {
             if (gui.isBusy() || stageTicks < 20) return RunStatus.RUNNING;
-            clearActive();
-            return RunStatus.FAILED;
+            return fail("need an empty bucket to fetch lava: " + statusText);
         }
 
-        // Validate current lava target
-        if (activeLavaScoopTarget != null) {
-            if (!isStillLava(world, activeLavaScoopTarget) || skippedLavaCells.contains(activeLavaScoopTarget)
-                    || site.isFrameOrInterior(activeLavaScoopTarget)) {
-                activeLavaScoopTarget = null;
-                lavaScoopStuckTicks = 0;
-            }
-        }
         if (activeLavaScoopTarget == null) {
-            activeLavaScoopTarget = findBestLavaScoopSource(player, world);
-            lavaScoopStuckTicks = 0;
-        }
-        if (activeLavaScoopTarget == null) {
-            // Clear skipped set once and retry if pool still has lava
-            if (!skippedLavaCells.isEmpty()) {
-                skippedLavaCells.clear();
-                activeLavaScoopTarget = findBestLavaScoopSource(player, world);
-            }
-            if (activeLavaScoopTarget == null) {
-                // Sweep gaze across the lava pool to refresh observed lava sources before giving up!
-                if (stageTicks < 60) {
-                    motor.lookAtPoint(Vec3d.ofCenter(site.a1().offset(site.inward(), 3)), Motor.LookMode.SCAN);
-                    return RunStatus.RUNNING;
+            if (!player.isOnGround()) return RunStatus.RUNNING;
+            BlockPos feet = player.getBlockPos();
+            var sources = PortalWorksite.sources(observedProbe(), perception.observedLava(), feet, skippedLavaCells);
+            double best = Double.POSITIVE_INFINITY;
+            for (var entry : sources.entrySet()) {
+                BlockPos source = entry.getKey();
+                BlockPos stand = entry.getValue();
+                if (site.isFrameOrInterior(source) || source.getSquaredDistance(site.a1()) > 22 * 22) continue;
+                double score = stand.getSquaredDistance(feet) + stand.getSquaredDistance(source);
+                if (score < best) {
+                    activeLavaScoopTarget = source;
+                    lavaStand = stand;
+                    best = score;
                 }
-                clearActive();
-                return RunStatus.FAILED;
             }
-        }
-
-        lavaScoopStuckTicks++;
-        if (lavaScoopStuckTicks > 90) {
-            skippedLavaCells.add(activeLavaScoopTarget);
-            activeLavaScoopTarget = null;
+            if (activeLavaScoopTarget == null) return fail("no reachable dry rim for another lava source");
             lavaScoopStuckTicks = 0;
-            route.clear();
-            return RunStatus.RUNNING;
         }
-
-        // Can we already scoop this lava source cleanly from our safe dry position?
-        if (canSeeLiquidSource(player, world, activeLavaScoopTarget, false)) {
-            motor.requestSneak();
-            if (tryScoopLiquid(player, world, activeLavaScoopTarget, false)) {
-                activeLavaScoopTarget = null;
-                activeRouteDest = null;
-                lavaScoopStuckTicks = 0;
-                route.clear();
-            }
-            return RunStatus.RUNNING;
-        }
-
-        // Walk safely along dry stone bank to a dry standing spot within 3.2m of the lava source!
-        BlockPos stand = findDryStandingSpotForLava(player, world, activeLavaScoopTarget);
-        if (stand == null) {
+        if (++lavaScoopStuckTicks > 150 || !observedProbe().isStillLava(activeLavaScoopTarget)) {
             skippedLavaCells.add(activeLavaScoopTarget);
             activeLavaScoopTarget = null;
-            return RunStatus.RUNNING;
-        }
-
-        // Use safe surface A* (avoids lava automatically!) or direct dry walk when clear
-        if (player.getBlockPos().getSquaredDistance(stand) <= 1.2 * 1.2) {
+            route.clear();
+        } else if (player.isOnGround() && player.getBlockPos().getSquaredDistance(activeLavaScoopTarget) <= 25
+                && canSeeLiquidSource(player, world, activeLavaScoopTarget, false)) {
             motor.requestSneak();
             if (tryScoopLiquid(player, world, activeLavaScoopTarget, false)) {
+                skippedLavaCells.add(activeLavaScoopTarget);
                 activeLavaScoopTarget = null;
-                activeRouteDest = null;
-                lavaScoopStuckTicks = 0;
                 route.clear();
+            }
+        } else if (player.getBlockPos().equals(lavaStand)) {
+            motor.requestSneak();
+            motor.lookAtPoint(Vec3d.ofCenter(activeLavaScoopTarget), Motor.LookMode.FINE);
+            if (lavaScoopStuckTicks > 20) {
+                skippedLavaCells.add(activeLavaScoopTarget);
+                activeLavaScoopTarget = null;
             }
         } else {
-            navigateDryAroundPool(player, world, stand);
+            navigateDryAroundPool(player, world, lavaStand);
         }
         return RunStatus.RUNNING;
     }
@@ -1433,8 +1600,8 @@ final class PortalCaster {
     private RunStatus tickDrainInterior(ClientPlayerEntity player, ClientWorld world) {
         statusText = "waiting for portal interior to drain";
         // Walk calmly to dry shore in front of the open a2 portal lane while water finishes draining
-        BlockPos stand = site.a2().offset(site.shore(), 2).up();
-        if (player.getBlockPos().getSquaredDistance(stand) > 1.8 * 1.8) {
+        BlockPos stand = workStand(site.a2(), 2);
+        if (!player.getBlockPos().equals(stand)) {
             navigateDryAroundPool(player, world, stand);
         } else {
             motor.lookAtPoint(Vec3d.ofCenter(site.a2()), Motor.LookMode.FINE);
@@ -1448,9 +1615,9 @@ final class PortalCaster {
                 break;
             }
         }
-        if (allClear || stageTicks > 110) {
+        if (allClear && latchedFrameBlocks == 10 && player.getBlockPos().equals(stand) && player.isOnGround()) {
             setStage(Stage.IGNITE);
-        }
+        } else if (stageTicks > 110) return fail("incomplete frame, obstructed interior or no dry ignition stance");
         return RunStatus.RUNNING;
     }
 
@@ -1466,12 +1633,11 @@ final class PortalCaster {
         int flintSlot = ensureItemInHotbar(player, Items.FLINT_AND_STEEL);
         if (flintSlot < 0) {
             if (gui.isBusy()) return RunStatus.RUNNING;
-            clearActive();
-            return RunStatus.FAILED;
+            return fail("missing flint and steel: " + statusText);
         }
 
         // Stand directly on open dry shore in front of the drain gutter a2.offset(shore, 2).up() (or inside dry gutter a2.offset(shore))
-        BlockPos stand = site.a2().offset(site.shore(), 2).up();
+        BlockPos stand = workStand(site.a2(), 2);
         BucketPlaceAim aim = findExplicitFaceAim(player, world, site.a2().down(), Direction.UP);
         if (aim == null) aim = findExplicitFaceAim(player, world, site.a1().down(), Direction.UP);
         if (aim == null) aim = findExplicitFaceAim(player, world, site.a3(), site.backAlong());
@@ -1492,7 +1658,8 @@ final class PortalCaster {
         Vec3d portalTarget = new Vec3d(site.a2().getX() + 0.5, site.a2().getY(), site.a2().getZ() + 0.5);
         double horiz = Math.hypot(player.getX() - portalTarget.x, player.getZ() - portalTarget.z);
         if (horiz > 0.25) {
-            motor.moveToward(portalTarget, false, false, false, true);
+            boolean jump = moldCast && player.getBlockY() < site.a2().getY() && player.isOnGround();
+            motor.moveToward(portalTarget, false, jump, false, true);
         } else {
             // Stand still inside the swirling purple portal while vanilla charges teleport (~80 ticks)
             motor.lookAtPoint(portalTarget.add(site.inward().getOffsetX() * 2.0, 1.5, site.inward().getOffsetZ() * 2.0), Motor.LookMode.FINE);
@@ -1527,15 +1694,17 @@ final class PortalCaster {
             motor.requestSneak();
             return true;
         }
-        if (player.getBlockY() == topFeet.getY()) {
+        if (player.getBlockY() == topFeet.getY() && horiz <= 1.4) {
             motor.moveToward(safeTop, false, false, true, false);
             return horiz < 0.45;
         }
-        // Approach from the safe shore side directly behind stepBlock so jumping pushes us onto stepBlock, never into lava!
         BlockPos launch = stepBlock.offset(site.shore());
+        if (!Perception.isSolidSupport(perception.getObserved(launch.down()))) {
+            launch = stepBlock.offset(site.inward());
+        }
         Vec3d launchPt = Vec3d.ofBottomCenter(launch);
         double launchDist = Math.hypot(player.getX() - launchPt.x, player.getZ() - launchPt.z);
-        if (player.getBlockY() > topFeet.getY()) {
+        if (player.getBlockY() > topFeet.getY() && horiz <= 1.4) {
             // Standing higher (e.g. on tower) — step cleanly onto stepBlock
             motor.moveToward(safeTop, false, false, true, false);
             return false;
@@ -1558,7 +1727,7 @@ final class PortalCaster {
             motor.requestSneak();
             return true;
         }
-        if (player.getBlockY() == finalFeet.getY()) {
+        if (player.getBlockY() == finalFeet.getY() && finalHoriz <= 1.4) {
             motor.moveToward(safeFinal, false, false, true, false);
             return finalHoriz < 0.45;
         }
@@ -1593,12 +1762,7 @@ final class PortalCaster {
             if (rimPeek) motor.requestSneak();
             return true;
         }
-        if (player.getBlockY() > standFeet.getY()) {
-            // Step carefully off tower back toward dry shore (never toward lava!)
-            motor.moveToward(target, false, false, false, true);
-            return false;
-        }
-        if (rimPeek && player.getBlockPos().getSquaredDistance(standFeet) <= 2.2 * 2.2) {
+        if (rimPeek && player.getBlockPos().equals(standFeet)) {
             // Sneak smoothly right up to the stone lip so feet never slip off into lava!
             motor.moveToward(target, false, false, true, false);
             return false;
@@ -1608,25 +1772,26 @@ final class PortalCaster {
     }
 
     private void navigateDryAroundPool(ClientPlayerEntity player, ClientWorld world, BlockPos dest) {
-        if (dest != null && !dest.equals(activeRouteDest)) {
+        if (!dest.equals(activeRouteDest)) {
             route.clear();
             activeRouteDest = dest.toImmutable();
+        } else if (!route.hasPlan() && stageTicks % 8 != 0 && !player.getBlockPos().equals(dest)) {
+            motor.lookAtPoint(Vec3d.ofCenter(dest), Motor.LookMode.SCAN);
+            return;
         }
-        // Use Pathfinder.Options.surface (respects observed lava as HAZARD and stays on solid dry stone!)
+        // A missing route is not permission to walk straight off a ledge toward a waypoint.
         if (!route.hasPlan()) {
-            Pathfinder.Options opts = Pathfinder.Options.surface(0, true);
+            Pathfinder.Options opts = new Pathfinder.Options(false, false, false, false, false, true, 1, 0);
             Pathfinder.Plan plan = pathfinder.search(perception, player, player.getBlockPos(), Pathfinder.Goal.near(dest, 0.75), opts);
             if (!plan.isEmpty()) {
                 route.setPlan(plan);
             } else {
-                // Direct careful walk if already unobstructed and very close
-                Vec3d target = shoreBiasedPoint(dest);
-                boolean nearLava = isNearLavaPos(world, player.getBlockPos());
-                motor.moveToward(target, false, player.horizontalCollision, nearLava, true);
+                if (player.getBlockPos().equals(dest)) motor.moveToward(shoreBiasedPoint(dest), false, false, true, false);
+                else motor.lookAtPoint(Vec3d.ofCenter(dest), Motor.LookMode.SCAN);
                 return;
             }
         }
-        RouteExecutor.Status st = route.tick(totalTicks, true);
+        RouteExecutor.Status st = route.tick(currentTick, true);
         if (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
             route.clear();
             activeRouteDest = null;
@@ -1643,14 +1808,16 @@ final class PortalCaster {
 
     // ===================== BUCKET & RAYCAST PRIMITIVES =====================
 
-    private void useHeldBucket(ClientPlayerEntity player) {
-        if (client.interactionManager == null) return;
+    private boolean useHeldBucket(ClientPlayerEntity player) {
+        if (client.interactionManager == null) return false;
         var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
         if (res.isAccepted()) {
             player.swingHand(Hand.MAIN_HAND);
             bucketCooldownTicks = 5;
             aimStableTicks = 0;
+            committed = true;
         }
+        return res.isAccepted();
     }
 
     /** Probes multiple points across a water/lava source surface so a shore lip never blocks bucket scooping. */
@@ -1690,8 +1857,7 @@ final class PortalCaster {
         if (onTarget) {
             aimStableTicks++;
             if (aimStableTicks >= 2) {
-                useHeldBucket(player);
-                return true;
+                return useHeldBucket(player);
             }
         } else {
             aimStableTicks = 0;
@@ -1773,63 +1939,12 @@ final class PortalCaster {
 
     // ===================== LAVA SOURCE & DRY STANDING SEARCH =====================
 
-    private BlockPos findBestLavaScoopSource(ClientPlayerEntity player, ClientWorld world) {
-        BlockPos feet = player.getBlockPos();
-        BlockPos best = null;
-        double bestScore = Double.POSITIVE_INFINITY;
-        for (BlockPos lv : perception.observedLava()) {
-            if (skippedLavaCells.contains(lv)) continue;
-            if (site.isFrameOrInterior(lv)) continue;
-            if (lv.getY() != site.foot0().getY()) continue;
-            if (!isStillLava(world, lv)) continue;
-            BlockPos drySpot = findDryStandingSpotForLava(player, world, lv);
-            if (drySpot == null) continue;
-            double score = Math.sqrt(drySpot.getSquaredDistance(feet)) + Math.sqrt(lv.getSquaredDistance(drySpot)) * 0.4;
-            if (score < bestScore) {
-                bestScore = score;
-                best = lv.toImmutable();
-            }
-        }
-        return best;
-    }
-
-    private BlockPos findDryStandingSpotForLava(ClientPlayerEntity player, ClientWorld world, BlockPos lavaPos) {
-        BlockPos best = null;
-        double bestScore = Double.POSITIVE_INFINITY;
-        BlockPos feet = player.getBlockPos();
-        for (int dy = 1; dy <= 2; dy++) {
-            int standY = lavaPos.getY() + dy;
-            for (int dx = -2; dx <= 2; dx++) {
-                for (int dz = -2; dz <= 2; dz++) {
-                    if (dx == 0 && dz == 0) continue;
-                    int distSq = dx * dx + dz * dz;
-                    if (distSq > 5) continue;
-                    BlockPos cand = new BlockPos(lavaPos.getX() + dx, standY, lavaPos.getZ() + dz);
-                    if (!isSafeStandingCell(world, cand)) continue;
-                    // Don't stand on our active water source cell!
-                    if (cand.equals(activeWaterPos)) continue;
-                    double dPlayer = Math.sqrt(cand.getSquaredDistance(feet));
-                    // Strongly prefer directly adjacent dry rim cells (distSq <= 2) at poolY+1 so no intermediate curb occludes the lava!
-                    double adjPenalty = distSq <= 2 ? 0.0 : 3.5;
-                    double wetPenalty = world.getBlockState(cand).getFluidState().isEmpty() ? 0.0 : 4.0;
-                    double elevPenalty = (dy - 1) * 1.6;
-                    double score = dPlayer + Math.sqrt(distSq) * 0.8 + adjPenalty + wetPenalty + elevPenalty;
-                    if (score < bestScore) {
-                        bestScore = score;
-                        best = cand;
-                    }
-                }
-            }
-        }
-        return best;
-    }
-
     private boolean isJumpingOntoStep(ClientPlayerEntity player) {
         if (site == null) return false;
         boolean needStep = stage == Stage.PLACE_S8 || stage == Stage.PLACE_S9
             || stage == Stage.WATER_LINTEL1 || stage == Stage.WATER_LINTEL2
             || stage == Stage.RECLAIM_LINTEL1 || stage == Stage.RECLAIM_LINTEL2;
-        return needStep && player.getBlockY() <= site.s7().getY();
+        return (needStep || stage == Stage.PLACE_FRAME) && player.getBlockY() <= site.s7().getY();
     }
 
     private static boolean isDirectlyAdjacentToLava(ClientWorld world, BlockPos feet) {
@@ -1845,34 +1960,15 @@ final class PortalCaster {
         return false;
     }
 
-    private static boolean isSafeStandingCell(ClientWorld world, BlockPos feetPos) {
-        BlockState floor = world.getBlockState(feetPos.down());
-        BlockState body = world.getBlockState(feetPos);
-        BlockState head = world.getBlockState(feetPos.up());
-        boolean bodyOk = (body.isAir() && body.getFluidState().isEmpty()) || body.getFluidState().isIn(FluidTags.WATER);
-        return Perception.isSolidSupport(floor)
-            && !floor.isOf(Blocks.OBSIDIAN)
-            && bodyOk
-            && head.isAir() && head.getFluidState().isEmpty();
-    }
-
-    private static boolean isNearLavaPos(ClientWorld world, BlockPos feet) {
-        for (Direction d : HORIZONTALS) {
-            if (world.getBlockState(feet.offset(d).down()).getFluidState().isIn(FluidTags.LAVA)
-                    || world.getBlockState(feet.offset(d)).getFluidState().isIn(FluidTags.LAVA)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static BlockPos findNearbyStillWater(ClientWorld world, BlockPos center, int radius) {
+    private BlockPos findNearbyStillWater(ClientWorld world, BlockPos center, int radius) {
         if (center == null) return null;
         for (int dy = -1; dy <= 1; dy++) {
             for (int dx = -radius; dx <= radius; dx++) {
                 for (int dz = -radius; dz <= radius; dz++) {
                     BlockPos p = center.add(dx, dy, dz);
-                    if (isStillWater(world, p)) return p;
+                    BlockState observed = perception.getObserved(p);
+                    if (observed != null && observed.getFluidState().isIn(FluidTags.WATER)
+                            && observed.getFluidState().isStill() && isStillWater(world, p)) return p;
                 }
             }
         }
@@ -1890,7 +1986,6 @@ final class PortalCaster {
     }
 
     private static boolean hasWaterForObsidian(ClientWorld world, BlockPos targetCell) {
-        if (world.getBlockState(targetCell).getFluidState().isIn(FluidTags.WATER)) return true;
         if (world.getBlockState(targetCell.up()).getFluidState().isIn(FluidTags.WATER)) return true;
         for (Direction d : HORIZONTALS) {
             if (world.getBlockState(targetCell.offset(d)).getFluidState().isIn(FluidTags.WATER)) return true;

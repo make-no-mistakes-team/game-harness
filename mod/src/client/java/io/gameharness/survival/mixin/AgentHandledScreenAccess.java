@@ -14,6 +14,7 @@ public interface AgentHandledScreenAccess {
     @Accessor("y") int agent$y();
     @Accessor("cursorDragging") boolean agent$cursorDragging();
     @Accessor("cursorDragging") void agent$setCursorDragging(boolean dragging);
+    @Accessor("cancelNextRelease") void agent$setCancelNextRelease(boolean cancel);
     @Accessor("cursorDragSlots") Set<Slot> agent$cursorDragSlots();
     @Invoker("getSlotAt") Slot agent$slotAt(double x, double y);
 }

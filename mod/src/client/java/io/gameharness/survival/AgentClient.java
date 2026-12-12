@@ -41,6 +41,7 @@ public final class AgentClient implements ClientModInitializer {
     private boolean allowRespawn;
 
     private Motor motor;
+    private FurnacePastime pastime;
     private Perception perception;
     private Pathfinder pathfinder;
     private RouteExecutor route;
@@ -106,6 +107,7 @@ public final class AgentClient implements ClientModInitializer {
         if (motor != null) return;
         motor = new Motor(client);
         perception = new Perception(client, diagnosticRevealOres);
+        pastime = new FurnacePastime(client, motor, perception);
         pathfinder = new Pathfinder();
         route = new RouteExecutor(client, motor, perception);
         gui = new GuiHands(client);
@@ -138,6 +140,7 @@ public final class AgentClient implements ClientModInitializer {
             return;
         }
 
+        if (pastime != null) pastime.beforeTick();
         if (client.world == null || client.player == null) return;
         if (client.interactionManager == null || client.interactionManager.getCurrentGameMode() != GameMode.SURVIVAL) return;
 
@@ -147,6 +150,7 @@ public final class AgentClient implements ClientModInitializer {
 
         // 1. Handle death & vanilla respawn cleanly!
         if (!player.isAlive() || player.getHealth() <= 0f || client.currentScreen instanceof DeathScreen) {
+            pastime.cancel();
             motor.releaseKeys();
             gui.abort();
             if (!wasDead) {
@@ -216,11 +220,7 @@ public final class AgentClient implements ClientModInitializer {
                 if (plan.combatStance() != null && !plan.combatStance().isEmpty()) {
                     reflexes.setCombatStance(CombatPlanner.CombatStance.parse(plan.combatStance()));
                 }
-                if (!descent.ownsDescentMovement() && plan.replaceQueue() && !plan.tasks().isEmpty()
-                        && plan.tasks().get(0).kind() == TaskRunner.TaskKind.BUILD_SHELTER) {
-                    int holdSec = plan.tasks().get(0).count() > 0 ? Math.min(30, plan.tasks().get(0).count()) : 10;
-                    reflexes.requestManualShelter(holdSec * 20);
-                }
+                if (!plan.waitStyle().isEmpty()) pastime.prefer(plan.waitStyle());
                 tasks.applyModelPlan(plan.tasks(), plan.replaceQueue(), plan.safeExcavation(), plan.descentMethod(), (int) tick);
                 appendEvent("model_plan_applied", plan.planId()
                     + " [stance=" + (plan.combatStance().isEmpty() ? "unchanged" : plan.combatStance())
@@ -235,6 +235,12 @@ public final class AgentClient implements ClientModInitializer {
         if (!reflexActive) {
             tasks.tick((int) tick);
         }
+        if (!reflexActive && tasks.confirmedSmeltWait((int) tick) && !gui.isBusy() && client.currentScreen == null) {
+            pastime.tick((int) tick, tasks.activeSmeltFurnacePos(), (int) tick + tasks.activeSmeltRemainingTicks((int) tick));
+        } else {
+            pastime.cancel();
+        }
+        tasks.observeTravel(player, reflexActive, (int) tick);
         motor.applyKeys();
 
         // 6. Publish pause-timeline evidence & structured behavior trace
@@ -278,8 +284,8 @@ public final class AgentClient implements ClientModInitializer {
         if (motor.isMining()) work = AgentPauseEpisodes.Work.CRACK;
         else if (gui.isBusy()) work = AgentPauseEpisodes.Work.GUI;
         else if (reflexActive) work = AgentPauseEpisodes.Work.SAFETY;
+        else if (tasks.confirmedSmeltWait((int) tick)) work = AgentPauseEpisodes.Work.MECHANICAL_WAIT;
         else if (moved) work = AgentPauseEpisodes.Work.ROUTE;
-        else if (tasks.statusText().startsWith("waiting for furnace")) work = AgentPauseEpisodes.Work.MECHANICAL_WAIT;
 
         pauses.sample(tick, work, motor.anyMovementKey() || gui.isBusy(), camMoved, false);
         lastX = player.getX();
@@ -328,7 +334,7 @@ public final class AgentClient implements ClientModInitializer {
             obj.addProperty("frame_blocks", portal.frameBlocks());
             obj.addProperty("ignited", portal.ignited());
             if (portal.usedShoreCast()) {
-                obj.addProperty("cast_method", "shore");
+                obj.addProperty("cast_method", portal.castMethod());
                 obj.addProperty("cast_frame_blocks", portal.castFrameBlocks());
                 obj.addProperty("cast_passive_blocks", portal.castPassiveBlocks());
                 obj.addProperty("cast_lava_deposits", portal.castLavaDeposits());
@@ -456,6 +462,8 @@ public final class AgentClient implements ClientModInitializer {
     private void shutdown(String reason) {
         ended = true;
         if (motor != null) motor.releaseKeys();
+        if (pastime != null) pastime.cancel();
+        if (gui != null && gui.isBusy()) gui.abort();
         if (perception != null) perception.close();
         if (strategist != null) strategist.close();
         if (tracer != null) tracer.close();

@@ -58,7 +58,7 @@ final class FloodResponse {
     Action observe(BlockPos feet, boolean wet, BlockPos cut, int brokenTick, boolean intentional,
                    Function<BlockPos, Cell> sight) {
         if (!wet) lastDry = tick;
-        intentionalWater = intentional || (portal != null && portal.isActive());
+        intentionalWater = intentional || (portal != null && portal.hasActiveWater());
         if (intentionalWater) {
             handledCut = brokenTick;
             sealUntil = 0;

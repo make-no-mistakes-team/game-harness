@@ -2,7 +2,7 @@ package io.gameharness.survival;
 
 import net.minecraft.screen.slot.Slot;
 
-/** One scoped vanilla Shift press on a visible crafting result. */
+/** One scoped vanilla Shift click on a visible crafting grid or result slot. */
 public interface AgentCraftClick {
-    boolean agent$shiftClickResult(Slot result, double x, double y);
+    boolean agent$shiftClick(Slot slot, double x, double y);
 }

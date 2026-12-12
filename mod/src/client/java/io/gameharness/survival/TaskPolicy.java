@@ -13,7 +13,8 @@ final class TaskPolicy {
 
     static boolean sameWork(Task current, Task proposed) {
         return current.kind() == proposed.kind() && current.count() == proposed.count()
-            && (Objects.equals(current.target(), proposed.target()) || lavaSurvey(current) && lavaSurvey(proposed))
+            && (Objects.equals(current.target(), proposed.target()) || lavaSurvey(current) && lavaSurvey(proposed)
+                || current.kind() == TaskKind.NAVIGATE && current.pos() != null)
             && Objects.equals(current.pos(), proposed.pos());
     }
 
@@ -58,6 +59,13 @@ final class TaskPolicy {
             case FILL_WATER -> intervening.kind() == TaskKind.USE_ITEM || intervening.kind() == TaskKind.CAST_PORTAL
                 || intervening.kind() == TaskKind.DESCEND_DROP;
             case GATHER_FLINT -> intervening.kind() == TaskKind.CRAFT;
+            case GATHER_WOOD, MINE_STONE, GATHER_BLOCK -> intervening.kind() == TaskKind.CRAFT
+                || intervening.kind() == TaskKind.SMELT || intervening.kind() == TaskKind.PLACE_BLOCK;
+            case GATHER_FOOD -> intervening.kind() == TaskKind.SMELT || intervening.kind() == TaskKind.USE_ITEM;
+            case EXPLORE_CAVE, DIG_DOWN, NAVIGATE, EXPLORE -> switch (intervening.kind()) {
+                case DIG_DOWN, NAVIGATE, DESCEND_DROP, EXPLORE, EXPLORE_CAVE, RECOVER_ITEMS -> true;
+                default -> false;
+            };
             default -> false;
         };
     }
@@ -66,18 +74,53 @@ final class TaskPolicy {
         // A course belongs to the expedition, not to the number of times a plan listed it.
         // Repeated clicks (use_item) and later production after consumption are distinct work.
         if (lavaSurvey(proposed) && (lavaSurvey(active) || queue.stream().anyMatch(TaskPolicy::lavaSurvey))) return;
-        if (switch (proposed.kind()) {
-            case CRAFT, SMELT, MINE_ORE, GATHER_FLINT, FILL_WATER, CLEAR_INVENTORY, SLEEP -> true;
-            default -> false;
-        }) {
-            Task pending = active;
-            for (Task task : queue) {
-                if (replenishableAfter(proposed, task)) pending = null;
-                if (sameWork(task, proposed)) pending = task;
-            }
-            if (pending != null && sameWork(pending, proposed)) return;
+        if (proposed.kind() == TaskKind.USE_ITEM || proposed.kind() == TaskKind.INTERACT_BLOCK
+                || proposed.kind() == TaskKind.PLACE_BLOCK || proposed.kind() == TaskKind.CAMP) {
+            if (queue.size() < 8) queue.addLast(proposed);
+            return;
         }
+        Task pending = active;
+        for (Task task : queue) {
+            if (replenishableAfter(proposed, task)) pending = null;
+            if (sameWork(task, proposed)) pending = task;
+        }
+        if (pending != null && sameWork(pending, proposed)) return;
         if (queue.size() < 8) queue.addLast(proposed);
+    }
+
+    static Task localWaterOrder(Task task, double x, double z) {
+        if (task.kind() != TaskKind.FILL_WATER || task.pos() == null) return task;
+        double dx = task.pos().getX() + .5 - x, dz = task.pos().getZ() + .5 - z;
+        if (dx * dx + dz * dz <= 24 * 24) return task;
+        return new Task(task.id(), task.kind(), task.target(), task.count(), null, task.safeMode(), task.source());
+    }
+
+    /** A blocked auto-craft can be retried after making room, not simply
+     * because the next poll happened or a stack of rubble grew by one. */
+    static final class Workspace {
+        private int failedAt = -1;
+
+        void failed(int freeSlots) { failedAt = freeSlots; }
+        void clear() { failedAt = -1; }
+
+        boolean available(int freeSlots) {
+            if (failedAt >= 0 && freeSlots <= failedAt) return false;
+            clear();
+            return true;
+        }
+    }
+
+    static boolean recoveryRoute(Task task) {
+        return task != null && switch (task.kind()) {
+            case NAVIGATE, CLEAR_INVENTORY, RECOVER_ITEMS, BUILD_SHELTER, GATHER_WOOD, GATHER_FOOD,
+                 PLACE_BLOCK, USE_ITEM, CAMP, SLEEP -> true;
+            default -> false;
+        };
+    }
+
+    static int fundedIron(int allocated, int available, int cost, int missing) {
+        int affordable = (available - allocated) / cost;
+        return allocated + cost * Math.min(affordable, Math.max(0, missing));
     }
 
     static int ingredientCount(String[] rows, char ingredient) {

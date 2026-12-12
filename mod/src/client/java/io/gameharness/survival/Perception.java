@@ -26,6 +26,7 @@ import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.mob.AbstractSkeletonEntity;
 import net.minecraft.entity.mob.CreeperEntity;
 import net.minecraft.entity.mob.EndermanEntity;
@@ -178,9 +179,37 @@ final class Perception {
 
     private int tick;
     private int combatFlowUntilTick = -1;
-    private float lastHealth = 20f;
-    private int lastHurtTick = -100;
+    private float lastHealth = Float.NaN;
+    private DamageSource previousSource;
+    private DamageHistory damage = new DamageHistory();
     private int raySweepPhase;
+
+    /** A health change by itself says nothing about an attacker or its location. */
+    static final class DamageHistory {
+        int lastHurtTick = -1000;
+        int lastAttackTick = -1000;
+        private int lastFireTick = -1000;
+        private String cause = "unknown";
+
+        void record(int tick, String cause, boolean selfInflicted) {
+            this.cause = cause;
+            lastHurtTick = tick;
+            switch (cause) {
+                case "on_fire", "in_fire", "lava", "campfire" -> lastFireTick = tick;
+                case "mob_attack", "mob_attack_no_aggro", "player_attack", "sting", "mace_smash",
+                     "arrow", "trident", "mob_projectile", "spit", "wind_charge", "fireball",
+                     "wither_skull", "thrown", "indirect_magic", "player_explosion", "sonic_boom" -> {
+                    if (!selfInflicted) lastAttackTick = tick;
+                }
+            }
+        }
+
+        boolean checkBehind(int tick) {
+            return lastAttackTick == lastHurtTick && tick - lastAttackTick < 10;
+        }
+
+        boolean recentFireDamage(int tick) { return tick - lastFireTick <= 40; }
+    }
 
     Perception(MinecraftClient client, boolean diagnosticRevealOres) {
         this.client = client;
@@ -284,7 +313,9 @@ final class Perception {
         visibleLiving.clear();
         visibleDrops.clear();
         seenHostileIds.clear();
-        lastHurtTick = -100;
+        damage = new DamageHistory();
+        previousSource = null;
+        lastHealth = Float.NaN;
     }
 
     void tick(int currentTick) {
@@ -294,13 +325,19 @@ final class Perception {
         if (player == null || world == null) return;
 
         float hp = player.getHealth();
-        if (hp < lastHealth - 0.01f && player.hurtTime > 0) {
-            lastHurtTick = currentTick;
-            // Damage from a hostile mob triggers combat-flow geometry
-            if (player.getAttacker() instanceof Monster || hasNearbyHostileEntity(world, player, 14.0)) {
-                combatFlowUntilTick = currentTick + COMBAT_FLOW_TICKS;
-            }
+        // Vanilla creates a new DamageSource per client damage event, then caches it for
+        // 40 ticks. Never apply that stale arrow to a later fall or periodic burn.
+        DamageSource source = player.getRecentDamageSource();
+        if (source != null && source != previousSource) {
+            String cause = source.getTypeRegistryEntry().getKey()
+                .map(key -> key.getValue().getPath()).orElse("unknown");
+            damage.record(currentTick, cause, source.getAttacker() == player);
+            if (damage.lastAttackTick == currentTick) combatFlowUntilTick = currentTick + COMBAT_FLOW_TICKS;
+        } else if (hp < lastHealth - 0.01f && currentTick - damage.lastHurtTick > 2) {
+            // Metadata and health can arrive a tick or two apart.
+            damage.record(currentTick, player.isInLava() ? "lava" : player.isOnFire() ? "on_fire" : "unknown", false);
         }
+        previousSource = source;
         lastHealth = hp;
 
         // 1. Refresh optical sight asset cache once per tick
@@ -669,22 +706,12 @@ final class Perception {
         return hit.getType() == HitResult.Type.MISS || eye.squaredDistanceTo(hit.getPos()) >= distSq - 0.65;
     }
 
-    private boolean hasNearbyHostileEntity(ClientWorld world, ClientPlayerEntity player, double radius) {
-        double rSq = radius * radius;
-        for (Entity e : world.getEntities()) {
-            if (e != player && e.isAlive() && isHostileThreat(e, world, player) && e.squaredDistanceTo(player) <= rSq) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     boolean isHostileThreat(Entity e, ClientWorld world, ClientPlayerEntity player) {
         if (!(e instanceof LivingEntity)) return false;
         if (e instanceof EndermanEntity enderman) return enderman.isAngry();
         if (e instanceof SpiderEntity spider) {
             boolean night = world != null && world.getAmbientDarkness() >= 4;
-            boolean recentlyHurtNear = player != null && tick - lastHurtTick <= 100 && spider.squaredDistanceTo(player) <= 100.0;
+            boolean recentlyHurtNear = player != null && tick - lastAttackTick() <= 100 && spider.squaredDistanceTo(player) <= 100.0;
             return night || spider.getTarget() != null || spider.isAttacking()
                 || spider.getBrightnessAtEyes() < 0.5f || recentlyHurtNear;
         }
@@ -794,7 +821,7 @@ final class Perception {
             if (st.getFluidState().isIn(FluidTags.WATER)) return CombatPlanner.CellKind.WATER;
             if (isSolidSupport(st)) return CombatPlanner.CellKind.SOLID;
             if (isPassable(st)) return CombatPlanner.CellKind.PASSABLE;
-            return CombatPlanner.CellKind.SOLID;
+            return CombatPlanner.CellKind.UNKNOWN;
         };
     }
 
@@ -996,7 +1023,11 @@ final class Perception {
     }
 
     boolean isCombatFlowActive() { return tick <= combatFlowUntilTick; }
-    int lastHurtTick() { return lastHurtTick; }
+    int lastHurtTick() { return damage.lastHurtTick; }
+    int lastAttackTick() { return damage.lastAttackTick; }
+    String lastDamageCause() { return damage.cause; }
+    boolean checkBehind(int currentTick) { return damage.checkBehind(currentTick); }
+    boolean recentFireDamage(int currentTick) { return damage.recentFireDamage(currentTick); }
 
     List<LivingEntity> visibleHostiles() { return visibleHostiles; }
     List<AnimalEntity> visibleFoodAnimals() { return visibleFoodAnimals; }
@@ -1067,6 +1098,11 @@ final class Perception {
         out.addProperty("underSky", world.isSkyVisible(feet));
         out.addProperty("inWater", player.isTouchingWater());
         out.addProperty("inLava", player.isInLava());
+        out.addProperty("onFire", player.isOnFire());
+        if (lastHurtTick() >= 0) {
+            out.addProperty("lastDamageCause", lastDamageCause());
+            out.addProperty("damageAgeTicks", tick - lastHurtTick());
+        }
         world.getBiome(feet).getKey().ifPresent(k -> out.addProperty("biome", k.getValue().getPath()));
 
         // Immediate cardinal + vertical terrain status (strictly from observed blocks)

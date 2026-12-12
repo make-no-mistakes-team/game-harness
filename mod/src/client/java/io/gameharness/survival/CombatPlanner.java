@@ -47,6 +47,7 @@ final class CombatPlanner {
 
     enum TacticalAction {
         FIGHT,
+        RUSH,
         SHIELD_ADVANCE,
         SHIELD_HOLD,
         CREEPER_KITE,
@@ -156,7 +157,7 @@ final class CombatPlanner {
         double bestScore = Double.NEGATIVE_INFINITY;
         for (ThreatInfo t : threats) {
             double s = scoreThreat(t);
-            if (s > bestScore) {
+            if (best == null || (best.occluded() && !t.occluded()) || (best.occluded() == t.occluded() && s > bestScore)) {
                 bestScore = s;
                 best = t;
             }
@@ -190,7 +191,7 @@ final class CombatPlanner {
         TacticalAction action = decideAction(ctx);
         if (!retreating) return action;
         return switch (action) {
-            case CAUTIOUS_PEEK, FIGHT, SHIELD_ADVANCE -> TacticalAction.FLEE;
+            case CAUTIOUS_PEEK, FIGHT, RUSH, SHIELD_ADVANCE -> TacticalAction.FLEE;
             default -> action;
         };
     }
@@ -201,25 +202,20 @@ final class CombatPlanner {
         boolean canShelter = ctx.scaffoldBlocks() >= 1 && (ctx.scaffoldBlocks() >= 4 || ctx.hasDigTool());
         boolean shieldUsable = ctx.hasShield() && ctx.shieldReady();
 
-        // Explicit strategist stance overrides
-        if (ctx.stance() == CombatStance.SHELTER) {
-            if (canShelter) return TacticalAction.EMERGENCY_SHELTER;
-            return shieldUsable && !threats.isEmpty() ? TacticalAction.SHIELD_HOLD : TacticalAction.FLEE;
-        }
-
         if (threats.isEmpty()) {
-            return ctx.incomingArrow() && shieldUsable ? TacticalAction.SHIELD_HOLD : TacticalAction.CAUTIOUS_PEEK;
+            if (ctx.incomingArrow() && shieldUsable) return TacticalAction.SHIELD_HOLD;
+            return TacticalAction.CAUTIOUS_PEEK;
         }
 
         ThreatInfo primary = pickPrimaryThreat(threats);
         boolean anyVisible = false;
         boolean hasRanged = false;
-        boolean hasFast = false;
+        int shooters = 0;
         ThreatInfo urgentCreeper = null;
         for (ThreatInfo t : threats) {
             if (!t.occluded()) anyVisible = true;
             if (t.kind().isRanged() && t.dist() <= 14.0) hasRanged = true;
-            if (t.kind().isFast() && t.dist() <= 9.0) hasFast = true;
+            if (!t.occluded() && t.kind().isRanged() && t.dist() <= 18) shooters++;
             if (t.kind() == ThreatKind.CREEPER && !t.occluded()
                     && (t.creeperSwelling() || t.creeperFuse() > 0.05f || t.dist() < 5.0)) {
                 if (urgentCreeper == null || t.dist() < urgentCreeper.dist()) {
@@ -228,7 +224,7 @@ final class CombatPlanner {
             }
         }
 
-        // 1. Immediate swelling/point-blank creeper safety ALWAYS wins over everything except SHELTER stance!
+        // A live fuse outranks an earlier request to build a shelter.
         if (urgentCreeper != null) {
             boolean swelling = urgentCreeper.creeperSwelling() || urgentCreeper.creeperFuse() > 0.08f;
             if ((ctx.trapped() || ctx.bestRetreatScore() < 1.5 || urgentCreeper.creeperFuse() >= 0.45f)
@@ -253,6 +249,11 @@ final class CombatPlanner {
             return TacticalAction.FLEE;
         }
 
+        if (ctx.stance() == CombatStance.SHELTER && ctx.health() < ctx.maxHealth() && anyVisible) {
+            if (canShelter) return TacticalAction.EMERGENCY_SHELTER;
+            return shieldUsable ? TacticalAction.SHIELD_HOLD : TacticalAction.FLEE;
+        }
+
         // 2. Explicit FLEE stance
         if (ctx.stance() == CombatStance.FLEE) {
             if (ctx.trapped() && canShelter) return TacticalAction.EMERGENCY_SHELTER;
@@ -262,6 +263,23 @@ final class CombatPlanner {
         double pressure = threatPressure(threats);
         boolean underEquipped = ctx.weaponScore() < 6.5; // no sword or axe
         float effHealth = ctx.health() + ctx.armorPoints() * 0.25f;
+
+        // A short, armed sprint beats stopping to eat in a lone archer's line of fire.
+        // The motor still needs a witnessed dry approach; a gap is never a jump order.
+        if (primary.kind().isRanged() && !primary.occluded()) {
+            if (shooters > 1 && primary.dist() > 3.1) {
+                if (ctx.trapped() && canShelter && ctx.health() <= 9) return TacticalAction.EMERGENCY_SHELTER;
+                return TacticalAction.FLEE;
+            }
+            if (primary.dist() <= 3.1 && ctx.health() >= 9 && !underEquipped && shooters == 1) {
+                return shieldUsable && ctx.incomingArrow() ? TacticalAction.SHIELD_HOLD : TacticalAction.FIGHT;
+            }
+            if (!shieldUsable && !underEquipped && ctx.health() >= 11 && ctx.food() > 6
+                    && primary.kind() == ThreatKind.SKELETON && primary.dist() <= 9.5
+                    && shooters == 1 && pressure <= 1.6) {
+                return TacticalAction.RUSH;
+            }
+        }
 
         // A short shuffle against the back wall isn't space for a full bite. Start
         // enclosing the position while the attackers are still outside the doorway.
@@ -351,6 +369,9 @@ final class CombatPlanner {
         if (ctx.incomingArrow() && shieldUsable && !hasCloseMelee) {
             return TacticalAction.SHIELD_HOLD;
         }
+        if (primary.kind().isRanged() && primary.dist() > 3.1 && !shieldUsable && !hasCloseMelee) {
+            return TacticalAction.FLEE;
+        }
         if (primary.kind().isRanged() && primary.dist() > 3.1 && shieldUsable && !hasCloseMelee) {
             return TacticalAction.SHIELD_ADVANCE;
         }
@@ -377,6 +398,70 @@ final class CombatPlanner {
             }
         }
         return false;
+    }
+
+    record Approach(double dx, double dz, boolean jump, boolean runout) {}
+
+    /** Choose among actual forward/strafe key combinations, not a ray between them.
+     * A flank may sidestep a wall but never cut diagonally through it or leap a gap. */
+    static Approach approach(double px, int py, double pz, float yaw, ThreatInfo target,
+                             List<ThreatInfo> threats, CellProbe probe, boolean flank, int side) {
+        double tx = target.x() - px, tz = target.z() - pz;
+        double len = Math.max(0.01, Math.hypot(tx, tz));
+        int x = (int) Math.floor(px), z = (int) Math.floor(pz);
+        double best = Double.NEGATIVE_INFINITY;
+        double bestX = 0, bestZ = 0;
+        boolean jump = false, sprint = false;
+        for (int i = 0; i < 8; i++) {
+            double angle = Math.toRadians(yaw + 45 * i);
+            double dx = -Math.sin(angle), dz = Math.cos(angle);
+            if (Math.abs(dx) < 1e-8) dx = 0;
+            if (Math.abs(dz) < 1e-8) dz = 0;
+            double forward = (tx * dx + tz * dz) / len;
+            if (forward < (flank ? -0.25 : 0.52)) continue;
+            double sx = px + dx, sz = pz + dz;
+            int bx = (int) Math.floor(sx), bz = (int) Math.floor(sz);
+            if (x == bx && z == bz) continue;
+            int by = dryStep(probe, x, py, z, bx, bz);
+            if (by == Integer.MIN_VALUE) continue;
+            boolean intercepted = false;
+            for (ThreatInfo other : threats) {
+                if (other.entityId() == target.entityId()) continue;
+                if (Math.hypot(sx - other.x(), sz - other.z()) < (other.kind() == ThreatKind.CREEPER ? 4 : 2.5)) {
+                    intercepted = true;
+                    break;
+                }
+            }
+            if (intercepted) continue;
+            int endX = (int) Math.floor(sx + dx), endZ = (int) Math.floor(sz + dz);
+            boolean runout = (endX != bx || endZ != bz) && dryStep(probe, bx, by, bz, endX, endZ) != Integer.MIN_VALUE;
+            double lateral = (tx * dz - tz * dx) / len;
+            double score = forward * 5 + (runout ? 1 : 0);
+            if (flank) score += Math.abs(lateral) * 5 + lateral * side * 2;
+            if (target.y() >= py + 1) score += (by - py) * 5;
+            else if (by != py) score -= 0.75;
+            if (score > best) {
+                best = score;
+                bestX = dx;
+                bestZ = dz;
+                jump = by > py;
+                sprint = runout;
+            }
+        }
+        return best == Double.NEGATIVE_INFINITY ? null : new Approach(bestX, bestZ, jump, sprint);
+    }
+
+    static int dryStep(CellProbe probe, int x, int y, int z, int bx, int bz) {
+        int by = dryTread(probe, bx, y, bz);
+        if (by == Integer.MIN_VALUE || (by > y && probe.probe(x, y + 2, z) != CellKind.PASSABLE)) {
+            return Integer.MIN_VALUE;
+        }
+        if (bx != x && bz != z) {
+            int sideX = dryTread(probe, bx, y, z), sideZ = dryTread(probe, x, y, bz);
+            if (sideX == Integer.MIN_VALUE || sideZ == Integer.MIN_VALUE
+                    || sideX > Math.max(y, by) || sideZ > Math.max(y, by)) return Integer.MIN_VALUE;
+        }
+        return by;
     }
 
     static EscapeAssessment evaluateEscapeBearings(
@@ -462,6 +547,11 @@ final class CombatPlanner {
                 }
             }
             if (clear >= 2) score += antiPincerBonus(px, pz, dx, dz, clear, threats);
+            // A bend behind a witnessed wall is better than a long straight shooting lane.
+            for (ThreatInfo t : threats) {
+                if (t.kind().isRanged() && !t.occluded() && t.dist() <= 18
+                        && breaksSight(x, y, z, t, probe)) score += 12;
+            }
             // Diagonal samples can share a voxel. A fourth distinct cell should not pull
             // an already clear three-cell escape back and forth toward cardinal axes.
             score += Math.min(3, clear) * 3.5;
@@ -477,6 +567,18 @@ final class CombatPlanner {
         }
         return new EscapeAssessment(bestDirX, bestDirZ, openBearings == 0 ? -100 : bestScore,
             openBearings, openBearings == 0);
+    }
+
+    private static boolean breaksSight(int x, int y, int z, ThreatInfo t, CellProbe probe) {
+        double dx = t.x() - x - 0.5, dz = t.z() - z - 0.5;
+        double dist = Math.hypot(dx, dz);
+        for (double d = 0.75; d < Math.min(4, dist); d += 0.5) {
+            double f = d / dist;
+            int bx = (int) Math.floor(x + 0.5 + dx * f), bz = (int) Math.floor(z + 0.5 + dz * f);
+            int by = (int) Math.floor(y + 1.5 + (t.y() - y) * f);
+            if (probe.probe(bx, by, bz) == CellKind.SOLID) return true;
+        }
+        return false;
     }
 
     static boolean hasRunout(double px, int py, double pz, EscapeAssessment route, CellProbe probe) {

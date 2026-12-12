@@ -49,16 +49,26 @@ final class OreRecovery {
         };
     }
 
-    static String outcome(int before, int have, int requested) {
+    /** A task may run out of exposed blocks before the last item leaves pickup delay. */
+    String outcome(MiningFace.Kind kind, int before, int have, int requested, int tick) {
+        if (settling(kind, tick)) return null;
         if (have >= requested) return "completed";
         return have > before ? "partial" : "failed";
     }
 
     Cut first() { return unpaid.isEmpty() ? null : unpaid.getFirst(); }
 
-    void confirm(MiningFace.Kind kind, BlockPos pos, int tick, int beforeCut) {
+    int pending(MiningFace.Kind kind) { return due[kind.ordinal()]; }
+
+    // Sample before attacking, not on confirmation. A previous drop can enter the pack during
+    // this swing; reconcile's newer count must survive even if it just settled the last claim.
+    void beginCut(MiningFace.Kind kind, Inventory inventory) {
+        if (pending(kind) == 0) carried[kind.ordinal()] = inventory.count(drop(kind));
+    }
+
+    void confirm(MiningFace.Kind kind, BlockPos pos, int tick) {
         if (unpaid.size() == 16) remove(0);
-        if (due[kind.ordinal()]++ == 0) carried[kind.ordinal()] = beforeCut;
+        due[kind.ordinal()]++;
         unpaid.add(new Cut(kind, pos, tick));
     }
 
@@ -130,7 +140,19 @@ final class OreRecovery {
     }
 
     boolean committed(int tick) {
-        return first() != null && (tick - first().tick <= 14 || spent > 0 && tick - lastPursuit <= 4);
+        return !unpaid.isEmpty() && (tick - unpaid.getLast().tick <= MiningFace.PICKUP_GRACE
+            || spent > 0 && tick - lastPursuit <= 4);
+    }
+
+    boolean settling(MiningFace.Kind kind, int tick) {
+        if (pending(kind) == 0) return false;
+        if (first().kind == kind && spent > 0 && tick - lastPursuit <= 4) return true;
+        for (int i = unpaid.size() - 1; i >= 0; i--) {
+            Cut cut = unpaid.get(i);
+            if (tick - cut.tick > MiningFace.PICKUP_GRACE) break;
+            if (cut.kind == kind) return true;
+        }
+        return false;
     }
 
     Vec3d aim(int feetY, int tick, Predicate<BlockPos> support) {
@@ -146,7 +168,7 @@ final class OreRecovery {
     }
 
     void routeFailed() {
-        if (++failures >= 4) abandonFirst();
+        if (lastPursuit - first().tick > MiningFace.PICKUP_GRACE && ++failures >= 4) abandonFirst();
     }
 
     void abandonFirst() { remove(0); }

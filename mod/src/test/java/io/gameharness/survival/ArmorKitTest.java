@@ -124,9 +124,10 @@ final class ArmorKitTest {
                 "water_bucket", "barrel", "wheat_seeds")) {
             slots.add(new InventoryTriage.SlotInfo(slots.size(), id, 1, false, false, false));
         }
-        assertEquals(List.of(8), InventoryTriage.selectDiscardIndices(slots, "diamond", true, 10));
+        var stock = new InventoryTriage.Stock("diamond");
+        assertEquals(List.of(8), InventoryTriage.selectDiscardIndices(slots, stock, true, 10));
         slots.add(new InventoryTriage.SlotInfo(9, "white_bed", 1, false, false, false));
-        var drop = InventoryTriage.selectDiscardIndices(slots, "diamond", true, 10);
+        var drop = InventoryTriage.selectDiscardIndices(slots, stock, true, 10);
         assertTrue(drop.containsAll(List.of(1, 2)));
         assertFalse(drop.contains(9));
     }

@@ -1,8 +1,10 @@
 package io.gameharness.survival;
 
 import java.util.List;
+import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -10,6 +12,80 @@ import static org.junit.jupiter.api.Assertions.*;
 final class TravelProgressTest {
     private static final BlockPos START = new BlockPos(0, 10, 0);
     private final TravelProgress progress = new TravelProgress();
+
+    @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    @Test void anEscapeRetracesTheGalleryAndTurnedStairsAcrossTaskChangesWithoutNewCuts() {
+        var sight = new Perception(null, false);
+        var paths = new Pathfinder();
+        var trail = new java.util.ArrayList<BlockPos>();
+        for (int i = 0; i <= 105; i++) trail.add(START.up(105 - i).east(Math.min(i, 55)).south(Math.max(0, i - 55)));
+        for (int i = 1; i <= 48; i++) trail.add(trail.get(105).east(i));
+        progress.begin(START, null, 0);
+        for (int i = 0; i < trail.size(); i++) {
+            BlockPos p = trail.get(i);
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+            for (int h = 0; h <= 2; h++) sight.recordObserved(p.up(h), Blocks.AIR.getDefaultState(), false);
+            progress.observe(p, true, i, i, false);
+        }
+        BlockPos feet = trail.getLast();
+        progress.begin(feet, null, 200);
+        int elapsed = 0, credited = 0;
+        while (feet.getY() < trail.getFirst().getY() - 3) {
+            var plan = progress.stairRoute(paths, sight, null, feet, null, 200 + elapsed);
+            assertNotNull(plan);
+            assertTrue(plan.complete() && !plan.isEmpty());
+            for (var step : plan.steps()) {
+                assertTrue(step.toBreak().isEmpty() && step.toPlace().isEmpty());
+                feet = step.to();
+                elapsed += 14;
+                credited = progress.observe(feet, true, 200 + elapsed, elapsed, true);
+                assertTrue(elapsed < 3000);
+            }
+        }
+        assertTrue(progress.advanced(feet));
+        assertTrue(TaskRunner.effectiveActiveTicks(elapsed, credited) < 500);
+    }
+
+    @Test void aStairMemoryIsNotPermissionToCrossAMissingTreadOrBacktrackFromAnUnrelatedWaypoint() {
+        var sight = new Perception(null, false);
+        var paths = new Pathfinder();
+        progress.begin(START.up(12).east(12), null, 0);
+        for (int i = 12; i >= 0; --i) {
+            BlockPos p = START.up(i).east(i);
+            progress.observe(p, true, 12 - i, 12 - i, false);
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+            for (int h = 0; h <= 2; h++) sight.recordObserved(p.up(h), Blocks.AIR.getDefaultState(), false);
+        }
+        assertNull(progress.stairRoute(paths, sight, null, START, START.west(40).up(6), 13));
+        var plan = progress.stairRoute(paths, sight, null, START, START.east(15).up(15), 14);
+        assertNotNull(plan);
+        sight.recordObserved(START.east(), Blocks.LAVA.getDefaultState(), false);
+        assertNull(progress.stairRoute(paths, sight, null, START, null, 15));
+        progress.reset();
+        sight.recordObserved(START.east(), Blocks.STONE.getDefaultState(), false);
+        assertNull(progress.stairRoute(paths, sight, null, START, null, 16));
+    }
+
+    @Test void aFloodedGalleryIsNotAnOpenStairReturn() {
+        var sight = new Perception(null, false);
+        progress.begin(START.up(4).east(5), null, 0);
+        for (int i = 5; i >= 0; i--) {
+            BlockPos p = START.east(i).up(Math.max(0, i - 1));
+            progress.observe(p, true, 5 - i, 5 - i, false);
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+            for (int h = 0; h <= 2; h++) sight.recordObserved(p.up(h), Blocks.AIR.getDefaultState(), false);
+        }
+        sight.recordObserved(START.east(), Blocks.WATER.getDefaultState(), false);
+        assertNull(progress.stairRoute(new Pathfinder(), sight, null, START, null, 6));
+    }
+
+    @Test void uphillSwitchbackMakesProgressEvenBeforeItClosesOnTheWaypoint() {
+        progress.begin(START, START.east(30).up(15), 0);
+        assertTrue(progress.observe(START.west(6).up(4), true, 80, 80, false) > 0);
+        assertTrue(progress.advanced(START.west(6).up(4)));
+        assertFalse(progress.advanced(START));
+    }
 
     @Test
     void aLongStaircaseKeepsItsLastFewStepsButNotAnUnlimitedWait() {

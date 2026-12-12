@@ -2,13 +2,14 @@ package io.gameharness.survival;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import net.minecraft.block.BlockState;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.util.math.Direction;
 
 /**
  * Perception-honest cave mouth, ravine, and underground frontier explorer.
@@ -118,8 +119,10 @@ final class CaveExplorer {
     private BlockPos progressAnchor;
     private int progressCuts;
     private int stalledSearchTicks;
-    private BlockPos probeStart;
-    private int probeStartCuts;
+    private final List<Probe> probes = new ArrayList<>();
+    private Probe probing;
+    LavaSearch lava = new LavaSearch();
+    private int lastSoundTurn = -100;
     private boolean brokenInFromDigging;
 
     void resetForLife() {
@@ -143,7 +146,10 @@ final class CaveExplorer {
         exhaustedPocket = null;
         progressAnchor = null;
         stalledSearchTicks = 0;
-        probeStart = null;
+        probes.clear();
+        probing = null;
+        lava = new LavaSearch();
+        lastSoundTurn = -100;
         brokenInFromDigging = false;
         // Clear active digging session on respawn, but intentionally KEEP dugStaircases so the agent can reuse them!
         activeStaircaseEntry = null;
@@ -158,6 +164,7 @@ final class CaveExplorer {
      */
     void recordManualDescentProgress(BlockPos feet, int totalBlocksBroken, int currentTick) {
         if (feet == null) return;
+        abandonProbeLeg();
         boolean expired = activeStaircaseEntry == null
             || (currentTick - activeStaircaseLastTick) > 600
             || activeStaircaseDeepest == null
@@ -451,22 +458,122 @@ final class CaveExplorer {
         return true;
     }
 
-    // explore_cave names an altitude to investigate, not an unlimited strip mine.
-    // Only spend a short probe at productive depths; changing tasks does not renew it.
-    boolean allowExplorationProbe(String target, int targetY, BlockPos feet, int confirmedCuts) {
-        boolean productive = switch (target) {
-            case "lava" -> targetY <= -51;
-            case "diamond" -> targetY <= -45;
-            case "iron" -> Math.abs(targetY - 16) <= 8;
-            case "coal" -> targetY >= 40;
-            default -> false;
+    boolean hasLavaLead(Perception sight, BlockPos feet, int tick) {
+        return lava.available(sight, feet, tick);
+    }
+
+    boolean turnStairTowardSound(BlockPos feet, BlockPos end, double bearing, int tick) {
+        if (tick - lastSoundTurn < 100 || (end.getX() - feet.getX()) * Math.cos(bearing)
+                + (end.getZ() - feet.getZ()) * Math.sin(bearing) > -1) return false;
+        lastSoundTurn = tick;
+        return true;
+    }
+
+    static Direction branchDirection(Double bearing, Direction fallback) {
+        if (bearing == null) return fallback;
+        double x = Math.cos(bearing), z = Math.sin(bearing);
+        if (Math.abs(x) > Math.abs(z)) return x > 0 ? Direction.EAST : Direction.WEST;
+        return z > 0 ? Direction.SOUTH : Direction.NORTH;
+    }
+
+    // A partial plan that only walks back up our stairs is not a breakthrough.
+    static boolean opensPassage(Pathfinder.Plan plan, BlockPos feet, BlockPos lead, int targetY) {
+        if (plan.isEmpty()) return false;
+        if (plan.complete()) return true;
+        BlockPos end = plan.bestNode();
+        return end.getSquaredDistance(feet) >= 3 * 3 && end.getSquaredDistance(lead) < feet.getSquaredDistance(lead)
+            && Math.abs(end.getY() - targetY) <= Math.abs(feet.getY() - targetY);
+    }
+
+    // Audio biases the next descending steps. It cannot satisfy a dig order, demand
+    // a reversal into the previous tread, or authorize a cut or an unsafe landing.
+    static Pathfinder.Goal stairGoal(BlockPos start, int targetY, Double bearing) {
+        if (bearing == null) return Pathfinder.Goal.reachY(targetY);
+        double dx = Math.cos(bearing), dz = Math.sin(bearing);
+        return new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) { return y <= targetY; }
+            public double heuristic(int x, int y, int z) {
+                if (y <= targetY) return 0;
+                double along = (x - start.getX()) * dx + (z - start.getZ()) * dz;
+                return (y - targetY) * 42.0 + 8 * Math.max(0, 6 - along);
+            }
         };
-        if (!productive) return false;
-        if (probeStart == null || feet.getSquaredDistance(probeStart) > 24 * 24) {
-            probeStart = feet.toImmutable();
-            probeStartCuts = confirmedCuts;
+    }
+
+    // Remember physical work by patch and layer, not by order id. An excursion or
+    // a second staircase must not charge its unrelated cuts to the old gallery.
+    private static final class Probe {
+        final BlockPos origin;
+        final Set<Direction> tried = EnumSet.noneOf(Direction.class);
+        BlockPos waypoint;
+        Direction heading;
+        int initialCuts, legs;
+
+        Probe(BlockPos feet, int targetY) {
+            origin = new BlockPos(feet.getX(), targetY, feet.getZ());
         }
-        return confirmedCuts - probeStartCuts < 24 && feet.getSquaredDistance(probeStart) < 12 * 12;
+
+        boolean covers(BlockPos feet, int targetY) {
+            return Math.abs(origin.getY() - targetY) <= 2 && origin.getSquaredDistance(feet) <= 20 * 20;
+        }
+    }
+
+    void abandonProbeLeg() {
+        if (probing != null) probing.waypoint = null;
+    }
+
+    BlockPos probeWaypoint(String target, int targetY, BlockPos feet, int cuts, Direction preferred, Perception sight) {
+        int length = switch (target) {
+            case "lava" -> targetY <= -51 ? 8 : 5;
+            case "diamond" -> targetY <= -45 ? 7 : 0;
+            case "iron" -> Math.abs(targetY - 16) <= 8 ? 7 : 0;
+            case "coal" -> targetY >= 40 ? 7 : 0;
+            default -> 0;
+        };
+        if (length == 0) return null;
+        if (probing == null || !probing.covers(feet, targetY)) {
+            abandonProbeLeg();
+            probing = null;
+            for (Probe probe : probes) {
+                if (probe.covers(feet, targetY)) {
+                    probing = probe;
+                    break;
+                }
+            }
+            if (probing == null) {
+                if (probes.size() == 16) probes.removeFirst();
+                probes.add(probing = new Probe(feet, targetY));
+            }
+        }
+        Probe probe = probing;
+        if (probe.waypoint != null) {
+            if (feet.getSquaredDistance(probe.waypoint) > 2 && cuts - probe.initialCuts < length * 2) {
+                return probe.waypoint;
+            }
+            probe.waypoint = null;
+            probe.legs++;
+        }
+        if (probe.legs >= 2) return null;
+        Direction direction = probe.heading == null ? preferred : probe.heading.rotateYClockwise();
+        Direction best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (int i = 0; i < 4; i++, direction = direction.rotateYClockwise()) {
+            if (probe.tried.contains(direction)) continue;
+            BlockPos end = feet.offset(direction, length).withY(targetY);
+            if (!LavaSearch.safeColumn(sight, feet.offset(direction)) || !LavaSearch.safeColumn(sight, end)) continue;
+            int score = isVisitedOrUnreachable(end) ? -10 : 0;
+            if (probe.heading != null && direction == probe.heading.getOpposite()) score -= 20;
+            if (score > bestScore) {
+                bestScore = score;
+                best = direction;
+            }
+        }
+        if (best == null) return null;
+        probe.heading = best;
+        probe.tried.add(best);
+        probe.initialCuts = cuts;
+        probe.waypoint = feet.offset(best, length).withY(targetY);
+        return probe.waypoint;
     }
 
     BlockPos nearbyGlow(Collection<BlockPos> lights, BlockPos feet, Set<BlockPos> skip) {
@@ -482,15 +589,12 @@ final class CaveExplorer {
     }
 
     /** Transition cleanly from an exhausted/dead-end cave into deep manual digging without immediately re-entering the same pocket. */
-    void finishCaveIntoDeepMine(Perception perception, BlockPos feet, int currentTick) {
+    void finishCaveIntoDeepMine(BlockPos feet, int currentTick) {
         exhaustedPocket = feet.toImmutable();
         lastCaveExhaustedTick = currentTick;
         if (activeEntrance != null) markActiveEntranceExhausted(currentTick);
-        if (perception != null) {
-            for (Perception.CaveSight sight : perception.observedCaveSights()) {
-                if (sight.pos().getSquaredDistance(feet) <= 14 * 14) visitedSectors.add(sectorKey(sight.pos()));
-            }
-        }
+        // A failed approach is not a visit to every other shelf within sight.
+        markFrontierUnreachable(activeFrontier);
         brokenInFromDigging = false;
         setMode(Mode.DEEP_BRANCH_MINE, currentTick);
     }
@@ -615,14 +719,6 @@ final class CaveExplorer {
         return ++activeFrontierTicks;
     }
 
-    /**
-     * Build live frontier candidates from genuinely observed cave air cells in Perception,
-     * keeping only unvisited treads with witnessed support and no known obstruction.
-     */
-    BlockPos selectBestCaveFrontier(Perception perception, BlockPos playerFeet, float playerYawDeg, int targetOreY) {
-        return selectBestCaveFrontier(perception, playerFeet, playerYawDeg, targetOreY, null, null);
-    }
-
     // A sight is air in front of rock. A wall face, ceiling or water column
     // alone does not give the navigator a destination.
     BlockPos observedTread(Perception perception, BlockPos pos) {
@@ -645,18 +741,39 @@ final class CaveExplorer {
     }
 
     BlockPos selectBestCaveFrontier(Perception perception, BlockPos playerFeet, float playerYawDeg, int targetOreY,
-                                    Double audioBearingRad, BlockPos caveLightPos) {
+                                    Double audioBearingRad, BlockPos caveLightPos, int tick) {
+        return chooseTread(perception.observedCaveSights(), perception, playerFeet, playerYawDeg, targetOreY,
+            audioBearingRad, caveLightPos, brokenInFromDigging ? tick : -1);
+    }
+
+    BlockPos breakthrough(Collection<Perception.CaveSight> sights, Perception perception, BlockPos feet,
+                          float yaw, int targetY, int tick) {
+        return chooseTread(sights, perception, feet, yaw, targetY, null, null, tick);
+    }
+
+    private BlockPos chooseTread(Collection<Perception.CaveSight> sights, Perception perception, BlockPos playerFeet,
+                                 float playerYawDeg, int targetOreY, Double audioBearingRad, BlockPos caveLightPos,
+                                 int diggingTick) {
         List<FrontierCandidate> cands = new ArrayList<>();
-        for (Perception.CaveSight s : perception.observedCaveSights()) {
+        for (Perception.CaveSight s : sights) {
             BlockPos pos = s.pos();
             if (isVisitedOrUnreachable(pos)) continue;
             double dSq = pos.getSquaredDistance(playerFeet);
             if (dSq < 3.0 * 3.0 || dSq > MAX_FRONTIER_DIST * MAX_FRONTIER_DIST) continue;
+            if (diggingTick >= 0 && (dSq > 24 * 24 || diggingTick - s.tick() > 240)) continue;
             // Must be cave/underground air or ravine drop (not bright flat surface hills!)
             if (s.skyLight() > 11 && !s.ravineLike() && pos.getY() >= playerFeet.getY() - 3) continue;
 
             BlockPos stand = observedTread(perception, pos);
-            if (stand != null) cands.add(new FrontierCandidate(stand, s.skyLight(), true, false, s.ravineLike()));
+            if (stand == null) continue;
+            if (diggingTick >= 0 || brokenInFromDigging) {
+                if (exhaustedPocket != null && s.tick() <= lastCaveExhaustedTick
+                        && stand.getSquaredDistance(exhaustedPocket) < 6 * 6) continue;
+                int gap = Math.abs(playerFeet.getY() - targetOreY);
+                int remaining = Math.abs(stand.getY() - targetOreY);
+                if (gap > 6 ? remaining > gap - 3 : remaining > 6) continue;
+            }
+            cands.add(new FrontierCandidate(stand, s.skyLight(), true, false, s.ravineLike()));
         }
         return scoreBestFrontier(cands, playerFeet, playerYawDeg, targetOreY, audioBearingRad, caveLightPos);
     }

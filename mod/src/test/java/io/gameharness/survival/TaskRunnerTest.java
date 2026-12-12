@@ -349,12 +349,12 @@ final class TaskRunnerTest {
 
     @Test
     void exposedOreContinuationRespectsToolInventoryAndFuelNeeds() {
-        assertTrue(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.IRON, 2, 0, 10));
-        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.IRON, 1, 0, 10));
-        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.IRON, 2, 0, 1));
-        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.DIAMOND, 2, 0, 10));
-        assertTrue(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.COAL, 1, 8, 10));
-        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.COAL, 1, 16, 10));
+        assertTrue(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.IRON, 2, false, 10));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.IRON, 1, false, 10));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.IRON, 2, false, 1));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.DIAMOND, 2, false, 10));
+        assertTrue(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.COAL, 1, true, 10));
+        assertFalse(TaskRunner.shouldFinishExposedOreVein(MiningFace.Kind.COAL, 1, false, 10));
     }
 
     @Test

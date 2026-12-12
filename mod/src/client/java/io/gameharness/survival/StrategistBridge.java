@@ -119,9 +119,14 @@ final class StrategistBridge {
         // Inventory counts
         JsonObject inv = new JsonObject();
         var pinv = player.getInventory();
+        int pickaxes = 0, pickUses = 0;
         for (int i = 0; i < pinv.size(); i++) {
             ItemStack st = pinv.getStack(i);
             if (st.isEmpty()) continue;
+            if (TaskRunner.pickaxeTier(st.getItem()) > 0) {
+                pickaxes++;
+                pickUses += Math.max(0, st.getMaxDamage() - st.getDamage());
+            }
             String id = Registries.ITEM.getId(st.getItem()).getPath();
             inv.addProperty(id, st.getCount() + (inv.has(id) ? inv.get(id).getAsInt() : 0));
         }
@@ -471,6 +476,11 @@ final class StrategistBridge {
         root.add("inventorySpace", invSpace);
 
         JsonObject tools = new JsonObject();
+        tools.addProperty("stable", player.currentScreenHandler == player.playerScreenHandler
+            && player.currentScreenHandler.getCursorStack().isEmpty() && runner.inventorySettled());
+        tools.addProperty("pickaxes", pickaxes);
+        tools.addProperty("pickUses", pickUses);
+        tools.addProperty("woodPlanks", GuiHands.countPlanks(player) + 4 * GuiHands.countLogs(player));
         tools.addProperty("hasShovel", TaskRunner.hasShovel(player));
         tools.addProperty("hasAxe", TaskRunner.hasAxe(player));
         tools.addProperty("soilBroken", runner.soilBlocksBroken());

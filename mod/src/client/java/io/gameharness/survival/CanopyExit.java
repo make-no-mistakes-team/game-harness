@@ -1,12 +1,32 @@
 package io.gameharness.survival;
 
+import java.util.function.Predicate;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 
 /** Select an actual landing, not just an empty cell somewhere beside the tree. */
 final class CanopyExit {
     enum Cell { OPEN, LEAF, GROUND, BLOCKED }
     interface Probe { Cell at(BlockPos pos); }
+
+    // At the lip the player's center can already be over air while their heels
+    // are still grounded. Only release the witnessed descent at the lower tread.
+    static boolean aboveLanding(BlockPos feet, BlockPos landing) {
+        return landing != null && feet.getY() > landing.getY() && feet.getSquaredDistance(landing) <= 49;
+    }
+
+    static BlockPos leafContact(BlockPos feet, Box body, Predicate<BlockPos> leaf) {
+        int y = feet.getY() - 1;
+        for (int x = (int) Math.floor(body.minX); x < body.maxX; x++) {
+            for (int z = (int) Math.floor(body.minZ); z < body.maxZ; z++) {
+                if (x == feet.getX() && z == feet.getZ()) continue;
+                BlockPos floor = new BlockPos(x, y, z);
+                if (leaf.test(floor)) return floor.up();
+            }
+        }
+        return null;
+    }
 
     /** A leaf can be part of a path. Require evidence of a crown or lip, not just leaf contact. */
     static boolean elevated(BlockPos feet, Probe probe) {

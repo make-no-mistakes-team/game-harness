@@ -14,6 +14,27 @@ final class RetreatCourse {
     private double originX, originZ;
     private boolean displaced;
     private int handoffUntil = -1;
+    private Vec3d tridentSource;
+    private int lastThrow = -100;
+
+    /** The throw may be visible for less than the shield's warm-up. Keep its bearing
+     * through the next volley, even if a different mob becomes the primary target. */
+    void watchTrident(int tick, CombatPlanner.ThreatInfo thrower, Vec3d flight) {
+        if (flight != null) {
+            tridentSource = flight;
+            lastThrow = tick;
+        } else if (thrower != null && tick - lastThrow >= 3 && tick - thrower.memoryAgeTicks() > lastThrow) {
+            tridentSource = new Vec3d(thrower.x(), thrower.y() + 1.4, thrower.z());
+        } else if (tick - lastThrow > CombatPlanner.TRIDENT_GUARD_TICKS) {
+            tridentSource = null;
+        }
+    }
+
+    Vec3d tridentSource() { return tridentSource; }
+
+    boolean betweenThrows(int tick) {
+        return tick - lastThrow >= 3 && tick - lastThrow <= 16;
+    }
 
     void release(int tick) {
         if (checkpoint < 0) return;
@@ -40,6 +61,8 @@ final class RetreatCourse {
     boolean handingOff(int tick) { return tick <= handoffUntil; }
 
     void reset() {
+        tridentSource = null;
+        lastThrow = -100;
         handoffUntil = -1;
         displaced = false;
         until = checkpoint = -1;
@@ -81,13 +104,16 @@ final class RetreatCourse {
         dz = route.dirZ();
         // Measure net travel, not key presses or per-tick motion. A metre of back-and-forth
         // at a corner must not keep resetting the watchdog.
-        if (checkpoint < 0 || Math.hypot(x - startX, z - startZ) >= 1.65) {
+        // Shield walking covers only about 0.04 blocks/tick. Judge it over a
+        // longer interval instead of blacklisting a working route every 12 ticks.
+        boolean guarding = tridentSource != null;
+        if (checkpoint < 0 || Math.hypot(x - startX, z - startZ) >= (guarding ? 0.8 : 1.65)) {
             checkpoint = tick;
             startX = x;
             startZ = z;
             failures = 0;
             blockedX = blockedZ = 0;
-        } else if (tick - checkpoint >= 12) {
+        } else if (tick - checkpoint >= (guarding ? 26 : 12)) {
             checkpoint = tick;
             blockedX = dx;
             blockedZ = dz;

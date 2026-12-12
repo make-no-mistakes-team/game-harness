@@ -53,6 +53,24 @@ final class SurfaceCourseTest {
         assertEquals(0, course.snapshot().bankFailures());
     }
 
+    @Test void aChangedDestinationCanDisplaceAnOpposingDetourWithoutErasingFailedBanks() {
+        SurfaceCourse course = new SurfaceCourse();
+        course.failedBank(at(0, 0), 0, 1, "blocked");
+        course.commit(at(0, 0), -Math.PI / 2);
+        course.orient(-Math.PI / 3);
+        assertTrue(course.committed(), "small revisions keep an aligned detour");
+        assertTrue(course.allowsWater(at(0, 0), Math.PI / 2, 10));
+        course.orient(Math.PI / 2);
+        assertFalse(course.committed());
+        assertTrue(course.allows(at(0, 0), Math.PI / 2, 10));
+        assertFalse(course.allowsWater(at(0, 0), 0, 11));
+        course.commit(at(0, 0), Math.PI / 2);
+        course.crossed();
+        assertFalse(course.committed());
+        assertFalse(course.selecting());
+        assertTrue(course.excludesLaunch(at(0, 0), 150));
+    }
+
     @Test void changingPlansAndSidewaysPacingCannotManufactureEscapeProgress() {
         SurfaceCourse course = new SurfaceCourse();
         course.failedBank(at(0, 0), 0, 1, "blocked");
@@ -125,6 +143,26 @@ final class SurfaceCourseTest {
         SurfaceCourse wet = new SurfaceCourse();
         assertTrue(wet.startSwim(feet.east().down(), Math.atan2(7, 14), 1, river));
         assertEquals(far, wet.swimTarget(at(1, 0), false, 2, river));
+    }
+
+    @Test void newWaterlineSurveyCanLeaveAnUphillDetourWithoutForgettingFailedBanks() {
+        BlockPos feet = new BlockPos(0, 63, 0);
+        Vec3d pos = Vec3d.ofBottomCenter(feet);
+        ShoreExit.Probe river = p -> p.getY() >= 63 ? OPEN : p.getZ() > 0 && p.getZ() < 15 ? WATER : SOLID;
+        SurfaceCourse course = new SurfaceCourse();
+        course.confined(pos);
+        course.commit(pos, Math.toRadians(-26));
+        double south = Math.atan2(296, 16);
+        assertTrue(course.startSwim(feet, south, 1, river));
+        assertEquals(15, course.swimBank().getZ());
+        assertTrue(Math.abs(course.swimBank().getX()) <= 1);
+        assertNotNull(BoatCrossing.channelLaunch(pos, course.swimBank(), course.swimLevel(), river));
+        course.failedPassage(pos, -0.5, 2);
+        assertEquals(course.swimBank(), course.swimTarget(pos.add(0, 0, 2), false, 3, river));
+        assertNotNull(course.swimBank());
+        SurfaceCourse blocked = new SurfaceCourse();
+        blocked.failedBank(pos, south, 1, "launch obstructed");
+        assertFalse(blocked.startSwim(feet, south, 2, river));
     }
 
     @Test void starvingOnTheBankAllowsAShortCalmWadeButNotALongOrThreatenedCrossing() {

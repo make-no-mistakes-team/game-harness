@@ -51,6 +51,52 @@ final class DeathMemoryTest {
     }
 
     @Test
+    void longReturnUsesTheOriginalDeathDeadlineNotTheOrdinaryChoreTimeout() {
+        var death = new DeathMemory.DeathRecord(1, 92420, new BlockPos(242, 81, 38), "minecraft:overworld",
+            "drowned", false, Map.of("iron_chestplate", 1, "diamond", 4), 162, true, false);
+        assertTrue(DeathMemory.isRecoveryRecommended(death, new BlockPos(-10, 114, 10),
+            death.dimension(), 92460, false));
+        assertTrue(DeathMemory.isRecoveryRecommended(death, death.pos().west(122),
+            death.dimension(), death.deathTick() + 174 * 20, false));
+        var journey = new DeathMemory.ReturnJourney();
+        var order = new TaskRunner.Task("return", TaskRunner.TaskKind.RECOVER_ITEMS, "last_death",
+            1, death.pos(), true, "model");
+        int[] distances = {257, 247, 230, 214, 199, 191, 165, 153, 150, 121, 117, 114, 104, 95};
+        for (int i = 0; i < distances.length; i++) {
+            assertEquals(DeathMemory.ReturnJourney.Result.CONTINUE,
+                journey.observe(order, death, distances[i], 190 * i, 92654 + i * 228));
+        }
+        assertTrue(TaskRunner.maxTaskTicks(order.kind(), false) > 2470);
+        assertEquals(DeathMemory.ReturnJourney.Result.CONTINUE, journey.observe(order, death, 86, 2600, 95900));
+        // A later order, even one containing explicit coordinates, cannot restart the despawn clock.
+        var retry = new TaskRunner.Task("retry", order.kind(), "last_death", 1, death.pos(), true, "model");
+        assertEquals(DeathMemory.ReturnJourney.Result.EXPIRED, journey.observe(retry, death, 40, 0, 98420));
+    }
+
+    @Test
+    void detoursAndCombatAreAllowedButRepeatedReturnsToTheSameLedgeAreNotProgress() {
+        var journey = new DeathMemory.ReturnJourney();
+        var order = new TaskRunner.Task("return", TaskRunner.TaskKind.RECOVER_ITEMS, "last_death",
+            1, new BlockPos(100, 84, 0), true, "model");
+        assertEquals(DeathMemory.ReturnJourney.Result.CONTINUE, journey.observe(order, null, 130, 0, 10));
+        assertEquals(DeathMemory.ReturnJourney.Result.CONTINUE, journey.observe(order, null, 136, 100, 1100));
+        assertEquals(DeathMemory.ReturnJourney.Result.CONTINUE, journey.observe(order, null, 125, 360, 1360));
+        for (int t = 400; t < 900; t += 50) {
+            assertEquals(DeathMemory.ReturnJourney.Result.CONTINUE,
+                journey.observe(order, null, t % 100 == 0 ? 132 : 125, t, 1000 + t));
+        }
+        assertEquals(DeathMemory.ReturnJourney.Result.STALLED, journey.observe(order, null, 125, 1200, 2200));
+    }
+
+    @Test void reachingTheSiteOrCollectingUnrelatedDirtDoesNotProveRecovery() {
+        var death = new DeathMemory.DeathRecord(1, 100, BlockPos.ORIGIN, "minecraft:overworld",
+            "fall", false, Map.of("iron_pickaxe", 1), 22, true, false);
+        assertFalse(DeathMemory.kitGain(death, Map.of(), Map.of("dirt", 5)));
+        assertFalse(DeathMemory.kitGain(death, Map.of("iron_pickaxe", 1), Map.of("iron_pickaxe", 1)));
+        assertTrue(DeathMemory.kitGain(death, Map.of("dirt", 2), Map.of("iron_pickaxe", 1)));
+    }
+
+    @Test
     void nakedCorpseRunDeathPreservesPreviousHighValueDeathRecord() {
         var portalKit = Map.of("water_bucket", 1, "shield", 1, "flint_and_steel", 1, "iron_ingot", 2);
         int kitWorth = DeathMemory.scoreInventoryWorth(portalKit, false);

@@ -1,5 +1,10 @@
 package io.gameharness.survival;
 
+import io.gameharness.survival.TaskRunner.Task;
+import io.gameharness.survival.TaskRunner.TaskKind;
+import java.util.ArrayDeque;
+import java.util.List;
+import net.minecraft.util.math.BlockPos;
 import org.junit.jupiter.api.Test;
 
 import static io.gameharness.survival.FurnaceBatch.Action.*;
@@ -7,9 +12,78 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class FurnaceBatchTest {
     @Test
+    void charcoalHandsItsEmptyFurnaceToIronButNotToAnotherSiteOrAnUnfundedOrder() {
+        var site = new BlockPos(2, 1, 0);
+        var iron = new Task("a", TaskKind.SMELT, "iron_ingot", 4, null, true, "model");
+        assertTrue(TaskRunner.reuseFurnace(iron, site, 5, 0));
+        assertFalse(TaskRunner.reuseFurnace(iron, site, 0, 0));
+        assertFalse(TaskRunner.reuseFurnace(iron, site, 5, 4));
+        assertFalse(TaskRunner.reuseFurnace(new Task("b", TaskKind.SMELT, "iron_ingot", 4,
+            site.up(), true, "model"), site, 5, 0));
+        assertFalse(TaskRunner.reuseFurnace(new Task("c", TaskKind.CRAFT, "bucket", 1,
+            null, true, "model"), site, 5, 0));
+        var emptied = new FurnaceBatch(0, 0, 90, 0, 0, 200);
+        assertEquals(LOAD, emptied.action(false));
+        assertEquals(new FurnaceBatch.Load(4, 1, 0), emptied.plan(4, 5, 4, 1600));
+    }
+
+    @Test
+    void aRevisedIronGoalUsesOneFireAndOneReceiptEvenIfFourAreAlreadyCooked() {
+        var four = new Task("a", TaskKind.SMELT, "iron_ingot", 4, null, true, "model");
+        var five = new Task("b", TaskKind.SMELT, "raw_iron", 5, null, true, "model");
+        var bucket = new Task("c", TaskKind.CRAFT, "bucket", 1, null, true, "model");
+        var queue = new ArrayDeque<>(List.of(five, four, bucket, five));
+        var order = TaskRunner.mergeSmelts(four, queue);
+        assertEquals(five, order);
+        assertArrayEquals(new Task[] {bucket, five}, queue.toArray(), "Later replenishment follows consumption");
+
+        var output = new FurnaceBatch.Output();
+        var hot = new FurnaceBatch(0, 4, 815, 0, 0, 200);
+        int extra = hot.extension(output.remaining(order.count(), 0), 7, 64);
+        assertEquals(1, extra);
+        assertEquals(0, hot.extension(4, 7, 64), "A spare raw stack is not permission to smelt it");
+        assertEquals(0, hot.extension(5, 0, 64));
+        assertEquals(0, hot.extension(5, 1, 4));
+        var topUp = hot.plan(extra, 7, 3, 1600);
+        assertEquals(new FurnaceBatch.Load(1, 0, 4), topUp);
+        assertFalse(hot.confirmsLoad(topUp, 7, 6), "A missing raw item is not proof of loading");
+        assertFalse(new FurnaceBatch(1, 0, 785, 0, 1, 200).confirmsLoad(topUp, 7, 6));
+        assertTrue(new FurnaceBatch(1, 4, 785, 0, 1, 200).confirmsLoad(topUp, 7, 6));
+        assertEquals(0, output.collected());
+        output.expect(5, 0);
+        assertFalse(output.reconcileEmpty(4));
+        assertTrue(output.reconcileEmpty(5));
+        assertEquals(5, output.collected());
+        assertEquals(0, output.remaining(order.count(), 5));
+    }
+
+    @Test
+    void consecutiveMeatsShareHeatButNotTheirOutputCounts() {
+        var mutton = new Task("a", TaskKind.SMELT, "mutton", 2, null, true, "model");
+        var pork = new Task("b", TaskKind.SMELT, "porkchop", 3, null, true, "model");
+        var queue = new ArrayDeque<>(List.of(pork));
+        assertEquals(mutton, TaskRunner.mergeSmelts(mutton, queue));
+        assertEquals(pork, queue.getFirst());
+        var hot = new FurnaceBatch(0, 0, 1090, 0, 0, 200);
+        assertEquals(new FurnaceBatch.Load(3, 0, 0), hot.plan(pork.count(), 3, 0, 0));
+        var scarce = new FurnaceBatch(0, 2, 230, 0, 0, 200);
+        assertEquals(1, scarce.extension(6, 4, 64));
+        assertEquals(0, new FurnaceBatch(0, 2, 0, 0, 0, 200).extension(6, 4, 64));
+    }
+
+    @Test
+    void oneLogCanFundTheRestWithoutConvertingTheOnlyInputOrIgnoringResidualHeat() {
+        assertTrue(FurnaceBatch.needsPlanks(5, 5, 0, true, 0));
+        assertFalse(FurnaceBatch.needsPlanks(4, 4, 4, true, 0));
+        assertFalse(FurnaceBatch.needsPlanks(1, 1, 0, true, 0));
+        assertFalse(FurnaceBatch.needsPlanks(1, 8, 0, false, 450));
+        assertTrue(FurnaceBatch.needsPlanks(3, 1, 0, false, 450));
+    }
+
+    @Test
     void anEmptyPlacementOrStagedClickIsNeverTimePaidForCooking() {
         var empty = new FurnaceBatch(0, 0, 0, 0, 0, 200);
-        var plan = new FurnaceBatch.Load(14, 2);
+        var plan = new FurnaceBatch.Load(14, 2, 0);
         assertEquals(LOAD, empty.action(false));
         assertEquals(EMPTY, empty.action(true));
         assertFalse(empty.confirmsLoad(plan, 14, 14));
@@ -117,22 +191,22 @@ final class FurnaceBatchTest {
         var cold = new FurnaceBatch(9, 5, 0, 0, 0, 200);
         assertEquals(REFUEL, cold.action(true));
         assertEquals(0, cold.nextCheckTicks());
-        assertEquals(new FurnaceBatch.Load(0, 2), cold.plan(14, 64, 10, 1600));
-        assertEquals(new FurnaceBatch.Load(0, 6), cold.plan(1, 0, 7, 300));
+        assertEquals(new FurnaceBatch.Load(0, 2, 14), cold.plan(14, 64, 10, 1600));
+        assertEquals(new FurnaceBatch.Load(0, 6, 14), cold.plan(1, 0, 7, 300));
         assertNull(cold.plan(14, 64, 0, 0));
     }
 
     @Test
     void aLoadIsBoundedByOneActualInputAndFuelStackIncludingOddPlankCounts() {
         var empty = new FurnaceBatch(0, 0, 0, 0, 0, 200);
-        assertEquals(new FurnaceBatch.Load(14, 2), empty.plan(14, 14, 2, 1600));
-        assertEquals(new FurnaceBatch.Load(8, 1), empty.plan(14, 14, 1, 1600));
-        assertEquals(new FurnaceBatch.Load(3, 2), empty.plan(14, 3, 10, 300));
-        assertEquals(new FurnaceBatch.Load(4, 3), empty.plan(14, 14, 3, 300));
-        assertEquals(new FurnaceBatch.Load(1, 2), empty.plan(1, 1, 2, 100));
+        assertEquals(new FurnaceBatch.Load(14, 2, 0), empty.plan(14, 14, 2, 1600));
+        assertEquals(new FurnaceBatch.Load(8, 1, 0), empty.plan(14, 14, 1, 1600));
+        assertEquals(new FurnaceBatch.Load(3, 2, 0), empty.plan(14, 3, 10, 300));
+        assertEquals(new FurnaceBatch.Load(4, 3, 0), empty.plan(14, 14, 3, 300));
+        assertEquals(new FurnaceBatch.Load(1, 2, 0), empty.plan(1, 1, 2, 100));
         assertNull(empty.plan(1, 1, 1, 100));
         assertNull(empty.plan(1, 0, 8, 1600));
         var hot = new FurnaceBatch(0, 0, 430, 0, 0, 200);
-        assertEquals(new FurnaceBatch.Load(2, 0), hot.plan(2, 2, 0, 0));
+        assertEquals(new FurnaceBatch.Load(2, 0, 0), hot.plan(2, 2, 0, 0));
     }
 }

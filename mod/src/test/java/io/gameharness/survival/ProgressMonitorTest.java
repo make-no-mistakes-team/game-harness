@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import net.minecraft.util.math.BlockPos;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -14,7 +15,7 @@ final class ProgressMonitorTest {
         for (int sec = 0; sec < 50; sec++) {
             int[] p = square[(sec / 4) & 3];
             history.addLast(new ProgressMonitor.Sample(
-                14000 + sec * 20, p[0], p[1], p[2], 12345,
+                14000 + sec * 20, new BlockPos(p[0], p[1], p[2]), 12345,
                 "gather_food", "detouring around overhead hazard", false
             ));
         }
@@ -28,7 +29,7 @@ final class ProgressMonitorTest {
         Deque<ProgressMonitor.Sample> travel = new ArrayDeque<>();
         for (int sec = 0; sec < 50; sec++) {
             travel.addLast(new ProgressMonitor.Sample(
-                1000 + sec * 20, sec * 2, 68, 0, 999,
+                1000 + sec * 20, new BlockPos(sec * 2, 68, 0), 999,
                 "explore", "exploring terrain", false
             ));
         }
@@ -37,11 +38,120 @@ final class ProgressMonitorTest {
         Deque<ProgressMonitor.Sample> smelting = new ArrayDeque<>();
         for (int sec = 0; sec < 50; sec++) {
             smelting.addLast(new ProgressMonitor.Sample(
-                2000 + sec * 20, 10, 64, 10, 999,
+                2000 + sec * 20, new BlockPos(10, 64, 10), 999,
                 "smelt", "waiting for furnace", true
             ));
         }
         assertFalse(ProgressMonitor.analyzeLoop(smelting, 45).loopDetected());
+    }
+
+    private static TaskRunner.Task task(TaskRunner.TaskKind kind, String target) {
+        return new TaskRunner.Task("order-" + target, kind, target, 4, null, true, "model");
+    }
+
+    private static void sample(ProgressMonitor monitor, int tick, BlockPos feet, int inventory, boolean surfaceAlert) {
+        monitor.observeSample(new ProgressMonitor.Sample(tick, feet, inventory, "gather_wood", "", false),
+            true, 0, surfaceAlert, null, null);
+    }
+
+    @Test void newTreadsAndBareHandedCutsAreProgressEvenWithNoHarvestAndTwoPastEscapes() {
+        var m = new ProgressMonitor();
+        var wood = task(TaskRunner.TaskKind.GATHER_WOOD, "logs");
+        var pit = new BlockPos(65, 50, 21);
+        m.recordLocalEscapeHandled(pit, "confined", 100);
+        m.recordLocalEscapeHandled(pit, "confined", 620);
+        for (int tick = 700; tick <= 3100; tick += 20) {
+            // A grounded step every 14s, including several levels without a pickup.
+            m.observeWork(wood, false, 0, -1, tick);
+            sample(m, tick, pit.up((tick - 700) / 280), 1, false);
+            assertFalse(m.latest().active());
+            assertFalse(m.localEscapeDue(wood));
+        }
+        for (int i = 1; i <= 800; i++) {
+            int tick = 3100 + i;
+            m.observeWork(wood, false, i / 810f, -1, tick);
+            if (i % 20 == 0) sample(m, tick, pit.up(8), 1, false);
+            assertFalse(m.latest().active());
+            assertFalse(m.localEscapeDue(wood));
+        }
+        // Holding attack on an unchanged crack stage must not buy unlimited time.
+        for (int tick = 3920; tick <= 4740; tick += 20) {
+            m.observeWork(wood, false, .99f, -1, tick);
+            sample(m, tick, pit.up(8), 1, false);
+        }
+        assertTrue(m.latest().active());
+        m.observeWork(wood, false, 0, 4741, 4741);
+        assertFalse(m.latest().active());
+    }
+
+    @Test void paidWorkMealsAndEmergencyActionsCannotCarryAStallIntoTheNextOrder() {
+        var m = new ProgressMonitor();
+        var old = task(TaskRunner.TaskKind.GATHER_FOOD, "food");
+        var next = task(TaskRunner.TaskKind.GATHER_WOOD, "logs");
+        m.observeWork(old, false, 0, -1, 0);
+        for (int tick = 0; tick <= 800; tick += 20) sample(m, tick, BlockPos.ORIGIN, 10, false);
+        assertTrue(m.localEscapeDue(old));
+        assertFalse(m.localEscapeDue(next));
+        m.observeWork(next, false, 0, -1, 801);
+        assertFalse(m.latest().active());
+        for (int tick = 820; tick <= 2420; tick += 20) {
+            m.observeWork(next, true, 0, -1, tick);
+            sample(m, tick, BlockPos.ORIGIN, 10, true);
+            assertFalse(m.latest().active());
+        }
+        m.observeWork(next, false, 0, -1, 2421);
+        sample(m, 2440, BlockPos.ORIGIN, 10, true);
+        assertFalse(m.latest().active());
+        assertFalse(m.localEscapeDue(next));
+    }
+
+    @Test void newSuppliesEndTheCurrentAlertEvenIfTheCourseRemembersTheBank() {
+        for (var kind : new TaskRunner.TaskKind[]{TaskRunner.TaskKind.GATHER_WOOD,
+                TaskRunner.TaskKind.GATHER_FOOD, TaskRunner.TaskKind.MINE_ORE}) {
+            var m = new ProgressMonitor();
+            var order = task(kind, "supplies");
+            m.observeWork(order, false, 0, -1, 0);
+            for (int tick = 0; tick <= 800; tick += 20) {
+                m.observeSample(new ProgressMonitor.Sample(tick, BlockPos.ORIGIN, 10, kind.name(), "", false),
+                    true, 0, true, null, null);
+            }
+            assertTrue(m.latest().active());
+            for (int tick = 820; tick <= 1280; tick += 20) {
+                m.observeSample(new ProgressMonitor.Sample(tick, BlockPos.ORIGIN, 11 + (tick - 820) / 200,
+                    kind.name(), "", false), true, 0, true, null, null);
+                assertFalse(m.latest().active());
+                assertFalse(m.localEscapeDue(order));
+            }
+        }
+    }
+
+    @Test void repeatedClimbAndReturnToSameBankTriggersOneAlertWithoutReversingTheSurfaceEscape() {
+        var m = new ProgressMonitor();
+        var task = task(TaskRunner.TaskKind.NAVIGATE, "upper_bank");
+        int[] x = {238,237,234,236,239,237,235,235,238,238,236,235,237,239,236,234,236,239,
+            237,235,235,237,239,236,234,237,239,237,235,236,238,238,236,235,237};
+        int[] y = {79,80,82,80,78,79,81,81,79,79,80,82,79,78,80,82,80,79,
+            79,81,81,79,79,80,82,80,78,80,82,81,79,79,81,82,79};
+        for (int i = 0; i < x.length; i++) {
+            int tick = 89561 + i * 20;
+            if (i == 14) task = task(TaskRunner.TaskKind.NAVIGATE, "different_waypoint");
+            m.observeWork(task, false, 0, -1, tick);
+            m.observeSample(new ProgressMonitor.Sample(tick, new BlockPos(x[i], y[i], 40),
+                5, "navigate", "", false), true, 0, i >= 30, null, null);
+            if (i == 29) assertTrue(m.latest().loopDetected(), "detect the loop even before a course alert");
+            if (i >= 30) assertFalse(m.localEscapeDue(task));
+        }
+        assertTrue(m.latest().active());
+        assertEquals(1, m.alertSequence());
+    }
+
+    @Test void successfullyCollectingOreEndsASequenceOfFailedAttempts() {
+        var receipts = java.util.List.of(
+            new TaskRunner.TaskReceipt("a", "mine_ore", "iron", "failed", "unreachable", 100),
+            new TaskRunner.TaskReceipt("b", "mine_ore", "iron", "timeout", "blocked", 300),
+            new TaskRunner.TaskReceipt("c", "mine_ore", "iron", "failed", "flooded", 600),
+            new TaskRunner.TaskReceipt("d", "mine_ore", "iron", "completed", "carrying 7 of 7 raw_iron", 850));
+        assertFalse(ProgressMonitor.analyzeMacroLoop(new ArrayDeque<>(), receipts, 900, 0).active());
     }
 
     @Test

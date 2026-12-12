@@ -75,8 +75,23 @@ final class SurfaceExpeditionTest {
         survey.obstruction(0, true);
         survey.obstruction(Math.PI, true);
         assertEquals(2, survey.snapshot().blockedBearings());
-        survey.blocked();
-        assertEquals("impasse", survey.snapshot().phase());
+        assertTrue(survey.pending());
+        assertEquals("surveying", survey.snapshot().phase());
+    }
+
+    @Test
+    void constructionAndChannelTimeAreReportedWithoutClaimingWetDisplacement() {
+        var survey = new SurfaceSurvey();
+        survey.request(100, new Vec3d(.5, 65, .5), new BlockPos(0, 65, 50));
+        for (int tick = 0; tick < 100; tick++) {
+            Vec3d pos = new Vec3d(0, 65, tick * .5);
+            survey.observe(pos, tick, tick < 40 || tick >= 80, 0);
+            survey.observe(pos, tick, true, Math.PI);
+        }
+        assertEquals(5, survey.snapshot().activeSeconds());
+        assertEquals(29, survey.snapshot().netBlocks());
+        assertEquals(29, survey.snapshot().distanceWalked());
+        assertEquals(90, survey.snapshot().bearingDegrees());
     }
 
     @Test

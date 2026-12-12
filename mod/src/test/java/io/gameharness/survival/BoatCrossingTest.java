@@ -44,6 +44,44 @@ final class BoatCrossingTest {
             p -> p.getX() >= 16 ? BLOCKED : river.at(p)));
     }
 
+    @Test void secondDryTreadCanBeUsedToReachTheFirstClearLaunch() {
+        ShoreExit.Probe shallows = p -> p.getY() > 62 ? OPEN : p.getZ() < 3 ? SOLID : WATER;
+        Vec3d pos = new Vec3d(0.3, 63, 0.6);
+        var launch = BoatCrossing.launch(pos, Math.PI / 2, false, shallows);
+        assertNotNull(launch);
+        assertEquals(3, launch.water().getZ());
+        assertEquals(Math.PI / 2, launch.bearing(), 1e-6);
+        assertEquals(BlockPos.ofFloored(pos).south(), BoatCrossing.bankStep(BlockPos.ofFloored(pos), launch.water(), shallows));
+        assertNull(BoatCrossing.launch(pos, Math.PI / 2, false,
+            p -> p.getZ() == 4 && p.getY() == 64 ? BLOCKED : shallows.at(p)));
+    }
+
+    @Test void anObliqueRunoutCanBeReachedEvenWhenTheBowFacesACliff() {
+        ShoreExit.Probe rocky = p -> {
+            if (p.getX() >= 3 && p.getZ() == 0) return SOLID;
+            if (p.getY() > 62) return OPEN;
+            return p.getX() >= 3 ? SOLID : WATER;
+        };
+        assertNull(BoatCrossing.landing(BEACH, 62, 0, rocky));
+        BlockPos landing = BoatCrossing.nearbyLanding(BEACH, 62, 0, rocky);
+        assertNotNull(landing);
+        assertEquals(3, landing.getX());
+        assertNotEquals(0, landing.getZ());
+        assertNull(BoatCrossing.nearbyLanding(BEACH, 62, 0,
+            p -> p.getX() == 1 ? BLOCKED : rocky.at(p)));
+    }
+
+    @Test void sightOfARaisedBankDoesNotDependOnSeeingThroughItsTopBlock() {
+        ShoreExit.Probe shelf = p -> {
+            if (p.getX() < 3) return p.getY() == 62 ? WATER : OPEN;
+            if (p.getY() == 63) return SOLID;
+            return p.getY() > 63 ? OPEN : BLOCKED;
+        };
+        assertEquals(new BlockPos(3, 64, 0), BoatCrossing.landing(BEACH, 62, 0, shelf));
+        assertNull(BoatCrossing.landing(BEACH, 62, 0,
+            p -> p.equals(new BlockPos(4, 63, 0)) ? BLOCKED : shelf.at(p)));
+    }
+
     @Test
     void doNotDismountTowardAnUnwitnessedOrUnjumpableShelf() {
         for (var cell : new ShoreExit.Cell[] { SOLID, BLOCKED }) {

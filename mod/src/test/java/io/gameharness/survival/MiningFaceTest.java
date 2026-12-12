@@ -8,6 +8,15 @@ import org.junit.jupiter.api.Test;
 
 final class MiningFaceTest {
     @Test
+    void coalStopsAtTheRequestedCarryTotalIncludingUnsettledCutsButNotCharcoal() {
+        assertTrue(MiningFace.needsCoal(4, 1, 6, 8, 16));
+        assertFalse(MiningFace.needsCoal(5, 1, 6, 0, 0));
+        assertFalse(MiningFace.needsCoal(4, 1, 0, 1, 0));
+        assertFalse(MiningFace.needsCoal(4, 0, 0, 0, 12));
+        assertTrue(MiningFace.needsCoal(1, 0, 0, 0, 0));
+    }
+
+    @Test
     void onlyAnActualCutMovesTheAnchorAndOpeningAPassageKeepsTheOre() {
         var face = new MiningFace();
         BlockPos iron = new BlockPos(44, 25, -169);
@@ -44,6 +53,12 @@ final class MiningFaceTest {
         assertTrue(face.connected(branch));
         assertFalse(face.connected(first.east(2)));
         assertFalse(face.connected(new BlockPos(49, 24, -164)));
+        assertTrue(face.atSite(IRON, first, branch));
+        assertTrue(face.atSite(IRON, first, west.west()));
+        assertFalse(face.atSite(COAL, first, west.west()));
+        assertFalse(face.atSite(IRON, first.east(4), west.west()));
+        assertTrue(face.mined(IRON, first));
+        assertFalse(face.mined(IRON, branch));
         face.expire(13200);
         assertNull(face.vein());
         assertFalse(face.connected(branch));

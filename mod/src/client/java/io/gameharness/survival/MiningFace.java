@@ -8,6 +8,8 @@ import net.minecraft.util.math.Box;
 
 /** A short-lived work face, separate from both navigation and the strategist's task queue. */
 final class MiningFace {
+    static final int PICKUP_GRACE = 14;
+
     enum Kind {
         STONE, OTHER, HARD, IRON, COAL, DIAMOND, GOLD;
 
@@ -21,6 +23,11 @@ final class MiningFace {
                 default -> 0;
             };
         }
+    }
+
+    static boolean needsCoal(int coal, int pending, int requested, int charcoal, int torches) {
+        if (requested > 0) return coal + pending < requested;
+        return coal + pending + charcoal < 6 && torches < 8;
     }
 
     /** A task may scout for an unspecified resource, but a deposit isn't a request to dig elsewhere. */
@@ -239,7 +246,7 @@ final class MiningFace {
 
     boolean wasOreCut() { return last != null && lastKind.ore(); }
     boolean freshOpening(int tick) { return last != null && tick - lastTick < 4; }
-    boolean awaitingDrop(int tick) { return last != null && tick - lastTick <= 14; }
+    boolean awaitingDrop(int tick) { return last != null && tick - lastTick <= PICKUP_GRACE; }
 
     // At most one witnessed tread per opening. Commit to it, rather than changing direction on each
     // camera update. A successful cut (not a plan change) renews the short adjustment window.
@@ -253,6 +260,13 @@ final class MiningFace {
         }
         return false;
     }
+
+    boolean atSite(Kind kind, BlockPos requested, BlockPos candidate) {
+        return requested == null || candidate.getSquaredDistance(requested) <= 3
+            || vein == kind && connected(requested) && connected(candidate);
+    }
+
+    boolean mined(Kind kind, BlockPos pos) { return vein == kind && veinCuts.contains(pos); }
 
     boolean batchStone(int carried, int goal) {
         return stoneBatch > 0 && stoneBatch < 3 && carried + stoneBatch < goal;

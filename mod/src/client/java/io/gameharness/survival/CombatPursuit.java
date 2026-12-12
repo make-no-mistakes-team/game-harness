@@ -61,6 +61,14 @@ final class CombatPursuit {
         return c != null && tick < c.retiredUntil;
     }
 
+    /** Giving up a melee chase never makes a newly observed ranged weapon harmless. */
+    boolean disengaged(CombatPlanner.ThreatInfo threat, int tick) {
+        if (!threat.kind().isRanged()) return disengaged(threat.entityId(), tick);
+        Contact c = contacts.get(threat.entityId());
+        if (c != null) c.retiredUntil = 0;
+        return false;
+    }
+
     boolean ignore(int id, int tick, double range, boolean attacked) {
         Contact c = contacts.get(id);
         if (c == null || c.retiredUntil == 0) return false;

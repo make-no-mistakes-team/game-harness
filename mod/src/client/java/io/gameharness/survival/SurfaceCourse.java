@@ -64,6 +64,22 @@ final class SurfaceCourse {
     boolean loopDetected(int tick) { return tick < alertUntil; }
     double bearingOr(double fallback) { return committed() ? bearing : fallback; }
 
+    /** A local turn isn't a new strategic bearing. Drop an incompatible turn, not the failed approaches. */
+    void orient(double requested) {
+        if (committed() && Math.cos(bearing - requested) < .2) {
+            start = null;
+            attempts--; // The interrupted leg wasn't a failed trial.
+            stalled = 0;
+        }
+    }
+
+    void crossed() {
+        clearPocket();
+        loopStart = samples;
+    }
+
+    boolean blocked() { return impasse; }
+
     void tick(Vec3d pos, int tick) {
         if (pocket != null && distance(pocket, pos) >= 64) clearPocket();
         if (samples > 0) {
@@ -83,8 +99,9 @@ final class SurfaceCourse {
             net = distance(pos, old);
             excursion = Math.max(excursion, net);
             // Tight circuits around a ravine never reach the old 22-block excursion.
-            // Require enough actual travel to distinguish a loop from one sidestep.
-            if (i >= loopStart && net <= 7 && path >= 36 && excursion >= 10) {
+            // A short shuttle can cover just five blocks each way. Require a
+            // much tighter return in that case, not a single ordinary sidestep.
+            if (i >= loopStart && path >= 36 && (net <= 1.5 || net <= 7 && excursion >= 10)) {
                 loops++;
                 loopStart = samples;
                 alertUntil = tick + 1200;
@@ -110,7 +127,7 @@ final class SurfaceCourse {
     }
 
     boolean confined(Vec3d pos) {
-        if (pocket != null) return false;
+        if (pocket != null && !reported) return false;
         redirect(pos, "no net movement out of the local area");
         return true;
     }
@@ -125,7 +142,7 @@ final class SurfaceCourse {
         reason = why;
         start = null;
         stalled = 0;
-        if (attempts == tried.length) blocked();
+        if (attempts == tried.length) markBlocked();
     }
 
     void commit(Vec3d pos, double heading) {
@@ -143,7 +160,7 @@ final class SurfaceCourse {
     /** Count only actual exploration ticks, not time spent fighting, crafting or on other orders. */
     void advance(Vec3d pos) {
         if (selecting()) {
-            if (++stalled >= 96) blocked();
+            if (++stalled >= 96) markBlocked();
         } else if (committed()) {
             double along = (pos.x - start.x) * Math.cos(bearing) + (pos.z - start.z) * Math.sin(bearing);
             if (along >= best + 3) {
@@ -153,7 +170,7 @@ final class SurfaceCourse {
         }
     }
 
-    private void blocked() {
+    private void markBlocked() {
         impasse = true;
         reason = "no viable surface exit after " + attempts + " detours: " + reason;
     }
@@ -170,6 +187,10 @@ final class SurfaceCourse {
         for (int i = 0; !reported && i < attempts - (committed() ? 1 : 0); i++) {
             if (Math.cos(rad - tried[i]) > 0.78) return false;
         }
+        return allowsWater(pos, rad, tick);
+    }
+
+    boolean allowsWater(Vec3d pos, double rad, int tick) {
         for (Bank b : banks) {
             if (b == null || tick >= b.until) continue;
             double d = distance(pos, b.pos);
@@ -246,11 +267,11 @@ final class SurfaceCourse {
         // toward pursuers, even when the land planner is selecting a fresh detour.
         for (int i = 0; i <= 16; i++) {
             double rad = heading + (i % 2 == 0 ? 1 : -1) * ((i + 1) / 2) * Math.PI / 32;
-            if (!allows(origin, rad, tick)) continue;
+            if (!allowsWater(origin, rad, tick)) continue;
             BlockPos bank = crossing(feet, rad, probe);
             if (bank == null) continue;
             double actual = Math.atan2(bank.getZ() - feet.getZ(), bank.getX() - feet.getX());
-            if (Math.cos(actual - heading) < 0.70 || !allows(origin, actual, tick)
+            if (Math.cos(actual - heading) < 0.70 || !allowsWater(origin, actual, tick)
                     || !ShoreExit.continuation(bank, actual, probe)
                     || !ShoreExit.clearLane(origin, Vec3d.ofBottomCenter(bank), waterY, 0.3, false, probe)) continue;
             takeoff = feet.toImmutable();

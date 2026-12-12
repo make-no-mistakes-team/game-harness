@@ -116,6 +116,18 @@ final class CombatPursuitTest {
     }
 
     @Test
+    void aPursuerClosingAgainAfterSeparationIsNotHiddenByAnOldMeleeRange() {
+        var chase = new CombatPursuit();
+        chase.observe(1, 0, 1.5, 20, true);
+        chase.observe(1, 40, 7, 20, true);
+        chase.observe(1, 41, 5, 20, false);
+        chase.retire(1, 41);
+        assertTrue(chase.ignore(1, 42, 6.9, false));
+        assertFalse(chase.ignore(1, 44, 6.1, false));
+        assertFalse(chase.stalled(1, 45, false));
+    }
+
+    @Test
     void staleCreeperMemoryDoesNotDisplaceALiveTargetOrTriggerAnotherPeek() {
         var memory = new ThreatInfo(2, ThreatKind.CREEPER, 0, 64, 3, 0, 0, 0, 3, 0.7f, true, false, true, 20);
         assertFalse(SurvivalReflexes.shouldPreemptForThreat(memory, false, false, 20));

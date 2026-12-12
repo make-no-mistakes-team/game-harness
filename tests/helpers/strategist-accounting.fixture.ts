@@ -122,10 +122,20 @@ try {
   await until(async () => changed.outcome().plansPublished, count => count === 1);
   const latest = JSON.parse(await readFile(join(nextDir, "strategist/plan.json"), "utf8"));
   if (latest.goal !== "diamond" || latest.goalRevision !== 2) throw new Error("A superseded response was published");
+  await writeFile(join(nextDir, "strategist/state.json"), JSON.stringify({
+    ...state, run: basename(nextDir), goal: "diamond", goalRevision: 2, tick: 4,
+    appliedPlan: { planId: latest.planId, tick: 4 },
+  }));
   changed.changeGoal("nether_portal", 3);
+  await until(async () => changed.outcome().plansApplied, count => count === 1);
   await changeState("nether_portal", 3);
   await until(async () => changed.outcome().plansPublished, count => count === 2);
+  await writeFile(join(nextDir, "strategist/state.json"), JSON.stringify({
+    ...state, run: basename(nextDir), goal: "nether_portal", goalRevision: 3, tick: 5,
+    appliedPlan: { planId: latest.planId, tick: 4 },
+  }));
   await changed.stop();
+  if (changed.outcome().plansApplied !== 1) throw new Error("Goal switch lost or duplicated the applied receipt");
   if (changed.outcome().requests !== 3 || changed.outcome().plansPublished !== 2) throw new Error("Goal changes lost cumulative request accounting");
   console.log("superseded reply discarded, request accounting preserved");
 

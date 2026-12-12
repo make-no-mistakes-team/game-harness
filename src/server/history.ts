@@ -105,14 +105,49 @@ export class RunHistory {
     } catch { throw missing(); }
     finally { await root?.close(); }
   }
-  private async project(run: string, dir: FileHandle, declared: RecordValue | null, outcome: RecordValue | null): Promise<SurvivalRun | null> {
+  private async goalHistory(run: string, dir: FileHandle, declared: RecordValue) {
+    const initial = declared.goal as SurvivalAgentGoal;
+    const committed = [{ atMs: 0, goal: initial }];
+    const ack = await record(dir, "active-goal.json");
+    if (ack?.run !== run || !SURVIVAL_AGENT_GOALS.includes(ack.goal) ||
+        !Number.isSafeInteger(ack.revision) || ack.revision < 1) return committed;
+    const start = Date.parse(declared.startedAt);
+    let goal = initial, revision = 0;
+    let valid = true, sawChange = false;
+    await rows(dir, "history.jsonl", row => {
+      if (row.event !== "goal_changed") return;
+      sawChange = true;
+      if (!valid || revision >= ack.revision) return;
+      const at = number(row.elapsedMs) ?? (typeof row.at === "string" ? number(Date.parse(row.at) - start) : null);
+      if (at === null || at < committed[committed.length - 1]!.atMs || row.from !== goal ||
+          row.revision !== revision + 1 || !SURVIVAL_AGENT_GOALS.includes(row.goal)) { valid = false; return; }
+      goal = row.goal;
+      revision++;
+      committed.push({ atMs: at, goal });
+    });
+    if (valid && revision === ack.revision && goal === ack.goal) return committed;
+    // Earlier recordings may lack goal events. A matching snapshot still proves the current goal.
+    if (!sawChange) {
+      const outcome = await record(dir, "outcome.json");
+      const final = outcome?.schemaVersion === 1 && outcome.startedAt === declared.startedAt &&
+        outcome.initialGoal === initial ? outcome : null;
+      const current = acknowledgedGoal(run, initial, await record(dir, "progress.json"), ack) ??
+        acknowledgedGoal(run, initial, final, ack);
+      if (current) return [{ atMs: 0, goal: current }];
+    }
+    return [{ atMs: 0, goal: initial }];
+  }
+
+  private async project(run: string, dir: FileHandle, declared: RecordValue | null, outcome: RecordValue | null,
+      goals?: { atMs: number; goal: SurvivalAgentGoal }[]): Promise<SurvivalRun | null> {
     if (!ordinary(declared)) return null;
     const ack = await record(dir, "active-goal.json");
-    const progress = await record(dir, "progress.json");
-    const liveGoal = acknowledgedGoal(run, declared.goal, progress, ack) ?? declared.goal;
+    const committed = goals ?? await this.goalHistory(run, dir, declared);
+    const liveGoal = committed[committed.length - 1]!.goal;
     let finalized = outcome?.schemaVersion === 1 && outcome.startedAt === declared.startedAt ? outcome : null;
     if (finalized && (finalized.goalRevision !== undefined || finalized.goal !== declared.goal) &&
-        (finalized.initialGoal !== declared.goal || !acknowledgedGoal(run, declared.goal, finalized, ack))) finalized = null;
+        (finalized.initialGoal !== declared.goal || finalized.goal !== liveGoal ||
+          !acknowledgedGoal(run, declared.goal, finalized, ack))) finalized = null;
     const result = machineResult(finalized);
     let hasVideo = false;
     try { const video = await regular(dir, "screen.mp4"); try { hasVideo = (await video.stat()).size > 0; } finally { await video.close(); } } catch { /* No recording. */ }
@@ -168,21 +203,16 @@ export class RunHistory {
     try {
       const declaration = await record(dir, "declaration.json");
       const candidate = await record(dir, "outcome.json");
-      const item = await this.project(run, dir, declaration, candidate);
+      if (!ordinary(declaration)) throw missing();
+      const goalChanges = await this.goalHistory(run, dir, declaration);
+      const item = await this.project(run, dir, declaration, candidate, goalChanges);
       if (!item) throw missing();
       const start = Date.parse(item.startedAt), timeline: SurvivalReplayPoint[] = [];
       let videoOffsetMs: number | null = null, finalProgressAt: number | null = null;
       const outcome = item.result === "unknown" ? null : candidate;
-      let activeGoal = declaration!.goal as SurvivalAgentGoal, revision = 0;
-      const goalChanges: { atMs: number; goal: SurvivalAgentGoal }[] = [{ atMs: 0, goal: activeGoal }];
       await rows(dir, "history.jsonl", row => {
         const at = number(row.elapsedMs) ?? (typeof row.at === "string" ? number(Date.parse(row.at) - start) : null);
         if (at === null) return;
-        if (row.event === "goal_changed" && row.from === activeGoal && row.revision === revision + 1 &&
-            SURVIVAL_AGENT_GOALS.includes(row.goal) && at >= goalChanges[goalChanges.length - 1]!.atMs) {
-          revision++; activeGoal = row.goal;
-          goalChanges.push({ atMs: at, goal: activeGoal });
-        }
         if (row.event === "recorder_started" && videoOffsetMs === null) videoOffsetMs = at;
         if (outcome?.progress?.tick === row.tick) finalProgressAt = at;
         if (row.progress && typeof row.progress === "object") timeline.push(replayPoint(row.progress, at, item.won === true));

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { decideLanExit, projectSurvivalResult, recordedLanRequests } from "../src/server/survival-agent.ts";
+import { decideLanExit, projectSurvivalResult, startupFailure, recordedLanRequests } from "../src/server/survival-agent.ts";
 const MODEL_IDENTITY = "openai-codex/fixture-strategy-a";
 
 test("LAN exit asks only when needed and a remembered choice applies on the next departure", async () => {
@@ -56,4 +56,13 @@ test("an applied strategic decision is not an item pickup or victory", () => {
   expect(projectSurvivalResult({ ...goal, strategy: { ...reported, plansPublished: 1, plansApplied: 0 } },
     "model", 0, MODEL_IDENTITY)).toMatchObject({ won: true, strategyOutcome: null });
 
+});
+
+
+test("unsupported world modes and paths retain safe actionable launch errors", () => {
+  for (const message of [
+    "The selected world must use Survival mode without hardcore.",
+    "The selected world must be a Minecraft Java 1.21.4 save.",
+    "Select the world with a path that has no parent (..) components.",
+  ]) expect(startupFailure(message)).toBe(message);
 });

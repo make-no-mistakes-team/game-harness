@@ -354,7 +354,8 @@ function metadataAllocation(file: string) {
 /** Reserve space before starting any writers; release only after all have drained. */
 export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
     recovery?: CrashReservation | OrphanReservation,
-    policy?: { campaign: "recovery-development" }, writerLease?: WriterLeaseReceipt): Promise<() => void> {
+    policy?: { campaign: "recovery-development" }, writerLease?: WriterLeaseReceipt, signal?: AbortSignal): Promise<() => void> {
+    signal?.throwIfAborted();
     if (!Number.isSafeInteger(reserveBytes) || reserveBytes < 0 || reserveBytes > artifactLimitBytes)
         throw new Error("Invalid run disk reservation");
     // A positive writer charge is the liveness marker in existing admission databases.
@@ -364,6 +365,7 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
     if (policy && policy.campaign !== "recovery-development") throw new Error("Invalid development artifact campaign");
     const crash = recovery && "bootMs" in recovery ? recovery : undefined;
     const orphan = recovery && "kind" in recovery ? recovery : undefined;
+    const admissionSignal = signal && orphan ? AbortSignal.any([signal, orphan.signal]) : signal ?? orphan?.signal;
     if (crash && lane !== "survival") throw new Error("Crash autosave recovery uses only the ordinary Survival lane.");
     if (orphan && lane !== "survival") throw new Error("Orphan autosave recovery uses only the primary Survival lane.");
     const ledgerPath = path.join(admissionRoot, "admission.sqlite");
@@ -491,7 +493,7 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
         if (policy) {
             for (let attempt = 1; ; attempt++) {
                 const generation = snapshot.immediate();
-                const inventory = await campaignInventory(managedRoots, orphan?.signal);
+                const inventory = await campaignInventory(managedRoots, admissionSignal);
                 if (inventory !== null) {
                     if (orphan) await orphan.assertQuiescent(orphan.signal);
                     if (reserve.immediate(generation, inventory)) break;
@@ -501,7 +503,7 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
             }
         } else {
             await accountDisk(storage, {
-                signal: orphan?.signal,
+                signal: admissionSignal,
                 ledger: {
                     snapshot: () => snapshot.immediate(),
                     reserve: orphan ? async (generation, used) => {

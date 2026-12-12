@@ -65,7 +65,8 @@ test("only a private request for the exact active owner can stop an ordinary run
     await requestOperatorStop(root, { run });
     expect(await owner.source()).toBe("operator");
   } finally {
-    await owner.close();
+    expect(await owner.close()).toBe("operator");
+    expect(await requestOperatorStop(root, { run })).toBeNull();
     await rm(root, { recursive: true, force: true });
   }
 });

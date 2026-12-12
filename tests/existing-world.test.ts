@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { openExistingWorld, publishExistingWorld, publishLanWorld, restoreWorldAgent, stageExistingWorld,
   stageLanWorld, type WorldCopier } from "../src/minecraft/existing-world.ts";
 import { nbtInt, readGzipNbt } from "../src/minecraft/world-nbt.ts";
-import { LanSaveLog } from "../src/minecraft/lan-host.ts";
+import { bindLanHost, LanSaveLog } from "../src/minecraft/lan-host.ts";
 import { createWriterLease } from "../src/agent/writer-lease.ts";
 
 const int = (value: number) => { const bytes = Buffer.alloc(4); bytes.writeInt32BE(value); return bytes; };
@@ -131,6 +131,10 @@ test("LAN log requires the ordered shutdown and detects a replacement integrated
   expect(save.saved).toBe(true);
   save.append("[12:12:12] [Server thread/WARN]: Failed to save player data for Fixture\n");
   expect(save.saved).toBe(false);
+  const failedLevel = new LanSaveLog();
+  failedLevel.append(line("Stopping server") + "[12:12:12] [Server thread/ERROR]: Failed to save level Fixture\n" +
+    line("Saving players") + line("Saving worlds") + line(dimensions));
+  expect(failedLevel.saved).toBe(false);
   save.append(line("Starting integrated minecraft server version 1.21.4"));
   expect(save.replaced).toBe(true);
 });
@@ -208,5 +212,23 @@ for (const difficulty of [0, 3]) test.skipIf(process.platform !== "linux")("exis
       expect(await readFile(path.join(source, "level.dat"))).toEqual(data);
       expect(await readFile(path.join(neighbor, "level.dat"))).toEqual(level());
     } finally { await world.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test.skipIf(process.platform !== "linux")("world paths reject parent traversal before following symlinks", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "world-parent-"));
+  const one = path.join(root, "saves/World"), two = path.join(root, "archive/World");
+  try {
+    await mkdir(one, { recursive: true }); await mkdir(two, { recursive: true });
+    await mkdir(path.join(root, "archive/other"));
+    await symlink(path.join(root, "archive/other"), path.join(root, "saves/link"));
+    await writeFile(path.join(one, "level.dat"), "first");
+    await writeFile(path.join(two, "level.dat"), "second");
+    const ambiguous = root + "/saves/link/../World";
+    await expect(openExistingWorld(ambiguous, new AbortController().signal)).rejects.toThrow("no parent");
+    await expect(bindLanHost(ambiguous, 25565, new AbortController().signal)).rejects.toThrow("no parent");
+    await expect(bindLanHost("~/saves/../World", 25565, new AbortController().signal)).rejects.toThrow("no parent");
+    expect(await readFile(path.join(one, "level.dat"), "utf8")).toBe("first");
+    expect(await readFile(path.join(two, "level.dat"), "utf8")).toBe("second");
   } finally { await rm(root, { recursive: true, force: true }); }
 });

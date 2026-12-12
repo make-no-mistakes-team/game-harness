@@ -98,6 +98,7 @@ export async function openOperatorStop(dir: string, { slot, display, authority }
     throw error;
   }
   const file = path.join(owner.path, `operator-stop-${token}`);
+  let closing: Promise<"operator" | "handoff" | null> | undefined;
   return {
     scope: { token, directory: owner.id },
     requested: async () => {
@@ -105,7 +106,14 @@ export async function openOperatorStop(dir: string, { slot, display, authority }
       return value === run || value === run + "\nhandoff";
     },
     source: async () => (await privateText(file, run.length + 8)) === run + "\nhandoff" ? "handoff" : "operator",
-    close: async () => { try { await unlink(marker); } finally { await owner.close(); } },
+    close: () => closing ??= (async () => {
+      // Remove the authority first. A writer racing this fence must report failure.
+      try {
+        await unlink(marker);
+        const value = await privateText(file, run.length + 8);
+        return value === run ? "operator" : value === run + "\nhandoff" ? "handoff" : null;
+      } finally { await owner.close(); }
+    })(),
   };
 }
 
@@ -181,7 +189,7 @@ export async function requestOperatorStop(root: string, target: Target, source: 
       await unlink(temp).catch(() => {});
       throw error;
     }
-    return run;
+    return (await privateRecord(path.join(directory, OWNER)))?.token === token ? run : null;
   });
 }
 

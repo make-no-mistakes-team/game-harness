@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { requireWorldPath } from "./world-path.ts";
 import { constants, type BigIntStats } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -20,6 +21,7 @@ export type WorldCopier = (source: string, target: string, signal: AbortSignal, 
 const worldMessages = {
   world_unavailable: "Could not access the selected Minecraft world.",
   world_missing: "Could not find the selected Minecraft world.",
+  world_path: "Select the world with a path that has no parent (..) components.",
   world_mode: "The selected world must use Survival mode without hardcore.",
   world_version: "The selected world must be a Minecraft Java 1.21.4 save.",
   world_busy: "Close the selected Minecraft world before running the agent.",
@@ -169,6 +171,8 @@ async function snapshot(directory: string, device: bigint, signal: AbortSignal, 
 
 export async function openExistingWorld(selected: string, signal: AbortSignal) {
   if (process.platform !== "linux") throw new Error("Existing-world runs use the Linux Survival launcher.");
+  try { requireWorldPath(selected); }
+  catch { throw new ExistingWorldFault("world_path"); }
   const location = await realpath(selected.startsWith("~/") ? path.resolve(homedir(), selected.slice(2)) : path.resolve(selected))
     .catch(error => { if (absent(error)) throw new ExistingWorldFault("world_missing"); throw error; });
   const handle = await open(location, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);

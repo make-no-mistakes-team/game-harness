@@ -9,7 +9,7 @@ const scenario = process.argv[2];
 const hostId = "5b9e71e3-ea29-4e96-841c-421dda290614";
 const agentId = "c50706b0-3ab7-4c89-8bb2-0721b4b1dbaf";
 const measured = Promise.withResolvers<number>();
-if (scenario === "startup-timeout") {
+if (["startup-timeout", "admission-timeout"].includes(scenario ?? "")) {
   const timeout = AbortSignal.timeout;
   AbortSignal.timeout = ms => timeout(ms === 300_000 ? 150 : ms);
 }
@@ -18,7 +18,13 @@ let released = 0;
 const storage = await import("../../src/agent/storage.ts");
 const worlds = await import("../../src/minecraft/existing-world.ts");
 mock.module("../../src/agent/storage.ts", () => ({ ...storage,
-  admitRun: async () => () => { released++; },
+  admitRun: async (_bytes: number, _lane: string, _recovery: unknown, _policy: unknown, _lease: unknown, signal: AbortSignal) => {
+    assert(signal instanceof AbortSignal);
+    if (scenario === "admission-timeout") {
+      await new Promise<void>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }
+    return () => { released++; };
+  },
   diskBytes: () => measured.promise,
 }));
 mock.module("../../src/minecraft/existing-world.ts", () => ({ ...worlds,
@@ -43,7 +49,7 @@ try {
 printf '%s\n' "$$" > "$HOME/fixture-pid"
 printf '%s\n' "$@" > "$HOME/fixture-argv"
 printf '%s\n' 'human played before the agent started' > "$HOME/world/fixture-human-change"
-${scenario === "startup-timeout" ? "" : `echo '[12:00:00] [Server thread/INFO]: Done (1.0s)! For help, type "help"'`}
+${["startup-timeout", "admission-timeout"].includes(scenario ?? "") ? "" : `echo '[12:00:00] [Server thread/INFO]: Done (1.0s)! For help, type "help"'`}
 ${scenario === "save-failure" ? `echo '[12:00:00] [Server thread/WARN]: Failed to save player data for Fixture'` : ""}
 IFS= read -r command || exit 1
 test "$command" = stop || exit 2
@@ -54,10 +60,10 @@ echo '[12:00:01] [Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions
   const { startManagedLan } = await import("../../src/server/managed-lan.ts");
   const source = { bytes: 0, location: directory, sessionFd: sourceLock.fd } as ExistingWorld;
   const starting = startManagedLan(directory, source, { id: agentId, name: "AgentFixture" }, java, AbortSignal.timeout(5000));
-  if (scenario === "startup-timeout") {
+  if (["startup-timeout", "admission-timeout"].includes(scenario ?? "")) {
     await assert.rejects(starting);
     assert.equal(published, 0);
-    assert.equal(released, 1);
+    assert.equal(released, scenario === "admission-timeout" ? 0 : 1);
   } else {
   const managed = await starting;
   try {

@@ -1,4 +1,5 @@
 import { playerSaveFailed } from "./save-log.ts";
+import { requireWorldPath } from "./world-path.ts";
 import { constants } from "node:fs";
 import { lstat, open, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -50,6 +51,7 @@ export class LanSaveLog {
 
 /** Bind a selected save and port to one local Java process, without taking the world's write lock. */
 export async function bindLanHost(selected: string, port: number, signal: AbortSignal) {
+  requireWorldPath(selected);
   const folder = await realpath(selected.startsWith("~/") ? path.resolve(homedir(), selected.slice(2)) : path.resolve(selected));
   const uid = BigInt(process.getuid!());
   const root = await lstat(folder, { bigint: true });

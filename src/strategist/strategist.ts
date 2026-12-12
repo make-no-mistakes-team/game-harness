@@ -405,9 +405,8 @@ export function composeMacroStrategist(options: StrategistOptions,
   let requests = 0;
   let plansPublished = 0;
   let plansApplied = 0;
-  let seenApplied = "";
+  const appliedPlans = new Set<string>();
   let providerErrors = 0;
-  let lastPlanId = "";
   let lastTriggerKey = "";
   let lastHandledFailedReceiptKey = "";
   let lastRequestAt = 0;
@@ -457,10 +456,10 @@ export function composeMacroStrategist(options: StrategistOptions,
   }
 
   async function recordApplication(applied: LiveState["appliedPlan"]) {
-    if (!applied?.planId || applied.planId === seenApplied) return;
-    seenApplied = applied.planId;
+    if (!applied?.planId || appliedPlans.has(applied.planId)) return;
+    appliedPlans.add(applied.planId);
     plansApplied++;
-    await logEvent("plan_applied", { planId: seenApplied, tick: applied.tick });
+    await logEvent("plan_applied", { planId: applied.planId, tick: applied.tick });
   }
 
   function computeTriggerKey(st: LiveState): string {
@@ -676,7 +675,6 @@ export function composeMacroStrategist(options: StrategistOptions,
         throw reqSignal.reason;
       }
       await rename(tmp, planPath);
-      lastPlanId = planId;
       plansPublished++;
       if (parsed.memoryNotes) {
         memoryNotes = parsed.memoryNotes;
@@ -740,9 +738,8 @@ export function composeMacroStrategist(options: StrategistOptions,
 
     while (!signal.aborted) {
       const st = await readState();
+      if (st) await recordApplication(st.appliedPlan);
       if (st && matchesGoal(st)) {
-        await recordApplication(st.appliedPlan);
-        if (!matchesGoal(st)) continue;
         experience.observe(st);
         if (st.life !== lastLife || st.dimension !== lastDimension) {
           lastLife = st.life;
@@ -892,9 +889,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           try { await experience.save(experiencePath); }
           catch { await logEvent("experience_unavailable", { operation: "save" }); }
         }
-        if (finalState?.appliedPlan?.planId === lastPlanId) {
-          await recordApplication(finalState.appliedPlan);
-        }
+        await recordApplication(finalState?.appliedPlan);
         await authHandle?.close();
         await preview?.drain();
         drain = "closed";

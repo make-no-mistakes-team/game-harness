@@ -328,6 +328,40 @@ const commands = {
       ledger.close();
     }
   `,
+  reclaimRace: `
+    const { Database } = await import("bun:sqlite");
+    const { mock } = await import("bun:test");
+    const original = await import("./src/agent/writer-lease.ts");
+    const entered = Promise.withResolvers(), releaseProbe = Promise.withResolvers();
+    let scans = 0;
+    mock.module("./src/agent/writer-lease.ts", () => ({ ...original, openDrainedWriters: async () => {
+      if (++scans === 1) { entered.resolve(); await releaseProbe.promise; }
+      return null;
+    } }));
+    const first = await admitRun(1); first();
+    const db = new Database("local/survival-pilot/admission.sqlite");
+    db.exec("UPDATE reservations SET survival=7");
+    db.exec("CREATE TABLE reservation_writers(lane TEXT PRIMARY KEY, run TEXT, identity TEXT, bytes INTEGER)");
+    db.query("INSERT INTO reservation_writers VALUES(?,?,?,?)").run("survival", "fixture", "fixture", 7);
+    const { reclaimDesktopReservations } = await import("./src/agent/reservation-writers.ts");
+    const probe = reclaimDesktopReservations(process.cwd());
+    await entered.promise;
+    try {
+      const error = await admitRun(11, "diagnostic").then(release => { release(); return null; }, error => error);
+      if (!error?.message.includes("left an unreleased reservation")) throw new Error("GUI probe changed slot admission");
+    } finally { releaseProbe.resolve(); await probe; db.close(); }
+    console.log("readiness probe did not impersonate a runner");
+  `,
+  cancelAdmission: `
+    const controller = new AbortController();
+    const reason = new Error("cancel admission");
+    const result = admitRun(1, "survival", undefined, undefined, undefined, controller.signal).then(() => null, error => error);
+    let pid;
+    while (!(pid = Number(await Bun.file(process.env.SCAN_PID).text().catch(() => "")))) await Bun.sleep(5);
+    controller.abort(reason);
+    if (await result !== reason || await Bun.file("/proc/" + pid + "/stat").exists()) throw new Error("Admission did not cancel its scanner");
+    console.log("admission canceled and drained");
+  `,
   measure: `console.log(await diskBytes("./runtime"));`,
   abort: `
     const controller = new AbortController();
@@ -656,4 +690,17 @@ test("separate development processes preserve both charges until each owner drai
     remaining: { survival: 17, diagnostic: 0 },
     drained: { survival: 0, diagnostic: 0 },
   });
+});
+
+test.skipIf(process.platform !== "linux")("canceling admission joins its disk scanner before returning", async () => {
+  expect(await withScanner("blocked", "cancelAdmission")).toEqual({
+    stdout: "admission canceled and drained", stderr: "", code: 0, attempts: 1,
+  });
+});
+
+
+test.skipIf(process.platform !== "linux")("a concurrent writer probe cannot admit another slot while a stale reservation remains", async () => {
+  const result = await withScanner("reclaim-race", "reclaimRace");
+  expect(result).toMatchObject({ code: 0, stderr: "" });
+  expect(result.stdout).toBe("readiness probe did not impersonate a runner");
 });

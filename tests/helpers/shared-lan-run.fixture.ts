@@ -25,6 +25,7 @@ const limitReason = "The shared world reached its storage limit.";
 let launches = 0;
 let secondRun = "";
 let published = 0;
+let healthy = true;
 let stop: (() => Promise<string>) | undefined;
 
 const serverArtifacts = await import("../../src/minecraft/server-artifact.ts");
@@ -38,11 +39,12 @@ mock.module("../../src/minecraft/lan-host.ts", () => ({ bindLanHost: async () =>
   }, acquire: async () => ({ close: async () => {} }), close: async () => {},
 }) }));
 mock.module("../../src/server/managed-lan.ts", () => ({ startManagedLan: async () => ({
-  port: 25566, shutdown: shutdown.signal,
+  port: 25566, shutdown: shutdown.signal, saveHealthy: () => healthy,
   get hostDeparture() { return presence.nextDeparture; },
   hostPresent: async () => false,
   async close(...args: unknown[]) {
     assert.notEqual(args[0], false, "A ready world must be saved even when the agent never played");
+    if (!healthy) return false;
     await writeFile(source, await readFile(checkpoint));
     published++;
     return true;
@@ -59,8 +61,8 @@ mock.module("node:child_process", () => ({ ...childProcess, spawn(command: strin
   attempt.display = { display: ":111", authority: "fixture", ffmpeg: "fixture", live: () => child.exitCode === null };
   const finish = async (status: string) => {
     stop = undefined;
-    await writeFile(path.join(run, "outcome.json"), JSON.stringify({ schemaVersion: 1, goal: "diamond", status, drained: true, claimScope: "local-lan", operatorStop: { source: scenario === "operator-stop" ? "operator" : "handoff" },
-      progress: { playerUuid: scenario === "wrong-player" ? hostId : agentId, playerTaskStop: scenario === "player-stop" } }));
+    await writeFile(path.join(run, "outcome.json"), JSON.stringify({ schemaVersion: 1, goal: "diamond", status, drained: true, claimScope: "local-lan", operatorStop: { source: ["operator-stop", "heartbeat-stop"].includes(scenario ?? "") ? "operator" : "handoff" },
+      progress: { playerTaskStop: scenario === "player-stop" } }));
     child.exitCode = 1;
     child.stdout.end();
     child.stderr.end();
@@ -70,7 +72,8 @@ mock.module("node:child_process", () => ({ ...childProcess, spawn(command: strin
   void (async () => {
     await mkdir(run, { recursive: true, mode: 0o700 });
     await writeFile(path.join(run, "lan-profile.json"), JSON.stringify({ id: agentId, name: "AgentFixture" }));
-    stop = () => finish("interrupted");
+    await writeFile(path.join(run, "joined-player.json"), JSON.stringify({ run: name, id: scenario === "wrong-player" ? hostId : agentId }));
+    stop = () => finish(scenario === "heartbeat-stop" ? "heartbeat_lost" : "interrupted");
     if (index === 1 && scenario !== "replaced-before-progress") await writeFile(path.join(run, "progress.json"), JSON.stringify({ goal: "diamond", tick: 1 }));
     child.stdout.write(`${run}\n`);
     if (index !== 2) return;
@@ -80,6 +83,10 @@ mock.module("node:child_process", () => ({ ...childProcess, spawn(command: strin
     presence.observe("[12:00:01] [Server thread/INFO]: HostFixture[/127.0.0.1:41320] logged in with entity id 7 at (0.0, 65.0, 0.0)");
     presence.observe("[12:00:02] [Server thread/INFO]: HostFixture lost connection: Disconnected");
     if (scenario === "human-save") await finish("failed");
+    if (scenario === "repeat-save-failure") {
+      healthy = false;
+      await finish("interrupted");
+    }
   })().catch(error => { console.error(error); child.emit("close", 1); });
   return child;
 } }));
@@ -104,14 +111,14 @@ try {
     minecraftVersion: "1.21.4", eulaUrl: "https://www.minecraft.net/en-us/eula" }));
   await writeFile(source, "original save");
   await agent.start({ goal: "diamond", strategy: "deterministic", lanPort: 25565, lanHandoff: { folder: source } });
-  if (["observer-failure", "replaced-before-progress", "operator-stop", "player-stop"].includes(scenario ?? "")) {
+  if (["observer-failure", "replaced-before-progress", "operator-stop", "player-stop", "heartbeat-stop"].includes(scenario ?? "")) {
     await waitFor(state => state.phase === "ended");
     assert.equal(launches, 1);
     assert.equal(published, 0);
     assert.equal(await readFile(source, "utf8"), "original save");
   } else {
   const original = await waitFor(state => state.hostChoice !== undefined);
-  agent.answerHostChoice({ id: original.hostChoice!, choice: "continue", remember: false });
+  agent.answerHostChoice({ id: original.hostChoice!, choice: "continue", remember: scenario !== "early-departure" });
   if (scenario === "wrong-player") {
     const ended = await waitFor(state => state.phase === "ended");
     assert(ended.status.includes("identity"));
@@ -125,7 +132,12 @@ try {
     shutdown.abort(new Error(limitReason));
   }
   const result = await waitFor(state => state.phase === "ended");
-  if (scenario !== "wrong-player") {
+  if (scenario === "repeat-save-failure") {
+    assert.equal(launches, 2);
+    assert.equal(published, 0);
+    assert.equal(await readFile(source, "utf8"), "original save");
+    assert(result.status.includes("Could not confirm"));
+  } else if (scenario !== "wrong-player") {
   assert.equal(launches, 2);
   assert.equal(published, 1);
   assert.equal(result.hostChoice, undefined);

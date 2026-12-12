@@ -6,6 +6,7 @@ import type { Context, Tool } from "@oh-my-pi/pi-ai";
 import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
 import { displayThought } from "./thought-text.ts";
+import { ExpeditionExperience } from "./experience.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
   createSystemOneDecider,
@@ -68,7 +69,8 @@ General Survival Principles (goal-agnostic):
 6. Travel prepared. Inspect state.armor: finish accessible iron veins, smelt extra iron for useful armor before dangerous trips, and craft the missing pieces (iron_chestplate, iron_leggings, iron_helmet, iron_boots). Protect essential tool, shield and bucket reserves. Carried upgrades are equipped automatically.
    At night prefer safe sleep over repeated fights. Gather matching wool from sheep when practical. Take a portable bed on through-trips; leave an anchor and a stocked chest near a risky cave or recurring worksite. After death consider resupplying before a corpse run. Keep smelting camps within loaded range, check the batch on return, and pack before relocating if you can afford to lose the spawn.
    Choose between surface travel and cave exploration yourself. A long overland expedition can pay off in open terrain, but not when spending food on the same shoreline. Compare surfaceSurvey.recentPathBlocks with recentNetBlocks, newTerrainRecently, obstacle, bankFailures, time of day, resources and caves.nearestEntrance. Bearings are degrees from east toward south. Below a ravine rim (environment.belowRim), sky does not mean you have reached the surrounding land. Prefer an observed high bank, jungle or other fresh terrain. The player can climb, bridge gaps with spare blocks, swim to visible shores or use a boat. Let a viable crossing finish; change destination if the approach repeatedly fails. A few pools do not prove an island. Seek still lava, not flowing lava; consider obsidian mining from dry footing.
-   For a real furnace wait, you may suggest a waitStyle on a normal plan. Prefer auto unless the context suggests a gesture, such as admiring newly equipped armor. Never schedule work just to trigger a gesture.
+   Suggest a waitStyle only when the furnace is already needed. A safe pause can be playful or a chance to admire new equipment. Never wait solely for a gesture.
+   Budget for the return as well as the next task. Check tools.pickUses, carried wood, fuel, lighting, inventory space and expedition experience. A stranded escape can take minutes. If wood is accessible now, replenish beyond the immediate recipe when a long trip is likely. Use the measured costs to decide how much; do not make a deep resupply detour for a marginal top-up. Reuse known stairs and reserve a way back. A local obstacle or short search is not proof an entire region is exhausted. Probe fresh nearby sounds and safe upper approaches to flowing lava. Free workspace before crafting; do not alternate the same failed gestures.
 7. Keep memoryNotes concise (<= 500 chars): record useful landmark coordinates (base, caves, dug staircase entrances, lava/water pools, portals, structures, deaths), current sub-goal, and failed approaches to avoid. Queue 2-4 coherent steps ahead so execution stays continuous; set goalComplete=true ONLY for custom free-form objectives once live state clearly proves completion.`;
 
 const TASK_KINDS = [
@@ -134,6 +136,7 @@ export interface StrategistOptions {
   readonly goal: string;
   readonly objective: string;
   readonly authDirectory: string;
+  readonly experiencePath?: string;
   readonly signal: AbortSignal;
   readonly assertDisplay: () => void;
 }
@@ -156,6 +159,8 @@ interface LiveState {
   queuedTasks: { id: string; kind: string; target: string; count: number; source: string }[];
   recentReceipts: { id: string; kind: string; target: string; outcome: string; detail: string; tick: number }[];
   environment?: Record<string, unknown>;
+  tools?: { stable: boolean; pickUses: number; woodPlanks: number; pickaxes: number };
+  inventorySpace?: { freeSlots: number; cluttered: boolean };
   nearbyFluids?: Record<string, unknown>;
   spatial?: Record<string, unknown>;
   caves?: Record<string, unknown>;
@@ -415,6 +420,10 @@ export function composeMacroStrategist(options: StrategistOptions,
   let advisor: ReturnType<typeof createSystemOneAdvisor> | undefined;
   let systemOne: SystemOneDecider = createSystemOneDecider(null);
   let memoryNotes = "";
+  const experience = new ExpeditionExperience();
+  let experiencePath = options.experiencePath;
+  let previousSignal = "";
+  let invalidOrder = false;
   const recentDecisions: string[] = [];
   let loopTask: Promise<void> | undefined;
   let authHandle: Awaited<ReturnType<typeof openAuthSession>> | undefined;
@@ -518,6 +527,9 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (hint?.decision) {
       parts.push(`Optional System 1 assessment; prefer current observations over this estimate:\n${JSON.stringify(hint.decision)}`);
     }
+    const learned = experience.context(st);
+    if (learned) parts.push(`Expedition experience (recent episodes in this life; measured lessons across ordinary runs; estimates, not orders):\n${JSON.stringify(learned)}`);
+    if (invalidOrder) parts.push("Your previous plan was rejected. Submit one valid tool call with 1–5 tasks. Use exact task kinds, integer counts and integer or null coordinates.");
     if (memoryNotes) parts.push(`Your persistent memoryNotes:\n${memoryNotes}`);
     if (recentDecisions.length > 0) {
       parts.push(`Recent decisions (oldest -> newest):\n${recentDecisions.join("\n")}`);
@@ -575,6 +587,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       const parsed = toolArgs && msg.stopReason !== "error" && msg.stopReason !== "aborted"
         ? parsePlanArgs(toolArgs) : null;
       if (!parsed) {
+        invalidOrder = msg.stopReason !== "aborted" && msg.stopReason !== "error";
         providerErrors++;
         const category = msg.stopReason === "error" ? "provider"
           : msg.stopReason === "aborted" ? "aborted"
@@ -589,6 +602,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         return;
       }
 
+      invalidOrder = false;
       const current = await readState();
       if (!current || current.life !== st.life || current.dimension !== st.dimension || current.tick < st.tick) {
         await logEvent("plan_discarded", { ...request, category: current ? "context_changed" : "missing_state" });
@@ -690,12 +704,14 @@ export function composeMacroStrategist(options: StrategistOptions,
       const st = await readState();
       if (st) {
         await recordApplication(st.appliedPlan);
+        experience.observe(st);
         if (st.life !== lastLife || st.dimension !== lastDimension) {
           lastLife = st.life;
           lastDimension = st.dimension;
           lastTriggerKey = "";
           lastHandledFailedReceiptKey = "";
           lastHandledStallSeq = lastHandledMacroLoopSeq = 0;
+          previousSignal = "";
           prevVisibleHostiles = lastHostileRequestAt = 0;
           mealReported = false;
           recentDecisions.length = 0;
@@ -734,12 +750,22 @@ export function composeMacroStrategist(options: StrategistOptions,
         );
         const firstCriticalCombat = criticalCombat && now - lastHostileRequestAt >= 18_000;
 
+        // A long queue must not hide a new close lava cue, a missing pick or a
+        // jammed inventory. Notify on onset, not once per tick or sound event.
+        const cues = st.environment?.audioCues;
+        const lava = Array.isArray(cues) && cues.some(cue => cue?.kind === "lava" && cue.proximity === "close");
+        const lowTool = st.tools?.stable && (st.activeTask?.kind === "dig_down" || st.activeTask?.kind === "explore_cave")
+          && st.tools.pickUses < 32 && (st.inventory.stick ?? 0) < 2 && st.tools.woodPlanks < 2;
+        const pressure = st.tools?.stable && st.inventorySpace?.freeSlots === 0;
+        const signalKey = [lava && "lava", lowTool && "tool", pressure && "inventory"].filter(Boolean).join("/");
+        if (st.tools?.stable && !signalKey) previousSignal = "";
+        const newSignal = Boolean(st.tools?.stable && signalKey && signalKey !== previousSignal);
         const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
         const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal || onLocalIdle)
           ? MIN_COOLDOWN_MS
-          : (criticalCombat ? 16_000 : (freshFailure ? 8_000 : 18_000));
+          : (criticalCombat ? 16_000 : (freshFailure || newSignal || invalidOrder ? 8_000 : 18_000));
         const eligible = (!midDescent || urgent)
-          && (requests === 0 || onLocalIdle || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
+          && (requests === 0 || onLocalIdle || newSignal || invalidOrder || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
               || ((st.queuedTasks.length === 0 || st.surfaceSurvey?.phase === "surveying")
                 && now - lastRequestAt >= 20_000));
 
@@ -749,6 +775,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastTriggerKey = key;
           lastRequestAt = now;
           mealReported = needsMeal;
+          if (st.tools?.stable) previousSignal = signalKey;
           if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
           if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
           if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;
@@ -769,6 +796,13 @@ export function composeMacroStrategist(options: StrategistOptions,
     declaration,
     async start() {
       await mkdir(stratDir, { recursive: true, mode: 0o700 });
+      if (experiencePath) {
+        try { await experience.load(experiencePath); }
+        catch {
+          experiencePath = undefined; // never overwrite an unsafe or unrecognized file
+          await logEvent("experience_unavailable", { operation: "load" });
+        }
+      }
       drain = "running";
       loopTask = loop().catch(() => {});
     },
@@ -778,6 +812,11 @@ export function composeMacroStrategist(options: StrategistOptions,
         await loopTask;
         await advisor?.drain();
         const finalState = await readState();
+        if (finalState) experience.observe(finalState);
+        if (experiencePath) {
+          try { await experience.save(experiencePath); }
+          catch { await logEvent("experience_unavailable", { operation: "save" }); }
+        }
         if (finalState?.appliedPlan?.planId === lastPlanId) {
           await recordApplication(finalState.appliedPlan);
         }

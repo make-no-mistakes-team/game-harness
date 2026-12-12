@@ -882,6 +882,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     const expeditionAdvisor = localOptions && composeMacroStrategist({
       model: localOptions.model,
       dir, goal, objective: localOptions.task ?? "", authDirectory: process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
+      ...(!revealOres ? { experiencePath: path.join(AGENT_LOCAL, `experience-${executionSlot}.json`) } : {}),
       signal,
       assertDisplay: () => {
         if (!display.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");

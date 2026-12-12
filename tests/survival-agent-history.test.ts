@@ -81,7 +81,7 @@ test("history keeps missing evidence unknown and does not invent an inventory ti
       status: "interrupted", durationMs: 9000, progress: { tick: 40, health: 16, food: 12, deaths: 1, won: false } }));
     const final = await history.replay(run);
     expect(final.videoOffsetMs).toBe(3700);
-    expect(final.timeline).toEqual([{ atMs: 9000, inventory: null, slots: null, health: 16, food: 12, deaths: 1, won: false }]);
+    expect(final.timeline).toEqual([{ atMs: 9000, goal: "wooden_pickaxe", inventory: null, slots: null, health: 16, food: 12, deaths: 1, won: false }]);
     await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, strategy: undefined }));
     expect((await history.replay(run)).run.strategy).toBe("deterministic");
     await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, strategy: { strategy: "terra", model: "historical-model" } }));
@@ -287,7 +287,9 @@ test("unfinished history and replay follow a matching goal receipt without inven
       { event: "goal_changed", elapsedMs: 200, from: "wooden_pickaxe", goal: "iron_pickaxe", revision: 1 },
       { event: "sample", elapsedMs: 300, progress: { inventory: {} } },
     ].map(row => JSON.stringify(row)).join("\n") + "\n");
-    expect((await history.replay(run)).timeline.map(point => point.goal)).toEqual(["wooden_pickaxe", "iron_pickaxe"]);
+    const replay = await history.replay(run);
+    expect(replay.timeline.map(point => point.goal)).toEqual(["wooden_pickaxe", "iron_pickaxe"]);
+    expect(replay.goals).toEqual([{ atMs: 0, goal: "wooden_pickaxe" }, { atMs: 200, goal: "iron_pickaxe" }]);
     for (const invalid of [{ ...ack, run: "another" }, { ...ack, revision: 2 }, { ...ack, goal: "diamond" }]) {
       await writeFile(join(dir, "active-goal.json"), JSON.stringify(invalid));
       expect((await history.list("iron_pickaxe", null)).items).toHaveLength(0);

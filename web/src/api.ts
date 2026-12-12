@@ -218,6 +218,7 @@ const readiness: z.ZodType<SurvivalReadiness> = z.object({
   checks: z.array(z.object({ id: z.string(), label: z.string(), ready: z.boolean() })), laneBusy: z.boolean(),
 });
 const replay: z.ZodType<SurvivalReplay> = z.object({
+  goals: z.array(z.object({ atMs: z.number().nonnegative(), goal: z.enum(SURVIVAL_AGENT_GOALS) })).optional(),
   run, initialGoal: z.enum(SURVIVAL_AGENT_GOALS).optional(), thoughts: z.array(thought), videoOffsetMs: z.number().nullable(),
   timeline: z.array(z.object({
     goal: z.enum(SURVIVAL_AGENT_GOALS).optional(),

@@ -1428,7 +1428,11 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       })();
       const settled = await Promise.allSettled([
         clientDrain, serverDrainTask, clientDrain.finally(() => drain(recorder, "q\n")), meter, strategyDrain,
-        Promise.resolve(stopWatch).finally(() => stopChannel?.close()),
+        Promise.all([stopWatch, clientDrain, serverDrainTask]).finally(async () => {
+          // A person can stop the run while a handoff-triggered drain is still in progress.
+          if (stopChannel && operatorStop) operatorStopSource = await stopChannel.source();
+          await stopChannel?.close();
+        }),
         operatorStop && record("operator_stop_accepted", { run: live.run }),
       ]);
       const drained = [client, server, recorder].every(owned => !owned || owned.exit !== undefined) &&

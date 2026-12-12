@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, readFile, unlink, link } from "node:fs/promises";
+import { lstat, open, readFile, unlink, link, rename } from "node:fs/promises";
 import path from "node:path";
 import { SURVIVAL_AGENT_GOALS } from "../shared/goals.ts";
 
@@ -172,8 +172,11 @@ export async function requestOperatorStop(root: string, target: Target, source: 
     const handle = await open(temp, "wx", 0o600);
     try {
       try { await handle.writeFile(run + (source === "handoff" ? "\nhandoff" : "")); } finally { await handle.close(); }
-      await link(temp, file).catch(error => { if (error.code !== "EEXIST") throw error; });
-      await unlink(temp);
+      if (source === "operator") await rename(temp, file);
+      else {
+        await link(temp, file).catch(error => { if (error.code !== "EEXIST") throw error; });
+        await unlink(temp);
+      }
     } catch (error) {
       await unlink(temp).catch(() => {});
       throw error;

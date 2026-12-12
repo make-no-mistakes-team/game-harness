@@ -205,7 +205,7 @@ export class RunHistory {
         }
       } catch { /* Model-free and older runs have no published thoughts. */ }
       finally { await strategist?.close(); }
-      return { run: item, initialGoal: declaration!.goal, thoughts, timeline, videoOffsetMs };
+      return { run: item, initialGoal: declaration!.goal, goals: goalChanges, thoughts, timeline, videoOffsetMs };
     } finally { await dir.close(); }
   }
   async video(run: string, request: Request, headers: Record<string, string>): Promise<Response> {

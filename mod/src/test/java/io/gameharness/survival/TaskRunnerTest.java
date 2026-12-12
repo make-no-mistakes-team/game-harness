@@ -142,12 +142,14 @@ final class TaskRunnerTest {
     @Test
     void treeLogSelectorAcceptsUphillDistantTreesAndTargetsTrunkBase() {
         // Distant cherry tree on top of a +12 block hill MUST be selectable at its trunk base!
-        assertTrue(TaskRunner.isSelectableTreeLog(16.0, 12, false));
+        assertTrue(TaskRunner.isSelectableTreeLog(16.0, 12, false, 0));
         // Distant upper trunk log with observed base log directly underneath defers to the trunk base
-        assertFalse(TaskRunner.isSelectableTreeLog(16.0, 13, true));
-        // Right beside a tree: skip unreachable floating canopy branches >4 blocks straight overhead
-        assertFalse(TaskRunner.isSelectableTreeLog(2.0, 6, false));
-        assertTrue(TaskRunner.isSelectableTreeLog(2.0, 3, true));
+        assertFalse(TaskRunner.isSelectableTreeLog(16.0, 13, true, 0));
+        // Two available steps put a six-block-high trunk in reach, but prefer a lower exposed log.
+        assertFalse(TaskRunner.isSelectableTreeLog(2.0, 6, false, 1));
+        assertTrue(TaskRunner.isSelectableTreeLog(2.0, 6, false, 2));
+        assertFalse(TaskRunner.isSelectableTreeLog(2.0, 6, true, 2));
+        assertTrue(TaskRunner.isSelectableTreeLog(2.0, 3, true, 0));
     }
 
     @Test

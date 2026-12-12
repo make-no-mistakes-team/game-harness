@@ -37,6 +37,36 @@ final class ShoreExitTest {
         assertFalse(exit.avoidsReturn(250, -Math.PI / 2));
     }
 
+    @Test void unplannedEntrySurvivesTheClimbButAPlannedLandingDoesNotPoisonTheBank() {
+        ShoreExit exit = new ShoreExit();
+        exit.tick(Vec3d.ofCenter(WATERLINE), true, false, 1, Math.PI / 2, BEACH);
+        exit.tick(Vec3d.ofBottomCenter(LIP), false, true, 12, 0, BEACH);
+        exit.tick(Vec3d.ofBottomCenter(LIP.south()), false, true, 17, 0, BEACH);
+        exit.tick(Vec3d.ofBottomCenter(LIP.south(2)), false, true, 22, 0, BEACH);
+        assertEquals(WATERLINE, exit.recentWater(60));
+        assertNull(exit.recentWater(230));
+
+        ShoreExit arrival = new ShoreExit();
+        arrival.land(LIP, Math.PI / 2, 60);
+        assertEquals(LIP.south(), arrival.tick(Vec3d.ofBottomCenter(LIP), false, true, 60, 0, BEACH).target());
+        assertNull(arrival.recentWater(61));
+    }
+
+    @Test void sparseWaterEvidenceBuysASingleShortLookAtTheFarRunout() {
+        ShoreExit.Probe sparse = p -> p.getY() > 62 ? OPEN : switch (p.getX()) {
+            case 2, 8 -> WATER;
+            case 13 -> SOLID;
+            default -> BLOCKED;
+        };
+        ShoreExit exit = new ShoreExit();
+        BlockPos feet = new BlockPos(0, 63, 0);
+        assertNull(exit.survey(feet, Math.PI, 1, sparse));
+        assertEquals(new Vec3d(14.5, 63, 0.5), exit.survey(feet, 0, 2, sparse));
+        assertFalse(new SurfaceCourse().startSwim(feet, 0, 3, sparse));
+        assertNull(exit.survey(feet, 0, 13, sparse));
+        assertNull(exit.survey(feet, 0, 50, sparse));
+    }
+
     @Test
     void aVisibleBeachBehindAnUnknownGapOrTallBankIsNotAnExit() {
         for (var gap : new ShoreExit.Cell[] {BLOCKED, SOLID}) {

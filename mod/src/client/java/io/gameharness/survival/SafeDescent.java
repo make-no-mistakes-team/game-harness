@@ -824,6 +824,7 @@ final class SafeDescent {
         );
         motor.lookAtPoint(dropTarget, Motor.LookMode.COMBAT);
         motor.moveToward(dropTarget, false, phaseTicks == 1 && player.isOnGround(), false, false);
+        motor.commitLaunch();
 
         // Once airborne and falling (or clearly past the lip), transition to CLUTCH_FALL!
         if (!player.isOnGround() && (player.getY() < startY - 0.5 || player.getVelocity().y < -0.15)) {
@@ -1183,6 +1184,7 @@ final class SafeDescent {
             if (!observedWater(col.down())) return refusePour("missing_waterfall");
         }
         steerInWater(player, col.getX() + 0.5, col.getZ() + 0.5);
+        motor.commitLaunch();
         if (!player.isTouchingWater() && player.fallDistance > 2.5f) {
             // Stay centered if we catch the stream again before needing an emergency clutch.
             int slot = motor.findHotbarItem(Items.WATER_BUCKET);
@@ -1835,7 +1837,7 @@ final class SafeDescent {
         BlockPos safeStepDown = findSafeStepDownLedge(player, world, feet, targetFloorY);
         if (safeStepDown != null && edgeTargetBlock == null) {
             double horiz = Math.hypot(player.getX() - (safeStepDown.getX() + 0.5), player.getZ() - (safeStepDown.getZ() + 0.5));
-            motor.moveToward(Vec3d.ofBottomCenter(safeStepDown), false, false, false, true);
+            motor.moveToLanding(safeStepDown);
             statusText = "stepping down onto lower ledge";
             if (horiz < 0.45 && Math.abs(player.getY() - safeStepDown.getY()) <= 0.6) {
                 edgeDescendDepth = startY - player.getBlockY();
@@ -1897,7 +1899,8 @@ final class SafeDescent {
             // Vanilla sneak refuses to walk off an edge: only sneak for same-level bridge steps,
             // never when the placed shelf sits below our feet (that would stall until timeout).
             boolean stepDown = standOn.getY() < feet.getY();
-            motor.moveToward(Vec3d.ofBottomCenter(standOn), false, false, !stepDown, true);
+            if (stepDown) motor.moveToLanding(standOn);
+            else motor.moveToward(Vec3d.ofBottomCenter(standOn), false, false, true, true);
             statusText = "stepping onto placed shelf block";
             return RunStatus.RUNNING;
         }

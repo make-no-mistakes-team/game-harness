@@ -11,18 +11,33 @@ import net.minecraft.util.math.Vec3d;
 
 /** A cut is a reason to look for loot, not proof of a pickup. Keep this independent of tool and task lifetimes. */
 final class OreRecovery {
-    record Cut(MiningFace.Kind kind, BlockPos pos, int tick) {}
+    static final class Cut {
+        private final MiningFace.Kind kind;
+        private final BlockPos pos;
+        private final int tick;
+        private int seenId = -1;
+        private Vec3d sighting;
+        private int seenTick;
+
+        Cut(MiningFace.Kind kind, BlockPos pos, int tick) {
+            this.kind = kind;
+            this.pos = pos.toImmutable();
+            this.tick = tick;
+        }
+
+        MiningFace.Kind kind() { return kind; }
+        BlockPos pos() { return pos; }
+    }
 
     private static final MiningFace.Kind[] KINDS = MiningFace.Kind.values();
     private final List<Cut> unpaid = new ArrayList<>();
     private final List<BlockPos> blocked = new ArrayList<>();
     private final int[] due = new int[KINDS.length];
     private final int[] carried = new int[KINDS.length];
-    private int spent;
-    private int inspecting;
-    private int seenId = -1;
-    private Vec3d sighting;
-    private int seenTick;
+    private int spent, idle, inspecting, failures, lastPursuit;
+    private int routeCuts = -1;
+    private double closest = Double.POSITIVE_INFINITY;
+    private BlockPos inspectingFrom;
 
     static Item drop(MiningFace.Kind kind) {
         return switch (kind) {
@@ -44,12 +59,13 @@ final class OreRecovery {
     void confirm(MiningFace.Kind kind, BlockPos pos, int tick, int beforeCut) {
         if (unpaid.size() == 16) remove(0);
         if (due[kind.ordinal()]++ == 0) carried[kind.ordinal()] = beforeCut;
-        unpaid.add(new Cut(kind, pos.toImmutable(), tick));
+        unpaid.add(new Cut(kind, pos, tick));
     }
 
     /** Count only positive changes of the right item. A merged stack can settle several nearby cuts at once. */
     void reconcile(Inventory inventory, Vec3d feet, int tick) {
-        while (!unpaid.isEmpty() && tick - first().tick > 720) remove(0);
+        // A suspended craft, combat or a second face is not a failed pickup attempt.
+        while (!unpaid.isEmpty() && tick - first().tick >= 6000) remove(0);
         for (MiningFace.Kind kind : KINDS) {
             int index = kind.ordinal();
             if (due[index] == 0) continue;
@@ -70,7 +86,10 @@ final class OreRecovery {
                     }
                 }
                 if (nearest < 0) break;
-                if (kind == first().kind) sighting = null;
+                int id = unpaid.get(nearest).seenId;
+                if (id >= 0) {
+                    for (Cut cut : unpaid) if (cut.seenId == id) cut.sighting = null;
+                }
                 remove(nearest);
             }
         }
@@ -83,28 +102,41 @@ final class OreRecovery {
 
     // Snapshot the optical sighting, never an entity reference that would keep tracking it through walls.
     boolean observe(Item item, int id, Vec3d pos, int tick) {
-        Cut cut = first();
-        if (cut == null || item != drop(cut.kind) || pos.y > cut.pos.getY() + 1.5
-                || pos.y < cut.pos.getY() - 6 || horizontalDistanceSq(pos, cut.pos) > 2.5 * 2.5
-                || id != seenId && sighting != null && tick - seenTick <= 5) return false;
-        seenId = id;
-        sighting = pos;
-        seenTick = tick;
-        return true;
+        boolean matched = false;
+        for (Cut cut : unpaid) {
+            if (item != drop(cut.kind) || pos.y > cut.pos.getY() + 1.5
+                    || pos.y < cut.pos.getY() - 6 || horizontalDistanceSq(pos, cut.pos) > 2.5 * 2.5
+                    || id != cut.seenId && cut.sighting != null && tick - cut.seenTick <= 5) continue;
+            cut.seenId = id;
+            cut.sighting = pos;
+            cut.seenTick = tick;
+            matched = true;
+        }
+        return matched;
     }
 
-    /** One shared movement budget, plus a short look per missed landing. Neither is renewed by a plan change. */
-    boolean pursue() {
+    /** Charge only active attempts on this claim. Neither a jump nor a replan renews the clock. */
+    boolean pursue(BlockPos groundedFeet, int cuts, int tick) {
         if (unpaid.isEmpty()) return false;
-        if (++spent > 100) clear();
-        else if (++inspecting > (sighting == null ? 26 : 50)) remove(0);
+        double distance = groundedFeet == null ? closest : groundedFeet.getSquaredDistance(first().pos);
+        if (distance < closest || routeCuts >= 0 && cuts > routeCuts) {
+            closest = Math.min(closest, distance);
+            idle = failures = 0;
+        }
+        routeCuts = cuts;
+        lastPursuit = tick;
+        if (++idle > 140 || ++spent > 420) abandonFirst();
         return !unpaid.isEmpty();
     }
 
+    boolean committed(int tick) {
+        return first() != null && (tick - first().tick <= 14 || spent > 0 && tick - lastPursuit <= 4);
+    }
+
     Vec3d aim(int feetY, int tick, Predicate<BlockPos> support) {
-        if (sighting != null && tick - seenTick <= 20) return sighting;
-        sighting = null;
-        BlockPos cut = first().pos;
+        Cut claim = first();
+        if (claim.sighting != null && tick - claim.seenTick <= 180) return claim.sighting;
+        BlockPos cut = claim.pos;
         // Look down from a ceiling cut. The estimated landing is a gaze target only, never a foothold.
         for (int y = cut.getY(); y >= feetY - 2; y--) {
             BlockPos floor = new BlockPos(cut.getX(), y - 1, cut.getZ());
@@ -113,61 +145,55 @@ final class OreRecovery {
         return new Vec3d(cut.getX() + .5, Math.min(feetY, cut.getY()), cut.getZ() + .5);
     }
 
-    void unreachable(BlockPos step) { blocked.add(step); }
+    void routeFailed() {
+        if (++failures >= 4) abandonFirst();
+    }
 
     void abandonFirst() { remove(0); }
 
-    /** A drop in a one-high pocket can be collected from the neighbouring tread. Never require digging it out. */
-    BlockPos stance(Vec3d aim, BlockPos feet, Predicate<BlockPos> safe) {
+    /** Let A* choose among all contact cells, including ones it can open or build.
+     * The goal does not grant footing: each intervening step still needs a safe plan. */
+    Pathfinder.Goal contact(Vec3d aim, Predicate<BlockPos> safe) {
         BlockPos target = BlockPos.ofFloored(aim);
-        BlockPos best = null;
-        double score = Double.POSITIVE_INFINITY;
-        if (Math.abs(target.getY() - feet.getY()) <= 1 && !blocked.contains(target) && safe.test(target)) return target;
-        for (int dy = 0; dy >= -2; dy--) {
-            for (int x = -1; x <= 1; x++) {
-                for (int z = -1; z <= 1; z++) {
-                    BlockPos p = target.add(x, dy, z);
-                    if (Math.abs(aim.x - p.getX() - .5) > 1.4 || Math.abs(aim.z - p.getZ() - .5) > 1.4
-                            || aim.y - p.getY() > 2.2) continue;
-                    double cost = horizontalDistanceSq(aim, p) + dy * dy + .1 * p.getSquaredDistance(feet);
-                    if (cost < score && !blocked.contains(p) && safe.test(p)) {
-                        score = cost;
-                        best = p;
-                    }
-                }
+        return new Pathfinder.Goal() {
+            @Override public boolean isSatisfied(int x, int y, int z) {
+                if (Math.abs(aim.x - x - .5) > 1.4 || Math.abs(aim.z - z - .5) > 1.4
+                        || aim.y < y - .2 || aim.y - y > 2.2) return false;
+                var feet = new BlockPos(x, y, z);
+                return !blocked.contains(feet) && safe.test(feet);
             }
-        }
-        if (best != null) return best;
-        // The landing itself may still be occluded. Move one witnessed tread closer to inspect it.
-        score = horizontalDistanceSq(aim, feet);
-        for (var side : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
-            BlockPos p = feet.offset(side);
-            double distance = horizontalDistanceSq(aim, p);
-            if (distance < score && !blocked.contains(p) && safe.test(p)) {
-                score = distance;
-                best = p;
+
+            @Override public double heuristic(int x, int y, int z) {
+                return Pathfinder.ticksEstimate(x, y, z, target.getX(), target.getY(), target.getZ());
             }
+        };
+    }
+
+    /** Give the item time to fall and leave pickup delay, then try another side of the pocket. */
+    void inspect(BlockPos feet) {
+        if (!feet.equals(inspectingFrom)) {
+            inspectingFrom = feet.toImmutable();
+            inspecting = 0;
         }
-        return best;
+        if (++inspecting == 20) blocked.add(inspectingFrom);
     }
 
     private void remove(int index) {
         due[unpaid.remove(index).kind.ordinal()]--;
         if (index == 0) resetFocus();
-        if (unpaid.isEmpty()) spent = 0;
     }
 
     private void resetFocus() {
         blocked.clear();
-        inspecting = 0;
-        sighting = null;
-        seenId = -1;
+        spent = idle = inspecting = failures = 0;
+        routeCuts = -1;
+        closest = Double.POSITIVE_INFINITY;
+        inspectingFrom = null;
     }
 
     void clear() {
         unpaid.clear();
         java.util.Arrays.fill(due, 0);
-        spent = 0;
         resetFocus();
     }
 }

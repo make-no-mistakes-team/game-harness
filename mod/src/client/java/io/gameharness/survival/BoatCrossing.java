@@ -19,7 +19,7 @@ import net.minecraft.world.RaycastContext;
 
 /** Surface transport only. A boat drop and its recovery belong exclusively to SafeDescent. */
 final class BoatCrossing {
-    record Launch(BlockPos water, double bearing) {}
+    record Launch(BlockPos water, double bearing, BlockPos destination) {}
     private enum Phase { IDLE, AIM, BOARD, ROW, LEAVE, RECOVER }
     private static final double[] OFFSETS = { 0, 0.30, -0.30 };
     private static final double HALF_WIDTH = 1.375 / 2;
@@ -27,6 +27,7 @@ final class BoatCrossing {
     private Phase phase = Phase.IDLE;
     private Launch launch;
     private BlockPos water;
+    private BlockPos arrival;
     private Vec3d approach;
     private Vec3d contact;
     private Item launchedItem;
@@ -50,6 +51,19 @@ final class BoatCrossing {
     String status() { return status; }
     double bearing() { return bearing; }
     String failure() { return failure; }
+    BlockPos arrival() { return arrival; }
+
+    static Launch channelLaunch(Vec3d pos, BlockPos bank, int waterY, ShoreExit.Probe probe) {
+        double dx = bank.getX() + 0.5 - pos.x, dz = bank.getZ() + 0.5 - pos.z;
+        double distance = Math.hypot(dx, dz);
+        if (distance < 10) return null;
+        double angle = Math.atan2(dz, dx);
+        Vec3d launch = pos.add(2.2 * dx / distance, 0, 2.2 * dz / distance);
+        Vec3d approach = Vec3d.ofBottomCenter(bank).add(-1.8 * dx / distance, 0, -1.8 * dz / distance);
+        if (!ShoreExit.dry(bank, probe) || !ShoreExit.continuation(bank, angle, probe)
+                || !ShoreExit.clearLane(launch, approach, waterY, HALF_WIDTH, true, probe)) return null;
+        return new Launch(BlockPos.ofFloored(launch.x, waterY, launch.z), angle, bank);
+    }
 
     static Launch launch(Vec3d pos, double bearing, boolean explicit, ShoreExit.Probe probe) {
         // Pick a course from witnessed water. The click itself is selected separately:
@@ -67,13 +81,9 @@ final class BoatCrossing {
                     }
                 }
                 if (water == null) continue;
-                int waterHits = 0;
-                for (int d = 4; d <= 16; d += 2) {
-                    BlockPos p = BlockPos.ofFloored(pos.x + dx * d, water.getY(), pos.z + dz * d);
-                    ShoreExit.Cell cell = probe.at(p);
-                    if (cell == ShoreExit.Cell.SOLID) break;
-                    if (cell == ShoreExit.Cell.WATER && probe.at(p.up()) == ShoreExit.Cell.OPEN
-                            && !water.equals(p) && ++waterHits >= (explicit ? 1 : 3)) return new Launch(water, angle);
+                Vec3d end = pos.add(dx * (explicit ? 4 : 10), 0, dz * (explicit ? 4 : 10));
+                if (ShoreExit.clearLane(Vec3d.ofCenter(water), end, water.getY(), HALF_WIDTH, true, probe)) {
+                    return new Launch(water, angle, null);
                 }
             }
         }
@@ -81,7 +91,7 @@ final class BoatCrossing {
     }
 
     private static boolean openWater(BlockPos p, ShoreExit.Probe probe) {
-        return probe.at(p) == ShoreExit.Cell.WATER && probe.at(p.up()) == ShoreExit.Cell.OPEN;
+        return ShoreExit.breathable(p, probe);
     }
 
     // BoatItem creates the hull with its bottom at the actual ray contact, not at
@@ -162,10 +172,11 @@ final class BoatCrossing {
         for (int d = 1; d <= 4; d++) {
             BlockPos p = BlockPos.ofFloored(pos.x + Math.cos(bearing) * d, y, pos.z + Math.sin(bearing) * d);
             if (openWater(p, probe)) continue;
-            if (probe.at(p) != ShoreExit.Cell.WATER && ShoreExit.dry(p.up(2), probe)) return p.up(2);
-            if (ShoreExit.dry(p.up(), probe)) return p.up();
-            if (ShoreExit.dry(p, probe)) return p;
-            break;
+            if (probe.at(p) == ShoreExit.Cell.SOLID) {
+                p = p.up();
+                if (probe.at(p) == ShoreExit.Cell.SOLID) p = p.up();
+            }
+            return ShoreExit.dry(p, probe) && ShoreExit.continuation(p, bearing, probe) ? p : null;
         }
         return null;
     }
@@ -177,7 +188,7 @@ final class BoatCrossing {
         boatId = -1;
         phase = Phase.AIM;
         since = tick;
-        water = null;
+        water = arrival = null;
         approach = contact = null;
         aimSince = tick + 5;
         failure = null;
@@ -343,6 +354,9 @@ final class BoatCrossing {
         }
         if (player.getVehicle() instanceof AbstractBoatEntity boat && boat.getId() == boatId) {
             Vec3d pos = boat.getPos();
+            if (launch.destination() != null && stalled < 30) {
+                bearing = Math.atan2(launch.destination().getZ() + 0.5 - pos.z, launch.destination().getX() + 0.5 - pos.x);
+            }
             BlockPos bank = landing(pos, launch.water().getY(), bearing, probe);
             if (Math.hypot(pos.x - boatPos.x, pos.z - boatPos.z) >= 1.5) {
                 boatPos = pos;
@@ -350,6 +364,7 @@ final class BoatCrossing {
             } else stalled++;
             boolean landed = bank != null && Math.hypot(bank.getX() + 0.5 - pos.x, bank.getZ() + 0.5 - pos.z) <= 1.9;
             if (phase == Phase.LEAVE || stalled > 80 || landed) {
+                if (landed) arrival = bank;
                 if (phase != Phase.LEAVE && !landed) failure = "boat passage blocked; seeking a bank";
                 status = "dismounting the boat";
                 phase = Phase.LEAVE;
@@ -381,11 +396,12 @@ final class BoatCrossing {
             return;
         }
         if (phase != Phase.RECOVER) {
+            if (arrival == null && failure == null) failure = "lost the boat before reaching a clear bank";
             phase = Phase.RECOVER;
             since = tick;
             age = 0;
         }
-        if (age > 65 || player.hasVehicle() || SafeDescent.countBoats(player) >= boatsBefore
+        if (arrival != null && player.isTouchingWater() || age > 65 || player.hasVehicle() || SafeDescent.countBoats(player) >= boatsBefore
                 || player.isSubmergedInWater() || player.squaredDistanceTo(boatPos) > 16) {
             stop(tick);
             return;
@@ -395,7 +411,7 @@ final class BoatCrossing {
         for (var item : sight.visibleDrops()) {
             if (!item.isAlive() || !SafeDescent.isBoatStack(item.getStack()) || item.squaredDistanceTo(boatPos) > 6) continue;
             BlockPos to = item.getBlockPos();
-            if (ShoreExit.dry(to, probe) || probe.at(to) == ShoreExit.Cell.WATER || probe.at(to.down()) == ShoreExit.Cell.WATER) {
+            if (ShoreExit.dry(to, probe) || arrival == null && (probe.at(to) == ShoreExit.Cell.WATER || probe.at(to.down()) == ShoreExit.Cell.WATER)) {
                 motor.moveToward(item.getPos(), false, player.isTouchingWater(), false, true);
             }
             return;

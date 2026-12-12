@@ -3,11 +3,72 @@ package io.gameharness.survival;
 import static io.gameharness.survival.MiningFace.Kind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 final class MiningPursuitTest {
+    @BeforeAll
+    static void bootstrap() {
+        VanillaTags.load();
+    }
+
+    @Test
+    void aVisibleFaceIsNotPickupReachAndAHighShelfNeedsARealStepOrPillar() {
+        var sight = new Perception(null, false);
+        var pursuit = new MiningFace.Pursuit();
+        var ore = new BlockPos(108, 18, 19);
+        var start = ore.south().down(2);
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        sight.recordObserved(ore.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(start.down(), Blocks.STONE.getDefaultState(), false);
+        for (int i = 0; i <= 3; i++) sight.recordObserved(start.up(i), Blocks.AIR.getDefaultState(), false);
+        var goal = pursuit.oreStance(ore, sight, p -> true);
+        assertFalse(goal.isSatisfied(110, 17, 23));
+        assertFalse(goal.isSatisfied(108, 17, 22));
+        assertFalse(goal.isSatisfied(108, 16, 20), "The shelf would catch the item overhead");
+        assertFalse(goal.isSatisfied(108, 19, 19), "Never stand on the target");
+        var path = new Pathfinder();
+        assertFalse(path.search(sight, null, start, goal, Pathfinder.Options.access(0)).complete());
+        var plan = path.search(sight, null, start, goal, Pathfinder.Options.access(1));
+        assertTrue(plan.complete());
+        assertEquals(Pathfinder.MoveKind.PILLAR, plan.steps().getFirst().kind());
+        assertEquals(start.up(), plan.bestNode());
+        assertTrue(plan.steps().getFirst().toBreak().isEmpty());
+        sight.recordObserved(ore.down(), Blocks.AIR.getDefaultState(), false);
+        assertTrue(goal.isSatisfied(108, 16, 20), "An open ceiling cut can fall into pickup reach");
+        assertTrue(MiningFace.pickupReach(ore, sight, 108, 16, 19), "A directly overhead face has no intervening shelf");
+        sight.recordObserved(ore.down(), Blocks.WATER.getDefaultState(), false);
+        assertFalse(goal.isSatisfied(108, 16, 20));
+        sight.recordObserved(ore.down(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(ore.down(2), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(ore.down(3), Blocks.AIR.getDefaultState(), false);
+        assertFalse(goal.isSatisfied(108, 16, 20), "Do not drop the ore down a witnessed shaft");
+    }
+
+    @Test
+    void aGapBeforeTheVeinCanBeBridgedButNotOverKnownLava() {
+        var start = BlockPos.ORIGIN;
+        var sight = new Perception(null, false);
+        var ore = start.east(3).up();
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        for (int x = 0; x <= 2; x++) {
+            var feet = start.east(x);
+            sight.recordObserved(feet.down(), (x == 1 ? Blocks.WATER : Blocks.STONE).getDefaultState(), false);
+            for (int i = 0; i < 3; i++) sight.recordObserved(feet.up(i), Blocks.AIR.getDefaultState(), false);
+        }
+        var goal = new MiningFace.Pursuit().oreStance(ore, sight, p -> true);
+        var path = new Pathfinder();
+        var plan = path.search(sight, null, start, goal, Pathfinder.Options.access(1));
+        assertTrue(plan.complete());
+        assertEquals(Pathfinder.MoveKind.BRIDGE, plan.steps().getFirst().kind());
+        assertEquals(start.east(2), plan.bestNode());
+        sight.recordObserved(start.east().down(), Blocks.LAVA.getDefaultState(), false);
+        assertFalse(path.search(sight, null, start, goal, Pathfinder.Options.access(1)).complete());
+    }
+
     @Test
     void aClimbThatKeepsClosingOnTheIronDoesNotTimeOutAtFourHundredTicks() {
         var pursuit = new MiningFace.Pursuit();
@@ -16,12 +77,52 @@ final class MiningPursuitTest {
         assertTrue(pursuit.canSearchElsewhere(null));
         for (int tick = 0; tick <= 480; tick++) {
             var feet = new BlockPos(-441, 80 + tick / 30, -54 + tick / 20);
-            assertTrue(pursuit.advance(ore, feet));
+            assertTrue(pursuit.advance(ore, feet, 0, tick));
         }
         // Walking back and forth near the same lip is not continuing progress.
-        for (int tick = 0; tick < 300; tick++) pursuit.advance(ore, ore.south(3 + tick % 2));
-        assertFalse(pursuit.advance(ore, ore.south(3)));
+        for (int tick = 481; tick < 780; tick++) pursuit.advance(ore, ore.south(3 + tick % 2), 0, tick);
+        assertFalse(pursuit.advance(ore, ore.south(3), 0, 780));
         assertFalse(pursuit.canSearchElsewhere(null));
+    }
+
+    @Test
+    void aDistantFaceCanBeApproachedByCrossingToAWitnessedBankBeforeTheWholeRouteIsKnown() {
+        var pursuit = new MiningFace.Pursuit();
+        var bank = new BlockPos(76, 37, 34);
+        var ore = new BlockPos(84, 32, 14);
+        var sight = new Perception(null, false);
+        var path = new Pathfinder();
+        for (int i = 0; i <= 4; i++) {
+            var feet = bank.north(i);
+            sight.recordObserved(feet, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(feet.up(), Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(feet.down(), (i == 1 || i == 2 ? Blocks.WATER : Blocks.STONE).getDefaultState(), false);
+        }
+        var full = pursuit.oreStance(ore, sight, p -> true);
+        assertFalse(path.search(sight, null, bank, full, Pathfinder.Options.access(2)).complete());
+        var next = pursuit.nearerBank(bank, ore, p -> true);
+        assertFalse(path.search(sight, null, bank, next, Pathfinder.Options.passage(1)).complete());
+        var plan = path.search(sight, null, bank, next, Pathfinder.Options.passage(2));
+        assertTrue(plan.complete());
+        assertEquals(bank.north(4), plan.bestNode());
+        assertFalse(full.isSatisfied(76, 37, 30));
+    }
+
+    @Test
+    void aBlockedBankDoesNotWriteOffTheDepositOrResetForEveryJump() {
+        var pursuit = new MiningFace.Pursuit();
+        var ore = new BlockPos(84, 32, 14);
+        var bank = new BlockPos(76, 37, 34);
+        assertTrue(pursuit.advance(ore, bank, 0, 0));
+        assertTrue(pursuit.retry(1));
+        assertTrue(pursuit.scanning(3));
+        assertFalse(pursuit.scanning(30));
+        for (int tick = 2; tick < 200; tick++) assertTrue(pursuit.advance(ore, bank, 0, tick));
+        assertTrue(pursuit.advance(ore, bank, 1, 200));
+        for (int tick = 201; tick < 340; tick++) assertTrue(pursuit.advance(ore, bank, 1, tick));
+        for (int tick = 340; tick < 440; tick++) pursuit.advance(ore, null, 1, tick);
+        assertFalse(pursuit.advance(ore, bank, 1, 441));
+        assertFalse(pursuit.committed(441));
     }
 
     @Test

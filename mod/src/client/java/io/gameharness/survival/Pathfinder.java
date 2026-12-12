@@ -49,6 +49,8 @@ final class Pathfinder {
         boolean isEmpty() { return steps.isEmpty(); }
     }
 
+    enum Construction { ORDINARY, PASSAGE, ACCESS }
+
     record Options(
         boolean allowDigging,
         boolean allowTerrainDigging,
@@ -60,29 +62,30 @@ final class Pathfinder {
         int scaffoldCount,
         int preferStairDx,
         int preferStairDz,
-        boolean allowBareHandedRock
+        boolean allowBareHandedRock,
+        Construction construction
     ) {
         Options(boolean allowDigging, boolean allowTerrainDigging, boolean allowPlacing,
                 boolean allowHypotheses, boolean allowFoliageDrop, boolean safeStaircase,
                 int maxDrop, int scaffoldCount) {
             this(allowDigging, allowTerrainDigging, allowPlacing, allowHypotheses,
-                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, 0, 0, false);
+                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, 0, 0, false, Construction.ORDINARY);
         }
 
         Options withStairHint(int dx, int dz) {
             if (dx == preferStairDx && dz == preferStairDz) return this;
             return new Options(allowDigging, allowTerrainDigging, allowPlacing, allowHypotheses,
-                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, dx, dz, allowBareHandedRock);
+                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, dx, dz, allowBareHandedRock, construction);
         }
 
         Options withBareHandedEscape() {
             if (allowBareHandedRock) return this;
             return new Options(allowDigging, allowTerrainDigging, allowPlacing, allowHypotheses,
-                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, preferStairDx, preferStairDz, true);
+                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, preferStairDx, preferStairDz, true, construction);
         }
 
         static Options surface(int scaffolds, boolean healthy) {
-            return new Options(true, false, scaffolds > 0, false, healthy, true, healthy ? 3 : 2, scaffolds, 0, 0, false);
+            return new Options(true, false, scaffolds > 0, false, healthy, true, healthy ? 3 : 2, scaffolds);
         }
 
         /** Shortcuts through seen obstacles only. Never infer a floor, tunnel or staircase during travel. */
@@ -90,14 +93,28 @@ final class Pathfinder {
             return new Options(true, true, scaffolds > 0, false, healthy, true, healthy ? 3 : 2, scaffolds);
         }
 
+        /** Commit blocks only when the whole observed crossing ends on supported land. */
+        static Options passage(int scaffolds) {
+            return new Options(true, true, scaffolds > 0, false, false, true, 2, scaffolds,
+                0, 0, false, Construction.PASSAGE);
+        }
+
+        /** A specific interaction or pickup can also be reached from a built tread. */
+        static Options access(int scaffolds) {
+            return new Options(true, true, scaffolds > 0, false, false, true, 2, scaffolds,
+                0, 0, false, Construction.ACCESS);
+        }
+
+        boolean crossing() { return construction != Construction.ORDINARY; }
+
         boolean observedTravel() { return allowTerrainDigging && !allowHypotheses; }
 
         static Options mining(int scaffolds, boolean healthy, boolean safeStaircase) {
-            return new Options(true, true, scaffolds > 0, true, healthy, safeStaircase, healthy ? 3 : 2, scaffolds, 0, 0, false);
+            return new Options(true, true, scaffolds > 0, true, healthy, safeStaircase, healthy ? 3 : 2, scaffolds);
         }
 
         static Options flee(int scaffolds) {
-            return new Options(false, false, false, false, true, true, 3, scaffolds, 0, 0, false);
+            return new Options(false, false, false, false, true, true, 3, scaffolds);
         }
     }
 
@@ -206,6 +223,7 @@ final class Pathfinder {
         double h;
         double f;
         Node parent;
+        Node alternative;
         Step viaStep;
         boolean closed;
         int cuts, placements;
@@ -226,6 +244,10 @@ final class Pathfinder {
 
     /** Run a fast bounded 3D A* search from `start` toward `goal`. */
     Plan search(Perception perception, ClientPlayerEntity player, BlockPos start, Goal goal, Options opts) {
+        if (opts.crossing() && (!Perception.isSolidSupport(perception.getObserved(start.down()))
+                || !columnClear(perception, start.getX(), start.getY(), start.getZ()))) {
+            return new Plan(List.of(), false, start, true);
+        }
         if (goal.isSatisfied(start.getX(), start.getY(), start.getZ())) {
             return new Plan(List.of(), true, start, opts.observedTravel());
         }
@@ -235,7 +257,7 @@ final class Pathfinder {
 
         // Use the ordinary cost scale for local travel; weighted excavation would prefer a cut
         // even when a short walk around the obstacle beats the tool and aim time.
-        final double hWeight = opts.allowHypotheses ? 3.2 : opts.observedTravel() ? 1.0 : 1.5;
+        final double hWeight = opts.allowHypotheses ? 3.2 : opts.crossing() ? 1.75 : opts.observedTravel() ? 1.0 : 1.5;
 
         Node root = new Node(start.getX(), start.getY(), start.getZ(), 0.0,
             goal.heuristic(start.getX(), start.getY(), start.getZ()) * hWeight);
@@ -256,12 +278,13 @@ final class Pathfinder {
             cur.closed = true;
             expansions++;
 
-            if (goal.isSatisfied(cur.x, cur.y, cur.z)) {
+            if (cur != root && (opts.construction != Construction.PASSAGE || cur.viaStep.toPlace().isEmpty())
+                    && goal.isSatisfied(cur.x, cur.y, cur.z)) {
                 return new Plan(reconstruct(cur), true, new BlockPos(cur.x, cur.y, cur.z), opts.observedTravel());
             }
 
             // Track best partial progress node (Baritone-style h + g / coeff)
-            if (cur != root) {
+            if (!opts.crossing() && cur != root) {
                 if (cur.h < nearestH) {
                     nearestH = cur.h;
                     nearestAny = cur;
@@ -275,24 +298,31 @@ final class Pathfinder {
             }
 
             neighbors.clear();
-            generateNeighbors(perception, player, cur.x, cur.y, cur.z, cur.viaStep, opts, neighbors);
+            generateNeighbors(perception, player, cur, goal, opts, neighbors);
 
             for (Step step : neighbors) {
                 if (flood != null && flood.blocks(step)) continue;
                 if (memory != null && memory.blocks(step)) continue;
                 int cuts = cur.cuts + step.toBreak().size();
                 int placements = cur.placements + step.toPlace().size();
-                if (placements > opts.scaffoldCount || opts.observedTravel() && (cuts > 2 || placements > 1)) continue;
+                if (placements > opts.scaffoldCount) continue;
+                if (opts.crossing()) {
+                    if (cuts > 4 || step.to().getY() < start.getY() - opts.maxDrop
+                            || isAdjacentToOpenLavaDrop(perception, step.to().getX(), step.to().getY(), step.to().getZ())) continue;
+                } else if (opts.observedTravel() && (cuts > 2 || placements > 1)) continue;
                 long nk = step.to().asLong();
                 double ng = cur.g + step.cost();
-                if (opts.observedTravel() && besideCliff(perception, step.to())) ng += 15;
+                if (opts.observedTravel() && step.kind() != MoveKind.BRIDGE && besideCliff(perception, step.to())) ng += 15;
                 Node existing = nodes.get(nk);
-                if (existing != null && (existing.closed || ng >= existing.g - 1e-4)) continue;
+                if (opts.crossing()) {
+                    if (conflictsWithEdits(cur, step) || dominated(existing, ng, cuts, placements)) continue;
+                } else if (existing != null && (existing.closed || ng >= existing.g - 1e-4)) continue;
                 double nh = existing == null
                     ? goal.heuristic(step.to().getX(), step.to().getY(), step.to().getZ()) * hWeight : existing.h;
                 // Changing f in-place corrupts the ordering of an already queued entry.
-                if (existing != null) existing.closed = true;
+                if (existing != null && !opts.crossing()) existing.closed = true;
                 Node next = new Node(step.to().getX(), step.to().getY(), step.to().getZ(), ng, nh);
+                if (opts.crossing()) next.alternative = existing;
                 next.parent = cur;
                 next.viaStep = step;
                 next.cuts = cuts;
@@ -309,6 +339,36 @@ final class Pathfinder {
         return new Plan(reconstruct(chosen), false, new BlockPos(chosen.x, chosen.y, chosen.z), opts.observedTravel());
     }
 
+    // Sight still describes the world before this plan. Don't rely on a tread we cut away,
+    // or route back through the side of a tower we just raised.
+    private static boolean conflictsWithEdits(Node cur, Step step) {
+        if (cur.cuts == 0 && cur.placements == 0) return false;
+        BlockPos to = step.to();
+        boolean diagonal = cur.x != to.getX() && cur.z != to.getZ();
+        for (Node n = cur; n.placements > 0 || n.cuts > 0; n = n.parent) {
+            Step prior = n.viaStep;
+            if (prior.toBreak().isEmpty() && prior.toPlace().isEmpty()) continue;
+            boolean destination = n.x == to.getX() && n.z == to.getZ();
+            if (!destination && !(diagonal && ((cur.x == n.x && n.z == to.getZ())
+                    || (cur.z == n.z && n.x == to.getX())))) continue;
+            int floor = (destination ? to.getY() : cur.y) - 1;
+            for (BlockPos cut : prior.toBreak()) {
+                if (cut.getX() == n.x && cut.getZ() == n.z && cut.getY() == floor) return true;
+            }
+            if (!prior.toPlace().isEmpty() && n.y - 1 >= floor && n.y - 1 <= Math.max(cur.y, to.getY()) + 1) return true;
+        }
+        return false;
+    }
+
+    // A longer approach to the same bank can be the only one with enough blocks or cuts left.
+    private static boolean dominated(Node at, double cost, int cuts, int placements) {
+        for (Node prev = at; prev != null; prev = prev.alternative) {
+            if (prev.g <= cost + 1e-4 && prev.cuts <= cuts && prev.placements <= placements) return true;
+            if (cost <= prev.g && cuts <= prev.cuts && placements <= prev.placements) prev.closed = true;
+        }
+        return false;
+    }
+
     private static List<Step> reconstruct(Node end) {
         List<Step> steps = new ArrayList<>();
         Node cur = end;
@@ -320,13 +380,19 @@ final class Pathfinder {
         return steps;
     }
 
-    private void generateNeighbors(Perception p, ClientPlayerEntity player, int x, int y, int z,
-                                   Step prevStep, Options opts, List<Step> out) {
+    private void generateNeighbors(Perception p, ClientPlayerEntity player, Node cur, Goal goal,
+                                   Options opts, List<Step> out) {
+        int x = cur.x, y = cur.y, z = cur.z;
+        Step prevStep = cur.viaStep;
+        int remaining = opts.allowPlacing ? opts.scaffoldCount - cur.placements : 0;
         BlockPos from = new BlockPos(x, y, z);
         BlockState feetHere = p.getObserved(x, y, z);
         BlockState belowHere = p.getObserved(x, y - 1, z);
         boolean inWater = feetHere != null && feetHere.getFluidState().isIn(FluidTags.WATER);
         boolean standingOnLeaves = belowHere != null && belowHere.getBlock() instanceof LeavesBlock;
+        // Every placement move puts its scaffold immediately under the destination feet.
+        boolean builtSupport = prevStep != null && !prevStep.toPlace().isEmpty();
+        boolean canBuild = remaining > 0 && !inWater && (builtSupport || Perception.isSolidSupport(belowHere));
 
         // 1. Cardinal moves: walk, dig-walk, step-up, drop, stair-down, bridge, swim
         for (int[] d : CARDINALS) {
@@ -334,7 +400,7 @@ final class Pathfinder {
             int nz = z + d[1];
 
             // 1a. Same-level walk / swim / dig-walk / bridge
-            tryHorizontal(p, player, from, nx, y, nz, inWater, prevStep, opts, out);
+            tryHorizontal(p, player, from, nx, y, nz, inWater, canBuild, prevStep, opts, out);
 
             // 1b. Step up (+1 Y)
             tryStepUp(p, player, from, nx, y + 1, nz, inWater, opts, out);
@@ -343,7 +409,7 @@ final class Pathfinder {
             tryDropOrStairDown(p, player, from, nx, y, nz, standingOnLeaves, prevStep, opts, out);
 
             if (opts.observedTravel() && !inWater) {
-                if (opts.allowPlacing) tryPlacedStep(p, from, d[0], d[1], out);
+                if (canBuild) tryPlacedStep(p, from, d[0], d[1], out);
                 if (opts.allowFoliageDrop && player != null && player.getHungerManager().getFoodLevel() > 6
                         && dry(p.getObserved(nx, y - 1, nz)) && !isAdjacentToOpenLavaDrop(p, x, y, z)) {
                     BlockPos landing = from.add(2 * d[0], 0, 2 * d[1]);
@@ -364,8 +430,8 @@ final class Pathfinder {
         }
 
         // 3. Pillar up (+1 Y in place) when allowed
-        if (opts.allowPlacing && opts.scaffoldCount > 0 && !inWater) {
-            tryPillarUp(p, player, from, opts, out);
+        if (canBuild && (!builtSupport || opts.crossing())) {
+            tryPillarUp(p, player, from, builtSupport, remaining, goal, opts, out);
         }
 
         // 4. Straight down dig (only if !safeStaircase and digging enabled)
@@ -375,7 +441,7 @@ final class Pathfinder {
     }
 
     private void tryHorizontal(Perception p, ClientPlayerEntity player, BlockPos from, int nx, int y, int nz,
-                               boolean inWater, Step prevStep, Options opts, List<Step> out) {
+                               boolean inWater, boolean canBuild, Step prevStep, Options opts, List<Step> out) {
         BlockState dstFeet = p.getObserved(nx, y, nz);
         BlockState dstHead = p.getObserved(nx, y + 1, nz);
         BlockState dstBelow = p.getObserved(nx, y - 1, nz);
@@ -396,18 +462,18 @@ final class Pathfinder {
             return;
         }
 
-        // Bridge only over genuine gaps (>=3-block drops, unobserved drops, water) —
-        // NEVER build a cobblestone bridge over a safe 1-to-2 block dry floor you can simply step down onto,
-        // and NEVER sky-bridge directly over open lava (walk/tunnel around the solid shore instead!).
-        if (!opts.observedTravel() && opts.allowPlacing && opts.scaffoldCount > 0 && !inWater
+        // A witnessed crossing may also span a shallow dip that has no walkable way back up.
+        if (canBuild && (!opts.observedTravel() || opts.crossing())
                 && dry(dstFeet) && dry(dstHead) && dstBelow != null
-                && !Perception.isSolidSupport(dstBelow) && !Perception.isHazardBlock(dstBelow)
-                && !hasLavaBelow(p, nx, y, nz)
-                && shouldBridgeGap(p, nx, y, nz, dstBelow)) {
+                && dstBelow.isReplaceable() && !Perception.isHazardBlock(dstBelow)
+                && (opts.crossing() || shouldBridgeGap(p, nx, y, nz, dstBelow))
+                && !hasLavaBelow(p, nx, y, nz) && !overKnownLava(p, nx, y, nz)) {
             boolean belowIsFluid = !dstBelow.getFluidState().isEmpty();
             boolean deepAbyss = !belowIsFluid && isDeepAbyssBelow(p, nx, y, nz);
             boolean prevWasBridge = prevStep != null && prevStep.kind() == MoveKind.BRIDGE;
-            double cost = bridgeStepCost(belowIsFluid, deepAbyss, prevWasBridge);
+            // Sneaking and placing cost time, but the complete span has a verified exit.
+            double cost = opts.crossing() ? (deepAbyss ? 24 : 19)
+                : bridgeStepCost(belowIsFluid, deepAbyss, prevWasBridge);
             out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.BRIDGE,
                 List.of(), List.of(new BlockPos(nx, y - 1, nz)), cost));
             return;
@@ -521,7 +587,7 @@ final class Pathfinder {
         }
 
         // Second: staircase excavation down by 1 block! (Clear (nx,y+1,nz), (nx,y,nz), (nx,y-1,nz) -> stand at (nx,y-1,nz) on (nx,y-2,nz))
-        if (!opts.allowDigging || !opts.allowTerrainDigging || opts.observedTravel()) return;
+        if (!opts.allowDigging || !opts.allowTerrainDigging || (opts.observedTravel() && !opts.crossing())) return;
         int cdx = nx - from.getX();
         int cdz = nz - from.getZ();
         // NEVER reverse back into the immediately previous column on STAIR_DOWN — neither within a plan
@@ -612,13 +678,16 @@ final class Pathfinder {
         }
     }
 
-    private void tryPillarUp(Perception p, ClientPlayerEntity player, BlockPos from, Options opts, List<Step> out) {
+    private void tryPillarUp(Perception p, ClientPlayerEntity player, BlockPos from, boolean builtSupport,
+                             int remaining, Goal goal, Options opts, List<Step> out) {
         int x = from.getX(), y = from.getY(), z = from.getZ();
-        BlockState below = p.getObserved(x, y - 1, z);
-        if (below == null || !Perception.isSolidSupport(below)) return;
-        // Never pillar directly off an interactive workstation/container: right-clicking it mid-jump opens its GUI!
-        if (protectedBlock(below)) return;
-        if (opts.observedTravel()) {
+        // Never pillar directly off an interactive workstation/container: right-clicking opens its GUI.
+        if (!builtSupport && protectedBlock(p.getObserved(x, y - 1, z))) return;
+        if (opts.crossing()) {
+            BlockState feet = p.getObserved(from);
+            if (!dry(feet) || !feet.isReplaceable()
+                    || !hasClimbTarget(p, from, remaining, goal, opts)) return;
+        } else if (opts.observedTravel()) {
             // Don't spend a block just to gain altitude under an unseen or inaccessible lip.
             boolean exit = false;
             for (int[] d : CARDINALS) {
@@ -638,6 +707,23 @@ final class Pathfinder {
         // Prefer walking up an existing walkable staircase over tunneling a new vertical pillar shaft through solid rock!
         double baseCost = breaks.isEmpty() ? 18.0 : 30.0;
         out.add(new Step(from, new BlockPos(x, y + 1, z), MoveKind.PILLAR, breaks, List.of(from), baseCost + headCost));
+    }
+
+    private static boolean hasClimbTarget(Perception p, BlockPos from, int remaining, Goal goal, Options opts) {
+        int x = from.getX(), z = from.getZ();
+        for (int rise = 1; rise <= remaining; rise++) {
+            int y = from.getY() + rise;
+            if (!dry(p.getObserved(x, y + 1, z))) return false;
+            if (opts.construction == Construction.ACCESS && goal.isSatisfied(x, y, z)) return true;
+            if (!dry(p.getObserved(x, y + 2, z))) return false;
+            for (int[] d : CARDINALS) {
+                int nx = x + d[0], nz = z + d[1];
+                // The exit step itself checks tools and headroom; leaves may need a cut at the lip.
+                if (Perception.isSolidSupport(p.getObserved(nx, y, nz))
+                        && p.getObserved(nx, y + 1, nz) != null && p.getObserved(nx, y + 2, nz) != null) return true;
+            }
+        }
+        return false;
     }
 
     private void tryDigStraightDown(Perception p, ClientPlayerEntity player, BlockPos from, Options opts, List<Step> out) {
@@ -787,6 +873,19 @@ final class Pathfinder {
         if (belowIsFluid) return true;
         if (floorAtMinus1Solid) return false;
         if (passableDryAtMinus1 && floorAtMinus2Solid) return false;
+        return true;
+    }
+
+    // Sight rays need not have sampled every air cell between the deck and a deep lava pool.
+    private static boolean overKnownLava(Perception p, int x, int y, int z) {
+        int highest = Integer.MIN_VALUE;
+        for (BlockPos lava : p.observedLava()) {
+            if (lava.getX() == x && lava.getZ() == z && lava.getY() < y) highest = Math.max(highest, lava.getY());
+        }
+        if (highest == Integer.MIN_VALUE) return false;
+        for (int floor = y - 1; floor > highest; floor--) {
+            if (Perception.isSolidSupport(p.getObserved(x, floor, z))) return false;
+        }
         return true;
     }
 

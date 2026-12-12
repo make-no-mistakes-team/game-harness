@@ -16,6 +16,8 @@ import net.minecraft.registry.Registries;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.CaveVines;
+import net.minecraft.block.CropBlock;
 import net.minecraft.block.FenceBlock;
 import net.minecraft.block.FenceGateBlock;
 import net.minecraft.block.SweetBerryBushBlock;
@@ -151,6 +153,7 @@ final class Perception {
     private final Set<BlockPos> observedLava = new HashSet<>();
     private final Set<BlockPos> observedGravel = new HashSet<>();
     private final Set<BlockPos> observedBerries = new HashSet<>();
+    private final Set<BlockPos> observedForage = new HashSet<>();
     private final Set<BlockPos> observedContainers = new HashSet<>();
     private final Set<BlockPos> observedTables = new HashSet<>();
     private final Set<BlockPos> observedFurnaces = new HashSet<>();
@@ -395,7 +398,7 @@ final class Perception {
         if (currentTick % 20 == 0) {
             pruneStaleResources(world, player);
         }
-        if (memory.size() > MEMORY_LIMIT) {
+        if (memory.size() > MEMORY_LIMIT && currentTick % 40 == 0) {
             trimOldMemory(player.getBlockPos());
         }
     }
@@ -438,7 +441,15 @@ final class Perception {
                 castSingleSightRay(world, player, eye, ry, rp, SIGHT_RANGE);
             }
         }
-        // Plus 12 close-range ground/step rays in front of feet so walking path stays crisp
+        // Trace the near-horizontal band at finer pitch spacing. Far-bank footing,
+        // the water surface and the two air cells above it are different observations.
+        if (pitch >= -14 && pitch <= 26) {
+            for (int i = 0; i < 6; i++) {
+                float down = (i + raySweepPhase * .25f) * 2.5f;
+                castSingleSightRay(world, player, eye, yaw, down, 28.0);
+            }
+        }
+        // Close-range ground/step rays in front of the feet.
         for (int yi = -2; yi <= 2; yi++) {
             castSingleSightRay(world, player, eye, yaw + yi * 14f, MathHelper.clamp(pitch + 28f, -60f, 82f), 10.0);
         }
@@ -455,6 +466,25 @@ final class Perception {
                     float rp = MathHelper.clamp(pitch + (pi - 0.3f) * 14.0f + farPitchJitter, -75f, 82f);
                     castSingleSightRay(world, player, eye, ry, rp, vantageRange);
                 }
+            }
+        }
+    }
+
+    // A long ray can witness the empty space needed for a bridge, never the
+    // ground beneath it. Stop before contact, including on fractional hits.
+    private void observeRaySpace(ClientWorld world, Vec3d eye, Vec3d dir, double distance) {
+        double limit = Math.min(28, distance);
+        BlockPos.Mutable cell = new BlockPos.Mutable();
+        for (int step = 1; step < limit; step++) {
+            cell.set(eye.x + dir.x * step, eye.y + dir.y * step, eye.z + dir.z * step);
+            BlockState state = world.getBlockState(cell);
+            if (!state.isAir() && !state.isReplaceable()) continue;
+            ObservedBlock previous = memory.get(cell.asLong());
+            if (previous != null && previous.state() == state && !previous.combatFlow() && tick - previous.tick() < 20) continue;
+            if (state.isAir() && (previous == null || previous.state().isAir())) {
+                memory.put(cell.asLong(), new ObservedBlock(state, tick, false));
+            } else {
+                recordObserved(cell, state, false);
             }
         }
     }
@@ -497,19 +527,7 @@ final class Perception {
                 observedTorches.add(hitPos.toImmutable());
             }
 
-            // Sample a few empty cells along the visible ray segment (up to 8m) so air corridors are known to A*
-            double dist = eye.distanceTo(solidHit.getPos());
-            int samples = Math.min(7, (int) dist);
-            for (int s = 1; s < samples; s++) {
-                Vec3d p = eye.add(dir.multiply(s));
-                BlockPos bp = BlockPos.ofFloored(p);
-                if (!bp.equals(hitPos)) {
-                    BlockState bs = world.getBlockState(bp);
-                    if (bs.isAir() || bs.isReplaceable()) {
-                        recordObserved(bp, bs, false);
-                    }
-                }
-            }
+            observeRaySpace(world, eye, dir, eye.distanceTo(solidHit.getPos()));
 
             // 2. If hit was leaves/glass/water, also cast an optical-sight ray through it!
             if (hitState.isIn(BlockTags.LEAVES) || hitState.isOf(Blocks.GLASS) || !hitState.getFluidState().isEmpty()) {
@@ -520,14 +538,7 @@ final class Perception {
                 }
             }
         } else {
-            // Open air ray — record nearby air cells along it
-            for (int s = 1; s <= 6; s++) {
-                BlockPos bp = BlockPos.ofFloored(eye.add(dir.multiply(s)));
-                BlockState bs = world.getBlockState(bp);
-                if (bs.isAir() || bs.isReplaceable()) {
-                    recordObserved(bp, bs, false);
-                }
-            }
+            observeRaySpace(world, eye, dir, range);
         }
     }
 
@@ -854,6 +865,14 @@ final class Perception {
             || e instanceof ChickenEntity || e instanceof RabbitEntity;
     }
 
+    static boolean ripeForage(BlockState state) {
+        Block b = state.getBlock();
+        if (b == Blocks.SWEET_BERRY_BUSH) return state.get(SweetBerryBushBlock.AGE) >= 2;
+        if (b == Blocks.CAVE_VINES || b == Blocks.CAVE_VINES_PLANT) return state.get(CaveVines.BERRIES);
+        if (b == Blocks.CARROTS || b == Blocks.POTATOES || b == Blocks.BEETROOTS) return ((CropBlock) b).isMature(state);
+        return b == Blocks.MELON;
+    }
+
     /** Record an observed block and index notable resources/landmarks. */
     void recordObserved(BlockPos pos, BlockState state, boolean combatFlow) {
         BlockPos imm = pos.toImmutable();
@@ -875,9 +894,9 @@ final class Perception {
         updateIndex(observedContainers, imm, b == Blocks.CHEST || b == Blocks.TRAPPED_CHEST || b == Blocks.BARREL);
         updateIndex(observedTables, imm, b == Blocks.CRAFTING_TABLE);
         updateIndex(observedFurnaces, imm, b == Blocks.FURNACE);
-        boolean ripeBerry = b == Blocks.SWEET_BERRY_BUSH && state.contains(SweetBerryBushBlock.AGE)
-            && state.get(SweetBerryBushBlock.AGE) >= 2;
-        updateIndex(observedBerries, imm, ripeBerry);
+        boolean forage = ripeForage(state);
+        updateIndex(observedBerries, imm, forage && b == Blocks.SWEET_BERRY_BUSH);
+        updateIndex(observedForage, imm, forage);
 
         // If a diagnostic ore cell was observed and is no longer that ore, retire it!
         if (diagnosticRevealOres) {
@@ -965,6 +984,7 @@ final class Perception {
         observedLava.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
         observedGravel.removeIf(pos -> pos.getSquaredDistance(p) > 56 * 56);
         observedBerries.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
+        observedForage.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
         observedCaveSights.entrySet().removeIf(e ->
             e.getValue().pos().getSquaredDistance(p) > 128 * 128 || (tick - e.getValue().tick()) > 3600);
         observedCaveLights.entrySet().removeIf(e ->
@@ -1240,6 +1260,7 @@ final class Perception {
     Set<BlockPos> observedLava() { return observedLava; }
     Set<BlockPos> observedGravel() { return observedGravel; }
     Set<BlockPos> observedBerries() { return observedBerries; }
+    Set<BlockPos> observedForage() { return observedForage; }
     Set<BlockPos> observedTables() { return observedTables; }
     Set<BlockPos> observedFurnaces() { return observedFurnaces; }
     java.util.Collection<CaveSight> observedCaveSights() { return observedCaveSights.values(); }

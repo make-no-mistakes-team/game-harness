@@ -298,6 +298,7 @@ final class RouteExecutor {
                         // BRIDGE: sneak past the block edge (0.72 past from-center; vanilla sneak catches at ~0.79)
                         // so the player's eye crosses the 0.50 edge and has a clear line-of-sight to the side face!
                         Vec3d edge = bridgeEdgeTarget(step.from(), step.to());
+                        motor.requestSneak();
                         if (!motor.placeBlockAt(placePos, scaffoldSlot)) {
                             motor.moveToward(edge, false, false, true, false);
                             Vec3d sideAnchor = Vec3d.ofCenter(step.from().down()).lerp(Vec3d.ofCenter(placePos), 0.48);
@@ -345,6 +346,17 @@ final class RouteExecutor {
             }
         }
 
+        // Stay with the landing until contact. Continuing to press forward until the
+        // center is underfoot carries a jumping player off a one-block-wide tread.
+        if (!player.isOnGround() && !player.isTouchingWater()
+                && (isAscent(step) || step.kind() == Pathfinder.MoveKind.DROP
+                    || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
+            Vec3d v = player.getVelocity();
+            Vec3d target = Vec3d.ofBottomCenter(step.to()).add(-3 * v.x, 0, -3 * v.z);
+            motor.moveToward(target, false, false, false, false);
+            return Status.RUNNING;
+        }
+
         // 5. Continuous human-like locomotion with multi-step lookahead!
         Vec3d steerTarget = computeLookaheadTarget(stepIndex);
         // If a STEP_UP has been snagged against the ledge edge for > 18 ticks, briefly step back toward step.from
@@ -358,18 +370,23 @@ final class RouteExecutor {
         boolean nextIsBridge = plan != null && stepIndex + 1 < plan.steps().size()
             && plan.steps().get(stepIndex + 1).kind() == Pathfinder.MoveKind.BRIDGE;
         boolean nearLavaDrop = nearLavaEdge(step.to()) || nearLavaEdge(player.getBlockPos());
-        boolean cliff = flat(step) && Pathfinder.besideCliff(perception, step.to());
+        boolean cliff = Pathfinder.besideCliff(perception, step.to())
+            || Pathfinder.besideCliff(perception, player.getBlockPos());
         boolean canSprint = !nextIsBridge && !nearLavaDrop && !cliff && canSprintSegment(player, stepIndex);
-        boolean sneak = (step.kind() == Pathfinder.MoveKind.BRIDGE
-                && !Perception.isSolidSupport(world.getBlockState(step.to().down(2))))
+        boolean sneak = step.kind() == Pathfinder.MoveKind.BRIDGE
             || nextIsBridge
-            || nearLavaDrop || cliff;
+            || nearLavaDrop || cliff && !isAscent(step) && step.kind() != Pathfinder.MoveKind.SWIM;
         if (nearLavaDrop || cliff) {
             // Never cut diagonally across a lava-ledge corner via multi-step lookahead!
             steerTarget = Vec3d.ofBottomCenter(step.to());
         }
 
-        motor.moveToward(steerTarget, canSprint, needJump, sneak, true);
+        if (!nearLavaDrop && !player.isTouchingWater()
+                && (step.kind() == Pathfinder.MoveKind.DROP || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
+            motor.moveToLanding(step.to());
+        } else {
+            motor.moveToward(steerTarget, canSprint, needJump, sneak && !player.isTouchingWater(), true);
+        }
         return Status.RUNNING;
     }
 
@@ -406,7 +423,10 @@ final class RouteExecutor {
             if (i + 1 < steps.size() && steps.get(i + 1).kind() == Pathfinder.MoveKind.RUN_JUMP
                     && !player.isOnGround()) continue;
             boolean tightTurn = flat(s) && i + 1 < steps.size() && needsCenter(s, steps.get(i + 1));
-            if (reached(player.getPos(), player.isOnGround(), s, tightTurn, i + 1 == steps.size())) {
+            boolean afloat = player.isTouchingWater()
+                && (s.kind() == Pathfinder.MoveKind.SWIM || s.kind() == Pathfinder.MoveKind.DROP)
+                && world.getFluidState(s.to()).isIn(FluidTags.WATER);
+            if (reached(player.getPos(), player.isOnGround() || afloat, s, tightTurn, i + 1 == steps.size())) {
                 if (s.kind() == Pathfinder.MoveKind.STAIR_DOWN) {
                     int dx = s.to().getX() - s.from().getX();
                     int dz = s.to().getZ() - s.from().getZ();
@@ -468,12 +488,13 @@ final class RouteExecutor {
     }
 
     private static boolean needsCenter(Pathfinder.Step step, Pathfinder.Step next) {
-        if (next.kind() == Pathfinder.MoveKind.RUN_JUMP || !next.toPlace().isEmpty()) return true;
+        if (!flat(next) && !isAscent(next) || !next.toPlace().isEmpty()) return true;
         int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
         return dx * (next.to().getX() - step.to().getX()) + dz * (next.to().getZ() - step.to().getZ()) <= 0;
     }
 
-    static boolean reached(Vec3d pos, boolean grounded, Pathfinder.Step step, boolean tightTurn, boolean terminal) {
+    static boolean reached(Vec3d pos, boolean supported, Pathfinder.Step step, boolean tightTurn, boolean terminal) {
+        if (!supported) return false;
         BlockPos dest = step.to();
         Pathfinder.MoveKind kind = step.kind();
         double dx = pos.x - (dest.getX() + 0.5);
@@ -484,7 +505,7 @@ final class RouteExecutor {
         }
         if (kind == Pathfinder.MoveKind.RUN_JUMP) {
             int sx = (dest.getX() - step.from().getX()) / 2, sz = (dest.getZ() - step.from().getZ()) / 2;
-            return grounded && Math.abs(dy) <= .1 && Math.abs(dx * sz - dz * sx) <= .48
+            return Math.abs(dy) <= .1 && Math.abs(dx * sz - dz * sx) <= .48
                 && dx * sx + dz * sz >= -.48 && dx * sx + dz * sz <= 1.48;
         }
         // The lookahead tolerance can straddle two cells. At a segment end this would
@@ -535,6 +556,7 @@ final class RouteExecutor {
         if (flat(step) && stepIndex + 1 < plan.steps().size()) {
             Pathfinder.Step next = plan.steps().get(stepIndex + 1);
             if (next.kind() == Pathfinder.MoveKind.STEP_UP && next.toBreak().isEmpty()
+                    && !needsCenter(step, next) && !Pathfinder.besideCliff(perception, next.to())
                     && (flood == null || !flood.blocks(next))) {
                 double nextDist = Math.hypot(player.getX() - (next.to().getX() + 0.5), player.getZ() - (next.to().getZ() + 0.5));
                 if (player.getY() < next.to().getY() - 0.08 && nextDist < 1.10 && player.isOnGround()
@@ -552,17 +574,12 @@ final class RouteExecutor {
         if (!flat(step) && !isAscent(step)) {
             return false;
         }
-        if (idx + 1 < plan.steps().size()) {
-            Pathfinder.Step next = plan.steps().get(idx + 1);
-            if (flood != null && flood.blocks(next)) return false;
-            Pathfinder.MoveKind nextKind = next.kind();
-            if (needsCenter(step, next) || !next.toBreak().isEmpty()
-                    || nextKind == Pathfinder.MoveKind.DROP) {
-                return false;
-            }
-        }
-        // Sprint smoothly on open flat/diagonal/step-up paths!
-        return step.toBreak().isEmpty() && step.toPlace().isEmpty();
+        if (idx + 1 >= plan.steps().size()) return false;
+        Pathfinder.Step next = plan.steps().get(idx + 1);
+        if (flood != null && flood.blocks(next)) return false;
+        return (flat(next) || isAscent(next)) && !needsCenter(step, next)
+            && next.toBreak().isEmpty() && !Pathfinder.besideCliff(perception, next.to())
+            && !nearLavaEdge(next.to()) && step.toBreak().isEmpty() && step.toPlace().isEmpty();
     }
 
     private boolean nearLavaEdge(BlockPos feet) {

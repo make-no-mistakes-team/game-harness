@@ -30,6 +30,7 @@ import net.minecraft.util.math.BlockPos;
 final class StrategistBridge {
     record IncomingPlan(
         String planId,
+        int basisTick,
         int basisLife,
         String basisDimension,
         String rationale,
@@ -183,6 +184,7 @@ final class StrategistBridge {
         env.addProperty("visibleLava", perception.observedLava().size());
         env.addProperty("visibleGravel", perception.observedGravel().size());
         env.addProperty("visibleBerries", perception.observedBerries().size());
+        env.addProperty("observedForage", perception.observedForage().size());
         env.addProperty("visibleHostiles", perception.visibleHostiles().size());
         env.addProperty("visibleFoodAnimals", perception.visibleFoodAnimals().size());
         env.addProperty("visibleDrops", perception.visibleDrops().size());
@@ -202,7 +204,9 @@ final class StrategistBridge {
         boolean onSurface = envSky >= 12 && world.isSkyVisible(feet.up());
         long tod = world.getTimeOfDay() % 24000L;
         String timePhase = tod < 11500 ? "day" : (tod < 13000 ? "dusk" : (tod < 22800 ? "night" : "dawn"));
-        env.addProperty("onSurface", onSurface);
+        boolean belowRim = runner.belowSurfaceRim(player);
+        env.addProperty("onSurface", onSurface && !belowRim);
+        env.addProperty("belowRim", belowRim);
         env.addProperty("skyLight", envSky);
         env.addProperty("timePhase", timePhase);
         String biomeName = world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown");
@@ -261,6 +265,8 @@ final class StrategistBridge {
         int foodCount = GuiHands.countEdibleFood(player, true);
         combat.addProperty("hasFood", foodCount > 0);
         combat.addProperty("foodCount", foodCount);
+        combat.addProperty("needsMeal", FoodRecovery.needed(player.getHealth(), player.getHungerManager().getFoodLevel())
+            && (foodCount == 0 || GuiHands.countEdibleFood(player, false) == 0));
         combat.addProperty("scaffoldBlocks", Motor.countShelterBlocks(player));
         combat.addProperty("trapped", reflexes.lastEscape().trapped());
         combat.addProperty("openEscapeBearings", reflexes.lastEscape().openBearings());
@@ -576,7 +582,7 @@ final class StrategistBridge {
         boolean goalComplete = obj.has("goalComplete") && obj.get("goalComplete").isJsonPrimitive()
             && obj.get("goalComplete").getAsBoolean();
         int basisLife = obj.get("basisLife").getAsInt();
-        return new IncomingPlan(planId, basisLife, str(obj, "basisDimension"), rationale, replace,
+        return new IncomingPlan(planId, obj.get("basisTick").getAsInt(), basisLife, str(obj, "basisDimension"), rationale, replace,
             safeMode, combatStance, descentMethod, str(obj, "waitStyle"), goalComplete, tasks);
     }
 

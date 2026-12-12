@@ -105,8 +105,8 @@ public final class AgentClient implements ClientModInitializer {
 
     private void initSubsystems(MinecraftClient client) {
         if (motor != null) return;
-        motor = new Motor(client);
         perception = new Perception(client, diagnosticRevealOres);
+        motor = new Motor(client, perception);
         pastime = new FurnacePastime(client, motor, perception);
         pathfinder = new Pathfinder();
         route = new RouteExecutor(client, motor, perception);
@@ -221,7 +221,7 @@ public final class AgentClient implements ClientModInitializer {
                     reflexes.setCombatStance(CombatPlanner.CombatStance.parse(plan.combatStance()));
                 }
                 if (!plan.waitStyle().isEmpty()) pastime.prefer(plan.waitStyle());
-                tasks.applyModelPlan(plan.tasks(), plan.replaceQueue(), plan.safeExcavation(), plan.descentMethod(), (int) tick);
+                tasks.applyModelPlan(plan.tasks(), plan.replaceQueue(), plan.safeExcavation(), plan.descentMethod(), plan.basisTick(), (int) tick);
                 appendEvent("model_plan_applied", plan.planId()
                     + " [stance=" + (plan.combatStance().isEmpty() ? "unchanged" : plan.combatStance())
                     + ", descent=" + (plan.descentMethod() == null ? "unchanged" : plan.descentMethod().wireName())

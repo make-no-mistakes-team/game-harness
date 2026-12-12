@@ -6,6 +6,7 @@ import java.util.Set;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.FluidBlock;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -18,21 +19,15 @@ final class WaterSearchTest {
     }
 
     @Test
-    void anOccludedSourceBeatsFlowAndASecondStanceBeatsAbandoningTheCave() {
+    void aStillSourceBeatsFlowUntilItsBankFails() {
         BlockPos feet = new BlockPos(77, -43, -138);
         BlockPos source = feet.south(12).up(2);
         var known = Map.of(feet.east(), Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 4),
             source, Blocks.WATER.getDefaultState());
         var search = new WaterSearch();
-        assertEquals(source, search.choose(feet, null, null, known.keySet(), known::get));
-        var blindBank = source.west(2);
-        assertTrue(search.stance(source, blindBank, p -> true).isSatisfied(blindBank.getX(), blindBank.getY(), blindBank.getZ()));
-        assertTrue(search.changeBank(blindBank));
-        var next = search.stance(source, blindBank, p -> true);
-        assertFalse(next.isSatisfied(blindBank.getX(), blindBank.getY(), blindBank.getZ()));
-        assertTrue(next.isSatisfied(source.getX() + 1, source.getY(), source.getZ()));
-        search.reject(source);
-        assertEquals(feet.east(), search.choose(feet, null, null, known.keySet(), known::get));
+        assertEquals(source, search.choose(feet, null, null, known.keySet(), known::get, true, 1));
+        search.reject(source, 2);
+        assertEquals(feet.east(), search.choose(feet, null, null, known.keySet(), known::get, true, 3));
         assertFalse(WaterSearch.source(known.get(feet.east())));
     }
 
@@ -42,24 +37,119 @@ final class WaterSearchTest {
         BlockPos pour = feet.south(12);
         var known = Map.of(feet.east(), Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 3));
         var search = new WaterSearch();
-        assertEquals(pour, search.choose(feet, pour, null, known.keySet(), known::get));
-        search.reject(pour);
-        assertEquals(feet.east(), search.choose(feet, pour, null, known.keySet(), known::get));
-        search.reject(feet.east());
-        assertNull(search.choose(feet, pour, null, known.keySet(), known::get));
+        assertEquals(pour, search.choose(feet, pour, null, known.keySet(), known::get, true, 1));
+        search.reject(pour, 2);
+        assertEquals(feet.east(), search.choose(feet, pour, null, known.keySet(), known::get, true, 3));
+        search.reject(feet.east(), 4);
+        assertNull(search.choose(feet, pour, null, known.keySet(), known::get, true, 5));
     }
 
     @Test
-    void aNamedBankIsAnInspectionOrderNotPermissionToScoopOrToSubstituteAnotherPool() {
+    void aFailedNamedLeadYieldsToLocalWaterEvenAfterAPlanReplacement() {
         var feet = new BlockPos(0, -20, 0);
         var bank = feet.west(20);
-        var known = Map.of(feet.east(), Blocks.WATER.getDefaultState());
+        var alternate = feet.east(8);
+        var known = Map.of(bank, Blocks.WATER.getDefaultState(), bank.north(), Blocks.WATER.getDefaultState(),
+            alternate, Blocks.WATER.getDefaultState(), feet.south(35), Blocks.WATER.getDefaultState());
         var search = new WaterSearch();
-        assertEquals(bank, search.choose(feet, null, bank, known.keySet(), known::get));
-        assertFalse(WaterSearch.source(known.get(bank)));
-        search.reject(bank);
-        assertNull(search.choose(feet, null, bank, known.keySet(), known::get));
-        assertEquals(feet.east(), search.choose(feet, null, null, known.keySet(), known::get));
+        assertEquals(bank, search.choose(feet, null, bank, known.keySet(), known::get, true, 1));
+        search.reject(bank, 10);
+        search.endTask();
+        assertEquals(alternate, search.choose(feet, null, bank.north(), known.keySet(), known::get, true, 135));
+        search.reject(alternate, 136);
+        assertNull(search.choose(feet, null, bank, known.keySet(), known::get, true, 137));
+        assertEquals(bank, search.choose(feet, null, bank, known.keySet(), known::get, true, 1200));
+    }
+
+    @Test
+    void aHurtPlayerDoesNotChaseWaterAcrossTheCaveOrIntoAnUnseenBank() {
+        var feet = BlockPos.ORIGIN;
+        var bank = feet.west(23).up(12);
+        var source = feet.east(5);
+        var known = Map.of(bank, Blocks.WATER.getDefaultState(), source, Blocks.WATER.getDefaultState());
+        var search = new WaterSearch();
+        assertEquals(source, search.choose(feet, null, bank, known.keySet(), known::get, false, 1));
+        search.reject(source, 2);
+        assertNull(search.choose(feet, null, feet.north(), known.keySet(), known::get, false, 3));
+    }
+
+    private static void tread(Perception sight, BlockPos feet) {
+        sight.recordObserved(feet.down(), Blocks.STONE.getDefaultState(), false);
+        for (int i = 0; i < 3; i++) sight.recordObserved(feet.up(i), Blocks.AIR.getDefaultState(), false);
+    }
+
+    @Test
+    void aWallBetweenTheEyeAndWaterForcesAnApproachFromTheSide() {
+        var sight = new Perception(null, false);
+        var feet = new BlockPos(0, 64, 0);
+        var source = feet.east(3);
+        tread(sight, feet);
+        for (int i = 0; i <= 3; i++) tread(sight, feet.south().east(i));
+        sight.recordObserved(source, Blocks.WATER.getDefaultState(), false);
+        sight.recordObserved(feet.east().up(), Blocks.BEDROCK.getDefaultState(), false);
+        var search = new WaterSearch();
+        var plan = search.approach(new Pathfinder(), sight, null, feet, source, true, 0);
+        assertNotNull(plan);
+        assertTrue(plan.complete());
+        assertNotEquals(feet, plan.bestNode());
+        assertEquals(1, plan.bestNode().getZ());
+        assertTrue(search.changeBank(plan.bestNode()));
+        var next = search.approach(new Pathfinder(), sight, null, plan.bestNode(), source, true, 0);
+        assertNotNull(next);
+        assertTrue(next.complete());
+        assertNotEquals(plan.bestNode(), next.bestNode());
+    }
+
+    @Test
+    void aShortWitnessedFootholdCanPutTheSourceInReachButNotOverLavaOrWhenHurt() {
+        var sight = new Perception(null, false);
+        var feet = new BlockPos(0, 64, 0);
+        var source = feet.east(5);
+        tread(sight, feet);
+        var gap = feet.east();
+        for (int y = -1; y <= 1; y++) sight.recordObserved(gap.up(y), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(source, Blocks.WATER.getDefaultState(), false);
+        var search = new WaterSearch();
+        var paths = new Pathfinder();
+        assertNull(search.approach(paths, sight, null, feet, source, true, 0));
+        assertNull(search.approach(paths, sight, null, feet, source, false, 1));
+        var plan = search.approach(paths, sight, null, feet, source, true, 1);
+        assertNotNull(plan);
+        assertTrue(plan.complete());
+        assertEquals(List.of(gap.down()), plan.steps().getLast().toPlace());
+        sight.recordObserved(gap.down(2), Blocks.LAVA.getDefaultState(), false);
+        assertNull(search.approach(paths, sight, null, feet, source, true, 1));
+    }
+
+    @Test
+    void aVisibleRimCanBeScoopedWhenTheCentreIsOutOfReachButNotThroughAnOccluder() {
+        var source = BlockPos.ORIGIN;
+        var eye = new Vec3d(-3.9, 1.62, .5);
+        assertTrue(eye.squaredDistanceTo(WaterSearch.aim(source)) > Motor.REACH_SQ);
+        var contact = WaterSearch.contact(eye, source, point -> point.x < .4);
+        assertNotNull(contact);
+        assertEquals(source, contact.cell());
+        assertTrue(eye.squaredDistanceTo(contact.point()) <= Motor.REACH_SQ);
+        assertNull(WaterSearch.contact(eye, source, point -> false));
+        assertNull(WaterSearch.contact(eye.add(-1, 0, 0), source, point -> true));
+    }
+
+    @Test
+    void aFailedFlowDoesNotRetireTheNewSourceButAClickFailureSurvivesReplanning() {
+        var flow = BlockPos.ORIGIN;
+        var source = flow.up();
+        var known = Map.of(flow, Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 4),
+            source, Blocks.WATER.getDefaultState());
+        var search = new WaterSearch();
+        search.reject(flow, 10);
+        assertEquals(source, search.choose(flow.east(4), null, flow, known.keySet(), known::get, true, 11));
+        search.prepareScoop(source, 1);
+        search.reject(source, 15);
+        search.endTask();
+        assertFalse(search.canScoop(source, 20));
+        assertTrue(search.canScoop(source, 160));
+        search.reset();
+        assertTrue(search.canScoop(source, 20));
     }
 
     @Test
@@ -71,11 +161,11 @@ final class WaterSearchTest {
         var known = Map.of(upper, Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 1),
             lower, Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 6), shelf, Blocks.WATER.getDefaultState());
         var search = new WaterSearch();
-        assertEquals(upper, search.choose(feet, null, null, known.keySet(), known::get));
+        assertEquals(upper, search.choose(feet, null, null, known.keySet(), known::get, true, 1));
         assertTrue(WaterSearch.stream(known.get(upper)));
         assertFalse(WaterSearch.source(known.get(upper)));
-        search.reject(upper);
-        assertEquals(lower, search.choose(feet, null, null, known.keySet(), known::get));
+        search.reject(upper, 2);
+        assertEquals(lower, search.choose(feet, null, null, known.keySet(), known::get, true, 3));
     }
 
     @Test
@@ -85,10 +175,10 @@ final class WaterSearchTest {
         var right = feet.east(9);
         var known = Map.of(left, Blocks.WATER.getDefaultState(), right, Blocks.WATER.getDefaultState());
         var search = new WaterSearch();
-        assertEquals(left, search.choose(feet, null, null, known.keySet(), known::get));
-        assertEquals(left, search.choose(feet.east(2), null, null, known.keySet(), known::get));
+        assertEquals(left, search.choose(feet, null, null, known.keySet(), known::get, true, 1));
+        assertEquals(left, search.choose(feet.east(2), null, null, known.keySet(), known::get, true, 2));
         assertEquals(right, search.choose(feet.east(2), null, null, known.keySet(),
-            pos -> pos.equals(left) ? Blocks.AIR.getDefaultState() : known.get(pos)));
+            pos -> pos.equals(left) ? Blocks.AIR.getDefaultState() : known.get(pos), true, 3));
     }
 
     @Test
@@ -110,7 +200,7 @@ final class WaterSearchTest {
         var named = new TaskRunner.Task("water", TaskRunner.TaskKind.FILL_WATER, "water", 1, BlockPos.ORIGIN, true, "model");
         var any = new TaskRunner.Task("water", TaskRunner.TaskKind.FILL_WATER, "water", 1, null, true, "model");
         assertTrue(WaterSearch.reserved(List.of(click)));
-        assertTrue(WaterSearch.reserved(List.of(named)));
+        assertFalse(WaterSearch.reserved(List.of(named)));
         assertFalse(WaterSearch.reserved(List.of(any)));
     }
 
@@ -190,7 +280,7 @@ final class WaterSearchTest {
         var gaze = WaterSearch.upstreamGaze(lip, flow, known::get);
         assertTrue(gaze.getX() < lip.getX());
         assertNull(known.get(gaze));
-        assertEquals(lip, new WaterSearch().choose(lip.east(3), null, null, known.keySet(), known::get));
+        assertEquals(lip, new WaterSearch().choose(lip.east(3), null, null, known.keySet(), known::get, true, 1));
     }
 
     @Test

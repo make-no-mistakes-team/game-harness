@@ -17,6 +17,7 @@ final class ShoreExit {
     private BlockPos entry;
     private int entryTick;
     private int glanceUntil, nextGlance;
+    private int scanRow;
     private double glanceBearing;
     private Vec3d runout;
     private BlockPos target;
@@ -29,10 +30,14 @@ final class ShoreExit {
     private int inlandUntil;
     private boolean carving;
     private boolean swimming;
+    private BlockPos plannedBank;
+    private double crossingHeading;
+    private boolean arrived;
 
     boolean active() { return lastWater != null; }
     boolean inChannel() { return swimming; }
     double heading() { return heading; }
+    boolean arrived() { return arrived; }
     BlockPos recentWater(int tick) { return tick - entryTick < 200 ? entry : null; }
 
     boolean surveying(int tick) { return tick < glanceUntil; }
@@ -44,16 +49,19 @@ final class ShoreExit {
         if (tick < nextGlance) return null;
         double dx = Math.cos(bearing), dz = Math.sin(bearing);
         int samples = 0, distance = 0, level = feet.getY();
-        BlockPos previous = feet;
+        BlockPos previous = feet, water = null;
         for (int d = 1; d <= 25; d++) {
             BlockPos p = feet.add((int) Math.round(dx * d), level - feet.getY(), (int) Math.round(dz * d));
             if (p.equals(previous)) continue;
             previous = p;
             if (samples == 0) {
                 if (d > 4) return null;
-                for (int i = 0; i < 2 && probe.at(p) == Cell.OPEN; i++) p = p.down();
+                // Missing air samples must not suppress the *look*. Only a fully
+                // witnessed breathable lane can subsequently authorize travel.
+                for (int i = 0; i < 2 && probe.at(p) != Cell.WATER && probe.at(p) != Cell.SOLID; i++) p = p.down();
             }
             if (probe.at(p) == Cell.WATER) {
+                water = p;
                 level = p.getY();
                 samples++;
                 distance = d + 2;
@@ -62,16 +70,68 @@ final class ShoreExit {
                 break;
             }
         }
-        if (samples < 2) return null;
+        if (water == null || samples == 1 && probe.at(water.east()) != Cell.WATER && probe.at(water.west()) != Cell.WATER
+                && probe.at(water.north()) != Cell.WATER && probe.at(water.south()) != Cell.WATER) return null;
         glanceUntil = tick + 10;
         nextGlance = tick + 100;
         glanceBearing = bearing;
+        scanRow = 0;
         runout = new Vec3d(feet.getX() + 0.5 + distance * dx, level + 1, feet.getZ() + 0.5 + distance * dz);
         return runout;
     }
 
+    /** Spend the look on consecutive bands: the usual sparse fan can skip an
+     * entire water tile, particularly at the shallow angle to a distant lip. */
+    Vec3d focus(Vec3d pos) {
+        if (scanRow != 0) return runout;
+        return new Vec3d(pos.x + 3 * Math.cos(glanceBearing), runout.y, pos.z + 3 * Math.sin(glanceBearing));
+    }
+
+    void inspectRunout(Vec3d pos, float yaw, float pitch, int tick, Perception sight) {
+        if (!surveying(tick) || Math.cos(Math.toRadians(yaw + 90) - glanceBearing) < 0.9) return;
+        if (scanRow == 0) {
+            if (pitch < 22) return;
+            glanceUntil = tick + 10;
+        }
+        inspectBand(pos, (int) Math.floor(runout.y) - 1, glanceBearing, 1 + scanRow * 3, sight);
+        scanRow++;
+    }
+
+    static void inspectBand(Vec3d pos, int level, double bearing, int start, Perception sight) {
+        double dx = Math.cos(bearing), dz = Math.sin(bearing);
+        boolean alongX = Math.abs(dx) >= Math.abs(dz);
+        double stride = 1 / Math.max(Math.abs(dx), Math.abs(dz));
+        int width = Math.min(Math.abs(dx), Math.abs(dz)) * stride > 0.25 ? 2 : 1;
+        for (int row = start; row < start + 3 && row <= 27; row++) {
+            double distance = row * stride;
+            BlockPos center = BlockPos.ofFloored(pos.x + dx * distance, level, pos.z + dz * distance);
+            for (int side = -width; side <= width; side++) {
+                BlockPos p = alongX ? center.add(0, 0, side) : center.add(side, 0, 0);
+                if (sight.getObserved(p) == null) {
+                    // A ray to the water surface can hit the front lip instead of
+                    // the next dry tread. Look at the top of that tread as well.
+                    Vec3d base = Vec3d.ofBottomCenter(p);
+                    sight.inspectChannelPoint(base.add(0, 0.88, 0));
+                    if (sight.getObserved(p) == null) sight.inspectChannelPoint(base.add(0, 0.99, 0));
+                }
+                for (int dy = 1; dy <= 2; dy++) {
+                    BlockPos air = p.up(dy);
+                    if (sight.getObserved(air) == null) sight.inspectChannelPoint(Vec3d.ofCenter(air));
+                }
+                if (Perception.isSolidSupport(sight.getObserved(p.up())) && sight.getObserved(p.up(3)) == null) {
+                    sight.inspectChannelPoint(Vec3d.ofCenter(p.up(3)));
+                }
+            }
+        }
+    }
+
     /** A planned crossing hands off the lip and runout, never a new search for the nearest shore. */
     void land(BlockPos bank, double bearing, int tick) {
+        plannedBank = bank;
+        entry = null;
+        crossingHeading = bearing;
+        arrived = false;
+        glanceUntil = 0;
         heading = bearing;
         lastWater = bank;
         dryTicks = stepsAlongWall = 0;
@@ -80,7 +140,7 @@ final class ShoreExit {
     }
 
     boolean avoidsReturn(int tick, double candidate) {
-        return tick < inlandUntil && Math.cos(candidate - heading) < -0.25;
+        return tick < inlandUntil && Math.cos(candidate - (arrived ? crossingHeading : heading)) < -0.25;
     }
 
     void reject(int tick) {
@@ -110,6 +170,12 @@ final class ShoreExit {
             if (projection(dir, bearing) > 0.25 && tread(bank, dir, probe) != null) return true;
         }
         return false;
+    }
+
+    static BlockPos surface(BlockPos feet, Probe probe) {
+        if (probe.at(feet) == Cell.OPEN && probe.at(feet.down()) == Cell.WATER) return feet.down();
+        for (int i = 0; i < 2 && probe.at(feet.up()) == Cell.WATER; i++) feet = feet.up();
+        return feet;
     }
 
     static boolean breathable(BlockPos water, Probe probe) {
@@ -239,6 +305,9 @@ final class ShoreExit {
         BlockPos feet = BlockPos.ofFloored(pos);
         if (!active()) {
             if (!wet) return null;
+            arrived = false;
+            plannedBank = null;
+            glanceUntil = 0;
             entry = feet;
             entryTick = tick;
             heading = bearing;
@@ -247,11 +316,13 @@ final class ShoreExit {
         }
         if (wet) {
             dryTicks = 0;
-            lastWater = feet;
-            for (int i = 0; i < 2 && probe.at(lastWater.up()) == Cell.WATER; i++) lastWater = lastWater.up();
+            arrived = false;
+            lastWater = surface(feet, probe);
         }
         if (!wet && grounded) {
             dryTicks++;
+            if (plannedBank != null && horizontal(feet, plannedBank) <= 1.5
+                    && Math.abs(feet.getY() - plannedBank.getY()) <= 1 && dry(feet, probe)) arrived = true;
             // Slabs, snow and leaves may not classify as a full dry tread. Real contact
             // still ends the swim, but cannot authorize a blind step beyond that footing.
             if (dryTicks >= 3 && (horizontal(feet, lastWater) >= 3 || !dry(feet, probe)) || dryTicks >= 24) {

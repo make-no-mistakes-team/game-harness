@@ -540,6 +540,10 @@ final class SafeDescent {
 
     // ===================== INTENTIONAL DESCENT LIFECYCLE =====================
 
+    static boolean alreadyDown(int feetY, int requestedY, boolean landed) {
+        return landed && requestedY != Integer.MIN_VALUE && feetY <= requestedY;
+    }
+
     void startDescent(ClientPlayerEntity player, ClientWorld world, Method methodRequest, int desiredFloorY, BlockPos hintPos) {
         clearActive();
         refusedHazard = "";

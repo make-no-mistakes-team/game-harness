@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import static org.junit.jupiter.api.Assertions.*;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import org.junit.jupiter.api.Test;
 
 final class CanopyExitTest {
@@ -28,6 +29,19 @@ final class CanopyExitTest {
         assertTrue(CanopyExit.elevated(FEET, p -> p.getY() == FEET.getY() - 1
             ? CanopyExit.Cell.LEAF : CanopyExit.Cell.OPEN));
         assertFalse(CanopyExit.elevated(FEET, p -> CanopyExit.Cell.BLOCKED));
+    }
+
+    @Test
+    void crossingTheLeafEdgeWhileStillGroundedDoesNotCancelTheLowerLanding() {
+        assertEquals(FEET, CanopyExit.leafContact(FEET.west(), new Box(-.4, 76, .2, .2, 77.8, .8),
+            FEET.down()::equals));
+        assertNull(CanopyExit.leafContact(FEET.west(), new Box(-.6, 76, .2, 0, 77.8, .8),
+            FEET.down()::equals));
+        BlockPos landing = FEET.west().down(4);
+        assertTrue(CanopyExit.aboveLanding(FEET, landing));
+        assertTrue(CanopyExit.aboveLanding(FEET.west(), landing));
+        assertFalse(CanopyExit.aboveLanding(landing, landing));
+        assertFalse(CanopyExit.aboveLanding(FEET.east(12), landing));
     }
 
     @Test

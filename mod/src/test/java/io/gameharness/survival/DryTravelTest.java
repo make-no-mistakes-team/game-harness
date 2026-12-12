@@ -53,7 +53,7 @@ final class DryTravelTest {
         seen(rim, Blocks.OAK_LEAVES);
         assertEquals(List.of(rim), passage(rim, 7).steps().getLast().toBreak());
         seen(rim, Blocks.AIR);
-        BlockPos landing = new TerrainPassage().select(START, 0, true, new SurfaceCourse(),
+        BlockPos landing = new TerrainPassage().select(START, 0, null, true, new SurfaceCourse(),
             pos -> TaskRunner.terrainCell(sight.getObserved(pos)), 1);
         assertEquals(rim, landing, "the scout must actually offer this crossing to the planner");
         var plan = passage(landing, 7);
@@ -299,6 +299,28 @@ final class DryTravelTest {
         assertEquals(DryJump.Takeoff.CENTER, DryJump.takeoff(.35, 0, 0, 0, 0, false));
         assertEquals(DryJump.Takeoff.CENTER, DryJump.takeoff(.48, 0, 0, .12, 0, true));
         assertEquals(DryJump.Takeoff.JUMP, DryJump.takeoff(.12, -.04, 2, .12, .01, true));
+    }
+
+    @Test
+    void aBlockedApproachCanUseAnotherObservedTreadWithoutRenewingTheLandingBudget() {
+        var executor = new RouteExecutor(null, null, sight);
+        paths.setRouteMemory(executor.memory());
+        var crossing = new TerrainPassage();
+        BlockPos end = START.east(3);
+        for (int x = 0; x <= 3; x++) {
+            tread(START.east(x));
+            tread(START.east(x).south());
+        }
+        var first = passage(end, 0);
+        crossing.begin(START, end, 10);
+        var edge = first.steps().getFirst();
+        executor.memory().block(edge, 80);
+        assertTrue(crossing.retryEdge());
+        var alternate = passage(crossing.target(), 0);
+        assertTrue(alternate.complete());
+        assertNotEquals(edge.to(), alternate.steps().getFirst().to());
+        assertFalse(crossing.retryEdge());
+        assertFalse(crossing.advancing(START, 131));
     }
 
     @Test

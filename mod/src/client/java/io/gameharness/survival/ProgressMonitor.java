@@ -28,9 +28,7 @@ import net.minecraft.util.math.Direction;
 final class ProgressMonitor {
     record Sample(
         int tick,
-        int x,
-        int y,
-        int z,
+        BlockPos feet,
         int meaningfulInvHash,
         String taskKind,
         String status,
@@ -93,13 +91,20 @@ final class ProgressMonitor {
     private int lastSampleTick = -100;
     private int lastMacroSampleTick = -400;
     private BlockPos progressAnchor;
+    private int lowestTread, highestTread;
+    private TaskRunner.Task foreground;
+    private TaskRunner.TaskKind lastKind;
+    private float bestCrack;
+    private boolean workSinceSample, courseWarning;
+    private BlockPos warnedAt;
     private int lastMeaningfulInvHash = Integer.MIN_VALUE;
     private int lastPortalFrameBlocks = -1;
     private int lastProgressTick;
     private int lastLocalEscapeTick = -1000;
     private int lastAlertSequence;
     private int lastMacroAlertSequence;
-    private StallSnapshot latest = new StallSnapshot(false, false, 0, 0, 0, false, "none", BlockPos.ORIGIN, 0);
+    private static final StallSnapshot QUIET = new StallSnapshot(false, false, 0, 0, 0, false, "none", BlockPos.ORIGIN, 0);
+    private StallSnapshot latest = QUIET;
     private MacroLoopSnapshot latestMacro = new MacroLoopSnapshot(false, 0, 0, 0, 0, "", 0, "none");
 
     void resetForLife() {
@@ -111,11 +116,16 @@ final class ProgressMonitor {
         lastSampleTick = -100;
         lastMacroSampleTick = -400;
         progressAnchor = null;
+        foreground = null;
+        lastKind = null;
+        bestCrack = 0;
+        workSinceSample = courseWarning = false;
+        warnedAt = null;
         lastMeaningfulInvHash = Integer.MIN_VALUE;
         lastPortalFrameBlocks = -1;
         lastProgressTick = 0;
         lastLocalEscapeTick = -1000;
-        latest = new StallSnapshot(false, false, 0, 0, 0, false, "none", BlockPos.ORIGIN, 0);
+        latest = QUIET;
         latestMacro = new MacroLoopSnapshot(false, lastMacroAlertSequence, 0, 0, 0, "", 0, "none");
     }
 
@@ -172,6 +182,40 @@ final class ProgressMonitor {
         }
     }
 
+    /** Called after foreground execution, before the next strategist publication. */
+    void observeWork(TaskRunner.Task task, boolean occupied, float crack, int lastCutTick, int tick) {
+        if (task != foreground) {
+            // Withdraw the previous order's decision, not its physical trajectory.
+            if (task != null && task.kind() != lastKind) {
+                lastKind = task.kind();
+                lastProgressTick = tick;
+                routeStuckTicks.clear();
+                warnedAt = null;
+            }
+            foreground = task;
+            latest = QUIET;
+        }
+        // A held mouse button or repeatedly restarting the same cut is not work.
+        boolean cut = lastCutTick == tick;
+        if (cut || occupied || crack > bestCrack) {
+            workSinceSample = true;
+            latest = QUIET;
+            if (latestMacro.active()) clearMacro();
+        }
+        bestCrack = cut ? 0 : Math.max(bestCrack, crack);
+    }
+
+    boolean localEscapeDue(TaskRunner.Task task) {
+        return task != null && task == foreground && latest.localEscapeDue();
+    }
+
+    private void clearMacro() {
+        macroSamples.clear();
+        if (!latestMacro.active() && latestMacro.minutesWithoutProgress() == 0
+                && latestMacro.repeatedFailedCount() == 0) return;
+        latestMacro = new MacroLoopSnapshot(false, lastMacroAlertSequence, 0, 0, 0, "", 0, "none");
+    }
+
     StallSnapshot latest() {
         return latest;
     }
@@ -208,90 +252,23 @@ final class ProgressMonitor {
             ? reflexes.activeStatus()
             : (tasks != null ? tasks.statusText() : "");
         boolean legitimateWait = (tasks != null && tasks.confirmedSmeltWait(currentTick - 1))
-            || isLegitimateWaitStatus(status, reflexes);
+            || reflexes != null && reflexes.shelterSealed();
 
         int portalFrames = portal != null ? portal.frameBlocks() : 0;
 
-        if (progressAnchor == null) {
-            progressAnchor = feet.toImmutable();
-            lastMeaningfulInvHash = invHash;
-            lastPortalFrameBlocks = portalFrames;
-            lastProgressTick = currentTick;
-        }
-
-        // Check genuine progress signals
-        boolean movedAway = Math.hypot(feet.getX() - progressAnchor.getX(), feet.getZ() - progressAnchor.getZ()) >= 6.0
-            || Math.abs(feet.getY() - progressAnchor.getY()) >= 3;
-        boolean meaningfulInvChanged = invHash != lastMeaningfulInvHash;
-        boolean portalAdvanced = portalFrames > lastPortalFrameBlocks;
-
-        if (legitimateWait || meaningfulInvChanged || portalAdvanced) {
-            lastProgressTick = currentTick;
-            progressAnchor = feet.toImmutable();
-            lastMeaningfulInvHash = invHash;
-            lastPortalFrameBlocks = portalFrames;
-        } else if (movedAway) {
-            // Displacement resets stationary stall timer (loop detection separately catches circling!)
-            lastProgressTick = currentTick;
-            progressAnchor = feet.toImmutable();
-        }
-
-        samples.addLast(new Sample(currentTick, feet.getX(), feet.getY(), feet.getZ(),
-            invHash, taskKind, status, legitimateWait));
-        while (samples.size() > MAX_SAMPLES) samples.removeFirst();
-
-        // Analyze rolling 45s window for spatial loops (e.g. square-detour loop under aquifer or surface circling!)
-        LoopMetrics loop = analyzeLoop(samples, 45);
-        int noProgressSec = Math.max(0, (currentTick - lastProgressTick) / 20);
-        boolean stuckRouteBurst = !legitimateWait && routeStuckTicks.size() >= 5;
-        boolean surfaceLoop = !legitimateWait && tasks != null && tasks.circlingOnSurface(currentTick)
+        boolean surfaceWarning = tasks != null && tasks.circlingOnSurface(currentTick)
             && switch (taskKind) {
                 case "explore", "navigate", "gather_wood", "gather_food", "fill_water", "use_item" -> true;
                 default -> false;
             };
-        boolean loopStall = (surfaceLoop || loop.loopDetected()) && !legitimateWait;
-
-        int effectiveStallSec = loopStall ? Math.max(noProgressSec, loop.windowSec()) : noProgressSec;
-        // A surface escape already has a committed bearing. Don't turn back to the bank.
-        boolean localEscapeDue = !legitimateWait && !surfaceLoop
-            && (currentTick - lastLocalEscapeTick >= 500)
-            && (noProgressSec >= 20 || loopStall || stuckRouteBurst);
-        boolean llmAlertActive = !legitimateWait
-            && (surfaceLoop || noProgressSec >= 35 || (loopStall && loop.windowSec() >= 40) || tier1EscapeTicks.size() >= 2);
-
-        String diagnosis = surfaceLoop ? "repeated_surface_approach" : (localEscapeDue || llmAlertActive)
-            ? diagnoseBlocker(player, perception, status, taskKind, loopStall, stuckRouteBurst)
-            : "none";
-
-        boolean wasActive = latest.active();
-        latest = new StallSnapshot(
-            llmAlertActive,
-            localEscapeDue,
-            effectiveStallSec,
-            loop.bboxSpan(),
-            loop.ySpan(),
-            loopStall,
-            diagnosis,
-            feet.toImmutable(),
-            tier1EscapeTicks.size()
-        );
-        if (llmAlertActive && !wasActive) {
-            lastAlertSequence++;
-        }
-
-        // Macro multi-minute strategic loop monitor (10-second cadence)
-        // A paid batch isn't a spatial loop. Don't carry its stationary samples
-        // into the first step away from the furnace either.
-        if (legitimateWait) {
-            macroSamples.clear();
-            routeStuckTicks.clear();
-            latestMacro = new MacroLoopSnapshot(false, lastMacroAlertSequence, 0, 0, 0, "", 0, "none");
-            return;
-        }
+        boolean paused = workSinceSample || legitimateWait;
+        observeSample(new Sample(currentTick, feet.toImmutable(), invHash, taskKind, status, legitimateWait),
+            player.isOnGround(), portalFrames, surfaceWarning, player, perception);
+        if (paused) return;
         if (currentTick - lastMacroSampleTick >= 200) {
             lastMacroSampleTick = currentTick;
             String dim = world.getRegistryKey().getValue().toString();
-            int macroInvHash = computeMeaningfulInventoryHash(player, false);
+            int macroInvHash = includeBulkMining ? computeMeaningfulInventoryHash(player, false) : invHash;
             macroSamples.addLast(new MacroSample(currentTick, feet.getX(), feet.getY(), feet.getZ(), dim, macroInvHash, taskKind));
             while (macroSamples.size() > MAX_MACRO_SAMPLES) macroSamples.removeFirst();
 
@@ -310,6 +287,71 @@ final class ProgressMonitor {
         }
     }
 
+    void observeSample(Sample s, boolean onGround, int portalFrames, boolean surfaceWarning,
+                       ClientPlayerEntity player, Perception perception) {
+        BlockPos feet = s.feet();
+        int tick = s.tick();
+        boolean paused = workSinceSample || s.legitimateWait();
+        workSinceSample = false;
+        boolean gained = progressAnchor != null && (lastMeaningfulInvHash != s.meaningfulInvHash()
+            || portalFrames > lastPortalFrameBlocks);
+        lastMeaningfulInvHash = s.meaningfulInvHash();
+        lastPortalFrameBlocks = portalFrames;
+        // A surface warning is latched for a minute. Don't re-issue it after the
+        // player has already escaped, gathered supplies or stopped to work.
+        if (!surfaceWarning) warnedAt = null;
+        else if (!courseWarning) warnedAt = feet;
+        courseWarning = surfaceWarning;
+        if (progressAnchor == null || paused || gained) {
+            progressAnchor = feet;
+            lastProgressTick = tick;
+            lowestTread = highestTread = feet.getY();
+            samples.clear();
+            routeStuckTicks.clear();
+            if (paused || gained) {
+                warnedAt = null;
+                clearMacro();
+            }
+        }
+        if (paused) {
+            latest = QUIET;
+            return;
+        }
+
+        // A new grounded level counts even on a one-block-wide staircase.
+        // Returning to the same bank or jumping in place cannot renew this credit.
+        boolean newLevel = onGround && (feet.getY() < lowestTread || feet.getY() > highestTread);
+        if (newLevel) {
+            lowestTread = Math.min(lowestTread, feet.getY());
+            highestTread = Math.max(highestTread, feet.getY());
+        }
+        boolean displaced = Math.hypot(feet.getX() - progressAnchor.getX(), feet.getZ() - progressAnchor.getZ()) >= 6;
+        if (newLevel || displaced) {
+            if (displaced && onGround) lowestTread = highestTread = feet.getY();
+            progressAnchor = feet;
+            lastProgressTick = tick;
+            routeStuckTicks.clear();
+            if (newLevel) clearMacro();
+        }
+        if (warnedAt != null && (newLevel || feet.getSquaredDistance(warnedAt) >= 64)) warnedAt = null;
+        samples.addLast(s);
+        while (samples.size() > MAX_SAMPLES) samples.removeFirst();
+        LoopMetrics loop = analyzeLoop(samples, 25);
+        int idleSeconds = Math.max(0, (tick - lastProgressTick) / 20);
+        boolean stuckRouteBurst = routeStuckTicks.size() >= 5;
+        boolean circling = warnedAt != null || loop.loopDetected();
+        boolean escape = !surfaceWarning && tick - lastLocalEscapeTick >= 500
+            && (idleSeconds >= 20 || circling || stuckRouteBurst);
+        // Past detours are telemetry, not evidence that the present task is stuck.
+        boolean alert = circling || idleSeconds >= 35;
+        String diagnosis = surfaceWarning && circling ? "repeated_surface_approach" : (escape || alert)
+            ? diagnoseBlocker(feet, player, perception, s.status(), s.taskKind(), circling, stuckRouteBurst)
+            : "none";
+        if (alert && !latest.active()) lastAlertSequence++;
+        latest = new StallSnapshot(alert, escape, circling ? Math.max(idleSeconds, loop.windowSec()) : idleSeconds,
+            loop.bboxSpan(), loop.ySpan(), circling, diagnosis, feet, tier1EscapeTicks.size());
+    }
+
     /** Pure, unit-testable multi-minute macro loop detector. */
     static MacroLoopSnapshot analyzeMacroLoop(
         Deque<MacroSample> history,
@@ -323,12 +365,16 @@ final class ProgressMonitor {
         int topFailCount = 0;
         if (receipts != null) {
             for (TaskRunner.TaskReceipt r : receipts) {
-                if (("failed".equals(r.outcome()) || "timeout".equals(r.outcome())) && currentTick - r.tick() <= 3600) {
-                    int c = failCounts.merge(r.kind(), 1, Integer::sum);
-                    if (c > topFailCount) {
-                        topFailCount = c;
-                        topFailKind = r.kind();
-                    }
+                if (currentTick - r.tick() > 3600) continue;
+                if ("completed".equals(r.outcome())) failCounts.remove(r.kind());
+                if ("failed".equals(r.outcome()) || "timeout".equals(r.outcome())) {
+                    failCounts.merge(r.kind(), 1, Integer::sum);
+                }
+            }
+            for (var entry : failCounts.entrySet()) {
+                if (entry.getValue() > topFailCount) {
+                    topFailCount = entry.getValue();
+                    topFailKind = entry.getKey();
                 }
             }
         }
@@ -407,54 +453,41 @@ final class ProgressMonitor {
         if (history == null || history.size() < windowSeconds) {
             return new LoopMetrics(false, 0, 0, 0, 0.0);
         }
-        List<Sample> recent = new ArrayList<>(windowSeconds);
         Iterator<Sample> it = history.descendingIterator();
-        while (it.hasNext() && recent.size() < windowSeconds) {
-            recent.add(it.next());
-        }
         int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
         int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
         int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
         Set<Long> coarseCells = new HashSet<>();
-        int distinctInvHashes = 0;
-        int prevInv = Integer.MIN_VALUE;
-        int waitCount = 0;
-        for (Sample s : recent) {
-            if (s.legitimateWait()) waitCount++;
-            minX = Math.min(minX, s.x());
-            maxX = Math.max(maxX, s.x());
-            minY = Math.min(minY, s.y());
-            maxY = Math.max(maxY, s.y());
-            minZ = Math.min(minZ, s.z());
-            maxZ = Math.max(maxZ, s.z());
-            long cell = (((long) (s.x() >> 2)) << 40) ^ (((long) (s.y() >> 2)) << 20) ^ (s.z() >> 2);
-            coarseCells.add(cell);
-            if (prevInv != Integer.MIN_VALUE && s.meaningfulInvHash() != prevInv) {
-                distinctInvHashes++;
+        Sample newest = history.getLast();
+        BlockPos anchor = newest.feet();
+        double path = 0;
+        for (int i = 0; i < windowSeconds; i++) {
+            Sample s = it.next();
+            if (s.legitimateWait() || s.meaningfulInvHash() != newest.meaningfulInvHash()) {
+                return new LoopMetrics(false, 0, 0, 0, 0);
             }
-            prevInv = s.meaningfulInvHash();
+            BlockPos p = s.feet();
+            double stepSq = p.getSquaredDistance(anchor);
+            if (stepSq >= 9) {
+                path += Math.sqrt(stepSq);
+                anchor = p;
+            }
+            minX = Math.min(minX, p.getX());
+            maxX = Math.max(maxX, p.getX());
+            minY = Math.min(minY, p.getY());
+            maxY = Math.max(maxY, p.getY());
+            minZ = Math.min(minZ, p.getZ());
+            maxZ = Math.max(maxZ, p.getZ());
+            coarseCells.add(BlockPos.asLong(p.getX() >> 2, p.getY() >> 2, p.getZ() >> 2));
         }
         int bboxSpan = Math.max(maxX - minX, maxZ - minZ);
         int ySpan = maxY - minY;
-        double revisitRatio = 1.0 - (coarseCells.size() / (double) recent.size());
-        // If spent >= 45s inside a tight <=16x16x6 box with no meaningful inventory progress and not legitimately waiting
-        boolean loop = waitCount < 10
-            && bboxSpan <= 16
-            && ySpan <= 6
-            && distinctInvHashes == 0
-            && revisitRatio >= 0.65;
-        return new LoopMetrics(loop, recent.size(), bboxSpan, ySpan, revisitRatio);
-    }
-
-    private static boolean isLegitimateWaitStatus(String status, SurvivalReflexes reflexes) {
-        if (status != null) {
-            String lo = status.toLowerCase();
-            if (lo.contains("healing inside sealed shelter")
-                    || lo.contains("eating inside sealed shelter")) {
-                return true;
-            }
-        }
-        return reflexes != null && reflexes.shelterSealed();
+        double revisitRatio = 1.0 - coarseCells.size() / (double) windowSeconds;
+        // Require actual excursions, not just many samples in one cell. This
+        // catches repeated short climbs and returns but not a slow one-way cut.
+        boolean loop = bboxSpan <= 16 && ySpan <= 6 && revisitRatio >= 0.65
+            && path >= 20 && path >= 3 * Math.max(bboxSpan, ySpan);
+        return new LoopMetrics(loop, windowSeconds, bboxSpan, ySpan, revisitRatio);
     }
 
     /** Hash inventory items; exclude bulk stone/dirt unless the active task is explicitly mining stone/blocks/staircases. */
@@ -466,8 +499,9 @@ final class ProgressMonitor {
             if (st.isEmpty()) continue;
             Item item = st.getItem();
             if (!includeBulkMining && isBulkMiningByproduct(item)) continue;
-            h = 31 * h + Item.getRawId(item);
-            h = 31 * h + st.getCount();
+            // Inventory transfers, stack splits and hotbar swaps are not acquisitions.
+            int key = Item.getRawId(item) * 0x9e3779b9;
+            h += (key ^ (key >>> 16)) * st.getCount();
         }
         return h;
     }
@@ -481,6 +515,7 @@ final class ProgressMonitor {
     }
 
     private static String diagnoseBlocker(
+        BlockPos feet,
         ClientPlayerEntity player,
         Perception perception,
         String status,
@@ -488,7 +523,6 @@ final class ProgressMonitor {
         boolean loopStall,
         boolean stuckRouteBurst
     ) {
-        BlockPos feet = player.getBlockPos();
         // Check for overhead water/lava ceiling while underground
         if (feet.getY() < 60 && perception != null) {
             for (int dy = 2; dy <= 4; dy++) {
@@ -545,7 +579,7 @@ final class ProgressMonitor {
             int step = Math.max(1, list.size() / 6);
             for (int i = Math.max(0, list.size() - step * 6); i < list.size(); i += step) {
                 Sample s = list.get(i);
-                trail.add(s.x() + "," + s.y() + "," + s.z());
+                trail.add(s.feet().getX() + "," + s.feet().getY() + "," + s.feet().getZ());
             }
             o.add("recentTrail", trail);
         }

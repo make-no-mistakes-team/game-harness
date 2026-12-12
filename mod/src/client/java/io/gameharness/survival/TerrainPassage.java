@@ -8,37 +8,61 @@ import net.minecraft.util.math.Vec3d;
  * passage must separately demonstrate that it can actually get there. */
 final class TerrainPassage {
     private static final int[] RANGES = {5, 6, 8, 10, 12, 16, 21, 26};
-    private record Failure(BlockPos site, int until) {}
-    private final Failure[] failures = new Failure[8];
+    private record Retired(BlockPos site, int radiusSquared, int until) {}
+    private final Retired[] retired = new Retired[24];
     private int rejected, lastGain;
     private double best;
-    private BlockPos destination;
+    private BlockPos origin, destination;
+    private boolean replanned;
 
     void reset() {
-        Arrays.fill(failures, null);
+        Arrays.fill(retired, null);
         rejected = 0;
         clear();
     }
 
     BlockPos target() { return destination; }
-    void clear() { destination = null; }
+    void clear() { origin = destination = null; }
+
+    private void retire(BlockPos site, int radiusSquared, int tick) {
+        retired[rejected++ % retired.length] = new Retired(site.toImmutable(), radiusSquared, tick + 1200);
+    }
+
+    /** A local touchdown isn't a new exit. Don't walk back across it on the next order. */
+    void arrived(int tick) {
+        retire(origin, 9, tick);
+        retire(destination, 9, tick);
+        clear();
+    }
 
     void failed(BlockPos goal, int tick) {
-        failures[rejected++ % failures.length] = new Failure(goal.toImmutable(), tick + 1200);
+        retire(goal, 25, tick);
         clear();
     }
 
     boolean avoids(BlockPos goal, int tick) {
-        for (Failure failure : failures) {
-            if (failure != null && tick < failure.until && failure.site.getSquaredDistance(goal) <= 25) return true;
+        for (Retired r : retired) {
+            if (r != null && tick < r.until && r.site.getSquaredDistance(goal) <= r.radiusSquared) return true;
         }
         return false;
     }
 
     void begin(BlockPos feet, BlockPos goal, int tick) {
+        origin = feet.toImmutable();
+        replanned = false;
         destination = goal.toImmutable();
         best = remaining(feet);
         lastGain = tick;
+    }
+
+    boolean retryEdge() {
+        if (replanned) return false;
+        replanned = true;
+        return true;
+    }
+
+    double heading() {
+        return Math.atan2(destination.getZ() - origin.getZ(), destination.getX() - origin.getX());
     }
 
     private double remaining(BlockPos feet) {
@@ -85,25 +109,37 @@ final class TerrainPassage {
         return false;
     }
 
-    BlockPos select(BlockPos feet, double heading, boolean climbing, SurfaceCourse course, ShoreExit.Probe probe, int tick) {
+    BlockPos select(BlockPos feet, double heading, BlockPos waypoint, boolean climbing,
+                    SurfaceCourse course, ShoreExit.Probe probe, int tick) {
         Vec3d from = Vec3d.ofBottomCenter(feet);
         BlockPos.Mutable cell = new BlockPos.Mutable();
+        double remaining = waypoint == null ? 0 : feet.getSquaredDistance(waypoint);
+        double forwardX = Math.cos(heading), forwardZ = Math.sin(heading);
+        if (waypoint != null && remaining <= 26 * 26 && !avoids(waypoint, tick)
+                && floor(cell, waypoint.getX(), waypoint.getZ(), waypoint.getY(), waypoint.getY(), probe)) {
+            return waypoint;
+        }
+        remaining = Math.sqrt(remaining);
         BlockPos choice = null;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < 24; i++) {
             double angle = i * Math.PI / 12;
             if (!course.allows(from, angle, tick)) continue;
             double alignment = Math.cos(angle - heading);
-            if (!climbing && !course.selecting() && alignment < -.1) continue;
-            double direction = 12 * alignment + course.headingScore(from, angle);
+            // A detour may go across the requested axis, never back up the bank behind us.
+            if (alignment < .05) continue;
+            double direction = 40 * alignment + course.headingScore(from, angle);
             double dx = Math.cos(angle), dz = Math.sin(angle);
             for (int r : RANGES) {
                 int x = feet.getX() + (int) Math.round(dx * r);
                 int z = feet.getZ() + (int) Math.round(dz * r);
-                if (!floor(cell, x, z, feet.getY() + (climbing ? 2 : -1), feet.getY() + (climbing ? 12 : 5), probe)
+                if (!floor(cell, x, z, feet.getY() - 1, feet.getY() + (climbing ? 12 : 5), probe)
                         || avoids(cell, tick)) continue;
+                double gain = waypoint == null ? (x - feet.getX()) * forwardX + (z - feet.getZ()) * forwardZ
+                    : remaining - Math.sqrt(cell.getSquaredDistance(waypoint));
+                if (gain < 1) continue;
                 int rise = cell.getY() - feet.getY();
-                double score = direction - .9 * Math.abs(r - 14) + (climbing ? 3 * rise : -Math.abs(rise))
+                double score = direction + .5 * gain - .9 * Math.abs(r - 14) + (climbing ? rise : -Math.abs(rise))
                     + course.outwardGain(from, cell);
                 if (score > bestScore) {
                     bestScore = score;

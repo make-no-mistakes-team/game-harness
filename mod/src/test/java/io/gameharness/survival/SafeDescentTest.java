@@ -28,6 +28,15 @@ final class SafeDescentTest {
     }
 
     @Test
+    void aDelayedShelfOrderMustNotStartANewCliffSearchBelowTheRequestedHeight() {
+        assertTrue(SafeDescent.alreadyDown(78, 79, true));
+        assertTrue(SafeDescent.alreadyDown(79, 79, true));
+        assertFalse(SafeDescent.alreadyDown(78, 79, false));
+        assertFalse(SafeDescent.alreadyDown(85, 79, true));
+        assertFalse(SafeDescent.alreadyDown(-40, Integer.MIN_VALUE, true));
+    }
+
+    @Test
     void trivialDropRequiresNoSpecialManeuver() {
         var in = new SafeDescent.AssessmentInput(
             3, true, false, false, false, true, 0, true, false, true, true, false, true, 32, 20f, true);

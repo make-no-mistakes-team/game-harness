@@ -21,8 +21,23 @@ record FurnaceBatch(int raw, int cooked, int burnTicks, int storedFuelTicks, int
         return Math.min(raw * recipeTicks - progress, burnTicks + storedFuelTicks);
     }
 
+    // Let the last input finish before adding a revised order. The input slot is
+    // then stable for split clicks, and all the output can be collected at once.
+    int extension(int outstanding, int available, int outputLimit) {
+        if (raw != 0 || cooked == 0) return 0;
+        int paid = (burnTicks + storedFuelTicks) / recipeTicks;
+        return Math.max(0, Math.min(Math.min(outstanding, outputLimit) - cooked, Math.min(available, paid)));
+    }
+
+    static boolean needsPlanks(int requested, int logs, int planks, boolean cookingLogs, int paidTicks) {
+        // A log made into planks must leave at least one more cookable input
+        // than the existing fire and planks can already cover.
+        int possible = cookingLogs ? Math.min(requested, logs - 1) : requested;
+        return logs > 0 && possible * 200 > paidTicks + planks * 300;
+    }
+
     /** Plan a single compatible stack. Refueling an existing batch must not add more input. */
-    record Load(int input, int fuel) {}
+    record Load(int input, int fuel, int alreadyLoaded) {}
 
     Load plan(int requested, int availableInput, int availableFuel, int ticksPerFuel) {
         int paid = burnTicks + storedFuelTicks;
@@ -32,11 +47,11 @@ record FurnaceBatch(int raw, int cooked, int burnTicks, int storedFuelTicks, int
         int missing = batch * recipeTicks - paid;
         int fuel = missing <= 0 ? 0 : Math.ceilDiv(missing, ticksPerFuel);
         if (raw > 0 && fuel == 0) return null;
-        return new Load(raw > 0 ? 0 : batch, fuel);
+        return new Load(raw > 0 ? 0 : batch, fuel, raw + cooked);
     }
 
     boolean confirmsLoad(Load load, int before, int carried) {
-        return before - carried == load.input() && (load.input() == 0 || raw + cooked == load.input())
+        return before - carried == load.input() && raw + cooked == load.alreadyLoaded() + load.input()
             && (action(true) == Action.CHECK_LATER || raw == 0 && cooked > 0);
     }
 

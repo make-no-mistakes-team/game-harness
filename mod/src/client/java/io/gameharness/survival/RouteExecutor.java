@@ -105,6 +105,10 @@ final class RouteExecutor {
         return hasPlan() && plan.steps().get(stepIndex).kind() == Pathfinder.MoveKind.PILLAR;
     }
 
+    boolean isMidBridge() {
+        return hasPlan() && plan.steps().get(stepIndex).kind() == Pathfinder.MoveKind.BRIDGE;
+    }
+
     Pathfinder.Plan currentPlan() { return plan; }
 
     Status tick(int currentTick, boolean allowTorches) {
@@ -126,7 +130,10 @@ final class RouteExecutor {
         }
 
         Pathfinder.Step step = plan.steps().get(stepIndex);
-        if (!cutting && memory.stalled(player.getPos(), player.isOnGround(), currentTick)) {
+        // A bridge lean is deliberately stationary while the camera turns onto
+        // the support face. Its bounded placement timeout owns this step.
+        if (!cutting && step.kind() != Pathfinder.MoveKind.BRIDGE
+                && memory.stalled(player.getPos(), player.isOnGround(), currentTick)) {
             return failedApproach(step, currentTick);
         }
         if (flood != null && flood.blocks(step)) {
@@ -295,13 +302,16 @@ final class RouteExecutor {
                             }
                         }
                     } else {
-                        // BRIDGE: sneak past the block edge (0.72 past from-center; vanilla sneak catches at ~0.79)
-                        // so the player's eye crosses the 0.50 edge and has a clear line-of-sight to the side face!
-                        Vec3d edge = bridgeEdgeTarget(step.from(), step.to());
+                        // Keep the selected visible face until the real crosshair reaches
+                        // it. A false interaction result also means "still aiming"; it
+                        // isn't permission to overwrite that aim with a different face.
                         motor.requestSneak();
-                        if (!motor.placeBlockAt(placePos, scaffoldSlot)) {
-                            motor.moveToward(edge, false, false, true, false);
-                            Vec3d sideAnchor = Vec3d.ofCenter(step.from().down()).lerp(Vec3d.ofCenter(placePos), 0.48);
+                        Motor.PlacementHit hit = motor.findPlacementHit(placePos);
+                        if (hit != null) {
+                            motor.placeBlockAgainst(hit.support(), hit.face(), hit.point(), scaffoldSlot);
+                        } else {
+                            motor.moveToward(bridgeEdgeTarget(step.from(), step.to()), false, false, true, false);
+                            Vec3d sideAnchor = Vec3d.ofCenter(step.from().down()).lerp(Vec3d.ofCenter(placePos), .49);
                             motor.lookAtPoint(sideAnchor, Motor.LookMode.FINE);
                         }
                     }
@@ -438,6 +448,7 @@ final class RouteExecutor {
                 } else if (isAscent(s) || s.kind() == Pathfinder.MoveKind.PILLAR) {
                     clearStairHint();
                 }
+                if (!s.toPlace().isEmpty()) memory.worked();
                 stepIndex = i + 1;
                 ticksOnStep = 0;
                 return;
@@ -600,6 +611,8 @@ final class RouteExecutor {
             && (step.kind() == Pathfinder.MoveKind.SWIM || (step.kind() == Pathfinder.MoveKind.DROP && !plan.observedTravel()));
         if (!wetStep && (!dstFeet.getFluidState().isEmpty() || !dstHead.getFluidState().isEmpty())) return false;
         if (!wetStep && step.toPlace().isEmpty() && !Perception.isSolidSupport(dstBelow)) return false;
+        if (step.kind() == Pathfinder.MoveKind.BRIDGE && !dstBelow.isReplaceable()
+                && !Perception.isSolidSupport(dstBelow)) return false;
         if (isAscent(step)) {
             BlockPos overhead = step.from().up(2);
             if (!step.toBreak().contains(overhead) && !Pathfinder.dry(world.getBlockState(overhead))) return false;

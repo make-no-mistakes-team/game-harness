@@ -19,6 +19,36 @@ final class FoodRecoveryTest {
         return new Task("order", kind, target, 1, null, true, "model");
     }
 
+    @Test void aReserveLimitsBlindTripsButNotAnExposedHerdOrARealShortage() {
+        assertTrue(FoodRecovery.deferSearch(3, 13, 3400, false));
+        assertTrue(FoodRecovery.deferSearch(7, 20, 0, false));
+        assertFalse(FoodRecovery.deferSearch(7, 20, 0, true));
+        assertFalse(FoodRecovery.deferSearch(3, 13, 0, false));
+        assertFalse(FoodRecovery.deferSearch(1, 13, 3400, false));
+        assertFalse(FoodRecovery.deferSearch(0, 6, 3400, false));
+        assertTrue(FoodRecovery.woodReserve(0, 0, 2));
+        assertTrue(FoodRecovery.woodReserve(0, 2, 0));
+        assertFalse(FoodRecovery.woodReserve(0, 1, 1));
+    }
+
+    @Test void foodReceiptsSeparateTheCatchFromCarriedAndEatenFood() {
+        var recovery = new FoodRecovery();
+        Task food = order(TaskKind.GATHER_FOOD, "food");
+        recovery.observe(food, 1, 0, 12);
+        recovery.observe(food, 1, 2, 12);
+        recovery.observe(food, 0, 2, 20);
+        String report = recovery.report(food, "search ended");
+        assertTrue(report.contains("2 raw"));
+        assertTrue(report.contains("ate 1"));
+        assertFalse(report.contains("gained 1 ready"));
+        recovery.observe(food, 0, 2, 20);
+        assertEquals("new search", recovery.report(food, "new search"));
+        // A pickup and consumption during a reflex can leave no net inventory delta.
+        recovery.observe(food, 0, 0, 6);
+        recovery.observe(food, 0, 0, 12);
+        assertTrue(recovery.report(food, "search ended").contains("hunger restored +6"));
+    }
+
     @Test void injuryFallsThroughRegenerationThresholdWithoutAnySightings() {
         var recovery = new FoodRecovery();
         assertFalse(recovery.shouldSearch(3984, 20, 19, 0, false));

@@ -52,13 +52,27 @@ final class WaterSearchTest {
         var known = Map.of(bank, Blocks.WATER.getDefaultState(), bank.north(), Blocks.WATER.getDefaultState(),
             alternate, Blocks.WATER.getDefaultState(), feet.south(35), Blocks.WATER.getDefaultState());
         var search = new WaterSearch();
-        assertEquals(bank, search.choose(feet, null, bank, known.keySet(), known::get, true, 1));
+        assertEquals(alternate, search.choose(feet, null, bank, known.keySet(), known::get, true, 1));
         search.reject(bank, 10);
         search.endTask();
         assertEquals(alternate, search.choose(feet, null, bank.north(), known.keySet(), known::get, true, 135));
         search.reject(alternate, 136);
         assertNull(search.choose(feet, null, bank, known.keySet(), known::get, true, 137));
-        assertEquals(bank, search.choose(feet, null, bank, known.keySet(), known::get, true, 1200));
+        assertEquals(bank, search.choose(feet.west(10), null, bank, known.keySet(), known::get, true, 1200));
+    }
+
+    @Test
+    void aStaleSurfaceWaypointDoesNotHideThePoolBelowTheCliffOrSendUsBackAcrossTheHill() {
+        var feet = new BlockPos(249, 85, 41);
+        var old = new BlockPos(204, 103, 12);
+        var pool = new BlockPos(249, 62, 48);
+        var known = Map.of(old, Blocks.WATER.getDefaultState(), pool, Blocks.WATER.getDefaultState());
+        var search = new WaterSearch();
+        assertEquals(pool, search.choose(feet, null, old, known.keySet(), known::get, true, 1));
+        assertEquals(pool, search.choose(feet.down(7), null, old, known.keySet(), known::get, true, 2));
+        assertNull(search.choose(feet, null, null, Set.of(old), known::get, true, 3));
+        assertNull(search.choose(feet, null, feet.west(32), Set.of(feet.west(32)),
+            pos -> Blocks.WATER.getDefaultState(), true, 4));
     }
 
     @Test
@@ -119,6 +133,88 @@ final class WaterSearchTest {
         assertEquals(List.of(gap.down()), plan.steps().getLast().toPlace());
         sight.recordObserved(gap.down(2), Blocks.LAVA.getDefaultState(), false);
         assertNull(search.approach(paths, sight, null, feet, source, true, 1));
+    }
+
+    @Test
+    void aTwoBlockSpanCanReachAnObservedRimButCannotReplaceTheSource() {
+        var feet = new BlockPos(0, 64, 0);
+        var source = feet.east(6);
+        var sight = new Perception(null, false);
+        tread(sight, feet);
+        for (int x = 1; x <= 2; x++) {
+            for (int y = -1; y <= 1; y++) sight.recordObserved(feet.add(x, y, 0), Blocks.AIR.getDefaultState(), false);
+        }
+        sight.recordObserved(source, Blocks.WATER.getDefaultState(), false);
+        var search = new WaterSearch();
+        var paths = new Pathfinder();
+        assertNull(search.approach(paths, sight, null, feet, source, true, 1));
+        var plan = search.approach(paths, sight, null, feet, source, true, 2);
+        assertNotNull(plan);
+        assertTrue(plan.complete());
+        assertEquals(feet.east(2), plan.bestNode());
+        assertEquals(List.of(feet.east().down(), feet.east(2).down()),
+            plan.steps().stream().flatMap(step -> step.toPlace().stream()).toList());
+    }
+
+    @Test
+    void aCaveBankCanOpenOneVisibleCapButNotTheSideOfAWaterPocket() {
+        var feet = new BlockPos(1, -32, 29);
+        var source = new BlockPos(3, -32, 30);
+        var sight = new Perception(null, false);
+        tread(sight, feet);
+        var eye = Vec3d.ofBottomCenter(feet).add(0, 1.62, 0);
+        var cap = feet.east().up();
+        sight.recordObserved(source, Blocks.WATER.getDefaultState(), false);
+        sight.recordObserved(cap, Blocks.DIRT.getDefaultState(), false);
+        sight.recordObserved(cap.up(), Blocks.AIR.getDefaultState(), false);
+        assertEquals(cap, WaterSearch.bankObstruction(sight, eye, source));
+        sight.recordObserved(cap.up(), Blocks.GRAVEL.getDefaultState(), false);
+        assertNull(WaterSearch.bankObstruction(sight, eye, source));
+        sight.recordObserved(cap.up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(cap.east(), Blocks.WATER.getDefaultState(), false);
+        assertNull(WaterSearch.bankObstruction(sight, eye, source));
+    }
+
+    @Test
+    void aPassByStepNeedsDryWitnessedFootingAndARealScoopLine() {
+        var feet = new BlockPos(0, 94, 0);
+        var source = feet.east(5).down();
+        var sight = new Perception(null, false);
+        tread(sight, feet);
+        sight.recordObserved(source, Blocks.WATER.getDefaultState(), false);
+        assertNull(WaterSearch.passByStep(sight, feet, source));
+        tread(sight, feet.east());
+        assertEquals(feet.east(), WaterSearch.passByStep(sight, feet, source));
+        sight.recordObserved(feet.east(2).up(), Blocks.STONE.getDefaultState(), false);
+        assertNull(WaterSearch.passByStep(sight, feet, source));
+        sight.recordObserved(feet.east(2).up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(feet.east().down(), Blocks.LAVA.getDefaultState(), false);
+        assertNull(WaterSearch.passByStep(sight, feet, source));
+    }
+
+    @Test
+    void aFreshRayAfterSteppingUpOverridesTheFailedBankAndSurvivesABackpackSwap() {
+        var sight = new Perception(null, false);
+        var feet = new BlockPos(2, -31, 29);
+        var source = new BlockPos(3, -32, 30);
+        var eye = Vec3d.ofBottomCenter(feet).add(0, 1.62, 0);
+        for (int x = 3; x <= 7; x++) {
+            for (int z = 29; z <= 32; z++) sight.recordObserved(new BlockPos(x, -32, z), Blocks.WATER.getDefaultState(), false);
+        }
+        var search = new WaterSearch();
+        search.reject(source, 100);
+        var ray = search.reachable(sight, eye, null, 101,
+            pos -> WaterSearch.contact(eye, pos, p -> pos.equals(source) && p.x > 3.85 && p.z > 30.85));
+        assertNotNull(ray);
+        assertEquals(source, ray.cell());
+        assertEquals(WaterSearch.Scoop.SWAP, search.prepareScoop(ray.cell(), -1));
+        var after = search.reachable(sight, eye, null, 111, pos -> WaterSearch.contact(eye, pos, p -> true));
+        assertNotNull(after);
+        assertEquals(source, after.cell());
+        assertEquals(WaterSearch.Scoop.AIM, search.prepareScoop(after.cell(), 5));
+        search.reject(source, 112);
+        assertNull(search.reachable(sight, eye, null, 113,
+            pos -> WaterSearch.contact(eye, pos, p -> pos.equals(source))));
     }
 
     @Test

@@ -67,6 +67,38 @@ final class ShoreExitTest {
         assertNull(exit.survey(feet, 0, 50, sparse));
     }
 
+    @Test void sparseSurfaceUnderAnUnobservedAirColumnEarnsALookNotASwim() {
+        BlockPos feet = new BlockPos(0, 63, 0);
+        ShoreExit.Probe sparse = p -> p.getY() == 62 && p.getX() == 0
+            && (p.getZ() == 1 || p.getZ() == 7) ? WATER : BLOCKED;
+        ShoreExit exit = new ShoreExit();
+        double south = Math.atan2(296, 16);
+        assertNotNull(exit.survey(feet, south, 10, sparse));
+        assertTrue(exit.surveying(15));
+        assertEquals(south, exit.surveyBearing(), 1e-6);
+        assertFalse(new SurfaceCourse().startSwim(feet, south, 15, sparse));
+        assertNull(BoatCrossing.launch(Vec3d.ofBottomCenter(feet), south, false, sparse));
+    }
+
+    @Test void bobbingAcrossABlockBoundaryKeepsTheSameSurfaceAndExit() {
+        assertEquals(WATERLINE, ShoreExit.surface(WATERLINE.up(), BEACH));
+        assertEquals(WATERLINE, ShoreExit.surface(WATERLINE.down(), BEACH));
+        assertEquals(LIP, new ShoreExit().tick(Vec3d.ofBottomCenter(WATERLINE.up()), true, false,
+            1, Math.PI / 2, BEACH).target());
+    }
+
+    @Test void aTurnInlandCannotReopenTheReturnAcrossTheRiver() {
+        ShoreExit exit = new ShoreExit();
+        exit.land(LIP, Math.PI / 2, 1);
+        ShoreExit.Probe bend = p -> p.getZ() > LIP.getZ() ? BLOCKED : BEACH.at(p);
+        BlockPos first = exit.tick(Vec3d.ofBottomCenter(LIP), false, true, 2, 0, bend).target();
+        BlockPos second = exit.tick(Vec3d.ofBottomCenter(first), false, true, 3, 0, bend).target();
+        BlockPos third = exit.tick(Vec3d.ofBottomCenter(second), false, true, 4, 0, bend).target();
+        assertNull(exit.tick(Vec3d.ofBottomCenter(third), false, true, 5, 0, bend));
+        assertTrue(exit.avoidsReturn(6, -Math.PI / 2));
+        assertTrue(exit.arrived());
+    }
+
     @Test
     void aVisibleBeachBehindAnUnknownGapOrTallBankIsNotAnExit() {
         for (var gap : new ShoreExit.Cell[] {BLOCKED, SOLID}) {

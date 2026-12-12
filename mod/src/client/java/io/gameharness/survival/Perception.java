@@ -31,6 +31,7 @@ import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.mob.AbstractSkeletonEntity;
 import net.minecraft.entity.mob.CreeperEntity;
+import net.minecraft.entity.mob.DrownedEntity;
 import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.entity.mob.Monster;
@@ -45,7 +46,9 @@ import net.minecraft.entity.passive.PigEntity;
 import net.minecraft.entity.passive.RabbitEntity;
 import net.minecraft.entity.passive.SheepEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
+import net.minecraft.entity.projectile.TridentEntity;
 import net.minecraft.fluid.FluidState;
+import net.minecraft.item.Items;
 import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.hit.BlockHitResult;
@@ -169,6 +172,7 @@ final class Perception {
         }
     }
     private volatile WaterSound waterSound;
+    private volatile LavaSearch.Sound lavaSound;
     private net.minecraft.client.sound.SoundInstanceListener soundListener;
 
     // Explicitly gated diagnostic-only ore targets (NEVER used for terrain/caves/lava!)
@@ -241,13 +245,14 @@ final class Perception {
             double dz = sound.getZ() - player.getZ();
             double dist = Math.hypot(dx, dz);
             if (dist < 1.5 || dist > 48.0) return;
-            if ("water".equals(category)) {
+            if ("water".equals(category) || "lava".equals(category)) {
                 dist = Math.hypot(dist, sound.getY() - player.getEyeY());
                 if (dist > range) return;
             }
             String prox = dist <= 12.0 ? "close" : (dist <= 24.0 ? "medium" : "far");
             AudioCue cue = new AudioCue(category, quantizeCompass8(dx, dz), quantizeBearingRad(dx, dz), prox, tick);
             if ("water".equals(category)) waterSound = new WaterSound(cue, player.getBlockPos());
+            if ("lava".equals(category)) lavaSound = new LavaSearch.Sound(cue, player.getBlockPos());
             audioCues.addLast(cue);
             while (audioCues.size() > 16) audioCues.pollFirst();
         };
@@ -288,14 +293,15 @@ final class Perception {
         return heard == null || client.player == null ? null : heard.nearby(client.player.getBlockPos(), currentTick);
     }
 
+    LavaSearch.Sound recentLavaSound(BlockPos feet, int currentTick) {
+        LavaSearch.Sound heard = lavaSound;
+        return heard == null ? null : heard.nearby(feet, currentTick);
+    }
+
     Double recentLavaAudioBearing(int currentTick) {
-        AudioCue latest = null;
-        for (AudioCue c : audioCues) {
-            if ("lava".equals(c.category()) && currentTick - c.tick() <= AUDIO_CUE_TTL_TICKS) {
-                latest = c;
-            }
-        }
-        return latest != null ? latest.bearingRad() : null;
+        if (lavaSound == null || client.player == null) return null;
+        var heard = recentLavaSound(client.player.getBlockPos(), currentTick);
+        return heard == null ? null : heard.cue().bearingRad();
     }
 
     Collection<BlockPos> observedCaveLights() {
@@ -327,6 +333,7 @@ final class Perception {
     void resetForLife() {
         audioCues.clear();
         waterSound = null;
+        lavaSound = null;
         combatFlowMemory.clear();
         combatFlowUntilTick = -1;
         visibleHostiles.clear();
@@ -377,12 +384,8 @@ final class Perception {
 
         // 5. If in active hostile encounter, refresh combat-flow nearest-surface geometry
         combatFlowMemory.clear();
-        if (!visibleHostiles.isEmpty()) {
-            double nearest = visibleHostiles.get(0).distanceTo(player);
-            if (nearest <= 16.0) {
-                combatFlowUntilTick = currentTick + COMBAT_FLOW_TICKS;
-            }
-        } else if (!incomingProjectiles.isEmpty()) {
+        if (!incomingProjectiles.isEmpty() || (!visibleHostiles.isEmpty()
+                && visibleHostiles.get(0).distanceTo(player) <= 18.0)) {
             combatFlowUntilTick = currentTick + COMBAT_FLOW_TICKS;
         }
         if (currentTick <= combatFlowUntilTick) {
@@ -468,6 +471,21 @@ final class Perception {
                 }
             }
         }
+    }
+
+    /** Fill gaps in the ordinary fan while actually looking along a channel. The
+     * requested point is not an observation: the first surface can hide it. */
+    void inspectChannelPoint(Vec3d target) {
+        ClientPlayerEntity player = client.player;
+        if (player == null || client.world == null) return;
+        Vec3d eye = player.getEyePos();
+        Vec3d delta = target.subtract(eye);
+        double distance = delta.length();
+        if (distance > 28) return;
+        float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90;
+        float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));
+        if (Math.abs(MathHelper.wrapDegrees(yaw - player.getYaw())) > 47 || Math.abs(pitch - player.getPitch()) > 31) return;
+        castSingleSightRay(client.world, player, eye, yaw, pitch, Math.min(28, distance + 1));
     }
 
     // A long ray can witness the empty space needed for a bridge, never the
@@ -613,7 +631,7 @@ final class Perception {
                     incomingProjectiles.add(proj);
                 }
             } else if (entity instanceof ItemEntity item && distSq <= 18.0 * 18.0) {
-                if (distSq <= 25.0 || canSeeEntity(world, player, eye, look, entity, false)) {
+                if (canSeeEntity(world, player, eye, look, entity, false)) {
                     visibleDrops.add(item);
                 }
             } else if (isHostileThreat(entity, world, player)) {
@@ -751,6 +769,8 @@ final class Perception {
 
     static CombatPlanner.ThreatKind classifyThreat(LivingEntity mob) {
         if (mob instanceof CreeperEntity) return CombatPlanner.ThreatKind.CREEPER;
+        if (mob instanceof DrownedEntity && (mob.getMainHandStack().isOf(Items.TRIDENT)
+                || mob.getOffHandStack().isOf(Items.TRIDENT))) return CombatPlanner.ThreatKind.TRIDENT_DROWNED;
         if (mob instanceof ZombieEntity z && z.isBaby()) return CombatPlanner.ThreatKind.BABY_ZOMBIE;
         if (mob.isBaby() && mob instanceof HostileEntity) return CombatPlanner.ThreatKind.BABY_ZOMBIE;
         if (mob instanceof AbstractSkeletonEntity) return CombatPlanner.ThreatKind.SKELETON;
@@ -858,6 +878,17 @@ final class Perception {
 
     List<Entity> incomingProjectiles() { return incomingProjectiles; }
     boolean hasIncomingArrow() { return !incomingProjectiles.isEmpty(); }
+
+    /** A bearing along an admitted flight, not the location or identity of an unseen owner. */
+    Vec3d incomingTridentBearing() {
+        for (Entity projectile : incomingProjectiles) {
+            if (projectile instanceof TridentEntity) {
+                return projectile.getPos().subtract(projectile.getVelocity().multiply(4));
+            }
+        }
+        return null;
+    }
+
     int observedHostileKills() { return observedHostileKills; }
 
     static boolean isFoodAnimal(Entity e) {

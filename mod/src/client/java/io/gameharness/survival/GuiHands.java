@@ -101,7 +101,7 @@ final class GuiHands {
         }
     }
 
-    enum ClickKind { LEFT, RIGHT, SHIFT_RESULT, THROW_STACK }
+    enum ClickKind { LEFT, RIGHT, SHIFT_RESULT, THROW_STACK, SWAP }
     record GuiAction(Slot slot, ClickKind kind, ItemStack expectedSlot, ItemStack expectedCursor,
                      int slotCount, int cursorCount, Slot[] drag) {
         GuiAction(Slot slot, ClickKind kind) { this(slot, kind, null, null, 0, 0); }
@@ -163,22 +163,31 @@ final class GuiHands {
             ItemStack held = handler.getCursorStack();
             if (held.isEmpty()) return null;
             Slot empty = null;
+            Slot partial = null;
+            int room = 0;
             for (Slot slot : handler.slots) {
                 if (slot.inventory != inventory || slot.getIndex() < 0 || slot.getIndex() >= PlayerInventory.MAIN_SIZE
-                        || !slot.isEnabled() || !slot.canInsert(held)
-                        || slot.getStack().getCount() + held.getCount() > slot.getMaxItemCount(held)) continue;
+                        || !slot.isEnabled() || !slot.canInsert(held)) continue;
+                int space = slot.getMaxItemCount(held) - slot.getStack().getCount();
+                if (space <= 0) continue;
                 if (!slot.hasStack()) {
-                    if (empty == null) empty = slot;
+                    if (empty == null && space >= held.getCount()) empty = slot;
                 } else if (ItemStack.areItemsAndComponentsEqual(slot.getStack(), held)) {
-                    return new GuiAction(slot, ClickKind.LEFT, held.copy(), slot.getStack().getCount(), held.getCount());
+                    if (space >= held.getCount()) return new GuiAction(slot, ClickKind.LEFT, held.copy(), slot.getStack().getCount(), held.getCount());
+                    if (partial == null) partial = slot;
+                    room += space;
                 }
+            }
+            if (room >= held.getCount()) {
+                return new GuiAction(partial, ClickKind.LEFT, held.copy(), partial.getStack().getCount(), held.getCount());
             }
             return empty == null ? null : new GuiAction(empty, ClickKind.LEFT, ItemStack.EMPTY, held.copy());
         }
 
         boolean stowed(ScreenHandler handler) {
-            return handler.getCursorStack().isEmpty() && live(handler, slot)
-                && contains(slot, expectedCursor, slotCount + cursorCount);
+            int placed = Math.min(cursorCount, slot.getMaxItemCount(expectedCursor) - slotCount);
+            return live(handler, slot) && matches(handler.getCursorStack(), expectedCursor, cursorCount - placed)
+                && contains(slot, expectedCursor, slotCount + placed);
         }
 
         boolean thrown(ScreenHandler handler) {
@@ -232,6 +241,13 @@ final class GuiHands {
 
         void enqueue(ArrayDeque<GuiAction> actions) {
             if (source == target) return;
+            // A number-key/offhand swap exchanges both slots in one vanilla transaction.
+            // In a packed inventory it leaves no transient vacancy for a pickup to steal.
+            if (source.inventory instanceof PlayerInventory pack && pack.getEmptySlot() < 0
+                    && (target.getIndex() < 9 || target.getIndex() == PlayerInventory.OFF_HAND_SLOT)) {
+                actions.add(new GuiAction(source, ClickKind.SWAP, upgrade, ItemStack.EMPTY));
+                return;
+            }
             actions.add(new GuiAction(source, ClickKind.LEFT, upgrade, ItemStack.EMPTY));
             actions.add(new GuiAction(target, ClickKind.LEFT, displaced, upgrade));
             if (!displaced.isEmpty()) actions.add(new GuiAction(source, ClickKind.LEFT, ItemStack.EMPTY, displaced));
@@ -294,6 +310,9 @@ final class GuiHands {
     private List<InventoryTriage.Discard> pendingDropSlots;
     private boolean discarding;
     final InventoryTriage.DiscardMemory discarded = new InventoryTriage.DiscardMemory();
+    private HandledScreen<?> recoveryScreen;
+    private InventoryTriage.Stock recoveryStock;
+    private int recoverySteps;
     private CampTransfer camp;
     private CacheResult cacheResult;
 
@@ -312,7 +331,117 @@ final class GuiHands {
     boolean finishedDiscard() { return discarding && (state == State.DONE || state == State.FAILED); }
     CacheResult cacheResult() { return cacheResult; }
 
-    boolean failedFuelCraft() { return state == State.FAILED && pendingRecipe == RecipeId.PLANKS; }
+    boolean failedCraft() {
+        return state == State.FAILED && (pendingRecipe != null || pendingDynamicRecipe != null || craft != null);
+    }
+
+    boolean failedFuelCraft() { return failedCraft() && pendingRecipe == RecipeId.PLANKS; }
+
+    static String craftBlocker(ClientPlayerEntity player, RecipeId recipe, int executions, boolean tableNearby) {
+        if (executions <= 0) return null;
+        return CraftCapacity.plan(player.getInventory(), player.currentScreenHandler, recipe, executions, tableNearby).blocker();
+    }
+
+    boolean canCloseScreen() {
+        return client.player == null || !(client.currentScreen instanceof HandledScreen<?> screen)
+            || CraftCapacity.canClose(screen.getScreenHandler(), client.player.getInventory());
+    }
+
+    /** After an interrupted gesture vanilla would drop anything it cannot return on ESC.
+     * Replan one guarded change at a time; don't restart the interrupted job. */
+    void recoverWorkspace(InventoryTriage.Stock protectedStock) {
+        RecipeId interrupted = failedCraft() ? pendingRecipe : null;
+        var dynamic = failedCraft() ? pendingDynamicRecipe : null;
+        if (isBusy() || !(client.currentScreen instanceof HandledScreen<?> screen)) return;
+        clearState();
+        pendingRecipe = interrupted;
+        pendingDynamicRecipe = dynamic;
+        recoveryScreen = screen;
+        recoveryStock = protectedStock;
+        closeWhenDone = true;
+        state = State.WORKING;
+        jobTicks = 0;
+    }
+
+    private void tickRecovery(ScreenHandler handler, ClientPlayerEntity player) {
+        if (System.nanoTime() < waitUntilNs) return;
+        if (canCloseScreen()) {
+            finish();
+            return;
+        }
+        if (++recoverySteps <= 12) {
+            var pack = player.getInventory();
+            if (stageWorkspace(handler, pack, actions)) return;
+            if (handler.getCursorStack().isEmpty()) {
+                var drops = InventoryTriage.chooseSlotsToDiscard(player, recoveryStock, InventoryTriage.freeSlots(player) + 1, discarded);
+                for (int index : drops) {
+                    var id = handler.getSlotIndex(pack, index);
+                    if (id.isEmpty()) continue;
+                    Slot slot = handler.getSlot(id.getAsInt());
+                    if (!slot.isEnabled() || !slot.hasStack() || !slot.canTakeItems(player)) continue;
+                    actions.add(new InventoryTriage.Discard(index, slot.getStack().copy()).action(slot));
+                    return;
+                }
+            }
+        }
+        // More distinct goods than storage and no expendable stock. Don't blacklist these
+        // as intentional throws: any visible overflow must remain eligible for collection.
+        if (tracer != null) {
+            var stock = new CraftCapacity(player.getInventory());
+            traceOverflow(stock, handler.getCursorStack());
+            if (handler instanceof AbstractCraftingScreenHandler grid) {
+                for (Slot slot : grid.getInputSlots()) traceOverflow(stock, slot.getStack());
+            }
+        }
+        fail("workspace_overflow");
+        if (client.currentScreen == recoveryScreen) sendKey(GLFW_KEY_ESCAPE);
+    }
+
+    private void traceOverflow(CraftCapacity stock, ItemStack stack) {
+        if (stack.isEmpty()) return;
+        int remaining = stock.insert(stack, stack.getCount());
+        if (remaining > 0) tracer.event("gui_workspace_overflow", "item",
+            Registries.ITEM.getId(stack.getItem()).getPath(), "count", remaining);
+    }
+
+    static boolean stageWorkspace(ScreenHandler handler, PlayerInventory pack, ArrayDeque<GuiAction> actions) {
+        if (!handler.getCursorStack().isEmpty()) {
+            GuiAction stow = GuiAction.stow(handler, pack);
+            if (stow != null) return actions.add(stow);
+            // Park the cursor in a verified input cell before consolidating the pack.
+            if (handler instanceof AbstractCraftingScreenHandler grid) {
+                ItemStack held = handler.getCursorStack();
+                for (Slot slot : grid.getInputSlots()) {
+                    if (slot.isEnabled() && slot.canInsert(held) && slot.getMaxItemCount(held) > slot.getStack().getCount()
+                            && (!slot.hasStack() || ItemStack.areItemsAndComponentsEqual(slot.getStack(), held))) {
+                        return actions.add(new GuiAction(slot, ClickKind.LEFT, held.copy(), slot.getStack().getCount(), held.getCount()));
+                    }
+                }
+            }
+            return false;
+        }
+        for (Slot source : handler.slots) {
+            if (source.inventory != pack || source.getIndex() < 0 || source.getIndex() >= PlayerInventory.MAIN_SIZE
+                    || !source.isEnabled() || !source.hasStack() || !source.canTakeItems(pack.player)) continue;
+            ItemStack stack = source.getStack();
+            if (stack.getCount() >= stack.getMaxCount()) continue;
+            int remaining = stack.getCount();
+            for (Slot target : handler.slots) {
+                if (target == source || target.inventory != pack || target.getIndex() < 0 || target.getIndex() >= PlayerInventory.MAIN_SIZE
+                        || !target.isEnabled() || !target.hasStack() || !target.canInsert(stack)
+                        || !ItemStack.areItemsAndComponentsEqual(stack, target.getStack())) continue;
+                int count = target.getStack().getCount();
+                int room = target.getMaxItemCount(stack) - count;
+                if (room <= 0) continue;
+                if (actions.isEmpty()) actions.add(new GuiAction(source, ClickKind.LEFT, stack.copy(), ItemStack.EMPTY));
+                actions.add(new GuiAction(target, ClickKind.LEFT, actions.getFirst().expectedSlot(), count, remaining));
+                remaining -= room;
+                if (remaining <= 0) return true;
+            }
+            actions.clear();
+        }
+        return false;
+    }
 
     boolean finishedFurnaceJob() {
         return (state == State.DONE || state == State.FAILED)
@@ -350,6 +479,9 @@ final class GuiHands {
         pendingLootContainer = false;
         pendingDropSlots = null;
         discarding = false;
+        recoveryScreen = null;
+        recoveryStock = null;
+        recoverySteps = 0;
         camp = null;
         cacheResult = null;
         needOpenInventory = false;
@@ -369,7 +501,7 @@ final class GuiHands {
     /** Close any currently open HandledScreen cleanly via ESC without disturbing other state. */
     void closeOpenScreen() {
         cancelDrag();
-        if (client.currentScreen instanceof HandledScreen<?> hs) {
+        if (client.currentScreen instanceof HandledScreen<?> hs && canCloseScreen()) {
             if (tracer != null) {
                 tracer.event("gui_screen_close", "screen", hs.getClass().getSimpleName());
             }
@@ -379,7 +511,7 @@ final class GuiHands {
 
     void abort() {
         clearState();
-        if (client.currentScreen instanceof HandledScreen<?>) {
+        if (client.currentScreen instanceof HandledScreen<?> && canCloseScreen()) {
             sendKey(GLFW_KEY_ESCAPE);
         }
     }
@@ -390,6 +522,7 @@ final class GuiHands {
     }
 
     boolean startCraft(RecipeId recipe, int executions, boolean keepScreenOpen) {
+        if (isBusy()) return false;
         clearState();
         if (recipe == null || executions <= 0) return false;
         pendingRecipe = recipe;
@@ -414,6 +547,7 @@ final class GuiHands {
     }
 
     boolean startDynamicCraft(VanillaRecipeCatalog.CraftingRecipe recipe, int executions, boolean keepScreenOpen) {
+        if (isBusy()) return false;
         clearState();
         if (recipe == null || executions <= 0) return false;
         pendingDynamicRecipe = recipe;
@@ -434,6 +568,7 @@ final class GuiHands {
 
     /** Loot items from an already-opened chest/barrel container screen via genuine shift-clicks. */
     boolean startLootOpenContainer() {
+        if (isBusy()) return false;
         clearState();
         pendingLootContainer = true;
         closeWhenDone = true;
@@ -480,6 +615,7 @@ final class GuiHands {
 
     /** Start moving an item matching `pred` from backpack into a hotbar slot. */
     boolean startHotbarSwap(Predicate<ItemStack> pred) {
+        if (isBusy()) return false;
         clearState();
         pendingSwap = true;
         swapWanted = pred;
@@ -492,6 +628,7 @@ final class GuiHands {
 
     /** Start equipping an item matching `pred` into the vanilla offhand slot (PlayerInventory.OFF_HAND_SLOT / slot 45). */
     boolean startEquipOffhand(Predicate<ItemStack> pred) {
+        if (isBusy()) return false;
         clearState();
         pendingSwap = true;
         activeEquipOffhandJob = true;
@@ -541,6 +678,7 @@ final class GuiHands {
 
     /** Start discarding cluttered inventory stacks by hovering each slot and sending vanilla Ctrl+Q (THROW full stack). */
     boolean startDropSlots(List<InventoryTriage.Discard> drops) {
+        if (isBusy()) return false;
         clearState();
         if (drops == null || drops.isEmpty()) return false;
         pendingDropSlots = drops;
@@ -621,6 +759,7 @@ final class GuiHands {
                 needOpenInventory = false;
                 screenOpenedBeatPending = true;
             } else {
+                if (!canCloseScreen()) { fail(CraftCapacity.FULL); return; }
                 sendKey(GLFW_KEY_ESCAPE);
                 return;
             }
@@ -637,15 +776,15 @@ final class GuiHands {
         }
         if ((camp != null && screen.getScreenHandler() != camp.handler)
                 || player.currentScreenHandler != screen.getScreenHandler()
+                || (recoveryScreen != null && recoveryScreen != screen)
                 || ((pendingSwap || swap != null || discarding) && !(screen instanceof InventoryScreen))) {
             fail("inventory_screen_changed");
             return;
         }
         if (pendingThrow != null) {
             if (System.nanoTime() < waitUntilNs) return;
+            Item item = pendingThrow.expectedSlot().getItem();
             if (pendingThrow.thrown(screen.getScreenHandler())) {
-                Item item = pendingThrow.expectedSlot().getItem();
-                discarded.record(pendingThrow.expectedSlot(), player.getInventory().count(item), player.getBlockPos(), player.age);
                 throwsConfirmed++;
                 if (tracer != null) tracer.event("discard_confirmed", "item", Registries.ITEM.getId(item).getPath(),
                     "count", pendingThrow.slotCount(), "slot", pendingThrow.slot().getIndex());
@@ -656,6 +795,7 @@ final class GuiHands {
                 fail("discard_unconfirmed");
                 return;
             }
+            discarded.record(pendingThrow.expectedSlot(), player.getInventory().count(item), player.getBlockPos(), player.age);
             pendingThrow = null;
         }
         if (jobTicks == 1 && !screenAlreadyOpen) {
@@ -665,6 +805,10 @@ final class GuiHands {
         // Step 3: Build click queue once screen is open & synced
         if (actions.isEmpty() && activeAction == null) {
             ScreenHandler handler = screen.getScreenHandler();
+            if (recoveryScreen != null) {
+                tickRecovery(handler, player);
+                return;
+            }
             if (stowing != null) {
                 if (System.nanoTime() < waitUntilNs) return;
                 if (!stowing.stowed(handler)) {
@@ -673,7 +817,7 @@ final class GuiHands {
                 }
                 stowing = null;
             }
-            boolean preparingCraft = pendingRecipe != null || pendingDynamicRecipe != null;
+            boolean preparingCraft = craft == null && (pendingRecipe != null || pendingDynamicRecipe != null);
             if (preparingCraft && !(screen instanceof InventoryScreen || screen instanceof CraftingScreen)) {
                 fail("craft_screen_changed");
                 return;
@@ -685,13 +829,13 @@ final class GuiHands {
             }
             if ((preparingCraft || pendingSwap) && !handler.getCursorStack().isEmpty()) {
                 stowing = GuiAction.stow(handler, player.getInventory());
-                if (stowing == null) fail("no_cursor_space");
+                if (stowing == null) fail(CraftCapacity.FULL);
                 else actions.add(stowing);
                 return;
             }
             if (preparingCraft) {
                 if (!prepareCraft(screen)) {
-                    fail(pendingRecipe != null ? "missing_ingredients_or_grid" : "missing_dynamic_ingredients_or_grid");
+                    fail(craftPreparationFailure(handler, player));
                     return;
                 }
                 if (screenOpenedBeatPending) {
@@ -965,22 +1109,27 @@ final class GuiHands {
                     return;
                 }
                 // Vanilla's result arrives from the server, not from local drag prediction.
-                if (!expectedResult(activeAction.slot().getStack())) {
+                if (!craft.matchesOutput(activeAction.slot().getStack())) {
                     if (now - actionStartedNs > 2_000_000_000L) fail("craft_result_missing");
                     return;
                 }
-                craft.beginCollection(activeAction.slot().getStack());
-                pendingRecipe = null;
-                pendingDynamicRecipe = null;
+                if (!craft.beginCollection(activeAction.slot().getStack())) {
+                    fail(CraftCapacity.FULL);
+                    return;
+                }
             }
             executeClick(screen, activeAction, pointer.x, pointer.y);
             if (state != State.WORKING) return;
-            if (activeAction == stowing && !actions.isEmpty()) {
+            if (activeAction == stowing) {
                 if (!stowing.stowed(handler)) {
                     fail("cursor_return_unconfirmed");
                     return;
                 }
-                stowing = null;
+                if (!handler.getCursorStack().isEmpty()) {
+                    stowing = GuiAction.stow(handler, client.player.getInventory());
+                    if (stowing == null) { fail(CraftCapacity.FULL); return; }
+                    actions.addFirst(stowing);
+                } else stowing = null;
             }
             // Organic varied human inter-click rhythm (including occasional tiny visual-check micro-beats!)
             boolean rapidPlace = activeAction.kind() == ClickKind.RIGHT && next != null && next.kind() == ClickKind.RIGHT;
@@ -1007,7 +1156,13 @@ final class GuiHands {
             fail("inventory_input_unavailable");
             return;
         }
+        if (action.kind() == ClickKind.SWAP) {
+            client.interactionManager.clickSlot(screen.getScreenHandler().syncId, action.slot().id,
+                swap.target().getIndex(), net.minecraft.screen.slot.SlotActionType.SWAP, client.player);
+            return;
+        }
         if (action.kind() == ClickKind.THROW_STACK) {
+            if (recoveryScreen != null && canCloseScreen()) return;
             client.interactionManager.clickSlot(screen.getScreenHandler().syncId, action.slot().id, 1,
                 net.minecraft.screen.slot.SlotActionType.THROW, client.player);
             if (!action.thrown(screen.getScreenHandler())) {
@@ -1055,6 +1210,7 @@ final class GuiHands {
         boolean closed = false;
         String scr = client.currentScreen != null ? client.currentScreen.getClass().getSimpleName() : "none";
         if (closeWhenDone && client.currentScreen instanceof HandledScreen<?>) {
+            if (!canCloseScreen()) { fail(CraftCapacity.FULL); return; }
             sendKey(GLFW_KEY_ESCAPE);
             closed = true;
         }
@@ -1063,7 +1219,7 @@ final class GuiHands {
             tracer.event(skipped ? "gui_job_skipped" : "gui_job_done",
                 "closed", closed, "screen", scr);
         }
-        state = State.DONE;
+        state = recoveryScreen != null && (pendingRecipe != null || pendingDynamicRecipe != null) ? State.FAILED : State.DONE;
         closeWhenDone = false;
     }
 
@@ -1075,7 +1231,8 @@ final class GuiHands {
         }
         actions.clear();
         activeAction = null;
-        if (client.currentScreen instanceof HandledScreen<?> && (craftingScreen == null || client.currentScreen == craftingScreen)) {
+        if (client.currentScreen instanceof HandledScreen<?> && (craftingScreen == null || client.currentScreen == craftingScreen)
+                && (recoveryScreen == null || client.currentScreen == recoveryScreen) && canCloseScreen()) {
             sendKey(GLFW_KEY_ESCAPE);
         }
         state = State.FAILED;
@@ -1088,6 +1245,17 @@ final class GuiHands {
             && !client.options.getTouchscreen().getValue() && !Screen.hasShiftDown();
     }
 
+    private String craftPreparationFailure(ScreenHandler handler, ClientPlayerEntity player) {
+        if (!(handler instanceof AbstractCraftingScreenHandler grid)) return "craft_screen_changed";
+        if (!CraftCapacity.canClose(handler, player.getInventory())) return CraftCapacity.FULL;
+        if (grid.getInputSlots().stream().anyMatch(Slot::hasStack)) return "craft_grid_not_cleared";
+        CraftCapacity stock = new CraftCapacity(player.getInventory());
+        var allocation = pendingRecipe != null ? CraftGestures.allocate(stock, pendingRecipe, pendingRecipeExecs)
+            : CraftGestures.allocate(stock, pendingDynamicRecipe, pendingRecipeExecs);
+        if (allocation == null) return "ingredients_changed";
+        return allocation.storeResult(stock) ? "craft_grid_unavailable" : CraftCapacity.FULL;
+    }
+
     private boolean prepareCraft(HandledScreen<?> screen) {
         if (!(screen.getScreenHandler() instanceof AbstractCraftingScreenHandler handler)
                 || !handler.getCursorStack().isEmpty()) return false;
@@ -1095,6 +1263,7 @@ final class GuiHands {
             craftingScreen = screen;
             if (!craftScreenActive()) return false;
         }
+        if (!CraftCapacity.canClose(handler, client.player.getInventory())) return false;
         if (!clearingGrid) {
             // Shift-moving a previous recipe's remainders can merge into any source.
             // Only snapshot the inventory once the grid has actually been cleared.
@@ -1112,15 +1281,6 @@ final class GuiHands {
         if (craft == null) return false;
         actions.addAll(craft.actions);
         return true;
-    }
-
-    private boolean expectedResult(ItemStack stack) {
-        if (stack.isEmpty()) return false;
-        if (pendingDynamicRecipe != null) {
-            return Registries.ITEM.getId(stack.getItem()).getPath().equals(pendingDynamicRecipe.outputId());
-        }
-        if (pendingRecipe.output != null) return stack.isOf(pendingRecipe.output);
-        return stack.isIn(pendingRecipe == RecipeId.PLANKS ? ItemTags.PLANKS : ItemTags.BOATS);
     }
 
     private boolean advanceDrag(HandledScreen<?> screen, AgentHandledScreenAccess acc, long now) {
@@ -1189,7 +1349,12 @@ final class GuiHands {
             activeAction = null;
             return;
         }
-        if (pendingRecipe == null && pendingDynamicRecipe == null && swap == null && !pendingSwap) {
+        if (recoveryScreen != null) {
+            actions.clear();
+            activeAction = null;
+            return;
+        }
+        if ((craft != null && craft.collectionStarted()) || pendingRecipe == null && pendingDynamicRecipe == null && swap == null && !pendingSwap) {
             fail("inventory_slot_changed");
             return;
         }
@@ -1213,11 +1378,12 @@ final class GuiHands {
         // redirect returns to storage, never an equipment destination.
         boolean displaced = swap != null && swap.source() == activeAction.slot();
         if ((craft != null || displaced) && activeAction.slot().inventory == client.player.getInventory()
-                && activeAction.slotCount() == 0 && activeAction.cursorCount() > 0
+                && (activeAction.slotCount() == 0 || ItemStack.areItemsAndComponentsEqual(activeAction.expectedSlot(), activeAction.expectedCursor()))
+                && activeAction.cursorCount() > 0
                 && GuiAction.matches(handler.getCursorStack(), activeAction.expectedCursor(), activeAction.cursorCount())) {
             stowing = GuiAction.stow(handler, client.player.getInventory());
             if (stowing == null) {
-                fail("no_cursor_space");
+                fail(CraftCapacity.FULL);
                 return;
             }
             if (displaced) swap = swap.returningTo(stowing.slot());
@@ -1329,6 +1495,7 @@ final class GuiHands {
         Slot input = furnaceHandler.getSlot(0), fuel = furnaceHandler.getSlot(1);
         if (input.hasStack() && !input.getStack().isOf(furnaceItem)) return null;
         Slot source = null, fuelSource = null;
+        boolean makingCharcoal = furnaceItem.getRegistryEntry().isIn(ItemTags.LOGS);
         int fuelRank = 0, fuelTicks = 0;
         for (Slot slot : furnaceHandler.slots) {
             if (slot.inventory != client.player.getInventory() || !slot.hasStack()) continue;
@@ -1337,6 +1504,7 @@ final class GuiHands {
                 if (source == null || stack.getCount() > source.getStack().getCount()) source = slot;
                 continue; // never spend the requested input as fuel (e.g. logs for charcoal)
             }
+            if (makingCharcoal && stack.isOf(Items.CHARCOAL)) continue;
             if (fuel.hasStack() && !ItemStack.areItemsAndComponentsEqual(stack, fuel.getStack())) continue;
             int rank = fuelRank(stack);
             if (rank == 0 || rank < fuelRank) continue;
@@ -1429,19 +1597,18 @@ final class GuiHands {
         return ticks / 200;
     }
 
-    static boolean needsFuelPlanks(ClientPlayerEntity player, Item input, int requested) {
+    static boolean needsFuelPlanks(ClientPlayerEntity player, Item input, int requested, int paidTicks) {
         var fuels = player.getWorld().getFuelRegistry();
         int planks = 0, logs = 0;
+        boolean cookingLogs = input.getRegistryEntry().isIn(ItemTags.LOGS);
         for (int i = 0; i < 36; i++) {
             ItemStack stack = player.getInventory().getStack(i);
             if (stack.isEmpty() || !fuels.isFuel(stack)) continue;
-            if (stack.isOf(Items.COAL) || stack.isOf(Items.CHARCOAL)) return false;
+            if (stack.isOf(Items.COAL) || !cookingLogs && stack.isOf(Items.CHARCOAL)) return false;
             if (stack.isIn(ItemTags.LOGS)) logs += stack.getCount();
             if (stack.isIn(ItemTags.PLANKS)) planks += stack.getCount();
         }
-        // For charcoal, retain the requested logs rather than crafting away the input.
-        return logs > (input.getRegistryEntry().isIn(ItemTags.LOGS) ? requested : 0)
-            && planks < Math.ceilDiv(requested * 200, 300);
+        return FurnaceBatch.needsPlanks(requested, logs, planks, cookingLogs, paidTicks);
     }
 
     static int countEdibleFood(ClientPlayerEntity player, boolean allowRaw) {

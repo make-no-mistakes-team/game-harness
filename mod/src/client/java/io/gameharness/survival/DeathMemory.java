@@ -36,9 +36,38 @@ final class DeathMemory {
         boolean surfaceAccessible,
         boolean recovered
     ) {
+        int remainingTicks(int tick) {
+            return Math.max(0, DESPAWN_TICKS - Math.max(0, tick - deathTick));
+        }
+
         DeathRecord withRecovered() {
             return new DeathRecord(life, deathTick, pos, dimension, cause,
                 itemsBurnedLikely, notableItems, worthScore, surfaceAccessible, true);
+        }
+    }
+
+    /** The drop clock runs during combat, but only foreground work consumes the approach budget. */
+    static final class ReturnJourney {
+        enum Result { CONTINUE, EXPIRED, STALLED }
+        private TaskRunner.Task order;
+        private double closest;
+        private int lastApproach;
+
+        Result observe(TaskRunner.Task task, DeathRecord death, double distance, int activeTicks, int tick) {
+            if (death != null && death.remainingTicks(tick) == 0) return Result.EXPIRED;
+            if (task != order || distance <= closest - 2 || closest > 4.5 && distance <= 4.5) {
+                order = task;
+                closest = distance;
+                lastApproach = activeTicks;
+            }
+            // Allow time to go around a ravine. Near the drop site, bound the
+            // search for missing or unreachable items more tightly.
+            int allowance = closest <= 4.5 ? 160 : 600;
+            return activeTicks - lastApproach >= allowance ? Result.STALLED : Result.CONTINUE;
+        }
+
+        int searchTicks(int activeTicks) {
+            return activeTicks - lastApproach;
         }
     }
 
@@ -58,6 +87,7 @@ final class DeathMemory {
 
     private DeathRecord lastDeath;
     private int ticksNearDeathSite;
+    private boolean pickedUpKit;
 
     void observeAlive(ClientPlayerEntity player, ClientWorld world, Perception perception, int currentTick) {
         if (player == null || world == null || !player.isAlive() || player.getHealth() <= 0f) return;
@@ -105,11 +135,15 @@ final class DeathMemory {
                 String id = Registries.ITEM.getId(st.getItem()).getPath();
                 snap.merge(id, st.getCount(), Integer::sum);
             }
+            if (!pickedUpKit && lastDeath != null && !lastDeath.recovered() && lastDeath.remainingTicks(currentTick) > 0
+                    && lastDeath.dimension().equals(lastAliveDim) && feet.getSquaredDistance(lastDeath.pos()) <= 14 * 14) {
+                pickedUpKit = kitGain(lastDeath, lastAliveInv, snap);
+            }
             lastAliveInv = snap;
         }
 
         // Check if we returned to the previous death site and cleared its drops
-        if (lastDeath != null && !lastDeath.recovered()
+        if (pickedUpKit && lastDeath != null && !lastDeath.recovered()
                 && lastDeath.dimension().equals(lastAliveDim)
                 && feet.getSquaredDistance(lastDeath.pos()) <= 6.5 * 6.5) {
             boolean anyDropsNearby = false;
@@ -152,6 +186,7 @@ final class DeathMemory {
                 life, currentTick, pos, dim, cause, burned, notable, worth, lastSurfaceAccessible, false
             );
         }
+        pickedUpKit = false;
         ticksNearDeathSite = 0;
     }
 
@@ -167,15 +202,15 @@ final class DeathMemory {
     ) {
         if (prev == null || prev.recovered() || prev.itemsBurnedLikely()) return false;
         if (prev.worthScore() < 25) return false;
-        int remaining = DESPAWN_TICKS - Math.max(0, currentTick - prev.deathTick());
-        if (remaining <= 300) return false;
+        if (prev.remainingTicks(currentTick) <= 300) return false;
         return newBurned || newWorth < 20 || newWorth * 2 < prev.worthScore();
     }
 
-    void markRecovered() {
-        if (lastDeath != null && !lastDeath.recovered()) {
-            lastDeath = lastDeath.withRecovered();
+    static boolean kitGain(DeathRecord death, Map<String, Integer> before, Map<String, Integer> after) {
+        for (String id : death.notableItems().keySet()) {
+            if (after.getOrDefault(id, 0) > before.getOrDefault(id, 0)) return true;
         }
+        return false;
     }
 
     DeathRecord lastDeath() {
@@ -288,14 +323,13 @@ final class DeathMemory {
         if (!rec.surfaceAccessible() && !hasPickaxe && (currentPos.getY() - rec.pos().getY()) > 16) {
             return false;
         }
-        int ageTicks = Math.max(0, currentTick - rec.deathTick());
-        int remainingSec = Math.max(0, (DESPAWN_TICKS - ageTicks) / 20);
+        int remainingSec = rec.remainingTicks(currentTick) / 20;
         if (remainingSec < 40) return false;
-        double dist = Math.hypot(currentPos.getX() - rec.pos().getX(), currentPos.getZ() - rec.pos().getZ());
-        double maxDist = rec.surfaceAccessible() ? 180.0 : 95.0;
-        if (dist > maxDist) return false;
-        // Rough ETA check: at ~3.5 m/s overland (or 1.5 m/s underground), make sure we can plausibly arrive in time
-        double speed = rec.surfaceAccessible() ? 3.2 : 1.4;
+        double dist = Math.sqrt(currentPos.getSquaredDistance(rec.pos()));
+        if ((!rec.surfaceAccessible() && dist > 95) || (rec.worthScore() < 70 && dist > 180)) return false;
+        // A valuable surface kit can warrant a longer trip. Allow for broken
+        // terrain, detours and fights rather than assuming uninterrupted sprinting.
+        double speed = rec.surfaceAccessible() ? 1.2 : 1.0;
         return (dist / speed) + 15.0 < remainingSec;
     }
 
@@ -312,7 +346,7 @@ final class DeathMemory {
         o.addProperty("dist", Math.round(dist));
         int ageSec = Math.max(0, (currentTick - lastDeath.deathTick()) / 20);
         o.addProperty("ageSec", ageSec);
-        o.addProperty("despawnRemainingSec", Math.max(0, 300 - ageSec));
+        o.addProperty("despawnRemainingSec", lastDeath.remainingTicks(currentTick) / 20);
         o.addProperty("cause", lastDeath.cause());
         o.addProperty("itemsBurnedLikely", lastDeath.itemsBurnedLikely());
         o.addProperty("worthScore", lastDeath.worthScore());

@@ -54,14 +54,11 @@ They step down onto safe one- or two-block dry drops instead of bridging,
 penalize deep unsupported bridges, and reject bridges over observed open lava.
 Bridge and lava-ledge approaches suppress sprinting and use sneak protection.
 
-When a route circles back to a ravine, the player looks for a way onto
-nearby high ground. Seeing sky at the bottom does not count as getting
-out. The player can cut steps, build a span to a visible landing, or
-swim across open water to a bank with room to keep walking.
-For open water the player checks both launch and boarding reach. A boat
-in the water is not a successful crossing. The player must board, row,
-reach a safe landing and get ashore. Failed banks and return loops count
-against the route even if the strategist changes the waypoint.
+Sky at the bottom of a ravine does not make it an exit. The player can cut
+steps, bridge to a visible landing, or swim to a bank with room to walk.
+Detours must advance the requested journey. Returning to the same landing
+doesn't count, even after a waypoint change. Boat travel requires a reachable
+launch, boarding, rowing and a safe landing, not just placing a boat.
 `Motor` keeps bounded camera acceleration, gimbal-safe vertical aiming,
 humanized discrete flick-and-hold entity aiming, and calm directional shield
 gaze rather than tick-by-tick entity or arrow lock.
@@ -77,42 +74,38 @@ A short observed swim to breathable air can take priority over sealing.
 
 ### Mining, caves, crafting, and inventory
 
-`CaveExplorer` tracks observed caves, ravines, and descending frontiers without
-hidden chunk reads, retiring exhausted shallow pockets, breaking into deep
-levels, and auto-crafting torches when lighting dark tunnels. Ordinary observed
-ore pursuit is limited to 64 blocks. Immediate ore mining skips submerged or
-known flood-exposing cuts and retires stalled targets.
+The player searches observed cave openings and retires failed approaches.
+An exhausted pocket does not rule out a new depth. Lava sounds guide short
+probes, not exact coordinates. A flow calls for a safe view of its upper
+edge, not a plunge or a cut through the ceiling. `dig_down` keeps the
+staircase heading past stale openings. Return trips can reuse known steps.
 
-The player crafts through the vanilla inventory and crafting table.
-A right drag distributes ingredients
-through connected crafting cells. A backpack exchange can leave the remainder
-in the next ingredient’s slot. The player checks the grid before taking the
-result. Mining follows confirmed cuts across task changes and favors adjacent
-blocks. A coordinate names a witnessed deposit, not permission to mine an
-unrelated shaft. The player needs dry, supported footing to mine obsidian.
-`dig_down` carves a direct staircase. The player can craft missing sticks,
-a table or a replacement pick and resume work. A failed local craft has a
-cooldown. Each cell in a batch receives compatible items from one stack.
-Surface-seeking chores allow bounded extra climb time while making upward
-progress.
+Ordinary ore pursuit is limited to 64 blocks. A coordinate names a witnessed
+deposit, not permission to mine an unrelated shaft. Mining favors adjacent
+blocks and skips submerged or flood-exposing cuts. Obsidian requires dry
+footing. The player can craft a replacement pick and resume a cut.
+
+The player crafts through the vanilla inventory or table, checks the grid and
+reserves room for the result, intermediate products and cursor returns. A
+right drag distributes ingredients across adjacent cells. A backpack exchange
+can leave the remainder in the next ingredient’s slot.
 
 For ore above a ledge, the player looks for footing within pickup range
 and can build an approach. A confirmed cut starts a search for the drop.
 Only a matching inventory gain counts as collection.
 
-When a recipe needs a furnace, the player can gather missing stone and craft
-one. The wait starts after the furnace shows input, burning fuel and cooking
-progress. The player reopens it to check the batch and collects the output
-before packing up. An interrupted batch keeps its location, not its timer.
+The player can make a furnace from gathered stone. Confirmed cooking starts
+the wait. Consecutive jobs can share the furnace and remaining heat. After
+an interruption the player checks the furnace rather than trusting a timer.
 
-The strategist can suggest a `waitStyle` for the next safe furnace wait:
-`auto`, `still`, `inspect`, `admire` or `playful`. The player can stay still
-regardless of the suggestion. A sidestep requires a clear, level area and
-full hunger. Gestures never jump, sprint or use items. Danger and collection
-take priority; first-person view resumes before other actions.
+The strategist may suggest a `waitStyle`. Quiet waits and stationary gestures
+are possible on a secure tread. Sidesteps require level space and full hunger.
+Gestures never jump, sprint or use items. First-person control returns before
+danger response or collection.
 
-`InventoryTriage` preserves gear and supplies. The player equips better armor
-when safe. The strategist sees worn pieces and an iron budget for upgrades.
+The player clears surplus rubble before it crowds out supplies. A cramped
+stair may need a side pocket for discards. Automatic crafting waits for room
+instead of repeating a failed transfer. Gear and requested stock are protected.
 
 ### Sleep and camp
 
@@ -134,7 +127,7 @@ contact damage or a burn. The player tries to extinguish lingering fire
 after leaving lava. Only a plausible attack prompts a look behind.
 Against a lone skeleton, a healthy player can rush over clear ground.
 An archer above melee reach calls for a step up, a flank, cover or retreat.
-Shield impacts alone do not count as closing the distance.
+Losing sight of a trident thrower does not end a retreat between volleys.
 
 The player aims emergency water at solid ground and reclaims it when safe.
 Shelters require a present threat or a chance to heal;
@@ -152,20 +145,20 @@ blocks so a held use action does not repeatedly open a workstation.
 
 ### Model advice, memory, and task continuity
 
-`src/strategist/strategist.ts` uses a goal-agnostic `SYSTEM_PROMPT` with no
-hardcoded goal step sequences or fixed material counts. In `--strategy model`
-mode, Java `TaskRunner` does not inject hardcoded goal-specific fallback
-recipes. Local reflexes, equipment and resupply continue while advice is
-pending. Plans from another life or dimension are rejected. Optional
+In model mode the strategist chooses the route and supplies. Local reflexes
+and equipment management continue during inference. Optional
 [Jev hints](../reference/providers.md#optional-system-1-tactical-layer)
 neither schedule plans nor override local actions.
 
-`ProgressMonitor` reports stalled routes and repeated failures. Changing a
-waypoint does not reset physical progress. A late reply skips orders
-that finished while the strategist was thinking. `DeathMemory` preserves valuable
-unrecovered drops across empty corpse runs. Repeated survey requests share a
-course. GUI gestures, paid smelts, active descents and committed construction
-finish before unrelated work. A new plan can interrupt a site survey.
+The strategist sees tool wear, recent events and a materials estimate for a
+new staircase. Ordinary runs retain numerical costs of tool loss and return
+trips separately for each lane. No locations or model notes cross worlds.
+Diagnostic runs do not contribute. The estimate is advice, not a quota.
+
+New plans skip work completed during inference and take over after committed
+actions. Plans from another life or dimension are rejected. A waypoint change
+doesn't reset physical progress. Death recovery tracks elapsed item lifetime
+and progress toward the site, even when a trip starts empty-handed.
 
 ### Portal construction
 

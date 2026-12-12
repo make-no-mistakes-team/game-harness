@@ -15,9 +15,12 @@ final class FoodRecovery {
     private int retryAfter;
     private int foodDrop = -1;
     private int pickupDeadline;
+    private Task gathering;
+    private int ready, raw, hunger, gainedReady, gainedRaw, eaten, restored;
 
     void reset() {
         order = null;
+        gathering = null;
         protectUntil = retryAfter = 0;
         foodDrop = -1;
     }
@@ -25,6 +28,47 @@ final class FoodRecovery {
     static boolean needed(float hp, int hunger) {
         // At 18 food an injured player can lose regeneration on the very next exertion.
         return hunger <= 12 || hp <= 16 && hunger <= 18;
+    }
+
+    static boolean wellSupplied(int ready, int hunger) {
+        return ready >= (hunger <= 12 ? 4 : 3);
+    }
+
+    static boolean woodReserve(int logs, int planks, int sticks) {
+        return sticks >= 2 || planks >= 2 || logs > 0;
+    }
+
+    // Keep an explicit hunt while there's prey, produce or a pickup to pursue.
+    // With no lead, even a useful top-up needn't cost a full trip out of a deep mine.
+    static boolean deferSearch(int ready, int hunger, int ascentCost, boolean lead) {
+        return !lead && (ready >= 6 || ascentCost >= 600 && wellSupplied(ready, hunger));
+    }
+
+    void observe(Task task, int meals, int meat, int foodLevel) {
+        if (gathering != task) {
+            gathering = task;
+            gainedReady = gainedRaw = eaten = restored = 0;
+        } else {
+            gainedReady += Math.max(0, meals - ready);
+            gainedRaw += Math.max(0, meat - raw);
+            restored += Math.max(0, foodLevel - hunger);
+            if (foodLevel > hunger && (meals < ready || meat < raw)) eaten++;
+        }
+        ready = meals;
+        raw = meat;
+        hunger = foodLevel;
+    }
+
+    int ready() { return ready; }
+    int raw() { return raw; }
+
+    String report(Task task, String reason) {
+        if (gathering != task) return reason;
+        gathering = null;
+        if (gainedReady + gainedRaw + restored == 0) return reason;
+        return reason + "; gained " + gainedReady + " ready, " + gainedRaw + " raw"
+            + (eaten > 0 ? "; ate " + eaten : "") + (restored > 0 ? "; hunger restored +" + restored : "")
+            + "; carrying " + ready + " ready, " + raw + " raw";
     }
 
     Task commit(Task task, int tick) {

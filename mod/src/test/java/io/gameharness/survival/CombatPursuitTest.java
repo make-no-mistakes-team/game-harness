@@ -5,6 +5,7 @@ import static io.gameharness.survival.CombatPlanner.CellKind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
+import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class CombatPursuitTest {
@@ -18,6 +19,107 @@ final class CombatPursuitTest {
     private static CombatContext unshielded(float hp, ThreatInfo... enemies) {
         return new CombatContext(hp, 20, 17, true, 8.3, false, false, 0, 12, true,
             false, 12, CombatStance.AUTO, List.of(enemies), false);
+    }
+
+    private static ThreatInfo thrower(int age) {
+        return new ThreatInfo(7, ThreatKind.TRIDENT_DROWNED, 0.5, 61, 10.5, 0, 0, 0,
+            Math.hypot(10, 3), 0, false, false, age > 0, age);
+    }
+
+    @Test
+    void aTridentOnTheBankIsDangerousBetweenThrowsEvenWhenTheArmIsDown() {
+        for (int age : List.of(0, 12, 39, 45)) {
+            var danger = thrower(age);
+            assertTrue(SurvivalReflexes.shouldPreemptForThreat(danger, true, false, 20));
+            assertFalse(safeToBurrow(List.of(danger), false));
+            assertTrue(shelterBreach(List.of(danger), false, false));
+            assertFalse(canFinishBite(0.5, 64, 0.5, List.of(danger), FLAT, 32, false));
+            for (float health : List.of(20f, 13.9f, 5.3f)) {
+                var trapped = new CombatContext(health, 20, 20, true, 8, true, true, 10, 16, true,
+                    true, -100, CombatStance.SHELTER, List.of(danger), false);
+                assertEquals(TacticalAction.EVADE_TRIDENT, decideAction(trapped));
+                assertEquals(TacticalAction.EVADE_TRIDENT, decideAction(unshielded(health, danger)));
+            }
+        }
+        var skeleton = archer(2, 0);
+        assertNull(tridentThreat(List.of(skeleton)));
+        assertEquals(TacticalAction.RUSH, decideAction(unshielded(14, skeleton)));
+    }
+
+    @Test
+    void aFreshThrowerTakesOverFromAnOlderContactButAProjectileWinsUntilImpact() {
+        var newThrower = new ThreatInfo(8, ThreatKind.TRIDENT_DROWNED, 17.5, 64, 0.5,
+            0, 0, 0, 17, 0, false, false, false, 0);
+        var danger = tridentThreat(List.of(thrower(10), archer(9, 0), newThrower));
+        assertEquals(newThrower, danger);
+        var course = new RetreatCourse();
+        var shot = new Vec3d(-9, 64, 0.5);
+        course.watchTrident(10, danger, shot);
+        course.watchTrident(11, danger, null);
+        assertEquals(shot, course.tridentSource());
+        assertFalse(course.betweenThrows(11));
+        course.watchTrident(14, danger, null);
+        assertEquals(17.5, course.tridentSource().x);
+        assertTrue(course.betweenThrows(14));
+        assertFalse(course.betweenThrows(42), "raise the shield before the next flight is visible");
+        assertFalse(SurvivalReflexes.shouldPreemptForThreat(thrower(60), true, false, 5));
+    }
+
+    @Test
+    void anIncomingTridentKeepsItsOwnBearingAcrossSightLossAndATargetChange() {
+        var course = new RetreatCourse();
+        var flight = new Vec3d(0.5, 65, 9.5);
+        course.watchTrident(100, null, flight);
+        for (int tick = 101; tick <= 145; tick++) {
+            course.watchTrident(tick, null, null);
+            assertEquals(flight, course.tridentSource());
+            assertEquals(TacticalAction.EVADE_TRIDENT, decideAction(unshielded(13, archer(2, 0)),
+                true, course.tridentSource() != null));
+            var route = evaluateEscapeBearings(0.5, 64, 0.5, List.of(), FLAT, course, 0);
+            assertFalse(route.trapped());
+            assertTrue(route.dirZ() < -0.95);
+            course.follow(route, tick, 0.5, 0.5 - (tick - 100) * 0.04, tick == 101);
+        }
+        course.watchTrident(155, null, null);
+        assertNull(course.tridentSource(), "memory alone must not renew the throw");
+        course.watchTrident(160, thrower(0), null);
+        assertEquals(10.5, course.tridentSource().z);
+        var second = new Vec3d(-9, 65, 0.5);
+        course.watchTrident(161, thrower(1), second);
+        assertEquals(second, course.tridentSource());
+        course.release(162);
+        course.watchTrident(163, thrower(3), null);
+        assertEquals(second, course.tridentSource(), "a blocked escape or stale observation cannot take the shield");
+        course.reset();
+        assertNull(course.tridentSource());
+    }
+
+    @Test
+    void aRetiredMeleeContactCannotHideAnObservedShooterOrAnotherMob() {
+        var chase = new CombatPursuit();
+        chase.observe(7, 1, 8, 20, true);
+        chase.retire(7, 61);
+        assertTrue(chase.disengaged(7, 62));
+        assertFalse(chase.disengaged(archer(2, 0), 62));
+        assertTrue(chase.disengaged(7, 62));
+        assertFalse(chase.disengaged(thrower(0), 63));
+        assertFalse(chase.disengaged(7, 64));
+        var fuse = new ThreatInfo(8, ThreatKind.CREEPER, 0.5, 64, 3.5, 0, 0, 0, 3, 0.6f, true, false, false, 0);
+        var ctx = new CombatContext(5, 20, 20, true, 8, true, true, 10, 16, true,
+            false, 14, CombatStance.AUTO, List.of(thrower(0), fuse), true);
+        assertEquals(TacticalAction.CREEPER_BLOCK, decideAction(ctx, true));
+    }
+
+    @Test
+    void guardStepsUseActualKeysAndNeverAdvanceIntoWaterOrTurnTowardTheThrower() {
+        var course = new RetreatCourse();
+        course.watchTrident(10, thrower(0), null);
+        CellProbe bank = (x, y, z) -> z < 0 && y <= 64 ? WATER : FLAT.probe(x, y, z);
+        var step = evaluateEscapeBearings(0.5, 64, 0.5, List.of(thrower(0)), bank, course, 0);
+        assertFalse(step.trapped());
+        assertTrue(Math.abs(step.dirX()) > 0.99);
+        CellProbe pocket = (x, y, z) -> z <= 0 ? UNKNOWN : FLAT.probe(x, y, z);
+        assertTrue(evaluateEscapeBearings(0.5, 64, 0.5, List.of(thrower(0)), pocket, course, 0).trapped());
     }
 
     @Test

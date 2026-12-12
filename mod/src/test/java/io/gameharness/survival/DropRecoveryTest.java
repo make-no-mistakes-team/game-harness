@@ -5,6 +5,7 @@ import java.util.List;
 import net.minecraft.Bootstrap;
 import net.minecraft.SharedConstants;
 import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.block.Blocks;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.screen.GenericContainerScreenHandler;
@@ -23,7 +24,7 @@ final class DropRecoveryTest {
     }
 
     @Test
-    void carryingStoneOnlyCostsAThrowWhenSpaceIsNeeded() {
+    void anExplicitThrowBudgetLimitsSurplusWithoutSacrificingSupplies() {
         var slots = new ArrayList<InventoryTriage.SlotInfo>();
         for (int i = 0; i < 7; i++) {
             slots.add(new InventoryTriage.SlotInfo(i, "cobblestone", i == 6 ? 23 : 64, false, false, true));
@@ -31,8 +32,9 @@ final class DropRecoveryTest {
         for (String id : List.of("chicken", "raw_gold", "gold_ingot", "emerald", "enchanted_book", "iron_pickaxe")) {
             slots.add(new InventoryTriage.SlotInfo(slots.size(), id, 1, false, false, false));
         }
-        assertTrue(InventoryTriage.selectDiscardIndices(slots, "nether_portal", true, 0).isEmpty());
-        var surplus = InventoryTriage.selectDiscardIndices(slots, "nether_portal", true, 20);
+        var stock = new InventoryTriage.Stock("nether_portal");
+        assertTrue(InventoryTriage.selectDiscardIndices(slots, stock, true, 0).isEmpty());
+        var surplus = InventoryTriage.selectDiscardIndices(slots, stock, true, 20);
         assertEquals(5, surplus.size());
         assertEquals(6, surplus.getFirst());
         assertTrue(surplus.stream().allMatch(index -> index > 1 && index < 7));
@@ -94,6 +96,55 @@ final class DropRecoveryTest {
         assertTrue(memory.protects(pack, Items.COBBLESTONE, at, 700));
         assertFalse(memory.protects(pack, Items.COBBLESTONE, at.east(32), 700));
         assertFalse(memory.protects(pack, Items.FLINT, at, 700));
+    }
+
+    @Test
+    void incidentalPickupMustFitWithoutUsingTheCraftingReserve() {
+        var pack = new PlayerInventory(null);
+        for (int i = 0; i < 31; i++) pack.setStack(i, new ItemStack(Items.COBBLESTONE, 64));
+        pack.setStack(31, new ItemStack(Items.WHITE_WOOL, 63));
+        assertTrue(InventoryTriage.canAccept(pack, new ItemStack(Items.WHITE_WOOL), true));
+        assertFalse(InventoryTriage.canAccept(pack, new ItemStack(Items.WHITE_WOOL, 2), true));
+        assertTrue(InventoryTriage.canAccept(pack, new ItemStack(Items.DIAMOND), false));
+    }
+
+    @Test
+    void aPreviousBatchDoesNotProtectAnEntireNewMineLoadForFiveMinutes() {
+        var memory = new InventoryTriage.DiscardMemory();
+        var pack = new PlayerInventory(null);
+        BlockPos at = BlockPos.ORIGIN;
+        var stack = new ItemStack(Items.COBBLED_DEEPSLATE, 64);
+        memory.record(stack, 256, at, 20);
+        memory.record(stack, 192, at, 28);
+        memory.record(stack, 128, at, 36);
+        for (int i = 0; i < 4; i++) pack.setStack(i, stack.copy());
+        assertTrue(memory.protects(pack, Items.COBBLED_DEEPSLATE, at, 70));
+        assertFalse(memory.protects(pack, Items.COBBLED_DEEPSLATE, at.east(24), 1200));
+    }
+
+    @Test
+    void sidePocketNeedsOnlyTwoWitnessedHeadCellsAndNeverCutsTheStairTread() {
+        var feet = new Vec3d(0.5, -36, 0.5);
+        var head = BlockPos.ofFloored(feet).up();
+        var wall = new java.util.HashSet<>(List.of(head.west(), head.west(2)));
+        var pocket = new InventoryTriage.Pocket(feet, 0, 0);
+        assertEquals(head.west(), pocket.obstruction(p -> !wall.contains(p)));
+        wall.remove(head.west());
+        assertEquals(head.west(2), pocket.obstruction(p -> !wall.contains(p)));
+        wall.clear();
+        assertNull(pocket.obstruction(p -> !wall.contains(p)));
+        assertTrue(InventoryTriage.clearThrowLane(feet, pocket.yaw(),
+            p -> p.getX() >= -2 && p.getX() <= 0 && p.getZ() == 0));
+        assertFalse(InventoryTriage.clearThrowLane(feet, pocket.yaw(), p -> p.getX() >= -1));
+    }
+
+    @Test
+    void theDisposalShelfCanCutNaturalStoneButNotOreEquipmentOrPlacedCobble() {
+        assertTrue(TaskRunner.disposableWall(Blocks.DEEPSLATE.getDefaultState()));
+        for (var block : List.of(Blocks.DEEPSLATE_DIAMOND_ORE, Blocks.FURNACE, Blocks.COBBLESTONE,
+                Blocks.GRAVEL, Blocks.WATER, Blocks.LAVA, Blocks.OBSIDIAN)) {
+            assertFalse(TaskRunner.disposableWall(block.getDefaultState()));
+        }
     }
 
     @Test

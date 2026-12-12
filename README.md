@@ -1,48 +1,50 @@
 # GameHarness
 
-GameHarness runs a local Minecraft Java Survival player with optional
-asynchronous strategy from an authenticated model provider. The Fabric mod owns
-movement, mining, crafting, combat, descent, and portal building while the
-configured model advises on macro direction.
+GameHarness is a Minecraft Java Edition Survival player. The goal is to
+beat Minecraft from a fresh world and let players set their own gameplay
+tasks in plain language. **Today you choose one of six milestones**, from
+crafting a wooden pickaxe to building a portal and entering the Nether.
+
+Play with local rules alone or let a connected model plan what to do next.
+The same Fabric mod sees the world, moves, uses tools and handles danger
+while the model thinks. You can watch live or replay a recorded attempt.
 
 ## Prerequisites
 
-- Linux x64, Bun **1.3.14+**, Node.js **24+**, and **JDK 21** (`JAVA_HOME`)
-- Xvfb, `xauth`, Python 3 with `python3-dbus`, and **FFmpeg 6.1+** (`x11grab`,
-  `libx264`, `ffprobe`)
-- A legitimate Minecraft Java Edition account with **1.21.4** installed via the
-  official Launcher and explicit EULA consent
-
-Follow the [setup guide](docs/setup.md) before the first build.
+Use a Linux x64 desktop, Bun **1.3.14+**, Node.js **24+**, JDK **21**, Python 3,
+Xvfb with `xauth`, and FFmpeg with `x11grab` and `libx264`. Sign in to the
+official Minecraft Launcher with Java Edition access and run vanilla
+**1.21.4** once. See [setup](docs/setup.md) for system packages and checks.
 
 ## Install and launch
 
+From the repository root, with `JAVA_HOME` pointing at JDK 21:
+
 ```sh
-# Keep credentials, worlds, and private run evidence out of git in this checkout.
-printf '\n/local/\n' >> .git/info/exclude
 bun install --frozen-lockfile
+node node_modules/electron/install.js
 bun run build
+export GAMEHARNESS_DATA_DIR="$PWD/local/runtime"
+bun run start
 ```
 
-Launch a fresh Survival run from the terminal:
+In **Settings → Minecraft**, read the EULA and, if you agree, choose
+**Accept and prepare**. Wait for preparation to finish. For a first run
+without a model account, choose **Player only** in **New run**.
+
+The export above lets the desktop and terminal share setup. In a new
+terminal at the repository root, you can instead start a model-free run:
 
 ```sh
-bun run play:agent --strategy model --model PROVIDER/MODEL diamond
+bun run play:agent wooden_pickaxe
 ```
 
-Replace `PROVIDER/MODEL` with an authenticated catalog model. For model-free
-play, use `bun run play:agent diamond` without strategy options. Watch the
-live private display in another terminal with `bun run watch:agent`.
-
-For the minimal desktop launcher and live viewer (account login, EULA consent,
-start/stop, and video stream), run `bun run start`. If Electron reports a
-sandbox-helper error, fix `chrome-sandbox` permissions per the
-[setup guide](docs/setup.md#local-failures-and-private-data); never disable the
-Chromium sandbox.
+Watch from another terminal with `bun run watch:agent`.
+For model selection, live controls and a clean stop, see
+[Play Survival](docs/survival/play.md).
 
 ## Documentation
 
-Start at the [documentation index](docs/index.md). Read the
-[behavior contract](docs/survival/behavior.md) before gameplay changes,
-[playing Survival](docs/survival/play.md) for operation and stopping, and the
-[architecture reference](docs/reference/architecture.md) for runtime ownership.
+- [Product goals and behavior](docs/survival/behavior.md) · [What runs have demonstrated](docs/evidence/survival.md)
+- [How the pieces fit together](docs/reference/architecture.md) · [Contributor workflow](docs/development/workflow.md)
+- [All guides](docs/index.md)

@@ -28,6 +28,12 @@ Source types, validators, command help and configuration own exact field lists
 and defaults. Document the invariant, procedure or non-obvious reason rather
 than maintaining a second schema catalogue.
 
+Start with the [behavior contract](../survival/behavior.md) for project scope.
+Keep operator instructions in [Play](../survival/play.md) and code ownership
+in [Architecture](../reference/architecture.md). If a built-in milestone changes,
+check both launch paths and the saved-world verifier before describing it as
+supported. A task in the model's vocabulary need not be a selectable goal.
+
 ## Updating evidence
 
 Put bounded historical results in `docs/evidence`, not running diaries in
@@ -39,5 +45,7 @@ Remove obsolete instructions once their replacement and callers are migrated.
 Keep legacy material only when it still serves a named investigation or frozen
 claim, clearly separated from current guidance.
 
-After moving or deleting documents, repair incoming links and verify local
-destinations/anchors. Apply the writing skills specified in `AGENTS.md`.
+Check relative links and heading fragments from the referring file. Compare
+commands with the manifest and parser; some diagnostics start a batch even
+when passed `--help`. Check public examples for private paths and identifiers.
+Apply the writing skills specified in [AGENTS.md](../../AGENTS.md).

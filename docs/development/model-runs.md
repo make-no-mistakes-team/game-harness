@@ -1,89 +1,90 @@
 # Model runs and evidence
 
-Read before starting a gameplay or model run, presenting footage, or deleting
-run artifacts.
+Use this guide before starting, continuing or reviewing a run, and before
+removing artifacts. For launch and stop commands see [Play Survival](../survival/play.md).
 
 ## Authorization
 
-Development-run authorization comes from the user's current request, not from
-a product-wide model list. Record exact model selections in private execution
-declarations. Permission to test one model neither restricts users to it nor
-authorizes testing another model.
+Ordinary gameplay development does **not** require a separate approval for
+one run, another attempt or continued play. This applies on every branch.
+There is no project-imposed default deadline, request budget or attempt count.
+Do not ask for a limit just to start. Follow the user's current instructions:
+if they say stop, don't launch, use one model or run once, that takes precedence.
+Never silently substitute another model.
 
-On `experiment/minecraft-survival-agent`, active authorization permits
-unlimited aggregate runs, requests, and duration for the explicitly authorized
-model, including after failures. Still assign finite wall-time, request, and
-evidence limits to each owned attempt, with progress checks and confirmed
-resource closure. Never substitute models silently.
+Use the operator's configured accounts and respect [Minecraft consent and
+data boundaries](../reference/security.md#data-boundaries). Record the model
+actually selected and whether the optional [Jev service](../reference/providers.md#optional-system-1-tactical-layer)
+was enabled. Model use can incur charges. Startup, heartbeat, transport,
+shutdown and disk checks still apply. The [operating guide](../survival/play.md#watch-and-inspect-runs)
+explains the difference between warnings and stop conditions.
 
-For recovery development on this branch, the soft artifact allowance is
-**400,000,000,000 bytes of new artifacts**. Pre-existing material sits outside
-that allowance and outside automatic deletion ownership. Crossing the soft
-allowance prompts a review of eligible old development payloads; it is neither
-a hard stop nor permission to delete unregistered historical files. Physical
-disk safety remains a hard stop. Scoped accounting lives in
-[`src/agent/storage.ts`](../../src/agent/storage.ts) and
-[`src/agent/storage-campaign.ts`](../../src/agent/storage-campaign.ts).
-Set `SURVIVAL_AGENT_ARTIFACT_CAMPAIGN=recovery-development` for ordinary runs.
-The runner rejects this campaign setting for diagnostic lanes.
-First activation requires drained lanes and records the historical baseline;
-later admissions preserve it.
-
-On other branches, ask before using a model or raising limits outside an active
-grant: state old and proposed values, reason, cost/resource risks, and
-temporary vs permanent scope. Repeated failures alone do not revoke standing
-permission.
+A **90-minute portal trial** is one example of a requested benchmark. It asks
+whether the player can build, light and enter a portal in a fresh Normal
+world within that time. For that trial, start the external clock at
+`agent_ready`, keep it running across deaths and request a clean stop at the
+deadline if the attempt hasn't ended. Report startup and shutdown separately.
+This is neither a launch option nor the definition of beating Minecraft.
 
 ## Attempts and outcomes
 
-Record finite allocations, actual consumption, unfinished work, failures, and
-full attempt history. Exhausting wall time, requests, tokens, or evidence
-bounds is a **budget-limited outcome**, not proof of model incapability. Check
-whether the allocation allowed meaningful completion before blaming a model or
-switching models.
+Choose the evidence that answers the question. For a gameplay change, exercise
+the ordinary player with the selected model and normal prompt early enough to
+inspect the result. If the user asks for offline work only, stop after the
+checks and say which transitions remain untested. A model-free run can
+isolate execution, but doesn't exercise the planning handoff.
 
-Keep the real model control path on the critical path early. Local execution
-keeps playing while inference is pending; reduce model authority if round trips
-stall ordinary play. Preserve local safety reflexes and user prohibitions.
+- Record the build, selected goal, strategy, fresh or continued world, any
+  assistance, and any requested budget privately. Keep model identity and raw
+  artifacts out of public reports.
+- Check physical progress regularly. Follow the user's requested cadence.
+  Compare inventory, position, health and actual work with the intended
+  destination. Movement can be a loop and a stationary wait can be useful.
+- If a run fails, preserve the evidence and confirm shutdown before repair.
+  For an operator stop, check the [save receipts](../survival/play.md#stop-without-losing-the-save).
+  For an interrupted process, start with [recovery](../survival/recovery.md).
+- Report the outcome, elapsed time, request counts, deaths, failures and
+  unfinished work. Distinguish an early operator stop from an expired budget.
+  Neither establishes what would have happened with more time. The runner
+  doesn't measure monetary cost or token totals.
 
-Failed runs and runtime errors require complete evidence and confirmed
-stop/drain before diagnosis and repair. Never present obvious failures for
-visual approval or relabel a narrower diagnostic as a full campaign win.
+For comparisons, keep the same objective, assistance, control path and
+measurement window. Include failed and interrupted attempts. Report changes
+in build, model, world or setup. Never combine milestones from different
+worlds as one playthrough. See [historical evidence](../evidence/survival.md).
 
 ## Manual review
 
-Inspect representative rendered footage at **original 1× speed** before
-presenting it. Playback completion, sampled screenshots, passing unit tests,
-and telemetry counters do not establish visual quality. State tool limitations
-if 1× review is unavailable. Catch obvious defects yourself; the user's visual
-judgment is decisive.
+Inspect representative footage at **original 1× speed** before presenting
+it. Include the approach, action and aftermath. For scored footage, use no
+internal cuts or added overlays. Compare with the trace, and judge task success
+separately from natural aim and purposeful movement. Screenshots, counters
+and automated playback cannot establish how the action looked. Report any
+review limitation and treat user-observed defects as real.
 
-On `experiment/minecraft-survival-agent`, ask for footage feedback when useful
-and include the recording's absolute path and local review link. A successful
-run does not block further survival progression unless the user asks to stop.
-
-On other branches, once a noticeable gameplay change produces a run meeting its
-declared user-facing goal, present representative footage and pause further
-gameplay development (including subagents) until feedback arrives. Group small
-changes and request review when a run demonstrates their combined effect.
+When a noticeable gameplay change achieves its declared goal, share the
+representative recording privately and ask for feedback before further
+changes to that behavior. Group related changes for review. A failed trial
+belongs in the failure analysis, not a request for visual approval.
 
 ## Artifact ownership
 
-Use compressed 30 fps live video (`screen.mp4`) for ordinary development while
-preserving exact model-visible images separately. Full lossless frame sequences
-require an explicit finite diagnostic declaration.
+Ordinary attempts record compressed 30 fps video. The strategist sees
+[structured observations](../survival/perception.md#what-the-model-receives),
+not the recording. Keep worlds, footage, credentials, raw traces and review
+links private. Preserve outcomes and usage when rotating development artifacts.
+Running an experiment never authorizes deleting a user's world or publishing
+its recording.
 
-Outside the recovery campaign allowance above, rotate explicitly managed,
-closed, confirmed-drained, unpinned development runs (successful or failed)
-within **50 GiB**, **ten unpinned runs**, and **fourteen days**. Preserve
-outcomes, usage, and expiry records. Active owners, user worlds, and review
-pins override expiry; refuse new admission when protected storage fills the
-hard budget.
+The optional `SURVIVAL_AGENT_ARTIFACT_CAMPAIGN=recovery-development` policy
+changes [storage accounting](../../src/agent/storage.ts), not gameplay.
+First activation requires drained lanes. It records a [baseline](../../src/agent/storage-campaign.ts)
+for the managed roots. The 400 GB threshold counts new allocations above that
+baseline and prompts review, not automatic deletion. Keep the same roots on
+subsequent admissions. Pool and incident-replay lanes reject this setting.
 
-Standalone parallel batches
-([`diagnose:combat` / `diagnose:descent`](../survival/diagnostics.md#parallel-multi-scenario-harnesses))
-write outside `storage.ts` admission; review and prune old diagnostic batches
-explicitly after inspection. Unregistered historical material requires separate
-cleanup approval. Credentials, governance records, and the official Minecraft
-installation are never artifact deletion targets. Local git exclusions never
-authorize deletion or publication.
+[Standalone diagnostic batches](../survival/diagnostics.md#parallel-multi-scenario-harnesses)
+bypass shared admission. Check their disk use separately. Before cleanup,
+identify the owner and confirm all writers have stopped. Preserve user saves,
+portal checkpoints, review pins, credentials, governance records and the
+official Minecraft installation. Leave unattributed artifacts alone.

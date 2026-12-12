@@ -33,6 +33,9 @@ final class StrategistBridge {
         int basisTick,
         int basisLife,
         String basisDimension,
+        String goal,
+        int goalRevision,
+        int workRevision,
         String rationale,
         boolean replaceQueue,
         Boolean safeExcavation,
@@ -50,10 +53,15 @@ final class StrategistBridge {
     private final Path dir;
     private final Path stateFile;
     private final Path planFile;
+    private final Path replyFile;
     private final String runId;
-    private final String goal;
+    private String goal;
+    private int goalRevision;
     private final ScheduledExecutorService io;
     private final AtomicReference<String> pendingStateJson = new AtomicReference<>();
+    private final AtomicReference<WorldChat.Reply> incomingReply = new AtomicReference<>();
+    private int lastReadReply;
+    private volatile int awaitedReply;
     private final AtomicReference<IncomingPlan> incomingPlan = new AtomicReference<>();
 
     private volatile String lastAppliedPlanId = "";
@@ -73,6 +81,7 @@ final class StrategistBridge {
         this.dir = dir;
         this.stateFile = dir.resolve("state.json");
         this.planFile = dir.resolve("plan.json");
+        this.replyFile = dir.resolve("chat-reply.json");
         this.runId = runId;
         this.goal = goal;
         this.io = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -86,7 +95,7 @@ final class StrategistBridge {
     void publishState(ClientPlayerEntity player, ClientWorld world, Perception perception,
                       TaskRunner runner, SurvivalReflexes reflexes, SafeDescent descent, CaveExplorer caves,
                       PortalCaster portal, DeathMemory deathMemory, ProgressMonitor progressMonitor,
-                      int life, long tick) {
+                      int life, long tick, WorldChat chat) {
         if (closed || player == null || world == null) return;
         JsonObject root = new JsonObject();
         root.addProperty("v", 2);
@@ -94,6 +103,14 @@ final class StrategistBridge {
         root.addProperty("life", life);
         root.addProperty("tick", tick);
         root.addProperty("goal", goal);
+        root.addProperty("goalRevision", goalRevision);
+        if (chat != null) {
+            root.addProperty("workRevision", chat.revision());
+            if (chat.active() != null) root.addProperty("playerTask", chat.active().request.label(false));
+            JsonObject message = chat.modelMessage();
+            awaitedReply = message == null ? 0 : message.get("id").getAsInt();
+            if (message != null) root.add("playerChat", message);
+        }
         root.addProperty("health", Math.round(player.getHealth() * 10.0) / 10.0);
         root.addProperty("maxHealth", player.getMaxHealth());
         root.addProperty("food", player.getHungerManager().getFoodLevel());
@@ -507,9 +524,21 @@ final class StrategistBridge {
         pendingStateJson.set(root.toString());
     }
 
-    IncomingPlan pollNewPlan(long currentTick, int life, String dimension) {
+    void setGoal(String next, int revision) {
+        goal = next;
+        goalRevision = revision;
+        incomingPlan.set(null);
+        lastAppliedPlanId = "";
+        lastAppliedRationale = "";
+        lastAppliedTick = -1;
+    }
+
+    WorldChat.Reply pollChatReply() { return incomingReply.getAndSet(null); }
+
+    IncomingPlan pollNewPlan(long currentTick, int life, String dimension, int workRevision) {
         IncomingPlan p = incomingPlan.getAndSet(null);
-        if (p == null || p.planId().equals(lastAppliedPlanId)) return null;
+        if (p == null || p.goalRevision() != goalRevision || p.workRevision() != workRevision || p.planId().equals(lastAppliedPlanId)
+                || !(goal.equals(p.goal()) || goalRevision == 0 && p.goal().isEmpty())) return null;
         if (!p.matches(life, dimension)) return null;
         lastAppliedPlanId = p.planId();
         lastAppliedRationale = p.rationale();
@@ -541,6 +570,21 @@ final class StrategistBridge {
             } catch (IOException ignored) {}
         }
 
+        if (awaitedReply > lastReadReply && Files.isRegularFile(replyFile, LinkOption.NOFOLLOW_LINKS)) {
+            try (var input = Files.newInputStream(replyFile, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] bytes = input.readNBytes(4097);
+                if (bytes.length <= 4096) {
+                    var obj = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
+                    int id = obj.get("id").getAsInt();
+                    if (runId.equals(str(obj, "run")) && id > lastReadReply) {
+                        WorldChat.Reply reply = parseChatReply(obj, id);
+                        incomingReply.set(reply);
+                        lastReadReply = id;
+                    }
+                }
+            } catch (IOException | RuntimeException ignored) {}
+        }
+
         if (Files.isRegularFile(planFile, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 String raw = Files.readString(planFile, StandardCharsets.UTF_8);
@@ -550,6 +594,24 @@ final class StrategistBridge {
                 }
             } catch (IOException | RuntimeException ignored) {}
         }
+    }
+
+    private WorldChat.Reply parseChatReply(JsonObject obj, int id) {
+        int revision = obj.get("goalRevision").getAsInt();
+        var job = PlayerTasks.Job.named(str(obj, "job"));
+        ChatIntent intent = switch (str(obj, "action")) {
+            case "assign" -> {
+                int count = obj.get("count").getAsInt();
+                String after = str(obj, "after");
+                if (job == null || count < 1 || count > (job.counted() ? 64 : 1)
+                        || !("resume".equals(after) || "stop".equals(after))) yield null;
+                yield new ChatIntent(ChatIntent.Action.ASSIGN, job, count, "stop".equals(after));
+            }
+            case "cancel" -> new ChatIntent(ChatIntent.Action.CANCEL, null, 0, false);
+            case "status" -> new ChatIntent(ChatIntent.Action.STATUS, null, 0, false);
+            default -> null;
+        };
+        return new WorldChat.Reply(id, revision, intent, "say".equals(str(obj, "action")) ? str(obj, "reply") : "");
     }
 
     private IncomingPlan parsePlan(String raw) {
@@ -592,7 +654,9 @@ final class StrategistBridge {
         boolean goalComplete = obj.has("goalComplete") && obj.get("goalComplete").isJsonPrimitive()
             && obj.get("goalComplete").getAsBoolean();
         int basisLife = obj.get("basisLife").getAsInt();
-        return new IncomingPlan(planId, obj.get("basisTick").getAsInt(), basisLife, str(obj, "basisDimension"), rationale, replace,
+        return new IncomingPlan(planId, obj.get("basisTick").getAsInt(), basisLife, str(obj, "basisDimension"),
+            str(obj, "goal"), obj.has("goalRevision") ? obj.get("goalRevision").getAsInt() : 0,
+            obj.has("workRevision") ? obj.get("workRevision").getAsInt() : 0, rationale, replace,
             safeMode, combatStance, descentMethod, str(obj, "waitStyle"), goalComplete, tasks);
     }
 

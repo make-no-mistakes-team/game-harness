@@ -6,12 +6,16 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
 const scenario = process.argv[2];
+const pinned = scenario?.startsWith("pinned");
+const pinnedId = "c50706b0-3ab7-4c89-8bb2-0721b4b1dbaf";
+const cachedId = pinned && scenario !== "pinned-reader-mismatch" ? pinnedId.replaceAll("-", "").toUpperCase() : "synthetic-profile";
 let readers = 0, requests = 0;
 const credentialChunks: Buffer[] = [];
 mock.module("node:child_process", () => ({ ...processes,
   spawn(command: string, args: string[]) {
     assert.equal(command, "/usr/bin/python3");
     assert.ok(args[0]?.endsWith("/mod/bootstrap/launcher-auth.py"));
+    assert.deepEqual(args.slice(2), pinned ? [pinnedId] : []);
     readers++;
     const reader = new EventEmitter() as processes.ChildProcessWithoutNullStreams;
     reader.stdout = new PassThrough();
@@ -20,7 +24,7 @@ mock.module("node:child_process", () => ({ ...processes,
     queueMicrotask(() => {
       if (scenario === "reader") { reader.emit("close", 1); return; }
       const bytes = Buffer.from(JSON.stringify({ tokens: ["synthetic-first", "synthetic-second"],
-        profile: { id: "synthetic-profile", name: "Synthetic" } }));
+        profile: { id: cachedId, name: "Synthetic" } }));
       credentialChunks.push(bytes);
       reader.stdout.emit("data", bytes);
       reader.emit("close", 0);
@@ -36,7 +40,7 @@ globalThis.fetch = (async (url: string | URL | Request, options?: RequestInit) =
   if (scenario === "provider") throw new Error("PRIVATE_PROVIDER_SECRET /private/provider");
   if (scenario === "http" || scenario === "bridge" || scenario === "recheck" && readers > 1 || requests % 2 === 1)
     return new Response(null, { status: 401 });
-  return Response.json({ id: scenario === "mismatch-id" ? "another-profile" : "synthetic-profile",
+  return Response.json({ id: scenario === "mismatch-id" || scenario === "pinned-service-mismatch" ? "another-profile" : pinned ? pinnedId : cachedId,
     name: scenario === "mismatch-name" ? "Another" : "Synthetic" });
 }) as typeof fetch;
 
@@ -46,7 +50,19 @@ const preparationFailure = (error: unknown) => nativeLaunchFailure(error) ?? { c
 const client = new MinecraftClient(process.cwd(), { sourceMinecraft: "/synthetic/never-read" });
 const abort = new AbortController();
 if (scenario === "aborted") abort.abort();
-if (scenario === "ready" || scenario === "recheck") {
+if (pinned) {
+  const verified = new Error("verified before dependency setup");
+  await assert.rejects(client.launchAgent({ runtimeCache: "/synthetic", port: 25565, goal: "diamond", evidenceDir: "/synthetic",
+    display: ":99", authority: "/synthetic", stillOwned: () => true, profileId: pinnedId,
+    onSetup: (phase) => { if (phase === "client_dependencies") throw verified; },
+  }, abort.signal), error => {
+    if (scenario === "pinned") assert.equal(error, verified);
+    else assert.equal(preparationFailure(error).code, "official_session_unavailable");
+    return true;
+  });
+  assert.equal(readers, 1);
+  assert.equal(requests, scenario === "pinned-reader-mismatch" ? 0 : 2);
+} else if (scenario === "ready" || scenario === "recheck") {
   assert.equal(await client.assertOfficialSessionReady(abort.signal), undefined);
   assert.equal(readers, 1);
   assert.equal(requests, 2);

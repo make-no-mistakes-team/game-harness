@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { offlineUuid } from "../minecraft/local-profile.ts";
+export { offlineUuid } from "../minecraft/local-profile.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
@@ -150,17 +151,6 @@ function initialPlayerData() {
     ]))),
     END,
   ));
-}
-
-export function offlineUuid(profileName: string) {
-  // The launcher has already verified the official profile. Vanilla derives the
-  // save filename from its name when the owned loopback server uses local auth.
-  if (!/^[A-Za-z0-9_]{1,16}$/.test(profileName)) throw new Error("Invalid offline Survival profile name.");
-  const bytes = createHash("md5").update(`OfflinePlayer:${profileName}`).digest();
-  bytes[6] = (bytes[6]! & 0x0f) | 0x30;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export async function provisionPoolDiagnostic(server: ChildProcess, serverDir: string, profileName: string,

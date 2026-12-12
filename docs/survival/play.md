@@ -17,7 +17,7 @@ Keep this terminal open. The runner prints a directory under
 `local/survival-agent/runs/`. Save the directory name (the **run basename**)
 for [stopping](#stop-without-losing-the-save) or [continuing](recovery.md).
 
-Choose one [built-in milestone](../../src/shared/goals.ts) per attempt:
+Choose a starting [milestone](../../src/shared/goals.ts):
 
 - `wooden_pickaxe`, `stone_pickaxe`, `iron_pickaxe` or `diamond_pickaxe`:
   craft and retain that pickaxe. For a diamond pickaxe, saved totals must
@@ -89,6 +89,57 @@ ordinary terminal runs and a goal filter. On synchronized recordings, use
 **Play**, **Pause** and the timeline, or select a thought or marker to seek.
 If **Replay timing unknown** appears, use the video's own controls. Replays
 show only the footage, thoughts and progress samples recorded.
+
+### Play in an existing save
+
+Close the world in Minecraft. Choose **Existing save** under **World**,
+enter the folder containing `level.dat` and start the run. The terminal
+equivalent is `--world SAVE_DIRECTORY` after the goal. GameHarness plays
+in a copy. After a clean stop it saves changes back and keeps a backup.
+If the original changed during play, it keeps the working copy for recovery.
+
+### Join a LAN world
+
+Open a Survival world to LAN in Minecraft Java 1.21.4 on this computer.
+In **New run → World**, choose **Join a LAN world**. Enter the port shown
+in Minecraft chat and select **Join LAN world**. The default guest,
+`HarnessAgent`, needs no second account or host mod. Keep the host in the
+world while the guest plays. If you reopen the world, check the port again.
+From the terminal, add `--lan-port PORT --lan-guest` after the goal.
+
+For authenticated play, select **Official Launcher profile** and use a
+different account from the host. To let the agent stay after the host leaves,
+[prepare the server](../setup.md#prepare-the-server), enter the open world's
+save folder and choose **When the host leaves**. After a clean save, you
+can rejoin from **Multiplayer → Direct Connection** using the address
+shown in GameHarness. **Save and close world** writes back the changes.
+
+### Change the goal during play
+
+Select the next goal in the operator view and click **Change goal**.
+The heading updates when the agent accepts it. The agent keeps its
+inventory. Elapsed time and model requests count from the start of the run.
+
+### Talk to the agent in Minecraft
+
+Open the regular in-game chat. When you and the agent are the only players,
+you can write directly. In a larger group, start with the agent's profile
+name, for example `HarnessAgent, what are you doing?`. Replies appear in
+the same public chat.
+
+Try `Chop 4 logs then return to diamonds`. The agent acknowledges the request,
+cuts and collects the wood, and tells you when it resumes. A newer request
+takes priority as soon as the current action can yield safely. Use `cancel request` to drop the current
+request or `mine 2 stone then stop` to end the run after that job. **Change
+goal** in the desktop panel clears outstanding requests and sets the session
+goal directly.
+
+Local chat understands common English and Russian greetings, status questions,
+and requests for wood, building stone or any of the six Survival goals. With
+model strategy, other addressed messages can go to the selected provider for
+a conversational reply or task interpretation. These calls count toward the
+session’s model usage. Player assignments and conversation context last for
+the current connection.
 
 ## Watch and inspect runs
 

@@ -107,6 +107,18 @@ test("replay rejects provisional wins and ignores a different attempt's final pr
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("a LAN goal report is replayable without granting a verified win or a local continuation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "history-lan-"));
+  try {
+    const dir = await fixture(root);
+    await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, claimScope: "local-lan", campaignProof: false,
+      world: { type: "vanilla-lan", mode: "survival", fresh: false } }));
+    await writeFile(join(dir, "outcome.json"), JSON.stringify({ schemaVersion: 1, startedAt, goal: declaration.goal, status: "goal_reported" }));
+    const history = new RunHistory(root);
+    expect((await history.replay(run)).run).toMatchObject({ result: "goal_reported", won: false, canContinue: false });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("ordinary history pages all short attempts and excludes diagnostic declarations", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-pages-"));
   try {

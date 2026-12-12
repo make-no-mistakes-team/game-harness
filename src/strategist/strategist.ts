@@ -7,6 +7,8 @@ import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
 import { displayThought } from "./thought-text.ts";
 import { ExpeditionExperience } from "./experience.ts";
+import { privateJson } from "../minecraft/client.ts";
+import { CHAT_PROMPT, CHAT_TOOL, playerMessage, readChatAnswer, type PlayerMessage, type ChatAnswer } from "./player-chat.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
   createSystemOneDecider,
@@ -147,6 +149,10 @@ interface LiveState {
   life: number;
   tick: number;
   goal: string;
+  goalRevision?: number;
+  workRevision?: number;
+  playerTask?: string;
+  playerChat?: unknown;
   health: number;
   food: number;
   x: number;
@@ -427,6 +433,13 @@ export function composeMacroStrategist(options: StrategistOptions,
   const recentDecisions: string[] = [];
   let loopTask: Promise<void> | undefined;
   let authHandle: Awaited<ReturnType<typeof openAuthSession>> | undefined;
+  let goal = options.goal;
+  let goalRevision = 0;
+  let pendingRequest: AbortController | undefined;
+  let lastChatId = 0;
+  let unsentReply: ChatAnswer | { action: "unavailable" } | undefined;
+  let lastWorkRevision = 0;
+  const matchesGoal = (state: LiveState) => state.goal === goal && (state.goalRevision ?? 0) === goalRevision;
   const spans: ProviderPendingSpan[] = [];
 
   const logEvent = (event: string, fields: Record<string, unknown> = {}) =>
@@ -495,28 +508,10 @@ export function composeMacroStrategist(options: StrategistOptions,
     return backoffMs;
   }
 
-  async function callModel(st: LiveState): Promise<void> {
-    if (!authHandle || signal.aborted) return;
-    const { session } = authHandle;
-    if (!session.streamFn) return;
-    options.assertDisplay();
-
-    const startedNs = osMonotonicNs();
-    const startedMs = performance.now();
-    const reqAbort = new AbortController();
-    const timer = setTimeout(() => reqAbort.abort(), REQUEST_TIMEOUT_MS);
-    const reqSignal = AbortSignal.any([signal, session.signal, reqAbort.signal]);
-    const hint = advisor?.take(st);
-    const request = {
-      request: ++requests,
-      basisTick: st.tick,
-      basisLife: st.life,
-      systemOne: hint?.evidence ?? { status: advisor ? "none" : "disabled" },
-    };
-    let terminalObserved = false;
-
+  function macroPrompt(st: LiveState, hint: ReturnType<NonNullable<typeof advisor>["take"]>): string {
+    const { playerChat: _message, ...game } = st;
     const parts: string[] = [];
-    if (options.objective) parts.push(`Objective: ${options.objective}`);
+    if (goalRevision === 0 && options.objective) parts.push(`Objective: ${options.objective}`);
     if (st.macroLoopAlert?.active) {
       parts.push(
         "MACRO STRATEGY REVIEW: Progress has stalled or repeated failures occurred in this area. " +
@@ -534,38 +529,66 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (recentDecisions.length > 0) {
       parts.push(`Recent decisions (oldest -> newest):\n${recentDecisions.join("\n")}`);
     }
-    parts.push(`Live state:\n${JSON.stringify(st)}`);
-    const userText = parts.join("\n\n");
+    parts.push(`Live state:\n${JSON.stringify(game)}`);
+    return parts.join("\n\n");
+  }
+
+  async function callModel(st: LiveState, chat?: PlayerMessage): Promise<ChatAnswer | undefined> {
+    if (!authHandle || signal.aborted || !matchesGoal(st)) return;
+    const { session } = authHandle;
+    if (!session.streamFn) return;
+    options.assertDisplay();
+
+    const startedNs = osMonotonicNs();
+    const startedMs = performance.now();
+    const reqAbort = pendingRequest = new AbortController();
+    const timer = setTimeout(() => reqAbort.abort(), REQUEST_TIMEOUT_MS);
+    const reqSignal = AbortSignal.any([signal, session.signal, reqAbort.signal]);
+    const hint = chat ? undefined : advisor?.take(st);
+    const request = {
+      request: ++requests,
+      basisTick: st.tick,
+      basisLife: st.life,
+      systemOne: hint?.evidence ?? { status: advisor && !chat ? "none" : "disabled" },
+    };
+    let terminalObserved = false;
+
+    const tool = chat ? CHAT_TOOL : PLAN_TOOL;
+    const userText = chat ? JSON.stringify({
+      message: chat.text, previousMessage: chat.previousMessage, previousReply: chat.previousReply,
+      goal, playerTask: st.playerTask, activity: st.status, inventory: st.inventory, health: st.health, food: st.food,
+    }) : macroPrompt(st, hint);
 
     const context: Context = {
-      systemPrompt: [SYSTEM_PROMPT],
+      systemPrompt: [chat ? CHAT_PROMPT : SYSTEM_PROMPT],
       messages: [{ role: "user", content: userText, timestamp: Date.now() }],
-      tools: [PLAN_TOOL],
+      tools: [tool],
     };
 
+    const livePreview = chat ? null : preview;
     let thinking = "";
     try {
-      preview?.publish("", false);
+      livePreview?.publish("", false);
       let toolArgs = "";
       const stream = await authHandle.track(Promise.resolve(session.streamFn(session.model, context, {
         apiKey: session.getApiKey(session.model),
         sessionId: session.sessionId,
         signal: reqSignal,
         reasoning: session.thinkingLevel,
-        hideThinkingSummary: !preview,
+        hideThinkingSummary: !livePreview,
         toolChoice: "required",
         cacheRetention: "none",
       })));
       // The model's own reasoning summary is shown to the operator as its "thoughts".
       let lastLive = -Infinity;
       for await (const ev of stream) {
-        if (!preview || thinking.length >= 1200) continue;
+        if (!livePreview || thinking.length >= 1200) continue;
         if (ev.type === "thinking_start" && thinking) thinking = `${thinking}\n\n`.slice(0, 1200);
         if (ev.type === "thinking_delta") {
           thinking = (thinking + ev.delta).slice(0, 1200);
           if (performance.now() - lastLive > 250) {
             lastLive = performance.now();
-            preview.publish(thinking, false);
+            livePreview.publish(thinking, false);
           }
         }
       }
@@ -577,12 +600,21 @@ export function composeMacroStrategist(options: StrategistOptions,
       if (reqSignal.aborted) throw reqSignal.reason;
       if (msg.stopReason !== "error") transportFailures = retryAt = 0;
 
+      if (reqSignal.aborted || !matchesGoal(st)) return;
       const calls = msg.content.filter(b => b.type === "toolCall");
-      if (calls.length >= 1 && calls[0]?.name === PLAN_TOOL.name) {
+      if (calls.length >= 1 && calls[0]?.name === tool.name) {
         const rawArgs = typeof calls[0].arguments === "string"
           ? calls[0].arguments
           : JSON.stringify(calls[0].arguments ?? {});
         toolArgs = rawArgs;
+      }
+      if (chat) {
+        const answer = msg.stopReason === "error" || msg.stopReason === "aborted" ? undefined : readChatAnswer(toolArgs);
+        if (!answer) {
+          providerErrors++;
+          await logEvent("chat_reply_invalid", { id: chat.id });
+        }
+        return answer;
       }
       const parsed = toolArgs && msg.stopReason !== "error" && msg.stopReason !== "aborted"
         ? parsePlanArgs(toolArgs) : null;
@@ -604,7 +636,8 @@ export function composeMacroStrategist(options: StrategistOptions,
 
       invalidOrder = false;
       const current = await readState();
-      if (!current || current.life !== st.life || current.dimension !== st.dimension || current.tick < st.tick) {
+      if (!current || !matchesGoal(current) || (current.workRevision ?? 0) !== (st.workRevision ?? 0) ||
+          current.life !== st.life || current.dimension !== st.dimension || current.tick < st.tick) {
         await logEvent("plan_discarded", { ...request, category: current ? "context_changed" : "missing_state" });
         return;
       }
@@ -613,6 +646,9 @@ export function composeMacroStrategist(options: StrategistOptions,
       const wire = {
         v: 2,
         run: runId,
+        goal: st.goal,
+        goalRevision: st.goalRevision ?? 0,
+        workRevision: st.workRevision ?? 0,
         planId,
         basisTick: st.tick,
         basisLife: st.life,
@@ -634,7 +670,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       } finally {
         await handle.close();
       }
-      if (reqSignal.aborted) {
+      if (reqSignal.aborted || !matchesGoal(st)) {
         await unlink(tmp).catch(() => {});
         throw reqSignal.reason;
       }
@@ -651,6 +687,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         planId,
         ...request,
         replaceQueue: parsed.replaceQueue,
+        goal: st.goal, goalRevision: st.goalRevision ?? 0, workRevision: st.workRevision ?? 0,
         latencyMs: Math.round(performance.now() - startedMs),
         rationale: displayThought(parsed.rationale),
         ...(thinking.trim() ? { summary: displayThought(thinking) } : {}),
@@ -664,7 +701,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       if (!terminalObserved) {
         spans.push({ startNs: startedNs, endNs: osMonotonicNs(), terminalObserved: false });
       }
-      const cancelled = signal.aborted || session.signal.aborted;
+      const cancelled = signal.aborted || session.signal.aborted || !matchesGoal(st);
       if (!cancelled) providerErrors++;
       await logEvent(cancelled ? "plan_cancelled" : "provider_error", {
         ...request,
@@ -673,8 +710,9 @@ export function composeMacroStrategist(options: StrategistOptions,
         category: cancelled ? "cancelled" : reqAbort.signal.aborted ? "timeout" : terminalObserved ? "publication" : "transport",
       });
     } finally {
+      pendingRequest = undefined;
       clearTimeout(timer);
-      preview?.publish("", true);
+      livePreview?.publish("", true);
     }
   }
 
@@ -697,13 +735,13 @@ export function composeMacroStrategist(options: StrategistOptions,
     } catch (err) {
       admission = "unavailable";
       await logEvent("strategist_unavailable", { reason: err instanceof Error ? err.message : "unknown" });
-      return;
     }
 
     while (!signal.aborted) {
       const st = await readState();
-      if (st) {
+      if (st && matchesGoal(st)) {
         await recordApplication(st.appliedPlan);
+        if (!matchesGoal(st)) continue;
         experience.observe(st);
         if (st.life !== lastLife || st.dimension !== lastDimension) {
           lastLife = st.life;
@@ -717,83 +755,117 @@ export function composeMacroStrategist(options: StrategistOptions,
           recentDecisions.length = 0;
         }
 
-        const key = computeTriggerKey(st);
-        const now = Date.now();
-        const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");
-        const queueLow = st.queuedTasks.length <= 1;
-        const needsMeal = Boolean(st.combat?.needsMeal);
-        if (!needsMeal) mealReported = false;
-        const freshMeal = needsMeal && !mealReported;
-        const onLocalIdle = !st.activeTask || (st.activeTask.source === "local"
-          && !(needsMeal && st.activeTask.kind === "gather_food"));
-        // Multiple receipts can arrive between snapshots. A later successful no-op
-        // must not mask a blocked recipe, impasse or timeout.
-        let lastFailedKey = "";
-        for (let i = st.recentReceipts.length - 1; i >= 0; i--) {
-          const r = st.recentReceipts[i]!;
-          if (r.outcome === "failed" || r.outcome === "timeout" || r.outcome === "blocked") {
-            lastFailedKey = `${r.id}:${r.tick}`;
-            break;
+        const message = playerMessage.safeParse(st.playerChat).data;
+        if (message) {
+          await answerPlayer(st, message);
+        } else if (authHandle && !st.playerTask) {
+          const workChanged = (st.workRevision ?? 0) !== lastWorkRevision;
+          const key = computeTriggerKey(st);
+          const now = Date.now();
+          const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");
+          const queueLow = st.queuedTasks.length <= 1;
+          const needsMeal = Boolean(st.combat?.needsMeal);
+          if (!needsMeal) mealReported = false;
+          const freshMeal = needsMeal && !mealReported;
+          const onLocalIdle = !st.activeTask || (st.activeTask.source === "local"
+            && !(needsMeal && st.activeTask.kind === "gather_food"));
+          // Multiple receipts can arrive between snapshots. A later successful no-op
+          // must not mask a blocked recipe, impasse or timeout.
+          let lastFailedKey = "";
+          for (let i = st.recentReceipts.length - 1; i >= 0; i--) {
+            const r = st.recentReceipts[i]!;
+            if (r.outcome === "failed" || r.outcome === "timeout" || r.outcome === "blocked") {
+              lastFailedKey = `${r.id}:${r.tick}`;
+              break;
+            }
           }
-        }
-        const freshFailure = Boolean(lastFailedKey && lastFailedKey !== lastHandledFailedReceiptKey);
-        const freshStall = Boolean(st.stallAlert?.active && st.stallAlert.seq > lastHandledStallSeq);
-        const freshMacroLoop = Boolean(st.macroLoopAlert?.active && st.macroLoopAlert.seq > lastHandledMacroLoopSeq);
-        const freshDeath = Boolean(st.lastDeath && !st.lastDeath.recovered && st.lastDeath.life > lastHandledDeathLife);
-        const visibleHostiles = st.combat?.visibleThreatCount ?? 0;
-        const freshHostileOnset = visibleHostiles > 0 && prevVisibleHostiles === 0
-          && now - lastHostileRequestAt >= 25_000;
-        const criticalCombat = visibleHostiles > 0 && !st.combat?.shelterSealed && (
-          st.health < 12
-          || Boolean(st.combat?.trapped)
-          || (visibleHostiles >= 2 && !st.combat?.armed)
-        );
-        const firstCriticalCombat = criticalCombat && now - lastHostileRequestAt >= 18_000;
+          const freshFailure = Boolean(lastFailedKey && lastFailedKey !== lastHandledFailedReceiptKey);
+          const freshStall = Boolean(st.stallAlert?.active && st.stallAlert.seq > lastHandledStallSeq);
+          const freshMacroLoop = Boolean(st.macroLoopAlert?.active && st.macroLoopAlert.seq > lastHandledMacroLoopSeq);
+          const freshDeath = Boolean(st.lastDeath && !st.lastDeath.recovered && st.lastDeath.life > lastHandledDeathLife);
+          const visibleHostiles = st.combat?.visibleThreatCount ?? 0;
+          const freshHostileOnset = visibleHostiles > 0 && prevVisibleHostiles === 0
+            && now - lastHostileRequestAt >= 25_000;
+          const criticalCombat = visibleHostiles > 0 && !st.combat?.shelterSealed && (
+            st.health < 12
+            || Boolean(st.combat?.trapped)
+            || (visibleHostiles >= 2 && !st.combat?.armed)
+          );
+          const firstCriticalCombat = criticalCombat && now - lastHostileRequestAt >= 18_000;
 
-        // A long queue must not hide a new close lava cue, a missing pick or a
-        // jammed inventory. Notify on onset, not once per tick or sound event.
-        const cues = st.environment?.audioCues;
-        const lava = Array.isArray(cues) && cues.some(cue => cue?.kind === "lava" && cue.proximity === "close");
-        const lowTool = st.tools?.stable && (st.activeTask?.kind === "dig_down" || st.activeTask?.kind === "explore_cave")
-          && st.tools.pickUses < 32 && (st.inventory.stick ?? 0) < 2 && st.tools.woodPlanks < 2;
-        const pressure = st.tools?.stable && st.inventorySpace?.freeSlots === 0;
-        const signalKey = [lava && "lava", lowTool && "tool", pressure && "inventory"].filter(Boolean).join("/");
-        if (st.tools?.stable && !signalKey) previousSignal = "";
-        const newSignal = Boolean(st.tools?.stable && signalKey && signalKey !== previousSignal);
-        const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
-        const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal || onLocalIdle)
-          ? MIN_COOLDOWN_MS
-          : (criticalCombat ? 16_000 : (freshFailure || newSignal || invalidOrder ? 8_000 : 18_000));
-        const eligible = (!midDescent || urgent)
-          && (requests === 0 || onLocalIdle || newSignal || invalidOrder || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
-              || ((st.queuedTasks.length === 0 || st.surfaceSurvey?.phase === "surveying")
-                && now - lastRequestAt >= 20_000));
+          // A long queue must not hide a new close lava cue, a missing pick or a
+          // jammed inventory. Notify on onset, not once per tick or sound event.
+          const cues = st.environment?.audioCues;
+          const lava = Array.isArray(cues) && cues.some(cue => cue?.kind === "lava" && cue.proximity === "close");
+          const lowTool = st.tools?.stable && (st.activeTask?.kind === "dig_down" || st.activeTask?.kind === "explore_cave")
+            && st.tools.pickUses < 32 && (st.inventory.stick ?? 0) < 2 && st.tools.woodPlanks < 2;
+          const pressure = st.tools?.stable && st.inventorySpace?.freeSlots === 0;
+          const signalKey = [lava && "lava", lowTool && "tool", pressure && "inventory"].filter(Boolean).join("/");
+          if (st.tools?.stable && !signalKey) previousSignal = "";
+          const newSignal = Boolean(st.tools?.stable && signalKey && signalKey !== previousSignal);
+          const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
+          const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal || onLocalIdle)
+            ? MIN_COOLDOWN_MS
+            : (criticalCombat ? 16_000 : (freshFailure || newSignal || invalidOrder ? 8_000 : 18_000));
+          const eligible = (!midDescent || urgent)
+            && (workChanged || lastRequestAt === 0 || onLocalIdle || newSignal || invalidOrder || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
+                || ((st.queuedTasks.length === 0 || st.surfaceSurvey?.phase === "surveying")
+                  && now - lastRequestAt >= 20_000));
 
-        prevVisibleHostiles = visibleHostiles;
-        const waitMs = Math.max(lastRequestAt + cooldownMs, retryAt) - now;
-        if (eligible && waitMs <= 0) {
-          lastTriggerKey = key;
-          lastRequestAt = now;
-          mealReported = needsMeal;
-          if (st.tools?.stable) previousSignal = signalKey;
-          if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
-          if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
-          if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;
-          if (freshDeath && st.lastDeath) lastHandledDeathLife = st.lastDeath.life;
-          if (visibleHostiles > 0) lastHostileRequestAt = now;
-          await callModel(st);
-        } else if (advisor) {
-          // Speculate only when a macro request is approaching its own cooldown.
-          const salient = urgent || visibleHostiles > 0 || Boolean(st.descent?.nearbyDrop) || st.health < 14;
-          advisor.observe(st, eligible && salient && transportFailures < 2 && waitMs <= 5_000);
+          prevVisibleHostiles = visibleHostiles;
+          const waitMs = Math.max(lastRequestAt + cooldownMs, retryAt) - now;
+          if (eligible && (workChanged ? now >= retryAt : waitMs <= 0)) {
+            lastWorkRevision = st.workRevision ?? 0;
+            lastTriggerKey = key;
+            lastRequestAt = now;
+            mealReported = needsMeal;
+            if (st.tools?.stable) previousSignal = signalKey;
+            if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
+            if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
+            if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;
+            if (freshDeath && st.lastDeath) lastHandledDeathLife = st.lastDeath.life;
+            if (visibleHostiles > 0) lastHostileRequestAt = now;
+            await callModel(st);
+          } else if (advisor) {
+            // Speculate only when a macro request is approaching its own cooldown.
+            const salient = urgent || visibleHostiles > 0 || Boolean(st.descent?.nearbyDrop) || st.health < 14;
+            advisor.observe(st, eligible && salient && transportFailures < 2 && waitMs <= 5_000);
+          }
         }
       }
       await waitForPoll(signal).catch(() => {});
     }
   }
 
+  async function answerPlayer(st: LiveState, message: PlayerMessage) {
+    if (message.id < lastChatId) return;
+    if (message.id > lastChatId) {
+      lastChatId = message.id;
+      unsentReply = undefined;
+      const answer = authHandle ? await callModel(st, message) : undefined;
+      if (signal.aborted || !matchesGoal(st)) return;
+      unsentReply = answer ?? { action: "unavailable" };
+    }
+    if (!unsentReply) return;
+    try {
+      await privateJson(join(stratDir, "chat-reply.json"), { run: runId, goalRevision, id: message.id, ...unsentReply });
+      unsentReply = undefined;
+    } catch {
+      // Retry the same answer while the native player still has this message pending.
+    }
+  }
+
   return {
     declaration,
+    changeGoal(next: string, revision: number) {
+      goal = next;
+      goalRevision = revision;
+      lastRequestAt = lastHostileRequestAt = prevVisibleHostiles = 0;
+      lastTriggerKey = "";
+      lastLife = undefined;
+      unsentReply = undefined;
+      pendingRequest?.abort();
+    },
     async start() {
       await mkdir(stratDir, { recursive: true, mode: 0o700 });
       if (experiencePath) {
@@ -837,6 +909,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         : "no_advice_applied";
       return {
         ...declaration,
+        task: goalRevision ? null : declaration.task,
         admission,
         drain,
         outcome,

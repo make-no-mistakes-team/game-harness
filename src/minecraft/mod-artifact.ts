@@ -75,7 +75,7 @@ export async function readNativeArtifactContract(
 
 
 export const MODEL_ACTOR_REBUILD =
-  "The Survival Agent mod is missing or incompatible with model strategy. Run `bun run build:agent`, then try again.";
+  "The Survival Agent mod is missing or incompatible with this version of GameHarness. Run `bun run build:agent`, then try again.";
 
 export class ModelActorCompatibilityError extends Error {
   constructor() { super(MODEL_ACTOR_REBUILD); }

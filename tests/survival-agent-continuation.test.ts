@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preservePortalWorld, savedWorld } from "../src/agent/run.ts";
@@ -32,6 +32,12 @@ test("ordinary continuation refuses ore-assisted or explicitly non-campaign pare
     const signal = new AbortController().signal;
     await writeFile(join(run, "declaration.json"), JSON.stringify(declaration));
     expect((await savedWorld(name, "diamond_pickaxe", signal, [runs])).world).toBe(world);
+    const changedGoal = { ...outcome, initialGoal: declaration.goal, goal: "stone_pickaxe", goalRevision: 1 };
+    await writeFile(join(run, "outcome.json"), JSON.stringify(changedGoal));
+    await expect(savedWorld(name, "stone_pickaxe", signal, [runs])).rejects.toThrow("Cannot continue");
+    await writeFile(join(run, "active-goal.json"), JSON.stringify({ run: name, goal: changedGoal.goal, revision: 1 }), { mode: 0o600 });
+    expect((await savedWorld(name, "stone_pickaxe", signal, [runs])).activeGoal).toBe("stone_pickaxe");
+    await writeFile(join(run, "outcome.json"), JSON.stringify(outcome));
     for (const changed of [{ claimScope: "ore-assisted-diagnostic" }, { campaignProof: false }]) {
       await writeFile(join(run, "declaration.json"), JSON.stringify({ ...declaration, ...changed }));
       await expect(savedWorld(name, "diamond_pickaxe", signal, [runs])).rejects.toThrow("Cannot continue");
@@ -105,6 +111,29 @@ test("a private portal checkpoint survives run rotation and takes precedence for
     for (const [file, content] of Object.entries(files))
       expect(await readFile(join(saved, file), "utf8")).toBe(content);
     await expect(savedWorld(portalName, "nether_portal", signal, [runs])).rejects.toThrow("Cannot continue");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a live change to the portal goal survives history filtering and checkpoint rotation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "portal-goal-change-"));
+  try {
+    const { runs, run, declaration, outcome } = await portalFixture(root);
+    const name = portalName.replace("nether_portal", "diamond");
+    const dir = join(runs, name);
+    await rename(run, dir);
+    await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, goal: "diamond" }));
+    await writeFile(join(dir, "outcome.json"), JSON.stringify({ ...outcome, initialGoal: "diamond", goalRevision: 1 }));
+    const history = new RunHistory(root);
+    expect((await history.replay(name)).run.result).toBe("unknown");
+    await expect(preservePortalWorld(name, runs)).rejects.toThrow();
+    await writeFile(join(dir, "active-goal.json"), JSON.stringify({ run: name, goal: outcome.goal, revision: 1 }));
+    const checkpoint = await preservePortalWorld(name, runs);
+    expect((await history.list("diamond", null)).items).toHaveLength(0);
+    expect((await history.list("nether_portal", null)).items).toMatchObject([{ run: name, won: true, canContinue: true }]);
+    await rm(dir, { recursive: true });
+    const saved = await savedWorld(name, "diamond", new AbortController().signal, [runs]);
+    expect(saved.world).toBe(join(checkpoint, "server/world"));
+    expect(saved.activeGoal).toBe("nether_portal");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

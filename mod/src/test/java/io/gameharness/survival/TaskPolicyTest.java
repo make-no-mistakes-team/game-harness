@@ -9,6 +9,44 @@ import net.minecraft.util.math.BlockPos;
 import org.junit.jupiter.api.Test;
 
 class TaskPolicyTest {
+    @Test void contiguousCraftsShareAnAffordableIronBatchWithoutSmeltingForAnUnfundedItem() {
+        int bucket = TaskPolicy.fundedIron(0, 6, 3, 1);
+        assertEquals(4, TaskPolicy.fundedIron(bucket, 6, 1, 1));
+        assertEquals(3, TaskPolicy.fundedIron(bucket, 6, 4, 1));
+        assertEquals(3, TaskPolicy.fundedIron(bucket, 6, 1, -1));
+        assertEquals(6, TaskPolicy.fundedIron(bucket, 6, 3, Integer.MAX_VALUE));
+    }
+
+    @Test void delayedWaterOrderSearchesLocallyInsteadOfBacktrackingButKeepsNearbyCliffLeads() {
+        Task spring = new Task("a", FILL_WATER, "water", 1, new BlockPos(10, 62, 20), true, "model");
+        assertNull(TaskPolicy.localWaterOrder(spring, 80, 20).pos());
+        assertSame(spring, TaskPolicy.localWaterOrder(spring, 10, 13));
+        Task waypoint = new Task("b", NAVIGATE, "water", 2, spring.pos(), true, "model");
+        assertSame(waypoint, TaskPolicy.localWaterOrder(waypoint, 90, 30));
+    }
+
+    @Test void newLabelsAndQueuedMaintenanceDoNotDuplicateTheSameJourney() {
+        var q = new ArrayDeque<Task>();
+        Task nav = new Task("a", NAVIGATE, "waypoint", 2, BlockPos.ORIGIN, true, "model");
+        Task relabel = new Task("b", NAVIGATE, "upper_exit", 2, BlockPos.ORIGIN, true, "model");
+        Task cave = new Task("c", EXPLORE_CAVE, "lava", -54, null, true, "model");
+        Task clean = new Task("d", CLEAR_INVENTORY, "clutter", 6, null, true, "model");
+        TaskPolicy.append(q, nav, relabel);
+        for (Task t : java.util.List.of(cave, clean, cave, nav, cave)) TaskPolicy.append(q, nav, t);
+        assertArrayEquals(new Task[] {cave, clean, nav, cave}, q.toArray());
+    }
+
+    @Test void failedAutoCraftWaitsForRoomAndNeverHijacksARecoveryRoute() {
+        var gate = new TaskPolicy.Workspace();
+        gate.failed(1);
+        assertFalse(gate.available(0));
+        assertFalse(gate.available(1));
+        assertTrue(gate.available(5));
+        assertTrue(TaskPolicy.recoveryRoute(new Task("a", NAVIGATE, "back to stairs", 1, BlockPos.ORIGIN, true, "model")));
+        assertTrue(TaskPolicy.recoveryRoute(new Task("b", CLEAR_INVENTORY, "clutter", 4, null, true, "model")));
+        assertFalse(TaskPolicy.recoveryRoute(new Task("c", DIG_DOWN, "stone", -54, null, true, "model")));
+    }
+
     @Test void delayedPlanCannotRepeatTheSameCraftButCanIncreaseItsTarget() {
         var q = new ArrayDeque<Task>();
         Task pick = new Task("a", CRAFT, "stone_pickaxe", 1, null, true, "model");

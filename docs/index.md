@@ -1,30 +1,31 @@
-# Documentation
+# GameHarness documentation
 
-Read one route rather than the whole tree.
+Start with [what we're building](survival/behavior.md#what-were-building)
+and [what the player has demonstrated](evidence/survival.md). The first is
+the product contract. The second records results and limits of past attempts.
 
-## Run and improve Survival
+## Run the player
 
-- [Setup](setup.md): prerequisites, Minecraft 1.21.4 access, build, and auth.
-- [Play](survival/play.md): terminal and desktop launch, model advice, and clean stops.
-- [Behavior](survival/behavior.md): acceptance target, v2 local systems, and evidence rules.
-- [Perception](survival/perception.md): optical sight, combat flow geometry, and hypotheses.
-- [Recovery](survival/recovery.md): continuations, autosave recovery, orphan release, and replay.
-- [Diagnostics](survival/diagnostics.md): prepared single-mechanism and parallel test harnesses.
-- [Survival evidence](evidence/survival.md): observed campaign outcomes and unresolved feedback.
+- [Setup](setup.md): prepare the client and server, share desktop and CLI setup, and connect an account.
+- [Play Survival](survival/play.md): select a milestone, launch, watch, stop and replay.
+- [Continue or recover](survival/recovery.md): choose a saved world, checkpoint or eligible autosave.
+- [Providers](reference/providers.md): account selection, Jev, request accounting and network settings.
+- [Security](reference/security.md): what stays local, what leaves the machine and what to redact.
 
-## Reference and dependencies
+## Change or investigate behavior
 
-- [Architecture](reference/architecture.md): repository layout, v2 Java mod, and TS host ownership.
-- [Providers](reference/providers.md): model authentication, session drain, and usage accounting.
-- [Security](reference/security.md): data boundaries, loopback transport, and redaction.
-- [Pinned packages](upstream/packages.md): upstream model SDK packages and reuse boundaries.
-- [Licenses](upstream/licenses.md): third-party notices and Minecraft distribution terms.
+- [Contributor workflow](development/workflow.md): trace a decision, locate the change boundary and choose checks.
+- [Architecture](reference/architecture.md): follow an attempt from the client through strategy to verification.
+- [Behavior and acceptance](survival/behavior.md): control ownership, gameplay skills and how to judge motion.
+- [Perception](survival/perception.md): what the player can sense, infer, remember and send to a model.
+- [Desktop design](../DESIGN.md): visual rules, interactions, accessibility and replay states.
+- [Diagnostics](survival/diagnostics.md): isolate a mechanic without claiming ordinary campaign success.
+- [Jev evidence](evidence/jev.md): what historical agreement and direct prompt attribution can prove.
 
-## Development rules
+## Operate and publish responsibly
 
-- Before adding or editing docs: [documentation maintenance](development/documentation.md).
-- Before model runs, review, or cleanup: [model runs and evidence](development/model-runs.md).
-- Before commits or pushing: [publication](development/publication.md).
-
-Source types, validators, and `--help` output own exact CLI flags and schemas.
-Keep contracts separate from historical outcomes.
+- [Model runs and evidence](development/model-runs.md): ordinary runs, optional benchmarks, review and artifact ownership.
+- [Documentation maintenance](development/documentation.md): how to keep instructions and historical claims separate.
+- [Publication](development/publication.md): local commits, integration and explicit push requests.
+- [Pinned packages](upstream/packages.md) and [licenses](upstream/licenses.md): SDK reuse and distribution notices.
+- [Coding-agent instructions](../AGENTS.md): repository rules and required reading.

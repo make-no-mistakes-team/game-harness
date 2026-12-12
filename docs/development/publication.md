@@ -9,8 +9,9 @@ checkpoint after its relevant checks pass, before accumulating unrelated work.
 Select only intended changes; keep private material excluded. Local checkpoint
 commits, including on `main`, need no separate approval and do not authorize push.
 
-An explicit request to commit to `main` or integrate into `main` includes pushing
-to `origin/main`, unless the user requests local-only operation.
+Push only when the user explicitly asks to push or publish. A request to
+commit, merge or integrate into `main` stays local. Preparing changes for a
+future push does not authorize one.
 
 ## Linear integration
 

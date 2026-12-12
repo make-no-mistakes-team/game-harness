@@ -1,15 +1,21 @@
 # Repository instructions
 
-## Before gameplay changes
+GameHarness is a Minecraft Java Survival player. Start at [docs/index.md](docs/index.md).
+For product scope, gameplay, model strategy or verification changes, read the
+[behavior contract](docs/survival/behavior.md). The selectable milestones are
+checks on a general player, not a script to follow.
 
-Read [the behavior contract](docs/survival/behavior.md) for product goals,
-control ownership, perception, uncertainty and gameplay acceptance.
+Before editing code, use the [contributor workflow](docs/development/workflow.md)
+to locate the owner and select checks. Before desktop changes, also read
+[DESIGN.md](DESIGN.md). Check [perception](docs/survival/perception.md)
+before changing what either the player or the model can know.
 
 ## Evidence
 
-Keep a small real-model end-to-end slice on the critical path. Verify the ordinary
-default control path and its natural transitions, not an easier alternate driver,
-special prompt, fixture or evaluator-assisted substitute. Declare differences.
+For gameplay changes, keep a small real-model end-to-end slice on the critical
+path unless the user rules out a run. Verify the ordinary control path and
+natural transitions. Declare differences from it. A special prompt, fixture,
+alternate driver or evaluator-assisted run cannot stand in for ordinary play.
 Continuous input is not purposeful progress; smoothing alone is not natural aim.
 Natural waits need no substitute motion. User-reported defects are ground truth.
 
@@ -25,8 +31,7 @@ Before model runs, continuation, review or artifact cleanup, read
   also apply `crafting-effective-readmes`. Local untracked Markdown is exempt.
 - Before agent-instruction edits, apply `writing-for-agents`; `sepia` is not
   required for `AGENTS.md`. Before issue titles/descriptions, apply `sepia`.
-- Start at [docs/index.md](docs/index.md); load only the relevant topic.
-  Before adding, moving or expanding docs, follow the
+- Load only the relevant topics. Before adding, moving or expanding docs, follow the
   [documentation maintenance rules](docs/development/documentation.md).
   Keep each fact once; split by reader task instead of growing monoliths.
 - Keep README to purpose, prerequisites, installation, launch and guide links.
@@ -38,6 +43,6 @@ Before model runs, continuation, review or artifact cleanup, read
 ## Tools and integration
 Install the tools best suited to the task without asking; prefer local or
 temporary installs. Report tracked dependency/configuration changes.
-At verified logical checkpoints, make focused local commits, preserving unrelated
-work. Before committing, integrating or pushing, read
-[publication rules](docs/development/publication.md).
+Make focused local commits at verified checkpoints and preserve unrelated work.
+Push only on an explicit request to push or publish. Before committing,
+integrating or pushing, read [publication rules](docs/development/publication.md).

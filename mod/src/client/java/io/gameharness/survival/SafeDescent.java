@@ -204,6 +204,8 @@ final class SafeDescent {
     private BlockPos stairNextStep;
     private int stairStepTicks;
     private int stairStepsCarved;
+    private final java.util.Set<BlockPos> blockedStairs = new java.util.HashSet<>();
+    private int stairBestY, stairLevelTicks;
 
     // Edge blocks state
     private Direction edgeDir;
@@ -1510,7 +1512,9 @@ final class SafeDescent {
     // ===================== METHOD 4: CLIFF-SIDE COVERED STAIRCASE CARVING =====================
 
     private void initCliffStair(ClientPlayerEntity player, ClientWorld world, Overlook ov) {
-        BlockPos feet = player.getBlockPos();
+        stairBestY = player.getBlockY();
+        stairLevelTicks = 0;
+        blockedStairs.clear();
         stairNextStep = null;
         stairStepTicks = 0;
         // Prefer carving into the solid cliff wall flanking the drop so a solid rock lip shields us from the abyss!
@@ -1532,6 +1536,16 @@ final class SafeDescent {
             return RunStatus.FAILED;
         }
         BlockPos feet = player.getBlockPos();
+
+        if (player.isOnGround() && feet.getY() < stairBestY) {
+            stairBestY = feet.getY();
+            stairLevelTicks = 0;
+            blockedStairs.clear();
+        } else if (++stairLevelTicks > 320) {
+            clearActive();
+            statusText = "cliff staircase has no safe descending step";
+            return RunStatus.FAILED;
+        }
 
         // Check completion: reached targetFloorY (or within 1 block on solid floor!)
         if (feet.getY() <= targetFloorY + 1 && player.isOnGround()
@@ -1584,6 +1598,7 @@ final class SafeDescent {
         stairStepTicks++;
         if (stairStepTicks > 180) {
             // Switchback direction if a step gets blocked (e.g. unbreakable or lava)
+            blockedStairs.add(stairNextStep);
             stairHeading = stairHeading.rotateYClockwise();
             stairNextStep = null;
             stairStepTicks = 0;
@@ -1605,11 +1620,17 @@ final class SafeDescent {
         for (int by = topY; by >= stairNextStep.getY(); by--) {
             BlockPos bp = new BlockPos(stairNextStep.getX(), by, stairNextStep.getZ());
             BlockState st = world.getBlockState(bp);
-            if (!Perception.isPassable(st) && st.getFluidState().isEmpty()) {
+            if (!st.getFluidState().isEmpty()) {
+                blockedStairs.add(stairNextStep);
+                stairNextStep = null;
+                return RunStatus.RUNNING;
+            }
+            if (!Perception.isPassable(st)) {
                 if (Perception.isUnbreakable(st) || Perception.isHazardBlock(st)
                         || perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ())
                         || perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ())) {
                     // Turn away from hazard/bedrock/aquifer water!
+                    blockedStairs.add(stairNextStep);
                     stairHeading = stairHeading.rotateYClockwise();
                     stairNextStep = null;
                     return RunStatus.RUNNING;
@@ -1621,7 +1642,7 @@ final class SafeDescent {
                 } else {
                     motor.requestSneak();
                 }
-                motor.mineBlock(bp, true, true);
+                motor.mineBlock(bp, false, false);
                 return RunStatus.RUNNING;
             }
         }
@@ -1631,6 +1652,7 @@ final class SafeDescent {
         BlockState floorSt = world.getBlockState(floorPos);
         perception.recordObserved(floorPos, floorSt, false);
         if (Perception.isHazardBlock(floorSt) || perception.isNearKnownLava(floorPos.getX(), floorPos.getY(), floorPos.getZ())) {
+            blockedStairs.add(stairNextStep);
             stairHeading = stairHeading.rotateYClockwise();
             stairNextStep = null;
             return RunStatus.RUNNING;
@@ -1639,10 +1661,11 @@ final class SafeDescent {
             // Opened into a cavern/void beneath this step!
             // If drop here is <= 2 blocks onto solid dry ground, safe to step down!
             boolean smallSafeDrop = false;
-            for (int d = 1; d <= 2; d++) {
-                BlockState below = world.getBlockState(floorPos.down(d));
-                if (Perception.isHazardBlock(below)) break;
+            for (int d = 1; d <= 2 && floorSt.getFluidState().isEmpty(); d++) {
+                BlockState below = perception.getObserved(floorPos.down(d));
+                if (below == null || !below.getFluidState().isEmpty() || Perception.isHazardBlock(below)) break;
                 if (Perception.isSolidSupport(below)) { smallSafeDrop = true; break; }
+                if (!Perception.isPassable(below)) break;
             }
             if (!smallSafeDrop) {
                 int scaf = motor.findHotbarScaffold();
@@ -1650,6 +1673,7 @@ final class SafeDescent {
                     return RunStatus.RUNNING;
                 }
                 // Switchback inward into the cliff rock!
+                blockedStairs.add(stairNextStep);
                 stairHeading = stairHeading.rotateYClockwise();
                 stairNextStep = null;
                 return RunStatus.RUNNING;
@@ -1676,7 +1700,7 @@ final class SafeDescent {
         // carve 1-2 blocks INTO the cliff wall (same Y or -1 Y) to get sheltered cover first!
         for (Direction dir : order) {
             BlockPos cand = feet.offset(dir).down();
-            if (isValidStairCandidate(world, feet, cand, dir)) {
+            if (!blockedStairs.contains(cand) && isValidStairCandidate(world, feet, cand, dir)) {
                 stairHeading = dir;
                 return cand;
             }
@@ -1684,7 +1708,7 @@ final class SafeDescent {
         // Fallback: allow a same-Y horizontal step into solid cliff rock to start a fresh switchback column
         for (Direction dir : order) {
             BlockPos cand = feet.offset(dir);
-            if (isValidFlatStepIntoWall(world, cand)) {
+            if (!blockedStairs.contains(cand) && isValidFlatStepIntoWall(world, cand)) {
                 stairHeading = dir;
                 return cand;
             }

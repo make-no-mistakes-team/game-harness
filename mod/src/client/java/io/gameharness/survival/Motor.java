@@ -60,6 +60,7 @@ final class Motor {
 
     // Smooth angular velocity state (deg/s) carried across frames and gestures
     private boolean hasAimTarget;
+    private long aimRevision;
     private float targetYaw;
     private float targetPitch;
     private LookMode lookMode = LookMode.NORMAL;
@@ -115,13 +116,17 @@ final class Motor {
     private double totalPitchTravel;
     private final CutHistory cuts = new CutHistory();
     private ClientWorld miningWorld;
+    private BlockState lastCutState;
 
     Motor(MinecraftClient client) {
         this.client = client;
         // The motor is installed once by AgentClient. Vanilla consumes the held attack on
         // the next tick, and may actually break a mask rather than the requested target.
         ClientPlayerBlockBreakEvents.AFTER.register((world, player, pos, state) -> {
-            if (wantAttack && world == miningWorld && player == client.player) cuts.confirm(pos);
+            if (wantAttack && world == miningWorld && player == client.player) {
+                cuts.confirm(pos);
+                lastCutState = state;
+            }
         });
     }
 
@@ -150,9 +155,11 @@ final class Motor {
 
     BlockPos lastBrokenBlock() { return cuts.lastBlock(); }
     int lastBrokenTick() { return cuts.lastTick(); }
+    BlockState lastBrokenState() { return lastCutState; }
 
     void resetForLife() {
         cuts.reset();
+        lastCutState = null;
         miningWorld = client.world;
         cachedAimBlock = null;
         wantAttack = wantUse = false;
@@ -217,6 +224,8 @@ final class Motor {
         wantForward = wantBack = wantLeft = wantRight = wantJump = wantSprint = wantSneak = wantAttack = wantUse = false;
     }
 
+    long aimRevision() { return aimRevision; }
+
     void clearAim() {
         hasAimTarget = false;
         yawRate *= 0.5;
@@ -239,6 +248,7 @@ final class Motor {
         targetPitch = pitch;
         lookMode = mode;
         hasAimTarget = true;
+        aimRevision++;
     }
 
     /** Smoothly look at a 3D world point. */
@@ -944,14 +954,15 @@ final class Motor {
     }
 
     /** Trigger a single main-hand item use (e.g. throwing an ender eye or ender pearl). */
-    void requestUseOnce() {
+    boolean requestUseOnce() {
         var player = client.player;
-        if (player == null || client.interactionManager == null || useCooldownTicks > 0) return;
+        if (player == null || client.interactionManager == null || useCooldownTicks > 0) return false;
         var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
         if (res.isAccepted()) {
             player.swingHand(Hand.MAIN_HAND);
             useCooldownTicks = 6;
         }
+        return res.isAccepted();
     }
 
     /** Smoothly aim at and attack an entity when weapon cooldown is ready. */
@@ -1520,7 +1531,8 @@ final class Motor {
         var food = stack.get(DataComponentTypes.FOOD);
         if (food == null) return -1;
         Item item = stack.getItem();
-        if (item == Items.SPIDER_EYE || item == Items.PUFFERFISH || item == Items.POISONOUS_POTATO || item == Items.CHORUS_FRUIT) {
+        if (item == Items.SPIDER_EYE || item == Items.PUFFERFISH || item == Items.POISONOUS_POTATO
+                || item == Items.CHORUS_FRUIT || item == Items.SUSPICIOUS_STEW) {
             return -1;
         }
         if (item == Items.ROTTEN_FLESH || item == Items.CHICKEN) {

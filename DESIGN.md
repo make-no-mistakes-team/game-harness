@@ -11,9 +11,14 @@ colors:
   gold: "#f4b942"
   gold-dark: "#a8741a"
   gold-ink: "#2a1a00"
+  selected: "#463a1e"
+  selected-ink: "#ffe3a1"
   oak: "#2c2822"
   oak-light: "#4a4134"
+  thought: "#d1c5af"
+  timestamp: "#b6a281"
   teal: "#4bb5a7"
+  live: "#ff756a"
   error-text: "#ff8a7e"
 typography:
   headline: {fontFamily: '"Nunito", system-ui, sans-serif', fontSize: "34px", fontWeight: 800}
@@ -30,12 +35,13 @@ spacing:
 components:
   button-neutral: {backgroundColor: "#33403f", textColor: "{colors.cream}", typography: "{typography.label}", padding: "9px 16px"}
   button-neutral-hover: {backgroundColor: "#3b4a49"}
-  button-selected: {backgroundColor: "#463a1e", textColor: "#ffe3a1"}
-  button-start: {backgroundColor: "{colors.gold}", textColor: "{colors.gold-ink}", padding: "16px"}
+  button-selected: {backgroundColor: "{colors.selected}", textColor: "{colors.selected-ink}"}
+  button-start: {backgroundColor: "{colors.gold}", textColor: "{colors.gold-ink}", padding: "16px", width: "100%"}
   button-stop: {backgroundColor: "#6b2a26", padding: "12px", width: "100%"}
+  button-stop-armed: {backgroundColor: "#a8332b"}
   input-text: {backgroundColor: "#161c1e", textColor: "{colors.cream}", padding: "9px 12px"}
-  thoughts: {backgroundColor: "{colors.oak}", padding: "16px 18px 12px"}
-  goal-selected: {backgroundColor: "#463a1e", textColor: "#ffe3a1", padding: "12px 16px"}
+  thoughts: {backgroundColor: "{colors.oak}", textColor: "{colors.thought}", typography: "{typography.body}", padding: "16px 18px 12px"}
+  goal-selected: {backgroundColor: "{colors.selected}", textColor: "{colors.selected-ink}", padding: "12px 16px"}
   continued: {backgroundColor: "#31443f", textColor: "#c3dfcf", padding: "2px 7px"}
   inventory-slot: {backgroundColor: "#8b8b8b", width: "48px", height: "48px"}
 ---
@@ -44,9 +50,10 @@ components:
 ## Overview
 **Creative North Star: "Hearth"**
 
-The game supplies the imagery. Matte deepslate frames it; cream text keeps controls readable, and oak separates the model's thoughts from measured game state. Minecraft-native inset bevels and thin dark framing define the material language.
-
-Nunito carries ordinary text. Pixel lettering stays with small measurements and the inventory's native labels. Use runtime Minecraft artwork rather than decorative substitutes; there is no torch motif.
+The game supplies the imagery. Matte deepslate frames the read-only player.
+Oak separates the model's words from measurements and verified results.
+See [styles.css](web/src/styles.css) for bevels and responsive overrides
+and [main.ts](web/src/main.ts) for view states and keyboard controls.
 
 **Key Characteristics:**
 - Dominant game view with a narrow operator rail.
@@ -54,57 +61,109 @@ Nunito carries ordinary text. Pixel lettering stays with small measurements and 
 - Sharp-edged controls with visible keyboard focus.
 
 ## Colors
-Dark stone and oak support cream text; gold marks the next action and current progress.
+The tokens above describe the desktop renderer at its default size.
+
 ### Primary
-- **Gold:** Start run, selection, current milestones, focus, replay markers and Latest. Gold ink belongs on solid gold buttons.
+- **Gold:** Start run, Latest, focus, selection outlines, current milestones and replay markers. Use gold ink on solid gold.
+- **Selected / Selected Ink:** selected goals and player modes share a brown fill and pale gold text.
+
 ### Secondary
-- **Teal:** completed milestone connectors and ready checks; completed labels remain muted.
+- **Teal:** progress connectors and ready checks. Reached steps keep muted labels.
+- **Live:** the red Live label accompanies a red square. Use error text for failures and failed checks.
+
 ### Neutral
-- **Deepslate / Panel:** workspace and raised surfaces; bevel light and dark define their edges.
-- **Cream / Muted:** primary text and supporting metadata. Thoughts use warm text (`#d1c5af`) and timestamps (`#b6a281`) against oak.
-- **Oak / Oak Light:** thought surfaces and their upper bevel; error text is reserved for failures.
+- **Deepslate / Panel:** workspace and raised surfaces. Keep the subtle grain behind the controls.
+- **Cream / Muted:** primary text and supporting metadata.
+- **Oak / Oak Light:** thought surfaces and their upper bevel. Use the warmer thought and timestamp colors for recorded entries.
+
 ### Named Rules
-**The Progress Rule.** Pair gold current steps and teal completed connectors with labels and frame states; color alone does not carry progress.
+**The Progress Rule.** Give each frame an accessible state: reached, current or not observed.
+Mark the current step with `aria-current="step"`. Color alone must not carry progress.
 
 ## Typography
-**Body / Labels:** self-hosted Nunito, weights 600, 700 and 800. **Measurements:** self-hosted Pixelify Sans, weight 500, with monospace fallback.
+The renderer bundles Nunito (Latin and Cyrillic) and Pixelify Sans (Latin).
+
 ### Hierarchy
-- **Headline / Title:** launcher heading uses headline; dialog headings use title. The operator goal is 28px/1.2, weight 800.
-- **Body / Label:** thought text uses body; standard buttons use label. Metadata is generally 14px, weight 700.
-- **Measurement:** header clock uses measurement; feed timestamps are 14px and replay time is 16px. Inventory counts are 20px.
-- **Caption:** Presentation uses caption, with a scrollable 34vh maximum height. Ordinary headings remain Nunito.
+- **Headline / Title:** launcher and dialog headings. The operator goal uses 28px/1.2 at weight 800.
+- **Body / Label:** recorded thoughts and standard buttons. Metadata is generally 14px.
+- **Measurement:** header clock. Use 14px for feed timestamps, 16px for replay time, 20px for inventory counts and 17px for the Crafting label.
+- **Caption:** cap Presentation text at 34vh and scroll longer captions internally.
 
 ## Layout
-The operator grid is `minmax(0,1fr) 320px`, with workspace padding and gap. A 60px header sits above the 16:9 player and thought feed; the left stack has a 20px gap. The launcher panel is at most 740px wide with a three-column goal grid.
+[Electron](desktop/main.cjs) requests a 1440×900 window with a 1000×650 minimum. CSS breakpoints use the viewport.
 
-At widths ≤1150px, the rail becomes 270px with compact-workspace padding and gap. Heights ≤760px use a 52px header, 16px workspace padding and denser controls. At widths ≤800px the workspace stacks, navigation wraps, and goals use two columns. Replay uses a 270px rail, reduced to 240px at the width breakpoint, then stacks at the narrow breakpoint.
+The launcher centers a panel up to 740px wide with three columns of goals.
+Under the 60px header, the operator grid uses `minmax(0,1fr) 320px` with `workspace` padding and gap.
+**With model** puts the feed 20px below the player. **Player only** centers the player without a feed.
+The rail holds the goal, path, vitals, inventory access, mode and run controls.
 
-Dialogs have 24px padding and a 40px viewport allowance; short windows use 18px padding and a 24px height allowance. Presentation places its compact path and vitals near the top edges and its oak caption below the path, leaving the hotbar visible.
+Dialogs use 24px padding and leave at least 40px total clearance on each axis.
+Replay has its own 270px rail. Width and height rules can apply together:
+
+| Viewport | Changes |
+| --- | --- |
+| Width ≤1150px | Use `compact-workspace` padding and gap, a 270px operator rail and a 240px replay rail. |
+| Height ≤760px | Use a 52px header, 16px workspace padding, 18px gap and denser controls. Dialog padding drops to 18px and vertical clearance to 24px. |
+| Width ≤800px | Stack both layouts, allow scrolling, wrap the header at a minimum height of 60px and use two goal columns. |
+
+**Present** replaces the header and rail with a compact path and vitals at the top of the game.
+Put the live or most recent model caption below the path, clear of the hotbar. Support in-window presentation if fullscreen fails.
 
 ## Elevation & Depth
-Structural bevels and thin dark outlines define depth. The player frame and Presentation overlays have no external offset casts.
-
-**Shadow Vocabulary:** raised panels use `0 0 0 2px #121819, inset 2px 2px 0 #3b4749, inset -2px -2px 0 #1a2123`; inset fields use `inset 2px 2px 0 #0b0f10, inset -2px -2px 0 #3b4749`. The player frame uses `0 0 0 2px #121819, inset 2px 2px 0 #46585a`. Presentation captions use the oak bevel: `0 0 0 2px #121819, inset 2px 2px 0 #4a4134, inset -2px -2px 0 #1b1814`; path and vitals overlays retain only the 2px dark outline.
+Light falls on the upper left of raised panels and the lower right of recessed fields.
+The player has only an upper-left bevel inside its 2px dark outline. Presentation keeps the oak bevel
+on captions but only outlines the path and vitals. Avoid offset shadows.
 
 ## Shapes
-Square CSS surfaces and stepped runtime sprites establish the shape language; there is no authored rounded scale. Panel edges are normally 2px bevels; Start run uses a 3px bevel. Inventory slots are 48px squares on a 54px pitch in a 528×498px board.
+Keep corners square and sprites pixelated. Start run has a deeper 3px bevel.
+Space inventory slots on a 54px grid inside the 528×498px board.
 
 ## Components
-- **Buttons — solid, bevelled actions.** Neutral buttons use the recorded padding; hover changes their fill, active applies `brightness(.9)`, and disabled controls use `.5` opacity. Selection uses the gold-brown variant. Start run is gold with 22px/800 text; Stop run is dark red and arms to `#a8332b`.
-- **Inputs — recessed native controls.** Text fields use 15px/600 Nunito. Select wrappers use `4px 10px` padding with an `8px 4px` native select inside. Error text uses error-text; checkboxes and replay ranges use gold accents.
-- **Navigation / dialogs — familiar controls.** Header navigation reuses neutral buttons with 10px gaps. Native dialogs use a dark `rgba(10,13,14,.78)` backdrop, a labelled heading and Close action. History separates rows with 2px bevel-light rules; Continued is a compact rectangular marker.
-- **Thoughts — an oak reading surface.** Warm timestamps sit in a 64px column beside text, separated by 12px; compact layouts use 56px and 8px. Latest sits beside the heading, clear of the scrollable entries, and restores live or current-replay following. Replay seek buttons have transparent backgrounds; disabled seeking retains full text opacity. The current thought uses cream text at weight 800.
-- **Advancement path — labelled runtime frames.** Standard frames are 40px squares; the current label is 17px and other labels are 16px. Compact Presentation frames are 38px. Short windows reduce the operator frames to 30px.
-- **Inventory — actual slots.** Main inventory, hotbar, armor, offhand and the 2×2 crafting grid use reported slots; counts appear only above one. Omit the avatar. Missing telemetry is a short unavailable state, never invented contents or Unknown slabs.
-- **Player / replay — preserve the image.** Contain the actual game at 16:9. Replay pairs a gold native scrubber and thought markers with the shared path and feed; end cards place result text and neutral actions over the game. Durations below one hour retain seconds.
+**Launcher.** Mark selected goals and modes with `aria-pressed`. Keep selection distinct from keyboard focus.
+Show the model selector and data-sharing notice only in **With model**. Explain blockers beside **Start run**.
+
+**Buttons.** Use neutral buttons for navigation and gold for Start run (22px/800).
+Hover changes the neutral fill; pressing an enabled button reduces brightness to 90%.
+Disabled buttons use half opacity except for thought entries.
+**Stop run** turns brighter red and reads **Stop? Confirm**. Press again within three seconds to stop or Escape to disarm.
+
+**Dialogs.** Settings, Inventory, History and replay use native modals with a dark backdrop, a labelled heading and Close.
+Contain focus, preserve inputs across updates and return focus on dismissal. Escape closes the dialog.
+Use labelled native fields, recessed selects and gold checkbox and range accents.
+Pair readiness symbols with screen-reader text. Announce status changes and errors separately.
+
+**Player.** Fit the entire image in the 16:9 frame. Distinguish waiting for video from a stale frame.
+Offer **Reconnect video** for a lost stream. In Presentation, reveal Exit on hover or focus; Escape also returns to the operator view.
+End cards show the result and observed milestone count over the game. Offer continuation only for eligible runs.
+
+**[Milestones](web/src/milestones.ts).** Keep observed steps after items are consumed. A later item never fills gaps in earlier observations.
+Only supervisor verification completes the final step or earns **Goal verified**.
+Use 40px frames in the operator rail, 34px in replay and 30px in both on short screens.
+Presentation uses 38px frames, reduced to 27px at the narrowest breakpoint.
+
+**Inventory and vitals.** **E** toggles the read-only inventory. Label main, hotbar, armor and offhand slots. Show counts above one.
+Without slot data, disable Inventory; if already open, show **Inventory unavailable**.
+Show the 2×2 inputs and result only when reported. Otherwise show **Crafting unavailable**.
+Missing health or food reads **Unknown**. If [item artwork](web/src/art.ts) is missing,
+show a two-letter tile with the item name as its accessible label. The slot is still occupied.
+
+**[Model thoughts](web/src/components.ts).** Keep timestamps in a separate column.
+A live entry uses 17px cream text at weight 700 and a caret. Replay highlights the current entry at weight 800 and dims future entries.
+Keep disabled seek text at full opacity. Scrolling away pauses automatic scrolling.
+**Latest** beside the heading resumes it at the live end or current replay entry.
+
+**[History](web/src/history.ts) and [replay](web/src/replay.ts).** Group runs by day, separate rows with bevel-light rules and mark continuations **Continued**.
+Retain seconds in durations under an hour. With known timing, the scrubber and thought markers seek through the recording.
+Without a recording, the timeline remains available. If video timing is unknown, use native playback controls,
+disable timeline seeking and leave vitals unknown.
 
 ## Do's and Don'ts
 ### Do:
 - **Do** use Nunito for ordinary text and Pixelify Sans only for measurements and native inventory labels.
 - **Do** retain the gold `3px` focus outline with `2px` offset, including on compact controls.
-- **Do** use runtime-installed Minecraft art with pixelated rendering and preserve the visible game hotbar.
+- **Do** load [Minecraft artwork](src/server/game-art.ts) from the user's installed client for local display only.
 - **Do** disable animation and transitions under reduced motion; retain visible borders in forced colors.
 ### Don't:
 - **Don't** replace the sharp deepslate/oak construction with rounded dashboard cards, glass or soft ambient shadows.
-- **Don't** add torches, avatar previews, fabricated inventory contents or decorative status slabs.
+- **Don't** add torches, avatar previews, fabricated inventory contents or simulated gameplay.
 - **Don't** bundle Minecraft textures or publish private gameplay imagery as design assets.

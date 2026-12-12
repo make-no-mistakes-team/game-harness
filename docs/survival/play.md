@@ -1,139 +1,149 @@
 # Play ordinary Survival
 
-The Fabric 1.21.4 local player handles movement, mining, crafting, combat,
-descent, and portal construction. A configured model can advise it
-asynchronously. Neither the implementation nor retained
-[Survival evidence](../evidence/survival.md) proves diamonds and Nether entry
-in one fresh campaign yet; see [behavior](behavior.md) for the acceptance bar.
+Complete [setup](../setup.md) first. Use the same `GAMEHARNESS_DATA_DIR`
+for desktop and terminal during setup and play. Their default directories
+for EULA consent and model credentials differ.
 
-Complete [setup](../setup.md) first (Minecraft 1.21.4, official Launcher login,
-explicit EULA consent, and server download).
+## Start from a terminal
+
+From the repository root, start a fresh Normal Survival world with a random
+seed and no model calls:
 
 ```sh
-bun run build:agent
 bun run play:agent diamond
 ```
 
-Available goals (owned by [`src/shared/goals.ts`](../../src/shared/goals.ts)):
-`wooden_pickaxe`, `stone_pickaxe`, `iron_pickaxe`, `diamond`,
-`diamond_pickaxe`, and `nether_portal`. Runs have no wall-time or per-run
-recording/storage cap; `STARTUP_MS` is 5 minutes (`300,000 ms`), graceful
-server shutdown (`SERVER_SHUTDOWN_LIMITS`) is bounded at 3 minutes
-(`180,000 ms`), and global storage caps (`300 GB` / `400 GB` plus a `1 GB`
-free-disk floor) still apply. Only a verified goal exits `0`; startup,
-heartbeat, stall, process-exit, and verification failures report distinct exit
-states.
+Keep this terminal open. The runner prints a directory under
+`local/survival-agent/runs/`. Save the directory name (the **run basename**)
+for [stopping](#stop-without-losing-the-save) or [continuing](recovery.md).
+
+Choose one [built-in milestone](../../src/shared/goals.ts) per attempt:
+
+- `wooden_pickaxe`, `stone_pickaxe`, `iron_pickaxe` or `diamond_pickaxe`:
+  craft and retain that pickaxe. For a diamond pickaxe, saved totals must
+  also show at least three diamond ore blocks mined and three diamonds collected.
+- `diamond`: mine diamond ore, pick up a diamond and retain one.
+- `nether_portal`: build a ten-block frame, light it and enter the Nether.
+  The ordinary [verifier](../../src/agent/verify.ts) accepts bucket casting
+  or placed obsidian. It doesn't require mining obsidian or obtaining diamonds.
+  A lit frame alone can qualify for a [checkpoint](recovery.md), not a win.
+  To verify a continued portal run, the save must also show a new ignition
+  or the world's first recorded Nether entry during that attempt.
+
+The runner checks live progress against the saved vanilla world after
+shutdown. Only a verified win with a completed recording exits `0`. See
+[behavior](behavior.md) for the broader goals and
+[Survival evidence](../evidence/survival.md) for what runs have demonstrated.
 
 ## Add asynchronous model advice
 
-After connecting a supported model account in the desktop launcher:
+Connect an account as described in [providers](../reference/providers.md).
+Replace `PROVIDER/MODEL` with `openai-codex/` followed by the discovered
+model ID. There's no default model.
 
 ```sh
 bun run play:agent --strategy model --model PROVIDER/MODEL diamond
 ```
 
-Replace `PROVIDER/MODEL` with a connected provider-qualified model identifier.
-Place strategy flags **before** the goal and continuation/recovery flags
-**after** the goal. Runs have no per-run request cap.
+After `--strategy model`, put `--model` and optional `--task` before the
+required goal. Put any [continuation or recovery option](recovery.md) and
+its run basename **after** the goal. Don't pass a duration.
 
-Local execution starts immediately and keeps playing if the strategist is slow,
-abstains, or loses connectivity. In `--strategy model` mode, Java `TaskRunner`
-does not inject hardcoded goal-specific fallback recipes; while awaiting advice,
-it only collects nearby drops or explores while local safety reflexes stay
-active. Advice selects a macro task queue or target direction at safe
-transitions via `StrategistBridge`; it cannot inject raw clicks, spend items
-directly, or pause combat reflexes. Routine prompts send `state.json` (goal,
-vitals, inventory, merged `environment`, `nearbyFluids`, `portal.lastScan`,
-`spatial`, `caves`, `lastDeath`, `stallAlert`, `macroLoopAlert`, task queue,
-receipts, and optional System 1 tactical advice). Requests count toward account
-usage; see [providers](../reference/providers.md) for System 1 configuration.
+Usually omit `--task`. The [parser](../../src/agent/strategy-options.ts)
+accepts only recognized ways to restate the selected goal, such as
+`--task "Mine a diamond." diamond`. It rejects custom instructions,
+extra constraints and mismatched goals.
+
+Requests send game state, including inventory, vitals and observations, and
+count toward account usage. The model suggests tasks. The local player can
+defend itself, seek food or explore while waiting. If advice fails, it
+doesn't switch to the model-free planner. Check `strategy.outcome` in
+`outcome.json` for `strategy_applied` separately from the gameplay result.
 
 ## Desktop workspace
 
-Run `bun run start` (or `bun run dev` / `bun run desktop`). In **New run**,
-choose a goal and **Player only** or **With model**, select a connected model
-when needed, then **Start run**. Settings holds OpenAI authentication, the
-optional Jev key, Minecraft readiness, EULA consent, and licenses.
-The GUI starts one run and cannot attach to a terminal-owned attempt.
+Run `bun run start` after building. **New run** defaults to **Diamond pickaxe**
+and **With model**, then remembers your choices. Select a goal and either
+**Player only** or **With model**. For model play, connect OpenAI in
+**Settings** and choose a model. Select **Start run**. If it's disabled,
+check the message below it and **Settings → Minecraft**. The desktop
+manages one run and can't take over a terminal run.
 
-The operator view shows real gameplay, progress, health, food, and deaths.
-**Inventory** (or **E**) shows reported slot contents in Minecraft's inventory
-layout, including armor, offhand, and the 2×2 crafting slots. The character
-preview is omitted. Artwork comes from your installed client, not bundled game
-assets. The inventory view is read-only and sends no gameplay input.
+Watch gameplay, milestones, health, food and deaths in the operator view.
+If the video goes stale, use **Reconnect video** when offered. Select
+**Inventory** or press **E** to inspect reported slots, including armor,
+offhand and the 2×2 crafting grid when available. Press **E** again to
+close this read-only view.
 
-**Model thoughts** shows the provider's reasoning summary, or the model's
-rationale if no summary was supplied. These are the model's statements, not
-verified game facts. Scroll up to read older thoughts; **Latest** returns to
-the newest entry. Player-only runs have no thoughts feed. **Present** switches
-to the larger viewing layout; **Esc** returns to the operator view.
+In model mode, **Model Thoughts** shows provider summaries or, if absent,
+the model's rationale. These are model statements, not verified game facts.
+Scroll up for older entries and select **Latest** to resume following them.
+**Present** enlarges the live view and shows the latest thought when available.
+Use **Exit (Esc)** or press **Esc** to return to the operator controls.
 
-**Stop run** asks for confirmation before saving and closing the owned world.
-Wait for the final outcome. **Goal verified** requires the runner's completed
-vanilla verification; an inventory item alone is not a verified result.
-**Continue this world** is available only for eligible cleanly closed runs.
+Wait for **Goal verified** on the result card before counting a win.
+For eligible saves, select **Continue this world** and choose an available goal.
 
-**History** lists ordinary attempts, including terminal runs, with a goal
-filter. Open **Watch replay** for the recording and recorded thoughts; selecting
-a thought seeks to its time. Older runs without slot or thought recordings
-cannot reconstruct that missing data.
+Choose **Watch replay** on the result card or in **History**, which includes
+ordinary terminal runs and a goal filter. On synchronized recordings, use
+**Play**, **Pause** and the timeline, or select a thought or marker to seek.
+If **Replay timing unknown** appears, use the video's own controls. Replays
+show only the footage, thoughts and progress samples recorded.
 
 ## Watch and inspect runs
 
-In a second terminal:
+Run `bun run watch:agent` in a second terminal.
 
-```sh
-bun run watch:agent
-```
+Open `http://127.0.0.1:4379/` locally. Keep it open across attempts or
+close it without stopping play or recording. `bun run review:agent` serves
+only separately exported MP4 clips on port `4381`.
 
-Open `http://127.0.0.1:4379/` locally. Closing the browser tab never stops
-recording; keep it open across attempts. To view exported review packages
-locally, run `bun run review:agent`.
+Ordinary runs have no gameplay deadline, request count limit or per-run
+recording or disk quota. If a particular trial calls for a time limit,
+time it externally. The [runner](../../src/agent/run.ts) allows five
+minutes for startup and ends play if reported ticks stop advancing for 20 seconds.
+Three minutes without material change or five without a new goal milestone
+trigger warnings in `history.jsonl`, not automatic stops.
 
-Each launch prints its private attempt directory under `local/survival-agent/`.
-Inspect `screen.mp4` at 1× speed alongside `outcome.json`, `events.jsonl`, and
-`history.jsonl`. Never commit or publish raw run paths or payloads.
-`pauseEvidence` flags long stalls and clusters of short stops separately from
-provider overlap (pause-timeline journal bounds are `163,840` rows / `10,240,000`
-bytes).
+Monitor free space. At launch, the default [storage check](../../src/agent/storage.ts)
+counts managed files, reservations and 50 GiB of headroom against 300 GB.
+The opt-in [development policy](../development/model-runs.md) instead warns
+when new artifacts exceed 400 GB. Both require 1 GiB free beyond reservations.
+
+Keep run files private. Review `screen.mp4` at 1× alongside `outcome.json`,
+`events.jsonl` and `history.jsonl`. When present, `pauseEvidence` flags
+pauses for review. Overlap with a pending model call doesn't establish cause.
 
 ## Stop without losing the save
 
-Use the printed **run basename** (not a filesystem path):
+On desktop, select **Stop run**, then **Stop? Confirm** within three seconds.
+For a terminal run, use the printed **run basename**, not the full path:
 
 ```sh
 RUN_BASENAME='replace-with-the-printed-run-basename'
 bun run stop:agent "$RUN_BASENAME"
 ```
 
-Wait for the launcher and its private display to exit cleanly. The script
-([`src/agent/operator-stop.ts`](../../src/agent/operator-stop.ts)) posts a stop
-request; the runner acknowledges it with `operator_stop_accepted`, exits `1`,
-and records `closed` / `interrupted`. Confirm `operatorStop.serverSaved: true`
-in `outcome.json` and `dimensionsSaved: true` with no escalation in
-`server_drained`. Killing the launcher or display directly leaves save closure
-unconfirmed.
+`stop:agent` only posts the request. Wait for the runner and its private
+display to exit. Graceful server shutdown alone can take three minutes.
 
-To continue or recover a saved campaign, follow [recovery](recovery.md).
-Reloading a save that already finished the requested goal never earns a new
-win.
+A clean operator stop normally gives **Stopped** on desktop or exit `1` from
+`play:agent`. Before reusing a save, check `outcome.json` for
+`status: "interrupted"` and `operatorStop.serverSaved: true`. In
+`history.jsonl`, look for `operator_stop_accepted`, then `server_drained`
+with `dimensionsSaved: true` and `escalation: null`, then `closed`. A stop
+before the server starts has no save to confirm. See [recovery](recovery.md)
+for clean continuations, portal checkpoints and interrupted saves.
 
 ## Two independent worlds
 
-Run a second fresh or cleanly continued Survival world in parallel:
+In another terminal, run `bun run play:agent --parallel-world nether_portal`.
 
-```sh
-bun run play:agent --parallel-world --strategy model --model PROVIDER/MODEL nether_portal
-bun run watch:agent --parallel-world
-```
+Use `bun run watch:agent --parallel-world` in a separate terminal and open
+`http://127.0.0.1:4383/`. Each run has its own display, world, recording and
+basename. Use the matching basename with `stop:agent` for either run.
 
-The second slot streams on `http://127.0.0.1:4383/` with its own display,
-world, inventory, recording, and run ID. It shares capacity with single-lane
-diagnostics and cannot combine with crash/orphan recovery or incident replay.
-Both slots share artifact accounting owned by
-[`src/agent/storage.ts`](../../src/agent/storage.ts) and governed by
-[model runs](../development/model-runs.md).
-
-A diamond in one world and Nether entry in another do not satisfy the
-same-campaign target. Report failed attempts alongside successes, and keep
-[diagnostics](diagnostics.md) separate from campaign claims.
+Put `--parallel-world` before any strategy options. This slot supports fresh
+worlds and clean continuations, not crash recovery, orphan recovery or
+incident replay. It shares storage accounting with the first run and capacity
+with [single-run diagnostics](diagnostics.md).

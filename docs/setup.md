@@ -1,112 +1,147 @@
 # Install and launch
 
-GameHarness runs a local Fabric 1.21.4 Survival player with optional
-asynchronous advice from a configured model provider, launched either from the
-CLI or through a minimal desktop launcher and viewer.
+Use the desktop launcher for the first setup, even if you plan to play from
+the terminal. It records your Minecraft EULA consent and prepares the local
+server. Opening GameHarness alone starts neither a game nor a model run.
 
 ## Prerequisites
 
-The supported host is Linux x64. Install:
+Use a Linux x64 desktop with glibc. Build and run as your regular user in a
+private, writable checkout.
 
-- Bun **1.3.14+**, Node.js **24+**, and a **Java 21 JDK**. Export `JAVA_HOME`
-  pointing to that JDK and put its `bin` directory first on `PATH`.
-- `Xvfb`, `xauth`, and **FFmpeg 6.1+** with `x11grab`, `libx264`, and `ffprobe`.
-  Each Survival run creates its own private display; never target a personal
-  desktop display.
-- `/usr/bin/python3` with `python3-dbus` for Linux Secret Service lookups of
-  the official Minecraft Launcher session.
-- A working graphical session and the official Minecraft Launcher signed in to
-  an entitled Java Edition account with **Minecraft 1.21.4** installed.
-  GameHarness reads those client assets without importing personal worlds or
-  settings.
+- Install [Bun](https://bun.sh/) **1.3.14+**, [Node.js](https://nodejs.org/)
+  **24+**, and a **Java 21 JDK**. Set `JAVA_HOME` to the JDK directory and put
+  `$JAVA_HOME/bin` first on `PATH`. Use the JDK for play too: Java launches
+  the client bootstrap from source.
+- Install `curl`, `unzip`, GNU coreutils (`sha256sum`, `du`, `cp`), and
+  `flock` from util-linux. The [Gradle wrapper](../mod/gradlew) downloads
+  and checks Gradle on first build. You don't need a system Gradle install.
+- Install `Xvfb`, `xvfb-run`, `xauth`, and FFmpeg (6.1+ recommended).
+  Recording needs `x11grab` and `libx264`; live video uses `mjpeg` and
+  `mpjpeg`. The desktop looks for these programs in `/usr/bin:/bin`.
+- The Launcher helper requires `/usr/bin/python3`. If the Launcher uses
+  Linux Secret Service, install `python3-dbus` and unlock your keyring.
 
-Ubuntu packages:
+For example, on Ubuntu 24.04 Desktop, install the system packages below.
+Install Bun and Node.js separately.
 
 ```sh
 sudo apt-get update
-sudo apt-get install --yes ffmpeg xvfb xauth python3-dbus
+sudo apt-get install --yes openjdk-21-jdk curl unzip coreutils util-linux \
+  ffmpeg xvfb xauth python3-dbus libgl1-mesa-dri libgtk-3-0t64 libnss3 libasound2t64
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+export PATH="$JAVA_HOME/bin:$PATH"
 ```
 
-Fedora packages:
+On Fedora, install the JDK, Bun, Node.js, and a full FFmpeg build separately.
+If `ffmpeg-free` lacks `libx264`, see
+[RPM Fusion's multimedia instructions](https://rpmfusion.org/Howto/Multimedia)
+and review the repository terms before enabling it.
 
 ```sh
-sudo dnf install nodejs24 python3 python3-dbus curl unzip \
-  gtk3 nss alsa-lib libXScrnSaver xorg-x11-server-Xvfb xorg-x11-xauth
+sudo dnf install python3 python3-dbus curl unzip coreutils util-linux \
+  gtk3 nss alsa-lib libXScrnSaver mesa-dri-drivers xorg-x11-server-Xvfb xorg-x11-xauth
 ```
 
-Select Java 21 even when the system defaults to a newer JDK. Official releases
-are available from
-[Bun](https://github.com/oven-sh/bun/releases/tag/bun-v1.3.14) and
-[Eclipse Temurin](https://adoptium.net/temurin/releases/?version=21); verify
-checksums before extracting. On Fedora, `ffmpeg-free` lacks `libx264`; install
-a full FFmpeg build (for example via
-[RPM Fusion](https://rpmfusion.org/Howto/Multimedia)) after reviewing its
-repository terms.
-
-When launching the Electron viewer on GNOME Wayland, keep the session's own
-`DISPLAY`, `XAUTHORITY`, and `XDG_RUNTIME_DIR` for XWayland.
+Keep your session's `DISPLAY`, `XAUTHORITY`, and `XDG_RUNTIME_DIR` settings
+for Electron and the Launcher. Each game runs on a separate Xvfb display
+with its own X authority file. Minecraft still needs working OpenGL there,
+for example through Mesa. Never point the recorder at your desktop.
 
 ## Build and prepare Minecraft
 
-Run from the repository root:
+Sign in to the official Minecraft Launcher with an account that has Java
+Edition access. Launch vanilla **1.21.4** once, reach the main menu, then quit the
+game. GameHarness expects the version JAR and JSON under
+`~/.minecraft/versions/1.21.4/`, plus the Launcher's libraries and assets.
+It uses separate game settings and worlds.
+
+Run these commands from the repository root. Check that `java` and `javac`
+both report 21. The first install and build need network access.
 
 ```sh
 bun --version && node --version && java -version && javac -version
 bun install --frozen-lockfile
-bun run build:agent
+node node_modules/electron/install.js
+bun run build
 ```
 
-Useful build and check scripts:
+The Node command installs the pinned Electron binary ahead of first launch.
+`bun run build` builds the Fabric client mod and the desktop UI.
+`bun run build:agent` alone leaves out `dist/web/`.
 
-| Command | Action |
-| --- | --- |
-| `bun run build:agent` / `bun run build:mod` | Build the Fabric 1.21.4 mod JAR (`mod/gradlew -p mod build`). |
-| `bun run check:types` | TypeScript typecheck across `src/`, `scripts/`, `tests/`, and `web/`. |
-| `bun run check:unit` | Run the Bun unit test suite. |
-| `bun run start` / `bun run dev` | Start the minimal desktop launcher and live viewer. |
+### Share setup with the terminal
 
-Before the first Survival run, accept the
-[Minecraft EULA](https://www.minecraft.net/en-us/eula) and download the managed
-1.21.4 server through the desktop launcher's server preparation settings. The
-CLI requires that existing consent and server artifact; it never consents
-silently.
+By default, Electron stores consent and provider credentials in its
+`userData/runtime` directory. The CLI defaults to `local/runtime/` in the
+checkout. To use both, choose one absolute `GAMEHARNESS_DATA_DIR` **before**
+accepting the EULA or connecting a provider. For a fresh checkout, use the
+CLI default for both:
 
-Before starting a client, GameHarness verifies the official Minecraft Launcher
-session via `mod/bootstrap/launcher-auth.py`. On GNOME, the helper reads the
-unlocked Secret Service entry for the active account without unlocking the
-keyring, switching accounts, or printing tokens. A verification timeout is not
-a gameplay failure; refresh the official Launcher login if the grant has
-expired.
+```sh
+export GAMEHARNESS_DATA_DIR="$PWD/local/runtime"
+bun run start
+```
+
+Repeat the export from the repository root in new shells. `bun run start`
+opens the existing build. After changing the mod or UI, `bun run dev`
+rebuilds both and opens the desktop once; it doesn't run a Vite dev server.
+
+### Prepare the server
+
+1. Open **Settings → Minecraft**. Read the
+   [Minecraft EULA](https://www.minecraft.net/en-us/eula). If you agree,
+   check the box and choose **Accept and prepare**.
+2. Wait for **Preparing…** to finish without an error. Consent is saved
+   before the download completes. A check beside **Minecraft EULA consent**
+   alone doesn't mean the server is ready.
+3. Resolve any missing checks, then choose **Check again**. The launcher
+   caches tool, mod, and client checks for up to 30 seconds. Restart it
+   after changing environment variables.
+
+The desktop verifies the vanilla server JAR and downloads it if missing,
+both during preparation and at run start. `play:agent` and `diagnose:pool`
+require existing consent and a readable JAR. Both accept consent from the
+configured directory or `local/runtime/`. The JAR always lives under
+`local/runtime/minecraft/` in this checkout, even with a custom data directory.
+
+Readiness checks the installed version files, not your login. At client
+launch, GameHarness checks the selected Launcher account against Minecraft
+Services online. It also needs access to Fabric downloads for uncached
+dependencies. **Player only** skips model login, not Minecraft verification.
+To start and stop your first run, follow [Play Survival](survival/play.md).
 
 ## Connect a model provider
 
-Model-free runs need no provider login. To enable asynchronous model advice,
-open the desktop launcher's provider connection settings and complete OAuth
-authorization on the backend machine (either browser callback on
-`localhost:1455` or device code). Model discovery must finish before selecting
-a `PROVIDER/MODEL` identifier.
-
-GameHarness keeps its own credential store and never imports ambient CLI or
-third-party credentials. If outbound traffic needs a proxy, export
-`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` (or lowercase
-equivalents), and optional `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, or
-`SSL_CERT_DIR` before launch. Keep `localhost,127.0.0.1,::1` in `NO_PROXY`.
+For **With model**, open **Settings → OpenAI** while idle. Choose
+**Connect in browser** on the launcher machine or **Use device code**.
+Complete authorization and wait for model discovery. If the CLI can't find
+the account, check the [shared data directory](#share-setup-with-the-terminal)
+before signing in again. See [providers](reference/providers.md) for the
+optional Jev key, network settings, and usage accounting.
 
 ## Local failures and private data
 
-If Electron reports a misconfigured SUID sandbox helper:
+- **Server preparation failed:** Check disk space and access to Mojang's
+  download service, then select **Prepare server again**. The server cache
+  directory must be owned by you, private, and free of symlinks. Preparation
+  refuses to overwrite an existing invalid JAR.
+- **Launcher session unavailable:** Sign in again, launch 1.21.4, and check
+  access to Minecraft Services. The credential helper reads the active
+  Launcher account or its unlocked Secret Service entry. Never run
+  `launcher-auth.py` by hand or log its output: it sends credentials over
+  a private pipe.
+- **Unsupported Java proxy:** Use an `http://host:port` proxy URL without
+  credentials, even for `HTTPS_PROXY`. Keep `localhost,127.0.0.1,::1` in
+  `NO_PROXY`; the Java client rejects CIDR ranges and host:port entries.
+- **Display refused:** Some `xvfb-run` versions omit the server's `-auth`
+  argument. Use the desktop launcher, which supplies it explicitly. Don't
+  bypass display checks or disable X access control.
+- **Electron sandbox error:** Ask your administrator to configure Chromium
+  sandboxing under your distribution's user namespace policy. Never use
+  `--no-sandbox`, run Electron as root, or make a `node_modules` binary setuid root.
 
-```sh
-sudo chown root:root node_modules/electron/dist/chrome-sandbox
-sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-```
-
-Reinstalling dependencies can overwrite that helper. Never pass `--no-sandbox`.
-Renderer sandboxing and context isolation stay enabled with Node integration
-disabled.
-
-Keep credentials, worlds, raw logs, and recordings private. Private runtime
-storage lives under `local/runtime/`, `local/survival-agent/`, and
-`local/survival-pilot/` (or Electron `userData/runtime` / `GAMEHARNESS_DATA_DIR`).
-Do not copy an open SQLite database without its WAL sidecars. Next, read
-[playing Survival](survival/play.md).
+`GAMEHARNESS_DATA_DIR` doesn't relocate worlds, recordings, or run locks.
+Keep the checkout's `local/` tree and the application data directory private.
+Close the app and stop runs before backing up SQLite databases and their
+sidecars. See [security](reference/security.md) before sharing diagnostics.

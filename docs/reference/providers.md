@@ -1,87 +1,112 @@
 # Provider connections and accounting
 
-GameHarness model selection is provider-agnostic. Development-run permission
-for a specific model is governed separately by
-[model runs](../development/model-runs.md); provider availability or valid
-credentials never prove account entitlement or gameplay competence.
+The CLI accepts `PROVIDER/MODEL` syntax, but the strategist currently supports
+only `openai-codex` models discovered for the connected account. Jev is a separate,
+optional service. **Player only** uses neither service for gameplay.
+
+See [setup](../setup.md) for sign-in and [security](security.md#data-boundaries)
+for what leaves the machine. The [run policy](../development/model-runs.md)
+distinguishes ordinary play from an explicitly bounded experiment.
 
 ## Authentication ownership
 
-The current launcher offers provider-supported browser OAuth and device-code
-flows. Consumer subscriptions do not automatically grant arbitrary API access.
-GameHarness never scrapes browser sessions or imports ambient third-party CLI
-credentials.
+The [OAuth worker](../../src/auth/worker.ts) uses the
+[pinned SDK](../upstream/packages.md) for browser login with PKCE and a
+state-checked callback on `localhost:1455`, or device login without a local
+callback. The [login protocol](../../src/auth/protocol.ts) limits sign-in
+links to the expected HTTPS endpoints on `auth.openai.com`. The worker sends
+the grant to its parent over a private pipe. Do not capture its output.
 
-The auth worker completes authorization and the manager stores credentials in
-the private auth database. The frontend receives redacted status and catalog
-choices; selected-account inference sessions resolve credentials directly for
-the SDK. Tokens and authorization headers never enter prompts, logs, run
-events, URLs, or frontend state.
+[`AuthManager`](../../src/auth/manager.ts) stores grants in
+`auth/gameharness.sqlite` under the application data directory. It sets the
+auth directory to `0700` and the database and its SQLite sidecars to `0600`.
+On startup it selects the most recently authorized saved Codex account and
+starts discovery. Opening the desktop can therefore contact OpenAI before
+you start a run. With no saved account, discovery waits for sign-in.
 
-OAuth login validates the provider HTTPS authorization endpoint (rejecting
-embedded credentials, fragments, or unexpected hosts/paths), binds PKCE and
-state to the loopback callback on `localhost:1455`, and supports device-code
-login when a browser callback is impractical. Callback listeners expose no
-gameplay routes.
+The desktop requires a current catalog match before launch. The runner opens
+its own manager and checks the requested provider and model again. If it
+cannot open a session, it reports `provider_unavailable` rather than switching
+models. A [session](../../src/auth/session.ts) pins one account and checks the
+model, API and endpoint each time the SDK requests credentials. It does not import another
+CLI's login or fall back to an ambient OpenAI key.
 
-`AuthManager` ([`src/auth/manager.ts`](../../src/auth/manager.ts)) owns
-selected-account sessions independently of individual strategist calls.
-Consumers register synchronous revoke and asynchronous drain handlers covering
-startup and active transport. Logout, discovery refresh, account replacement,
-and shutdown revoke before joining; failed drain keeps the account fenced and
-blocks credential-store close.
+Model refresh, account replacement, logout and shutdown revoke that manager's
+sessions before waiting for consumers and outstanding credential operations.
+Cancellation can end a caller's wait while a token refresh is still saving.
+A failed drain leaves the session restricted and blocks clean database close.
+**Disconnect** checks that no active Codex rows remain in this store. It
+doesn't revoke access at the provider, erase backups or stop a separate CLI run.
 
 ## Transport and proxy settings
 
-The auth and inference transport modules
-([`src/auth/network.ts`](../../src/auth/network.ts),
-[`src/auth/inference.ts`](../../src/auth/inference.ts)) honor standard proxy
-and TLS environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
-`NO_PROXY`, lowercase equivalents, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and
-`SSL_CERT_DIR`). Keep loopback addresses direct via `NO_PROXY`.
+The [worker environment](../../src/auth/network.ts) passes through
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, their lowercase forms,
+`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. The
+[desktop](../../src/server/survival-agent.ts) also forwards these to the model
+runner. Discovery and [Codex inference](../../src/auth/inference.ts) use the
+SDK and runtime network settings. Passing a variable through does not mean
+every client interprets it the same way.
 
-At run start, `src/strategist/strategist.ts` resolves the explicit
-`PROVIDER/MODEL` selection and dispatches asynchronous requests without a
-per-run request cap. Request timeouts, refusals, or provider errors never halt
-the local Java player.
+Keep `localhost,127.0.0.1,::1` in `NO_PROXY`. The
+[Minecraft client](../../src/minecraft/java-network.ts) translates proxy
+settings separately: it accepts HTTP proxy URLs without credentials, uses
+`ALL_PROXY` as a fallback and bypasses loopback.
 
 ## Optional System 1 tactical layer
 
-Jev can suggest how to respond to threats, drops, a death or a stall.
-The strategist never waits for a hint. It may include one recent answer in
-one request if the situation still matches. It discards stale replies and
-doesn't let Jev force an interruption or a change of plan.
+In model mode, a configured key enables [Jev](../../src/strategist/system-one.ts)
+automatically. Calls can start once the main strategist has a session.
+Without a key, the main strategist still runs. Jev cannot replace it.
 
-To trace a hint, match its decision ID to the request's `systemOne` record,
-then match the published plan ID to `plan_applied`. Inclusion proves the
-strategist received the hint, not that it followed it. See the
-[historical comparison](../evidence/survival.md#jev-and-the-7-december-nether-entry).
+**Settings → Jev** saves `typesafe-api-key.txt` in the
+[application data directory](security.md#data-boundaries). **Connected** means
+a key was found, not that the service accepted it. A nonblank `TYPESAFE_API_KEY`
+takes precedence and disables saving or removing the file in Settings.
+For a manually created file, use `0600`. The reader accepts only a regular
+file you own, at most 4 KiB, with one hard link and no group or other
+permissions. It won't follow a symbolic link.
+To run without Jev, make sure neither source supplies a key to the runner.
 
-Set `TYPESAFE_API_KEY` or save the key in **Settings → Jev**.
-The environment variable takes precedence. The CLI defaults to
-`local/runtime/typesafe-api-key.txt`; the desktop uses its own runtime directory
-unless both use the same `GAMEHARNESS_DATA_DIR`. For a manually created file,
-use `chmod 600`. GameHarness ignores links, files owned by another user, and
-files accessible to other users. Without a usable key, play continues locally.
+`TYPESAFE_JEV_MODEL` overrides `jev-latest`. `TYPESAFE_API_URL` replaces the
+entire endpoint (default `https://api.typesafe.ai/v1/systemone`). Use only a
+trusted endpoint: it receives the bearer key and gameplay data. The code
+doesn't enforce HTTPS or restrict the destination.
 
-`TYPESAFE_JEV_MODEL` and `TYPESAFE_API_URL` override the defaults. Requests to
-non-local URLs honor the proxy environment variables.
+For HTTP(S) URLs on `localhost`, `127.0.0.1` or `[::1]`, Jev sets no
+explicit proxy. Otherwise it picks the first nonempty value from
+`HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`. That selection
+doesn't consult `ALL_PROXY` or `NO_PROXY`.
+
+The strategist can ask about danger, a drop, death recovery or a stall while
+waiting for its own next request. It never waits for a Jev answer. Only one
+call can be pending. A matching answer can enter one prompt, within both
+100 game ticks and five seconds of starting the call. A pending answer misses
+that prompt and cannot carry over. Even a high interruption score cannot
+trigger a request or replace the queue.
+
+In the private strategist event log, match `system1_decision.decisionId` to
+the request's `systemOne.decisionId`. Status `included` means the host put
+the hint in the prompt, even if the request failed. For a published plan,
+match `plan_published.planId` to `plan_applied`. Neither event proves the
+model followed the hint. See the
+[historical comparison](../evidence/jev.md#jev-and-the-7-december-nether-entry).
 
 ## Request accounting
 
-The strategist records requests, published plans, applied plans, and provider
-errors separately. Each admitted inference call permits one transport
-dispatch, including SDK recovery paths. Shutdown joins inference and checks
-the final applied-plan receipt without counting it twice.
+The [strategist](../../src/strategist/strategist.ts) counts a request before
+dispatch. Each request allows **at most one** Codex inference fetch over
+server-sent events. The transport refuses SDK replays and HTTP redirects. An enabled
+`PI_CODEX_WEBSOCKET` conflicts with this transport. Discovery, token refresh
+and Jev calls are separate from that count.
 
-The v2 runner does not export token subtotals or monetary cost. Request counts
-do not establish either quantity. Applied-plan receipts establish that advice
-was accepted, not that the player achieved a resource goal.
+The strategist sets a 40-second request timeout and backs off after repeated
+transport failures. Local play continues while it waits. The runner sets no
+per-run request cap. It reports Jev calls and errors separately under
+`systemOne`. Request counts do not measure tokens or cost.
 
-Sources: [`src/auth/manager.ts`](../../src/auth/manager.ts),
-[`src/auth/session.ts`](../../src/auth/session.ts),
-[`src/auth/worker.ts`](../../src/auth/worker.ts),
-[`src/auth/protocol.ts`](../../src/auth/protocol.ts),
-[`src/strategist/strategist.ts`](../../src/strategist/strategist.ts), and
-[`src/strategist/system-one.ts`](../../src/strategist/system-one.ts).
-See [security](security.md) and [pinned packages](../upstream/packages.md).
+`providerErrors` can include invalid plans and publication failures. Compare
+`plansPublished` with `plansApplied`: the latter counts receipts observed
+from Java, including a final check at shutdown without double counting. A
+receipt shows that Java picked up the plan, not that it completed the tasks
+or verified the goal.

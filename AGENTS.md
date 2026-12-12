@@ -26,7 +26,7 @@ Before model runs, continuation, review or artifact cleanup, read
 
 ## Documentation and privacy
 
-- Repository documentation is English; GitHub issue descriptions are Russian.
+- Write repository documentation in English.
 - Before Markdown edits other than this file, apply `sepia`; for `README.md`,
   also apply `crafting-effective-readmes`. Local untracked Markdown is exempt.
 - Before agent-instruction edits, apply `writing-for-agents`; `sepia` is not

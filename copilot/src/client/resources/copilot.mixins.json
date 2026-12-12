@@ -5,6 +5,7 @@
   "client": [
     "CoPilotRenderMixin",
     "CoPilotMiningMixin",
+    "CoPilotMouseMixin",
     "CoPilotHandsMixin",
     "AgentHandledScreenAccess",
     "AgentMouseAccess",

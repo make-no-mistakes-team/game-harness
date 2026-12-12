@@ -20,6 +20,7 @@ final class CoPilotPartner {
     private final Motor motor;
     private final Perception perception;
     private final CoPilotCrafting crafting;
+    private final String returnKey;
     private BlockPos log;
     private BlockPos table;
     private BlockPos placement;
@@ -31,11 +32,12 @@ final class CoPilotPartner {
     private int nextHintAt;
     private boolean finished;
 
-    CoPilotPartner(MinecraftClient client, Motor motor, Perception perception) {
+    CoPilotPartner(MinecraftClient client, Motor motor, Perception perception, String returnKey) {
         this.client = client;
         this.motor = motor;
         this.perception = perception;
         this.crafting = new CoPilotCrafting(client);
+        this.returnKey = returnKey;
     }
 
     void yieldControl() {
@@ -73,7 +75,7 @@ final class CoPilotPartner {
             motor.clearAim();
             log = null;
             finished = true;
-            say(client, "Деревянная кирка готова! Дальше мышь твоя.");
+            say(client, "Деревянная кирка готова! Нажми " + returnKey + ", чтобы забрать мышь.");
             return;
         }
         if (tick % 3 == 0) perception.tick(tick);

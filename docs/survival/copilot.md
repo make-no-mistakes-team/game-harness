@@ -26,8 +26,8 @@ load together.
 
 ## Make the first pickaxe
 
-1. Press **K** to turn on your partner. Walk close to a tree, face the trunk
-   and stop. Pick up the dropped wood by walking over it.
+1. Face a nearby tree and press **K** to give your partner the mouse.
+   Walk up to the trunk and stop. Pick up the dropped wood by walking over it.
 2. When your partner asks in chat, open your inventory with **E**.
    Leave the crafting grid and cursor clear. Wait for the partner to
    finish crafting, then close the inventory with **E**.
@@ -35,7 +35,17 @@ load together.
    on level ground in front of you. The partner places and opens the table,
    then crafts the pickaxe. Close the screen when prompted.
 
-Chat messages appear only on your client. You can ignore them. Movement
-and manual mouse input interrupt assistance. Press **K** to take back
-control, including during crafting. The partner stops when you have a
-wooden pickaxe. Check **Controls → Key Binds** if you changed the bindings.
+Chat messages appear only on your client. You can ignore them.
+
+## Take back the mouse
+
+Press **K** again to take control, including in the inventory, at the
+crafting table or in the pause menu. Close text chat first if it's open.
+If you remap Co-Pilot in **Controls → Key Binds**, use a keyboard key.
+
+While your partner owns the mouse, Minecraft ignores physical mouse motion,
+buttons and scrolling. You can still walk, jump and select hotbar slots
+with the keyboard. Moving pauses the partner's work. The gold cross in
+menus shows where the partner is pointing. After crafting the pickaxe the
+partner waits for you to take back the mouse. Leaving the world ends
+the session.

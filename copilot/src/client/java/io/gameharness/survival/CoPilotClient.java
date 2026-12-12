@@ -7,14 +7,13 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.ingame.CraftingScreen;
-import net.minecraft.client.gui.screen.ingame.InventoryScreen;
+import net.minecraft.client.gui.screen.ChatScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
-import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.GameMode;
 import org.lwjgl.glfw.GLFW;
 
@@ -29,9 +28,7 @@ public final class CoPilotClient implements ClientModInitializer {
     private Motor motor;
     private Perception perception;
     private int tick;
-    private int manualUntil;
-    private float lastYaw;
-    private float lastPitch;
+    private int stationaryAfter;
 
     @Override
     public void onInitializeClient() {
@@ -39,11 +36,22 @@ public final class CoPilotClient implements ClientModInitializer {
         toggle = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.gameharness_copilot.toggle",
             GLFW.GLFW_KEY_K, KeyBinding.GAMEPLAY_CATEGORY));
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> leaveWorld());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> leaveWorld(client));
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-            if (!(screen instanceof InventoryScreen || screen instanceof CraftingScreen)) return;
-            ScreenKeyboardEvents.beforeKeyPress(screen).register((current, key, scan, mods) -> {
-                if (partner != null && toggle.matchesKey(key, scan)) disable(client);
+            if (screen instanceof ChatScreen) return;
+            ScreenKeyboardEvents.allowKeyPress(screen).register((current, key, scan, mods) -> {
+                if (partner == null || !toggle.matchesKey(key, scan)) return true;
+                disable(client);
+                return false;
+            });
+            ScreenEvents.afterRender(screen).register((current, context, mouseX, mouseY, delta) -> {
+                if (partner == null) return;
+                context.drawCenteredTextWithShadow(client.textRenderer,
+                    "Мышь у напарника  ·  " + keyName(toggle) + " — забрать", current.width / 2, 6, 0xFFFFBB44);
+                context.fill(mouseX - 3, mouseY - 1, mouseX + 4, mouseY + 2, 0xFF201708);
+                context.fill(mouseX - 1, mouseY - 3, mouseX + 2, mouseY + 4, 0xFF201708);
+                context.fill(mouseX - 3, mouseY, mouseX + 4, mouseY + 1, 0xFFFFBB44);
+                context.fill(mouseX, mouseY - 3, mouseX + 1, mouseY + 4, 0xFFFFBB44);
             });
         });
     }
@@ -64,105 +72,96 @@ public final class CoPilotClient implements ClientModInitializer {
 
     private void onTick(MinecraftClient client) {
         if (world != client.world || captain != client.player) {
-            leaveWorld();
+            if (partner != null) partner.yieldControl();
             world = client.world;
             captain = client.player;
+            if (partner != null && captain != null && world != null) startPartner(client);
         }
-        if (partner != null && !playable(client)) disable(client);
         if (togglePressed(toggle) && client.currentScreen == null && client.isWindowFocused()) {
             if (partner != null) {
                 disable(client);
+            } else if (KeyBindingHelper.getBoundKeyOf(toggle).getCategory() == InputUtil.Type.MOUSE) {
+                say(client, "Назначь включение напарника на клавишу клавиатуры, чтобы вернуть мышь.");
             } else if (playable(client)) {
-                if (motor == null) {
-                    // Motor installs one block-break listener for the lifetime of this client.
-                    perception = new Perception(client, false);
-                    motor = new Motor(client, perception);
-                    // This mode uses only visible blocks. Do not retain an audio listener when idle.
-                    perception.close();
-                }
-                motor.resetForLife();
-                perception.resetForLife();
-                perception.observedLogs().clear();
-                rememberView();
-                partner = new CoPilotPartner(client, motor, perception);
-                manualUntil = tick + 6;
-                say(client, "Я за мышью. Подойди к дереву и остановись. " + keyName(toggle) + " — вернуть управление.");
+                startPartner(client);
+                CoPilotMouse.of(client).copilot$changeOwner(true);
+                say(client, "Я за мышью. Подойди к дереву и остановись. " + keyName(toggle) + " — забрать мышь.");
             } else {
                 say(client, "Включи меня в одиночном мире в режиме выживания.");
             }
         }
-        if (partner == null) return;
+        if (partner == null || partner.finished()) return;
         tick++;
-        if (manualControl(client)) {
+        if (!canAct(client)) {
             partner.yieldControl();
-            rememberView();
             return;
         }
         motor.beginTick(tick);
         partner.tick(tick);
-        if (partner.finished()) partner = null;
+    }
+
+    private void startPartner(MinecraftClient client) {
+        if (motor == null) {
+            // Motor installs one block-break listener for the lifetime of this client.
+            perception = new Perception(client, false);
+            motor = new Motor(client, perception);
+            perception.close();
+        }
+        motor.resetForLife();
+        perception.resetForLife();
+        perception.observedLogs().clear();
+        partner = new CoPilotPartner(client, motor, perception, keyName(toggle));
+        stationaryAfter = tick + 6;
     }
 
     private void disable(MinecraftClient client) {
-        partner.yieldControl();
-        partner = null;
+        releaseMouse(client);
         say(client, "Мышь снова твоя.");
     }
 
-    private void leaveWorld() {
-        if (partner != null) partner.yieldControl();
+    private void releaseMouse(MinecraftClient client) {
+        if (partner == null) return;
+        partner.yieldControl();
         partner = null;
+        CoPilotMouse.of(client).copilot$changeOwner(false);
+    }
+
+    private void leaveWorld(MinecraftClient client) {
+        releaseMouse(client);
         captain = null;
         world = null;
     }
 
-    private void rememberView() {
-        lastYaw = captain.getYaw();
-        lastPitch = captain.getPitch();
-    }
-
-    private boolean manualControl(MinecraftClient client) {
-        if (!client.isWindowFocused() || client.getOverlay() != null || client.isPaused()
-                || captain.isSleeping() || captain.hasVehicle()) return true;
-        long handle = client.getWindow().getHandle();
-        if (GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS
-                || GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS) {
-            manualUntil = tick + 24;
-        }
-        if (client.currentScreen != null) return tick < manualUntil;
-        if (Math.abs(MathHelper.wrapDegrees(captain.getYaw() - lastYaw)) > 0.1f
-                || Math.abs(captain.getPitch() - lastPitch) > 0.1f) manualUntil = tick + 24;
+    // Pausing an action never transfers the mouse back to the player.
+    private boolean canAct(MinecraftClient client) {
+        if (captain != client.player || world != client.world || !playable(client)
+                || !client.isWindowFocused() || client.getOverlay() != null || client.isPaused()
+                || captain.isSleeping() || captain.hasVehicle()) return false;
+        if (client.currentScreen != null) return true;
         var keys = client.options;
         if (!client.mouse.isCursorLocked() || keys.attackKey.isPressed() || keys.useKey.isPressed()
                 || keys.forwardKey.isPressed() || keys.backKey.isPressed() || keys.leftKey.isPressed()
                 || keys.rightKey.isPressed() || keys.jumpKey.isPressed() || keys.sneakKey.isPressed()
                 || captain.isUsingItem() || !captain.isOnGround() || captain.isTouchingWater()) {
-            manualUntil = Math.max(manualUntil, tick + 6);
+            stationaryAfter = tick + 6;
         }
-        return tick < manualUntil;
-    }
-
-    private boolean hasControl(MinecraftClient client) {
-        return partner != null && captain == client.player && world == client.world && playable(client)
-            && !manualControl(client);
+        return tick >= stationaryAfter;
     }
 
     public static void renderFrame() {
         var self = instance;
-        if (self == null || self.partner == null) return;
+        if (self == null || self.partner == null || self.partner.finished()) return;
         var client = MinecraftClient.getInstance();
-        if (self.hasControl(client)) {
+        if (self.canAct(client)) {
             self.partner.renderFrame();
-            self.rememberView();
         } else if (client.player == self.captain && self.captain != null) {
             self.partner.yieldControl();
-            self.rememberView();
         }
     }
 
     public static boolean miningTargetUnderCursor() {
         var client = MinecraftClient.getInstance();
-        return instance != null && instance.hasControl(client) && client.currentScreen == null
+        return instance != null && instance.partner != null && client.currentScreen == null && instance.canAct(client)
             && instance.partner.miningTargetUnderCursor();
     }
 

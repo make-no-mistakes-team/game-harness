@@ -45,6 +45,23 @@ class TaskPolicyTest {
         assertEquals(PickupClaim.Result.EXPIRED, claim.observe(191, 0, BlockPos.ORIGIN, false));
     }
 
+    @Test void delayedPlanSkipsAnExhaustedVeinButNotFreshCoordinatesOrLaterConsumption() {
+        var history = new TaskPolicy.History();
+        Task ore = new Task("a", MINE_ORE, "iron", 12, BlockPos.ORIGIN, true, "model");
+        Task smelt = new Task("b", SMELT, "iron_ingot", 3, null, true, "model");
+        Task more = new Task("c", MINE_ORE, "iron", 12, BlockPos.ORIGIN.east(20), true, "model");
+        history.record(ore, 101, "partial");
+        history.record(smelt, 110, "completed");
+        var jobs = java.util.List.of(ore, smelt, more, smelt);
+        assertEquals(2, history.firstPending(jobs, 100));
+        assertEquals(0, history.firstPending(jobs, 111));
+        assertEquals(0, history.firstPending(java.util.List.of(more), 100));
+        var q = new ArrayDeque<Task>();
+        Task shield = new Task("d", CRAFT, "shield", 1, null, true, "model");
+        for (Task task : java.util.List.of(smelt, shield, more, smelt, shield)) TaskPolicy.append(q, null, task);
+        assertArrayEquals(new Task[] {smelt, shield, more, smelt}, q.toArray());
+    }
+
     @Test void delayedSurveyCannotDuplicateTravelOrDiscardLaterFoodOrders() {
         var tasks = new ArrayDeque<Task>();
         Task survey = new Task("a", EXPLORE, "lava", 180, null, true, "model");

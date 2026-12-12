@@ -1,6 +1,8 @@
 package io.gameharness.survival;
 
+import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 import java.util.Objects;
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
@@ -19,16 +21,61 @@ final class TaskPolicy {
         return task != null && task.kind() == TaskKind.EXPLORE && SurfaceSurvey.lava(task.target());
     }
 
+    /** A reply may arrive after the player finished its first orders. Skip
+     * only a matching prefix. A later repeat after spending stock is valid. */
+    static final class History {
+        private record Finished(Task task, int tick) {}
+        private final ArrayDeque<Finished> recent = new ArrayDeque<>();
+
+        void record(Task task, int tick, String outcome) {
+            if ("replaced".equals(outcome)) return;
+            if (recent.size() == 16) recent.removeFirst();
+            recent.addLast(new Finished(task, tick));
+        }
+
+        int firstPending(List<Task> tasks, int basisTick) {
+            int i = 0;
+            for (Finished finished : recent) {
+                if (i == tasks.size()) break;
+                if (finished.tick <= basisTick) continue;
+                Task next = tasks.get(i);
+                if (next.kind() != TaskKind.USE_ITEM && sameWork(finished.task, next)) i++;
+            }
+            return i;
+        }
+
+        void clear() { recent.clear(); }
+    }
+
+    private static boolean replenishableAfter(Task proposed, Task intervening) {
+        return switch (proposed.kind()) {
+            case MINE_ORE -> intervening.kind() == TaskKind.SMELT || intervening.kind() == TaskKind.CRAFT;
+            case SMELT -> intervening.kind() == TaskKind.CRAFT || intervening.kind() == TaskKind.MINE_ORE
+                || intervening.kind() == TaskKind.GATHER_FOOD;
+            case CRAFT -> intervening.kind() == TaskKind.USE_ITEM || intervening.kind() == TaskKind.PLACE_BLOCK
+                || intervening.kind() == TaskKind.CAMP || intervening.kind() == TaskKind.CRAFT
+                    && !Objects.equals(intervening.target(), proposed.target());
+            case FILL_WATER -> intervening.kind() == TaskKind.USE_ITEM || intervening.kind() == TaskKind.CAST_PORTAL
+                || intervening.kind() == TaskKind.DESCEND_DROP;
+            case GATHER_FLINT -> intervening.kind() == TaskKind.CRAFT;
+            default -> false;
+        };
+    }
+
     static void append(Deque<Task> queue, Task active, Task proposed) {
         // A course belongs to the expedition, not to the number of times a plan listed it.
         // Repeated clicks (use_item) and later production after consumption are distinct work.
         if (lavaSurvey(proposed) && (lavaSurvey(active) || queue.stream().anyMatch(TaskPolicy::lavaSurvey))) return;
         if (switch (proposed.kind()) {
-            case CRAFT, SMELT, GATHER_FLINT, FILL_WATER, CLEAR_INVENTORY, SLEEP -> true;
+            case CRAFT, SMELT, MINE_ORE, GATHER_FLINT, FILL_WATER, CLEAR_INVENTORY, SLEEP -> true;
             default -> false;
         }) {
-            Task tail = queue.isEmpty() ? active : queue.getLast();
-            if (tail != null && sameWork(tail, proposed)) return;
+            Task pending = active;
+            for (Task task : queue) {
+                if (replenishableAfter(proposed, task)) pending = null;
+                if (sameWork(task, proposed)) pending = task;
+            }
+            if (pending != null && sameWork(pending, proposed)) return;
         }
         if (queue.size() < 8) queue.addLast(proposed);
     }

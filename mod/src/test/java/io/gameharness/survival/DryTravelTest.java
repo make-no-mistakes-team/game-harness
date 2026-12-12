@@ -35,6 +35,28 @@ final class DryTravelTest {
     }
 
     @Test
+    void aBlockedWaypointCanAdvanceToAHigherWitnessedCanopyVantage() {
+        tread(START);
+        seen(START.down(), Blocks.OAK_LEAVES);
+        BlockPos lip = START.east().up();
+        tread(lip);
+        seen(lip.down(), Blocks.OAK_LEAVES);
+        BlockPos end = START.east(4).down(3);
+        var progress = new TravelProgress();
+        progress.begin(START, end, 0);
+        assertTrue(route(end, 0).isEmpty(), "Up one moves farther from the lower destination");
+        assertTrue(progress.tryAnotherApproach(1));
+        var alternate = progress.approach(START, end, 1.5, true);
+        var plan = paths.search(sight, null, START, alternate, Pathfinder.Options.travel(0, true));
+        assertFalse(plan.complete());
+        assertEquals(lip, plan.bestNode());
+        assertEquals(Pathfinder.MoveKind.STEP_UP, plan.steps().getFirst().kind());
+        assertTrue(plan.steps().getFirst().toBreak().isEmpty());
+        seen(lip.up(), Blocks.WATER);
+        assertTrue(paths.search(sight, null, START, alternate, Pathfinder.Options.travel(0, true)).isEmpty());
+    }
+
+    @Test
     void notchesAnObservedTwoHighWallFromTheTopInsteadOfRemovingTheStep() {
         tread(START);
         BlockPos step = START.east().up();

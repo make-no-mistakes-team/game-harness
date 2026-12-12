@@ -244,16 +244,22 @@ final class ProgressMonitor {
         LoopMetrics loop = analyzeLoop(samples, 45);
         int noProgressSec = Math.max(0, (currentTick - lastProgressTick) / 20);
         boolean stuckRouteBurst = !legitimateWait && routeStuckTicks.size() >= 5;
-        boolean loopStall = loop.loopDetected() && !legitimateWait;
+        boolean surfaceLoop = !legitimateWait && tasks != null && tasks.circlingOnSurface(currentTick)
+            && switch (taskKind) {
+                case "explore", "navigate", "gather_wood", "gather_food", "fill_water", "use_item" -> true;
+                default -> false;
+            };
+        boolean loopStall = (surfaceLoop || loop.loopDetected()) && !legitimateWait;
 
         int effectiveStallSec = loopStall ? Math.max(noProgressSec, loop.windowSec()) : noProgressSec;
-        boolean localEscapeDue = !legitimateWait
+        // A surface escape already has a committed bearing. Don't turn back to the bank.
+        boolean localEscapeDue = !legitimateWait && !surfaceLoop
             && (currentTick - lastLocalEscapeTick >= 500)
             && (noProgressSec >= 20 || loopStall || stuckRouteBurst);
         boolean llmAlertActive = !legitimateWait
-            && (noProgressSec >= 35 || (loopStall && loop.windowSec() >= 40) || tier1EscapeTicks.size() >= 2);
+            && (surfaceLoop || noProgressSec >= 35 || (loopStall && loop.windowSec() >= 40) || tier1EscapeTicks.size() >= 2);
 
-        String diagnosis = (localEscapeDue || llmAlertActive)
+        String diagnosis = surfaceLoop ? "repeated_surface_approach" : (localEscapeDue || llmAlertActive)
             ? diagnoseBlocker(player, perception, status, taskKind, loopStall, stuckRouteBurst)
             : "none";
 

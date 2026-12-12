@@ -131,9 +131,24 @@ final class StrategistBridge {
         JsonObject surface = new JsonObject();
         surface.addProperty("phase", survey.phase());
         surface.addProperty("netBlocks", survey.netBlocks());
-        surface.addProperty("requiredBlocks", survey.requiredBlocks());
+        if (survey.targetBlocks() > 0) surface.addProperty("targetBlocks", survey.targetBlocks());
+        surface.addProperty("distanceWalked", survey.distanceWalked());
+        surface.addProperty("bestNetBlocks", survey.bestNetBlocks());
+        surface.addProperty("activeSeconds", survey.activeSeconds());
+        surface.addProperty("secondsWithoutGain", survey.secondsWithoutGain());
+        surface.addProperty("sectorsVisited", survey.sectorsVisited());
+        surface.addProperty("newTerrainRecently", survey.newTerrainRecently());
         surface.addProperty("bearingDegrees", survey.bearingDegrees());
         surface.addProperty("blockedBearings", survey.blockedBearings());
+        var course = runner.surfaceCourse();
+        surface.addProperty("course", course.phase());
+        surface.addProperty("courseBearingDegrees", course.bearingDegrees());
+        surface.addProperty("recentNetBlocks", course.recentNetBlocks());
+        surface.addProperty("recentPathBlocks", course.recentPathBlocks());
+        surface.addProperty("loops", course.loops());
+        surface.addProperty("bankFailures", course.bankFailures());
+        surface.addProperty("escapeAttempts", course.attempts());
+        surface.addProperty("obstacle", course.reason());
         root.add("surfaceSurvey", surface);
 
         // Active & queued tasks
@@ -193,6 +208,8 @@ final class StrategistBridge {
         String biomeName = world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown");
         env.addProperty("biome", biomeName);
         env.addProperty("onIslandLikely", runner.isOnIslandLikely());
+        env.addProperty("canSleepNow", world.getRegistryKey() == net.minecraft.world.World.OVERWORLD
+            && BedRest.night(world.getTimeOfDay()) && !perception.isCombatFlowActive());
         env.addProperty("sightRangeBlocks", Math.round(perception.renderSightRange()));
         env.addProperty("observedCaveLights", perception.observedCaveLights().size());
         BlockPos nearLight = perception.nearestCaveLight(feet, 96.0, null);
@@ -313,7 +330,7 @@ final class StrategistBridge {
         if (caves != null) {
             JsonObject cObj = new JsonObject();
             cObj.addProperty("mode", caves.mode().wireName());
-            boolean inCave = world.getLightLevel(net.minecraft.world.LightType.SKY, feet) <= 8 || feet.getY() <= 52;
+            boolean inCave = CaveExplorer.isInsideNaturalCave(feet.getY(), envSky, TaskRunner.hasRockRoofAbove(world, feet));
             cObj.addProperty("inCave", inCave);
             cObj.addProperty("unexploredEntrances", caves.countUnexploredEntrances());
             cObj.addProperty("unvisitedFrontiers", caves.countUnvisitedFrontiers(perception, feet));
@@ -384,11 +401,13 @@ final class StrategistBridge {
 
         // Honest observed fluid summary (helps the model distinguish still vs flowing lava/water!)
         JsonObject fluids = new JsonObject();
-        int stillLava = 0, flowingLava = 0, stillWater = 0;
+        int stillLava = 0, flowingLava = 0, stillWater = 0, flowingWater = 0;
         BlockPos nearStillLava = null;
         double nearStillLavaSq = Double.POSITIVE_INFINITY;
         for (BlockPos lp : perception.observedLava()) {
-            var fs = world.getBlockState(lp).getFluidState();
+            var observed = perception.getObserved(lp);
+            if (observed == null) continue;
+            var fs = observed.getFluidState();
             if (!fs.isIn(net.minecraft.registry.tag.FluidTags.LAVA)) continue;
             if (fs.isStill()) {
                 stillLava++;
@@ -401,8 +420,9 @@ final class StrategistBridge {
         BlockPos nearStillWater = null;
         double nearStillWaterSq = Double.POSITIVE_INFINITY;
         for (BlockPos wp : perception.observedWater()) {
-            var fs = world.getBlockState(wp).getFluidState();
-            if (!fs.isIn(net.minecraft.registry.tag.FluidTags.WATER) || !fs.isStill()) continue;
+            var observed = perception.getObserved(wp);
+            if (WaterSearch.stream(observed)) flowingWater++;
+            if (!WaterSearch.source(observed)) continue;
             stillWater++;
             double sq = wp.getSquaredDistance(feet);
             if (sq < nearStillWaterSq) { nearStillWaterSq = sq; nearStillWater = wp; }
@@ -418,6 +438,12 @@ final class StrategistBridge {
             fluids.add("nearestStillLava", nl);
         }
         fluids.addProperty("stillWaterCount", stillWater);
+        fluids.addProperty("flowingWaterCount", flowingWater);
+        var waterSound = perception.recentWaterAudio((int) tick);
+        if (waterSound != null) {
+            fluids.addProperty("waterSoundDirection", waterSound.direction());
+            fluids.addProperty("waterSoundAgeSec", (tick - waterSound.tick()) / 20);
+        }
         if (nearStillWater != null) {
             JsonObject nw = new JsonObject();
             nw.addProperty("x", nearStillWater.getX());
@@ -434,7 +460,7 @@ final class StrategistBridge {
         invSpace.addProperty("freeSlots", InventoryTriage.freeSlots(player));
         invSpace.addProperty("cluttered", InventoryTriage.isCluttered(player));
         JsonArray candArr = new JsonArray();
-        for (String c : InventoryTriage.summarizeDiscardCandidates(player, goal, 6)) candArr.add(c);
+        for (String c : runner.discardCandidates(player)) candArr.add(c);
         invSpace.add("discardCandidates", candArr);
         root.add("inventorySpace", invSpace);
 

@@ -12,6 +12,15 @@ final class MiningFace {
         STONE, OTHER, HARD, IRON, COAL, DIAMOND, GOLD;
 
         boolean ore() { return this != STONE && this != OTHER && this != HARD; }
+
+        int requiredTier() {
+            return switch (this) {
+                case COAL -> 1;
+                case IRON -> 2;
+                case DIAMOND, GOLD -> 3;
+                default -> 0;
+            };
+        }
     }
 
     /** A task may scout for an unspecified resource, but a deposit isn't a request to dig elsewhere. */
@@ -110,6 +119,7 @@ final class MiningFace {
     private Kind vein;
     private final List<BlockPos> veinCuts = new ArrayList<>();
     private int veinStart;
+    private int toolGraceUntil;
     private BlockPos approach;
 
     BlockPos target() { return target; }
@@ -146,6 +156,7 @@ final class MiningFace {
         lastKind = cutKind;
         lastTick = tick;
         approach = null;
+        toolGraceUntil = 0;
         if (cutKind == Kind.STONE) stoneBatch++;
         if (cutKind.ore()) {
             if (cutKind != vein || !connected(cut)) {
@@ -183,11 +194,17 @@ final class MiningFace {
 
     void allowPickup() { stoneBatch = 0; }
 
+    // Swapping out a broken pick can include two recipes and packing up the table. The original
+    // seam deadline still applies, and repeated failed crafts cannot keep extending the grace.
+    void replacingPick(int tick) {
+        if (vein != null && toolGraceUntil == 0) toolGraceUntil = tick + 240;
+    }
+
     void expire(int tick) {
         // Expire a suspended action. A continuously attempted cut must instead hit request's failure
         // bound so the executor can retire that particular target rather than silently retrying.
         if (target != null && tick - progressTick > 130) abandonTarget();
-        if (last != null && tick - lastTick > 100 && target == null) clear();
+        if (last != null && tick - lastTick > 100 && tick >= toolGraceUntil && target == null) clear();
         if (vein != null && (tick - veinStart > 480 || veinCuts.size() >= 16)) endVein();
     }
 
@@ -197,6 +214,7 @@ final class MiningFace {
         veinCuts.clear();
         approach = null;
         vein = null;
+        toolGraceUntil = 0;
     }
 
     void endTask() {

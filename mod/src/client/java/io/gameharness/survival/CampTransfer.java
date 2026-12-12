@@ -3,6 +3,7 @@ package io.gameharness.survival;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import net.minecraft.component.DataComponentTypes;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.FurnaceScreenHandler;
@@ -22,6 +23,8 @@ final class CampTransfer {
     private final boolean deposit;
     private int moved;
     private boolean full;
+    private final FurnaceBatch.Output furnaceOutput;
+    private final Item outputItem;
     private Move pending;
 
     CampTransfer(GenericContainerScreenHandler chest, GuiHands.CacheMode mode) {
@@ -29,13 +32,17 @@ final class CampTransfer {
         containerSize = chest.getRows() * 9;
         this.mode = mode;
         deposit = mode == GuiHands.CacheMode.DEPOSIT;
+        furnaceOutput = null;
+        outputItem = null;
     }
 
-    CampTransfer(FurnaceScreenHandler furnace) {
+    CampTransfer(FurnaceScreenHandler furnace, FurnaceBatch.Output output) {
         handler = furnace;
         containerSize = 3;
         mode = GuiHands.CacheMode.PACK_ALL;
         deposit = false;
+        furnaceOutput = output;
+        outputItem = furnace.getSlot(2).getStack().getItem();
     }
 
     boolean synced() {
@@ -47,10 +54,15 @@ final class CampTransfer {
 
     boolean confirm() {
         if (!handler.getCursorStack().isEmpty()) return false;
+        if (furnaceOutput != null && handler.getSlot(2).hasStack()
+                && !handler.getSlot(2).getStack().isOf(outputItem)) return false;
         if (pending == null) return true;
         int change = deposit ? -pending.amount : pending.amount;
         if (count(true, pending.stack) != pending.carriedBefore + change
                 || count(false, pending.stack) != pending.storedBefore - change) return false;
+        // Record only the result slot, not returned raw input or spare fuel
+        // (which can even be the same item as the result, e.g. charcoal).
+        if (furnaceOutput != null && !furnaceOutput.confirmMove(pending.source.id, pending.amount)) return false;
         moved += pending.amount;
         pending = null;
         return true;

@@ -40,8 +40,74 @@ final class FurnaceBatchTest {
         assertFalse(FurnaceBatch.confirmsCollection(false, 14, 3, 17));
         assertFalse(FurnaceBatch.confirmsCollection(true, 14, 3, 8));
         assertTrue(FurnaceBatch.confirmsCollection(true, 14, 3, 17));
+        assertFalse(FurnaceBatch.confirmsCollection(true, 14, 3, 18), "An unrelated gain is not an exact transfer");
         var mutton = new FurnaceBatch(1, 0, 297, 0, 4, 200);
         assertEquals(196, mutton.nextCheckTicks());
+    }
+
+    @Test
+    void campCollectionCanOverlapANewlyFinishedIngotButNotLeaveOldOutputBehind() {
+        var before = new FurnaceBatch(3, 4, 800, 0, 198, 200);
+        var next = new FurnaceBatch(2, 1, 795, 0, 3, 200);
+        assertTrue(next.confirmsTake(before, 2, 6));
+        assertFalse(next.confirmsTake(before, 2, 5));
+        assertFalse(new FurnaceBatch(3, 1, 799, 0, 199, 200).confirmsTake(before, 2, 6));
+        assertFalse(new FurnaceBatch(2, 0, 795, 0, 3, 200).confirmsTake(before, 2, 6));
+    }
+
+    @Test
+    void swappingAndEatingDoNotUndoThePaidOutputOrRequireAnotherFurnaceVisit() {
+        var output = new FurnaceBatch.Output();
+        output.expect(2, 0);
+        output.countMeals(0);
+        assertTrue(output.confirmMove(2, 2));
+        assertTrue(output.reconcileEmpty(1), "A bite after the confirmed transfer cannot invalidate it");
+        assertEquals(2, output.collected());
+        assertEquals(0, output.remaining(2, 1));
+        assertFalse(output.confirmMove(2, 2), "The same output cannot be credited twice");
+    }
+
+    @Test
+    void heldIngotsCountOnceAndAnInterruptedTransferNeedsExactEvidence() {
+        var output = new FurnaceBatch.Output();
+        output.expect(7, 2);
+        assertFalse(output.reconcileEmpty(2));
+        assertFalse(output.reconcileEmpty(10));
+        assertTrue(output.reconcileEmpty(9));
+        assertEquals(7, output.collected());
+        assertEquals(2, output.remaining(11, 9));
+        assertTrue(output.reconcileEmpty(9));
+        assertEquals(7, output.collected());
+    }
+
+    @Test
+    void limitedSpaceAndMixedMealsKeepIndependentOutputReceipts() {
+        var output = new FurnaceBatch.Output();
+        output.expect(3, 0);
+        output.countMeals(1); // Another cooked meat was already in the pack.
+        assertTrue(output.confirmMove(2, 1));
+        assertFalse(output.reconcileEmpty(1));
+        output.expect(2, 0); // Last portion was eaten while making space.
+        output.countMeals(1);
+        assertTrue(output.confirmMove(2, 2));
+        assertEquals(1, output.remaining(5, 3));
+        output.expect(1, 0); // A different meat in the same food task.
+        output.countMeals(3);
+        assertTrue(output.confirmMove(2, 1));
+        assertEquals(0, output.remaining(5, 4));
+        assertEquals(4, output.collected());
+    }
+
+    @Test
+    void returnedFuelAndRawInputDoNotCountAsOutputEvenWhenTheFuelIsCharcoal() {
+        var output = new FurnaceBatch.Output();
+        output.expect(3, 0);
+        assertTrue(output.confirmMove(1, 2));
+        assertTrue(output.confirmMove(0, 1));
+        assertEquals(0, output.collected());
+        assertTrue(output.confirmMove(2, 3));
+        assertEquals(3, output.collected());
+        assertEquals(1, output.remaining(3, 2), "Charcoal reused for fuel is not carried output");
     }
 
     @Test

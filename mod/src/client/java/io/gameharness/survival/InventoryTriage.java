@@ -3,11 +3,11 @@ package io.gameharness.survival;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ArmorItem;
 import net.minecraft.item.AxeItem;
 import net.minecraft.item.Item;
@@ -20,15 +20,10 @@ import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 
-/**
- * Intelligent inventory clutter detection and discard triage.
- *
- * Classifies all 36 main-inventory slots into protection & discard tiers so full
- * inventories never prevent picking up diamonds, iron, flint, food, or workstations.
- * Never discards tools, weapons, shields, buckets, flint & steel, ores/ingots,
- * fuel, torches, workstations, camp supplies, wood, good food, or the last scaffold stack.
- */
+/** Choose known clutter only under slot pressure, keeping working gear, supplies and building reserves. */
 final class InventoryTriage {
     record SlotInfo(
         int invIndex,
@@ -49,18 +44,40 @@ final class InventoryTriage {
 
     /** Entity ids can change as drops merge: remember the stack type and throw site instead. */
     static final class DiscardMemory {
-        private record Thrown(Item item, BlockPos origin, int age) {}
+        private record Thrown(Item item, int amount, int remaining, BlockPos origin, int age) {}
         private final ArrayDeque<Thrown> throwsByAge = new ArrayDeque<>();
 
-        void record(Item item, BlockPos origin, int age) {
+        void record(ItemStack stack, int remaining, BlockPos origin, int age) {
             if (throwsByAge.size() >= 72) throwsByAge.removeFirst();
-            throwsByAge.addLast(new Thrown(item, origin.toImmutable(), age));
+            throwsByAge.addLast(new Thrown(stack.getItem(), stack.getCount(), remaining, origin.toImmutable(), age));
+        }
+
+        boolean recentlyCleared(int age) {
+            return !throwsByAge.isEmpty() && age - throwsByAge.getLast().age() < 240;
+        }
+
+        private void expire(int age) {
+            while (!throwsByAge.isEmpty() && age - throwsByAge.getFirst().age() >= 6000) throwsByAge.removeFirst();
         }
 
         boolean near(Item item, BlockPos pos, int age) {
-            while (!throwsByAge.isEmpty() && age - throwsByAge.getFirst().age() >= 6000) throwsByAge.removeFirst();
+            expire(age);
             for (Thrown thrown : throwsByAge) {
-                if (thrown.item() == item && pos.getSquaredDistance(thrown.origin()) <= 36) return true;
+                if (thrown.item() == item && pos.getSquaredDistance(thrown.origin()) <= 64) return true;
+            }
+            return false;
+        }
+
+        // Walking over a throw can refill any slot without a pickup order. Don't start
+        // another session for that stock, even if it has merged or changed slots.
+        boolean protects(PlayerInventory inventory, Item item, BlockPos pos, int age) {
+            expire(age);
+            int count = -1;
+            for (Thrown thrown : throwsByAge) {
+                if (thrown.item() != item) continue;
+                if (age - thrown.age() < 240 || pos.getSquaredDistance(thrown.origin()) <= 16 * 16) return true;
+                if (count < 0) count = inventory.count(item);
+                if (count > thrown.remaining() && count <= thrown.remaining() + thrown.amount()) return true;
             }
             return false;
         }
@@ -99,11 +116,38 @@ final class InventoryTriage {
         "deepslate", "stone"
     );
 
-    private static final Set<String> BULK_SCAFFOLD = Set.of(
-        "dirt", "cobbled_deepslate", "cobblestone", "netherrack"
-    );
+    static final int STONE_RESERVE = 14;
+    private static final Set<String> CRAFTING_STONE = Set.of("cobblestone", "cobbled_deepslate", "blackstone");
 
     private InventoryTriage() {}
+
+    // Prefer a side pocket over throwing straight back down a corridor we may retrace.
+    private static final int[] THROW_OFFSETS = {120, -120, 105, -105, 135, -135, 150, -150, 165, -165, 180, 90, -90};
+
+    static float throwYaw(Vec3d feet, float travelYaw, Predicate<BlockPos> clearColumn) {
+        for (int offset : THROW_OFFSETS) {
+            float yaw = MathHelper.wrapDegrees(travelYaw + offset);
+            if (clearThrowLane(feet, yaw, clearColumn)) return yaw;
+        }
+        return Float.NaN;
+    }
+
+    /** Check the release corridor with room for the width and spread of a tossed item. */
+    static boolean clearThrowLane(Vec3d feet, float yaw, Predicate<BlockPos> clearColumn) {
+        double radians = Math.toRadians(yaw);
+        double dx = -Math.sin(radians), dz = Math.cos(radians);
+        BlockPos.Mutable pos = new BlockPos.Mutable();
+        int y = MathHelper.floor(feet.y);
+        for (double d = 0.25; d <= 3; d += 0.25) {
+            double x = feet.x + dx * d, z = feet.z + dz * d;
+            for (int i = MathHelper.floor(x - 0.2); i <= MathHelper.floor(x + 0.2); i++) {
+                for (int k = MathHelper.floor(z - 0.2); k <= MathHelper.floor(z + 0.2); k++) {
+                    if (!clearColumn.test(pos.set(i, y, k))) return false;
+                }
+            }
+        }
+        return true;
+    }
 
     static int freeSlots(ClientPlayerEntity player) {
         if (player == null) return 36;
@@ -120,14 +164,7 @@ final class InventoryTriage {
     }
 
     static boolean isCluttered(ClientPlayerEntity player) {
-        if (player == null) return false;
-        int free = 0, bulk = 0;
-        for (int i = 0; i < 36; i++) {
-            ItemStack stack = player.getInventory().getStack(i);
-            if (stack.isEmpty()) free++;
-            else if (BULK_SCAFFOLD.contains(Registries.ITEM.getId(stack.getItem()).getPath()) && ++bulk >= 4) return true;
-        }
-        return free <= 2;
+        return freeSlots(player) <= 2;
     }
 
     /** True for low-value Tier-1 junk (rotten flesh, spider eyes, seeds, flowers, etc.) that should never be chased as drops. */
@@ -137,22 +174,22 @@ final class InventoryTriage {
         return TIER1_JUNK.contains(path);
     }
 
-    static List<Integer> chooseSlotsToDiscard(ClientPlayerEntity player, String goal, int desiredFreeSlots) {
-        if (player == null) return List.of();
-        int free = freeSlots(player);
-        int needToDrop = Math.max(0, desiredFreeSlots - free);
-        List<SlotInfo> slots = snapshotSlots(player, goal);
-        boolean hasFlintAndSteel = GuiHands.countItem(player, Items.FLINT_AND_STEEL) > 0
-            || GuiHands.countItem(player, Items.FLINT) > 0;
-        return selectForSpace(slots, goal, hasFlintAndSteel, needToDrop);
+    static List<Integer> chooseSlotsToDiscard(ClientPlayerEntity player, String goal, int desiredFreeSlots,
+                                              DiscardMemory memory) {
+        int need = desiredFreeSlots - freeSlots(player);
+        if (need <= 0 || player == null) return List.of();
+        return candidates(player, goal, need, memory);
     }
 
-    static List<String> summarizeDiscardCandidates(ClientPlayerEntity player, String goal, int limit) {
-        if (player == null) return List.of();
-        List<SlotInfo> slots = snapshotSlots(player, goal);
+    private static List<Integer> candidates(ClientPlayerEntity player, String goal, int limit, DiscardMemory memory) {
         boolean hasFlintAndSteel = GuiHands.countItem(player, Items.FLINT_AND_STEEL) > 0
             || GuiHands.countItem(player, Items.FLINT) > 0;
-        List<Integer> indices = selectDiscardIndices(slots, goal, hasFlintAndSteel, Math.max(1, limit));
+        return selectDiscardIndices(snapshotSlots(player, memory), goal, hasFlintAndSteel, limit);
+    }
+
+    static List<String> summarizeDiscardCandidates(ClientPlayerEntity player, String goal, int limit, DiscardMemory memory) {
+        if (player == null || limit <= 0) return List.of();
+        List<Integer> indices = candidates(player, goal, limit, memory);
         List<String> out = new ArrayList<>();
         for (int idx : indices) {
             ItemStack st = player.getInventory().getStack(idx);
@@ -163,10 +200,10 @@ final class InventoryTriage {
         return out;
     }
 
-    private static List<SlotInfo> snapshotSlots(ClientPlayerEntity player, String goal) {
+    private static List<SlotInfo> snapshotSlots(ClientPlayerEntity player, DiscardMemory memory) {
         List<SlotInfo> slots = new ArrayList<>(36);
         var inv = player.getInventory();
-        boolean hasBow = GuiHands.countItem(player, Items.BOW) > 0;
+        boolean hasBow = GuiHands.countItem(player, Items.BOW) > 0 || GuiHands.countItem(player, Items.CROSSBOW) > 0;
         for (int i = 0; i < 36; i++) {
             ItemStack st = inv.getStack(i);
             if (st.isEmpty()) continue;
@@ -179,57 +216,46 @@ final class InventoryTriage {
             boolean goodFood = Motor.foodScore(st, true) > 0 && item != Items.ROTTEN_FLESH;
             boolean prot = isTool || isWood || goodFood
                 || (path.equals("arrow") && hasBow)
-                || (goal != null && path.equals(goal));
-            boolean isScaffold = BULK_SCAFFOLD.contains(path);
+                || memory.protects(inv, item, player.getBlockPos(), player.age);
+            boolean isScaffold = Motor.isNonFlammableScaffoldPath(path);
             slots.add(new SlotInfo(i, path, st.getCount(), prot, goodFood, isScaffold));
         }
         return slots;
     }
 
-    static List<Integer> selectForSpace(List<SlotInfo> slots, String goal, boolean igniter, int need) {
-        int bulk = 0;
-        for (SlotInfo slot : slots) if (slot.isScaffold()) bulk++;
-        if (bulk < 4) return selectDiscardIndices(slots, goal, igniter, need);
-
-        // Keep two working stacks between cleanups. Don't spend this extra allowance on unrelated items.
-        var excess = selectDiscardIndices(slots.stream().filter(SlotInfo::isScaffold).toList(), goal, igniter, bulk - 2);
-        if (excess.size() >= need) return excess;
-        var drops = selectDiscardIndices(slots, goal, igniter, need);
-        for (int slot : excess) if (!drops.contains(slot)) drops.add(slot);
-        return drops;
-    }
-
     /**
      * Pure, unit-testable discard selector:
      * returns up to `maxToDrop` inventory slot indices ordered from lowest to highest usefulness,
-     * strictly preserving protected items and at least one primary scaffold stack.
+     * preserving the two largest scaffold stacks, hotbar access and crafting stone.
      */
     static List<Integer> selectDiscardIndices(List<SlotInfo> slots, String goal, boolean hasFlintOrIgniter, int maxToDrop) {
         if (slots == null || slots.isEmpty() || maxToDrop <= 0) return List.of();
 
-        // Count total stacks of each item & find the single best scaffold stack to ALWAYS preserve
-        Map<String, Integer> stackCounts = new HashMap<>();
-        SlotInfo primaryScaffold = null;
+        SlotInfo primary = null, secondary = null, hotbar = null, gravel = null;
+        int stone = 0;
         boolean hasBed = false;
         for (SlotInfo s : slots) {
-            stackCounts.merge(s.itemPath(), 1, Integer::sum);
             if (s.itemPath().endsWith("_bed")) hasBed = true;
+            if (CRAFTING_STONE.contains(s.itemPath())) stone += s.count();
+            if (s.itemPath().equals("gravel") && (gravel == null || s.count() > gravel.count())) gravel = s;
             if (s.isScaffold()) {
-                if (primaryScaffold == null
-                        || scaffoldKeepRank(s.itemPath(), s.count()) > scaffoldKeepRank(primaryScaffold.itemPath(), primaryScaffold.count())) {
-                    primaryScaffold = s;
+                if (s.invIndex() < 9 && (hotbar == null || s.count() > hotbar.count())) hotbar = s;
+                if (primary == null || s.count() > primary.count()) {
+                    secondary = primary;
+                    primary = s;
+                } else if (secondary == null || s.count() > secondary.count()) {
+                    secondary = s;
                 }
             }
         }
 
-        // Track how many stacks of gravel we keep if we still need flint
-        int gravelKept = 0;
+        // Do not count the same reserve twice when selecting several stacks in a single session.
         List<RankedCandidate> ranked = new ArrayList<>();
 
         for (SlotInfo s : slots) {
             if (s.protectedItem() || s.isFood()) continue;
             if (goal != null && s.itemPath().equals(goal)) continue;
-            if (primaryScaffold != null && s.invIndex() == primaryScaffold.invIndex()) continue;
+            if (s == primary || s == secondary || s == hotbar || !hasFlintOrIgniter && s == gravel) continue;
 
             String p = s.itemPath();
             if (ALWAYS_KEEP.contains(p) || p.endsWith("_bucket") || p.endsWith("_bed")) continue;
@@ -241,25 +267,15 @@ final class InventoryTriage {
                     || p.endsWith("_wool") || p.endsWith("_carpet") || p.equals("arrow")) {
                 prio = 10; // drop pure junk first!
             } else if (p.equals("gravel")) {
-                if (hasFlintOrIgniter) {
-                    prio = 18;
-                } else if (gravelKept == 0) {
-                    gravelKept++;
-                    continue; // keep 1 stack of gravel until we have flint or flint_and_steel!
-                } else {
-                    prio = 22;
-                }
+                prio = hasFlintOrIgniter ? 18 : 22;
             } else if (TIER2_REDUNDANT_ROCK.contains(p) || p.endsWith("_terracotta")) {
                 prio = 25;
             } else if (p.equals("dirt")) {
-                prio = 35; // surplus dirt after primary scaffold preserved
+                prio = 35;
             } else if (p.equals("cobbled_deepslate") || p.equals("netherrack")) {
                 prio = 40; // surplus deepslate/netherrack
             } else if (p.equals("cobblestone")) {
-                // Only discard surplus cobblestone stacks when carrying >= 2 stacks of cobblestone!
-                if (stackCounts.getOrDefault("cobblestone", 0) >= 2) {
-                    prio = 50;
-                }
+                prio = 50;
             } // Unknown items may be rare loot or equipment. Only throw known clutter.
 
             if (prio >= 0) {
@@ -272,19 +288,14 @@ final class InventoryTriage {
             .thenComparingInt(RankedCandidate::count));
 
         List<Integer> out = new ArrayList<>();
-        for (int i = 0; i < Math.min(maxToDrop, ranked.size()); i++) {
-            out.add(ranked.get(i).invIndex());
+        for (RankedCandidate candidate : ranked) {
+            if (out.size() == maxToDrop) break;
+            if (CRAFTING_STONE.contains(candidate.itemPath())) {
+                if (stone - candidate.count() < STONE_RESERVE) continue;
+                stone -= candidate.count();
+            }
+            out.add(candidate.invIndex());
         }
         return out;
-    }
-
-    private static int scaffoldKeepRank(String path, int count) {
-        int base = switch (path) {
-            case "cobblestone" -> 300;
-            case "cobbled_deepslate" -> 200;
-            case "dirt" -> 100;
-            default -> 50;
-        };
-        return base + count;
     }
 }

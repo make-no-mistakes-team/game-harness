@@ -235,6 +235,7 @@ public final class AgentClient implements ClientModInitializer {
         if (!reflexActive) {
             tasks.tick((int) tick);
         }
+        tasks.settleFurnaceJob(player, (int) tick);
         if (!reflexActive && tasks.confirmedSmeltWait((int) tick) && !gui.isBusy() && client.currentScreen == null) {
             pastime.tick((int) tick, tasks.activeSmeltFurnacePos(), (int) tick + tasks.activeSmeltRemainingTicks((int) tick));
         } else {

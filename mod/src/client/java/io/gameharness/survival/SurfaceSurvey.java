@@ -1,97 +1,112 @@
 package io.gameharness.survival;
 
+import java.util.HashSet;
+import java.util.Set;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
-/** A survey belongs to the life, not to an individual (often short) model task. */
+/** A survey measures exploration, not eligibility for a cave, descent or portal order. */
 final class SurfaceSurvey {
-    record Snapshot(String phase, int netBlocks, int requiredBlocks, int bearingDegrees, int blockedBearings) {}
-    private static final int REQUIRED = 350;
-    private Vec3d origin;
-    private Vec3d previous;
-    private int previousTick;
-    private double landX, landZ;
-    private int netBlocks;
-    private int bestBlocks;
-    private int ticksWithoutGain;
-    private int blockedMask;
-    private int lastObstruction;
-    private double bearing;
-    private boolean requested;
-    private boolean impasse;
-    private boolean poolFound;
+    record Snapshot(String phase, int netBlocks, int targetBlocks, int bearingDegrees, int blockedBearings,
+                    int distanceWalked, int activeSeconds, int sectorsVisited, boolean newTerrainRecently,
+                    int bestNetBlocks, int secondsWithoutGain) {}
 
-    void request() { requested = true; }
+    private final Set<Long> sectors = new HashSet<>();
+    private Vec3d origin, previous;
+    private int previousTick, targetBlocks, activeTicks, lastNewSector, lastGain;
+    private double landX, landZ, distance, bearing;
+    private int netBlocks, bestBlocks, blockedMask;
+    private boolean active, impasse, poolFound, redirected;
+    private long sector = Long.MIN_VALUE;
+
+    /** Positive distances are revisable net targets; zero leaves distance open-ended. */
+    void request(int target, Vec3d from, BlockPos direction) {
+        active = true;
+        poolFound = impasse = false;
+        targetBlocks = Math.max(0, target);
+        if (direction != null) {
+            double dx = direction.getX() + .5 - from.x, dz = direction.getZ() + .5 - from.z;
+            if (dx * dx + dz * dz >= 1) redirect(Math.atan2(dz, dx));
+        }
+    }
+
+    void pause() {
+        active = false;
+        previous = null;
+    }
+
+    void redirect(double heading) {
+        bearing = heading;
+        redirected = true;
+    }
+
+    void blocked() { impasse = true; }
     void poolFound(boolean found) { poolFound = found; }
-    boolean pending() { return requested && !poolFound && netBlocks < REQUIRED && !impasse; }
+    boolean reached() { return targetBlocks > 0 && netBlocks >= targetBlocks; }
+    boolean pending() { return active && !poolFound && !reached() && !impasse; }
     boolean underway() { return pending() && origin != null; }
     double bearing() { return bearing; }
+    boolean hasBearing() { return origin != null || redirected; }
 
     Snapshot snapshot() {
-        String phase = poolFound ? "pool_found" : !requested ? "idle" : impasse ? "impasse"
-            : netBlocks >= REQUIRED ? "complete" : origin == null ? "seeking_surface" : "surveying";
-        return new Snapshot(phase, netBlocks, REQUIRED,
-            Math.floorMod((int) Math.round(Math.toDegrees(bearing)), 360), Integer.bitCount(blockedMask));
+        String phase = poolFound ? "pool_found" : impasse ? "impasse" : reached() ? "complete"
+            : !active ? (origin == null ? "idle" : "paused") : origin == null ? "seeking_surface" : "surveying";
+        return new Snapshot(phase, netBlocks, targetBlocks,
+            Math.floorMod((int) Math.round(Math.toDegrees(bearing)), 360), Integer.bitCount(blockedMask),
+            (int) distance, activeTicks / 20, sectors.size(), !sectors.isEmpty() && activeTicks - lastNewSector < 300,
+            bestBlocks, (activeTicks - lastGain) / 20);
     }
 
     void observe(Vec3d pos, int tick, boolean drySurface, double initialHeading) {
-        if (!pending()) return;
+        if (!pending() || previousTick == tick && previous != null) return;
         if (!drySurface) {
             previous = null;
             return;
         }
         if (origin == null) {
             origin = pos;
-            bearing = initialHeading;
+            if (!redirected) bearing = initialHeading;
         }
-        // Sum vectors, not steps. A loop cancels; a swim, a mine, or a discontinuous
-        // relocation cannot make distant land count as ground we actually surveyed.
+        activeTicks++;
+        // Sum vectors, not steps. Backtracking cancels. Don't count swims, interrupted
+        // work, underground shortcuts or discontinuous changes of position as exploration.
         if (previous != null && tick == previousTick + 1 && previous.squaredDistanceTo(pos) <= 4.0) {
-            landX += pos.x - previous.x;
-            landZ += pos.z - previous.z;
+            double dx = pos.x - previous.x, dz = pos.z - previous.z;
+            landX += dx;
+            landZ += dz;
+            distance += Math.hypot(dx, dz);
         }
         previous = pos;
         previousTick = tick;
         netBlocks = (int) Math.min(Math.hypot(landX, landZ), Math.hypot(pos.x - origin.x, pos.z - origin.z));
-        if (netBlocks >= bestBlocks + 12) {
+        if (netBlocks > bestBlocks) {
             bestBlocks = netBlocks;
-            ticksWithoutGain = 0;
-            blockedMask = 0;
-            lastObstruction = 0;
-        } else {
-            ticksWithoutGain++;
+            lastGain = activeTicks;
+        }
+        long here = TaskRunner.surfaceSectorKey((int) Math.floor(pos.x), (int) Math.floor(pos.z));
+        if (here != sector) {
+            sector = here;
+            if (sectors.add(here)) {
+                lastNewSector = activeTicks;
+                blockedMask = 0;
+            }
         }
     }
 
-    /** Only independent failed bearings with witnessed barriers count, never time or a single tree. */
     void obstruction(double heading, boolean landlocked) {
-        if (!underway() || !landlocked || ticksWithoutGain - lastObstruction < 40) return;
-        lastObstruction = ticksWithoutGain;
-        blockedMask |= 1 << Math.floorMod((int) Math.round(heading * 4 / Math.PI), 8);
-        impasse = ticksWithoutGain >= 480 && Integer.bitCount(blockedMask) >= 4;
+        if (underway() && landlocked) blockedMask |= 1 << Math.floorMod((int) Math.round(heading * 4 / Math.PI), 8);
     }
 
-    // Keep an outward bias even around a wide inlet. Short obstacle sidesteps must not
-    // cumulatively rotate the travel axis into a tour of the same patch of forest.
     double headingScore(Vec3d pos, double candidate) {
         if (!underway()) return 0;
         double dx = pos.x - origin.x, dz = pos.z - origin.z;
         double outward = dx * dx + dz * dz < 24 * 24 ? bearing : Math.atan2(dz, dx);
-        return 36 * Math.cos(candidate - bearing) + 32 * Math.cos(candidate - outward);
+        // A chosen detour or explicit heading can legitimately take us closer to the origin.
+        return 36 * Math.cos(candidate - bearing) + (redirected ? 0 : 14 * Math.cos(candidate - outward));
     }
 
     static boolean lava(String target) {
         return "lava".equalsIgnoreCase(target) || "lava_pool".equalsIgnoreCase(target);
-    }
-
-    static boolean fallbackOrder(TaskRunner.TaskKind kind, String target) {
-        return switch (kind) {
-            case EXPLORE_CAVE -> lava(target);
-            case DIG_DOWN -> !"diamond".equalsIgnoreCase(target) && !"iron".equalsIgnoreCase(target)
-                && !"coal".equalsIgnoreCase(target);
-            case DESCEND_DROP -> true;
-            default -> false;
-        };
     }
 
     static boolean overland(BlockPos feet, BlockPos dest) {

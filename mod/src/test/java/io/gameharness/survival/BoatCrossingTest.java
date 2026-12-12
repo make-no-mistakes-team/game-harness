@@ -32,6 +32,19 @@ final class BoatCrossingTest {
     }
 
     @Test
+    void chooseAHullOnlyForAWideUnobstructedReachWithRoomToGetInland() {
+        ShoreExit.Probe river = p -> p.getY() > 62 ? OPEN : p.getX() > 0 && p.getX() < 15 ? WATER : SOLID;
+        BlockPos bank = new BlockPos(15, 63, 4);
+        var launch = BoatCrossing.channelLaunch(BEACH, bank, 62, river);
+        assertNotNull(launch);
+        assertEquals(Math.atan2(4, 15), launch.bearing(), 0.001);
+        assertNull(BoatCrossing.channelLaunch(BEACH, bank.west(10), 62, river));
+        assertNull(BoatCrossing.channelLaunch(BEACH, bank, 62, p -> p.getX() == 8 ? BLOCKED : river.at(p)));
+        assertNull(BoatCrossing.landing(new Vec3d(13.5, 62.9, 4.5), 62, 0,
+            p -> p.getX() >= 16 ? BLOCKED : river.at(p)));
+    }
+
+    @Test
     void doNotDismountTowardAnUnwitnessedOrUnjumpableShelf() {
         for (var cell : new ShoreExit.Cell[] { SOLID, BLOCKED }) {
             assertNull(BoatCrossing.landing(BEACH, 62, 0, p -> p.getX() >= 2 ? cell : p.getY() > 62 ? OPEN : WATER));

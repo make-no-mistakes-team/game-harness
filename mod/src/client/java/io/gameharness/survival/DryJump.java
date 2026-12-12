@@ -70,12 +70,15 @@ final class DryJump {
         float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
         motor.lookAtAngles(yaw, 7, Motor.LookMode.NORMAL);
         Vec3d v = player.getVelocity();
-        switch (takeoff(along, side, MathHelper.wrapDegrees(yaw - player.getYaw()),
-                v.x * dx + v.z * dz, v.x * dz - v.z * dx, player.isSprinting())) {
+        Takeoff action = takeoff(along, side, MathHelper.wrapDegrees(yaw - player.getYaw()),
+            v.x * dx + v.z * dz, v.x * dz - v.z * dx, player.isSprinting());
+        switch (action) {
             case CENTER -> motor.moveToward(Vec3d.ofBottomCenter(from), false, false, true, false);
             case TURN -> motor.requestSneak();
-            case RUN -> motor.moveToward(landing, true, false, false, false);
-            case JUMP -> motor.moveToward(landing, true, true, false, false);
+            case RUN, JUMP -> {
+                motor.moveToward(landing, true, action == Takeoff.JUMP, false, false);
+                motor.commitLaunch();
+            }
         }
         return true;
     }

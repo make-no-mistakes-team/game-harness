@@ -1,0 +1,108 @@
+package io.gameharness.survival;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import io.gameharness.survival.TaskRunner.Task;
+import io.gameharness.survival.TaskRunner.TaskKind;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.CaveVines;
+import net.minecraft.block.CropBlock;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+final class FoodRecoveryTest {
+    @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    private static Task order(TaskKind kind, String target) {
+        return new Task("order", kind, target, 1, null, true, "model");
+    }
+
+    @Test void injuryFallsThroughRegenerationThresholdWithoutAnySightings() {
+        var recovery = new FoodRecovery();
+        assertFalse(recovery.shouldSearch(3984, 20, 19, 0, false));
+        assertTrue(recovery.shouldSearch(4550, 13, 18, 0, false));
+        assertTrue(recovery.shouldSearch(4601, 13, 17, 0, false));
+        assertFalse(recovery.shouldSearch(4601, 13, 17, 1, false));
+        assertTrue(SurvivalReflexes.needsFood(13, 17, false));
+        assertTrue(recovery.shouldSearch(13480, 2, 6, 0, false));
+        assertTrue(recovery.shouldSearch(13480, 20, 12, 0, false));
+        assertFalse(recovery.shouldSearch(13480, 20, 17, 0, false));
+    }
+
+    @Test void newWorkDoesNotExtendProtectionAndAFailedSearchYieldsUnlessThereIsFreshEvidence() {
+        var recovery = new FoodRecovery();
+        Task search = recovery.commit(order(TaskKind.GATHER_FOOD, "food"), 500);
+        assertTrue(recovery.committed(search, 600));
+        assertFalse(recovery.committed(order(TaskKind.MINE_ORE, "iron"), 600));
+        assertFalse(recovery.committed(search, 1100));
+        recovery.exhausted(1100);
+        assertFalse(recovery.shouldSearch(1101, 2, 6, 0, false));
+        assertTrue(recovery.shouldSearch(1101, 2, 6, 0, true));
+        assertTrue(recovery.shouldSearch(1350, 2, 6, 0, false));
+        recovery.reset();
+        assertTrue(recovery.shouldSearch(1, 2, 6, 0, false));
+    }
+
+    @Test void escapeAndMealPlansAreNotMistakenForUnrelatedChores() {
+        var food = order(TaskKind.GATHER_FOOD, "food");
+        assertTrue(FoodRecovery.alternative(order(TaskKind.NAVIGATE, "surface cave entrance"), food));
+        assertTrue(FoodRecovery.alternative(order(TaskKind.GATHER_WOOD, "logs"), order(TaskKind.CRAFT, "jungle_boat")));
+        assertTrue(FoodRecovery.alternative(order(TaskKind.HUNT_ENTITY, "minecraft:salmon"), null));
+        assertTrue(FoodRecovery.alternative(order(TaskKind.SMELT, "cooked_cod"), null));
+        assertTrue(FoodRecovery.alternative(order(TaskKind.CAMP, "resupply"), null));
+        assertFalse(FoodRecovery.alternative(order(TaskKind.HUNT_ENTITY, "skeleton"), null));
+        assertFalse(FoodRecovery.alternative(order(TaskKind.MINE_ORE, "iron"), food));
+        assertFalse(FoodRecovery.alternative(order(TaskKind.FILL_WATER, "water"), food));
+    }
+
+    @Test void cookingMustHaveFuelLeftAfterMakingTheTable() {
+        assertEquals(FoodRecovery.Preparation.FUEL, FoodRecovery.prepare(false, true, false, 0, 1, 1, true));
+        assertEquals(FoodRecovery.Preparation.COOK, FoodRecovery.prepare(false, true, false, 0, 2, 3, true));
+        assertEquals(FoodRecovery.Preparation.COOK, FoodRecovery.prepare(true, false, false, 0, 0, 1, false));
+        assertEquals(FoodRecovery.Preparation.NONE, FoodRecovery.prepare(false, false, true, 0, 0, 1, true));
+        assertEquals(FoodRecovery.Preparation.NONE, FoodRecovery.prepare(true, false, true, 0, 0, 0, false));
+    }
+
+    @Test void harvestOnlyObservedRipeProduceAndForgetSpentPlants() {
+        var sight = new Perception(null, false);
+        var p = new BlockPos(4, 63, 1);
+        for (var b : new net.minecraft.block.Block[]{Blocks.CARROTS, Blocks.POTATOES, Blocks.BEETROOTS}) {
+            var crop = (CropBlock) b;
+            sight.recordObserved(p, crop.getDefaultState(), false);
+            assertFalse(sight.observedForage().contains(p));
+            sight.recordObserved(p, crop.withAge(crop.getMaxAge()), false);
+            assertTrue(sight.observedForage().contains(p));
+        }
+        sight.recordObserved(p, Blocks.CAVE_VINES_PLANT.getDefaultState().with(CaveVines.BERRIES, true), false);
+        assertTrue(sight.observedForage().contains(p));
+        assertFalse(sight.observedBerries().contains(p));
+        sight.recordObserved(p, Blocks.CAVE_VINES_PLANT.getDefaultState(), false);
+        assertFalse(sight.observedForage().contains(p));
+        sight.recordObserved(p, Blocks.MELON.getDefaultState(), false);
+        assertTrue(sight.observedForage().contains(p));
+        sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+        assertTrue(sight.observedForage().isEmpty());
+    }
+
+    @Test void closingOnADistantAppleCannotConsumeThePickupBudgetOrFollowItForever() {
+        var recovery = new FoodRecovery();
+        for (int tick = 0; tick < 80; tick++) assertTrue(recovery.pursueDrop(42, tick));
+        assertFalse(recovery.pursueDrop(42, 150));
+        assertTrue(recovery.pursueDrop(62, 150));
+    }
+
+    @Test void nearbyFloatingCatchNeedsAnOpenSurfaceWithoutClippingACliffCorner() {
+        var drop = new BlockPos(1, 62, 1);
+        var feet = drop.north().west().up();
+        ShoreExit.Probe open = p -> p.equals(feet.down()) ? ShoreExit.Cell.SOLID
+            : p.getY() == 62 ? ShoreExit.Cell.WATER : ShoreExit.Cell.OPEN;
+        var from = Vec3d.ofBottomCenter(feet);
+        var item = Vec3d.ofCenter(drop);
+        assertTrue(FoodRecovery.floatingReach(from, item, drop, open));
+        assertFalse(FoodRecovery.floatingReach(from, item, drop, p -> p.equals(drop.up()) ? ShoreExit.Cell.BLOCKED : open.at(p)));
+        assertFalse(FoodRecovery.floatingReach(from, item, drop, p -> p.equals(drop.north().up()) ? ShoreExit.Cell.SOLID : open.at(p)));
+        assertFalse(FoodRecovery.floatingReach(from, item.add(4, 0, 0), drop.east(4), open));
+    }
+}

@@ -56,6 +56,7 @@ final class Motor {
     enum LookMode { NORMAL, FINE, COMBAT, SCAN }
 
     private final MinecraftClient client;
+    private final FootingGuard footing;
     private final long seed = ThreadLocalRandom.current().nextLong();
 
     // Smooth angular velocity state (deg/s) carried across frames and gestures
@@ -103,6 +104,8 @@ final class Motor {
     private boolean wantJump;
     private boolean wantSprint;
     private boolean wantSneak;
+    private BlockPos landing;
+    private boolean committedLaunch;
     private boolean wantAttack;
     private boolean wantUse;
 
@@ -118,8 +121,9 @@ final class Motor {
     private ClientWorld miningWorld;
     private BlockState lastCutState;
 
-    Motor(MinecraftClient client) {
+    Motor(MinecraftClient client, Perception perception) {
         this.client = client;
+        footing = new FootingGuard(pos -> client.world.getBlockState(pos), perception::getObserved);
         // The motor is installed once by AgentClient. Vanilla consumes the held attack on
         // the next tick, and may actually break a mask rather than the requested target.
         ClientPlayerBlockBreakEvents.AFTER.register((world, player, pos, state) -> {
@@ -159,6 +163,7 @@ final class Motor {
 
     void resetForLife() {
         cuts.reset();
+        footing.reset();
         lastCutState = null;
         miningWorld = client.world;
         cachedAimBlock = null;
@@ -177,6 +182,8 @@ final class Motor {
         wantJump = false;
         wantSprint = false;
         wantSneak = false;
+        landing = null;
+        committedLaunch = false;
         wantAttack = false;
         wantUse = false;
         if (bucketRetryTicks > 0) bucketRetryTicks--;
@@ -197,6 +204,7 @@ final class Motor {
         }
         var opts = client.options;
         var player = client.player;
+        if (player != null && !player.hasVehicle() && !player.isInLava()) guardMovement(player);
         boolean safeJump = wantJump && (player == null || player.isTouchingWater() || hasJumpHeadroom(player));
         opts.forwardKey.setPressed(wantForward);
         opts.backKey.setPressed(wantBack);
@@ -207,6 +215,51 @@ final class Motor {
         opts.sneakKey.setPressed(wantSneak);
         opts.attackKey.setPressed(wantAttack);
         opts.useKey.setPressed(wantUse);
+    }
+
+    private void guardMovement(ClientPlayerEntity player) {
+        boolean wet = player.isTouchingWater();
+        if (!committedLaunch && (wet || player.isOnGround())) {
+            double forward = wantForward ? 1 : wantBack ? -1 : 0;
+            double right = wantRight ? 1 : wantLeft ? -1 : 0;
+            double yaw = Math.toRadians(player.getYaw());
+            double sin = Math.sin(yaw), cos = Math.cos(yaw);
+            double length = forward != 0 && right != 0 ? Math.sqrt(.5) : 1;
+            double dx = (-forward * sin - right * cos) * length;
+            double dz = (forward * cos - right * sin) * length;
+            Vec3d v = player.getVelocity();
+            switch (footing.check(player.getPos(), v, dx, dz, wet, wantJump, landing)) {
+                case FREE -> {}
+                case WALK -> wantSprint = false;
+                case EDGE -> {
+                    // Keep the displacement keys: vanilla sneak permits backing up and
+                    // leaning over a bridge edge, but a jump would defeat its clamp.
+                    wantSneak = true;
+                    wantSprint = wantJump = false;
+                }
+                case RECOVER -> recoverWater(player, v);
+            }
+        } else if (committedLaunch) {
+            footing.reset();
+        } else if (footing.recovering(player.getPos())) {
+            recoverWater(player, player.getVelocity());
+        }
+        if (wantSneak) wantSprint = false;
+        // Releasing only the sprint key leaves vanilla sprinting until forward is
+        // released. Brake for one input tick before a slow move or a normal leap.
+        if (releaseSprint(player.isSprinting(), wantSprint, wet) && player.isOnGround() && !committedLaunch) {
+            wantForward = wantJump = false;
+        }
+    }
+
+    private void recoverWater(ClientPlayerEntity player, Vec3d v) {
+        BlockPos water = footing.waterContact();
+        moveRelativeToYaw(water.getX() + .5 - player.getX() - 3 * v.x,
+            water.getZ() + .5 - player.getZ() - 3 * v.z, false, wantJump);
+    }
+
+    static boolean releaseSprint(boolean sprinting, boolean requested, boolean wet) {
+        return sprinting && !requested && !wet;
     }
 
     void releaseKeys() {
@@ -463,6 +516,18 @@ final class Motor {
         return angleDist(player.getYaw(), player.getPitch(), targetYaw, targetPitch);
     }
 
+    /** A witnessed, bounded step down. No other column inherits its fall allowance. */
+    void moveToLanding(BlockPos destination) {
+        moveToward(Vec3d.ofBottomCenter(destination), false, false, false, true);
+        var player = client.player;
+        if (player != null && (player.getHealth() > 10 || player.getY() - destination.getY() <= 3)) {
+            landing = destination;
+        }
+    }
+
+    /** Only for a verified running jump, bucket clutch or prepared waterfall ride. */
+    void commitLaunch() { committedLaunch = true; }
+
     /**
      * Continuous 360-degree movement toward a world XZ target.
      * Supports arbitrary bearings using smooth forward/back/strafe keys (never restricted to 90-deg turns).
@@ -470,10 +535,13 @@ final class Motor {
     void moveToward(Vec3d target, boolean sprint, boolean jump, boolean sneak, boolean steerLook) {
         var player = client.player;
         if (player == null || target == null) return;
+        landing = null;
+        committedLaunch = false;
         double dx = target.x - player.getX();
         double dz = target.z - player.getZ();
         double horiz = Math.hypot(dx, dz);
         if (horiz < 0.05) {
+            wantForward = wantBack = wantLeft = wantRight = wantSprint = false;
             wantJump = jump;
             wantSneak = sneak;
             return;
@@ -521,6 +589,8 @@ final class Motor {
         if (player == null) return;
         double len = Math.hypot(worldDx, worldDz);
         if (len < 1e-4) return;
+        landing = null;
+        committedLaunch = false;
         float desiredYaw = (float) (Math.toDegrees(Math.atan2(worldDz, worldDx)) - 90.0);
         double relRad = Math.toRadians(MathHelper.wrapDegrees(desiredYaw - player.getYaw()));
         double fwd = Math.cos(relRad);

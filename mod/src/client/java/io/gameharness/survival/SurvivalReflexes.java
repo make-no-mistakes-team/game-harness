@@ -465,7 +465,7 @@ final class SurvivalReflexes {
     }
 
     static boolean needsFood(float health, int foodLevel, boolean recoveringFromFire) {
-        return foodLevel < 20 && (recoveringFromFire || health < 16 || (health <= 16 && foodLevel < 18) || foodLevel <= 12);
+        return foodLevel < 20 && (recoveringFromFire || health < 16 || FoodRecovery.needed(health, foodLevel));
     }
 
     private static boolean usingFood(ClientPlayerEntity player) {
@@ -486,11 +486,9 @@ final class SurvivalReflexes {
         }
         if ((client.currentScreen != null || gui.isBusy()) && eatingTicks == 0
                 && !player.isOnFire() && foodLevel > 4) return false;
-        boolean canCookSoon = !player.isOnFire()
-            && (GuiHands.countItem(player, Items.FURNACE) > 0 || GuiHands.countStone(player) >= 8)
-            && GuiHands.countFuelUnits(player) >= 1;
-        boolean allowRaw = shouldAllowEmergencyRawFood(player.getHealth(), foodLevel, canCookSoon)
-            && GuiHands.countEdibleFood(player, false) == 0;
+        boolean allowRaw = shouldAllowEmergencyRawFood(player.getHealth(), foodLevel, false)
+            && GuiHands.countEdibleFood(player, false) == 0
+            && (foodLevel <= 4 || player.isOnFire() || !canCookMealSoon(player));
         int slot = motor.findHotbarFood(allowRaw);
         if (slot < 0) {
             eatingTicks = 0;
@@ -512,6 +510,17 @@ final class SurvivalReflexes {
             activeStatus = "eating food";
         }
         return true;
+    }
+
+    private boolean canCookMealSoon(ClientPlayerEntity player) {
+        int fuel = GuiHands.countFuelUnits(player);
+        if (fuel == 0) return false;
+        if (GuiHands.countItem(player, Items.FURNACE) > 0) return true;
+        if (GuiHands.countStone(player) < 8) return false;
+        boolean table = GuiHands.countItem(player, Items.CRAFTING_TABLE) > 0
+            || perception.nearestObserved(perception.observedTables(), player.getBlockPos(), 10, null) != null;
+        return FoodRecovery.prepare(false, true, table, GuiHands.countPlanks(player), GuiHands.countLogs(player),
+            fuel, false) == FoodRecovery.Preparation.COOK;
     }
 
     private boolean startRecoverySwap(ClientPlayerEntity player, Predicate<ItemStack> wanted) {

@@ -54,9 +54,10 @@ They step down onto safe one- or two-block dry drops instead of bridging,
 penalize deep unsupported bridges, and reject bridges over observed open lava.
 Bridge and lava-ledge approaches suppress sprinting and use sneak protection.
 
-Surface travel weighs a short visible jump, a step, a cut through an
-obstacle and a detour. A water exit stays active through landing and the
-first steps inland. Retargeting a ledge does not erase a blocked approach.
+When a route circles back to a ravine, the player looks for a way onto
+nearby high ground. Seeing sky at the bottom does not count as getting
+out. The player can cut steps, build a span to a visible landing, or
+swim across open water to a bank with room to keep walking.
 For open water the player checks both launch and boarding reach. A boat
 in the water is not a successful crossing. The player must board, row,
 reach a safe landing and get ashore. Failed banks and return loops count
@@ -94,6 +95,10 @@ a table or a replacement pick and resume work. A failed local craft has a
 cooldown. Each cell in a batch receives compatible items from one stack.
 Surface-seeking chores allow bounded extra climb time while making upward
 progress.
+
+For ore above a ledge, the player looks for footing within pickup range
+and can build an approach. A confirmed cut starts a search for the drop.
+Only a matching inventory gain counts as collection.
 
 When a recipe needs a furnace, the player can gather missing stone and craft
 one. The wait starts after the furnace shows input, burning fuel and cooking
@@ -139,8 +144,8 @@ fleeing or sheltering is blocked. Unreachable melee targets are temporarily
 ignored after prolonged lack of contact, but closing distance or renewed
 damage restores the threat.
 
-Hurt or hungry players suspend mining to eat carried safe food, hunt or forage
-visible sources, cook raw meat, and recover health before returning underground.
+An injured player without enough food to heal can interrupt ordinary work
+to hunt, fish, gather ripe crops or berries, or cook a meal.
 Cookable raw meat is preserved except during starvation, or at critical health
 when cooking is unavailable. Eating turns away from interactive
 blocks so a held use action does not repeatedly open a workstation.
@@ -156,7 +161,8 @@ pending. Plans from another life or dimension are rejected. Optional
 neither schedule plans nor override local actions.
 
 `ProgressMonitor` reports stalled routes and repeated failures. Changing a
-waypoint does not reset physical progress. `DeathMemory` preserves valuable
+waypoint does not reset physical progress. A late reply skips orders
+that finished while the strategist was thinking. `DeathMemory` preserves valuable
 unrecovered drops across empty corpse runs. Repeated survey requests share a
 course. GUI gestures, paid smelts, active descents and committed construction
 finish before unrelated work. A new plan can interrupt a site survey.

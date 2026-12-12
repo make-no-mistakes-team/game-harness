@@ -110,6 +110,51 @@ final class SurfaceCourseTest {
         assertFalse(course.startSwim(target, Math.PI, 45, stream), "do not swim straight back");
     }
 
+    @Test void takesAWideObliqueChannelAndKeepsTheFarBankEvenWhenTheNearOneIsCloser() {
+        BlockPos feet = new BlockPos(0, 64, 0);
+        ShoreExit.Probe river = p -> p.getY() >= 64 ? OPEN : p.getX() > 0 && p.getX() < 15 ? WATER : SOLID;
+        SurfaceCourse course = new SurfaceCourse();
+        assertTrue(course.startSwim(feet, Math.atan2(7, 15), 1, river));
+        BlockPos far = new BlockPos(15, 64, 7);
+        assertEquals(far, course.swimTarget(at(1, 0), false, 2, river));
+        assertEquals(far, course.swimTarget(at(5, 2), false, 32, river));
+        assertEquals(far, course.swimTarget(at(10, 5), false, 62, river));
+        assertEquals(far, course.swimTarget(at(14, 7), false, 92, river));
+        assertNull(course.swimTarget(at(15, 7), true, 97, river));
+
+        SurfaceCourse wet = new SurfaceCourse();
+        assertTrue(wet.startSwim(feet.east().down(), Math.atan2(7, 14), 1, river));
+        assertEquals(far, wet.swimTarget(at(1, 0), false, 2, river));
+    }
+
+    @Test void starvingOnTheBankAllowsAShortCalmWadeButNotALongOrThreatenedCrossing() {
+        assertTrue(SurfaceCourse.safeSwim(2, 300, false, 5, 1));
+        assertFalse(SurfaceCourse.safeSwim(2, 300, true, 5, 1));
+        assertFalse(SurfaceCourse.safeSwim(2, 300, false, 5, 2));
+        assertFalse(SurfaceCourse.safeSwim(2, 230, false, 5, 1));
+        assertFalse(SurfaceCourse.safeSwim(7, 300, false, 18, 1));
+        assertTrue(SurfaceCourse.safeSwim(18, 300, false, 18, 1));
+        assertFalse(SurfaceCourse.safeSwim(18, 100, false, 4, 1));
+    }
+
+    @Test void diagonalSwimNeedsBothShouldersAndCannotReverseDuringEscapeSelection() {
+        BlockPos feet = new BlockPos(0, 64, 0);
+        ShoreExit.Probe diagonal = p -> {
+            if (Math.abs(p.getX() - p.getZ()) > 1) return BLOCKED;
+            if (p.getY() >= 64) return OPEN;
+            return p.getX() + p.getZ() > 0 && p.getX() + p.getZ() < 18 ? WATER : SOLID;
+        };
+        SurfaceCourse course = new SurfaceCourse();
+        course.confined(at(0, 0));
+        assertFalse(course.startSwim(feet, -3 * Math.PI / 4, 1, diagonal));
+        assertFalse(course.startSwim(feet, Math.PI / 4, 2,
+            p -> p.equals(new BlockPos(5, 65, 4)) ? BLOCKED : diagonal.at(p)));
+        assertTrue(course.startSwim(feet, Math.PI / 4, 3, diagonal));
+        assertEquals(feet.add(9, 0, 9), course.swimTarget(at(3, 3), false, 20, diagonal));
+        assertNull(course.swimTarget(at(4, 4), false, 26,
+            p -> p.equals(new BlockPos(6, 63, 7)) ? BLOCKED : diagonal.at(p)));
+    }
+
     @Test void movementBeforeACommittedTurnDoesNotCountAsAnotherFailedForay() {
         SurfaceCourse course = new SurfaceCourse();
         for (int x = 0; x <= 54; x++) course.tick(at(x, 0), 4 * x);

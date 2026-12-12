@@ -14,6 +14,11 @@ final class ShoreExit {
 
     private final Map<BlockPos, Integer> failed = new HashMap<>();
     private BlockPos lastWater;
+    private BlockPos entry;
+    private int entryTick;
+    private int glanceUntil, nextGlance;
+    private double glanceBearing;
+    private Vec3d runout;
     private BlockPos target;
     private BlockPos swimFrom;
     private int stepsAlongWall;
@@ -28,6 +33,52 @@ final class ShoreExit {
     boolean active() { return lastWater != null; }
     boolean inChannel() { return swimming; }
     double heading() { return heading; }
+    BlockPos recentWater(int tick) { return tick - entryTick < 200 ? entry : null; }
+
+    boolean surveying(int tick) { return tick < glanceUntil; }
+    double surveyBearing() { return glanceBearing; }
+
+    /** A few surface samples justify looking at the far lip, never walking into the gap. */
+    Vec3d survey(BlockPos feet, double bearing, int tick, Probe probe) {
+        if (surveying(tick)) return runout;
+        if (tick < nextGlance) return null;
+        double dx = Math.cos(bearing), dz = Math.sin(bearing);
+        int samples = 0, distance = 0, level = feet.getY();
+        BlockPos previous = feet;
+        for (int d = 1; d <= 25; d++) {
+            BlockPos p = feet.add((int) Math.round(dx * d), level - feet.getY(), (int) Math.round(dz * d));
+            if (p.equals(previous)) continue;
+            previous = p;
+            if (samples == 0) {
+                if (d > 4) return null;
+                for (int i = 0; i < 2 && probe.at(p) == Cell.OPEN; i++) p = p.down();
+            }
+            if (probe.at(p) == Cell.WATER) {
+                level = p.getY();
+                samples++;
+                distance = d + 2;
+            } else if (samples > 0 && probe.at(p) == Cell.SOLID) {
+                distance = d + 1;
+                break;
+            }
+        }
+        if (samples < 2) return null;
+        glanceUntil = tick + 10;
+        nextGlance = tick + 100;
+        glanceBearing = bearing;
+        runout = new Vec3d(feet.getX() + 0.5 + distance * dx, level + 1, feet.getZ() + 0.5 + distance * dz);
+        return runout;
+    }
+
+    /** A planned crossing hands off the lip and runout, never a new search for the nearest shore. */
+    void land(BlockPos bank, double bearing, int tick) {
+        heading = bearing;
+        lastWater = bank;
+        dryTicks = stepsAlongWall = 0;
+        swimming = carving = false;
+        aim(bank, bank, tick);
+    }
+
     boolean avoidsReturn(int tick, double candidate) {
         return tick < inlandUntil && Math.cos(candidate - heading) < -0.25;
     }
@@ -52,6 +103,44 @@ final class ShoreExit {
         if (dry(next.up(), probe) && probe.at(from.up(2)) == Cell.OPEN) return next.up();
         if (dry(next.down(), probe) && probe.at(next.up()) == Cell.OPEN) return next.down();
         return null;
+    }
+
+    static boolean continuation(BlockPos bank, double bearing, Probe probe) {
+        for (Direction dir : Direction.Type.HORIZONTAL) {
+            if (projection(dir, bearing) > 0.25 && tread(bank, dir, probe) != null) return true;
+        }
+        return false;
+    }
+
+    static boolean breathable(BlockPos water, Probe probe) {
+        return probe.at(water) == Cell.WATER && probe.at(water.up()) == Cell.OPEN
+            && probe.at(water.up(2)) == Cell.OPEN;
+    }
+
+    /** Sweep a square body along the actual bearing. Sampling just the center ray
+     * skips a shoulder column where a diagonal grazes a corner. */
+    static boolean clearLane(Vec3d from, Vec3d to, int waterY, double radius, boolean hull, Probe probe) {
+        double dx = to.x - from.x, dz = to.z - from.z;
+        boolean alongX = Math.abs(dx) >= Math.abs(dz);
+        double start = alongX ? from.x : from.z, end = alongX ? to.x : to.z;
+        double lateral = alongX ? from.z : from.x;
+        if (start == end) return true;
+        double slope = (alongX ? dz : dx) / (end - start);
+        double lo = Math.min(start, end), hi = Math.max(start, end);
+        for (int i = (int) Math.floor(lo - radius); i <= Math.floor(hi + radius); i++) {
+            double a = lateral + (Math.max(lo, i - radius) - start) * slope;
+            double b = lateral + (Math.min(hi, i + 1 + radius) - start) * slope;
+            for (int j = (int) Math.floor(Math.min(a, b) - radius); j <= Math.floor(Math.max(a, b) + radius); j++) {
+                BlockPos p = new BlockPos(alongX ? i : j, waterY, alongX ? j : i);
+                if (breathable(p, probe)) continue;
+                if (hull) return false;
+                // A shoulder can overlap the launch tread or a low edge of the destination.
+                if (dry(p.up(), probe) || dry(p, probe)) continue;
+                if (from.y >= waterY + 2 && Math.abs(i + 0.5 - start) <= 4 && dry(p.up(2), probe)) continue;
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Stop at the first non-water column on each ray: never target a lawn behind a cliff. */
@@ -150,6 +239,8 @@ final class ShoreExit {
         BlockPos feet = BlockPos.ofFloored(pos);
         if (!active()) {
             if (!wet) return null;
+            entry = feet;
+            entryTick = tick;
             heading = bearing;
             swimFrom = null;
             stepsAlongWall = 0;

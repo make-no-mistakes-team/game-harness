@@ -34,6 +34,117 @@ final class DryTravelTest {
         return paths.search(sight, null, START, Pathfinder.Goal.near(end, 0), Pathfinder.Options.travel(blocks, true));
     }
 
+    private Pathfinder.Plan passage(BlockPos end, int blocks) {
+        return paths.search(sight, null, START, Pathfinder.Goal.near(end, 0), Pathfinder.Options.passage(blocks));
+    }
+
+    @Test
+    void spansTheRavineThenBuildsUpFromTheLastNewSupportToTheSeenRim() {
+        tread(START);
+        for (int x = 1; x <= 5; x++) {
+            for (int y = -1; y <= 4; y++) seen(START.add(x, y, 0), Blocks.AIR);
+        }
+        BlockPos rim = START.east(6).up(3);
+        tread(rim);
+        seen(rim.down(2), Blocks.STONE);
+        seen(rim.down(3), Blocks.STONE);
+        assertTrue(passage(rim, 6).isEmpty(), "Don't strand the player one block short");
+        assertTrue(passage(START.east(3), 7).isEmpty(), "An unfinished span is not land");
+        seen(rim, Blocks.OAK_LEAVES);
+        assertEquals(List.of(rim), passage(rim, 7).steps().getLast().toBreak());
+        seen(rim, Blocks.AIR);
+        BlockPos landing = new TerrainPassage().select(START, 0, true, new SurfaceCourse(),
+            pos -> TaskRunner.terrainCell(sight.getObserved(pos)), 1);
+        assertEquals(rim, landing, "the scout must actually offer this crossing to the planner");
+        var plan = passage(landing, 7);
+        assertTrue(plan.complete());
+        for (int x = 1; x <= 5; x++) {
+            var bridge = plan.steps().get(x - 1);
+            assertEquals(Pathfinder.MoveKind.BRIDGE, bridge.kind());
+            assertEquals(START.east(x - 1), bridge.from());
+            assertEquals(List.of(START.east(x).down()), bridge.toPlace());
+        }
+        assertEquals(List.of(START.east(5)), plan.steps().get(5).toPlace());
+        assertEquals(List.of(START.east(5).up()), plan.steps().get(6).toPlace());
+        assertEquals(Pathfinder.MoveKind.STEP_UP, plan.steps().getLast().kind());
+        assertEquals(rim, plan.steps().getLast().to());
+
+        seen(START.east(3).down(12), Blocks.LAVA);
+        assertTrue(passage(rim, 7).isEmpty(), "Sparse observations must not hide a witnessed lava pool");
+        seen(START.east(3).down(12), Blocks.AIR);
+        seen(START.down(), Blocks.AIR);
+        assertTrue(passage(rim, 7).isEmpty(), "Cannot start bridging in midair");
+    }
+
+    @Test
+    void savesTheLastBlockForTheUnavoidableGapInsteadOfTakingAnEarlyShortcut() {
+        for (int z = 0; z <= 4; z++) {
+            tread(START.south(z));
+            tread(START.east(2).south(z));
+        }
+        tread(START.east().south(4));
+        tread(START.east(4));
+        for (int x : new int[]{1, 3}) {
+            for (int y = -1; y <= 1; y++) seen(START.add(x, y, 0), Blocks.AIR);
+        }
+        var plan = passage(START.east(4), 1);
+        assertTrue(plan.complete());
+        assertEquals(START.south(), plan.steps().getFirst().to());
+        assertEquals(List.of(START.east(3).down()), plan.steps().stream().flatMap(s -> s.toPlace().stream()).toList());
+    }
+
+    @Test
+    void aCheapDropIsNotACrossingWhenItLeadsToABlockedClimbOut() {
+        tread(START);
+        BlockPos bottom = START.east().down(2);
+        tread(bottom);
+        tread(START.east(2));
+        assertEquals(Pathfinder.MoveKind.DROP, passage(bottom, 1).steps().getFirst().kind());
+        assertEquals(Pathfinder.MoveKind.BRIDGE, passage(START.east(2), 1).steps().getFirst().kind());
+        seen(bottom.up(), Blocks.COBWEB);
+        assertTrue(passage(START.east(2), 1).isEmpty());
+        BlockPos lower = bottom.south().down(2);
+        tread(lower);
+        seen(bottom.up(), Blocks.AIR);
+        assertTrue(passage(lower, 0).isEmpty(), "Two little drops must not authorize a cave descent");
+    }
+
+    @Test
+    void excavatesASupportedDescendingTreadUnderALowLipButDoesNotPunchRockOrFloodIt() {
+        tread(START);
+        BlockPos step = START.east().down();
+        tread(step);
+        seen(step, Blocks.DIRT);
+        BlockPos exit = step.east();
+        tread(exit);
+        seen(exit.up(2), Blocks.BEDROCK);
+        var plan = passage(exit, 0);
+        assertTrue(plan.complete());
+        assertEquals(Pathfinder.MoveKind.STAIR_DOWN, plan.steps().getFirst().kind());
+        assertEquals(List.of(step), plan.steps().getFirst().toBreak());
+        seen(step, Blocks.STONE);
+        assertTrue(passage(exit, 0).isEmpty());
+        seen(step, Blocks.DIRT);
+        seen(step.north(), Blocks.WATER);
+        assertTrue(passage(exit, 0).isEmpty());
+        seen(step.north(), Blocks.AIR);
+        seen(step.down(), Blocks.AIR);
+        assertTrue(passage(exit, 0).isEmpty());
+    }
+
+    @Test
+    void pickupCanEndOnAPillarButCrossingNeedsLand() {
+        tread(START);
+        BlockPos shelf = START.up(2);
+        var goal = Pathfinder.Goal.near(shelf, 0);
+        assertTrue(passage(shelf, 2).isEmpty());
+        var plan = paths.search(sight, null, START, goal, Pathfinder.Options.access(2));
+        assertTrue(plan.complete());
+        assertEquals(List.of(START, START.up()), plan.steps().stream().flatMap(s -> s.toPlace().stream()).toList());
+        seen(shelf.up(), Blocks.IRON_ORE);
+        assertTrue(paths.search(sight, null, START, goal, Pathfinder.Options.access(2)).isEmpty());
+    }
+
     @Test
     void aBlockedWaypointCanAdvanceToAHigherWitnessedCanopyVantage() {
         tread(START);

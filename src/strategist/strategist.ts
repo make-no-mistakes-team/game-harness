@@ -31,7 +31,7 @@ Available composable skills:
 - gather_block: mine ANY observed block type in Overworld/Nether/End (e.g. "obsidian", "gold_ore", "ancient_debris", "netherrack", "soul_sand", "sand", "clay", "sugar_cane", "glowstone", "quartz"). Optional x,y,z.
 - craft: dynamically craft ANY vanilla Minecraft 1.21.4 item (automatically resolves intermediate planks/sticks/crafting_table and places/uses a crafting table for 3x3 recipes). target=vanilla item id, count=desired total count.
 - smelt: process an input or output item ("raw_iron", "iron_ingot", "mutton", "cooked_chicken", "sand", "charcoal"). count=desired total of that output. Account for fuel, stone for a missing furnace, and the time to finish. state.activeFurnace indicates confirmed cooking: materials there are not lost. Don't queue speculative recovery clicks or replace a working batch.
-- gather_food: harvest visible berries or hunt visible food animals. target="food", count=desired food count.
+- gather_food: look for edible drops, ripe forage, fish or food animals. target="food", count=desired food stock. Check environment.observedForage. Don't queue a particular cooked meat unless its raw input is available.
 - hunt_entity: pursue a reachable animal or mob by type. count=desired kills/drops. Do not chase threats near lava, across drops or while hurt. Local reflexes handle defense. A hostile on a distant ledge does not require a hunt.
 - gather_flint: mine observed gravel (or re-place and re-mine carried gravel) until obtaining flint. target="flint", count=desired count.
 - fill_water: fill an empty bucket. Underground, follow a witnessed source, flow or water sound before spending time climbing out. Optional x,y,z for a known water lead. Check nearbyFluids, inventory and the next destination.
@@ -64,9 +64,10 @@ General Survival Principles (goal-agnostic):
 3. Use observed resources, containers, terrain, lights and directional sounds. Balance detour cost against need. A useful cave or lava sound can justify a change of strategy; no fixed surface distance or depth is required. Don't plan a duplicate tool, furnace or boat if one is already carried or being recovered. Check raw inputs and output already in inventory before queuing smelts or dependent crafts.
 4. Corpse recovery (state.lastDeath): After a death, weigh whether returning for dropped items is worthwhile — consider whether items burned (lava/fire/void), item value, distance vs. despawn time, and whether you can safely reach the site without dying again (e.g., avoid naked deep-cave corpse runs).
 5. Loop & failure self-diagnosis (state.stallAlert, state.macroLoopAlert, state.recentReceipts): Never repeat a failed tactic unchanged. Read the exact failure details, fluid/environment counts, and macro loop alerts; if you have spent minutes in the same area without meaningful progress, decisively change strategy (switch depth, dig directly down or up, relocate overland, try a different resource route, or abandon an unsuitable site).
+   Secure food before prolonged cave work. If injured without food for regeneration, make recovery the immediate objective. Don't put mining, tools or bucket errands ahead of it. The player can suspend a task to find a meal. Help by choosing a reachable food lead or a route to new terrain, not by resending the suspended task.
 6. Travel prepared. Inspect state.armor: finish accessible iron veins, smelt extra iron for useful armor before dangerous trips, and craft the missing pieces (iron_chestplate, iron_leggings, iron_helmet, iron_boots). Protect essential tool, shield and bucket reserves. Carried upgrades are equipped automatically.
    At night prefer safe sleep over repeated fights. Gather matching wool from sheep when practical. Take a portable bed on through-trips; leave an anchor and a stocked chest near a risky cave or recurring worksite. After death consider resupplying before a corpse run. Keep smelting camps within loaded range, check the batch on return, and pack before relocating if you can afford to lose the spawn.
-   Choose between surface travel and cave exploration yourself. A long overland expedition can pay off in open terrain, but not when spending food on the same shoreline. Compare surfaceSurvey.recentPathBlocks with recentNetBlocks, newTerrainRecently, obstacle, bankFailures, time of day, resources and caves.nearestEntrance. Bearings are degrees from east toward south. A loop or failed launch calls for a different bank, a committed new course or an underground alternative. Let a viable detour finish. Water crossings don't count as dry travel. Seek still lava, not flowing lava; consider obsidian mining from dry footing.
+   Choose between surface travel and cave exploration yourself. A long overland expedition can pay off in open terrain, but not when spending food on the same shoreline. Compare surfaceSurvey.recentPathBlocks with recentNetBlocks, newTerrainRecently, obstacle, bankFailures, time of day, resources and caves.nearestEntrance. Bearings are degrees from east toward south. Below a ravine rim (environment.belowRim), sky does not mean you have reached the surrounding land. Prefer an observed high bank, jungle or other fresh terrain. The player can climb, bridge gaps with spare blocks, swim to visible shores or use a boat. Let a viable crossing finish; change destination if the approach repeatedly fails. A few pools do not prove an island. Seek still lava, not flowing lava; consider obsidian mining from dry footing.
    For a real furnace wait, you may suggest a waitStyle on a normal plan. Prefer auto unless the context suggests a gesture, such as admiring newly equipped armor. Never schedule work just to trigger a gesture.
 7. Keep memoryNotes concise (<= 500 chars): record useful landmark coordinates (base, caves, dug staircase entrances, lava/water pools, portals, structures, deaths), current sub-goal, and failed approaches to avoid. Queue 2-4 coherent steps ahead so execution stays continuous; set goalComplete=true ONLY for custom free-form objectives once live state clearly proves completion.`;
 
@@ -167,6 +168,7 @@ interface LiveState {
     armed: boolean;
     hasShield: boolean;
     hasFood: boolean;
+    needsMeal?: boolean;
     shieldEquipped?: boolean;
     trapped: boolean;
     inShelter: boolean;
@@ -400,6 +402,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   let lastRequestAt = 0;
   let lastHostileRequestAt = 0;
   let prevVisibleHostiles = 0;
+  let mealReported = false;
   let lastHandledStallSeq = 0;
   let lastHandledMacroLoopSeq = 0;
   let lastHandledDeathLife = 0;
@@ -460,6 +463,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       iron >= 5 ? 5 : iron,
       diamonds >= 3 ? 3 : diamonds,
       lowHp,
+      st.combat?.needsMeal,
       threatBucket,
       trapped,
       sheltered,
@@ -693,6 +697,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastHandledFailedReceiptKey = "";
           lastHandledStallSeq = lastHandledMacroLoopSeq = 0;
           prevVisibleHostiles = lastHostileRequestAt = 0;
+          mealReported = false;
           recentDecisions.length = 0;
         }
 
@@ -700,7 +705,11 @@ export function composeMacroStrategist(options: StrategistOptions,
         const now = Date.now();
         const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");
         const queueLow = st.queuedTasks.length <= 1;
-        const onLocalIdle = !st.activeTask || st.activeTask.source === "local";
+        const needsMeal = Boolean(st.combat?.needsMeal);
+        if (!needsMeal) mealReported = false;
+        const freshMeal = needsMeal && !mealReported;
+        const onLocalIdle = !st.activeTask || (st.activeTask.source === "local"
+          && !(needsMeal && st.activeTask.kind === "gather_food"));
         // Multiple receipts can arrive between snapshots. A later successful no-op
         // must not mask a blocked recipe, impasse or timeout.
         let lastFailedKey = "";
@@ -725,8 +734,8 @@ export function composeMacroStrategist(options: StrategistOptions,
         );
         const firstCriticalCombat = criticalCombat && now - lastHostileRequestAt >= 18_000;
 
-        const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath;
-        const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || onLocalIdle)
+        const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
+        const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal || onLocalIdle)
           ? MIN_COOLDOWN_MS
           : (criticalCombat ? 16_000 : (freshFailure ? 8_000 : 18_000));
         const eligible = (!midDescent || urgent)
@@ -739,6 +748,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         if (eligible && waitMs <= 0) {
           lastTriggerKey = key;
           lastRequestAt = now;
+          mealReported = needsMeal;
           if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
           if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
           if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;

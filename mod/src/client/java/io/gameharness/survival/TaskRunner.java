@@ -95,6 +95,7 @@ final class TaskRunner {
 
     private final ArrayDeque<Task> queue = new ArrayDeque<>();
     private final ArrayDeque<TaskReceipt> recentReceipts = new ArrayDeque<>();
+    private final TaskPolicy.History workHistory = new TaskPolicy.History();
     private final Set<BlockPos> blacklistedTargets = new HashSet<>();
     private final Set<Integer> ignoredDrops = new HashSet<>();
     private final java.util.Map<Integer, Integer> dropChaseCounts = new java.util.HashMap<>();
@@ -168,8 +169,14 @@ final class TaskRunner {
     private boolean surfaceMacroHeadingSet;
     private SurfaceSurvey survey = new SurfaceSurvey();
     private final SurfaceCourse course = new SurfaceCourse();
+    private final TerrainPassage passage = new TerrainPassage();
+    private Pathfinder.Plan passagePlan;
+    private BlockPos rimProbe;
+    private boolean rimAbove;
+    private int nextRimProbe, nextPassageTick, nextBlockSwap;
     private final TravelProgress travelProgress = new TravelProgress();
     private HuntPursuit hunt = new HuntPursuit();
+    private final FoodRecovery foodRecovery = new FoodRecovery();
     private BlockPos pursuitRoute;
     private BlockPos canopyExit;
     private BlockPos blockedCanopyFloor;
@@ -211,7 +218,7 @@ final class TaskRunner {
     private Task oreAttempt;
     private int oreBeforeAttempt;
     private int oreBeforeCut;
-    private BlockPos lastLogMiningFallbackTarget;
+    private final TreeApproach treeApproach = new TreeApproach();
     private Vec3d canopyLastPos;
     private int canopyStuckTicks;
     private int dropChaseEntityId = -1;
@@ -242,7 +249,6 @@ final class TaskRunner {
     private int waterFillStuckTicks;
     private BlockPos placedGravelPos;
     private final MiningFace.Pursuit minePursuit = new MiningFace.Pursuit();
-    private int logTargetTicks;
     private int lavaSurveyTicks;
     private BlockPos lavaSurveyTarget;
     private int lavaSurveyTargetTicks;
@@ -354,7 +360,7 @@ final class TaskRunner {
         pitAnchorPos = null;
         pitConfinedTicks = 0;
         lastChoppedLogPos = null;
-        lastLogMiningFallbackTarget = null;
+        treeApproach.clear();
         portalRetryAfterTick = 0;
         if (descent != null) descent.resetForLife();
         if (caves != null) caves.resetForLife();
@@ -426,14 +432,16 @@ final class TaskRunner {
     }
 
     /** Accept a new macro plan from the asynchronous LLM strategist without stalling! */
-    void applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode, SafeDescent.Method descentMethod, int currentTick) {
+    void applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode, SafeDescent.Method descentMethod,
+                        int basisTick, int currentTick) {
         this.modelControlled = true;
         if (safeMode != null) this.safeExcavationMode = safeMode;
         if (descent != null && descentMethod != null) {
             descent.setPreferredMethod(descentMethod);
         }
         if (tasks == null || tasks.isEmpty()) return;
-        int startIndex = 0;
+        int startIndex = workHistory.firstPending(tasks, basisTick);
+        if (startIndex == tasks.size()) return;
         if (replaceQueue) {
             yieldAfterCut = false;
             queue.clear();
@@ -442,7 +450,9 @@ final class TaskRunner {
             boolean descentBusy = descent != null && descent.isActivelyDescending();
             boolean portalBusy = portal != null && portal.isCommitted();
             if (active != null) {
-                Task firstNew = tasks.get(0);
+                Task firstNew = tasks.get(startIndex);
+                Task secondNew = startIndex + 1 < tasks.size() ? tasks.get(startIndex + 1) : null;
+                boolean recoveryOrder = FoodRecovery.alternative(firstNew, secondNew);
                 boolean sameActive = TaskPolicy.sameWork(active, firstNew);
                 double targetDistSq = (activeTargetBlock != null && client.player != null)
                     ? client.player.getBlockPos().getSquaredDistance(activeTargetBlock)
@@ -455,16 +465,15 @@ final class TaskRunner {
                         active = firstNew;
                         survey.request(active.count(), client.player.getPos(), active.pos());
                         exploreHeadingRad = surfaceMacroHeadingRad = course.bearingOr(survey.bearing());
-                        route.clear();
+                        if (passage.target() == null && !route.isMidPillar()) route.clear();
                     }
-                    startIndex = 1;
+                    startIndex++;
                 } else if (sameActive) {
-                    // Already executing this exact task — avoid duplicating it at the head of queue!
-                    startIndex = 1;
-                } else if (preserveLockedResource || preserveSurfaceWork(firstNew, currentTick)
-                        || camp.committed()) {
-                    // Active resource task already locked onto a visible target (e.g. approaching/chopping a tree)
-                    // during the LLM's async latency — let it grab the target instead of letting a stale explore/navigate yank it away!
+                    startIndex++;
+                } else if (camp.committed() || route.isMidPillar() || crossing.active() || course.swimming()
+                        || passage.target() != null || !recoveryOrder && (foodRecoveryCommitted()
+                            || committedOreWork() || preserveLockedResource || preserveSurfaceWork(firstNew, currentTick))) {
+                    // Finish the physical action before changing goals; a meal can interrupt resource work.
                     if (tracer != null) {
                         tracer.event("plan_preserved_active",
                             "active", active.kind().name().toLowerCase(),
@@ -556,8 +565,8 @@ final class TaskRunner {
             exploreStuckTicks = pitConfinedTicks = 0;
             canopyExit = null;
             hunt.release();
-            activeTargetBlock = lastChoppedLogPos = lastLogMiningFallbackTarget = null;
-            logTargetTicks = 0;
+            activeTargetBlock = lastChoppedLogPos = null;
+            treeApproach.clear();
             resetMiningFace();
             exploreHeadingRad = surfaceMacroHeadingRad = Math.atan2(heading.z, heading.x);
             surfaceMacroHeadingSet = true;
@@ -582,11 +591,15 @@ final class TaskRunner {
     }
 
     void observeTravel(ClientPlayerEntity player, boolean safetyActive, int tick) {
-        if (!safetyActive && player.getBlockY() >= 54 && client.currentScreen == null && !player.isSleeping()
-                && !smeltCooking(tick) && (player.hasVehicle() || !isUndergroundOrRoofed(player, client.world))) {
+        // Sample actual travel only. Mining a wall or circling a workstation is
+        // not an expedition; crossing the edge of a ravine still is.
+        if (!safetyActive && terrainTask() && client.currentScreen == null && !player.isSleeping()
+                && !motor.isMining() && !committedOreWork() && !hunt.committed(tick)
+                && (player.hasVehicle() || !isUndergroundOrRoofed(player, client.world) || belowSurfaceRim(player))) {
             course.tick(player.getPos(), tick);
         }
         boolean travelling = !safetyActive && active != null && !gui.isBusy() && client.currentScreen == null
+            && !committedOreWork() && passage.target() == null && !course.swimming() && !crossing.active()
             && !player.isUsingItem() && !player.isSleeping() && !player.hasVehicle()
             && !motor.isMining() && !miningFace.working(tick) && !descent.isActivelyDescending()
             && !route.isMidPillar() && !recoveringWorkstation && switch (active.kind()) {
@@ -661,6 +674,7 @@ final class TaskRunner {
         if (player.isSleeping()) return;
         if (tickShoreTravel(player, world, currentTick)) return;
         if (continueAfterFlight(player, world, currentTick)) return;
+        if (continuePassage(player, currentTick)) return;
         boolean handlingItem = recoveringWorkstation || active != null && switch (active.kind()) {
             case USE_ITEM, FILL_WATER, INTERACT_BLOCK, CLEAR_INVENTORY, COLLECT_DROPS -> true;
             default -> false;
@@ -780,7 +794,7 @@ final class TaskRunner {
         if (active != null && !smeltCooking(currentTick)) activeTicks++;
         if (continueMiningFace(player, world, currentTick)) return;
         if (active != null && active.kind() == TaskKind.GATHER_FLINT && collectFlint(player, currentTick)) return;
-        boolean allowDropPickup = !recoveringWorkstation && (active == null
+        boolean allowDropPickup = !recoveringWorkstation && !committedOreWork() && !route.isMidPillar() && (active == null
             || (!handlingItem && active.kind() != TaskKind.CRAFT
                 && active.kind() != TaskKind.DESCEND_DROP
                 && active.kind() != TaskKind.CAST_PORTAL
@@ -879,9 +893,20 @@ final class TaskRunner {
             }
         }
 
-        // 3. Dequeue next task or pick smart local continuity step (ZERO pauses!)
+        // Do not wait for a model round trip to address a missing recovery meal.
+        Task meal = null;
+        if (!smeltCommitted() && !route.isMidPillar() && !recoveringWorkstation && !foodRecoveryCommitted()
+                && !committedOreWork() && !miningFace.working(currentTick) && !descent.isActivelyDescending()
+                && !portal.isCommitted() && !player.isUsingItem() && player.isOnGround() && !player.isTouchingWater()
+                && client.currentScreen == null && pendingUse == null && furnacePickup == null) {
+            meal = foodRecoveryTask(player, world, currentTick);
+            if (meal != null && active != null) {
+                if ("model".equals(active.source())) queue.addFirst(active);
+                finishActive("replaced", "pausing for food and recovery", currentTick);
+            }
+        }
         if (active == null) {
-            active = recoverSmeltTask(player, currentTick);
+            active = meal != null ? meal : recoverSmeltTask(player, currentTick);
             if (active == null) active = nextCampChore(player, currentTick);
             if (active == null) active = queue.pollFirst();
             if (active == null) {
@@ -924,7 +949,7 @@ final class TaskRunner {
             // A dry, uninterrupted obsidian cut alone costs about 188 ticks with diamond.
             maxTicks += 200 * Math.min(64, Math.max(1, active.count()));
         }
-        if (effectiveActiveTicks(activeTicks, climbTicksSpent) > maxTicks) {
+        if (!committedOreWork() && effectiveActiveTicks(activeTicks, climbTicksSpent) > maxTicks) {
             if (descent != null && descent.isActivelyDescending()) descent.clearActive();
             if (portal != null && portal.isActive()) portal.clearActive();
             if (oreTask()) finishOreAttempt(player, "mining time limit", currentTick);
@@ -951,7 +976,7 @@ final class TaskRunner {
         }
 
         // 3c. Universal Tier-1 anti-stall / loop escape (from ProgressMonitor) before executing active task!
-        if (progressMonitor != null && progressMonitor.latest().localEscapeDue()
+        if (progressMonitor != null && progressMonitor.latest().localEscapeDue() && !committedOreWork()
                 && !miningFace.working(currentTick)
                 && active.kind() != TaskKind.CRAFT && active.kind() != TaskKind.SMELT
                 && active.kind() != TaskKind.CAST_PORTAL && active.kind() != TaskKind.DESCEND_DROP) {
@@ -979,6 +1004,11 @@ final class TaskRunner {
             return;
         }
 
+        if (terrainTask() && currentTick >= nextPassageTick && (course.selecting() || course.committed() || belowSurfaceRim(player))
+                && (active.kind() != TaskKind.GATHER_FOOD || perception.visibleFoodAnimals().isEmpty()
+                    && perception.nearestObserved(perception.observedForage(), player.getBlockPos(), 24, blacklistedTargets) == null)
+                && (active.kind() != TaskKind.GATHER_WOOD || findImmediateReachableLog(player, world) == null)
+                && tryTerrainPassage(player, world, null, currentTick)) return;
         if (tickSurfaceTravel(player, world, currentTick)) return;
         // 4. Execute active task!
         switch (active.kind()) {
@@ -1019,6 +1049,11 @@ final class TaskRunner {
     }
 
     private boolean staleOrder(ClientPlayerEntity player, ClientWorld world, int tick) {
+        if (active.kind() == TaskKind.FILL_WATER && GuiHands.countItem(player, Items.BUCKET) == 0) {
+            boolean filled = GuiHands.countItem(player, Items.WATER_BUCKET) > 0;
+            finishActive(filled ? "completed" : "blocked", filled ? "already carrying water" : "need an empty bucket", tick);
+            return true;
+        }
         if (active.kind() == TaskKind.SLEEP && !BedRest.night(world.getTimeOfDay())) {
             finishActive("skipped", "sleep window closed", tick);
             return true;
@@ -1089,6 +1124,10 @@ final class TaskRunner {
     // ===================== TASK IMPLEMENTATIONS =====================
 
     private void tickGatherWood(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        if (route.isMidPillar()) {
+            route.tick(currentTick, true);
+            return;
+        }
         int targetLogs = Math.max(1, active.count());
         int haveLogs = GuiHands.countLogs(player);
         int haveWoodEquiv = haveLogs + GuiHands.countPlanks(player) / 4;
@@ -1102,36 +1141,47 @@ final class TaskRunner {
             return;
         }
 
-        // If standing on top of a tree canopy (e.g. dark oak forest roof spawn), drop safely to the forest floor first!
         BlockPos feet = player.getBlockPos();
-        if (world.getBlockState(feet.down()).getBlock() instanceof LeavesBlock) {
-            BlockPos immediateLog = findImmediateReachableLog(player, world);
-            if (immediateLog != null) {
-                motor.mineBlock(immediateLog, true, false);
-                statusText = "chopping canopy log";
-                return;
-            }
-            if (descendFromTreeCanopy(player, world)) {
-                statusText = "descending from tree canopy";
-                return;
-            }
-        }
-        boolean underground = isUndergroundOrRoofed(player, world);
-        if (currentTick < exploreFallbackUntilTick && !underground) {
-            activeTargetBlock = null;
-            exploreForResources(player, world, currentTick, "repositioning for reachable trees");
+        if (canopyExit != null && onTreeCanopy(player, world) && descendFromTreeCanopy(player, world)) {
+            statusText = "descending from tree canopy";
             return;
         }
-        if (activeTargetBlock == null || course.avoidTree(activeTargetBlock, player.getPos(), currentTick)
-                || !(feet.getSquaredDistance(activeTargetBlock) <= 25
-                    ? world.getBlockState(activeTargetBlock).isIn(BlockTags.LOGS)
-                    : perception.observedLogs().contains(activeTargetBlock))) {
-            BlockPos prev = activeTargetBlock;
-            activeTargetBlock = findBestLogTarget(player, world);
-            if (!Objects.equals(prev, activeTargetBlock)) {
-                logTargetTicks = 0;
-                route.clear();
-            }
+        boolean underground = isUndergroundOrRoofed(player, world);
+        BlockPos previous = activeTargetBlock;
+        // The break receipt arrives before the next task tick. A vanished log is not a failed route.
+        if (previous != null && previous.equals(motor.lastBrokenBlock())) {
+            lastChoppedLogPos = previous;
+            blacklistedTargets.add(previous);
+            activeTargetBlock = null;
+        } else if (previous != null && (!perception.observedLogs().contains(previous)
+                || !safeMineSite(player, previous) || behindRetreat(feet, previous)
+                || course.avoidTree(previous, player.getPos(), currentTick))) {
+            activeTargetBlock = null;
+        }
+        // A trunk in hand beats a distant destination. Never switch between reachable faces mid-cut.
+        boolean settled = player.isOnGround() && !player.isTouchingWater() && !player.isInLava();
+        if (settled && (activeTargetBlock == null || currentTick % 6 == 0 && !motor.isMining()
+                && !canAimAt(player, activeTargetBlock))) {
+            BlockPos immediate = findImmediateReachableLog(player, world);
+            if (immediate != null) activeTargetBlock = immediate;
+        }
+        // Check a real crown once, before committing to travel. Never interrupt a trunk or foliage route.
+        if (activeTargetBlock == null && treeApproach.target == null && onTreeCanopy(player, world)
+                && descendFromTreeCanopy(player, world)) {
+            statusText = "descending from tree canopy";
+            return;
+        }
+        if (activeTargetBlock == null && (currentTick >= exploreFallbackUntilTick || underground)) {
+            activeTargetBlock = findBestLogTarget(player);
+        }
+        if (!Objects.equals(previous, activeTargetBlock)) {
+            treeApproach.clear();
+            noMineProgressTicks = replanCooldown = 0;
+            route.clear();
+        }
+        if (activeTargetBlock == null && currentTick < exploreFallbackUntilTick && !underground) {
+            exploreForResources(player, world, currentTick, "repositioning for reachable trees");
+            return;
         }
 
         if (activeTargetBlock == null) {
@@ -1167,165 +1217,159 @@ final class TaskRunner {
                 }
                 return;
             }
-            // If we spotted distant tree leaves (up to render-distance vantage range), navigate straight toward them
-            // via surface A* instead of handing off to exploreForResources (which could turn away from uphill groves)!
-            BlockPos leaves = perception.nearestObserved(perception.observedLeaves(), feet, 120.0, blacklistedTargets);
-            if (leaves != null && !behindRetreat(feet, leaves) && !course.avoidTree(leaves, player.getPos(), currentTick)) {
-                double leafDistSq = leaves.getSquaredDistance(feet);
-                if (leafDistSq <= 36.0) {
-                    // Already right next to this leaf canopy and still zero logs visible — it's an already-chopped floating canopy!
-                    blacklistNearbyObserved(perception.observedLeaves(), leaves, 5, 6);
-                } else {
-                    course.pursueTree(leaves, currentTick);
-                    RouteExecutor.Status lst = navigateToward(player, Pathfinder.Goal.near(leaves, 5.0),
-                        Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f), currentTick);
-                    statusText = "heading toward visible trees";
-                    if (lst != RouteExecutor.Status.STUCK) {
-                        return;
-                    }
-                    course.retireTree(leaves, currentTick);
-                    blacklistNearbyObserved(perception.observedLeaves(), leaves, 4, 6);
-                    route.clear();
-                }
+            BlockPos leaves = treeApproach.target;
+            if (leaves == null || !perception.observedLeaves().contains(leaves)) {
+                leaves = perception.nearestObserved(perception.observedLeaves(), feet, 120.0, blacklistedTargets);
             }
-            // Smoothly look around & walk over dry land to spot trees!
+            if (leaves != null && !behindRetreat(feet, leaves) && !course.avoidTree(leaves, player.getPos(), currentTick)) {
+                if (leaves.getSquaredDistance(feet) > 36.0) {
+                    approachTree(player, world, leaves, true, false, currentTick);
+                    return;
+                }
+                blacklistNearbyObserved(perception.observedLeaves(), leaves, 5, 6);
+            }
+            if (treeApproach.target != null) {
+                treeApproach.clear();
+                route.clear();
+            }
             exploreForResources(player, world, currentTick, "searching for trees");
             return;
         }
 
-        // Never float or submerge in water while chopping riverbank wood; do NOT wipe A* coastal swim routes to distant trees!
-        double logEyeDistSq = player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(activeTargetBlock));
-        if (player.isSubmergedInWater()
-                || (logEyeDistSq <= 6.0 * 6.0 && player.isTouchingWater()
-                    && (!player.isOnGround() || findNearestDryShore(player, world) != null))) {
+        if (player.isTouchingWater() || player.isSubmergedInWater()) {
             clearRouteForExplore();
+            if (tryChannelSwim(player, currentTick, waterBearing(player))) return;
             exploreForResources(player, world, currentTick, "getting onto dry land before chopping wood");
             return;
         }
 
-        // Check if log is directly within reach!
-        if (logEyeDistSq <= Motor.REACH_SQ) {
-            logTargetTicks = 0;
-            if (motor.findAimPoint(activeTargetBlock) == null) {
-                BlockPos occluder = findSafeOccludingBlock(player, world, activeTargetBlock);
-                if (occluder != null) {
-                    boolean cleared = motor.mineBlock(occluder, true, false);
-                    statusText = "clearing leaves to reach trunk";
-                    if (cleared || motor.breakingProgress() > 0.01f) {
-                        noMineProgressTicks = 0;
-                    } else if (++noMineProgressTicks > 45) {
-                        blacklistedTargets.add(activeTargetBlock);
-                        activeTargetBlock = null;
-                        noMineProgressTicks = 0;
-                        route.clear();
-                    }
-                    return;
-                }
-            }
-            boolean broken = motor.mineBlock(activeTargetBlock, true, false);
-            statusText = "chopping wood";
-            if (broken) {
-                BlockPos brokenPos = activeTargetBlock;
-                lastChoppedLogPos = brokenPos.toImmutable();
-                noMineProgressTicks = 0;
-                // Immediately continue upward along the trunk we just exposed instead of abandoning the tree after 1 log!
-                BlockPos above = brokenPos.up();
-                if (above.getY() - feet.getY() <= 4
-                        && world.getBlockState(above).isIn(BlockTags.LOGS)
-                        && !blacklistedTargets.contains(above)
-                        && (motor.findAimPoint(above) != null || findSafeOccludingBlock(player, world, above) != null)) {
-                    activeTargetBlock = above;
-                } else {
-                    // Finished the reachable trunk: blacklist nearby floating leaves so exploration never loops back to them!
-                    blacklistNearbyObserved(perception.observedLeaves(), brokenPos, 4, 6);
-                    activeTargetBlock = null;
-                }
-            } else if (motor.breakingProgress() > 0.01f) {
-                noMineProgressTicks = 0;
-            } else if (++noMineProgressTicks > 45) {
-                blacklistedTargets.add(activeTargetBlock);
+        BlockPos log = activeTargetBlock;
+        if (settled && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(log)) <= (Motor.REACH + .87) * (Motor.REACH + .87)) {
+            boolean direct = canAimAt(player, log);
+            BlockPos cut = direct ? log : findSafeOccludingBlock(player, world, log, true);
+            if (direct && !world.getBlockState(log).isIn(BlockTags.LOGS)) {
+                blacklistedTargets.add(log);
                 activeTargetBlock = null;
-                noMineProgressTicks = 0;
+                treeApproach.clear();
                 route.clear();
+                return;
             }
-            return;
+            if (direct || cut != null && isSafePassageBlocker(player, world, cut)) {
+                if (route.hasPlan()) route.clear();
+                motor.mineBlock(cut, false, false);
+                statusText = direct ? "chopping wood" : "clearing view to trunk";
+                if (motor.breakingProgress() > 0.01f) noMineProgressTicks = 0;
+                else if (++noMineProgressTicks > 45) retireTree(log, false, currentTick);
+                return;
+            }
         }
         noMineProgressTicks = 0;
-        if (++logTargetTicks > 320) {
-            course.retireTree(activeTargetBlock, currentTick);
-            blacklistNearbyObserved(perception.observedLogs(), activeTargetBlock, 3, 8);
-            activeTargetBlock = null;
-            logTargetTicks = 0;
+        approachTree(player, world, log, false, underground, currentTick);
+    }
+
+    /** One destination owns both the walk and the construction fallback, even across a leaf/soil edge. */
+    static final class TreeApproach {
+        private final MiningFace.Pursuit stance = new MiningFace.Pursuit();
+        private BlockPos target;
+        private double closest;
+        private int stalled;
+        private boolean building;
+
+        void clear() {
+            target = null;
+            stance.reset();
+            building = false;
+        }
+
+        boolean advance(BlockPos goal, BlockPos feet) {
+            double distance = goal.getSquaredDistance(feet);
+            if (!goal.equals(target)) {
+                clear();
+                target = goal;
+                closest = Double.POSITIVE_INFINITY;
+            }
+            if (distance < closest) {
+                closest = distance;
+                stalled = 0;
+            }
+            return ++stalled <= 90;
+        }
+    }
+
+    private void approachTree(ClientPlayerEntity player, ClientWorld world, BlockPos goal,
+                              boolean foliage, boolean underground, int tick) {
+        if (!goal.equals(treeApproach.target)) {
             route.clear();
-            exploreFallbackUntilTick = currentTick + 60;
-            exploreForResources(player, world, currentTick, "seeking reachable trees");
+            replanCooldown = 0;
+        }
+        boolean stalled = !treeApproach.advance(goal, player.getBlockPos());
+        if (!underground) course.pursueTree(goal, tick);
+        Pathfinder.Goal destination = foliage ? Pathfinder.Goal.near(goal, 5)
+            : treeApproach.stance.stance(goal, false, null);
+        int blocks = scaffoldCount(player);
+        boolean healthy = player.getHealth() > 10f;
+        boolean build = underground || treeApproach.building;
+        statusText = foliage ? "heading toward visible trees" : build ? "climbing toward tree" : "approaching tree";
+        RouteExecutor.Status result = stalled ? RouteExecutor.Status.STUCK : navigateToward(player, destination,
+            underground ? Pathfinder.Options.mining(blocks, healthy, true)
+                : build ? Pathfinder.Options.access(blocks) : Pathfinder.Options.travel(blocks, healthy), tick);
+        if (result == RouteExecutor.Status.STUCK) {
+            route.clear();
+            replanCooldown = 0;
+            if (!underground && tryTerrainPassage(player, world, goal, tick)) {
+                treeApproach.stalled = 0;
+                return;
+            }
+            if (!build && !foliage) {
+                treeApproach.building = true;
+                treeApproach.stalled = 0;
+                result = navigateToward(player, destination, Pathfinder.Options.access(blocks), tick);
+                statusText = "climbing toward tree";
+            }
+        }
+        if (result == RouteExecutor.Status.RUNNING || !player.isOnGround()) return;
+        // Inside nominal reach but with no usable ray or safe cut: change stance, not the log.
+        if (result == RouteExecutor.Status.COMPLETE && !foliage && treeApproach.stance.anotherStance(player.getBlockPos())) {
+            route.clear();
+            replanCooldown = 0;
             return;
         }
+        retireTree(goal, foliage, tick);
+    }
 
-        // A generic swim edge is not a tree approach: shore recovery would turn back
-        // to the nearest bank and then re-issue exactly the same route.
-        if (!underground) course.pursueTree(activeTargetBlock, currentTick);
-        Pathfinder.Options opts = underground
-            ? Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true)
-            : Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f);
-        RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.interactReach(activeTargetBlock, 3.6), opts, currentTick);
-        statusText = "approaching tree";
-        if (st == RouteExecutor.Status.COMPLETE) {
-            if (!handleOccludedTargetComplete(player, world, activeTargetBlock, true, "clearing view to tree")) {
-                activeTargetBlock = null;
-            }
-        } else if (st == RouteExecutor.Status.STUCK) {
-            if (!underground && isEnclosedInPit(player) && !Objects.equals(lastLogMiningFallbackTarget, activeTargetBlock)) {
-                // Try mining fallback at most ONCE per log target so an unsolvable route never loops infinitely!
-                lastLogMiningFallbackTarget = activeTargetBlock;
-                replanCooldown = 0;
-                RouteExecutor.Status esc = navigateToward(player, Pathfinder.Goal.interactReach(activeTargetBlock, 3.6),
-                    Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true), currentTick);
-                if (esc == RouteExecutor.Status.RUNNING) {
-                    statusText = "climbing out toward tree";
-                    return;
-                }
-            }
-            lastLogMiningFallbackTarget = null;
-            if (!underground) course.retireTree(activeTargetBlock, currentTick);
-            blacklistNearbyObserved(perception.observedLogs(), activeTargetBlock, 2, 8);
-            activeTargetBlock = null;
-            route.clear();
-            if (++consecutivePlanFailures >= 3) {
-                consecutivePlanFailures = 0;
-                replanCooldown = 0;
-                exploreFallbackUntilTick = currentTick + 60;
-                if (!underground) {
-                    exploreForResources(player, world, currentTick, "repositioning for reachable trees");
-                }
-            } else {
-                replanCooldown = 1;
-            }
+    private void retireTree(BlockPos goal, boolean foliage, int tick) {
+        course.retireTree(goal, tick);
+        if (foliage) blacklistNearbyObserved(perception.observedLeaves(), goal, 4, 6);
+        else blacklistedTargets.add(goal);
+        activeTargetBlock = null;
+        treeApproach.clear();
+        route.clear();
+        replanCooldown = noMineProgressTicks = 0;
+        if (++consecutivePlanFailures >= 3) {
+            consecutivePlanFailures = 0;
+            exploreFallbackUntilTick = tick + 60;
         }
     }
 
-    /** True if a sighted log should be considered reachable (never rejects trees standing uphill!). */
-    static boolean isSelectableTreeLog(double horizDist, int dy, boolean hasObservedLogDirectlyBelow) {
-        // Right beside a tree: skip unreachable floating branches >4 blocks straight overhead
-        if (horizDist <= 3.5 && dy > 4) return false;
-        // For distant trees, target the bottom of the trunk rather than upper canopy logs
-        if (horizDist > 4.0 && hasObservedLogDirectlyBelow) return false;
-        return true;
+    /** Prefer the trunk base. Building a few steps is worthwhile for a nearby exposed upper trunk. */
+    static boolean isSelectableTreeLog(double horizDist, int dy, boolean lowerTrunk, int scaffolds) {
+        if (horizDist <= 3.5 && dy > 4) return !lowerTrunk && dy <= 4 + Math.min(scaffolds, 3);
+        return horizDist <= 4.0 || !lowerTrunk;
     }
 
-    private BlockPos findBestLogTarget(ClientPlayerEntity player, ClientWorld world) {
+    private BlockPos findBestLogTarget(ClientPlayerEntity player) {
         BlockPos feet = player.getBlockPos();
-        // First check immediate reach for any observed log (including trunk below if on canopy!)
+        int scaffolds = scaffoldCount(player);
         BlockPos best = null;
         double bestScore = Double.POSITIVE_INFINITY;
         for (BlockPos pos : perception.observedLogs()) {
             if (behindRetreat(feet, pos)) continue;
-            if (blacklistedTargets.contains(pos) || course.avoidTree(pos, player.getPos(), lastTick)) continue;
-            // Verify if close enough to be in loaded memory
-            if (pos.getSquaredDistance(feet) <= 25 && !world.getBlockState(pos).isIn(BlockTags.LOGS)) continue;
+            if (course.avoidTree(pos, player.getPos(), lastTick) || !safeMineSite(player, pos)) continue;
             int dy = pos.getY() - feet.getY();
             double horiz = Math.hypot(pos.getX() - feet.getX(), pos.getZ() - feet.getZ());
-            if (!isSelectableTreeLog(horiz, dy, perception.observedLogs().contains(pos.down()))) continue;
+            BlockPos belowLog = pos.down();
+            boolean lower = perception.observedLogs().contains(belowLog) && safeMineSite(player, belowLog);
+            if (!isSelectableTreeLog(horiz, dy, lower, scaffolds)) continue;
             double waterPenalty = 0.0;
             outerWater:
             for (int wx = -1; wx <= 1; wx++) {
@@ -1481,6 +1525,11 @@ final class TaskRunner {
         }
     }
 
+    private boolean committedOreWork() {
+        return oreRecovery.committed(lastTick)
+            || oreTask() && (minePursuit.committed(lastTick) || miningFace.working(lastTick));
+    }
+
     private boolean oreTask() {
         return active != null && (active.kind() == TaskKind.MINE_ORE
             || active.kind() == TaskKind.GATHER_BLOCK && gatheredOreKind() != null);
@@ -1567,7 +1616,7 @@ final class TaskRunner {
         }
         if (activeTargetBlock != null) {
             BlockPos target = activeTargetBlock;
-            if (canMineNow(player) && safeMineSite(player, target) && canAimAt(player, target)
+            if (canMineNow(player) && atOreStance(player, target) && safeMineSite(player, target) && canAimAt(player, target)
                     && perception.getObserved(target) != null && matchesOreBlock(world.getBlockState(target), oreKind)) {
                 workMineFace(player, world, target, "mining " + active.target());
             } else {
@@ -1628,7 +1677,18 @@ final class TaskRunner {
     }
 
     private boolean miningExit(ClientPlayerEntity player, ClientWorld world, int tick) {
-        if (player.isTouchingWater() || player.isSubmergedInWater()) {
+        if (oreTask() && player.isTouchingWater() && !shoreExit.active() && route.hasPlan()) {
+            // Remember the actual failed lip, not every ore visible across this pool.
+            BlockPos wet = player.getBlockPos();
+            for (var step : route.currentPlan().steps()) {
+                if (step.to().getX() == wet.getX() && step.to().getZ() == wet.getZ()
+                        && Math.abs(step.to().getY() - wet.getY()) <= 2) {
+                    route.memory().block(step, tick);
+                    break;
+                }
+            }
+        }
+        if (player.isTouchingWater() || player.isSubmergedInWater() || shoreExit.active()) {
             stopOreStep();
             if (miningFace.cut() != null) miningFace.abandonTarget();
             clearRouteForExplore();
@@ -1653,26 +1713,44 @@ final class TaskRunner {
 
     private void approachMine(ClientPlayerEntity player, ClientWorld world, BlockPos target, boolean landmark, int tick) {
         BlockPos feet = player.getBlockPos();
-        if (!minePursuit.advance(target, feet)) {
-            if (landmark) finishOreAttempt(player, "no progress toward " + active.target() + " site", tick);
+        BlockState observed = perception.getObserved(target);
+        boolean ore = !landmark && (oreTask() || observed != null && miningKind(observed).ore());
+        if (!minePursuit.advance(target, player.isOnGround() ? feet : null, route.blocksBrokenCount(), tick)) {
+            if (landmark || ore && oreTask()) finishOreAttempt(player, "no progress toward " + active.target() + " site", tick);
             else abandonMineTarget(target);
+            return;
+        }
+        if (ore && minePursuit.scanning(tick)) {
+            lookForOrePassage(player, target, tick);
             return;
         }
         boolean hard = isHardBlock(perception.getObserved(target));
         boolean aboveWater = hard && perception.isNearKnownFluidAboveOrSide(target.getX(), target.getY(), target.getZ());
         Pathfinder.Goal stance = landmark ? Pathfinder.Goal.interactReach(target, 3.4)
+            : ore ? minePursuit.oreStance(target, perception, this::safeOreStep)
             : minePursuit.stance(target, aboveWater, hard ? this::dryMiningRim : null);
-        // A hint does not authorize an excavation. Around a pool use witnessed treads, never a swim or drop.
-        Pathfinder.Options opts = landmark || hard
-            ? Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f)
+        // A distant face rarely has a completely witnessed path. Walk the visible segment;
+        // after a failed edge or swim, build to a nearer dry bank instead of revisiting it.
+        boolean local = feet.getSquaredDistance(target) <= 8 * 8;
+        boolean crossing = ore && !local && (minePursuit.retrying() || shoreExit.recentWater(tick) != null);
+        if (crossing) stance = minePursuit.nearerBank(feet, target, this::safeOreStep);
+        if (ore && !route.hasPlan() && player.isOnGround() && scaffoldCount(player) < 4
+                && stagePassageBlocks(player, tick)) return;
+        Pathfinder.Options opts = ore && local && !minePursuit.tryWalk()
+            ? Pathfinder.Options.access(scaffoldCount(player))
+            : crossing ? Pathfinder.Options.passage(scaffoldCount(player))
+            : ore || landmark || hard ? Pathfinder.Options.travel(scaffoldCount(player), !ore && player.getHealth() > 10f)
             : Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
         RouteExecutor.Status st = navigateToward(player, stance, opts, tick);
         statusText = "approaching " + active.target() + " at " + target.toShortString();
         if (st == RouteExecutor.Status.STUCK) {
-            if (landmark) finishOreAttempt(player, "could not reach " + active.target() + " site", tick);
+            route.clear();
+            if (ore && minePursuit.retry(tick)) lookForOrePassage(player, target, tick);
+            else if (ore && oreTask() || landmark) finishOreAttempt(player, "could not reach " + active.target() + " site", tick);
             else abandonMineTarget(target);
         } else if (st == RouteExecutor.Status.COMPLETE && player.isOnGround()) {
             route.clear();
+            if (ore && (crossing || !stance.isSatisfied(feet.getX(), feet.getY(), feet.getZ()))) return;
             if (landmark || perception.getObserved(target) == null) {
                 if (!minePursuit.inspect()) {
                     finishOreAttempt(player, "no accessible " + active.target() + " observed at " + target.toShortString(), tick);
@@ -1682,10 +1760,27 @@ final class TaskRunner {
                 statusText = "checking " + active.target() + " site";
             } else if (MiningFace.supports(player.getBoundingBox(), target) && dryPassage(feet)) {
                 motor.moveToward(Vec3d.ofBottomCenter(feet), false, false, true, false);
+            } else if (ore && canAimAt(player, target)) {
+                // The path goal is cell-based. Center on the tread before committing to the hit.
+                motor.moveToward(Vec3d.ofBottomCenter(feet), false, false, true, false);
             } else {
                 clearMineOcclusion(player, world, target);
             }
         }
+    }
+
+    private void lookForOrePassage(ClientPlayerEntity player, BlockPos target, int tick) {
+        float yaw = (float) Math.toDegrees(Math.atan2(target.getZ() + .5 - player.getZ(), target.getX() + .5 - player.getX())) - 90;
+        motor.lookAroundHumanized(yaw + minePursuit.scanOffset(), 26, 22, 12, tick, Motor.LookMode.SCAN);
+        statusText = "checking footing toward " + active.target();
+    }
+
+    private boolean atOreStance(ClientPlayerEntity player, BlockPos ore) {
+        BlockPos feet = player.getBlockPos();
+        return MiningFace.pickupReach(ore, perception, feet.getX(), feet.getY(), feet.getZ())
+            && Math.abs(ore.getX() + .5 - player.getX()) <= 1.3
+            && Math.abs(ore.getZ() + .5 - player.getZ()) <= 1.3
+            && safeOreStep(feet);
     }
 
     /**
@@ -1773,7 +1868,8 @@ final class TaskRunner {
         if (!state.isToolRequired() || isStoneBlock(state) || state.isIn(BlockTags.BASE_STONE_OVERWORLD)) return true;
         BlockState goal = perception.getObserved(target);
         MiningFace.Kind kind = miningKind(state);
-        return goal != null && kind.ore() && kind == miningKind(goal) && pos.getSquaredDistance(target) <= 3;
+        return goal != null && kind.ore() && kind == miningKind(goal) && pos.getSquaredDistance(target) <= 3
+            && atOreStance(player, pos);
     }
 
     /** Clear the near column first, headroom before foot level, for a walkable passage to drops. */
@@ -1920,7 +2016,7 @@ final class TaskRunner {
             if (pos.getSquaredDistance(player.getBlockPos()) > 8 * 8 || sameVein && !miningFace.connected(pos)
                     || furnace != null && pos.getSquaredDistance(furnace) > 9.5 * 9.5) continue;
             double score = mineScore(player, pos, false);
-            if (score >= bestScore || !safeMineSite(player, pos) || !canAimAt(player, pos)) continue;
+            if (score >= bestScore || !atOreStance(player, pos) || !safeMineSite(player, pos) || !canAimAt(player, pos)) continue;
             if (miningKind(world.getBlockState(pos)) != kind) continue;
             bestScore = score;
             best = pos;
@@ -1994,9 +2090,6 @@ final class TaskRunner {
         return kind != null ? kind : parseOreKind(active.target());
     }
 
-    // Use observed travel geometry but neither dig nor place blocks for a hypothetical drop.
-    private static final Pathfinder.Options ORE_WALK = new Pathfinder.Options(false, true, false, false, false, true, 1, 0);
-
     private void stopOreStep() {
         if (oreStep == null) return;
         oreStep = null;
@@ -2005,7 +2098,9 @@ final class TaskRunner {
     }
 
     private boolean safeOreStep(BlockPos step) {
-        return dryMiningRim(step) && !reflexes.flood.protects(step);
+        // This is a goal filter, not permission to move. A* may first need to open the cell
+        // or build its floor; RouteExecutor checks live support and the entire player footprint.
+        return !reflexes.flood.protects(step) && !perception.isNearKnownLava(step.getX(), step.getY(), step.getZ());
     }
 
     private boolean recoverOrFinishOre(ClientPlayerEntity player, int tick) {
@@ -2016,9 +2111,12 @@ final class TaskRunner {
     }
 
     private boolean recoverOre(ClientPlayerEntity player, int tick) {
+        if (oreRecovery.first() != null && !route.hasPlan() && player.isOnGround() && bestPickaxeTier(player) > 0
+                && !ensureToolInHotbar(player, stack -> pickaxeTier(stack.getItem()) > 0)) return true;
         OreRecovery.Cut cut = oreRecovery.first();
         if (cut == null) return false;
-        if (!oreRecovery.pursue()) {
+        BlockPos feet = player.getBlockPos();
+        if (!oreRecovery.pursue(player.isOnGround() ? feet : null, route.blocksBrokenCount(), tick)) {
             stopOreStep();
             return false;
         }
@@ -2026,8 +2124,7 @@ final class TaskRunner {
             stopOreStep();
             cut = oreRecovery.first();
         }
-        BlockPos feet = player.getBlockPos();
-        while (feet.getSquaredDistance(cut.pos()) > 8 * 8 || reflexes.flood.protects(cut.pos())) {
+        while (feet.getSquaredDistance(cut.pos()) > 12 * 12 || reflexes.flood.protects(cut.pos())) {
             stopOreStep();
             oreRecovery.abandonFirst();
             cut = oreRecovery.first();
@@ -2035,29 +2132,27 @@ final class TaskRunner {
         }
         statusText = "collecting " + OreRecovery.drop(cut.kind()).getName().getString();
         Vec3d aim = oreRecovery.aim(feet.getY(), tick, p -> Perception.isSolidSupport(perception.getObserved(p)));
-        if (player.isOnGround()) {
-            BlockPos step = oreRecovery.stance(aim, feet, this::safeOreStep);
-            if (!Objects.equals(step, oreStep)) {
-                route.clear();
-                replanCooldown = 0;
-                oreStep = step;
-            }
+        BlockPos landing = BlockPos.ofFloored(aim);
+        if (oreStep == null || player.isOnGround() && !landing.equals(oreStep)) {
+            route.clear();
+            replanCooldown = 0;
+            oreStep = landing;
         }
-        if (oreStep != null) {
-            if (feet.equals(oreStep) && player.isOnGround()) {
-                // Stand near the inner edge of the safe tread for a drop in a one-high pocket.
-                Vec3d center = Vec3d.ofBottomCenter(oreStep);
-                Vec3d contact = center.add(Math.clamp(aim.x - center.x, -.2, .2), 0, Math.clamp(aim.z - center.z, -.2, .2));
-                if (contact.squaredDistanceTo(player.getPos()) > .025) motor.moveToward(contact, false, false, true, false);
-            } else if (player.isOnGround() && !player.horizontalCollision && dryApproach(feet, oreStep)) {
-                motor.moveToward(Vec3d.ofBottomCenter(oreStep), false, false, Pathfinder.besideCliff(perception, oreStep), false);
-            } else {
-                var result = navigateToward(player, Pathfinder.Goal.near(oreStep, .5), ORE_WALK, tick);
-                if (result == RouteExecutor.Status.RUNNING) return true;
-                if (result == RouteExecutor.Status.STUCK) {
-                    oreRecovery.unreachable(oreStep);
-                    stopOreStep();
-                }
+        Pathfinder.Goal contact = oreRecovery.contact(aim, this::safeOreStep);
+        if (player.isOnGround() && contact.isSatisfied(feet.getX(), feet.getY(), feet.getZ())) {
+            route.clear();
+            Vec3d center = Vec3d.ofBottomCenter(feet);
+            Vec3d point = center.add(Math.clamp(aim.x - center.x, -.2, .2), 0, Math.clamp(aim.z - center.z, -.2, .2));
+            if (point.squaredDistanceTo(player.getPos()) > .025) motor.moveToward(point, false, false, true, false);
+            oreRecovery.inspect(feet);
+        } else {
+            if (!route.hasPlan() && player.isOnGround() && scaffoldCount(player) < 4 && stagePassageBlocks(player, tick)) return true;
+            var result = navigateToward(player, contact, Pathfinder.Options.access(scaffoldCount(player)), tick);
+            if (result == RouteExecutor.Status.RUNNING && route.hasPlan()) return true;
+            if (result == RouteExecutor.Status.STUCK) {
+                route.clear();
+                oreRecovery.routeFailed();
+                if (cut != oreRecovery.first()) stopOreStep();
             }
         }
         motor.lookAtPoint(aim.add(0, .15, 0), Motor.LookMode.NORMAL);
@@ -2103,8 +2198,9 @@ final class TaskRunner {
             if (previous != oreRecovery.first()) stopOreStep();
             if (oreRecovery.first() != null) {
                 for (ItemEntity item : perception.visibleDrops()) {
-                    if (item.squaredDistanceTo(player) <= 64 && !gui.discarded.near(item.getStack().getItem(), item.getBlockPos(), player.age)
-                            && oreRecovery.observe(item.getStack().getItem(), item.getId(), item.getPos(), currentTick)) break;
+                    if (item.squaredDistanceTo(player) <= 64 && !gui.discarded.near(item.getStack().getItem(), item.getBlockPos(), player.age)) {
+                        oreRecovery.observe(item.getStack().getItem(), item.getId(), item.getPos(), currentTick);
+                    }
                 }
             }
         }
@@ -2141,7 +2237,13 @@ final class TaskRunner {
             stopOreStep();
             return false;
         }
-        if (active != null && active.kind() == TaskKind.CRAFT) return false;
+        if (next != null && next.kind() == TaskKind.CRAFT && (active != null || bestPickaxeTier(player) < 1)) return false;
+        if (oreTask() && oreRecovery.first() != null && bestPickaxeTier(player) < 1
+                && canCraftStonePickaxeNow(player) && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", currentTick)) {
+            stopOreStep();
+            queueStonePickAndResume(currentTick);
+            return true;
+        }
         boolean stone = active != null && (active.kind() == TaskKind.MINE_STONE
             || active.kind() == TaskKind.GATHER_BLOCK && isStoneRequest(active.target()));
         int carried = stone ? GuiHands.countStone(player) : 0;
@@ -2172,7 +2274,7 @@ final class TaskRunner {
                 strikeMineCut(player, target, miningFace.targetKind(), cut, world.getBlockState(cut), "clearing view to mining face");
                 return true;
             }
-            if (safeMineSite(player, target) && canAimAt(player, target)
+            if ((!miningFace.targetKind().ore() || atOreStance(player, target)) && safeMineSite(player, target) && canAimAt(player, target)
                     && miningKind(world.getBlockState(target)) == miningFace.targetKind()) {
                 workMineFace(player, world, target, miningFace.targetKind().ore() ? "mining exposed ore" : "mining stone");
                 return true;
@@ -2190,7 +2292,7 @@ final class TaskRunner {
                 statusText = "checking exposed ore face";
                 return true;
             }
-            if (!smelting && stepCloserToVein(player, currentTick)) return true;
+            if (oreRecovery.first() == null && !smelting && stepCloserToVein(player, currentTick)) return true;
         }
         if (recoverOrFinishOre(player, currentTick)) return true;
         if (stone && miningFace.batchStone(carried, active.count()) && bestPickaxeTier(player) > 0) {
@@ -2239,6 +2341,23 @@ final class TaskRunner {
             "clearing view to mining face");
     }
 
+    private void workOreChore(ClientPlayerEntity player, ClientWorld world, BlockPos target, String label, int tick) {
+        if (canMineNow(player) && atOreStance(player, target)) {
+            if (canAimAt(player, target)) workMineFace(player, world, target, label);
+            else clearMineOcclusion(player, world, target);
+            return;
+        }
+        if (route.hasPlan() && !route.currentPlan().observedTravel()) route.clear();
+        if (!route.hasPlan() && scaffoldCount(player) < 4 && stagePassageBlocks(player, tick)) return;
+        var goal = minePursuit.oreStance(target, perception, this::safeOreStep);
+        var result = navigateToward(player, goal, Pathfinder.Options.access(scaffoldCount(player)), tick);
+        statusText = "approaching exposed ore";
+        if (result == RouteExecutor.Status.STUCK) abandonMineTarget(target);
+        else if (result == RouteExecutor.Status.COMPLETE && player.isOnGround()) {
+            motor.moveToward(Vec3d.ofBottomCenter(player.getBlockPos()), false, false, true, false);
+        }
+    }
+
     private void workMineFace(ClientPlayerEntity player, ClientWorld world, BlockPos target, String label) {
         if (!canMineNow(player)) return;
         if (!isSafePassageBlocker(player, world, target)) {
@@ -2246,15 +2365,20 @@ final class TaskRunner {
             return;
         }
         BlockState state = world.getBlockState(target);
+        MiningFace.Kind kind = miningKind(state);
+        if (kind.ore() && !atOreStance(player, target)) {
+            approachMine(player, world, target, false, lastTick);
+            return;
+        }
         BlockPos cut = target.equals(miningFace.target()) ? miningFace.cut() : null;
         if (cut == null) {
-            cut = findFrontPassageBlocker(player, world, target);
+            cut = kind.ore() ? target : findFrontPassageBlocker(player, world, target);
             if (cut == null) cut = target;
         } else if (!target.equals(cut) && !usefulPassageCut(player, world, cut, target)) {
             miningFace.abandonTarget();
             return;
         }
-        strikeMineCut(player, target, miningKind(state), cut, world.getBlockState(cut), label);
+        strikeMineCut(player, target, kind, cut, world.getBlockState(cut), label);
     }
 
     private void strikeMineCut(ClientPlayerEntity player, BlockPos target, MiningFace.Kind goal,
@@ -2262,6 +2386,7 @@ final class TaskRunner {
         if (!canMineNow(player)) return;
         stopOreStep();
         MiningFace.Kind material = miningKind(actual);
+        if (material.ore() && !atOreStance(player, cut)) return;
         if (material.ore() && !cut.equals(miningFace.cut())) oreBeforeCut = GuiHands.countItem(player, OreRecovery.drop(material));
         if (!miningFace.request(target, goal, cut, material, lastTick, motor.breakingProgress())) {
             abandonMineTarget(target);
@@ -2808,82 +2933,233 @@ final class TaskRunner {
             + ", carrying " + have + " of " + active.count() + " requested", tick);
     }
 
-    private void tickGatherFood(ClientPlayerEntity player, ClientWorld world, int currentTick) {
-        int wantFood = Math.max(2, active.count());
-        int rawMeat = countRawMeat(player);
-        int ready = GuiHands.countEdibleFood(player, false);
-        int hunger = player.getHungerManager().getFoodLevel();
-        boolean cookNow = rawMeat > 0 && ready == 0 && (hunger <= 12
-            || (hunger < 17 && !hunt.committed(currentTick) && perception.visibleFoodAnimals().isEmpty()));
-        if (ready + rawMeat >= wantFood || cookNow) {
-            boolean hasFurnace = GuiHands.countItem(player, Items.FURNACE) > 0
-                || findNearbyWorkstation(player, world, Blocks.FURNACE, 12.0) != null;
-            Task next = queue.peekFirst();
-            boolean nextCooksMeat = next != null && next.kind() == TaskKind.SMELT && isMeatSmeltTarget(next.target());
-            boolean canCook = rawMeat > 0 && (hasFurnace || cookNow && GuiHands.countStone(player) >= 8)
-                && !isLocalTaskOnCooldown(TaskKind.SMELT, "raw_meat", currentTick) && GuiHands.countFuelUnits(player) >= 1;
-            if (canCook && !nextCooksMeat) {
-                // Immediately cook freshly hunted raw meat into steak/porkchops rather than eating it raw!
-                int cookTarget = countCookedMeat(player) + Math.min(rawMeat, 6);
-                queue.addFirst(localTask(TaskKind.SMELT, "raw_meat", cookTarget, null));
+    private boolean tryFloatingMeal(ClientPlayerEntity player, int tick) {
+        if (active == null || active.kind() != TaskKind.GATHER_FOOD && !FoodRecovery.hunt(active)
+                || player.getAir() < 260 || player.isSubmergedInWater() || !player.isTouchingWater() && !player.isOnGround()
+                || shoreExit.active() || !perception.visibleHostiles().isEmpty() || perception.hasIncomingArrow()) return false;
+        for (ItemEntity item : perception.visibleDrops()) {
+            if (item.squaredDistanceTo(player) > 12 || ignoredDrops.contains(item.getId())
+                    || !edibleDrop(player, item)) continue;
+            BlockPos water = item.getBlockPos();
+            if (channelCell(water) != ShoreExit.Cell.WATER) water = water.down();
+            if (behindRetreat(player.getBlockPos(), water) || !FoodRecovery.floatingReach(player.getPos(), item.getPos(), water, this::channelCell)
+                    || shoreExit.findBank(water, tick, waterBearing(player), this::channelCell) == null) continue;
+            if (dropChaseCounts.merge(item.getId(), 1, Integer::sum) > 45) {
+                ignoredDrops.add(item.getId());
+                continue;
             }
-            if (ready + rawMeat >= wantFood || nextCooksMeat || canCook) {
-                hunt.release();
-                finishActive(ready + rawMeat >= wantFood ? "completed" : "partial",
-                    cookNow ? "cooking the catch before hunting further" : "gathered food", currentTick);
-                return;
-            }
+            route.clear();
+            if (player.distanceTo(item) > .65) motor.moveToward(item.getPos(), false, player.isTouchingWater(), false, true);
+            else if (player.isTouchingWater()) motor.requestJump();
+            statusText = "retrieving food at the waterline";
+            return true;
         }
+        return false;
+    }
 
-        if (hunt.tracking() && pursueFood(player, world, currentTick, null, false)) return;
+    private boolean edibleDrop(ClientPlayerEntity player, ItemEntity item) {
+        ItemStack stack = item.getStack();
+        BlockPos p = item.getBlockPos();
+        return !stack.isOf(Items.ROTTEN_FLESH) && Motor.foodScore(stack, true) > 0 && canPickUp(player, stack)
+            && !gui.discarded.near(stack.getItem(), p, player.age) && !perception.isNearKnownLava(p.getX(), p.getY(), p.getZ());
+    }
 
-        // 1. Check visible sweet berry bushes first (quick, safe food — keep clear of thorns!)
-        BlockPos berry = perception.nearestObserved(perception.observedBerries(), player.getBlockPos(), 20.0, blacklistedTargets);
-        if (berry != null) {
-            BlockState bstState = world.getBlockState(berry);
-            boolean ripe = bstState.isOf(Blocks.SWEET_BERRY_BUSH)
-                && bstState.contains(net.minecraft.block.SweetBerryBushBlock.AGE)
-                && bstState.get(net.minecraft.block.SweetBerryBushBlock.AGE) >= 2;
-            if (!ripe) {
-                blacklistedTargets.add(berry);
-            } else if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(berry)) <= Motor.REACH_SQ
-                    && motor.findAimPoint(berry) != null) {
-                if (motor.interactBlock(berry)) {
-                    blacklistedTargets.add(berry);
+    /** Extend the ordinary nearby pickup to visible food farther away, including drops beside thorns. */
+    private boolean gatherFoodDrop(ClientPlayerEntity player, int tick) {
+        for (ItemEntity item : perception.visibleDrops()) {
+            if (ignoredDrops.contains(item.getId()) || !edibleDrop(player, item)) continue;
+            BlockPos p = item.getBlockPos();
+            if (behindRetreat(player.getBlockPos(), p)) continue;
+            BlockState state = perception.getObserved(p);
+            if (state != null && state.isOf(Blocks.SWEET_BERRY_BUSH)) {
+                BlockPos edge = null;
+                for (Direction side : Direction.Type.HORIZONTAL) {
+                    BlockPos next = p.offset(side);
+                    if (dryMiningRim(next) && (edge == null || next.getSquaredDistance(player.getBlockPos()) < edge.getSquaredDistance(player.getBlockPos()))) edge = next;
                 }
-                statusText = "harvesting sweet berries";
-                return;
-            } else {
-                RouteExecutor.Status bst = navigateToward(player, Pathfinder.Goal.interactReach(berry, 3.0),
-                    Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f), currentTick);
-                statusText = "walking to berry bush";
-                if (bst == RouteExecutor.Status.STUCK || bst == RouteExecutor.Status.COMPLETE) {
-                    if (bst == RouteExecutor.Status.STUCK || !handleOccludedTargetComplete(player, world, berry, false, "clearing view to berry bush")) {
-                        blacklistedTargets.add(berry);
-                        route.clear();
+                if (edge == null) continue;
+                p = edge;
+            } else if (!dryMiningRim(p)) continue;
+            if (!foodRecovery.pursueDrop(item.getId(), tick)) {
+                ignoredDrops.add(item.getId());
+                route.clear();
+                continue;
+            }
+            if (!p.equals(activeTargetBlock)) {
+                route.clear();
+                activeTargetBlock = p;
+            }
+            var st = navigateToward(player, Pathfinder.Goal.near(p, .5),
+                Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f), tick);
+            if (st == RouteExecutor.Status.STUCK) {
+                ignoredDrops.add(item.getId());
+                route.clear();
+                continue;
+            }
+            statusText = "collecting visible food";
+            return true;
+        }
+        return false;
+    }
+
+    private boolean harvestForage(ClientPlayerEntity player, ClientWorld world, int tick) {
+        var plants = perception.observedForage();
+        BlockPos pos = activeTargetBlock != null && plants.contains(activeTargetBlock) && !blacklistedTargets.contains(activeTargetBlock)
+            ? activeTargetBlock : perception.nearestObserved(plants, player.getBlockPos(), 24, blacklistedTargets);
+        if (pos == null) return false;
+        if (!pos.equals(activeTargetBlock)) {
+            activeTargetBlock = pos;
+            route.clear();
+        }
+        BlockState plant = perception.getObserved(pos);
+        if (plant != null && Perception.ripeForage(plant) && !behindRetreat(player.getBlockPos(), pos)
+                && !perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ())) {
+            if (canAimAt(player, pos)) {
+                BlockState seen = world.getBlockState(pos);
+                if (seen.isOf(plant.getBlock()) && Perception.ripeForage(seen)) {
+                    if (seen.isOf(Blocks.SWEET_BERRY_BUSH) || seen.isOf(Blocks.CAVE_VINES) || seen.isOf(Blocks.CAVE_VINES_PLANT)) {
+                        if (motor.interactBlock(pos)) blacklistedTargets.add(pos);
+                        statusText = "harvesting ripe berries";
+                        return true;
+                    }
+                    if (safeMineSite(player, pos)) {
+                        motor.mineBlock(pos, false);
+                        statusText = "harvesting ripe produce";
+                        return true;
                     }
                 }
+            } else {
+                var st = navigateToward(player, Pathfinder.Goal.interactReach(pos, 3.0),
+                    Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f), tick);
+                statusText = "approaching ripe food";
+                if (st == RouteExecutor.Status.RUNNING || st == RouteExecutor.Status.COMPLETE
+                        && handleOccludedTargetComplete(player, world, pos, false, "clearing view to ripe food")) return true;
+            }
+        }
+        blacklistedTargets.add(pos);
+        activeTargetBlock = null;
+        route.clear();
+        return false;
+    }
+
+    private boolean foodRecoveryCommitted() {
+        return foodRecovery.committed(active, lastTick);
+    }
+
+    /** Called at the safe work boundary, not from combat or in the middle of a paid action. */
+    private Task foodRecoveryTask(ClientPlayerEntity player, ClientWorld world, int tick) {
+        float hp = player.getHealth();
+        int hunger = player.getHungerManager().getFoodLevel();
+        if (!FoodRecovery.needed(hp, hunger)) return null;
+        Task work = active != null ? active : queue.peekFirst();
+        Task next = queue.peekFirst();
+        if (active == null && next != null) {
+            var it = queue.iterator();
+            it.next();
+            next = it.hasNext() ? it.next() : null;
+        }
+        if (FoodRecovery.alternative(work, next) || work != null && work.kind() == TaskKind.CRAFT
+                && "local".equals(work.source()) && "stone_pickaxe".equals(work.target())) return null;
+        int ready = GuiHands.countEdibleFood(player, false);
+        if (ready > 0) return null;
+        int raw = countRawMeat(player);
+        if (raw > 0) {
+            // prepareWorkstation may have inserted stone and a table/furnace before this smelt.
+            if (work != null && (work.kind() == TaskKind.MINE_STONE && next != null && "furnace".equals(next.target())
+                    || work.kind() == TaskKind.GATHER_WOOD && GuiHands.countFuelUnits(player) == 0
+                    || work.kind() == TaskKind.CRAFT && ("furnace".equals(work.target()) || "crafting_table".equals(work.target()))
+                    || work.kind() == TaskKind.MINE_ORE && "coal".equals(work.target()) && GuiHands.countFuelUnits(player) == 0)) {
+                return null;
+            }
+            Task prep = prepareMeal(player, world, tick, raw, true);
+            if (work != null && prep != null && prep.kind() == TaskKind.GATHER_WOOD && work.kind() == prep.kind()) return null;
+            if (prep != null) return foodRecovery.commit(prep, tick);
+        }
+        boolean sighting = foodInSight(player, tick);
+        if (!foodRecovery.shouldSearch(tick, hp, hunger, ready, sighting)
+                || !sighting && (!net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())
+                    || isLocalTaskOnCooldown(TaskKind.GATHER_FOOD, "food", tick))) return null;
+        return foodRecovery.commit(localTask(TaskKind.GATHER_FOOD, "food", 2, null), tick);
+    }
+
+    private boolean foodInSight(ClientPlayerEntity player, int tick) {
+        if (hunt.committed(tick) || perception.nearestObserved(perception.observedForage(),
+                player.getBlockPos(), 24, blacklistedTargets) != null) return true;
+        for (LivingEntity animal : perception.visibleLiving()) {
+            if (!hunt.accepts(animal.getId(), tick)) continue;
+            if (Perception.isFoodAnimal(animal) || animal.squaredDistanceTo(player) <= 100
+                    && FoodRecovery.fishing(Registries.ENTITY_TYPE.getId(animal.getType()).getPath())) return true;
+        }
+        for (ItemEntity item : perception.visibleDrops()) {
+            if (!ignoredDrops.contains(item.getId()) && edibleDrop(player, item)) return true;
+        }
+        return false;
+    }
+
+    private Task prepareMeal(ClientPlayerEntity player, ClientWorld world, int tick, int raw, boolean urgent) {
+        if (isLocalTaskOnCooldown(TaskKind.SMELT, "raw_meat", tick) || !player.isOnGround()
+                || player.isTouchingWater() || !dryMiningRim(player.getBlockPos())) return null;
+        boolean furnace = GuiHands.countItem(player, Items.FURNACE) > 0
+            || findNearbyWorkstation(player, world, Blocks.FURNACE, 12) != null;
+        boolean make = !furnace && !isLocalTaskOnCooldown(TaskKind.CRAFT, "furnace", tick)
+            && (GuiHands.countStone(player) >= 8 || hasAnyPickaxe(player)
+                && !isLocalTaskOnCooldown(TaskKind.MINE_STONE, "stone", tick)
+                && perception.nearestObserved(perception.observedStone(), player.getBlockPos(), 8, blacklistedTargets) != null);
+        boolean table = furnace || GuiHands.countItem(player, Items.CRAFTING_TABLE) > 0
+            || findNearbyWorkstation(player, world, Blocks.CRAFTING_TABLE, 10) != null;
+        int logs = GuiHands.countLogs(player);
+        var prep = FoodRecovery.prepare(furnace, make, table, GuiHands.countPlanks(player), logs,
+            GuiHands.countFuelUnits(player), urgent && !isLocalTaskOnCooldown(TaskKind.GATHER_WOOD, "logs", tick));
+        return switch (prep) {
+            case NONE -> null;
+            case FUEL -> localTask(TaskKind.GATHER_WOOD, "logs", logs + 1, null);
+            // Collect the first meal promptly. Cooking a whole herd before taking a bite can take a minute.
+            case COOK -> localTask(TaskKind.SMELT, "raw_meat", countCookedMeat(player) + (urgent ? 1 : Math.min(raw, 6)), null);
+        };
+    }
+
+    private void tickGatherFood(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        int raw = countRawMeat(player);
+        int ready = GuiHands.countEdibleFood(player, false);
+        int hunger = player.getHungerManager().getFoodLevel();
+        boolean urgent = ready == 0 && FoodRecovery.needed(player.getHealth(), hunger);
+        boolean stocked = ready + raw >= Math.max(2, active.count());
+        if (foodRecovery.owns(active) && !urgent) {
+            hunt.release();
+            finishActive("completed", "no longer short of a recovery meal", currentTick);
+            return;
+        }
+        if (raw > 0 && (urgent || stocked || ready == 0 && hunger < 17 && !hunt.committed(currentTick))) {
+            Task next = queue.peekFirst();
+            Item meat = FoodRecovery.cooking(next) ? resolveSmeltInput(next.target(), player) : null;
+            boolean queued = meat != null && GuiHands.countItem(player, meat) > 0;
+            Task prep = queued ? null : prepareMeal(player, world, currentTick, raw, urgent);
+            if (queued || prep != null) {
+                if (prep != null) queue.addFirst(urgent ? foodRecovery.commit(prep, currentTick) : prep);
+                hunt.release();
+                finishActive(stocked ? "completed" : "partial", "preparing the catch before hunting further", currentTick);
                 return;
             }
         }
-
-        if (pursueFood(player, world, currentTick, null, false)) return;
-
-        // 3. Explore surface to find food animals/berries (climb up all the way into open daylight if underground/roofed!)
-        int effFoodTicks = effectiveActiveTicks(activeTicks, climbTicksSpent);
-        if (isUndergroundOrRoofed(player, world)) {
-            if (effFoodTicks > 750) {
-                finishActive("partial", "still underground while looking for food", currentTick);
-                return;
-            }
-            climbToSurface(player, world, currentTick, "climbing to surface to find food");
+        if (stocked && !urgent) {
+            hunt.release();
+            finishActive("completed", "gathered food", currentTick);
             return;
         }
-        if (effFoodTicks > 500) {
-            finishActive("partial", "no food animals spotted nearby", currentTick);
+
+        if (tryFloatingMeal(player, currentTick) || gatherFoodDrop(player, currentTick)) return;
+        if (hunt.tracking() && pursueFood(player, world, currentTick, null, false)) return;
+        if (harvestForage(player, world, currentTick) || pursueFood(player, world, currentTick, null, false)) return;
+
+        boolean underground = isUndergroundOrRoofed(player, world);
+        if (!net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())
+                || effectiveActiveTicks(activeTicks, climbTicksSpent) > (underground ? 750 : 500)) {
+            foodRecovery.exhausted(currentTick);
+            finishActive("partial", underground ? "still underground while looking for food" : "no nearby food found", currentTick);
             return;
         }
-        exploreForResources(player, world, currentTick, "looking for food");
+        if (underground) climbToSurface(player, world, currentTick, "climbing to surface to find food");
+        else exploreForResources(player, world, currentTick, "looking for food");
     }
 
     /**
@@ -3021,13 +3297,14 @@ final class TaskRunner {
         if (buckets == 0 || GuiHands.countItem(player, Items.WATER_BUCKET) > 0
                 || buckets > 1 && InventoryTriage.freeSlots(player) == 0 || WaterSearch.reserved(queue)
                 || !perception.occludedHostiles().isEmpty() || Pathfinder.besideCliff(perception, player.getBlockPos())) return false;
-        BlockPos water = findArmReachStillWater(player, world);
+        var water = findArmReachStillWater(player, world, tick);
         if (water == null) return false;
         scoopWater(water, buckets, tick, false);
         return true;
     }
 
-    private void scoopWater(BlockPos water, int buckets, int tick, boolean explicit) {
+    private void scoopWater(WaterSearch.Contact contact, int buckets, int tick, boolean explicit) {
+        BlockPos water = contact.cell();
         if (!water.equals(waterSearch.scoopTarget())) waterFillAimStableTicks = waterFillStuckTicks = 0;
         int slot = motor.findHotbarItem(Items.BUCKET);
         if (waterSearch.swapPending()) gui.acknowledgeDone();
@@ -3040,60 +3317,66 @@ final class TaskRunner {
         if (action == WaterSearch.Scoop.FAILED) {
             if (explicit) finishActive("failed", "could not move empty bucket to hotbar", tick);
             else {
-                waterSearch.reset();
+                waterSearch.endTask();
                 waterFillCooldownTicks = 120;
             }
             return;
         }
         statusText = explicit ? "filling water bucket" : "scooping nearby water into bucket";
-        motor.lookAtPoint(waterAim(water), Motor.LookMode.FINE);
+        motor.lookAtPoint(contact.point(), Motor.LookMode.FINE);
         if (motor.currentAimErrorDeg() > 2.2) waterFillAimStableTicks = 0;
         else if (++waterFillAimStableTicks >= 2 && motor.useBucket(slot, water)) {
             if (explicit) pendingUse = new ItemUse(Items.BUCKET, buckets, 0, -1, Items.WATER_BUCKET, 0, water, tick);
             else {
-                waterSearch.reset();
+                waterSearch.endTask();
                 waterFillCooldownTicks = 20;
                 if (tracer != null) tracer.event("bucket_attempt", "kind", "water_bucket", "pos", water.toShortString());
             }
             return;
         }
         if (++waterFillStuckTicks > 45) {
-            waterSearch.reject(water);
+            waterSearch.reject(water, tick);
             waterFillStuckTicks = waterFillAimStableTicks = 0;
             if (!explicit) waterFillCooldownTicks = 120;
         }
     }
 
-    private BlockPos findArmReachStillWater(ClientPlayerEntity player, ClientWorld world) {
+    private WaterSearch.Contact findArmReachStillWater(ClientPlayerEntity player, ClientWorld world, int tick) {
         Vec3d eye = player.getEyePos();
-        boolean explicit = active != null && active.kind() == TaskKind.FILL_WATER;
-        BlockPos waypoint = explicit ? active.pos() : null;
-        if (explicit && pouredWater != null && (waypoint == null || waypoint.equals(pouredWater))
-                && !waterSearch.blocked(pouredWater) && reachableSource(player, world, eye, pouredWater, Blocks.WATER)) return pouredWater;
+        if (pouredWater != null && waterSearch.canScoop(pouredWater, tick)) {
+            var contact = waterContact(player, world, eye, pouredWater);
+            if (contact != null) return contact;
+        }
         BlockPos locked = waterSearch.scoopTarget();
-        if (locked != null && WaterSearch.source(perception.getObserved(locked))
-                && reachableSource(player, world, eye, locked, Blocks.WATER)) return locked;
-        BlockPos best = null;
-        double bestSq = Motor.REACH_SQ;
+        if (locked != null && WaterSearch.source(perception.getObserved(locked))) {
+            var contact = waterContact(player, world, eye, locked);
+            if (contact != null) return contact;
+        }
+        // A fill order wants water, not a particular pool. Prefer an actual item-use ray
+        // here over walking to a coordinate supplied several seconds ago.
+        WaterSearch.Contact best = null;
+        double bestSq = WaterSearch.PROBE_RANGE_SQ;
         for (BlockPos w : perception.observedWater()) {
-            if (w.equals(pouredWater) || waterSearch.blocked(w)) continue;
-            if (waypoint != null && waypoint.getSquaredDistance(w) > 3 * 3) continue;
             double d = eye.squaredDistanceTo(w.getX() + 0.5, w.getY() + 0.85, w.getZ() + 0.5);
-            if (d < bestSq && WaterSearch.source(perception.getObserved(w))
-                    && reachableSource(player, world, eye, w, Blocks.WATER)) {
-                bestSq = d;
-                best = w;
-            }
+            if (d >= bestSq || w.equals(pouredWater) || w.equals(locked)
+                    || !WaterSearch.source(perception.getObserved(w)) || !waterSearch.canScoop(w, tick)) continue;
+            var contact = waterContact(player, world, eye, w);
+            if (contact == null) continue;
+            bestSq = d;
+            best = contact;
         }
         return best;
     }
 
-    private static Vec3d waterAim(BlockPos pos) {
-        return new Vec3d(pos.getX() + 0.5, pos.getY() + 0.85, pos.getZ() + 0.5);
+    private static WaterSearch.Contact waterContact(ClientPlayerEntity player, ClientWorld world, Vec3d eye, BlockPos pos) {
+        return WaterSearch.contact(eye, pos, point -> sourceHit(player, world, eye, pos, Blocks.WATER, point));
     }
 
     private static boolean reachableSource(ClientPlayerEntity player, ClientWorld world, Vec3d eye, BlockPos pos, Block fluid) {
-        Vec3d aim = waterAim(pos);
+        return sourceHit(player, world, eye, pos, fluid, WaterSearch.aim(pos));
+    }
+
+    private static boolean sourceHit(ClientPlayerEntity player, ClientWorld world, Vec3d eye, BlockPos pos, Block fluid, Vec3d aim) {
         if (eye.squaredDistanceTo(aim) > Motor.REACH_SQ) return false;
         var hit = world.raycast(new net.minecraft.world.RaycastContext(eye, aim,
             net.minecraft.world.RaycastContext.ShapeType.OUTLINE, net.minecraft.world.RaycastContext.FluidHandling.SOURCE_ONLY, player));
@@ -3331,6 +3614,12 @@ final class TaskRunner {
         flintClaim = workstationClaim = null;
         lastGravelCut = -100;
         course.reset();
+        passage.reset();
+        passagePlan = null;
+        rimProbe = null;
+        nextPassageTick = nextBlockSwap = 0;
+        foodRecovery.reset();
+        workHistory.clear();
         shoreExit = new ShoreExit();
         crossing = new BoatCrossing();
         crossingRequest = null;
@@ -3456,7 +3745,7 @@ final class TaskRunner {
             return true;
         }
         if (tick < overlandDetourUntil || player.isTouchingWater() || canopyExit != null
-                || world.getBlockState(player.getBlockPos().down()).getBlock() instanceof LeavesBlock) {
+                || onTreeCanopy(player, world)) {
             exploreForResources(player, world, tick, "skirting terrain toward surface waypoint");
             return true;
         }
@@ -3645,19 +3934,7 @@ final class TaskRunner {
         if (insideCave && caves.mode() == CaveExplorer.Mode.EXPLORING_CAVE) {
             BlockPos bonusOre = findOpportunisticCaveOre(player, purpose);
             if (bonusOre != null) {
-                if (canAimAt(player, bonusOre)) {
-                    workMineFace(player, world, bonusOre, "mining exposed cave ore");
-                    return;
-                }
-                RouteExecutor.Status bst = navigateToward(player, Pathfinder.Goal.interactReach(bonusOre, 3.3),
-                    Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true), currentTick);
-                statusText = "approaching exposed cave ore";
-                if (bst == RouteExecutor.Status.COMPLETE) {
-                    clearMineOcclusion(player, world, bonusOre);
-                } else if (bst == RouteExecutor.Status.STUCK) {
-                    blacklistedTargets.add(bonusOre);
-                    route.clear();
-                }
+                workOreChore(player, world, bonusOre, "mining exposed cave ore", currentTick);
                 return;
             }
         }
@@ -4193,18 +4470,32 @@ final class TaskRunner {
             route.tick(currentTick, true);
             return;
         }
-        BlockPos direct = findArmReachStillWater(player, world);
+        if (!player.isOnGround() && !route.hasPlan() && !player.isTouchingWater()) {
+            statusText = "waiting for footing before filling bucket";
+            return;
+        }
+        BlockPos feet = player.getBlockPos();
+        boolean fit = player.getHealth() >= 13 && player.getHungerManager().getFoodLevel() > 10
+            && perception.visibleHostiles().isEmpty() && !reflexes.flood.near(feet);
+        if (activeTicks > (fit ? 440 : 55)) {
+            if (activeTargetBlock != null && waterSearch.frontier() == null) waterSearch.reject(activeTargetBlock, currentTick);
+            finishActive("partial", "no safe bucket contact on this approach", currentTick);
+            return;
+        }
+        var direct = player.isOnGround() && !player.isSubmergedInWater()
+            ? findArmReachStillWater(player, world, currentTick) : null;
         if (direct != null) {
             route.clear();
             scoopWater(direct, buckets, currentTick, true);
             return;
         }
         waterFillAimStableTicks = 0;
-        BlockPos feet = player.getBlockPos();
-        BlockPos target = waterSearch.choose(feet, pouredWater, active.pos(), perception.observedWater(), perception::getObserved);
+        BlockPos target = waterSearch.choose(feet, pouredWater, active.pos(), perception.observedWater(),
+            perception::getObserved, fit, currentTick);
         if (target == null) {
-            if (active.pos() != null) finishActive("partial", "no reachable source at the requested water waypoint", currentTick);
-            else scoutForWater(player, world, currentTick);
+            if (!fit || active.pos() != null || waterSearch.triedLead()) {
+                finishActive("partial", "no safe nearby bank for a bucket; deferring water search", currentTick);
+            } else scoutForWater(player, world, currentTick);
             return;
         }
         if (!target.equals(activeTargetBlock)) {
@@ -4217,20 +4508,37 @@ final class TaskRunner {
         boolean stream = WaterSearch.stream(observed);
         statusText = stream ? "following visible water upstream"
             : WaterSearch.source(observed) ? "approaching the water source" : "checking the water waypoint";
-        var bank = waterSearch.stance(target, feet, this::dryMiningRim);
-        var st = bank == null ? RouteExecutor.Status.STUCK
-            : navigateToward(player, bank, Pathfinder.Options.travel(scaffoldCount(player), false), currentTick);
+        var st = approachWater(player, feet, target, fit, currentTick);
         if (st == RouteExecutor.Status.COMPLETE) {
             // Look up the stream or around the lip, then try another witnessed bank before giving up.
             BlockPos look = stream ? WaterSearch.upstreamGaze(target, observed, perception::getObserved) : target;
-            motor.lookAtPoint(waterAim(look), Motor.LookMode.FINE);
+            motor.lookAtPoint(WaterSearch.aim(look), Motor.LookMode.FINE);
             if (++waterFillStuckTicks <= 14) return;
             waterFillStuckTicks = 0;
             route.clear();
             if (waterSearch.changeBank(feet)) return;
         } else if (st != RouteExecutor.Status.STUCK) return;
-        waterSearch.reject(target);
+        waterSearch.reject(target, currentTick);
         route.clear();
+    }
+
+    private RouteExecutor.Status approachWater(ClientPlayerEntity player, BlockPos feet, BlockPos target, boolean fit, int tick) {
+        if (!route.hasPlan()) {
+            var plan = waterSearch.approach(pathfinder, perception, player, feet, target, fit, scaffoldCount(player));
+            if (plan == null) return RouteExecutor.Status.STUCK;
+            if (plan.isEmpty()) return RouteExecutor.Status.COMPLETE;
+            route.setPlan(plan);
+        }
+        if (!fit && !WaterSearch.safeWhenHurt(perception, route.currentPlan())) {
+            route.clear();
+            return RouteExecutor.Status.STUCK;
+        }
+        var result = route.tick(tick, true);
+        if (result == RouteExecutor.Status.COMPLETE && !route.currentPlan().complete()) {
+            route.clear();
+            return RouteExecutor.Status.RUNNING;
+        }
+        return result;
     }
 
     private void scoutForWater(ClientPlayerEntity player, ClientWorld world, int tick) {
@@ -4238,10 +4546,8 @@ final class TaskRunner {
         boolean underground = isUndergroundOrRoofed(player, world);
         int ascent = underground ? WaterSearch.ascentCost(feet.getY(),
             world.getLightLevel(net.minecraft.world.LightType.SKY, feet), hasAnyPickaxe(player)) : 0;
-        boolean fit = player.getHealth() >= 13 && player.getHungerManager().getFoodLevel() > 10
-            && perception.visibleHostiles().isEmpty() && !reflexes.flood.near(feet);
         var cue = perception.recentWaterAudio(tick);
-        var action = waterSearch.scout(feet, player.getYaw(), ascent, fit, cue, tick,
+        var action = waterSearch.scout(feet, player.getYaw(), ascent, true, cue, tick,
             perception.observedCaveSights(), pos -> caves.observedTread(perception, pos), this::dryMiningRim);
         if (!Objects.equals(activeTargetBlock, waterSearch.frontier())) {
             activeTargetBlock = waterSearch.frontier();
@@ -4262,13 +4568,7 @@ final class TaskRunner {
                     route.clear();
                 }
             }
-            case DEFER, SURFACE -> {
-                if (action == WaterSearch.Scout.DEFER && modelControlled) {
-                    finishActive("partial", "no reachable water lead; a long surface climb would be needed", tick);
-                } else if (underground) {
-                    climbToSurface(player, world, tick, "leaving exhausted water search for the surface");
-                } else exploreForResources(player, world, tick, "searching for water source");
-            }
+            case SURFACE, DEFER -> finishActive("partial", "no water found from nearby passages or running water sounds", tick);
         }
     }
 
@@ -4385,7 +4685,7 @@ final class TaskRunner {
             finishActive("completed", "arrived at destination", currentTick);
             return;
         }
-        boolean canopy = world.getBlockState(feet.down()).getBlock() instanceof LeavesBlock;
+        boolean canopy = onTreeCanopy(player, world);
         if (canopyExit != null && !player.isOnGround()) {
             motor.moveToward(Vec3d.ofBottomCenter(canopyExit), false, false, false, true);
             statusText = "landing below the canopy";
@@ -4697,15 +4997,18 @@ final class TaskRunner {
         double range = opportunistic ? 12 : 26;
         LivingEntity quarry = null;
         double bestScore = Double.POSITIVE_INFINITY;
-        List<? extends LivingEntity> animals = "salmon".equals(species) || "cod".equals(species)
-            ? perception.visibleLiving() : perception.visibleFoodAnimals();
-        for (LivingEntity animal : animals) {
+        for (LivingEntity animal : perception.visibleLiving()) {
             if (!animal.isAlive() || !hunt.accepts(animal.getId(), tick)) continue;
             String type = Registries.ENTITY_TYPE.getId(animal.getType()).getPath();
-            if (species != null && !species.equals(type)) continue;
+            boolean fish = FoodRecovery.fishing(type);
+            if (species != null && !species.equals(type) || !fish && !Perception.isFoodAnimal(animal)) continue;
             double distance = player.distanceTo(animal);
             double dy = animal.getY() - player.getY();
             if (distance > range || Math.abs(dy) > (opportunistic ? 4 : 8)) continue;
+            // Fish from shore or a safe surface; don't follow a submerged school into the depths.
+            if (fish && (distance > 10 || dy < -2.5 || player.getAir() < 240)) continue;
+            BlockPos pos = animal.getBlockPos();
+            if (perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ()) || behindRetreat(player.getBlockPos(), pos)) continue;
             double score = HuntPursuit.score(distance, dy, type.equals("pig") || type.equals("cow"));
             if (score < bestScore) {
                 quarry = animal;
@@ -4754,12 +5057,13 @@ final class TaskRunner {
             return true;
         }
         if (inReach) return true;
+        if (distance > 3 && !route.hasPlan() && tryChannelSwim(player, tick, heading)) return true;
         if (pursuitRoute == null || pursuitRoute.getSquaredDistance(target) > 4) {
             route.clear();
             pursuitRoute = target;
         }
         RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.near(target, 1.6),
-            Pathfinder.Options.surface(0, player.getHealth() > 10f), tick);
+            Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f), tick);
         if (st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.COMPLETE) {
             hunt.retire(tick);
             route.clear();
@@ -5027,7 +5331,11 @@ final class TaskRunner {
             finishActive("completed", (use.food() >= 0 ? "ate " : "used ") + target
                 + (use.cell() == null ? "" : " at " + use.cell().toShortString()), tick);
         } else if (tick - use.tick() > (use.food() >= 0 ? 65 : 20)) {
-            finishActive("failed", "no confirmed effect from " + target, tick);
+            if (active.kind() == TaskKind.FILL_WATER && GuiHands.countItem(player, Items.BUCKET) > 0) {
+                waterSearch.reject(use.cell(), tick);
+                pendingUse = null;
+                waterFillStuckTicks = waterFillAimStableTicks = 0;
+            } else finishActive("failed", "no confirmed effect from " + target, tick);
         } else {
             if (use.food() >= 0 && player.isUsingItem() && player.getActiveItem().isOf(use.item())) motor.requestHoldUse();
             statusText = "checking " + target + " use";
@@ -5641,6 +5949,137 @@ final class TaskRunner {
         }
     }
 
+    // A view of sky in an open shaft is not yet a useful surface exit. Cache the
+    // observed rim only briefly: climbing and new sightings change it quickly.
+    boolean belowSurfaceRim(ClientPlayerEntity player) {
+        BlockPos feet = player.getBlockPos();
+        if (feet.getY() >= 64 || player.isTouchingWater()) return false;
+        if (rimProbe == null || rimProbe.getSquaredDistance(feet) > 4 || lastTick >= nextRimProbe) {
+            rimProbe = feet;
+            nextRimProbe = lastTick + 20;
+            rimAbove = client.world.getLightLevel(net.minecraft.world.LightType.SKY, feet) >= 9
+                && (feet.getY() < 54 || TerrainPassage.belowRim(feet, this::shoreCell));
+        }
+        return rimAbove;
+    }
+
+    /** Stage stock before planning. Never let a backpack count authorize a placement. */
+    private boolean stagePassageBlocks(ClientPlayerEntity player, int tick) {
+        if (tick < nextBlockSwap || client.currentScreen != null || gui.isBusy() || !player.isOnGround()
+                || player.isUsingItem() || motor.isMining() || route.isMidPillar()) return false;
+        var inventory = player.getInventory();
+        int best = -1, rank = Integer.MAX_VALUE;
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = inventory.getStack(i);
+            if (stack.isEmpty()) continue;
+            int value = Motor.scaffoldDisposableRank(stack.getItem());
+            if (value == Integer.MAX_VALUE) continue;
+            if (value < rank || value == rank && stack.getCount() > inventory.getStack(best).getCount()) {
+                best = i;
+                rank = value;
+            }
+        }
+        if (best < 9) return false;
+        ItemStack chosen = inventory.getStack(best);
+        Item item = chosen.getItem();
+        int count = chosen.getCount();
+        nextBlockSwap = tick + 80;
+        statusText = "preparing blocks for passage";
+        return gui.startHotbarSwap(s -> s.isOf(item) && s.getCount() >= count);
+    }
+
+    private boolean terrainTask() {
+        return active != null && switch (active.kind()) {
+            case EXPLORE, GATHER_WOOD, GATHER_FOOD -> true;
+            case NAVIGATE -> overlandWaypoint;
+            default -> false;
+        };
+    }
+
+    private boolean tryTerrainPassage(ClientPlayerEntity player, ClientWorld world, BlockPos trunk, int tick) {
+        if (passage.target() != null) return continuePassage(player, tick);
+        if (!terrainTask() || tick < nextPassageTick || !player.isOnGround() || player.isTouchingWater()
+                || player.hasVehicle() || route.isMidPillar() || motor.isMining() || client.currentScreen != null
+                || hunt.committed(tick) || committedOreWork() || reflexes.flood.near(player.getBlockPos())
+                || !perception.visibleHostiles().isEmpty() || (escapeHeading != null && tick - escapedAt < 100)) return false;
+        BlockPos feet = player.getBlockPos();
+        boolean climbing = belowSurfaceRim(player);
+        if (trunk == null && !climbing && isUndergroundOrRoofed(player, world)) return false;
+        nextPassageTick = tick + 12;
+        double heading = course.bearingOr(survey.underway() ? survey.bearing() : exploreHeadingRad);
+        if (trunk == null && overlandWaypoint && active.pos() != null && !course.committed()) {
+            heading = Math.atan2(active.pos().getZ() - player.getZ(), active.pos().getX() - player.getX());
+        }
+        BlockPos site = trunk != null ? trunk : passage.select(feet, heading, climbing, course, this::shoreCell, tick);
+        if (site != null) heading = Math.atan2(site.getZ() + .5 - player.getZ(), site.getX() + .5 - player.getX());
+        if (!course.allows(player.getPos(), heading, tick)) return false;
+        if (!climbing && tryChannelSwim(player, tick, heading)) return true;
+        if (site == null || passage.avoids(site, tick) || site.getSquaredDistance(feet) > 36 * 36) return false;
+        if (stagePassageBlocks(player, tick)) return true;
+        Pathfinder.Goal goal = trunk == null ? Pathfinder.Goal.near(site, 0) : Pathfinder.Goal.interactReach(site, 3.1);
+        int supply = scaffoldCount(player);
+        Pathfinder.Plan path = pathfinder.search(perception, player, feet, goal,
+            trunk == null ? Pathfinder.Options.passage(supply) : Pathfinder.Options.access(supply));
+        if (!path.complete() || path.isEmpty()) {
+            if (!path.complete()) passage.failed(site, tick);
+            return false;
+        }
+        if (course.selecting()) {
+            course.commit(player.getPos(), heading);
+            survey.redirect(heading);
+        }
+        exploreHeadingRad = surfaceMacroHeadingRad = heading;
+        surfaceMacroHeadingSet = true;
+        sideStepUntil = replanCooldown = 0;
+        exploreClimbingOut = false;
+        passage.begin(feet, path.bestNode(), tick);
+        route.clear();
+        route.setPlan(path);
+        passagePlan = path;
+        if (tracer != null) {
+            int placed = 0, broken = 0;
+            for (var step : path.steps()) {
+                placed += step.toPlace().size();
+                broken += step.toBreak().size();
+            }
+            tracer.event("terrain_passage", "target", path.bestNode().toShortString(), "placements", placed,
+                "cuts", broken, "from", feet.toShortString());
+        }
+        return continuePassage(player, tick);
+    }
+
+    private boolean continuePassage(ClientPlayerEntity player, int tick) {
+        BlockPos site = passage.target();
+        if (site == null) return false;
+        if (passagePlan != route.currentPlan() || !terrainTask() || player.isTouchingWater()
+                || player.hasVehicle() || reflexes.flood.near(player.getBlockPos())) {
+            if (passagePlan == route.currentPlan()) route.clear();
+            passagePlan = null;
+            passage.clear();
+            return false;
+        }
+        boolean progressing = !player.isOnGround() || route.isMidPillar() || passage.advancing(player.getBlockPos(), tick);
+        RouteExecutor.Status result = progressing && route.hasPlan() ? route.tick(tick, false) : RouteExecutor.Status.STUCK;
+        if (result == RouteExecutor.Status.RUNNING) {
+            statusText = "crossing to observed land at " + site.toShortString();
+            return true;
+        }
+        boolean arrived = result == RouteExecutor.Status.COMPLETE && player.getBlockPos().getSquaredDistance(site) <= 2;
+        if (tracer != null) tracer.event("terrain_passage_end", "target", site.toShortString(), "result", arrived ? "arrived" : result.name());
+        route.clear();
+        passagePlan = null;
+        if (arrived) {
+            passage.clear();
+            exploreLastPos = exploreProgressAnchor = player.getPos();
+            exploreAnchorTicks = exploreStuckTicks = 0;
+            nextPassageTick = tick + 6;
+        } else {
+            passage.failed(site, tick);
+            course.failedPassage(player.getPos(), exploreHeadingRad, tick);
+        }
+        return true;
+    }
+
     private void exploreForResources(ClientPlayerEntity player, ClientWorld world, int currentTick, String label) {
         statusText = label;
         BlockPos feet = player.getBlockPos();
@@ -5656,7 +6095,7 @@ final class TaskRunner {
             statusText = "landing below the canopy";
             return;
         }
-        boolean onCanopy = world.getBlockState(feet.down()).getBlock() instanceof LeavesBlock;
+        boolean onCanopy = onTreeCanopy(player, world);
         if (onCanopy && !route.isMidPillar()) {
             if (exploreClimbingOut) {
                 route.clear();
@@ -5694,8 +6133,7 @@ final class TaskRunner {
             exploredSurfaceRegions.merge(regionKey, 1, (a, b) -> Math.min(12, a + b));
         }
         if (currentTick % 40 == 0) {
-            int dryDirs = countDryLandDirections(player, world);
-            onIslandLikely = feet.getY() <= 78 && dryDirs <= 2;
+            onIslandLikely = feet.getY() <= 78 && !belowSurfaceRim(player) && surroundedByWater(player);
         }
         if (onIslandLikely) {
             islandConfinedTicks++;
@@ -5822,7 +6260,9 @@ final class TaskRunner {
         if (circling && channelTravel() && !onCanopy && !retreating && course.confined(curPos)) return;
         boolean rawHeadingBad = isHeadingIntoWaterOrWall(player, world, exploreHeadingRad);
         double axis = course.bearingOr(survey.underway() ? survey.bearing() : exploreHeadingRad);
-        if (rawHeadingBad && !retreating && tryChannelSwim(player, currentTick, axis)) return;
+        if (!retreating && (stuck || circling || rawHeadingBad && headingBadFlipStreak >= 1)
+                && tryTerrainPassage(player, world, null, currentTick)) return;
+        if (rawHeadingBad && tryChannelSwim(player, currentTick, retreating ? exploreHeadingRad : axis)) return;
         boolean wideWaterAhead = rawHeadingBad && isHeadingIntoWideWater(player, exploreHeadingRad);
         boolean headingBad = rawHeadingBad && currentTick - lastHeadingBadFlipTick >= 8
             && shouldFlipForHeadingBad(currentTick, lastHeadingBadFlipTick, wideWaterAhead);
@@ -5975,27 +6415,75 @@ final class TaskRunner {
     }
 
     private boolean channelTravel() {
-        return active != null && (active.kind() == TaskKind.EXPLORE || active.kind() == TaskKind.NAVIGATE && overlandWaypoint);
+        return terrainTask() || hunt.committed(lastTick) || escapeHeading != null && lastTick - escapedAt < 100
+            || active != null && (active.kind() == TaskKind.HUNT_ENTITY || active.kind() == TaskKind.COLLECT_DROPS);
     }
 
     private boolean tryChannelSwim(ClientPlayerEntity player, int tick, double heading) {
-        if (!channelTravel() || !player.isOnGround()
-                || player.getHealth() <= 10 || player.getAir() < 200 || shoreExit.avoidsReturn(tick, heading)
-                || !course.startSwim(player.getBlockPos(), heading, tick, this::channelCell)) return false;
-        route.clear();
+        boolean wet = player.isTouchingWater();
+        if (!channelTravel() || !wet && !player.isOnGround() || player.hasVehicle() || crossing.active()
+                || player.getAir() < 200
+                || player.isInLava() || smeltLoaded || recoveringWorkstation || route.isMidPillar()
+                || shoreExit.active() || shoreExit.avoidsReturn(tick, heading) || perception.observedWater().isEmpty()) return false;
+        BlockPos feet = player.getBlockPos();
+        if (wet) {
+            for (int i = 0; i < 2 && channelCell(feet.up()) == ShoreExit.Cell.WATER; i++) feet = feet.up();
+            if (!ShoreExit.breathable(feet, this::channelCell)) return false;
+        }
+        if (!course.startSwim(feet, heading, tick, this::channelCell)) {
+            return !wet && !hunt.committed(tick) && (escapeHeading == null || tick - escapedAt >= 100)
+                && course.allows(player.getPos(), heading, tick) && surveyRunout(player, heading, tick);
+        }
+        if (shoreExit.avoidsReturn(tick, course.swimBearing())) {
+            course.stopSwim(tick);
+            return false;
+        }
         return tickChannelSwim(player, tick);
+    }
+
+    private boolean prepareChannel(ClientPlayerEntity player, BlockPos bank, int tick) {
+        BlockPos feet = player.getBlockPos();
+        if (player.isOnGround() && !player.isTouchingWater() && crossing.ready(tick)
+                && !course.excludesLaunch(player.getPos(), tick) && perception.visibleHostiles().isEmpty()
+                && unfinishedSmelts.isEmpty() && SafeDescent.countBoats(player) > 0) {
+            var launch = BoatCrossing.channelLaunch(player.getPos(), bank, course.swimLevel(), this::channelCell);
+            if (launch != null && beginCrossing(player, tick, launch, false)) return true;
+        }
+        if (!SurfaceCourse.safeSwim(player.getHealth(), player.getAir(), !perception.visibleHostiles().isEmpty(),
+                Math.hypot(feet.getX() - bank.getX(), feet.getZ() - bank.getZ()), feet.getY() - course.swimLevel())) {
+            course.stopSwim(tick);
+            return false;
+        }
+        route.clear();
+        sideStepUntil = 0;
+        return false;
     }
 
     private boolean tickChannelSwim(ClientPlayerEntity player, int tick) {
         if (!course.swimming()) return false;
-        if (!channelTravel() || player.getAir() < 100) {
+        // A new task or waypoint cannot turn a committed surface crossing into a U-turn.
+        if (player.getAir() < 140 || behindRetreat(player.getBlockPos(), course.swimBank())
+                || player.getHealth() <= 5 && (player.getAir() < 220 || !perception.visibleHostiles().isEmpty())) {
+            if (player.isTouchingWater()) motor.requestJump();
             course.stopSwim(tick);
             return false;
         }
-        BlockPos target = course.swimTarget(player.getPos(), player.isOnGround() && !player.isTouchingWater(), tick, this::channelCell);
-        if (target == null) return false;
-        statusText = "crossing a short channel to a clear bank";
-        exploreHeadingRad = Math.atan2(target.getZ() + 0.5 - player.getZ(), target.getX() + 0.5 - player.getX());
+        boolean grounded = player.isOnGround() && !player.isTouchingWater();
+        BlockPos bank = course.swimBank();
+        if (course.preparingSwim()) {
+            if (prepareChannel(player, bank, tick)) return true;
+            if (!course.swimming()) return false;
+        }
+        BlockPos target = course.swimTarget(player.getPos(), grounded, tick, this::channelCell);
+        if (target == null) {
+            if (grounded && Math.hypot(bank.getX() + 0.5 - player.getX(), bank.getZ() + 0.5 - player.getZ()) < 0.8) {
+                shoreExit.land(bank, course.swimBearing(), tick);
+                return leaveWater(player, tick);
+            }
+            return false;
+        }
+        statusText = "crossing to a clear bank";
+        exploreHeadingRad = course.swimBearing();
         motor.moveToward(Vec3d.ofBottomCenter(target), false, player.isTouchingWater(), false, true);
         return true;
     }
@@ -6018,6 +6506,7 @@ final class TaskRunner {
         int nx = (int) Math.floor(player.getX() + dx * 0.95);
         int nz = (int) Math.floor(player.getZ() + dz * 0.95);
         if (player.isOnGround() && hasDangerousDropAhead(nx, player.getBlockY(), nz)) {
+            if (tryTerrainPassage(player, world, null, currentTick)) return;
             motor.lookAtPoint(new Vec3d(nx + 0.5, player.getY() - 1, nz + 0.5), Motor.LookMode.NORMAL);
             exploreStuckTicks += 2;
             return;
@@ -6194,41 +6683,22 @@ final class TaskRunner {
         return blocked >= 6;
     }
 
-    /** Counts how many of 8 compass directions have continuous dry land rather than open ocean/water. */
-    private int countDryLandDirections(ClientPlayerEntity player, ClientWorld world) {
-        int by = player.getBlockY();
-        int dryCount = 0;
-        int[] probeDists = {6, 14, 24, 36};
+    private boolean surroundedByWater(ClientPlayerEntity player) {
+        int water = 0, dry = 0;
+        BlockPos feet = player.getBlockPos();
         for (int i = 0; i < 8; i++) {
-            double rad = i * (Math.PI / 4.0);
-            double dx = Math.cos(rad);
-            double dz = Math.sin(rad);
-            int waterHits = 0;
-            int dryHits = 0;
-            for (int dist : probeDists) {
-                int bx = (int) Math.floor(player.getX() + dx * dist);
-                int bz = (int) Math.floor(player.getZ() + dz * dist);
-                for (int dy = 8; dy >= -10; dy--) {
-                    BlockState st = perception.getObserved(bx, by + dy, bz);
-                    if (st == null) continue;
-                    if (st.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.WATER)) {
-                        waterHits++;
-                        break;
-                    }
-                    if (Perception.isSolidSupport(st)) {
-                        dryHits++;
-                        break;
-                    }
+            double angle = i * Math.PI / 4;
+            if (isHeadingIntoWideWater(player, angle)) water++;
+            int x = feet.getX() + (int) Math.round(16 * Math.cos(angle));
+            int z = feet.getZ() + (int) Math.round(16 * Math.sin(angle));
+            for (int y = feet.getY() - 2; y <= feet.getY() + 5; y++) {
+                if (ShoreExit.dry(new BlockPos(x, y, z), this::shoreCell)) {
+                    dry++;
+                    break;
                 }
             }
-            if (waterHits == 0 && dryHits > 0) {
-                dryCount++;
-            } else if (waterHits == 0 && dryHits == 0) {
-                // Unobserved direction — don't falsely call it ocean
-                dryCount++;
-            }
         }
-        return dryCount;
+        return TerrainPassage.island(water, dry);
     }
 
     /** True when observed blocks 6..28m along `rad` show open water/ocean rather than a small local rock/tree. */
@@ -6450,7 +6920,10 @@ final class TaskRunner {
     }
 
     private ShoreExit.Cell shoreCell(BlockPos pos) {
-        BlockState state = perception.getObserved(pos);
+        return terrainCell(perception.getObserved(pos));
+    }
+
+    static ShoreExit.Cell terrainCell(BlockState state) {
         if (state == null || Perception.isHazardBlock(state)) return ShoreExit.Cell.BLOCKED;
         if (!state.getFluidState().isEmpty()) {
             return state.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.WATER) && !state.blocksMovement()
@@ -6499,6 +6972,7 @@ final class TaskRunner {
         }
         if (beginCrossing(player, tick, bearing, true)) return true;
         statusText = "looking for open water to launch the boat";
+        if (!player.isTouchingWater() && surveyRunout(player, bearing, tick)) return true;
         if (water != null && player.getBlockPos().getSquaredDistance(water) > 9) {
             if (navigateToward(player, Pathfinder.Goal.near(water, 2.8),
                     Pathfinder.Options.travel(0, player.getHealth() > 10), tick) == RouteExecutor.Status.STUCK) {
@@ -6520,17 +6994,32 @@ final class TaskRunner {
                 || recoveringWorkstation || smeltLoaded || route.isMidPillar() || perception.observedWater().isEmpty()
                 || shoreExit.avoidsReturn(tick, bearing) || SafeDescent.countBoats(player) == 0
                 || isUndergroundOrRoofed(player, world)) return false;
+        if (!player.isTouchingWater() && tryChannelSwim(player, tick, bearing)) return true;
+        if (player.getHealth() <= 10 || player.getAir() < 200) return false;
         return beginCrossing(player, tick, bearing, false);
     }
 
+    private boolean surveyRunout(ClientPlayerEntity player, double bearing, int tick) {
+        if (!perception.visibleHostiles().isEmpty()) return false;
+        Vec3d runout = shoreExit.survey(player.getBlockPos(), bearing, tick, this::channelCell);
+        if (runout == null) return false;
+        statusText = "checking the far bank for a way inland";
+        motor.lookAtPoint(runout, Motor.LookMode.SCAN);
+        return true;
+    }
+
     private boolean beginCrossing(ClientPlayerEntity player, int tick, double bearing, boolean explicit) {
-        BoatCrossing.Launch launch = BoatCrossing.launch(player.getPos(), bearing, explicit, this::shoreCell);
+        return beginCrossing(player, tick, BoatCrossing.launch(player.getPos(), bearing, explicit, this::channelCell), explicit);
+    }
+
+    private boolean beginCrossing(ClientPlayerEntity player, int tick, BoatCrossing.Launch launch, boolean explicit) {
         if (launch == null) return false;
         if (!ensureToolInHotbar(player, SafeDescent::isBoatStack)) {
             statusText = "moving boat to hotbar";
             return gui.isBusy();
         }
         route.clear();
+        if (course.swimming()) course.stopSwim(tick);
         sideStepUntil = 0;
         crossingRequest = explicit ? active : null;
         if (shoreExit.active()) shoreExit = new ShoreExit();
@@ -6539,7 +7028,7 @@ final class TaskRunner {
     }
 
     private boolean continueCrossing(ClientPlayerEntity player, int tick) {
-        crossing.tick(client, motor, perception, this::shoreCell, tick);
+        crossing.tick(client, motor, perception, this::channelCell, tick);
         statusText = crossing.status();
         if (!crossing.active() && crossing.failure() != null) {
             noteFailedBank(player, crossing.bearing(), tick, crossing.failure());
@@ -6553,6 +7042,7 @@ final class TaskRunner {
         }
         if (crossing.active() || crossing.failure() != null) return true;
         exploreHeadingRad = crossing.bearing();
+        if (crossing.arrival() != null) shoreExit.land(crossing.arrival(), crossing.bearing(), tick);
         exploreProgressAnchor = exploreLastPos = player.getPos();
         exploreAnchorTicks = exploreStuckTicks = islandConfinedTicks = 0;
         return false;
@@ -6563,12 +7053,16 @@ final class TaskRunner {
                 || client.currentScreen != null || smeltLoaded || reflexes.flood.near(player.getBlockPos())) return false;
         if (crossing.active() && continueCrossing(player, tick)) return true;
         if (player.hasVehicle()) return false;
-        if (player.isTouchingWater()) course.enteredWater(player.getPos(), tick);
+        if (tickChannelSwim(player, tick)) return true;
         if (isBoatUse(active != null ? active : queue.peekFirst()) && !player.isSubmergedInWater()) {
             if (player.isTouchingWater()) motor.requestJump();
             return false;
         }
-        if (tickChannelSwim(player, tick)) return true;
+        if (!player.isTouchingWater() && shoreExit.surveying(tick) && !shoreExit.active()
+                && tryChannelSwim(player, tick, shoreExit.surveyBearing())) return true;
+        if (player.isTouchingWater() && tryFloatingMeal(player, tick)) return true;
+        if (player.isTouchingWater() && !shoreExit.active() && tryChannelSwim(player, tick, waterBearing(player))) return true;
+        if (player.isTouchingWater()) course.enteredWater(player.getPos(), tick);
         if (player.isTouchingWater() && active != null && (!shoreExit.active() || shoreExit.inChannel() && tick % 8 == 0)
                 && (active.kind() == TaskKind.EXPLORE || active.kind() == TaskKind.NAVIGATE && overlandWaypoint)
                 && tryBoatCrossing(player, world, tick, waterBearing(player))) return true;
@@ -6588,6 +7082,11 @@ final class TaskRunner {
     }
 
     private double waterBearing(ClientPlayerEntity player) {
+        if (escapeHeading != null && lastTick - escapedAt < 100) return Math.atan2(escapeHeading.z, escapeHeading.x);
+        if (hunt.committed(lastTick)) return Math.atan2(hunt.lastSeen().z - player.getZ(), hunt.lastSeen().x - player.getX());
+        if (active != null && active.kind() == TaskKind.GATHER_WOOD && activeTargetBlock != null) {
+            return Math.atan2(activeTargetBlock.getZ() + 0.5 - player.getZ(), activeTargetBlock.getX() + 0.5 - player.getX());
+        }
         if (active != null && active.kind() == TaskKind.NAVIGATE && active.pos() != null) {
             return course.bearingOr(Math.atan2(active.pos().getZ() + 0.5 - player.getZ(),
                 active.pos().getX() + 0.5 - player.getX()));
@@ -6597,6 +7096,18 @@ final class TaskRunner {
 
     private boolean leaveWater(ClientPlayerEntity player, int tick) {
         if (!shoreExit.active()) {
+            // Unplanned wet contact disproves the incoming approach. Record that edge
+            // before clearing the plan so a fresh search cannot immediately replay it.
+            if (player.isTouchingWater() && route.hasPlan()) {
+                BlockPos feet = player.getBlockPos();
+                for (Pathfinder.Step step : route.currentPlan().steps()) {
+                    if (step.to().getX() == feet.getX() && step.to().getZ() == feet.getZ()
+                            && Math.abs(step.to().getY() - feet.getY()) <= 1) {
+                        route.memory().block(step, tick);
+                        break;
+                    }
+                }
+            }
             route.clear();
             canopyExit = null;
             exploreClimbingOut = false;
@@ -6639,20 +7150,35 @@ final class TaskRunner {
 
     private BlockPos findImmediateReachableLog(ClientPlayerEntity player, ClientWorld world) {
         BlockPos feet = player.getBlockPos();
-        for (int dy = -2; dy <= 3; dy++) {
-            for (int dx = -2; dx <= 2; dx++) {
-                for (int dz = -2; dz <= 2; dz++) {
-                    BlockPos p = feet.add(dx, dy, dz);
-                    if (blacklistedTargets.contains(p) || behindRetreat(feet, p)) continue;
-                    if (world.getBlockState(p).isIn(BlockTags.LOGS)
-                            && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(p)) <= Motor.REACH_SQ
-                            && motor.findAimPoint(p) != null) {
-                        return p;
-                    }
-                }
-            }
+        BlockPos best = null;
+        double score = Double.POSITIVE_INFINITY;
+        for (BlockPos p : perception.observedLogs()) {
+            double distance = feet.getSquaredDistance(p);
+            if (distance > 49 || behindRetreat(feet, p)) continue;
+            boolean sameTrunk = lastChoppedLogPos != null && p.getX() == lastChoppedLogPos.getX()
+                && p.getZ() == lastChoppedLogPos.getZ();
+            double cost = scoreLogTarget(Math.sqrt(distance), p.getY() - feet.getY(), 0, sameTrunk);
+            if (cost >= score || !safeMineSite(player, p) || !canAimAt(player, p)
+                    || !world.getBlockState(p).isIn(BlockTags.LOGS)) continue;
+            best = p;
+            score = cost;
         }
-        return null;
+        return best;
+    }
+
+    private boolean onTreeCanopy(ClientPlayerEntity player, ClientWorld world) {
+        if (!player.isOnGround() || player.isTouchingWater() || route.isMidPillar()) return false;
+        BlockPos feet = player.getBlockPos();
+        return world.getBlockState(feet.down()).getBlock() instanceof LeavesBlock
+            && (canopyExit != null || CanopyExit.elevated(feet, this::canopyCell));
+    }
+
+    private CanopyExit.Cell canopyCell(BlockPos pos) {
+        BlockState state = perception.getObserved(pos);
+        if (state == null || !state.getFluidState().isEmpty() || Perception.isHazardBlock(state)) return CanopyExit.Cell.BLOCKED;
+        if (state.getBlock() instanceof LeavesBlock || state.isIn(BlockTags.LOGS)) return CanopyExit.Cell.LEAF;
+        if (Perception.isSolidSupport(state)) return CanopyExit.Cell.GROUND;
+        return Perception.isPassable(state) ? CanopyExit.Cell.OPEN : CanopyExit.Cell.BLOCKED;
     }
 
     /** Commit to a sighted landing until touchdown. Never probe or cut through an unseen roof. */
@@ -6679,17 +7205,13 @@ final class TaskRunner {
         if (canopyExit == null && lastTick >= canopyRetryTick) {
             canopyExit = CanopyExit.choose(feet, exploreHeadingRad, player.getHealth(), p -> {
                 if (lastTick < blockedCanopyUntil && p.equals(blockedCanopyFloor)) return CanopyExit.Cell.BLOCKED;
-                BlockState state = perception.getObserved(p);
-                if (state == null || !state.getFluidState().isEmpty() || Perception.isHazardBlock(state)) return CanopyExit.Cell.BLOCKED;
-                if (state.getBlock() instanceof LeavesBlock || state.isIn(BlockTags.LOGS)) return CanopyExit.Cell.LEAF;
-                if (Perception.isSolidSupport(state)) return CanopyExit.Cell.GROUND;
-                return Perception.isPassable(state) ? CanopyExit.Cell.OPEN : CanopyExit.Cell.BLOCKED;
+                return canopyCell(p);
             });
             canopyRetryTick = lastTick + 4;
         }
         if (canopyExit != null) {
             canopySearchTicks = 0;
-            motor.moveToward(Vec3d.ofBottomCenter(canopyExit), false, false, false, true);
+            motor.moveToLanding(canopyExit);
             return true;
         }
         // Look over the lip to acquire an actual floor. On a continuous crown, move
@@ -6888,6 +7410,11 @@ final class TaskRunner {
         if (smeltChoreTarget == null) return false;
 
         int remSec = Math.max(0, remTicks / 20);
+        BlockState observed = perception.getObserved(smeltChoreTarget);
+        if (observed != null && miningKind(observed).ore()) {
+            workOreChore(player, world, smeltChoreTarget, "mining nearby while smelting (" + remSec + "s)", currentTick);
+            return true;
+        }
         if (canAimAt(player, smeltChoreTarget)) {
             workMineFace(player, world, smeltChoreTarget, "mining nearby while smelting (" + remSec + "s)");
             return true;
@@ -7075,22 +7602,24 @@ final class TaskRunner {
             Item it = item.getStack().getItem();
             boolean high = isHighValueDrop(it);
             if (!high && gui.discarded.near(it, dropPos, player.age)) continue;
+            boolean food = Motor.foodScore(item.getStack(), true) > 0;
             if (!dryPassage(dropPos)
-                    || it == Items.OBSIDIAN && perception.isNearKnownLava(dropPos.getX(), dropPos.getY(), dropPos.getZ())) continue;
+                    || (food || it == Items.OBSIDIAN) && perception.isNearKnownLava(dropPos.getX(), dropPos.getY(), dropPos.getZ())) continue;
             boolean requested = active != null && active.kind() == TaskKind.GATHER_BLOCK && active.target() != null
                 && !isStoneRequest(active.target())
                 && Registries.ITEM.getId(it).getPath().equals(VanillaRecipeCatalog.stripNamespace(active.target()));
             if (!requested && InventoryTriage.isJunkItem(it)) continue;
-            if (lockedFace && !high && !requested) continue;
+            boolean meal = food && FoodRecovery.needed(player.getHealth(), player.getHungerManager().getFoodLevel());
+            if (lockedFace && !high && !requested && !meal) continue;
             boolean valuable = high || requested
                 || item.getStack().isIn(ItemTags.LOGS)
                 || (item.getStack().isIn(ItemTags.WOOL) || item.getStack().isIn(ItemTags.BEDS))
                     && !camp.canRest(player)
-                || Motor.foodScore(item.getStack(), true) > 0
+                || food
                 || (wantGravel && it == Items.GRAVEL)
                 || (wantStone && (it == Items.COBBLESTONE || it == Items.COBBLED_DEEPSLATE || it == Items.BLACKSTONE));
             if (!valuable || !canPickUp(player, item.getStack())) continue;
-            double score = dSq - (high ? 100.0 : 0.0) - (wantGravel && it == Items.FLINT ? 100.0 : 0.0);
+            double score = dSq - (meal ? 150.0 : high ? 100.0 : 0.0) - (wantGravel && it == Items.FLINT ? 100.0 : 0.0);
             if (score < bestScore) {
                 bestScore = score;
                 best = item;
@@ -7119,6 +7648,9 @@ final class TaskRunner {
     }
 
     private void finishActive(String outcome, String detail, int tick) {
+        treeApproach.clear();
+        passage.clear();
+        passagePlan = null;
         flintClaim = null;
         placedGravelPos = null;
         yieldAfterCut = false;
@@ -7137,6 +7669,7 @@ final class TaskRunner {
                     localCooldownKey(active.kind(), active.target()),
                     tick + LOCAL_TASK_FAILURE_COOLDOWN_TICKS);
             }
+            workHistory.record(active, tick, outcome);
             recentReceipts.addLast(new TaskReceipt(active.id(), active.kind().name().toLowerCase(),
                 active.target(), outcome, detail, tick));
             while (recentReceipts.size() > 8) recentReceipts.removeFirst();
@@ -7149,7 +7682,7 @@ final class TaskRunner {
         activeTargetBlock = null;
         endMiningTask();
         useItemAttemptTicks = 0;
-        waterSearch.reset();
+        waterSearch.endTask();
         waterFillAimStableTicks = waterFillStuckTicks = 0;
         pendingUse = null;
         openedFurnace = null;
@@ -7392,7 +7925,8 @@ final class TaskRunner {
         String clean = target.toLowerCase().replace("minecraft:", "").trim();
         return clean.equals("raw_meat") || clean.equals("meat") || clean.equals("food")
             || clean.contains("beef") || clean.contains("pork") || clean.contains("mutton")
-            || clean.contains("chicken") || clean.contains("rabbit");
+            || clean.contains("chicken") || clean.contains("rabbit")
+            || clean.equals("cod") || clean.equals("cooked_cod") || clean.equals("salmon") || clean.equals("cooked_salmon");
     }
 
     private static Item resolveSmeltInput(String target, ClientPlayerEntity p) {
@@ -7403,6 +7937,8 @@ final class TaskRunner {
             if (clean.contains("mutton")) return Items.MUTTON;
             if (clean.contains("chicken")) return Items.CHICKEN;
             if (clean.contains("rabbit")) return Items.RABBIT;
+            if (clean.endsWith("cod")) return Items.COD;
+            if (clean.endsWith("salmon")) return Items.SALMON;
             return findBestRawMeat(p);
         }
         // Dynamic vanilla smelting lookup for ANY smeltable item (raw_iron, raw_gold, sand->glass, log->charcoal, ancient_debris, etc.)!
@@ -7439,21 +7975,24 @@ final class TaskRunner {
     }
 
     private static Item findBestRawMeat(ClientPlayerEntity p) {
-        Item[] raw = {Items.BEEF, Items.PORKCHOP, Items.MUTTON, Items.CHICKEN, Items.RABBIT};
-        for (Item item : raw) if (GuiHands.countItem(p, item) > 0) return item;
+        for (Item item : RawFood.MEATS) if (GuiHands.countItem(p, item) > 0) return item;
         return null;
     }
 
+    private static final class RawFood {
+        static final Item[] MEATS = {Items.BEEF, Items.PORKCHOP, Items.MUTTON, Items.SALMON, Items.COD, Items.RABBIT, Items.CHICKEN};
+    }
+
     private static int countRawMeat(ClientPlayerEntity p) {
-        return GuiHands.countItem(p, Items.BEEF) + GuiHands.countItem(p, Items.PORKCHOP)
-            + GuiHands.countItem(p, Items.MUTTON) + GuiHands.countItem(p, Items.CHICKEN)
-            + GuiHands.countItem(p, Items.RABBIT);
+        int count = 0;
+        for (Item item : RawFood.MEATS) count += GuiHands.countItem(p, item);
+        return count;
     }
 
     private static int countCookedMeat(ClientPlayerEntity p) {
-        return GuiHands.countItem(p, Items.COOKED_BEEF) + GuiHands.countItem(p, Items.COOKED_PORKCHOP)
-            + GuiHands.countItem(p, Items.COOKED_MUTTON) + GuiHands.countItem(p, Items.COOKED_CHICKEN)
-            + GuiHands.countItem(p, Items.COOKED_RABBIT);
+        int count = 0;
+        for (Item item : RawFood.MEATS) count += GuiHands.countItem(p, cookedOf(item));
+        return count;
     }
 
     private static Item cookedOf(Item raw) {
@@ -7462,6 +8001,8 @@ final class TaskRunner {
         if (raw == Items.MUTTON) return Items.COOKED_MUTTON;
         if (raw == Items.CHICKEN) return Items.COOKED_CHICKEN;
         if (raw == Items.RABBIT) return Items.COOKED_RABBIT;
+        if (raw == Items.COD) return Items.COOKED_COD;
+        if (raw == Items.SALMON) return Items.COOKED_SALMON;
         return null;
     }
 }

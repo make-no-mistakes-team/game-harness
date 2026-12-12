@@ -28,6 +28,7 @@ final class MiningFace {
         private BlockPos destination;
         private double closest;
         private int stalled;
+        private int cuts, attempts, scanUntil, lastAdvance;
         private int looking;
         private int nextSurvey;
         private final List<BlockPos> blocked = new ArrayList<>(2);
@@ -39,20 +40,66 @@ final class MiningFace {
         void focus(BlockPos goal, BlockPos feet) {
             if (goal.equals(destination)) return;
             destination = goal.toImmutable();
-            closest = goal.getSquaredDistance(feet);
-            stalled = 0;
-            nextSurvey = 0;
+            closest = feet == null ? Double.POSITIVE_INFINITY : goal.getSquaredDistance(feet);
+            stalled = looking = attempts = scanUntil = nextSurvey = 0;
+            cuts = -1;
             blocked.clear();
         }
 
-        boolean advance(BlockPos goal, BlockPos feet) {
-            focus(goal, feet);
-            double distance = goal.getSquaredDistance(feet);
-            if (distance < closest) {
-                closest = distance;
-                stalled = 0;
+        boolean advance(BlockPos goal, BlockPos groundedFeet, int routeCuts, int tick) {
+            focus(goal, groundedFeet);
+            double distance = groundedFeet == null ? closest : goal.getSquaredDistance(groundedFeet);
+            if (distance < closest || cuts >= 0 && routeCuts > cuts) {
+                closest = Math.min(distance, closest);
+                attempts = stalled = 0;
             }
+            cuts = routeCuts;
+            lastAdvance = tick;
             return ++stalled <= 220;
+        }
+
+        boolean committed(int tick) {
+            return destination != null && stalled > 0 && stalled <= 220 && tick - lastAdvance <= 4;
+        }
+
+        // A failed edge is not a failed deposit. Inspect the next ledge from alternating bearings.
+        boolean retry(int tick) {
+            if (++attempts > 3) return false;
+            scanUntil = tick + 12;
+            return true;
+        }
+
+        boolean scanning(int tick) { return tick < scanUntil; }
+        int scanOffset() { return attempts == 2 ? 45 : attempts == 3 ? -45 : 0; }
+        boolean retrying() { return attempts > 0; }
+        boolean tryWalk() { return attempts == 1; }
+
+        Pathfinder.Goal nearerBank(BlockPos from, BlockPos target, Predicate<BlockPos> safe) {
+            double radius = Math.sqrt(from.getSquaredDistance(target)) - 3;
+            return new Pathfinder.Goal() {
+                @Override public boolean isSatisfied(int x, int y, int z) {
+                    int dx = x - target.getX(), dy = y - target.getY(), dz = z - target.getZ();
+                    return dx * dx + dy * dy + dz * dz <= radius * radius && safe.test(new BlockPos(x, y, z));
+                }
+
+                @Override public double heuristic(int x, int y, int z) {
+                    return Pathfinder.ticksEstimate(x, y, z, target.getX(), target.getY(), target.getZ());
+                }
+            };
+        }
+
+        Pathfinder.Goal oreStance(BlockPos ore, Perception sight, Predicate<BlockPos> safe) {
+            return new Pathfinder.Goal() {
+                @Override public boolean isSatisfied(int x, int y, int z) {
+                    if (!pickupReach(ore, sight, x, y, z)) return false;
+                    BlockPos feet = new BlockPos(x, y, z);
+                    return !blocked.contains(feet) && safe.test(feet);
+                }
+
+                @Override public double heuristic(int x, int y, int z) {
+                    return Pathfinder.ticksEstimate(x, y, z, ore.getX(), ore.getY() - 1, ore.getZ());
+                }
+            };
         }
 
         boolean anotherStance(BlockPos feet) {
@@ -93,6 +140,25 @@ final class MiningFace {
             looking = 0;
             nextSurvey = 0;
         }
+    }
+
+    /** A high cut must fall past its lip into pickup height. A high shelf requires climbing first. */
+    static boolean pickupReach(BlockPos ore, Perception sight, int x, int y, int z) {
+        int dx = Math.abs(ore.getX() - x), dz = Math.abs(ore.getZ() - z), dy = ore.getY() - y;
+        if (dx > 1 || dz > 1 || dy < -1 || dy > 4 || dx + dz == 0 && dy < 2) return false;
+        // Floor seams are mined from beside them, never by standing on the cut. Don't
+        // send a drop down a known hole; unexposed base rock under a seam is still unknown.
+        if (dx + dz > 0) {
+            int floor = Math.min(ore.getY() - 1, y);
+            if (dy > 0 && Pathfinder.dry(sight.getObserved(ore.getX(), y, ore.getZ()))) floor--;
+            var below = sight.getObserved(ore.getX(), floor, ore.getZ());
+            if (below != null && !Perception.isSolidSupport(below)) return false;
+        }
+        // A stance's own head cell is necessarily clear (or part of the planned opening).
+        for (int h = ore.getY() - 1; h > (dx + dz == 0 ? y + 1 : y); h--) {
+            if (!Pathfinder.dry(sight.getObserved(ore.getX(), h, ore.getZ()))) return false;
+        }
+        return true;
     }
 
     static boolean supports(Box box, BlockPos pos) {

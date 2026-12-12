@@ -3,9 +3,8 @@ package io.gameharness.survival;
 import static io.gameharness.survival.MiningFace.Kind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.util.Set;
-import net.minecraft.Bootstrap;
-import net.minecraft.SharedConstants;
+import java.util.List;
+import net.minecraft.block.Blocks;
 import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -17,8 +16,7 @@ import org.junit.jupiter.api.Test;
 final class OreRecoveryTest {
     @BeforeAll
     static void bootstrapItems() {
-        SharedConstants.createGameVersion();
-        Bootstrap.initialize();
+        VanillaTags.load();
     }
 
     @Test
@@ -35,14 +33,14 @@ final class OreRecoveryTest {
         pack.setStack(0, new ItemStack(Items.RAW_IRON, 3));
         drops.reconcile(pack, Vec3d.ofBottomCenter(feet), 91);
         assertEquals(overhead.north(), drops.first().pos());
-        assertTrue(drops.pursue());
+        assertTrue(drops.pursue(feet, 0, 91));
         BlockPos landing = feet.east(2).north();
         Vec3d aim = drops.aim(feet.getY(), 92, landing.down()::equals);
         assertEquals(Vec3d.ofBottomCenter(landing), aim);
-        assertEquals(landing, drops.stance(aim, feet, landing::equals));
+        assertTrue(drops.contact(aim, p -> true).isSatisfied(2, 0, -1));
         pack.setStack(0, new ItemStack(Items.RAW_IRON, 5));
         drops.reconcile(pack, aim, 107);
-        assertFalse(drops.pursue());
+        assertNull(drops.first());
     }
 
     @Test
@@ -64,7 +62,7 @@ final class OreRecoveryTest {
         face.expire(225);
         assertTrue(face.connected(first.south(3)));
         assertFalse(face.connected(first.east(5)));
-        assertTrue(drops.pursue());
+        assertTrue(drops.pursue(first, 0, 225));
         var second = first.east(5);
         for (int i = 0; i < 7; i++) drops.confirm(IRON, second.south(i % 3).up(i / 3), 240 + i * 30, 0);
         pack.setStack(2, new ItemStack(Items.RAW_IRON, 7));
@@ -91,7 +89,8 @@ final class OreRecoveryTest {
         assertTrue(drops.observe(Items.RAW_IRON, 4, seen, 33));
         assertFalse(drops.observe(Items.RAW_IRON, 5, seen.add(1, 0, 0), 35));
         assertEquals(seen, drops.aim(0, 39, p -> false));
-        assertEquals(Vec3d.ofBottomCenter(BlockPos.ORIGIN), drops.aim(0, 61, p -> false));
+        assertEquals(seen, drops.aim(0, 135, p -> false));
+        assertEquals(Vec3d.ofBottomCenter(BlockPos.ORIGIN), drops.aim(0, 300, p -> false));
     }
 
     @Test
@@ -100,18 +99,76 @@ final class OreRecoveryTest {
         var cut = feet.east(3);
         Vec3d aim = Vec3d.ofBottomCenter(cut);
         var drops = new OreRecovery();
-        assertNull(drops.stance(aim, feet, p -> false));
-        assertEquals(feet.east(), drops.stance(aim, feet, feet.east()::equals));
-        Set<BlockPos> ledges = Set.of(cut.west(), cut.east());
-        assertEquals(cut.west(), drops.stance(aim, feet, ledges::contains));
-        drops.unreachable(cut.west());
-        assertEquals(cut.east(), drops.stance(aim, feet, ledges::contains));
-        for (int i = 0; i < 8; i++) drops.confirm(COAL, cut.up(i % 2).north(i / 2), i * 30, 0);
-        for (int i = 0; i < 120; i++) drops.pursue();
+        drops.confirm(IRON, cut, 0, 0);
+        var goal = drops.contact(aim, p -> true);
+        assertFalse(goal.isSatisfied(1, 0, 0));
+        assertFalse(goal.isSatisfied(2, 1, 0));
+        assertTrue(goal.isSatisfied(2, 0, 0));
+        for (int tick = 0; tick < 25; tick++) drops.inspect(feet.east(2));
+        assertFalse(goal.isSatisfied(2, 0, 0));
+        assertTrue(goal.isSatisfied(4, 0, 0));
+        assertFalse(drops.contact(aim, p -> false).isSatisfied(4, 0, 0));
+        for (int tick = 1; tick < 300; tick++) drops.pursue(feet.east(tick % 2), 0, tick);
+        assertNull(drops.first(), "Pacing between two launch cells must not buy another retry");
+    }
+
+    @Test
+    void eightOverheadCutsSurviveOcclusionToolReplacementAndProgressBeyondTheOldSharedBudget() {
+        var drops = new OreRecovery();
+        var pack = new SimpleInventory(41);
+        var ore = new BlockPos(108, 18, 19);
+        for (int i = 0; i < 8; i++) drops.confirm(IRON, ore.add(-(i & 1), i >> 2, -(i >> 1 & 1)), i * 31, 0);
+        var landing = Vec3d.ofBottomCenter(ore);
+        assertTrue(drops.observe(Items.RAW_IRON, 9, landing, 245));
+        for (int tick = 245; tick < 425; tick++) {
+            assertTrue(drops.pursue(ore.south(5 - (tick - 245) / 60).down(), 0, tick));
+        }
+        drops.reconcile(pack, landing.add(0, -1, 3), 800);
+        assertEquals(ore, drops.first().pos());
+        for (int tick = 800; tick < 930; tick++) {
+            assertTrue(drops.pursue(ore.south(2), (tick - 800) / 60, tick));
+        }
+        pack.setStack(0, new ItemStack(Items.RAW_IRON, 8));
+        drops.reconcile(pack, landing, 930);
         assertNull(drops.first());
-        drops.confirm(DIAMOND, cut, 400, 0);
-        assertTrue(drops.pursue());
-        drops.reconcile(new SimpleInventory(41), aim, 1400);
+    }
+
+    @Test
+    void abandoningOneInaccessibleCutDoesNotEraseAnotherLandingOrItsLastSighting() {
+        var drops = new OreRecovery();
+        var ore = BlockPos.ORIGIN;
+        var other = ore.east(5).up(2);
+        drops.confirm(IRON, ore, 0, 0);
+        drops.confirm(IRON, other, 30, 0);
+        var seen = Vec3d.ofBottomCenter(other.north());
+        assertTrue(drops.observe(Items.RAW_IRON, 10, seen, 31));
+        drops.abandonFirst();
+        assertEquals(seen, drops.aim(0, 55, p -> false));
+        drops.reconcile(new SimpleInventory(41), seen, 6100);
         assertNull(drops.first());
+    }
+
+    @Test
+    void pickupCanOpenHeadroomThenReachAnElevatedPocketWithoutExcavatingItsSupport() {
+        var drops = new OreRecovery();
+        var feet = BlockPos.ORIGIN;
+        var ore = feet.east(3).up(2);
+        drops.confirm(IRON, ore, 0, 0);
+        var goal = drops.contact(Vec3d.ofBottomCenter(ore), p -> true);
+        var sight = new Perception(null, false);
+        for (int x = 0; x < 3; x++) {
+            var cell = feet.east(x);
+            sight.recordObserved(cell.down(), Blocks.STONE.getDefaultState(), false);
+            sight.recordObserved(cell, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(cell.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        var lintel = feet.east().up();
+        sight.recordObserved(lintel, Blocks.DIRT.getDefaultState(), false);
+        var plan = new Pathfinder().search(sight, null, feet, goal, Pathfinder.Options.access(0));
+        assertTrue(plan.complete());
+        assertEquals(List.of(lintel), plan.steps().getFirst().toBreak());
+        assertEquals(feet.east(2), plan.bestNode());
+        sight.recordObserved(lintel.up(), Blocks.GRAVEL.getDefaultState(), false);
+        assertFalse(new Pathfinder().search(sight, null, feet, goal, Pathfinder.Options.access(0)).complete());
     }
 }

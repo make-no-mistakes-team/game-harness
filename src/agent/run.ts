@@ -19,7 +19,7 @@ import { currentKernelBootMs, openOrphanAutosave, ordinaryRunBasename as RUN_BAS
 import { admitRun, diskBytes } from "./storage.ts";
 import { finalPauseEvidence, PAUSE_DIAGNOSTICS } from "./pause-evidence.ts";
 import { readStrategy, type StrategyOptions } from "./strategy-options.ts";
-import { readSavedPlayerStats, savedDeathDelta, verifySurvival } from "./verify.ts";
+import { readSavedPlayerStats, resourcePickupDeltas, savedDeathDelta, verifySurvival } from "./verify.ts";
 import { openOperatorStop, serverSaveEvidence } from "./operator-stop.ts";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
@@ -1236,6 +1236,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           goalBearingLives: benchmarkConfirmed && goalClaim ? [goalClaim.life] : [],
         },
         verification: verification && { ...verification, scope: claimScope },
+        resourcePickups: resourcePickupDeltas(beforeStats, finalStats),
         exits: { server: server?.exit ?? null, client: client?.exit ?? null, recorder: recorder?.exit ?? null },
         clientDiagnostics: [...(diagnostics ?? [])],
       };

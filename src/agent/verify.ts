@@ -13,7 +13,7 @@ const progressSchema = z.object({
     tick: z.int().nonnegative().optional(), life: z.int().positive().optional(),
     inventory: z.record(z.string(), z.number().int().nonnegative()),
     dimension: z.string().optional(), frame_blocks: z.int().optional(), ignited: z.boolean().optional(),
-    cast_method: z.literal("shore").optional(),
+    cast_method: z.enum(["shore", "mold"]).optional(),
     cast_frame_blocks: z.int().optional(),
     cast_passive_blocks: z.int().optional(),
     cast_lava_deposits: z.int().optional(),
@@ -84,19 +84,52 @@ export function savedDeathDelta(before: SavedPlayerStats | null, after: SavedPla
     return final < initial ? null : { before: initial, after: final, attempt: final - initial };
 }
 
-function hasCompleteShoreCast(progress: z.infer<typeof progressSchema>) {
-    const { cast_passive_cells: passive, cast_poured_cells: poured } = progress;
-    if (progress.cast_method !== "shore" || progress.cast_frame_blocks !== FRAME_BLOCKS ||
-        progress.cast_passive_blocks !== 2 || progress.cast_lava_deposits !== SHORE_POURS ||
-        passive?.length !== 2 || poured?.length !== SHORE_POURS) return false;
+/** Post-save comparison, not drop provenance: Fortune, lost tools, loose loot and
+ * re-pickups can all change the relation between these independent counters. */
+export function resourcePickupDeltas(before: SavedPlayerStats | null, after: SavedPlayerStats | null) {
+    if (!after || (before && before.file !== after.file)) return null;
+    const sources = {
+        raw_iron: ["iron_ore", "deepslate_iron_ore"],
+        raw_gold: ["gold_ore", "deepslate_gold_ore"],
+        coal: ["coal_ore", "deepslate_coal_ore"],
+        diamond: ["diamond_ore", "deepslate_diamond_ore"],
+        obsidian: ["obsidian"],
+    };
+    const deltas: Record<string, { blocksMined: number; itemsPickedUp: number }> = {};
+    for (const [item, blocks] of Object.entries(sources)) {
+        const itemsPickedUp = count(after, "picked_up", item) - count(before, "picked_up", item);
+        if (itemsPickedUp < 0) return null;
+        let blocksMined = 0;
+        for (const block of blocks) {
+            const mined = count(after, "mined", block) - count(before, "mined", block);
+            if (mined < 0) return null;
+            blocksMined += mined;
+        }
+        if (blocksMined || itemsPickedUp) deltas[item] = { blocksMined, itemsPickedUp };
+    }
+    return deltas;
+}
 
-    const [x, y, z] = passive[0]!;
-    const [otherX, otherY, otherZ] = passive[1]!;
+function hasCompleteCast(progress: z.infer<typeof progressSchema>) {
+    const { cast_passive_cells: passive, cast_poured_cells: poured } = progress;
+    const mold = progress.cast_method === "mold";
+    const pours = mold ? FRAME_BLOCKS : SHORE_POURS;
+    if (!progress.cast_method || progress.cast_frame_blocks !== FRAME_BLOCKS ||
+        progress.cast_passive_blocks !== FRAME_BLOCKS - pours || progress.cast_lava_deposits !== pours ||
+        passive?.length !== FRAME_BLOCKS - pours || poured?.length !== pours) return false;
+
+    // On a dry mold both feet were poured too. Infer their row from the two
+    // bottom cells instead of assuming a particular construction order.
+    const footY = mold ? 1 + poured.reduce((min, cell) => Math.min(min, cell[1]), Infinity) : 0;
+    const feet = mold ? poured.filter(cell => cell[1] === footY) : passive;
+    if (feet.length !== 2) return false;
+    const [x, y, z] = feet[0]!;
+    const [otherX, otherY, otherZ] = feet[1]!;
     const dx = (otherX - x) / 3, dz = (otherZ - z) / 3;
     if (y !== otherY || !Number.isInteger(dx) || !Number.isInteger(dz) || Math.abs(dx) + Math.abs(dz) !== 1)
         return false;
 
-    // The passive cells are the feet. The eight pours fill the remaining cornerless frame.
+    // With exact counts, checking all eight remaining positions also excludes duplicates.
     const observed = new Set(poured.map(cell => cell.join(",")));
     const has = (across: number, up: number) => observed.has(`${x + across * dx},${y + up},${z + across * dz}`);
     return has(1, -1) && has(2, -1) && has(0, 1) && has(3, 1) &&
@@ -109,7 +142,7 @@ export async function verifySurvival(statsDirectory: string, goal: string, progr
         before: SavedPlayerStats | null = null,
         { requireMinedObsidian = false, campaign }: PortalRequirements = {}) {
     let mined = 0, crafted = 0, pickedUp = 0;
-    let shoreCast = false;
+    let bucketCast = false;
     const result = (verified: boolean, reason: string) => ({ verified, reason, mined, crafted, pickedUp });
     if (requireMinedObsidian && (goal !== "nether_portal" || requireCast))
         return result(false, "Mined obsidian requires the ordinary nether_portal goal, not a casting diagnostic");
@@ -126,11 +159,13 @@ export async function verifySurvival(statsDirectory: string, goal: string, progr
     if (goal === "nether_portal") {
         if (p.data.dimension !== "minecraft:the_nether" || p.data.frame_blocks !== FRAME_BLOCKS || !p.data.ignited)
             return result(false, "No observed construction, ignition and Nether arrival");
-        shoreCast = hasCompleteShoreCast(p.data);
-        if (requireMinedObsidian && p.data.cast_method === "shore")
-            return result(false, "Mined-obsidian construction cannot use a shore-cast frame");
-        if ((requireCast || p.data.cast_method === "shore") && !shoreCast)
-            return result(false, "Missing completed shore cast with two passive feet and eight poured frame cells");
+        bucketCast = hasCompleteCast(p.data);
+        if (requireMinedObsidian && p.data.cast_method)
+            return result(false, `Mined-obsidian construction cannot use a ${p.data.cast_method}-cast frame`);
+        if (requireCast && p.data.cast_method !== "shore")
+            return result(false, "The compact shore diagnostic requires two passive feet");
+        if (p.data.cast_method && !bucketCast)
+            return result(false, "Missing or inconsistent bucket-cast frame cells");
     } else if (!(p.data.inventory[`minecraft:${goal}`]! > 0))
         return result(false, "Live player did not retain the declared item");
     if (!["wooden_pickaxe", "stone_pickaxe", "iron_pickaxe", "diamond", "diamond_pickaxe", "nether_portal"].includes(goal))
@@ -151,7 +186,8 @@ export async function verifySurvival(statsDirectory: string, goal: string, progr
         if (goal === "nether_portal") {
             const placed = total("used", "obsidian"), fires = total("used", "flint_and_steel");
             const lavaBuckets = total("used", "lava_bucket"), waterBuckets = total("used", "water_bucket");
-            const cast = shoreCast && lavaBuckets >= SHORE_POURS && waterBuckets > 0;
+            const cast = bucketCast && lavaBuckets >= (p.data.cast_method === "mold" ? FRAME_BLOCKS : SHORE_POURS)
+                && waterBuckets > 0;
             const entered = saved.netherCriterion !== null;
             const newIgnition = delta("used", "flint_and_steel") > 0;
             const firstEntry = entered && (before?.netherCriterion ?? null) === null;
@@ -160,7 +196,7 @@ export async function verifySurvival(statsDirectory: string, goal: string, progr
                 total("broken", "diamond_pickaxe") + total("crafted", "diamond_pickaxe");
             const diagnosticBuild = placed === 0 && total("mined", "obsidian") === 0 &&
                 diamondPickaxeActions === 0 && supports <= MAX_DIAGNOSTIC_SUPPORTS;
-            const frame = shoreCast ? cast && (!requireCast || diagnosticBuild) : placed >= FRAME_BLOCKS;
+            const frame = bucketCast ? cast && (!requireCast || diagnosticBuild) : placed >= FRAME_BLOCKS;
             if (requireMinedObsidian) {
                 // The sequence baseline is NOT the current portal attempt's baseline:
                 // diamonds earned by earlier in-scope diamond runs still count after crafting.

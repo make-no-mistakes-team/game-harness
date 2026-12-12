@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readSavedPlayerStats, savedDeathDelta, verifySurvival } from "../src/agent/verify.ts";
+import { readSavedPlayerStats, resourcePickupDeltas, savedDeathDelta, verifySurvival } from "../src/agent/verify.ts";
 
 const goal = "nether_portal";
 const player = "127d3ae0-4132-4aac-804e-54528afce41b.json";
@@ -85,6 +85,22 @@ test("the supplied kit verifies ten compact frame cells with only eight saved la
     expect(await verifySurvival(stats, goal, liveShore, true)).toMatchObject({
         verified: true, cast: true, lavaBuckets: 8, entered: true,
     });
+});
+
+test("a transported-lava mold requires ten distinct pours, and cannot satisfy either restricted route", async () => {
+    const cells = [...liveShore.cast_poured_cells, ...liveShore.cast_passive_cells].reverse();
+    const mold = { ...liveShore, cast_method: "mold", cast_passive_blocks: 0, cast_lava_deposits: 10,
+        cast_passive_cells: [], cast_poured_cells: cells };
+    const stats = await saveWorld({ ...minedPortalStats, "minecraft:used": {
+        ...shoreUse, "minecraft:lava_bucket": 10, "minecraft:obsidian": 10,
+    } });
+    expect(await verifySurvival(stats, goal, mold)).toMatchObject({ verified: true, cast: true });
+    expect((await verifySurvival(stats, goal, mold, false, null, minedPortal)).verified).toBe(false);
+    const plain = await saveWorld({ "minecraft:used": { ...shoreUse, "minecraft:lava_bucket": 10 } });
+    expect((await verifySurvival(plain, goal, mold, true)).verified).toBe(false);
+    const short = await saveWorld({ "minecraft:used": { ...shoreUse, "minecraft:lava_bucket": 9 } });
+    expect((await verifySurvival(short, goal, mold)).verified).toBe(false);
+    expect((await verifySurvival(stats, goal, { ...mold, cast_poured_cells: [cells[1], ...cells.slice(1)] })).verified).toBe(false);
 });
 
 test.each([
@@ -304,6 +320,24 @@ test("continuation credits new mining and pickup, not an inherited diamond or li
     expect(savedDeathDelta(before, await readSavedPlayerStats(stats))).toEqual({
         before: 4, after: 5, attempt: 1,
     });
+});
+
+test("resource audit keeps pickup shortfalls and surplus separate across saves", () => {
+    const before = { file: player, netherCriterion: null, stats: {
+        "minecraft:mined": { "minecraft:iron_ore": 56, "minecraft:deepslate_iron_ore": 3 },
+        "minecraft:picked_up": { "minecraft:raw_iron": 59 },
+    } };
+    const after = { ...before, stats: {
+        "minecraft:mined": { "minecraft:iron_ore": 62, "minecraft:deepslate_iron_ore": 11, "minecraft:diamond_ore": 1 },
+        "minecraft:picked_up": { "minecraft:raw_iron": 72, "minecraft:diamond": 3 },
+    } };
+    expect(resourcePickupDeltas(before, after)).toEqual({
+        raw_iron: { blocksMined: 14, itemsPickedUp: 13 },
+        diamond: { blocksMined: 1, itemsPickedUp: 3 },
+    });
+    expect(resourcePickupDeltas(before, null)).toBeNull();
+    expect(resourcePickupDeltas(before, { ...after, file: "someone-else" })).toBeNull();
+    expect(resourcePickupDeltas(after, before)).toBeNull();
 });
 
 test("a continuation may enter the Nether for the first time through its earlier build, but lifetime proof alone is not enough",

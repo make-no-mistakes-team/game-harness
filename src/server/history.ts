@@ -179,7 +179,7 @@ export class RunHistory {
         const at = number(row.elapsedMs) ?? (typeof row.at === "string" ? number(Date.parse(row.at) - start) : null);
         if (at === null) return;
         if (row.event === "goal_changed" && row.from === activeGoal && row.revision === revision + 1 &&
-            SURVIVAL_AGENT_GOALS.includes(row.goal)) {
+            SURVIVAL_AGENT_GOALS.includes(row.goal) && at >= goalChanges[goalChanges.length - 1]!.atMs) {
           revision++; activeGoal = row.goal;
           goalChanges.push({ atMs: at, goal: activeGoal });
         }
@@ -193,7 +193,11 @@ export class RunHistory {
       if (outcome?.progress && number(outcome.durationMs) !== null)
         timeline.push(replayPoint(outcome.progress, finalProgressAt ?? outcome.durationMs, item.won === true));
       timeline.sort((a, b) => a.atMs - b.atMs);
-      for (const point of timeline) point.goal = [...goalChanges].reverse().find(change => change.atMs <= point.atMs)!.goal;
+      let goalIndex = 0;
+      for (const point of timeline) {
+        while (goalIndex + 1 < goalChanges.length && goalChanges[goalIndex + 1]!.atMs <= point.atMs) goalIndex++;
+        point.goal = goalChanges[goalIndex]!.goal;
+      }
       // The strategist directory must itself be a real child, not a link to private data.
       let strategist;
       let thoughts: SurvivalReplay["thoughts"] = [];

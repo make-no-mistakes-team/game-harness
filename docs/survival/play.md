@@ -92,11 +92,10 @@ show only the footage, thoughts and progress samples recorded.
 
 ### Play in an existing save
 
-Close the world in Minecraft. Choose **Existing save** under **World**,
-enter the folder containing `level.dat` and start the run. The world must
-use Survival mode without hardcore. Its saved difficulty is preserved. The terminal
-equivalent is `--world SAVE_DIRECTORY` after the goal. GameHarness plays
-in a copy. After a clean stop it saves changes back and keeps a backup.
+Close the world in Minecraft and choose **World → Existing save**.
+Enter the folder containing `level.dat`. Use a non-hardcore Survival world.
+The saved difficulty is preserved. In a terminal, add `--world SAVE_DIRECTORY`.
+GameHarness plays in a copy and saves it back after a clean stop, keeping a backup.
 If the original changed during play, it keeps the working copy for recovery.
 
 ### Join a LAN world

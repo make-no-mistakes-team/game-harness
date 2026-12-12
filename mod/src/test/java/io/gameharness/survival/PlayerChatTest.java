@@ -7,6 +7,46 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class PlayerChatTest {
     @Test
+    void cancellationIsAdmittedWhenConversationIsFullAndAReplyIsPending() {
+        var queue = new java.util.ArrayDeque<WorldChat.Message>();
+        var speaker = java.util.UUID.randomUUID();
+        var question = new WorldChat.Message(1, speaker, "Why do we need tools?", false, 0, 1, "minecraft:overworld");
+        assertTrue(WorldChat.enqueue(queue, question, null));
+        for (int id = 2; id <= 8; id++) {
+            assertTrue(WorldChat.enqueue(queue, new WorldChat.Message(id, speaker, "And then?", false,
+                0, 1, "minecraft:overworld"), question));
+        }
+        assertFalse(WorldChat.enqueue(queue, new WorldChat.Message(9, speaker, "One more question?", false,
+            0, 1, "minecraft:overworld"), question));
+        var cancel = new WorldChat.Message(10, speaker, "cancel request", false, 0, 1, "minecraft:overworld");
+        assertTrue(WorldChat.enqueue(queue, cancel, question));
+        assertEquals(8, queue.size());
+        assertTrue(queue.contains(question));
+        assertSame(cancel, WorldChat.nextMessage(queue));
+
+        var tasks = new PlayerTasks();
+        tasks.add(order(PlayerTasks.Job.LOGS, 1, true), job -> 0);
+        assertEquals(ChatIntent.Action.CANCEL, ChatIntent.parse(WorldChat.nextMessage(queue).text()).action());
+        tasks.cancel(job -> 1);
+        assertNull(tasks.complete(job -> 1, true));
+        assertNull(tasks.active());
+    }
+
+    @Test
+    void cancellationKeepsAdmissionWhenAllPendingEntriesAreLocalCommands() {
+        var queue = new java.util.ArrayDeque<WorldChat.Message>();
+        var speaker = java.util.UUID.randomUUID();
+        for (int id = 0; id < 8; id++) {
+            assertTrue(WorldChat.enqueue(queue, new WorldChat.Message(id, speaker, "chop 1 log", false,
+                0, 1, "minecraft:overworld"), null));
+        }
+        var cancel = new WorldChat.Message(9, speaker, "отмени просьбу", true, 0, 1, "minecraft:overworld");
+        assertTrue(WorldChat.enqueue(queue, cancel, null));
+        assertEquals(8, queue.size());
+        assertSame(cancel, WorldChat.nextMessage(queue));
+    }
+
+    @Test
     void localControlPassesAnUnansweredQuestion() {
         var queue = new java.util.ArrayDeque<WorldChat.Message>();
         var speaker = java.util.UUID.randomUUID();

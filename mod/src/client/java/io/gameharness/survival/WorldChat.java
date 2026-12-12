@@ -79,9 +79,9 @@ final class WorldChat {
             body = content instanceof Text t ? t.getString() : content instanceof String s ? s : null;
         }
         if (body == null || body.length() > 256 || sender.getId().equals(client.player.getUuid())
-                || net.getPlayerListEntry(sender.getId()) == null || inbox.size() >= 8) return;
+                || net.getPlayerListEntry(sender.getId()) == null) return;
         body = addressed(body, client.player.getGameProfile().getName(), net.getPlayerList().size());
-        if (!body.isBlank()) inbox.add(new Message(++sequence, sender.getId(), body, CYRILLIC.matcher(body).find(), revision(), currentLife, client.world.getRegistryKey().getValue().toString()));
+        if (!body.isBlank()) enqueue(inbox, new Message(++sequence, sender.getId(), body, CYRILLIC.matcher(body).find(), revision(), currentLife, client.world.getRegistryKey().getValue().toString()), waiting);
     }
 
     void baseChanged(ClientPlayerEntity player) {
@@ -154,6 +154,22 @@ final class WorldChat {
         previousReply = answer;
         if (waiting == msg) waiting = null;
         nextReplyTick = tick + 20;
+    }
+
+    static boolean enqueue(ArrayDeque<Message> inbox, Message incoming, Message waiting) {
+        ChatIntent intent = ChatIntent.parse(incoming.text());
+        boolean cancel = intent != null && intent.action() == ChatIntent.Action.CANCEL;
+        if (inbox.size() >= 8) {
+            if (!cancel) return false;
+            // Preserve a model question already in flight; evict the newest unprocessed entry.
+            var queued = inbox.descendingIterator();
+            while (queued.hasNext()) {
+                if (queued.next() != waiting) { queued.remove(); break; }
+            }
+        }
+        if (cancel) inbox.addFirst(incoming);
+        else inbox.addLast(incoming);
+        return true;
     }
 
     static Message nextMessage(ArrayDeque<Message> inbox) {

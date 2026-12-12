@@ -528,9 +528,7 @@ final class StrategistBridge {
         goal = next;
         goalRevision = revision;
         incomingPlan.set(null);
-        lastAppliedPlanId = "";
-        lastAppliedRationale = "";
-        lastAppliedTick = -1;
+        // A goal switch cannot erase a plan applied between two host snapshots.
     }
 
     WorldChat.Reply pollChatReply() { return incomingReply.getAndSet(null); }

@@ -14,6 +14,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.event.client.player.ClientPlayerBlockBreakEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.DeathScreen;
@@ -36,6 +37,10 @@ public final class AgentClient implements ClientModInitializer {
     private String goal;
     private int goalRevision;
     private Path goalRequest;
+    private GoalAdmission goalAdmission;
+    private boolean goalAlreadyCarried;
+    private String rejectedCommandId = "";
+    private JoinedPlayerIdentity joinedPlayer;
     private boolean diagnosticRevealOres;
     private boolean allowRespawn;
 
@@ -89,6 +94,17 @@ public final class AgentClient implements ClientModInitializer {
         allowRespawn = Files.isRegularFile(directory.resolve("allow-vanilla-respawn"), LinkOption.NOFOLLOW_LINKS);
         Integer port = Integer.getInteger("gh.agent.localLanPort");
         if (port != null) lanJoin = new LocalLanJoin(port);
+        if (Integer.getInteger("gh.agent.ownedSinglePlayerPort") == null) {
+            joinedPlayer = new JoinedPlayerIdentity(directory);
+            ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+                try {
+                    joinedPlayer.beginConnection();
+                    joinedPlayer.observe(client.player == null ? null : client.player.getUuid());
+                } catch (IOException failure) {
+                    throw new IllegalStateException("Could not record the connected player identity", failure);
+                }
+            });
+        }
         startWallMs = System.currentTimeMillis();
         active = this;
 
@@ -156,10 +172,22 @@ public final class AgentClient implements ClientModInitializer {
         if (client.world == null || client.player == null) return;
         if (client.interactionManager == null || client.interactionManager.getCurrentGameMode() != GameMode.SURVIVAL) return;
 
-        initSubsystems(client);
         tick++;
         ClientPlayerEntity player = client.player;
-        if (tick % 5 == 0) acceptGoalRequest();
+        if (goalAdmission == null) {
+            // The local inventory starts empty until the server's full slot packet arrives.
+            if (!((AgentPlayerInventorySync) player.playerScreenHandler).agent$inventorySynced()) return;
+            goalAdmission = new GoalAdmission(job -> job.measure(player));
+            if (Integer.getInteger("gh.agent.ownedSinglePlayerPort") != null &&
+                    goalAdmission.rejects(goal, job -> job.measure(player))) {
+                goalAlreadyCarried = true;
+                publishProgress(client, "choose a goal requiring new work; target item already carried", false, "playing");
+                shutdown("goal_already_carried");
+                return;
+            }
+        }
+        initSubsystems(client);
+        if (player.isAlive() && tick % 5 == 0) acceptGoalRequest();
 
         // 1. Handle death & vanilla respawn cleanly!
         if (!player.isAlive() || player.getHealth() <= 0f || client.currentScreen instanceof DeathScreen) {
@@ -327,7 +355,25 @@ public final class AgentClient implements ClientModInitializer {
             if (!directory.getFileName().toString().equals(request.get("run").getAsString())
                     || !Integer.toString(goalRevision + 1).equals(request.get("revision").getAsString())) return;
             String next = request.get("goal").getAsString();
-            if (!PlayerTasks.Job.sessionGoal(next) || next.equals(goal)) return;
+            String commandId = request.get("commandId").getAsString();
+            if (commandId.isEmpty() || commandId.length() > 128 || commandId.equals(rejectedCommandId) ||
+                    !PlayerTasks.Job.sessionGoal(next) || next.equals(goal)) return;
+            var player = MinecraftClient.getInstance().player;
+            if (Integer.getInteger("gh.agent.ownedSinglePlayerPort") != null && goalAdmission != null &&
+                    goalAdmission.rejects(next, job -> job.measure(player))) {
+                JsonObject refusal = new JsonObject();
+                refusal.addProperty("run", directory.getFileName().toString());
+                refusal.addProperty("goal", next);
+                refusal.addProperty("revision", goalRevision + 1);
+                refusal.addProperty("commandId", commandId);
+                refusal.addProperty("reason", "already_carried");
+                Path temporary = directory.resolve(".goal-rejected.tmp");
+                Files.writeString(temporary, refusal + "\n", StandardCharsets.UTF_8);
+                Files.move(temporary, directory.resolve("goal-rejected.json"),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                rejectedCommandId = commandId;
+                return;
+            }
             if (chat != null) chat.baseChanged(MinecraftClient.getInstance().player);
             tasks.setGoal(next, (int) tick);
             goal = next;
@@ -346,7 +392,11 @@ public final class AgentClient implements ClientModInitializer {
         JsonObject obj = new JsonObject();
         obj.addProperty("tick", Math.max(1L, tick));
         obj.addProperty("goal", goal);
-        if (player != null) obj.addProperty("playerUuid", player.getUuidAsString());
+        if (goalAlreadyCarried) obj.addProperty("goalAlreadyCarried", true);
+        if (joinedPlayer != null) {
+            try { joinedPlayer.observe(player == null ? null : player.getUuid()); }
+            catch (IOException failure) { throw new IllegalStateException("Could not record the connected player identity", failure); }
+        }
         obj.addProperty("goalRevision", goalRevision);
         if (chat != null && chat.stopping()) obj.addProperty("playerTaskStop", true);
         obj.addProperty("status", status);

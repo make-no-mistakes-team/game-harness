@@ -27,11 +27,13 @@ final class Pathfinder {
     private static final int MAX_EXPANSIONS = 3_500;
     private static final int MIN_PARTIAL_DIST_SQ = 9; // >= 3 blocks
     private FloodResponse flood;
+    private RouteMemory memory;
 
     void setFloodResponse(FloodResponse flood) { this.flood = flood; }
+    void setRouteMemory(RouteMemory memory) { this.memory = memory; }
 
     enum MoveKind {
-        WALK, DIAGONAL, STEP_UP, DROP, DIG_WALK, STAIR_DOWN, DIG_DOWN, PILLAR, BRIDGE, SWIM
+        WALK, DIAGONAL, STEP_UP, RUN_JUMP, PLACE_STEP, DROP, DIG_WALK, STAIR_DOWN, DIG_DOWN, PILLAR, BRIDGE, SWIM
     }
 
     record Step(
@@ -43,13 +45,13 @@ final class Pathfinder {
         double cost
     ) {}
 
-    record Plan(List<Step> steps, boolean complete, BlockPos bestNode) {
+    record Plan(List<Step> steps, boolean complete, BlockPos bestNode, boolean observedTravel) {
         boolean isEmpty() { return steps.isEmpty(); }
     }
 
     record Options(
         boolean allowDigging,
-        boolean allowTerrainDigging, // false on surface: may only clear leaves/snow, never dig dirt trenches!
+        boolean allowTerrainDigging,
         boolean allowPlacing,
         boolean allowHypotheses,
         boolean allowFoliageDrop,
@@ -82,6 +84,13 @@ final class Pathfinder {
         static Options surface(int scaffolds, boolean healthy) {
             return new Options(true, false, scaffolds > 0, false, healthy, true, healthy ? 3 : 2, scaffolds, 0, 0, false);
         }
+
+        /** Shortcuts through seen obstacles only. Never infer a floor, tunnel or staircase during travel. */
+        static Options travel(int scaffolds, boolean healthy) {
+            return new Options(true, true, scaffolds > 0, false, healthy, true, healthy ? 3 : 2, scaffolds);
+        }
+
+        boolean observedTravel() { return allowTerrainDigging && !allowHypotheses; }
 
         static Options mining(int scaffolds, boolean healthy, boolean safeStaircase) {
             return new Options(true, true, scaffolds > 0, true, healthy, safeStaircase, healthy ? 3 : 2, scaffolds, 0, 0, false);
@@ -199,6 +208,7 @@ final class Pathfinder {
         Node parent;
         Step viaStep;
         boolean closed;
+        int cuts, placements;
 
         Node(int x, int y, int z, double g, double h) {
             this.x = x;
@@ -217,14 +227,15 @@ final class Pathfinder {
     /** Run a fast bounded 3D A* search from `start` toward `goal`. */
     Plan search(Perception perception, ClientPlayerEntity player, BlockPos start, Goal goal, Options opts) {
         if (goal.isSatisfied(start.getX(), start.getY(), start.getZ())) {
-            return new Plan(List.of(), true, start);
+            return new Plan(List.of(), true, start, opts.observedTravel());
         }
 
         Map<Long, Node> nodes = new HashMap<>(1024);
         PriorityQueue<Node> open = new PriorityQueue<>(256, (a, b) -> Double.compare(a.f, b.f));
 
-        // Weighted A* (Baritone-style heuristic weight) makes long 3D mining/staircase searches zoom straight to target!
-        final double hWeight = opts.allowHypotheses ? 3.2 : 1.5;
+        // Use the ordinary cost scale for local travel; weighted excavation would prefer a cut
+        // even when a short walk around the obstacle beats the tool and aim time.
+        final double hWeight = opts.allowHypotheses ? 3.2 : opts.observedTravel() ? 1.0 : 1.5;
 
         Node root = new Node(start.getX(), start.getY(), start.getZ(), 0.0,
             goal.heuristic(start.getX(), start.getY(), start.getZ()) * hWeight);
@@ -246,7 +257,7 @@ final class Pathfinder {
             expansions++;
 
             if (goal.isSatisfied(cur.x, cur.y, cur.z)) {
-                return new Plan(reconstruct(cur), true, new BlockPos(cur.x, cur.y, cur.z));
+                return new Plan(reconstruct(cur), true, new BlockPos(cur.x, cur.y, cur.z), opts.observedTravel());
             }
 
             // Track best partial progress node (Baritone-style h + g / coeff)
@@ -268,32 +279,34 @@ final class Pathfinder {
 
             for (Step step : neighbors) {
                 if (flood != null && flood.blocks(step)) continue;
+                if (memory != null && memory.blocks(step)) continue;
+                int cuts = cur.cuts + step.toBreak().size();
+                int placements = cur.placements + step.toPlace().size();
+                if (placements > opts.scaffoldCount || opts.observedTravel() && (cuts > 2 || placements > 1)) continue;
                 long nk = step.to().asLong();
                 double ng = cur.g + step.cost();
+                if (opts.observedTravel() && besideCliff(perception, step.to())) ng += 15;
                 Node existing = nodes.get(nk);
-                if (existing != null) {
-                    if (existing.closed || ng >= existing.g - 1e-4) continue;
-                    existing.g = ng;
-                    existing.f = ng + existing.h;
-                    existing.parent = cur;
-                    existing.viaStep = step;
-                    open.add(existing);
-                } else {
-                    double nh = goal.heuristic(step.to().getX(), step.to().getY(), step.to().getZ()) * hWeight;
-                    Node next = new Node(step.to().getX(), step.to().getY(), step.to().getZ(), ng, nh);
-                    next.parent = cur;
-                    next.viaStep = step;
-                    nodes.put(nk, next);
-                    open.add(next);
-                }
+                if (existing != null && (existing.closed || ng >= existing.g - 1e-4)) continue;
+                double nh = existing == null
+                    ? goal.heuristic(step.to().getX(), step.to().getY(), step.to().getZ()) * hWeight : existing.h;
+                // Changing f in-place corrupts the ordering of an already queued entry.
+                if (existing != null) existing.closed = true;
+                Node next = new Node(step.to().getX(), step.to().getY(), step.to().getZ(), ng, nh);
+                next.parent = cur;
+                next.viaStep = step;
+                next.cuts = cuts;
+                next.placements = placements;
+                nodes.put(nk, next);
+                open.add(next);
             }
         }
 
         Node chosen = bestPartial != root ? bestPartial : (nearestAny != root && nearestH < root.h - 0.5 ? nearestAny : null);
         if (chosen == null) {
-            return new Plan(List.of(), false, start);
+            return new Plan(List.of(), false, start, opts.observedTravel());
         }
-        return new Plan(reconstruct(chosen), false, new BlockPos(chosen.x, chosen.y, chosen.z));
+        return new Plan(reconstruct(chosen), false, new BlockPos(chosen.x, chosen.y, chosen.z), opts.observedTravel());
     }
 
     private static List<Step> reconstruct(Node end) {
@@ -328,13 +341,26 @@ final class Pathfinder {
 
             // 1c. Descend / Drop (1..maxDrop down, or safe foliage drop up to 5 blocks)
             tryDropOrStairDown(p, player, from, nx, y, nz, standingOnLeaves, prevStep, opts, out);
+
+            if (opts.observedTravel() && !inWater) {
+                if (opts.allowPlacing) tryPlacedStep(p, from, d[0], d[1], out);
+                if (opts.allowFoliageDrop && player != null && player.getHungerManager().getFoodLevel() > 6
+                        && dry(p.getObserved(nx, y - 1, nz)) && !isAdjacentToOpenLavaDrop(p, x, y, z)) {
+                    BlockPos landing = from.add(2 * d[0], 0, 2 * d[1]);
+                    if (Perception.isSolidSupport(p.getObserved(landing))) landing = landing.up();
+                    if (DryJump.safe(p::getObserved, from, landing)
+                            && !isAdjacentToOpenLavaDrop(p, landing.getX(), landing.getY(), landing.getZ())) {
+                        out.add(new Step(from, landing, MoveKind.RUN_JUMP, List.of(), List.of(), 14));
+                    }
+                }
+            }
         }
 
         // 2. Diagonal moves (only when passable without digging, checking both corners so movement is smooth & 360-deg!)
         for (int[] d : DIAGONALS) {
             int nx = x + d[0];
             int nz = z + d[1];
-            tryDiagonal(p, from, nx, y, nz, inWater, out);
+            tryDiagonal(p, from, nx, y, nz, inWater, opts.observedTravel(), out);
         }
 
         // 3. Pillar up (+1 Y in place) when allowed
@@ -355,7 +381,7 @@ final class Pathfinder {
         BlockState dstBelow = p.getObserved(nx, y - 1, nz);
 
         // Swim transition if destination feet is water (strongly penalized so mining/descent never dives into ponds/swamps!)
-        if (dstFeet != null && dstFeet.getFluidState().isIn(FluidTags.WATER)
+        if (!opts.observedTravel() && dstFeet != null && dstFeet.getFluidState().isIn(FluidTags.WATER)
                 && (dstHead == null || Perception.isPassable(dstHead))) {
             double swimCost = opts.allowDigging ? 48.0 : 22.0;
             out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.SWIM, List.of(), List.of(), swimCost));
@@ -363,11 +389,9 @@ final class Pathfinder {
         }
 
         // Open walk on observed solid ground
-        if (dstFeet != null && dstHead != null && dstBelow != null
-                && Perception.isPassable(dstFeet) && Perception.isPassable(dstHead)
-                && Perception.isSolidSupport(dstBelow)) {
+        if (dry(dstFeet) && dry(dstHead) && Perception.isSolidSupport(dstBelow)) {
             double cost = inWater ? 8.5 : 4.2;
-            if (isAdjacentToOpenLavaDrop(p, nx, y, nz)) cost += 8.0;
+            if (isAdjacentToOpenLavaDrop(p, nx, y, nz)) cost += 36.0;
             out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.WALK, List.of(), List.of(), cost));
             return;
         }
@@ -375,9 +399,8 @@ final class Pathfinder {
         // Bridge only over genuine gaps (>=3-block drops, unobserved drops, water) —
         // NEVER build a cobblestone bridge over a safe 1-to-2 block dry floor you can simply step down onto,
         // and NEVER sky-bridge directly over open lava (walk/tunnel around the solid shore instead!).
-        if (opts.allowPlacing && opts.scaffoldCount > 0 && !inWater
-                && dstFeet != null && dstHead != null && dstBelow != null
-                && Perception.isPassable(dstFeet) && Perception.isPassable(dstHead)
+        if (!opts.observedTravel() && opts.allowPlacing && opts.scaffoldCount > 0 && !inWater
+                && dry(dstFeet) && dry(dstHead) && dstBelow != null
                 && !Perception.isSolidSupport(dstBelow) && !Perception.isHazardBlock(dstBelow)
                 && !hasLavaBelow(p, nx, y, nz)
                 && shouldBridgeGap(p, nx, y, nz, dstBelow)) {
@@ -406,6 +429,12 @@ final class Pathfinder {
         if (feetCost > 0) { breaks.add(new BlockPos(nx, y, nz)); digCost += feetCost; }
 
         if (breaks.isEmpty()) return;
+        if (opts.observedTravel() && breaks.size() == 2) {
+            // Seeing a solid face isn't evidence of a passage. Only open a full doorway
+            // when the far side is already known, otherwise each replan can dig another one.
+            int ex = nx + nx - from.getX(), ez = nz + nz - from.getZ();
+            if (!columnClear(p, ex, y, ez) || !Perception.isSolidSupport(p.getObserved(ex, y - 1, ez))) return;
+        }
         out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.DIG_WALK, breaks, List.of(), 6.0 + digCost));
     }
 
@@ -437,7 +466,21 @@ final class Pathfinder {
 
         if (!breaks.isEmpty() && !opts.allowDigging) return;
         double base = inWater ? 10.0 : 7.0;
+        if (opts.observedTravel() && isAdjacentToOpenLavaDrop(p, nx, ny, nz)) base += 36;
         out.add(new Step(from, new BlockPos(nx, ny, nz), MoveKind.STEP_UP, breaks, List.of(), base + digCost));
+    }
+
+    private static void tryPlacedStep(Perception p, BlockPos from, int dx, int dz, List<Step> out) {
+        BlockPos place = from.add(dx, 0, dz);
+        BlockState gap = p.getObserved(place);
+        if (!dry(gap) || !gap.isReplaceable() || !Perception.isSolidSupport(p.getObserved(place.down()))) return;
+        // A temporary stair only makes sense against a real two-high rise with a witnessed exit.
+        BlockPos exit = place.add(dx, 2, dz);
+        if (!Perception.isSolidSupport(p.getObserved(exit.down())) || !dry(p.getObserved(exit))
+                || !dry(p.getObserved(exit.up())) || !dry(p.getObserved(from.up(2)))
+                || !dry(p.getObserved(place.up())) || !dry(p.getObserved(place.up(2)))
+                || !dry(p.getObserved(place.up(3))) || p.isNearKnownLava(place.getX(), place.getY(), place.getZ())) return;
+        out.add(new Step(from, place.up(), MoveKind.PLACE_STEP, List.of(), List.of(place), 19));
     }
 
     private void tryDropOrStairDown(Perception p, ClientPlayerEntity player, BlockPos from, int nx, int y, int nz,
@@ -446,13 +489,15 @@ final class Pathfinder {
         BlockState stepFeet = p.getObserved(nx, y, nz);
         BlockState stepHead = p.getObserved(nx, y + 1, nz);
 
-        if (stepFeet != null && stepHead != null && Perception.isPassable(stepFeet) && Perception.isPassable(stepHead)) {
+        if (dry(stepFeet) && dry(stepHead)) {
             int limit = standingOnLeaves && opts.allowFoliageDrop ? 5 : opts.maxDrop;
-            for (int drop = 1; drop <= limit; drop++) {
+            // The floor of a drop of N blocks is N+1 cells below the starting feet.
+            for (int drop = 1; drop <= limit + 1; drop++) {
                 int ly = y - drop;
                 BlockState at = p.getObserved(nx, ly, nz);
                 if (at == null) break;
                 if (at.getFluidState().isIn(FluidTags.WATER)) {
+                    if (opts.observedTravel() || drop > limit) return;
                     double waterDropCost = opts.allowDigging ? 55.0 : (16.0 + drop * 2.5);
                     out.add(new Step(from, new BlockPos(nx, ly, nz), MoveKind.DROP, List.of(), List.of(), waterDropCost));
                     return;
@@ -463,6 +508,7 @@ final class Pathfinder {
                     int landY = ly + 1;
                     if (landY < y) {
                         double fallPenalty = (y - landY) > 3 ? 16.0 : 0.0;
+                        if (opts.observedTravel() && y - landY >= 3) fallPenalty += 14;
                         out.add(new Step(from, new BlockPos(nx, landY, nz), MoveKind.DROP, List.of(), List.of(),
                             6.5 + (y - landY) * 2.2 + fallPenalty));
                         return;
@@ -475,7 +521,7 @@ final class Pathfinder {
         }
 
         // Second: staircase excavation down by 1 block! (Clear (nx,y+1,nz), (nx,y,nz), (nx,y-1,nz) -> stand at (nx,y-1,nz) on (nx,y-2,nz))
-        if (!opts.allowDigging || !opts.allowTerrainDigging) return;
+        if (!opts.allowDigging || !opts.allowTerrainDigging || opts.observedTravel()) return;
         int cdx = nx - from.getX();
         int cdz = nz - from.getZ();
         // NEVER reverse back into the immediately previous column on STAIR_DOWN — neither within a plan
@@ -547,20 +593,23 @@ final class Pathfinder {
         out.add(new Step(from, new BlockPos(nx, ny, nz), MoveKind.STAIR_DOWN, breaks, List.of(), 7.5 + digCost + turnPenalty));
     }
 
-    private void tryDiagonal(Perception p, BlockPos from, int nx, int y, int nz, boolean inWater, List<Step> out) {
+    private static void tryDiagonal(Perception p, BlockPos from, int nx, int y, int nz,
+                                    boolean inWater, boolean travel, List<Step> out) {
         if (inWater) return;
-        BlockState dstFeet = p.getObserved(nx, y, nz);
-        BlockState dstHead = p.getObserved(nx, y + 1, nz);
-        BlockState dstBelow = p.getObserved(nx, y - 1, nz);
-        if (dstFeet == null || dstHead == null || dstBelow == null) return;
-        if (!Perception.isPassable(dstFeet) || !Perception.isPassable(dstHead) || !Perception.isSolidSupport(dstBelow)) return;
-        if (!dstFeet.getFluidState().isEmpty()) return;
-
-        // Both orthogonal corner columns must be passable so body hitbox doesn't snag
         int x = from.getX(), z = from.getZ();
-        if (!columnClear(p, nx, y, z) || !columnClear(p, x, y, nz)) return;
-
-        out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.DIAGONAL, List.of(), List.of(), 4.2 * 1.41421356));
+        // Both shoulders sweep through the inside corners. Air alone isn't a safe shoulder by a ravine.
+        if (!columnClear(p, nx, y, z) || !columnClear(p, x, y, nz)
+                || !Perception.isSolidSupport(p.getObserved(nx, y - 1, z))
+                || !Perception.isSolidSupport(p.getObserved(x, y - 1, nz))) return;
+        if (columnClear(p, nx, y, nz) && Perception.isSolidSupport(p.getObserved(nx, y - 1, nz))) {
+            double cost = 4.2 * Math.sqrt(2) + (isAdjacentToOpenLavaDrop(p, nx, y, nz) ? 36 : 0);
+            out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.DIAGONAL, List.of(), List.of(), cost));
+        } else if (travel && Perception.isSolidSupport(p.getObserved(nx, y, nz))
+                && columnClear(p, nx, y + 1, nz) && dry(p.getObserved(x, y + 2, z))
+                && dry(p.getObserved(nx, y + 2, z)) && dry(p.getObserved(x, y + 2, nz))
+                && !isAdjacentToOpenLavaDrop(p, nx, y + 1, nz)) {
+            out.add(new Step(from, new BlockPos(nx, y + 1, nz), MoveKind.STEP_UP, List.of(), List.of(), 9.5));
+        }
     }
 
     private void tryPillarUp(Perception p, ClientPlayerEntity player, BlockPos from, Options opts, List<Step> out) {
@@ -568,7 +617,20 @@ final class Pathfinder {
         BlockState below = p.getObserved(x, y - 1, z);
         if (below == null || !Perception.isSolidSupport(below)) return;
         // Never pillar directly off an interactive workstation/container: right-clicking it mid-jump opens its GUI!
-        if (below.isOf(Blocks.CRAFTING_TABLE) || below.isOf(Blocks.FURNACE) || below.isOf(Blocks.CHEST)) return;
+        if (protectedBlock(below)) return;
+        if (opts.observedTravel()) {
+            // Don't spend a block just to gain altitude under an unseen or inaccessible lip.
+            boolean exit = false;
+            for (int[] d : CARDINALS) {
+                int nx = x + d[0], nz = z + d[1];
+                if (Perception.isSolidSupport(p.getObserved(nx, y + 1, nz))
+                        && columnClear(p, nx, y + 2, nz) && dry(p.getObserved(x, y + 3, z))) {
+                    exit = true;
+                    break;
+                }
+            }
+            if (!exit || isAdjacentToOpenLavaDrop(p, x, y, z)) return;
+        }
         double headCost = cellDigCost(p, player, x, y + 2, z, opts);
         if (headCost < 0) return;
         List<BlockPos> breaks = headCost > 0 ? List.of(new BlockPos(x, y + 2, z)) : List.of();
@@ -591,10 +653,25 @@ final class Pathfinder {
     }
 
     private static boolean columnClear(Perception p, int x, int y, int z) {
-        BlockState f = p.getObserved(x, y, z);
-        BlockState h = p.getObserved(x, y + 1, z);
-        return f != null && h != null && Perception.isPassable(f) && Perception.isPassable(h)
-            && f.getFluidState().isEmpty() && h.getFluidState().isEmpty();
+        return dry(p.getObserved(x, y, z)) && dry(p.getObserved(x, y + 1, z));
+    }
+
+    static boolean dry(BlockState state) {
+        return Perception.isPassable(state) && state.getFluidState().isEmpty();
+    }
+
+    static boolean protectedBlock(BlockState state) {
+        return state != null && (state.hasBlockEntity() || state.isOf(Blocks.CRAFTING_TABLE)
+            || state.getBlock() instanceof net.minecraft.block.BedBlock || state.isOf(Blocks.OBSIDIAN));
+    }
+
+    static boolean travelObstacle(BlockState state, ClientPlayerEntity player) {
+        if (state.getBlock() instanceof LeavesBlock || state.isOf(Blocks.SNOW) || state.isOf(Blocks.SNOW_BLOCK)
+                || state.isOf(Blocks.DIRT) || state.isOf(Blocks.GRASS_BLOCK) || state.isIn(BlockTags.DIRT)
+                || state.isOf(Blocks.GRAVEL) || state.isOf(Blocks.SAND) || state.isOf(Blocks.CLAY)) return true;
+        return (state.isIn(BlockTags.BASE_STONE_OVERWORLD) || state.isOf(Blocks.STONE)
+                || state.isOf(Blocks.SANDSTONE) || state.isOf(Blocks.COBBLESTONE))
+            && hasSuitableHotbarTool(player, state);
     }
 
     /**
@@ -627,14 +704,15 @@ final class Pathfinder {
             BlockState aboveWater = p.getObserved(x, y + 1, z);
             if (aboveWater != null && !aboveWater.getFluidState().isEmpty()) return -1.0;
         }
-        // Avoid breaking our own placed workstations
-        if (st.isOf(Blocks.CRAFTING_TABLE) || st.isOf(Blocks.FURNACE)
-                || st.getBlock() instanceof net.minecraft.block.ChestBlock
-                || st.getBlock() instanceof net.minecraft.block.BedBlock) return -1.0;
-
-        // Avoid breaking directly underneath falling blocks (gravel/sand) if possible (high penalty)
         BlockState above = p.getObserved(x, y + 1, z);
-        double gravelPenalty = (above != null && above.getBlock() instanceof FallingBlock) ? 20.0 : 0.0;
+        if (protectedBlock(st) || protectedBlock(above)) return -1.0;
+        boolean falling = above != null && above.getBlock() instanceof FallingBlock;
+        if (opts.observedTravel()) {
+            if (falling || !travelObstacle(st, player)) return -1.0;
+            double ticks = Math.ceil(30 * st.getHardness(null, BlockPos.ORIGIN) / bestHotbarSpeed(player, st));
+            return 5 + Math.max(2, ticks);
+        }
+        double gravelPenalty = falling ? 20.0 : 0.0;
 
         if (st.isOf(Blocks.SNOW) || st.isOf(Blocks.SNOW_BLOCK)) return 4.0;
         if (st.getBlock() instanceof LeavesBlock) return 6.0; // cheap to clear blocking tree leaves
@@ -726,17 +804,29 @@ final class Pathfinder {
     }
 
     /** True when walking at (nx, y, nz) puts an open drop directly over lava on any cardinal edge. */
-    private static boolean isAdjacentToOpenLavaDrop(Perception p, int nx, int y, int nz) {
+    static boolean isAdjacentToOpenLavaDrop(Perception p, int nx, int y, int nz) {
         for (int[] d : CARDINALS) {
             int ax = nx + d[0];
             int az = nz + d[1];
             BlockState adjFeet = p.getObserved(ax, y, az);
+            if (adjFeet != null && (adjFeet.getFluidState().isIn(FluidTags.LAVA)
+                    || adjFeet.isOf(Blocks.FIRE) || adjFeet.isOf(Blocks.SOUL_FIRE))) return true;
             BlockState adjBelow = p.getObserved(ax, y - 1, az);
             if (adjFeet != null && Perception.isPassable(adjFeet)
                     && (adjBelow == null || !Perception.isSolidSupport(adjBelow))
                     && hasLavaBelow(p, ax, y, az)) {
                 return true;
             }
+        }
+        return false;
+    }
+
+    static boolean besideCliff(Perception p, BlockPos feet) {
+        int y = feet.getY();
+        for (int[] d : CARDINALS) {
+            int x = feet.getX() + d[0], z = feet.getZ() + d[1];
+            if (dry(p.getObserved(x, y - 1, z)) && dry(p.getObserved(x, y, z))
+                    && dry(p.getObserved(x, y - 2, z)) && dry(p.getObserved(x, y - 3, z))) return true;
         }
         return false;
     }

@@ -3,12 +3,14 @@ package io.gameharness.survival;
 import java.util.List;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.FallingBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.LightType;
 
@@ -28,8 +30,10 @@ final class RouteExecutor {
     private Pathfinder.Plan plan;
     private int stepIndex;
     private int ticksOnStep;
-    private int totalStuckTicks;
-    private Vec3d lastProgressPos;
+    private final RouteMemory memory = new RouteMemory();
+    private BlockPos pendingCut;
+    private int pendingTick = -1;
+    private float bestCutProgress;
     private int lastTorchTick = -200;
     private int torchAimTicks;
     private int lastStairDx;
@@ -47,7 +51,20 @@ final class RouteExecutor {
         this.flood = flood;
     }
 
+    RouteMemory memory() { return memory; }
+
+    private void updateCutProgress() {
+        if (pendingCut == null) return;
+        if (motor.lastBrokenTick() == pendingTick + 1 && pendingCut.equals(motor.lastBrokenBlock())) {
+            blocksBrokenCount++;
+            pendingCut = null;
+            bestCutProgress = 0;
+            memory.worked();
+        }
+    }
+
     int blocksBrokenCount() {
+        updateCutProgress();
         return blocksBrokenCount;
     }
 
@@ -69,15 +86,14 @@ final class RouteExecutor {
         this.plan = newPlan;
         this.stepIndex = 0;
         this.ticksOnStep = 0;
-        this.totalStuckTicks = 0;
-        this.lastProgressPos = client.player == null ? null : client.player.getPos();
     }
 
     void clear() {
+        pendingCut = null;
+        bestCutProgress = 0;
         this.plan = null;
         this.stepIndex = 0;
         this.ticksOnStep = 0;
-        this.totalStuckTicks = 0;
     }
 
     boolean hasPlan() {
@@ -98,20 +114,10 @@ final class RouteExecutor {
             return Status.COMPLETE;
         }
 
-        // Track genuine horizontal or grounded-elevation progress so jumping up and down in place
-        // against a 2+ block high wall NEVER resets totalStuckTicks!
-        Vec3d pos = player.getPos();
-        if (lastProgressPos == null
-                || hasMadeRealRouteProgress(lastProgressPos, pos, player.isOnGround(), motor.isMining())) {
-            lastProgressPos = pos;
-            totalStuckTicks = 0;
-        } else {
-            totalStuckTicks++;
-            if (totalStuckTicks > 32) {
-                clear();
-                return Status.STUCK;
-            }
-        }
+        updateCutProgress();
+        float progress = pendingCut == null ? 0 : motor.breakingProgress();
+        boolean cutting = progress > bestCutProgress;
+        if (cutting) bestCutProgress = progress;
 
         // Advance stepIndex if we already arrived at step.to (or skipped ahead naturally while sprinting!)
         advanceArrivedSteps(player, world, currentTick);
@@ -120,18 +126,19 @@ final class RouteExecutor {
         }
 
         Pathfinder.Step step = plan.steps().get(stepIndex);
+        if (!cutting && memory.stalled(player.getPos(), player.isOnGround(), currentTick)) {
+            return failedApproach(step, currentTick);
+        }
         if (flood != null && flood.blocks(step)) {
             clear();
             return Status.INVALIDATED;
         }
         ticksOnStep++;
-        int stepTimeout = (step.kind() == Pathfinder.MoveKind.BRIDGE
-                || (step.kind() == Pathfinder.MoveKind.PILLAR && step.toBreak().isEmpty())) ? 55
+        int stepTimeout = (!step.toPlace().isEmpty() && step.toBreak().isEmpty()) ? 55
             : (step.toBreak().isEmpty() ? (player.isTouchingWater() ? 75 : 42)
                 : (TaskRunner.hasAnyPickaxe(player) ? 180 : (240 * step.toBreak().size() + 120)));
         if (ticksOnStep > stepTimeout) {
-            clear();
-            return Status.STUCK;
+            return failedApproach(step, currentTick);
         }
 
         // 1. Validate live safety of the upcoming step (catches disproved underground hypotheses immediately!)
@@ -140,8 +147,13 @@ final class RouteExecutor {
             perception.recordObserved(to, world.getBlockState(to), false);
             perception.recordObserved(to.up(), world.getBlockState(to.up()), false);
             perception.recordObserved(to.down(), world.getBlockState(to.down()), false);
-            clear();
-            return Status.INVALIDATED;
+            return failedApproach(step, currentTick);
+        }
+        if (step.kind() == Pathfinder.MoveKind.RUN_JUMP) {
+            if ((ticksOnStep == 1 && !player.isOnGround())
+                    || (player.isOnGround() && !DryJump.safe(world::getBlockState, step.from(), step.to()))
+                    || !DryJump.steer(player, motor, step)) return failedApproach(step, currentTick);
+            return Status.RUNNING;
         }
 
         // 2. Break any obstructing blocks in step.toBreak (in order!)
@@ -149,22 +161,28 @@ final class RouteExecutor {
             BlockState st = world.getBlockState(bp);
             if (!Perception.isPassable(st) && st.getFluidState().isEmpty()) {
                 // Safety recheck: never break into newly visible lava or water (allow side escape if already in water!)
-                boolean waterUnsafe = player.isTouchingWater()
-                    ? !world.getBlockState(bp.up()).getFluidState().isEmpty()
-                    : perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ());
-                if (perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ()) || waterUnsafe) {
+                BlockState above = world.getBlockState(bp.up());
+                boolean waterUnsafe = !above.getFluidState().isEmpty() || (!player.isTouchingWater()
+                    && perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ()));
+                if (Perception.isHazardBlock(st) || Perception.isUnbreakable(st)
+                        || Pathfinder.protectedBlock(st) || Pathfinder.protectedBlock(above)
+                        || (step.kind() != Pathfinder.MoveKind.DIG_DOWN && supportsPlayer(player.getBoundingBox(), bp))
+                        || (plan.observedTravel() && (above.getBlock() instanceof FallingBlock
+                            || !Pathfinder.travelObstacle(st, player) || !st.equals(perception.getObserved(bp))))
+                        || perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ()) || waterUnsafe) {
                     perception.recordObserved(bp, st, false);
-                    perception.recordObserved(bp.up(), world.getBlockState(bp.up()), false);
-                    clear();
-                    return Status.INVALIDATED;
+                    perception.recordObserved(bp.up(), above, false);
+                    return failedApproach(step, currentTick);
                 }
                 // If out of reach, nudge closer to step.from
                 if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bp)) > Motor.REACH_SQ) {
                     motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, false, false);
                 }
-                if (motor.mineBlock(bp, true, true)) {
-                    blocksBrokenCount++;
-                }
+                if (!bp.equals(pendingCut)) bestCutProgress = 0;
+                pendingCut = bp;
+                pendingTick = currentTick;
+                // A route authorizes only its ordered cuts, not an arbitrary occluder under the cursor.
+                motor.mineBlock(bp, false);
                 return Status.RUNNING;
             }
         }
@@ -189,22 +207,34 @@ final class RouteExecutor {
         }
         torchAimTicks = 0;
 
-        // 3. Place any required scaffold blocks (PILLAR / BRIDGE)
+        // The last hotbar block may already have been consumed by a successful placement.
         if (!step.toPlace().isEmpty()) {
-            int scaffoldSlot = motor.findHotbarScaffold();
-            if (scaffoldSlot < 0) {
-                clear();
-                return Status.STUCK;
-            }
             for (BlockPos placePos : step.toPlace()) {
                 BlockState st = world.getBlockState(placePos);
-                // If falling gravel/sand already filled our PILLAR feet cell while our legs are embedded inside it,
-                // mine it immediately instead of falsely treating it as a completed pillar underneath us!
-                if (step.kind() == Pathfinder.MoveKind.PILLAR
-                        && Perception.isSolidSupport(st)
-                        && player.getY() < placePos.getY() + 0.55
-                        && !Perception.isUnbreakable(st) && !Perception.isHazardBlock(st)) {
-                    motor.mineBlock(placePos, true, false);
+                if (Perception.isSolidSupport(st)) {
+                    if (step.kind() == Pathfinder.MoveKind.PILLAR && player.getY() < placePos.getY() + .55) {
+                        if (!(st.getBlock() instanceof FallingBlock)) return failedApproach(step, currentTick);
+                        motor.mineBlock(placePos, false);
+                        return Status.RUNNING;
+                    }
+                    continue;
+                }
+                int scaffoldSlot = motor.findHotbarScaffold();
+                if (scaffoldSlot < 0) {
+                    clear();
+                    return Status.STUCK;
+                }
+                if (step.kind() == Pathfinder.MoveKind.PLACE_STEP) {
+                    if (!Pathfinder.dry(st) || !st.isReplaceable()
+                            || !Perception.isSolidSupport(world.getBlockState(placePos.down()))) {
+                        return failedApproach(step, currentTick);
+                    }
+                    Vec3d center = Vec3d.ofBottomCenter(step.from());
+                    if (Math.hypot(player.getX() - center.x, player.getZ() - center.z) > .18) {
+                        motor.moveToward(center, false, false, true, false);
+                    } else {
+                        motor.placeBlockAt(placePos, scaffoldSlot);
+                    }
                     return Status.RUNNING;
                 }
                 // Clear non-solid dry obstructions (torches, and for PILLAR also replaceable plants/snow like short grass
@@ -230,7 +260,7 @@ final class RouteExecutor {
                             // Never hang silently on the ground when a cobweb or solid ceiling sits at placePos.up(2)
                             // (only check while on ground — in mid-air near y+1.16, a ceiling at placePos.up(3)
                             // would falsely trip offset(0, 0.30, 0) and abort right before placing the block!):
-                            if (!Perception.isPassable(overSt) && overSt.getFluidState().isEmpty()
+                            if (!plan.observedTravel() && !Perception.isPassable(overSt) && overSt.getFluidState().isEmpty()
                                     && !Perception.isUnbreakable(overSt) && !Perception.isHazardBlock(overSt)
                                     && (flood == null || !flood.protects(overhead))
                                     && !perception.isNearKnownLava(overhead.getX(), overhead.getY(), overhead.getZ())) {
@@ -286,8 +316,7 @@ final class RouteExecutor {
             if (!Perception.isSolidSupport(floorState)) {
                 // Hypothesis disproved (opened into a cave/void/lava)! Replan immediately!
                 perception.recordObserved(floorPos, floorState, false);
-                clear();
-                return Status.INVALIDATED;
+                return failedApproach(step, currentTick);
             }
         }
 
@@ -303,8 +332,7 @@ final class RouteExecutor {
                     && isPhysicallyUnjumpableSurface(player.getY(), floorTopY)) {
                 perception.recordObserved(to, world.getBlockState(to), false);
                 perception.recordObserved(floorBelowTo, floorState, false);
-                clear();
-                return Status.INVALIDATED;
+                return failedApproach(step, currentTick);
             }
             // All planned blocks in step.toBreak() are already broken, yet destination feet or head is STILL solid!
             BlockState toFeet = world.getBlockState(to);
@@ -313,44 +341,30 @@ final class RouteExecutor {
                     || (!Perception.isPassable(toHead) && toHead.getFluidState().isEmpty())) {
                 perception.recordObserved(to, toFeet, false);
                 perception.recordObserved(to.up(), toHead, false);
-                clear();
-                return Status.INVALIDATED;
+                return failedApproach(step, currentTick);
             }
         }
 
         // 5. Continuous human-like locomotion with multi-step lookahead!
         Vec3d steerTarget = computeLookaheadTarget(stepIndex);
-        // If brushing low leaves overhead while stepping up onto raised terrain, clear the leaf block cleanly!
-        if (step.kind() == Pathfinder.MoveKind.STEP_UP && player.horizontalCollision) {
-            BlockPos headLeaf = step.to().up();
-            BlockPos aboveSelf = player.getBlockPos().up(2);
-            if (world.getBlockState(headLeaf).getBlock() instanceof net.minecraft.block.LeavesBlock) {
-                motor.mineBlock(headLeaf, true, false);
-                return Status.RUNNING;
-            }
-            if (world.getBlockState(aboveSelf).getBlock() instanceof net.minecraft.block.LeavesBlock) {
-                motor.mineBlock(aboveSelf, true, false);
-                return Status.RUNNING;
-            }
-        }
         // If a STEP_UP has been snagged against the ledge edge for > 18 ticks, briefly step back toward step.from
         // to get clean run-up alignment instead of rubbing endlessly against the corner!
-        if (step.kind() == Pathfinder.MoveKind.STEP_UP && ticksOnStep >= 18 && ticksOnStep % 24 < 5
+        if (isAscent(step) && ticksOnStep >= 18 && ticksOnStep % 24 < 5
                 && !player.isTouchingWater() && player.getY() < step.to().getY() - 0.15) {
             motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, false, true);
             return Status.RUNNING;
         }
-        boolean needJump = shouldJump(player, world, step);
+        boolean needJump = shouldJump(player, step);
         boolean nextIsBridge = plan != null && stepIndex + 1 < plan.steps().size()
             && plan.steps().get(stepIndex + 1).kind() == Pathfinder.MoveKind.BRIDGE;
-        boolean nearLavaDrop = hasOpenLavaDropAdjacent(world, step.to())
-            || hasOpenLavaDropAdjacent(world, player.getBlockPos());
-        boolean canSprint = !nextIsBridge && !nearLavaDrop && canSprintSegment(player, stepIndex);
+        boolean nearLavaDrop = nearLavaEdge(step.to()) || nearLavaEdge(player.getBlockPos());
+        boolean cliff = flat(step) && Pathfinder.besideCliff(perception, step.to());
+        boolean canSprint = !nextIsBridge && !nearLavaDrop && !cliff && canSprintSegment(player, stepIndex);
         boolean sneak = (step.kind() == Pathfinder.MoveKind.BRIDGE
                 && !Perception.isSolidSupport(world.getBlockState(step.to().down(2))))
             || nextIsBridge
-            || nearLavaDrop;
-        if (nearLavaDrop) {
+            || nearLavaDrop || cliff;
+        if (nearLavaDrop || cliff) {
             // Never cut diagonally across a lava-ledge corner via multi-step lookahead!
             steerTarget = Vec3d.ofBottomCenter(step.to());
         }
@@ -359,16 +373,40 @@ final class RouteExecutor {
         return Status.RUNNING;
     }
 
+    private Status failedApproach(Pathfinder.Step step, int tick) {
+        boolean repeated = memory.block(step, tick);
+        clear();
+        return repeated ? Status.STUCK : Status.INVALIDATED;
+    }
+
+    static boolean supportsPlayer(Box box, BlockPos pos) {
+        return pos.getY() < box.minY && pos.getY() + 1 >= box.minY - .1
+            && pos.getX() < box.maxX && pos.getX() + 1 > box.minX
+            && pos.getZ() < box.maxZ && pos.getZ() + 1 > box.minZ;
+    }
+
+    private static boolean flat(Pathfinder.Step step) {
+        return step.kind() == Pathfinder.MoveKind.WALK || step.kind() == Pathfinder.MoveKind.DIAGONAL;
+    }
+
+    private static boolean isAscent(Pathfinder.Step step) {
+        return step.kind() == Pathfinder.MoveKind.STEP_UP || step.kind() == Pathfinder.MoveKind.PLACE_STEP;
+    }
+
     private void advanceArrivedSteps(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         List<Pathfinder.Step> steps = plan.steps();
         // Check if we're already at a slightly later step along a pure walking segment
-        int lookMax = Math.min(steps.size() - 1, stepIndex + 2);
+        int lookMax = stepIndex;
+        while (lookMax < stepIndex + 2 && lookMax + 1 < steps.size()
+                && flat(steps.get(lookMax)) && flat(steps.get(lookMax + 1))) lookMax++;
         for (int i = lookMax; i >= stepIndex; i--) {
             Pathfinder.Step s = steps.get(i);
-            if (i > stepIndex && (!s.toBreak().isEmpty() || !s.toPlace().isEmpty())) continue;
             // Never mark a PILLAR/BRIDGE step complete in mid-air before its scaffold block is actually placed!
             if (i == stepIndex && !allPlacementsSolid(world, s)) continue;
-            if (reached(player, s.to(), s.kind())) {
+            if (i + 1 < steps.size() && steps.get(i + 1).kind() == Pathfinder.MoveKind.RUN_JUMP
+                    && !player.isOnGround()) continue;
+            boolean tightTurn = flat(s) && i + 1 < steps.size() && needsCenter(s, steps.get(i + 1));
+            if (reached(player, s, tightTurn)) {
                 if (s.kind() == Pathfinder.MoveKind.STAIR_DOWN) {
                     int dx = s.to().getX() - s.from().getX();
                     int dz = s.to().getZ() - s.from().getZ();
@@ -377,7 +415,7 @@ final class RouteExecutor {
                         lastStairDz = dz;
                         lastStairTick = currentTick;
                     }
-                } else if (s.kind() == Pathfinder.MoveKind.STEP_UP || s.kind() == Pathfinder.MoveKind.PILLAR) {
+                } else if (isAscent(s) || s.kind() == Pathfinder.MoveKind.PILLAR) {
                     clearStairHint();
                 }
                 stepIndex = i + 1;
@@ -429,23 +467,34 @@ final class RouteExecutor {
         return true;
     }
 
-    private static boolean reached(ClientPlayerEntity player, BlockPos dest, Pathfinder.MoveKind kind) {
+    private static boolean needsCenter(Pathfinder.Step step, Pathfinder.Step next) {
+        if (next.kind() == Pathfinder.MoveKind.RUN_JUMP || !next.toPlace().isEmpty()) return true;
+        int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
+        return dx * (next.to().getX() - step.to().getX()) + dz * (next.to().getZ() - step.to().getZ()) <= 0;
+    }
+
+    private static boolean reached(ClientPlayerEntity player, Pathfinder.Step step, boolean tightTurn) {
+        BlockPos dest = step.to();
+        Pathfinder.MoveKind kind = step.kind();
         double dx = player.getX() - (dest.getX() + 0.5);
         double dz = player.getZ() - (dest.getZ() + 0.5);
         double dy = player.getY() - dest.getY();
         if (kind == Pathfinder.MoveKind.PILLAR) {
             return (dx * dx + dz * dz) <= 0.44 * 0.44 && dy >= -0.05 && dy <= 0.65;
         }
-        double horizTol = (kind == Pathfinder.MoveKind.WALK || kind == Pathfinder.MoveKind.DIAGONAL) ? 0.58 : 0.44;
+        if (kind == Pathfinder.MoveKind.RUN_JUMP) {
+            int sx = (dest.getX() - step.from().getX()) / 2, sz = (dest.getZ() - step.from().getZ()) / 2;
+            return player.isOnGround() && Math.abs(dy) <= .1 && Math.abs(dx * sz - dz * sx) <= .48
+                && dx * sx + dz * sz >= -.48 && dx * sx + dz * sz <= 1.48;
+        }
+        double horizTol = tightTurn ? .21 : flat(step) ? .58 : .44;
         return (dx * dx + dz * dz) <= horizTol * horizTol && Math.abs(dy) <= 0.65;
     }
 
     private Vec3d computeLookaheadTarget(int idx) {
         List<Pathfinder.Step> steps = plan.steps();
         Pathfinder.Step first = steps.get(idx);
-        if (!first.toBreak().isEmpty() || !first.toPlace().isEmpty()
-                || first.kind() == Pathfinder.MoveKind.PILLAR
-                || first.kind() == Pathfinder.MoveKind.BRIDGE) {
+        if (!flat(first)) {
             return Vec3d.ofBottomCenter(first.to());
         }
         // Look ahead up to 3 pure movement steps if they remain nearly collinear & same elevation!
@@ -455,34 +504,33 @@ final class RouteExecutor {
         for (int i = idx + 1; i < Math.min(steps.size(), idx + 4); i++) {
             Pathfinder.Step next = steps.get(i);
             if (flood != null && flood.blocks(next)) break;
-            if (!next.toBreak().isEmpty() || !next.toPlace().isEmpty()) break;
-            if (next.kind() != Pathfinder.MoveKind.WALK && next.kind() != Pathfinder.MoveKind.DIAGONAL) break;
+            if (!flat(next)) break;
             if (next.to().getY() != first.to().getY()) break;
             int ndx = next.to().getX() - next.from().getX();
             int ndz = next.to().getZ() - next.from().getZ();
-            // Keep smooth curve: dot product >= 0 (no sharp reversal)
-            if (baseDx * ndx + baseDz * ndz <= 0) break;
+            // A curve across unlike edges can cut through a wall or cross a missing corner.
+            if (baseDx != ndx || baseDz != ndz) break;
             best = next.to();
         }
         return Vec3d.ofBottomCenter(best);
     }
 
-    private boolean shouldJump(ClientPlayerEntity player, ClientWorld world, Pathfinder.Step step) {
+    private boolean shouldJump(ClientPlayerEntity player, Pathfinder.Step step) {
         if (player.isTouchingWater()) {
             return step.kind() == Pathfinder.MoveKind.STEP_UP
                 || !player.isOnGround()
                 || player.getY() < step.to().getY() + 0.25
                 || player.horizontalCollision;
         }
-        if (step.kind() == Pathfinder.MoveKind.STEP_UP) {
+        if (isAscent(step)) {
             if (!motor.hasJumpHeadroom(player)) return false;
             double dist = Math.hypot(player.getX() - (step.to().getX() + 0.5), player.getZ() - (step.to().getZ() + 0.5));
             boolean belowLedge = player.getY() < step.to().getY() - 0.08;
             // Jump crisply right as we reach the ledge edge (0.25..1.18m) or on contact — never prematurely!
-            return belowLedge && ((dist < 1.18 && dist > 0.25) || player.horizontalCollision);
+            return belowLedge && ((dist < 1.25 && dist > 0.25) || player.horizontalCollision);
         }
         // Proactive seamless jump when the NEXT step is a STEP_UP and we're closing in smoothly
-        if (plan != null && stepIndex + 1 < plan.steps().size()) {
+        if (flat(step) && stepIndex + 1 < plan.steps().size()) {
             Pathfinder.Step next = plan.steps().get(stepIndex + 1);
             if (next.kind() == Pathfinder.MoveKind.STEP_UP && next.toBreak().isEmpty()
                     && (flood == null || !flood.blocks(next))) {
@@ -493,25 +541,20 @@ final class RouteExecutor {
                 }
             }
         }
-        if (player.horizontalCollision && player.isOnGround() && step.toBreak().isEmpty()) {
-            // Only jump on collision if there's genuine bounding-box headroom above us!
-            return motor.hasJumpHeadroom(player);
-        }
         return false;
     }
 
     private boolean canSprintSegment(ClientPlayerEntity player, int idx) {
         if (player.getHungerManager().getFoodLevel() <= 6 || player.isTouchingWater()) return false;
         Pathfinder.Step step = plan.steps().get(idx);
-        if (step.kind() == Pathfinder.MoveKind.BRIDGE || step.kind() == Pathfinder.MoveKind.PILLAR
-                || step.kind() == Pathfinder.MoveKind.STAIR_DOWN || step.kind() == Pathfinder.MoveKind.DIG_DOWN) {
+        if (!flat(step) && !isAscent(step)) {
             return false;
         }
         if (idx + 1 < plan.steps().size()) {
             Pathfinder.Step next = plan.steps().get(idx + 1);
             if (flood != null && flood.blocks(next)) return false;
             Pathfinder.MoveKind nextKind = next.kind();
-            if (nextKind == Pathfinder.MoveKind.BRIDGE || nextKind == Pathfinder.MoveKind.PILLAR
+            if (needsCenter(step, next) || !next.toBreak().isEmpty()
                     || nextKind == Pathfinder.MoveKind.DROP) {
                 return false;
             }
@@ -520,22 +563,8 @@ final class RouteExecutor {
         return step.toBreak().isEmpty() && step.toPlace().isEmpty();
     }
 
-    /** True when an open drop directly into lava sits on any cardinal edge next to `pos`. */
-    private static boolean hasOpenLavaDropAdjacent(ClientWorld world, BlockPos pos) {
-        for (var dir : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
-            BlockPos adj = pos.offset(dir);
-            if (!Perception.isPassable(world.getBlockState(adj))) continue;
-            if (Perception.isSolidSupport(world.getBlockState(adj.down()))) continue;
-            for (int drop = 1; drop <= 8; drop++) {
-                BlockState below = world.getBlockState(adj.down(drop));
-                if (below.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.LAVA)
-                        || below.isOf(net.minecraft.block.Blocks.FIRE)) {
-                    return true;
-                }
-                if (Perception.isSolidSupport(below)) break;
-            }
-        }
-        return false;
+    private boolean nearLavaEdge(BlockPos feet) {
+        return Pathfinder.isAdjacentToOpenLavaDrop(perception, feet.getX(), feet.getY(), feet.getZ());
     }
 
     private boolean validateStepSafety(ClientWorld world, Pathfinder.Step step) {
@@ -546,13 +575,32 @@ final class RouteExecutor {
         if (Perception.isHazardBlock(dstFeet) || Perception.isHazardBlock(dstHead) || Perception.isHazardBlock(dstBelow)) {
             return false;
         }
-        // Check if a walking step suddenly became obstructed by a new block (e.g., falling gravel!)
-        if (step.toBreak().isEmpty() && !Perception.isPassable(dstFeet)) {
-            return false;
+        if (!step.toBreak().contains(to) && !Perception.isPassable(dstFeet)) return false;
+        if (!step.toBreak().contains(to.up()) && !Perception.isPassable(dstHead)) return false;
+        boolean wetStep = dstFeet.getFluidState().isIn(FluidTags.WATER)
+            && (step.kind() == Pathfinder.MoveKind.SWIM || (step.kind() == Pathfinder.MoveKind.DROP && !plan.observedTravel()));
+        if (!wetStep && (!dstFeet.getFluidState().isEmpty() || !dstHead.getFluidState().isEmpty())) return false;
+        if (!wetStep && step.toPlace().isEmpty() && !Perception.isSolidSupport(dstBelow)) return false;
+        if (isAscent(step)) {
+            BlockPos overhead = step.from().up(2);
+            if (!step.toBreak().contains(overhead) && !Pathfinder.dry(world.getBlockState(overhead))) return false;
         }
-        if (step.toBreak().isEmpty() && !Perception.isPassable(dstHead)) {
-            return false;
+        if (step.kind() == Pathfinder.MoveKind.DROP) {
+            for (int dy = 2; dy <= step.from().getY() - to.getY() + 1; dy++) {
+                if (!Pathfinder.dry(world.getBlockState(to.up(dy)))) return false;
+            }
+        }
+        if (step.from().getX() != to.getX() && step.from().getZ() != to.getZ()) {
+            BlockPos a = new BlockPos(step.from().getX(), step.from().getY(), to.getZ());
+            BlockPos b = new BlockPos(to.getX(), step.from().getY(), step.from().getZ());
+            if (!safeCorner(world, a, isAscent(step)) || !safeCorner(world, b, isAscent(step))) return false;
         }
         return true;
+    }
+
+    private static boolean safeCorner(ClientWorld world, BlockPos pos, boolean ascending) {
+        return Perception.isSolidSupport(world.getBlockState(pos.down()))
+            && Pathfinder.dry(world.getBlockState(pos)) && Pathfinder.dry(world.getBlockState(pos.up()))
+            && (!ascending || Pathfinder.dry(world.getBlockState(pos.up(2))));
     }
 }

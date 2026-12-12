@@ -26,6 +26,26 @@ vanilla statistics corroborate cumulative progress across the chain, but a
 continued win is never reported as an uninterrupted fresh-world win. Reloading
 an already satisfied goal earns no new credit.
 
+## Reuse a portal world
+
+After a verified Nether entry and clean shutdown, the runner saves a private
+checkpoint of the vanilla world, including the player, inventory, dimensions,
+advancements and statistics. It also keeps a lit ten-block frame if you stop
+cleanly before entry. That stop does not count as a win.
+
+For a verified win, choose **Continue this world** in History and select a
+different goal. From the terminal, use the original run basename even if
+the recording has since been removed:
+
+```sh
+bun run play:agent --strategy model --model PROVIDER/MODEL diamond_pickaxe --continue-from "$RUN_BASENAME"
+```
+
+Choose a goal the player hasn't already met. The new attempt starts from
+a copy, so you can reuse the same checkpoint for another task. You need
+the original Launcher profile and checkout. The recording stays with the
+original attempt. If checkpoint creation fails, keep that attempt intact.
+
 ## Host-reboot autosave recovery
 
 If a host reboot prevented clean closure, recover on the next launch with:

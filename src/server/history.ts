@@ -118,13 +118,17 @@ export class RunHistory {
       result, won: result === "unknown" ? null : result === "won", continuedFrom: runNameValid(declared.world.parentRun ?? "") ? declared.world.parentRun : null,
       canContinue: finalized !== null && await this.canContinue(run), hasVideo };
   }
-  async canContinue(run: string, goal: SurvivalAgentGoal = "nether_portal"): Promise<boolean> {
+  async canContinue(run: string, goal?: SurvivalAgentGoal): Promise<boolean> {
     if (!runNameValid(run)) return false;
     const dir = await this.directory(run).catch(() => null);
     if (!dir) return false;
     try {
       const declaration = await record(dir, "declaration.json");
       if (declaration?.world?.type !== "vanilla" || declaration.assistance || declaration.campaignProof === false) return false;
+      if (goal === undefined) {
+        const portalWin = declaration.goal === "nether_portal" && machineResult(await record(dir, "outcome.json")) === "won";
+        goal = portalWin ? SURVIVAL_AGENT_GOALS[0] : "nether_portal";
+      }
       await savedWorld(run, goal, new AbortController().signal, [this.runs]);
       return true;
     } catch { return false; }

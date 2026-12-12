@@ -48,7 +48,11 @@ const active = () => agent?.phase === "starting" || agent?.phase === "playing" |
 const changesLocked = () => !snapshotFresh || busy || active();
 const setupLocked = () => changesLocked() || !!readiness?.laneBusy;
 const stopLocked = () => !snapshotFresh || busy || !active() || agent?.phase === "stopping";
-const firstGoal = (run: Continuation) => SURVIVAL_AGENT_GOALS.indexOf(run.goal) + (run.won === true ? 1 : 0);
+function goalAllowed(run: Continuation | null, goal: SurvivalAgentGoal) {
+  if (!run) return true;
+  if (run.goal === "nether_portal" && run.won === true) return goal !== run.goal;
+  return SURVIVAL_AGENT_GOALS.indexOf(goal) >= SURVIVAL_AGENT_GOALS.indexOf(run.goal) + (run.won === true ? 1 : 0);
+}
 const models = () => launcher?.auth.authenticated && launcher.auth.status === "ready"
   ? launcher.auth.models.filter(model => model.provider === launcher!.auth.provider) : [];
 const errorText = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
@@ -145,7 +149,7 @@ function startBlocker(): string | null {
   if (!online) return "Reconnecting to the local service…";
   if (!known || !snapshotFresh) return "Checking the player…";
   if (active()) return "A run is already in progress.";
-  if (continued && SURVIVAL_AGENT_GOALS.indexOf(prefs.goal) < firstGoal(continued)) return "No higher goal is available for this world.";
+  if (!goalAllowed(continued, prefs.goal)) return "Choose an available goal for this world.";
   if (!launcher || !readiness || !readinessFresh) return setupError ?? "Checking setup…";
   if (readiness.laneBusy) return "A terminal run is in progress.";
   if (launcher.preparing) return "Preparing the Minecraft server…";
@@ -189,8 +193,10 @@ function newRun() {
 }
 function continueRun(run: Continuation) {
   if (!run.canContinue || changesLocked()) return;
+  const next = SURVIVAL_AGENT_GOALS.find(goal => goalAllowed(run, goal));
+  if (!next) return;
   continued = run;
-  prefs.goal = SURVIVAL_AGENT_GOALS[firstGoal(run)] ?? run.goal;
+  prefs.goal = next;
   store.set("goal", prefs.goal);
   dismissedEnd = agent?.run ?? null; startError = null;
   if (presentation) leavePresentation();
@@ -366,8 +372,7 @@ function launcherScreen() {
   if (!launcher) return h("div", { class: "launch", id: "launcher-screen", role: "status" }, "Connecting to the local service…");
   const blocker = startBlocker();
   const goals = h("div", { class: "goals", role: "group", "aria-label": "Goal" });
-  const minimum = continued ? firstGoal(continued) : 0;
-  for (const [index, goal] of SURVIVAL_AGENT_GOALS.entries()) goals.append(h("button", { id: `goal-${goal}`, class: `g${prefs.goal === goal ? " sel" : ""}`, "aria-pressed": String(prefs.goal === goal), disabled: index < minimum,
+  for (const goal of SURVIVAL_AGENT_GOALS) goals.append(h("button", { id: `goal-${goal}`, class: `g${prefs.goal === goal ? " sel" : ""}`, "aria-pressed": String(prefs.goal === goal), disabled: !goalAllowed(continued, goal),
     onclick: () => { prefs.goal = goal; store.set("goal", goal); startError = null; render(); } }, spriteImage(GOAL_ICONS[goal], 36), h("span", {}, GOAL_NAMES[goal])));
   const modes = h("div", { class: "mode", role: "group", "aria-label": "Player mode" }, ...(["deterministic", "model"] as const).map(mode =>
     h("button", { id: `mode-${mode}`, class: `btn${prefs.mode === mode ? " sel" : ""}`, "aria-pressed": String(prefs.mode === mode), onclick: () => { prefs.mode = mode; store.set("mode", mode); startError = null; render(); } }, mode === "model" ? "With model" : "Player only")));

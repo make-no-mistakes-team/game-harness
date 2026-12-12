@@ -11,11 +11,25 @@ const declaration = { schemaVersion: 1, goal: "wooden_pickaxe", startedAt, minec
   connection: { host: "127.0.0.1", auth: "host-verified-official-launcher" }, recording: { file: "screen.mp4" },
   world: { type: "vanilla", mode: "survival", difficulty: "normal", fresh: true, seed: "random" },
   strategy: { strategy: "deterministic", model: null } };
-async function fixture(root: string, name = run) {
+async function fixture(root: string, name = run, goal = declaration.goal) {
   const dir = join(root, "local/survival-agent/runs", name);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  await writeFile(join(dir, "declaration.json"), JSON.stringify(declaration));
+  await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, goal }));
   return dir;
+}
+
+async function cleanWorld(root: string, goal: string, status: "won" | "interrupted") {
+  const name = run.replace(declaration.goal, goal);
+  const dir = await fixture(root, name, goal);
+  await chmod(dir, 0o700);
+  await mkdir(join(dir, "server/world/region"), { recursive: true, mode: 0o700 });
+  for (const file of ["level.dat", "session.lock"]) await writeFile(join(dir, "server/world", file), "save");
+  await writeFile(join(dir, "screen.mp4"), "recording");
+  const outcome = { schemaVersion: 1, goal, startedAt, finishedAt: "2026-12-01T10:01:00.000Z", status,
+    progress: null, verification: { verified: status === "won" }, exits: { server: { code: 0, signal: null } } };
+  await writeFile(join(dir, "outcome.json"), JSON.stringify(outcome));
+  await writeFile(join(dir, "history.jsonl"), JSON.stringify({ event: "closed", status, at: outcome.finishedAt }) + "\n");
+  return { name, dir, outcome };
 }
 
 test("native crafting telemetry preserves five real slots and rejects invalid layouts or stacks", () => {
@@ -113,19 +127,27 @@ test("ordinary history pages all short attempts and excludes diagnostic declarat
 test("continuation uses the runner's clean-save and selected-goal authority", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-clean-world-"));
   try {
-    const dir = await fixture(root), history = new RunHistory(root);
-    await chmod(dir, 0o700);
-    await mkdir(join(dir, "server/world/region"), { recursive: true, mode: 0o700 });
-    for (const name of ["level.dat", "session.lock"]) await writeFile(join(dir, "server/world", name), "save");
-    await writeFile(join(dir, "screen.mp4"), "recording");
-    const outcome = { schemaVersion: 1, goal: declaration.goal, startedAt, finishedAt: "2026-12-01T10:01:00.000Z", status: "won",
-      progress: null, verification: { verified: true }, exits: { server: { code: 0, signal: null } } };
-    await writeFile(join(dir, "outcome.json"), JSON.stringify(outcome));
-    await writeFile(join(dir, "history.jsonl"), JSON.stringify({ event: "closed", status: "won", at: outcome.finishedAt }) + "\n");
+    const { dir, outcome } = await cleanWorld(root, declaration.goal, "won"), history = new RunHistory(root);
+    expect(await history.canContinue(run)).toBe(true);
     expect(await history.canContinue(run, "stone_pickaxe")).toBe(true);
     expect(await history.canContinue(run, "wooden_pickaxe")).toBe(false);
     await writeFile(join(dir, "outcome.json"), JSON.stringify({ ...outcome, operatorStop: { serverSaved: false } }));
     expect(await history.canContinue(run, "stone_pickaxe")).toBe(false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("an interrupted portal run can retry, but a portal win needs a preserved world", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-portal-history-"));
+  try {
+    const history = new RunHistory(root);
+    const { name } = await cleanWorld(root, "nether_portal", "interrupted");
+    expect(await history.canContinue(name)).toBe(true);
+    expect(await history.canContinue(name, "nether_portal")).toBe(true);
+    expect(await history.canContinue(name, "diamond_pickaxe")).toBe(false);
+    await cleanWorld(root, "nether_portal", "won");
+    expect((await history.list("nether_portal", null)).items[0]).toMatchObject({ won: true, canContinue: false });
+    expect(await history.canContinue(name, "nether_portal")).toBe(false);
+    expect(await history.canContinue(name, "diamond_pickaxe")).toBe(false);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

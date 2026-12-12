@@ -29,7 +29,7 @@ test("shared host departures are latched from authenticated connections between 
   expect(next.aborted).toBe(true);
 });
 
-for (const scenario of ["normal", "limit", "accounting"]) {
+for (const scenario of ["normal", "limit", "accounting", "startup-timeout", "save-failure"]) {
   test(`shared server publishes a clean human save and owns its disk stop (${scenario})`, async () => {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "helpers/managed-lan.fixture.ts"), scenario], {
       env: { ...process.env, HTTP_PROXY: "http://fixture.invalid:8080", HTTPS_PROXY: "http://fixture.invalid:8443", NO_PROXY: "localhost" },
@@ -42,7 +42,7 @@ for (const scenario of ["normal", "limit", "accounting"]) {
   }, 10_000);
 }
 
-for (const scenario of ["early-departure", "human-save"]) {
+for (const scenario of ["early-departure", "human-save", "wrong-player", "observer-failure", "replaced-before-progress", "operator-stop", "player-stop"]) {
   test(`shared LAN supervisor handles a reconnect before first progress (${scenario})`, async () => {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "helpers/shared-lan-run.fixture.ts"), scenario], {
       stdout: "pipe", stderr: "pipe",

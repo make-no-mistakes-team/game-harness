@@ -6,6 +6,39 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class PlayerChatTest {
+    @Test
+    void localControlPassesAnUnansweredQuestion() {
+        var queue = new java.util.ArrayDeque<WorldChat.Message>();
+        var speaker = java.util.UUID.randomUUID();
+        var question = new WorldChat.Message(1, speaker, "Why do we need tools?", false, 0, 1, "minecraft:overworld");
+        var cancel = new WorldChat.Message(2, speaker, "cancel request", false, 0, 1, "minecraft:overworld");
+        var work = new WorldChat.Message(3, speaker, "chop 1 log", false, 0, 1, "minecraft:overworld");
+        queue.add(question); queue.add(cancel); queue.add(work);
+        assertSame(cancel, WorldChat.nextMessage(queue));
+        queue.remove(cancel);
+        assertSame(work, WorldChat.nextMessage(queue));
+        queue.remove(work);
+        assertSame(question, WorldChat.nextMessage(queue));
+    }
+
+    @Test
+    void anOldModelActionCannotCancelResumedWorkOrCrossALifeBoundary() {
+        var reply = new WorldChat.Reply(1, 0, 3, 1, "minecraft:overworld",
+            new ChatIntent(ChatIntent.Action.CANCEL, null, 0, false), "");
+        assertTrue(reply.matches(3, 1, "minecraft:overworld"));
+        assertFalse(reply.matches(4, 1, "minecraft:overworld"));
+        assertFalse(reply.matches(3, 2, "minecraft:overworld"));
+        assertFalse(reply.matches(3, 1, "minecraft:the_nether"));
+    }
+
+    @Test
+    void aBetterPickDoesNotFinishAnExactLowerTierGoal() {
+        assertEquals(0, TaskRunner.requiredPickTier("wooden_pickaxe", 4));
+        assertEquals(1, TaskRunner.requiredPickTier("stone_pickaxe", 3));
+        assertEquals(2, TaskRunner.requiredPickTier("iron_pickaxe", 4));
+        assertEquals(4, TaskRunner.requiredPickTier("diamond", 4));
+    }
+
     private static PlayerTasks.Request order(PlayerTasks.Job job, int n, boolean stop) {
         return new PlayerTasks.Request(job, n, stop, false);
     }

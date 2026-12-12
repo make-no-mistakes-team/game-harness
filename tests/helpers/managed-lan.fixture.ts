@@ -9,6 +9,10 @@ const scenario = process.argv[2];
 const hostId = "5b9e71e3-ea29-4e96-841c-421dda290614";
 const agentId = "c50706b0-3ab7-4c89-8bb2-0721b4b1dbaf";
 const measured = Promise.withResolvers<number>();
+if (scenario === "startup-timeout") {
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = ms => timeout(ms === 300_000 ? 150 : ms);
+}
 let published = 0;
 let released = 0;
 const storage = await import("../../src/agent/storage.ts");
@@ -39,7 +43,8 @@ try {
 printf '%s\n' "$$" > "$HOME/fixture-pid"
 printf '%s\n' "$@" > "$HOME/fixture-argv"
 printf '%s\n' 'human played before the agent started' > "$HOME/world/fixture-human-change"
-echo '[12:00:00] [Server thread/INFO]: Done (1.0s)! For help, type "help"'
+${scenario === "startup-timeout" ? "" : `echo '[12:00:00] [Server thread/INFO]: Done (1.0s)! For help, type "help"'`}
+${scenario === "save-failure" ? `echo '[12:00:00] [Server thread/WARN]: Failed to save player data for Fixture'` : ""}
 IFS= read -r command || exit 1
 test "$command" = stop || exit 2
 echo '[12:00:01] [Server thread/INFO]: Stopping server'
@@ -48,7 +53,13 @@ echo '[12:00:01] [Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions
 `, { mode: 0o700 });
   const { startManagedLan } = await import("../../src/server/managed-lan.ts");
   const source = { bytes: 0, location: directory, sessionFd: sourceLock.fd } as ExistingWorld;
-  const managed = await startManagedLan(directory, source, { id: agentId, name: "AgentFixture" }, java, AbortSignal.timeout(5000));
+  const starting = startManagedLan(directory, source, { id: agentId, name: "AgentFixture" }, java, AbortSignal.timeout(5000));
+  if (scenario === "startup-timeout") {
+    await assert.rejects(starting);
+    assert.equal(published, 0);
+    assert.equal(released, 1);
+  } else {
+  const managed = await starting;
   try {
     const runs = path.join(directory, "local/survival-agent/runs");
     const [run] = await readdir(runs);
@@ -58,7 +69,7 @@ echo '[12:00:01] [Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions
     assert(args.includes("-Dhttps.proxyPort=8443"));
     assert(args.find(arg => arg.startsWith("-Dhttp.nonProxyHosts="))?.includes("|127.*|"));
 
-    if (scenario === "normal") {
+    if (scenario === "normal" || scenario === "save-failure") {
       measured.resolve(0);
     } else {
       if (scenario === "limit") measured.resolve(1_000_000_000);
@@ -74,13 +85,14 @@ echo '[12:00:01] [Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions
       assert.match(managed.shutdown.reason.message, scenario === "limit" ? /storage limit/ : /verify shared world storage/);
       assert(!managed.shutdown.reason.message.includes("private-fixture-path"));
     }
-    assert.equal(await managed.close(), true);
-    assert.equal(await managed.close(), true);
-    assert.equal(published, 1);
+    assert.equal(await managed.close(), scenario !== "save-failure");
+    assert.equal(await managed.close(), scenario !== "save-failure");
+    assert.equal(published, scenario === "save-failure" ? 0 : 1);
     assert.equal(released, 1);
   } finally {
     measured.resolve(0);
     await managed.close();
+  }
   }
 } finally {
   await sourceLock.close();

@@ -437,7 +437,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   let goalRevision = 0;
   let pendingRequest: AbortController | undefined;
   let lastChatId = 0;
-  let unsentReply: ChatAnswer | { action: "unavailable" } | undefined;
+  let unsentReply: ((ChatAnswer | { action: "unavailable" }) & { workRevision: number; life: number; dimension: string | undefined }) | undefined;
   let lastWorkRevision = 0;
   const matchesGoal = (state: LiveState) => state.goal === goal && (state.goalRevision ?? 0) === goalRevision;
   const spans: ProviderPendingSpan[] = [];
@@ -534,7 +534,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   }
 
   async function callModel(st: LiveState, chat?: PlayerMessage): Promise<ChatAnswer | undefined> {
-    if (!authHandle || signal.aborted || !matchesGoal(st)) return;
+    if (!authHandle || signal.aborted || !matchesGoal(st) || Date.now() < retryAt) return;
     const { session } = authHandle;
     if (!session.streamFn) return;
     options.assertDisplay();
@@ -612,7 +612,8 @@ export function composeMacroStrategist(options: StrategistOptions,
         const answer = msg.stopReason === "error" || msg.stopReason === "aborted" ? undefined : readChatAnswer(toolArgs);
         if (!answer) {
           providerErrors++;
-          await logEvent("chat_reply_invalid", { id: chat.id });
+          await logEvent("chat_reply_invalid", { id: chat.id,
+            backoffMs: msg.stopReason === "error" ? recordTransportFailure() : undefined });
         }
         return answer;
       }
@@ -840,11 +841,13 @@ export function composeMacroStrategist(options: StrategistOptions,
   async function answerPlayer(st: LiveState, message: PlayerMessage) {
     if (message.id < lastChatId) return;
     if (message.id > lastChatId) {
+      if (Date.now() < retryAt) return;
       lastChatId = message.id;
       unsentReply = undefined;
       const answer = authHandle ? await callModel(st, message) : undefined;
       if (signal.aborted || !matchesGoal(st)) return;
-      unsentReply = answer ?? { action: "unavailable" };
+      unsentReply = { ...(answer ?? { action: "unavailable" }), workRevision: message.workRevision ?? st.workRevision ?? 0,
+        life: message.life ?? st.life, dimension: message.dimension ?? st.dimension };
     }
     if (!unsentReply) return;
     try {

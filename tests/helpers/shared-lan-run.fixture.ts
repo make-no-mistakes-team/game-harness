@@ -32,7 +32,10 @@ const operator = await import("../../src/agent/operator-stop.ts");
 mock.module("../../src/agent/operator-stop.ts", () => ({ ...operator, requestOperatorStop: async () => await stop?.() ?? null }));
 mock.module("../../src/minecraft/server-artifact.ts", () => ({ ...serverArtifacts, prepareAgentServerArtifact: async () => "/fixture" }));
 mock.module("../../src/minecraft/lan-host.ts", () => ({ bindLanHost: async () => ({
-  folder: source, observe: async () => "saved", acquire: async () => ({ close: async () => {} }), close: async () => {},
+  folder: source, identity: "fixture", observe: async () => {
+    if (launches > 0 && (scenario === "observer-failure" || scenario === "replaced-before-progress")) throw new Error("session replaced");
+    return launches === 0 ? "open" : "saved";
+  }, acquire: async () => ({ close: async () => {} }), close: async () => {},
 }) }));
 mock.module("../../src/server/managed-lan.ts", () => ({ startManagedLan: async () => ({
   port: 25566, shutdown: shutdown.signal,
@@ -56,7 +59,8 @@ mock.module("node:child_process", () => ({ ...childProcess, spawn(command: strin
   attempt.display = { display: ":111", authority: "fixture", ffmpeg: "fixture", live: () => child.exitCode === null };
   const finish = async (status: string) => {
     stop = undefined;
-    await writeFile(path.join(run, "outcome.json"), JSON.stringify({ schemaVersion: 1, goal: "diamond", status, drained: true, claimScope: "local-lan" }));
+    await writeFile(path.join(run, "outcome.json"), JSON.stringify({ schemaVersion: 1, goal: "diamond", status, drained: true, claimScope: "local-lan", operatorStop: { source: scenario === "operator-stop" ? "operator" : "handoff" },
+      progress: { playerUuid: scenario === "wrong-player" ? hostId : agentId, playerTaskStop: scenario === "player-stop" } }));
     child.exitCode = 1;
     child.stdout.end();
     child.stderr.end();
@@ -67,7 +71,7 @@ mock.module("node:child_process", () => ({ ...childProcess, spawn(command: strin
     await mkdir(run, { recursive: true, mode: 0o700 });
     await writeFile(path.join(run, "lan-profile.json"), JSON.stringify({ id: agentId, name: "AgentFixture" }));
     stop = () => finish("interrupted");
-    if (index === 1) await writeFile(path.join(run, "progress.json"), JSON.stringify({ goal: "diamond", tick: 1 }));
+    if (index === 1 && scenario !== "replaced-before-progress") await writeFile(path.join(run, "progress.json"), JSON.stringify({ goal: "diamond", tick: 1 }));
     child.stdout.write(`${run}\n`);
     if (index !== 2) return;
     secondRun = run;
@@ -99,10 +103,21 @@ try {
   await writeFile(path.join(settings, "provisioning-consent.json"), JSON.stringify({ eulaAccepted: true,
     minecraftVersion: "1.21.4", eulaUrl: "https://www.minecraft.net/en-us/eula" }));
   await writeFile(source, "original save");
-  agent.start({ goal: "diamond", strategy: "deterministic", lanPort: 25565, lanHandoff: { folder: source } });
+  await agent.start({ goal: "diamond", strategy: "deterministic", lanPort: 25565, lanHandoff: { folder: source } });
+  if (["observer-failure", "replaced-before-progress", "operator-stop", "player-stop"].includes(scenario ?? "")) {
+    await waitFor(state => state.phase === "ended");
+    assert.equal(launches, 1);
+    assert.equal(published, 0);
+    assert.equal(await readFile(source, "utf8"), "original save");
+  } else {
   const original = await waitFor(state => state.hostChoice !== undefined);
   agent.answerHostChoice({ id: original.hostChoice!, choice: "continue", remember: false });
-  if (scenario === "early-departure") {
+  if (scenario === "wrong-player") {
+    const ended = await waitFor(state => state.phase === "ended");
+    assert(ended.status.includes("identity"));
+    assert.equal(launches, 1);
+    assert.equal(published, 0);
+  } else if (scenario === "early-departure") {
     const again = await waitFor(state => state.hostChoice !== undefined && state.hostChoice !== original.hostChoice);
     assert.equal(again.phase, "awaiting_host_choice");
     assert(secondRun);
@@ -110,12 +125,15 @@ try {
     shutdown.abort(new Error(limitReason));
   }
   const result = await waitFor(state => state.phase === "ended");
+  if (scenario !== "wrong-player") {
   assert.equal(launches, 2);
   assert.equal(published, 1);
   assert.equal(result.hostChoice, undefined);
   assert.match(result.status, /Changes saved to the original world/);
   if (scenario === "early-departure") assert(result.status.includes(limitReason));
   assert.equal(await readFile(source, "utf8"), "human changed the world during reconnect");
+  }
+  }
 } finally {
   await agent.close();
   await rm(directory, { recursive: true, force: true });

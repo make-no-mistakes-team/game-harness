@@ -5,6 +5,9 @@ import { SURVIVAL_AGENT_GOALS } from "../shared/goals.ts";
 const jobs = ["logs", "stone", ...SURVIVAL_AGENT_GOALS] as const;
 export const playerMessage = z.object({
   id: z.int().positive(),
+  workRevision: z.int().nonnegative().optional(),
+  life: z.int().positive().optional(),
+  dimension: z.string().max(128).optional(),
   text: z.string().trim().min(1).max(256),
   previousMessage: z.string().max(256).optional(),
   previousReply: z.string().max(256).optional(),

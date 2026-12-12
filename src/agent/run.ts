@@ -23,6 +23,9 @@ import { createWriterLease } from "./writer-lease.ts";
 import { finalPauseEvidence, PAUSE_DIAGNOSTICS } from "./pause-evidence.ts";
 import { readStrategy, type StrategyOptions } from "./strategy-options.ts";
 import { readSavedPlayerStats, resourcePickupDeltas, savedDeathDelta, verifySurvival } from "./verify.ts";
+import { acknowledgedGoal } from "../shared/active-goal.ts";
+import { bindLanHost } from "../minecraft/lan-host.ts";
+import { playerSaveFailed } from "../minecraft/save-log.ts";
 import { openOperatorStop, serverSaveEvidence } from "./operator-stop.ts";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
@@ -38,7 +41,7 @@ const SERVER_JAR = path.join(RUNTIME, "minecraft/server-1.21.4.jar");
 const AGENT_JAR = path.join(ROOT, "mod/build/libs/survival-agent-1.0.jar");
 const SCREEN = { width: 1280, height: 720 } as const;
 const SIZE = `${SCREEN.width}x${SCREEN.height}`;
-const STARTUP_MS = 300_000;
+export const STARTUP_MS = 300_000;
 const HEARTBEAT_MS = 20_000;
 const RUNNER_STOP_GRACE_MS = 1_500;
 const STALL_MS = 180_000;
@@ -54,7 +57,7 @@ const DETERMINISTIC_STRATEGY = {
   strategy: "deterministic", model: null, task: null, limits: { requestTimeoutMs: 0 },
 } as const;
 type Exit = { code: number | null; signal: NodeJS.Signals | null };
-type Owned = { child: ChildProcess; closed: Promise<Exit>; exit?: Exit };
+type Owned = { child: ChildProcess; closed: Promise<Exit>; exit?: Exit; playerSaveFailed?: boolean };
 type Progress = {
   failure?: string;
   stall_phase?: string;
@@ -290,6 +293,12 @@ export function own(child: ChildProcess, closed?: Promise<Exit>): Owned {
       child.once("close", (code, signal) => resolve({ code, signal }));
     }),
   };
+  let saveLine = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    const lines = (saveLine + chunk.toString("utf8")).split("\n");
+    saveLine = (lines.pop() ?? "").slice(-8192);
+    owned.playerSaveFailed ||= lines.some(playerSaveFailed);
+  });
   child.on("error", () => {});
   child.stdin?.on("error", () => {});
   void owned.closed.then((exit) => { owned.exit = exit; });
@@ -394,7 +403,7 @@ export async function drainVanillaServer(owned: Owned | undefined) {
       await owned.closed;
     }
   }
-  return { shutdownMs: elapsedMs(), escalation, phases, dimensionsSaved: seen.has("dimensions_saved") };
+  return { shutdownMs: elapsedMs(), escalation, phases, dimensionsSaved: seen.has("dimensions_saved"), playerSaveFailed: owned.playerSaveFailed === true };
 }
 
 export async function savedWorld(parentRun: string, goal: Goal, signal: AbortSignal,
@@ -492,11 +501,8 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
     }
     if (!GOALS.includes(declaration?.goal) || !GOALS.includes(outcome?.goal)) throw invalid();
     if (outcome.goalRevision !== undefined || outcome.goal !== declaration.goal) {
-      if (!Number.isSafeInteger(outcome.goalRevision) || outcome.goalRevision < 1 || outcome.initialGoal !== declaration.goal)
-        throw invalid();
-      const acknowledged = await readRecord("active-goal.json");
-      if (acknowledged.run !== parentRun || acknowledged.goal !== outcome.goal ||
-          acknowledged.revision !== outcome.goalRevision) throw invalid();
+      if (outcome.initialGoal !== declaration.goal ||
+          !acknowledgedGoal(parentRun, declaration.goal, outcome, await readRecord("active-goal.json"))) throw invalid();
     }
     const parentTier = GOALS.indexOf(outcome.goal);
     if (declaration?.schemaVersion !== 1 || parentTier < 0 ||
@@ -897,7 +903,11 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
   }
   try {
     if (existingWorldPath !== undefined) {
-      try { existingWorld = await openExistingWorld(existingWorldPath, signal); }
+      try {
+        existingWorld = await openExistingWorld(existingWorldPath, signal);
+        if (existingWorld.settings.gameType !== 0 || existingWorld.settings.hardcore)
+          throw new ExistingWorldFault("world_mode");
+      }
       catch (error) {
         signal.throwIfAborted();
         throw error instanceof ExistingWorldFault ? error : new ExistingWorldFault("world_unavailable");
@@ -975,7 +985,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     const world = lanPort ? { type: "vanilla-lan", fresh: false, mode: "survival" } :
       diagnostic === "pool" ? poolDiagnosticWorld : {
       type: diagnostic === "incident-replay" ? "vanilla-incident-replay" : "vanilla",
-      mode: "survival", difficulty: "normal",
+      mode: "survival", difficulty: existing?.settings.difficulty ?? "normal",
       ...(existing ? { fresh: false, imported: true } :
         parentRun ? { fresh: false, parentRun,
           ...(source?.activeGoal && source.activeGoal !== parentRun.slice(25, -7) ? { parentGoal: source.activeGoal } : {}),
@@ -1002,6 +1012,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     let stopChannel: Awaited<ReturnType<typeof openOperatorStop>> | undefined;
     let stopWatch: Promise<void> | undefined;
     let operatorStop: Stop | undefined;
+    let operatorStopSource = "operator";
     let result = new Stop("failed", "Run ended without a recorded outcome.");
     const startupDeadline = AbortSignal.timeout(STARTUP_MS);
     const startup = AbortSignal.any([signal, startupDeadline]);
@@ -1106,6 +1117,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         stopWatch = (async () => {
           while (!signal.aborted) {
             if (await channel.requested() && !signal.aborted) {
+              operatorStopSource = await channel.source();
               operatorStop = new Stop("interrupted", "Stopped by operator.");
               controller.abort(operatorStop);
               return;
@@ -1162,7 +1174,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         const serverTmp = path.join(worldDir, "tmp");
         await mkdir(serverTmp, { mode: 0o700 });
         await writeFile(path.join(worldDir, "eula.txt"), "eula=true\n");
-        await writeFile(path.join(worldDir, "server.properties"), serverProperties(port, provisioned));
+        await writeFile(path.join(worldDir, "server.properties"), serverProperties(port, provisioned).replace("difficulty=normal", `difficulty=${existing?.settings.difficulty ?? "normal"}`));
         const serverErr = await open(path.join(dir, "server.stderr.log"), "wx", 0o600);
         try {
           startup.throwIfAborted();
@@ -1229,6 +1241,14 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         profileId: lanPort ? process.env.GAMEHARNESS_LAN_PROFILE_ID : undefined,
         onSetup: (phase) => { stage = phase; },
         beforeConnect: lanPort ? async (name, profileId) => {
+          if (process.env.GAMEHARNESS_LAN_BINDING) {
+            const expected = JSON.parse(process.env.GAMEHARNESS_LAN_BINDING);
+            const binding = await bindLanHost(expected.folder, lanPort, startup);
+            try {
+              if (binding.identity !== expected.identity || await binding.observe() !== "open")
+                throw new Error("The selected LAN session changed before connection.");
+            } finally { await binding.close(); }
+          }
           const id = canonicalPlayerId(profileId);
           if (!id || !/^[A-Za-z0-9_]{1,16}$/.test(name))
             throw new Stop("failed", "The LAN agent's Minecraft profile could not be confirmed.");
@@ -1516,7 +1536,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         ...(executionSlot ? { executionSlot } : {}),
         finishedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - start),
         finalStage: stage, measuredBytes, progress: lastProgress,
-        ...(operatorStop ? { operatorStop: { serverSaved: saveEvidence } } : {}),
+        ...(operatorStop ? { operatorStop: { serverSaved: saveEvidence, source: operatorStopSource } } : {}),
         ...(pauseEvidence ? { pauseEvidence } : {}),
         ...(benchmark ? { benchmark: { ...benchmark, goal, confirmed: benchmarkConfirmed } } : {}),
         ...(!diagnostic ? { strategy } : {}),

@@ -1,3 +1,4 @@
+import { playerSaveFailed } from "./save-log.ts";
 import { constants } from "node:fs";
 import { lstat, open, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -27,14 +28,16 @@ export class LanSaveLog {
   private partial = "";
   private phase = 0;
   private restarted = false;
+  private saveFailed = false;
   get stopping() { return this.phase > 0; }
-  get saved() { return this.phase === 4; }
+  get saved() { return this.phase === 4 && !this.saveFailed; }
   get replaced() { return this.restarted; }
 
   append(text: string) {
     const lines = (this.partial + text).split("\n");
     this.partial = (lines.pop() ?? "").slice(-2048);
     for (const line of lines) {
+      this.saveFailed ||= playerSaveFailed(line);
       const message = /^\[\d{2}:\d{2}:\d{2}\] \[Server thread\/INFO\]: (.*)$/.exec(line.trimEnd())?.[1];
       if (message?.startsWith("Starting integrated minecraft server version ")) this.restarted = true;
       if (message === "Stopping server") this.phase = 1;
@@ -110,7 +113,7 @@ export async function bindLanHost(selected: string, port: number, signal: AbortS
         }
         kept = true;
         return {
-          folder, observe,
+          folder, identity: JSON.stringify({ root: String(root.ino), device: String(root.dev), started, pid, sockets: [...sockets] }), observe,
           async acquire(activeSignal: AbortSignal) {
             if (await observe() !== "saved") throw invalid();
             const world = await openExistingWorld(folder, activeSignal);

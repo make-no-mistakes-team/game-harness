@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, open, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { copyWorldTree, drainVanillaServer, loopbackPort, own, serverProperties } from "../agent/run.ts";
+import { copyWorldTree, drainVanillaServer, loopbackPort, own, serverProperties, STARTUP_MS } from "../agent/run.ts";
 import { serverSaveEvidence } from "../agent/operator-stop.ts";
 import { admitRun, diskBytes } from "../agent/storage.ts";
 import { createWriterLease } from "../agent/writer-lease.ts";
@@ -74,6 +74,7 @@ export class LanHostPresence {
 
 export async function startManagedLan(root: string, source: ExistingWorld, agent: { id: string; name: string },
     java: string, signal: AbortSignal) {
+  const startup = AbortSignal.any([signal, AbortSignal.timeout(STARTUP_MS)]);
   const proxyArguments = javaProxyArguments(process.env);
   const runs = path.join(root, "local/survival-agent/runs");
   await mkdir(runs, { recursive: true, mode: 0o700 });
@@ -117,13 +118,13 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
   }
 
   try {
-    lease = await createWriterLease(directory, signal);
+    lease = await createWriterLease(directory, startup);
     // A retained world occupies the existing second local slot. The agent can
     // reconnect through the normal primary LAN runner after each clean drain.
     release = await admitRun(reserve, "diagnostic", undefined, undefined, lease.receipt);
     const port = await loopbackPort();
     await mkdir(serverDir, { mode: 0o700 });
-    const players = await stageLanWorld(source, world, agent.id, copy, signal);
+    const players = await stageLanWorld(source, world, agent.id, copy, startup);
     hostId = players.hostId;
     const presence = new LanHostPresence(hostId);
     await privateJson(path.join(directory, "recovery.json"), { source: source.location, hostId, agentId: agent.id });
@@ -139,7 +140,7 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
     ]);
     const log = await open(path.join(directory, "server.stderr.log"), "wx", 0o600);
     try {
-      signal.throwIfAborted();
+      startup.throwIfAborted();
       const runtime = path.join(root, "local/runtime/minecraft/server-1.21.4.jar");
       server = own(spawn("/usr/bin/python3", ["-I", "-S", "-c", watchParent, java,
         ...proxyArguments,
@@ -169,7 +170,7 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
     });
     while (!ready) {
       if (running.exit) throw new Error("The shared server exited during startup.");
-      await delay(100, undefined, { signal });
+      await delay(100, undefined, { signal: startup });
     }
     // Apply the same physical storage protection as the ordinary owned server.
     const meter = (async () => {

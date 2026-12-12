@@ -91,6 +91,8 @@ test.skipIf(process.platform !== "linux")("existing save keeps world changes and
       expect(await readFile(path.join(next, `playerdata/${renamed.serverId}.dat`))).toEqual(agentState(renamed.serverId));
       expect(await readFile(path.join(next, `stats/${renamed.serverId}.json`), "utf8")).toBe("agent statistics");
       expect(await Bun.file(path.join(next, playerFile)).exists()).toBe(false);
+      await restoreWorldAgent(next, { ...agent, profileId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, signal);
+      expect(await Bun.file(path.join(next, playerFile)).exists()).toBe(false);
     } finally { await reopened.close(); }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -127,6 +129,8 @@ test("LAN log requires the ordered shutdown and detects a replacement integrated
   expect(save.saved).toBe(false);
   save.append(line("Saving players") + line("Saving worlds") + line(dimensions));
   expect(save.saved).toBe(true);
+  save.append("[12:12:12] [Server thread/WARN]: Failed to save player data for Fixture\n");
+  expect(save.saved).toBe(false);
   save.append(line("Starting integrated minecraft server version 1.21.4"));
   expect(save.replaced).toBe(true);
 });
@@ -179,6 +183,30 @@ test.skipIf(process.platform !== "linux")("publication refuses a source changed 
       await writeFile(path.join(source, "outside-edit"), "original player's edit");
       await expect(publishExistingWorld(world, staged, agent, copy, signal)).rejects.toThrow("changed during the run");
       expect(await readFile(path.join(source, "outside-edit"), "utf8")).toBe("original player's edit");
+    } finally { await world.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+for (const difficulty of [0, 3]) test.skipIf(process.platform !== "linux")("existing folder preserves difficulty " + difficulty + " and exact trailing space", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "world-difficulty-"));
+  const source = path.join(root, "World "), neighbor = path.join(root, "World");
+  const staged = path.join(root, "staged"), signal = new AbortController().signal;
+  const data = gzipSync(compound("", compound("Data", number("DataVersion", 4189), number("GameType", 0),
+    tag(1, "Difficulty", Buffer.from([difficulty])), tag(1, "DifficultyLocked", Buffer.from([1])))));
+  try {
+    await mkdir(source); await mkdir(neighbor);
+    await writeFile(path.join(source, "level.dat"), data);
+    await writeFile(path.join(neighbor, "level.dat"), level());
+    const world = await openExistingWorld(source, signal);
+    try {
+      expect(world.location).toBe(source);
+      expect(world.settings).toEqual({ difficulty: difficulty === 0 ? "peaceful" : "hard", hardcore: false, gameType: 0 });
+      await stageExistingWorld(world, staged, copy, signal);
+      await mkdir(path.join(staged, "playerdata"));
+      await writeFile(path.join(staged, "playerdata", agent.serverId + ".dat"), agentState(agent.serverId));
+      await publishExistingWorld(world, staged, agent, copy, signal);
+      expect(await readFile(path.join(source, "level.dat"))).toEqual(data);
+      expect(await readFile(path.join(neighbor, "level.dat"))).toEqual(level());
     } finally { await world.close(); }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

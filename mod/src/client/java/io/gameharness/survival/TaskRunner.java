@@ -121,6 +121,7 @@ final class TaskRunner {
     private String statusText = "starting";
     private boolean safeExcavationMode = true;
     private boolean modelControlled = false;
+    private boolean playerAssigned;
     private int localSeq;
 
     // Task-specific transient state
@@ -735,6 +736,7 @@ final class TaskRunner {
     }
 
     void tick(int currentTick, PlayerTasks.Work work) {
+        playerAssigned = work != null;
         var player = client.player;
         var world = client.world;
         if (player == null || world == null || !player.isAlive()) return;
@@ -3955,7 +3957,7 @@ final class TaskRunner {
                 return;
             }
             if (surveyLavaRim(player, currentTick, isUndergroundOrRoofed(player, world))) return;
-            if (modelControlled && "local".equals(active.source())) {
+            if (modelControlled && !playerAssigned && "local".equals(active.source())) {
                 finishActive("partial", "local lava lead ended without a witnessed casting site", currentTick);
                 return;
             }
@@ -5627,6 +5629,15 @@ final class TaskRunner {
      * Produces the next logical survival task whenever the LLM queue is empty,
      * guaranteeing ZERO idle pauses during model latency or model-free play!
      */
+    static int requiredPickTier(String goal, int current) {
+        return switch (goal) {
+            case "wooden_pickaxe" -> 0;
+            case "stone_pickaxe" -> Math.min(current, 1);
+            case "iron_pickaxe" -> Math.min(current, 2);
+            default -> current;
+        };
+    }
+
     private Task planNextLocalTask(ClientPlayerEntity player, PlayerTasks.Work work) {
         if (work != null) {
             PlayerTasks.Job job = work.request.job();
@@ -5660,14 +5671,7 @@ final class TaskRunner {
         int diamonds = GuiHands.countItem(player, Items.DIAMOND);
         int pickTier = bestPickaxeTier(player);
         // A better tool in inventory does not satisfy a request for a particular pickaxe.
-        if (work != null) {
-            pickTier = switch (work.request.job()) {
-                case WOODEN_PICKAXE -> 0;
-                case STONE_PICKAXE -> Math.min(pickTier, 1);
-                case IRON_PICKAXE -> Math.min(pickTier, 2);
-                default -> pickTier;
-            };
-        }
+        pickTier = requiredPickTier(goal, pickTier);
         boolean hasTable = GuiHands.countItem(player, Items.CRAFTING_TABLE) > 0
             || findNearbyWorkstation(player, client.world, Blocks.CRAFTING_TABLE, 10.0) != null;
         boolean hasFurnace = GuiHands.countItem(player, Items.FURNACE) > 0
@@ -5748,7 +5752,7 @@ final class TaskRunner {
 
         // 1. Stone pickaxe immediately whenever we already carry cobblestone + enough wood
         //    (e.g. if our stone pickaxe broke deep underground while still holding logs/sticks & cobble!)
-        if ((work == null || work.request.job() != PlayerTasks.Job.WOODEN_PICKAXE)
+        if (!"wooden_pickaxe".equals(goal)
                 && pickTier < 2 && canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)
                 && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", lastTick)) {
             if (!hasTable && !isLocalTaskOnCooldown(TaskKind.CRAFT, "crafting_table", lastTick)) {

@@ -271,3 +271,27 @@ for (const environment of [false, true]) {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 }
+
+test("unfinished history and replay follow a matching goal receipt without inventing success", async () => {
+  const root = await mkdtemp(join(tmpdir(), "active-goal-history-"));
+  try {
+    const dir = await fixture(root);
+    const history = new RunHistory(root);
+    await writeFile(join(dir, "progress.json"), JSON.stringify({ goal: "iron_pickaxe", goalRevision: 1, tick: 20 }));
+    const ack = { run, goal: "iron_pickaxe", revision: 1 };
+    await writeFile(join(dir, "active-goal.json"), JSON.stringify(ack));
+    expect((await history.list("iron_pickaxe", null)).items).toMatchObject([{ goal: "iron_pickaxe", result: "unknown", won: null }]);
+    expect((await history.replay(run)).run.goal).toBe("iron_pickaxe");
+    await writeFile(join(dir, "history.jsonl"), [
+      { event: "sample", elapsedMs: 100, progress: { inventory: { "minecraft:oak_log": 1 } } },
+      { event: "goal_changed", elapsedMs: 200, from: "wooden_pickaxe", goal: "iron_pickaxe", revision: 1 },
+      { event: "sample", elapsedMs: 300, progress: { inventory: {} } },
+    ].map(row => JSON.stringify(row)).join("\n") + "\n");
+    expect((await history.replay(run)).timeline.map(point => point.goal)).toEqual(["wooden_pickaxe", "iron_pickaxe"]);
+    for (const invalid of [{ ...ack, run: "another" }, { ...ack, revision: 2 }, { ...ack, goal: "diamond" }]) {
+      await writeFile(join(dir, "active-goal.json"), JSON.stringify(invalid));
+      expect((await history.list("iron_pickaxe", null)).items).toHaveLength(0);
+      expect((await history.replay(run)).run.result).toBe("unknown");
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

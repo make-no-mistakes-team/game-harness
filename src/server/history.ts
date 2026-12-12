@@ -4,6 +4,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { ordinaryRunBasename } from "../agent/crash-autosave.ts";
 import { savedWorld } from "../agent/run.ts";
+import { acknowledgedGoal } from "../shared/active-goal.ts";
 import { SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalSlot } from "../shared/goals.ts";
 import type { SurvivalReplay, SurvivalReplayPoint, SurvivalRun } from "../shared/gui.ts";
 import { ThoughtLog } from "./thoughts.ts";
@@ -38,7 +39,7 @@ function ordinary(declared: RecordValue | null): declared is RecordValue {
   return !!declared && declared.schemaVersion === 1 && SURVIVAL_AGENT_GOALS.includes(declared.goal) &&
     declared.world?.mode === "survival" && !declared.assistance &&
     (declared.world.type === "vanilla-lan" && declared.claimScope === "local-lan" && declared.campaignProof === false ||
-      declared.world.type === "vanilla" && declared.world.difficulty === "normal" &&
+      declared.world.type === "vanilla" && ["peaceful", "easy", "normal", "hard"].includes(declared.world.difficulty) &&
       declared.campaignProof !== false && declared.claimScope !== "ore-assisted-diagnostic") &&
     typeof declared.startedAt === "string" && Number.isFinite(Date.parse(declared.startedAt));
 }
@@ -106,13 +107,12 @@ export class RunHistory {
   }
   private async project(run: string, dir: FileHandle, declared: RecordValue | null, outcome: RecordValue | null): Promise<SurvivalRun | null> {
     if (!ordinary(declared)) return null;
+    const ack = await record(dir, "active-goal.json");
+    const progress = await record(dir, "progress.json");
+    const liveGoal = acknowledgedGoal(run, declared.goal, progress, ack) ?? declared.goal;
     let finalized = outcome?.schemaVersion === 1 && outcome.startedAt === declared.startedAt ? outcome : null;
-    if (finalized && (finalized.goalRevision !== undefined || finalized.goal !== declared.goal)) {
-      const ack = await record(dir, "active-goal.json");
-      if (finalized.initialGoal !== declared.goal || !SURVIVAL_AGENT_GOALS.includes(finalized.goal) ||
-          !Number.isSafeInteger(finalized.goalRevision) || finalized.goalRevision < 1 ||
-          ack?.run !== run || ack.goal !== finalized.goal || ack.revision !== finalized.goalRevision) finalized = null;
-    }
+    if (finalized && (finalized.goalRevision !== undefined || finalized.goal !== declared.goal) &&
+        (finalized.initialGoal !== declared.goal || !acknowledgedGoal(run, declared.goal, finalized, ack))) finalized = null;
     const result = machineResult(finalized);
     let hasVideo = false;
     try { const video = await regular(dir, "screen.mp4"); try { hasVideo = (await video.stat()).size > 0; } finally { await video.close(); } } catch { /* No recording. */ }
@@ -120,7 +120,7 @@ export class RunHistory {
     // Earlier model adapters (e.g. terra) still recorded their real model identity.
     const model = typeof declared.strategy?.model === "string" && declared.strategy.model.trim() ? declared.strategy.model : null;
     const finishedAt = typeof finalized?.finishedAt === "string" ? Date.parse(finalized.finishedAt) : NaN;
-    return { run, goal: finalized?.goal ?? declared.goal, strategy: declared.strategy?.strategy === "model" || model !== null ? "model" : "deterministic", model,
+    return { run, goal: finalized?.goal ?? liveGoal, strategy: declared.strategy?.strategy === "model" || model !== null ? "model" : "deterministic", model,
       startedAt: declared.startedAt, durationMs: number(finalized?.durationMs) ?? number(finishedAt - Date.parse(declared.startedAt)),
       deaths: deaths(finalized?.lifecycle?.deaths ?? finalized?.progress?.deaths),
       result, won: result === "unknown" ? null : result === "won", continuedFrom: runNameValid(declared.world.parentRun ?? "") ? declared.world.parentRun : null,
@@ -173,9 +173,16 @@ export class RunHistory {
       const start = Date.parse(item.startedAt), timeline: SurvivalReplayPoint[] = [];
       let videoOffsetMs: number | null = null, finalProgressAt: number | null = null;
       const outcome = item.result === "unknown" ? null : candidate;
+      let activeGoal = declaration!.goal as SurvivalAgentGoal, revision = 0;
+      const goalChanges: { atMs: number; goal: SurvivalAgentGoal }[] = [{ atMs: 0, goal: activeGoal }];
       await rows(dir, "history.jsonl", row => {
         const at = number(row.elapsedMs) ?? (typeof row.at === "string" ? number(Date.parse(row.at) - start) : null);
         if (at === null) return;
+        if (row.event === "goal_changed" && row.from === activeGoal && row.revision === revision + 1 &&
+            SURVIVAL_AGENT_GOALS.includes(row.goal)) {
+          revision++; activeGoal = row.goal;
+          goalChanges.push({ atMs: at, goal: activeGoal });
+        }
         if (row.event === "recorder_started" && videoOffsetMs === null) videoOffsetMs = at;
         if (outcome?.progress?.tick === row.tick) finalProgressAt = at;
         if (row.progress && typeof row.progress === "object") timeline.push(replayPoint(row.progress, at, item.won === true));
@@ -186,6 +193,7 @@ export class RunHistory {
       if (outcome?.progress && number(outcome.durationMs) !== null)
         timeline.push(replayPoint(outcome.progress, finalProgressAt ?? outcome.durationMs, item.won === true));
       timeline.sort((a, b) => a.atMs - b.atMs);
+      for (const point of timeline) point.goal = [...goalChanges].reverse().find(change => change.atMs <= point.atMs)!.goal;
       // The strategist directory must itself be a real child, not a link to private data.
       let strategist;
       let thoughts: SurvivalReplay["thoughts"] = [];
@@ -197,7 +205,7 @@ export class RunHistory {
         }
       } catch { /* Model-free and older runs have no published thoughts. */ }
       finally { await strategist?.close(); }
-      return { run: item, thoughts, timeline, videoOffsetMs };
+      return { run: item, initialGoal: declaration!.goal, thoughts, timeline, videoOffsetMs };
     } finally { await dir.close(); }
   }
   async video(run: string, request: Request, headers: Record<string, string>): Promise<Response> {

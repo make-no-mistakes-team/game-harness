@@ -1,3 +1,4 @@
+import { reclaimDesktopReservations } from "../agent/reservation-writers.ts";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, readFileSync, readlinkSync } from "node:fs";
@@ -61,6 +62,7 @@ type Segment = {
   shutdown?: AbortSignal;
   hostDeparture?: AbortSignal;
   watch?: () => Promise<boolean>;
+  binding?: { folder: string; identity: string };
 };
 type SegmentResult = { status: string; outcome?: Record<string, unknown>; played: boolean; hostLeft: boolean };
 
@@ -269,7 +271,8 @@ export class SurvivalAgent {
     return { ...attempt.view, elapsedMs: Math.round(performance.now() - attempt.began) };
   }
 
-  start({ goal, strategy, model, continueFrom, worldPath, lanPort, lanGuest, lanHandoff }: SurvivalAgentStart): SurvivalAgentSnapshot {
+  async start({ goal, strategy, model, continueFrom, worldPath, lanPort, lanGuest, lanHandoff }: SurvivalAgentStart): Promise<SurvivalAgentSnapshot> {
+    await reclaimDesktopReservations(this.root).catch(() => {});
     if (this.closed) throw new AgentRequestFault(503, "unavailable", "Minecraft Survival Agent is shutting down.");
     if (this.active) throw new AgentRequestFault(409, "busy", this.active.view.phase === "hosting" ?
       "Save and close the shared world before starting another run." : "Stop the current agent run first.");
@@ -472,8 +475,7 @@ export class SurvivalAgent {
     try { host = await bindLanHost(config.folder, attempt.lanPort!, attempt.stop.signal); }
     catch {
       attempt.stop.signal.throwIfAborted();
-      attempt.view.lanNotice = "World folder could not be linked to the LAN host. Continuation is unavailable.";
-      return (await this.run(attempt, tools, authority)).status;
+      return "The selected save could not be linked to this LAN session. Check its folder and port.";
     }
     const settings = path.join(this.dataDir, "lan-world-prefs", `${createHash("sha256").update(host.folder).digest("hex")}.json`);
     let selected: ExistingWorld | undefined;
@@ -485,8 +487,11 @@ export class SurvivalAgent {
     const canResume = (result: SegmentResult) => {
       const terminal = result.outcome?.status;
       return result.outcome?.drained === true &&
-        (result.hostLeft && terminal === "interrupted" || terminal === "client_exit" || terminal === "heartbeat_lost") &&
-        (result.outcome.progress as { won?: boolean } | undefined)?.won !== true;
+        (result.hostLeft && terminal === "interrupted" &&
+          (result.outcome.operatorStop as { source?: string } | undefined)?.source === "handoff" ||
+          (terminal === "client_exit" || terminal === "heartbeat_lost") && !result.outcome.operatorStop) &&
+        (result.outcome.progress as { won?: boolean } | undefined)?.won !== true &&
+        (result.outcome.progress as { playerTaskStop?: boolean } | undefined)?.playerTaskStop !== true;
     };
     try {
       const remembered = (await readJson(settings))?.policy;
@@ -496,7 +501,7 @@ export class SurvivalAgent {
       attempt.view.lanNotice = "This LAN world can be continued after a confirmed host save.";
       let nextCheck = 0;
       let observedHost: Awaited<ReturnType<typeof host.observe>> = "open";
-      const first = await this.run(attempt, tools, authority, { watch: async () => {
+      const first = await this.run(attempt, tools, authority, { binding: { folder: host.folder, identity: host.identity }, watch: async () => {
         if (performance.now() < nextCheck) return false;
         nextCheck = performance.now() + 500;
         observedHost = await host.observe();
@@ -522,6 +527,9 @@ export class SurvivalAgent {
       if (!decision.proceed) return "The agent stopped after the host saved the world.";
 
       const profile = attempt.view.run && await readJson(path.join(this.runs, attempt.view.run, "lan-profile.json"));
+      const joined = (first.outcome?.progress as { playerUuid?: unknown } | undefined)?.playerUuid;
+      if (!profile || joined !== profile.id)
+        return "The connected player's identity did not match the official profile. Continuation is unavailable.";
       if (!profile || typeof profile.id !== "string" || canonicalPlayerId(profile.id) !== profile.id ||
           typeof profile.name !== "string" || !/^[A-Za-z0-9_]{1,16}$/.test(profile.name))
         return "Could not confirm the LAN agent's official profile for continuation.";
@@ -545,6 +553,7 @@ export class SurvivalAgent {
         }
         if (managedSignal.aborted) { status = "The shared run ended before reconnecting."; break; }
         await attempt.timeline?.close().catch(() => { /* A replay failure cannot stop a reconnect. */ });
+        if (managedSignal.aborted) break;
         attempt.timeline = null;
         attempt.timelineStart = null;
         attempt.timelineLast = null;
@@ -612,6 +621,8 @@ export class SurvivalAgent {
   private async run(attempt: Attempt, tools: LaunchTools, authority: string, segment: Segment = {}): Promise<SegmentResult> {
     delete attempt.view.goalRevision;
     delete attempt.view.pendingGoal;
+    if (segment.watch && await segment.watch())
+      return { status: "The selected LAN session ended before connection.", played: false, hostLeft: true };
     const command = [process.execPath, path.join(this.root, "src/agent/run.ts")];
     if (attempt.strategy === "model") command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
     command.push(attempt.goal);
@@ -622,6 +633,7 @@ export class SurvivalAgent {
     if (attempt.continueFrom) command.push("--continue-from", attempt.continueFrom);
     const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir, GAMEHARNESS_GUI_TELEMETRY: "1" };
     if (segment.profile) env.GAMEHARNESS_LAN_PROFILE_ID = segment.profile;
+    if (segment.binding) env.GAMEHARNESS_LAN_BINDING = JSON.stringify(segment.binding);
     for (const key of ["HOME", "LANG", "JAVA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
       "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy", "SURVIVAL_AGENT_ARTIFACT_CAMPAIGN"])
       if (process.env[key] !== undefined) env[key] = process.env[key];
@@ -662,6 +674,7 @@ export class SurvivalAgent {
     let stopPublished = false;
     let played = false;
     let hostLeft = false;
+    let bindingFailed = false;
     let xvfb: ReturnType<typeof readProcess>;
     const wake = AbortSignal.any([attempt.stop.signal, segment.shutdown, segment.hostDeparture]
       .filter((signal): signal is AbortSignal => signal !== undefined));
@@ -686,7 +699,10 @@ export class SurvivalAgent {
         await this.pollThoughts(attempt);
       }
       if (!hostLeft && !attempt.stop.signal.aborted && !segment.shutdown?.aborted &&
-          (segment.hostDeparture?.aborted || played && segment.watch && await segment.watch().catch(() => false))) {
+          (segment.hostDeparture?.aborted || segment.watch && await segment.watch().catch(() => {
+            bindingFailed = true;
+            return true;
+          }))) {
         hostLeft = true;
         attempt.view.phase = "handoff";
         attempt.view.status = "Disconnecting the agent while checking the shared world.";
@@ -694,7 +710,7 @@ export class SurvivalAgent {
       if ((wake.aborted || hostLeft) && !stopPublished && attempt.display?.live()) {
         // The private display binds the manager to its own run, even if the
         // run directory has not appeared in the wrapper's output.
-        const run = await requestOperatorStop(path.dirname(this.runs), attempt.display).catch(() => null);
+        const run = await requestOperatorStop(path.dirname(this.runs), attempt.display, hostLeft && !bindingFailed && !attempt.stop.signal.aborted ? "handoff" : "operator").catch(() => null);
         if (run) {
           attempt.view.run = run;
           stopPublished = true;
@@ -714,6 +730,7 @@ export class SurvivalAgent {
         while (isDisplay()) await delay(50);
       }
     }
+    if (bindingFailed) return { status: "The LAN world changed or its ownership could not be confirmed. The agent disconnected.", played, hostLeft: false };
     if (attempt.view.run) {
       const run = path.join(this.runs, attempt.view.run);
       await this.pollThoughts(attempt);

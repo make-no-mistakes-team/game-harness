@@ -200,7 +200,7 @@ public final class AgentClient implements ClientModInitializer {
 
         if (chat != null) {
             int before = chat.revision();
-            chat.tick(player, goal, goalRevision, (int) tick, strategist, tasks.canReplaceTask((int) tick));
+            chat.tick(player, goal, goalRevision, (int) tick, life, strategist, tasks.canReplaceTask((int) tick));
             if (chat.stopping()) {
                 publishProgress(client, "finished player request", false, "playing");
                 shutdown("player_task_completed");
@@ -346,6 +346,7 @@ public final class AgentClient implements ClientModInitializer {
         JsonObject obj = new JsonObject();
         obj.addProperty("tick", Math.max(1L, tick));
         obj.addProperty("goal", goal);
+        if (player != null) obj.addProperty("playerUuid", player.getUuidAsString());
         obj.addProperty("goalRevision", goalRevision);
         if (chat != null && chat.stopping()) obj.addProperty("playerTaskStop", true);
         obj.addProperty("status", status);

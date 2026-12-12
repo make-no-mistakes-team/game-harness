@@ -174,7 +174,7 @@ function lanFields() {
         h("option", { value: "official", selected: !guest }, "Official Launcher profile")))),
     !guest ? h("label", { class: "world-field lan-folder" }, "Save folder for continuation (optional)",
       h("input", { id: "lan-folder", class: "inset", value: handoffFolder, placeholder: "Folder containing level.dat",
-        oninput: (event: Event) => { handoffFolder = (event.currentTarget as HTMLInputElement).value; startError = null; render(); } })) : null,
+        oninput: (event: Event) => { handoffFolder = (event.currentTarget as HTMLInputElement).value; policy = ""; rememberPolicy = false; startError = null; render(); } })) : null,
     h("p", { class: "note" }, guest
       ? "Open the world to LAN on this computer and enter the port shown in chat. The guest leaves when you close the world."
       : "Open to LAN on this computer. Use a different official Launcher profile for the agent."),
@@ -190,7 +190,7 @@ function lanFields() {
 
 function lanOptions(): SurvivalAgentStart["lanHandoff"] {
   if (guest) return undefined;
-  const folder = handoffFolder.trim();
+  const folder = handoffFolder;
   return folder ? { folder, ...(policy ? { policy, remember: rememberPolicy } : {}) } : undefined;
 }
 let world: "fresh" | "save" | "lan" = "fresh";
@@ -242,12 +242,12 @@ async function start() {
   const selected = models().find(model => `${model.provider}/${model.id}` === prefs.model);
   const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
     ...(prefs.mode === "model" && selected ? { model: { provider: selected.provider, modelId: selected.id } } : {}),
-    ...(continued ? { continueFrom: continued.run } : world === "save" ? { worldPath: saveFolder.trim() } :
+    ...(continued ? { continueFrom: continued.run } : world === "save" ? { worldPath: saveFolder } :
       world === "lan" ? { lanPort: Number(lanPort), lanGuest: guest, lanHandoff: lanOptions() } : {}) };
   busy = true; stopArmed = 0; startError = null; requestError = null; mutationEpoch++; render();
   try {
     const next = await startSurvivalAgent(input);
-    dismissedEnd = null; acceptSnapshot(next);
+    dismissedEnd = null; policy = ""; rememberPolicy = false; acceptSnapshot(next);
   } catch (error) { snapshotFresh = false; startError = errorText(error, "The run could not start."); }
   finally { mutationEpoch++; busy = false; render(); void pollAgent(); }
 }
@@ -262,7 +262,7 @@ async function stop() {
   finally { mutationEpoch++; busy = false; render(); void pollAgent(); }
 }
 function newRun() {
-  dismissedEnd = agent?.run ?? null; continued = null; startError = null;
+  dismissedEnd = agent?.run ?? null; continued = null; startError = null; policy = ""; rememberPolicy = false;
   if (presentation) leavePresentation();
   closeModal(); render();
 }

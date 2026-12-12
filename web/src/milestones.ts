@@ -45,29 +45,32 @@ export function milestonesFor(goal: SurvivalAgentGoal): Milestone[] { return GOA
  * The last step is the goal itself, reached only when the supervisor verified it.
  */
 export class Ladder {
-  private reached = new Set<number>();
+  private reached = new Set<Milestone>();
+  private verified: Milestone | null = null;
   private run: string | null = null;
   steps: Milestone[] = [];
 
-  reset() { this.reached.clear(); this.run = null; this.steps = []; }
-  done(index: number) { return this.reached.has(index); }
+  reset() { this.reached.clear(); this.run = null; this.steps = []; this.verified = null; }
+  done(index: number) { return index === this.steps.length - 1 ? this.steps[index] === this.verified : this.reached.has(this.steps[index]!); }
   get current() {
     let latest = -1;
-    for (const index of this.reached) latest = Math.max(latest, index);
+    this.steps.forEach((_, index) => { if (this.done(index)) latest = index; });
     return latest + 1 < this.steps.length ? latest + 1 : -1;
   }
-  get count() { return this.reached.size; }
+  get count() { return this.steps.filter((_, index) => this.done(index)).length; }
 
   update(s: Pick<SurvivalAgentSnapshot, "goal" | "run" | "slots" | "won" | "inventory">): number {
     if (!s.goal) { this.reset(); return 0; }
-    if (this.run !== s.run || this.steps[this.steps.length - 1] !== GOAL_STEPS[s.goal].at(-1)) {
-      this.run = s.run; this.reached.clear(); this.steps = GOAL_STEPS[s.goal];
+    if (this.run !== s.run) {
+      this.run = s.run; this.reached.clear(); this.verified = null;
     }
+    if (this.steps !== GOAL_STEPS[s.goal]) this.verified = null;
+    this.steps = GOAL_STEPS[s.goal];
     const items = new Map<string, number>(Object.entries(s.inventory ?? {}));
     if (!s.inventory) for (const slot of s.slots ?? []) if (slot) items.set(slot.id, (items.get(slot.id) ?? 0) + slot.count);
     const last = this.steps.length - 1;
-    this.steps.forEach((step, i) => { if (i < last && step.has(items)) this.reached.add(i); });
-    if (s.won === true) this.reached.add(last);
+    this.steps.forEach(step => { if (step.has(items)) this.reached.add(step); });
+    if (s.won === true) this.verified = this.steps[last]!;
     return this.count;
   }
 }

@@ -88,7 +88,7 @@ export class ReplayView {
     if (!data) return;
     if (data.run.hasVideo && !this.synced) {
       this.ladder.reset();
-      this.ladder.update({ run: data.run.run, goal: data.run.goal, slots: null, inventory: null, won: null });
+      this.ladder.update({ run: data.run.run, goal: data.initialGoal ?? data.run.goal, slots: null, inventory: null, won: null });
       this.point = -1; this.activeThought = -1;
       return;
     }
@@ -96,10 +96,10 @@ export class ReplayView {
     if (next >= 0 && data.timeline[next]!.atMs > this.atMs) { next = -1; this.ladder.reset(); }
     while (next + 1 < data.timeline.length && data.timeline[next + 1]!.atMs <= this.atMs) {
       const point = data.timeline[++next]!;
-      this.ladder.update({ ...point, run: data.run.run, goal: data.run.goal });
+      this.ladder.update({ ...point, run: data.run.run, goal: point.goal ?? data.initialGoal ?? data.run.goal });
     }
     this.point = next;
-    if (next < 0) this.ladder.update({ run: data.run.run, goal: data.run.goal, slots: null, inventory: null, won: null });
+    if (next < 0) this.ladder.update({ run: data.run.run, goal: data.initialGoal ?? data.run.goal, slots: null, inventory: null, won: null });
     let low = 0, high = data.thoughts.length;
     while (low < high) { const mid = (low + high) >>> 1; if (data.thoughts[mid]!.atMs <= this.atMs) low = mid + 1; else high = mid; }
     this.activeThought = low - 1;

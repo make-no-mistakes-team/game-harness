@@ -361,7 +361,7 @@ async function withScanner(scenario: string, command: keyof typeof commands = "a
     for (const directory of ["src/agent", "src/minecraft", "bin", "runtime", "reports", "governance", "data"])
       mkdirSync(join(project, directory), { recursive: true });
     for (const source of ["src/agent/storage.ts", "src/agent/storage-campaign.ts", "src/agent/paths.ts",
-        "src/agent/writer-lease.ts", "src/minecraft/session-lock.ts"])
+        "src/agent/writer-lease.ts", "src/agent/reservation-writers.ts", "src/minecraft/session-lock.ts"])
       copyFileSync(join(import.meta.dir, "..", source), join(project, source));
     const scans = join(project, "scans");
     writeFileSync(scans, "");

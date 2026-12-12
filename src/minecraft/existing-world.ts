@@ -20,6 +20,7 @@ export type WorldCopier = (source: string, target: string, signal: AbortSignal, 
 const worldMessages = {
   world_unavailable: "Could not access the selected Minecraft world.",
   world_missing: "Could not find the selected Minecraft world.",
+  world_mode: "The selected world must use Survival mode without hardcore.",
   world_version: "The selected world must be a Minecraft Java 1.21.4 save.",
   world_busy: "Close the selected Minecraft world before running the agent.",
   world_changed: "The selected world changed during the run.",
@@ -179,7 +180,12 @@ export async function openExistingWorld(selected: string, signal: AbortSignal) {
     await levelData(pinned);
     lock = await lockWorld(pinned, signal);
     const held = lock;
-    await levelData(pinned);
+    const { bytes, data } = await levelData(pinned);
+    const difficultyTag = data.fields?.get("Difficulty");
+    const difficulty = difficultyTag?.type === 1 ? ["peaceful", "easy", "normal", "hard"][bytes[difficultyTag.payload]!] : "normal";
+    if (!difficulty) throw new ExistingWorldFault("world_mode");
+    const settings = { difficulty, hardcore: data.fields?.get("hardcore")?.type === 1 &&
+      bytes[data.fields.get("hardcore")!.payload] === 1, gameType: data.fields?.has("GameType") ? nbtInt(data, "GameType") : 0 };
     const initial = await snapshot(pinned, source.dev, signal);
     async function assertUnchanged(activeSignal: AbortSignal) {
       if (identity(await lstat(location, { bigint: true })) !== identity(source))
@@ -188,7 +194,7 @@ export async function openExistingWorld(selected: string, signal: AbortSignal) {
       await snapshot(pinned, source.dev, activeSignal, initial.entries);
     }
     return {
-      location, source, fd: handle.fd, sessionFd: held.fd, bytes: initial.bytes,
+      location, source, settings, fd: handle.fd, sessionFd: held.fd, bytes: initial.bytes,
       assertUnchanged,
       async close() { try { await held.close(); } finally { await handle.close(); } },
     };
@@ -333,6 +339,8 @@ export async function publishExistingWorld(world: ExistingWorld, checkpoint: str
     copy: WorldCopier, signal: AbortSignal, writerFd?: number) {
   await publishWorld(world, checkpoint, copy, signal, writerFd, async replacement => {
     await saveWorldAgent(replacement, player, signal);
+    const legacy = path.join(path.dirname(agentSaveDirectory(replacement, player)), player.serverId);
+    await rm(legacy, { recursive: true, force: true });
     for (const name of restoreFiles) {
       const target = path.join(replacement, name);
       await rm(target, { recursive: true, force: true });

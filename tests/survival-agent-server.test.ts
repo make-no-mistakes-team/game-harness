@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SurvivalAgent } from "../src/server/survival-agent.ts";
 import { Readiness } from "../src/server/readiness.ts";
 import { createApplication } from "../src/server/index.ts";
 
@@ -47,6 +48,22 @@ test("minimal v2 host requires local session, CSRF and matching origin while ref
       checks: [{ id: "eula", label: "Server consent", ready: false }], laneBusy: false,
     });
     try {
+      const inputs: unknown[] = [];
+      const startProbe = spyOn(SurvivalAgent.prototype, "start").mockImplementation(async input => {
+        inputs.push(input);
+        return new SurvivalAgent(directory, directory).snapshot();
+      });
+      probes.mockResolvedValue({ checks: [], laneBusy: false });
+      try {
+        for (const folder of ["/saves/World", "/saves/World "]) {
+          const payload = { goal: "diamond", strategy: "deterministic", worldPath: folder };
+          expect((await fetch(origin + "/v1/survival-agent/start", { method: "POST", headers, body: JSON.stringify(payload) })).status).toBe(202);
+          expect(inputs.at(-1)).toEqual(payload);
+          const lanPayload = { goal: "diamond", strategy: "deterministic", lanPort: 25565, lanHandoff: { folder } };
+          expect((await fetch(origin + "/v1/survival-agent/start", { method: "POST", headers, body: JSON.stringify(lanPayload) })).status).toBe(202);
+          expect(inputs.at(-1)).toEqual(lanPayload);
+        }
+      } finally { startProbe.mockRestore(); }
       const lan = await start({ lanPort: 25565 });
       expect(lan.status).toBe(202);
       expect(await lan.json()).toMatchObject({ lan: true, goal: "diamond" });

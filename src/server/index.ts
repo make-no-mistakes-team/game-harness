@@ -20,7 +20,7 @@ const headers = {
   "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
 };
 const empty = z.strictObject({});
-const worldFolder = z.string().trim().min(1).max(4096).regex(/^[^\u0000-\u001f\u007f]+$/);
+const worldFolder = z.string().min(1).max(4096).regex(/^[^\u0000-\u001f\u007f]+$/);
 const portNumber = z.number().int().min(1).max(65535);
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
   continueFrom: z.string().refine(runNameValid).optional(),
@@ -161,7 +161,7 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                 const ready = await readiness.snapshot(agent.busy());
                 if (ready.laneBusy) throw new HttpError(409, "busy", "A command-line run is using Minecraft.");
                 if (ready.checks.some(check => !check.ready && !(input.lanPort && check.id === "eula"))) throw new HttpError(409, "not_ready", "Complete Minecraft setup before starting a run.");
-                return json(agent.start(input), 202);
+                return json(await agent.start(input), 202);
               }
               case "POST /v1/survival-agent/goal": {
                 const command = await body(request, z.strictObject({ run: z.string().min(1).max(128),

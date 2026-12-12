@@ -4,7 +4,8 @@ import path from "node:path";
 import { evaluationPaths } from "./paths.ts";
 import { campaignBytes, campaignInventory, campaignRoots, createCampaignTables,
     developmentArtifactLimitBytes, hasCampaign } from "./storage-campaign.ts";
-import { openDrainedWriters, type WriterLeaseReceipt } from "./writer-lease.ts";
+import { reclaimDrainedReservations } from "./reservation-writers.ts";
+import type { WriterLeaseReceipt } from "./writer-lease.ts";
 
 const project = path.resolve(import.meta.dir, "../..");
 const local = path.join(project, "local");
@@ -15,7 +16,6 @@ const admissionRoot = path.join(local, "survival-pilot");
 export const artifactLimitBytes = 300_000_000_000;
 type Lane = "survival" | "diagnostic";
 type Reservations = { generation: number } & Record<Lane, number>;
-type TrackedReservation = WriterLeaseReceipt & { lane: Lane; bytes: number };
 type CrashReservation = { bootMs: number; startedAtMs: number; priorReserveBytes: number };
 export type OrphanReservation = {
     kind: "same-boot-orphan-autosave";
@@ -194,33 +194,6 @@ function checkOwners(state: Reservations, requested: Lane, take: boolean, replac
     } catch (error) {
         owner?.close();
         throw error;
-    }
-}
-
-async function reclaimDrainedReservations(ledger: Database) {
-    const leases = ledger.query<TrackedReservation, []>("SELECT lane, run, identity, bytes FROM reservation_writers").all();
-    for (const lease of leases) {
-        const lane = lease.lane;
-        if (lane !== "survival" && lane !== "diagnostic") continue;
-        let owner = tryOwner(lane, false);
-        if (!owner) continue;
-        try {
-            const writers = await openDrainedWriters(path.join(artifactRoot, "runs"), lease, AbortSignal.timeout(4_000))
-                .catch(() => null);
-            if (!writers) continue;
-            try {
-                ledger.transaction(() => {
-                    const current = ledger.query<TrackedReservation, [Lane]>(
-                        "SELECT lane, run, identity, bytes FROM reservation_writers WHERE lane = ?").get(lane);
-                    if (current?.run !== lease.run || current.identity !== lease.identity || current.bytes !== lease.bytes) return;
-                    const released = ledger.query(`UPDATE reservations SET ${lane} = 0, generation = generation + 1 ` +
-                        `WHERE id = 1 AND ${lane} = ? AND ${lane} > 0`).run(lease.bytes);
-                    if (released.changes) ledger.query("DELETE FROM reservation_writers WHERE lane = ?").run(lane);
-                    owner!.close();
-                    owner = undefined;
-                }).immediate();
-            } finally { await writers.close(); }
-        } finally { owner?.close(); }
     }
 }
 
@@ -422,7 +395,7 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
             run TEXT NOT NULL, identity TEXT NOT NULL, bytes INTEGER NOT NULL CHECK (bytes > 0)
         ) STRICT`);
         const tracksWriters = !!ledger.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'reservation_writers'").get();
-        if (tracksWriters && !recovery) await reclaimDrainedReservations(ledger);
+        if (tracksWriters && !recovery) await reclaimDrainedReservations(ledger, project);
         const removeWriters = tracksWriters ? ledger.query("DELETE FROM reservation_writers WHERE lane = ?") : undefined;
         const roots = evaluationPaths(project);
         // The legacy policy intentionally retains its historical total cap.

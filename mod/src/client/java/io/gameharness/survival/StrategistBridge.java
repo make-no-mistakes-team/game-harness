@@ -611,7 +611,7 @@ final class StrategistBridge {
             case "status" -> new ChatIntent(ChatIntent.Action.STATUS, null, 0, false);
             default -> null;
         };
-        return new WorldChat.Reply(id, revision, intent, "say".equals(str(obj, "action")) ? str(obj, "reply") : "");
+        return new WorldChat.Reply(id, revision, obj.get("workRevision").getAsInt(), obj.get("life").getAsInt(), str(obj, "dimension"), intent, "say".equals(str(obj, "action")) ? str(obj, "reply") : "");
     }
 
     private IncomingPlan parsePlan(String raw) {

@@ -1,3 +1,4 @@
+import { reclaimDesktopReservations } from "../agent/reservation-writers.ts";
 import { Database } from "bun:sqlite";
 import { execFile } from "node:child_process";
 import { constants, existsSync } from "node:fs";
@@ -64,6 +65,7 @@ export class Readiness {
     return task;
   }
   async snapshot(ownActive = false): Promise<SurvivalReadiness> {
+    await reclaimDesktopReservations(this.root).catch(() => {});
     const [checks, consent] = await Promise.all([this.probes(), eulaAccepted(this.root, this.directory)]);
     return { checks: [...checks, { id: "eula", label: "Minecraft EULA consent", ready: consent }], laneBusy: laneBusy(this.root, ownActive) };
   }

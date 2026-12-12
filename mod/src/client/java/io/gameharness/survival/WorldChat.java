@@ -23,14 +23,20 @@ import net.minecraft.text.TranslatableTextContent;
 final class WorldChat {
     private static final String REPLY_PREFIX = "↪ ";
     private static final Pattern CYRILLIC = Pattern.compile("\\p{IsCyrillic}");
-    private record Message(int id, UUID speaker, String text, boolean ru) {}
-    record Reply(int id, int goalRevision, ChatIntent intent, String text) {}
+    record Message(int id, UUID speaker, String text, boolean ru, int workRevision, int life, String dimension) {}
+    record Reply(int id, int goalRevision, int workRevision, int life, String dimension, ChatIntent intent, String text) {
+        boolean matches(int work, int currentLife, String currentDimension) {
+            return workRevision == work && life == currentLife && dimension.equals(currentDimension);
+        }
+    }
 
     private final ArrayDeque<Message> inbox = new ArrayDeque<>();
     private final PlayerTasks tasks = new PlayerTasks();
-    private int sequence, nextReplyTick;
+    private int sequence, nextReplyTick, currentLife = 1;
     private Message waiting;
     private long waitStarted;
+    private int waitingWork, waitingLife;
+    private String waitingDimension;
     private Message previous;
     private String previousReply;
     private boolean stop;
@@ -75,7 +81,7 @@ final class WorldChat {
         if (body == null || body.length() > 256 || sender.getId().equals(client.player.getUuid())
                 || net.getPlayerListEntry(sender.getId()) == null || inbox.size() >= 8) return;
         body = addressed(body, client.player.getGameProfile().getName(), net.getPlayerList().size());
-        if (!body.isBlank()) inbox.add(new Message(++sequence, sender.getId(), body, CYRILLIC.matcher(body).find()));
+        if (!body.isBlank()) inbox.add(new Message(++sequence, sender.getId(), body, CYRILLIC.matcher(body).find(), revision(), currentLife, client.world.getRegistryKey().getValue().toString()));
     }
 
     void baseChanged(ClientPlayerEntity player) {
@@ -92,6 +98,9 @@ final class WorldChat {
         JsonObject obj = new JsonObject();
         obj.addProperty("id", waiting.id());
         obj.addProperty("text", waiting.text());
+        obj.addProperty("workRevision", waitingWork);
+        obj.addProperty("life", waitingLife);
+        obj.addProperty("dimension", waitingDimension);
         if (previous != null && previous.speaker().equals(waiting.speaker())) {
             obj.addProperty("previousMessage", previous.text());
             obj.addProperty("previousReply", previousReply);
@@ -99,10 +108,11 @@ final class WorldChat {
         return obj;
     }
 
-    void tick(ClientPlayerEntity player, String goal, int goalRevision, int tick, StrategistBridge strategist,
+    void tick(ClientPlayerEntity player, String goal, int goalRevision, int tick, int life, StrategistBridge strategist,
               boolean safeToSwitch) {
+        currentLife = life;
         ToIntFunction<PlayerTasks.Job> inventory = job -> job.measure(player);
-        handleMessage(player, goal, goalRevision, tick, strategist, inventory);
+        handleMessage(player, goal, goalRevision, tick, life, strategist, inventory);
         PlayerTasks.Request finished = tasks.complete(inventory, safeToSwitch);
         if (finished != null) {
             boolean ru = finished.russian();
@@ -112,21 +122,26 @@ final class WorldChat {
         }
     }
 
-    private void handleMessage(ClientPlayerEntity player, String goal, int goalRevision, int tick, StrategistBridge strategist,
+    private void handleMessage(ClientPlayerEntity player, String goal, int goalRevision, int tick, int life, StrategistBridge strategist,
                                ToIntFunction<PlayerTasks.Job> inventory) {
-        Message msg = inbox.peek();
-        if (msg == null || tick < nextReplyTick) return;
-        ChatIntent intent = waiting == null ? ChatIntent.parse(msg.text()) : null;
+        Message msg = nextMessage(inbox);
+        if (msg == null) return;
+        ChatIntent intent = ChatIntent.parse(msg.text());
+        if (intent == null && tick < nextReplyTick) return;
         String answer = null;
         if (intent == null && strategist != null) {
             if (waiting == null) {
                 waiting = msg;
                 waitStarted = System.nanoTime();
+                waitingWork = msg.workRevision();
+                waitingLife = msg.life();
+                waitingDimension = msg.dimension();
             }
             Reply reply = strategist.pollChatReply();
             if (reply != null && reply.id() == msg.id() && reply.goalRevision() == goalRevision) {
-                intent = reply.intent();
-                answer = reply.text();
+                boolean current = reply.matches(revision(), life, player.getWorld().getRegistryKey().getValue().toString());
+                intent = current ? reply.intent() : null;
+                answer = current ? reply.text() : msg.ru() ? "Ситуация изменилась, оставляю текущую задачу." : "The situation changed. Keeping the current task.";
             } else if (System.nanoTime() - waitStarted < 90_000_000_000L) {
                 return;
             }
@@ -134,10 +149,19 @@ final class WorldChat {
         if (intent != null) answer = act(intent, msg.ru(), goal, inventory);
         if (answer == null || answer.isBlank()) answer = help(msg.ru());
         say(player, answer);
-        previous = inbox.remove();
+        inbox.remove(msg);
+        previous = msg;
         previousReply = answer;
-        waiting = null;
+        if (waiting == msg) waiting = null;
         nextReplyTick = tick + 20;
+    }
+
+    static Message nextMessage(ArrayDeque<Message> inbox) {
+        for (Message message : inbox) {
+            ChatIntent local = ChatIntent.parse(message.text());
+            if (local != null) return message;
+        }
+        return inbox.peek();
     }
 
     private String nextGoal(String goal, boolean ru) {

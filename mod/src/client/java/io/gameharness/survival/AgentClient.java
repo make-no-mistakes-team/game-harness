@@ -121,6 +121,7 @@ public final class AgentClient implements ClientModInitializer {
         tasks.attachMonitors(deathMemory, progressMonitor);
         tracer = new BehaviorTracer(directory, startWallMs);
         gui.attachTracer(tracer);
+        pastime.attachTracer(tracer);
         tasks.attachTracer(tracer);
         strategist = StrategistBridge.open(directory, goal);
         if (strategist != null) {

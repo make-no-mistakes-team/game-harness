@@ -65,7 +65,7 @@ function acceptSnapshot(next: SurvivalAgentSnapshot) {
   if (transition) {
     stopArmed = 0;
     closeArmed = 0;
-    if (presentation && next.phase === "awaiting_host_choice") leavePresentation();
+    if (presentation && (next.phase === "awaiting_host_choice" || next.phase === "hosting")) leavePresentation();
   }
   if (transition && next.phase === "ended" && !next.run && next.result !== "interrupted") startError = next.status;
   if (next.run && agent?.run !== next.run) continued = null;
@@ -345,7 +345,7 @@ function lanControls(snapshot: SurvivalAgentSnapshot) {
       const remember = document.querySelector<HTMLInputElement>("#remember-choice")?.checked === true;
       void liveAction(() => answerLanHost({ id: hostChoice, choice, remember }));
     };
-    return h("div", { class: "world-field", id: "host-choice", "data-key": hostChoice },
+    return h("div", { class: "world-field", "data-key": hostChoice },
       h("p", { role: "status" }, snapshot.status),
       h("label", {}, h("input", { type: "checkbox", id: "remember-choice" }), " Remember for this world"),
       h("div", { class: "row" },

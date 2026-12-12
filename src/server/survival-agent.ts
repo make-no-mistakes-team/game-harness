@@ -516,7 +516,7 @@ export class SurvivalAgent {
           hostDeparture = shared.hostDeparture;
         }
         if (managedSignal.aborted) { status = "The shared run ended before reconnecting."; break; }
-        await attempt.timeline?.close();
+        await attempt.timeline?.close().catch(() => { /* A replay failure cannot stop a reconnect. */ });
         attempt.timeline = null;
         attempt.timelineStart = null;
         attempt.timelineLast = null;

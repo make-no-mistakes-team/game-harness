@@ -19,6 +19,12 @@ loom {
         client {
             runDir '../local/copilot'
             programArgs '--username', 'Captain', '--width', '1152', '--height', '720'
+            if (project.hasProperty('copilotFresh')) vmArg '-Dgh.copilot.fresh=true'
+            if (project.hasProperty('copilotModel')) {
+                vmArg "-Dgh.copilot.model=${project.property('copilotModel')}"
+                vmArg "-Dgh.copilot.worker=${project.file('strategy.ts').absolutePath}"
+            }
+            if (project.hasProperty('copilotGoal')) vmArg "-Dgh.copilot.goal=${project.property('copilotGoal')}"
         }
     }
 }

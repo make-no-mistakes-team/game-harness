@@ -10,6 +10,7 @@
     "AgentHandledScreenAccess",
     "AgentMouseAccess",
     "AgentCraftScreenMixin",
+    "AgentFurnaceSyncMixin",
     "AgentMiningAccess",
     "AgentSpriteContentsAccess",
     "AgentMultipartModelAccess",

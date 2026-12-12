@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -20,6 +21,7 @@ import org.lwjgl.glfw.GLFW;
 /** The shared controls client owns no keyboard bindings other than its opt-in toggle. */
 public final class CoPilotClient implements ClientModInitializer {
     private static CoPilotClient instance;
+    private final FreshWorld freshWorld = new FreshWorld();
     private KeyBinding toggle;
     private boolean toggleHeld;
     private ClientWorld world;
@@ -36,6 +38,7 @@ public final class CoPilotClient implements ClientModInitializer {
         toggle = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.gameharness_copilot.toggle",
             GLFW.GLFW_KEY_K, KeyBinding.GAMEPLAY_CATEGORY));
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
+        ClientLifecycleEvents.CLIENT_STOPPING.register(this::leaveWorld);
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> leaveWorld(client));
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             if (screen instanceof ChatScreen) return;
@@ -48,6 +51,9 @@ public final class CoPilotClient implements ClientModInitializer {
                 if (partner == null) return;
                 context.drawCenteredTextWithShadow(client.textRenderer,
                     "Мышь у напарника  ·  " + keyName(toggle) + " — забрать", current.width / 2, 6, 0xFFFFBB44);
+                String progress = partner.craftingStatus();
+                if (progress != null) context.drawCenteredTextWithShadow(client.textRenderer, progress,
+                    current.width / 2, current.height - 16, 0xFFFFFFFF);
                 context.fill(mouseX - 3, mouseY - 1, mouseX + 4, mouseY + 2, 0xFF201708);
                 context.fill(mouseX - 1, mouseY - 3, mouseX + 2, mouseY + 4, 0xFF201708);
                 context.fill(mouseX - 3, mouseY, mouseX + 4, mouseY + 1, 0xFFFFBB44);
@@ -71,8 +77,9 @@ public final class CoPilotClient implements ClientModInitializer {
     }
 
     private void onTick(MinecraftClient client) {
+        freshWorld.tick(client);
         if (world != client.world || captain != client.player) {
-            if (partner != null) partner.yieldControl();
+            if (partner != null) partner.close();
             world = client.world;
             captain = client.player;
             if (partner != null && captain != null && world != null) startPartner(client);
@@ -85,18 +92,25 @@ public final class CoPilotClient implements ClientModInitializer {
             } else if (playable(client)) {
                 startPartner(client);
                 CoPilotMouse.of(client).copilot$changeOwner(true);
-                say(client, "Я за мышью. Подойди к дереву и остановись. " + keyName(toggle) + " — забрать мышь.");
+                say(client, "Цель — " + partner.goalName() + ". Стрелки — куда смотреть, " + keyName(toggle) + " — забрать мышь.");
             } else {
                 say(client, "Включи меня в одиночном мире в режиме выживания.");
             }
         }
         if (partner == null || partner.finished()) return;
         tick++;
+        if (inWorld(client) && client.currentScreen == null) {
+            motor.beginTick(tick);
+            partner.observe(tick);
+            if (partner.steering()) {
+                stationaryAfter = tick + 6;
+                return;
+            }
+        }
         if (!canAct(client)) {
             partner.yieldControl();
             return;
         }
-        motor.beginTick(tick);
         partner.tick(tick);
     }
 
@@ -110,6 +124,11 @@ public final class CoPilotClient implements ClientModInitializer {
         motor.resetForLife();
         perception.resetForLife();
         perception.observedLogs().clear();
+        perception.observedStone().clear();
+        perception.observedIron().clear();
+        perception.observedCoal().clear();
+        perception.observedTables().clear();
+        perception.observedFurnaces().clear();
         partner = new CoPilotPartner(client, motor, perception, keyName(toggle));
         stationaryAfter = tick + 6;
     }
@@ -121,7 +140,7 @@ public final class CoPilotClient implements ClientModInitializer {
 
     private void releaseMouse(MinecraftClient client) {
         if (partner == null) return;
-        partner.yieldControl();
+        partner.close();
         partner = null;
         CoPilotMouse.of(client).copilot$changeOwner(false);
     }
@@ -133,15 +152,19 @@ public final class CoPilotClient implements ClientModInitializer {
     }
 
     // Pausing an action never transfers the mouse back to the player.
+    private boolean inWorld(MinecraftClient client) {
+        return captain == client.player && world == client.world && playable(client)
+            && client.isWindowFocused() && client.getOverlay() == null && !client.isPaused()
+            && !captain.isSleeping() && !captain.hasVehicle();
+    }
+
     private boolean canAct(MinecraftClient client) {
-        if (captain != client.player || world != client.world || !playable(client)
-                || !client.isWindowFocused() || client.getOverlay() != null || client.isPaused()
-                || captain.isSleeping() || captain.hasVehicle()) return false;
+        if (!inWorld(client)) return false;
         if (client.currentScreen != null) return true;
         var keys = client.options;
         if (!client.mouse.isCursorLocked() || keys.attackKey.isPressed() || keys.useKey.isPressed()
                 || keys.forwardKey.isPressed() || keys.backKey.isPressed() || keys.leftKey.isPressed()
-                || keys.rightKey.isPressed() || keys.jumpKey.isPressed() || keys.sneakKey.isPressed()
+                || keys.rightKey.isPressed() || keys.jumpKey.isPressed()
                 || captain.isUsingItem() || !captain.isOnGround() || captain.isTouchingWater()) {
             stationaryAfter = tick + 6;
         }
@@ -152,7 +175,7 @@ public final class CoPilotClient implements ClientModInitializer {
         var self = instance;
         if (self == null || self.partner == null || self.partner.finished()) return;
         var client = MinecraftClient.getInstance();
-        if (self.canAct(client)) {
+        if (self.partner.steering() && self.inWorld(client) && client.currentScreen == null || self.canAct(client)) {
             self.partner.renderFrame();
         } else if (client.player == self.captain && self.captain != null) {
             self.partner.yieldControl();

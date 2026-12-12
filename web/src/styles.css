@@ -94,8 +94,10 @@ img.px{image-rendering:pixelated;display:block}
 @media(max-width:560px){.lan-fields{grid-template-columns:minmax(0,1fr)}}
 #world-fields{display:grid;gap:12px;margin-bottom:14px}
 .world-field{display:grid;gap:6px;min-width:0;font-weight:800}
-.world-field input{width:100%;min-width:0;padding:9px 12px;border:0}
+.world-field input:not([type=checkbox]){width:100%;min-width:0;padding:9px 12px;border:0}
 .world-field .note{margin:0}
+.H .host-question{gap:14px;padding:12px}
+.H .host-question p{max-width:28em;text-align:center;font-weight:800}
 /* overlays */
 .scrim{position:absolute;inset:60px 0 0 0;background:rgba(10,13,14,.66);display:grid;place-items:center;z-index:5}
 .invcol{display:grid;gap:14px;justify-items:center}

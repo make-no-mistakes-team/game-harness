@@ -170,7 +170,7 @@ function lanFields() {
       h("div", { class: "select inset" }, h("select", { id: "lan-policy",
         onchange: (event: Event) => { policy = (event.currentTarget as HTMLSelectElement).value as typeof policy; render(); } },
         ...policies.map(([value, name]) => h("option", { value, selected: policy === value }, name)))),
-      policy ? h("label", {}, h("input", { id: "lan-remember", type: "checkbox", checked: rememberPolicy,
+      policy ? h("label", { class: "check" }, h("input", { id: "lan-remember", type: "checkbox", checked: rememberPolicy,
         onchange: (event: Event) => { rememberPolicy = (event.currentTarget as HTMLInputElement).checked; } }), " Remember for this world") : null,
       h("span", { class: "note" }, "Prepare the server in Settings before continuing after the host leaves.")) : null);
 }
@@ -345,9 +345,9 @@ function lanControls(snapshot: SurvivalAgentSnapshot) {
       const remember = document.querySelector<HTMLInputElement>("#remember-choice")?.checked === true;
       void liveAction(() => answerLanHost({ id: hostChoice, choice, remember }));
     };
-    return h("div", { class: "world-field", "data-key": hostChoice },
+    return h("div", { class: "endcard host-question", "data-key": hostChoice },
       h("p", { role: "status" }, snapshot.status),
-      h("label", {}, h("input", { type: "checkbox", id: "remember-choice" }), " Remember for this world"),
+      h("label", { class: "check" }, h("input", { type: "checkbox", id: "remember-choice" }), " Remember for this world"),
       h("div", { class: "row" },
         h("button", { class: "btn", disabled, onclick: () => answer("continue") }, "Continue"),
         h("button", { class: "btn", disabled, onclick: () => answer("end") }, "End run")));
@@ -383,7 +383,8 @@ function endCard() {
 function videoSurface() {
   const snapshot = agent!;
   const picture = h("div", { class: "vid" }, h("div", { id: "live-picture", "data-preserve": "true" }));
-  if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
+  if (snapshot.hostChoice) picture.append(lanControls(snapshot)!);
+  else if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
     snapshot.phase !== "playing" ? snapshot.status :
     video.state === "lost" ? "Video interrupted" : "Waiting for video…"));
   if (snapshot.phase === "playing" && (video.state === "lost" || !snapshotFresh)) picture.append(h("div", { class: "frame-status" },
@@ -404,7 +405,7 @@ function runScreen() {
     h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
       h("div", { class: "meta" }, h("span", {}, "Deaths ", h("b", {}, snapshot.deaths === null ? "Unknown" : String(snapshot.deaths))))),
     h("button", { id: "inventory-open", class: "btn invb", disabled: !snapshot.slots, onclick: () => openModal("inventory") }, h("span", {}, "Inventory"), h("kbd", {}, "E")),
-    lanControls(snapshot),
+    snapshot.hostChoice ? null : lanControls(snapshot),
     h("div", { class: "foot" }, h("span", { class: "model" }, snapshot.strategy === "model" ? `${snapshot.model ?? "Unknown"} · ${advice}` : "Player only"), active() && snapshot.phase !== "hosting" && !snapshot.hostChoice ? stopButton() : null));
   return h("main", { id: "run-screen" }, left, aside);
 }

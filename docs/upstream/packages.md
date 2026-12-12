@@ -1,37 +1,46 @@
 # Pinned OMP packages and reuse boundaries
 
-GameHarness pins exact published `@oh-my-pi/*` **18.12.3** packages in
-`package.json` and `bun.lock` for provider catalog metadata, OAuth/API-key
-authentication primitives, and streaming model calls used by `src/auth/` and
-`src/strategist/`.
+GameHarness pins four `@oh-my-pi/*` packages to **18.12.3** in
+[`package.json`](../../package.json). Keep the exact versions and integrity
+hashes in [`bun.lock`](../../bun.lock) when updating the SDK.
 
-The read-only upstream source audit on **20 October 2026** inspected commit
-[`2220e58146ebe31508e7a216242840d373e082d0`][source]. Equal version strings do
-not prove npm-to-commit build provenance; keep exact lockfile versions and
-integrity hashes rather than floating ranges.
-
-| Direct package | Reused public surface |
+| Direct package | Where GameHarness uses it |
 | --- | --- |
-| [`@oh-my-pi/pi-ai@18.12.3`][npm-ai] | Provider streams, message/tool decoding, and auth helpers |
-| [`@oh-my-pi/pi-agent-core@18.12.3`][npm-agent] | Agent/compaction primitives where needed |
-| [`@oh-my-pi/pi-catalog@18.12.3`][npm-catalog] | Model/auth catalog and pricing metadata |
-| `@oh-my-pi/pi-utils@18.12.3` | Shared utilities and transitive native bindings |
+| [`@oh-my-pi/pi-ai`][npm-ai] | OAuth in the [login worker](../../src/auth/worker.ts), credential storage and provider streams |
+| [`@oh-my-pi/pi-agent-core`][npm-agent] | `Agent` in [AuthManager.createAgent](../../src/auth/manager.ts) and stream types for inference sessions |
+| [`@oh-my-pi/pi-catalog`][npm-catalog] | Authenticated Codex model discovery, model descriptors and reasoning effort checks |
+| `@oh-my-pi/pi-utils` | Cancellation, environment flags and controls for SDK logging |
 
-Bun **1.3.14+** and native transitive dependencies (`snapcompact`,
-`pi-natives`) remain required on Linux x64.
+`pi-agent-core` also depends on `snapcompact`, a TypeScript package.
+`pi-natives` loads platform-specific bindings. On the [supported Linux x64
+host](../setup.md), keep `@oh-my-pi/pi-natives-linux-x64` available even
+though the lockfile lists platform packages as optional.
 
 ## Reuse boundaries
 
-- `streamSimple` / `completeSimple` decode and validate messages; schemas grant
-  no execution authority. Always check terminal `stopReason`, not thrown errors
-  alone.
-- Provider argument normalization never replaces GameHarness bounds, budget, or
-  freshness checks in `src/auth/` and `src/strategist/`.
-- Catalog metadata establishes neither live provider reachability nor account
-  entitlement.
-- Do not import coding-agent CLI tools, terminal UIs, unrestricted `eval`
-  helpers, or ambient workspace credentials from upstream packages. See
-  [providers](../reference/providers.md) and [security](../reference/security.md).
+The [Survival strategist](../../src/strategist/strategist.ts) calls the
+selected account's stream directly. It does not hand gameplay to an OMP
+`Agent`. The [transport wrapper](../../src/auth/inference.ts) calls
+`streamSimple` and limits each admitted request to one inference dispatch.
+
+A stream can return a completed tool call and then fail. Check the terminal
+`stopReason` even if no exception was thrown. The strategist rejects errors
+and aborts, checks the plan arguments, then rechecks the player's life,
+dimension and tick before publishing a plan. The tool schema alone grants
+no execution authority.
+
+Catalog metadata cannot establish live provider access or account entitlement.
+Keep upstream coding-agent CLI tools, terminal UIs, unrestricted `eval`
+helpers and ambient workspace credentials out of GameHarness. See
+[providers](../reference/providers.md) and [security](../reference/security.md).
+
+## Upstream source audit
+
+The 20 October 2026 audit inspected
+[`2220e58146ebe31508e7a216242840d373e082d0`][source]. A matching version
+string does not prove that an npm package was built from that commit.
+Check the installed package's [licenses and notices](licenses.md) before
+redistribution.
 
 Upstream source references: [AI exports][exports], [Agent options][agent],
 [tool/event contracts][tools], [context/schema types][types], and
@@ -39,10 +48,14 @@ Upstream source references: [AI exports][exports], [Agent options][agent],
 
 ## Credential-free smoke baseline
 
-A credential-free import smoke against the pinned **18.12.3** packages verified
-module loading, tool schema validation, and pre-call gating with zero live
-provider requests. Sample pricing entries reported unknown/zero placeholders.
-Smoke checks establish neither live auth nor gameplay competence.
+An earlier import check against 18.12.3 covered module loading, tool schema
+validation and pre-call gating without contacting a provider. Some sample
+prices were unknown or zero. Neither result establishes live access, actual
+cost or gameplay performance.
+
+For current examples, the [inference tests](../../tests/evaluation-inference.test.ts)
+use synthetic credentials and local responses to exercise dispatch limits,
+including the case where a tool call completes before the stream fails.
 
 [source]: https://github.com/can1357/oh-my-pi/tree/2220e58146ebe31508e7a216242840d373e082d0
 [npm-ai]: https://registry.npmjs.org/@oh-my-pi%2Fpi-ai/18.12.3

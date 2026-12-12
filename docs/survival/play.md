@@ -116,9 +116,11 @@ shown in GameHarness. **Save and close world** writes back the changes.
 
 ### Change the goal during play
 
-Select the next goal in the operator view and click **Change goal**.
+Click the current goal in the operator view, choose the next one and click **Set goal**.
 The heading updates when the agent accepts it. The agent keeps its
 inventory. Elapsed time and model requests count from the start of the run.
+In a managed world, if the agent still carries a target item it had at
+the start, GameHarness declines the change and keeps the current goal.
 
 ### Talk to the agent in Minecraft
 
@@ -130,9 +132,8 @@ the same public chat.
 Try `Chop 4 logs then return to diamonds`. The agent acknowledges the request,
 cuts and collects the wood, and tells you when it resumes. A newer request
 takes priority as soon as the current action can yield safely. Use `cancel request` to drop the current
-request or `mine 2 stone then stop` to end the run after that job. **Change
-goal** in the desktop panel clears outstanding requests and sets the session
-goal directly.
+request or `mine 2 stone then stop` to end the run after that job. Setting
+a goal in the desktop panel clears outstanding requests.
 
 Local chat understands common English and Russian greetings, status questions,
 and requests for wood, building stone or any of the six Survival goals. With

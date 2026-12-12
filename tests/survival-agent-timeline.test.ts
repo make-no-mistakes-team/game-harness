@@ -58,3 +58,42 @@ for (const failure of ["open", "write"] as const) {
     }
   });
 }
+
+test("an inherited-item refusal releases only the matching goal request and permits retry", async () => {
+  const root = await mkdtemp(join(tmpdir(), "goal-refusal-"));
+  const agent = new SurvivalAgent(root, root);
+  const run = "2026-12-01T10-00-00.000Z-diamond-Ab1Cd2";
+  const directory = join(root, "local/survival-agent/runs", run);
+  const attempt: Parameters<SurvivalAgent["updateProgress"]>[0] = {
+    goal: "diamond", strategy: "deterministic", began: performance.now(),
+    stop: new AbortController(), worldStop: new AbortController(), done: Promise.resolve(),
+    display: { display: ":12", authority: "", ffmpeg: "", live: () => true }, video: new AgentVideo(),
+    thoughts: null, timeline: null, timelineStart: null, timelineLast: null, timelineFailed: false,
+    view: { ...agent.snapshot(), run, goal: "diamond", phase: "playing", goalRevision: 0 },
+  };
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    agent["active"] = attempt;
+    const change = () => agent.changeGoal({ run, goal: "stone_pickaxe", revision: 0 });
+    await change();
+    const request = JSON.parse(await readFile(join(directory, "goal-request.json"), "utf8"));
+    expect(request.commandId).toBeString();
+    await writeFile(join(directory, "goal-rejected.json"), JSON.stringify({ ...request, reason: "already_carried" }));
+    await agent["updateProgress"](attempt, run);
+    expect(agent.snapshot()).toMatchObject({ goal: "diamond", goalRevision: 0, phase: "playing" });
+    expect(agent.snapshot().pendingGoal).toBeUndefined();
+    expect(agent.snapshot().goalNotice).toContain("already had");
+    await change();
+    await agent["updateProgress"](attempt, run);
+    expect(agent.snapshot().pendingGoal).toBe("stone_pickaxe");
+    expect(agent.snapshot().goalNotice).toBeUndefined();
+    await writeFile(join(directory, "active-goal.json"), JSON.stringify({ run, revision: 1, goal: "stone_pickaxe" }));
+    await writeFile(join(directory, "progress.json"), JSON.stringify({ goalRevision: 1, goal: "stone_pickaxe", tick: 20 }));
+    await agent["updateProgress"](attempt, run);
+    expect(agent.snapshot()).toMatchObject({ goal: "stone_pickaxe", goalRevision: 1 });
+    expect(agent.snapshot().pendingGoal).toBeUndefined();
+  } finally {
+    await agent.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

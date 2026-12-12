@@ -44,6 +44,7 @@ type Attempt = SurvivalAgentStart & {
   began: number;
   stop: AbortController;
   worldStop: AbortController;
+  goalCommand?: string;
   answer?: (decision: LanExitDecision) => void;
   done: Promise<void>;
   view: SurvivalAgentSnapshot;
@@ -177,6 +178,8 @@ export async function decideLanExit(policy: LanExitPolicy, signal: AbortSignal, 
 }
 
 function outcomeStatus(outcome: Record<string, unknown>, guest = false) {
+  if ((outcome.progress as { goalAlreadyCarried?: boolean } | null)?.goalAlreadyCarried === true)
+    return "The agent already had this item at the start. Choose another goal.";
   switch (outcome.status) {
     case "won": return "Goal reached and verified.";
     case "player_task_completed": return "Completed the player’s chat request and stopped.";
@@ -213,7 +216,7 @@ function outcomeStatus(outcome: Record<string, unknown>, guest = false) {
   }
 }
 
-function startupFailure(line: string) {
+export function startupFailure(line: string) {
   if (/^The survival lane (?:already has an active run|is locked without a shared reservation)\b/.test(line)) return LANE_BUSY;
   if (/^The previous (?:survival|diagnostic) run left an unreleased reservation\b/.test(line))
     return "A previous agent run did not confirm cleanup. Resolve that local run before starting another.";
@@ -223,6 +226,8 @@ function startupFailure(line: string) {
   if (line === "Existing explicit Minecraft 1.21.4 EULA consent is required.") return EULA_REQUIRED;
   if (line === "Close the selected Minecraft world before running the agent." ||
       line === "The selected world must be a Minecraft Java 1.21.4 save." ||
+      line === "The selected world must use Survival mode without hardcore." ||
+      line === "Select the world with a path that has no parent (..) components." ||
       line === "Could not access the selected Minecraft world." ||
       line === "Could not find the selected Minecraft world.") return line;
   if (line.startsWith("xvfb-run: error:") || line.startsWith("Run this command under xvfb-run"))
@@ -309,10 +314,14 @@ export class SurvivalAgent {
       throw new AgentRequestFault(409, "goal_pending", "The agent is applying a goal change.");
     }
     if (attempt.goal === goal) return this.snapshot();
+    delete attempt.view.goalNotice;
     attempt.view.pendingGoal = goal;
+    const commandId = randomUUID();
+    attempt.goalCommand = commandId;
     try {
-      await privateJson(path.join(this.runs, run, "goal-request.json"), { run, goal, revision: revision + 1 });
+      await privateJson(path.join(this.runs, run, "goal-request.json"), { run, goal, revision: revision + 1, commandId });
     } catch {
+      delete attempt.goalCommand;
       delete attempt.view.pendingGoal;
       throw new AgentRequestFault(500, "goal_unavailable", "Could not send the new goal to the agent.");
     }
@@ -527,8 +536,8 @@ export class SurvivalAgent {
       if (!decision.proceed) return "The agent stopped after the host saved the world.";
 
       const profile = attempt.view.run && await readJson(path.join(this.runs, attempt.view.run, "lan-profile.json"));
-      const joined = (first.outcome?.progress as { playerUuid?: unknown } | undefined)?.playerUuid;
-      if (!profile || joined !== profile.id)
+      const joined = attempt.view.run && await readJson(path.join(this.runs, attempt.view.run, "joined-player.json"), 1024);
+      if (!profile || !joined || joined.run !== attempt.view.run || joined.id !== profile.id)
         return "The connected player's identity did not match the official profile. Continuation is unavailable.";
       if (!profile || typeof profile.id !== "string" || canonicalPlayerId(profile.id) !== profile.id ||
           typeof profile.name !== "string" || !/^[A-Za-z0-9_]{1,16}$/.test(profile.name))
@@ -552,8 +561,9 @@ export class SurvivalAgent {
           hostDeparture = shared.hostDeparture;
         }
         if (managedSignal.aborted) { status = "The shared run ended before reconnecting."; break; }
+        if (!shared.saveHealthy()) { status = "The shared server could not save the world. Reconnection stopped."; break; }
         await attempt.timeline?.close().catch(() => { /* A replay failure cannot stop a reconnect. */ });
-        if (managedSignal.aborted) break;
+        if (managedSignal.aborted || !shared.saveHealthy()) break;
         attempt.timeline = null;
         attempt.timelineStart = null;
         attempt.timelineLast = null;
@@ -568,13 +578,13 @@ export class SurvivalAgent {
           shutdown: shared.shutdown, hostDeparture,
         });
         status = segment.status;
-        if (managedSignal.aborted || !hostDeparture.aborted || !canResume(segment)) break;
+        if (managedSignal.aborted || !hostDeparture.aborted || !canResume(segment) || !shared.saveHealthy()) break;
         if (!usageConfirmed(segment.outcome)) { status = "The prior run's model usage could not be confirmed."; break; }
 
       }
 
       const hosting = AbortSignal.any([attempt.worldStop.signal, shared.shutdown]);
-      while (!hosting.aborted) {
+      while (!hosting.aborted && shared.saveHealthy()) {
         const present = await shared.hostPresent();
         if (present === false || hosting.aborted) break;
         attempt.view.phase = "hosting";
@@ -606,12 +616,23 @@ export class SurvivalAgent {
     const view = attempt.view;
     const dir = path.join(this.runs, run);
     const progress = await readJson(path.join(dir, "progress.json"));
+    if (view.pendingGoal && view.goalRevision !== undefined && attempt.goalCommand) {
+      const rejected = await readJson(path.join(dir, "goal-rejected.json"), 1024);
+      if (rejected?.run === run && rejected.commandId === attempt.goalCommand && rejected.goal === view.pendingGoal &&
+          rejected.revision === view.goalRevision + 1 && rejected.reason === "already_carried") {
+        delete view.pendingGoal;
+        delete attempt.goalCommand;
+        view.goalNotice = "The agent already had that item at the start. Choose a different goal.";
+      }
+    }
     if (view.goalRevision !== undefined && progress?.goalRevision === view.goalRevision + 1) {
       const ack = await readJson(path.join(dir, "active-goal.json"));
       const next = SURVIVAL_AGENT_GOALS.find(goal => goal === progress.goal);
       if (next && ack?.run === run && ack.goal === next && ack.revision === progress.goalRevision) {
         attempt.goal = view.goal = next;
         view.goalRevision++;
+        delete attempt.goalCommand;
+        delete view.goalNotice;
         delete view.pendingGoal;
       }
     }
@@ -620,6 +641,8 @@ export class SurvivalAgent {
 
   private async run(attempt: Attempt, tools: LaunchTools, authority: string, segment: Segment = {}): Promise<SegmentResult> {
     delete attempt.view.goalRevision;
+    delete attempt.view.goalNotice;
+    delete attempt.goalCommand;
     delete attempt.view.pendingGoal;
     if (segment.watch && await segment.watch())
       return { status: "The selected LAN session ended before connection.", played: false, hostLeft: true };

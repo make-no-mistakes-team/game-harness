@@ -144,6 +144,7 @@ const survivalAgentSnapshot: z.ZodType<SurvivalAgentSnapshot> = z.object({
   phase: z.enum(["idle", "starting", "playing", "stopping", "handoff", "awaiting_host_choice", "hosting", "ended"]),
   goal: z.enum(SURVIVAL_AGENT_GOALS).nullable(), goalRevision: z.number().int().nonnegative().optional(),
   pendingGoal: z.enum(SURVIVAL_AGENT_GOALS).optional(),
+  goalNotice: z.string().optional(),
   strategy: z.enum(SURVIVAL_AGENT_STRATEGIES).nullable(),
   model: z.string().min(1).nullable(),
   strategyOutcome: z.enum(SURVIVAL_AGENT_STRATEGY_OUTCOMES).nullable(),

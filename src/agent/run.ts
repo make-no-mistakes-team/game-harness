@@ -71,6 +71,7 @@ type Progress = {
   goal: string;
   goalRevision?: number;
   playerTaskStop?: boolean;
+  goalAlreadyCarried?: boolean;
   status: string;
   won: boolean;
   wall_ms?: number;
@@ -517,6 +518,7 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
         outcome.startedAt !== declaration.startedAt || !time(outcome.finishedAt) ||
         !STATUSES.includes(outcome.status) || (outcome.status === "won" &&
           (goal === outcome.goal || outcome.verification?.verified !== true)) ||
+        outcome.serverSaved === false ||
         (outcome.operatorStop !== undefined && outcome.operatorStop?.serverSaved !== true) ||
         outcome.exits?.server?.code !== 0 || outcome.exits.server.signal !== null) throw invalid();
     if (portalSave) {
@@ -1313,6 +1315,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         }
         const previous: Progress | null = lastProgress;
         lastProgress = progress ?? previous;
+        if (managedServer && progress?.goalAlreadyCarried === true)
+          throw new Stop("failed", "The agent already carried the selected item when this run started. Choose another goal.");
         const lifeStop = ledger.stop(now);
         if (lifeStop) throw new Stop(lifeStop.status, lifeStop.reason);
         signal.throwIfAborted();
@@ -1429,11 +1433,13 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const settled = await Promise.allSettled([
         clientDrain, serverDrainTask, clientDrain.finally(() => drain(recorder, "q\n")), meter, strategyDrain,
         Promise.all([stopWatch, clientDrain, serverDrainTask]).finally(async () => {
-          // A person can stop the run while a handoff-triggered drain is still in progress.
-          if (stopChannel && operatorStop) operatorStopSource = await stopChannel.source();
-          await stopChannel?.close();
+          const source = await stopChannel?.close();
+          if (source) {
+            operatorStopSource = source;
+            operatorStop ??= new Stop("interrupted", "Stopped by operator.");
+          }
+          if (operatorStop) await record("operator_stop_accepted", { run: live.run });
         }),
-        operatorStop && record("operator_stop_accepted", { run: live.run }),
       ]);
       const drained = [client, server, recorder].every(owned => !owned || owned.exit !== undefined) &&
         settled.every(step => step.status === "fulfilled");
@@ -1510,7 +1516,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       let publishedWorld = false;
       let saveError: ExistingWorldFault | undefined;
       // Persist a played world after clean shutdown regardless of its goal outcome.
-      if (existing && importedPlayer && lastProgress) {
+      if (existing && importedPlayer && lastProgress && !lastProgress.goalAlreadyCarried) {
         if (serverSaved && drained) {
           stage = "world_publication";
           publishing = new AbortController();
@@ -1540,6 +1546,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         ...(executionSlot ? { executionSlot } : {}),
         finishedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - start),
         finalStage: stage, measuredBytes, progress: lastProgress,
+        ...(managedServer ? { serverSaved: saveEvidence } : {}),
         ...(operatorStop ? { operatorStop: { serverSaved: saveEvidence, source: operatorStopSource } } : {}),
         ...(pauseEvidence ? { pauseEvidence } : {}),
         ...(benchmark ? { benchmark: { ...benchmark, goal, confirmed: benchmarkConfirmed } } : {}),

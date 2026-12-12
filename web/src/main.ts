@@ -62,7 +62,11 @@ let agentTimer = 0, setupTimer = 0, agentPolling = false, pollAgain = false;
 let setupRequest: Promise<void> | null = null, thoughtAbort: AbortController | null = null;
 function acceptSnapshot(next: SurvivalAgentSnapshot) {
   const transition = !agent || agent.run !== next.run || agent.phase !== next.phase || next.elapsedMs < agent.elapsedMs;
-  if (transition || agent?.goal !== next.goal) selectedGoal = null;
+  if (next.goalNotice && next.goalNotice !== agent?.goalNotice) requestError = next.goalNotice;
+  if (transition || agent?.goal !== next.goal) {
+    selectedGoal = null;
+    editingGoal = false;
+  }
   if (transition) {
     stopArmed = 0;
     closeArmed = 0;
@@ -379,18 +383,27 @@ function lanControls(snapshot: SurvivalAgentSnapshot) {
 }
 
 let selectedGoal: SurvivalAgentGoal | null = null;
-function goalEditor(snapshot: SurvivalAgentSnapshot) {
+let editingGoal = false;
+function goalHeading(snapshot: SurvivalAgentSnapshot) {
   const { run, goalRevision, goal, pendingGoal } = snapshot;
-  if (!run || snapshot.phase !== "playing" || goalRevision === undefined) return null;
+  const heading = h("h2", {}, GOAL_NAMES[goal ?? "diamond_pickaxe"]);
+  if (!run || snapshot.phase !== "playing" || goalRevision === undefined)
+    return h("div", { class: "goal" }, heading);
   const disabled = !snapshotFresh || busy || !!pendingGoal;
   const next = pendingGoal ?? selectedGoal ?? goal;
-  return h("div", { class: "goal-editor", id: "goal-editor" },
-    h("div", { class: "select inset" }, h("select", { id: "live-goal", "aria-label": "New goal", disabled,
-      onchange: (event: Event) => { selectedGoal = (event.currentTarget as HTMLSelectElement).value as SurvivalAgentGoal; render(); } },
-      ...SURVIVAL_AGENT_GOALS.map(value => h("option", { value, selected: next === value }, GOAL_NAMES[value])))),
-    h("button", { class: "btn", id: "change-goal", disabled: disabled || !next || next === goal,
-      onclick: () => { if (next && next !== goal) void liveAction(() => changeSurvivalGoal({ run, revision: goalRevision, goal: next })); } },
-      pendingGoal ? "Switching…" : "Change goal"));
+  return h("details", { class: "goal goal-control", id: "goal-control", open: editingGoal,
+    ontoggle: (event: Event) => {
+      const details = event.currentTarget as HTMLDetailsElement;
+      if (details.isConnected && editingGoal !== details.open) { editingGoal = details.open; render(); }
+    } },
+    h("summary", { id: "edit-goal", "aria-label": `Change goal. Current goal: ${GOAL_NAMES[goal ?? "diamond_pickaxe"]}` }, heading),
+    h("div", { class: "goal-editor", id: "goal-editor" },
+      h("div", { class: "select inset" }, h("select", { id: "live-goal", "aria-label": "New goal", disabled,
+        onchange: (event: Event) => { selectedGoal = (event.currentTarget as HTMLSelectElement).value as SurvivalAgentGoal; render(); } },
+        ...SURVIVAL_AGENT_GOALS.map(value => h("option", { value, selected: next === value }, GOAL_NAMES[value])))),
+      h("button", { class: "btn", id: "change-goal", disabled: disabled || !next || next === goal,
+        onclick: () => { if (next && next !== goal) void liveAction(() => changeSurvivalGoal({ run, revision: goalRevision, goal: next })); } },
+        pendingGoal ? "Switching…" : "Set goal")));
 }
 
 function stopButton() {
@@ -428,8 +441,7 @@ function runScreen() {
     changed: render, unavailable: thoughtsUnavailable }));
   const advice = snapshot.strategyOutcome === "provider_unavailable" ? "Advice unavailable"
     : snapshot.strategyOutcome === "no_advice_applied" ? "No advice applied" : "With model";
-  const aside = h("aside", {}, h("div", { class: "goal" }, h("h2", {}, GOAL_NAMES[snapshot.goal ?? "diamond_pickaxe"])),
-    goalEditor(snapshot),
+  const aside = h("aside", {}, goalHeading(snapshot),
     snapshot.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
     h("div", { class: "raise ladder-panel" }, pathList(ladder)),
     h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),

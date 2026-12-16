@@ -56,7 +56,8 @@ Edition access. Launch vanilla **1.21.4** once, reach the main menu, then quit t
 game. GameHarness expects the version JAR and JSON under
 `~/.minecraft/versions/1.21.4/`, plus the Launcher's libraries and assets.
 A [local LAN guest](survival/play.md#join-a-lan-world) uses these client
-files and its own game settings. Only hosting a world in GameHarness
+files and its own game settings. The host's account suffices for
+[guest continuation](survival/lan.md). Hosting a world in GameHarness
 requires the [server preparation](#prepare-the-server) below.
 
 Run these commands from the repository root. Check that `java` and `javac`

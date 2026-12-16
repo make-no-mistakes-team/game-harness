@@ -100,19 +100,14 @@ If the original changed during play, it keeps the working copy for recovery.
 
 ### Join a LAN world
 
-Open a Survival world to LAN in Minecraft Java 1.21.4 on this computer.
-In **New run → World**, choose **Join a LAN world**. Enter the port shown
-in Minecraft chat and select **Join LAN world**. The default guest,
-`HarnessAgent`, needs no second account or host mod. Keep the host in the
-world while the guest plays. If you reopen the world, check the port again.
-From the terminal, add `--lan-port PORT --lan-guest` after the goal.
+Open your world to LAN on this computer. In **New run → World**, choose
+**Join a LAN world**, leave **Local guest** selected and enter the port
+from Minecraft chat. One Java Edition account is enough. To keep the agent
+playing when you leave, [set up continuation](lan.md) before joining.
 
-For authenticated play, select **Official Launcher profile** and use a
-different account from the host. To let the agent stay after the host leaves,
-[prepare the server](../setup.md#prepare-the-server), enter the open world's
-save folder and choose **When the host leaves**. After a clean save, you
-can rejoin from **Multiplayer → Direct Connection** using the address
-shown in GameHarness. **Save and close world** writes back the changes.
+For a guest that leaves with you, keep the save folder empty and click
+**Join LAN world**. From the terminal, add `--lan-port PORT --lan-guest`
+after the goal. Check the port each time you reopen the world.
 
 ### Change the goal during play
 

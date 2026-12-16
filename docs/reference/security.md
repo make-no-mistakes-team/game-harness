@@ -36,9 +36,18 @@ The [client launcher](../../src/minecraft/client.ts) checks the profile ID
 and name against Minecraft Services and passes the verified credentials to
 the Java bootstrap over stdin, not on the process command line.
 
-The local guest uses a persistent name and joins the LAN world on this
-computer while its host plays. For a handoff, the shared server runs with
-online authentication and a two-player allowlist.
+[LAN continuation](../survival/lan.md) starts a two-player server on
+`127.0.0.1` with an allowlist. **Local guest** uses `online-mode=false`.
+The allowlist checks name-based UUIDs. Another process on this computer
+can claim either name. Use this mode only on a trusted machine and keep
+the port local. **Official Launcher profile** keeps online authentication
+and checks both players' authenticated UUIDs.
+
+The guest keeps the name `HarnessAgent`. GameHarness reads the host name
+from the local login in the integrated server's log. In the copy, the host
+uses a temporary name-based UUID. On save, GameHarness restores the original
+UUID for player data, statistics and advancements. World references such
+as pet ownership can still refer to a different UUID during guest play.
 
 The single-player server binds to `127.0.0.1` with one player slot and
 `online-mode=false`. The host verifies the client; the server itself does

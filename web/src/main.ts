@@ -171,18 +171,21 @@ function lanFields() {
       h("label", { for: "lan-profile" }, "Agent profile"),
       h("div", { class: "select inset" }, h("select", { id: "lan-profile", onchange: (event: Event) => {
         guest = (event.currentTarget as HTMLSelectElement).value === "guest";
+        policy = ""; rememberPolicy = false;
         startError = null;
         render();
       } },
         h("option", { value: "guest", selected: guest }, "Local guest (HarnessAgent)"),
         h("option", { value: "official", selected: !guest }, "Official Launcher profile")))),
-    !guest ? h("label", { class: "world-field lan-folder" }, "Save folder for continuation (optional)",
+    h("label", { class: "world-field lan-folder" }, "Save folder for continuation (optional)",
       h("input", { id: "lan-folder", class: "inset", value: handoffFolder, placeholder: "Folder containing level.dat",
-        oninput: (event: Event) => { handoffFolder = (event.currentTarget as HTMLInputElement).value; policy = ""; rememberPolicy = false; startError = null; render(); } })) : null,
+        oninput: (event: Event) => { handoffFolder = (event.currentTarget as HTMLInputElement).value; policy = ""; rememberPolicy = false; startError = null; render(); } })),
     h("p", { class: "note" }, guest
-      ? "Open the world to LAN on this computer and enter the port shown in chat. The guest leaves when you close the world."
-      : "Open to LAN on this computer. Use a different official Launcher profile for the agent."),
-    !guest && handoffFolder.trim() ? h("div", { class: "world-field" },
+      ? handoffFolder.trim()
+        ? "One account is enough. Rejoin with your current name. The local server trusts player names on this computer."
+        : "Open to LAN here and enter the port from chat. Add the save folder to let the guest keep playing when you leave."
+      : "Use a separate signed-in agent profile for online authentication. Local guest works with your account alone."),
+    handoffFolder.trim() ? h("div", { class: "world-field" },
       h("label", { for: "lan-policy" }, "When the host leaves"),
       h("div", { class: "select inset" }, h("select", { id: "lan-policy",
         onchange: (event: Event) => { policy = (event.currentTarget as HTMLSelectElement).value as typeof policy; render(); } },
@@ -193,8 +196,7 @@ function lanFields() {
 }
 
 function lanOptions(): SurvivalAgentStart["lanHandoff"] {
-  if (guest) return undefined;
-  const folder = handoffFolder;
+  const folder = handoffFolder.trim() ? handoffFolder : "";
   return folder ? { folder, ...(policy ? { policy, remember: rememberPolicy } : {}) } : undefined;
 }
 let world: "fresh" | "save" | "lan" = "fresh";
@@ -230,9 +232,10 @@ function startBlocker(): string | null {
   if (!goalAllowed(continued, prefs.goal)) return "Choose an available goal for this world.";
   if (!launcher || !readiness || !readinessFresh) return setupError ?? "Checking setup…";
   if (readiness.laneBusy) return "A terminal run is in progress.";
-  if (!joining && launcher.preparing) return "Preparing the Minecraft server…";
-  if (!joining && !launcher.eulaAccepted) return "Accept the Minecraft EULA in Settings to continue.";
-  const missing = readiness.checks.find(check => !check.ready && !(joining && check.id === "eula"));
+  const needsServer = !joining || !!handoffFolder.trim() && policy !== "end";
+  if (needsServer && launcher.preparing) return "Preparing the Minecraft server…";
+  if (needsServer && !launcher.eulaAccepted) return "Accept the Minecraft EULA in Settings to continue.";
+  const missing = readiness.checks.find(check => !check.ready && (needsServer || check.id !== "eula"));
   if (missing) return `${missing.label} — not ready.`;
   if (prefs.mode === "model") {
     if (!launcher.auth.authenticated) return "Connect OpenAI in Settings to use a model.";

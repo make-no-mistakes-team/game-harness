@@ -40,3 +40,19 @@ describe("inventory-backed milestones", () => {
     expect(ladder.done(1)).toBe(false);
   });
 });
+
+test("a goal switch keeps consumed milestones and separates final verification", () => {
+  const ladder = new Ladder();
+  const base = { run: "one-run", slots: null, won: null };
+  ladder.update({ ...base, goal: "diamond", inventory: { "minecraft:oak_log": 1 } });
+  ladder.update({ ...base, goal: "diamond", inventory: {} });
+  ladder.update({ ...base, goal: "nether_portal", inventory: {} });
+  expect(ladder.done(0)).toBe(true);
+  ladder.update({ ...base, goal: "nether_portal", inventory: {}, won: true });
+  expect(ladder.done(ladder.steps.length - 1)).toBe(true);
+  ladder.update({ ...base, goal: "diamond", inventory: {} });
+  expect(ladder.done(ladder.steps.length - 1)).toBe(false);
+  ladder.reset();
+  ladder.update({ ...base, goal: "diamond", inventory: {} });
+  expect(ladder.done(0)).toBe(false);
+});

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
-  type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThoughts } from "../../src/shared/goals.ts";
+  type LanExitDecision, type SurvivalGoalChange, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThoughts } from "../../src/shared/goals.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
 import type { SurvivalReadiness, SurvivalReplay, SurvivalRun } from "../../src/shared/gui.ts";
 const nullableText = z.string().nullable();
@@ -141,12 +141,15 @@ export async function mutate(path: string, body: unknown = {}): Promise<void> {
 }
 
 const survivalAgentSnapshot: z.ZodType<SurvivalAgentSnapshot> = z.object({
-  phase: z.enum(["idle", "starting", "playing", "stopping", "ended"]),
-  goal: z.enum(SURVIVAL_AGENT_GOALS).nullable(),
+  phase: z.enum(["idle", "starting", "playing", "stopping", "handoff", "awaiting_host_choice", "hosting", "ended"]),
+  goal: z.enum(SURVIVAL_AGENT_GOALS).nullable(), goalRevision: z.number().int().nonnegative().optional(),
+  pendingGoal: z.enum(SURVIVAL_AGENT_GOALS).optional(),
+  goalNotice: z.string().optional(),
   strategy: z.enum(SURVIVAL_AGENT_STRATEGIES).nullable(),
   model: z.string().min(1).nullable(),
   strategyOutcome: z.enum(SURVIVAL_AGENT_STRATEGY_OUTCOMES).nullable(),
-  status: z.string(), won: z.boolean().nullable(), run: nullableText,
+  status: z.string(), lan: z.boolean().optional(), won: z.boolean().nullable(), run: nullableText,
+  lanNotice: z.string().optional(), worldPort: z.number().int().min(1).max(65535).optional(), hostChoice: z.uuid().optional(),
   elapsedMs: z.number().nonnegative(), health: z.number().nullable(), food: z.number().nullable(),
   deaths: z.number().int().nonnegative().nullable(),
   slots: z.array(z.object({ id: z.string(), count: z.number().int().positive() }).nullable()).nullable(),
@@ -187,8 +190,20 @@ export async function startSurvivalAgent(input: SurvivalAgentStart): Promise<Sur
   return survivalAgentResponse(await request("/v1/survival-agent/start", input));
 }
 
+export async function changeSurvivalGoal(input: SurvivalGoalChange): Promise<SurvivalAgentSnapshot> {
+  return survivalAgentResponse(await request("/v1/survival-agent/goal", input));
+}
+
 export async function stopSurvivalAgent(): Promise<SurvivalAgentSnapshot> {
   return survivalAgentResponse(await request("/v1/survival-agent/stop", {}));
+}
+
+export async function answerLanHost(input: LanExitDecision): Promise<SurvivalAgentSnapshot> {
+  return survivalAgentResponse(await request("/v1/survival-agent/host-choice", input));
+}
+
+export async function closeSharedWorld(port: number): Promise<SurvivalAgentSnapshot> {
+  return survivalAgentResponse(await request("/v1/survival-agent/close-world", { port }));
 }
 
 const launcherState = z.object({ auth, eulaAccepted: z.boolean(), preparing: z.boolean(), preparationError: nullableText });
@@ -204,8 +219,10 @@ const readiness: z.ZodType<SurvivalReadiness> = z.object({
   checks: z.array(z.object({ id: z.string(), label: z.string(), ready: z.boolean() })), laneBusy: z.boolean(),
 });
 const replay: z.ZodType<SurvivalReplay> = z.object({
-  run, thoughts: z.array(thought), videoOffsetMs: z.number().nullable(),
+  goals: z.array(z.object({ atMs: z.number().nonnegative(), goal: z.enum(SURVIVAL_AGENT_GOALS) })).optional(),
+  run, initialGoal: z.enum(SURVIVAL_AGENT_GOALS).optional(), thoughts: z.array(thought), videoOffsetMs: z.number().nullable(),
   timeline: z.array(z.object({
+    goal: z.enum(SURVIVAL_AGENT_GOALS).optional(),
     atMs: z.number().nonnegative(), inventory: z.record(z.string(), z.number().nonnegative()).nullable(),
     slots: z.array(z.object({ id: z.string(), count: z.number().int().positive() }).nullable()).nullable(),
     health: z.number().nullable(), food: z.number().nullable(), deaths: z.number().int().nonnegative().nullable(),

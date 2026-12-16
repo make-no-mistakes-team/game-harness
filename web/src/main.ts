@@ -6,11 +6,11 @@ import "@fontsource/nunito/cyrillic-700.css";
 import "@fontsource/nunito/cyrillic-800.css";
 import "@fontsource/pixelify-sans/latin-500.css";
 import "./styles.css";
-import { SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThought } from "../../src/shared/goals.ts";
+import { SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart, type LanExitPolicy, type SurvivalThought } from "../../src/shared/goals.ts";
 import type { SurvivalReadiness, SurvivalRun } from "../../src/shared/gui.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
 import { ApiError, fetchJev, fetchReadiness, fetchState, fetchSurvivalAgent, fetchThoughts, mutate, openSession, removeJev, saveJev,
-  startSurvivalAgent, stopSurvivalAgent, type JevState } from "./api.ts";
+  answerLanHost, changeSurvivalGoal, closeSharedWorld, startSurvivalAgent, stopSurvivalAgent, type JevState } from "./api.ts";
 import { itemImage, spriteImage } from "./art.ts";
 import { clock, deaths, freshFeed, pathList, resultLabel, thoughtFeed, vitals } from "./components.ts";
 import { h, reconcile } from "./dom.ts";
@@ -44,7 +44,7 @@ const ladder = new Ladder(), feedState = freshFeed();
 const frame = h("img", { class: "v", alt: "Minecraft gameplay", draggable: false, hidden: true });
 const video = new AgentVideo(frame, render);
 const history = new HistoryView(render), replay = new ReplayView(render);
-const active = () => agent?.phase === "starting" || agent?.phase === "playing" || agent?.phase === "stopping";
+const active = () => !!agent && agent.phase !== "idle" && agent.phase !== "ended";
 const changesLocked = () => !snapshotFresh || busy || active();
 const setupLocked = () => changesLocked() || !!readiness?.laneBusy;
 const stopLocked = () => !snapshotFresh || busy || !active() || agent?.phase === "stopping";
@@ -62,7 +62,16 @@ let agentTimer = 0, setupTimer = 0, agentPolling = false, pollAgain = false;
 let setupRequest: Promise<void> | null = null, thoughtAbort: AbortController | null = null;
 function acceptSnapshot(next: SurvivalAgentSnapshot) {
   const transition = !agent || agent.run !== next.run || agent.phase !== next.phase || next.elapsedMs < agent.elapsedMs;
-  if (transition) stopArmed = 0;
+  if (next.goalNotice && next.goalNotice !== agent?.goalNotice) requestError = next.goalNotice;
+  if (transition || agent?.goal !== next.goal) {
+    selectedGoal = null;
+    editingGoal = false;
+  }
+  if (transition) {
+    stopArmed = 0;
+    closeArmed = 0;
+    if (presentation && (next.phase === "awaiting_host_choice" || next.phase === "hosting")) leavePresentation();
+  }
   if (transition && next.phase === "ended" && !next.run && next.result !== "interrupted") startError = next.status;
   if (next.run && agent?.run !== next.run) continued = null;
   agent = next; known = true; snapshotFresh = true; online = true; connectionError = null;
@@ -76,7 +85,7 @@ function acceptSnapshot(next: SurvivalAgentSnapshot) {
   if (next.phase === "playing" && next.run) {
     if (video.run !== next.run || video.state !== "lost") video.setRun(next.run);
   } else if (next.run && (next.phase === "stopping" || next.phase === "ended")) video.finish(next.run);
-  else if (next.phase === "starting" && video.run !== next.run) video.setRun(null);
+  else video.setRun(null);
 }
 async function pollAgent() {
   window.clearTimeout(agentTimer);
@@ -145,16 +154,88 @@ async function command(path: string, body: unknown = {}) {
   finally { busy = false; await refreshSetup(); }
 }
 
+let lanPort = "", handoffFolder = "";
+let guest = true;
+let policy: LanExitPolicy | "" = "";
+let rememberPolicy = false;
+let closeArmed = 0;
+
+function lanFields() {
+  const policies = [["", "Use saved preference (ask by default)"], ["ask", "Ask me"],
+    ["continue", "Keep playing"], ["end", "Stop the agent"]] as const;
+  return h("div", { class: "lan-fields" },
+    h("label", { class: "world-field" }, "LAN port",
+      h("input", { id: "lan-port", class: "inset", inputMode: "numeric", value: lanPort,
+        oninput: (event: Event) => { lanPort = (event.currentTarget as HTMLInputElement).value; startError = null; render(); } })),
+    h("div", { class: "world-field" },
+      h("label", { for: "lan-profile" }, "Agent profile"),
+      h("div", { class: "select inset" }, h("select", { id: "lan-profile", onchange: (event: Event) => {
+        guest = (event.currentTarget as HTMLSelectElement).value === "guest";
+        policy = ""; rememberPolicy = false;
+        startError = null;
+        render();
+      } },
+        h("option", { value: "guest", selected: guest }, "Local guest (HarnessAgent)"),
+        h("option", { value: "official", selected: !guest }, "Official Launcher profile")))),
+    h("label", { class: "world-field lan-folder" }, "Save folder for continuation (optional)",
+      h("input", { id: "lan-folder", class: "inset", value: handoffFolder, placeholder: "Folder containing level.dat",
+        oninput: (event: Event) => { handoffFolder = (event.currentTarget as HTMLInputElement).value; policy = ""; rememberPolicy = false; startError = null; render(); } })),
+    h("p", { class: "note" }, guest
+      ? handoffFolder.trim()
+        ? "One account is enough. Rejoin with your current name. The local server trusts player names on this computer."
+        : "Open to LAN here and enter the port from chat. Add the save folder to let the guest keep playing when you leave."
+      : "Use a separate signed-in agent profile for online authentication. Local guest works with your account alone."),
+    handoffFolder.trim() ? h("div", { class: "world-field" },
+      h("label", { for: "lan-policy" }, "When the host leaves"),
+      h("div", { class: "select inset" }, h("select", { id: "lan-policy",
+        onchange: (event: Event) => { policy = (event.currentTarget as HTMLSelectElement).value as typeof policy; render(); } },
+        ...policies.map(([value, name]) => h("option", { value, selected: policy === value }, name)))),
+      policy ? h("label", { class: "check" }, h("input", { id: "lan-remember", type: "checkbox", checked: rememberPolicy,
+        onchange: (event: Event) => { rememberPolicy = (event.currentTarget as HTMLInputElement).checked; } }), " Remember for this world") : null,
+      h("span", { class: "note" }, "Prepare the server in Settings before continuing after the host leaves.")) : null);
+}
+
+function lanOptions(): SurvivalAgentStart["lanHandoff"] {
+  const folder = handoffFolder.trim() ? handoffFolder : "";
+  return folder ? { folder, ...(policy ? { policy, remember: rememberPolicy } : {}) } : undefined;
+}
+let world: "fresh" | "save" | "lan" = "fresh";
+let saveFolder = "";
+
+function worldFields() {
+  const change = (event: Event) => {
+    world = (event.currentTarget as HTMLSelectElement).value as typeof world;
+    startError = null;
+    render();
+  };
+  return h("div", { id: "world-fields" },
+    h("div", { class: "sel-row" }, h("label", { for: "world-source" }, "World"),
+      h("div", { class: "select inset" }, h("select", { id: "world-source", onchange: change },
+        h("option", { value: "fresh", selected: world === "fresh" }, "New world"),
+        h("option", { value: "save", selected: world === "save" }, "Existing save"),
+        h("option", { value: "lan", selected: world === "lan" }, "Join a LAN world")))),
+    world === "lan" ? lanFields() : null,
+    world === "save" ? h("label", { class: "world-field" }, "Existing world folder",
+      h("input", { id: "save-folder", class: "inset", value: saveFolder, placeholder: "Folder containing level.dat",
+        oninput: (event: Event) => { saveFolder = (event.currentTarget as HTMLInputElement).value; startError = null; render(); } }),
+      h("span", { class: "note" }, "Close this world in Minecraft first. GameHarness saves changes with a backup.")) : null);
+}
+
 function startBlocker(): string | null {
   if (!online) return "Reconnecting to the local service…";
   if (!known || !snapshotFresh) return "Checking the player…";
   if (active()) return "A run is already in progress.";
+  const joining = !continued && world === "lan";
+  if (joining && (!/^[0-9]{1,5}$/.test(lanPort) || Number(lanPort) < 1 || Number(lanPort) > 65535))
+    return "Enter the LAN port from 1 to 65535.";
+  if (!continued && world === "save" && !saveFolder.trim()) return "Enter the world folder.";
   if (!goalAllowed(continued, prefs.goal)) return "Choose an available goal for this world.";
   if (!launcher || !readiness || !readinessFresh) return setupError ?? "Checking setup…";
   if (readiness.laneBusy) return "A terminal run is in progress.";
-  if (launcher.preparing) return "Preparing the Minecraft server…";
-  if (!launcher.eulaAccepted) return "Accept the Minecraft EULA in Settings to continue.";
-  const missing = readiness.checks.find(check => !check.ready);
+  const needsServer = !joining || !!handoffFolder.trim() && policy !== "end";
+  if (needsServer && launcher.preparing) return "Preparing the Minecraft server…";
+  if (needsServer && !launcher.eulaAccepted) return "Accept the Minecraft EULA in Settings to continue.";
+  const missing = readiness.checks.find(check => !check.ready && (needsServer || check.id !== "eula"));
   if (missing) return `${missing.label} — not ready.`;
   if (prefs.mode === "model") {
     if (!launcher.auth.authenticated) return "Connect OpenAI in Settings to use a model.";
@@ -168,11 +249,12 @@ async function start() {
   const selected = models().find(model => `${model.provider}/${model.id}` === prefs.model);
   const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
     ...(prefs.mode === "model" && selected ? { model: { provider: selected.provider, modelId: selected.id } } : {}),
-    ...(continued ? { continueFrom: continued.run } : {}) };
+    ...(continued ? { continueFrom: continued.run } : world === "save" ? { worldPath: saveFolder } :
+      world === "lan" ? { lanPort: Number(lanPort), lanGuest: guest, lanHandoff: lanOptions() } : {}) };
   busy = true; stopArmed = 0; startError = null; requestError = null; mutationEpoch++; render();
   try {
     const next = await startSurvivalAgent(input);
-    dismissedEnd = null; acceptSnapshot(next);
+    dismissedEnd = null; policy = ""; rememberPolicy = false; acceptSnapshot(next);
   } catch (error) { snapshotFresh = false; startError = errorText(error, "The run could not start."); }
   finally { mutationEpoch++; busy = false; render(); void pollAgent(); }
 }
@@ -187,7 +269,7 @@ async function stop() {
   finally { mutationEpoch++; busy = false; render(); void pollAgent(); }
 }
 function newRun() {
-  dismissedEnd = agent?.run ?? null; continued = null; startError = null;
+  dismissedEnd = agent?.run ?? null; continued = null; startError = null; policy = ""; rememberPolicy = false;
   if (presentation) leavePresentation();
   closeModal(); render();
 }
@@ -229,6 +311,9 @@ function openReplay(id: string) {
 function liveLabel() {
   if (!snapshotFresh) return "Stale";
   if (agent?.phase === "ended") return resultLabel(agent.result, agent.won);
+  if (agent?.phase === "handoff") return "Saving world";
+  if (agent?.phase === "hosting") return "World open";
+  if (agent?.phase === "awaiting_host_choice") return "Host left";
   if (agent?.phase === "starting") return "Starting";
   if (agent?.phase === "stopping") return "Stopping";
   return video.state === "live" ? "Live" : video.state === "lost" ? "Stale" : "Unknown";
@@ -242,7 +327,7 @@ function header() {
     h("nav", { "aria-label": "GameHarness" },
       h("button", { id: "history-open", class: "btn", onclick: () => openModal("history") }, "History"),
       h("button", { id: "settings-open", class: "btn", onclick: () => openModal("settings") }, "Settings"),
-      active() ? h("button", { id: "present-open", class: "btn", onclick: () => void enterPresentation() }, "Present") : null));
+      active() ? h("button", { disabled: agent?.phase === "awaiting_host_choice" || agent?.phase === "hosting", id: "present-open", class: "btn", onclick: () => void enterPresentation() }, "Present") : null));
 }
 async function enterPresentation() {
   closeModal(); presentation = true; render();
@@ -256,7 +341,7 @@ function leavePresentation() {
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && modal) { event.preventDefault(); closeModal(); }
   else if (event.key === "Escape" && presentation) { event.preventDefault(); leavePresentation(); }
-  else if (event.key === "Escape" && stopArmed) { stopArmed = 0; render(); }
+  else if (event.key === "Escape" && (stopArmed || closeArmed)) { stopArmed = 0; closeArmed = 0; render(); }
   else if ((event.key === "e" || event.key === "E") && !event.repeat && modal === "inventory") { event.preventDefault(); closeModal(); }
   else if ((event.key === "e" || event.key === "E") && !event.repeat && !presentation && !modal && document.querySelector("#inventory-open:enabled") &&
     !(event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLElement && event.target.isContentEditable)) {
@@ -265,17 +350,75 @@ document.addEventListener("keydown", event => {
 });
 document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement && presentation) { presentation = false; render(); } });
 
+async function liveAction(action: () => Promise<SurvivalAgentSnapshot>) {
+  if (!snapshotFresh || busy) return;
+  busy = true; requestError = null; mutationEpoch++; render();
+  try { acceptSnapshot(await action()); }
+  catch (error) { requestError = errorText(error, "Check the current run and try again."); }
+  finally { mutationEpoch++; busy = false; render(); void pollAgent(); }
+}
+
+function lanControls(snapshot: SurvivalAgentSnapshot) {
+  const { hostChoice, worldPort, lanNotice } = snapshot;
+  const disabled = busy || !snapshotFresh || snapshot.phase === "stopping";
+  if (hostChoice) {
+    const answer = (choice: "continue" | "end") => {
+      const remember = document.querySelector<HTMLInputElement>("#remember-choice")?.checked === true;
+      void liveAction(() => answerLanHost({ id: hostChoice, choice, remember }));
+    };
+    return h("div", { class: "endcard host-question", "data-key": hostChoice },
+      h("p", { role: "status" }, snapshot.status),
+      h("label", { class: "check" }, h("input", { type: "checkbox", id: "remember-choice" }), " Remember for this world"),
+      h("div", { class: "row" },
+        h("button", { class: "btn", disabled, onclick: () => answer("continue") }, "Continue"),
+        h("button", { class: "btn", disabled, onclick: () => answer("end") }, "End run")));
+  }
+  if (worldPort) return h("div", { class: "world-field", id: "shared-world" },
+    h("label", { for: "world-address" }, "Multiplayer → Direct Connection"),
+    h("input", { id: "world-address", class: "inset", readOnly: true, value: `127.0.0.1:${worldPort}`,
+      onclick: (event: Event) => (event.currentTarget as HTMLInputElement).select() }),
+    h("button", { class: "btn", disabled, onclick: () => {
+      if (performance.now() >= closeArmed) { closeArmed = performance.now() + 3000; render(); window.setTimeout(render, 3100); return; }
+      closeArmed = 0;
+      void liveAction(() => closeSharedWorld(worldPort));
+    } }, performance.now() < closeArmed ? "Close world? Confirm" : "Save and close world"));
+  return lanNotice ? h("p", { class: "note", role: "status" }, lanNotice) : null;
+}
+
+let selectedGoal: SurvivalAgentGoal | null = null;
+let editingGoal = false;
+function goalHeading(snapshot: SurvivalAgentSnapshot) {
+  const { run, goalRevision, goal, pendingGoal } = snapshot;
+  const heading = h("h2", {}, GOAL_NAMES[goal ?? "diamond_pickaxe"]);
+  if (!run || snapshot.phase !== "playing" || goalRevision === undefined)
+    return h("div", { class: "goal" }, heading);
+  const disabled = !snapshotFresh || busy || !!pendingGoal;
+  const next = pendingGoal ?? selectedGoal ?? goal;
+  return h("details", { class: "goal goal-control", id: "goal-control", open: editingGoal,
+    ontoggle: (event: Event) => {
+      const details = event.currentTarget as HTMLDetailsElement;
+      if (details.isConnected && editingGoal !== details.open) { editingGoal = details.open; render(); }
+    } },
+    h("summary", { id: "edit-goal", "aria-label": `Change goal. Current goal: ${GOAL_NAMES[goal ?? "diamond_pickaxe"]}` }, heading),
+    h("div", { class: "goal-editor", id: "goal-editor" },
+      h("div", { class: "select inset" }, h("select", { id: "live-goal", "aria-label": "New goal", disabled,
+        onchange: (event: Event) => { selectedGoal = (event.currentTarget as HTMLSelectElement).value as SurvivalAgentGoal; render(); } },
+        ...SURVIVAL_AGENT_GOALS.map(value => h("option", { value, selected: next === value }, GOAL_NAMES[value])))),
+      h("button", { class: "btn", id: "change-goal", disabled: disabled || !next || next === goal,
+        onclick: () => { if (next && next !== goal) void liveAction(() => changeSurvivalGoal({ run, revision: goalRevision, goal: next })); } },
+        pendingGoal ? "Switching…" : "Set goal")));
+}
+
 function stopButton() {
   const armed = performance.now() < stopArmed;
   return h("button", { id: "stop-run", class: `btn stop${armed ? " armed" : ""}`, disabled: stopLocked(), onclick: () => void stop() },
-    agent?.phase === "stopping" ? "Stopping…" : armed ? "Stop? Confirm" : "Stop run");
+    agent?.phase === "stopping" ? "Stopping…" : armed ? "Stop? Confirm" : agent?.lan ? "Stop agent" : "Stop run");
 }
 function endCard() {
   const snapshot = agent!;
   return h("div", { class: "endcard", role: "region", "aria-label": "Run result" },
     h("h2", { class: snapshot.won === true ? "ok" : "" }, resultLabel(snapshot.result, snapshot.won)),
-    snapshot.won !== true && snapshot.result !== "interrupted" && snapshot.result !== "died" && snapshot.result !== "wall_limit"
-      ? h("p", { class: "bad", role: "status" }, snapshot.status) : null,
+    snapshot.status ? h("p", { class: snapshot.result === "failed" ? "bad" : "", role: "status" }, snapshot.status) : null,
     h("p", {}, `${clock(snapshot.elapsedMs)} · ${deaths(snapshot.deaths)}`),
     h("p", { class: "end-milestones" }, `Milestones observed: ${ladder.count}/${ladder.steps.length}`),
     h("div", { class: "row" }, h("button", { id: "new-run", class: "btn", onclick: newRun }, "New run"),
@@ -285,8 +428,9 @@ function endCard() {
 function videoSurface() {
   const snapshot = agent!;
   const picture = h("div", { class: "vid" }, h("div", { id: "live-picture", "data-preserve": "true" }));
-  if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
-    snapshot.phase === "starting" ? snapshot.status : snapshot.phase === "stopping" ? "Saving the world…" :
+  if (snapshot.hostChoice) picture.append(lanControls(snapshot)!);
+  else if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
+    snapshot.phase !== "playing" ? snapshot.status :
     video.state === "lost" ? "Video interrupted" : "Waiting for video…"));
   if (snapshot.phase === "playing" && (video.state === "lost" || !snapshotFresh)) picture.append(h("div", { class: "frame-status" },
     h("span", {}, "Stale"), video.state === "lost" ? h("button", { class: "btn", id: "retry-video", onclick: () => { if (agent?.run) { video.setRun(agent.run, true); render(); } } }, "Reconnect video") : null));
@@ -300,13 +444,14 @@ function runScreen() {
     changed: render, unavailable: thoughtsUnavailable }));
   const advice = snapshot.strategyOutcome === "provider_unavailable" ? "Advice unavailable"
     : snapshot.strategyOutcome === "no_advice_applied" ? "No advice applied" : "With model";
-  const aside = h("aside", {}, h("div", { class: "goal" }, h("h2", {}, GOAL_NAMES[snapshot.goal ?? "diamond_pickaxe"])),
+  const aside = h("aside", {}, goalHeading(snapshot),
     snapshot.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
     h("div", { class: "raise ladder-panel" }, pathList(ladder)),
     h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
       h("div", { class: "meta" }, h("span", {}, "Deaths ", h("b", {}, snapshot.deaths === null ? "Unknown" : String(snapshot.deaths))))),
     h("button", { id: "inventory-open", class: "btn invb", disabled: !snapshot.slots, onclick: () => openModal("inventory") }, h("span", {}, "Inventory"), h("kbd", {}, "E")),
-    h("div", { class: "foot" }, h("span", { class: "model" }, snapshot.strategy === "model" ? `${snapshot.model ?? "Unknown"} · ${advice}` : "Player only"), active() ? stopButton() : null));
+    snapshot.hostChoice ? null : lanControls(snapshot),
+    h("div", { class: "foot" }, h("span", { class: "model" }, snapshot.strategy === "model" ? `${snapshot.model ?? "Unknown"} · ${advice}` : "Player only"), active() && snapshot.phase !== "hosting" && !snapshot.hostChoice ? stopButton() : null));
   return h("main", { id: "run-screen" }, left, aside);
 }
 
@@ -337,10 +482,12 @@ function inventoryDialog() {
 }
 
 let eventBanner: string | null = null, bannerTimer = 0;
+let observedGoal: SurvivalAgentGoal | null = null;
 let observedRun: string | null = null, observedDeaths: number | null = null, observedMilestones = new Set<number>();
 function observeEvents() {
   if (!agent) return;
-  if (agent.run !== observedRun) {
+  if (agent.run !== observedRun || agent.goal !== observedGoal) {
+    observedGoal = agent.goal;
     observedRun = agent.run; observedDeaths = agent.deaths; observedMilestones = new Set(ladder.steps.map((_, index) => index).filter(index => ladder.done(index))); return;
   }
   let banner: string | null = null;
@@ -384,11 +531,13 @@ function launcherScreen() {
     continued ? h("div", { class: "continue-source" }, h("span", { class: "continued" }, "Continued"), h("span", {}, GOAL_NAMES[continued.goal]),
       h("button", { class: "btn", id: "detach-world", onclick: () => { continued = null; render(); } }, "New run")) : null,
     goals, modes,
+    continued ? null : worldFields(),
     prefs.mode === "model" ? h("div", { class: "sel-row" }, h("label", { for: "model-select" }, "Model"), h("div", { class: "select inset" }, select)) : null,
     prefs.mode === "model" ? h("p", { class: "note" }, jev?.connected
       ? "Sends inventory, status and what the player sees to OpenAI and Jev."
-      : "Sends inventory, status and what the player sees to OpenAI.") : null,
-    h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : "Start run"),
+      : "Sends inventory, status and what the player sees to OpenAI.",
+      !continued && world === "lan" ? " Messages addressed to the agent may also go to OpenAI." : null) : null,
+    h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : !continued && world === "lan" ? "Join LAN world" : "Start run"),
     startError ? h("div", { class: "blocker bad", role: "alert" }, startError) : null,
     blocker ? h("div", { class: "blocker", role: "status" }, h("span", {}, blocker),
       blocker && (!readinessFresh || !launcher?.eulaAccepted || readiness?.checks.some(check => !check.ready) || prefs.mode === "model" && !launcher?.auth.authenticated)

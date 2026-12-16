@@ -56,11 +56,17 @@ test("only a private request for the exact active owner can stop an ordinary run
     await writeFile(live, JSON.stringify(descriptor));
     expect(await requestOperatorStop(root, { run })).toBe(run);
     expect(await owner.requested()).toBe(true);
+    expect(await owner.source()).toBe("operator");
+    await requestOperatorStop(root, display, "handoff");
+    expect(await owner.source()).toBe("operator");
     await rm(request);
-    expect(await requestOperatorStop(root, display)).toBe(run);
+    expect(await requestOperatorStop(root, display, "handoff")).toBe(run);
     expect(await owner.requested()).toBe(true);
+    await requestOperatorStop(root, { run });
+    expect(await owner.source()).toBe("operator");
   } finally {
-    await owner.close();
+    expect(await owner.close()).toBe("operator");
+    expect(await requestOperatorStop(root, { run })).toBeNull();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -141,4 +147,5 @@ test("operator stop does not report a saved world without an observed unforced s
   expect(serverSaveEvidence(clean, { ...saved, escalation: "SIGTERM" })).toBe(false);
   expect(serverSaveEvidence({ exit: { code: null, signal: "SIGTERM" } }, saved)).toBe(false);
   expect(serverSaveEvidence(clean, saved)).toBe(true);
+  expect(serverSaveEvidence(clean, { ...saved, playerSaveFailed: true })).toBe(false);
 });

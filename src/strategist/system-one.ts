@@ -39,6 +39,8 @@ export interface SystemOneInputState {
   tick: number;
   life: number;
   goal: string;
+  goalRevision?: number;
+  workRevision?: number;
   health: number;
   food: number;
   x: number;
@@ -378,7 +380,7 @@ function tacticalContext(st: SystemOneInputState): string {
   const death = st.lastDeath;
   const receipt = st.recentReceipts.at(-1);
   return JSON.stringify([
-    st.life, st.dimension, st.goal, st.status, st.activeTask, st.queuedTasks, st.inventory,
+    st.life, st.dimension, st.goal, st.goalRevision ?? 0, st.workRevision ?? 0, st.status, st.activeTask, st.queuedTasks, st.inventory,
     receipt?.id, receipt?.tick, receipt?.outcome, st.health, st.food,
     st.stallAlert?.active && st.stallAlert.seq, st.macroLoopAlert?.active && st.macroLoopAlert.seq,
     combat && [combat.visibleThreatCount, combat.occludedThreatCount, combat.incomingArrow,

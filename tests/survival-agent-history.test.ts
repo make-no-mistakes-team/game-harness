@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApplication } from "../src/server/index.ts";
+import { savedWorld } from "../src/agent/run.ts";
 import { RunHistory, slots, videoRange } from "../src/server/history.ts";
 
 const run = "2026-12-01T10-00-00.000Z-wooden_pickaxe-Ab1Cd2";
@@ -81,7 +82,7 @@ test("history keeps missing evidence unknown and does not invent an inventory ti
       status: "interrupted", durationMs: 9000, progress: { tick: 40, health: 16, food: 12, deaths: 1, won: false } }));
     const final = await history.replay(run);
     expect(final.videoOffsetMs).toBe(3700);
-    expect(final.timeline).toEqual([{ atMs: 9000, inventory: null, slots: null, health: 16, food: 12, deaths: 1, won: false }]);
+    expect(final.timeline).toEqual([{ atMs: 9000, goal: "wooden_pickaxe", inventory: null, slots: null, health: 16, food: 12, deaths: 1, won: false }]);
     await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, strategy: undefined }));
     expect((await history.replay(run)).run.strategy).toBe("deterministic");
     await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, strategy: { strategy: "terra", model: "historical-model" } }));
@@ -104,6 +105,18 @@ test("replay rejects provisional wins and ignores a different attempt's final pr
     expect(await project({ verification: { verified: false } })).toEqual([false, false]);
     expect(await project({ verification: { verified: true } })).toEqual([true, true]);
     expect(await project({ startedAt: "2026-12-01T10:01:00Z", verification: { verified: true } })).toEqual([false]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a LAN goal report is replayable without granting a verified win or a local continuation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "history-lan-"));
+  try {
+    const dir = await fixture(root);
+    await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, claimScope: "local-lan", campaignProof: false,
+      world: { type: "vanilla-lan", mode: "survival", fresh: false } }));
+    await writeFile(join(dir, "outcome.json"), JSON.stringify({ schemaVersion: 1, startedAt, goal: declaration.goal, status: "goal_reported" }));
+    const history = new RunHistory(root);
+    expect((await history.replay(run)).run).toMatchObject({ result: "goal_reported", won: false, canContinue: false });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -259,3 +272,79 @@ for (const environment of [false, true]) {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 }
+
+test("unfinished history and replay follow a matching goal receipt without inventing success", async () => {
+  const root = await mkdtemp(join(tmpdir(), "active-goal-history-"));
+  try {
+    const dir = await fixture(root);
+    const history = new RunHistory(root);
+    await writeFile(join(dir, "progress.json"), JSON.stringify({ goal: "iron_pickaxe", goalRevision: 1, tick: 20 }));
+    const ack = { run, goal: "iron_pickaxe", revision: 1 };
+    await writeFile(join(dir, "active-goal.json"), JSON.stringify(ack));
+    expect((await history.list("iron_pickaxe", null)).items).toMatchObject([{ goal: "iron_pickaxe", result: "unknown", won: null }]);
+    expect((await history.replay(run)).run.goal).toBe("iron_pickaxe");
+    await rm(join(dir, "progress.json"));
+    const outcome = { schemaVersion: 1, startedAt, initialGoal: declaration.goal, goal: "iron_pickaxe", goalRevision: 1, status: "interrupted" };
+    await writeFile(join(dir, "outcome.json"), JSON.stringify({ ...outcome, startedAt: "2026-12-01T10:01:00Z" }));
+    expect((await history.replay(run)).run.goal).toBe("wooden_pickaxe");
+    await writeFile(join(dir, "outcome.json"), JSON.stringify(outcome));
+    expect((await history.replay(run)).run.goal).toBe("iron_pickaxe");
+    await rm(join(dir, "outcome.json"));
+    await writeFile(join(dir, "history.jsonl"), [
+      { event: "sample", elapsedMs: 100, progress: { inventory: { "minecraft:oak_log": 1 } } },
+      { event: "goal_changed", elapsedMs: 200, from: "wooden_pickaxe", goal: "iron_pickaxe", revision: 1 },
+      { event: "sample", elapsedMs: 300, progress: { inventory: {} } },
+    ].map(row => JSON.stringify(row)).join("\n") + "\n");
+    const replay = await history.replay(run);
+    expect(replay.timeline.map(point => point.goal)).toEqual(["wooden_pickaxe", "iron_pickaxe"]);
+    expect(replay.goals).toEqual([{ atMs: 0, goal: "wooden_pickaxe" }, { atMs: 200, goal: "iron_pickaxe" }]);
+    for (const invalid of [{ ...ack, run: "another" }, { ...ack, revision: 2 }, { ...ack, goal: "diamond" }]) {
+      await writeFile(join(dir, "active-goal.json"), JSON.stringify(invalid));
+      expect((await history.list("iron_pickaxe", null)).items).toHaveLength(0);
+      expect((await history.replay(run)).run.result).toBe("unknown");
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("explicit server save failure blocks GUI and CLI continuation for every stop reason", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bad-save-history-"));
+  try {
+    const { name, dir, outcome } = await cleanWorld(root, "wooden_pickaxe", "interrupted");
+    const history = new RunHistory(root);
+    for (const status of ["interrupted", "server_exit", "heartbeat_lost"]) {
+      await writeFile(join(dir, "outcome.json"), JSON.stringify({ ...outcome, status, serverSaved: false }));
+      await writeFile(join(dir, "history.jsonl"), JSON.stringify({ event: "closed", status, at: outcome.finishedAt }) + "\n");
+      expect(await history.canContinue(name, "stone_pickaxe")).toBe(false);
+      await expect(savedWorld(name, "stone_pickaxe", new AbortController().signal, [history.runs])).rejects.toThrow("Cannot continue");
+    }
+    await writeFile(join(dir, "outcome.json"), JSON.stringify(outcome));
+    await writeFile(join(dir, "history.jsonl"), JSON.stringify({ event: "closed", status: outcome.status, at: outcome.finishedAt }) + "\n");
+    expect(await history.canContinue(name, "stone_pickaxe")).toBe(true);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("history and replay stop at the committed goal when the next change was interrupted", async () => {
+  const root = await mkdtemp(join(tmpdir(), "partial-goal-history-"));
+  try {
+    const dir = await fixture(root, run, "diamond");
+    const history = new RunHistory(root);
+    const first = { event: "goal_changed", elapsedMs: 200, from: "diamond", goal: "iron_pickaxe", revision: 1 };
+    const second = { event: "goal_changed", elapsedMs: 400, from: "iron_pickaxe", goal: "stone_pickaxe", revision: 2 };
+    await writeFile(join(dir, "history.jsonl"), [first, second, {
+      event: "sample", elapsedMs: 600, progress: { inventory: {} },
+    }].map(row => JSON.stringify(row)).join("\n") + "\n");
+    await writeFile(join(dir, "progress.json"), JSON.stringify({ goal: "stone_pickaxe", goalRevision: 2, tick: 40 }));
+    await writeFile(join(dir, "active-goal.json"), JSON.stringify({ run, goal: "iron_pickaxe", revision: 1 }));
+    expect((await history.list("iron_pickaxe", null)).items).toHaveLength(1);
+    const partial = await history.replay(run);
+    expect(partial.run).toMatchObject({ goal: "iron_pickaxe", result: "unknown", won: null });
+    expect(partial.timeline[0]?.goal).toBe("iron_pickaxe");
+    expect(partial.goals).toEqual([{ atMs: 0, goal: "diamond" }, { atMs: 200, goal: "iron_pickaxe" }]);
+    await writeFile(join(dir, "active-goal.json"), JSON.stringify({ run, goal: "stone_pickaxe", revision: 2 }));
+    expect((await history.list("stone_pickaxe", null)).items).toHaveLength(1);
+    expect((await history.replay(run)).timeline[0]?.goal).toBe("stone_pickaxe");
+    await writeFile(join(dir, "active-goal.json"), JSON.stringify({ run: "another", goal: "stone_pickaxe", revision: 2 }));
+    expect((await history.list("diamond", null)).items).toHaveLength(1);
+    expect((await history.replay(run)).goals).toEqual([{ atMs: 0, goal: "diamond" }]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

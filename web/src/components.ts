@@ -17,6 +17,8 @@ export const deaths = (value: number | null) => value === null ? "Deaths Unknown
 export function resultLabel(result: string | null | undefined, verified: boolean | null = null) {
   if (verified === true) return "Goal verified";
   switch (result) {
+    case "player_task_completed": return "Player request complete";
+    case "goal_reported": return "Goal reported";
     case "won":
     case "unverified": return "Not verified";
     case "interrupted": return "Stopped";

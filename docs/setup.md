@@ -50,11 +50,15 @@ for example through Mesa. Never point the recorder at your desktop.
 
 ## Build and prepare Minecraft
 
-Sign in to the official Minecraft Launcher with an account that has Java
+For a managed world or an authenticated LAN connection, sign in to the
+official Minecraft Launcher with an account that has Java
 Edition access. Launch vanilla **1.21.4** once, reach the main menu, then quit the
 game. GameHarness expects the version JAR and JSON under
 `~/.minecraft/versions/1.21.4/`, plus the Launcher's libraries and assets.
-It uses separate game settings and worlds.
+A [local LAN guest](survival/play.md#join-a-lan-world) uses these client
+files and its own game settings. The host's account suffices for
+[guest continuation](survival/lan.md). Hosting a world in GameHarness
+requires the [server preparation](#prepare-the-server) below.
 
 Run these commands from the repository root. Check that `java` and `javac`
 both report 21. The first install and build need network access.
@@ -100,15 +104,16 @@ rebuilds both and opens the desktop once; it doesn't run a Vite dev server.
    after changing environment variables.
 
 The desktop verifies the vanilla server JAR and downloads it if missing,
-both during preparation and at run start. `play:agent` and `diagnose:pool`
+during preparation and when starting a managed world. Terminal runs
+that host a server, including `diagnose:pool`,
 require existing consent and a readable JAR. Both accept consent from the
 configured directory or `local/runtime/`. The JAR always lives under
 `local/runtime/minecraft/` in this checkout, even with a custom data directory.
 
 Readiness checks the installed version files, not your login. At client
-launch, GameHarness checks the selected Launcher account against Minecraft
+launch with an official profile, GameHarness checks that account against Minecraft
 Services online. It also needs access to Fabric downloads for uncached
-dependencies. **Player only** skips model login, not Minecraft verification.
+dependencies. **Player only** skips model login.
 To start and stop your first run, follow [Play Survival](survival/play.md).
 
 ## Connect a model provider

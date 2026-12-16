@@ -87,6 +87,39 @@ img.px{image-rendering:pixelated;display:block}
 .note{margin:14px 0 0;color:var(--mut);font:600 14px var(--body)}
 .go{width:100%;margin-top:22px;padding:16px;font:800 22px var(--body);letter-spacing:.03em;color:var(--acc-ink);background:var(--acc);box-shadow:0 0 0 2px var(--lo),inset 3px 3px 0 #ffd98a,inset -3px -3px 0 var(--acc-d)}
 .blocker{margin-top:12px;color:var(--mut);font:700 14px var(--body);text-align:center}.bad,.blocker.bad,.endcard .bad{color:#ff8a7e}
+.launch{grid-template-columns:minmax(0,1fr);align-items:safe center}
+#run-screen>aside{padding:3px;overflow:visible}
+#run-screen>aside>:not(.ladder-panel){flex-shrink:0}
+#run-screen>aside>.ladder-panel{flex:0 1 auto;min-height:0;overflow-y:auto}
+#run-screen>aside>.foot{flex:none}
+.vid-empty{text-align:center;padding:16px}
+.lp,.select{min-width:0}
+#world-address{cursor:text}
+#shared-world,.world-field{overflow-wrap:anywhere}
+#shared-world label{font-size:14px;color:var(--mut)}
+@media(max-width:480px){
+  .H .g{flex-direction:column;gap:4px;text-align:center;overflow-wrap:anywhere}
+  .lp .sel-row{display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}
+  .lp .mode{flex-wrap:wrap}
+}
+.lan-fields{display:grid;grid-template-columns:104px minmax(0,1fr);gap:10px 16px}
+.lan-fields>.note,.lan-fields>.lan-folder,.lan-fields>div:has(#lan-policy){grid-column:1/-1;margin:0}
+@media(max-width:560px){.lan-fields{grid-template-columns:minmax(0,1fr)}}
+.goal-control{display:block}
+.goal-control summary{cursor:pointer;list-style-position:inside}
+.goal-control summary::marker{color:var(--acc)}
+.goal-control summary h2{display:inline}
+.goal-control[open] .goal-editor{margin-top:8px}
+.goal-editor{display:flex;gap:8px}
+.goal-editor .select{flex:1 1 0;min-width:0}
+.goal-editor .btn{flex:none;padding:8px 10px}
+.goal-editor select{font-size:15px}
+#world-fields{display:grid;gap:12px;margin-bottom:14px}
+.world-field{display:grid;gap:6px;min-width:0;font-weight:800}
+.world-field input:not([type=checkbox]){width:100%;min-width:0;padding:9px 12px;border:0}
+.world-field .note{margin:0}
+.H .host-question{gap:14px;padding:12px}
+.H .host-question p{max-width:28em;text-align:center;font-weight:800}
 /* overlays */
 .scrim{position:absolute;inset:60px 0 0 0;background:rgba(10,13,14,.66);display:grid;place-items:center;z-index:5}
 .invcol{display:grid;gap:14px;justify-items:center}

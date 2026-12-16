@@ -85,7 +85,7 @@ final class TaskRunner {
     private final SafeDescent descent;
     private final CaveExplorer caves;
     private final PortalCaster portal;
-    private final String goal;
+    private String goal;
     private final Camp camp;
     private int nextEquipTick;
     private boolean equippingArmor;
@@ -121,6 +121,7 @@ final class TaskRunner {
     private String statusText = "starting";
     private boolean safeExcavationMode = true;
     private boolean modelControlled = false;
+    private boolean playerAssigned;
     private int localSeq;
 
     // Task-specific transient state
@@ -510,9 +511,20 @@ final class TaskRunner {
         return modelControlled;
     }
 
-    /** Accept a new macro plan from the asynchronous LLM strategist without stalling! */
+    void setGoal(String next, int currentTick) {
+        goal = next;
+        queue.clear();
+        changingPlan = active != null;
+        finishResourceUntil = currentTick;
+        yieldToPlan(currentTick);
+    }
+
     boolean inventorySettled() {
         return !gui.isBusy() && !autoTorchSessionActive && client.currentScreen == null;
+    }
+
+    boolean canReplaceTask(int tick) {
+        return !mustFinishAction(tick);
     }
 
     /** Keep an input in flight, not the unrelated task that happened to issue it.
@@ -723,7 +735,8 @@ final class TaskRunner {
         }
     }
 
-    void tick(int currentTick) {
+    void tick(int currentTick, PlayerTasks.Work work) {
+        playerAssigned = work != null;
         var player = client.player;
         var world = client.world;
         if (player == null || world == null || !player.isAlive()) return;
@@ -963,7 +976,7 @@ final class TaskRunner {
             if (active == null) active = nextCampChore(player, currentTick);
             if (active == null) active = queue.pollFirst();
             if (active == null) {
-                active = planNextLocalTask(player);
+                active = planNextLocalTask(player, work);
             }
             if (active != null) active = TaskPolicy.localWaterOrder(active, player.getX(), player.getZ());
             if (active != null) active = admitSurfaceTask(active, player, world, currentTick);
@@ -3944,7 +3957,7 @@ final class TaskRunner {
                 return;
             }
             if (surveyLavaRim(player, currentTick, isUndergroundOrRoofed(player, world))) return;
-            if (modelControlled && "local".equals(active.source())) {
+            if (modelControlled && !playerAssigned && "local".equals(active.source())) {
                 finishActive("partial", "local lava lead ended without a witnessed casting site", currentTick);
                 return;
             }
@@ -5616,11 +5629,25 @@ final class TaskRunner {
      * Produces the next logical survival task whenever the LLM queue is empty,
      * guaranteeing ZERO idle pauses during model latency or model-free play!
      */
-    private Task planNextLocalTask(ClientPlayerEntity player) {
-        // In model-driven runs, Java NEVER injects hardcoded goal recipes or material counts.
-        // While awaiting the next async model plan, only perform pure, goal-agnostic continuity
-        // (pick up nearby drops or gently survey surroundings so the player never freezes).
-        if (modelControlled) {
+    static int requiredPickTier(String goal, int current) {
+        return switch (goal) {
+            case "wooden_pickaxe" -> 0;
+            case "stone_pickaxe" -> Math.min(current, 1);
+            case "iron_pickaxe" -> Math.min(current, 2);
+            default -> current;
+        };
+    }
+
+    private Task planNextLocalTask(ClientPlayerEntity player, PlayerTasks.Work work) {
+        if (work != null) {
+            PlayerTasks.Job job = work.request.job();
+            if (job == PlayerTasks.Job.LOGS || (job == PlayerTasks.Job.STONE && hasAnyPickaxe(player))) {
+                TaskKind kind = job == PlayerTasks.Job.LOGS ? TaskKind.GATHER_WOOD : TaskKind.MINE_STONE;
+                return new Task("player-" + ++localSeq, kind, job.id(), work.inventoryTarget(), null, true, "player");
+            }
+        }
+        // Between autonomous model plans, use goal-agnostic continuity. A player assignment has its own objective.
+        if (modelControlled && work == null) {
             if (client.world != null && findNearbyValuableDrop(player, 8.0) != null) {
                 return localTask(TaskKind.COLLECT_DROPS, "drops", 1, null);
             }
@@ -5643,6 +5670,8 @@ final class TaskRunner {
         int torches = GuiHands.countItem(player, Items.TORCH);
         int diamonds = GuiHands.countItem(player, Items.DIAMOND);
         int pickTier = bestPickaxeTier(player);
+        // A better tool in inventory does not satisfy a request for a particular pickaxe.
+        pickTier = requiredPickTier(goal, pickTier);
         boolean hasTable = GuiHands.countItem(player, Items.CRAFTING_TABLE) > 0
             || findNearbyWorkstation(player, client.world, Blocks.CRAFTING_TABLE, 10.0) != null;
         boolean hasFurnace = GuiHands.countItem(player, Items.FURNACE) > 0
@@ -5723,7 +5752,8 @@ final class TaskRunner {
 
         // 1. Stone pickaxe immediately whenever we already carry cobblestone + enough wood
         //    (e.g. if our stone pickaxe broke deep underground while still holding logs/sticks & cobble!)
-        if (pickTier < 2 && canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)
+        if (!"wooden_pickaxe".equals(goal)
+                && pickTier < 2 && canCraftStonePickaxe(stone, sticks, planks, logs, hasTable)
                 && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", lastTick)) {
             if (!hasTable && !isLocalTaskOnCooldown(TaskKind.CRAFT, "crafting_table", lastTick)) {
                 return localTask(TaskKind.CRAFT, "crafting_table", 1, null);
@@ -8240,7 +8270,7 @@ final class TaskRunner {
         return total;
     }
 
-    private static boolean isStoneBlock(BlockState st) {
+    static boolean isStoneBlock(BlockState st) {
         Block b = st.getBlock();
         return b == Blocks.STONE || b == Blocks.COBBLESTONE || b == Blocks.DEEPSLATE || b == Blocks.COBBLED_DEEPSLATE;
     }

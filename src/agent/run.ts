@@ -1,12 +1,14 @@
 #!/usr/bin/env bun
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants, lstatSync, readFileSync } from "node:fs";
-import { access, appendFile, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { access, appendFile, chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { connect, createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { SURVIVAL_AGENT_GOALS as GOALS, type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
 import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
+import { canonicalPlayerId, ExistingWorldFault, openExistingWorld, publishExistingWorld, restoreWorldAgent, stageExistingWorld,
+  type ExistingWorld, type ExistingWorldPlayer } from "../minecraft/existing-world.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
 import { ModelActorCompatibilityError } from "../minecraft/mod-artifact.ts";
@@ -17,9 +19,13 @@ import { closedParentDeath, LIFE_RECEIPTS, LifeLedger, lifeReceiptReader,
 import { currentKernelBootMs, openOrphanAutosave, ordinaryRunBasename as RUN_BASENAME,
   orphanAutosaveProvenance, readCrashAutosave } from "./crash-autosave.ts";
 import { admitRun, diskBytes } from "./storage.ts";
+import { createWriterLease } from "./writer-lease.ts";
 import { finalPauseEvidence, PAUSE_DIAGNOSTICS } from "./pause-evidence.ts";
 import { readStrategy, type StrategyOptions } from "./strategy-options.ts";
 import { readSavedPlayerStats, resourcePickupDeltas, savedDeathDelta, verifySurvival } from "./verify.ts";
+import { acknowledgedGoal } from "../shared/active-goal.ts";
+import { bindLanHost } from "../minecraft/lan-host.ts";
+import { playerSaveFailed } from "../minecraft/save-log.ts";
 import { openOperatorStop, serverSaveEvidence } from "./operator-stop.ts";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
@@ -35,7 +41,7 @@ const SERVER_JAR = path.join(RUNTIME, "minecraft/server-1.21.4.jar");
 const AGENT_JAR = path.join(ROOT, "mod/build/libs/survival-agent-1.0.jar");
 const SCREEN = { width: 1280, height: 720 } as const;
 const SIZE = `${SCREEN.width}x${SCREEN.height}`;
-const STARTUP_MS = 300_000;
+export const STARTUP_MS = 300_000;
 const HEARTBEAT_MS = 20_000;
 const RUNNER_STOP_GRACE_MS = 1_500;
 const STALL_MS = 180_000;
@@ -51,7 +57,7 @@ const DETERMINISTIC_STRATEGY = {
   strategy: "deterministic", model: null, task: null, limits: { requestTimeoutMs: 0 },
 } as const;
 type Exit = { code: number | null; signal: NodeJS.Signals | null };
-type Owned = { child: ChildProcess; closed: Promise<Exit>; exit?: Exit };
+type Owned = { child: ChildProcess; closed: Promise<Exit>; exit?: Exit; playerSaveFailed?: boolean };
 type Progress = {
   failure?: string;
   stall_phase?: string;
@@ -63,6 +69,9 @@ type Progress = {
   cast_frame_blocks?: number;
   tick: number;
   goal: string;
+  goalRevision?: number;
+  playerTaskStop?: boolean;
+  goalAlreadyCarried?: boolean;
   status: string;
   won: boolean;
   wall_ms?: number;
@@ -87,7 +96,7 @@ type Progress = {
   health?: number;
 });
 type PlayingProgress = Extract<Progress, { alive: true }>;
-const STATUSES = ["won", "died", "respawn_timeout", "startup_limit", "heartbeat_lost",
+const STATUSES = ["won", "goal_reported", "player_task_completed", "died", "respawn_timeout", "startup_limit", "heartbeat_lost",
   "stalled", "goal_stalled", "interrupted",
   "server_exit", "client_exit", "recorder_exit", "unverified", "failed"] as const;
 type Status = (typeof STATUSES)[number];
@@ -99,22 +108,29 @@ class Stop extends Error {
 const usage = `GameHarness Survival
 
 Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL] GOAL [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]
+       bun run play:agent [--strategy model --model PROVIDER/MODEL] GOAL --world SAVE_DIRECTORY
+       bun run play:agent [--strategy model --model PROVIDER/MODEL] GOAL --lan-port PORT [--lan-guest]
        bun run diagnose:pool
 
 GOAL: ${GOALS.join(" | ")}
 --continue-from copies an eligible closed Survival world or saved portal checkpoint.
+--world opens an existing Java 1.21.4 save. A clean shutdown saves changes there with a backup.
+        Close the world in Minecraft before launching the agent.
+--lan-port joins a Java 1.21.4 Survival world you opened to LAN on this computer.
+           --lan-guest uses a stable local player in a world accepting LAN guests. The host owns the save.
 --recover-crash-autosave explicitly copies an ordinary autosave after a host reboot.
 --recover-orphan-autosave requires SURVIVAL_AGENT_ORPHAN_SCOPE and confirmed source closure.
 --replay-incident uses the diagnostic lane; it is not fresh gameplay.
 --diagnostic-reveal-ores exposes loaded ore coordinates and cannot establish campaign proof or be continued.
 --parallel-world uses the second lane for ordinary fresh or clean continuation runs.
 Model advice is asynchronous; local play continues without a reply.
-Build with bun run build:agent first; requires Java 21, FFmpeg, EULA consent and an official Launcher session.
+Build with bun run build:agent first. Install Java 21, FFmpeg and Minecraft 1.21.4.
+Hosting a world requires EULA consent. Use an official Launcher session unless joining as a LAN guest.
 Stop with bun run stop:agent RUN_BASENAME. Only a verified goal exits 0.`;
 
 type Diagnostic = "pool" | "incident-replay";
 
-const parallelWorldUsage = "--parallel-world is only available for ordinary fresh or clean continuation runs.";
+const parallelWorldUsage = "--parallel-world is only available for ordinary Survival runs.";
 
 function readParallelWorld(rawArgs: string[]) {
   let parallelWorld = false;
@@ -130,8 +146,8 @@ function readParallelWorld(rawArgs: string[]) {
       revealOres = true;
     } else {
       args.push(arg);
-      // A free-form strategy task may literally be "--parallel-world".
-      if (arg === "--task" && i + 1 < rawArgs.length) args.push(rawArgs[++i]!);
+      // Preserve task text and save paths as arguments, even if they look like flags.
+      if ((arg === "--task" || arg === "--world") && i + 1 < rawArgs.length) args.push(rawArgs[++i]!);
     }
   }
   if (parallelWorld && args[0]?.startsWith("--diagnostic-")) throw new Error(parallelWorldUsage);
@@ -139,19 +155,27 @@ function readParallelWorld(rawArgs: string[]) {
 }
 
 function parseArgs(args: string[]) {
-  const [rawGoal, flag, parentRun] = args;
+  const [rawGoal, ...options] = args;
+  const lanGuest = options.at(-3) === "--lan-port" && options.at(-1) === "--lan-guest";
+  if (lanGuest) options.pop();
+  const [flag, source] = options;
   const pool = rawGoal === "--diagnostic-pool";
   const goal = pool ? "nether_portal" : GOALS.find((item) => item === rawGoal);
-  if (!goal || (pool && args.length > 1) || (!pool && args.length !== 1 && (args.length !== 3 ||
-      (flag !== "--continue-from" && flag !== "--recover-crash-autosave" &&
+  const existingWorldPath = flag === "--world" ? source : undefined;
+  const lanPort = flag === "--lan-port" && source && /^\d+$/.test(source) ? Number(source) : undefined;
+  const validSource = flag === "--lan-port" ? lanPort !== undefined && lanPort >= 1 && lanPort <= 65535 :
+    !!source && (flag === "--world" ? !!source.trim() : RUN_BASENAME.test(source));
+  if (!goal || (lanGuest && !lanPort) || (pool && options.length > 0) || (options.length > 0 && (options.length !== 2 ||
+      (flag !== "--world" && flag !== "--lan-port" && flag !== "--continue-from" && flag !== "--recover-crash-autosave" &&
         flag !== "--recover-orphan-autosave" && flag !== "--replay-incident") ||
-      !parentRun || !RUN_BASENAME.test(parentRun)))) {
+      !validSource))) {
     throw new Error(usage);
   }
   const diagnostic: Diagnostic | undefined = pool ? "pool" : flag === "--replay-incident" ? "incident-replay" : undefined;
   const recoveryMode = flag === "--recover-crash-autosave" ? "previous-boot" as const :
     flag === "--recover-orphan-autosave" ? "same-boot" as const : undefined;
-  return { goal, parentRun, diagnostic, recoveryMode };
+  return { goal, parentRun: flag === "--world" || flag === "--lan-port" ? undefined : source,
+    diagnostic, recoveryMode, existingWorldPath, lanPort, lanGuest };
 }
 
 async function isolatedDisplay() {
@@ -202,18 +226,20 @@ async function isolatedDisplay() {
   }
 }
 
-async function verifyInputs(actorJar: string, requiresModelWorkWire: boolean) {
-  const hasConsent = async (directory: string) => {
-    const consent = await readFile(path.join(directory, "provisioning-consent.json"), "utf8")
-      .then((content) => JSON.parse(content)).catch(() => null);
-    return consent?.eulaAccepted === true && consent.minecraftVersion === "1.21.4" &&
-      consent.eulaUrl === "https://www.minecraft.net/en-us/eula";
-  };
-  if (!(await hasConsent(RUNTIME)) &&
-      !(process.env.GAMEHARNESS_DATA_DIR && await hasConsent(process.env.GAMEHARNESS_DATA_DIR))) {
-    throw new Error("Existing explicit Minecraft 1.21.4 EULA consent is required.");
+async function verifyInputs(actorJar: string, requiresModelWorkWire: boolean, managedServer: boolean) {
+  if (managedServer) {
+    const hasConsent = async (directory: string) => {
+      const consent = await readFile(path.join(directory, "provisioning-consent.json"), "utf8")
+        .then((content) => JSON.parse(content)).catch(() => null);
+      return consent?.eulaAccepted === true && consent.minecraftVersion === "1.21.4" &&
+        consent.eulaUrl === "https://www.minecraft.net/en-us/eula";
+    };
+    if (!(await hasConsent(RUNTIME)) &&
+        !(process.env.GAMEHARNESS_DATA_DIR && await hasConsent(process.env.GAMEHARNESS_DATA_DIR))) {
+      throw new Error("Existing explicit Minecraft 1.21.4 EULA consent is required.");
+    }
+    await access(SERVER_JAR, constants.R_OK);
   }
-  await access(SERVER_JAR, constants.R_OK);
   await access(actorJar, constants.R_OK).catch(() => {
     if (requiresModelWorkWire) throw new ModelActorCompatibilityError();
     throw new Error(actorJar === AGENT_JAR ? "Run `bun run build:agent` to build survival-agent-1.0.jar first." :
@@ -229,7 +255,7 @@ async function verifyInputs(actorJar: string, requiresModelWorkWire: boolean) {
 
 // Let the kernel choose a temporary loopback port, then let only our new server
 // claim it. A conflicting bind fails startup; clients wait for this server's log.
-async function loopbackPort(): Promise<number> {
+export async function loopbackPort(): Promise<number> {
   const socket = createServer();
   return new Promise((resolve, reject) => {
     socket.once("error", reject);
@@ -244,13 +270,36 @@ async function loopbackPort(): Promise<number> {
   });
 }
 
-function own(child: ChildProcess, closed?: Promise<Exit>): Owned {
+async function requireLanListener(port: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const socket = connect({ host: "127.0.0.1", port, signal });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("connect", resolve);
+      socket.once("error", reject);
+      socket.setTimeout(3_000, () => reject(new Error("Local connection timed out.")));
+    });
+  } catch {
+    signal.throwIfAborted();
+    throw new Stop("failed", "Open the Minecraft world to LAN and check its port.");
+  } finally {
+    socket.destroy();
+  }
+}
+
+export function own(child: ChildProcess, closed?: Promise<Exit>): Owned {
   const owned: Owned = {
     child,
     closed: closed ?? new Promise((resolve) => {
       child.once("close", (code, signal) => resolve({ code, signal }));
     }),
   };
+  let saveLine = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    const lines = (saveLine + chunk.toString("utf8")).split("\n");
+    saveLine = (lines.pop() ?? "").slice(-8192);
+    owned.playerSaveFailed ||= lines.some(playerSaveFailed);
+  });
   child.on("error", () => {});
   child.stdin?.on("error", () => {});
   void owned.closed.then((exit) => { owned.exit = exit; });
@@ -304,7 +353,7 @@ function vanillaSavePhase(line: string) {
   if (storage) return `saved_${storage}`;
 }
 
-async function drainVanillaServer(owned: Owned | undefined) {
+export async function drainVanillaServer(owned: Owned | undefined) {
   if (!owned || owned.exit) return null;
   const start = performance.now();
   const elapsedMs = () => Math.round(performance.now() - start);
@@ -355,13 +404,13 @@ async function drainVanillaServer(owned: Owned | undefined) {
       await owned.closed;
     }
   }
-  return { shutdownMs: elapsedMs(), escalation, phases, dimensionsSaved: seen.has("dimensions_saved") };
+  return { shutdownMs: elapsedMs(), escalation, phases, dimensionsSaved: seen.has("dimensions_saved"), playerSaveFailed: owned.playerSaveFailed === true };
 }
 
 export async function savedWorld(parentRun: string, goal: Goal, signal: AbortSignal,
     roots: readonly string[] = [RUNS, HISTORIC_RUNS]) {
   if (!RUN_BASENAME.test(parentRun)) throw new Error("Invalid Survival run identifier.");
-  if (goal !== "nether_portal" && parentRun.includes("-nether_portal-") && roots[0]) {
+  if (goal !== "nether_portal" && roots[0]) {
     const checkpoints = path.join(path.dirname(roots[0]), "checkpoints");
     if (await existsDirectoryEntry(path.join(checkpoints, parentRun))) {
       return closedWorld(parentRun, signal, [checkpoints], "checkpoint");
@@ -451,19 +500,25 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
           Date.parse(declared.sourceSaveLastWriteAt) > Date.parse(declared.sourceLastActivityAt) ||
           JSON.stringify(orphanAutosaveProvenance.parse(recordedRecovery)) !== orphanProof) throw invalid();
     }
-    const parentTier = GOALS.indexOf(declaration?.goal);
+    if (!GOALS.includes(declaration?.goal) || !GOALS.includes(outcome?.goal)) throw invalid();
+    if (outcome.goalRevision !== undefined || outcome.goal !== declaration.goal) {
+      if (outcome.initialGoal !== declaration.goal ||
+          !acknowledgedGoal(parentRun, declaration.goal, outcome, await readRecord("active-goal.json"))) throw invalid();
+    }
+    const parentTier = GOALS.indexOf(outcome.goal);
     if (declaration?.schemaVersion !== 1 || parentTier < 0 ||
-        (portalSave ? declaration.goal !== "nether_portal" : parentTier > GOALS.indexOf(goal)) ||
+        (portalSave ? outcome.goal !== "nether_portal" : parentTier > GOALS.indexOf(goal)) ||
         declaration.minecraftVersion !== "1.21.4" ||
         typeof jarSha256 !== "string" || !/^[a-f0-9]{64}$/.test(jarSha256) ||
         declaration.connection?.host !== "127.0.0.1" ||
         declaration.connection?.auth !== "host-verified-official-launcher" || declaration.recording?.file !== "screen.mp4" ||
         worldProof?.type !== "vanilla" || worldProof.mode !== "survival" || worldProof.difficulty !== "normal" ||
         !(fresh || continued) ||
-        outcome?.schemaVersion !== 1 || outcome.goal !== declaration.goal || !time(declaration.startedAt) ||
+        outcome?.schemaVersion !== 1 || !time(declaration.startedAt) ||
         outcome.startedAt !== declaration.startedAt || !time(outcome.finishedAt) ||
         !STATUSES.includes(outcome.status) || (outcome.status === "won" &&
-          (goal === declaration.goal || outcome.verification?.verified !== true)) ||
+          (goal === outcome.goal || outcome.verification?.verified !== true)) ||
+        outcome.serverSaved === false ||
         (outcome.operatorStop !== undefined && outcome.operatorStop?.serverSaved !== true) ||
         outcome.exits?.server?.code !== 0 || outcome.exits.server.signal !== null) throw invalid();
     if (portalSave) {
@@ -539,7 +594,7 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
       }
     }
     const hadDeath = outcome.status === "died" || (outcome.lifecycle?.deaths ?? 0) > 0;
-    return { root, rootInode, device, world, historic, checkpoint: goal === "checkpoint",
+    return { root, rootInode, device, world, historic, activeGoal: GOALS[parentTier]!, checkpoint: goal === "checkpoint",
       progress: hadDeath ? null : outcome.progress as Progress | null,
       parentDeath: closedParentDeath(parentRun, outcome) };
   } catch {
@@ -615,13 +670,16 @@ async function checkWorldTree(world: string, device: number, signal: AbortSignal
   await check(world);
 }
 
-async function copyWorldTree(source: string, destination: string, signal: AbortSignal, env: NodeJS.ProcessEnv,
-    inheritedFd?: number) {
+export async function copyWorldTree(source: string, destination: string, signal: AbortSignal, env: NodeJS.ProcessEnv,
+    inheritedFd?: number, writerFd?: number) {
   signal.throwIfAborted();
+  const stdio: ("ignore" | number)[] = ["ignore", "ignore", "ignore"];
+  if (inheritedFd !== undefined || writerFd !== undefined) stdio.push(inheritedFd ?? "ignore");
+  if (writerFd !== undefined) stdio.push(writerFd);
   // Reflink when supported, otherwise copy. Never follow links or share writable inodes.
   const copier = own(spawn("cp", [
     "--recursive", "--no-dereference", "--reflink=auto", "--preserve=mode,timestamps", "--", source, destination,
-  ], { env, signal, stdio: inheritedFd === undefined ? "ignore" : ["ignore", "ignore", "ignore", inheritedFd] }));
+  ], { env, signal, stdio }));
   const exit = await copier.closed;
   signal.throwIfAborted();
   if (exit.code !== 0) throw new Stop("failed", "Could not copy the saved Survival world.");
@@ -630,7 +688,7 @@ async function copyWorldTree(source: string, destination: string, signal: AbortS
 /** Publish only after the vanilla save and the final close receipt. Unlike a run,
  * the checkpoint contains no client, recording, credentials or model transcripts. */
 export async function preservePortalWorld(run: string, runs = RUNS): Promise<string> {
-  if (!RUN_BASENAME.test(run) || !run.includes("-nether_portal-")) throw new Error("Invalid portal run identifier.");
+  if (!RUN_BASENAME.test(run)) throw new Error("Invalid portal run identifier.");
   const signal = AbortSignal.timeout(STARTUP_MS);
   const checkpoints = path.join(path.dirname(runs), "checkpoints");
   const destination = path.join(checkpoints, run);
@@ -658,12 +716,18 @@ export async function preservePortalWorld(run: string, runs = RUNS): Promise<str
     await checkWorldTree(copy, root.dev, signal);
     const stats = await readSavedPlayerStats(path.join(copy, "stats"));
     if (!stats) throw new Error("Missing checkpoint player.");
-    for (const name of ["declaration.json", "history.jsonl", "outcome.json"]) {
+    const evidence = ["declaration.json", "history.jsonl", "outcome.json"];
+    for (const name of evidence) {
       const data = await pinned.read(name, 16 * 1024 * 1024);
       if (!data) throw new Error(`Missing checkpoint evidence: ${name}`);
       await writeFile(path.join(staging, name), data, { mode: 0o600, flag: "wx" });
       if (name === "outcome.json") {
-        const { startedAt, finishedAt, status } = JSON.parse(data);
+        const { startedAt, finishedAt, status, goalRevision } = JSON.parse(data);
+        if (goalRevision) {
+          const ack = await pinned.read("active-goal.json", 64_000);
+          if (!ack) throw new Error("Missing checkpoint goal change.");
+          await writeFile(path.join(staging, "active-goal.json"), ack, { mode: 0o600, flag: "wx" });
+        }
         await privateJson(path.join(staging, "checkpoint.json"), {
           version: 1, run, startedAt, finishedAt, player: stats.file, entered: status === "won",
         });
@@ -687,6 +751,7 @@ async function readProgress(file: string): Promise<Progress | null> {
   }
   const value = JSON.parse(text) as Progress;
   if (!Number.isSafeInteger(value?.tick) || typeof value.status !== "string" || typeof value.goal !== "string" ||
+      (value.goalRevision !== undefined && (!Number.isSafeInteger(value.goalRevision) || value.goalRevision < 0)) ||
       typeof value.won !== "boolean" || typeof value.alive !== "boolean" || (!value.alive && value.won) ||
       (value.macro_fallback_ticks !== undefined &&
         (!Number.isSafeInteger(value.macro_fallback_ticks) || value.macro_fallback_ticks < 0)) ||
@@ -786,14 +851,18 @@ export function serverProperties(port: number, provisioned = false) {
 
 async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagnostic | undefined,
     strategyOptions?: StrategyOptions,
-    { recoveryMode, orphanScope, parallelWorld = false, revealOres = false }: {
+    { recoveryMode, orphanScope, parallelWorld = false, revealOres = false, existingWorldPath, lanPort, lanGuest = false }: {
       recoveryMode?: "previous-boot" | "same-boot"; orphanScope?: string; parallelWorld?: boolean; revealOres?: boolean;
+      existingWorldPath?: string; lanPort?: number; lanGuest?: boolean;
     } = {}) {
+  const initialGoal = goal;
+  let goalRevision = 0;
   const display = await isolatedDisplay();
   const actorJar = AGENT_JAR;
   const localOptions = !diagnostic ? strategyOptions : undefined;
-  const requiresModelActor = localOptions !== undefined;
-  const { java, ffmpeg } = await verifyInputs(actorJar, requiresModelActor);
+  const requiresModelActor = localOptions !== undefined || lanPort !== undefined;
+  const managedServer = lanPort === undefined;
+  const { java, ffmpeg } = await verifyInputs(actorJar, requiresModelActor, managedServer);
   const executionSlot = diagnostic ? undefined : parallelWorld ? "parallel" : "primary";
   const runs = diagnostic ? DIAGNOSTIC_RUNS : RUNS;
   const liveFile = diagnostic ? DIAGNOSTIC_LIVE : parallelWorld ? PARALLEL_LIVE : LIVE;
@@ -804,17 +873,21 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
   if (artifactCampaign && diagnostic)
     throw new Error("The recovery-development artifact campaign is only available for ordinary Survival runs.");
   const claimScope = revealOres ? "ore-assisted-diagnostic" : diagnostic === "incident-replay" ? "incident-replay" :
-    provisioned ? "prepared-diagnostic" : parentRun ? "continuation-chain" : "fresh-attempt";
+    provisioned ? "prepared-diagnostic" : parentRun ? "continuation-chain" :
+    existingWorldPath ? "existing-world" : lanPort ? "local-lan" : "fresh-attempt";
   const oreAssistance = revealOres
     ? { kind: "diagnostic-loaded-ore-coordinates" as const, ores: ["coal", "iron", "diamond"] as const, campaignProof: false as const }
     : undefined;
+
   const controller = new AbortController();
   const signal = controller.signal;
   const abort = (status: Status, message: string) => controller.abort(new Stop(status, message));
   let receivedSignal: NodeJS.Signals | undefined;
+  let publishing: AbortController | undefined;
   function interrupt(name: NodeJS.Signals) {
     receivedSignal ??= name;
     abort("interrupted", `Received ${name}.`);
+    publishing?.abort(new Stop("interrupted", `Received ${name}.`));
   }
   const interrupts = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(
     (name) => ({ name, listener: () => interrupt(name) }),
@@ -822,8 +895,27 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
   for (const { name, listener } of interrupts) process.on(name, listener);
   let release: (() => void) | undefined;
   let orphanFence: Awaited<ReturnType<typeof openOrphanAutosave>> | undefined;
+  let existingWorld: ExistingWorld | undefined;
+  let writerLease: Awaited<ReturnType<typeof createWriterLease>> | undefined;
+  let leasedDirectory: string | undefined;
   let canRelease = true;
+  async function makeRunDirectory() {
+    await mkdir(runs, { recursive: true, mode: 0o700 });
+    return mkdtemp(path.join(runs, `${new Date().toISOString().replaceAll(":", "-")}-${goal}-`));
+  }
   try {
+    if (existingWorldPath !== undefined) {
+      try {
+        existingWorld = await openExistingWorld(existingWorldPath, signal);
+        if (existingWorld.settings.gameType !== 0 || existingWorld.settings.hardcore)
+          throw new ExistingWorldFault("world_mode");
+      }
+      catch (error) {
+        signal.throwIfAborted();
+        throw error instanceof ExistingWorldFault ? error : new ExistingWorldFault("world_unavailable");
+      }
+    }
+    const existing = existingWorld;
     const bootMs = recoveryMode === "previous-boot" ? await currentKernelBootMs() : undefined;
     const readRecovery = bootMs !== undefined && parentRun ? () => readCrashAutosave({
       runs: RUNS, historicRuns: HISTORIC_RUNS, live: LIVE, run: parentRun, goal, bootMs, signal,
@@ -835,15 +927,19 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     const initialSource = orphan ?? initialRecovery;
     if (initialSource?.normalParentRun)
       await savedWorld(initialSource.normalParentRun, initialSource.goal, signal);
+    if (existing || lanPort !== undefined) {
+      leasedDirectory = await makeRunDirectory();
+      writerLease = await createWriterLease(leasedDirectory, signal);
+    }
     // "diagnostic" is the existing second physical lock and reservation column;
     // its holder's run class, claim, and live descriptor remain independent.
-    release = await admitRun(0, diagnostic || parallelWorld ? "diagnostic" : "survival", orphan ? {
+    const reserveBytes = existing?.bytes ?? 0;
+    release = await admitRun(reserveBytes, diagnostic || parallelWorld ? "diagnostic" : "survival", orphan ? {
       ...orphan.reservation, sourceRun: orphan.provenance.sourceRun, signal,
       assertSource: () => { orphan.assertSource(); orphan.assertLatestPrimary(); },
       assertQuiescent: proofSignal => orphan.assertQuiescent(proofSignal),
-    } : initialRecovery?.reservation, artifactCampaign ? { campaign: artifactCampaign } : undefined);
+    } : initialRecovery?.reservation, artifactCampaign ? { campaign: artifactCampaign } : undefined, writerLease?.receipt);
     signal.throwIfAborted();
-    await mkdir(runs, { recursive: true, mode: 0o700 });
     // Reconfirm the source once this run owns the lane, before opening writers.
     const crash = await readRecovery?.();
     if (crash && initialRecovery && crash.rootInode !== initialRecovery.rootInode)
@@ -852,7 +948,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     const source = recovery ? {
       ...recovery, historic: false, checkpoint: false, progress: null, parentDeath: null,
     } : parentRun ? await savedWorld(parentRun, goal, signal) : null;
-    const dir = await mkdtemp(path.join(runs, `${new Date().toISOString().replaceAll(":", "-")}-${goal}-`));
+    const dir = leasedDirectory ?? await makeRunDirectory();
     const runDevice = (await lstat(dir)).dev;
     console.log(dir);
     const startedAt = new Date().toISOString();
@@ -877,7 +973,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     };
     const video = path.join(dir, "screen.mp4");
     const live = { run: path.basename(dir), display: display.display, authority: display.authority };
-    const benchmark = diagnostic ? undefined : { goal, verifier: "vanilla-survival", claimScope,
+    const benchmark = diagnostic || !managedServer ? undefined : { goal, verifier: "vanilla-survival", claimScope,
       ...(oreAssistance ? { campaignProof: false, assistance: oreAssistance.kind } : {}) };
     const expeditionAdvisor = localOptions && composeMacroStrategist({
       model: localOptions.model,
@@ -888,10 +984,14 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         if (!display.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
       },
     });
-    const world = diagnostic === "pool" ? poolDiagnosticWorld : {
+    const world = lanPort ? { type: "vanilla-lan", fresh: false, mode: "survival" } :
+      diagnostic === "pool" ? poolDiagnosticWorld : {
       type: diagnostic === "incident-replay" ? "vanilla-incident-replay" : "vanilla",
-      mode: "survival", difficulty: "normal",
-      ...(parentRun ? { fresh: false, parentRun, ...(recovery ? { crashAutosave: recovery.provenance } : {}) } :
+      mode: "survival", difficulty: existing?.settings.difficulty ?? "normal",
+      ...(existing ? { fresh: false, imported: true } :
+        parentRun ? { fresh: false, parentRun,
+          ...(source?.activeGoal && source.activeGoal !== parentRun.slice(25, -7) ? { parentGoal: source.activeGoal } : {}),
+          ...(recovery ? { crashAutosave: recovery.provenance } : {}) } :
         { fresh: true, seed: "random" }),
     };
     let mayUpdateLive = false;
@@ -908,15 +1008,20 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     let goalClaim: { life: number; tick: number; wall_ms: number | null; deaths: number } | null = null;
     const statsDirectory = path.join(dir, "server/world/stats");
     let beforeStats: Awaited<ReturnType<typeof readSavedPlayerStats>> = null;
+    let importedPlayer: ExistingWorldPlayer | undefined;
     let measuredBytes: number | null = null;
     let meter: Promise<void> | undefined;
     let stopChannel: Awaited<ReturnType<typeof openOperatorStop>> | undefined;
     let stopWatch: Promise<void> | undefined;
     let operatorStop: Stop | undefined;
+    let operatorStopSource = "operator";
     let result = new Stop("failed", "Run ended without a recorded outcome.");
     const startupDeadline = AbortSignal.timeout(STARTUP_MS);
     const startup = AbortSignal.any([signal, startupDeadline]);
     const env = { PATH: "/usr/bin:/bin", HOME: dir, LANG: "C.UTF-8" };
+    const copy = (from: string, to: string, copySignal: AbortSignal, fd?: number) =>
+      copyWorldTree(from, to, copySignal, env, fd, writerLease?.fd);
+    const writerStdio = writerLease ? [writerLease.fd] : [];
     const worldDir = path.join(dir, "server");
     const destination = path.join(worldDir, "world");
     const startMeter = () => (async () => {
@@ -932,7 +1037,22 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         while (hasMore) hasMore = await readLifeReceipts(sample => ledger.receipt(sample, now), true);
       }
       if (progress) {
-        if (progress.goal !== goal) throw new Error("The agent reported a different goal.");
+        if (progress.goal !== goal || (progress.goalRevision ?? 0) !== goalRevision) {
+          const next = GOALS.find(value => value === progress.goal);
+          const revision = goalRevision + 1;
+          const raw = !diagnostic && !revealOres && next && progress.goalRevision === revision &&
+            await readAgentArtifact(dir, runDevice, "goal-request.json", 1024, closed ? new AbortController().signal : signal, true);
+          const request = raw && JSON.parse(raw);
+          if (!next || !request || request.goal !== next || request.revision !== revision || request.run !== live.run)
+            throw new Error("The agent reported an unrequested goal change.");
+          await record("goal_changed", { from: goal, goal: next, revision, tick: progress.tick });
+          goal = next;
+          goalRevision = revision;
+          goalClaim = null;
+          claimProgress = null;
+          expeditionAdvisor?.changeGoal(next, revision);
+          await privateJson(path.join(dir, "active-goal.json"), { run: live.run, goal, revision });
+        }
         ledger.snapshot(progress, now);
       }
       return hasMore;
@@ -940,17 +1060,20 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     canRelease = false;
     try {
       const agentJarSha256 = await launcher.stageAgentArtifact(actorJar, requiresModelActor);
-      const port = await loopbackPort();
+      const port = lanPort ?? await loopbackPort();
       await privateJson(path.join(dir, "declaration.json"), {
         schemaVersion: 1, startedAt, goal, minecraftVersion: "1.21.4", agentJarSha256,
         world, claimScope, deathPolicy,
-        ...(oreAssistance ? { assistance: oreAssistance, campaignProof: false } : {}),
+        ...(oreAssistance || !managedServer ? { campaignProof: false } : {}),
+        ...(oreAssistance ? { assistance: oreAssistance } : {}),
         ...(executionSlot ? { executionSlot } : {}),
         pauseDiagnostics: PAUSE_DIAGNOSTICS,
-        ...(benchmark ? { benchmark, strategy: expeditionAdvisor?.declaration ?? DETERMINISTIC_STRATEGY } : {}),
+        ...(benchmark ? { benchmark } : {}),
+        ...(!diagnostic ? { strategy: expeditionAdvisor?.declaration ?? DETERMINISTIC_STRATEGY } : {}),
         inactivity: { unchangedMs: STALL_MS, noGoalMilestoneMs: GOAL_STALL_MS,
           action: provisioned ? "end_diagnostic" : "record_only" },
-        connection: { host: "127.0.0.1", port, auth: "host-verified-official-launcher" },
+        connection: { host: "127.0.0.1", port, auth: lanGuest ? "local-lan-guest" : "host-verified-official-launcher",
+          ...(!managedServer ? { hostedByPlayer: true } : {}) },
         limits: {
           startupMs: STARTUP_MS, heartbeatMs: HEARTBEAT_MS,
           ...(provisioned ? { stallMs: STALL_MS, goalStallMs: GOAL_STALL_MS } : {}),
@@ -996,6 +1119,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         stopWatch = (async () => {
           while (!signal.aborted) {
             if (await channel.requested() && !signal.aborted) {
+              operatorStopSource = await channel.source();
               operatorStop = new Stop("interrupted", "Stopped by operator.");
               controller.abort(operatorStop);
               return;
@@ -1010,6 +1134,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           ? "Parallel live view: http://127.0.0.1:4383/ (start with `bun run watch:agent --parallel-world` if needed)"
           : "Live view: http://127.0.0.1:4379/ (start with `bun run watch:agent` if needed)");
       if (!orphan) await record("declared");
+      if (lanPort) {
+        stage = "lan_connect";
+        await requireLanListener(lanPort, startup);
+      }
       if (!provisioned) await writeFile(path.join(dir, RESPAWN_MARKER), "", { mode: 0o600, flag: "wx" });
       meter ??= startMeter();
       if (expeditionAdvisor) {
@@ -1019,57 +1147,63 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         await expeditionAdvisor.start();
         await record("expedition_ready");
       }
-      stage = source && !orphan ? "world_copy" : "server_startup";
-      if (!orphan) await mkdir(worldDir, { mode: 0o700 });
-      const worldDevice = (await lstat(worldDir)).dev;
-      if (source && !orphan) {
-        await checkWorldTree(source.world, source.device, startup);
-        const pinned = await pinSavedRun(source, startup);
-        try {
-          const copyFd = pinned?.fd;
-          if ((recovery || source.checkpoint) && copyFd === undefined)
-            throw new Stop("failed", "Could not pin the original saved world.");
-          startup.throwIfAborted();
-          await copyWorldTree(copyFd === undefined ? source.world : "/proc/self/fd/3/server/world",
-            destination, startup, env, copyFd);
+      if (managedServer) {
+        stage = (source && !orphan) || existing ? "world_copy" : "server_startup";
+        if (!orphan) await mkdir(worldDir, { mode: 0o700 });
+        const worldDevice = (await lstat(worldDir)).dev;
+        if (existing) {
+          await stageExistingWorld(existing, destination, copy, startup);
           await checkWorldTree(destination, worldDevice, startup);
-        } finally { await pinned?.close(); }
-        beforeStats = await readSavedPlayerStats(statsDirectory);
-        startup.throwIfAborted();
-        measuredBytes = await diskBytes(dir, startup);
-        await record("world_copied", { parentRun, ...(recovery ? { crashAutosave: recovery.provenance } : {}) });
-        stage = "server_startup";
-      }
-      const serverTmp = path.join(worldDir, "tmp");
-      await mkdir(serverTmp, { mode: 0o700 });
-      await writeFile(path.join(worldDir, "eula.txt"), "eula=true\n");
-      await writeFile(path.join(worldDir, "server.properties"), serverProperties(port, provisioned));
-      const serverErr = await open(path.join(dir, "server.stderr.log"), "wx", 0o600);
-      try {
-        startup.throwIfAborted();
-        server = own(spawn(java, [
-          "-Xms512M", "-Xmx2048M", "-XX:-CreateCoredumpOnCrash",
-          `-Duser.home=${worldDir}`, `-Djava.io.tmpdir=${serverTmp}`, "-jar", SERVER_JAR, "nogui",
-        ], {
-          cwd: worldDir, env: { ...env, HOME: worldDir, TMPDIR: serverTmp },
-          detached: true, stdio: ["pipe", "pipe", serverErr.fd],
-        }));
-        let pending = "";
-        let ready = false;
-        server.child.stdout!.on("data", (chunk: Buffer) => {
-          const text = pending + chunk.toString("utf8");
-          ready ||= /Done \([^)]+\)! For help, type "help"/.test(text);
-          pending = text.slice(-150);
-        });
-        await record("server_started");
-        while (!ready) {
-          if (server.exit) throw new Stop("server_exit", "Vanilla server exited before it was ready.");
-          await delay(200, undefined, { signal: startup });
+          await record("world_imported");
+          stage = "server_startup";
+        } else if (source && !orphan) {
+          await checkWorldTree(source.world, source.device, startup);
+          const pinned = await pinSavedRun(source, startup);
+          try {
+            const copyFd = pinned?.fd;
+            if ((recovery || source.checkpoint) && copyFd === undefined) throw new Stop("failed", "Could not pin the original saved world.");
+            startup.throwIfAborted();
+            await copyWorldTree(copyFd === undefined ? source.world : "/proc/self/fd/3/server/world",
+              destination, startup, env, copyFd);
+            await checkWorldTree(destination, worldDevice, startup);
+          } finally { await pinned?.close(); }
+          beforeStats = await readSavedPlayerStats(statsDirectory);
+          startup.throwIfAborted();
+          measuredBytes = await diskBytes(dir, startup);
+          await record("world_copied", { parentRun, ...(recovery ? { crashAutosave: recovery.provenance } : {}) });
+          stage = "server_startup";
         }
-      } finally {
-        await serverErr.close();
+        const serverTmp = path.join(worldDir, "tmp");
+        await mkdir(serverTmp, { mode: 0o700 });
+        await writeFile(path.join(worldDir, "eula.txt"), "eula=true\n");
+        await writeFile(path.join(worldDir, "server.properties"), serverProperties(port, provisioned).replace("difficulty=normal", `difficulty=${existing?.settings.difficulty ?? "normal"}`));
+        const serverErr = await open(path.join(dir, "server.stderr.log"), "wx", 0o600);
+        try {
+          startup.throwIfAborted();
+          server = own(spawn(java, [
+            "-Xms512M", "-Xmx2048M", "-XX:-CreateCoredumpOnCrash",
+            `-Duser.home=${worldDir}`, `-Djava.io.tmpdir=${serverTmp}`, "-jar", SERVER_JAR, "nogui",
+          ], {
+            cwd: worldDir, env: { ...env, HOME: worldDir, TMPDIR: serverTmp },
+            detached: true, stdio: ["pipe", "pipe", serverErr.fd, ...writerStdio],
+          }));
+          let pending = "";
+          let ready = false;
+          server.child.stdout!.on("data", (chunk: Buffer) => {
+            const text = pending + chunk.toString("utf8");
+            ready ||= /Done \([^)]+\)! For help, type "help"/.test(text);
+            pending = text.slice(-150);
+          });
+          await record("server_started");
+          while (!ready) {
+            if (server.exit) throw new Stop("server_exit", "Vanilla server exited before it was ready.");
+            await delay(200, undefined, { signal: startup });
+          }
+        } finally {
+          await serverErr.close();
+        }
+        await record("server_ready");
       }
-      await record("server_ready");
 
       stage = "recorder_startup";
       const ffmpegErr = await open(path.join(dir, "ffmpeg.log"), "wx", 0o600);
@@ -1087,7 +1221,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           video,
         ], {
           cwd: dir, env: { ...env, DISPLAY: display.display, XAUTHORITY: display.authority },
-          detached: true, stdio: ["pipe", "ignore", ffmpegErr.fd],
+          detached: true, stdio: ["pipe", "ignore", ffmpegErr.fd, ...writerStdio],
         }));
       } finally {
         await ffmpegErr.close();
@@ -1097,7 +1231,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       stage = "client_startup";
       // Abort in-flight authentication and downloads if any dependency exits before the client joins.
       const runningServer = server;
-      void runningServer.closed.then(() => abort("server_exit", "Vanilla server exited unexpectedly."));
+      void runningServer?.closed.then(() => abort("server_exit", "Vanilla server exited unexpectedly."));
       void recorder.closed.then(async () => {
         if (signal.aborted) return;
         abort("recorder_exit", "The screen recorder exited unexpectedly.");
@@ -1105,13 +1239,34 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const parentDeath = source?.parentDeath;
       const launched = await launcher.launchAgent({
         runtimeCache: RUNTIME, port, goal, evidenceDir: dir, ...display,
-        revealOresDiagnostic: revealOres,
+        revealOresDiagnostic: revealOres, joinLan: !managedServer, lanGuest, writerFd: writerLease?.fd,
+        profileId: lanPort ? process.env.GAMEHARNESS_LAN_PROFILE_ID : undefined,
         onSetup: (phase) => { stage = phase; },
-        beforeConnect: provisioned ? async (profileName) => {
+        beforeConnect: lanPort ? async (name, profileId) => {
+          if (process.env.GAMEHARNESS_LAN_BINDING) {
+            const expected = JSON.parse(process.env.GAMEHARNESS_LAN_BINDING);
+            const binding = await bindLanHost(expected.folder, lanPort, startup);
+            try {
+              if (binding.identity !== expected.identity || await binding.observe() !== "open")
+                throw new Error("The selected LAN session changed before connection.");
+            } finally { await binding.close(); }
+          }
+          const id = canonicalPlayerId(profileId);
+          if (!id || !/^[A-Za-z0-9_]{1,16}$/.test(name))
+            throw new Stop("failed", "The LAN agent's Minecraft profile could not be confirmed.");
+          await privateJson(path.join(dir, "lan-profile.json"), { id, name, ...(lanGuest ? { authentication: "local-lan-guest" } : {}) });
+        } : provisioned ? async (profileName) => {
+          if (!runningServer) throw new Stop("failed", "The diagnostic server is unavailable.");
           stage = "diagnostic_provisioning";
           await provisionPoolDiagnostic(runningServer.child, worldDir, profileName, startup);
           await record("diagnostic_sealed");
           stage = "client_startup";
+        } : existing ? async (profileName, profileId) => {
+          if (!/^[A-Za-z0-9_]{1,16}$/.test(profileName))
+            throw new Stop("failed", "Could not establish the imported world's verified player identity.");
+          importedPlayer = { profileId, serverId: offlineUuid(profileName) };
+          await restoreWorldAgent(destination, importedPlayer, startup);
+          beforeStats = await readSavedPlayerStats(statsDirectory);
         } : recovery ? async (profileName) => {
           if (profileName !== recovery.profileName || beforeStats?.file !== `${offlineUuid(profileName)}.json`)
             throw new Stop("failed", "The verified official profile does not own the copied autosave player.");
@@ -1141,7 +1296,14 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       while (!signal.aborted) {
         const progress = await readProgress(progressFile);
         const now = performance.now();
+        const previousRevision = goalRevision;
         const hasMoreLifeReceipts = await observeLife(progress, now);
+        if (goalRevision !== previousRevision) {
+          highWater.clear();
+          anchor = null;
+          goalChangedAt = now;
+          goalWarning = false;
+        }
         if (progress) {
           if (!lastProgress) {
             startup.throwIfAborted();
@@ -1153,6 +1315,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         }
         const previous: Progress | null = lastProgress;
         lastProgress = progress ?? previous;
+        if (managedServer && progress?.goalAlreadyCarried === true)
+          throw new Stop("failed", "The agent already carried the selected item when this run started. Choose another goal.");
         const lifeStop = ledger.stop(now);
         if (lifeStop) throw new Stop(lifeStop.status, lifeStop.reason);
         signal.throwIfAborted();
@@ -1174,6 +1338,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           }
           if (provisioned && progress.stall_phase === "blocked")
             throw new Stop("stalled", progress.stall_detail || "Local recovery could not complete the diagnostic.");
+          if (lanPort && !diagnostic && !revealOres && progress.playerTaskStop === true && !progress.won)
+            throw new Stop("player_task_completed", "Completed the player's final chat request.");
           if (progress.won && retainsGoal(goal, progress)) {
             claimProgress = progress;
             goalClaim = { life: ledger.life!, tick: progress.tick, wall_ms: progress.wall_ms ?? null, deaths: ledger.deaths };
@@ -1212,6 +1378,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       else if (error instanceof ModelActorCompatibilityError) result = new Stop("failed", error.message);
       else if (startupDeadline.aborted && stage !== "playing") {
         result = new Stop("startup_limit", "Minecraft did not start before the startup limit.");
+      } else if (existing && stage === "world_copy") {
+        result = new Stop("failed", (error instanceof ExistingWorldFault ? error : new ExistingWorldFault("world_unavailable")).message);
       } else if (orphan && stage === "world_copy" && error instanceof Error) {
         result = new Stop("failed", error.message);
       } else {
@@ -1264,8 +1432,14 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       })();
       const settled = await Promise.allSettled([
         clientDrain, serverDrainTask, clientDrain.finally(() => drain(recorder, "q\n")), meter, strategyDrain,
-        Promise.resolve(stopWatch).finally(() => stopChannel?.close()),
-        operatorStop && record("operator_stop_accepted", { run: live.run }),
+        Promise.all([stopWatch, clientDrain, serverDrainTask]).finally(async () => {
+          const source = await stopChannel?.close();
+          if (source) {
+            operatorStopSource = source;
+            operatorStop ??= new Stop("interrupted", "Stopped by operator.");
+          }
+          if (operatorStop) await record("operator_stop_accepted", { run: live.run });
+        }),
       ]);
       const drained = [client, server, recorder].every(owned => !owned || owned.exit !== undefined) &&
         settled.every(step => step.status === "fulfilled");
@@ -1326,14 +1500,37 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         result = new Stop("unverified", "The run did not retain a live, current-life goal claim through shutdown.");
       }
       let verification: Awaited<ReturnType<typeof verifySurvival>> | null = null;
-      if (result.status === "won" && !serverSaved) {
+      if (result.status === "won" && !managedServer) {
+        result = new Stop("goal_reported", "The agent reported its goal in the LAN world.");
+      } else if (result.status === "won" && !serverSaved) {
         result = new Stop("server_exit", "The vanilla server did not stop cleanly after the goal.");
+      } else if (result.status === "won" && existing && (!importedPlayer || finalStats?.file !== `${importedPlayer.serverId}.json`)) {
+        result = new Stop("unverified", "The imported world's saved statistics do not belong to the verified agent.");
       } else if (result.status === "won") {
         verification = await verifySurvival(statsDirectory, goal, claimProgress, diagnostic === "pool", beforeStats);
         const videoExists = await stat(video).then((entry) => entry.size > 0, () => false);
         if (!verification.verified) result = new Stop("unverified", verification.reason);
         else if (!videoExists || recorder?.exit?.code !== 0)
           result = new Stop("recorder_exit", "The verified goal has no completed screen recording.");
+      }
+      let publishedWorld = false;
+      let saveError: ExistingWorldFault | undefined;
+      // Persist a played world after clean shutdown regardless of its goal outcome.
+      if (existing && importedPlayer && lastProgress && !lastProgress.goalAlreadyCarried) {
+        if (serverSaved && drained) {
+          stage = "world_publication";
+          publishing = new AbortController();
+          try {
+            await publishExistingWorld(existing, destination, importedPlayer, copy, publishing.signal, writerLease?.fd);
+            publishedWorld = true;
+            await record("world_published").catch(() => {});
+          } catch (error) {
+            saveError = error instanceof ExistingWorldFault ? error : new ExistingWorldFault("publication_failed");
+          } finally { publishing = undefined; }
+        } else {
+          saveError = new ExistingWorldFault("shutdown_unconfirmed");
+        }
+        if (saveError && result.status === "won") result = new Stop("failed", saveError.message);
       }
       const strategy = expeditionAdvisor?.outcome() ?? DETERMINISTIC_STRATEGY;
       const pauseEvidence = await finalPauseEvidence(dir, {
@@ -1343,13 +1540,17 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const benchmarkConfirmed = result.status === "won";
       const outcome = {
         schemaVersion: 1, status: result.status, reason: result.message, goal, startedAt, world, claimScope, deathPolicy,
-        ...(oreAssistance ? { assistance: oreAssistance, campaignProof: false } : {}),
+        ...(goalRevision ? { initialGoal, goalRevision } : {}),
+        ...(oreAssistance || !managedServer ? { campaignProof: false } : {}),
+        ...(oreAssistance ? { assistance: oreAssistance } : {}),
         ...(executionSlot ? { executionSlot } : {}),
         finishedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - start),
         finalStage: stage, measuredBytes, progress: lastProgress,
-        ...(operatorStop ? { operatorStop: { serverSaved: saveEvidence } } : {}),
+        ...(managedServer ? { serverSaved: saveEvidence } : {}),
+        ...(operatorStop ? { operatorStop: { serverSaved: saveEvidence, source: operatorStopSource } } : {}),
         ...(pauseEvidence ? { pauseEvidence } : {}),
-        ...(benchmark ? { benchmark: { ...benchmark, confirmed: benchmarkConfirmed }, strategy } : {}),
+        ...(benchmark ? { benchmark: { ...benchmark, goal, confirmed: benchmarkConfirmed } } : {}),
+        ...(!diagnostic ? { strategy } : {}),
         lifecycle: { ...life, receiptFile: LIFE_RECEIPTS, evidenceReadable: lifeEvidenceReadable,
           savedDeaths: recordedDeaths && { ...recordedDeaths, agreesWithObserved: recordedDeaths.attempt === ledger.deaths },
           goalClaim,
@@ -1357,13 +1558,15 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         },
         verification: verification && { ...verification, scope: claimScope },
         resourcePickups: resourcePickupDeltas(beforeStats, finalStats),
+        ...(existing ? { existingWorld: { published: publishedWorld, ...(saveError ? { error: saveError.code } : {}) } } : {}),
+        ...(lanPort ? { drained: drained && liveClosed } : {}),
         exits: { server: server?.exit ?? null, client: client?.exit ?? null, recorder: recorder?.exit ?? null },
         clientDiagnostics: [...(diagnostics ?? [])],
       };
       await privateJson(path.join(dir, "outcome.json"), outcome);
       await record("closed", { status: outcome.status });
       canRelease = drained && liveClosed;
-      if (canRelease && serverSaved && goal === "nether_portal" && !diagnostic && !revealOres &&
+      if (canRelease && serverSaved && !existing && goal === "nether_portal" && !diagnostic && !revealOres &&
           (benchmarkConfirmed || (result === operatorStop && lastProgress?.alive &&
             lastProgress.ignited && lastProgress.frame_blocks === 10))) {
         try {
@@ -1381,14 +1584,22 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       result.status === "won" ? 0 : 1;
   } finally {
     try {
-      try { await orphanFence?.close(); }
+      try {
+        try { await orphanFence?.close(); }
+        finally { await existingWorld?.close(); }
+      }
       finally {
         if (canRelease) {
           release?.();
         }
       }
     } finally {
-      for (const { name, listener } of interrupts) process.off(name, listener);
+      try {
+        await writerLease?.close();
+        if (!release && leasedDirectory) await rm(leasedDirectory, { recursive: true, force: true });
+      } finally {
+        for (const { name, listener } of interrupts) process.off(name, listener);
+      }
     }
   }
 }
@@ -1398,14 +1609,17 @@ if (import.meta.main) try {
   if (args.length === 1 && args[0] === "--help") console.log(usage);
   else {
     const { game, model } = readStrategy(args);
-    const { goal, parentRun, diagnostic, recoveryMode } = parseArgs(game);
+    const { goal, parentRun, diagnostic, recoveryMode, existingWorldPath, lanPort, lanGuest } = parseArgs(game);
+    if (existingWorldPath && revealOres) throw new Error("Diagnostic ore revelation cannot modify an existing world.");
+    if (lanPort && revealOres) throw new Error("Diagnostic ore revelation is unavailable in a shared LAN world.");
     if (parallelWorld && (diagnostic || recoveryMode))
       throw new Error(parallelWorldUsage);
     const orphanScope = recoveryMode === "same-boot" ? process.env.SURVIVAL_AGENT_ORPHAN_SCOPE : undefined;
     if (recoveryMode === "same-boot" && !orphanAutosaveProvenance.shape.sourceScope.safeParse(orphanScope).success)
       throw new Error("Set SURVIVAL_AGENT_ORPHAN_SCOPE to the source systemd user .scope unit.");
     process.umask(0o077);
-    process.exitCode = await run(goal, parentRun, diagnostic, model, { recoveryMode, orphanScope, parallelWorld, revealOres });
+    process.exitCode = await run(goal, parentRun, diagnostic, model,
+      { recoveryMode, orphanScope, parallelWorld, revealOres, existingWorldPath, lanPort, lanGuest });
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Run failed.");

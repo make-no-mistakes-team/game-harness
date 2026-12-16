@@ -28,7 +28,7 @@ consent before preparing the server. Both launch paths recognize the 1.21.4
 record in the application data directory **or** the checkout's `local/runtime/`.
 Do not fabricate consent or copy someone else's record.
 
-Even model-free play requires online profile verification. The
+GameHarness verifies official profiles online in both player modes. The
 [Launcher helper](../../mod/bootstrap/launcher-auth.py) reads the selected
 official account's cached token or looks for matching unlocked Secret Service
 entries. Its stdout is a private credential pipe. Never run it in a terminal.
@@ -36,7 +36,20 @@ The [client launcher](../../src/minecraft/client.ts) checks the profile ID
 and name against Minecraft Services and passes the verified credentials to
 the Java bootstrap over stdin, not on the process command line.
 
-The managed server binds to `127.0.0.1` with one player slot and
+[LAN continuation](../survival/lan.md) starts a two-player server on
+`127.0.0.1` with an allowlist. **Local guest** uses `online-mode=false`.
+The allowlist checks name-based UUIDs. Another process on this computer
+can claim either name. Use this mode only on a trusted machine and keep
+the port local. **Official Launcher profile** keeps online authentication
+and checks both players' authenticated UUIDs.
+
+The guest keeps the name `HarnessAgent`. GameHarness reads the host name
+from the local login in the integrated server's log. In the copy, the host
+uses a temporary name-based UUID. On save, GameHarness restores the original
+UUID for player data, statistics and advancements. World references such
+as pet ownership can still refer to a different UUID during guest play.
+
+The single-player server binds to `127.0.0.1` with one player slot and
 `online-mode=false`. The host verifies the client; the server itself does
 not authenticate incoming players. Ordinary play uses
 [filtered observations](../survival/perception.md). The

@@ -16,6 +16,7 @@ export interface SurvivalRun {
 }
 
 export interface SurvivalReplayPoint {
+  goal?: SurvivalAgentGoal;
   atMs: number;
   inventory: Record<string, number> | null;
   slots: (SurvivalSlot | null)[] | null;
@@ -26,6 +27,8 @@ export interface SurvivalReplayPoint {
 }
 
 export interface SurvivalReplay {
+  goals?: { atMs: number; goal: SurvivalAgentGoal }[];
+  initialGoal?: SurvivalAgentGoal;
   run: SurvivalRun;
   thoughts: SurvivalThought[];
   timeline: SurvivalReplayPoint[];

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, readFile, rename, unlink } from "node:fs/promises";
+import { lstat, open, readFile, unlink, link, rename } from "node:fs/promises";
 import path from "node:path";
 import { SURVIVAL_AGENT_GOALS } from "../shared/goals.ts";
 
@@ -98,10 +98,22 @@ export async function openOperatorStop(dir: string, { slot, display, authority }
     throw error;
   }
   const file = path.join(owner.path, `operator-stop-${token}`);
+  let closing: Promise<"operator" | "handoff" | null> | undefined;
   return {
     scope: { token, directory: owner.id },
-    requested: async () => (await privateText(file, run.length)) === run,
-    close: async () => { try { await unlink(marker); } finally { await owner.close(); } },
+    requested: async () => {
+      const value = await privateText(file, run.length + 8);
+      return value === run || value === run + "\nhandoff";
+    },
+    source: async () => (await privateText(file, run.length + 8)) === run + "\nhandoff" ? "handoff" : "operator",
+    close: () => closing ??= (async () => {
+      // Remove the authority first. A writer racing this fence must report failure.
+      try {
+        await unlink(marker);
+        const value = await privateText(file, run.length + 8);
+        return value === run ? "operator" : value === run + "\nhandoff" ? "handoff" : null;
+      } finally { await owner.close(); }
+    })(),
   };
 }
 
@@ -140,7 +152,7 @@ export async function readOrdinaryLiveRun(root: string, slot: OrdinarySlot): Pro
 }
 
 /** Publish an ordinary run's private request; only its owner can acknowledge it. */
-export async function requestOperatorStop(root: string, target: Target): Promise<string | null> {
+export async function requestOperatorStop(root: string, target: Target, source: "operator" | "handoff" = "operator"): Promise<string | null> {
   let slot: OrdinarySlot = "primary";
   let live: Descriptor | null;
   if ("run" in target) {
@@ -167,21 +179,25 @@ export async function requestOperatorStop(root: string, target: Target): Promise
     const temp = `${file}.${randomUUID()}.tmp`;
     const handle = await open(temp, "wx", 0o600);
     try {
-      try { await handle.writeFile(run); } finally { await handle.close(); }
-      await rename(temp, file);
+      try { await handle.writeFile(run + (source === "handoff" ? "\nhandoff" : "")); } finally { await handle.close(); }
+      if (source === "operator") await rename(temp, file);
+      else {
+        await link(temp, file).catch(error => { if (error.code !== "EEXIST") throw error; });
+        await unlink(temp);
+      }
     } catch (error) {
       await unlink(temp).catch(() => {});
       throw error;
     }
-    return run;
+    return (await privateRecord(path.join(directory, OWNER)))?.token === token ? run : null;
   });
 }
 
 /** Null means there was no server to save, not a successful save. */
 export function serverSaveEvidence(server: { exit?: { code: number | null; signal: string | null } } | undefined,
-    drain: { dimensionsSaved: boolean; escalation: string | null } | null): boolean | null {
+    drain: { dimensionsSaved: boolean; escalation: string | null; playerSaveFailed?: boolean } | null): boolean | null {
   return server ? server.exit?.code === 0 && server.exit.signal === null &&
-    drain?.dimensionsSaved === true && drain.escalation === null : null;
+    drain?.dimensionsSaved === true && drain.escalation === null && drain.playerSaveFailed !== true : null;
 }
 
 if (import.meta.main) {

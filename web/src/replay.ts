@@ -83,12 +83,22 @@ export class ReplayView {
     this.atMs = this.media.currentTime * 1000 + this.data.videoOffsetMs!;
     this.project(); this.changed();
   }
+  private goalAt(atMs: number) {
+    const data = this.data!;
+    let goal = data.initialGoal ?? data.run.goal;
+    for (const change of data.goals ?? []) {
+      if (change.atMs > atMs) break;
+      goal = change.goal;
+    }
+    return goal;
+  }
+
   private project() {
     const data = this.data;
     if (!data) return;
     if (data.run.hasVideo && !this.synced) {
       this.ladder.reset();
-      this.ladder.update({ run: data.run.run, goal: data.run.goal, slots: null, inventory: null, won: null });
+      this.ladder.update({ run: data.run.run, goal: data.initialGoal ?? data.run.goal, slots: null, inventory: null, won: null });
       this.point = -1; this.activeThought = -1;
       return;
     }
@@ -96,10 +106,11 @@ export class ReplayView {
     if (next >= 0 && data.timeline[next]!.atMs > this.atMs) { next = -1; this.ladder.reset(); }
     while (next + 1 < data.timeline.length && data.timeline[next + 1]!.atMs <= this.atMs) {
       const point = data.timeline[++next]!;
-      this.ladder.update({ ...point, run: data.run.run, goal: data.run.goal });
+      this.ladder.update({ ...point, run: data.run.run, goal: point.goal ?? data.initialGoal ?? data.run.goal });
     }
+    if (next >= 0) this.ladder.update({ ...data.timeline[next]!, run: data.run.run, goal: this.goalAt(this.atMs) });
     this.point = next;
-    if (next < 0) this.ladder.update({ run: data.run.run, goal: data.run.goal, slots: null, inventory: null, won: null });
+    if (next < 0) this.ladder.update({ run: data.run.run, goal: this.goalAt(this.atMs), slots: null, inventory: null, won: null });
     let low = 0, high = data.thoughts.length;
     while (low < high) { const mid = (low + high) >>> 1; if (data.thoughts[mid]!.atMs <= this.atMs) low = mid + 1; else high = mid; }
     this.activeThought = low - 1;
@@ -121,7 +132,7 @@ export class ReplayView {
   }
 
   view(close: () => void, back: () => void, continueRun: (run: SurvivalRun) => void, locked = false) {
-    const title = this.data ? GOAL_NAMES[this.data.run.goal] : "Watch replay";
+    const title = this.data ? GOAL_NAMES[this.goalAt(this.atMs)] : "Watch replay";
     const heading = h("div", { class: "dialog-heading" }, h("h2", { id: "replay-title" }, title),
       h("div", { class: "row" }, h("button", { class: "btn", id: "replay-back", onclick: back }, "History"),
         h("button", { class: "btn", id: "replay-close", onclick: close }, "Close")));

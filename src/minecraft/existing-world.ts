@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { holdsSessionLock, takeSessionLock } from "./session-lock.ts";
-import { nbtInt, readGzipNbt, WORLD_DATA_VERSION } from "./world-nbt.ts";
+import { nbtInt, readGzipNbt, WORLD_DATA_VERSION, type NbtTag } from "./world-nbt.ts";
 
 const playerFiles = ["playerdata", "stats", "advancements"] as const;
 const restoreFiles = [...playerFiles, "level.dat_old", "session.lock"] as const;
@@ -29,6 +29,7 @@ const worldMessages = {
   world_files: "The selected world must contain owned directories and files on one filesystem.",
   world_space: "There is not enough space to save the selected world with a backup.",
   player_identity: "Invalid saved world player identity.",
+  player_conflict: "A different player already has this local identity. The original world was left unchanged.",
   player_save_missing: "The server did not save the agent's player data.",
   shutdown_unconfirmed: "Could not confirm a clean shutdown and save of the selected world.",
   publication_failed: "Could not save changes to the selected world.",
@@ -235,9 +236,41 @@ function savedPlayerId(bytes: Buffer, player: { fields?: Map<string, { type: num
   return canonicalPlayerId(bytes.subarray(tag.payload + 4, tag.end).toString("hex"));
 }
 
-/** Preserve the authenticated LAN guest files and import the integrated host's latest player tag. */
-export async function stageLanWorld(world: ExistingWorld, target: string, agentId: string, copy: WorldCopier, signal: AbortSignal) {
-  if (!uuid.test(agentId)) throw new ExistingWorldFault("player_identity");
+function replacePlayerId(bytes: Buffer, player: NbtTag, from: string, to: string) {
+  if (savedPlayerId(bytes, player) !== from) throw new ExistingWorldFault("player_identity");
+  Buffer.from(to.replaceAll("-", ""), "hex").copy(bytes, player.fields!.get("UUID")!.payload + 4);
+}
+
+// Only the private working copy uses the local name-based UUID. Never merge two players' saves.
+async function moveHostFiles(directory: string, from: string, to: string, staging: boolean) {
+  for (const [folder, ext] of agentFiles) {
+    const source = path.join(directory, folder, from + ext);
+    const target = path.join(directory, folder, to + ext);
+    if (await exists(target)) throw new ExistingWorldFault("player_conflict");
+    if (staging && ext === ".dat") {
+      // The integrated server's Player tag below is authoritative, even if its .dat is older.
+      if (await exists(source)) {
+        const saved = await readGzipNbt(source);
+        if (savedPlayerId(saved.bytes, saved.root) !== from) throw new ExistingWorldFault("player_identity");
+        await rm(source);
+      }
+      continue;
+    }
+    if (!await exists(source)) continue;
+    if (folder === "playerdata") {
+      const { bytes, root } = await readGzipNbt(source);
+      replacePlayerId(bytes, root, from, to);
+      await writeFile(target, gzipSync(bytes), { mode: 0o600, flag: "wx" });
+      await rm(source);
+    } else await rename(source, target);
+  }
+}
+
+/** Preserve the LAN guest and import the host's latest singleplayer state under the server's UUID. */
+export async function stageLanWorld(world: ExistingWorld, target: string, agentId: string, copy: WorldCopier,
+    signal: AbortSignal, localHostId?: string) {
+  if (!uuid.test(agentId) || localHostId !== undefined && (!uuid.test(localHostId) || localHostId === agentId))
+    throw new ExistingWorldFault("player_identity");
   await copySelectedWorld(world, target, copy, signal);
   const { bytes, data } = await levelData(target);
   const host = data.fields?.get("Player");
@@ -246,6 +279,10 @@ export async function stageLanWorld(world: ExistingWorld, target: string, agentI
   const directory = path.join(target, "playerdata");
   const agent = await readGzipNbt(path.join(directory, `${agentId}.dat`));
   if (savedPlayerId(agent.bytes, agent.root) !== agentId) throw new ExistingWorldFault("player_identity");
+  if (localHostId && localHostId !== hostId) {
+    await moveHostFiles(target, hostId, localHostId, true);
+    replacePlayerId(bytes, host, hostId, localHostId);
+  }
   const difficultyTag = data.fields?.get("Difficulty");
   const hardcoreTag = data.fields?.get("hardcore");
   const difficulty = difficultyTag?.type === 1 ? ["peaceful", "easy", "normal", "hard"][bytes[difficultyTag.payload]!] : undefined;
@@ -253,7 +290,7 @@ export async function stageLanWorld(world: ExistingWorld, target: string, agentI
   const version = data.fields!.get("DataVersion")!;
   const hostFile = Buffer.concat([Buffer.from([10, 0, 0]), bytes.subarray(host.payload, host.end - 1),
     ...(host.fields?.has("DataVersion") ? [] : [bytes.subarray(version.start, version.end)]), Buffer.from([0])]);
-  await writeFile(path.join(directory, `${hostId}.dat`), gzipSync(hostFile), { mode: 0o600 });
+  await writeFile(path.join(directory, `${localHostId ?? hostId}.dat`), gzipSync(hostFile), { mode: 0o600 });
   await rm(path.join(target, "session.lock"), { force: true });
   await setLocalPlayer(target);
   return { hostId, difficulty: difficulty ?? "normal", hardcore };
@@ -359,9 +396,17 @@ export async function publishExistingWorld(world: ExistingWorld, checkpoint: str
 
 /** The updated host must resume as the local player when the save is reopened in singleplayer. */
 export async function publishLanWorld(world: ExistingWorld, checkpoint: string, hostId: string,
-    copy: WorldCopier, signal: AbortSignal, writerFd: number) {
+    copy: WorldCopier, signal: AbortSignal, writerFd: number, guest?: { localHostId: string; agentId: string }) {
   if (!uuid.test(hostId)) throw new ExistingWorldFault("player_identity");
   await publishWorld(world, checkpoint, copy, signal, writerFd, async replacement => {
+    if (guest) {
+      const { localHostId, agentId } = guest;
+      if (!uuid.test(localHostId) || !uuid.test(agentId) || localHostId === agentId || hostId === agentId)
+        throw new ExistingWorldFault("player_identity");
+      const agent = await readGzipNbt(path.join(replacement, "playerdata", `${agentId}.dat`));
+      if (savedPlayerId(agent.bytes, agent.root) !== agentId) throw new ExistingWorldFault("player_identity");
+      if (hostId !== localHostId) await moveHostFiles(replacement, localHostId, hostId, false);
+    }
     const host = await readGzipNbt(path.join(replacement, "playerdata", `${hostId}.dat`));
     if (savedPlayerId(host.bytes, host.root) !== hostId) throw new ExistingWorldFault("player_identity");
     const player = Buffer.concat([Buffer.from([10, 0, 6]), Buffer.from("Player"), host.bytes.subarray(host.root.payload)]);

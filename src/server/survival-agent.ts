@@ -14,7 +14,8 @@ import { privateJson } from "../minecraft/client.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
 import { MODEL_ACTOR_REBUILD } from "../minecraft/mod-artifact.ts";
 import { bindLanHost } from "../minecraft/lan-host.ts";
-import { canonicalPlayerId, type ExistingWorld } from "../minecraft/existing-world.ts";
+import { LAN_GUEST_NAME, offlineUuid } from "../minecraft/local-profile.ts";
+import { canonicalPlayerId, ExistingWorldFault, type ExistingWorld } from "../minecraft/existing-world.ts";
 import { AgentVideo, type AgentDisplay } from "./video.ts";
 import { ThoughtLog } from "./thoughts.ts";
 import { inventory, machineResult, replayPoint, RunHistory, slots } from "./history.ts";
@@ -290,7 +291,7 @@ export class SurvivalAgent {
     } else if (model !== undefined) {
       throw new AgentRequestFault(400, "unexpected_model", "Model-free play does not accept a model selection.");
     }
-    if (lanGuest && (!lanPort || lanHandoff)) throw new AgentRequestFault(400, "invalid_guest", "A local guest plays while the LAN host is online.");
+    if (lanGuest && !lanPort) throw new AgentRequestFault(400, "invalid_guest", "A local guest needs a LAN port.");
     this.assertOrdinaryLaneAvailable();
     const attempt: Attempt = {
       goal, strategy, continueFrom, worldPath, lanPort, lanGuest, lanHandoff, ...(model ? { model: { ...model } } : {}),
@@ -486,7 +487,9 @@ export class SurvivalAgent {
       attempt.stop.signal.throwIfAborted();
       return "The selected save could not be linked to this LAN session. Check its folder and port.";
     }
-    const settings = path.join(this.dataDir, "lan-world-prefs", `${createHash("sha256").update(host.folder).digest("hex")}.json`);
+    // A prior choice for an online server does not authorize name-based guest hosting.
+    const scope = attempt.lanGuest ? "guest\0" + host.folder : host.folder;
+    const settings = path.join(this.dataDir, "lan-world-prefs", `${createHash("sha256").update(scope).digest("hex")}.json`);
     let selected: ExistingWorld | undefined;
     let managed: ManagedLan | undefined;
     let status = "The agent stopped.";
@@ -503,11 +506,17 @@ export class SurvivalAgent {
         (result.outcome.progress as { playerTaskStop?: boolean } | undefined)?.playerTaskStop !== true;
     };
     try {
+      const localHost = attempt.lanGuest ? await host.hostName() : undefined;
+      if (attempt.lanGuest && (!localHost || localHost.toLowerCase() === LAN_GUEST_NAME.toLowerCase()))
+        return "Could not identify a distinct singleplayer host. Check the LAN port and reopen the world under your own name.";
       const remembered = (await readJson(settings))?.policy;
       let policy = config.policy ?? LAN_EXIT_POLICIES.find(value => value === remembered) ?? "ask";
+      if (policy !== "end") await this.requireServerConsent();
       if (config.remember && config.policy) await privateJson(settings, { policy });
       if (signal.aborted) return "The shared run ended before the agent could start.";
-      attempt.view.lanNotice = "This LAN world can be continued after a confirmed host save.";
+      attempt.view.lanNotice = policy === "end" ? "The agent will stop when you leave." :
+        policy === "ask" ? "GameHarness will ask before continuing when you leave." :
+        "The agent will continue after Minecraft saves your world.";
       let nextCheck = 0;
       let observedHost: Awaited<ReturnType<typeof host.observe>> = "open";
       const first = await this.run(attempt, tools, authority, { binding: { folder: host.folder, identity: host.identity }, watch: async () => {
@@ -537,16 +546,19 @@ export class SurvivalAgent {
 
       const profile = attempt.view.run && await readJson(path.join(this.runs, attempt.view.run, "lan-profile.json"));
       const joined = attempt.view.run && await readJson(path.join(this.runs, attempt.view.run, "joined-player.json"), 1024);
-      if (!profile || !joined || joined.run !== attempt.view.run || joined.id !== profile.id)
-        return "The connected player's identity did not match the official profile. Continuation is unavailable.";
-      if (!profile || typeof profile.id !== "string" || canonicalPlayerId(profile.id) !== profile.id ||
-          typeof profile.name !== "string" || !/^[A-Za-z0-9_]{1,16}$/.test(profile.name))
-        return "Could not confirm the LAN agent's official profile for continuation.";
+      if (!profile || !joined || joined.run !== attempt.view.run || joined.id !== profile.id ||
+          typeof profile.id !== "string" || canonicalPlayerId(profile.id) !== profile.id ||
+          typeof profile.name !== "string" || !/^[A-Za-z0-9_]{1,16}$/.test(profile.name) ||
+          (attempt.lanGuest ? profile.authentication !== "local-lan-guest" || profile.name !== LAN_GUEST_NAME ||
+              profile.id !== offlineUuid(LAN_GUEST_NAME) : profile.authentication !== undefined))
+        return "The agent's identity did not match the connected LAN player. Continuation is unavailable.";
+      if (attempt.lanGuest && (selected.settings.gameType !== 0 || selected.settings.hardcore))
+        return "The selected world must use Survival mode without hardcore.";
       attempt.view.phase = "handoff";
       attempt.view.status = "Starting a shared server from the host's final save.";
       await this.requireServerConsent();
       await prepareAgentServerArtifact(this.root, signal);
-      managed = await startManagedLan(this.root, selected, { id: profile.id, name: profile.name }, tools.java, signal);
+      managed = await startManagedLan(this.root, selected, { id: profile.id, name: profile.name }, tools.java, signal, localHost);
       const shared = managed;
       const managedSignal = AbortSignal.any([signal, shared.shutdown]);
       let hostDeparture = shared.hostDeparture;
@@ -574,7 +586,7 @@ export class SurvivalAgent {
           model: attempt.view.model, lan: true, worldPort: shared.port };
         attempt.view.status = "Reconnecting the agent to the shared world.";
         const segment = await this.run(attempt, tools, authority, {
-          port: shared.port, profile: profile.id,
+          port: shared.port, profile: attempt.lanGuest ? undefined : profile.id,
           shutdown: shared.shutdown, hostDeparture,
         });
         status = segment.status;
@@ -592,7 +604,8 @@ export class SurvivalAgent {
         await delay(500, undefined, { signal: hosting }).catch(() => {});
       }
     } catch (error) {
-      status = error instanceof AgentLaunchFault ? error.message : signal.aborted ? "The shared run stopped." :
+      status = error instanceof AgentLaunchFault || error instanceof ExistingWorldFault ? error.message :
+        signal.aborted ? "The shared run stopped." :
         "Could not continue in the host's saved world. The original save and any working copy are retained.";
     } finally {
       try {

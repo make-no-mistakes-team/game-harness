@@ -40,7 +40,7 @@ test("minimal v2 host requires local session, CSRF and matching origin while ref
     const start = (world: { lanPort?: number | string; continueFrom?: string; worldPath?: string; lanGuest?: boolean; lanHandoff?: { folder: string } }) => fetch(`${origin}/v1/survival-agent/start`, {
       method: "POST", headers, body: JSON.stringify({ goal: "diamond", strategy: "deterministic", ...world }),
     });
-    for (const world of [{ lanGuest: true }, { lanPort: 25565, lanGuest: true, lanHandoff: { folder: "/world" } }, { lanPort: 25565, continueFrom: "2026-12-01T10-00-00.000Z-diamond-ABC123" }, { lanPort: "25565" }, { lanPort: 0 }, { lanPort: 25565, worldPath: "/tmp/save" }]) {
+    for (const world of [{ lanGuest: true }, { lanGuest: true, lanHandoff: { folder: "/world" } }, { lanPort: 25565, continueFrom: "2026-12-01T10-00-00.000Z-diamond-ABC123" }, { lanPort: "25565" }, { lanPort: 0 }, { lanPort: 25565, worldPath: "/tmp/save" }]) {
       expect((await start(world)).status).toBe(400);
     }
     expect((await start({ lanPort: 25565 })).status).toBe(409); // No player mod in this empty project.
@@ -62,6 +62,9 @@ test("minimal v2 host requires local session, CSRF and matching origin while ref
           const lanPayload = { goal: "diamond", strategy: "deterministic", lanPort: 25565, lanHandoff: { folder } };
           expect((await fetch(origin + "/v1/survival-agent/start", { method: "POST", headers, body: JSON.stringify(lanPayload) })).status).toBe(202);
           expect(inputs.at(-1)).toEqual(lanPayload);
+          const guest = { ...lanPayload, lanGuest: true };
+          expect((await start({ lanPort: 25565, lanGuest: true, lanHandoff: { folder } })).status).toBe(202);
+          expect(inputs.at(-1)).toEqual(guest);
         }
       } finally { startProbe.mockRestore(); }
       const lan = await start({ lanPort: 25565 });

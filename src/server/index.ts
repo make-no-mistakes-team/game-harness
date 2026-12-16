@@ -32,7 +32,7 @@ const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy:
     modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/) }).optional() })
   .refine(input => !input.continueFrom || (!input.lanPort && !input.worldPath))
   .refine(input => (!input.worldPath || !input.lanPort) && (!input.lanHandoff || !!input.lanPort) &&
-    (!input.lanGuest || !!input.lanPort && !input.lanHandoff));
+    (!input.lanGuest || !!input.lanPort));
 const hostDecision = z.strictObject({ id: z.uuid(), choice: z.enum(["continue", "end"]), remember: z.boolean() });
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }

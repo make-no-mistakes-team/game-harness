@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { open, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { openExistingWorld, publishExistingWorld, publishLanWorld, restoreWorldAgent, stageExistingWorld,
   stageLanWorld, type WorldCopier } from "../src/minecraft/existing-world.ts";
 import { nbtInt, readGzipNbt } from "../src/minecraft/world-nbt.ts";
-import { bindLanHost, LanSaveLog } from "../src/minecraft/lan-host.ts";
+import { bindLanHost, integratedHostName, LanSaveLog } from "../src/minecraft/lan-host.ts";
+import { LAN_GUEST_NAME, offlineUuid } from "../src/minecraft/local-profile.ts";
 import { createWriterLease } from "../src/agent/writer-lease.ts";
 
 const int = (value: number) => { const bytes = Buffer.alloc(4); bytes.writeInt32BE(value); return bytes; };
@@ -231,4 +232,87 @@ test.skipIf(process.platform !== "linux")("world paths reject parent traversal b
     expect(await readFile(path.join(one, "level.dat"), "utf8")).toBe("first");
     expect(await readFile(path.join(two, "level.dat"), "utf8")).toBe("second");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("the pinned log identifies only the current integrated owner on the selected port", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "integrated-owner-"));
+  const file = await open(path.join(root, "latest.log"), "w+");
+  const owner = () => file.stat().then(s => integratedHostName(file, s.size, 25431, AbortSignal.timeout(2000)));
+  const start = "[12:00:00] [Server thread/INFO]: Starting integrated minecraft server version 1.21.4\n";
+  const name = "[12:00:02] [Server thread/INFO]: Captain[local:E:00abcd] logged in with entity id 1 at (1, 2, 3)\r\n";
+  const port = "[12:00:03] [Render thread/INFO]: Started serving on 25431\n";
+  try {
+    await file.writeFile(start + name + port + start + port);
+    expect(await owner()).toBeUndefined();
+    await file.writeFile(start + "x".repeat(65000) + "\n" + name + port.replace("25431", "25432"));
+    expect(await owner()).toBeUndefined();
+    await file.writeFile(port + name.replace("Captain[local:E:00abcd]", "Other[/127.0.0.1:1234]") +
+      name.replace("Captain", "<Chat> Fake"));
+    expect(await owner()).toBe("Captain");
+    await file.writeFile("[12:00:04] [Server thread/INFO]: Stopping server\n");
+    expect(await owner()).toBeUndefined();
+  } finally { await file.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test.skipIf(process.platform !== "linux")("guest continuation maps only the host and restores separate players on every handoff", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "guest-return-"));
+  const source = path.join(root, "save");
+  const hostId = "5b9e71e3-ea29-4e96-841c-421dda290614";
+  const guest = { agentId: offlineUuid(LAN_GUEST_NAME), localHostId: offlineUuid("Captain") };
+  const signal = AbortSignal.timeout(15000);
+  const player = (key: string, id: string, amount: number, x: number, dimension: string) => compound(key,
+    tag(11, "UUID", Buffer.concat([int(4), Buffer.from(id.replaceAll("-", ""), "hex")])),
+    number("testInventoryCount", amount), number("x", x), field("Dimension", dimension));
+  const tagFor = (id: string, n: number) => gzipSync(player("", id, n, 20 + n, "minecraft:the_nether"));
+  const file = (id: string) => `playerdata/${id}.dat`;
+  const lease = await createWriterLease(root, signal);
+  try {
+    for (const dir of ["playerdata", "stats", "advancements"]) await mkdir(path.join(source, dir), { recursive: true });
+    await writeFile(path.join(source, "level.dat"), gzipSync(compound("", compound("Data", number("DataVersion", 4189),
+      player("Player", hostId, 17, 37, "minecraft:the_nether")))));
+    await writeFile(path.join(source, file(hostId)), tagFor(hostId, 1));
+    await writeFile(path.join(source, file(hostId) + "_old"), tagFor(hostId, 3));
+    await writeFile(path.join(source, file(guest.agentId)), tagFor(guest.agentId, 30));
+    for (const dir of ["stats", "advancements"]) {
+      await writeFile(path.join(source, dir, hostId + ".json"), "17");
+      await writeFile(path.join(source, dir, guest.agentId + ".json"), "30");
+    }
+    for (let i = 0; i < 2; i++) {
+      const stage = path.join(root, "server" + i);
+      const world = await openExistingWorld(source, signal);
+      try {
+        expect((await stageLanWorld(world, stage, guest.agentId, copy, signal, guest.localHostId)).hostId).toBe(hostId);
+        const live = await readGzipNbt(path.join(stage, file(guest.localHostId)));
+        expect(nbtInt(live.root, "testInventoryCount")).toBe(17 + i);
+        expect(live.bytes.includes(Buffer.from(guest.localHostId.replaceAll("-", ""), "hex"))).toBe(true);
+        expect(await readFile(path.join(stage, file(guest.agentId)))).toEqual(tagFor(guest.agentId, 30 + i));
+        for (const dir of ["stats", "advancements"]) {
+          expect(await readFile(path.join(stage, dir, guest.localHostId + ".json"), "utf8")).toBe(String(17 + i));
+          await writeFile(path.join(stage, dir, guest.localHostId + ".json"), String(18 + i));
+        }
+        await writeFile(path.join(stage, file(guest.localHostId)), tagFor(guest.localHostId, 18 + i));
+        await writeFile(path.join(stage, file(guest.agentId)), tagFor(guest.agentId, 31 + i));
+        await publishLanWorld(world, stage, hostId, copy, signal, lease.fd, guest);
+      } finally { await world.close(); }
+      const result = await readGzipNbt(path.join(source, "level.dat"));
+      const saved = result.root.fields!.get("Data")!.fields!.get("Player")!;
+      expect(result.bytes.subarray(saved.start, saved.end)).toEqual(player("Player", hostId, 18 + i, 38 + i, "minecraft:the_nether"));
+      expect(await readFile(path.join(source, file(guest.agentId)))).toEqual(tagFor(guest.agentId, 31 + i));
+      expect(await readFile(path.join(source, file(hostId) + "_old"))).toEqual(tagFor(hostId, 3));
+      for (const dir of ["stats", "advancements", "playerdata"]) {
+        expect((await readdir(path.join(source, dir))).some(name => name.startsWith(guest.localHostId))).toBe(false);
+      }
+    }
+    expect((await readdir(root)).filter(name => name.startsWith(".gameharness-backup-"))).toHaveLength(2);
+    const conflict = path.join(source, file(guest.localHostId));
+    await writeFile(conflict, tagFor(guest.localHostId, 81));
+    const world = await openExistingWorld(source, signal);
+    try {
+      await expect(stageLanWorld(world, path.join(root, "conflict"), guest.agentId, copy, signal, guest.localHostId))
+        .rejects.toThrow("different player");
+      await expect(stageLanWorld(world, path.join(root, "collision"), guest.agentId, copy, signal, guest.agentId))
+        .rejects.toThrow("identity");
+      expect(await readFile(conflict)).toEqual(tagFor(guest.localHostId, 81));
+    } finally { await world.close(); }
+  } finally { await lease.close(); await rm(root, { recursive: true, force: true }); }
 });

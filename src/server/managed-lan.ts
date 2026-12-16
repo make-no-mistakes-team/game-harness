@@ -6,6 +6,7 @@ import { copyWorldTree, drainVanillaServer, loopbackPort, own, serverProperties,
 import { serverSaveEvidence } from "../agent/operator-stop.ts";
 import { admitRun, diskBytes } from "../agent/storage.ts";
 import { createWriterLease } from "../agent/writer-lease.ts";
+import { LAN_GUEST_NAME, offlineUuid } from "../minecraft/local-profile.ts";
 import { privateJson } from "../minecraft/client.ts";
 import { canonicalPlayerId, publishLanWorld, stageLanWorld, type ExistingWorld } from "../minecraft/existing-world.ts";
 import { javaProxyArguments } from "../minecraft/java-network.ts";
@@ -40,19 +41,22 @@ while server.poll() is None:
 sys.exit(server.wait())
 `;
 
-/** Use the authenticated UUID and actual play connection, including joins between polls. */
+/** Track real play connections, including a complete host visit between two polls. */
 export class LanHostPresence {
   private authenticatedName?: string;
   private connectedName?: string;
   private departure = new AbortController();
 
-  constructor(private readonly hostId: string) {}
+  constructor(private readonly hostId: string, private readonly localHostName?: string) {
+    if (localHostName !== undefined && offlineUuid(localHostName) !== hostId)
+      throw new Error("Local Minecraft host identity mismatch.");
+  }
 
   get nextDeparture() { return this.departure.signal; }
 
   observe(line: string) {
     const authenticated = /^\[\d{2}:\d{2}:\d{2}\] \[User Authenticator #\d+\/INFO\]: UUID of player (\w{1,16}) is ([0-9a-f-]+)$/i.exec(line);
-    if (authenticated) {
+    if (authenticated && !this.localHostName) {
       const name = authenticated[1]!;
       if (canonicalPlayerId(authenticated[2]!) === this.hostId) this.authenticatedName = name;
       else if (name === this.authenticatedName) this.authenticatedName = undefined;
@@ -61,7 +65,7 @@ export class LanHostPresence {
     const message = /^\[\d{2}:\d{2}:\d{2}\] \[Server thread\/INFO\]: (.*)$/.exec(line)?.[1];
     if (!message) return;
     const joined = /^(\w{1,16})\[.*\] logged in with entity id -?\d+ at \(/.exec(message)?.[1];
-    if (joined && joined === this.authenticatedName) this.connectedName = joined;
+    if (joined && joined === (this.localHostName ?? this.authenticatedName)) this.connectedName = joined;
     const left = /^(\w{1,16}) lost connection: /.exec(message)?.[1];
     if (left && left === this.connectedName) {
       this.connectedName = undefined;
@@ -73,7 +77,11 @@ export class LanHostPresence {
 }
 
 export async function startManagedLan(root: string, source: ExistingWorld, agent: { id: string; name: string },
-    java: string, signal: AbortSignal) {
+    java: string, signal: AbortSignal, localHostName?: string) {
+  if (localHostName !== undefined && (agent.name !== LAN_GUEST_NAME || agent.id !== offlineUuid(LAN_GUEST_NAME) ||
+      localHostName.toLowerCase() === LAN_GUEST_NAME.toLowerCase()))
+    throw new Error("Invalid local LAN player identities.");
+  const guest = localHostName === undefined ? undefined : { localHostId: offlineUuid(localHostName), agentId: agent.id };
   const startup = AbortSignal.any([signal, AbortSignal.timeout(STARTUP_MS)]);
   const proxyArguments = javaProxyArguments(process.env);
   const runs = path.join(root, "local/survival-agent/runs");
@@ -108,7 +116,7 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
         if (!server && !release) await rm(directory, { recursive: true, force: true });
         const evidence = await stop("The shared world is closing.");
         if (!save || !server || !ready || !hostId || !lease || serverSaveEvidence(server, evidence) !== true) return false;
-        await publishLanWorld(source, world, hostId, copy, AbortSignal.timeout(120_000), lease.fd);
+        await publishLanWorld(source, world, hostId, copy, AbortSignal.timeout(120_000), lease.fd, guest);
         return true;
       } finally {
         try { if (!server || server.exit) release?.(); }
@@ -124,19 +132,21 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
     release = await admitRun(reserve, "diagnostic", undefined, undefined, lease.receipt, startup);
     const port = await loopbackPort();
     await mkdir(serverDir, { mode: 0o700 });
-    const players = await stageLanWorld(source, world, agent.id, copy, startup);
+    const players = await stageLanWorld(source, world, agent.id, copy, startup, guest?.localHostId);
     hostId = players.hostId;
-    const presence = new LanHostPresence(hostId);
-    await privateJson(path.join(directory, "recovery.json"), { source: source.location, hostId, agentId: agent.id });
-    const properties = serverProperties(port).replace("online-mode=false", "online-mode=true")
+    const serverHostId = guest?.localHostId ?? hostId;
+    const presence = new LanHostPresence(serverHostId, localHostName);
+    await privateJson(path.join(directory, "recovery.json"), { source: source.location, hostId, agentId: agent.id, serverHostId });
+    const properties = serverProperties(port).replace("online-mode=false", `online-mode=${!guest}`)
       .replace("difficulty=normal", `difficulty=${players.difficulty}`).replace("hardcore=false", `hardcore=${players.hardcore}`)
       .replace("max-players=1", "max-players=2\nwhite-list=true\nenforce-whitelist=true");
     await Promise.all([
       writeFile(path.join(serverDir, "server.properties"), properties, { mode: 0o600 }),
       writeFile(path.join(serverDir, "eula.txt"), "eula=true\n", { mode: 0o600 }),
-      // Vanilla validates whitelist membership by UUID. The host's display name
-      // is learned from the authenticated login, so it need not be stored here.
-      privateJson(path.join(serverDir, "whitelist.json"), [{ uuid: hostId, name: "LANHost" }, { uuid: agent.id, name: agent.name }]),
+      // Local names are trusted only on this computer. The online branch checks authenticated UUIDs.
+      privateJson(path.join(serverDir, "whitelist.json"), [
+        { uuid: serverHostId, name: localHostName ?? "LANHost" }, { uuid: agent.id, name: agent.name },
+      ]),
     ]);
     const log = await open(path.join(directory, "server.stderr.log"), "wx", 0o600);
     try {
@@ -160,7 +170,7 @@ export async function startManagedLan(root: string, source: ExistingWorld, agent
         const profiles = [...(listed[2] ?? "").matchAll(/\(([0-9a-f-]{36})\)/g)].map(value => canonicalPlayerId(value[1]!));
         const query = hostQuery;
         hostQuery = undefined;
-        query.resolve(profiles.length === Number(listed[1]) && profiles.every(Boolean) ? profiles.includes(hostId) : null);
+        query.resolve(profiles.length === Number(listed[1]) && profiles.every(Boolean) ? profiles.includes(serverHostId) : null);
       }
     });
     const running = server;

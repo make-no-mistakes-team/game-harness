@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { offlineUuid } from "../src/minecraft/local-profile.ts";
 import { LanHostPresence } from "../src/server/managed-lan.ts";
 
 test("shared host departures are latched from authenticated connections between polls", () => {
@@ -29,7 +30,23 @@ test("shared host departures are latched from authenticated connections between 
   expect(next.aborted).toBe(true);
 });
 
-for (const scenario of ["normal", "limit", "accounting", "startup-timeout", "admission-timeout", "save-failure"]) {
+test("a local guest leaves the host signal intact across repeated visits", () => {
+  const presence = new LanHostPresence(offlineUuid("Captain"), "Captain");
+  const join = (name: string) => presence.observe(`[12:00:01] [Server thread/INFO]: ${name}[IP hidden] logged in with entity id 3 at (1, 2, 3)`);
+  const leave = (name: string) => presence.observe(`[12:00:02] [Server thread/INFO]: ${name} lost connection: Disconnected`);
+  for (let i = 0; i < 2; i++) {
+    const next = presence.nextDeparture;
+    join("Captain");
+    join("HarnessAgent");
+    leave("HarnessAgent");
+    expect(next.aborted).toBe(false);
+    leave("Captain");
+    expect(next.aborted).toBe(true);
+  }
+  expect(() => new LanHostPresence(offlineUuid("Other"), "Captain")).toThrow("mismatch");
+});
+
+for (const scenario of ["normal", "guest", "limit", "accounting", "startup-timeout", "admission-timeout", "save-failure"]) {
   test(`shared server publishes a clean human save and owns its disk stop (${scenario})`, async () => {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "helpers/managed-lan.fixture.ts"), scenario], {
       env: { ...process.env, HTTP_PROXY: "http://fixture.invalid:8080", HTTPS_PROXY: "http://fixture.invalid:8443", NO_PROXY: "localhost" },
@@ -42,8 +59,9 @@ for (const scenario of ["normal", "limit", "accounting", "startup-timeout", "adm
   }, 10_000);
 }
 
-for (const scenario of ["early-departure", "human-save", "wrong-player", "observer-failure", "replaced-before-progress", "operator-stop", "player-stop", "heartbeat-stop", "repeat-save-failure"]) {
-  test(`shared LAN supervisor handles a reconnect before first progress (${scenario})`, async () => {
+for (const scenario of ["guest-ask", "guest-stop", "guest-end", "guest-no-name", "guest-wrong-profile",
+    "early-departure", "human-save", "wrong-player", "observer-failure", "replaced-before-progress", "operator-stop", "player-stop", "heartbeat-stop", "repeat-save-failure"]) {
+  test(`shared LAN supervisor applies host exit and reconnect policy (${scenario})`, async () => {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "helpers/shared-lan-run.fixture.ts"), scenario], {
       stdout: "pipe", stderr: "pipe",
     });

@@ -1,7 +1,7 @@
 import { playerSaveFailed } from "./save-log.ts";
 import { requireWorldPath } from "./world-path.ts";
 import { constants } from "node:fs";
-import { lstat, open, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { lstat, open, readdir, readFile, readlink, realpath, stat, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { openExistingWorld } from "./existing-world.ts";
@@ -47,6 +47,38 @@ export class LanSaveLog {
       if (this.phase === 3 && message === "ThreadedAnvilChunkStorage: All dimensions are saved") this.phase = 4;
     }
   }
+}
+
+/** Only the in-process connection belongs to the singleplayer host. Ignore remote joins and chat. */
+export async function integratedHostName(log: FileHandle, end: number, port: number, signal: AbortSignal) {
+  const block = Buffer.alloc(64 * 1024);
+  let name: string | undefined;
+  let integrated = false;
+  let serving = false;
+  let pending = "";
+  for (let offset = 0; offset < end;) {
+    signal.throwIfAborted();
+    const { bytesRead } = await log.read(block, 0, Math.min(block.length, end - offset), offset);
+    if (!bytesRead) return;
+    offset += bytesRead;
+    const lines = (pending + block.toString("utf8", 0, bytesRead)).split("\n");
+    pending = lines.pop() ?? "";
+    if (pending.length > block.length) return;
+    for (const raw of lines) {
+      const line = raw.trimEnd();
+      const message = /^\[\d{2}:\d{2}:\d{2}\] \[Server thread\/INFO\]: (.*)$/.exec(line)?.[1];
+      if (message?.startsWith("Starting integrated minecraft server version ") || message === "Stopping server") {
+        integrated = message === "Starting integrated minecraft server version 1.21.4";
+        name = undefined;
+        serving = false;
+      }
+      const local = /^(\w{1,16})\[local:[^\]]+\] logged in with entity id -?\d+ at \(/.exec(message ?? "");
+      if (integrated && local) name = local[1];
+      const published = /^\[\d{2}:\d{2}:\d{2}\] \[Render thread\/INFO\]: Started serving on (\d+)$/.exec(line);
+      if (published) serving = Number(published[1]) === port;
+    }
+  }
+  return serving ? name : undefined;
 }
 
 /** Bind a selected save and port to one local Java process, without taking the world's write lock. */
@@ -116,6 +148,7 @@ export async function bindLanHost(selected: string, port: number, signal: AbortS
         kept = true;
         return {
           folder, identity: JSON.stringify({ root: String(root.ino), device: String(root.dev), started, pid, sockets: [...sockets] }), observe,
+          hostName: () => integratedHostName(log, info.size, port, signal),
           async acquire(activeSignal: AbortSignal) {
             if (await observe() !== "saved") throw invalid();
             const world = await openExistingWorld(folder, activeSignal);

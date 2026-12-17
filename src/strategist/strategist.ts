@@ -7,6 +7,7 @@ import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
 import { displayThought } from "./thought-text.ts";
 import { ExpeditionExperience } from "./experience.ts";
+import { PlanTimeline, unseenWork } from "./plan-timeline.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
   createSystemOneDecider,
@@ -24,6 +25,8 @@ const SYSTEM_PROMPT = `You are the autonomous strategic commander for a Minecraf
 The local Java runtime handles real-time 3D A* pathfinding, smooth human-like movement and camera control, vanilla crafting/furnace/container GUI interaction, auto-eating, lava/drowning/fall safety, shield blocking, and real-time combat reflexes. Gameplay never pauses while you think.
 
 You own strategy, budgets, routes and priorities. Read the goal, live observations, current work, receipts, stall alerts and your notes. Call submit_survival_plan exactly once. Submit 1–5 tasks when starting, appending or revising work. To keep an existing model order unchanged, send replaceQueue=false and tasks=[] with your current stance and notes. Never leave an idle player without a task.
+Invent the stages, subgoals and route. No preset ladder is required. Each order has a short public label and path (1–4 nested stage titles, broadest first). Reuse titles for related work, branch for side trips, and revise the remaining plan when conditions change. Labels describe intentions, not reasoning, secrets, or claims of success. Keep retained tasks out of the reply. A receipt records an attempt, not necessarily a success. Disregard older idle or failure receipts when the current active task is new and making progress. A missing input also invalidates dependent orders unless you can obtain it first.
+Set dependsOnPrevious=true only if this step needs the preceding order in this same submission. A hard failure cancels that dependent chain but leaves independent work queued. Partial results may still fund the next step. The first step always has dependsOnPrevious=false.
 
 Available composable skills:
 - gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
@@ -34,11 +37,13 @@ Available composable skills:
 - smelt: process an input or output item ("raw_iron", "iron_ingot", "mutton", "cooked_chicken", "sand", "charcoal"). count=desired total of that output. Account for fuel, stone for a missing furnace, and the time to finish. state.activeFurnace indicates confirmed cooking: materials there are not lost. Don't queue speculative recovery clicks or replace a working batch.
 - gather_food: look for edible drops, ripe forage, fish or food animals. target="food", count=desired food stock. Check combat.foodCount (ready meals), combat.rawMeat and environment.observedForage. Don't queue a particular cooked meat unless its raw input is available.
 - hunt_entity: pursue a reachable animal or mob by type. count=desired kills/drops. Do not chase threats near lava, across drops or while hurt. Local reflexes handle defense. A hostile on a distant ledge does not require a hunt.
+- engage: attack one visible target type from state.targets using a bow or close melee. Use a clear angle and check arrows, height and blast exposure. Never assume a target disappeared because it died.
+- eye: target="locate" to throw and observe one Eye of Ender from a clear position, or "insert" for one observed empty frame. Check state.eyes. A bearing is not a destination; observations from different lateral positions improve an estimate. Use state.travelLeads and the current dimension for landmarks. Distances and coordinates do not carry across dimensions.
 - gather_flint: mine observed gravel (or re-place and re-mine carried gravel) until obtaining flint. target="flint", count=desired count.
 - fill_water: fill an empty bucket. Underground, follow a witnessed source, flow or water sound before spending time climbing out. Optional x,y,z for a known water lead. Check nearbyFluids, inventory and the next destination.
 - place_block: place a carried block (target=item id) at x,y,z (or nearby if null).
-- interact_block: walk to and interact with an observed block/container (e.g. "chest", "barrel", "bed", "nether_portal", "end_portal_frame"). Optional x,y,z.
-- use_item: use a carried item (e.g. "ender_eye", "ender_pearl", "water_bucket", "flint_and_steel"). Optional x,y,z.
+- interact_block: approach and use an observed block or container (e.g. chest, barrel). For "nether_portal" or "end_portal" walk into a witnessed active field and wait for transfer. End the queue there: inspect the new dimension before making new orders. Optional x,y,z.
+- use_item: use a carried item (e.g. "ender_pearl", "water_bucket", "flint_and_steel"). Optional x,y,z.
 - recover_items: return to state.lastDeath (or x,y,z) and collect dropped items. target="last_death", count=1.
 - sleep: request sleep only when environment.canSleepNow and a safe Overworld site and bed are available. "portable" retrieves the bed after dawn (loses that spawn); "anchor" keeps it for respawn. Craft a matching color bed from three same-color wool and planks first.
 - camp: "establish" sets up a recovery stop on dry sheltered ground with a carried chest and spare supplies. "smelt" loads a camp furnace with raw iron (count=batch) and frees you to explore nearby. "return" revisits the camp to collect the batch; "resupply" also retrieves cached items; "pack" retrieves contents and dismantles your own equipment including bed (loses respawn). Use sleep:anchor there for a spawn. Check state.camp before moving or replacing a base.
@@ -83,7 +88,7 @@ const TASK_KINDS = [
   "gather_food", "gather_flint", "fill_water", "clear_inventory",
   "dig_down", "descend_drop", "explore_cave", "cast_portal", "explore", "navigate", "collect_drops", "build_shelter",
   "gather_block", "hunt_entity", "place_block", "interact_block", "use_item", "recover_items",
-  "sleep", "camp",
+  "sleep", "camp", "engage", "eye",
 ] as const;
 
 const COMBAT_STANCES = ["auto", "aggressive", "defensive", "flee", "shelter"] as const;
@@ -120,8 +125,11 @@ const PLAN_TOOL: Tool = {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["kind", "target", "count", "x", "y", "z"],
+          required: ["kind", "target", "count", "x", "y", "z", "path", "label", "dependsOnPrevious"],
           properties: {
+            path: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 4, description: "Nested public stage names. Reuse shared ancestors." },
+            label: { type: "string", description: "Short public action title in plain language." },
+            dependsOnPrevious: { type: "boolean", description: "Cancel after a hard failure of the preceding order." },
             kind: { type: "string", enum: [...TASK_KINDS] },
             target: { type: "string" },
             count: { type: "integer" },
@@ -139,6 +147,7 @@ export interface StrategistOptions {
   readonly model: SurvivalModelSelection;
   readonly dir: string;
   readonly goal: string;
+  readonly startedAt?: string;
   readonly objective: string;
   readonly authDirectory: string;
   readonly experiencePath?: string;
@@ -251,11 +260,12 @@ interface ParsedPlan {
   descentMethod: DescentMethod;
   waitStyle?: (typeof WAIT_STYLES)[number];
   goalComplete: boolean;
-  tasks: { kind: string; target: string; count: number; x: number | null; y: number | null; z: number | null }[];
+  tasks: { kind: string; target: string; count: number; x: number | null; y: number | null; z: number | null;
+    path: string[]; label: string; dependsOnPrevious: boolean }[];
 }
 
 // Return a controlled correction, never raw model text, on a rejected order.
-function parsePlanArgs(raw: string, hasWork: boolean): ParsedPlan | string {
+function parsePlanArgs(raw: string, hasWork: boolean, custom: boolean): ParsedPlan | string {
   try {
     const o = JSON.parse(raw);
     if (!o || typeof o !== "object" || typeof o.rationale !== "string") return "Provide a text rationale.";
@@ -265,14 +275,19 @@ function parsePlanArgs(raw: string, hasWork: boolean): ParsedPlan | string {
     const descentMethod: DescentMethod = DESCENT_METHODS.includes(o.descentMethod) ? o.descentMethod : "auto";
     const memoryNotes = typeof o.memoryNotes === "string" ? o.memoryNotes.slice(0, 600) : "";
     const goalComplete = typeof o.goalComplete === "boolean" ? o.goalComplete : false;
+    if (goalComplete && !custom) return "Only custom objectives accept a completion report.";
     if (!Array.isArray(o.tasks)) return "Provide tasks as an array.";
     if (o.tasks.length > 5) return "Submit at most five tasks. Keep later steps in memoryNotes.";
-    if (!o.tasks.length && (o.replaceQueue || !hasWork))
+    if (goalComplete && (o.tasks.length || !o.rationale.trim())) return "Report what you observed and submit no further tasks.";
+    if (!goalComplete && !o.tasks.length && (o.replaceQueue || !hasWork))
       return "An idle or replacement plan needs at least one task. Only use [] to retain existing work with replaceQueue=false.";
     const tasks = [];
     for (const t of o.tasks) {
       if (!t || !TASK_KINDS.includes(t.kind)) return `Task ${tasks.length + 1}: use a listed task kind.`;
       if (typeof t.target !== "string") return `Task ${tasks.length + 1}: target must be text.`;
+      if (["craft", "smelt", "use_item", "place_block", "interact_block", "gather_block", "engage", "hunt_entity"].includes(t.kind)
+          && !/^(?:minecraft:)?[a-z0-9_./-]{1,100}$/.test(t.target))
+        return `Task ${tasks.length + 1}: use a lowercase item, block or entity id.`;
       if (!Number.isSafeInteger(t.count) || Math.abs(t.count) > 2_147_483_647)
         return `Task ${tasks.length + 1}: count must be an integer.`;
       if (t.kind === "explore" && t.target.startsWith("seek:") &&
@@ -284,7 +299,16 @@ function parsePlanArgs(raw: string, hasWork: boolean): ParsedPlan | string {
       if (x === undefined || y === undefined || z === undefined ||
           (x === null) !== (y === null) || (y === null) !== (z === null) || (t.kind === "navigate" && x === null))
         return `Task ${tasks.length + 1}: specify x, y and z as three integers${t.kind === "navigate" ? "." : " or three nulls."}`;
-      tasks.push({ kind: t.kind, target: t.target, count: t.count, x, y, z });
+      if (t.kind === "eye" && !["locate", "insert"].includes(t.target))
+        return "Use eye with locate or insert.";
+      const title = (s: unknown) => typeof s === "string" && s.trim().length > 0 && s.length <= 100;
+      if (t.path !== undefined && (!Array.isArray(t.path) || !t.path.length || t.path.length > 4 || !t.path.every(title))
+          || t.label !== undefined && !title(t.label)) return "Give each task a short label and 1–4 short stage names.";
+      const label = t.label ?? `${t.kind.replaceAll("_", " ")} ${t.target}`.trim();
+      if (t.dependsOnPrevious !== undefined && (typeof t.dependsOnPrevious !== "boolean" || t.dependsOnPrevious && !tasks.length))
+        return "Only later tasks can depend on the preceding order.";
+      tasks.push({ kind: t.kind, target: t.target, count: t.count, x, y, z, path: t.path ?? [], label,
+        dependsOnPrevious: t.dependsOnPrevious === true });
     }
     return {
       rationale: o.rationale.slice(0, 400),
@@ -401,6 +425,8 @@ export function composeMacroStrategist(options: StrategistOptions,
   const statePath = join(stratDir, "state.json");
   const planPath = join(stratDir, "plan.json");
   const eventsPath = join(stratDir, "events.jsonl");
+  const timeline = new PlanTimeline(options.dir, options.startedAt ? Date.parse(options.startedAt) : Date.now());
+  let completion: { id: string; report: string } | undefined;
   const modelName = survivalModelIdentity(options.model);
   const preview = process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? liveThoughtWriter(stratDir) : null;
 
@@ -424,6 +450,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   let seenApplied = "";
   let providerErrors = 0;
   let lastPlanId = "";
+  let publishedAt = 0;
   let lastTriggerKey = "";
   let lastHandledFailedReceiptKey = "";
   let lastRequestAt = 0;
@@ -537,8 +564,17 @@ export function composeMacroStrategist(options: StrategistOptions,
     };
     let terminalObserved = false;
 
+    // Keep application, cancellation and pickup receipts visible during a long
+    // request. The next decision must still be serialized behind this one.
+    let sampling: Promise<void> | undefined;
+    const sampler = setInterval(() => {
+      sampling ??= readState().then(s => { if (s && !signal.aborted) timeline.observe(s); })
+        .finally(() => { sampling = undefined; });
+    }, POLL_MS);
     const parts: string[] = [];
     if (options.objective) parts.push(`Objective: ${options.objective}`);
+    if (options.goal === "beat_game") parts.push("Objective: Kill the Ender Dragon and enter the End exit portal. Visiting the Nether or reaching the End is not completion. Do not report goalComplete.");
+    if (options.goal === "custom") parts.push("Only when the objective is achieved, send goalComplete=true with tasks=[] and a concise public report of observed evidence in rationale.");
     if (st.macroLoopAlert?.active) {
       parts.push(
         "MACRO STRATEGY REVIEW: Progress has stalled or repeated failures occurred in this area. " +
@@ -608,7 +644,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       }
       const ongoing = st.activeTask?.source === "model" ? st.activeTask : st.queuedTasks.find(t => t.source === "model");
       const parsed = toolArgs && msg.stopReason !== "error" && msg.stopReason !== "aborted"
-        ? parsePlanArgs(toolArgs, !!ongoing) : null;
+        ? parsePlanArgs(toolArgs, !!ongoing, options.goal === "custom") : null;
       if (!parsed || typeof parsed === "string") {
         invalidOrder = msg.stopReason === "aborted" || msg.stopReason === "error" ? ""
           : parsed ?? "Submit a plan using the specified tool.";
@@ -633,10 +669,11 @@ export function composeMacroStrategist(options: StrategistOptions,
         await logEvent("plan_discarded", { ...request, category: current ? "context_changed" : "missing_state" });
         return;
       }
-      // A late decision to continue must never displace a pending order or
-      // attach its tactical preferences to unrelated work on the next leg.
-      if (!parsed.tasks.length && (current.appliedPlan?.planId !== lastPlanId ||
-          current.activeTask?.id !== ongoing?.id && !current.queuedTasks.some(t => t.id === ongoing?.id))) {
+      // Discard a decision based on a superseded work list, not just stale
+      // 'continue' calls. A newly issued task may have started during inference.
+      if (unseenWork(st, current) || (!parsed.goalComplete && !parsed.tasks.length &&
+          (current.appliedPlan?.planId !== lastPlanId ||
+           current.activeTask?.id !== ongoing?.id && !current.queuedTasks.some(t => t.id === ongoing?.id)))) {
         await logEvent("plan_discarded", { ...request, category: "work_changed" });
         return;
       }
@@ -671,7 +708,10 @@ export function composeMacroStrategist(options: StrategistOptions,
         throw reqSignal.reason;
       }
       await rename(tmp, planPath);
+      timeline.published(planId, parsed.tasks);
+      if (parsed.goalComplete) completion = { id: planId, report: displayThought(parsed.rationale) };
       lastPlanId = planId;
+      publishedAt = Date.now();
       plansPublished++;
       if (parsed.memoryNotes) {
         memoryNotes = parsed.memoryNotes;
@@ -706,6 +746,8 @@ export function composeMacroStrategist(options: StrategistOptions,
       });
     } finally {
       clearTimeout(timer);
+      clearInterval(sampler);
+      await sampling;
       preview?.publish("", true);
     }
   }
@@ -739,6 +781,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       const st = await readState();
       if (st) {
         await recordApplication(st.appliedPlan);
+        timeline.observe(st);
         experience.observe(st);
         if (st.life !== lastLife || st.dimension !== lastDimension) {
           lastLife = st.life;
@@ -767,7 +810,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         for (let i = st.recentReceipts.length - 1; i >= 0; i--) {
           const r = st.recentReceipts[i]!;
           if (r.outcome === "failed" || r.outcome === "timeout" || r.outcome === "blocked" || r.outcome === "refused" ||
-              (r.outcome === "partial" && ["mine_ore", "gather_block", "smelt", "craft", "hunt_entity", "navigate"].includes(r.kind))) {
+              (r.outcome === "partial" && ["mine_ore", "gather_block", "smelt", "craft", "hunt_entity", "navigate", "engage", "eye"].includes(r.kind))) {
             lastFailedKey = `${r.id}:${r.tick}`;
             break;
           }
@@ -812,7 +855,10 @@ export function composeMacroStrategist(options: StrategistOptions,
 
         prevVisibleHostiles = visibleHostiles;
         const waitMs = Math.max(lastRequestAt + cooldownMs, retryAt) - now;
-        if (eligible && waitMs <= 0) {
+        // A slow call can outlast the request cooldown. Let the client publish
+        // its next two 15-tick samples before treating the old idle state as new.
+        const awaitingAck = lastPlanId && lastPlanId !== st.appliedPlan?.planId && now - publishedAt < 1_600;
+        if (eligible && waitMs <= 0 && (!awaitingAck || urgent)) {
           lastTriggerKey = key;
           lastRequestAt = now;
           mealReported = needsMeal;
@@ -859,6 +905,8 @@ export function composeMacroStrategist(options: StrategistOptions,
         await advisor?.drain();
         const finalState = await readState();
         if (finalState) experience.observe(finalState);
+        if (finalState) timeline.observe(finalState);
+        if (!await timeline.drain()) await logEvent("plan_timeline_unavailable");
         if (experiencePath) {
           try { await experience.save(experiencePath); }
           catch { await logEvent("experience_unavailable", { operation: "save" }); }
@@ -874,6 +922,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         throw new Error("Macro strategist did not drain cleanly.");
       }
     },
+    completionReport() { return completion?.id === seenApplied ? completion.report : null; },
     providerTimeline(): ProviderPendingSpan[] {
       return [...spans];
     },

@@ -30,6 +30,10 @@ mock.module("../../src/auth/manager.ts", () => ({
           },
           result: async () => {
             if (call === 3) throw new Error("provider failure");
+            if (call >= 7) return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
+              rationale: "Observed the requested food stock.", goalComplete: true,
+              tasks: [], replaceQueue: false, excavationMode: "safe_staircase",
+            } }] };
             return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
               rationale: "gather", replaceQueue: call !== 5, excavationMode: "safe_staircase",
               tasks: call >= 5 ? [] : [{ kind: "gather_wood", target: "logs", count: call === 4 ? "invalid-private-value" : 4, x: null, y: null, z: null }],
@@ -105,11 +109,30 @@ try {
   await until(async () => strategist.outcome().providerErrors, n => n === 3);
   if ((await Bun.file(join(dir, "strategist/plan.json")).json()).planId !== preserve.planId)
     throw new Error("Empty replacement must not erase a valid plan");
+  now += 30_000;
+  await until(async () => strategist.outcome().providerErrors, n => n === 4);
+  if (strategist.completionReport() !== null || strategist.outcome().plansPublished !== 3)
+    throw new Error("A completion declaration must not end a benchmark.");
   await strategist.stop();
   await strategist.stop();
   const result = strategist.outcome();
   if (result.plansApplied !== 1 || result.plansPublished !== 3) throw new Error(JSON.stringify(result));
   if (result.selection.reasoning !== (desktop ? "high" : undefined)) throw new Error("Incorrect recorded reasoning level");
+  const customDir = join(root, "custom");
+  const customState = { ...state, run: "custom", goal: "custom", inventory: { bread: 2 } };
+  await mkdir(join(customDir, "strategist"), { recursive: true });
+  const statePath = join(customDir, "strategist/state.json");
+  await writeFile(statePath, JSON.stringify(customState));
+  const custom = composeMacroStrategist({ model: desktop ? { ...model, reasoning: "high" } : model,
+    dir: customDir, goal: "custom", objective: "Collect two loaves", authDirectory: root,
+    signal: signal.signal, assertDisplay() {} });
+  await custom.start();
+  await until(async () => custom.outcome().plansPublished, n => n === 1);
+  const report = await Bun.file(join(customDir, "strategist/plan.json")).json();
+  if (!report.goalComplete || custom.completionReport() !== null) throw new Error("Unacknowledged completion");
+  await writeFile(statePath, JSON.stringify({ ...customState, appliedPlan: { planId: report.planId, tick: 2 } }));
+  await custom.stop();
+  if (custom.completionReport() !== "Observed the requested food stock.") throw new Error("Missing custom report");
   const unavailable = composeMacroStrategist({ model: { ...model, modelId: "removed", reasoning: "high" },
     dir: join(root, "unavailable"), goal: "diamond", objective: "", authDirectory: root,
     signal: signal.signal, assertDisplay() {} });

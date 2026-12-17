@@ -49,6 +49,7 @@ mock.module("../../src/auth/manager.ts", () => ({
               state.tick += 25;
               await save();
             }
+            if (call === 5) now += 13_000; // request cooldown elapsed before publication
             if (call === 6) {
               // The work the model wanted to preserve ended during inference.
               state.tick += 10;
@@ -109,6 +110,8 @@ try {
   assert.equal(plan.basisLife, 2);
   assert.equal(plan.basisDimension, state.dimension);
   assert.equal(plan.waitStyle, "still");
+  await advance(500);
+  assert.equal(prompts.length, 5, "old idle sample cannot immediately supersede a slow new order");
   const activeTask = { id: "batch", kind: "smelt", target: "iron_ingot", count: 8, source: "model" };
   await writeFile(join(mailbox, "state.json"), JSON.stringify({
     ...state, activeTask, appliedPlan: { planId: plan.planId, tick: 50 },

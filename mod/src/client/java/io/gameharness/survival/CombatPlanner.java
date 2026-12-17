@@ -178,7 +178,7 @@ final class CombatPlanner {
         int bestPriority = -1;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (ThreatInfo t : threats) {
-            int priority = t.blastRisk() ? (t.primed() ? 3 : 2) : (t.occluded() ? 0 : 1);
+            int priority = t.blastRisk() ? (t.primed() ? 4 : 3) : t.occluded() ? 0 : t.dist() <= 3.1 ? 2 : 1;
             double s = scoreThreat(t);
             if (priority > bestPriority || (priority == bestPriority && s > bestScore)) {
                 bestPriority = priority;
@@ -230,16 +230,22 @@ final class CombatPlanner {
 
     /** A passing loss of sight or a new plan must not turn a runner back into the pack. */
     static TacticalAction decideAction(CombatContext ctx, boolean retreating, boolean tridentFire) {
-        TacticalAction action = chooseAction(ctx, tridentFire);
+        return decideAction(ctx, retreating, tridentFire, pickPrimaryThreat(ctx.threats()), false);
+    }
+
+    static TacticalAction decideAction(CombatContext ctx, boolean retreating, boolean tridentFire,
+                                       ThreatInfo primary, boolean separated) {
+        TacticalAction action = chooseAction(ctx, tridentFire, primary);
         if (!retreating) return action;
-        // A working escape wins. In a dead end a lone visible archer can be
-        // countered, but the motor must first find a dry route into reach.
-        if (ctx.trapped() && ctx.threats().size() == 1 && ctx.weaponScore() >= 6.5
-                && ctx.health() >= 11 && ctx.food() > 6) {
-            var archer = ctx.threats().getFirst();
-            if (archer.kind() == ThreatKind.SKELETON && !archer.occluded() && archer.dist() <= 9.5
+        // A safe counter is a change in the encounter, not simply spotting a
+        // different mob on the next tick. The executor checks the whole approach.
+        if (ctx.threats().size() == 1 && ctx.weaponScore() >= 6.5 && ctx.health() >= 11
+                && ctx.food() > 6 && !primary.occluded() && !primary.blastRisk()) {
+            if ((ctx.trapped() || separated) && primary.kind() == ThreatKind.SKELETON && primary.dist() <= 9.5
                     && (action == TacticalAction.RUSH || action == TacticalAction.SHIELD_ADVANCE
                         || action == TacticalAction.FIGHT)) return action;
+            if (separated && !primary.kind().isRanged() && primary.kind() != ThreatKind.CREEPER
+                    && !ctx.incomingArrow() && primary.dist() <= 4.5 && action == TacticalAction.FIGHT) return action;
         }
         return switch (action) {
             case CAUTIOUS_PEEK, FIGHT, RUSH, SHIELD_ADVANCE, CREEPER_KITE -> TacticalAction.FLEE;
@@ -247,13 +253,31 @@ final class CombatPlanner {
         };
     }
 
-    /** Decide tactical combat response from health, gear, threats, combat-flow terrain, and strategist stance. */
-    private static TacticalAction chooseAction(CombatContext ctx, boolean tridentFire) {
+    /** A fast corner enclosure is useful against a sustained pack only with
+     * time to place it. Actual burrowing has its own stricter safety check. */
+    static boolean canTakeRefuge(List<ThreatInfo> hazards) {
+        int visible = 0;
+        for (var t : hazards) {
+            if (t.dist() > 18) continue;
+            if (t.blastRisk() || t.kind().isRanged() || t.dist() < (t.kind().isFast() ? 7.5 : 5.5)) return false;
+            if (!t.occluded() && t.dist() <= 11) visible++;
+        }
+        return visible >= 2;
+    }
+
+    /** A cold shield takes five ticks to activate. A late shot from behind
+     * calls for a sidestep, not a U-turn that finishes after impact. */
+    static boolean turnForShot(double dx, double dz, double vx, double vz, float yaw) {
+        double radians = Math.toRadians(yaw);
+        return -Math.sin(radians) * dx + Math.cos(radians) * dz >= 0
+            || dx * dx + dz * dz >= 25 * (vx * vx + vz * vz);
+    }
+
+    private static TacticalAction chooseAction(CombatContext ctx, boolean tridentFire, ThreatInfo primary) {
         List<ThreatInfo> threats = ctx.threats();
         boolean canShelter = ctx.scaffoldBlocks() >= 1 && (ctx.scaffoldBlocks() >= 4 || ctx.hasDigTool());
         boolean shieldUsable = ctx.hasShield() && ctx.shieldReady();
 
-        ThreatInfo primary = pickPrimaryThreat(threats);
         // A flight alone is sufficient. Never chase down the bank, or let an
         // unrelated target steal the shield, except to block an imminent blast.
         if (tridentFire && (primary == null || !primary.blastRisk())) return TacticalAction.EVADE_TRIDENT;
@@ -404,11 +428,9 @@ final class CombatPlanner {
         if (ctx.incomingArrow() && shieldUsable && !hasCloseMelee) {
             return TacticalAction.SHIELD_HOLD;
         }
-        if (primary.kind().isRanged() && primary.dist() > 3.1 && !shieldUsable && !hasCloseMelee) {
-            return TacticalAction.FLEE;
-        }
-        if (primary.kind().isRanged() && primary.dist() > 3.1 && shieldUsable && !hasCloseMelee) {
-            return TacticalAction.SHIELD_ADVANCE;
+        if (primary.kind().isRanged() && primary.dist() > 3.1) {
+            // Don't walk through the front rank to reach an archer.
+            return shieldUsable && !hasCloseMelee ? TacticalAction.SHIELD_ADVANCE : TacticalAction.FLEE;
         }
 
         return TacticalAction.FIGHT;
@@ -458,6 +480,20 @@ final class CombatPlanner {
     }
 
     record Approach(double dx, double dz, boolean jump, boolean runout) {}
+
+    /** Stay at striking range. A second mob or a partly charged axe alone
+     * isn't a reason to walk out of reach and then charge back in. */
+    static Approach meleeStep(double px, int py, double pz, float yaw, ThreatInfo target,
+                              List<ThreatInfo> threats, CellProbe probe, double range,
+                              float cooldown, boolean flank, int side) {
+        double spacing = target.kind().isRanged() ? 1.3 : cooldown < 0.75f ? 2.45 : 1.9;
+        if (range < spacing) {
+            var kite = computeCombatKiteBearing(px, py, pz, target, threats, probe);
+            return escapeInput(px, py, pz, yaw, kite, threats, probe);
+        }
+        if (range <= (target.kind().isRanged() ? 2.5 : 2.85)) return null;
+        return approach(px, py, pz, yaw, target, threats, probe, flank, side);
+    }
 
     /** Choose among actual forward/strafe key combinations, not a ray between them.
      * A flank may sidestep a wall but never cut diagonally through it or leap a gap. */
@@ -539,6 +575,55 @@ final class CombatPlanner {
             z = bz;
         }
         return Math.abs(y - target.y()) <= 1.5;
+    }
+
+    /** Map a world-space escape onto actual movement keys while the gaze is
+     * elsewhere. Reject diagonal corner cuts and steps toward a nearby attacker. */
+    static Approach escapeInput(double px, int py, double pz, float yaw, EscapeAssessment route,
+                                List<ThreatInfo> threats, CellProbe probe) {
+        return escapeInput(px, py, pz, yaw, route, threats, probe, 0, 0);
+    }
+
+    /** A witnessed flight can be dodged without knowing who fired it. If
+     * already escaping, take a diagonal that still advances along the route. */
+    static Approach escapeInput(double px, int py, double pz, float yaw, EscapeAssessment route,
+                                List<ThreatInfo> threats, CellProbe probe, double shotX, double shotZ) {
+        double speed = Math.hypot(shotX, shotZ);
+        int x = (int) Math.floor(px), z = (int) Math.floor(pz);
+        double best = Double.NEGATIVE_INFINITY, bestX = 0, bestZ = 0;
+        boolean jump = false, runout = false;
+        for (int i = 0; i < 8; i++) {
+            double angle = Math.toRadians(yaw + 45 * i);
+            double dx = -Math.sin(angle), dz = Math.cos(angle);
+            double along = route == null ? 0 : route.dirX() * dx + route.dirZ() * dz;
+            if (route != null && along < 0.6) continue;
+            double lateral = speed > 1e-4 ? Math.abs(shotX * dz - shotZ * dx) / speed : 0;
+            if (route == null && lateral < 0.7) continue;
+            int bx = (int) Math.floor(px + dx), bz = (int) Math.floor(pz + dz);
+            if (x == bx && z == bz) continue;
+            int by = dryStep(probe, x, py, z, bx, bz);
+            if (by == Integer.MIN_VALUE) continue;
+            boolean closing = false;
+            for (var t : threats) {
+                double gap = Math.hypot(px - t.x(), pz - t.z());
+                if ((t.blastRisk() || gap < 3.5) && Math.hypot(px + dx - t.x(), pz + dz - t.z()) < gap) {
+                    closing = true;
+                    break;
+                }
+            }
+            if (closing) continue;
+            int ex = (int) Math.floor(px + 2 * dx), ez = (int) Math.floor(pz + 2 * dz);
+            boolean runway = (ex != bx || ez != bz) && dryStep(probe, bx, by, bz, ex, ez) != Integer.MIN_VALUE;
+            double score = along + lateral * 0.85 + (runway ? 0.12 : 0);
+            if (score > best) {
+                best = score;
+                bestX = dx;
+                bestZ = dz;
+                jump = by > py;
+                runout = runway;
+            }
+        }
+        return best == Double.NEGATIVE_INFINITY ? null : new Approach(bestX, bestZ, jump, runout);
     }
 
     /** A last sidestep on observed ground, not space for sprinting or eating. */
@@ -625,7 +710,7 @@ final class CombatPlanner {
         double awayLen = Math.hypot(awayX, awayZ);
         double awayAngle = awayLen > 1e-4 ? Math.atan2(awayZ, awayX) : 0.0;
 
-        boolean steering = course != null && (course.dirX() != 0 || course.dirZ() != 0);
+        boolean steering = course != null && course.steering();
         double bestScore = Double.NEGATIVE_INFINITY;
         double bestDirX = 0, bestDirZ = 0;
         int openBearings = 0;
@@ -703,8 +788,8 @@ final class CombatPlanner {
             // an already clear three-cell escape back and forth toward cardinal axes.
             score += Math.min(3, clear) * 3.5;
             if (awayDot < -0.2 && (score < 6.0 || (!steering && awayDot < -0.45))) continue;
-            if (steering && course.displaced() && awayLen <= 1e-4
-                    && dx * course.dirX() + dz * course.dirZ() < -0.65) continue;
+            if (steering && awayLen <= 1e-4 && (dx * course.dirX() + dz * course.dirZ() < -0.5
+                    || course.backtracks(dx, dz))) continue;
             openBearings++;
             if (score > bestScore) {
                 bestScore = score;
@@ -716,7 +801,7 @@ final class CombatPlanner {
             openBearings, openBearings == 0);
     }
 
-    private static boolean breaksSight(int x, int y, int z, ThreatInfo t, CellProbe probe) {
+    static boolean breaksSight(int x, int y, int z, ThreatInfo t, CellProbe probe) {
         double dx = t.x() - x - 0.5, dz = t.z() - z - 0.5;
         double dist = Math.hypot(dx, dz);
         for (double d = 0.75; d < Math.min(4, dist); d += 0.5) {

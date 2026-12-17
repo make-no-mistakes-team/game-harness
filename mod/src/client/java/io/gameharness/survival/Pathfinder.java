@@ -682,7 +682,7 @@ final class Pathfinder {
                              int remaining, Goal goal, Options opts, List<Step> out) {
         int x = from.getX(), y = from.getY(), z = from.getZ();
         // Never pillar directly off an interactive workstation/container: right-clicking opens its GUI.
-        if (!builtSupport && protectedBlock(p.getObserved(x, y - 1, z))) return;
+        if (!builtSupport && interactiveSupport(p.getObserved(x, y - 1, z))) return;
         if (opts.crossing()) {
             BlockState feet = p.getObserved(from);
             if (!dry(feet) || !feet.isReplaceable()
@@ -746,9 +746,14 @@ final class Pathfinder {
         return Perception.isPassable(state) && state.getFluidState().isEmpty();
     }
 
-    static boolean protectedBlock(BlockState state) {
+    private static boolean interactiveSupport(BlockState state) {
         return state != null && (state.hasBlockEntity() || state.isOf(Blocks.CRAFTING_TABLE)
-            || state.getBlock() instanceof net.minecraft.block.BedBlock || state.isOf(Blocks.OBSIDIAN));
+            || state.getBlock() instanceof net.minecraft.block.BedBlock);
+    }
+
+    static boolean protectedBlock(BlockState state) {
+        // Obsidian supports a placement just like stone. Keep it off excavation paths.
+        return interactiveSupport(state) || state != null && state.isOf(Blocks.OBSIDIAN);
     }
 
     static boolean travelObstacle(BlockState state, ClientPlayerEntity player) {

@@ -3,6 +3,7 @@ package io.gameharness.survival;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Function;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -1574,7 +1575,7 @@ final class SafeDescent {
         if (feet.getY() <= targetFloorY + 3 && stairNextStep == null) {
             BlockPos exit = findSafeFloorExit(player, world, targetFloorY);
             if (exit != null) {
-                motor.moveToward(Vec3d.ofBottomCenter(exit), false, false, false, true);
+                motor.moveToLanding(exit);
                 statusText = "exiting cliff staircase onto cavern floor";
                 if (feet.getY() <= targetFloorY + 1 && player.isOnGround()) {
                     descentCompletedEver = true;
@@ -1657,39 +1658,63 @@ final class SafeDescent {
         BlockPos floorPos = stairNextStep.down();
         BlockState floorSt = world.getBlockState(floorPos);
         perception.recordObserved(floorPos, floorSt, false);
-        if (Perception.isHazardBlock(floorSt) || perception.isNearKnownLava(floorPos.getX(), floorPos.getY(), floorPos.getZ())) {
+        if (Perception.isHazardBlock(floorSt) || !floorSt.getFluidState().isEmpty()
+                || perception.isNearKnownLava(floorPos.getX(), floorPos.getY(), floorPos.getZ())) {
             blockedStairs.add(stairNextStep);
             stairHeading = stairHeading.rotateYClockwise();
             stairNextStep = null;
             return RunStatus.RUNNING;
         }
-        if (!Perception.isSolidSupport(floorSt)) {
-            // Opened into a cavern/void beneath this step!
-            // If drop here is <= 2 blocks onto solid dry ground, safe to step down!
-            boolean smallSafeDrop = false;
-            for (int d = 1; d <= 2 && floorSt.getFluidState().isEmpty(); d++) {
-                BlockState below = perception.getObserved(floorPos.down(d));
-                if (below == null || !below.getFluidState().isEmpty() || Perception.isHazardBlock(below)) break;
-                if (Perception.isSolidSupport(below)) { smallSafeDrop = true; break; }
-                if (!Perception.isPassable(below)) break;
-            }
-            if (!smallSafeDrop) {
-                int scaf = motor.findHotbarScaffold();
-                if (scaf >= 0 && motor.placeBlockAt(floorPos, scaf)) {
-                    return RunStatus.RUNNING;
-                }
-                // Switchback inward into the cliff rock!
-                blockedStairs.add(stairNextStep);
-                stairHeading = stairHeading.rotateYClockwise();
-                stairNextStep = null;
+        BlockPos landing = stairLanding(stairNextStep, floorSt, perception::getObserved);
+        if (landing == null && floorSt.isReplaceable() && stairNextStep.getY() >= feet.getY() - 1) {
+            int slot = motor.findHotbarScaffold();
+            if (slot >= 0 && motor.findPlacementHit(floorPos) != null) {
+                motor.requestSneak();
+                motor.placeBlockAt(floorPos, slot);
+                statusText = "supporting the exposed stair";
                 return RunStatus.RUNNING;
             }
         }
-
-        // 3. Walk smoothly (sneak if adjacent to open drop) onto stairNextStep!
-        boolean nearAbyss = isAdjacentToDrop(world, stairNextStep);
-        motor.moveToward(Vec3d.ofBottomCenter(stairNextStep), false, false, nearAbyss, true);
+        if (landing == null || feet.getY() - landing.getY() > 3
+                || !Perception.isSolidSupport(world.getBlockState(landing.down()))
+                || perception.isNearKnownLava(landing.getX(), landing.getY(), landing.getZ())) {
+            blockedStairs.add(stairNextStep);
+            stairHeading = stairHeading.rotateYClockwise();
+            stairNextStep = null;
+            return RunStatus.RUNNING;
+        }
+        // A shelf can be one or two blocks below the planned tread. Aim for
+        // the actual landing or we never recognize arrival on the lower floor.
+        stairNextStep = landing;
+        boolean lower = landing.getY() < feet.getY();
+        if (lower && !alignedForStair(player.getPos(), stairHeading, landing)) {
+            // Line up while still on the upper block. Vanilla sneak prevents
+            // stepping down at all, even if the abyss is beside the route.
+            Vec3d center = Vec3d.ofBottomCenter(landing);
+            boolean alongX = stairHeading.getOffsetX() != 0;
+            motor.moveToward(new Vec3d(alongX ? player.getX() : center.x, player.getY(),
+                alongX ? center.z : player.getZ()), false, false, true, false);
+        } else if (lower) {
+            motor.moveToLanding(landing);
+        } else {
+            motor.moveToward(Vec3d.ofBottomCenter(landing), false, false, isAdjacentToDrop(world, landing), true);
+        }
         return RunStatus.RUNNING;
+    }
+
+    static boolean alignedForStair(Vec3d pos, Direction heading, BlockPos landing) {
+        return Math.abs(heading.getOffsetX() == 0 ? pos.x - landing.getX() - .5 : pos.z - landing.getZ() - .5) <= .18;
+    }
+
+    static BlockPos stairLanding(BlockPos target, BlockState support, Function<BlockPos, BlockState> observed) {
+        for (int extra = 0; extra <= 2; extra++) {
+            if (support == null || !support.getFluidState().isEmpty() || Perception.isHazardBlock(support)) return null;
+            if (Perception.isSolidSupport(support)) return target;
+            if (extra == 2 || !Perception.isPassable(support)) break;
+            target = target.down();
+            support = observed.apply(target.down());
+        }
+        return null;
     }
 
     private BlockPos pickNextCliffStairStep(ClientPlayerEntity player, ClientWorld world) {

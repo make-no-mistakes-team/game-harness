@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 
 /** Angular velocity is carried between frames, including a change of target mid-turn. */
 final class CameraMotion {
@@ -8,6 +9,66 @@ final class CameraMotion {
     private double pitchRate;
     double yawStep;
     double pitchStep;
+    private Vec3d stance;
+    private float originYaw;
+    private int turnTick = -10;
+    private int turnSince;
+    private float turnBearing;
+
+    void reset() {
+        stance = null;
+        turnTick = -10;
+        damp(0);
+    }
+
+    // A lap around a blocked bank or a pillar isn't a new vantage point.
+    // Rebase on horizontal progress, not the number of steps or vertical hops.
+    void observe(Vec3d pos, float yaw) {
+        if (stance == null || Math.abs(yaw - originYaw) > 225
+                || MathHelper.square(pos.x - stance.x) + MathHelper.square(pos.z - stance.z) >= 9) {
+            stance = pos;
+            originYaw = yaw;
+        }
+    }
+
+    float travelYaw(float current, float bearing, double distance, int tick) {
+        if (distance < .85) return current;
+        float delta = MathHelper.wrapDegrees(bearing - current);
+        if (Math.abs(delta) > 75) {
+            // Strafe immediately. Turn our back on a shield target or passage
+            // only once the new course survives a few actual movement ticks.
+            if (tick - turnTick > 1 || Math.abs(MathHelper.wrapDegrees(bearing - turnBearing)) > 35) {
+                turnSince = tick;
+                turnBearing = bearing;
+            }
+            turnTick = tick;
+            if (tick - turnSince < 3) return current;
+        }
+        float offset = current - originYaw;
+        if (Math.abs(offset + delta) > 180 && offset * delta > 0) return current;
+        return current + delta;
+    }
+
+    float scanYaw(float current, float bearing) {
+        float offset = MathHelper.wrapDegrees(bearing - originYaw);
+        float from = current - originYaw;
+        // The rear sector can be inspected from either shoulder. Revisit the
+        // front before crossing over to the opposite flank, never wind around.
+        if (Math.abs(offset) > 150 && Math.abs(from) > 60) offset = Math.copySign(150, from);
+        float target = MathHelper.clamp(offset, -150, 150);
+        return Math.abs(target - from) > 170 ? originYaw : originYaw + target;
+    }
+
+    double yawError(float current, float target) {
+        float delta = MathHelper.wrapDegrees(target - current);
+        float turned = current - originYaw;
+        // Near a half-turn either arc is comparable. Prefer to retrace a
+        // recent large turn rather than spin onward across the wrap seam.
+        if (Math.abs(delta) >= 165 && Math.abs(turned) > 75 && turned * delta > 0) {
+            return delta - Math.copySign(360, delta);
+        }
+        return delta;
+    }
 
     void damp(double factor) {
         yawRate *= factor;
@@ -15,6 +76,8 @@ final class CameraMotion {
     }
 
     void step(double dy, double dp, double dt, Motor.LookMode mode, double effort, double initialDist, double arc) {
+        // Do not carry angular momentum away from a newly acquired target.
+        if (yawRate * dy < 0) yawRate = 0;
         double dist = Math.hypot(dy, dp);
         if (dist < .08 && Math.hypot(yawRate, pitchRate) < 1.5) {
             yawRate = pitchRate = yawStep = pitchStep = 0;

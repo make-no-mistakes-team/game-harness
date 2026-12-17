@@ -1,0 +1,174 @@
+package io.gameharness.survival;
+
+import io.gameharness.survival.mixin.AgentSprintAccess;
+import java.util.HashMap;
+import java.util.List;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
+import org.junit.jupiter.api.Test;
+
+import static io.gameharness.survival.Pathfinder.MoveKind.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class TravelGazeTest {
+    @Test
+    void centeringAndSwimmingInALocalLoopCannotWindUpTheCamera() {
+        var motion = new CameraMotion();
+        float yaw = 10;
+        for (int tick = 0; tick < 240; tick++) {
+            double angle = tick * Math.PI / 20;
+            motion.observe(new Vec3d(Math.cos(angle), 0, Math.sin(angle)), yaw);
+            float heading = (float) Math.toDegrees(angle);
+            assertEquals(yaw, motion.travelYaw(yaw, heading, .45, tick), .001);
+            float target = motion.travelYaw(yaw, heading, 1.3, tick);
+            yaw = advance(motion, yaw, target, Motor.LookMode.NORMAL);
+            assertTrue(Math.abs(yaw - 10) < 180, "local laps must not become camera laps");
+        }
+        // A real departure is not constrained by the old bank's gaze.
+        for (int tick = 240; tick < 275; tick++) {
+            motion.observe(new Vec3d(5 + (tick - 240) * .2, 0, 0), yaw);
+            yaw = advance(motion, yaw, motion.travelYaw(yaw, 260, 6, tick), Motor.LookMode.NORMAL);
+        }
+        assertEquals(0, MathHelper.wrapDegrees(yaw - 260), .2);
+    }
+
+    @Test
+    void repeatedQuarterTurnScansReturnThroughTheFront() {
+        var motion = new CameraMotion();
+        float yaw = 350, left = yaw, right = yaw;
+        for (int tick = 0; tick < 320; tick++) {
+            motion.observe(Vec3d.ZERO, yaw);
+            float target = motion.scanYaw(yaw, 350 + 90 * (tick / 30));
+            yaw = advance(motion, yaw, target, Motor.LookMode.SCAN);
+            left = Math.min(left, yaw);
+            right = Math.max(right, yaw);
+        }
+        assertTrue(left < 280 && right > 420, "inspect both flanks");
+        assertTrue(right - left < 340, "do not circle the same stance");
+    }
+
+    @Test
+    void aShieldCheckDoesNotStartAnotherTurnOnEveryRetreatTick() {
+        var motion = new CameraMotion();
+        float yaw = 0;
+        motion.observe(Vec3d.ZERO, yaw);
+        for (int tick = 0; tick < 25; tick++) {
+            float target = tick % 3 == 2 ? 0 : motion.travelYaw(yaw, 179, 6, tick);
+            yaw = advance(motion, yaw, target, Motor.LookMode.NORMAL);
+        }
+        assertEquals(0, yaw, .1);
+        for (int tick = 25; tick < 50; tick++) {
+            yaw = advance(motion, yaw, motion.travelYaw(yaw, 179, 6, tick), Motor.LookMode.NORMAL);
+        }
+        assertEquals(179, yaw, .2, "commit to a sustained retreat");
+        for (int tick = 0; tick < 20; tick++) yaw = advance(motion, yaw, -3, Motor.LookMode.COMBAT);
+        assertEquals(-3, yaw, .2, "reacquire a threat without completing a revolution");
+    }
+
+    private static float advance(CameraMotion motion, float yaw, float target, Motor.LookMode mode) {
+        for (int frame = 0; frame < 3; frame++) {
+            motion.step(motion.yawError(yaw, target), 0, 1.0 / 60, mode, 1, 180, 0);
+            yaw += (float) motion.yawStep;
+        }
+        return yaw;
+    }
+
+    @Test
+    void climbingAndLightingCanReachBothHorizontalFacesWithoutChangingYaw() {
+        var eye = new Vec3d(-.4, 2.62, .55);
+        for (float yaw : new float[] {0, 90, 177, -66}) {
+            for (var block : List.of(new BlockPos(-1, 0, 0), new BlockPos(-1, 3, 0))) {
+                var point = Motor.columnAim(eye, block, yaw);
+                assertEquals(block, BlockPos.ofFloored(point));
+                assertEquals(0, MathHelper.wrapDegrees(Math.toDegrees(Math.atan2(eye.x - point.x, point.z - eye.z)) - yaw), .01);
+            }
+        }
+        assertNull(Motor.columnAim(eye, new BlockPos(0, 3, 0), 0), "never borrow a neighbor's face");
+    }
+
+    @Test
+    void stairGazeAnticipatesTheBendButNotAnImmediateBacktrack() {
+        var a = BlockPos.ORIGIN;
+        var b = a.south().up();
+        var first = step(a, b, STEP_UP);
+        var eye = Vec3d.ofBottomCenter(a);
+        float bend = RouteExecutor.travelYaw(List.of(first, step(b, b.west().up(), STEP_UP)), 0, eye);
+        assertTrue(bend > 10 && bend < 45);
+        assertEquals(0, RouteExecutor.travelYaw(List.of(first, step(b, a, STAIR_DOWN)), 0, eye), .01);
+    }
+
+    @Test
+    void startRequiresSpaceBeyondTheNextTreadButARunnerCanFinishTheStraight() {
+        var a = BlockPos.ORIGIN;
+        var straight = List.of(step(a, a.east(), WALK), step(a.east(), a.east(2), WALK),
+            step(a.east(2), a.east(3), WALK), step(a.east(3), a.east(4), WALK));
+        assertTrue(RouteExecutor.sprintRunway(straight, 0, false));
+        assertFalse(RouteExecutor.sprintRunway(straight, 2, false));
+        assertTrue(RouteExecutor.sprintRunway(straight, 2, true));
+        assertFalse(RouteExecutor.sprintRunway(straight, 3, true));
+        for (var last : List.of(step(a.east(3), a.east(3).north(), WALK), step(a.east(3), a.east(4).up(), STEP_UP))) {
+            assertFalse(RouteExecutor.sprintRunway(List.of(straight.get(0), straight.get(1), straight.get(2), last), 0, false));
+        }
+    }
+
+    @Test
+    void walkingDisarmsVanillasSecondTapWithoutDelayingTheStride() {
+        int[] tapTimer = {7};
+        AgentSprintAccess driver = ticks -> tapTimer[0] = ticks;
+        assertFalse(Motor.sprintInput(driver, true, false));
+        assertEquals(0, tapTimer[0], "the next forward edge must not become a sprint");
+        assertTrue(Motor.sprintInput(driver, true, true), "retain a deliberate launch");
+        assertFalse(Motor.sprintInput(driver, false, true), "no sprint while braking");
+    }
+
+    @Test
+    void aSprintCannotStartInMidairAboveARollingSeriesOfLedges() {
+        VanillaTags.load();
+        var sight = new Perception(null, false);
+        var a = BlockPos.ORIGIN;
+        var pos = Vec3d.ofBottomCenter(a);
+        for (int i = 1; i <= 3; i++) {
+            var feet = a.east(i);
+            sight.recordObserved(feet, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(feet.up(), Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(feet.down(), Blocks.STONE.getDefaultState(), false);
+        }
+        assertTrue(Motor.clearRunway(sight, pos, 1, 0));
+        assertFalse(Motor.clearRunway(sight, pos.add(0, 1, 0), 1, 0));
+        sight.recordObserved(a.east(3).down(), Blocks.AIR.getDefaultState(), false);
+        assertFalse(Motor.clearRunway(sight, pos, 1, 0));
+    }
+
+    @Test
+    void lavaSideStepDownRequiresAlignmentAndTwoDryLanesAllTheWayThrough() {
+        VanillaTags.load();
+        var a = BlockPos.ORIGIN;
+        var drop = step(a, a.east().down(), DROP);
+        var center = Vec3d.ofBottomCenter(a);
+        assertTrue(RouteExecutor.terraceAligned(drop, center, Vec3d.ZERO, -90));
+        assertFalse(RouteExecutor.terraceAligned(drop, center, Vec3d.ZERO, -75));
+        assertFalse(RouteExecutor.terraceAligned(drop, center.add(0, 0, .28), Vec3d.ZERO, -90));
+        assertFalse(RouteExecutor.terraceAligned(drop, center, new Vec3d(0, 0, -.05), -90));
+        var map = new HashMap<BlockPos, BlockState>();
+        var b = drop.to();
+        for (var feet : List.of(b, b.east(), b.south(), b.east().south())) {
+            map.put(feet.down(), Blocks.STONE.getDefaultState());
+            map.put(feet, Blocks.AIR.getDefaultState());
+            map.put(feet.up(), Blocks.AIR.getDefaultState());
+        }
+        map.put(b.north(), Blocks.LAVA.getDefaultState());
+        assertTrue(RouteExecutor.dryTerrace(drop, map::get, map::get));
+        var changed = new HashMap<>(map);
+        changed.put(b.east(), Blocks.LAVA.getDefaultState());
+        assertFalse(RouteExecutor.dryTerrace(drop, map::get, changed::get), "fresh lava across the runout");
+        map.remove(b.south().down());
+        assertFalse(RouteExecutor.dryTerrace(drop, map::get, map::get), "one-wide ledge");
+    }
+
+    private static Pathfinder.Step step(BlockPos from, BlockPos to, Pathfinder.MoveKind kind) {
+        return new Pathfinder.Step(from, to, kind, List.of(), List.of(), 6);
+    }
+}

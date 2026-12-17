@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import io.gameharness.survival.mixin.AgentKeyboardAccess;
 import io.gameharness.survival.mixin.AgentMiningAccess;
+import io.gameharness.survival.mixin.AgentSprintAccess;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.IntToDoubleFunction;
 import net.fabricmc.fabric.api.event.client.player.ClientPlayerBlockBreakEvents;
@@ -56,11 +57,14 @@ final class Motor {
     enum LookMode { NORMAL, FINE, COMBAT, SCAN }
 
     private final MinecraftClient client;
+    private final Perception perception;
     private final FootingGuard footing;
     private final long seed = ThreadLocalRandom.current().nextLong();
 
     // Smooth angular velocity state (deg/s) carried across frames and gestures
     private boolean hasAimTarget;
+    private boolean focused;
+    private int tick;
     private long aimRevision;
     private float targetYaw;
     private float targetPitch;
@@ -103,6 +107,7 @@ final class Motor {
     private boolean wantRight;
     private boolean wantJump;
     private boolean wantSprint;
+    private boolean shortApproach;
     private boolean wantSneak;
     private BlockPos landing;
     private boolean committedLaunch;
@@ -123,6 +128,7 @@ final class Motor {
 
     Motor(MinecraftClient client, Perception perception) {
         this.client = client;
+        this.perception = perception;
         footing = new FootingGuard(pos -> client.world.getBlockState(pos), perception::getObserved);
         // The motor is installed once by AgentClient. Vanilla consumes the held attack on
         // the next tick, and may actually break a mask rather than the requested target.
@@ -165,7 +171,8 @@ final class Motor {
         cuts.reset();
         footing.reset();
         gait.reset();
-        motion.damp(0);
+        motion.reset();
+        glanceHoldUntilTick = -1;
         hasAimTarget = false;
         lastCutState = null;
         miningWorld = client.world;
@@ -177,6 +184,9 @@ final class Motor {
     /** Called at the start of every client tick before setting new desires. */
     void beginTick(int currentTick) {
         if (miningWorld != client.world) resetForLife();
+        tick = currentTick;
+        motion.observe(client.player.getPos(), client.player.getYaw());
+        focused = shortApproach = false;
         cuts.beginTick(currentTick);
         wantForward = false;
         wantBack = false;
@@ -214,19 +224,29 @@ final class Motor {
         opts.leftKey.setPressed(wantLeft);
         opts.rightKey.setPressed(wantRight);
         opts.jumpKey.setPressed(safeJump);
-        opts.sprintKey.setPressed(wantSprint && wantForward);
+        AgentSprintAccess driver = player == null || player.hasVehicle() ? null : (AgentSprintAccess) player;
+        sprintKey(sprintInput(driver, wantForward, wantSprint));
         opts.sneakKey.setPressed(wantSneak);
         opts.attackKey.setPressed(wantAttack);
         opts.useKey.setPressed(wantUse);
     }
 
+    static boolean sprintInput(AgentSprintAccess driver, boolean forward, boolean sprint) {
+        // A strafe, jump, or short correction may contain two genuine forward
+        // presses. Disarm only the alternative sprint gesture, never the stride.
+        if (driver != null && forward && !sprint) driver.agent$setSprintTapTicks(0);
+        return forward && sprint;
+    }
+
+    private void sprintKey(boolean down) {
+        var opts = client.options;
+        if (opts.sprintKey.isPressed() != down) {
+            opts.sprintKey.setPressed(down || opts.getSprintToggled().getValue());
+        }
+    }
+
     private void guardMovement(ClientPlayerEntity player) {
         boolean wet = player.isTouchingWater();
-        if (!wet && !committedLaunch && player.isOnGround() && !wantJump && !wantSneak
-                && !wantLeft && !wantRight && landing == null && gait.wouldDoubleTap()) {
-            // Decide to coast before the footing check so it sees the actual stride.
-            wantForward = wantSprint = false;
-        }
         if (!committedLaunch && (wet || player.isOnGround())) {
             double forward = wantForward ? 1 : wantBack ? -1 : 0;
             double right = wantRight ? 1 : wantLeft ? -1 : 0;
@@ -247,6 +267,10 @@ final class Motor {
                 }
                 case RECOVER -> recoverWater(player, v);
             }
+            if (!wet && wantSprint && !player.isSprinting()
+                    && (shortApproach || wantJump || !clearRunway(perception, player.getPos(), dx, dz))) {
+                wantSprint = false;
+            }
         } else if (committedLaunch) {
             footing.reset();
         } else if (footing.recovering(player.getPos())) {
@@ -257,17 +281,29 @@ final class Motor {
             // Swimming and a verified running jump have their own timing.
             gait.reset();
         } else {
-            wantSprint = gait.sprint(wantSprint && wantForward, player.isSprinting(),
-                player.horizontalCollision || attackCooldownTicks > 0 || player.isUsingItem());
+            wantSprint = gait.sprint(wantSprint && wantForward && (player.isOnGround() || player.isSprinting()),
+                player.isSprinting(), player.horizontalCollision || attackCooldownTicks > 0
+                    || player.isUsingItem() || wantUse || wantAttack);
         }
         // Releasing only the sprint key leaves vanilla sprinting until forward is
         // released. Brake for one input tick before a slow move or a normal leap.
         if (releaseSprint(player.isSprinting(), wantSprint, wet) && player.isOnGround() && !committedLaunch) {
             wantForward = wantJump = false;
         }
-        if (!wet && !committedLaunch) {
-            gait.recordForward(wantForward, player.isOnGround());
+    }
+
+    // Test the actual key-bearing, not just the intended destination. Only
+    // launch a sprint across known, level ground; normal walking still explores.
+    static boolean clearRunway(Perception perception, Vec3d pos, double dx, double dz) {
+        int y = MathHelper.floor(pos.y);
+        for (int d = 1; d <= 3; d++) {
+            int x = MathHelper.floor(pos.x + dx * d);
+            int z = MathHelper.floor(pos.z + dz * d);
+            if (!Perception.isSolidSupport(perception.getObserved(x, y - 1, z))
+                    || !Pathfinder.dry(perception.getObserved(x, y, z))
+                    || !Pathfinder.dry(perception.getObserved(x, y + 1, z))) return false;
         }
+        return true;
     }
 
     private void recoverWater(ClientPlayerEntity player, Vec3d v) {
@@ -285,32 +321,23 @@ final class Motor {
         private int clearTicks;
         private int restartDelay;
         private boolean pressed;
-        private boolean walking;
-        private int tapTicks;
+        private int runningTicks;
 
         boolean sprint(boolean requested, boolean sprinting, boolean interrupted) {
-            if (interrupted || pressed && (!sprinting || !requested)) restartDelay = 10;
-            else if (restartDelay > 0) restartDelay--;
-            clearTicks = requested && !interrupted ? Math.min(5, clearTicks + 1) : 0;
-            pressed = requested && !interrupted && restartDelay == 0 && (sprinting || clearTicks >= 5);
+            if (interrupted || pressed && (!sprinting || !requested) || !pressed && sprinting) {
+                // A failed launch or short burst is evidence that this lane
+                // isn't open. Don't retry on each landing or weapon cooldown.
+                restartDelay = runningTicks < 8 ? 24 : 12;
+            } else if (restartDelay > 0) restartDelay--;
+            clearTicks = requested && !interrupted && !sprinting ? Math.min(8, clearTicks + 1) : 0;
+            pressed = requested && !interrupted && restartDelay == 0 && (pressed && sprinting || clearTicks >= 8);
+            runningTicks = pressed ? Math.min(8, runningTicks + 1) : 0;
             return pressed;
         }
 
-        // Vanilla 1.21.4 also sprints on two rising edges of forward within
-        // seven ticks. Coast before a second short walk, not during a stride.
-        boolean wouldDoubleTap() {
-            return !walking && tapTicks > 1;
-        }
-
-        void recordForward(boolean forward, boolean grounded) {
-            if (tapTicks > 0) tapTicks--;
-            if (forward && !walking && grounded && !pressed) tapTicks = 7;
-            walking = forward;
-        }
-
         void reset() {
-            clearTicks = restartDelay = tapTicks = 0;
-            pressed = walking = false;
+            clearTicks = restartDelay = runningTicks = 0;
+            pressed = false;
         }
     }
 
@@ -323,7 +350,7 @@ final class Motor {
         opts.leftKey.setPressed(false);
         opts.rightKey.setPressed(false);
         opts.jumpKey.setPressed(false);
-        opts.sprintKey.setPressed(false);
+        sprintKey(false);
         opts.sneakKey.setPressed(false);
         opts.attackKey.setPressed(false);
         opts.useKey.setPressed(false);
@@ -339,6 +366,21 @@ final class Motor {
 
     /** Set a smooth camera goal in degrees. */
     void lookAtAngles(float yaw, float pitch, LookMode mode) {
+        if (mode == LookMode.SCAN) {
+            if (focused || client.player == null) return;
+            yaw = motion.scanYaw(client.player.getYaw(), yaw);
+        } else {
+            focused = true;
+        }
+        setAim(yaw, pitch, mode);
+    }
+
+    void lookAlongTravel(float yaw, float pitch, double distance) {
+        if (focused || client.player == null) return;
+        setAim(motion.travelYaw(client.player.getYaw(), yaw, distance, tick), pitch, LookMode.NORMAL);
+    }
+
+    private void setAim(float yaw, float pitch, LookMode mode) {
         pitch = MathHelper.clamp(pitch, -89.5f, 89.5f);
         if (!hasAimTarget || mode != lookMode || angleDist(yaw, pitch, targetYaw, targetPitch) > 4.0) {
             var player = client.player;
@@ -393,7 +435,7 @@ final class Motor {
 
         float curYaw = player.getYaw();
         float curPitch = player.getPitch();
-        double dy = MathHelper.wrapDegrees(targetYaw - curYaw);
+        double dy = motion.yawError(curYaw, targetYaw);
         double dp = targetPitch - curPitch;
         motion.step(dy, dp, dt, lookMode, gestureEffort, gestureInitialDist, gestureArcSign * gestureArcMag);
         if (motion.yawStep == 0 && motion.pitchStep == 0) return;
@@ -425,7 +467,15 @@ final class Motor {
      */
     void lookAroundHumanized(float baseYaw, float basePitch, float maxYawOffset, float pitchSpread,
                              int currentTick, LookMode mode) {
+        if (focused || client.player == null) return;
+        // Some callers ask to glance around the current view. Do not feed
+        // the previous glance's own offset back into the next baseline.
+        if (currentTick >= glanceLastTick && currentTick - glanceLastTick <= 8
+                && !Float.isNaN(glanceAnchorBaseYaw) && baseYaw == client.player.getYaw()) {
+            baseYaw = glanceAnchorBaseYaw;
+        }
         boolean reset = glanceHoldUntilTick < 0
+            || currentTick < glanceLastTick
             || currentTick - glanceLastTick > 8
             || Float.isNaN(glanceAnchorBaseYaw)
             || Math.abs(MathHelper.wrapDegrees(baseYaw - glanceAnchorBaseYaw)) > 38.0f;
@@ -456,8 +506,11 @@ final class Motor {
                 glancePitchOffset = (float) ((uPitch - 0.45) * 2.0 * pitchSpread);
                 glanceHoldUntilTick = currentTick + 11 + (int) Math.round(uHold * 12.0);
             }
-            lookAtAngles(baseYaw + glanceYawOffset, basePitch + glancePitchOffset, mode);
         }
+        float yaw = glanceAnchorBaseYaw + glanceYawOffset;
+        float pitch = basePitch + glancePitchOffset;
+        if (mode == LookMode.NORMAL) lookAlongTravel(yaw, pitch, Double.POSITIVE_INFINITY);
+        else lookAtAngles(yaw, pitch, mode);
     }
 
     private static long mix(long v) {
@@ -515,7 +568,7 @@ final class Motor {
         if (steerLook) {
             double dy = target.y - player.getY();
             float desiredPitch = (float) MathHelper.clamp(-Math.toDegrees(Math.atan2(dy, Math.max(1.5, horiz))) * 0.55 + 6.0, -35.0, 42.0);
-            lookAtAngles(desiredYaw, desiredPitch, LookMode.NORMAL);
+            lookAlongTravel(desiredYaw, desiredPitch, horiz);
         }
 
         // Convert world bearing into player-relative forward/strafe input
@@ -532,6 +585,7 @@ final class Motor {
         if (wantLeft && wantRight) { wantLeft = false; wantRight = false; }
 
         wantSneak = sneak;
+        shortApproach |= horiz < 3.25;
         wantSprint = sprint && wantForward && !sneak && !wantBack
             && player.getHungerManager().getFoodLevel() > 6
             && (!player.horizontalCollision || jump);
@@ -598,6 +652,15 @@ final class Motor {
         wantSneak = false;
     }
 
+    static Vec3d columnAim(Vec3d eye, BlockPos pos, float yaw) {
+        if (Math.abs(eye.x - pos.getX() - .5) > .35 || Math.abs(eye.z - pos.getZ() - .5) > .35) return null;
+        boolean above = eye.y > pos.getY() + 1;
+        if (!above && eye.y >= pos.getY()) return null;
+        double angle = Math.toRadians(yaw);
+        return new Vec3d(eye.x - .10 * Math.sin(angle), pos.getY() + (above ? .99 : .01),
+            eye.z + .10 * Math.cos(angle));
+    }
+
     /**
      * Find a natural, reachable, off-center point on a visible face of `pos`.
      * Uses raycasting so we only aim at genuinely visible faces, never dead-center unless required.
@@ -608,6 +671,11 @@ final class Motor {
         if (player == null || world == null || pos == null) return null;
 
         Vec3d eye = player.getEyePos();
+        // Headroom and floor cuts are vertical gestures. Prefer a reachable
+        // point along the existing sight plane, even if an old aim was cached.
+        Vec3d vertical = columnAim(eye, pos, player.getYaw());
+        if (vertical != null && eye.squaredDistanceTo(vertical) <= REACH_SQ
+                && rayHitsBlock(world, player, eye, vertical, pos)) return vertical;
         // Reuse cached point if still visible and within reach (prevents aim jitter!)
         if (pos.equals(cachedAimBlock) && cachedAimPoint != null && eye.squaredDistanceTo(cachedAimPoint) <= REACH_SQ) {
             if (rayHitsBlock(world, player, eye, cachedAimPoint, pos)) {
@@ -689,6 +757,12 @@ final class Motor {
             BlockState st = world.getBlockState(support);
             if (st.isAir() || !st.getFluidState().isEmpty() || st.isReplaceable()) continue;
             Direction clickFace = dir.getOpposite();
+            Vec3d vertical = columnAim(eye, support, player.getYaw());
+            if (vertical != null && eye.squaredDistanceTo(vertical) <= REACH_SQ) {
+                BlockHitResult hit = raycastBlock(world, player, eye, vertical);
+                if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(support)
+                        && hit.getSide() == clickFace) return new PlacementHit(support, clickFace, vertical);
+            }
             double[][] uvs = {
                 {0.46, 0.54}, {0.5, 0.5}, {0.5, 0.80}, {0.32, 0.62}, {0.68, 0.38},
                 {0.5, 0.22}, {0.2, 0.2}, {0.8, 0.8}, {0.5, 0.15}, {0.5, 0.85}
@@ -784,7 +858,8 @@ final class Motor {
         if (step != null) {
             Vec3d eye = player.getEyePos();
             double offset = .30 + .40 * ((mix(pos.asLong() ^ seed) >>> 8 & 255) / 255.0);
-            Vec3d candidate = routeCutPoint(eye, pos, step, offset);
+            Vec3d candidate = columnAim(eye, pos, player.getYaw());
+            if (candidate == null) candidate = routeCutPoint(eye, pos, step, offset);
             if (candidate != null && eye.squaredDistanceTo(candidate) <= REACH_SQ
                     && rayHitsBlock(world, player, eye, candidate, pos)) aim = candidate;
         }
@@ -1063,10 +1138,12 @@ final class Motor {
         double pitchErr = Math.abs(desiredPitch - player.getPitch());
         double err = Math.hypot(yawErr, pitchErr * 0.6);
         if (err < deadzoneDeg) {
-            // Already facing generally toward the threat — let the mouse rest naturally!
-            if (hasAimTarget && currentAimErrorDeg() < 3.5) {
-                hasAimTarget = false;
-            }
+            focused = true;
+            clearAim();
+            return;
+        }
+        if (hasAimTarget && angleDist(desiredYaw, desiredPitch, targetYaw, targetPitch) < deadzoneDeg) {
+            focused = true;
             return;
         }
         // Bypass calm glance cooldown ONLY when threat is outside our front shield cone (> 45 deg off yaw!)
@@ -1121,6 +1198,8 @@ final class Motor {
         double dy = aimPoint.y - eye.y;
         double dz = aimPoint.z - eye.z;
         double horiz = Math.hypot(dx, dz);
+        shortApproach |= horiz < 6.5;
+        focused = true;
         float desiredYaw = horiz < 0.08 ? player.getYaw() : (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float desiredPitch = MathHelper.clamp((float) -Math.toDegrees(Math.atan2(dy, Math.max(1e-6, horiz))), -89.5f, 89.5f);
 
@@ -1128,10 +1207,8 @@ final class Motor {
         boolean crosshairOnTarget = client.crosshairTarget instanceof EntityHitResult ehr && ehr.getEntity() == target;
 
         // If crosshair is ALREADY resting on the mob's silhouette, stop moving the mouse completely!
-        if (crosshairOnTarget && errDeg < (urgentHostile ? 13.0 : 16.0)) {
-            if (hasAimTarget && errDeg < 10.0) {
-                hasAimTarget = false;
-            }
+        if (crosshairOnTarget) {
+            clearAim();
             return;
         }
         if (!shouldUpdateEntityAim(errDeg, crosshairOnTarget, urgentHostile, trackedReactionCooldown)) {

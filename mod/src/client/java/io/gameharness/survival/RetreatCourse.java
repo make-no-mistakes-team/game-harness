@@ -16,6 +16,13 @@ final class RetreatCourse {
     private int shoreTick;
     private int lostFloorTicks;
     private double originX, originZ;
+    private double netX, netZ;
+    private int started;
+    private float gazeYaw;
+    private double pendingX, pendingZ;
+    private int pendingSince;
+    private Vec3d guardSource;
+    private int guardUntil;
     private boolean displaced;
     private int handoffUntil = -1;
     private Vec3d tridentSource;
@@ -40,9 +47,45 @@ final class RetreatCourse {
         return tick - lastThrow >= 3 && tick - lastThrow <= 16;
     }
 
+    void guard(int tick, Vec3d source) {
+        guardSource = source;
+        guardUntil = tick + 12;
+        gazeYaw = Float.NaN;
+        pendingX = pendingZ = 0;
+    }
+
+    Vec3d guardSource(int tick) { return tick < guardUntil ? guardSource : null; }
+
+    boolean sustained(int tick, int ticks) { return steering() && tick - started >= ticks; }
+
+    /** A dogleg or a single clear tread changes the keys immediately, not the
+     * camera. Turn for a runway only once it survives several steps of motion. */
+    float travelYaw(int tick, float yaw, boolean runway) {
+        if (Float.isNaN(gazeYaw)) gazeYaw = yaw;
+        if (!runway || pendingX * dx + pendingZ * dz < 0.9) {
+            pendingX = runway ? dx : 0;
+            pendingZ = runway ? dz : 0;
+            pendingSince = tick;
+        } else if (tick - pendingSince >= 5) {
+            double angle = Math.toRadians(gazeYaw);
+            if (-Math.sin(angle) * dx + Math.cos(angle) * dz < 0.95) {
+                gazeYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            }
+        }
+        return gazeYaw;
+    }
+
     void release(int tick) {
+        guardSource = null;
         if (checkpoint < 0) return;
-        handoffUntil = displaced ? tick + 100 : -1;
+        // Even a short retreat around a corner must not send the next task
+        // straight back to the threat. A turn at the wall isn't net travel.
+        double distance = Math.hypot(netX, netZ);
+        handoffUntil = distance >= 1.5 ? tick + 100 : -1;
+        if (handoffUntil >= 0) {
+            dx = netX / distance;
+            dz = netZ / distance;
+        }
         checkpoint = until = -1;
         displaced = false;
         failedBearings = lostFloorTicks = 0;
@@ -72,6 +115,7 @@ final class RetreatCourse {
     boolean handingOff(int tick) { return tick <= handoffUntil; }
 
     void reset() {
+        guardSource = null;
         tridentSource = null;
         lastThrow = -100;
         handoffUntil = -1;
@@ -85,11 +129,15 @@ final class RetreatCourse {
 
     boolean active(int tick, double nearest) {
         if (failedBearings != 0 && tick - failedAt >= 50) failedBearings = 0;
+        if (displaced && nearest == Double.POSITIVE_INFINITY && tick >= until - 35) return false;
         return SurvivalReflexes.shouldHoldFleeHysteresis(tick, until, nearest);
     }
 
     double dirX() { return dx; }
     double dirZ() { return dz; }
+    boolean backtracks(double x, double z) {
+        return netX * x + netZ * z < -Math.max(1.5, 0.6 * Math.hypot(netX, netZ));
+    }
 
     boolean steering() { return checkpoint >= 0; }
 
@@ -148,17 +196,22 @@ final class RetreatCourse {
 
     void follow(CombatPlanner.EscapeAssessment route, int tick, double x, double z, boolean contact) {
         if (checkpoint < 0) {
+            started = tick;
+            gazeYaw = Float.NaN;
+            pendingX = pendingZ = 0;
             originX = x;
             originZ = z;
             handoffUntil = -1;
         }
-        if (!displaced && Math.hypot(x - originX, z - originZ) >= 5) displaced = true;
+        netX = x - originX;
+        netZ = z - originZ;
+        if (!displaced && Math.hypot(netX, netZ) >= 5) displaced = true;
         lostFloorTicks = 0;
         if (contact || until < 0) until = tick + 90;
         // Credit progress along the attempted course, never an arrow knocking
         // us back a block or two, or a shuffle across the same corner.
         // Shield walking covers only about 0.04 blocks/tick.
-        boolean guarding = tridentSource != null;
+        boolean guarding = tridentSource != null || guardSource(tick) != null;
         if (checkpoint < 0 || (x - startX) * dx + (z - startZ) * dz >= (guarding ? 0.8 : 1.3)) {
             checkpoint = tick;
             startX = x;

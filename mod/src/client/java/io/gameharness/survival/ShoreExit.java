@@ -22,6 +22,10 @@ final class ShoreExit {
     private Vec3d runout;
     private BlockPos target;
     private BlockPos swimFrom;
+    private final BlockPos[] channelTrail = new BlockPos[16];
+    private int visits;
+    private BlockPos cutting;
+    private float bestCut;
     private int stepsAlongWall;
     private double heading;
     private int dryTicks;
@@ -39,6 +43,9 @@ final class ShoreExit {
     double heading() { return heading; }
     boolean arrived() { return arrived; }
     BlockPos recentWater(int tick) { return tick - entryTick < 200 ? entry : null; }
+    double steering() {
+        return swimming ? Math.atan2(target.getZ() - swimFrom.getZ(), target.getX() - swimFrom.getX()) : heading;
+    }
 
     boolean surveying(int tick) { return tick < glanceUntil; }
     double surveyBearing() { return glanceBearing; }
@@ -134,7 +141,7 @@ final class ShoreExit {
         glanceUntil = 0;
         heading = bearing;
         lastWater = bank;
-        dryTicks = stepsAlongWall = 0;
+        dryTicks = visits = stepsAlongWall = 0;
         swimming = carving = false;
         aim(bank, bank, tick);
     }
@@ -147,6 +154,20 @@ final class ShoreExit {
         if (target != null) failed.put(target, tick + 140);
         target = null;
         carving = swimming = false;
+    }
+
+    /** Water slows mining. Give progress on this particular face time to
+     * finish, but not a repeated aim or a fresh swing on the same uncut face. */
+    void cutting(BlockPos cut, int tick, float progress) {
+        if (!cut.equals(cutting)) {
+            cutting = cut;
+            bestCut = 0;
+            progressTick = tick;
+        }
+        if (progress > bestCut) {
+            bestCut = progress;
+            progressTick = tick;
+        }
     }
 
     private static double projection(Direction dir, double heading) {
@@ -216,13 +237,13 @@ final class ShoreExit {
         for (Direction dir : Direction.Type.HORIZONTAL) {
             for (int d = 1; d <= 6; d++) {
                 BlockPos next = water.offset(dir, d);
-                if (probe.at(next) == Cell.WATER && probe.at(next.up()) == Cell.OPEN) continue;
+                if (breathable(next, probe)) continue;
                 if (probe.at(next) == Cell.SOLID) {
                     if (probe.at(next.offset(dir.getOpposite()).up(2)) != Cell.OPEN) break;
                     next = next.up();
                 }
                 if (dry(next, probe) && failed.getOrDefault(next, 0) <= tick) {
-                    double score = projection(dir, bearing) * 2 - d;
+                    double score = projection(dir, bearing) * 4 - d;
                     if (tread(next, dir, probe) != null) score += 4;
                     if (score > best) {
                         best = score;
@@ -258,11 +279,20 @@ final class ShoreExit {
 
     private void aim(BlockPos feet, BlockPos goal, int tick) {
         target = goal;
+        cutting = null;
         if (!swimming && horizontal(feet, goal) > 0) {
             heading = Math.atan2(goal.getZ() - feet.getZ(), goal.getX() - feet.getX());
         }
         progressTick = tick;
         bestDistance = Double.POSITIVE_INFINITY;
+    }
+
+    private boolean visited(BlockPos p) {
+        for (int i = 0; i < Math.min(visits, channelTrail.length); i++) {
+            BlockPos old = channelTrail[i];
+            if (old.getX() == p.getX() && old.getZ() == p.getZ()) return true;
+        }
+        return false;
     }
 
     private void seek(BlockPos water, int tick, Probe probe) {
@@ -276,11 +306,19 @@ final class ShoreExit {
         double best = Double.NEGATIVE_INFINITY, bestWall = Double.NEGATIVE_INFINITY;
         for (Direction dir : Direction.Type.HORIZONTAL) {
             BlockPos p = water.offset(dir);
-            double score = projection(dir, heading) - (p.equals(swimFrom) ? 3 : 0);
-            if (probe.at(p) == Cell.WATER && probe.at(p.up()) == Cell.OPEN
-                    && !failed.containsKey(p) && score > best) {
-                channel = p;
-                best = score;
+            double score = projection(dir, heading);
+            // Aim along a witnessed lane, not at each cell under the swimmer.
+            // Backing out through a visited tile is useful only if it leads
+            // to fresh water; a four-cell eddy is not four successful exits.
+            for (int distance = 1; distance <= 4; distance++) {
+                BlockPos lane = distance == 1 ? p : water.offset(dir, distance);
+                if (!breathable(lane, probe) || failed.containsKey(lane)) break;
+                if (visited(lane)) continue;
+                double gain = score + distance * .1;
+                if (gain > best) {
+                    channel = lane;
+                    best = gain;
+                }
             }
             if (probe.at(p) == Cell.SOLID && probe.at(p.up()) == Cell.SOLID
                     && (probe.at(p.up(2)) == Cell.OPEN || probe.at(p.up(2)) == Cell.SOLID)
@@ -294,7 +332,7 @@ final class ShoreExit {
             carving = true;
             aim(water, wall, tick);
         } else if (channel != null) {
-            stepsAlongWall = wall == null ? 0 : stepsAlongWall + 1;
+            stepsAlongWall++;
             swimFrom = water;
             swimming = true;
             aim(water, channel, tick);
@@ -312,11 +350,14 @@ final class ShoreExit {
             entryTick = tick;
             heading = bearing;
             swimFrom = null;
-            stepsAlongWall = 0;
+            visits = stepsAlongWall = 0;
         }
         if (wet) {
             dryTicks = 0;
             arrived = false;
+            if (swimming && (lastWater.getX() != feet.getX() || lastWater.getZ() != feet.getZ())) {
+                channelTrail[visits++ % channelTrail.length] = lastWater;
+            }
             lastWater = surface(feet, probe);
         }
         if (!wet && grounded) {
@@ -350,10 +391,13 @@ final class ShoreExit {
                 bestDistance = distance;
                 progressTick = tick;
             }
-            if (swimming && wet && horizontal(target, feet) == 0) {
+            if (swimming && (target.getX() - feet.getX()) * (target.getX() - swimFrom.getX())
+                    + (target.getZ() - feet.getZ()) * (target.getZ() - swimFrom.getZ()) <= 0) {
+                if (!wet) channelTrail[visits++ % channelTrail.length] = lastWater;
                 swimming = false;
                 target = null;
             } else if (tick - progressTick >= (carving ? 110 : 24)
+                    || swimming && !breathable(target, probe)
                     || !swimming && !carving && !dry(target, probe) || distance > 7) {
                 reject(tick);
             }
@@ -361,8 +405,14 @@ final class ShoreExit {
         if (target == null && wet) seek(lastWater, tick, probe);
         if (target == null) return new Step(null, wet || !grounded, null);
         if (carving) {
-            if (probe.at(target.up()) == Cell.SOLID) return new Step(target, true, target.up());
-            if (probe.at(target) == Cell.SOLID) return new Step(target, true, target);
+            Cell head = probe.at(target.up()), foot = probe.at(target);
+            if (probe.at(target.down()) != Cell.SOLID || head != Cell.SOLID && head != Cell.OPEN
+                    || foot != Cell.SOLID && foot != Cell.OPEN) {
+                reject(tick);
+                return new Step(null, true, null);
+            }
+            if (head == Cell.SOLID) return new Step(target, true, target.up());
+            if (foot == Cell.SOLID) return new Step(target, true, target);
             carving = false;
         }
         return new Step(target, wet || !grounded || target.getY() > feet.getY(), null);

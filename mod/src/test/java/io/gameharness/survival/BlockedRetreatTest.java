@@ -51,10 +51,12 @@ final class BlockedRetreatTest {
             return p.getX() < 0 || p.getZ() < 0 ? ShoreExit.Cell.BLOCKED : ShoreExit.Cell.WATER;
         };
         var step = course.bankStep(pos, true, false, 1, List.of(ARCHER), channel);
-        assertEquals(new BlockPos(1, 63, 0), step.target());
+        assertTrue(step.target().getX() > 0, "follow the open water to the side of the archer");
+        assertEquals(0, step.target().getZ(), "do not approach the guarded lip");
+        assertTrue(ShoreExit.clearLane(pos, Vec3d.ofBottomCenter(step.target()), 63, .3, false, channel));
         ShoreExit.Probe blocked = p -> p.getX() == 1 && p.getY() == 64 ? ShoreExit.Cell.BLOCKED : channel.at(p);
         var next = course.bankStep(pos, true, false, 2, List.of(ARCHER), blocked);
-        assertNotEquals(step.target(), next.target());
+        assertNull(next.target(), "recheck the entire lane when an intervening cell becomes blocked");
         assertNull(next.cut());
     }
 

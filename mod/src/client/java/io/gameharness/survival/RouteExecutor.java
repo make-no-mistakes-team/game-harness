@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import java.util.List;
+import java.util.function.Function;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.FallingBlock;
@@ -11,6 +12,7 @@ import net.minecraft.item.Items;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.LightType;
 
@@ -281,7 +283,6 @@ final class RouteExecutor {
                         } else {
                             // Select the scaffold only when placing it at the jump apex.
                             // Using 89 deg avoids sneak-eye-height pitch shortfalls and gimbal yaw flips.
-                            Vec3d downPoint = new Vec3d(placePos.getX() + 0.5, placePos.getY() - 0.01, placePos.getZ() + 0.5);
                             motor.lookAtAngles(player.getYaw(), 89.0f, Motor.LookMode.FINE);
                             boolean aimedAtFloor = isPillarFloorAimed(
                                 player.getPitch(),
@@ -295,7 +296,8 @@ final class RouteExecutor {
                                     motor.requestJump();
                                 }
                                 if (player.getY() >= placePos.getY() + 1.01) {
-                                    motor.placeBlockAgainst(placePos.down(), net.minecraft.util.math.Direction.UP, downPoint, scaffoldSlot);
+                                    motor.placeBlockAgainst(placePos.down(), net.minecraft.util.math.Direction.UP,
+                                        Motor.columnAim(player.getEyePos(), placePos.down(), player.getYaw()), scaffoldSlot);
                                 }
                             } else if (ticksOnStep > 16 && centerDist > 0.06) {
                                 motor.moveToward(center, false, false, true, false);
@@ -356,6 +358,15 @@ final class RouteExecutor {
             }
         }
 
+        // Keep looking through a bend even while the keys brake over the
+        // landing. The tread underfoot is a movement target, not a gaze target.
+        boolean followEdge = passage(step);
+        if (followEdge) {
+            int rise = step.to().getY() - step.from().getY();
+            float pitch = (float) Math.min(42, 6 - .55 * Math.toDegrees(Math.atan2(rise, 1.5)));
+            motor.lookAlongTravel(travelYaw(plan.steps(), stepIndex, player.getPos()), pitch, Double.POSITIVE_INFINITY);
+        }
+
         // Stay with the landing until contact. Continuing to press forward until the
         // center is underfoot carries a jumping player off a one-block-wide tread.
         if (!player.isOnGround() && !player.isTouchingWater()
@@ -367,15 +378,6 @@ final class RouteExecutor {
             return Status.RUNNING;
         }
 
-        // A tread is a movement target, not a gaze target. Keep the view down
-        // the passage while the keys handle centering, braking and backing up.
-        boolean followEdge = flat(step) || isAscent(step) || step.kind() == Pathfinder.MoveKind.DIG_WALK
-            || step.kind() == Pathfinder.MoveKind.STAIR_DOWN || step.kind() == Pathfinder.MoveKind.DROP;
-        if (followEdge) {
-            int rise = step.to().getY() - step.from().getY();
-            float pitch = (float) Math.min(42, 6 - .55 * Math.toDegrees(Math.atan2(rise, 1.5)));
-            motor.lookAtAngles(travelYaw(step, player.getPos()), pitch, Motor.LookMode.NORMAL);
-        }
         // If a STEP_UP has been snagged against the ledge edge for > 18 ticks, briefly step back toward step.from
         // to get clean run-up alignment instead of rubbing endlessly against the corner!
         if (isAscent(step) && ticksOnStep >= 18 && ticksOnStep % 24 < 5
@@ -399,6 +401,23 @@ final class RouteExecutor {
             steerTarget = Vec3d.ofBottomCenter(step.to());
         }
 
+        if (nearLavaDrop && step.kind() == Pathfinder.MoveKind.DROP && player.isOnGround()
+                && !player.isTouchingWater() && step.from().getY() - step.to().getY() == 1
+                && player.getY() > step.to().getY() + .65) {
+            // Sneak clamps even a one-block descent. Line up without leaving
+            // the lip; release only for a witnessed, still-clear broad terrace.
+            int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
+            float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            motor.lookAtAngles(yaw, 28, Motor.LookMode.NORMAL);
+            if (terraceAligned(step, player.getPos(), player.getVelocity(), player.getYaw())
+                    && dryTerrace(step, perception::getObserved, world::getBlockState)) {
+                motor.moveRelativeToYaw(dx, dz, false, false);
+            } else {
+                motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, true, false);
+            }
+            return Status.RUNNING;
+        }
+
         if (!nearLavaDrop && !player.isTouchingWater()
                 && (step.kind() == Pathfinder.MoveKind.DROP || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
             motor.moveToLanding(step.to(), false);
@@ -418,6 +437,55 @@ final class RouteExecutor {
         return pos.getY() < box.minY && pos.getY() + 1 >= box.minY - .1
             && pos.getX() < box.maxX && pos.getX() + 1 > box.minX
             && pos.getZ() < box.maxZ && pos.getZ() + 1 > box.minZ;
+    }
+
+    static boolean terraceAligned(Pathfinder.Step step, Vec3d pos, Vec3d velocity, float yaw) {
+        BlockPos from = step.from();
+        int dx = step.to().getX() - from.getX(), dz = step.to().getZ() - from.getZ();
+        double x = pos.x - from.getX() - .5, z = pos.z - from.getZ() - .5;
+        return Math.abs(dx) + Math.abs(dz) == 1 && Math.abs(pos.y - from.getY()) < .05
+            && x * dx + z * dz >= -.2 && x * dx + z * dz <= 1
+            && Math.abs(x * dz - z * dx) <= .12 && Math.abs(velocity.x * dz - velocity.z * dx) <= .02
+            && Math.abs(MathHelper.wrapDegrees(yaw - Math.toDegrees(Math.atan2(-dx, dz)))) <= 4;
+    }
+
+    static boolean dryTerrace(Pathfinder.Step step, Function<BlockPos, BlockState> seen,
+                              Function<BlockPos, BlockState> live) {
+        BlockPos to = step.to();
+        int dx = to.getX() - step.from().getX(), dz = to.getZ() - step.from().getZ();
+        return dryLane(to, dx, dz, seen, live)
+            && (dryLane(to.add(-dz, 0, dx), dx, dz, seen, live)
+                || dryLane(to.add(dz, 0, -dx), dx, dz, seen, live));
+    }
+
+    private static boolean dryLane(BlockPos to, int dx, int dz, Function<BlockPos, BlockState> seen,
+                                   Function<BlockPos, BlockState> live) {
+        BlockPos beyond = to.add(dx, 0, dz);
+        return dryTread(to, seen) && dryTread(beyond, seen) && dryTread(to, live) && dryTread(beyond, live);
+    }
+
+    private static boolean dryTread(BlockPos feet, Function<BlockPos, BlockState> block) {
+        return Perception.isSolidSupport(block.apply(feet.down()))
+            && Pathfinder.dry(block.apply(feet)) && Pathfinder.dry(block.apply(feet.up()));
+    }
+
+    private static boolean passage(Pathfinder.Step step) {
+        return flat(step) || isAscent(step) || step.kind() == Pathfinder.MoveKind.DIG_WALK
+            || step.kind() == Pathfinder.MoveKind.STAIR_DOWN || step.kind() == Pathfinder.MoveKind.DROP;
+    }
+
+    static float travelYaw(List<Pathfinder.Step> steps, int idx, Vec3d pos) {
+        Pathfinder.Step step = steps.get(idx);
+        float yaw = travelYaw(step, pos);
+        if (idx + 1 == steps.size()) return yaw;
+        Pathfinder.Step next = steps.get(idx + 1);
+        if (!passage(next)) return yaw;
+        int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
+        int nx = next.to().getX() - next.from().getX(), nz = next.to().getZ() - next.from().getZ();
+        int forward = dx * nx + dz * nz;
+        if (forward < 0) return yaw;
+        // Stay inside the forward-only key cone while approaching the bend.
+        return yaw + (float) (.17 * Math.toDegrees(Math.atan2(dx * nz - dz * nx, forward)));
     }
 
     static float travelYaw(Pathfinder.Step step, Vec3d pos) {
@@ -599,16 +667,32 @@ final class RouteExecutor {
 
     private boolean canSprintSegment(ClientPlayerEntity player, int idx) {
         if (player.getHungerManager().getFoodLevel() <= 6 || player.isTouchingWater()) return false;
-        Pathfinder.Step step = plan.steps().get(idx);
-        if (!flat(step) && !isAscent(step)) {
-            return false;
+        List<Pathfinder.Step> steps = plan.steps();
+        boolean running = player.isSprinting();
+        if (!sprintRunway(steps, idx, running)) return false;
+        for (int i = idx + 1; i < idx + (running ? 2 : 4); i++) {
+            Pathfinder.Step next = steps.get(i);
+            if (flood != null && flood.blocks(next) || Pathfinder.besideCliff(perception, next.to())
+                    || nearLavaEdge(next.to())) return false;
         }
-        if (idx + 1 >= plan.steps().size()) return false;
-        Pathfinder.Step next = plan.steps().get(idx + 1);
-        if (flood != null && flood.blocks(next)) return false;
-        return (flat(next) || isAscent(next)) && !needsCenter(step, next)
-            && next.toBreak().isEmpty() && !Pathfinder.besideCliff(perception, next.to())
-            && !nearLavaEdge(next.to()) && step.toBreak().isEmpty() && step.toPlace().isEmpty();
+        return true;
+    }
+
+    static boolean sprintRunway(List<Pathfinder.Step> steps, int idx, boolean running) {
+        int end = idx + (running ? 2 : 4);
+        if (end > steps.size()) return false;
+        for (int i = idx; i < end; i++) {
+            Pathfinder.Step step = steps.get(i);
+            if (!flat(step) && !(running && isAscent(step))
+                    || !step.toBreak().isEmpty() || !step.toPlace().isEmpty()) return false;
+            if (i > idx) {
+                Pathfinder.Step prev = steps.get(i - 1);
+                if (needsCenter(prev, step)) return false;
+                if (!running && (prev.to().getX() - prev.from().getX() != step.to().getX() - step.from().getX()
+                        || prev.to().getZ() - prev.from().getZ() != step.to().getZ() - step.from().getZ())) return false;
+            }
+        }
+        return true;
     }
 
     private boolean nearLavaEdge(BlockPos feet) {

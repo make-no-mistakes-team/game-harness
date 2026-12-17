@@ -2,9 +2,28 @@ package io.gameharness.survival;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import net.minecraft.block.Blocks;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class SafeDescentTest {
+    @Test void cliffStepRequiresAlignmentAndTheActualWitnessedDryLanding() {
+        VanillaTags.load();
+        var target = new BlockPos(-3, 10, 4);
+        var dry = Blocks.STONE.getDefaultState();
+        var air = Blocks.AIR.getDefaultState();
+        assertTrue(SafeDescent.alignedForStair(new Vec3d(-2.44, 11, 5.3), Direction.NORTH, target));
+        assertFalse(SafeDescent.alignedForStair(new Vec3d(-2.8, 11, 5.3), Direction.NORTH, target));
+        assertFalse(SafeDescent.alignedForStair(new Vec3d(-3.3, 11, 4.1), Direction.EAST, target));
+        assertEquals(target, SafeDescent.stairLanding(target, dry, p -> null));
+        assertEquals(target.down(2), SafeDescent.stairLanding(target, air, p -> p.equals(target.down(3)) ? dry : air));
+        assertNull(SafeDescent.stairLanding(target, air, p -> null));
+        assertNull(SafeDescent.stairLanding(target, air, p -> air));
+        assertNull(SafeDescent.stairLanding(target, air, p -> Blocks.LAVA.getDefaultState()));
+        assertNull(SafeDescent.stairLanding(target, Blocks.WATER.getDefaultState(), p -> dry));
+    }
 
     private static SafeDescent.AssessmentInput baseClearDrop() {
         return new SafeDescent.AssessmentInput(

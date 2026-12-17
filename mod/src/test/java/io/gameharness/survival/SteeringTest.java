@@ -82,13 +82,13 @@ final class SteeringTest {
     void briefClearingsAndInterruptedPursuitDoNotPumpTheSprintKey() {
         var gait = new Motor.SprintCadence();
         for (int i = 0; i < 30; i++) {
-            assertFalse(gait.sprint(i % 4 != 3, false, false), "short approach followed by a walk or aim gap");
+            assertFalse(gait.sprint(i % 7 != 6, false, false), "short approach followed by a walk or aim gap");
         }
         boolean running = false;
         for (int i = 0; i < 12; i++) running = gait.sprint(true, running, false);
         assertTrue(running);
         assertFalse(gait.sprint(true, false, false), "vanilla cancelled sprint despite a held request");
-        for (int i = 0; i < 8; i++) assertFalse(gait.sprint(true, false, false));
+        for (int i = 0; i < 21; i++) assertFalse(gait.sprint(true, false, false));
         running = false;
         for (int i = 0; i < 4; i++) running = gait.sprint(true, running, false);
         assertTrue(running);
@@ -97,22 +97,19 @@ final class SteeringTest {
         for (int i = 0; i < 7; i++) assertFalse(gait.sprint(true, false, false));
         for (int i = 0; i < 30; i++) assertFalse(gait.sprint(true, false, i % 7 == 0), "attacks or collisions");
         running = false;
-        for (int i = 0; i < 14; i++) running = gait.sprint(true, running, false);
+        for (int i = 0; i < 26; i++) running = gait.sprint(true, running, false);
         assertTrue(running, "a sustained clear chase still runs");
     }
 
     @Test
-    void restartingAnOrdinaryWalkCannotAccidentallyDoubleTapForward() {
+    void lingeringVanillaSprintCannotLaunchASecondBurst() {
         var gait = new Motor.SprintCadence();
-        gait.recordForward(true, true);
-        assertFalse(gait.wouldDoubleTap(), "holding forward does not cause a second tap");
-        gait.recordForward(true, true);
-        gait.recordForward(false, true);
-        assertTrue(gait.wouldDoubleTap());
-        for (int i = 0; i < 4; i++) gait.recordForward(false, true);
-        assertFalse(gait.wouldDoubleTap(), "the original tap is now seven ticks old");
-        gait.recordForward(true, false);
-        gait.recordForward(false, false);
-        assertFalse(gait.wouldDoubleTap(), "midair steering is not a grounded tap");
+        assertFalse(gait.sprint(true, true, false), "vanilla sprint with no preceding sprint key");
+        for (int i = 0; i < 18; i++) assertFalse(gait.sprint(true, false, false));
+        boolean running = false;
+        for (int i = 0; i < 12; i++) running = gait.sprint(true, running, false);
+        assertTrue(running);
+        assertFalse(gait.sprint(false, true, false), "stop immediately for an unexpected ledge");
+        for (int i = 0; i < 18; i++) assertFalse(gait.sprint(true, false, false), "do not re-arm on the next landing");
     }
 }

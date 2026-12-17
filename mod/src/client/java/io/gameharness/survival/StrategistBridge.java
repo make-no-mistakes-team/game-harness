@@ -216,6 +216,21 @@ final class StrategistBridge {
         env.addProperty("timePhase", timePhase);
         String biomeName = world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown");
         env.addProperty("biome", biomeName);
+        var expedition = runner.resourceExpedition();
+        if (expedition != null) {
+            JsonObject search = new JsonObject();
+            search.addProperty("phase", expedition.phase());
+            search.addProperty("need", expedition.need());
+            search.addProperty("bearingDegrees", expedition.bearingDegrees());
+            search.addProperty("netBlocks", expedition.netBlocks());
+            search.addProperty("bestNetBlocks", expedition.bestNetBlocks());
+            search.addProperty("targetBlocks", expedition.targetBlocks());
+            search.addProperty("reason", expedition.reason());
+            search.addProperty("startBiome", expedition.startBiome());
+            search.addProperty("biomeChanges", expedition.biomeChanges());
+            if (expedition.previousBiome() != null) search.addProperty("previousBiome", expedition.previousBiome());
+            root.add("resourceExpedition", search);
+        }
         env.addProperty("onIslandLikely", runner.isOnIslandLikely());
         env.addProperty("canSleepNow", world.getRegistryKey() == net.minecraft.world.World.OVERWORLD
             && BedRest.night(world.getTimeOfDay()) && !perception.isCombatFlowActive());
@@ -489,8 +504,8 @@ final class StrategistBridge {
         // V3: Honest spatial compass summary, death-item recovery memory, and universal stall/loop alert
         root.add("spatial", perception.buildSpatialSummary(player, world));
         if (deathMemory != null) {
-            JsonObject ld = deathMemory.toJson(feet, world.getRegistryKey().getValue().toString(), (int) tick, TaskRunner.hasAnyPickaxe(player));
-            if (ld != null) root.add("lastDeath", ld);
+            deathMemory.addDeathState(root, feet, world.getRegistryKey().getValue().toString(),
+                (int) tick, TaskRunner.hasAnyPickaxe(player));
         }
         if (progressMonitor != null) {
             root.add("stallAlert", progressMonitor.toAlertJson());

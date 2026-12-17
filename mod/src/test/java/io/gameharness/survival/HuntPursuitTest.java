@@ -32,11 +32,14 @@ final class HuntPursuitTest {
 
     @Test
     void carryingOnlyTwoPorkchopsDoesNotEndForagingButCookingBeatsExcessHunting() {
-        assertTrue(HuntPursuit.needsFood(0, 6, 15));
-        assertFalse(HuntPursuit.needsFood(6, 0, 20));
-        assertTrue(HuntPursuit.needsFood(1, 2, 15));
-        assertFalse(HuntPursuit.needsFood(0, 6, 10));
-        assertFalse(HuntPursuit.needsFood(0, 10, 10));
+        assertTrue(HuntPursuit.needsFood(0, 6, 15, 20, false));
+        assertFalse(HuntPursuit.needsFood(6, 0, 20, 20, false));
+        assertTrue(HuntPursuit.needsFood(1, 2, 15, 20, false));
+        assertFalse(HuntPursuit.needsFood(0, 6, 10, 20, false));
+        assertFalse(HuntPursuit.needsFood(0, 10, 10, 20, false));
+        assertFalse(HuntPursuit.needsFood(0, 3, 15, 14, false));
+        assertFalse(HuntPursuit.needsFood(0, 2, 15, 14, true));
+        assertTrue(HuntPursuit.needsFood(0, 0, 15, 14, true));
         assertTrue(HuntPursuit.score(7, 1, true) < HuntPursuit.score(6, 1, false));
         assertTrue(HuntPursuit.score(6, 1, false) < HuntPursuit.score(7, 5, true));
     }

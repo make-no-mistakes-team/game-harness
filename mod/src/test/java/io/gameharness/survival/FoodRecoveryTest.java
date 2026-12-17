@@ -51,14 +51,14 @@ final class FoodRecoveryTest {
 
     @Test void injuryFallsThroughRegenerationThresholdWithoutAnySightings() {
         var recovery = new FoodRecovery();
-        assertFalse(recovery.shouldSearch(3984, 20, 19, 0, false));
-        assertTrue(recovery.shouldSearch(4550, 13, 18, 0, false));
-        assertTrue(recovery.shouldSearch(4601, 13, 17, 0, false));
-        assertFalse(recovery.shouldSearch(4601, 13, 17, 1, false));
+        assertFalse(recovery.shouldSearch(3984, 20, 19, 0, 0, false));
+        assertTrue(recovery.shouldSearch(4550, 13, 18, 0, 0, false));
+        assertTrue(recovery.shouldSearch(4601, 13, 17, 0, 0, false));
+        assertFalse(recovery.shouldSearch(4601, 13, 17, 1, 0, false));
         assertTrue(SurvivalReflexes.needsFood(13, 17, false));
-        assertTrue(recovery.shouldSearch(13480, 2, 6, 0, false));
-        assertTrue(recovery.shouldSearch(13480, 20, 12, 0, false));
-        assertFalse(recovery.shouldSearch(13480, 20, 17, 0, false));
+        assertTrue(recovery.shouldSearch(13480, 2, 6, 0, 0, false));
+        assertTrue(recovery.shouldSearch(13480, 20, 12, 0, 0, false));
+        assertFalse(recovery.shouldSearch(13480, 20, 17, 0, 0, false));
     }
 
     @Test void newWorkDoesNotExtendProtectionAndAFailedSearchYieldsUnlessThereIsFreshEvidence() {
@@ -68,11 +68,11 @@ final class FoodRecoveryTest {
         assertFalse(recovery.committed(order(TaskKind.MINE_ORE, "iron"), 600));
         assertFalse(recovery.committed(search, 1100));
         recovery.exhausted(1100);
-        assertFalse(recovery.shouldSearch(1101, 2, 6, 0, false));
-        assertTrue(recovery.shouldSearch(1101, 2, 6, 0, true));
-        assertTrue(recovery.shouldSearch(1350, 2, 6, 0, false));
+        assertFalse(recovery.shouldSearch(1101, 2, 6, 0, 0, false));
+        assertTrue(recovery.shouldSearch(1101, 2, 6, 0, 0, true));
+        assertTrue(recovery.shouldSearch(1350, 2, 6, 0, 0, false));
         recovery.reset();
-        assertTrue(recovery.shouldSearch(1, 2, 6, 0, false));
+        assertTrue(recovery.shouldSearch(1, 2, 6, 0, 0, false));
     }
 
     @Test void escapeAndMealPlansAreNotMistakenForUnrelatedChores() {
@@ -85,6 +85,42 @@ final class FoodRecoveryTest {
         assertFalse(FoodRecovery.alternative(order(TaskKind.HUNT_ENTITY, "skeleton"), null));
         assertFalse(FoodRecovery.alternative(order(TaskKind.MINE_ORE, "iron"), food));
         assertFalse(FoodRecovery.alternative(order(TaskKind.FILL_WATER, "water"), food));
+    }
+
+    @Test void theCatchEndsAnUrgentSearchAndLeavesTheCookingRouteAlone() {
+        var recovery = new FoodRecovery();
+        Task hunt = recovery.commit(order(TaskKind.GATHER_FOOD, "food"), 100);
+        recovery.observe(hunt, 0, 0, 17);
+        recovery.observe(hunt, 0, 6, 16);
+        assertTrue(recovery.stocked(hunt));
+        assertFalse(recovery.shouldSearch(800, 15, 6, recovery.ready(), recovery.raw(), true));
+
+        Task cook = order(TaskKind.SMELT, "cooked_mutton");
+        Task furnace = order(TaskKind.CRAFT, "furnace");
+        Task table = order(TaskKind.PLACE_BLOCK, "minecraft:crafting_table");
+        assertTrue(FoodRecovery.preparing(order(TaskKind.GATHER_WOOD, "logs"), java.util.List.of()));
+        assertTrue(FoodRecovery.preparing(order(TaskKind.CRAFT, "wooden_pickaxe"), java.util.List.of()));
+        assertTrue(FoodRecovery.preparing(order(TaskKind.MINE_STONE, "stone"), java.util.List.of()));
+        assertTrue(FoodRecovery.preparing(table, java.util.List.of()));
+        assertTrue(FoodRecovery.preparing(order(TaskKind.NAVIGATE, "dry ground"), java.util.List.of(furnace)));
+        assertTrue(FoodRecovery.preparing(order(TaskKind.GATHER_BLOCK, "dirt"),
+            java.util.List.of(order(TaskKind.NAVIGATE, "open bank"), table, furnace, cook)));
+        assertFalse(FoodRecovery.preparing(order(TaskKind.MINE_ORE, "iron"), java.util.List.of()));
+    }
+
+    @Test void anUnpaidCookingAttemptYieldsAndDoesNotImmediatelyReinstallItself() {
+        var recovery = new FoodRecovery();
+        Task prep = recovery.commit(order(TaskKind.SMELT, "raw_meat"), 100);
+        assertFalse(recovery.committed(prep, 160));
+        assertFalse(recovery.canPrepare(160));
+        assertTrue(recovery.canPrepare(350));
+        recovery.preparationFailed(360);
+        assertFalse(recovery.canPrepare(400));
+        assertTrue(recovery.preparationBlocked(400));
+        assertTrue(recovery.canPrepare(600));
+        recovery.preparationFailed(700);
+        recovery.reset();
+        assertTrue(recovery.canPrepare(701));
     }
 
     @Test void cookingMustHaveFuelLeftAfterMakingTheTable() {

@@ -73,6 +73,16 @@ headroom, cut steps, bridge to a visible landing or climb with blocks.
 Move disposable material into the hotbar before planning placements. Prefer
 an easy step down to a bridge and avoid open lava. On a narrow crossing,
 suppress sprinting and protect the edge. Recheck support as the route changes.
+Keep the camera aligned with the flight of stairs while correcting the
+player's footing. On a hunt, sprint on a clear approach rather than
+restarting the sprint after every swing.
+
+When local options run thin, the strategist can start an expedition for
+any purpose, choose a bearing, and set or revise a distance or leave it
+open. Short detours needn't end the trip. Count displacement, not laps.
+Reaching the requested distance doesn't prove the player found what it
+wanted. Switch tasks on useful sightings. Use navigation to return to a
+known landmark. Gathering wood can also sustain a search across biomes.
 
 Sky at the bottom of a ravine doesn't mean the player has reached the rim.
 For water, look for a breathable crossing and a bank with room to walk on.
@@ -83,7 +93,9 @@ At a high drop the player can use a water clutch, a waterfall, a boat, cliff
 stairs or placed blocks. Refuse an unseen or hazardous landing. A waterfall
 ride keeps control through the descent and checks that the bucket reclaimed
 the source. In a flooded tunnel, seal the inlet or swim to a nearby observed
-air pocket. Fire, suffocation and critically low air take priority.
+air pocket. If a ceiling blocks ascent, try another observed passage or
+cut a safe opening. Recover air before returning to the route and avoid
+the failed dive. Fire, suffocation and critically low air take priority.
 
 ### Mining, caves, crafting, and inventory
 
@@ -106,6 +118,8 @@ in the next ingredient's slot. Reserve room for intermediate products, the
 result and the cursor stack. Clear excess rubble before it crowds out useful
 stock. In a confined stair the player can cut a side pocket for discards.
 Repeating a failed transfer without freeing space isn't recovery.
+Hold a placement target long enough to aim. If it fails, try another
+face or make space. Reissuing a recipe doesn't reset a failed stance.
 
 The player can make a furnace, load it and check that cooking has started.
 Compatible orders can share a furnace and remaining heat. On return, inspect
@@ -136,7 +150,8 @@ even after losing sight of it. Don't release retreat just because melee
 pursuit failed. Abandon exposed shelter work if an intruder can get in.
 
 Hunt, fish, forage, cook and eat before a shortage becomes an emergency.
-Preserve cookable meat unless starving or critically hurt with no way to cook.
+Count raw supplies before hunting again. If cooking is blocked at the
+sprint threshold, eat safe raw meat before risking food that causes Hunger.
 Turn away from interactive blocks to eat. Weigh the cost of leaving a deep
 mine against food already carried. Reuse known stairs where possible. If no
 pick or replacement materials remain, digging out by hand can take minutes.
@@ -150,9 +165,10 @@ These estimates inform decisions. They don't train the model or impose a fixed
 wood quota. A new world gets no coordinates or model notes from another world.
 
 A death starts a new life, not necessarily a new attempt. Compare the value
-of recovery with distance, danger and estimated item lifetime. A new plan
-must match the current life and dimension. A continuation copies an eligible
-save into a new attempt; it isn't a fresh start.
+of recovery with distance, danger and estimated item lifetime. A few
+pickups don't settle a scattered kit. Check what's missing and whether
+another search is safe. A new plan must match the current life and dimension.
+A continuation copies an eligible save into a new attempt; it isn't a fresh start.
 
 ### Portal construction
 

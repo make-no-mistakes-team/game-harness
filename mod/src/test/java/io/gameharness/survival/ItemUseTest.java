@@ -42,6 +42,34 @@ final class ItemUseTest {
     }
 
     @Test
+    void stalledCookingPermitsASafeBiteAtTheSprintThreshold() {
+        var recovery = new FoodRecovery();
+        recovery.preparationFailed(100);
+        for (var item : new net.minecraft.item.Item[] {
+                Items.MUTTON, Items.BEEF, Items.PORKCHOP, Items.RABBIT, Items.COD, Items.SALMON }) {
+            var raw = new ItemStack(item);
+            assertTrue(ItemUse.canEat(raw, 15, 6, !recovery.preparationBlocked(120), false));
+            assertFalse(ItemUse.canEat(raw, 15, 6, !recovery.preparationBlocked(400), false));
+            assertFalse(ItemUse.canEat(raw, 15, 6, false, true));
+            assertFalse(ItemUse.canEat(raw, 15, 8, false, false));
+        }
+        assertFalse(ItemUse.canEat(new ItemStack(Items.CHICKEN), 15, 6, false, false));
+    }
+
+    @Test
+    void riskyHotbarFoodCannotHideASaferBackpackMeal() {
+        var inventory = new net.minecraft.inventory.SimpleInventory(36);
+        inventory.setStack(0, new ItemStack(Items.CHICKEN));
+        assertEquals(-1, SurvivalReflexes.recoveryFoodSlot(inventory, 15, 6, false));
+        assertEquals(0, SurvivalReflexes.recoveryFoodSlot(inventory, 15, 2, false));
+        inventory.setStack(20, new ItemStack(Items.MUTTON));
+        assertEquals(20, SurvivalReflexes.recoveryFoodSlot(inventory, 15, 2, false));
+        assertEquals(20, SurvivalReflexes.recoveryFoodSlot(inventory, 15, 6, false));
+        inventory.setStack(30, new ItemStack(Items.BREAD));
+        assertEquals(30, SurvivalReflexes.recoveryFoodSlot(inventory, 15, 2, false));
+    }
+
+    @Test
     void aBucketRequiresAnActualExchangeAndAnEligibleSourceOrPlacement() {
         var pour = new ItemUse(Items.WATER_BUCKET, 1, 0, -1, Items.BUCKET, 2, BlockPos.ORIGIN, 10);
         assertFalse(pour.confirmed(0, 0, 20, 2));

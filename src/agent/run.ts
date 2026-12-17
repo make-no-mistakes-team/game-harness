@@ -58,6 +58,7 @@ type Progress = {
   stall_detail?: string;
   dimension?: string;
   rock_broken?: number;
+  armor_points?: number;
   frame_blocks?: number;
   ignited?: boolean;
   cast_frame_blocks?: number;
@@ -712,7 +713,7 @@ function retainsGoal(goal: Goal, progress: PlayingProgress) {
     (progress.inventory[`minecraft:${goal}`] ?? 0) > 0;
 }
 
-function goalMilestones(goal: Goal, progress: PlayingProgress, highWater: Map<string, number>) {
+export function goalMilestones(goal: Goal, progress: PlayingProgress, highWater: Map<string, number>) {
   const changes: Record<string, number> = {};
   const tier = GOALS.indexOf(goal);
   const count = (item: string) => progress.inventory[`minecraft:${item}`] ?? 0;
@@ -745,6 +746,8 @@ function goalMilestones(goal: Goal, progress: PlayingProgress, highWater: Map<st
     capped("rawIron", count("raw_iron"), 3);
     capped("ironIngots", count("iron_ingot"), 3);
     capped("ironPickaxe", count("iron_pickaxe"), 1);
+    capped("armor", progress.armor_points ?? 0, 20);
+    capped("shield", count("shield"), 1);
     if (tier >= 3) capped("diamond", count("diamond"), tier === 3 ? 1 : 3);
     if (goal === "diamond_pickaxe") {
       capped("diamondPickaxe", count("diamond_pickaxe"), 1);
@@ -758,6 +761,7 @@ function goalMilestones(goal: Goal, progress: PlayingProgress, highWater: Map<st
       capped("diamondPickaxe", count("diamond_pickaxe"), 1);
       capped("obsidian", count("obsidian"), 10);
       capped("bucket", count("bucket") + count("water_bucket"), 1);
+      capped("waterBucket", count("water_bucket"), 1);
       capped("igniter", count("flint_and_steel"), 1);
       capped("portalFrame", progress.frame_blocks ?? 0, 10);
       capped("castFrame", progress.cast_frame_blocks ?? 0, 10);
@@ -766,6 +770,7 @@ function goalMilestones(goal: Goal, progress: PlayingProgress, highWater: Map<st
     const best = highWater.get("minedDepthBand");
     if (best === undefined) highWater.set("minedDepthBand", depthBand);
     else if (depthBand > best && (progress.status === "descending a mined staircase" ||
+      progress.status.startsWith("digging staircase to y=") || progress.status.startsWith("descending to y=") ||
       progress.status.startsWith("branch mining "))) {
       highWater.set("minedDepthBand", depthBand);
       changes.minedDepthY = -depthBand * 8;

@@ -12,6 +12,8 @@ final class TaskPolicy {
     private TaskPolicy() {}
 
     static boolean sameWork(Task current, Task proposed) {
+        // A water coordinate is a lead, not a second bucket quota.
+        if (current.kind() == TaskKind.FILL_WATER && proposed.kind() == TaskKind.FILL_WATER) return true;
         return current.kind() == proposed.kind() && current.count() == proposed.count()
             && (Objects.equals(current.target(), proposed.target()) || lavaSurvey(current) && lavaSurvey(proposed)
                 || current.kind() == TaskKind.NAVIGATE && current.pos() != null)
@@ -29,7 +31,7 @@ final class TaskPolicy {
         private final ArrayDeque<Finished> recent = new ArrayDeque<>();
 
         void record(Task task, int tick, String outcome) {
-            if ("replaced".equals(outcome)) return;
+            if ("replaced".equals(outcome) || task.kind() == TaskKind.FILL_WATER && !"completed".equals(outcome)) return;
             if (recent.size() == 16) recent.removeFirst();
             recent.addLast(new Finished(task, tick));
         }
@@ -86,6 +88,53 @@ final class TaskPolicy {
         }
         if (pending != null && sameWork(pending, proposed)) return;
         if (queue.size() < 8) queue.addLast(proposed);
+    }
+
+    /** A separate refill request can use a nearby bank before the preceding
+     * descent. Never reorder a sequence the model sent together. */
+    static final class WaterStop {
+        private Task descent;
+        private Task refill;
+        private Task paused;
+        private String detourId;
+
+        void append(Deque<Task> queue, Task active, Task proposed) {
+            Task previous = queue.isEmpty() ? active : queue.peekLast();
+            TaskPolicy.append(queue, active, proposed);
+            if (previous != null && previous != paused && proposed.kind() == TaskKind.FILL_WATER
+                    && (previous.kind() == TaskKind.EXPLORE_CAVE || previous.kind() == TaskKind.DIG_DOWN)
+                    && queue.peekLast() == proposed) {
+                descent = previous;
+                refill = proposed;
+            }
+        }
+
+        Task due(Deque<Task> queue, Task active, int y) {
+            if (refill == null || (active == null ? queue.peekFirst() : active) != descent) return null;
+            int destination = descent.kind() == TaskKind.DIG_DOWN && descent.pos() != null
+                ? descent.pos().getY() : descent.count();
+            if (y - destination <= 12) return null;
+            if (active != null) return queue.peekFirst() == refill ? refill : null;
+            var it = queue.iterator();
+            it.next();
+            return it.hasNext() && it.next() == refill ? refill : null;
+        }
+
+        void promote(Deque<Task> queue, Task active) {
+            queue.remove(refill);
+            if (active != null) queue.addFirst(active);
+            queue.addFirst(refill);
+            detourId = refill.id();
+            paused = descent;
+            descent = refill = null;
+        }
+
+        boolean detour(Task task) { return task.id().equals(detourId); }
+
+        void clear() {
+            descent = refill = paused = null;
+            detourId = null;
+        }
     }
 
     static Task localWaterOrder(Task task, double x, double z) {

@@ -232,6 +232,15 @@ final class CombatPlanner {
     static TacticalAction decideAction(CombatContext ctx, boolean retreating, boolean tridentFire) {
         TacticalAction action = chooseAction(ctx, tridentFire);
         if (!retreating) return action;
+        // A working escape wins. In a dead end a lone visible archer can be
+        // countered, but the motor must first find a dry route into reach.
+        if (ctx.trapped() && ctx.threats().size() == 1 && ctx.weaponScore() >= 6.5
+                && ctx.health() >= 11 && ctx.food() > 6) {
+            var archer = ctx.threats().getFirst();
+            if (archer.kind() == ThreatKind.SKELETON && !archer.occluded() && archer.dist() <= 9.5
+                    && (action == TacticalAction.RUSH || action == TacticalAction.SHIELD_ADVANCE
+                        || action == TacticalAction.FIGHT)) return action;
+        }
         return switch (action) {
             case CAUTIOUS_PEEK, FIGHT, RUSH, SHIELD_ADVANCE, CREEPER_KITE -> TacticalAction.FLEE;
             default -> action;
@@ -454,6 +463,19 @@ final class CombatPlanner {
      * A flank may sidestep a wall but never cut diagonally through it or leap a gap. */
     static Approach approach(double px, int py, double pz, float yaw, ThreatInfo target,
                              List<ThreatInfo> threats, CellProbe probe, boolean flank, int side) {
+        return approach(px, py, pz, yaw, target, threats, probe, flank, side, false);
+    }
+
+    static Approach counterApproach(double px, int py, double pz, float yaw, ThreatInfo target,
+                                    CellProbe probe, boolean flank, int side) {
+        var step = approach(px, py, pz, yaw, target, List.of(), probe, flank, side, true);
+        if (step != null || flank) return step;
+        return approach(px, py, pz, yaw, target, List.of(), probe, true, side, true);
+    }
+
+    private static Approach approach(double px, int py, double pz, float yaw, ThreatInfo target,
+                                     List<ThreatInfo> threats, CellProbe probe, boolean flank, int side,
+                                     boolean counter) {
         double tx = target.x() - px, tz = target.z() - pz;
         double len = Math.max(0.01, Math.hypot(tx, tz));
         int x = (int) Math.floor(px), z = (int) Math.floor(pz);
@@ -488,7 +510,7 @@ final class CombatPlanner {
             if (flank) score += Math.abs(lateral) * 5 + lateral * side * 2;
             if (target.y() >= py + 1) score += (by - py) * 5;
             else if (by != py) score -= 0.75;
-            if (score > best) {
+            if (score > best && (!counter || dryApproach(bx, by, bz, target, probe))) {
                 best = score;
                 bestX = dx;
                 bestZ = dz;
@@ -497,6 +519,56 @@ final class CombatPlanner {
             }
         }
         return best == Double.NEGATIVE_INFINITY ? null : new Approach(bestX, bestZ, jump, sprint);
+    }
+
+    /** After the first step (possibly a flank), require observed treads to
+     * striking distance. An open step along a cliff is not a way up it. */
+    private static boolean dryApproach(int x, int y, int z, ThreatInfo target, CellProbe probe) {
+        double dx = target.x() - x - 0.5, dz = target.z() - z - 0.5;
+        double dist = Math.hypot(dx, dz);
+        int startX = x, startZ = z;
+        for (int i = 1; i <= Math.ceil(dist); i++) {
+            if (Math.hypot(target.x() - x - 0.5, target.z() - z - 0.5) <= 2.5
+                    && Math.abs(y - target.y()) <= 1.5) return true;
+            int bx = startX + (int) Math.round(dx * i / dist);
+            int bz = startZ + (int) Math.round(dz * i / dist);
+            if (bx == x && bz == z) continue;
+            y = dryStep(probe, x, y, z, bx, bz);
+            if (y == Integer.MIN_VALUE) return false;
+            x = bx;
+            z = bz;
+        }
+        return Math.abs(y - target.y()) <= 1.5;
+    }
+
+    /** A last sidestep on observed ground, not space for sprinting or eating. */
+    static EscapeAssessment escapeStep(double px, int py, double pz, float yaw, List<ThreatInfo> threats,
+                                       CellProbe probe, RetreatCourse course) {
+        var danger = pickPrimaryThreat(threats);
+        if (danger == null || danger.occluded() || danger.blastRisk() || danger.tridentRisk()) return null;
+        int x = (int) Math.floor(px), z = (int) Math.floor(pz);
+        double best = Double.NEGATIVE_INFINITY, bestX = 0, bestZ = 0;
+        for (int i = 0; i < 8; i++) {
+            double angle = Math.toRadians(yaw + 45 * i);
+            double dx = -Math.sin(angle), dz = Math.cos(angle);
+            double along = course.steering() ? dx * course.dirX() + dz * course.dirZ() : 0;
+            if (along < -0.5 || course.blocked(dx, dz)) continue;
+            int bx = (int) Math.floor(px + dx), bz = (int) Math.floor(pz + dz);
+            if (bx == x && bz == z || dryStep(probe, x, py, z, bx, bz) == Integer.MIN_VALUE) continue;
+            double minGain = Double.POSITIVE_INFINITY;
+            for (var t : threats) {
+                double gain = Math.hypot(px + dx - t.x(), pz + dz - t.z()) - Math.hypot(px - t.x(), pz - t.z());
+                minGain = Math.min(minGain, gain);
+            }
+            if (minGain < -0.15) continue;
+            double score = minGain + along;
+            if (score > best) {
+                best = score;
+                bestX = dx;
+                bestZ = dz;
+            }
+        }
+        return best == Double.NEGATIVE_INFINITY ? null : new EscapeAssessment(bestX, bestZ, best, 1, true);
     }
 
     static int dryStep(CellProbe probe, int x, int y, int z, int bx, int bz) {

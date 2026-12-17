@@ -115,6 +115,8 @@ combat geometry and sound cues. It **does not clear the block map**, resource
 indexes or cached cave sightings. `CaveExplorer` resets its search but keeps
 recorded staircases. Camp landmarks, last-seen supplies and death recovery
 records can also survive within the run.
+`lastDeath` and `earlierUnresolvedDeaths` estimate outstanding losses
+from matching inventory gains near each site, not item provenance.
 
 Memory can go stale. The block map keys entries by coordinates alone, without
 a dimension. Recheck sites after a dimension change. The player has to
@@ -135,6 +137,8 @@ reports up to six recent sounds by kind, compass direction, proximity and
 age. Ore targets and landmarks can include exact coordinates. `combat.threats`
 marks estimates as `occluded`; `portal.lastScan` summarizes site selection.
 A reply can arrive after the scene has changed.
+`resourceExpedition` reports search direction, displacement and changes
+of biome along the route. It doesn't reveal the biome beyond the player.
 
 ## Diagnostic exception
 

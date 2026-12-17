@@ -120,9 +120,9 @@ records can also survive within the run.
 `lastDeath` and `earlierUnresolvedDeaths` estimate outstanding losses
 from matching inventory gains near each site, not item provenance.
 
-Memory can go stale. The block map keys entries by coordinates alone, without
-a dimension. Recheck sites after a dimension change. The player has to
-reopen camp containers to check their contents.
+Recheck sites after a dimension change. Coordinates from the previous
+dimension aren't observations of the new one. The player has to reopen
+camp containers to check their contents.
 
 ## What the model receives
 
@@ -142,6 +142,9 @@ marks estimates as `occluded`; `portal.lastScan` summarizes site selection.
 Emergency foods such as rotten flesh don't count as ready meals.
 `resourceExpedition` reports terrain, direction, displacement and changes
 of biome along the way. It doesn't reveal the biome beyond the player.
+Travel leads come from observed blocks. Eye bearings estimate a direction
+from visible flight, not a structure lookup. Losing sight of a target is
+not proof that an attack killed it.
 
 ## Diagnostic exception
 

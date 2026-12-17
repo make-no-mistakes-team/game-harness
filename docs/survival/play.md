@@ -17,7 +17,7 @@ Keep this terminal open. The runner prints a directory under
 `local/survival-agent/runs/`. Save the directory name (the **run basename**)
 for [stopping](#stop-without-losing-the-save) or [continuing](recovery.md).
 
-Choose one [built-in milestone](../../src/shared/goals.ts) per attempt:
+Choose one [goal](../../src/shared/goals.ts) per attempt:
 
 - `wooden_pickaxe`, `stone_pickaxe`, `iron_pickaxe` or `diamond_pickaxe`:
   craft and retain that pickaxe. For a diamond pickaxe, saved totals must
@@ -29,6 +29,12 @@ Choose one [built-in milestone](../../src/shared/goals.ts) per attempt:
   A lit frame alone can qualify for a [checkpoint](recovery.md), not a win.
   To verify a continued portal run, the save must also show a new ignition
   or the world's first recorded Nether entry during that attempt.
+- `beat_game` (**With model**): defeat the Ender Dragon and enter the
+  exit portal in a single fresh, unassisted run. The host checks a live
+  End visit followed by credits against the player's saved advancements
+  and Dragon kill. Continuing a world counts as practice.
+- `custom` (**With model**): give the player an objective in your own words.
+  A model report ends the attempt as **unverified**, never a benchmark win.
 
 The runner checks live progress against the saved vanilla world after
 shutdown. Only a verified win with a completed recording exits `0`. See
@@ -51,10 +57,15 @@ Omit it or use `--reasoning auto` for the provider default. The CLI
 doesn't inherit the desktop preference. Put [continuation and recovery
 options](recovery.md) **after** the goal. Don't pass a duration.
 
-Usually omit `--task`. The [parser](../../src/agent/strategy-options.ts)
-accepts only recognized ways to restate the selected goal, such as
-`--task "Mine a diamond." diamond`. It rejects custom instructions,
-extra constraints and mismatched goals.
+For **Custom goal**, put a single line of up to 500 characters before `custom`:
+
+```sh
+bun run play:agent --strategy model --model PROVIDER/MODEL --task "Build a shelter beside a river and sleep there" custom
+```
+
+Keep secrets out of the objective. The model receives it and local history
+retains it. For a built-in goal, omit `--task` or use a
+[recognized restatement](../../src/agent/strategy-options.ts) of that goal.
 
 Requests send game state, including inventory, vitals and observations, and
 count toward account usage. The model suggests tasks. The local player can
@@ -75,7 +86,10 @@ Select **Start run**. If it's disabled, check the message below it and
 **Settings → Minecraft**. The desktop manages one run and can't take over
 a terminal run.
 
-Watch gameplay, milestones, health, food and deaths in the operator view.
+Watch gameplay, health, food and deaths in the operator view. In model
+mode, **Plan** shows the current branches and action results. Select
+**Expand** for a larger view or **Milestones** for separate benchmark
+observations. Local reflexes can briefly take over from a planned action.
 If the video goes stale, use **Reconnect video** when offered. Select
 **Inventory** or press **E** to inspect reported slots, including armor,
 offhand and the 2×2 crafting grid when available. Press **E** again to
@@ -94,7 +108,8 @@ Choose **Watch replay** on the result card or in **History**, which includes
 ordinary terminal runs and a goal filter. On synchronized recordings, use
 **Play**, **Pause** and the timeline, or select a thought or marker to seek.
 If **Replay timing unknown** appears, use the video's own controls. Replays
-show only the footage, thoughts and progress samples recorded.
+show recorded data only. With known timing, the plan follows the scrubber.
+Older runs may have no plan history.
 
 ## Watch and inspect runs
 

@@ -1,9 +1,9 @@
 # GameHarness
 
-GameHarness is a Minecraft Java Edition Survival player. The goal is to
-beat Minecraft from a fresh world and let players set their own gameplay
-tasks in plain language. **Today you choose one of six milestones**, from
-crafting a wooden pickaxe to building a portal and entering the Nether.
+GameHarness plays Minecraft Java Edition in Survival mode. Choose a milestone,
+from crafting a wooden pickaxe to entering the Nether. With a connected
+model you can also set a goal in plain language or ask the player to beat
+the game. A full-game win hasn't been demonstrated.
 
 Play with local rules alone or let a connected model plan what to do next.
 The same Fabric mod sees the world, moves, uses tools and handles danger

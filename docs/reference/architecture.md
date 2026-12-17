@@ -57,8 +57,16 @@ The host writes `plan.json` after validating the reply and checking context.
 Java checks the run, life and dimension. `plan_applied` acknowledges receipt;
 the player may skip completed work, defer a switch or reject an unsafe action.
 
+The [plan timeline](../../src/strategist/plan-timeline.ts) joins the model's
+public branch labels to actor task IDs. Only the active task, queue or
+receipts can put an action on the diagram. A paused order still in the queue
+hasn't been cancelled. The desktop and replay read the same timestamped
+revisions from `plan-events.jsonl`.
+
 A replacement can supersede an obsolete journey once a committed interaction
 or crossing finishes. Appending work does not interrupt an active model task.
+Explicit dependencies let a hard failure cancel unfunded follow-up orders
+without dropping unrelated work. A partial haul may still be useful.
 If the queue empties underground, the local player can inspect nearby leads
 without automatically climbing to the surface. Model unavailability does not
 activate the separate Player only progression planner.

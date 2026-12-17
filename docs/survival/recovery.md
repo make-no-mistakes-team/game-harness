@@ -33,10 +33,10 @@ bun run play:agent diamond_pickaxe --continue-from "$RUN_BASENAME"
 ```
 
 For [model advice](play.md), put `--strategy model --model PROVIDER/MODEL`
-before the goal, using a connected model ID. An optional `--task` before
-the goal accepts only [recognized wording](../../src/agent/strategy-options.ts)
-for that goal. Custom objectives and constraints are unsupported. Follow the
-goal with one source flag and the basename. There is no duration argument.
+before the goal, using a connected model ID. For a [custom objective](play.md#add-asynchronous-model-advice),
+put `--task "..." custom` before the source flag and basename. From a
+custom run, choose another custom objective or practice `beat_game`.
+A continuation cannot count as a fresh full-game win.
 
 Check `world.fresh: false` and `world.parentRun` in the new declaration.
 The inventory and saved statistics carry over; the pending plan does not.

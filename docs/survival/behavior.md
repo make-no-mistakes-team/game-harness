@@ -5,7 +5,7 @@
 The goal is a player that can **beat Minecraft from scratch**. Start in a
 fresh, random Normal Survival world with no supplied kit or hidden map. Find
 resources, build and use a Nether portal, get what the player needs in the
-Nether, locate and activate an End portal, and defeat the Ender Dragon.
+Nether, locate and activate an End portal, defeat the Dragon and enter the exit portal.
 The route is the player's decision. Mining diamonds, for example, isn't a
 prerequisite for casting a Nether portal.
 
@@ -16,19 +16,19 @@ is a high chance of success across unfamiliar worlds without writing a new
 walkthrough for each request. Designing attractive houses or engineering
 redstone systems is outside that reliability target.
 
-**Current scope:** The launcher and CLI accept [six built-in milestones](play.md#start-from-a-terminal).
-They test parts of Survival. The CLI's `--task` can restate a selected goal;
-it doesn't open up arbitrary tasks. The current player has no verified
-Dragon objective. [Recorded outcomes](../evidence/survival.md) show how far
-individual attempts got. A capability in the code isn't a success rate.
+The [six milestones](play.md#start-from-a-terminal) test parts of Survival.
+Model play also accepts a custom objective or a full-game attempt. Only the
+latter has a Dragon and exit check. Selecting it doesn't mean the player has
+beaten the game. See [recorded outcomes](../evidence/survival.md).
 
 ## Who decides what
 
 In **With model**, the selected model decides priorities, budgets, routes
 and when to change plans. It might choose a cave over a surface expedition,
 reserve wood for a replacement pick, or abandon an unsafe lava bank. It
-sends a short queue of tasks or keeps existing orders and updates its
-tactics. An empty replacement cannot erase the queue.
+names the stages and branches of the plan and issues a short queue of
+actions. It can update tactics without replacing work. Only the available
+actions are fixed, not the route or the names of the subgoals.
 We want those skills to work across models. The [available provider](../reference/providers.md)
 limits which models can currently play.
 
@@ -51,11 +51,13 @@ the action. User-observed defects stand even when a test passes.
 - Aim at reachable points with natural changes of speed and effort. A swing
   may start as soon as the crosshair hits the intended block safely. Avoid
   fixed tempo, snapping to centers, repeated camera resets and hotbar flicker.
+  Keep the next placement in view across consecutive bridge or pillar steps.
 - Move continuously when the route is clear. Leave a canopy or ledge for a
   witnessed landing instead of oscillating between approach and descent.
   Don't call the model for every step.
 - Finish adjacent useful blocks and collect their drops. Don't spin between
-  unrelated faces or keep cutting stone just to stay busy.
+  unrelated faces or keep cutting stone just to stay busy. If a drop rests
+  on leaves, check where it will land before cutting its support.
 - Respond to danger without waiting for a model reply. Stop ordinary chores
   when the player needs cover, food, healing or breathable air.
 - Let genuine waits be quiet. A playful glance, crouch or change of view

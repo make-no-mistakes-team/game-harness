@@ -139,6 +139,23 @@ final class ProgressMonitor {
         pruneOld(routeStuckTicks, currentTick - 600);
     }
 
+    // The waypoint controller sees grounded landings between one-second
+    // samples, including loops that repeatedly place and remove a scaffold.
+    void recordWaypointLoop(List<BlockPos> treads, BlockPos feet, int elapsed) {
+        int minX = feet.getX(), maxX = minX, minY = feet.getY(), maxY = minY, minZ = feet.getZ(), maxZ = minZ;
+        for (BlockPos p : treads) {
+            minX = Math.min(minX, p.getX());
+            maxX = Math.max(maxX, p.getX());
+            minY = Math.min(minY, p.getY());
+            maxY = Math.max(maxY, p.getY());
+            minZ = Math.min(minZ, p.getZ());
+            maxZ = Math.max(maxZ, p.getZ());
+        }
+        if (!latest.active()) lastAlertSequence++;
+        latest = new StallSnapshot(true, false, elapsed / 20, Math.max(maxX - minX, maxZ - minZ),
+            maxY - minY, true, "repeated_waypoint_approach", feet, tier1EscapeTicks.size());
+    }
+
     void recordLocalEscapeHandled(BlockPos pos, String reason, int currentTick) {
         lastLocalEscapeTick = currentTick;
         tier1EscapeTicks.addLast(currentTick);
@@ -390,7 +407,8 @@ final class ProgressMonitor {
             for (TaskRunner.TaskReceipt r : receipts) {
                 if (currentTick - r.tick() > 3600) continue;
                 if ("completed".equals(r.outcome())) failCounts.remove(r.kind());
-                if ("failed".equals(r.outcome()) || "timeout".equals(r.outcome())) {
+                if ("failed".equals(r.outcome()) || "timeout".equals(r.outcome())
+                        || "navigate".equals(r.kind()) && "blocked".equals(r.outcome())) {
                     failCounts.merge(r.kind(), 1, Integer::sum);
                 }
             }

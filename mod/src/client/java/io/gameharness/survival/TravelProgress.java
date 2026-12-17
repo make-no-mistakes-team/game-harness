@@ -1,5 +1,6 @@
 package io.gameharness.survival;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.util.math.BlockPos;
@@ -16,27 +17,40 @@ final class TravelProgress {
     private int journeyBest, journeyCredit;
     private final ArrayList<BlockPos> trail = new ArrayList<>();
     private int shortestTrail, retryStairsAt;
-    private Pathfinder.Plan stairPlan;
+    private Pathfinder.Plan stairPlan, repairPlan;
+    // The loop-erased trail loses every stair on the way back up. Keep recent
+    // landings separately so an order to return below can find the same flight.
+    private final ArrayDeque<BlockPos> walked = new ArrayDeque<>();
+    private final ArrayList<BlockPos> treads = new ArrayList<>();
+    private BlockPos lastTread;
+    private int returns, treadSince, frontier, inspectUntil;
+    private boolean triedRepair;
+    private record Failure(BlockPos target, BlockPos feet, double range, int tick) {}
+    private final ArrayDeque<Failure> failures = new ArrayDeque<>();
 
     void reset() {
         vicinity = null;
         attempts = scanUntil = 0;
         trail.clear();
-        stairPlan = null;
+        walked.clear();
+        failures.clear();
+        clearTreads();
+        stairPlan = repairPlan = null;
         retryStairsAt = 0;
     }
 
     void begin(BlockPos feet, BlockPos waypoint, int tick) {
         destination = waypoint;
-        stairPlan = null;
+        stairPlan = repairPlan = null;
         shortestTrail = trail.size();
         startY = highestY = waypoint == null ? Integer.MIN_VALUE : feet.getY();
         initialDistance = waypoint == null ? 0 : Math.sqrt(feet.getSquaredDistance(waypoint));
         lastFeet = null;
         journeyBest = journeyCredit = 0;
         closestGain = credited = lastCreditAt = scanUntil = 0;
-        // Retry limits belong to this patch of terrain, not to the current model order.
-        if (waypoint != null) trackVicinity(feet, tick);
+        // Only observe() knows whether this is a landing. A reorder in the
+        // air must neither add a tread nor reset the local retry budget.
+        if (tick - lastTravel > 600) clearTreads();
     }
 
     // Keep a loop-erased path, not just the two ends of the last excavation:
@@ -48,11 +62,13 @@ final class TravelProgress {
             if (feet.equals(last)) return;
             if (feet.getSquaredDistance(last) > 64) {
                 trail.clear();
+                walked.clear();
                 shortestTrail = 0;
             } else {
                 int visited = trail.lastIndexOf(feet);
                 if (visited >= 0) {
                     while (trail.size() > visited + 1) trail.removeLast();
+                    rememberLanding(feet);
                     return;
                 }
                 if (size >= 512) {
@@ -62,6 +78,35 @@ final class TravelProgress {
             }
         }
         trail.add(feet.toImmutable());
+        rememberLanding(feet);
+    }
+
+    private void rememberLanding(BlockPos feet) {
+        if (walked.size() == 512) walked.removeFirst();
+        walked.addLast(feet.toImmutable());
+    }
+
+    Pathfinder.Plan descentRoute(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                                 BlockPos feet, BlockPos target, double range, int tick) {
+        stairPlan = null;
+        if (tick < retryStairsAt || feet.getY() - target.getY() < 4 || !feet.equals(walked.peekLast())) return null;
+        // Work back to the last visit inside the requested radius. Aim at a
+        // short leg of that ascent, not an inferred shortcut to its bottom.
+        int level = Math.max(target.getY(), feet.getY() - 10);
+        BlockPos leg = null;
+        for (var it = walked.descendingIterator(); it.hasNext();) {
+            BlockPos tread = it.next();
+            if (tread.getY() == level) leg = tread;
+            if (tread.getSquaredDistance(target) > range * range) continue;
+            if (leg == null) leg = tread;
+            var plan = paths.search(sight, player, feet, Pathfinder.Goal.near(leg, 0), RETRACE);
+            if (!plan.isEmpty() && (plan.complete() || walked.contains(plan.bestNode())
+                    && plan.bestNode().getY() < feet.getY()
+                    && plan.bestNode().getSquaredDistance(leg) < feet.getSquaredDistance(leg))) stairPlan = plan;
+            else blockStairs(tick);
+            break;
+        }
+        return stairPlan;
     }
 
     Pathfinder.Plan stairRoute(Pathfinder paths, Perception sight, ClientPlayerEntity player,
@@ -146,13 +191,107 @@ final class TravelProgress {
     }
 
     private void trackVicinity(BlockPos feet, int tick) {
-        boolean fresh = vicinity == null || tick - lastTravel > 80;
-        if (fresh || feet.getSquaredDistance(vicinity) >= 9) {
+        boolean fresh = vicinity == null || tick - lastTravel > (destination == null ? 80 : 600);
+        lastTravel = tick;
+        if (fresh) {
+            clearTreads();
+            lastRise = tick;
+        }
+        if (destination != null && feet.equals(lastTread)) return;
+        int visited = destination == null ? -1 : treads.indexOf(feet);
+        boolean revisit = visited >= 0;
+        if (fresh || !revisit && feet.getSquaredDistance(vicinity) >= 9) {
             vicinity = feet.toImmutable();
             attempts = scanUntil = 0;
-            if (fresh) lastRise = tick;
         }
-        lastTravel = tick;
+        if (destination == null) return;
+        if (revisit) {
+            // Walking back down a flight just climbed is not a loop. A third
+            // landing on the same treads, even across orders, is different.
+            if (visited != treads.lastIndexOf(feet)) returns++;
+        } else {
+            // Compare against the actual landings, not the most recent order's
+            // start. A new task ID or a cut through our own pillar buys nothing.
+            double distance = feet.getSquaredDistance(destination);
+            boolean closer = true, higher = feet.getY() <= destination.getY();
+            for (BlockPos p : treads) {
+                if (p.getSquaredDistance(destination) <= distance) closer = false;
+                if (p.getY() >= feet.getY()) higher = false;
+                if (!closer && !higher) break;
+            }
+            // Keep the actual flight: alternating between a high vantage and
+            // a lower, closer tread cannot repeatedly set new records.
+            if (closer || higher) {
+                returns = inspectUntil = 0;
+                triedRepair = false;
+                frontier = treads.size();
+                treadSince = tick;
+            }
+        }
+        if (treads.size() == 64) {
+            treads.subList(0, 16).clear();
+            frontier = Math.max(0, frontier - 16);
+        }
+        treads.add(feet.toImmutable());
+        lastTread = feet.toImmutable();
+    }
+
+    private void clearTreads() {
+        treads.clear();
+        lastTread = null;
+        returns = frontier = inspectUntil = 0;
+        triedRepair = false;
+    }
+
+    boolean looping() { return returns >= 6; }
+
+    boolean inspectLanding(ProgressMonitor monitor, int tick) {
+        if (!looping()) return false;
+        if (inspectUntil == 0) {
+            if (monitor != null) monitor.recordWaypointLoop(treads.subList(frontier, treads.size()), lastTread, tick - treadSince);
+            inspectUntil = tick + 16;
+        }
+        return tick < inspectUntil;
+    }
+
+    boolean repairing(Pathfinder.Plan plan) { return repairPlan != null && repairPlan == plan; }
+
+    Pathfinder.Plan repairRoute(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                                BlockPos feet, double range, int scaffolds) {
+        if (looping() && triedRepair) return null;
+        triedRepair = looping();
+        // No more incomplete climbs or XZ-only goals. A distant detour must
+        // at least land closer; near the waypoint require the real 3D radius.
+        double distance = Math.sqrt(feet.getSquaredDistance(destination));
+        double leg = range;
+        if (distance > range + 12) {
+            leg = distance - 5;
+            for (int i = frontier; i < treads.size(); i++) {
+                leg = Math.min(leg, Math.sqrt(treads.get(i).getSquaredDistance(destination)) - 2);
+            }
+            leg = Math.max(range, leg);
+        }
+        var plan = paths.search(sight, player, feet, Pathfinder.Goal.near(destination, leg),
+            Pathfinder.Options.passage(Math.min(6, scaffolds)));
+        repairPlan = plan.complete() && !plan.isEmpty() ? plan : null;
+        return repairPlan;
+    }
+
+    void blockWaypoint(BlockPos feet, double range, int tick) {
+        if (failures.size() == 8) failures.removeFirst();
+        failures.addLast(new Failure(destination.toImmutable(), feet.toImmutable(), range, tick));
+        clearTreads();
+        attempts = 0;
+    }
+
+    boolean blocked(BlockPos feet, double range, int tick) {
+        if (failures.isEmpty()) return false;
+        while (!failures.isEmpty() && tick - failures.getFirst().tick() >= 600) failures.removeFirst();
+        for (Failure failure : failures) {
+            if (failure.target().equals(destination) && range <= failure.range()
+                    && feet.getSquaredDistance(failure.feet()) <= 36) return true;
+        }
+        return false;
     }
 
     private int distanceGain(BlockPos feet) {

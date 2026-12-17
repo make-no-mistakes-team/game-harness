@@ -266,6 +266,10 @@ final class PortalCaster {
     private boolean committed;
     private int currentTick;
     private final Set<ShoreSite> rejectedSites = new HashSet<>();
+    private final Set<BlockPos> blockedSupports = new HashSet<>();
+    private final Set<BlockPos> surveyedRims = new HashSet<>();
+    private int nextRimTick;
+    private int bankRetries;
     private int retrySitesAt;
     private BlockPos preparationTarget;
     private int preparationSince;
@@ -274,6 +278,7 @@ final class PortalCaster {
     private BlockPos lavaStand;
     private BlockPos pendingPour;
     private BlockPos pendingPlacement;
+    private Item pendingMaterial;
     private int stageTicks;
     private int totalTicks;
     private int bucketCooldownTicks;
@@ -316,6 +321,7 @@ final class PortalCaster {
         plannedFrame = frameOrder = List.of();
         committed = false;
         rejectedSites.clear();
+        blockedSupports.clear();
         lastSurveyFeet = null;
         lastScanReport = ScanReport.EMPTY;
         totalTicks = 0;
@@ -332,7 +338,7 @@ final class PortalCaster {
     }
 
     boolean isActive() { return stage != Stage.IDLE; }
-    boolean isCommitted() { return isActive() && committed; }
+    boolean isCommitted() { return isActive() && (committed || pendingMaterial != null); }
     boolean hasActiveWater() { return isActive() && activeWaterPos != null; }
     String castMethod() { return moldCast ? "mold" : "shore"; }
     Stage stage() { return stage; }
@@ -392,6 +398,10 @@ final class PortalCaster {
         setStage(Stage.SCAN_SITE);
         totalTicks = scanTicks = bucketCooldownTicks = frameIndex = 0;
         activeWaterPos = pendingPour = pendingPlacement = preparationTarget = null;
+        pendingMaterial = null;
+        surveyedRims.clear();
+        nextRimTick = 16;
+        bankRetries = 0;
         skippedLavaCells.clear();
         statusText = frame ? "surveying a dry frame site" : "scanning lava pool shore";
     }
@@ -417,6 +427,23 @@ final class PortalCaster {
         }
         clearActive();
         return RunStatus.FAILED;
+    }
+
+    /** Preparation is reversible. Don't abandon the kit, or shift the same failed curb into another pad. */
+    private RunStatus rejectBank(String reason, BlockPos blocked) {
+        if (blocked != null) blockedSupports.add(blocked);
+        if (stage != Stage.CLEAR_BANK || ++bankRetries > 2) return fail(reason);
+        if (blocked == null) rejectedSites.add(site);
+        retrySitesAt = currentTick + 600;
+        site = null;
+        work = null;
+        committed = false;
+        plannedFrame = List.of();
+        scanTicks = 0;
+        nextRimTick = 16;
+        statusText = reason + "; looking for another pad";
+        setStage(Stage.SCAN_SITE);
+        return RunStatus.RUNNING;
     }
 
     static String failure(Stage stage, String reason) {
@@ -658,6 +685,10 @@ final class PortalCaster {
     }
 
     private CellProbe observedProbe() {
+        return observedProbe(perception);
+    }
+
+    static CellProbe observedProbe(Perception perception) {
         return new CellProbe() {
             @Override
             public boolean unknown(BlockPos pos) { return perception.getObserved(pos) == null; }
@@ -746,6 +777,19 @@ final class PortalCaster {
             gui.tick();
             statusText = "equipping portal gear";
             return RunStatus.RUNNING;
+        }
+        if (pendingMaterial != null) {
+            motor.requestSneak();
+            BlockState placed = world.getBlockState(pendingPlacement);
+            if (BlockRepair.confirmed(pendingMaterial, placed)) {
+                perception.recordObserved(pendingPlacement, placed, false);
+                committed = true;
+            } else if (bucketCooldownTicks > 0) {
+                return RunStatus.RUNNING;
+            } else {
+                pendingPlacement = null;
+            }
+            pendingMaterial = null;
         }
 
         tickTelemetry(world);
@@ -926,18 +970,19 @@ final class PortalCaster {
         CellProbe probe = observedProbe();
         BlockPos feet = player.getBlockPos();
         int available = building ? countSupportBlocks(player) : Integer.MAX_VALUE;
-        if (building && frameRequested) return PortalWorksite.findDry(probe, feet, Method.FRAME, available, rejectedSites);
+        if (building && frameRequested) return PortalWorksite.findDry(probe, feet, Method.FRAME, available, rejectedSites, blockedSupports);
         Collection<BlockPos> lava = perception.observedLava();
         Map<BlockPos, BlockPos> sources = lava.size() < 10 ? Map.of() : PortalWorksite.sources(probe, lava, feet, skippedLavaCells);
         SiteSearchResult result = findBestShoreSiteDetailed(probe, lava, feet, candidate -> {
             if (rejectedSites.contains(candidate)) return false;
             PortalWorksite shore = PortalWorksite.shore(probe, candidate);
-            return shore.supports() <= available && shore.enoughSources(sources.keySet());
+            return shore.supports() <= available && shore.canPrepare(probe, blockedSupports)
+                && shore.enoughSources(sources.keySet());
         });
         lastScanReport = result.report();
         if (result.site() != null) return PortalWorksite.shore(probe, result.site());
         if (sources.size() < 10) return null;
-        PortalWorksite dry = PortalWorksite.findDry(probe, feet, Method.MOLD, available, rejectedSites);
+        PortalWorksite dry = PortalWorksite.findDry(probe, feet, Method.MOLD, available, rejectedSites, blockedSupports);
         if (dry != null) {
             ScanReport r = result.report();
             lastScanReport = new ScanReport(r.observedLavaTotal(), r.stillLavaCount(), r.candidatesChecked(),
@@ -949,7 +994,10 @@ final class PortalCaster {
 
     private RunStatus tickScanSite(ClientPlayerEntity player, ClientWorld world) {
         scanTicks++;
-        if (currentTick >= retrySitesAt) rejectedSites.clear();
+        if (currentTick >= retrySitesAt) {
+            rejectedSites.clear();
+            blockedSupports.clear();
+        }
         if (frameRequested ? !hasFrameKit(player) : !hasCastingKit(player)) {
             return fail(frameRequested ? "need ten obsidian and flint and steel"
                 : "need a water bucket, flint and steel, pickaxe and nonflammable supports");
@@ -972,6 +1020,27 @@ final class PortalCaster {
         }
         BlockPos feet = player.getBlockPos();
         BlockPos lava = frameRequested ? null : perception.nearestObserved(perception.observedLava(), feet, 48, null);
+        if (lava != null && !route.hasPlan() && player.isOnGround() && scanTicks >= nextRimTick && scanTicks <= 100
+                && surveyedRims.size() < 5) {
+            surveyedRims.add(feet);
+            CellProbe probe = observedProbe();
+            var approach = PortalWorksite.nextMold(probe, perception.observedLava(), feet, countSupportBlocks(player),
+                surveyedRims, rejectedSites, blockedSupports);
+            if (approach == null) approach = PortalWorksite.nextRim(probe, perception.observedLava(), feet, surveyedRims);
+            nextRimTick = scanTicks + 24;
+            if (approach != null) {
+                surveyedRims.add(approach.bestNode());
+                route.setPlan(approach);
+            }
+        }
+        if (route.hasPlan() && surveyedRims.contains(route.currentPlan().bestNode())) {
+            statusText = "checking another dry view of the lava bank";
+            if (route.tick(currentTick, false) != RouteExecutor.Status.RUNNING) {
+                route.clear();
+                nextRimTick = scanTicks + 20;
+            }
+            return RunStatus.RUNNING;
+        }
         if (lava != null && feet.getSquaredDistance(lava) > 5.5 * 5.5) {
             statusText = "seeking a witnessed route to the lava rim";
             if (!route.hasPlan() && (scanTicks == 1 || scanTicks % 20 == 0)) {
@@ -982,7 +1051,7 @@ final class PortalCaster {
                     + Math.abs(feet.getY() - lava.getY()) + " blocks");
             }
             if (route.hasPlan()) {
-                RouteExecutor.Status st = route.tick(currentTick, true);
+                RouteExecutor.Status st = route.tick(currentTick, false);
                 if (st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
                     return fail("blocked approach to lava rim");
                 }
@@ -990,8 +1059,10 @@ final class PortalCaster {
             } else motor.lookAtPoint(Vec3d.ofCenter(lava), Motor.LookMode.SCAN);
         } else {
             statusText = frameRequested ? "surveying a dry frame pad" : "checking dry paths to lava sources";
-            motor.lookAroundHumanized(player.getYaw(), 32f, 35f, 9f, scanTicks, Motor.LookMode.SCAN);
-            if (scanTicks > 100) return fail(frameRequested
+            float yaw = lava == null ? player.getYaw() : (float) Math.toDegrees(
+                Math.atan2(player.getX() - lava.getX() - .5, lava.getZ() + .5 - player.getZ()));
+            motor.lookAroundHumanized(yaw, 38f, 42f, 14f, currentTick, Motor.LookMode.SCAN);
+            if (scanTicks > 100 && (surveyedRims.isEmpty() || scanTicks >= nextRimTick)) return fail(frameRequested
                 ? "no safe dry pad with room for a recessed threshold, step and corner supports"
                 : "no reachable, supplied shore or mold; " + lastScanReport.summary());
         }
@@ -1004,40 +1075,64 @@ final class PortalCaster {
     }
 
     private RunStatus tickClearBank(ClientPlayerEntity player, ClientWorld world) {
-        if (!PortalWorksite.nearBank(site, player.getBlockPos())) return fail("left work pad before preparation");
+        if (!PortalWorksite.nearBank(site, player.getBlockPos())) return rejectBank("left work pad before preparation", null);
         CellProbe probe = observedProbe();
         BlockPos occluded = null;
         for (BlockPos p : work.clear()) {
             if (probe.unknown(p) || probe.isPassableAir(p)) continue;
-            if (!probe.isClearableDryBlock(p)) return fail("unsafe bank obstruction at " + p.toShortString());
+            if (!probe.isClearableDryBlock(p)) return rejectBank("unsafe bank obstruction at " + p.toShortString(), null);
             if (underfoot(player, p) || motor.findAimPoint(p) == null) {
                 if (occluded == null) occluded = p;
                 continue;
             }
             return prepareCell(player, world, p, false);
         }
-        if (occluded != null) return prepareCell(player, world, occluded, false);
+        List<BlockPos> patches = new ArrayList<>();
+        BlockPos inspect = null;
         for (BlockPos p : work.fill()) {
             if (probe.isSolid(p)) continue;
+            // A covered pocket is inaccessible until the pit or drain is opened.
+            if (work.method() == Method.SHORE && p.getY() < site.a0().getY() && probe.isSolid(p.up())) continue;
             if (probe.unknown(p)) {
                 // Covered subfloors are checked on exposure. Never step onto the cap
                 // hypothesis or place into an unobserved hole.
-                if (p.getY() < site.a0().getY()) continue;
-                if (probe.isClearableDryBlock(p.up())) return prepareCell(player, world, p.up(), false);
-                if (!p.equals(preparationTarget)) {
-                    preparationTarget = p;
-                    preparationSince = totalTicks;
-                }
-                if (totalTicks - preparationSince > 30) return fail("cannot verify bank floor at " + p.toShortString());
-                motor.lookAtPoint(Vec3d.ofCenter(p), Motor.LookMode.SCAN);
-                statusText = "inspecting exposed bank floor";
-                return RunStatus.RUNNING;
+                if (work.method() == Method.SHORE && p.getY() < site.a0().getY()) continue;
+                if (inspect == null) inspect = p;
+                continue;
             }
-            if (!probe.isPassableAir(p) && !probe.isStillLava(p)) return fail("unsafe floor at " + p.toShortString());
-            return prepareCell(player, world, p, true);
+            boolean patchable = work.method() == Method.SHORE
+                ? probe.isPassableAir(p) || probe.isStillLava(p)
+                : probe.isPassableAir(p) && probe.isSolid(p.down());
+            if (!patchable) return rejectBank("unsafe floor at " + p.toShortString(), p);
+            // Don't cap a deep, exposed pocket before plugging its floor.
+            if (patches.contains(p.down())) continue;
+            patches.add(p);
+        }
+        if (!patches.isEmpty()) {
+            if (patches.contains(preparationTarget)) return prepareCell(player, world, preparationTarget, true);
+            for (BlockPos p : patches) {
+                if (motor.findPlacementHit(p) != null) return prepareCell(player, world, p, true);
+            }
+            BlockRepair repair = BlockRepair.choose(probe, player.getBlockPos(), patches);
+            if (repair != null) return prepareCell(player, world, repair.target(), true);
+        }
+        if (occluded != null) return prepareCell(player, world, occluded, false);
+        if (inspect != null) {
+            if (probe.isClearableDryBlock(inspect.up())) return prepareCell(player, world, inspect.up(), false);
+            if (!inspect.equals(preparationTarget)) {
+                preparationTarget = inspect;
+                preparationSince = totalTicks;
+            }
+            if (totalTicks - preparationSince > 30) return rejectBank("cannot verify bank floor at " + inspect.toShortString(), inspect);
+            motor.lookAtPoint(Vec3d.ofCenter(inspect), Motor.LookMode.SCAN);
+            statusText = "inspecting exposed bank floor";
+            return RunStatus.RUNNING;
+        }
+        if (!patches.isEmpty()) {
+            return prepareCell(player, world, patches.getFirst(), true);
         }
         if (work.method() == Method.SHORE) {
-            if (!probe.isStillLava(site.a0()) || !probe.isStillLava(site.a3())) return fail("passive foot source lost");
+            if (!probe.isStillLava(site.a0()) || !probe.isStillLava(site.a3())) return rejectBank("passive foot source lost", null);
             BlockPos stand = workStand(site.a0(), 2);
             if (!player.getBlockPos().equals(stand)) {
                 if (!stand.equals(preparationTarget)) {
@@ -1045,7 +1140,7 @@ final class PortalCaster {
                     preparationSince = totalTicks;
                     route.clear();
                 }
-                if (totalTicks - preparationSince > 100) return fail("no safe route to the prepared bank");
+                if (totalTicks - preparationSince > 100) return rejectBank("no safe route to the prepared bank", null);
                 statusText = "approaching the prepared bank";
                 navigateDryAroundPool(player, world, stand);
                 return RunStatus.RUNNING;
@@ -1061,7 +1156,8 @@ final class PortalCaster {
             preparationSince = totalTicks;
             route.clear();
         } else if (totalTicks - preparationSince > (frameRequested && !fill ? 340 : 100)) {
-            return fail("cannot reach " + (fill ? "support" : "safe cut") + " at " + target.toShortString());
+            return rejectBank("cannot reach " + (fill ? "support" : "safe cut") + " at " + target.toShortString(),
+                fill && stage == Stage.CLEAR_BANK ? target : null);
         }
         statusText = (fill ? "leveling work pad " : "clearing work pad ") + target.toShortString();
         if (fill) {
@@ -1069,11 +1165,17 @@ final class PortalCaster {
             if (slot < 0) return gui.isBusy() ? RunStatus.RUNNING : fail("missing support for work pad");
             if (motor.findPlacementHit(target) != null) {
                 motor.requestSneak();
+                route.clear();
                 place(target, slot);
                 return RunStatus.RUNNING;
             }
+            boolean pocket = work.method() == Method.SHORE && target.getY() < site.a0().getY();
+            if (stage == Stage.CLEAR_BANK || pocket) {
+                BlockRepair.approach(player, world, motor, route, observedProbe(), pocket ? target.up() : target, currentTick);
+                return RunStatus.RUNNING;
+            }
         } else if (!underfoot(player, target) && motor.findAimPoint(target) != null) {
-            if (!safeCut(world, target)) return fail("unsafe cut at " + target.toShortString());
+            if (!safeCut(world, target)) return rejectBank("unsafe cut at " + target.toShortString(), null);
             if (world.getBlockState(target).isToolRequired() && TaskRunner.bestPickaxeTier(player) > 0) {
                 boolean equipped = false;
                 for (int i = 0; i < 9; i++) {
@@ -1110,8 +1212,10 @@ final class PortalCaster {
     private void place(BlockPos target, int slot) {
         if (bucketCooldownTicks > 0) return;
         Motor.PlacementHit hit = motor.findPlacementHit(target);
-        if (hit != null && motor.placeBlockAgainst(hit.support(), hit.face(), hit.point(), slot)) {
-            committed = true;
+        if (hit == null) return;
+        Item expected = client.player.getInventory().getStack(slot).getItem();
+        if (BlockRepair.place(client.player, motor, hit, slot)) {
+            pendingMaterial = expected;
             pendingPlacement = target;
             bucketCooldownTicks = 5;
         }
@@ -1198,6 +1302,10 @@ final class PortalCaster {
             place(targetPos, cobbleSlot);
             return RunStatus.RUNNING;
         }
+        if (rimPeek && targetPos.getY() == site.a0().getY()) {
+            BlockRepair.approach(player, world, motor, route, observedProbe(), targetPos, currentTick);
+            return RunStatus.RUNNING;
+        }
 
         boolean positioned = positionForAction(player, world, standPos, climbStep, climbTower, rimPeek);
         if (positioned) {
@@ -1280,7 +1388,10 @@ final class PortalCaster {
             if (!isStillLava(world, targetPos.offset(site.inward()))) return fail("passive foot source changed");
             if (!isSolidBackstop(world, standPos.down()) || !Perception.isPassable(world.getBlockState(standPos))
                     || !world.getBlockState(standPos).getFluidState().isEmpty()) return fail("lost dry pocket stance");
-            if (!player.getBlockPos().equals(standPos) || !player.isOnGround()) {
+            boolean leaning = player.getBlockPos().equals(targetPos.up())
+                && RouteExecutor.supportsPlayer(player.getBoundingBox(), standPos.down())
+                && world.getBlockState(targetPos).isReplaceable();
+            if (!player.isOnGround() || !player.getBlockPos().equals(standPos) && !leaning) {
                 if (stageTicks > 100) return fail("cannot reach dry pocket stance");
                 navigateDryAroundPool(player, world, standPos);
                 return RunStatus.RUNNING;
@@ -1750,7 +1861,7 @@ final class PortalCaster {
         boolean deepEdgePeek = rimPeek && (stage == Stage.PLACE_S1 || stage == Stage.PLACE_S2)
             && (!Perception.isSolidSupport(world.getBlockState(site.a1().down()))
                 || !Perception.isSolidSupport(world.getBlockState(site.a2().down())));
-        double peekOffset = deepEdgePeek ? 0.56 : 0.24;
+        double peekOffset = deepEdgePeek ? 0.68 : 0.24;
         Vec3d target = rimPeek
             ? new Vec3d(
                 standFeet.getX() + 0.5 + site.inward().getOffsetX() * peekOffset,
@@ -1758,11 +1869,17 @@ final class PortalCaster {
                 standFeet.getZ() + 0.5 + site.inward().getOffsetZ() * peekOffset)
             : (shoreBias ? shoreBiasedPoint(standFeet) : Vec3d.ofBottomCenter(standFeet));
         double horiz = Math.hypot(player.getX() - target.x, player.getZ() - target.z);
-        if (player.getBlockY() == standFeet.getY() && horiz < 0.32) {
+        if (player.getBlockY() == standFeet.getY() && horiz < (deepEdgePeek ? .09 : .32)) {
             if (rimPeek) motor.requestSneak();
             return true;
         }
-        if (rimPeek && player.getBlockPos().equals(standFeet)) {
+        if (rimPeek && (player.getBlockPos().equals(standFeet) || deepEdgePeek && player.isOnGround()
+                && RouteExecutor.supportsPlayer(player.getBoundingBox(), standFeet.down()))) {
+            if (deepEdgePeek && (!Pathfinder.dry(world.getBlockState(standFeet.offset(site.inward())))
+                    || !Pathfinder.dry(world.getBlockState(standFeet.offset(site.inward()).up())))) {
+                motor.requestSneak();
+                return false;
+            }
             // Sneak smoothly right up to the stone lip so feet never slip off into lava!
             motor.moveToward(target, false, false, true, false);
             return false;
@@ -1791,7 +1908,7 @@ final class PortalCaster {
                 return;
             }
         }
-        RouteExecutor.Status st = route.tick(currentTick, true);
+        RouteExecutor.Status st = route.tick(currentTick, false);
         if (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
             route.clear();
             activeRouteDest = null;

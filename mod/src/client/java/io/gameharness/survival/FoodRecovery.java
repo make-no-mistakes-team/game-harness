@@ -19,6 +19,9 @@ final class FoodRecovery {
     private int pickupDeadline;
     private Task gathering;
     private int ready, raw, hunger, gainedReady, gainedRaw, eaten, restored;
+    private Vec3d searchOrigin;
+    private double bestDisplacement;
+    private int lastAdvance;
 
     void reset() {
         order = null;
@@ -46,10 +49,12 @@ final class FoodRecovery {
         return !lead && (ready >= 6 || ascentCost >= 600 && wellSupplied(ready, hunger));
     }
 
-    void observe(Task task, int meals, int meat, int foodLevel) {
+    boolean observe(Task task, int meals, int meat, int foodLevel) {
+        boolean caught = gathering == task && meat > raw;
         if (gathering != task) {
             gathering = task;
             gainedReady = gainedRaw = eaten = restored = 0;
+            searchOrigin = null;
         } else {
             gainedReady += Math.max(0, meals - ready);
             gainedRaw += Math.max(0, meat - raw);
@@ -59,11 +64,48 @@ final class FoodRecovery {
         ready = meals;
         raw = meat;
         hunger = foodLevel;
+        return caught;
     }
 
     int ready() { return ready; }
     int raw() { return raw; }
     boolean stocked(Task task) { return ready + raw >= Math.max(1, task.count()); }
+
+    /** A stocking order before a descent can spend more time on new ground, never on laps. */
+    boolean searchSpent(int elapsed, Vec3d pos, boolean underground, Iterable<Task> queued) {
+        if (underground) return elapsed > 750;
+        if (searchOrigin == null) {
+            searchOrigin = pos;
+            bestDisplacement = 0;
+            lastAdvance = elapsed;
+        }
+        double distance = Math.hypot(pos.x - searchOrigin.x, pos.z - searchOrigin.z);
+        if (distance > bestDisplacement + 5) {
+            bestDisplacement = distance;
+            lastAdvance = elapsed;
+        }
+        if (elapsed - lastAdvance > 220 || elapsed > 1200) return true;
+        if (elapsed <= 500) return false;
+        if (ready + raw == 0 && !owns(gathering)) return false;
+        if (ready + raw >= 6) return true;
+        for (Task task : queued) {
+            if (task.kind() == TaskKind.CRAFT || task.kind() == TaskKind.SMELT) continue;
+            return !descent(task);
+        }
+        return true;
+    }
+
+    static boolean descent(Task task) {
+        return task != null && switch (task.kind()) {
+            case EXPLORE_CAVE, DIG_DOWN, DESCEND_DROP -> true;
+            default -> false;
+        };
+    }
+
+    static boolean climbingOut(Task work, int feetY) {
+        return work != null && work.kind() == TaskKind.NAVIGATE && work.pos() != null
+            && work.pos().getY() > feetY + 4;
+    }
 
     String report(Task task, String reason) {
         if (gathering != task) return reason;
@@ -133,7 +175,7 @@ final class FoodRecovery {
         return canGatherWood ? Preparation.FUEL : Preparation.NONE;
     }
 
-    private static String target(Task task) {
+    static String target(Task task) {
         return task.target() == null ? "" : VanillaRecipeCatalog.stripNamespace(task.target().trim().toLowerCase(Locale.ROOT));
     }
 

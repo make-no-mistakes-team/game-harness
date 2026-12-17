@@ -49,6 +49,10 @@ final class OreRecovery {
         };
     }
 
+    static boolean isOreDrop(Item item) {
+        return item == Items.RAW_IRON || item == Items.RAW_GOLD || item == Items.COAL || item == Items.DIAMOND;
+    }
+
     /** A task may run out of exposed blocks before the last item leaves pickup delay. */
     String outcome(MiningFace.Kind kind, int before, int have, int requested, int tick) {
         if (settling(kind, tick)) return null;
@@ -88,7 +92,7 @@ final class OreRecovery {
                 double best = 3.5 * 3.5;
                 for (int j = 0; j < unpaid.size(); j++) {
                     Cut cut = unpaid.get(j);
-                    if (cut.kind != kind) continue;
+                    if (cut.kind != kind || feet.y < cut.pos.getY() - 7 || feet.y > cut.pos.getY() + 2) continue;
                     double distance = horizontalDistanceSq(feet, cut.pos);
                     if (distance < best) {
                         best = distance;

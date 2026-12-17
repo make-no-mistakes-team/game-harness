@@ -1,6 +1,8 @@
 package io.gameharness.survival;
 
+import io.gameharness.survival.TaskRunner.Task;
 import java.util.Arrays;
+import java.util.Objects;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
@@ -8,11 +10,12 @@ import net.minecraft.util.math.Vec3d;
 final class SurfaceCourse {
     record Snapshot(String phase, int bearingDegrees, int recentNetBlocks, int recentPathBlocks,
                     int loops, int bankFailures, int attempts, String reason) {}
-    private record Bank(Vec3d pos, double bearing, int until) {}
+    private record Approach(Vec3d pos, double bearing, int until) {}
     private record Tree(BlockPos pos, int until) {}
-    private final Bank[] banks = new Bank[8];
+    private final Approach[] banks = new Approach[8];
+    private final Approach[] blockedSteps = new Approach[6];
     private final Tree[] trees = new Tree[8];
-    private int bankFailures, retiredTrees;
+    private int bankFailures, stepFailures, retiredTrees;
     private BlockPos pursuit;
     private int pursuitTick;
 
@@ -21,12 +24,14 @@ final class SurfaceCourse {
     private final Vec3d[] trail = new Vec3d[48];
     private final int[] times = new int[trail.length];
     private int samples, loopStart, loops, alertUntil;
+    private Task leg;
+    private double requested = Double.NaN;
     private double path, net;
     private Vec3d pocket, start;
     private double bearing, best;
     private int attempts, stalled;
     private final double[] tried = new double[3];
-    private boolean impasse, reported;
+    private boolean impasse, reported, backout;
     private String reason = "";
 
     private BlockPos takeoff, landing;
@@ -37,10 +42,13 @@ final class SurfaceCourse {
 
     void reset() {
         Arrays.fill(banks, null);
+        Arrays.fill(blockedSteps, null);
         Arrays.fill(trees, null);
         Arrays.fill(trail, null);
         pursuit = takeoff = landing = null;
-        swimRetry = retiredTrees = bankFailures = samples = loopStart = loops = 0;
+        leg = null;
+        requested = Double.NaN;
+        swimRetry = retiredTrees = bankFailures = stepFailures = samples = loopStart = loops = 0;
         path = net = 0;
         clearPocket();
     }
@@ -63,9 +71,53 @@ final class SurfaceCourse {
     boolean selecting() { return pocket != null && !committed() && !impasse; }
     boolean loopDetected(int tick) { return tick < alertUntil; }
     double bearingOr(double fallback) { return committed() ? bearing : fallback; }
+    boolean canBackOut() { return selecting() && stalled >= 12; }
+    boolean backingOut() { return committed() && backout; }
+
+    /** A local bypass needn't commandeer the next sixty blocks. Only rejoin
+     * once we've cleared the pocket and can see a safe stretch on the axis. */
+    boolean rejoin(Vec3d pos, double axis, int tick, ShoreExit.Probe probe) {
+        if (!committed() || distance(pos, start) < 12 || Math.cos(bearing - axis) < -.5
+                || blockedStep(pos, axis, tick) || !allowsWater(pos, axis, tick)) return false;
+        double dx = Math.cos(axis), dz = Math.sin(axis);
+        for (int d = 1; d <= 4; d++) {
+            if (!ShoreExit.dry(BlockPos.ofFloored(pos.x + d * dx, pos.y, pos.z + d * dz), probe)) return false;
+        }
+        clearPocket();
+        return true;
+    }
+
+    /** A route belongs to its search. Keep physical hazards when switching
+     * purposes, but don't append an unrelated excursion to the loop detector. */
+    boolean beginLeg(Task task, Vec3d from, int tick) {
+        int last = (samples - 1) % trail.length;
+        boolean displaced = samples > 0 && (distance(trail[last], from) > 6 || tick - times[last] > 1200);
+        boolean same = leg != null && (ResourceExpedition.supports(leg) && ResourceExpedition.supports(task)
+            && !ResourceExpedition.directed(leg) && !ResourceExpedition.directed(task)
+            || leg.kind() == task.kind() && Objects.equals(leg.target(), task.target()));
+        leg = task;
+        if (same && !displaced) return false;
+        requested = Double.NaN;
+        loops = 0;
+        restartTrail();
+        clearPocket();
+        return true;
+    }
+
+    private void restartTrail() {
+        samples = loopStart = 0;
+        path = net = 0;
+    }
 
     /** A local turn isn't a new strategic bearing. Drop an incompatible turn, not the failed approaches. */
     void orient(double requested) {
+        if (Double.isFinite(this.requested) && Math.cos(requested - this.requested) > .9999) return;
+        if (Double.isFinite(this.requested) && Math.cos(requested - this.requested) < .2) {
+            // Walking back along the inbound route is now the actual order.
+            restartTrail();
+            clearPocket();
+        }
+        this.requested = requested;
         if (committed() && Math.cos(bearing - requested) < .2) {
             start = null;
             attempts--; // The interrupted leg wasn't a failed trial.
@@ -101,7 +153,8 @@ final class SurfaceCourse {
             // Tight circuits around a ravine never reach the old 22-block excursion.
             // A short shuttle can cover just five blocks each way. Require a
             // much tighter return in that case, not a single ordinary sidestep.
-            if (i >= loopStart && path >= 36 && (net <= 1.5 || net <= 7 && excursion >= 10)) {
+            if (i >= loopStart && path >= 36 && Math.abs(pos.y - old.y) < 3
+                    && (net <= 1.5 || net <= 7 && excursion >= 10)) {
                 loops++;
                 loopStart = samples;
                 alertUntil = tick + 1200;
@@ -115,12 +168,12 @@ final class SurfaceCourse {
 
     void failedBank(Vec3d pos, double failedBearing, int tick, String why) {
         if (excludesLaunch(pos, tick)) alertUntil = tick + 1200;
-        banks[bankFailures++ % banks.length] = new Bank(pos, failedBearing, tick + 12000);
+        banks[bankFailures++ % banks.length] = new Approach(pos, failedBearing, tick + 12000);
         redirect(pos, why);
     }
 
     boolean excludesLaunch(Vec3d pos, int tick) {
-        for (Bank b : banks) {
+        for (Approach b : banks) {
             if (b != null && tick < b.until && distance(pos, b.pos) <= 18) return true;
         }
         return false;
@@ -146,6 +199,11 @@ final class SurfaceCourse {
     }
 
     void commit(Vec3d pos, double heading) {
+        commit(pos, heading, heading);
+    }
+
+    void commit(Vec3d pos, double heading, double axis) {
+        backout = canBackOut() && Math.cos(heading - axis) < -.05;
         // The loop can be detected partway through a long return. Measure
         // escape from where the player actually turned, not that early alert.
         if (attempts == 0) pocket = pos;
@@ -160,13 +218,15 @@ final class SurfaceCourse {
     /** Count only actual exploration ticks, not time spent fighting, crafting or on other orders. */
     void advance(Vec3d pos) {
         if (selecting()) {
-            if (++stalled >= 96) markBlocked();
+            if (++stalled >= 48) markBlocked();
         } else if (committed()) {
             double along = (pos.x - start.x) * Math.cos(bearing) + (pos.z - start.z) * Math.sin(bearing);
-            if (along >= best + 3) {
+            if (backout && along >= 6) {
+                redirect(pos, "backed out to look for another approach");
+            } else if (along >= best + 3) {
                 best = along;
                 stalled = 0;
-            } else if (++stalled >= 120) redirect(pos, "no forward progress around the obstruction");
+            } else if (++stalled >= 64) redirect(pos, "no forward progress around the obstruction");
         }
     }
 
@@ -184,14 +244,25 @@ final class SurfaceCourse {
     /** A local sidestep is fine. A U-turn back into a failed approach is not a sidestep. */
     boolean allows(Vec3d pos, double rad, int tick) {
         if (committed() && Math.cos(rad - bearing) < -0.05) return false;
-        for (int i = 0; !reported && i < attempts - (committed() ? 1 : 0); i++) {
-            if (Math.cos(rad - tried[i]) > 0.78) return false;
+        int failures = attempts - (committed() ? 1 : 0);
+        if (!reported && failures > 0 && distance(pocket, pos) < 16) {
+            for (int i = 0; i < failures; i++) {
+                if (Math.cos(rad - tried[i]) > 0.78) return false;
+            }
         }
-        return allowsWater(pos, rad, tick);
+        return !blockedStep(pos, rad, tick) && allowsWater(pos, rad, tick);
+    }
+
+    private boolean blockedStep(Vec3d pos, double rad, int tick) {
+        for (Approach a : blockedSteps) {
+            if (a != null && tick < a.until && Math.abs(a.pos.y - pos.y) < 1.5
+                    && a.pos.squaredDistanceTo(pos) < 16 && Math.cos(rad - a.bearing) > .85) return true;
+        }
+        return false;
     }
 
     boolean allowsWater(Vec3d pos, double rad, int tick) {
-        for (Bank b : banks) {
+        for (Approach b : banks) {
             if (b == null || tick >= b.until) continue;
             double d = distance(pos, b.pos);
             if (d < 8 && Math.cos(rad - b.bearing) > 0.45) return false;
@@ -207,6 +278,8 @@ final class SurfaceCourse {
     }
 
     void failedPassage(Vec3d pos, double heading, int tick) {
+        blockedSteps[stepFailures++ % blockedSteps.length] = new Approach(pos, heading, tick + 240);
+        if (pocket == null || reported) confined(pos);
         if (selecting()) commit(pos, heading);
         if (committed()) {
             alertUntil = tick + 600;
@@ -215,15 +288,20 @@ final class SurfaceCourse {
     }
 
     double headingScore(Vec3d pos, double rad) {
-        if (committed()) return 96 * Math.cos(rad - bearing);
-        if (!selecting()) return 0;
-        double x = pos.x + 14 * Math.cos(rad), z = pos.z + 14 * Math.sin(rad);
-        double nearest = 14;
+        double alignment = committed() ? 96 * Math.cos(rad - bearing) : 0;
+        if (samples == 0) return alignment;
+        // A turn onto our own approach isn't fresh ground. Check close as well
+        // as far so a short shuttle doesn't look open beyond the old trail.
+        double dx = Math.cos(rad), dz = Math.sin(rad);
+        double near = 6, far = 14;
         for (int i = samples - 1; i >= Math.max(0, samples - trail.length); i--) {
             Vec3d p = trail[i % trail.length];
-            nearest = Math.min(nearest, Math.hypot(p.x - x, p.z - z));
+            if (Math.abs(p.y - pos.y) >= 3) continue;
+            double x = p.x - pos.x, z = p.z - pos.z;
+            near = Math.min(near, Math.hypot(x - 6 * dx, z - 6 * dz));
+            far = Math.min(far, Math.hypot(x - 14 * dx, z - 14 * dz));
         }
-        return 3 * nearest;
+        return alignment + (selecting() ? 5 : 3) * (near - 6) + 2 * (far - 14);
     }
 
     void pursueTree(BlockPos pos, int tick) {

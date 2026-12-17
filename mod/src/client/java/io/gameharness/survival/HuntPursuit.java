@@ -2,43 +2,146 @@ package io.gameharness.survival;
 
 import java.util.HashMap;
 import java.util.Map;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
 /** A brief sighting gap is not a reason to switch quarry. Never retain a live, hidden entity. */
 final class HuntPursuit {
+    record Lead(int id, Vec3d pos, int tick, boolean fish) {}
+
+    // Perception supplies nearest first. Keep only a position per species, never a hidden entity.
+    private final Map<String, Lead> recent = new HashMap<>();
     private final Map<Integer, Integer> retryAfter = new HashMap<>();
     private int id = -1;
     private Vec3d lastSeen;
     private int sightTick;
     private int deadline;
+    private double bestDistance;
+    private int progressTick;
+    private boolean checking, fishing, sawTarget;
+    private int collected, lastInventoryDelta;
+    private Vec3d failedSchool;
+    private int avoidUntil;
+
+    void remember(String species, int candidate, Vec3d pos, int tick) {
+        Lead previous = recent.get(species);
+        if (previous == null || previous.tick() != tick) {
+            recent.put(species, new Lead(candidate, pos, tick, FoodRecovery.fishing(species)));
+        }
+    }
+
+    boolean avoidedSchool(Vec3d pos, int tick) {
+        return tick < avoidUntil && failedSchool.squaredDistanceTo(pos) < 36;
+    }
+
+    Lead recall(String species, Vec3d from, int tick) {
+        Lead best = null;
+        double nearest = 40 * 40;
+        for (var entry : recent.entrySet()) {
+            Lead lead = entry.getValue();
+            if (species != null && !species.equals(entry.getKey()) || tick - lead.tick() > 300
+                    || !accepts(lead.id(), tick) || lead.fish() && avoidedSchool(lead.pos(), tick)) continue;
+            double distance = from.squaredDistanceTo(lead.pos());
+            if (distance < nearest) {
+                best = lead;
+                nearest = distance;
+            }
+        }
+        return best;
+    }
+
+    void beginOrder() {
+        release();
+        sawTarget = false;
+        collected = lastInventoryDelta = 0;
+    }
+
+    /** A disappearing mob is not a catch. Count new drops even if a reflex ate a previous one. */
+    int collected(int inventoryDelta) {
+        if (inventoryDelta > lastInventoryDelta) {
+            collected += inventoryDelta - lastInventoryDelta;
+            forgetQuarry();
+        }
+        lastInventoryDelta = inventoryDelta;
+        return collected;
+    }
+
+    void spotted() { sawTarget = true; }
+    boolean sawTarget() { return sawTarget; }
+    boolean fishing() { return fishing; }
+
+    void check(Lead lead, int tick) {
+        sight(lead.id(), lead.pos(), tick, false, lead.fish());
+        checking = true;
+        deadline = Math.min(tick + 120, lead.tick() + 320);
+    }
 
     Vec3d lastSeen() { return lastSeen; }
     boolean tracking() { return id != -1; }
-    boolean committed(int tick) { return tracking() && tick <= deadline && tick - sightTick <= 18; }
+    boolean inspecting(int tick) { return checking && tick - sightTick < 8; }
+    boolean committed(int tick) {
+        return tracking() && tick <= deadline && (checking || tick - sightTick <= (fishing ? 40 : 18));
+    }
     boolean accepts(int candidate, int tick) {
         return tracking() ? candidate == id : tick >= retryAfter.getOrDefault(candidate, 0);
     }
 
     void sight(int candidate, Vec3d pos, int tick, boolean opportunistic) {
+        sight(candidate, pos, tick, opportunistic, false);
+    }
+
+    void sight(int candidate, Vec3d pos, int tick, boolean opportunistic, boolean fish) {
         if (id != candidate) {
             id = candidate;
             deadline = tick + (opportunistic ? 120 : 180);
+            bestDistance = Double.POSITIVE_INFINITY;
+            progressTick = tick;
         }
+        checking = false;
+        fishing = fish;
+        sawTarget = true;
         lastSeen = pos;
         sightTick = tick;
+    }
+
+    boolean closing(double distance, int tick) {
+        if (distance < bestDistance - .75) {
+            bestDistance = distance;
+            progressTick = tick;
+        }
+        return tick - progressTick < 70;
     }
 
     void release() {
         id = -1;
         lastSeen = null;
+        checking = fishing = false;
+    }
+
+    void forgetQuarry() {
+        if (!tracking()) return;
+        recent.values().removeIf(lead -> lead.id() == id);
+        release();
     }
 
     void retire(int tick) {
         if (tracking()) {
             retryAfter.values().removeIf(until -> until <= tick);
             retryAfter.put(id, tick + 160);
-            release();
+            if (fishing) {
+                failedSchool = lastSeen;
+                avoidUntil = tick + 200;
+            }
+            forgetQuarry();
         }
+    }
+
+    /** Only close the final few metres on a witnessed, breathable surface with a return bank. */
+    static boolean waterline(Vec3d from, Vec3d fish, ShoreExit exit, int tick, ShoreExit.Probe probe) {
+        if (from.squaredDistanceTo(fish) > 12) return false;
+        BlockPos water = ShoreExit.surface(BlockPos.ofFloored(fish), probe);
+        return fish.y >= water.getY() - 1 && FoodRecovery.floatingReach(from, fish, water, probe)
+            && exit.findBank(water, tick, Math.atan2(from.z - fish.z, from.x - fish.x), probe) != null;
     }
 
     static boolean needsFood(int ready, int raw, int hunger, float health, boolean preparing) {

@@ -54,7 +54,7 @@ final class SurfaceExpeditionTest {
         assertEquals(353, survey.snapshot().netBlocks());
         survey.pause();
         assertFalse(survey.underway());
-        survey.request(90, Vec3d.ZERO, null);
+        survey.request(90, new Vec3d(500, 70, 250), null);
         assertTrue(survey.reached());
     }
 

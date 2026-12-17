@@ -1,0 +1,67 @@
+package io.gameharness.survival;
+
+import static org.junit.jupiter.api.Assertions.*;
+import java.util.List;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+import org.junit.jupiter.api.Test;
+
+final class CaveJourneyTest {
+    private static final BlockPos FEET = new BlockPos(0, -48, 0);
+    private static final Vec3d START = Vec3d.ofBottomCenter(FEET);
+    private final CaveJourney trip = new CaveJourney();
+
+    private static TaskRunner.Task seek(String label, BlockPos direction) {
+        return new TaskRunner.Task("trip", TaskRunner.TaskKind.EXPLORE, "seek:" + label, 160, direction, true, "model");
+    }
+
+    @Test void undergroundIntentFollowsAReachableGalleryRatherThanAnExitOrHazard() {
+        assertTrue(trip.admit(seek("new mineral veins", FEET.east(100).down(2)), START, true));
+        trip.observe(START, "dripstone_caves", Math.PI, 1);
+        var east = FEET.east(10).down();
+        var hazards = FEET.east(20).down(2);
+        var sides = List.of(FEET.west(10), FEET.up(8), east, hazards, FEET.east(16));
+        var sights = sides.stream().map(p -> new Perception.CaveSight(p, -50, 0, false, 60)).toList();
+        trip.plan(FEET, sights, pos -> pos.equals(FEET.east(16)) ? null : pos, p -> !p.equals(hazards), true);
+        assertEquals(east, trip.target());
+        assertFalse(trip.excavating());
+        assertEquals(-50, trip.level());
+        trip.arrive();
+        assertFalse(trip.admit(seek("surface:food", FEET.north(12)), START, true));
+        assertFalse(trip.active());
+    }
+
+    @Test void blockedLegTestsOppositeFlanksThenReleasesRatherThanMiningForever() {
+        assertTrue(trip.admit(seek("underground:another cavern", FEET.east(80).down(12)), START, false));
+        trip.observe(START, "plains", 0, 1);
+        trip.plan(FEET, List.of(), p -> p, p -> true, false);
+        assertFalse(trip.hasLeg());
+        for (int side : new int[]{0, 1, -1}) {
+            trip.plan(FEET, List.of(), p -> p, p -> true, true);
+            assertTrue(trip.excavating());
+            assertTrue(trip.target().getX() > FEET.getX());
+            assertEquals(side, Integer.signum(trip.target().getZ()));
+            assertEquals(-52, trip.target().getY());
+            trip.reject();
+        }
+        assertTrue(trip.exhausted());
+        assertEquals("blocked", trip.snapshot().phase());
+        assertTrue(trip.admit(seek("underground:another cavern", FEET.west(30)), START, true));
+        assertFalse(trip.exhausted());
+        trip.reset();
+        assertFalse(trip.admit(seek("meadows", FEET.north(100)), START, false));
+    }
+
+    @Test void reissuedOrderKeepsDistanceAndDoesNotTurnTowardAPassedMarker() {
+        var task = seek("quartz", FEET.east(30));
+        trip.admit(task, START, true);
+        for (int x = 0; x <= 160; x++) {
+            Vec3d pos = START.add(x, 0, 0);
+            if (x == 90) trip.admit(task, START.add(x - 1, 0, 0), true);
+            trip.observe(pos, "basalt_deltas", Math.PI, x + 1);
+            assertEquals(x == 160, trip.reached());
+        }
+        assertEquals(0, trip.snapshot().bearingDegrees());
+        assertEquals(160, trip.netBlocks());
+    }
+}

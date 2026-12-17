@@ -13,6 +13,11 @@ final class WorkstationPlacement {
     private BlockPos origin, target;
     private int aimTicks, workTicks, lastAttempt, retryAt;
 
+    static boolean inDescent(BlockPos feet, BlockPos site, int dx, int dz) {
+        int x = site.getX() - feet.getX(), z = site.getZ() - feet.getZ();
+        return x * dx + z * dz > 0 && x * dz == z * dx;
+    }
+
     void reset() {
         origin = target = null;
         aimTicks = workTicks = retryAt = 0;

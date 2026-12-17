@@ -13,29 +13,45 @@ final class SurfaceSurvey {
 
     private final Set<Long> sectors = new HashSet<>();
     private Vec3d origin, previous;
+    private BlockPos point;
     private int previousTick = -1, targetBlocks, activeTicks, lastNewSector, lastGain;
-    private double landX, landZ, distance, bearing;
+    private double landX, landZ, distance, bearing, forwardBest;
     private int netBlocks, bestBlocks, blockedMask;
-    private boolean active, poolFound, redirected;
+    private boolean active, poolFound, redirected, interrupted;
     private long sector = Long.MIN_VALUE;
 
     /** Positive distances are revisable net targets; zero leaves distance open-ended. */
-    void request(int target, Vec3d from, BlockPos direction) {
+    boolean request(int target, Vec3d from, BlockPos direction) {
+        if (!active && origin != null) resume(from);
         active = true;
         poolFound = false;
         targetBlocks = Math.max(0, target);
-        if (direction != null) {
+        if (direction != null && (point == null || direction.getX() != point.getX() || direction.getZ() != point.getZ())) {
+            point = direction.toImmutable();
             double dx = direction.getX() + .5 - from.x, dz = direction.getZ() + .5 - from.z;
             if (dx * dx + dz * dz >= 1) {
                 bearing = Math.atan2(dz, dx);
+                forwardBest = landX * Math.cos(bearing) + landZ * Math.sin(bearing);
                 redirected = true;
+                return true;
             }
         }
+        return false;
+    }
+
+    private void resume(Vec3d pos) {
+        if (pos.x == previous.x && pos.z == previous.z) return;
+        double keep = ResourceExpedition.retainedFraction(origin, previous, pos, landX, landZ);
+        previous = pos;
+        landX *= keep;
+        landZ *= keep;
+        netBlocks = (int) Math.hypot(landX, landZ);
+        if (keep < 1 && redirected) forwardBest = landX * Math.cos(bearing) + landZ * Math.sin(bearing);
     }
 
     void pause() {
         active = false;
-        previous = null;
+        interrupted = true;
     }
 
     void poolFound(boolean found) { poolFound = found; }
@@ -50,17 +66,17 @@ final class SurfaceSurvey {
             : !active ? (origin == null ? "idle" : "paused") : origin == null ? "seeking_surface" : "surveying";
         return new Snapshot(phase, netBlocks, targetBlocks,
             Math.floorMod((int) Math.round(Math.toDegrees(bearing)), 360), Integer.bitCount(blockedMask),
-            (int) distance, activeTicks / 20, sectors.size(), !sectors.isEmpty() && activeTicks - lastNewSector < 300,
+            (int) distance, activeTicks / 20, sectors.size(), active && !sectors.isEmpty() && activeTicks - lastNewSector < 300,
             bestBlocks, (activeTicks - lastGain) / 20);
     }
 
     void observe(Vec3d pos, int tick, boolean drySurface, double initialHeading) {
         if (!pending() || previousTick == tick) return;
-        boolean continuous = tick == previousTick + 1;
+        boolean continuous = !interrupted && tick == previousTick + 1;
         previousTick = tick;
         activeTicks++;
         if (!drySurface) {
-            previous = null;
+            interrupted = true;
             return;
         }
         if (origin == null) {
@@ -74,12 +90,24 @@ final class SurfaceSurvey {
             landX += dx;
             landZ += dz;
             distance += Math.hypot(dx, dz);
+        } else if (previous != null) {
+            resume(pos);
         }
         previous = pos;
+        interrupted = false;
         netBlocks = (int) Math.min(Math.hypot(landX, landZ), Math.hypot(pos.x - origin.x, pos.z - origin.z));
         if (netBlocks > bestBlocks) {
             bestBlocks = netBlocks;
             lastGain = activeTicks;
+        }
+        if (redirected) {
+            // A requested reversal can be productive while dry displacement
+            // shrinks. It is not a new sector or extra distance toward quota.
+            double forward = landX * Math.cos(bearing) + landZ * Math.sin(bearing);
+            if (forward >= forwardBest + 1) {
+                forwardBest = forward;
+                lastGain = activeTicks;
+            }
         }
         long here = TaskRunner.surfaceSectorKey((int) Math.floor(pos.x), (int) Math.floor(pos.z));
         if (here != sector) {

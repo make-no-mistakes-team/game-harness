@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import java.util.Arrays;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
 /** Select an observed destination first. A ground route, swim, or constructed
@@ -36,7 +37,12 @@ final class TerrainPassage {
     }
 
     void failed(BlockPos goal, int tick) {
-        retire(goal, 25, tick);
+        rejectedRoute(origin, goal, tick);
+    }
+
+    void rejectedRoute(BlockPos from, BlockPos goal, int tick) {
+        // A failed short step shouldn't retire the entire adjacent hillside.
+        retire(goal, from != null && from.getSquaredDistance(goal) < 25 ? 2 : 25, tick);
         clear();
     }
 
@@ -109,6 +115,43 @@ final class TerrainPassage {
         return false;
     }
 
+    /** A two-high lip often needs just one head cut or a temporary step.
+     * Prefer its witnessed upper tread to a long route along the hillside.
+     * The pathfinder must still prove the entire ascent from the current feet. */
+    private BlockPos nearbyRise(BlockPos feet, double heading, BlockPos waypoint, SurfaceCourse course,
+                                ShoreExit.Probe probe, int tick) {
+        Vec3d from = Vec3d.ofBottomCenter(feet);
+        double best = .45;
+        BlockPos choice = null;
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            double angle = Math.atan2(side.getOffsetZ(), side.getOffsetX());
+            double alignment = Math.cos(heading - angle);
+            if (alignment <= best || !course.allows(from, angle, tick)) continue;
+            BlockPos face = feet.offset(side);
+            if (probe.at(face) != ShoreExit.Cell.SOLID || probe.at(face.up()) != ShoreExit.Cell.SOLID) continue;
+            for (int rise = 2; rise <= 3; rise++) {
+                BlockPos lip = face.up(rise);
+                if (!ShoreExit.dry(lip, probe)) continue;
+                BlockPos beyond = lip.offset(side);
+                BlockPos goal = ShoreExit.dry(beyond, probe) ? beyond : lip;
+                if (avoids(goal, tick) || waypoint != null && goal.getSquaredDistance(waypoint) >= feet.getSquaredDistance(waypoint)) break;
+                choice = goal;
+                best = alignment;
+                break;
+            }
+            // The body observation can establish a single stair even if the
+            // head cell above the crest isn't visible yet. Keep the solid
+            // footing and let the observed route check the one cut.
+            if (alignment > best && probe.at(face.up(2)) == ShoreExit.Cell.OPEN
+                    && probe.at(feet.up(2)) == ShoreExit.Cell.OPEN && !avoids(face.up(), tick)
+                    && (waypoint == null || face.up().getSquaredDistance(waypoint) < feet.getSquaredDistance(waypoint))) {
+                choice = face.up();
+                best = alignment;
+            }
+        }
+        return choice;
+    }
+
     BlockPos select(BlockPos feet, double heading, BlockPos waypoint, boolean climbing,
                     SurfaceCourse course, ShoreExit.Probe probe, int tick) {
         Vec3d from = Vec3d.ofBottomCenter(feet);
@@ -119,6 +162,8 @@ final class TerrainPassage {
                 && floor(cell, waypoint.getX(), waypoint.getZ(), waypoint.getY(), waypoint.getY(), probe)) {
             return waypoint;
         }
+        BlockPos riseTarget = nearbyRise(feet, heading, waypoint, course, probe, tick);
+        if (riseTarget != null) return riseTarget;
         remaining = Math.sqrt(remaining);
         BlockPos choice = null;
         double bestScore = Double.NEGATIVE_INFINITY;

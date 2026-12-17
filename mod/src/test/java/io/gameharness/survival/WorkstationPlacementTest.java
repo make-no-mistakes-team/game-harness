@@ -50,11 +50,11 @@ final class WorkstationPlacementTest {
         var batch = new TaskRunner.Task("picks", TaskRunner.TaskKind.CRAFT, "stone_pickaxe", 4, null, true, "model");
         var furnace = new TaskRunner.Task("meal", TaskRunner.TaskKind.CRAFT, "furnace", 1, null, true, "model");
         var orders = new ArrayDeque<>(List.of(trip, water, batch));
-        assertSame(batch, TaskRunner.replacementPick(orders, 80));
+        assertSame(batch, TaskRunner.replacementPick(orders, 80, 12));
         assertEquals(List.of(trip, water), List.copyOf(orders));
         orders.add(furnace);
         orders.add(batch);
-        assertEquals(1, TaskRunner.replacementPick(orders, 81).count());
+        assertEquals(1, TaskRunner.replacementPick(orders, 81, 64).count());
         assertEquals(List.of(trip, water, furnace, batch), List.copyOf(orders));
     }
 }

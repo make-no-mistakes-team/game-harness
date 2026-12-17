@@ -164,6 +164,13 @@ final class BoatCrossing {
             && Math.hypot(boat.x - contact.x, boat.z - contact.z) < 0.75;
     }
 
+    static Vec3d recoveryAim(Vec3d feet, Vec3d hull, double onward) {
+        // Dismount can leave us standing on the hull. Looking straight down
+        // at its centre makes a few centimetres of drift reverse the camera.
+        if (Math.hypot(feet.x - hull.x, feet.z - hull.z) >= .35) return hull;
+        return hull.add(.5 * Math.cos(onward), 0, .5 * Math.sin(onward));
+    }
+
     static float steeringError(float delta, float yaw, float previousYaw) {
         // Steering accelerates the hull; counter-steer before the bow overshoots.
         return delta - MathHelper.wrapDegrees(yaw - previousYaw) * 4;
@@ -439,8 +446,11 @@ final class BoatCrossing {
         for (var item : sight.visibleDrops()) {
             if (!item.isAlive() || !SafeDescent.isBoatStack(item.getStack()) || item.squaredDistanceTo(boatPos) > 6) continue;
             BlockPos to = item.getBlockPos();
+            // Inside pickup range wait for the inventory debit to reverse;
+            // chasing the drop underfoot can walk us straight back off shore.
+            if (Math.hypot(item.getX() - player.getX(), item.getZ() - player.getZ()) < .8) return;
             if (ShoreExit.dry(to, probe) || arrival == null && (probe.at(to) == ShoreExit.Cell.WATER || probe.at(to.down()) == ShoreExit.Cell.WATER)) {
-                motor.moveToward(item.getPos(), false, player.isTouchingWater(), false, true);
+                motor.moveToward(item.getPos(), false, player.isTouchingWater(), false, false);
             }
             return;
         }
@@ -448,6 +458,6 @@ final class BoatCrossing {
                 && boat.getId() == boatId && !boat.hasPassengers()) {
             motor.selectBestWeapon();
             motor.attackEntity(boat, 0.85f, false);
-        } else motor.lookAtPoint(boatPos, Motor.LookMode.FINE);
+        } else motor.lookAtPoint(recoveryAim(player.getPos(), boatPos, launch.bearing()), Motor.LookMode.FINE);
     }
 }

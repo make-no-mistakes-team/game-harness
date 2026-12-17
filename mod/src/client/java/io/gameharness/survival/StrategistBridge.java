@@ -120,9 +120,12 @@ final class StrategistBridge {
         JsonObject inv = new JsonObject();
         var pinv = player.getInventory();
         int pickaxes = 0, pickUses = 0;
+        int readyMeals = 0, rawMeat = 0;
         for (int i = 0; i < pinv.size(); i++) {
             ItemStack st = pinv.getStack(i);
             if (st.isEmpty()) continue;
+            if (Motor.foodScore(st, false) > 0) readyMeals += st.getCount();
+            else if (TaskRunner.cookedOf(st.getItem()) != null) rawMeat += st.getCount();
             if (TaskRunner.pickaxeTier(st.getItem()) > 0) {
                 pickaxes++;
                 pickUses += Math.max(0, st.getMaxDamage() - st.getDamage());
@@ -220,6 +223,7 @@ final class StrategistBridge {
         if (expedition != null) {
             JsonObject search = new JsonObject();
             search.addProperty("phase", expedition.phase());
+            search.addProperty("terrain", runner.undergroundJourney() ? "underground" : "surface");
             search.addProperty("need", expedition.need());
             search.addProperty("bearingDegrees", expedition.bearingDegrees());
             search.addProperty("netBlocks", expedition.netBlocks());
@@ -282,11 +286,12 @@ final class StrategistBridge {
         combat.addProperty("blocking", player.isBlocking());
         combat.addProperty("shieldBlocks", reflexes.shieldBlocks());
         combat.addProperty("armor", player.getArmor());
-        int foodCount = GuiHands.countEdibleFood(player, true);
-        combat.addProperty("hasFood", foodCount > 0);
-        combat.addProperty("foodCount", foodCount);
-        combat.addProperty("needsMeal", FoodRecovery.needed(player.getHealth(), player.getHungerManager().getFoodLevel())
-            && (foodCount == 0 || GuiHands.countEdibleFood(player, false) == 0));
+        // A stack of rotten flesh cannot support a retreat or a long expedition.
+        combat.addProperty("hasFood", readyMeals > 0);
+        combat.addProperty("foodCount", readyMeals);
+        combat.addProperty("rawMeat", rawMeat);
+        combat.addProperty("needsMeal", readyMeals == 0
+            && FoodRecovery.needed(player.getHealth(), player.getHungerManager().getFoodLevel()));
         combat.addProperty("scaffoldBlocks", Motor.countShelterBlocks(player));
         combat.addProperty("trapped", reflexes.lastEscape().trapped());
         combat.addProperty("openEscapeBearings", reflexes.lastEscape().openBearings());

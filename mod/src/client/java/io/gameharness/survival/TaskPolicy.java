@@ -167,6 +167,24 @@ final class TaskPolicy {
         };
     }
 
+    /** A portable furnace can supply light without sending a deep dig back for coal.
+     * Leave wood for sticks and a return trip, including planks spent on the fire. */
+    static int lightingBatch(Task work, int logs, int planks, int sticks) {
+        if (work == null || work.kind() != TaskKind.DIG_DOWN && work.kind() != TaskKind.EXPLORE_CAVE) return 0;
+        int reserve = 8 + (sticks >= 4 ? 0 : 2);
+        for (int batch = 2; batch >= 1; batch--) {
+            int fuelPlanks = Math.ceilDiv(2 * batch, 3);
+            if (logs >= batch && 4 * (logs - batch) + planks >= reserve + fuelPlanks) return batch;
+        }
+        return 0;
+    }
+
+    static int rawForNextCraft(int ingots, int raw, int cost, int smeltTarget) {
+        int shortfall = cost - ingots - raw;
+        if (shortfall <= 0 || shortfall > 2 || smeltTarget < cost) return 0;
+        return cost - ingots;
+    }
+
     static int fundedIron(int allocated, int available, int cost, int missing) {
         int affordable = (available - allocated) / cost;
         return allocated + cost * Math.min(affordable, Math.max(0, missing));

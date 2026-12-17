@@ -5,10 +5,13 @@ import java.util.List;
 import java.util.function.Predicate;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
 
 /** A short-lived work face, separate from both navigation and the strategist's task queue. */
 final class MiningFace {
     static final int PICKUP_GRACE = 14;
+    private static final Direction[] SIDES = Direction.values();
 
     enum Kind {
         STONE, OTHER, HARD, IRON, COAL, DIAMOND, GOLD;
@@ -39,6 +42,10 @@ final class MiningFace {
         private int looking;
         private int nextSurvey;
         private final List<BlockPos> blocked = new ArrayList<>(2);
+        private final List<BlockPos> deferredChores = new ArrayList<>();
+
+        void deferChore(BlockPos pos) { deferredChores.add(pos.toImmutable()); }
+        boolean deferredChore(BlockPos pos) { return deferredChores.contains(pos); }
 
         boolean canSearchElsewhere(BlockPos requested) {
             return requested == null && destination == null;
@@ -144,6 +151,7 @@ final class MiningFace {
         void reset() {
             destination = null;
             blocked.clear();
+            deferredChores.clear();
             looking = 0;
             nextSurvey = 0;
         }
@@ -194,6 +202,7 @@ final class MiningFace {
     private int veinStart;
     private int toolGraceUntil;
     private BlockPos approach;
+    private int inspectionStart = -1;
 
     BlockPos target() { return target; }
     Kind targetKind() { return targetKind; }
@@ -232,6 +241,7 @@ final class MiningFace {
         toolGraceUntil = 0;
         if (cutKind == Kind.STONE) stoneBatch++;
         if (cutKind.ore()) {
+            inspectionStart = -1;
             if (cutKind != vein || !connected(cut)) {
                 veinCuts.clear();
                 veinStart = tick;
@@ -267,6 +277,66 @@ final class MiningFace {
     }
 
     boolean mined(Kind kind, BlockPos pos) { return vein == kind && veinCuts.contains(pos); }
+
+    /** A generic order can prospect elsewhere, but only this seam can explain a shortfall here. */
+    BlockPos remainingOre(Kind kind, BlockPos requested, BlockPos feet, Iterable<BlockPos> observed,
+                          Predicate<BlockPos> eligible) {
+        BlockPos best = null;
+        double closest = Double.POSITIVE_INFINITY;
+        for (BlockPos pos : observed) {
+            double distance = feet.getSquaredDistance(pos);
+            if (distance >= closest || distance > Perception.MAX_ORE_TARGET_DIST * Perception.MAX_ORE_TARGET_DIST
+                    || mined(kind, pos)) continue;
+            if (requested == null ? vein != kind || !connected(pos) : !atSite(kind, requested, pos)) continue;
+            if (!eligible.test(pos)) continue;
+            best = pos;
+            closest = distance;
+        }
+        return best;
+    }
+
+    /** After collecting, look back through the opening at still-unseen sides. A gaze is never a dig target. */
+    Vec3d inspectOpening(Kind kind, BlockPos requested, BlockPos feet, Perception sight, int tick) {
+        if (vein != kind || requested != null && !connected(requested) || !wasOreCut()
+                || inspectionStart >= 0 && tick - inspectionStart >= 20) return null;
+        if (inspectionStart < 0) inspectionStart = tick;
+        int skip = (tick - inspectionStart) / 10;
+        for (int i = veinCuts.size() - 1; i >= 0; i--) {
+            BlockPos opening = veinCuts.get(i);
+            if (feet.getSquaredDistance(opening) > 25) continue;
+            for (Direction side : SIDES) {
+                int dx = side.getOffsetX(), dy = side.getOffsetY(), dz = side.getOffsetZ();
+                if (sight.getObserved(opening.getX() + dx, opening.getY() + dy, opening.getZ() + dz) == null) {
+                    if (skip-- > 0) continue;
+                    return new Vec3d(opening.getX() + .5 + .45 * dx, opening.getY() + .5 + .45 * dy,
+                        opening.getZ() + .5 + .45 * dz);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** A face, approach or loose drop must not reverse flight or close on a witnessed attacker. */
+    static boolean threatened(BlockPos feet, BlockPos target, Vec3d escape, int elapsed,
+                              List<CombatPlanner.ThreatInfo> threats) {
+        int dx = target.getX() - feet.getX(), dy = target.getY() - feet.getY(), dz = target.getZ() - feet.getZ();
+        if (TaskRunner.backtracksIntoThreat(escape, elapsed, dx, dz)) return true;
+        for (var threat : threats) {
+            if (threat.blastRisk() || threat.tridentRisk()) return true;
+            if (threat.occluded() && threat.memoryAgeTicks() > 24) continue;
+            double x = threat.x() - feet.getX() - .5, y = threat.y() - feet.getY(), z = threat.z() - feet.getZ() - .5;
+            double toward = x * dx + y * dy + z * dz;
+            if (toward <= 0) continue;
+            // A distant deposit can be safe at the far end but require crossing the pursuer's position.
+            double fraction = Math.min(1, toward / (dx * dx + dy * dy + dz * dz));
+            x -= dx * fraction;
+            y -= dy * fraction;
+            z -= dz * fraction;
+            double range = threat.kind().isRanged() ? 18 : 12.5;
+            if (x * x + y * y + z * z <= range * range) return true;
+        }
+        return false;
+    }
 
     boolean batchStone(int carried, int goal) {
         return stoneBatch > 0 && stoneBatch < 3 && carried + stoneBatch < goal;

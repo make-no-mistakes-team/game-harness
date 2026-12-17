@@ -4,7 +4,9 @@ import io.gameharness.survival.PortalCaster.CellProbe;
 import io.gameharness.survival.PortalCaster.ShoreSite;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,9 +34,21 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
         return new PortalWorksite(site, Method.SHORE, site.bankClearCells(), fill, supports);
     }
 
+    boolean canPrepare(CellProbe probe, Set<BlockPos> blocked) {
+        for (BlockPos p : blocked) {
+            if (fill.contains(p) && !probe.isSolid(p)) return false;
+        }
+        return true;
+    }
+
     /** A shallow threshold and two-step working stair keep the lintel within vanilla reach. */
     static PortalWorksite findDry(CellProbe probe, BlockPos feet, Method method, int available,
                                   Set<ShoreSite> rejected) {
+        return findDry(probe, feet, method, available, rejected, Set.of());
+    }
+
+    static PortalWorksite findDry(CellProbe probe, BlockPos feet, Method method, int available,
+                                  Set<ShoreSite> rejected, Set<BlockPos> blocked) {
         PortalWorksite best = null;
         double bestCost = Double.POSITIVE_INFINITY;
         for (Direction inward : Direction.Type.HORIZONTAL) {
@@ -44,7 +58,7 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                     ShoreSite site = new ShoreSite(feet.offset(inward, depth).offset(along, x), along, inward);
                     if (rejected.contains(site)) continue;
                     PortalWorksite plan = dry(probe, site, method);
-                    if (plan == null || plan.supports > available) continue;
+                    if (plan == null || plan.supports > available || !plan.canPrepare(probe, blocked)) continue;
                     double cost = plan.supports * 2 + plan.clear.size() + Math.abs(x + 1.5) + Math.abs(depth - 2);
                     if (cost < bestCost) {
                         bestCost = cost;
@@ -62,6 +76,7 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
         List<BlockPos> clear = new ArrayList<>();
         // Three stair blocks and an upper corner, plus two backing columns for the waterfall.
         int supports = mold ? 11 : 4;
+        int notches = 0;
         for (int x = 0; x < 4; x++) {
             BlockPos base = s.a0().offset(s.along(), x);
             boolean center = x == 1 || x == 2;
@@ -73,9 +88,13 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                     // Inspect the exposed bottom before introducing water or lava.
                     if (!probe.isClearableDryBlock(floor) || !probe.isSolid(floor)
                             || !probe.isSubsurfaceFloorOrLava(floor.down()) || probe.isStillLava(floor.down())) return null;
+                } else if (row >= 0 && probe.unknown(floor) && probe.isClearableDryBlock(floor.up())
+                        && !floor.up().equals(s.dryStep()) && !floor.up().equals(s.dryTower().down())) {
+                    // Clearing the dry cap will expose this floor. Verify it before using the pad.
+                    fill.add(floor);
                 } else if (!probe.isSolid(floor)) {
                     // Only patch witnessed shallow notches. Never bridge a void or lava with a work pad.
-                    if (!probe.isPassableAir(floor) || !probe.isSolid(floor.down()) || fill.size() >= 4) return null;
+                    if (!probe.isPassableAir(floor) || !probe.isSolid(floor.down()) || ++notches > 4) return null;
                     fill.add(floor);
                 }
                 int height = row == 2 && x == 1 ? 5 : 4;
@@ -96,25 +115,22 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                 }
             }
         }
-        return new PortalWorksite(s, method, List.copyOf(clear), List.copyOf(fill), supports + fill.size());
+        return new PortalWorksite(s, method, List.copyOf(clear), List.copyOf(fill), supports + notches);
     }
 
-    /** A source needs a witnessed dry rim, not merely a remembered lava coordinate.
-     * A short connected walk permits separate pools and stepped banks. Live bucket rays
-     * and route execution still decide whether the chosen vantage actually works. */
-    static Map<BlockPos, BlockPos> sources(CellProbe probe, Collection<BlockPos> lava, BlockPos feet,
-                                          Set<BlockPos> skip) {
-        Map<BlockPos, BlockPos> sources = new HashMap<>();
-        if (lava.isEmpty()) return sources;
-        Map<BlockPos, Integer> steps = new HashMap<>();
+    record Walk(BlockPos from, int distance) {}
+
+    /** Cardinal paths over witnessed dry ground. A surveyed cap or planned fill is never a tread. */
+    static Map<BlockPos, Walk> walks(CellProbe probe, BlockPos feet, int limit) {
+        if (!standing(probe, feet)) return Map.of();
+        Map<BlockPos, Walk> steps = new LinkedHashMap<>();
         List<BlockPos> open = new ArrayList<>();
-        if (!standing(probe, feet)) return sources;
         open.add(feet);
-        steps.put(feet, 0);
+        steps.put(feet, new Walk(null, 0));
         for (int i = 0; i < open.size() && i < 768; i++) {
             BlockPos p = open.get(i);
-            int distance = steps.get(p) + 1;
-            if (distance > 20) continue;
+            int distance = steps.get(p).distance + 1;
+            if (distance > limit) break;
             for (Direction d : Direction.Type.HORIZONTAL) {
                 BlockPos next = p.offset(d);
                 if (probe.isSolid(next)) {
@@ -125,24 +141,99 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                     next = next.down();
                 }
                 if (!steps.containsKey(next) && standing(probe, next)) {
-                    steps.put(next, distance);
+                    steps.put(next, new Walk(p, distance));
                     open.add(next);
                 }
             }
         }
+        return steps;
+    }
+
+    static Pathfinder.Plan path(Map<BlockPos, Walk> walks, BlockPos end) {
+        List<Pathfinder.Step> steps = new ArrayList<>(walks.get(end).distance);
+        for (BlockPos to = end; walks.get(to).from != null;) {
+            BlockPos from = walks.get(to).from;
+            int rise = to.getY() - from.getY();
+            var kind = rise > 0 ? Pathfinder.MoveKind.STEP_UP
+                : rise < 0 ? Pathfinder.MoveKind.DROP : Pathfinder.MoveKind.WALK;
+            steps.add(new Pathfinder.Step(from, to, kind, List.of(), List.of(), rise == 0 ? 4.2 : 7));
+            to = from;
+        }
+        Collections.reverse(steps);
+        return new Pathfinder.Plan(steps, true, end, true);
+    }
+
+    /** A cramped lip may have a dry casting floor just behind it. Walk there before starting work. */
+    static Pathfinder.Plan nextMold(CellProbe probe, Collection<BlockPos> lava, BlockPos feet, int available,
+                                    Set<BlockPos> visited, Set<ShoreSite> rejected, Set<BlockPos> blocked) {
+        if (lava.size() < 10) return null;
+        var walks = walks(probe, feet, 6);
+        int tried = 0;
+        for (BlockPos stand : walks.keySet()) {
+            if (stand.equals(feet) || visited.contains(stand)) continue;
+            // Look for a roomy patch, rather than evaluating all 48 orientations on every stair.
+            int neighbors = 0;
+            for (Direction side : Direction.Type.HORIZONTAL) if (standing(probe, stand.offset(side))) neighbors++;
+            if (neighbors < 3) continue;
+            var mold = findDry(probe, stand, Method.MOLD, available, rejected, blocked);
+            if (mold != null && mold.enoughSources(sources(probe, lava, stand, Set.of()).keySet())) {
+                return path(walks, stand);
+            }
+            if (++tried == 8) break;
+        }
+        return null;
+    }
+
+    /** Prefer a new view of a cluster to another sweep from the same shelf. */
+    static Pathfinder.Plan nextRim(CellProbe probe, Collection<BlockPos> lava, BlockPos feet, Set<BlockPos> visited) {
+        var walks = walks(probe, feet, 12);
+        if (walks.size() <= 1) return null;
+        List<BlockPos> local = new ArrayList<>();
+        for (BlockPos p : lava) {
+            if (p.getSquaredDistance(feet) <= 22 * 22 && probe.isStillLava(p)) local.add(p);
+        }
+        BlockPos best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (var entry : walks.entrySet()) {
+            BlockPos rim = entry.getKey();
+            if (rim.equals(feet) || visited.contains(rim)) continue;
+            int score = -entry.getValue().distance;
+            int visible = 0;
+            for (BlockPos p : local) {
+                int dy = rim.getY() - p.getY();
+                if (dy < 1 || dy > 3 || rim.getSquaredDistance(p) > 16) continue;
+                score += 4 - dy;
+                visible++;
+            }
+            if (visible > 0 && score > bestScore) {
+                bestScore = score;
+                best = rim;
+            }
+        }
+        return best == null ? null : path(walks, best);
+    }
+
+    /** A short connected walk permits separate pools and stepped banks. Live bucket rays
+     * still decide whether the chosen vantage actually works. */
+    static Map<BlockPos, BlockPos> sources(CellProbe probe, Collection<BlockPos> lava, BlockPos feet,
+                                          Set<BlockPos> skip) {
+        if (lava.isEmpty()) return Map.of();
+        var steps = walks(probe, feet, 20);
+        if (steps.isEmpty()) return Map.of();
+        Map<BlockPos, BlockPos> sources = new HashMap<>();
         for (BlockPos p : lava) {
             if (skip.contains(p) || p.getSquaredDistance(feet) > 20 * 20 || !probe.isStillLava(p)) continue;
             BlockPos best = null;
             int bestCost = Integer.MAX_VALUE;
-            for (int dy = 1; dy <= 2; dy++) {
+            for (int dy = 1; dy <= 3; dy++) {
                 for (int x = -3; x <= 3; x++) {
                     for (int z = -3; z <= 3; z++) {
                         int r2 = x * x + z * z;
-                        if (r2 == 0 || r2 > (dy == 1 ? 10 : 5)) continue;
+                        if (r2 == 0 || r2 > (dy == 1 ? 10 : dy == 2 ? 5 : 4)) continue;
                         BlockPos rim = p.add(x, dy, z);
-                        Integer cost = steps.get(rim);
-                        if (cost == null || cost + r2 + dy >= bestCost) continue;
-                        bestCost = cost + r2 + dy;
+                        Walk walk = steps.get(rim);
+                        if (walk == null || walk.distance + r2 + dy >= bestCost) continue;
+                        bestCost = walk.distance + r2 + dy;
                         best = rim;
                     }
                 }

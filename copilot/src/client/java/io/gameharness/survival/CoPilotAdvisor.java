@@ -7,22 +7,17 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.registry.Registries;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static io.gameharness.survival.CoPilotPlan.Work;
 
 /** One asynchronous planner per delegation. Only skills still feasible in the current world are accepted. */
 final class CoPilotAdvisor implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger("CoPilot");
-    private static final Gson JSON = new Gson();
+    private static final Gson JSON = new com.google.gson.GsonBuilder().serializeNulls().create();
     private final String model = System.getProperty("gh.copilot.model", "");
     private final ExecutorService io = Executors.newSingleThreadExecutor(
         Thread.ofPlatform().daemon().name("copilot-advice").factory());
@@ -31,86 +26,50 @@ final class CoPilotAdvisor implements AutoCloseable {
     private volatile boolean closed;
     private BufferedReader replies;
     private BufferedWriter requests;
-    private boolean busy;
+    private CoPilotPlan.Basis pending;
     private int nextRequest;
-    private int submitted;
-    private int decisions;
-    private int sent;
+    private int decisions, sent;
     private boolean offline;
-    private String previous;
-    private String basis;
-    private Work selected;
-    private String tip;
 
-    Work choose(MinecraftClient client, Work goal, String movement, List<Work> options, Map<Work, Double> nearby, int tick) {
-        Work first = options.getFirst();
-        if (model.isBlank() || closed) return first;
-        var player = client.player;
-        var held = Registries.ITEM.getId(player.getMainHandStack().getItem()).getPath();
-        var inventory = GuiHands.inventoryCounts(player);
-        String context = first + ":" + inventory + ":" + held;
-        String observation = context + movement + nearby.keySet() + player.getBlockPos() + player.getHorizontalFacing();
-        if (!context.equals(basis)) selected = null;
+    boolean enabled() { return !model.isBlank() && !closed; }
+    boolean offline() { return offline; }
+    boolean ready(int tick) { return enabled() && pending == null && tick >= nextRequest; }
+
+    void submit(JsonObject observation, CoPilotPlan.Basis basis) {
+        if (!ready(basis.tick())) return;
+        pending = basis;
+        sent++;
+        nextRequest = basis.tick() + 60;
+        String line = JSON.toJson(observation);
+        io.execute(() -> exchange(line));
+    }
+
+    record Proposal(CoPilotPlan plan, CoPilotPlan.Basis basis) {}
+    Proposal poll(int tick) {
         var answer = response.getAndSet(null);
-        if (answer != null) {
-            busy = false;
-            if (!answer.has("retry") && (!answer.has("action") || !answer.has("message"))) {
-                CoPilotClient.say(client, "Модель недоступна. Продолжу локально.");
-                close();
-                return first;
-            }
-            if (answer.has("retry")) {
-                nextRequest = tick + 20 * answer.get("retry").getAsInt();
-                if (!offline) CoPilotClient.say(client, answer.has("quota") && answer.get("quota").getAsBoolean()
-                    ? "Лимит модели исчерпан. Помогаю локально, подключусь при восстановлении доступа."
-                    : "Модель не ответила. Пока помогаю локально.");
-                offline = true;
-                LOG.info("Model unavailable, HTTP status {}, retry delay {}s",
-                    answer.has("status") ? answer.get("status") : "unknown", answer.get("retry"));
-            } else if (context.equals(basis) && tick - submitted < 500) {
-                String choice = answer.get("action").getAsString();
-                selected = options.stream().filter(work -> work.id().equals(choice)).findFirst().orElse(null);
-                if (selected != null) {
-                    decisions++;
-                    if (offline) CoPilotClient.say(client, "Модель снова на связи.");
-                    offline = false;
-                    tip = answer.get("message").getAsString().strip();
-                    LOG.info("Model selected {} at tick {}", selected.id(), tick);
-                }
-            }
+        if (answer == null || pending == null) return null;
+        var basis = pending;
+        pending = null;
+        if (answer.has("failed") || answer.has("retry")) {
+            offline = true;
+            int seconds = answer.has("retry") ? Math.clamp(answer.get("retry").getAsInt(), 5, 600) : 30;
+            nextRequest = tick + 20 * seconds;
+            LOG.warn("Model unavailable, HTTP status {}, retry delay {}s",
+                answer.has("status") ? answer.get("status") : "unknown", seconds);
+            return null;
         }
-        if (!busy && tick >= nextRequest && (sent == 0 || offline ||
-                !observation.equals(previous) && (options.size() > 1 || !context.equals(basis)))) {
-            var state = new JsonObject();
-            state.addProperty("goal", goal.id());
-            state.addProperty("held", held);
-            state.addProperty("movement", movement);
-            state.addProperty("heading", player.getHorizontalFacing().asString());
-            state.addProperty("health", player.getHealth());
-            state.addProperty("hunger", player.getHungerManager().getFoodLevel());
-            state.addProperty("depth", player.getBlockY());
-            state.add("inventory", JSON.toJsonTree(inventory));
-            var visible = new JsonObject();
-            nearby.forEach((work, distance) -> visible.addProperty(work.id(), Math.round(distance)));
-            state.add("nearby", visible);
-            state.add("options", JSON.toJsonTree(options.stream().map(Work::id).toList()));
-            state.addProperty("preferred", first.id());
-            busy = true;
-            previous = observation;
-            submitted = tick;
-            nextRequest = tick + 240;
-            basis = context;
-            sent++;
-            io.execute(() -> exchange(state.toString()));
+        try {
+            var proposal = CoPilotPlan.parse(answer, basis.witnessed());
+            offline = false;
+            return new Proposal(proposal, basis);
+        } catch (RuntimeException invalid) {
+            LOG.warn("Rejected malformed mouse plan");
+            nextRequest = tick + 80;
+            return null;
         }
-        return selected != null && options.contains(selected) ? selected : first;
     }
 
-    String takeTip() {
-        String value = tip;
-        tip = null;
-        return value;
-    }
+    void accepted() { decisions++; }
 
     private void exchange(String state) {
         try {
@@ -130,6 +89,8 @@ final class CoPilotAdvisor implements AutoCloseable {
             requests.flush();
             response.set(read());
         } catch (IOException | RuntimeException e) {
+            if (worker != null) worker.destroy();
+            worker = null;
             var failed = new JsonObject();
             failed.addProperty("failed", true);
             response.set(failed);
@@ -138,7 +99,7 @@ final class CoPilotAdvisor implements AutoCloseable {
 
     private JsonObject read() throws IOException {
         String raw = replies.readLine();
-        if (raw == null || raw.length() > 2000) throw new IOException("Missing response");
+        if (raw == null || raw.length() > 4096) throw new IOException("Missing response");
         return JsonParser.parseString(raw).getAsJsonObject();
     }
 

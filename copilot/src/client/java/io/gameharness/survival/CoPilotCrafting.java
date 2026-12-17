@@ -1,5 +1,7 @@
 package io.gameharness.survival;
 
+import com.google.gson.JsonObject;
+import java.util.Objects;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.ingame.CraftingScreen;
@@ -7,170 +9,245 @@ import net.minecraft.client.gui.screen.ingame.FurnaceScreen;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.item.Item;
 import net.minecraft.item.Items;
+import net.minecraft.registry.Registries;
 import net.minecraft.screen.AbstractCraftingScreenHandler;
+import net.minecraft.util.Identifier;
 
-import static io.gameharness.survival.CoPilotClient.keyName;
-import static io.gameharness.survival.CoPilotClient.say;
-import static io.gameharness.survival.CoPilotPlan.Work;
-
-/** One request owns exactly one matching, clean screen. The captain opens and closes inventory. */
-final class CoPilotCrafting {
+/** A checked mouse operation on the human's current screen. All coordination is returned as state. */
+final class CoPilotCrafting implements AutoCloseable {
     private final MinecraftClient client;
     private final GuiHands hands;
+    private final CoPilotGui mouse;
     private Screen owned;
-    private Work job;
-    private Item swap;
-    private boolean inventory;
-    private boolean hasTable;
-    private int deadline;
-    private int retryAt;
-    private int opened;
-    private boolean cooking;
-    private String banner;
+    private String action = "", target = "", status = "idle", detail = "";
+    private int count, opened, stepStarted;
+    private boolean tableNearby, completed, terminal;
+    private Item smeltInput, smeltOutput;
 
     CoPilotCrafting(MinecraftClient client) {
         this.client = client;
         hands = new GuiHands(client);
+        mouse = new CoPilotGui(client, hands);
     }
 
-    boolean cooking() { return cooking; }
-    void forgetFurnace() { cooking = false; }
-    String banner() { return banner; }
-    boolean ready(int tick) { return tick >= retryAt; }
+    String status() { return status; }
+    boolean busy() { return hands.isBusy() || mouse.pending(); }
 
-    void reconsider(Work work) {
-        if (owned == null && inventory && job != work) job = null;
+    /** Counts are desired totals in the backpack. Identical repeated requests are idempotent. */
+    String plan(String nextAction, String nextTarget, int desired, boolean table, int tick) {
+        if (client.player == null) return status = "blocked_no_player";
+        String id = nextTarget == null ? "" : nextTarget.replace("minecraft:", "");
+        if (!id.matches("[a-z0-9_]{1,80}") || desired < 1 || desired > 64
+                || !(nextAction.equals("craft") || nextAction.equals("smelt") || nextAction.equals("equip")))
+            return status = "blocked_request";
+        if (!Objects.equals(action, nextAction) || !target.equals(id) || count != desired) {
+            interrupt();
+            action = nextAction; target = id; count = desired;
+            completed = terminal = false;
+            smeltInput = smeltOutput = null;
+            detail = "";
+            status = "ready";
+        }
+        tableNearby = table;
+        if (terminal) return status;
+        if (busy()) return status = "busy";
+        if (completed) return status = client.currentScreen == null ? "done" : "need_close";
+        if (action.equals("equip") && hotbarCount() > 0
+                && client.player.currentScreenHandler.getCursorStack().isEmpty()) return finish();
+        if (action.equals("craft") && carried() >= count) return finish();
+        if (action.equals("smelt") && resolveSmelt() && GuiHands.countItem(client.player, smeltOutput) >= count) return finish();
+        if (client.currentScreen != null) return status; // tick validates and owns the exact screen
+        owned = null;
+        if (action.equals("equip")) return status = "need_inventory";
+        if (action.equals("smelt")) return status = resolveSmelt() ? "need_furnace" : "blocked_materials";
+        return prepareCraft(false);
     }
 
-    void ask(int tick, Work work, boolean nearbyTable, Item moveToHotbar, String purpose) {
-        if (job == work && swap == moveToHotbar && inventory && tick <= deadline) return;
-        if (tick < retryAt) return;
-        job = work;
-        swap = moveToHotbar;
-        inventory = true;
-        hasTable = nearbyTable;
-        deadline = tick + 400;
-        say(client, "Открой инвентарь (" + keyName(client.options.inventoryKey) + "). " + purpose);
-    }
-
-    void expectStation(int tick, Work work) {
-        inventory = false;
-        job = work;
-        swap = null;
-        hasTable = true;
-        deadline = tick + 40;
-    }
+    void expectStation(int tick) { opened = tick; }
 
     void interrupt() {
-        if (owned != null) {
-            hands.acknowledgeDone();
-            owned = null;
-            job = null;
-        }
-        banner = null;
+        hands.acknowledgeDone();
+        mouse.clear();
+        owned = null;
+        action = target = "";
+        completed = terminal = false;
+        status = "idle";
+        detail = "";
     }
 
+    @Override public void close() { interrupt(); mouse.close(hands); }
+
     void screenClosed(int tick) {
-        if (owned != null) {
-            interrupt();
-            retryAt = tick + 50;
-        }
-        banner = null;
+        if (owned == null) return;
+        boolean unfinished = busy();
+        hands.acknowledgeDone(); mouse.clear(); owned = null;
+        if (unfinished) {
+            terminal = true;
+            status = "blocked_screen_changed";
+        } else status = completed ? "done" : "ready";
     }
 
     void frame() {
-        if (owned != null && owned == client.currentScreen && hands.isBusy()) hands.renderFrame();
+        if (owned == null || owned != client.currentScreen || terminal) return;
+        if (mouse.pending()) mouse.frame();
+        else if (hands.isBusy()) hands.renderFrame();
     }
 
     void tick(int tick) {
-        if (owned != null && owned != client.currentScreen) interrupt();
+        if (client.player == null || action.isEmpty() || terminal || completed) return;
+        if (owned != null && owned != client.currentScreen) {
+            screenClosed(tick);
+            return;
+        }
+        boolean inventory = client.currentScreen instanceof InventoryScreen;
+        boolean table = client.currentScreen instanceof CraftingScreen;
+        boolean furnace = client.currentScreen instanceof FurnaceScreen;
         if (owned == null) {
-            if (job == null) return;
-            boolean expected = inventory ? client.currentScreen instanceof InventoryScreen
-                : job == Work.SMELT ? client.currentScreen instanceof FurnaceScreen
-                : client.currentScreen instanceof CraftingScreen;
-            if (!expected || tick > deadline || !client.player.currentScreenHandler.getCursorStack().isEmpty()
-                    || client.player.currentScreenHandler instanceof AbstractCraftingScreenHandler grid
-                    && grid.getInputSlots().stream().anyMatch(slot -> slot.hasStack())) {
-                job = null;
+            if (!(action.equals("smelt") ? furnace : action.equals("equip") ? inventory : inventory || table)) {
+                status = action.equals("smelt") ? "need_furnace" : "need_inventory";
                 return;
             }
+            var handler = client.player.currentScreenHandler;
+            if (!handler.getCursorStack().isEmpty()) { status = "blocked_cursor"; return; }
+            if (handler instanceof AbstractCraftingScreenHandler grid && grid.getInputSlots().stream().anyMatch(slot -> slot.hasStack())) {
+                status = "blocked_grid"; return;
+            }
             owned = client.currentScreen;
-            opened = tick;
-            banner = "Работаю…";
+            opened = stepStarted = tick;
         }
-        if (hands.isBusy()) {
-            hands.tick();
-            return;
-        }
-        if (hands.state() == GuiHands.State.FAILED || tick - opened > 1600) {
-            finish(tick, "Проверь предметы и свободные места.");
-            return;
-        }
-        boolean transferred = hands.state() == GuiHands.State.DONE;
+        if (mouse.failure() != null) { block(mouse.failure()); return; }
+        if (mouse.pending()) { status = "busy"; return; }
+        if (hands.isBusy()) { hands.tick(); status = "busy"; return; }
+        if (hands.state() == GuiHands.State.FAILED) { detail = hands.failReason(); block("blocked_gesture"); return; }
+        if (tick - stepStarted > 1600 && !status.equals("cooking")) { block("blocked_timeout"); return; }
         hands.acknowledgeDone();
-        if (swap != null) {
-            if (transferred) finish(tick, "Предмет на панели.");
-            else if (!hands.startHotbarSwap(stack -> stack.isOf(swap))) finish(tick, "Нужно место на панели.");
-        } else if (owned instanceof FurnaceScreen furnace) {
-            smelt(furnace, tick);
-        } else {
-            craft(tick, transferred);
+        if (action.equals("equip")) {
+            if (!client.player.currentScreenHandler.getCursorStack().isEmpty()) { block("blocked_cursor"); return; }
+            if (hotbarCount() > 0) { finish(); return; }
+            if (!mouse.equip((InventoryScreen) owned, target)) { block("blocked_inventory"); return; }
+            status = "busy";
+        } else if (furnace) smelt((FurnaceScreen) owned, tick);
+        else {
+            if (carried() >= count) { finish(); return; }
+            prepareCraft(true);
+            if (hands.isBusy()) stepStarted = tick;
         }
     }
 
-    private void craft(int tick, boolean transferred) {
-        var recipe = job.recipe();
-        if (recipe.output == null ? transferred : GuiHands.countItem(client.player, recipe.output) > 0) {
-            finish(tick, "Готово!");
-            return;
+    private String prepareCraft(boolean execute) {
+        var player = client.player;
+        boolean table = client.currentScreen instanceof CraftingScreen;
+        GuiHands.RecipeId recipe = TaskRunner.parseRecipe(target);
+        if (recipe != null) {
+            var step = CraftCapacity.plan(player.getInventory(), player.currentScreenHandler, recipe, 1, table || tableNearby);
+            if (step.blocker() != null) {
+                detail = step.blocker();
+                return status = CraftCapacity.FULL.equals(step.blocker()) ? "blocked_inventory" : "blocked_materials";
+            }
+            if (step.recipe() == null) return finish();
+            if (step.recipe().needsTable && !table) return status = "need_table";
+            if (!execute) return status = "need_inventory";
+            return status = hands.startCraft(step.recipe(), 1, true) ? "busy" : "blocked_gesture";
         }
-        var step = CraftCapacity.plan(client.player.getInventory(), client.player.currentScreenHandler,
-            recipe, 1, hasTable);
-        if (step.blocker() != null || step.recipe() == null) {
-            finish(tick, "Пока не хватает материалов или места.");
-        } else if (step.recipe().needsTable && inventory) {
-            finish(tick, "Заготовки готовы.");
-        } else if (!hands.startCraft(step.recipe(), step.executions(), true)) {
-            finish(tick, "Проверь инвентарь.");
+        var catalog = VanillaRecipeCatalog.get();
+        var step = catalog.findNextCraftStep(target, GuiHands.inventoryCounts(player));
+        if (step == null) return status = "blocked_materials";
+        if (step.recipe().needsTable() && !table) return status = "need_table";
+        String blocker = CraftCapacity.dynamicBlocker(player.getInventory(), player.currentScreenHandler,
+            target, step, 1, table || tableNearby, false);
+        if (blocker != null) {
+            detail = blocker;
+            return status = CraftCapacity.FULL.equals(blocker) ? "blocked_inventory" : "blocked_materials";
         }
+        if (!execute) return status = "need_inventory";
+        return status = hands.startDynamicCraft(step.recipe(), 1, true) ? "busy" : "blocked_gesture";
+    }
+
+    private boolean resolveSmelt() {
+        if (smeltOutput != null) return true;
+        var catalog = VanillaRecipeCatalog.get();
+        var stock = new java.util.HashMap<>(GuiHands.inventoryCounts(client.player));
+        if (client.currentScreen instanceof FurnaceScreen furnace) {
+            var input = furnace.getScreenHandler().getSlot(0).getStack();
+            if (!input.isEmpty()) stock.merge(Registries.ITEM.getId(input.getItem()).getPath(), input.getCount(), Integer::sum);
+        }
+        var recipe = catalog.findSmeltingRecipe(target, stock);
+        String output = recipe == null ? catalog.smeltOutputFor(target) : recipe.outputId();
+        if (output == null && GuiHands.countItem(client.player, Registries.ITEM.get(Identifier.ofVanilla(target))) >= count)
+            output = target;
+        if (output != null && GuiHands.countItem(client.player, Registries.ITEM.get(Identifier.ofVanilla(output))) >= count) {
+            smeltOutput = Registries.ITEM.get(Identifier.ofVanilla(output));
+            return true;
+        }
+        if (recipe == null) return false;
+        smeltOutput = Registries.ITEM.get(Identifier.ofVanilla(recipe.outputId()));
+        String input = recipe.pickInputFrom(stock);
+        if (input == null && client.currentScreen instanceof FurnaceScreen furnace) {
+            Item item = furnace.getScreenHandler().getSlot(0).getStack().getItem();
+            String key = Registries.ITEM.getId(item).getPath();
+            if (recipe.acceptedInputs().contains(key)) input = key;
+        }
+        if (input == null) { smeltOutput = null; return false; }
+        smeltInput = Registries.ITEM.get(Identifier.ofVanilla(input));
+        return smeltInput != Items.AIR && smeltOutput != Items.AIR;
     }
 
     private void smelt(FurnaceScreen screen, int tick) {
+        if (!resolveSmelt()) { status = "blocked_materials"; return; }
         var handler = screen.getScreenHandler();
         var batch = hands.readFurnace(handler);
-        if (batch == null) {
-            if (tick - opened > 60) finish(tick, "Печь не ответила.");
-            return;
-        }
-        if (batch.raw() > 0 && !handler.getSlot(0).getStack().isOf(Items.RAW_IRON)
-                || batch.cooked() > 0 && !handler.getSlot(2).getStack().isOf(Items.IRON_INGOT)) {
-            cooking = false;
-            finish(tick, "Эта печь занята.");
-            return;
-        }
-        int need = Math.max(0, TaskPolicy.ingredientCount(Work.IRON_PICKAXE.recipe().rows, 'i')
-            - GuiHands.countItem(client.player, Items.IRON_INGOT));
-        cooking = batch.raw() > 0 || batch.cooked() > 0;
-        if (batch.cooked() > 0 && (batch.raw() == 0 || batch.cooked() >= need)) {
-            hands.startFurnaceCollect();
-        } else if (batch.raw() > 0 && (batch.burnTicks() > 0 || batch.storedFuelTicks() > 0)) {
-            banner = "Плавлю железо: " + batch.cooked() + " / " + need;
-        } else if (need == 0 || batch.raw() == 0 && GuiHands.countItem(client.player, Items.RAW_IRON) == 0) {
-            finish(tick, need == 0 ? "Слитки у нас!" : "Нужно ещё железо.");
-        } else if (batch.burnTicks() + batch.storedFuelTicks() < batch.recipeTicks() && GuiHands.countFuelUnits(client.player) == 0) {
-            finish(tick, "Нужно топливо.");
-        } else {
-            cooking = true;
-            banner = "Загружаю печь…";
-            hands.startFurnaceLoad(Items.RAW_IRON, need, true);
+        if (batch == null) { status = tick - opened < 60 ? "busy" : "blocked_furnace_sync"; return; }
+        if (batch.raw() > 0 && !handler.getSlot(0).getStack().isOf(smeltInput)
+                || batch.cooked() > 0 && !handler.getSlot(2).getStack().isOf(smeltOutput)) { status = "blocked_furnace_occupied"; return; }
+        int need = count - GuiHands.countItem(client.player, smeltOutput);
+        if (need <= 0) { finish(); return; }
+        if (batch.cooked() > 0) {
+            status = hands.startFurnaceCollect() ? "busy" : "blocked_gesture";
+            stepStarted = tick;
+        } else if (batch.raw() > 0 && batch.burnTicks() + batch.storedFuelTicks() > 0) status = "cooking";
+        else if (batch.raw() == 0 && GuiHands.countItem(client.player, smeltInput) == 0) status = "blocked_materials";
+        else if (batch.burnTicks() + batch.storedFuelTicks() < batch.recipeTicks() && GuiHands.countFuelUnits(client.player) == 0)
+            status = "blocked_fuel";
+        else {
+            status = hands.startFurnaceLoad(smeltInput, need, true) ? "busy" : "blocked_gesture";
+            stepStarted = tick;
         }
     }
 
-    private void finish(int tick, String text) {
-        interrupt();
-        retryAt = tick + 50;
-        banner = text + " Закрой окно (" + keyName(client.options.inventoryKey) + ").";
-        say(client, banner);
+    private int hotbarCount() {
+        int total = 0;
+        for (int i = 0; i < 9; i++) {
+            var stack = client.player.getInventory().getStack(i);
+            if (Registries.ITEM.getId(stack.getItem()).getPath().equals(target)) total += stack.getCount();
+        }
+        return total;
+    }
+
+    private int carried() {
+        if (client.player == null) return 0;
+        if (action.equals("smelt") && smeltOutput != null) return GuiHands.countItem(client.player, smeltOutput);
+        var ids = VanillaRecipeCatalog.get().resolveTargetIds(target);
+        var inv = GuiHands.inventoryCounts(client.player);
+        return ids.isEmpty() ? inv.getOrDefault(target, 0) : ids.stream().mapToInt(id -> inv.getOrDefault(id, 0)).sum();
+    }
+
+    private String finish() { completed = true; return status = client.currentScreen == null ? "done" : "need_close"; }
+    private void block(String reason) { hands.acknowledgeDone(); mouse.clear(); terminal = true; status = reason; }
+
+    JsonObject snapshot() {
+        var out = new JsonObject();
+        out.addProperty("status", status);
+        out.addProperty("action", action);
+        out.addProperty("target", target);
+        out.addProperty("total", count);
+        out.addProperty("carried", carried());
+        out.addProperty("completed", completed);
+        out.addProperty("busy", busy());
+        out.addProperty("detail", detail);
+        out.addProperty("neededScreen", status.equals("need_table") ? "CraftingScreen" : status.equals("need_furnace")
+            ? "FurnaceScreen" : status.equals("need_inventory") ? "InventoryScreen" : "none");
+        out.addProperty("screen", client.currentScreen == null ? "none" : client.currentScreen.getClass().getSimpleName());
+        out.addProperty("cursorEmpty", client.player == null || client.player.currentScreenHandler.getCursorStack().isEmpty());
+        return out;
     }
 }

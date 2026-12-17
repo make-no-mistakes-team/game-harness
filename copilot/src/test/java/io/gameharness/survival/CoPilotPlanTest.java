@@ -1,58 +1,72 @@
 package io.gameharness.survival;
 
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Map;
-import net.minecraft.Bootstrap;
-import net.minecraft.SharedConstants;
-import org.junit.jupiter.api.BeforeAll;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import static io.gameharness.survival.CoPilotPlan.Stock;
-import static io.gameharness.survival.CoPilotPlan.Work.*;
-import static io.gameharness.survival.CoPilotPlan.required;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CoPilotPlanTest {
-    @BeforeAll
-    static void bootstrap() {
-        SharedConstants.createGameVersion();
-        Bootstrap.initialize();
+    @Test
+    void theModelCanChooseDifferentSkillsWithoutAPickaxeStage() {
+        var proposal = JsonParser.parseString("""
+            {"intent":"make camp","steps":[{"action":"guide","target":"clearing","ref":"l9","count":1},
+              {"action":"craft","target":"chest","ref":"","count":1}],"message":""}
+            """).getAsJsonObject();
+        var plan = CoPilotPlan.parse(proposal, Set.of("l9"));
+        assertEquals(2, plan.steps().size());
+        assertTrue(plan.steps().getFirst().view());
+        assertTrue(plan.steps().getLast().gui());
+        assertThrows(IllegalArgumentException.class, () -> CoPilotPlan.parse(proposal, Set.of()));
+        assertThrows(IllegalArgumentException.class, () -> new CoPilotPlan.Step("press", "w", "", 1));
+        assertThrows(IllegalArgumentException.class, () -> new CoPilotPlan.Step("guide", "", "", 1));
+        assertThrows(IllegalArgumentException.class, () -> new CoPilotPlan.Step("mine", "logs", "", 65));
+        assertThrows(IllegalArgumentException.class, () -> new CoPilotPlan("goal", plan.steps(), "/stop"));
     }
 
     @Test
-    void workFollowsCurrentInventoryAndRecoversFromBrokenTools() {
-        assertEquals(WOOD, required(IRON_PICKAXE, new Stock(0,0,0,0,0,0,0,0,false,false,false)));
-        assertEquals(WOODEN_PICKAXE, required(IRON_PICKAXE, new Stock(3,0,0,0,0,0,0,0,false,false,false)));
-        assertEquals(STONE, required(IRON_PICKAXE, new Stock(0,3,2,0,0,0,0,1,true,false,false)));
-        assertEquals(STONE_PICKAXE, required(IRON_PICKAXE, new Stock(0,3,2,3,0,0,0,1,true,false,false)));
-        assertEquals(IRON, required(IRON_PICKAXE, new Stock(0,1,2,0,0,0,0,2,true,false,false)));
-        assertEquals(STONE_PICKAXE, required(IRON_PICKAXE, new Stock(0,1,2,3,1,0,0,0,true,false,false)));
-        assertEquals(IRON_PICKAXE, required(IRON_PICKAXE, new Stock(0,0,2,0,0,3,0,0,true,false,false)));
+    void delayedDirectionsExpireOnMovementScreenChangesAndHandback() {
+        var basis = new CoPilotPlan.Basis(100, 1, "world", Vec3d.ZERO, 175, "stick", Set.of());
+        assertTrue(basis.current(125, 1, "world"));
+        assertTrue(basis.supportsSpeech(Vec3d.ZERO, -175, "stick"));
+        assertFalse(basis.current(125, 2, "world"));
+        assertFalse(basis.current(125, 1, "inventory"));
+        assertFalse(basis.current(700, 1, "world"));
+        assertFalse(basis.supportsSpeech(new Vec3d(20, 0, 0), 175, "stick"));
+        assertFalse(basis.supportsSpeech(Vec3d.ZERO, 90, "stick"));
+        assertFalse(basis.supportsSpeech(Vec3d.ZERO, 175, "torch"));
     }
 
     @Test
-    void aNearbyAlternativeMustBeUsefulAndMineable() {
-        var ores = Map.of(IRON, 12.0, STONE, 2.0, COAL, 4.0);
-        var stonePick = new Stock(0,1,2,0,0,0,0,2,true,false,false);
-        var woodenPick = new Stock(0,1,2,0,0,0,0,1,true,false,false);
-        assertEquals(STONE, CoPilotPlan.options(IRON_PICKAXE, stonePick, ores).getFirst());
-        assertFalse(CoPilotPlan.options(IRON_PICKAXE, woodenPick, ores).contains(IRON));
-        assertTrue(CoPilotPlan.options(IRON_PICKAXE, stonePick, Map.of()).contains(SCOUT));
-        assertEquals(IRON, CoPilotPlan.options(IRON_PICKAXE, stonePick, Map.of(IRON, 2.0)).getFirst());
+    void dialogueDoesNotRepeatOnHandbackOrRewordTheSameRequest() {
+        var channel = new CoPilotDialogue();
+        var steps = List.of(new CoPilotPlan.Step("craft", "boat", "", 1));
+        var original = new CoPilotPlan("craft", steps, "A");
+        assertTrue(channel.offer(original, "need_inventory", "world", 1));
+        channel.hide();
+        assertEquals("", channel.banner(2, "world"));
+        assertFalse(channel.offer(original, "idle", "world", 120));
+        assertFalse(channel.offer(new CoPilotPlan("craft", steps, "B"), "need_inventory", "world", 130));
+        assertTrue(channel.offer(new CoPilotPlan("craft", steps, "C"), "need_close", "inventory", 140));
+        assertEquals("C", channel.banner(141, "inventory"));
+        assertEquals("", channel.banner(142, "world"));
+        assertFalse(channel.offer(new CoPilotPlan("craft", steps, ""), "idle", "world", 900));
     }
 
     @Test
-    void furnaceUsesAvailableFuelWithoutSpendingTheLastHandle() {
-        assertEquals(STONE, required(IRON_PICKAXE, new Stock(0,0,2,7,3,0,1,2,true,false,false)));
-        assertEquals(FURNACE, required(IRON_PICKAXE, new Stock(0,0,2,8,2,1,1,2,true,false,false)));
-        assertEquals(WOOD, required(IRON_PICKAXE, new Stock(0,2,0,0,3,0,0,2,true,true,false)));
-        assertEquals(PLANKS, required(IRON_PICKAXE, new Stock(1,2,0,0,3,0,0,2,true,true,false)));
-        assertEquals(SMELT, required(IRON_PICKAXE, new Stock(0,4,0,0,3,0,0,2,true,true,false)));
-        assertEquals(SMELT, required(IRON_PICKAXE, new Stock(0,0,2,0,3,0,1,2,true,true,false)));
-        assertEquals(SMELT, required(IRON_PICKAXE, new Stock(0,0,2,0,0,0,0,2,true,true,true)));
+    void waitingAndLongApproachesPreserveTheLandmarkButLeavingReleasesIt() {
+        var route = new CoPilotProgress();
+        for (int tick = 0; tick <= 400; tick++) assertFalse(route.abandoned("l1", 60 - tick * .1, tick, true));
+        assertFalse(route.abandoned("l1", 20, 600, false));
+        assertFalse(route.abandoned("l1", 25, 610, true));
+        assertTrue(route.abandoned("l1", 29, 635, true));
+        assertFalse(route.abandoned("l2", 40, 636, true));
     }
 
     @Test

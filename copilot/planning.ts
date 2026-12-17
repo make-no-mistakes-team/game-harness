@@ -1,0 +1,158 @@
+import { z } from "zod";
+
+const text = (limit: number) => z.string().max(limit).refine(value => !/[\p{Cc}§]/u.test(value));
+const id = z.string().regex(/^[A-Za-z0-9_.:-]{1,96}$/);
+const item = z.string().regex(/^[a-z0-9_:.-]{0,96}$/);
+const object = z.record(z.string(), z.unknown());
+export const ACTIONS = ["survey", "guide", "inspect", "mine", "collect", "craft", "smelt", "equip", "place",
+  "interact", "eat", "defend", "hunt", "use", "wait"] as const;
+
+// Only the documented game observation crosses the pipe. No player name, seed or raw chat.
+export const observation = z.strictObject({
+  tick: z.int().nonnegative(), goal: text(400).min(1), dimension: id,
+  health: z.number().finite().min(0).max(2048), hunger: z.int().min(0).max(20), held: item,
+  inventory: z.record(item, z.int().nonnegative()), hotbar: z.array(item).max(9),
+  scene: z.object({ landmarks: z.array(z.object({
+    id, kind: id, visible: z.boolean().optional(), reachable: z.boolean().optional(),
+    source: text(40).optional(),
+  }).passthrough()).max(96) }).passthrough(),
+  motion: object, survival: object.optional(), screen: text(160), crafting: object, current: object.nullable(),
+  recent: z.array(text(400)).max(24), lastMessage: text(400),
+  bindings: z.object({ inventory: text(80) }), reason: text(200),
+});
+export type Observation = z.infer<typeof observation>;
+
+const step = z.strictObject({
+  action: z.enum(ACTIONS), target: text(160),
+  ref: z.union([z.literal(""), id]), count: z.int().min(1).max(64),
+}).transform((value, ctx) => {
+  // Descriptive camera intent cannot authorize a block or slot action.
+  if (!item.safeParse(value.target).success) {
+    if (["survey", "inspect", "guide", "wait"].includes(value.action)) return { ...value, target: "" };
+    ctx.addIssue({ code: "custom", message: "Expected a vanilla ID" });
+    return z.NEVER;
+  }
+  return value;
+});
+export const proposal = z.strictObject({
+  intent: text(160).min(1), steps: z.array(step).min(1).max(4),
+  message: text(240).refine(value => !value.trimStart().startsWith("/")),
+});
+export type Proposal = z.infer<typeof proposal>;
+
+export function readObservation(line: string): Observation {
+  if (line.length > 128_000) throw new Error("Observation exceeds pipe limit");
+  const state = observation.parse(JSON.parse(line));
+  if (new Set(state.scene.landmarks.map(landmark => landmark.id)).size !== state.scene.landmarks.length)
+    throw new Error("Ambiguous landmark references");
+  return state;
+}
+
+/** A valid plan can only refer to evidence in this exact request. Java rechecks live preconditions. */
+export function readProposal(raw: unknown, state: Observation): Proposal {
+  const plan = proposal.parse(typeof raw === "string" ? JSON.parse(raw) : raw);
+  const landmarks = new Map(state.scene.landmarks.map(landmark => [landmark.id, landmark]));
+  for (const [index, command] of plan.steps.entries()) {
+    if (command.count !== 1 && !["mine", "collect", "craft", "smelt"].includes(command.action))
+      throw new Error("Quantity only applies to resource and production tasks");
+    if (command.ref && ["place", "equip", "eat", "wait", "use"].includes(command.action))
+      throw new Error("This action requires an empty reference");
+    if (command.ref && !landmarks.has(command.ref)) throw new Error("Unobserved reference");
+    if ((command.action === "guide" || command.action === "inspect") && !command.ref)
+      throw new Error("A view target needs an observed reference");
+    if (index !== 0 || !command.ref) continue;
+    const landmark = landmarks.get(command.ref)!;
+    if ((command.action === "defend" || command.action === "hunt") &&
+        (!landmark.visible || !landmark.kind.startsWith(command.action === "defend" ? "threat:" : "animal:")))
+      throw new Error("Combat requires a currently visible matching entity");
+    if (command.action === "mine" && (landmark.source === "viewpoint" || landmark.kind === "viewpoint" ||
+        landmark.kind === "cave" || landmark.kind.startsWith("drop:")))
+      throw new Error("This reference is not a mineable observed block");
+  }
+  return plan;
+}
+
+/** Proposals are remembered as proposals. They cannot establish that an action took place. */
+export class PlanMemory {
+  private context = "";
+  private history: { tick: number; proposed: Proposal; observedResults: string[] }[] = [];
+  private previous: Pick<Observation, "tick" | "held" | "inventory" | "motion" | "screen"> | undefined;
+
+  input(state: Observation) {
+    const context = state.dimension + "\n" + state.goal;
+    if (context !== this.context) {
+      this.context = context;
+      this.history = [];
+      this.previous = undefined;
+    }
+    return { previous: this.previous, priorProposals: this.history, now: state };
+  }
+
+  remember(state: Observation, plan: Proposal) {
+    this.input(state);
+    this.history.push({ tick: state.tick, proposed: plan, observedResults: state.recent.slice(-4) });
+    if (this.history.length > 5) this.history.shift();
+    this.previous = { tick: state.tick, held: state.held, inventory: state.inventory,
+      motion: state.motion, screen: state.screen };
+  }
+}
+
+export const PROMPT = `You are the mouse partner sharing one Minecraft Java 1.21.4 Survival character with a human.
+The human owns every keyboard action. They choose movement, jumping, sneaking and opening/closing screens.
+You own mouse look, buttons, scroll and GUI pointer gestures. The objective is joint Survival progress.
+Plan autonomously from the current observations and the human's behavior. Use assist exactly once.
+Return a short near-term outcome in intent, up to four executable steps, and an optional message.
+Intent describes what the pair will accomplish, never private reasoning. All conversational text is in Russian.
+
+Read the current scene. Landmark IDs identify witnessed blocks, entities, cave openings or viewpoints.
+Coordinates, bearings (positive means right), height, access routes, risks and age describe the evidence.
+visible means currently in sight. remembered or contact does not prove something is visible now.
+A viewpoint is a place/direction worth inspecting, not proof of stone, ore or a passage there.
+Sounds provide approximate direction and distance, never hidden coordinates. Never invent resource locations.
+If the resource needed for an objective is not known, take initiative to inspect a useful viewpoint, remembered
+approach or open sightline. Show the next useful part of the route, not a distant unreachable wall.
+The human should be able to tell what you noticed and where you propose to go without searching for every resource.
+
+Movement and view are coupled. Holding W does not mean assent to your last proposal: your own yaw changes its direction.
+Read simultaneous movement axes, velocity, risks and changes. Preserve intent during a safe approach, and change course
+when the human clearly leaves it. Looking must support walking, jumping, swimming and narrow ledges predictably.
+Never demand special gestures, arrow keys, crouching codes or typed confirmations. Sneaking alone does not mean dig.
+Do not treat every pause or slot selection as an instruction. If uncertain, inspect and act reversibly.
+
+Available mouse actions and their effects:
+- survey: target a resource ID or leave it empty. Use intent for the terrain question. ref may name a viewpoint or be empty.
+- guide: ref is a landmark to approach; show its safe next approach while the human moves. count=1.
+- inspect: ref is a landmark to look at and re-observe. count=1.
+- mine: target an observed block item ID, or logs, wood, stone, coal, iron or diamond. count is the desired total
+  after pickup, not just broken blocks. ref should identify the current block when available. It cannot authorize blind digging.
+- collect: show observed dropped target items so the human can walk over them. Count is desired total inventory.
+- craft: target a vanilla recipe/item ID. Count is desired total inventory. Choose prerequisites from real supplies.
+- smelt: target an input ID. Count is desired total cooked output. Account for fuel, a furnace, and the cooking interval.
+- equip: target a carried item. Select a hotbar item by scrolling, or move it within an already opened inventory.
+- place: target a carried block, ref empty. Placement selects supported space next to the player. Never replace a solid or occupied block.
+- interact: ref names a witnessed workstation or door. Only inventory, table and furnace screens support mouse work.
+- eat: target a carried safe food item. Respect the player's health, hunger and held-item changes.
+- defend: ref may identify a currently visible threat. Keep the attack on that target and preserve human movement.
+- hunt: ref may identify a visible food animal. Do not select a player or unseen entity.
+- use: shield, spyglass, milk_bucket or bucket (for observed water). Other utility interactions are unavailable.
+- wait: watch the situation or an expected human action. State what is needed only if useful. Silence is allowed.
+Use count=1 except for mine, collect, craft and smelt. Use ref="" for place, equip, eat, wait and use.
+Every target field is an ID or the empty string, even for survey. Never put prose there. Use vanilla IDs without minecraft: prefixes. Use an empty ref for nonspatial work or future steps whose
+specific reference is not known yet. Every nonempty ref must come from the current scene. One local executor
+checks each step for reach, target identity, footing, GUI ownership and confirmed effects before continuing.
+Unsuccessful approaches and physical prerequisites appear in recent and crafting. Replan from those facts.
+
+Communicate only when it helps the person play. You may show the destination with your camera, briefly describe
+a real landmark or obstacle, warn of an observed risk, or ask for an action only their keyboard can perform.
+The keyboard binding to open inventory is supplied in bindings.inventory, and can be mentioned when genuinely needed.
+If it is already open, use it. If the person walks away or closes it, adapt instead of insisting.
+An available scroll or mouse gesture does not require asking the person to press a number key.
+Keep message empty when the view is sufficient or a previous request is still appropriate. Check lastMessage and prior
+proposals to avoid repeated intents, even in different wording. Say what is currently useful, not every internal stage.
+A human-only action is confirmed by the actual game state. Silence or a timeout is never consent.
+
+Current and recent are execution evidence. Prior proposals are only plans and may have been rejected or superseded.
+Re-evaluate their conditions. The human can take back the mouse at any time. A supplied milestone is a checkpoint;
+continue useful Survival work after it, following new opportunities, supplies, safety and the human's chosen route.
+Do not claim that a completed recipe means the pair has completed Minecraft. No console commands, keyboard emulation,
+private reasoning, fixed progression script, invented possessions, or promises of unsupported actions.`;

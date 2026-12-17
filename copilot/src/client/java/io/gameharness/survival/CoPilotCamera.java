@@ -1,0 +1,303 @@
+package io.gameharness.survival;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import net.minecraft.block.BlockState;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+
+/** View guidance for a keyboard captain. This class never sets a key or moves the player. */
+final class CoPilotCamera {
+    enum Risk { CLEAR, UNKNOWN, OBSTACLE, EDGE, HAZARD }
+    private final MinecraftClient client;
+    private final Motor motor;
+    private final Perception sight;
+    private final Map<Long, boolean[]> surveyed = new LinkedHashMap<>();
+    private CoPilotMotion.Axes axes = new CoPilotMotion.Axes(0, 0);
+    private Vec3d velocity = Vec3d.ZERO, travel = Vec3d.ZERO;
+    private Vec3d lastPoint;
+    private double targetDistance = Double.NaN, closingSpeed;
+    private int tick, stableSince, slotChanged = -100, directionChanged = -100, yieldUntil;
+    private int selectedSlot = -1, surveyDwell;
+    private float routeYaw, lastYaw, surveyYaw = Float.NaN, proposedYaw, proposedPitch;
+    private boolean initialized, locomotion, unstable, jumping, sneaking, available;
+    private boolean keepHeading;
+    private Risk risk = Risk.UNKNOWN;
+    private String mode = "idle";
+
+    CoPilotCamera(MinecraftClient client, Motor motor, Perception sight) {
+        this.client = client;
+        this.motor = motor;
+        this.sight = sight;
+    }
+
+    void reset() {
+        initialized = available = locomotion = false;
+        keepHeading = false;
+        unstable = jumping = sneaking = false;
+        risk = Risk.UNKNOWN;
+        axes = new CoPilotMotion.Axes(0, 0);
+        velocity = travel = Vec3d.ZERO;
+        surveyYaw = Float.NaN;
+        surveyed.clear();
+        lastPoint = null;
+        targetDistance = Double.NaN;
+        closingSpeed = 0;
+        tick = stableSince = surveyDwell = 0;
+        proposedYaw = proposedPitch = 0;
+        routeYaw = lastYaw = 0;
+        selectedSlot = -1;
+        slotChanged = directionChanged = -100;
+        yieldUntil = 0;
+        mode = "idle";
+        motor.clearAim();
+    }
+
+    void update(int tick) {
+        this.tick = tick;
+        var player = client.player;
+        boolean resuming = !available;
+        available = player != null && client.world != null && player.isAlive() && client.isWindowFocused()
+            && !client.isPaused() && client.currentScreen == null && client.getOverlay() == null;
+        if (!available) {
+            motor.clearAim();
+            keepHeading = false;
+            locomotion = false;
+            mode = "suspended";
+            return;
+        }
+        var input = client.options;
+        var next = new CoPilotMotion.Axes((input.forwardKey.isPressed() ? 1 : 0) - (input.backKey.isPressed() ? 1 : 0),
+            (input.rightKey.isPressed() ? 1 : 0) - (input.leftKey.isPressed() ? 1 : 0));
+        velocity = player.getVelocity();
+        jumping = input.jumpKey.isPressed();
+        sneaking = input.sneakKey.isPressed();
+        boolean changed = !axes.equals(next);
+        if (!initialized || changed || resuming) {
+            routeYaw = player.getYaw();
+            stableSince = tick;
+            // Cancel an unfinished scan immediately when the keyboard direction changes.
+            motor.clearAim();
+            if (initialized) {
+                directionChanged = tick;
+                yieldUntil = tick + (axes.held() && next.held() ? 12 : 5);
+            }
+            surveyYaw = Float.NaN;
+        }
+        if (selectedSlot != player.getInventory().selectedSlot) {
+            if (selectedSlot >= 0) slotChanged = tick;
+            selectedSlot = player.getInventory().selectedSlot;
+        }
+        if (initialized && !resuming && Math.abs(CoPilotMotion.difference(player.getYaw(), lastYaw)) > 25) {
+            // External rotation, a handback, teleport or a different aim owner invalidates our old heading.
+            routeYaw = player.getYaw();
+            yieldUntil = tick + 10;
+            surveyYaw = Float.NaN;
+        }
+        lastYaw = player.getYaw();
+        axes = next;
+        locomotion = next.held() || velocity.horizontalLengthSquared() > .001;
+        unstable = !player.isOnGround() || jumping || player.isTouchingWater() || player.hasVehicle()
+            || player.isClimbing() || player.hurtTime > 0;
+        travel = CoPilotMotion.projectedTravel(axes, player.getYaw(), velocity);
+        risk = locomotion ? corridor(travel) : Risk.CLEAR;
+        if (lastPoint != null) {
+            double distance = player.getPos().distanceTo(lastPoint);
+            closingSpeed = Double.isFinite(targetDistance) ? targetDistance - distance : 0;
+            targetDistance = distance;
+        }
+        boolean[] seen = sectors();
+        if (player.getPitch() > -40 && player.getPitch() < 55) seen[sector(player.getYaw())] = true;
+        initialized = true;
+        mode = "observing";
+    }
+
+    boolean moving() { return locomotion; }
+
+    /** Render through this boundary so pitch-only inspection cannot alter WASD's world direction. */
+    void steerFrame() {
+        var player = client.player;
+        if (!available || player == null || !player.isAlive() || client.currentScreen != null || client.isPaused()
+                || !client.isWindowFocused() || client.getOverlay() != null) {
+            motor.clearAim();
+            return;
+        }
+        var before = new CoPilotMotion.Yaw(player.getYaw(), player.prevYaw);
+        motor.steerFrame();
+        var after = CoPilotMotion.frameYaw(before, new CoPilotMotion.Yaw(player.getYaw(), player.prevYaw), keepHeading);
+        if (keepHeading) {
+            player.setYaw(after.current());
+            player.prevYaw = after.previous();
+        }
+    }
+
+    void guide(Vec3d point, Vec3d approach) {
+        if (!available || point == null) return;
+        surveyYaw = Float.NaN;
+        if (lastPoint == null || lastPoint.squaredDistanceTo(point) > 1) targetDistance = Double.NaN;
+        lastPoint = point;
+        // When the landmark is far away, show its usable approach before its mining face.
+        Vec3d look = locomotion && approach != null && client.player.getPos().squaredDistanceTo(point) > 25 ? approach : point;
+        point(look, "guide");
+    }
+
+    private void point(Vec3d point, String purpose) {
+        var player = client.player;
+        Vec3d delta = point.subtract(player.getEyePos());
+        float desiredYaw = delta.horizontalLengthSquared() < .001 ? player.getYaw() : CoPilotMotion.bearing(delta);
+        float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.max(.03, delta.horizontalLength())));
+        turn(desiredYaw, pitch, purpose);
+    }
+
+    private void turn(float desiredYaw, float desiredPitch, String purpose) {
+        var player = client.player;
+        boolean yielding = tick < yieldUntil;
+        // A pitch-only Motor target can retain yaw momentum from its previous gesture.
+        // With no target steerFrame decays rates without changing the player's view.
+        if (yielding || unstable) {
+            motor.clearAim();
+            keepHeading = false;
+            proposedYaw = player.getYaw();
+            proposedPitch = player.getPitch();
+            mode = yielding ? "yielding_to_movement" : "preserving_landing_view";
+            return;
+        }
+        float yaw = CoPilotMotion.constrainedYaw(player.getYaw(), desiredYaw, routeYaw, axes,
+            locomotion, unstable || risk.ordinal() >= Risk.EDGE.ordinal(), yielding);
+        Risk candidate = locomotion ? corridor(CoPilotMotion.projectedTravel(axes, yaw, velocity)) : Risk.CLEAR;
+        boolean previousLock = keepHeading;
+        keepHeading = locomotion && (!axes.held() || candidate != Risk.CLEAR);
+        if (keepHeading) yaw = player.getYaw();
+        // Discard the old gesture when changing between view guidance and ground inspection.
+        if (previousLock != keepHeading) motor.clearAim();
+        float pitch = CoPilotMotion.pitch(desiredPitch, locomotion,
+            keepHeading && (risk == Risk.UNKNOWN || risk == Risk.EDGE || candidate == Risk.UNKNOWN || candidate == Risk.EDGE));
+        proposedYaw = yaw;
+        proposedPitch = pitch;
+        mode = keepHeading ? "inspecting_travel_ground" : purpose;
+        motor.lookAtAngles(yaw, pitch, keepHeading ? Motor.LookMode.FINE :
+            "examining_unseen_view".equals(purpose) ? Motor.LookMode.SCAN : Motor.LookMode.NORMAL);
+    }
+
+    /** Inspect unseen headings at this vantage. Once the useful arc is known, wait without spinning. */
+    void survey() {
+        if (!available) return;
+        lastPoint = null;
+        targetDistance = Double.NaN;
+        var player = client.player;
+        if (locomotion || unstable || tick < yieldUntil) {
+            surveyYaw = Float.NaN;
+            turn(player.getYaw(), risk == Risk.CLEAR ? 10 : 24, "watching_travel");
+            return;
+        }
+        if (tick - stableSince < 8 || tick < surveyDwell) {
+            motor.clearAim();
+            mode = "observing_current_view";
+            return;
+        }
+        boolean[] seen = sectors();
+        if (Float.isNaN(surveyYaw)) {
+            int next = CoPilotMotion.nextSurvey(seen, player.getYaw(), i -> {
+                float yaw = i * 30f;
+                Vec3d direction = new CoPilotMotion.Axes(1, 0).direction(yaw);
+                int unknown = 0;
+                for (int range : new int[]{3, 6, 10}) {
+                    BlockPos sample = BlockPos.ofFloored(player.getEyePos().add(direction.multiply(range)));
+                    if (sight.getObserved(sample) == null) unknown++;
+                }
+                return unknown;
+            });
+            if (next >= 0) surveyYaw = next * 30f;
+        }
+        if (Float.isNaN(surveyYaw)) { motor.clearAim(); mode = "awaiting_new_vantage"; return; }
+        turn(surveyYaw, 8, "examining_unseen_view");
+        if (Math.abs(CoPilotMotion.difference(player.getYaw(), surveyYaw)) < 5) {
+            seen[sector(surveyYaw)] = true;
+            surveyYaw = Float.NaN;
+            surveyDwell = tick + 16;
+            motor.clearAim();
+        }
+    }
+
+    boolean canInteract(Vec3d aim) {
+        if (!available || aim == null || unstable || tick < yieldUntil || tick - slotChanged < 5) return false;
+        var player = client.player;
+        Vec3d delta = aim.subtract(player.getEyePos());
+        if (delta.lengthSquared() > player.getBlockInteractionRange() * player.getBlockInteractionRange()) return false;
+        if (!locomotion) return true;
+        if (risk != Risk.CLEAR || tick - stableSince < 8 || velocity.horizontalLength() > .16 || axes.forward() < 0) return false;
+        float yaw = CoPilotMotion.bearing(delta);
+        float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength()));
+        if (Math.abs(CoPilotMotion.difference(yaw, player.getYaw())) > 12 || Math.abs(pitch - player.getPitch()) > 12) return false;
+        // An approaching target may remain usable, while a passing target soon becomes out of reach.
+        return player.getEyePos().add(velocity.multiply(4)).squaredDistanceTo(aim) <= Motor.REACH_SQ;
+    }
+
+    private Risk corridor(Vec3d displacement) {
+        if (displacement.horizontalLengthSquared() < .001) return Risk.CLEAR;
+        Vec3d side = new Vec3d(-displacement.z, 0, displacement.x).normalize().multiply(.28);
+        Risk worst = Risk.CLEAR;
+        for (double fraction : new double[]{.3, .65, 1}) for (double width : new double[]{-1, 0, 1}) {
+            BlockPos feet = BlockPos.ofFloored(client.player.getPos().add(displacement.multiply(fraction)).add(side.multiply(width)));
+            BlockState ground = sight.getObserved(feet.down()), body = sight.getObserved(feet), head = sight.getObserved(feet.up());
+            Risk at = observedRisk(ground, body, head);
+            if (at.ordinal() > worst.ordinal()) worst = at;
+        }
+        return worst;
+    }
+
+    static Risk observedRisk(BlockState ground, BlockState body, BlockState head) {
+        if (ground != null && Perception.isHazardBlock(ground) || body != null && Perception.isHazardBlock(body)
+                || head != null && Perception.isHazardBlock(head)) return Risk.HAZARD;
+        if (ground == null || body == null || head == null) return Risk.UNKNOWN;
+        if (!ground.getFluidState().isEmpty() || !body.getFluidState().isEmpty()) return Risk.HAZARD;
+        if (!Perception.isSolidSupport(ground)) return Risk.EDGE;
+        if (!Perception.isPassable(body) || !Perception.isPassable(head)) return Risk.OBSTACLE;
+        return Risk.CLEAR;
+    }
+
+    private boolean[] sectors() {
+        var p = client.player.getBlockPos();
+        long key = BlockPos.asLong(Math.floorDiv(p.getX(), 6), Math.floorDiv(p.getY(), 4), Math.floorDiv(p.getZ(), 6));
+        if (surveyed.size() > 96) surveyed.remove(surveyed.keySet().iterator().next());
+        return surveyed.computeIfAbsent(key, ignored -> new boolean[12]);
+    }
+
+    private static int sector(float yaw) { return Math.floorMod(Math.round(yaw / 30), 12); }
+
+    JsonObject snapshot() {
+        var result = new JsonObject();
+        result.addProperty("forward", axes.forward());
+        result.addProperty("strafeRight", axes.right());
+        result.addProperty("moving", locomotion);
+        result.addProperty("jumping", jumping);
+        result.addProperty("sneaking", sneaking);
+        result.addProperty("stableTicks", Math.max(0, tick - stableSince));
+        result.addProperty("directionChangedTicksAgo", tick - directionChanged);
+        result.addProperty("slotChangedTicksAgo", tick - slotChanged);
+        result.addProperty("trajectoryRisk", risk.name().toLowerCase(java.util.Locale.ROOT));
+        result.addProperty("unstable", unstable);
+        result.addProperty("preservingMovementHeading", keepHeading);
+        result.addProperty("viewMode", mode);
+        result.addProperty("proposedYaw", proposedYaw);
+        result.addProperty("proposedPitch", proposedPitch);
+        result.addProperty("routeAnchorYaw", routeYaw);
+        if (client.player != null) {
+            result.addProperty("actualYaw", client.player.getYaw());
+            result.addProperty("actualPitch", client.player.getPitch());
+        }
+        if (Double.isFinite(targetDistance)) {
+            result.addProperty("guidanceDistance", Math.round(targetDistance * 10) / 10.0);
+            result.addProperty("guidanceClosingSpeed", Math.round(closingSpeed * 1000) / 1000.0);
+        }
+        result.addProperty("humanAgreement", "unknown");
+        JsonArray motion = new JsonArray(); motion.add(velocity.x); motion.add(velocity.y); motion.add(velocity.z);
+        result.add("velocity", motion);
+        JsonArray corridor = new JsonArray(); corridor.add(travel.x); corridor.add(travel.z);
+        result.add("projectedDisplacement", corridor);
+        return result;
+    }
+}

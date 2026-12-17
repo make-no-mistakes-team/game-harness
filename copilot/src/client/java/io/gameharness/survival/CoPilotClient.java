@@ -28,9 +28,8 @@ public final class CoPilotClient implements ClientModInitializer {
     private ClientPlayerEntity captain;
     private CoPilotPartner partner;
     private Motor motor;
-    private Perception perception;
+    private boolean delegated;
     private int tick;
-    private int stationaryAfter;
 
     @Override
     public void onInitializeClient() {
@@ -43,17 +42,23 @@ public final class CoPilotClient implements ClientModInitializer {
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             if (screen instanceof ChatScreen) return;
             ScreenKeyboardEvents.allowKeyPress(screen).register((current, key, scan, mods) -> {
-                if (partner == null || !toggle.matchesKey(key, scan)) return true;
+                if (!delegated || !toggle.matchesKey(key, scan)) return true;
                 disable(client);
                 return false;
             });
             ScreenEvents.afterRender(screen).register((current, context, mouseX, mouseY, delta) -> {
-                if (partner == null) return;
-                context.drawCenteredTextWithShadow(client.textRenderer,
-                    "Мышь у напарника  ·  " + keyName(toggle) + " — забрать", current.width / 2, 6, 0xFFFFBB44);
-                String progress = partner.craftingStatus();
-                if (progress != null) context.drawCenteredTextWithShadow(client.textRenderer, progress,
-                    current.width / 2, current.height - 16, 0xFFFFFFFF);
+                if (!delegated || partner == null) return;
+                context.drawCenteredTextWithShadow(client.textRenderer, Text.translatable(
+                    "copilot.owned", keyName(toggle)), current.width / 2, 6, 0xFFFFBB44);
+                String message = partner.screenMessage();
+                if (!message.isBlank()) {
+                    var lines = client.textRenderer.wrapLines(Text.literal(message), Math.max(100, current.width - 32));
+                    int y = current.height - 6 - lines.size() * 10;
+                    for (var line : lines) {
+                        context.drawCenteredTextWithShadow(client.textRenderer, line, current.width / 2, y, 0xFFFFFFFF);
+                        y += 10;
+                    }
+                }
                 context.fill(mouseX - 3, mouseY - 1, mouseX + 4, mouseY + 2, 0xFF201708);
                 context.fill(mouseX - 1, mouseY - 3, mouseX + 2, mouseY + 4, 0xFF201708);
                 context.fill(mouseX - 3, mouseY, mouseX + 4, mouseY + 1, 0xFFFFBB44);
@@ -80,112 +85,89 @@ public final class CoPilotClient implements ClientModInitializer {
         freshWorld.tick(client);
         if (world != client.world || captain != client.player) {
             if (partner != null) partner.close();
+            partner = null;
             world = client.world;
             captain = client.player;
-            if (partner != null && captain != null && world != null) startPartner(client);
         }
         if (togglePressed(toggle) && client.currentScreen == null && client.isWindowFocused()) {
-            if (partner != null) {
-                disable(client);
-            } else if (KeyBindingHelper.getBoundKeyOf(toggle).getCategory() == InputUtil.Type.MOUSE) {
-                say(client, "Назначь включение напарника на клавишу клавиатуры, чтобы вернуть мышь.");
-            } else if (playable(client)) {
-                startPartner(client);
+            if (delegated) disable(client);
+            else if (KeyBindingHelper.getBoundKeyOf(toggle).getCategory() == InputUtil.Type.MOUSE)
+                status(client, "copilot.keyboard");
+            else if (!playable(client)) status(client, "copilot.survival");
+            else {
+                delegated = true;
                 CoPilotMouse.of(client).copilot$changeOwner(true);
-                say(client, "Цель — " + partner.goalName() + ". Стрелки — куда смотреть, " + keyName(toggle) + " — забрать мышь.");
-            } else {
-                say(client, "Включи меня в одиночном мире в режиме выживания.");
+                status(client, "copilot.enabled");
             }
         }
-        if (partner == null || partner.finished()) return;
-        tick++;
-        if (inWorld(client) && client.currentScreen == null) {
-            motor.beginTick(tick);
-            partner.observe(tick);
-            if (partner.steering()) {
-                stationaryAfter = tick + 6;
-                return;
-            }
-        }
-        if (!canAct(client)) {
-            partner.yieldControl();
+        if (!delegated) return;
+        if (!eligible(client)) {
+            if (partner != null) partner.suspend();
             return;
         }
-        partner.tick(tick);
+        if (partner == null) {
+            // Perception indexes are local to the current ClientWorld. Only the aim motor is
+            // reused because its constructor installs a permanent Fabric block-break listener.
+            var sight = new Perception(client, false);
+            if (motor == null) motor = new Motor(client, sight);
+            motor.resetForLife();
+            partner = new CoPilotPartner(client, motor, sight);
+        }
+        partner.tick(++tick);
     }
 
-    private void startPartner(MinecraftClient client) {
-        if (motor == null) {
-            // Motor installs one block-break listener for the lifetime of this client.
-            perception = new Perception(client, false);
-            motor = new Motor(client, perception);
-            perception.close();
-        }
-        motor.resetForLife();
-        perception.resetForLife();
-        perception.observedLogs().clear();
-        perception.observedStone().clear();
-        perception.observedIron().clear();
-        perception.observedCoal().clear();
-        perception.observedTables().clear();
-        perception.observedFurnaces().clear();
-        partner = new CoPilotPartner(client, motor, perception, keyName(toggle));
-        stationaryAfter = tick + 6;
+    private boolean eligible(MinecraftClient client) {
+        if (!delegated || captain != client.player || world != client.world || !playable(client)
+                || !client.isWindowFocused() || client.getOverlay() != null || client.isPaused()
+                || captain.isSleeping() || captain.hasVehicle()) return false;
+        return client.currentScreen == null ? client.mouse.isCursorLocked() :
+            client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.InventoryScreen ||
+            client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.CraftingScreen ||
+            client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.FurnaceScreen;
     }
 
     private void disable(MinecraftClient client) {
         releaseMouse(client);
-        say(client, "Мышь снова твоя.");
+        status(client, "copilot.released");
     }
 
     private void releaseMouse(MinecraftClient client) {
-        if (partner == null) return;
-        partner.close();
-        partner = null;
+        if (!delegated) return;
+        delegated = false;
         CoPilotMouse.of(client).copilot$changeOwner(false);
+        if (partner != null) partner.suspend();
     }
 
     private void leaveWorld(MinecraftClient client) {
         releaseMouse(client);
+        if (partner != null) partner.close();
+        partner = null;
         captain = null;
         world = null;
     }
 
-    // Pausing an action never transfers the mouse back to the player.
-    private boolean inWorld(MinecraftClient client) {
-        return captain == client.player && world == client.world && playable(client)
-            && client.isWindowFocused() && client.getOverlay() == null && !client.isPaused()
-            && !captain.isSleeping() && !captain.hasVehicle();
-    }
-
-    private boolean canAct(MinecraftClient client) {
-        if (!inWorld(client)) return false;
-        if (client.currentScreen != null) return true;
-        var keys = client.options;
-        if (!client.mouse.isCursorLocked() || keys.attackKey.isPressed() || keys.useKey.isPressed()
-                || keys.forwardKey.isPressed() || keys.backKey.isPressed() || keys.leftKey.isPressed()
-                || keys.rightKey.isPressed() || keys.jumpKey.isPressed()
-                || captain.isUsingItem() || !captain.isOnGround() || captain.isTouchingWater()) {
-            stationaryAfter = tick + 6;
-        }
-        return tick >= stationaryAfter;
+    private static CoPilotPartner active() {
+        var self = instance;
+        return self != null && self.partner != null && self.eligible(MinecraftClient.getInstance()) ? self.partner : null;
     }
 
     public static void renderFrame() {
-        var self = instance;
-        if (self == null || self.partner == null || self.partner.finished()) return;
-        var client = MinecraftClient.getInstance();
-        if (self.partner.steering() && self.inWorld(client) && client.currentScreen == null || self.canAct(client)) {
-            self.partner.renderFrame();
-        } else if (client.player == self.captain && self.captain != null) {
-            self.partner.yieldControl();
-        }
+        var current = active();
+        if (current != null) current.renderFrame();
     }
 
     public static boolean miningTargetUnderCursor() {
-        var client = MinecraftClient.getInstance();
-        return instance != null && instance.partner != null && client.currentScreen == null && instance.canAct(client)
-            && instance.partner.miningTargetUnderCursor();
+        var current = active();
+        return current != null && current.miningTargetUnderCursor();
+    }
+
+    public static boolean holdingUse() {
+        var current = active();
+        return current != null && current.holdingUse();
+    }
+
+    static void status(MinecraftClient client, String key) {
+        client.inGameHud.setOverlayMessage(Text.translatable(key), false);
     }
 
     static String keyName(KeyBinding binding) {
@@ -193,7 +175,7 @@ public final class CoPilotClient implements ClientModInitializer {
     }
 
     static void say(MinecraftClient client, String message) {
-        client.inGameHud.getChatHud().addMessage(Text.literal("Напарник ").formatted(Formatting.GOLD)
+        client.inGameHud.getChatHud().addMessage(Text.translatable("copilot.name").formatted(Formatting.GOLD)
             .append(Text.literal(message).formatted(Formatting.WHITE)));
     }
 }

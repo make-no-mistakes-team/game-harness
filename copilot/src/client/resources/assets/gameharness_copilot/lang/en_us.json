@@ -1,3 +1,12 @@
 {
-  "key.gameharness_copilot.toggle": "Toggle Co-Pilot"
+  "key.gameharness_copilot.toggle": "Toggle Co-Pilot",
+  "copilot.owned": "Co-Pilot  ·  %s to take back the mouse",
+  "copilot.keyboard": "Use a keyboard shortcut to toggle Co-Pilot",
+  "copilot.survival": "Singleplayer Survival required",
+  "copilot.enabled": "Mouse control: Co-Pilot",
+  "copilot.released": "Mouse control: player",
+  "copilot.unavailable": "Co-Pilot  ·  Model unavailable",
+  "copilot.connected": "Co-Pilot  ·  Model connected",
+  "copilot.local": "Co-Pilot  ·  Local observation only",
+  "copilot.name": "Partner "
 }

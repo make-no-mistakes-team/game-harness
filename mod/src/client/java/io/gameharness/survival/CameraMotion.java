@@ -14,11 +14,49 @@ final class CameraMotion {
     private int turnTick = -10;
     private int turnSince;
     private float turnBearing;
+    private Vec3d fixation;
+    private float courseYaw, coursePitch;
+    private float side, elevation;
+    private double span;
+    float travelYaw, travelPitch;
+    private Motor.LookMode mode;
+    boolean active;
+    float targetYaw, targetPitch;
+    private boolean travel;
+    private int aimTick;
+    private double initialDist, effort, arc, tolerance;
+    private double shortYaw, shortPitch;
 
     void reset() {
         stance = null;
         turnTick = -10;
-        damp(0);
+        stop();
+    }
+
+    void stop() {
+        active = false;
+        fixation = null;
+        shortYaw = shortPitch = 0;
+        yawRate = pitchRate = yawStep = pitchStep = 0;
+    }
+
+    // Sample a point in the lane on a change of course or vantage, not every
+    // frame, tick or grid crossing. Small foot corrections don't move the gaze.
+    void focusTravel(Vec3d pos, float yaw, float bearing, float pitch, double distance, int tick, long sample) {
+        double turn = Math.abs(MathHelper.wrapDegrees(bearing - courseYaw));
+        if (fixation == null || pos.squaredDistanceTo(fixation) >= span * span
+                || turn > 24 || Math.abs(pitch - coursePitch) > 14) {
+            fixation = pos;
+            span = 2.4 + (sample & 255) * .012;
+            side = (float) (((sample >>> 8 & 255) - 127.5) * .033);
+            elevation = (float) (((sample >>> 16 & 255) - 127.5) * .038);
+            courseYaw = bearing;
+            coursePitch = pitch;
+        }
+        if (Math.abs(MathHelper.wrapDegrees(bearing - courseYaw)) > 2.5) courseYaw = bearing;
+        if (Math.abs(pitch - coursePitch) > 3) coursePitch = pitch;
+        travelYaw = travelYaw(yaw, courseYaw + side, distance, tick);
+        travelPitch = coursePitch + elevation;
     }
 
     // A lap around a blocked bank or a pillar isn't a new vantage point.
@@ -75,13 +113,66 @@ final class CameraMotion {
         pitchRate *= factor;
     }
 
-    void step(double dy, double dp, double dt, Motor.LookMode mode, double effort, double initialDist, double arc) {
-        // Do not carry angular momentum away from a newly acquired target.
-        if (yawRate * dy < 0) yawRate = 0;
+    // Reissuing the same intent at tick rate must not restart a stroke or
+    // erase its braking phase. An action taking over a preview always does.
+    void aim(float yaw, float pitch, float targetYaw, float targetPitch, Motor.LookMode mode,
+             boolean travel, int tick, long sample) {
+        if (!active || this.mode != mode || this.travel != travel
+                || Motor.angleDist(targetYaw, targetPitch, this.targetYaw, this.targetPitch) > 4) {
+            begin(yawError(yaw, targetYaw), targetPitch - pitch, mode, sample, travel);
+        }
+        this.targetYaw = targetYaw;
+        this.targetPitch = targetPitch;
+        this.travel = travel;
+        active = true;
+        aimTick = tick;
+    }
+
+    void releaseUnclaimedTravel(int tick) {
+        if (active && travel && aimTick != tick) stop();
+    }
+
+    void begin(double dy, double dp, Motor.LookMode mode, long sample, boolean travel) {
+        this.mode = mode;
+        initialDist = Math.hypot(dy, dp);
+        effort = .82 + (sample >>> 8 & 255) * .00135;
+        tolerance = travel ? .65 + (sample >>> 16 & 255) * .004
+            : mode == Motor.LookMode.SCAN ? .35 : .045;
+        // A small angular bow also applies to a straight vertical stroke.
+        // Never bend a clutch or an attack away from its live target.
+        double bend = switch (mode) {
+            case COMBAT -> 0;
+            case FINE -> Math.abs(yawRate) > 20 || Math.abs(pitchRate) > 20 ? 0 : .025;
+            default -> .105;
+        };
+        arc = ((sample & 1) == 0 ? 1 : -1) * bend * (.6 + (sample >>> 24 & 255) * .0016);
+        shortYaw = shortPitch = 0;
+        if (mode == Motor.LookMode.NORMAL && initialDist > 28 && (sample & 6) == 0) {
+            // Some longer strokes land a little short. Finish with one small
+            // correction, not a recurrent oscillation at the end of the move.
+            double fraction = Math.min(.09, (2.5 + (sample >>> 32 & 255) * .009) / initialDist);
+            shortYaw = dy * fraction;
+            shortPitch = dp * fraction;
+        }
+        if (yawRate * dy <= 0 || Math.abs(dy) < 1) yawRate = 0;
+        if (pitchRate * dp <= 0 || Math.abs(dp) < 1) pitchRate = 0;
+    }
+
+    void step(double dy, double dp, double dt) {
         double dist = Math.hypot(dy, dp);
-        if (dist < .08 && Math.hypot(yawRate, pitchRate) < 1.5) {
-            yawRate = pitchRate = yawStep = pitchStep = 0;
+        if (dist <= tolerance) {
+            yawRate = pitchRate = yawStep = pitchStep = shortYaw = shortPitch = 0;
             return;
+        }
+        if (shortYaw != 0 || shortPitch != 0) {
+            if (Math.hypot(dy - shortYaw, dp - shortPitch) < .85
+                    || (dy - shortYaw) * shortYaw + (dp - shortPitch) * shortPitch <= 0) {
+                shortYaw = shortPitch = 0;
+            } else {
+                dy -= shortYaw;
+                dp -= shortPitch;
+                dist = Math.hypot(dy, dp);
+            }
         }
 
         double maxSpeed;
@@ -102,8 +193,12 @@ final class CameraMotion {
                 nearGain = 14;
             }
             case SCAN -> {
-                maxSpeed = 210 * effort;
-                accel = 1600 * effort;
+                // Crossing back over an inspected sector can span 240 degrees.
+                // Use a broader stroke so the next scan doesn't cut it short
+                // before the opposite flank comes into view.
+                double sweep = MathHelper.clamp((initialDist - 55) / 80, 0, 1);
+                maxSpeed = (210 + 130 * sweep) * effort;
+                accel = (1600 + 800 * sweep) * effort;
                 brake = 1500 * effort;
                 nearGain = 11;
             }
@@ -115,18 +210,20 @@ final class CameraMotion {
             }
         }
 
-        double dirY = dist > 1e-6 ? dy / dist : 0;
-        double dirP = dist > 1e-6 ? dp / dist : 0;
-        if (initialDist > 10 && dist > 3 && mode != Motor.LookMode.FINE) {
-            // Curve a turn, not a vertical sweep between blocks in the same column.
+        if (initialDist > 10 && mode != Motor.LookMode.COMBAT) {
             double progress = MathHelper.clamp(1 - dist / initialDist, 0, 1);
-            double perp = arc * Math.sin(progress * Math.PI) * Math.abs(dirY);
-            double nx = dirY - dirP * perp;
-            double np = dirP + dirY * perp;
-            double length = Math.hypot(nx, np);
-            dirY = nx / length;
-            dirP = np / length;
+            double pulse = Math.sin(progress * Math.PI);
+            maxSpeed *= .5 + .5 * pulse;
+            double bend = arc * pulse * Math.min(1, 45 / dist);
+            double guideYaw = dy - dp * bend;
+            dp += dy * bend;
+            dy = guideYaw;
+            dist = Math.hypot(dy, dp);
         }
+        if (yawRate * dy < 0) yawRate = 0;
+        if (pitchRate * dp < 0) pitchRate = 0;
+        double dirY = dy / dist;
+        double dirP = dp / dist;
 
         double react = brake * dt;
         double stopSpeed = Math.sqrt(react * react + 2 * brake * dist) - react;
@@ -147,7 +244,7 @@ final class CameraMotion {
             yawStep = dy;
             nextYawRate = 0;
         }
-        if ((mode == Motor.LookMode.FINE || dist < 3) && (dp == 0 || (dp > 0 ? pitchStep >= dp : pitchStep <= dp))) {
+        if (dp == 0 || (dp > 0 ? pitchStep >= dp : pitchStep <= dp)) {
             pitchStep = dp;
             nextPitchRate = 0;
         }

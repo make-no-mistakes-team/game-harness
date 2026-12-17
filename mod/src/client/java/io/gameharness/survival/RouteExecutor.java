@@ -12,6 +12,7 @@ import net.minecraft.item.Items;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.LightType;
@@ -42,6 +43,7 @@ final class RouteExecutor {
     private int lastStairDz;
     private int lastStairTick = -1000;
     private int blocksBrokenCount;
+    private Motor.PlacementHit bridgeHit;
 
     RouteExecutor(MinecraftClient client, Motor motor, Perception perception) {
         this.client = client;
@@ -86,12 +88,14 @@ final class RouteExecutor {
 
     void setPlan(Pathfinder.Plan newPlan) {
         this.plan = newPlan;
+        bridgeHit = null;
         this.stepIndex = 0;
         this.ticksOnStep = 0;
     }
 
     void clear() {
         pendingCut = null;
+        bridgeHit = null;
         bestCutProgress = 0;
         this.plan = null;
         this.stepIndex = 0;
@@ -241,6 +245,7 @@ final class RouteExecutor {
                     Vec3d center = Vec3d.ofBottomCenter(step.from());
                     if (Math.hypot(player.getX() - center.x, player.getZ() - center.z) > .18) {
                         motor.moveToward(center, false, false, true, false);
+                        motor.previewWork(Vec3d.ofBottomCenter(placePos));
                     } else {
                         motor.placeBlockAt(placePos, scaffoldSlot);
                     }
@@ -265,6 +270,7 @@ final class RouteExecutor {
                             player.isOnGround(), Perception.isPassable(overSt) && motor.hasJumpHeadroom(player));
                         if (centerDist > 0.15) {
                             motor.moveToward(center, false, false, true, false);
+                            if (!overheadBlocked) motor.previewWork(pillarTarget(player, placePos));
                         } else if (overheadBlocked) {
                             // Never hang silently on the ground when a cobweb or solid ceiling sits at placePos.up(2)
                             // (only check while on ground — in mid-air near y+1.16, a ceiling at placePos.up(3)
@@ -281,9 +287,8 @@ final class RouteExecutor {
                                 return Status.STUCK;
                             }
                         } else {
-                            // Select the scaffold only when placing it at the jump apex.
-                            // Using 89 deg avoids sneak-eye-height pitch shortfalls and gimbal yaw flips.
-                            motor.lookAtAngles(player.getYaw(), 89.0f, Motor.LookMode.FINE);
+                            Vec3d floor = pillarTarget(player, placePos);
+                            motor.lookAtPoint(floor, Motor.LookMode.FINE);
                             boolean aimedAtFloor = isPillarFloorAimed(
                                 player.getPitch(),
                                 client.crosshairTarget instanceof net.minecraft.util.hit.BlockHitResult bhr
@@ -296,8 +301,7 @@ final class RouteExecutor {
                                     motor.requestJump();
                                 }
                                 if (player.getY() >= placePos.getY() + 1.01) {
-                                    motor.placeBlockAgainst(placePos.down(), net.minecraft.util.math.Direction.UP,
-                                        Motor.columnAim(player.getEyePos(), placePos.down(), player.getYaw()), scaffoldSlot);
+                                    motor.placeBlockAgainst(placePos.down(), Direction.UP, floor, scaffoldSlot);
                                 }
                             } else if (ticksOnStep > 16 && centerDist > 0.06) {
                                 motor.moveToward(center, false, false, true, false);
@@ -310,11 +314,12 @@ final class RouteExecutor {
                         motor.requestSneak();
                         Motor.PlacementHit hit = motor.findPlacementHit(placePos);
                         if (hit != null) {
-                            motor.placeBlockAgainst(hit.support(), hit.face(), hit.point(), scaffoldSlot);
+                            if (motor.placeBlockAgainst(hit.support(), hit.face(), hit.point(), scaffoldSlot)) {
+                                bridgeHit = hit;
+                            }
                         } else {
                             motor.moveToward(bridgeEdgeTarget(step.from(), step.to()), false, false, true, false);
-                            Vec3d sideAnchor = Vec3d.ofCenter(step.from().down()).lerp(Vec3d.ofCenter(placePos), .49);
-                            motor.lookAtPoint(sideAnchor, Motor.LookMode.FINE);
+                            motor.previewWork(bridgePreview(step, player.getEyePos(), null));
                         }
                     }
                     return Status.RUNNING;
@@ -358,14 +363,9 @@ final class RouteExecutor {
             }
         }
 
-        // Keep looking through a bend even while the keys brake over the
-        // landing. The tread underfoot is a movement target, not a gaze target.
-        boolean followEdge = passage(step);
-        if (followEdge) {
-            int rise = step.to().getY() - step.from().getY();
-            float pitch = (float) Math.min(42, 6 - .55 * Math.toDegrees(Math.atan2(rise, 1.5)));
-            motor.lookAlongTravel(travelYaw(plan.steps(), stepIndex, player.getPos()), pitch, Double.POSITIVE_INFINITY);
-        }
+        // The feet own this landing; the eyes can already acquire the next
+        // face. Previewing a plan never authorizes a cut, placement or jump.
+        boolean steerLook = !lookAhead(player, step);
 
         // Stay with the landing until contact. Continuing to press forward until the
         // center is underfoot carries a jumping player off a one-block-wide tread.
@@ -422,9 +422,64 @@ final class RouteExecutor {
                 && (step.kind() == Pathfinder.MoveKind.DROP || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
             motor.moveToLanding(step.to(), false);
         } else {
-            motor.moveToward(steerTarget, canSprint, needJump, sneak && !player.isTouchingWater(), !followEdge);
+            motor.moveToward(steerTarget, canSprint, needJump, sneak && !player.isTouchingWater(), steerLook);
         }
         return Status.RUNNING;
+    }
+
+    private Vec3d pillarTarget(ClientPlayerEntity player, BlockPos place) {
+        return motor.routeAim.pillar(player.getEyePos(), place.down(), player.getYaw());
+    }
+
+    private boolean lookAhead(ClientPlayerEntity player, Pathfinder.Step step) {
+        List<Pathfinder.Step> steps = plan.steps();
+        Vec3d point = workPreview(steps, stepIndex, player.getEyePos(), player.getYaw(), bridgeHit, motor.routeAim);
+        if (point != null) {
+            motor.previewWork(point);
+            return true;
+        }
+        int idx = stepIndex;
+        if (!passage(step)) {
+            if (step.kind() != Pathfinder.MoveKind.BRIDGE && step.kind() != Pathfinder.MoveKind.PILLAR) return false;
+            if (++idx == steps.size() || !passage(steps.get(idx))) return true;
+        }
+        motor.lookAlongTravel(travelYaw(steps, idx, player.getPos()), travelPitch(steps, idx), Double.POSITIVE_INFINITY);
+        return true;
+    }
+
+    static Vec3d workPreview(List<Pathfinder.Step> steps, int idx, Vec3d eye, float yaw,
+                             Motor.PlacementHit last, Motor.RouteAim aim) {
+        if (idx + 1 >= steps.size()) return null;
+        Pathfinder.Step step = steps.get(idx), next = steps.get(idx + 1);
+        if (step.kind() == Pathfinder.MoveKind.SWIM || next.toBreak().isEmpty() && next.toPlace().isEmpty()) return null;
+        int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
+        int nx = next.to().getX() - next.from().getX(), nz = next.to().getZ() - next.from().getZ();
+        if (dx * nx + dz * nz < 0) return null;
+        if (!next.toBreak().isEmpty()) {
+            BlockPos cut = next.toBreak().getFirst();
+            Vec3d point = aim.cut(eye, cut, next, yaw);
+            return point != null ? point : Vec3d.ofCenter(cut);
+        }
+        BlockPos place = next.toPlace().getFirst();
+        return switch (next.kind()) {
+            case BRIDGE -> step.kind() == Pathfinder.MoveKind.BRIDGE
+                ? bridgePreview(next, eye, last) : Vec3d.ofCenter(place);
+            case PILLAR -> aim.pillar(eye, place.down(), yaw);
+            default -> Vec3d.ofBottomCenter(place);
+        };
+    }
+
+    static Vec3d bridgePreview(Pathfinder.Step step, Vec3d eye, Motor.PlacementHit last) {
+        int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
+        if (last != null && last.support().offset(last.face()).equals(step.from().down())
+                && last.face().getOffsetX() * dx + last.face().getOffsetZ() * dz == 0) {
+            // A wall or lower shelf can continue along the span. Translate
+            // its last contact; the next live ray still decides what to use.
+            return last.point().add(dx, 0, dz);
+        }
+        // Back out looking at the exposed lip. A fixed world target here
+        // flips yaw by 180 degrees as soon as the eye passes over the lip.
+        return new Vec3d(eye.x - .18 * dx, step.from().getY() - .45, eye.z - .18 * dz);
     }
 
     private Status failedApproach(Pathfinder.Step step, int tick) {
@@ -472,6 +527,21 @@ final class RouteExecutor {
     private static boolean passage(Pathfinder.Step step) {
         return flat(step) || isAscent(step) || step.kind() == Pathfinder.MoveKind.DIG_WALK
             || step.kind() == Pathfinder.MoveKind.STAIR_DOWN || step.kind() == Pathfinder.MoveKind.DROP;
+    }
+
+    static float travelPitch(List<Pathfinder.Step> steps, int idx) {
+        Pathfinder.Step first = steps.get(idx);
+        int dx = first.to().getX() - first.from().getX(), dz = first.to().getZ() - first.from().getZ();
+        double rise = 0, distance = 0, weight = 1;
+        for (int i = idx; i < Math.min(idx + 3, steps.size()); i++) {
+            Pathfinder.Step step = steps.get(i);
+            int sx = step.to().getX() - step.from().getX(), sz = step.to().getZ() - step.from().getZ();
+            if (!passage(step) || sx * dx + sz * dz <= 0) break;
+            rise += weight * (step.to().getY() - step.from().getY());
+            distance += weight * Math.hypot(sx, sz);
+            weight *= .65;
+        }
+        return (float) MathHelper.clamp(7 - .52 * Math.toDegrees(Math.atan2(rise, distance)), -28, 44);
     }
 
     static float travelYaw(List<Pathfinder.Step> steps, int idx, Vec3d pos) {

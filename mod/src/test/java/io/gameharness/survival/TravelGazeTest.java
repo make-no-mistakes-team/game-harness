@@ -69,8 +69,9 @@ final class TravelGazeTest {
     }
 
     private static float advance(CameraMotion motion, float yaw, float target, Motor.LookMode mode) {
+        motion.aim(yaw, 0, target, 0, mode, false, 0, 153);
         for (int frame = 0; frame < 3; frame++) {
-            motion.step(motion.yawError(yaw, target), 0, 1.0 / 60, mode, 1, 180, 0);
+            motion.step(motion.yawError(yaw, target), 0, 1.0 / 60);
             yaw += (float) motion.yawStep;
         }
         return yaw;

@@ -177,8 +177,7 @@ final class SafeDescent {
     private int startY;
     private int phaseTicks;
     private int totalTicks;
-    private Vec3d lastProgressPos;
-    private int noProgressTicks;
+    private final Progress progress = new Progress();
     private int peekTicks;
     private int peekBrinkTicks;
     private String statusText = "";
@@ -201,7 +200,6 @@ final class SafeDescent {
 
     // Cliff stair state
     private Direction stairHeading;
-    private Direction stairWallSide;
     private BlockPos stairNextStep;
     private int stairStepTicks;
     private int stairStepsCarved;
@@ -528,6 +526,7 @@ final class SafeDescent {
             int waterSlot = motor.findHotbarItem(Items.WATER_BUCKET);
             if (waterSlot >= 0) {
                 if (stepMidAirWaterClutch(player, world, waterSlot)) {
+                    motor.commitLaunch();
                     reactiveClutchActive = true;
                     lastExecutedMethod = Method.WATER_CLUTCH.wireName();
                     statusText = "water-bucket fall clutch";
@@ -537,6 +536,28 @@ final class SafeDescent {
         }
         reactiveClutchActive = false;
         return false;
+    }
+
+    /** A cut in this stair pocket is physical progress even with both feet planted. */
+    static final class Progress {
+        private Vec3d lastPos;
+        private int idle;
+
+        void reset() {
+            lastPos = null;
+            idle = 0;
+        }
+
+        boolean stalled(Vec3d pos, boolean mining, BlockPos step, BlockPos cut) {
+            boolean cleared = step != null && cut != null && step.getX() == cut.getX() && step.getZ() == cut.getZ()
+                && cut.getY() >= step.getY() && cut.getY() <= step.getY() + 2;
+            if (cleared || lastPos == null || pos.squaredDistanceTo(lastPos) > .12) {
+                lastPos = pos;
+                idle = 0;
+                return false;
+            }
+            return ++idle > (mining ? 180 : 70);
+        }
     }
 
     // ===================== INTENTIONAL DESCENT LIFECYCLE =====================
@@ -579,7 +600,6 @@ final class SafeDescent {
         boatHitCooldown = 0;
         boatPlaceSupport = null;
         stairHeading = null;
-        stairWallSide = null;
         stairNextStep = null;
         stairStepTicks = 0;
         edgeDir = null;
@@ -587,8 +607,7 @@ final class SafeDescent {
         edgeStepTicks = 0;
         edgeDescendDepth = 0;
         failedEdgeTargets.clear();
-        lastProgressPos = null;
-        noProgressTicks = 0;
+        progress.reset();
         statusText = "";
     }
 
@@ -620,14 +639,11 @@ final class SafeDescent {
             return RunStatus.RUNNING;
         }
 
-        // Universal physical-progress watchdog: never hang motionless against a snagged ledge corner
-        // or trapped in an interrupted underwater/unbreakable mining loop!
+        // Between blocks vanilla briefly reports no breaking progress. Use the
+        // actual cut receipt, not a held attack or a more generous travel timeout.
         if (phase != Phase.PEEKING && phase != Phase.POUR_WAIT_STREAM && phase != Phase.POUR_RECLAIM) {
-            Vec3d pos = player.getPos();
-            if (lastProgressPos == null || pos.squaredDistanceTo(lastProgressPos) > 0.12) {
-                lastProgressPos = pos;
-                noProgressTicks = 0;
-            } else if (++noProgressTicks > (motor.isMining() ? 180 : 70)) {
+            BlockPos cut = motor.lastBrokenTick() == currentTick ? motor.lastBrokenBlock() : null;
+            if (progress.stalled(player.getPos(), motor.isMining(), stairNextStep, cut)) {
                 clearActive();
                 return RunStatus.FAILED;
             }
@@ -1526,13 +1542,11 @@ final class SafeDescent {
         stairStepTicks = 0;
         // Prefer carving into the solid cliff wall flanking the drop so a solid rock lip shields us from the abyss!
         if (ov != null && ov.cliffWallDir() != null) {
-            stairWallSide = ov.cliffWallDir();
             // Step into the cliff wall first, then run parallel or inward!
             stairHeading = ov.cliffWallDir();
         } else {
             // Find whichever cardinal direction has solid rock/dirt at feet or feet-1
             stairHeading = findBestCliffDigHeading(player, world, ov == null ? null : ov.dropDir());
-            stairWallSide = stairHeading;
         }
     }
 
@@ -1591,12 +1605,6 @@ final class SafeDescent {
             stairNextStep = pickNextCliffStairStep(player, world);
             stairStepTicks = 0;
             if (stairNextStep == null) {
-                // If already descended significantly onto a safe shelf, accept completion
-                if (feet.getY() <= startY - 6 && player.isOnGround()) {
-                    descentCompletedEver = true;
-                    clearActive();
-                    return RunStatus.COMPLETED;
-                }
                 clearActive();
                 return RunStatus.FAILED;
             }
@@ -1697,7 +1705,7 @@ final class SafeDescent {
         } else if (lower) {
             motor.moveToLanding(landing);
         } else {
-            motor.moveToward(Vec3d.ofBottomCenter(landing), false, false, isAdjacentToDrop(world, landing), true);
+            motor.moveToward(Vec3d.ofBottomCenter(landing), false, false, Pathfinder.besideCliff(perception, landing), true);
         }
         return RunStatus.RUNNING;
     }
@@ -1731,7 +1739,7 @@ final class SafeDescent {
         // carve 1-2 blocks INTO the cliff wall (same Y or -1 Y) to get sheltered cover first!
         for (Direction dir : order) {
             BlockPos cand = feet.offset(dir).down();
-            if (!blockedStairs.contains(cand) && isValidStairCandidate(world, feet, cand, dir)) {
+            if (!blockedStairs.contains(cand) && isValidStairCandidate(world, feet, cand)) {
                 stairHeading = dir;
                 return cand;
             }
@@ -1747,15 +1755,15 @@ final class SafeDescent {
         return null;
     }
 
-    private boolean isValidStairCandidate(ClientWorld world, BlockPos feet, BlockPos cand, Direction dir) {
-        // Never step directly off into open air over a deep drop!
-        BlockState floor = world.getBlockState(cand.down());
-        boolean floorSolidOrSmallDrop = Perception.isSolidSupport(floor)
-            || (Perception.isPassable(floor) && Perception.isSolidSupport(world.getBlockState(cand.down(2))))
-            || (Perception.isPassable(floor) && Perception.isPassable(world.getBlockState(cand.down(2)))
-                && Perception.isSolidSupport(world.getBlockState(cand.down(3))));
-        if (!floorSolidOrSmallDrop) return false;
-        if (Perception.isHazardBlock(floor) || perception.isNearKnownLava(cand.getX(), cand.getY(), cand.getZ())) return false;
+    static boolean canPrepareStep(BlockPos step, BlockState face, Function<BlockPos, BlockState> observed) {
+        // Rock may continue under this cut. Do not query through it or assume
+        // the same thing about open air. The exposed floor is checked before walking.
+        BlockState floor = observed.apply(step.down());
+        return floor == null ? Perception.isSolidSupport(face) : stairLanding(step, floor, observed) != null;
+    }
+
+    private boolean isValidStairCandidate(ClientWorld world, BlockPos feet, BlockPos cand) {
+        if (!canPrepareStep(cand, world.getBlockState(cand), perception::getObserved)) return false;
 
         // Check that blocks to break are diggable (not bedrock/lava/water)
         for (int by = feet.getY() + 1; by >= cand.getY(); by--) {
@@ -1786,32 +1794,14 @@ final class SafeDescent {
         return true;
     }
 
-    private boolean isAdjacentToDrop(ClientWorld world, BlockPos pos) {
-        for (Direction d : Direction.Type.HORIZONTAL) {
-            BlockPos adj = pos.offset(d);
-            if (Perception.isPassable(world.getBlockState(adj))
-                    && Perception.isPassable(world.getBlockState(adj.down()))
-                    && Perception.isPassable(world.getBlockState(adj.down(2)))
-                    && Perception.isPassable(world.getBlockState(adj.down(3)))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private BlockPos findSafeFloorExit(ClientPlayerEntity player, ClientWorld world, int floorY) {
         BlockPos feet = player.getBlockPos();
         for (Direction d : Direction.Type.HORIZONTAL) {
             BlockPos adj = feet.offset(d);
             if (!Perception.isPassable(world.getBlockState(adj)) || !Perception.isPassable(world.getBlockState(adj.up()))) continue;
-            for (int drop = 0; drop <= 2; drop++) {
-                BlockPos land = adj.down(drop);
-                BlockState below = world.getBlockState(land.down());
-                if (Perception.isHazardBlock(below)) break;
-                if (Perception.isSolidSupport(below) && land.getY() <= floorY + 1) {
-                    return land;
-                }
-            }
+            BlockPos land = stairLanding(adj, world.getBlockState(adj.down()), perception::getObserved);
+            if (land != null && land.getY() <= floorY + 1
+                    && !perception.isNearKnownLava(land.getX(), land.getY(), land.getZ())) return land;
         }
         return null;
     }
@@ -2344,7 +2334,7 @@ final class SafeDescent {
         for (Direction d : Direction.Type.HORIZONTAL) {
             if (d == avoidDropDir) continue;
             BlockPos adj = feet.offset(d);
-            if (Perception.isSolidSupport(world.getBlockState(adj)) || Perception.isSolidSupport(world.getBlockState(adj.down(2)))) {
+            if (Perception.isSolidSupport(world.getBlockState(adj)) || Perception.isSolidSupport(world.getBlockState(adj.down()))) {
                 return d;
             }
         }

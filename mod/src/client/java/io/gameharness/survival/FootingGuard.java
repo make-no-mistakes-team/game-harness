@@ -2,14 +2,19 @@ package io.gameharness.survival;
 
 import java.util.function.Function;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
 /** Last check on the actual keys and residual motion, independent of who owns this tick. */
 final class FootingGuard {
-    enum Action { FREE, WALK, EDGE, RECOVER }
+    enum Action { FREE, WALK, EDGE, RECOVER, STEER }
     private int recoveryTicks;
+    private BlockPos takeoff;
+    private BlockPos tread;
+    private double peakY;
+    private Vec3d steering;
 
     private final Function<BlockPos, BlockState> local;
     private final Function<BlockPos, BlockState> seen;
@@ -27,17 +32,21 @@ final class FootingGuard {
         BlockPos feet = BlockPos.ofFloored(pos);
         return Math.abs(feet.getX() - waterContact.getX()) <= 1
             && Math.abs(feet.getZ() - waterContact.getZ()) <= 1
-            && Math.abs(feet.getY() - waterContact.getY()) <= 1 && footing(feet, null) == Action.EDGE;
+            && Math.abs(feet.getY() - waterContact.getY()) <= 1 && footing(feet, null) == null;
     }
 
     void reset() {
         recoveryTicks = 0;
         waterContact = null;
+        takeoff = tread = null;
     }
 
     BlockPos waterContact() { return waterContact; }
+    Vec3d steering() { return steering; }
 
-    Action check(Vec3d pos, Vec3d velocity, double dx, double dz, boolean wet, boolean jump, BlockPos landing) {
+    Action check(Vec3d pos, Vec3d velocity, double dx, double dz, boolean wet, boolean jump, BlockPos landing,
+                 boolean grounded, float health) {
+        if (!grounded && !wet) return flight(pos, velocity, dx, dz);
         // Vanilla can still report grounded (or wet) when only the back edge of the body
         // touches the block. The center and the outgoing stride both have to be safe.
         BlockPos feet = BlockPos.ofFloored(pos);
@@ -46,48 +55,174 @@ final class FootingGuard {
         double z = velocity.z * lead + dz * .62;
         double scale = Math.max(1, Math.max(Math.abs(x), Math.abs(z)) / .95);
         BlockPos next = BlockPos.ofFloored(pos.x + x / scale, pos.y, pos.z + z / scale);
-        // When the center has already crossed the lip, projecting a full stride
-        // past the named shelf can pin the last .3 of the body to the upper ledge.
-        if (landing != null && feet.getX() == landing.getX() && feet.getZ() == landing.getZ()
-                && feet.getY() > landing.getY()) next = feet;
-        Action ahead = footing(next, landing);
-        reset();
+        if (landing != null && health <= 10 && feet.getY() - landing.getY() > 3) landing = null;
+        BlockPos ahead = footing(next, landing);
         if (wet) {
-            if (ahead != Action.EDGE) return Action.FREE;
+            reset();
+            if (ahead != null) return Action.FREE;
             waterContact = touchingColumn(pos);
             if (waterContact != null) recoveryTicks = 4;
             return waterContact == null ? Action.FREE : Action.RECOVER;
         }
-        if (ahead == Action.EDGE || !feet.equals(next) && footing(feet, landing) == Action.EDGE) return Action.EDGE;
+        recoveryTicks = 0;
+        waterContact = null;
+        BlockPos center = feet.equals(next) ? ahead : footing(feet, landing);
+        if (center != null) {
+            takeoff = feet;
+            peakY = pos.y;
+            tread = center;
+        }
+        // A hit can arrive before vanilla clears onGround. Sneak has no ledge clamp
+        // with positive vertical motion; counter the impulse while we still can.
+        if (velocity.y > .05) return flight(pos, velocity, dx, dz);
+        if (center == null) return Action.EDGE;
+
+        // A turn can put this tick's stride in a different column from the longer
+        // projection. Do not skip a missing corner on the way to a good endpoint.
+        BlockPos stride = BlockPos.ofFloored(pos.x + velocity.x + .1 * dx, pos.y, pos.z + velocity.z + .1 * dz);
+        if (!stride.equals(feet) && !stride.equals(next) && footing(stride, landing) == null) return Action.EDGE;
+        // When only the trailing foot is on the lip, sneaking pins us there.
+        // Finish a witnessed descent; the airborne guard brakes over its tread.
+        if (center.getY() < feet.getY() && stride.equals(feet)
+                && (feet.getX() + .5 - pos.x) * x + (feet.getZ() + .5 - pos.z) * z > 0) ahead = center;
+        if (ahead == null) return Action.EDGE;
+        tread = ahead;
+        if (ahead.getY() < feet.getY()) return jump ? steer(dx, dz) : Action.WALK;
         if (jump && (dx != 0 || dz != 0)) {
             // A sprint jump carries several blocks. A one-block rise is not proof of runout.
             for (double d = 1.5; d <= 3; d += .75) {
                 BlockPos beyond = BlockPos.ofFloored(pos.x + dx * d, pos.y, pos.z + dz * d);
                 if (!Perception.isSolidSupport(seen.apply(beyond))
-                        && !Perception.isSolidSupport(seen.apply(beyond.down()))) return Action.WALK;
+                        && !Perception.isSolidSupport(seen.apply(beyond.down()))) {
+                    // Keep the jump for an actual riser, not a hop off a level lip.
+                    return ahead.getY() > feet.getY() ? Action.WALK : steer(dx, dz);
+                }
+            }
+        } else if (velocity.horizontalLengthSquared() > .0025 && (dx != 0 || dz != 0)) {
+            // Even a long, level centerline can be a one-block-wide crossing.
+            int sideX = Math.abs(dx) > Math.abs(dz) ? 0 : 1;
+            int sideZ = 1 - sideX;
+            if (!guardedSide(feet.add(sideX, 0, sideZ)) || !guardedSide(feet.add(-sideX, 0, -sideZ))) {
+                return Action.WALK;
             }
         }
-        return ahead;
+        return Action.FREE;
     }
 
-    private Action footing(BlockPos feet, BlockPos landing) {
+    private boolean guardedSide(BlockPos side) {
+        return Perception.isSolidSupport(seen.apply(side)) || Perception.isSolidSupport(seen.apply(side.down()));
+    }
+
+    private Action steer(double x, double z) {
+        steering = new Vec3d(x, 0, z);
+        return Action.STEER;
+    }
+
+    private Action flight(Vec3d pos, Vec3d velocity, double dx, double dz) {
+        // Committed jumps, bucket clutches and stream rides reset the ground
+        // contact. Never grab their steering back in the middle of a flight.
+        if (takeoff == null) return Action.FREE;
+        peakY = Math.max(peakY, pos.y);
+        double x = pos.x, z = pos.z, vx = velocity.x, vz = velocity.z;
+        BlockPos last = null;
+        BlockPos safe = null;
+        // Vanilla accelerates before moving, then applies .91 horizontal drag.
+        // Re-evaluate the coast AND the actual camera-relative input every tick,
+        // including after a task switch or a hit with all movement keys released.
+        for (int tick = 0; tick <= 6; tick++) {
+            BlockPos column = BlockPos.ofFloored(x, takeoff.getY(), z);
+            if (!column.equals(last)) {
+                last = column;
+                BlockPos pad = observedPad(column, pos);
+                if (pad == null || velocity.y <= 0 && pad.getY() > pos.y + .05) {
+                    if (safe == null) {
+                        if (reachable(tread, pos, velocity)) safe = tread;
+                        else if (reachable(takeoff, pos, velocity)) safe = takeoff;
+                        else return velocity.horizontalLengthSquared() < .0004 ? steer(0, 0) : steer(-velocity.x, -velocity.z);
+                    }
+                    return steer(safe.getX() + .5 - pos.x - velocity.x * 4,
+                        safe.getZ() + .5 - pos.z - velocity.z * 4);
+                }
+                safe = pad;
+            }
+            vx += .02 * dx;
+            vz += .02 * dz;
+            x += vx;
+            z += vz;
+            vx *= .91;
+            vz *= .91;
+        }
+        return Action.FREE;
+    }
+
+    private boolean reachable(BlockPos pad, Vec3d pos, Vec3d velocity) {
+        return (velocity.y > 0 || pos.y + .05 >= pad.getY())
+            && witnessed(pad);
+    }
+
+    private boolean witnessed(BlockPos pad) {
+        BlockState at = seen.apply(pad);
+        return water(at) || (at == null || Perception.isPassable(at)) && Perception.isSolidSupport(seen.apply(pad.down()));
+    }
+
+    private BlockPos observedPad(BlockPos column, Vec3d pos) {
+        // Measure the whole descent from takeoff, never from a fresh, lower
+        // mid-air Y. A chain of short drops is safe only with actual contact.
+        for (int down = 0; down <= 3; down++) {
+            BlockPos p = column.down(down);
+            BlockState state = seen.apply(p);
+            if (portal(state)) {
+                // A remembered portal outside the immediate stride is not a landing.
+                return down <= 2 && p.getY() >= Math.floor(pos.y) - 2
+                    && Math.abs(p.getX() - Math.floor(pos.x)) <= 1 && Math.abs(p.getZ() - Math.floor(pos.z)) <= 1
+                    && portal(local.apply(p)) ? p : null;
+            }
+            if (water(state)) return p;
+            if (Perception.isSolidSupport(state)) {
+                BlockPos pad = p.up();
+                return peakY - pad.getY() > 3 && !pad.equals(tread) ? null : pad;
+            }
+            if (state != null && !Perception.isPassable(state)) return null;
+        }
+        if (column.getX() == tread.getX() && column.getZ() == tread.getZ() && witnessed(tread)) return tread;
+        return null;
+    }
+
+    private BlockPos footing(BlockPos feet, BlockPos landing) {
         // Only sample the immediate stride, stopping at the first contact. Deeper drops
         // need a witnessed landing, not a downward search through unseen terrain.
         BlockState at = local.apply(feet);
-        if (water(at) || Perception.isSolidSupport(at)) return Action.FREE;
-        if (!Perception.isPassable(at)) return Action.EDGE;
+        // The black portal surface teleports before the lava below it. A frame,
+        // stale sighting or unobserved cell grants no such exception.
+        if (portal(at)) return portal(seen.apply(feet)) ? feet : null;
+        if (water(at)) return feet;
+        if (Perception.isSolidSupport(at)) return feet.up();
+        if (!Perception.isPassable(at)) return null;
         BlockState floor = local.apply(feet.down());
-        if (water(floor) || Perception.isSolidSupport(floor)) return Action.FREE;
-        if (!Perception.isPassable(floor)) return Action.EDGE;
+        if (portal(floor)) return portal(seen.apply(feet.down())) ? feet : null;
+        if (water(floor) || Perception.isSolidSupport(floor)) return feet;
+        if (!Perception.isPassable(floor)) return null;
         BlockState lower = local.apply(feet.down(2));
-        if (water(lower) || Perception.isSolidSupport(lower)) return Action.WALK;
-        if (!Perception.isPassable(lower)) return Action.EDGE;
+        if (portal(lower)) return portal(seen.apply(feet.down(2))) ? feet.down() : null;
+        if (water(lower) || Perception.isSolidSupport(lower)) return feet.down();
+        if (!Perception.isPassable(lower)) return null;
         BlockPos shallow = feet.down(3);
-        if (Perception.isSolidSupport(seen.apply(shallow)) && Perception.isSolidSupport(local.apply(shallow))) return Action.WALK;
+        BlockState observed = seen.apply(shallow);
+        if (portal(observed) || Perception.isHazardBlock(observed)) return null;
+        if (Perception.isSolidSupport(observed) && Perception.isSolidSupport(local.apply(shallow))) return shallow.up();
         if (landing != null && feet.getX() == landing.getX() && feet.getZ() == landing.getZ()
-                && feet.getY() > landing.getY() && feet.getY() - landing.getY() <= 5
-                && (water(local.apply(landing)) || Perception.isSolidSupport(local.apply(landing.down())))) return Action.WALK;
-        return Action.EDGE;
+                && feet.getY() > landing.getY() && feet.getY() - landing.getY() <= 5 && witnessed(landing)) {
+            BlockState contact = local.apply(landing);
+            if (!Perception.isPassable(contact) || portal(contact)) return null;
+            if (water(contact) && water(seen.apply(landing))) return landing;
+            BlockPos support = landing.down();
+            if (Perception.isSolidSupport(seen.apply(support)) && Perception.isSolidSupport(local.apply(support))) return landing;
+        }
+        return null;
+    }
+
+    private static boolean portal(BlockState state) {
+        return state != null && state.isOf(Blocks.END_PORTAL);
     }
 
     private BlockPos touchingColumn(Vec3d pos) {
@@ -104,6 +239,6 @@ final class FootingGuard {
     }
 
     private static boolean water(BlockState state) {
-        return state.getFluidState().isIn(FluidTags.WATER);
+        return state != null && state.getFluidState().isIn(FluidTags.WATER);
     }
 }

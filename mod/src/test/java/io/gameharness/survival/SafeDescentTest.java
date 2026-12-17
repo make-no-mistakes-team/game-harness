@@ -9,6 +9,41 @@ import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class SafeDescentTest {
+    @Test void confirmedStairCutsBuyTimeForTheNextAimButSwingingOrClearingElsewhereDoesNot() {
+        var progress = new SafeDescent.Progress();
+        var step = new BlockPos(0, 4, 1);
+        var stance = Vec3d.ofBottomCenter(step.north().up());
+        for (int tick = 0; tick <= 90; tick++) {
+            BlockPos cut = tick == 30 ? step.up(2) : tick == 60 ? step.up() : tick == 90 ? step : null;
+            assertFalse(progress.stalled(stance, tick % 30 != 0, step, cut),
+                "switching aim after a real cut must not abort a productive staircase");
+        }
+        for (int tick = 0; tick < 70; tick++) {
+            assertFalse(progress.stalled(stance, true, step, null));
+        }
+        assertTrue(progress.stalled(stance, false, step, step.down()), "the floor is not part of this cut");
+        assertFalse(progress.stalled(Vec3d.ofBottomCenter(step), false, step, null));
+        for (int tick = 0; tick < 180; tick++) {
+            assertFalse(progress.stalled(Vec3d.ofBottomCenter(step), true, step, step.west()));
+        }
+        assertTrue(progress.stalled(Vec3d.ofBottomCenter(step), true, step, null),
+            "an ineffective mining loop remains bounded");
+    }
+
+    @Test void cliffCarvingMayInferRockButWalkingNeedsAnExposedLanding() {
+        VanillaTags.load();
+        BlockPos step = new BlockPos(0, 4, 1);
+        var rock = Blocks.STONE.getDefaultState();
+        var air = Blocks.AIR.getDefaultState();
+        assertTrue(SafeDescent.canPrepareStep(step, rock, p -> null));
+        assertFalse(SafeDescent.canPrepareStep(step, air, p -> null));
+        assertFalse(SafeDescent.canPrepareStep(step, rock, p -> Blocks.LAVA.getDefaultState()));
+        assertFalse(SafeDescent.canPrepareStep(step, rock, p -> air));
+        assertNull(SafeDescent.stairLanding(step, air, p -> null));
+        assertTrue(SafeDescent.canPrepareStep(step, air, p -> p.equals(step.down()) ? air : rock));
+        assertEquals(step.down(), SafeDescent.stairLanding(step, air, p -> rock));
+    }
+
     @Test void cliffStepRequiresAlignmentAndTheActualWitnessedDryLanding() {
         VanillaTags.load();
         var target = new BlockPos(-3, 10, 4);

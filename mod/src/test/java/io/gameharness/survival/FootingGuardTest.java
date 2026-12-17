@@ -25,33 +25,158 @@ final class FootingGuardTest {
 
     private void tread(BlockPos feet) { terrain.put(feet.down(), Blocks.STONE.getDefaultState()); }
 
+    private FootingGuard.Action ground(Vec3d pos, Vec3d v, double dx, double dz, boolean jump, BlockPos landing) {
+        return guard.check(pos, v, dx, dz, false, jump, landing, true, 20);
+    }
+
+    @Test
+    void anUphillJumpCanFinishButAHandoffCannotDriveItOffTheBack() {
+        tread(FEET);
+        tread(FEET.east().up());
+        assertEquals(WALK, ground(CENTER, Vec3d.ZERO, 1, 0, true, null));
+        Vec3d apex = CENTER.add(1.0, 1.24, 0);
+        assertEquals(STEER, guard.check(apex, new Vec3d(.14, -.02, 0), 1, 0, false, false, null, false, 20));
+        assertTrue(guard.steering().x < 0);
+        assertEquals(STEER, guard.check(apex, new Vec3d(0, -.02, .13), 0, 1, false, false, null, false, 20));
+        assertTrue(guard.steering().z < 0, "a sideways task change cannot inherit the safe approach");
+        tread(FEET.east(2).up());
+        assertEquals(FREE, guard.check(apex, new Vec3d(.12, -.02, 0), 1, 0, false, false, null, false, 20));
+    }
+
+    @Test
+    void elevatedKnockbackNeedsCountersteeringEvenWithNoMovementKeys() {
+        tread(FEET);
+        Vec3d push = new Vec3d(.31, .35, 0);
+        assertEquals(STEER, ground(CENTER, push, 0, 0, false, null));
+        assertTrue(guard.steering().x < 0);
+        assertEquals(STEER, guard.check(CENTER.add(.42, .65, 0), new Vec3d(.18, .2, 0),
+            1, 0, false, false, null, false, 10));
+        assertTrue(guard.steering().x < 0);
+        guard.reset();
+        assertEquals(FREE, guard.check(CENTER, push, 1, 0, false, false, null, false, 10),
+            "a committed gap jump or clutch owns its flight");
+    }
+
+    @Test
+    void aDescendingShelfNeedsAirBrakingNotAnotherJumpOrAPermanentSneak() {
+        tread(FEET);
+        BlockPos shelf = FEET.south().down(2);
+        tread(shelf);
+        assertEquals(STEER, ground(CENTER, Vec3d.ZERO, 0, 1, true, null));
+        assertTrue(guard.steering().z > 0, "walk down instead of jumping over the shelf");
+        Vec3d lip = CENTER.add(0, 0, .74);
+        assertEquals(WALK, ground(lip, new Vec3d(0, 0, .09), 0, 1, false, null));
+        assertEquals(STEER, guard.check(lip.add(0, -.1, .2), new Vec3d(0, -.15, .16),
+            0, 1, false, false, null, false, 2));
+        assertTrue(guard.steering().z < 0);
+        assertEquals(FREE, ground(Vec3d.ofBottomCenter(shelf), Vec3d.ZERO, 0, 0, false, null));
+    }
+
+    @Test
+    void lowHealthStillAllowsAnExactSafeStepAndAVisibleBeachButNotADamagingShelf() {
+        tread(FEET);
+        BlockPos deep = FEET.east().down(4);
+        tread(deep);
+        assertEquals(EDGE, guard.check(CENTER, Vec3d.ZERO, 1, 0, false, false, deep, true, 2));
+        tread(deep.up());
+        assertEquals(WALK, guard.check(CENTER, Vec3d.ZERO, 1, 0, false, false, deep.up(), true, 2));
+        terrain.put(FEET.west().down(), Blocks.WATER.getDefaultState());
+        assertEquals(FREE, guard.check(CENTER, Vec3d.ZERO, -1, 0, false, false, null, true, 1));
+    }
+
+    @Test
+    void runningNeedsShouldersButAnOrdinaryWalkStillCrossesTheLane() {
+        tread(FEET);
+        tread(FEET.east());
+        tread(FEET.east(2));
+        Vec3d speed = new Vec3d(.14, 0, 0);
+        assertEquals(WALK, ground(CENTER, speed, 1, 0, false, null));
+        tread(FEET.north());
+        assertEquals(WALK, ground(CENTER, speed, 1, 0, false, null));
+        tread(FEET.south());
+        assertEquals(FREE, ground(CENTER, speed, 1, 0, false, null));
+    }
+
+    @Test
+    void aVisibleDeepLandingSurvivesAKeyReleaseButNotAChangedFloor() {
+        tread(FEET);
+        BlockPos pad = FEET.north().down(5);
+        tread(pad);
+        assertEquals(WALK, ground(CENTER, Vec3d.ZERO, 0, -1, false, pad));
+        Vec3d overPad = Vec3d.ofBottomCenter(pad).add(0, 2, 0);
+        Vec3d fall = new Vec3d(0, -.62, -.01);
+        assertEquals(FREE, guard.check(overPad, fall, 0, 0, false, false, null, false, 20));
+        terrain.put(pad.down(), Blocks.LAVA.getDefaultState());
+        assertEquals(STEER, guard.check(overPad, fall, 0, -1, false, false, null, false, 20));
+        assertEquals(EDGE, ground(CENTER, Vec3d.ZERO, 0, -1, false, pad));
+    }
+
+    @Test
+    void onlyAnObservedActiveEndPortalIsAContactAboveLava() {
+        tread(FEET);
+        Map<BlockPos, BlockState> memory = new HashMap<>(terrain);
+        var portalGuard = new FootingGuard(p -> terrain.getOrDefault(p, Blocks.AIR.getDefaultState()), memory::get);
+        for (int down = 0; down <= 2; down++) {
+            BlockPos contact = FEET.east().down(down);
+            terrain.put(contact, Blocks.END_PORTAL.getDefaultState());
+            terrain.put(contact.down(), Blocks.LAVA.getDefaultState());
+            assertEquals(EDGE, portalGuard.check(CENTER, Vec3d.ZERO, 1, 0, false, false, null, true, 1));
+            memory.put(contact, Blocks.END_PORTAL_FRAME.getDefaultState());
+            assertEquals(EDGE, portalGuard.check(CENTER, Vec3d.ZERO, 1, 0, false, false, null, true, 1));
+            memory.put(contact, terrain.get(contact));
+            memory.put(contact.down(), terrain.get(contact.down()));
+            assertEquals(down == 2 ? WALK : FREE, portalGuard.check(CENTER, Vec3d.ZERO, 1, 0, false, false, null, true, 1));
+            assertEquals(FREE, portalGuard.check(CENTER.add(.85, .05, 0), new Vec3d(.02, -.08, 0),
+                0, 0, false, false, null, false, 1));
+            terrain.remove(contact);
+            assertEquals(EDGE, portalGuard.check(CENTER, Vec3d.ZERO, 1, 0, false, false, null, true, 1),
+                "a stale memory must not authorize entry");
+            memory.remove(contact);
+            memory.remove(contact.down());
+            terrain.remove(contact.down());
+        }
+        terrain.put(FEET.east().down(3), Blocks.END_PORTAL.getDefaultState());
+        memory.putAll(terrain);
+        assertEquals(EDGE, portalGuard.check(CENTER, Vec3d.ZERO, 1, 0, false, false, null, true, 1));
+    }
+
+    @Test
+    void projectedTurnsCannotSkipTheUnsupportedFirstStride() {
+        tread(FEET);
+        tread(FEET.south().east());
+        Vec3d start = CENTER.add(.45, 0, .28);
+        assertEquals(EDGE, ground(start, new Vec3d(.15, 0, 0), 0, 1, false, null));
+        tread(FEET.east());
+        assertEquals(WALK, ground(start, new Vec3d(.15, 0, 0), 0, 1, false, null));
+    }
+
     @Test
     void idleHandoffAndNewSidewaysInputKeepTheLastSliverOfSupport() {
         tread(FEET);
         Vec3d lip = CENTER.add(0, 0, -.77);
-        assertEquals(EDGE, guard.check(lip, new Vec3d(0, 0, -.08), 0, 0, false, false, null));
-        assertEquals(EDGE, guard.check(lip, Vec3d.ZERO, -1, 0, false, true, null));
-        assertEquals(FREE, guard.check(CENTER, Vec3d.ZERO, 0, 0, false, true, null), "centered pillar jump");
+        assertEquals(EDGE, ground(lip, new Vec3d(0, 0, -.08), 0, 0, false, null));
+        assertEquals(EDGE, ground(lip, Vec3d.ZERO, -1, 0, true, null));
+        assertEquals(FREE, ground(CENTER, Vec3d.ZERO, 0, 0, true, null), "centered pillar jump");
     }
 
     @Test
     void holdTheBridgeLeanWhilePlacingAndResumeWhenItsSupportArrives() {
         tread(FEET);
         Vec3d lean = RouteExecutor.bridgeEdgeTarget(FEET, FEET.east());
-        assertEquals(EDGE, guard.check(lean, Vec3d.ZERO, 0, 0, false, false, null));
+        assertEquals(EDGE, ground(lean, Vec3d.ZERO, 0, 0, false, null));
         tread(FEET.east());
-        assertEquals(FREE, guard.check(lean, Vec3d.ZERO, 1, 0, false, false, null));
+        assertEquals(FREE, ground(lean, Vec3d.ZERO, 1, 0, false, null));
     }
 
     @Test
     void aStepCanBeJumpedWithoutSprintingBeyondItsRunout() {
         tread(FEET);
         tread(FEET.east().up());
-        assertEquals(WALK, guard.check(CENTER, Vec3d.ZERO, 1, 0, false, true, null));
+        assertEquals(WALK, ground(CENTER, Vec3d.ZERO, 1, 0, true, null));
         tread(FEET.east(3).up());
-        assertEquals(WALK, guard.check(CENTER, Vec3d.ZERO, 1, 0, false, true, null), "missing middle tread");
+        assertEquals(WALK, ground(CENTER, Vec3d.ZERO, 1, 0, true, null), "missing middle tread");
         tread(FEET.east(2).up());
-        assertEquals(FREE, guard.check(CENTER, Vec3d.ZERO, 1, 0, false, true, null));
+        assertEquals(FREE, ground(CENTER, Vec3d.ZERO, 1, 0, true, null));
     }
 
     @Test
@@ -59,42 +184,42 @@ final class FootingGuardTest {
         tread(FEET);
         tread(FEET.north());
         Vec3d rim = CENTER.add(.45, 0, 0);
-        assertEquals(EDGE, guard.check(rim, new Vec3d(.14, 0, 0), 0, -1, false, false, null));
-        assertEquals(EDGE, guard.check(rim, Vec3d.ZERO, .71, -.71, false, true, null));
-        assertEquals(FREE, guard.check(rim, Vec3d.ZERO, 0, -1, false, false, null));
+        assertEquals(EDGE, ground(rim, new Vec3d(.14, 0, 0), 0, -1, false, null));
+        assertEquals(EDGE, ground(rim, Vec3d.ZERO, .71, -.71, true, null));
+        assertEquals(FREE, ground(rim, Vec3d.ZERO, 0, -1, false, null));
     }
 
     @Test
     void dryStepAndNamedLandingDoNotAuthorizeFallingOffAnotherSide() {
         tread(FEET);
         tread(FEET.east().down(2));
-        assertEquals(WALK, guard.check(CENTER, Vec3d.ZERO, 1, 0, false, false, null));
+        assertEquals(WALK, ground(CENTER, Vec3d.ZERO, 1, 0, false, null));
         BlockPos landing = FEET.north().down(5);
         tread(landing);
-        assertEquals(EDGE, guard.check(CENTER, Vec3d.ZERO, 0, -1, false, false, null));
-        assertEquals(WALK, guard.check(CENTER, Vec3d.ZERO, 0, -1, false, false, landing));
-        assertEquals(WALK, guard.check(CENTER.add(0, 0, -.77), new Vec3d(0, 0, -.14),
-            0, -1, false, false, landing), "sneak would pin the trailing foot to the upper lip");
-        assertEquals(EDGE, guard.check(CENTER, Vec3d.ZERO, -1, 0, false, false, landing));
+        assertEquals(EDGE, ground(CENTER, Vec3d.ZERO, 0, -1, false, null));
+        assertEquals(WALK, ground(CENTER, Vec3d.ZERO, 0, -1, false, landing));
+        assertEquals(WALK, ground(CENTER.add(0, 0, -.77), new Vec3d(0, 0, -.14),
+            0, -1, false, landing), "sneak would pin the trailing foot to the upper lip");
+        assertEquals(EDGE, ground(CENTER, Vec3d.ZERO, -1, 0, false, landing));
         terrain.clear();
         tread(FEET);
-        assertEquals(EDGE, guard.check(CENTER, Vec3d.ZERO, 0, -1, false, false, landing));
+        assertEquals(EDGE, ground(CENTER, Vec3d.ZERO, 0, -1, false, landing));
     }
 
     @Test
     void driftingOutOfAWaterfallWhileLookingForABankNeedsActiveSteering() {
         terrain.put(FEET, Blocks.WATER.getDefaultState());
         Vec3d current = new Vec3d(.09, .12, 0);
-        assertEquals(RECOVER, guard.check(CENTER.add(.33, 0, 0), current, 0, 0, true, true, null));
+        assertEquals(RECOVER, guard.check(CENTER.add(.33, 0, 0), current, 0, 0, true, true, null, false, 20));
         assertEquals(FEET, guard.waterContact());
-        assertEquals(RECOVER, guard.check(CENTER.add(.69, 0, 0), Vec3d.ZERO, 0, 0, true, true, null));
+        assertEquals(RECOVER, guard.check(CENTER.add(.69, 0, 0), Vec3d.ZERO, 0, 0, true, true, null, false, 20));
         assertEquals(FEET, guard.waterContact(), "contact can be behind the center of the body");
         assertTrue(guard.recovering(CENTER.add(.82, .2, 0)), "lost wet contact in midair");
         terrain.put(FEET.east(), Blocks.WATER.getDefaultState());
         assertFalse(guard.recovering(CENTER.add(.82, .2, 0)), "new support ends the correction");
-        assertEquals(FREE, guard.check(CENTER, current, 1, 0, true, true, null));
+        assertEquals(FREE, guard.check(CENTER, current, 1, 0, true, true, null, false, 20));
         tread(FEET.east().up());
-        assertEquals(FREE, guard.check(CENTER, current, 1, 0, true, true, null), "jump up the bank");
+        assertEquals(FREE, guard.check(CENTER, current, 1, 0, true, true, null, false, 20), "jump up the bank");
     }
 
     @Test

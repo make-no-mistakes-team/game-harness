@@ -35,41 +35,47 @@ final class SteeringTest {
     }
 
     @Test
-    void straightCutsVaryAcrossTheFaceWithoutAlternatingLeftAndRight() {
+    void straightCutsVaryWithinTheLaneWithoutOrbitingEachNewFace() {
         Vec3d eye = Vec3d.ofBottomCenter(FROM).add(-.12, 1.62, .08);
         var down = step(FROM.west().down(), STAIR_DOWN);
         for (int i = 0; i < 3; i++) {
             BlockPos cut = down.to().up(i);
-            Vec3d hit = Motor.routeCutPoint(eye, cut, down, i % 2 == 0 ? .31 : .69);
-            assertEquals(eye.z, hit.z, 1e-8);
+            Vec3d hit = Motor.routeCutPoint(eye, cut, down, i % 2 == 0 ? .31 : .69, .065);
+            assertTrue(hit.z > eye.z && hit.z - eye.z < .09);
             assertTrue(hit.x < eye.x);
             assertEquals(cut, BlockPos.ofFloored(hit));
             assertNotEquals(Vec3d.ofCenter(cut), hit);
         }
         var up = step(FROM.north().up(), STEP_UP);
-        Vec3d ceiling = Motor.routeCutPoint(eye, FROM.up(2), up, .66);
+        Vec3d ceiling = Motor.routeCutPoint(eye, FROM.up(2), up, .66, 0);
         assertEquals(eye.x, ceiling.x, 1e-8);
         assertTrue(ceiling.z < eye.z, "break headroom looking forward, not back");
         assertEquals(FROM.up(2), BlockPos.ofFloored(ceiling));
-        assertNull(Motor.routeCutPoint(eye, FROM.east(), down, .36), "a side target needs its own visible face");
-        assertNull(Motor.routeCutPoint(eye.add(0, 0, .75), down.to(), down, .36), "outside the tread, use normal face search");
+        assertNull(Motor.routeCutPoint(eye, FROM.east(), down, .36, 0), "a side target needs its own visible face");
+        assertNull(Motor.routeCutPoint(eye.add(0, 0, .75), down.to(), down, .36, 0), "outside the tread, use normal face search");
     }
 
     @Test
-    void aVerticalSwingDoesNotGenerateSidewaysMotionAndFineAimSettlesAfterARetarget() {
+    void verticalSwingsBendThenSettleAndReleaseMomentumWhenInterrupted() {
         for (double dt : new double[] {1.0 / 120, 1.0 / 60, .05}) {
             var motion = new CameraMotion();
-            double pitch = 0;
+            double yaw = 0, pitch = 0, bow = 0;
+            motion.begin(0, 65, Motor.LookMode.NORMAL, 0x5FAEBA1234L, false);
             for (int i = 0; i < 1 / dt; i++) {
-                motion.step(0, 65 - pitch, dt, Motor.LookMode.NORMAL, 1, 65, .16);
-                assertEquals(0, motion.yawStep, 1e-8);
+                motion.step(-yaw, 65 - pitch, dt);
+                yaw += motion.yawStep;
+                bow = Math.max(bow, Math.abs(yaw));
                 pitch += motion.pitchStep;
             }
+            assertTrue(bow > .35 && bow < 5, "a small wrist arc, not a ruler or a turn");
+            assertEquals(0, yaw, .1);
             assertEquals(65, pitch, .1);
-            for (int i = 0; i < .10 / dt; i++) motion.step(100, 8, dt, Motor.LookMode.NORMAL, 1, 100, -.15);
+            motion.begin(100, 8, Motor.LookMode.NORMAL, 123, false);
+            for (int i = 0; i < .10 / dt; i++) motion.step(100, 8, dt);
             double yawError = .25, pitchError = -50;
+            motion.begin(yawError, pitchError, Motor.LookMode.FINE, 37, false);
             for (int i = 0; i < 1 / dt; i++) {
-                motion.step(yawError, pitchError, dt, Motor.LookMode.FINE, .88, 50, .14);
+                motion.step(yawError, pitchError, dt);
                 yawError -= motion.yawStep;
                 pitchError -= motion.pitchStep;
                 assertTrue(yawError >= -1e-8 && yawError <= .25, "sideways momentum cannot carry through a new support face");

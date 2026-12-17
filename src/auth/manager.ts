@@ -15,8 +15,6 @@ import type {
 import type { ApiKeyResolveContext, ResolvedApiKey } from "@oh-my-pi/pi-ai/auth-retry";
 import { Agent } from "@oh-my-pi/pi-agent-core/agent";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { fetchCodexModels } from "@oh-my-pi/pi-catalog/discovery/codex";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { requireSupportedEffort } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
@@ -30,7 +28,8 @@ import {
 } from "./protocol.ts";
 import type { AuthWorkerMessage } from "./protocol.ts";
 import { authWorkerEnvironment } from "./network.ts";
-import { assertSingleDispatchEnvironment, singleDispatchCodexStream } from "./inference.ts";
+import { discoverAccountModels } from "./catalog.ts";
+import { accountCodexStream, assertSingleDispatchEnvironment, singleDispatchCodexStream } from "./inference.ts";
 import type { InferenceSessionConsumer, SelectedAccountInferenceSession } from "./session.ts";
 
 const PROVIDER = "openai-codex";
@@ -94,6 +93,8 @@ export class AuthManager {
   readonly #onChange: () => void;
   readonly #singleInferenceDispatch: boolean;
   readonly #reasoning: "low" | undefined;
+  readonly #autoRefreshModels: boolean;
+  #refreshTimer: ReturnType<typeof setTimeout> | null = null;
   #state: AuthState = {
     status: "signed_out",
     authenticated: false,
@@ -122,18 +123,20 @@ export class AuthManager {
     onChange: () => void,
     singleInferenceDispatch: boolean,
     reasoning: "low" | undefined,
+    autoRefreshModels: boolean,
   ) {
     this.#auth = auth;
     this.#directory = directory;
     this.#onChange = onChange;
     this.#singleInferenceDispatch = singleInferenceDispatch;
     this.#reasoning = reasoning;
+    this.#autoRefreshModels = autoRefreshModels;
   }
 
   static async create(
     dataDir: string,
     onChange: () => void,
-    options: { singleInferenceDispatch?: boolean; reasoning?: "low" } = {},
+    options: { singleInferenceDispatch?: boolean; reasoning?: "low"; autoRefreshModels?: boolean } = {},
   ): Promise<AuthManager> {
     if (options.singleInferenceDispatch) assertSingleDispatchEnvironment();
     const directory = join(dataDir, "auth");
@@ -157,7 +160,8 @@ export class AuthManager {
     try {
       await auth.credentials.reload();
       await privateFiles(directory);
-      const manager = new AuthManager(auth, directory, onChange, options.singleInferenceDispatch === true, options.reasoning);
+      const manager = new AuthManager(auth, directory, onChange,
+        options.singleInferenceDispatch === true, options.reasoning, options.autoRefreshModels === true);
       const row = auth.credentials
         .list(PROVIDER)
         .filter(
@@ -399,7 +403,7 @@ export class AuthManager {
         requested.id !== model.id ||
         requested.api !== model.api ||
         requested.baseUrl !== model.baseUrl ||
-        this.#models.get(model.id) !== model
+        requested.requestModelId !== model.requestModelId
       )
         throw new Error("This session is authorized only for its selected Codex model");
     };
@@ -408,7 +412,7 @@ export class AuthManager {
       model: selectedModel,
       thinkingLevel,
       singleInferenceDispatch: this.#singleInferenceDispatch,
-      streamFn: this.#singleInferenceDispatch ? singleDispatchCodexStream : undefined,
+      streamFn: this.#singleInferenceDispatch ? singleDispatchCodexStream : accountCodexStream,
       signal: scope.controller.signal,
       getApiKey: (requested: Model) => {
         assertCurrent(requested);
@@ -627,7 +631,10 @@ export class AuthManager {
             : this.#state.error
               ? "error"
               : "signed_out";
-        if (!this.#closed && !this.#ending) this.#changed();
+        if (!this.#closed && !this.#ending) {
+          this.#scheduleRefresh();
+          this.#changed();
+        }
       }
     }
   }
@@ -658,6 +665,7 @@ export class AuthManager {
   }
 
   async #discover(id: number, controller: AbortController): Promise<void> {
+    let transient = true;
     let error =
       "Codex model discovery is unavailable. Check connectivity and refresh models.";
     const signal = AbortSignal.any([
@@ -678,37 +686,28 @@ export class AuthManager {
           "The saved OAuth account cannot currently provide access. Sign in again or retry refresh.";
         throw new Error("OAuth access unavailable");
       }
-      const result = await fetchCodexModels({
-        accessToken: access.accessToken,
-        accountId: access.accountId,
-        signal,
-      });
+      const result = await discoverAccountModels(access.accessToken, access.accountId, signal);
       signal.throwIfAborted();
       if (result?.rejectedStatus) {
+        transient = false;
         error =
-          result.rejectedStatus === 403
+          result.rejectedStatus !== 401
             ? "OpenAI denied this account’s Codex model access. Check subscription and workspace permissions."
             : "OpenAI rejected this account’s credentials. Sign in again.";
         throw new Error("Codex discovery rejected");
       }
       if (!result) throw new Error("Codex discovery unavailable");
-      const models = result.models
-        .map((spec) => buildModel(spec))
-        .filter(
-          (model) =>
-            model.provider === PROVIDER &&
-            model.api === "openai-codex-responses" &&
-            model.kind === undefined &&
-            model.input.includes("text") &&
-            model.supportsTools !== false,
-        );
-      if (!models.length) {
+      const models = result.models;
+      if (!models.size) {
+        transient = false;
         error =
           "OpenAI returned no supported text/tool models for this account. Check account permissions or refresh later.";
         throw new Error("No supported Codex models");
       }
+      transient = false;
+      await privateFiles(this.#directory);
       if (!this.#currentDiscovery(id, controller)) return;
-      this.#models = new Map(models.map((model) => [model.id, model]));
+      this.#models = models;
       this.#state.models = [...this.#models.values()].map((model) => ({
         id: model.id,
         name: model.name,
@@ -721,16 +720,20 @@ export class AuthManager {
       }));
       this.#state.status = "ready";
       this.#state.error = null;
-      await privateFiles(this.#directory);
     } catch {
       if (!this.#currentDiscovery(id, controller)) return;
-      this.#models.clear();
-      this.#state.models = [];
-      this.#state.status = "unavailable";
+      if (!transient || !this.#models.size) {
+        this.#models.clear();
+        this.#state.models = [];
+        this.#state.status = "unavailable";
+      } else {
+        this.#state.status = "ready";
+      }
       this.#state.error = error;
     } finally {
       if (this.#currentDiscovery(id, controller)) {
         this.#discovery = null;
+        this.#scheduleRefresh(transient && !!this.#state.error);
         this.#changed();
       }
     }
@@ -758,7 +761,24 @@ export class AuthManager {
       !controller.signal.aborted
     );
   }
+  #scheduleRefresh(retry = false): void {
+    if (!this.#autoRefreshModels || this.#selectedId === null) return;
+    // Rearm only after the previous request settles. Unlike an explicit
+    // refresh, a catalog poll doesn't change the account epoch or interrupt
+    // sessions: each grant remains scoped to its original model and row.
+    const id = this.#selectedId;
+    this.#refreshTimer = setTimeout(() => {
+      this.#refreshTimer = null;
+      const controller = new AbortController();
+      this.#discovery = controller;
+      void this.#track(this.#discover(id, controller));
+    }, retry ? 60_000 : 5 * 60_000);
+    this.#refreshTimer.unref();
+  }
+
   #cancelDiscovery(): void {
+    if (this.#refreshTimer) clearTimeout(this.#refreshTimer);
+    this.#refreshTimer = null;
     this.#discovery?.abort();
     this.#discovery = null;
   }

@@ -5,6 +5,22 @@ import { createCodexProviderStreamError } from "@oh-my-pi/pi-ai/providers/openai
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import type { StreamFn } from "@oh-my-pi/pi-agent-core/types";
 import { $flag } from "@oh-my-pi/pi-utils";
+import { CODEX_WIRE_VERSION } from "./catalog.ts";
+
+// The provider sets its own pinned `version` after model and option headers.
+// Apply ours at the public HTTP boundary without touching global fetch.
+export const accountCodexStream: typeof streamSimple = (model, context, options) => {
+  const fetch = options?.fetch ?? globalThis.fetch;
+  return streamSimple(model, context, {
+    ...options,
+    preferWebsockets: false,
+    fetch: (input, init) => {
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+      headers.set("version", CODEX_WIRE_VERSION);
+      return fetch(input, { ...init, headers, redirect: "manual" });
+    },
+  });
+};
 
 /** Explicit evaluation condition; ordinary application agents never install it. */
 export function assertSingleDispatchEnvironment(): void {
@@ -45,9 +61,7 @@ export const singleDispatchCodexStream: StreamFn = (model, context, options) => 
       }
       dispatched = true;
       try {
-        // A followed 307/308 would bypass the fence inside native fetch.
-        // Manual redirects surface their original HTTP failure instead.
-        const response = await fetch(input, { ...init, redirect: "manual" });
+        const response = await fetch(input, init);
         if (!response.ok) {
           const error = await CodexApiError.fromResponse(response.clone());
           originalFailure ??= { error, category: error.info.code };
@@ -75,7 +89,7 @@ export const singleDispatchCodexStream: StreamFn = (model, context, options) => 
       options?.onSseEvent?.(event, eventModel);
     },
   };
-  const inner = streamSimple(model, context, bounded);
+  const inner = accountCodexStream(model, context, bounded);
   const outer = new AssistantMessageEventStream();
   outer.forwardLocalWorkFrom(inner);
   const terminal = async (message: AssistantMessage): Promise<AssistantMessage> => {

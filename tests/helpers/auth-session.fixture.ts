@@ -25,6 +25,13 @@ const tokenEntered = Promise.withResolvers<void>();
 const tokenReleased = Promise.withResolvers<void>();
 let refreshCalls = 0;
 const originalFetch = globalThis.fetch;
+const originalTimeout = globalThis.setTimeout;
+let nextRefresh: { fire(): void; delay: number } | undefined;
+let changed = Promise.withResolvers<void>();
+let catalogRequests = 0;
+const catalogEntered = Promise.withResolvers<void>();
+const catalogReleased = Promise.withResolvers<void>();
+const novelId = "future-family/bright.7:delta";
 const originalCreate = AuthStorage.create.bind(AuthStorage);
 let storage: AuthStorage | undefined;
 let manager: AuthManager | undefined;
@@ -48,6 +55,33 @@ try {
   };
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
+    if (scenario === "catalog") {
+      catalogRequests++;
+      const url = new URL(request.url);
+      if (request.method !== "GET" || url.origin !== "https://chatgpt.com" ||
+          url.pathname !== "/backend-api/codex/models" || init?.redirect !== "manual" ||
+          request.headers.get("authorization") !== `Bearer ${token(1)}` ||
+          request.headers.get("chatgpt-account-id") !== "owned-account")
+        throw new Error("Unexpected catalog route or credential");
+      if (catalogRequests === 2) return new Response("private upstream body", { status: 503 });
+      if (catalogRequests === 3) return Response.json({ error: "private upstream body" });
+      if (catalogRequests === 4) return Response.json({ data: [
+        { id: novelId, input_modalities: ["text"], supported_in_api: false,
+          supported_reasoning_levels: ["low", "medium"], priority: 1 },
+        { slug: "gpt-6.1-sol-wm", priority: 2, input_modalities: ["text", "image"] },
+        { slug: "gpt-6.1-sol", visibility: "hide" },
+        { slug: "unusable", supports_tools: false },
+        { slug: "image-only", input_modalities: ["image"] },
+        { slug: "audio-only", input_modalities: ["audio"] },
+        { slug: "bad\nheader" }, { slug: " a-trimmed-id " }, { slug: "a".repeat(193) },
+        { slug: novelId, priority: 3 }, null,
+      ] });
+      if (catalogRequests === 5) return new Response("private upstream body", { status: 403 });
+      if (catalogRequests === 6) {
+        catalogEntered.resolve();
+        await catalogReleased.promise;
+      }
+    }
     if (request.method === "GET" && new URL(request.url).pathname.endsWith("/models"))
       return Response.json({ models: [{
         slug: modelId, display_name: "Offline auth descriptor", context_window: 500_000,
@@ -67,10 +101,25 @@ try {
     }
     throw new Error("Offline auth fixture refuses this network operation");
   }, { preconnect: originalFetch.preconnect });
-  manager = await AuthManager.create(root, () => {}, {
-    singleInferenceDispatch: true, reasoning: "low",
+  if (scenario === "catalog") {
+    // Capture only the long catalog wakeups in this isolated child. Drive
+    // them explicitly, never sleep or accelerate OAuth/transport deadlines.
+    globalThis.setTimeout = ((callback: () => void, delay: number, ...args: unknown[]) => {
+      if (delay === 300_000 || delay === 60_000) {
+        const timer = originalTimeout(callback, delay);
+        nextRefresh = { delay, fire() { clearTimeout(timer); nextRefresh = undefined; callback(); } };
+        return timer;
+      }
+      return originalTimeout(callback, delay, ...args);
+    }) as typeof setTimeout;
+  }
+  manager = await AuthManager.create(root, () => {
+    if (manager && manager.snapshot().status !== "discovering") changed.resolve();
+  }, {
+    singleInferenceDispatch: true, reasoning: "low", autoRefreshModels: scenario === "catalog",
   });
-  await manager.refreshModels();
+  if (scenario !== "catalog") await manager.refreshModels();
+  else if (manager.snapshot().status === "discovering") await changed.promise;
   assert.equal(manager.snapshot().status, "ready");
   assert.ok(storage);
   const selected = storage.credentials.list(provider).find(row =>
@@ -81,7 +130,53 @@ try {
   keys.setRuntime(provider, "offline-ambient-sentinel");
   const actualResolver = keys.resolver.bind(keys);
 
-  if (scenario === "provenance") {
+  if (scenario === "catalog") {
+    keys.removeRuntime(provider);
+    const active = manager.createInferenceSession({ modelId, consumer: inertConsumer });
+    const refresh = async () => {
+      assert.ok(nextRefresh);
+      changed = Promise.withResolvers<void>();
+      nextRefresh.fire();
+      await changed.promise;
+    };
+    for (const ordinal of [2, 3]) {
+      await refresh();
+      assert.equal(catalogRequests, ordinal);
+      const state = manager.snapshot();
+      assert.equal(state.status, "ready");
+      assert.equal(state.models[0]?.id, modelId);
+      assert.ok(state.error);
+      assert.ok(!JSON.stringify(state).includes("private upstream body"));
+      assert.equal(nextRefresh?.delay, 60_000);
+    }
+    await refresh();
+    const state = manager.snapshot();
+    assert.deepEqual(state.models.map(model => model.id), [novelId, "gpt-6.1-sol-wm"]);
+    assert.equal(state.error, null);
+    assert.ok(!JSON.stringify(state).includes("owned-account"));
+    assert.ok(!JSON.stringify(state).includes(token(1)));
+    assert.throws(() => manager!.createInferenceSession({ modelId, consumer: inertConsumer }));
+    const novel = manager.createInferenceSession({ modelId: novelId, consumer: inertConsumer });
+    assert.equal(novel.thinkingLevel, Effort.Low);
+    assert.equal(novel.model.id, novelId);
+    await novel.close();
+    assert.equal(active.signal.aborted, false);
+    assert.equal((await active.getApiKey(active.model)(initial)).credentialId, selected.id);
+    await refresh();
+    assert.equal(manager.snapshot().authenticated, true);
+    assert.equal(manager.snapshot().status, "unavailable");
+    assert.deepEqual(manager.snapshot().models, []);
+    assert.equal(active.signal.aborted, false);
+    assert.ok(nextRefresh);
+    nextRefresh.fire();
+    await catalogEntered.promise;
+    const logout = manager.logout();
+    assert.equal(active.signal.aborted, true);
+    catalogReleased.resolve();
+    await logout;
+    assert.equal(manager.snapshot().status, "signed_out");
+    assert.equal(nextRefresh, undefined);
+  } else if (scenario === "provenance") {
     const session = manager.createInferenceSession({ modelId, consumer: inertConsumer });
     assert.equal(session.thinkingLevel, Effort.Low);
     assert.equal(session.singleInferenceDispatch, true);
@@ -283,6 +378,8 @@ try {
   console.log("ok");
 } finally {
   tokenReleased.resolve();
+  catalogReleased.resolve();
+  globalThis.setTimeout = originalTimeout;
   await manager?.close();
   AuthStorage.create = originalCreate;
   globalThis.fetch = originalFetch;

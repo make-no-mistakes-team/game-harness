@@ -24,6 +24,14 @@ On startup it selects the most recently authorized saved Codex account and
 starts discovery. Opening the desktop can therefore contact OpenAI before
 you start a run. With no saved account, discovery waits for sign-in.
 
+The desktop checks the connected account's [Codex catalog](../../src/auth/catalog.ts)
+every five minutes. **Refresh models** in Settings checks immediately. A
+temporary network failure keeps the last usable list and retries in a minute.
+An access denial clears the list. Only advertised text models that can use
+tools belong in the picker. A ChatGPT web selection isn't proof of Codex
+access. Discovery and inference use the same client version; new server
+requirements can still require a GameHarness update.
+
 The desktop requires a current catalog match before launch. The runner opens
 its own manager and checks the requested provider and model again. If it
 cannot open a session, it reports `provider_unavailable` rather than switching
@@ -31,8 +39,9 @@ models. A [session](../../src/auth/session.ts) pins one account and checks the
 model, API and endpoint each time the SDK requests credentials. It does not import another
 CLI's login or fall back to an ambient OpenAI key.
 
-Model refresh, account replacement, logout and shutdown revoke that manager's
-sessions before waiting for consumers and outstanding credential operations.
+Background checks leave active sessions alone. Manual refresh, account
+replacement, logout and shutdown revoke that manager's sessions before
+waiting for consumers and outstanding credential operations.
 Cancellation can end a caller's wait while a token refresh is still saving.
 A failed drain leaves the session restricted and blocks clean database close.
 **Disconnect** checks that no active Codex rows remain in this store. It

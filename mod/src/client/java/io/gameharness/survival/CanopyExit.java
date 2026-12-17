@@ -1,14 +1,34 @@
 package io.gameharness.survival;
 
 import java.util.function.Predicate;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.LeavesBlock;
+import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
+import net.minecraft.world.EmptyBlockView;
 
 /** Select an actual landing, not just an empty cell somewhere beside the tree. */
 final class CanopyExit {
     enum Cell { OPEN, LEAF, GROUND, BLOCKED }
     interface Probe { Cell at(BlockPos pos); }
+
+    static boolean dryLeaf(BlockState state) {
+        return state != null && state.getBlock() instanceof LeavesBlock && state.getFluidState().isEmpty();
+    }
+
+    static Cell cell(BlockState state) {
+        if (state == null || !state.getFluidState().isEmpty() || Perception.isHazardBlock(state)
+                || state.isOf(Blocks.POINTED_DRIPSTONE) || state.isOf(Blocks.SLIME_BLOCK)) return Cell.BLOCKED;
+        if (state.getBlock() instanceof LeavesBlock || state.isIn(BlockTags.LOGS)) return Cell.LEAF;
+        if (Perception.isSolidSupport(state)) {
+            return state.isSideSolidFullSquare(EmptyBlockView.INSTANCE, BlockPos.ORIGIN, Direction.UP)
+                ? Cell.GROUND : Cell.BLOCKED;
+        }
+        return Perception.isPassable(state) ? Cell.OPEN : Cell.BLOCKED;
+    }
 
     // At the lip the player's center can already be over air while their heels
     // are still grounded. Only release the witnessed descent at the lower tread.
@@ -58,26 +78,58 @@ final class CanopyExit {
             for (int dz = -3; dz <= 3; dz++) {
                 int steps = Math.max(Math.abs(dx), Math.abs(dz));
                 if (steps == 0) continue;
-                BlockPos edge = feet.add(dx, 0, dz);
-                if (probe.at(edge) != Cell.OPEN || probe.at(edge.up()) != Cell.OPEN) continue;
-                if (!clearApproach(feet, dx, dz, steps, probe)) continue;
-                for (int drop = 0; drop <= (health > 10 ? 5 : 3); drop++) {
-                    BlockPos floor = edge.down(drop + 1);
-                    Cell cell = probe.at(floor);
-                    if (cell == Cell.OPEN) continue;
-                    if (drop == 0 || cell == Cell.BLOCKED || cell == Cell.LEAF && drop > 3) break;
-                    double distance = Math.hypot(dx, dz);
-                    double score = (cell == Cell.GROUND ? 18 : 0) - 2 * distance
-                        - 3 * Math.max(0, drop - 3) + 2 * (dx * forwardX + dz * forwardZ) / distance;
-                    if (score > bestScore) {
-                        bestScore = score;
-                        best = floor.up();
-                    }
-                    break;
+                BlockPos landing = landing(feet, dx, dz, steps, health, probe);
+                if (landing == null) continue;
+                double distance = Math.hypot(dx, dz);
+                double score = (probe.at(landing.down()) == Cell.GROUND ? 18 : 0) - 2 * distance
+                    - 4 * (feet.getY() - landing.getY()) + 2 * (dx * forwardX + dz * forwardZ) / distance;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = landing;
                 }
             }
         }
         return best;
+    }
+
+    static boolean valid(BlockPos tread, BlockPos target, float health, Probe probe) {
+        int dx = target.getX() - tread.getX(), dz = target.getZ() - tread.getZ();
+        int steps = Math.max(Math.abs(dx), Math.abs(dz));
+        return steps > 0 && steps <= 3 && target.equals(landing(tread, dx, dz, steps, health, probe));
+    }
+
+    private static BlockPos landing(BlockPos feet, int dx, int dz, int steps, float health, Probe probe) {
+        BlockPos edge = feet.add(dx, 0, dz);
+        if (probe.at(edge) != Cell.OPEN || probe.at(edge.up()) != Cell.OPEN
+                || !clearApproach(feet, dx, dz, steps, probe)) return null;
+        // The default safe fall distance is three, regardless of spare hearts.
+        for (int drop = 0; drop <= (health > 10 ? 3 : 2); drop++) {
+            BlockPos floor = edge.down(drop + 1);
+            Cell cell = probe.at(floor);
+            if (cell == Cell.OPEN) continue;
+            return drop == 0 || cell == Cell.BLOCKED ? null : floor.up();
+        }
+        return null;
+    }
+
+    /** A single side cut can turn a tall lip into two safe steps. Never tunnel down the crown. */
+    static BlockPos stepCut(BlockPos feet, double heading, float health, Probe probe, Predicate<BlockPos> canCut) {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            BlockPos leaf = feet.offset(side).down();
+            if (probe.at(leaf) != Cell.LEAF || probe.at(leaf.up()) != Cell.OPEN
+                    || probe.at(leaf.up(2)) != Cell.OPEN) continue;
+            Cell below = probe.at(leaf.down());
+            if (below != Cell.LEAF && below != Cell.GROUND) continue;
+            if (below == Cell.LEAF && choose(leaf, heading, health, probe) == null) continue;
+            if (canCut.test(leaf)) return leaf;
+        }
+        return null;
+    }
+
+    static boolean levelPath(BlockPos feet, BlockPos at, Probe probe) {
+        if (feet.getY() != at.getY() || !tread(feet, probe) || !tread(at, probe)) return false;
+        int dx = at.getX() - feet.getX(), dz = at.getZ() - feet.getZ();
+        return clearApproach(feet, dx, dz, Math.max(Math.abs(dx), Math.abs(dz)), probe);
     }
 
     private static boolean clearApproach(BlockPos feet, int dx, int dz, int steps, Probe probe) {

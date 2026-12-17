@@ -12,6 +12,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class FurnaceBatchTest {
     @Test
+    void resumeAnInterruptedFirstLoadOnceOnlyWithTheOriginalInputIntact() {
+        var empty = new FurnaceBatch(0, 0, 0, 0, 0, 200);
+        var load = new FurnaceBatch.FirstLoad();
+        load.started(3);
+        assertFalse(load.retry(empty, 3, 1, false));
+        assertFalse(load.retry(empty, 2, 10, false));
+        assertFalse(load.retry(empty, 3, 10, true));
+        assertFalse(load.retry(new FurnaceBatch(0, 1, 0, 0, 0, 200), 3, 10, false));
+        assertTrue(load.retry(empty, 3, 10, false));
+        load.started(3);
+        assertFalse(load.retry(empty, 3, 20, false));
+    }
+
+    @Test
     void charcoalHandsItsEmptyFurnaceToIronButNotToAnotherSiteOrAnUnfundedOrder() {
         var site = new BlockPos(2, 1, 0);
         var iron = new Task("a", TaskKind.SMELT, "iron_ingot", 4, null, true, "model");

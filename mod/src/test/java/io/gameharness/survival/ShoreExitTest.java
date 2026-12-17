@@ -14,6 +14,26 @@ final class ShoreExitTest {
         return p.getZ() >= LIP.getZ() ? SOLID : WATER;
     };
 
+    @Test void returningToTheSameBlindWaterlineDoesNotKeepInterruptingTheEscape() {
+        ShoreExit exit = new ShoreExit();
+        BlockPos feet = new BlockPos(0, 63, 0);
+        ShoreExit.Probe water = p -> p.getY() == 62 ? WATER : OPEN;
+        assertNotNull(exit.survey(feet, 0, 1, water));
+        assertNull(exit.survey(feet.south(2), .1, 120, water));
+        assertNotNull(exit.survey(feet.south(10), 0, 125, water));
+        assertNotNull(exit.survey(feet.south(10), Math.PI / 2, 240, water));
+    }
+
+    @Test void anUnexpectedBlockOnTheRunoutDoesNotSteerBackTowardTheBoat() {
+        ShoreExit exit = new ShoreExit();
+        exit.land(LIP, Math.PI / 2, 10);
+        ShoreExit.Probe changed = p -> p.getX() != LIP.getX() || p.getZ() > LIP.getZ() ? BLOCKED
+            : p.getY() < LIP.getY() ? SOLID : OPEN;
+        assertNull(exit.tick(Vec3d.ofBottomCenter(LIP), false, true, 11, 0, changed).target());
+        var onward = exit.tick(Vec3d.ofBottomCenter(LIP), false, true, 12, 0, BEACH);
+        assertEquals(LIP.south(), onward.target());
+    }
+
     @Test
     void airborneDryFramesAndChangingOrdersDoNotReleaseTheBank() {
         ShoreExit exit = new ShoreExit();

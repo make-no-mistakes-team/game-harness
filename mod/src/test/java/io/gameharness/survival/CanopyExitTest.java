@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import static org.junit.jupiter.api.Assertions.*;
+import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import org.junit.jupiter.api.Test;
@@ -37,7 +38,7 @@ final class CanopyExitTest {
             FEET.down()::equals));
         assertNull(CanopyExit.leafContact(FEET.west(), new Box(-.6, 76, .2, 0, 77.8, .8),
             FEET.down()::equals));
-        BlockPos landing = FEET.west().down(4);
+        BlockPos landing = FEET.west().down(3);
         assertTrue(CanopyExit.aboveLanding(FEET, landing));
         assertTrue(CanopyExit.aboveLanding(FEET.west(), landing));
         assertFalse(CanopyExit.aboveLanding(landing, landing));
@@ -67,6 +68,36 @@ final class CanopyExitTest {
     }
 
     @Test
+    void aSkylightSeamCannotTradeAnUphillRouteForARememberedTree() {
+        VanillaTags.load();
+        var approach = new TaskRunner.TreeApproach();
+        var travel = new TravelProgress();
+        var sight = new Perception(null, false);
+        travel.begin(FEET, null, 0);
+        for (int i = 6; i >= 0; i--) {
+            BlockPos stair = FEET.north(i).up(i);
+            sight.recordObserved(stair.down(), Blocks.STONE.getDefaultState(), false);
+            for (int j = 0; j <= 3; j++) sight.recordObserved(stair.up(j), Blocks.AIR.getDefaultState(), false);
+            travel.observe(stair, true, 7 - i, 7 - i, true);
+        }
+        var route = travel.stairRoute(new Pathfinder(), sight, null, FEET, null, 8);
+        assertNotNull(route);
+        assertTrue(route.bestNode().getY() >= FEET.getY() + 4);
+        approach.climbing(route);
+        BlockPos distant = FEET.south(22).up(12);
+        for (int i = 0; i < 12; i++) {
+            boolean roofed = i % 2 == 0;
+            BlockPos feet = roofed ? FEET : FEET.north();
+            assertFalse(approach.canPursue(distant, feet, roofed, route));
+        }
+        assertTrue(approach.canPursue(distant, route.bestNode(), false, null));
+        assertFalse(approach.canPursue(distant, FEET, true, null));
+        assertTrue(approach.canPursue(FEET.east(4), FEET, true, null));
+        approach.clear();
+        assertTrue(approach.canPursue(distant, FEET, false, route));
+    }
+
+    @Test
     void anObservedLowerLeafIsOnlyAStepNotThePreferredLanding() {
         BlockPos exit = CanopyExit.choose(FEET, 0, 20, p -> {
             if (p.equals(FEET.east().down(2))) return CanopyExit.Cell.LEAF;
@@ -87,11 +118,49 @@ final class CanopyExitTest {
     }
 
     @Test
-    void acceptModestFallOnlyWithHealthToSpare() {
-        CanopyExit.Probe ledge = p -> p.equals(FEET.east().down(6))
-            ? CanopyExit.Cell.GROUND : CanopyExit.Cell.OPEN;
-        assertNull(CanopyExit.choose(FEET, 0, 5, ledge));
-        assertEquals(FEET.east().down(5), CanopyExit.choose(FEET, 0, 14, ledge));
+    void neitherFullHealthNorAnUnobstructedViewJustifiesTakingDamage() {
+        for (int height : new int[]{4, 5}) {
+            CanopyExit.Probe ledge = p -> p.equals(FEET.east().down(height + 1))
+                ? CanopyExit.Cell.GROUND : CanopyExit.Cell.OPEN;
+            assertNull(CanopyExit.choose(FEET, 0, 20, ledge));
+            assertEquals(FEET.north().down(2), CanopyExit.choose(FEET, 0, 20, p ->
+                p.equals(FEET.north().down(3)) ? CanopyExit.Cell.LEAF : ledge.at(p)));
+        }
+    }
+
+    @Test
+    void preferTheShortStepAndRecheckAnExitUpToTheLip() {
+        BlockPos step = FEET.east(2).down();
+        CanopyExit.Probe path = p -> {
+            if (p.equals(FEET.east().down())) return CanopyExit.Cell.LEAF;
+            if (p.equals(step.down()) || p.equals(FEET.west().down(4))) return CanopyExit.Cell.GROUND;
+            return CanopyExit.Cell.OPEN;
+        };
+        assertEquals(step, CanopyExit.choose(FEET, Math.PI, 20, path));
+        assertTrue(CanopyExit.valid(FEET.east(), step, 20, path));
+        for (BlockPos changed : new BlockPos[]{FEET.east().down(), step, step.up(2), step.down()}) {
+            assertFalse(CanopyExit.valid(FEET, step, 20, p ->
+                p.equals(changed) ? CanopyExit.Cell.BLOCKED : path.at(p)));
+        }
+        assertFalse(CanopyExit.valid(FEET, FEET.west().down(3), 5, path));
+    }
+
+    @Test
+    void aLowerTreadCanBeExposedOnlyBesideThePlayerAndWithAWitnessedExit() {
+        BlockPos edge = FEET.east().down();
+        CanopyExit.Probe crown = p -> {
+            if (p.equals(edge) || p.equals(FEET.down())) return CanopyExit.Cell.LEAF;
+            if (p.equals(edge.down())) return CanopyExit.Cell.LEAF;
+            if (p.equals(FEET.east(2).down(5))) return CanopyExit.Cell.GROUND;
+            return CanopyExit.Cell.OPEN;
+        };
+        assertNull(CanopyExit.choose(FEET, 0, 20, crown));
+        assertEquals(edge, CanopyExit.stepCut(FEET, 0, 20, crown, edge::equals));
+        assertNull(CanopyExit.stepCut(FEET, 0, 20, crown, p -> false));
+        for (BlockPos unavailable : new BlockPos[]{edge.down(), FEET.east(2).down(5)}) {
+            assertNull(CanopyExit.stepCut(FEET, 0, 20, p ->
+                p.equals(unavailable) ? CanopyExit.Cell.BLOCKED : crown.at(p), edge::equals));
+        }
     }
 
     @Test

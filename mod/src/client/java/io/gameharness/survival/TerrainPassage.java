@@ -152,6 +152,36 @@ final class TerrainPassage {
         return choice;
     }
 
+    // The passage planner permits two blocks of total descent. Offer a short
+    // flight down the slope, not a distant floor seen across an unknown gap.
+    private BlockPos downhill(BlockPos feet, double heading, BlockPos waypoint, SurfaceCourse course,
+                              ShoreExit.Probe probe, int tick) {
+        Vec3d from = Vec3d.ofBottomCenter(feet);
+        double best = .45;
+        BlockPos choice = null;
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            double angle = Math.atan2(side.getOffsetZ(), side.getOffsetX());
+            double alignment = Math.cos(heading - angle);
+            if (alignment <= best || !course.allows(from, angle, tick)) continue;
+            BlockPos step = feet;
+            for (int d = 1; d <= 4; d++) {
+                BlockPos next = step.offset(side);
+                if (!ShoreExit.dry(next, probe)) {
+                    if (step.getY() <= feet.getY() - 2 || probe.at(next.up()) != ShoreExit.Cell.OPEN
+                            || !ShoreExit.dry(next.down(), probe)) break;
+                    next = next.down();
+                }
+                step = next;
+                if (d < 2 || step.getY() >= feet.getY() || !ShoreExit.dry(step.offset(side), probe)
+                        || avoids(step, tick) || course.revisits(step, tick)
+                        || waypoint != null && step.getSquaredDistance(waypoint) >= feet.getSquaredDistance(waypoint)) continue;
+                choice = step;
+                best = alignment;
+            }
+        }
+        return choice;
+    }
+
     BlockPos select(BlockPos feet, double heading, BlockPos waypoint, boolean climbing,
                     SurfaceCourse course, ShoreExit.Probe probe, int tick) {
         Vec3d from = Vec3d.ofBottomCenter(feet);
@@ -164,6 +194,10 @@ final class TerrainPassage {
         }
         BlockPos riseTarget = nearbyRise(feet, heading, waypoint, course, probe, tick);
         if (riseTarget != null) return riseTarget;
+        if (!climbing) {
+            BlockPos descent = downhill(feet, heading, waypoint, course, probe, tick);
+            if (descent != null) return descent;
+        }
         remaining = Math.sqrt(remaining);
         BlockPos choice = null;
         double bestScore = Double.NEGATIVE_INFINITY;
@@ -179,7 +213,7 @@ final class TerrainPassage {
                 int x = feet.getX() + (int) Math.round(dx * r);
                 int z = feet.getZ() + (int) Math.round(dz * r);
                 if (!floor(cell, x, z, feet.getY() - 1, feet.getY() + (climbing ? 12 : 5), probe)
-                        || avoids(cell, tick)) continue;
+                        || avoids(cell, tick) || course.revisits(cell, tick)) continue;
                 double gain = waypoint == null ? (x - feet.getX()) * forwardX + (z - feet.getZ()) * forwardZ
                     : remaining - Math.sqrt(cell.getSquaredDistance(waypoint));
                 if (gain < 1) continue;

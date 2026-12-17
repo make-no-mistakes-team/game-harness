@@ -7,17 +7,18 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.ObjIntConsumer;
 import java.util.function.Predicate;
-import net.minecraft.registry.Registries;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.CaveVines;
 import net.minecraft.block.CropBlock;
+import net.minecraft.block.EndPortalFrameBlock;
 import net.minecraft.block.FenceBlock;
 import net.minecraft.block.FenceGateBlock;
 import net.minecraft.block.SweetBerryBushBlock;
@@ -26,19 +27,27 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EyeOfEnderEntity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.boss.dragon.EnderDragonEntity;
 import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.decoration.EndCrystalEntity;
 import net.minecraft.entity.mob.AbstractSkeletonEntity;
+import net.minecraft.entity.mob.BlazeEntity;
 import net.minecraft.entity.mob.CreeperEntity;
 import net.minecraft.entity.mob.DrownedEntity;
 import net.minecraft.entity.mob.EndermanEntity;
+import net.minecraft.entity.mob.GhastEntity;
 import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.entity.mob.Monster;
+import net.minecraft.entity.mob.PiglinActivity;
+import net.minecraft.entity.mob.PiglinEntity;
 import net.minecraft.entity.mob.PillagerEntity;
 import net.minecraft.entity.mob.SpiderEntity;
 import net.minecraft.entity.mob.WitchEntity;
 import net.minecraft.entity.mob.ZombieEntity;
+import net.minecraft.entity.mob.ZombifiedPiglinEntity;
 import net.minecraft.entity.passive.AnimalEntity;
 import net.minecraft.entity.passive.ChickenEntity;
 import net.minecraft.entity.passive.CowEntity;
@@ -48,7 +57,11 @@ import net.minecraft.entity.passive.SheepEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.TridentEntity;
 import net.minecraft.fluid.FluidState;
+import net.minecraft.item.CrossbowItem;
+import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.Registries;
+import net.minecraft.registry.RegistryKey;
 import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.hit.BlockHitResult;
@@ -59,6 +72,7 @@ import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
+import net.minecraft.world.World;
 import net.minecraft.world.chunk.WorldChunk;
 
 /**
@@ -140,29 +154,43 @@ final class Perception {
     private final AgentOpticalSight opticalSight;
     private final boolean diagnosticRevealOres;
 
-    // Observed voxel memory (only genuinely seen or touched blocks!)
-    private final Map<Long, ObservedBlock> memory = new HashMap<>(8192);
-    private final Map<Long, BlockState> combatFlowMemory = new HashMap<>(256);
+    // BlockPos and chunk keys have no dimension. Swap the entire terrain, including
+    // every derived index, before recording the first observation after a transfer.
+    private static final class Terrain {
+        final Map<Long, ObservedBlock> memory = new HashMap<>(8192);
+        final Map<BlockPos, String> landmarks = new HashMap<>();
+        final Set<BlockPos> frames = new HashSet<>();
+        final Set<BlockPos> logs = new HashSet<>();
+        final Set<BlockPos> leaves = new HashSet<>();
+        final Set<BlockPos> stone = new HashSet<>();
+        final Set<BlockPos> coal = new HashSet<>();
+        final Set<BlockPos> iron = new HashSet<>();
+        final Set<BlockPos> gold = new HashSet<>();
+        final Set<BlockPos> diamond = new HashSet<>();
+        final Set<BlockPos> water = new HashSet<>();
+        final Set<BlockPos> lava = new HashSet<>();
+        final Set<BlockPos> gravel = new HashSet<>();
+        final Set<BlockPos> berries = new HashSet<>();
+        final Set<BlockPos> forage = new HashSet<>();
+        final Set<BlockPos> containers = new HashSet<>();
+        final Set<BlockPos> tables = new HashSet<>();
+        final Set<BlockPos> furnaces = new HashSet<>();
+        final Set<BlockPos> torches = new HashSet<>();
+        final Map<Long, BlockPos> caveLights = new HashMap<>(128);
+        final Map<Long, CaveSight> caveSights = new HashMap<>(256);
 
-    // Indexed observed landmarks & resources (maintained from genuine observations only)
-    private final Set<BlockPos> observedLogs = new HashSet<>();
-    private final Set<BlockPos> observedLeaves = new HashSet<>();
-    private final Set<BlockPos> observedStone = new HashSet<>();
-    private final Set<BlockPos> observedCoal = new HashSet<>();
-    private final Set<BlockPos> observedIron = new HashSet<>();
-    private final Set<BlockPos> observedGold = new HashSet<>();
-    private final Set<BlockPos> observedDiamond = new HashSet<>();
-    private final Set<BlockPos> observedWater = new HashSet<>();
-    private final Set<BlockPos> observedLava = new HashSet<>();
-    private final Set<BlockPos> observedGravel = new HashSet<>();
-    private final Set<BlockPos> observedBerries = new HashSet<>();
-    private final Set<BlockPos> observedForage = new HashSet<>();
-    private final Set<BlockPos> observedContainers = new HashSet<>();
-    private final Set<BlockPos> observedTables = new HashSet<>();
-    private final Set<BlockPos> observedFurnaces = new HashSet<>();
-    private final Set<BlockPos> observedTorches = new HashSet<>();
-    private final Map<Long, BlockPos> observedCaveLights = new HashMap<>(128);
-    private final Map<Long, CaveSight> observedCaveSights = new HashMap<>(256);
+        // Diagnostic targets are separate from observations, but dimension-local too.
+        final Set<BlockPos> diagCoal = new HashSet<>();
+        final Set<BlockPos> diagIron = new HashSet<>();
+        final Set<BlockPos> diagDiamond = new HashSet<>();
+        final Set<Long> scannedDiagChunks = new HashSet<>();
+        final Set<Long> retiredDiagOres = new HashSet<>();
+    }
+
+    private final Map<RegistryKey<World>, Terrain> dimensions = new HashMap<>();
+    private RegistryKey<World> dimension;
+    private Terrain terrain = new Terrain();
+    private final Map<Long, BlockState> combatFlowMemory = new HashMap<>(256);
     private final java.util.concurrent.ConcurrentLinkedDeque<AudioCue> audioCues = new java.util.concurrent.ConcurrentLinkedDeque<>();
     // Keep the listener's position, not the sound's. A bearing from another part of a cave is misleading.
     record WaterSound(AudioCue cue, BlockPos heardAt) {
@@ -175,12 +203,7 @@ final class Perception {
     private volatile LavaSearch.Sound lavaSound;
     private net.minecraft.client.sound.SoundInstanceListener soundListener;
 
-    // Explicitly gated diagnostic-only ore targets (NEVER used for terrain/caves/lava!)
-    private final Set<BlockPos> diagCoal = new HashSet<>();
-    private final Set<BlockPos> diagIron = new HashSet<>();
-    private final Set<BlockPos> diagDiamond = new HashSet<>();
-    private final Set<Long> scannedDiagChunks = new HashSet<>();
-    private final Set<Long> retiredDiagOres = new HashSet<>();
+    private ObjIntConsumer<Vec3d> explosionListener;
 
     // Live entity observations (visible or recently contacted — NEVER X-ray through solid walls!)
     private final List<LivingEntity> visibleHostiles = new ArrayList<>();
@@ -189,6 +212,8 @@ final class Perception {
     private final List<AnimalEntity> visibleFoodAnimals = new ArrayList<>();
     private final List<LivingEntity> visibleLiving = new ArrayList<>();
     private final List<ItemEntity> visibleDrops = new ArrayList<>();
+    private final List<EndCrystalEntity> visibleCrystals = new ArrayList<>();
+    private final List<EyeOfEnderEntity> visibleEyes = new ArrayList<>();
     private final Set<Integer> seenHostileIds = new HashSet<>();
     private int observedHostileKills;
 
@@ -233,12 +258,24 @@ final class Perception {
         attachSoundListener();
     }
 
+    void onExplosion(ObjIntConsumer<Vec3d> listener) {
+        explosionListener = listener;
+    }
+
     private void attachSoundListener() {
         if (client == null || client.getSoundManager() == null || soundListener != null) return;
         soundListener = (sound, soundSet, range) -> {
             var player = client.player;
             if (player == null || sound == null || sound.getId() == null) return;
             String path = sound.getId().getPath();
+            if (path.equals("entity.generic.explode") && explosionListener != null
+                    && player.getWorld().getRegistryKey() == dimension) {
+                Vec3d origin = new Vec3d(sound.getX(), sound.getY(), sound.getZ());
+                if (player.getEyePos().squaredDistanceTo(origin) <= range * range) {
+                    explosionListener.accept(origin, tick);
+                }
+                return;
+            }
             String category = classifyAudioCue(path);
             if (category == null) return;
             double dx = sound.getX() - player.getX();
@@ -260,6 +297,7 @@ final class Perception {
     }
 
     void close() {
+        explosionListener = null;
         if (client != null && client.getSoundManager() != null && soundListener != null) {
             client.getSoundManager().unregisterListener(soundListener);
             soundListener = null;
@@ -305,14 +343,14 @@ final class Perception {
     }
 
     Collection<BlockPos> observedCaveLights() {
-        return observedCaveLights.values();
+        return terrain.caveLights.values();
     }
 
     BlockPos nearestCaveLight(BlockPos from, double maxDist, Set<BlockPos> skip) {
-        if (from == null || observedCaveLights.isEmpty()) return null;
+        if (from == null || terrain.caveLights.isEmpty()) return null;
         double bestSq = maxDist * maxDist;
         BlockPos best = null;
-        for (BlockPos p : observedCaveLights.values()) {
+        for (BlockPos p : terrain.caveLights.values()) {
             if (skip != null && skip.contains(p)) continue;
             double sq = p.getSquaredDistance(from);
             if (sq < bestSq && sq >= 4.0 * 4.0) {
@@ -342,10 +380,24 @@ final class Perception {
         visibleFoodAnimals.clear();
         visibleLiving.clear();
         visibleDrops.clear();
+        visibleCrystals.clear();
+        visibleEyes.clear();
         seenHostileIds.clear();
         damage = new DamageHistory();
         previousSource = null;
         lastHealth = Float.NaN;
+    }
+
+    boolean enterDimension(RegistryKey<World> current) {
+        if (current == dimension) return false;
+        if (dimension == null) {
+            dimensions.put(current, terrain);
+        } else {
+            resetForLife();
+            terrain = dimensions.computeIfAbsent(current, key -> new Terrain());
+        }
+        dimension = current;
+        return true;
     }
 
     void tick(int currentTick) {
@@ -353,6 +405,7 @@ final class Perception {
         var player = client.player;
         var world = client.world;
         if (player == null || world == null) return;
+        boolean transferred = enterDimension(world.getRegistryKey());
 
         float hp = player.getHealth();
         // Vanilla creates a new DamageSource per client damage event, then caches it for
@@ -374,7 +427,7 @@ final class Perception {
         opticalSight.prepare();
 
         // 2. Observe blocks physically touching/immediately surrounding the player
-        observePhysicalNeighborhood(world, player);
+        observePhysicalNeighborhood(world, player, transferred);
 
         // 3. Cast frustum/optical sight rays from player eye
         castSightFan(world, player);
@@ -401,12 +454,12 @@ final class Perception {
         if (currentTick % 20 == 0) {
             pruneStaleResources(world, player);
         }
-        if (memory.size() > MEMORY_LIMIT && currentTick % 40 == 0) {
+        if (terrain.memory.size() > MEMORY_LIMIT && currentTick % 40 == 0) {
             trimOldMemory(player.getBlockPos());
         }
     }
 
-    private void observePhysicalNeighborhood(ClientWorld world, ClientPlayerEntity player) {
+    private void observePhysicalNeighborhood(ClientWorld world, ClientPlayerEntity player, boolean transferred) {
         BlockPos feet = player.getBlockPos();
         BlockPos.Mutable m = new BlockPos.Mutable();
         for (int dx = -1; dx <= 1; dx++) {
@@ -417,8 +470,9 @@ final class Perception {
                 }
             }
         }
-        // Also observe current crosshair hit
-        if (client.crosshairTarget instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+        // The last rendered crosshair can still refer to the previous dimension.
+        if (!transferred && client.crosshairTarget instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
+                && player.getEyePos().distanceTo(bhr.getPos()) <= player.getBlockInteractionRange()) {
             BlockPos bp = bhr.getBlockPos();
             recordObserved(bp, world.getBlockState(bp), false);
             BlockPos adj = bp.offset(bhr.getSide());
@@ -497,10 +551,10 @@ final class Perception {
             cell.set(eye.x + dir.x * step, eye.y + dir.y * step, eye.z + dir.z * step);
             BlockState state = world.getBlockState(cell);
             if (!state.isAir() && !state.isReplaceable()) continue;
-            ObservedBlock previous = memory.get(cell.asLong());
+            ObservedBlock previous = terrain.memory.get(cell.asLong());
             if (previous != null && previous.state() == state && !previous.combatFlow() && tick - previous.tick() < 20) continue;
             if (state.isAir() && (previous == null || previous.state().isAir())) {
-                memory.put(cell.asLong(), new ObservedBlock(state, tick, false));
+                terrain.memory.put(cell.asLong(), new ObservedBlock(state, tick, false));
             } else {
                 recordObserved(cell, state, false);
             }
@@ -541,10 +595,6 @@ final class Perception {
                     recordCaveLight(front);
                 }
             }
-            if (hitState.isOf(Blocks.TORCH) || hitState.isOf(Blocks.WALL_TORCH)) {
-                observedTorches.add(hitPos.toImmutable());
-            }
-
             observeRaySpace(world, eye, dir, eye.distanceTo(solidHit.getPos()));
 
             // 2. If hit was leaves/glass/water, also cast an optical-sight ray through it!
@@ -603,6 +653,8 @@ final class Perception {
         visibleFoodAnimals.clear();
         visibleLiving.clear();
         visibleDrops.clear();
+        visibleCrystals.clear();
+        visibleEyes.clear();
 
         Vec3d eye = player.getEyePos();
         Vec3d look = player.getRotationVec(1.0f);
@@ -612,6 +664,7 @@ final class Perception {
         double vantageRange = renderSightRange();
         double animalRange = Math.min(96.0, vantageRange * 0.55);
         double defaultRange = Math.min(64.0, vantageRange * 0.45);
+        double aerialRange = Math.min(96.0, vantageRange);
         for (Entity entity : world.getEntities()) {
             if (entity == player) continue;
             if (!entity.isAlive()) {
@@ -623,8 +676,9 @@ final class Perception {
             }
             double distSq = entity.squaredDistanceTo(player);
             boolean isFoodMob = isFoodAnimal(entity);
-            double maxRange = isFoodMob ? animalRange : defaultRange;
-            if (distSq > maxRange * maxRange) continue;
+            double maxRange = entity instanceof EndCrystalEntity || entity instanceof EnderDragonEntity
+                ? aerialRange : isFoodMob ? animalRange : defaultRange;
+            if (distSq > maxRange * maxRange || entity.isInvisibleTo(player)) continue;
 
             if (entity instanceof PersistentProjectileEntity proj && distSq <= 18.0 * 18.0) {
                 if (isIncomingProjectile(world, player, eye, proj)) {
@@ -634,12 +688,18 @@ final class Perception {
                 if (canSeeEntity(world, player, eye, look, entity, false)) {
                     visibleDrops.add(item);
                 }
+            } else if (entity instanceof EyeOfEnderEntity flyingEye) {
+                // A just-thrown Eye starts at the player's body and can fly behind them.
+                if (canSeeEntity(world, player, eye, look, flyingEye, distSq <= 1.5 * 1.5)) visibleEyes.add(flyingEye);
+            } else if (entity instanceof EndCrystalEntity crystal) {
+                if (canSeeEntity(world, player, eye, look, crystal, false)) visibleCrystals.add(crystal);
             } else if (isHostileThreat(entity, world, player)) {
                 LivingEntity mob = (LivingEntity) entity;
                 // Combat-flow allows 360-deg angle awareness at close range, but STILL strictly requires LOS (never X-ray!)
                 boolean allowPeripheral = distSq <= 25.0 || (flowActive && distSq <= 49.0);
                 if (canSeeEntity(world, player, eye, look, mob, allowPeripheral)) {
                     visibleHostiles.add(mob);
+                    visibleLiving.add(mob);
                     currentlyVisibleIds.add(mob.getId());
                     seenHostileIds.add(mob.getId());
                     hostileMemory.put(mob.getId(), new RememberedHostile(
@@ -654,7 +714,7 @@ final class Perception {
                         0
                     ));
                 }
-            } else if (isFoodAnimal(entity)) {
+            } else if (isFoodMob) {
                 AnimalEntity animal = (AnimalEntity) entity;
                 if (!animal.isBaby() && canSeeEntity(world, player, eye, look, animal, false)) {
                     visibleFoodAnimals.add(animal);
@@ -662,9 +722,9 @@ final class Perception {
                 }
             } else if (entity instanceof LivingEntity living && canSeeEntity(world, player, eye, look, living, false)) {
                 visibleLiving.add(living);
-            }
-            if (entity instanceof LivingEntity living && visibleHostiles.contains(living)) {
-                visibleLiving.add(living);
+                // A visible calm piglin or Enderman supersedes its earlier attack pose.
+                hostileMemory.remove(living.getId());
+                seenHostileIds.remove(living.getId());
             }
         }
 
@@ -716,6 +776,8 @@ final class Perception {
         visibleFoodAnimals.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(player)));
         visibleLiving.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(player)));
         visibleDrops.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(player)));
+        visibleCrystals.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(player)));
+        visibleEyes.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(player)));
     }
 
     private boolean isIncomingProjectile(ClientWorld world, ClientPlayerEntity player, Vec3d eye, PersistentProjectileEntity proj) {
@@ -735,6 +797,12 @@ final class Perception {
     }
 
     private boolean canSeeEntity(ClientWorld world, ClientPlayerEntity player, Vec3d eye, Vec3d look, Entity entity, boolean allowPeripheral) {
+        if (entity instanceof EnderDragonEntity dragon) {
+            for (var part : dragon.getBodyParts()) {
+                if (canSeeEntity(world, player, eye, look, part, allowPeripheral)) return true;
+            }
+            return false;
+        }
         Vec3d center = entity.getBoundingBox().getCenter();
         Vec3d to = center.subtract(eye);
         double dist = to.length();
@@ -758,6 +826,10 @@ final class Perception {
     boolean isHostileThreat(Entity e, ClientWorld world, ClientPlayerEntity player) {
         if (!(e instanceof LivingEntity)) return false;
         if (e instanceof EndermanEntity enderman) return enderman.isAngry();
+        if (e instanceof ZombifiedPiglinEntity piglin) return piglin.isAttacking();
+        if (e instanceof PiglinEntity piglin) {
+            return piglin.isAttacking() || piglin.getActivity() == PiglinActivity.CROSSBOW_CHARGE;
+        }
         if (e instanceof SpiderEntity spider) {
             boolean night = world != null && world.getAmbientDarkness() >= 4;
             boolean recentlyHurtNear = player != null && tick - lastAttackTick() <= 100 && spider.squaredDistanceTo(player) <= 100.0;
@@ -773,8 +845,14 @@ final class Perception {
                 || mob.getOffHandStack().isOf(Items.TRIDENT))) return CombatPlanner.ThreatKind.TRIDENT_DROWNED;
         if (mob instanceof ZombieEntity z && z.isBaby()) return CombatPlanner.ThreatKind.BABY_ZOMBIE;
         if (mob.isBaby() && mob instanceof HostileEntity) return CombatPlanner.ThreatKind.BABY_ZOMBIE;
-        if (mob instanceof AbstractSkeletonEntity) return CombatPlanner.ThreatKind.SKELETON;
-        if (mob instanceof PillagerEntity || mob instanceof WitchEntity) return CombatPlanner.ThreatKind.RANGED_OTHER;
+        if (mob instanceof AbstractSkeletonEntity) {
+            return mob.isHolding(Items.BOW) || mob.isHolding(Items.CROSSBOW)
+                ? CombatPlanner.ThreatKind.SKELETON : CombatPlanner.ThreatKind.MELEE_OTHER;
+        }
+        if (mob instanceof PillagerEntity || mob instanceof WitchEntity || mob instanceof BlazeEntity
+                || mob instanceof GhastEntity || mob instanceof PiglinEntity && mob.isHolding(Items.CROSSBOW)) {
+            return CombatPlanner.ThreatKind.RANGED_OTHER;
+        }
         if (mob instanceof SpiderEntity) return CombatPlanner.ThreatKind.SPIDER;
         if (mob instanceof ZombieEntity) return CombatPlanner.ThreatKind.ZOMBIE;
         return CombatPlanner.ThreatKind.MELEE_OTHER;
@@ -795,10 +873,15 @@ final class Perception {
     }
 
     static boolean isRangedDrawing(LivingEntity mob) {
-        if (mob instanceof AbstractSkeletonEntity sk) {
-            return sk.isAttacking() || sk.isUsingItem();
-        }
-        return mob.isUsingItem();
+        if (mob instanceof BlazeEntity blaze) return blaze.isOnFire();
+        if (mob instanceof GhastEntity ghast) return ghast.isShooting();
+        if (mob instanceof PiglinEntity piglin && piglin.getActivity() == PiglinActivity.CROSSBOW_CHARGE) return true;
+        if (mob instanceof AbstractSkeletonEntity skeleton && skeleton.isHolding(Items.BOW) && skeleton.isAttacking()) return true;
+        return mob.isUsingItem() || chargedCrossbow(mob.getMainHandStack()) || chargedCrossbow(mob.getOffHandStack());
+    }
+
+    private static boolean chargedCrossbow(ItemStack stack) {
+        return stack.isOf(Items.CROSSBOW) && CrossbowItem.isCharged(stack);
     }
 
     /** Build unified ThreatInfo list (visible hostiles + fresh short-term occluded memories). */
@@ -907,42 +990,48 @@ final class Perception {
     /** Record an observed block and index notable resources/landmarks. */
     void recordObserved(BlockPos pos, BlockState state, boolean combatFlow) {
         BlockPos imm = pos.toImmutable();
-        memory.put(imm.asLong(), new ObservedBlock(state, tick, combatFlow));
-
-        // Update resource indices
+        ObservedBlock old = terrain.memory.put(imm.asLong(), new ObservedBlock(state, tick, combatFlow));
         Block b = state.getBlock();
-        boolean isLog = state.isIn(BlockTags.LOGS);
-        updateIndex(observedLogs, imm, isLog);
-        updateIndex(observedLeaves, imm, state.isIn(BlockTags.LEAVES));
-        updateIndex(observedStone, imm, b == Blocks.STONE || b == Blocks.COBBLESTONE || b == Blocks.DEEPSLATE);
-        updateIndex(observedCoal, imm, b == Blocks.COAL_ORE || b == Blocks.DEEPSLATE_COAL_ORE);
-        updateIndex(observedIron, imm, b == Blocks.IRON_ORE || b == Blocks.DEEPSLATE_IRON_ORE);
-        updateIndex(observedGold, imm, b == Blocks.GOLD_ORE || b == Blocks.DEEPSLATE_GOLD_ORE || b == Blocks.NETHER_GOLD_ORE);
-        updateIndex(observedDiamond, imm, b == Blocks.DIAMOND_ORE || b == Blocks.DEEPSLATE_DIAMOND_ORE);
-        updateIndex(observedWater, imm, state.getFluidState().isIn(FluidTags.WATER));
-        updateIndex(observedLava, imm, state.getFluidState().isIn(FluidTags.LAVA));
-        updateIndex(observedGravel, imm, b == Blocks.GRAVEL);
-        updateIndex(observedContainers, imm, b == Blocks.CHEST || b == Blocks.TRAPPED_CHEST || b == Blocks.BARREL);
-        updateIndex(observedTables, imm, b == Blocks.CRAFTING_TABLE);
-        updateIndex(observedFurnaces, imm, b == Blocks.FURNACE);
+        if (old == null || old.state() != state || old.combatFlow() != combatFlow) {
+            String kind = combatFlow ? null : classifyNotablePoi(state);
+            if (kind != null) terrain.landmarks.put(imm, kind);
+            else if (old != null) terrain.landmarks.remove(imm);
+            updateIndex(terrain.frames, imm, !combatFlow && b == Blocks.END_PORTAL_FRAME);
+            updateIndex(terrain.torches, imm, b == Blocks.TORCH || b == Blocks.WALL_TORCH);
+        }
+
+        // Even an unchanged block may have aged out of a local resource index.
+        updateIndex(terrain.logs, imm, state.isIn(BlockTags.LOGS));
+        updateIndex(terrain.leaves, imm, state.isIn(BlockTags.LEAVES));
+        updateIndex(terrain.stone, imm, b == Blocks.STONE || b == Blocks.COBBLESTONE || b == Blocks.DEEPSLATE);
+        updateIndex(terrain.coal, imm, b == Blocks.COAL_ORE || b == Blocks.DEEPSLATE_COAL_ORE);
+        updateIndex(terrain.iron, imm, b == Blocks.IRON_ORE || b == Blocks.DEEPSLATE_IRON_ORE);
+        updateIndex(terrain.gold, imm, b == Blocks.GOLD_ORE || b == Blocks.DEEPSLATE_GOLD_ORE || b == Blocks.NETHER_GOLD_ORE);
+        updateIndex(terrain.diamond, imm, b == Blocks.DIAMOND_ORE || b == Blocks.DEEPSLATE_DIAMOND_ORE);
+        updateIndex(terrain.water, imm, state.getFluidState().isIn(FluidTags.WATER));
+        updateIndex(terrain.lava, imm, state.getFluidState().isIn(FluidTags.LAVA));
+        updateIndex(terrain.gravel, imm, b == Blocks.GRAVEL);
+        updateIndex(terrain.containers, imm, b == Blocks.CHEST || b == Blocks.TRAPPED_CHEST || b == Blocks.BARREL);
+        updateIndex(terrain.tables, imm, b == Blocks.CRAFTING_TABLE);
+        updateIndex(terrain.furnaces, imm, b == Blocks.FURNACE);
         boolean forage = ripeForage(state);
-        updateIndex(observedBerries, imm, forage && b == Blocks.SWEET_BERRY_BUSH);
-        updateIndex(observedForage, imm, forage);
+        updateIndex(terrain.berries, imm, forage && b == Blocks.SWEET_BERRY_BUSH);
+        updateIndex(terrain.forage, imm, forage);
 
         // If a diagnostic ore cell was observed and is no longer that ore, retire it!
         if (diagnosticRevealOres) {
             long key = imm.asLong();
-            if (diagCoal.contains(imm) && !(b == Blocks.COAL_ORE || b == Blocks.DEEPSLATE_COAL_ORE)) {
-                diagCoal.remove(imm);
-                retiredDiagOres.add(key);
+            if (terrain.diagCoal.contains(imm) && !(b == Blocks.COAL_ORE || b == Blocks.DEEPSLATE_COAL_ORE)) {
+                terrain.diagCoal.remove(imm);
+                terrain.retiredDiagOres.add(key);
             }
-            if (diagIron.contains(imm) && !(b == Blocks.IRON_ORE || b == Blocks.DEEPSLATE_IRON_ORE)) {
-                diagIron.remove(imm);
-                retiredDiagOres.add(key);
+            if (terrain.diagIron.contains(imm) && !(b == Blocks.IRON_ORE || b == Blocks.DEEPSLATE_IRON_ORE)) {
+                terrain.diagIron.remove(imm);
+                terrain.retiredDiagOres.add(key);
             }
-            if (diagDiamond.contains(imm) && !(b == Blocks.DIAMOND_ORE || b == Blocks.DEEPSLATE_DIAMOND_ORE)) {
-                diagDiamond.remove(imm);
-                retiredDiagOres.add(key);
+            if (terrain.diagDiamond.contains(imm) && !(b == Blocks.DIAMOND_ORE || b == Blocks.DEEPSLATE_DIAMOND_ORE)) {
+                terrain.diagDiamond.remove(imm);
+                terrain.retiredDiagOres.add(key);
             }
         }
     }
@@ -963,10 +1052,10 @@ final class Perception {
         for (int cx = center.x - 4; cx <= center.x + 4 && chunksThisTick < 4; cx++) {
             for (int cz = center.z - 4; cz <= center.z + 4 && chunksThisTick < 4; cz++) {
                 long cKey = ChunkPos.toLong(cx, cz);
-                if (scannedDiagChunks.contains(cKey)) continue;
+                if (terrain.scannedDiagChunks.contains(cKey)) continue;
                 WorldChunk chunk = world.getChunkManager().getWorldChunk(cx, cz);
                 if (chunk == null) continue;
-                scannedDiagChunks.add(cKey);
+                terrain.scannedDiagChunks.add(cKey);
                 chunksThisTick++;
 
                 int baseX = cx << 4;
@@ -981,11 +1070,11 @@ final class Perception {
                             BlockState st = chunk.getBlockState(m);
                             Block b = st.getBlock();
                             if (b == Blocks.DIAMOND_ORE || b == Blocks.DEEPSLATE_DIAMOND_ORE) {
-                                if (!retiredDiagOres.contains(m.asLong())) diagDiamond.add(m.toImmutable());
+                                if (!terrain.retiredDiagOres.contains(m.asLong())) terrain.diagDiamond.add(m.toImmutable());
                             } else if (b == Blocks.IRON_ORE || b == Blocks.DEEPSLATE_IRON_ORE) {
-                                if (!retiredDiagOres.contains(m.asLong())) diagIron.add(m.toImmutable());
+                                if (!terrain.retiredDiagOres.contains(m.asLong())) terrain.diagIron.add(m.toImmutable());
                             } else if (b == Blocks.COAL_ORE || b == Blocks.DEEPSLATE_COAL_ORE) {
-                                if (!retiredDiagOres.contains(m.asLong())) diagCoal.add(m.toImmutable());
+                                if (!terrain.retiredDiagOres.contains(m.asLong())) terrain.diagCoal.add(m.toImmutable());
                             }
                         }
                     }
@@ -996,29 +1085,31 @@ final class Perception {
 
     void markOreRetired(BlockPos pos) {
         if (pos == null) return;
-        retiredDiagOres.add(pos.asLong());
-        diagCoal.remove(pos);
-        diagIron.remove(pos);
-        diagDiamond.remove(pos);
-        observedCoal.remove(pos);
-        observedIron.remove(pos);
-        observedDiamond.remove(pos);
+        if (diagnosticRevealOres) {
+            terrain.retiredDiagOres.add(pos.asLong());
+            terrain.diagCoal.remove(pos);
+            terrain.diagIron.remove(pos);
+            terrain.diagDiamond.remove(pos);
+        }
+        terrain.coal.remove(pos);
+        terrain.iron.remove(pos);
+        terrain.diamond.remove(pos);
     }
 
     private void pruneStaleResources(ClientWorld world, ClientPlayerEntity player) {
         BlockPos p = player.getBlockPos();
         // Prune far-away observed entries so queries stay fast
-        observedLogs.removeIf(pos -> pos.getSquaredDistance(p) > 72 * 72);
-        observedLeaves.removeIf(pos -> pos.getSquaredDistance(p) > 72 * 72);
-        observedStone.removeIf(pos -> pos.getSquaredDistance(p) > 48 * 48);
-        observedWater.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
-        observedLava.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
-        observedGravel.removeIf(pos -> pos.getSquaredDistance(p) > 56 * 56);
-        observedBerries.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
-        observedForage.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
-        observedCaveSights.entrySet().removeIf(e ->
+        terrain.logs.removeIf(pos -> pos.getSquaredDistance(p) > 72 * 72);
+        terrain.leaves.removeIf(pos -> pos.getSquaredDistance(p) > 72 * 72);
+        terrain.stone.removeIf(pos -> pos.getSquaredDistance(p) > 48 * 48);
+        terrain.water.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
+        terrain.lava.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
+        terrain.gravel.removeIf(pos -> pos.getSquaredDistance(p) > 56 * 56);
+        terrain.berries.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
+        terrain.forage.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
+        terrain.caveSights.entrySet().removeIf(e ->
             e.getValue().pos().getSquaredDistance(p) > 128 * 128 || (tick - e.getValue().tick()) > 3600);
-        observedCaveLights.entrySet().removeIf(e ->
+        terrain.caveLights.entrySet().removeIf(e ->
             e.getValue().getSquaredDistance(p) > 128 * 128 || isNearKnownTorch(e.getValue(), 8.0));
         while (!audioCues.isEmpty() && tick - audioCues.peekFirst().tick() > AUDIO_CUE_TTL_TICKS) {
             audioCues.pollFirst();
@@ -1027,7 +1118,7 @@ final class Perception {
 
     private boolean isNearKnownTorch(BlockPos pos, double radius) {
         double rSq = radius * radius;
-        for (BlockPos t : observedTorches) {
+        for (BlockPos t : terrain.torches) {
             if (t.getSquaredDistance(pos) <= rSq) return true;
         }
         return false;
@@ -1035,21 +1126,21 @@ final class Perception {
 
     private void recordCaveLight(BlockPos front) {
         long bucket = BlockPos.asLong(front.getX() >> 2, front.getY() >> 2, front.getZ() >> 2);
-        if (observedCaveLights.size() >= 128 && !observedCaveLights.containsKey(bucket)) {
+        if (terrain.caveLights.size() >= 128 && !terrain.caveLights.containsKey(bucket)) {
             return;
         }
-        observedCaveLights.put(bucket, front.toImmutable());
+        terrain.caveLights.put(bucket, front.toImmutable());
     }
 
     private void recordCaveSight(BlockPos front, int skyLight, boolean ravineLike) {
         // Quantize to 2x2x2 cells so cave memory stays compact & fast while keeping crisp geometry
         long bucket = BlockPos.asLong(front.getX() >> 1, front.getY() >> 1, front.getZ() >> 1);
-        CaveSight prev = observedCaveSights.get(bucket);
+        CaveSight prev = terrain.caveSights.get(bucket);
         int floorY = prev == null ? front.getY() : Math.min(prev.minFloorY(), front.getY());
         boolean ravine = ravineLike || (prev != null && prev.ravineLike());
         int bestSky = prev == null ? skyLight : Math.min(prev.skyLight(), skyLight);
-        if (observedCaveSights.size() < 900 || prev != null) {
-            observedCaveSights.put(bucket, new CaveSight(front.toImmutable(), floorY, bestSky, ravine, tick));
+        if (terrain.caveSights.size() < 900 || prev != null) {
+            terrain.caveSights.put(bucket, new CaveSight(front.toImmutable(), floorY, bestSky, ravine, tick));
         }
     }
 
@@ -1073,10 +1164,17 @@ final class Perception {
 
     private void trimOldMemory(BlockPos playerPos) {
         int cutoff = tick - 600;
-        memory.entrySet().removeIf(e -> {
+        terrain.memory.entrySet().removeIf(e -> {
             if (e.getValue().tick() >= cutoff) return false;
             BlockPos bp = BlockPos.fromLong(e.getKey());
-            return bp.getSquaredDistance(playerPos) > 40 * 40;
+            if (bp.getSquaredDistance(playerPos) <= 40 * 40) return false;
+            Block b = e.getValue().state().getBlock();
+            // Return gates and key discoveries must outlive the intervening journey.
+            if (b == Blocks.NETHER_PORTAL || b == Blocks.END_PORTAL || b == Blocks.END_PORTAL_FRAME
+                    || b == Blocks.END_GATEWAY || b == Blocks.SPAWNER || b == Blocks.TRIAL_SPAWNER
+                    || b == Blocks.BELL || terrain.containers.contains(bp)) return false;
+            terrain.landmarks.remove(bp);
+            return true;
         });
     }
 
@@ -1085,7 +1183,7 @@ final class Perception {
         long key = BlockPos.asLong(x, y, z);
         BlockState cf = combatFlowMemory.get(key);
         if (cf != null) return cf;
-        ObservedBlock ob = memory.get(key);
+        ObservedBlock ob = terrain.memory.get(key);
         return ob == null ? null : ob.state();
     }
 
@@ -1104,6 +1202,8 @@ final class Perception {
     List<AnimalEntity> visibleFoodAnimals() { return visibleFoodAnimals; }
     List<LivingEntity> visibleLiving() { return visibleLiving; }
     List<ItemEntity> visibleDrops() { return visibleDrops; }
+    List<EndCrystalEntity> visibleCrystals() { return visibleCrystals; }
+    List<EyeOfEnderEntity> visibleEyes() { return visibleEyes; }
 
     /** Search ONLY genuinely observed voxel memory for any matching block within maxDist (100% honest, zero X-ray). */
     List<BlockPos> findNearestObservedBlocks(
@@ -1116,7 +1216,7 @@ final class Perception {
         if (match == null || from == null) return List.of();
         double maxSq = maxDist * maxDist;
         List<BlockPos> found = new ArrayList<>();
-        for (var e : memory.entrySet()) {
+        for (var e : terrain.memory.entrySet()) {
             BlockState st = e.getValue().state();
             if (st == null || st.isAir() || !match.test(st)) continue;
             BlockPos bp = BlockPos.fromLong(e.getKey());
@@ -1137,6 +1237,7 @@ final class Perception {
         String id = Registries.BLOCK.getId(b).getPath();
         if (id.equals(t)) return true;
         return switch (t) {
+            case "obsidian", "end_portal", "end_portal_frame", "nether_portal" -> false; // exact IDs only
             case "log", "logs", "wood" -> st.isIn(BlockTags.LOGS);
             case "stone", "cobblestone" -> b == Blocks.STONE || b == Blocks.COBBLESTONE || b == Blocks.DEEPSLATE || b == Blocks.COBBLED_DEEPSLATE;
             case "coal", "coal_ore" -> b == Blocks.COAL_ORE || b == Blocks.DEEPSLATE_COAL_ORE;
@@ -1206,35 +1307,7 @@ final class Perception {
         }
         out.add("visibleEntities", ents);
 
-        // Notable observed POIs (chests, portals, obsidian, spawners, lava, gold/debris/diamond, beds)
-        Map<String, BlockPos> nearestPoi = new LinkedHashMap<>();
-        Map<String, Double> nearestPoiDist = new HashMap<>();
-        for (var e : memory.entrySet()) {
-            BlockState st = e.getValue().state();
-            if (st == null || st.isAir()) continue;
-            String tag = classifyNotablePoi(st);
-            if (tag == null) continue;
-            BlockPos bp = BlockPos.fromLong(e.getKey());
-            double dSq = bp.getSquaredDistance(feet);
-            if (dSq > 56.0 * 56.0) continue;
-            if (!nearestPoiDist.containsKey(tag) || dSq < nearestPoiDist.get(tag)) {
-                nearestPoiDist.put(tag, dSq);
-                nearestPoi.put(tag, bp);
-            }
-        }
-        JsonArray pois = new JsonArray();
-        for (var e : nearestPoi.entrySet()) {
-            BlockPos p = e.getValue();
-            int d = (int) Math.round(Math.sqrt(nearestPoiDist.get(e.getKey())));
-            JsonObject po = new JsonObject();
-            po.addProperty("kind", e.getKey());
-            po.addProperty("x", p.getX());
-            po.addProperty("y", p.getY());
-            po.addProperty("z", p.getZ());
-            po.addProperty("dist", d);
-            pois.add(po);
-        }
-        out.add("notablePOIs", pois);
+        out.add("notablePOIs", nearestLandmarks(feet, true));
         return out;
     }
 
@@ -1262,39 +1335,125 @@ final class Perception {
         return "open";
     }
 
-    private static String classifyNotablePoi(BlockState st) {
+    JsonObject travelLeads(ClientPlayerEntity player) {
+        return travelLeadsFrom(player.getBlockPos());
+    }
+
+    JsonObject travelLeadsFrom(BlockPos feet) {
+        JsonObject out = new JsonObject();
+        out.add("nearest", nearestLandmarks(feet, false));
+        return out;
+    }
+
+    // A landmark is a witnessed block, not a structure lookup or a prediction of its contents.
+    private JsonArray nearestLandmarks(BlockPos feet, boolean local) {
+        Map<String, BlockPos> nearest = new TreeMap<>();
+        for (var entry : terrain.landmarks.entrySet()) {
+            String kind = entry.getValue();
+            BlockPos pos = entry.getKey();
+            double distance = pos.getSquaredDistance(feet);
+            if (local ? distance > 56 * 56 : kind.equals("lava")) continue;
+            if (kind.equals("end_fountain_clue") && !hasBedrockRim(pos)) continue;
+            BlockPos previous = nearest.get(kind);
+            if (previous != null) {
+                double best = previous.getSquaredDistance(feet);
+                if (distance > best || distance == best && pos.compareTo(previous) >= 0) continue;
+            }
+            if (kind.equals("obsidian") && !hasExposedFace(pos)) continue;
+            nearest.put(kind, pos);
+        }
+        JsonArray result = new JsonArray();
+        for (var entry : nearest.entrySet()) {
+            BlockPos p = entry.getValue();
+            ObservedBlock seen = terrain.memory.get(p.asLong());
+            JsonObject point = new JsonObject();
+            point.addProperty("kind", entry.getKey());
+            point.addProperty("x", p.getX());
+            point.addProperty("y", p.getY());
+            point.addProperty("z", p.getZ());
+            point.addProperty("dist", Math.round(Math.sqrt(p.getSquaredDistance(feet))));
+            if (!local) {
+                point.addProperty("block", Registries.BLOCK.getId(seen.state().getBlock()).getPath());
+                point.addProperty("ageTicks", tick - seen.tick());
+            }
+            if (seen.state().isOf(Blocks.END_PORTAL_FRAME)) point.addProperty("eye", seen.state().get(EndPortalFrameBlock.EYE));
+            result.add(point);
+        }
+        return result;
+    }
+
+    // The fountain has a broad bedrock footprint. A spike cap is a single
+    // block and a gateway's cross spans at most three blocks.
+    private boolean hasBedrockRim(BlockPos pos) {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            for (int d = 3; d <= 6; d++) {
+                if ("end_fountain_clue".equals(terrain.landmarks.get(pos.offset(side, d)))) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasExposedFace(BlockPos pos) {
+        for (Direction side : Direction.values()) {
+            BlockState adjacent = getObserved(pos.offset(side));
+            if (adjacent != null && isPassable(adjacent)) return true;
+        }
+        return false;
+    }
+
+    private String classifyNotablePoi(BlockState st) {
         Block b = st.getBlock();
         if (b == Blocks.CHEST || b == Blocks.TRAPPED_CHEST || b == Blocks.BARREL) return "chest";
         if (b == Blocks.NETHER_PORTAL) return "nether_portal";
-        if (b == Blocks.END_PORTAL || b == Blocks.END_PORTAL_FRAME) return "end_portal";
+        if (b == Blocks.END_PORTAL) return dimension == World.END ? "end_exit" : "end_portal";
+        if (b == Blocks.END_PORTAL_FRAME) return "end_portal_frame";
+        if (b == Blocks.END_GATEWAY) return "end_gateway";
         if (b == Blocks.SPAWNER) return "spawner";
-        if (b == Blocks.OBSIDIAN || b == Blocks.CRYING_OBSIDIAN) return "obsidian";
+        if (b == Blocks.TRIAL_SPAWNER) return "trial_spawner";
+        if (b == Blocks.VAULT) return "vault";
+        if (b == Blocks.OBSIDIAN) return "obsidian";
+        if (b == Blocks.CRYING_OBSIDIAN) return "crying_obsidian";
         if (b == Blocks.LAVA) return "lava";
         if (b == Blocks.GOLD_ORE || b == Blocks.DEEPSLATE_GOLD_ORE || b == Blocks.NETHER_GOLD_ORE) return "gold_ore";
         if (b == Blocks.ANCIENT_DEBRIS) return "ancient_debris";
         if (b == Blocks.BREWING_STAND) return "brewing_stand";
         if (b == Blocks.ENCHANTING_TABLE) return "enchanting_table";
         if (st.isIn(BlockTags.BEDS)) return "bed";
-        if (b == Blocks.NETHER_BRICKS) return "nether_fortress";
+        if (dimension == World.NETHER) {
+            if (b == Blocks.NETHER_BRICKS || b == Blocks.NETHER_BRICK_FENCE || b == Blocks.NETHER_BRICK_STAIRS) {
+                return "nether_fortress_clue";
+            }
+            if (b == Blocks.GILDED_BLACKSTONE) return "bastion_clue";
+        } else if (dimension == World.OVERWORLD) {
+            if (b == Blocks.STONE_BRICKS || b == Blocks.CRACKED_STONE_BRICKS || b == Blocks.MOSSY_STONE_BRICKS
+                    || b == Blocks.STONE_BRICK_STAIRS) return "stronghold_clue";
+            if (b == Blocks.BELL) return "village_clue";
+            if (b == Blocks.REINFORCED_DEEPSLATE) return "ancient_city_clue";
+            if (b == Blocks.RAIL) return "rail";
+        } else if (dimension == World.END) {
+            if (b == Blocks.BEDROCK) return "end_fountain_clue";
+            if (b == Blocks.PURPUR_BLOCK || b == Blocks.PURPUR_PILLAR) return "end_city_clue";
+        }
         return null;
     }
 
-    Set<BlockPos> observedLogs() { return observedLogs; }
-    Set<BlockPos> observedLeaves() { return observedLeaves; }
-    Set<BlockPos> observedStone() { return observedStone; }
-    Set<BlockPos> observedCoal() { return observedCoal; }
-    Set<BlockPos> observedIron() { return observedIron; }
-    Set<BlockPos> observedGold() { return observedGold; }
-    Set<BlockPos> observedDiamond() { return observedDiamond; }
-    Set<BlockPos> observedContainers() { return observedContainers; }
-    Set<BlockPos> observedWater() { return observedWater; }
-    Set<BlockPos> observedLava() { return observedLava; }
-    Set<BlockPos> observedGravel() { return observedGravel; }
-    Set<BlockPos> observedBerries() { return observedBerries; }
-    Set<BlockPos> observedForage() { return observedForage; }
-    Set<BlockPos> observedTables() { return observedTables; }
-    Set<BlockPos> observedFurnaces() { return observedFurnaces; }
-    java.util.Collection<CaveSight> observedCaveSights() { return observedCaveSights.values(); }
+    Set<BlockPos> observedLogs() { return terrain.logs; }
+    Set<BlockPos> observedLeaves() { return terrain.leaves; }
+    Set<BlockPos> observedStone() { return terrain.stone; }
+    Set<BlockPos> observedCoal() { return terrain.coal; }
+    Set<BlockPos> observedIron() { return terrain.iron; }
+    Set<BlockPos> observedGold() { return terrain.gold; }
+    Set<BlockPos> observedDiamond() { return terrain.diamond; }
+    Set<BlockPos> observedContainers() { return terrain.containers; }
+    Set<BlockPos> observedWater() { return terrain.water; }
+    Set<BlockPos> observedLava() { return terrain.lava; }
+    Set<BlockPos> observedGravel() { return terrain.gravel; }
+    Set<BlockPos> observedBerries() { return terrain.berries; }
+    Set<BlockPos> observedForage() { return terrain.forage; }
+    Set<BlockPos> observedTables() { return terrain.tables; }
+    Set<BlockPos> observedFurnaces() { return terrain.furnaces; }
+    Set<BlockPos> observedEndFrames() { return terrain.frames; }
+    Collection<CaveSight> observedCaveSights() { return terrain.caveSights.values(); }
 
     static final double MAX_ORE_TARGET_DIST = 64.0;
 
@@ -1305,9 +1464,9 @@ final class Perception {
     /** Returns nearest observed ore of `kind` within local pursuit range (64m), or diagnostic ore if diagnostic reveal is active. */
     List<BlockPos> nearestOreTargets(OreKind kind, BlockPos from, int limit, Set<BlockPos> skip) {
         Set<BlockPos> observed = switch (kind) {
-            case COAL -> observedCoal;
-            case IRON -> observedIron;
-            case DIAMOND -> observedDiamond;
+            case COAL -> terrain.coal;
+            case IRON -> terrain.iron;
+            case DIAMOND -> terrain.diamond;
         };
         List<BlockPos> candidates = new ArrayList<>();
         for (BlockPos pos : observed) {
@@ -1317,9 +1476,9 @@ final class Perception {
         }
         if (diagnosticRevealOres) {
             Set<BlockPos> diag = switch (kind) {
-                case COAL -> diagCoal;
-                case IRON -> diagIron;
-                case DIAMOND -> diagDiamond;
+                case COAL -> terrain.diagCoal;
+                case IRON -> terrain.diagIron;
+                case DIAMOND -> terrain.diagDiamond;
             };
             for (BlockPos pos : diag) {
                 if ((skip == null || !skip.contains(pos)) && !observed.contains(pos)) {

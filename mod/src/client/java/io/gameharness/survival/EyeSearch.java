@@ -1,0 +1,256 @@
+package io.gameharness.survival;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.EndPortalFrameBlock;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.world.ClientWorld;
+import net.minecraft.item.Items;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
+
+/** One deliberate use per order. The strategist chooses where to stand and whether to spend another Eye. */
+final class EyeSearch {
+    private final MinecraftClient client;
+    private final Motor motor;
+    private final Perception perception;
+    private final GuiHands gui;
+    private final List<EyeFlight.Bearing> bearings = new ArrayList<>();
+    private EyeFlight previous;
+    private EyeFlight flight;
+    private Insertion insertion;
+    private BlockPos frame;
+    private boolean swapping;
+    private int preparing;
+    private float yaw;
+    private String status = "ready";
+
+    EyeSearch(MinecraftClient client, Motor motor, Perception perception, GuiHands gui) {
+        this.client = client;
+        this.motor = motor;
+        this.perception = perception;
+        this.gui = gui;
+    }
+
+    String status() { return status; }
+    boolean committed() { return swapping || flight != null || insertion != null; }
+
+    private void rememberFlight() {
+        if (flight != null && flight.paid()) {
+            previous = flight;
+            var bearing = flight.bearing();
+            if (bearing != null) {
+                if (bearings.size() >= 5) bearings.removeFirst();
+                bearings.add(bearing);
+            }
+        }
+        flight = null;
+    }
+
+    void reset() {
+        rememberFlight();
+        insertion = null;
+        frame = null;
+        swapping = false;
+        preparing = 0;
+    }
+
+    void resetForLife() {
+        reset();
+        bearings.clear();
+        previous = null;
+        status = "ready";
+    }
+
+    String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, int tick) {
+        if (!World.OVERWORLD.equals(world.getRegistryKey())) return blocked("Eyes need the Overworld");
+        int carried = GuiHands.countItem(player, Items.ENDER_EYE);
+        // A use can consume the last Eye. Settle it before asking for another item or slot.
+        if (flight != null) return watch(player, tick, carried);
+        if (insertion != null) return confirmFrame(tick, carried);
+        boolean locate = "locate".equals(task.target());
+        if (!locate && !"insert".equals(task.target())) return blocked("choose locate or insert");
+        if (gui.isBusy() || client.currentScreen != null) return null;
+        int slot = motor.findHotbarItem(Items.ENDER_EYE);
+        if (swapping) {
+            swapping = false;
+            gui.acknowledgeDone();
+            if (slot < 0) return blocked("could not move an Eye to the hotbar");
+        }
+        if (carried == 0) return blocked("no Eye of Ender in inventory");
+        if (locate && (previous != null && previous.stillFlying(tick) || !perception.visibleEyes().isEmpty())) {
+            return blocked("wait for the previous Eye to finish its flight");
+        }
+        if (++preparing > 60) return blocked(locate ? "no clear air for a throw" : "could not line up the frame");
+        if (preparing == 1) {
+            yaw = bearings.isEmpty() ? player.getYaw() : (float) bearings.getLast().degrees() - 90;
+        }
+        if (!player.isOnGround() || player.hasVehicle() || player.isTouchingWater() || player.isInLava()
+                || player.getVelocity().horizontalLengthSquared() > .0025 || player.isUsingItem()) {
+            status = "waiting for steady footing and a free hand";
+            return null;
+        }
+        if (!locate && frame == null) {
+            frame = chooseFrame(task.pos(), player.getEyePos(), perception.observedEndFrames(),
+                perception::getObserved, pos -> motor.findAimPoint(pos) != null);
+            if (frame == null) return blocked("need an observed empty End portal frame within reach and in clear sight");
+        }
+        if (slot < 0) {
+            swapping = gui.startHotbarSwap(stack -> stack.isOf(Items.ENDER_EYE));
+            status = "moving an Eye of Ender to the hotbar";
+            return null;
+        }
+        player.getInventory().selectedSlot = slot;
+        if (player.getItemCooldownManager().isCoolingDown(player.getMainHandStack())) {
+            status = "waiting for Eye cooldown";
+            return null;
+        }
+        if (!locate) {
+            if (!emptyFrame(perception.getObserved(frame))) return blocked("frame no longer observed empty");
+            status = "aiming at an empty End portal frame";
+            // Block-only interaction: never fall back to throwing an Eye when insertion fails.
+            if (motor.interactBlock(frame)) insertion = new Insertion(tick, carried);
+            return null;
+        }
+        status = "aiming into clear air";
+        motor.lookAtAngles(yaw, preparing < 30 ? -22 : -50, Motor.LookMode.NORMAL);
+        if (motor.currentAimErrorDeg() > 5 || client.crosshairTarget == null
+                || client.crosshairTarget.getType() != HitResult.Type.MISS
+                || player.raycast(player.getBlockInteractionRange(), 1, false).getType() != HitResult.Type.MISS) return null;
+        if (motor.requestUseOnce()) {
+            flight = new EyeFlight(new Vec3d(player.getX(), player.getBodyY(.5), player.getZ()), tick, carried);
+            status = "watching for the released Eye";
+        }
+        return null;
+    }
+
+    private String watch(ClientPlayerEntity player, int tick, int carried) {
+        for (var eye : perception.visibleEyes()) flight.observe(eye.getId(), eye.age, eye.getPos(), tick);
+        String result = flight.advance(tick, carried);
+        if (result == null) {
+            Vec3d sight = flight.last();
+            if (sight != null) {
+                // Acquire the bearing near the hand without pitching straight down at the launch point.
+                double dx = sight.x - player.getX(), dz = sight.z - player.getZ();
+                double distance = Math.hypot(dx, dz);
+                if (distance > 1.5 || flight.descending()) motor.lookAtPoint(sight, Motor.LookMode.NORMAL);
+                else if (distance > .15) motor.lookAtAngles((float) Math.toDegrees(Math.atan2(-dx, dz)), -8,
+                    Motor.LookMode.NORMAL);
+                status = "tracking the Eye's flight";
+            }
+        } else if (!flight.paid()) {
+            status = "Eye release not confirmed by inventory";
+        } else if (flight.descending()) {
+            status = "Eye descended; the stronghold may be close";
+        } else if (flight.bearing() == null) {
+            status = "spent an Eye but lost sight before measuring a bearing";
+        } else {
+            status = ("partial".equals(result) ? "lost the Eye early; short track " : "observed Eye bearing ")
+                + flight.bearing().degrees() + " degrees (east 0, south 90)";
+        }
+        if (result != null) rememberFlight();
+        return result;
+    }
+
+    static boolean emptyFrame(BlockState state) {
+        return state != null && state.isOf(Blocks.END_PORTAL_FRAME) && !state.get(EndPortalFrameBlock.EYE);
+    }
+
+    static BlockPos chooseFrame(BlockPos requested, Vec3d eye, Iterable<BlockPos> observed,
+            Function<BlockPos, BlockState> states, Predicate<BlockPos> reachable) {
+        BlockPos best = null;
+        double nearest = (Motor.REACH + 1) * (Motor.REACH + 1);
+        for (BlockPos pos : observed) {
+            if (requested != null && !requested.equals(pos)) continue;
+            double distance = pos.getSquaredDistance(eye);
+            if (distance < nearest && emptyFrame(states.apply(pos)) && reachable.test(pos)) {
+                nearest = distance;
+                best = pos;
+            }
+        }
+        return best;
+    }
+
+    record Insertion(int tick, int before) {
+        String result(int now, int carried, BlockState state) {
+            boolean filled = state != null && state.isOf(Blocks.END_PORTAL_FRAME) && state.get(EndPortalFrameBlock.EYE);
+            if (filled && carried < before) return "completed";
+            if (now - tick < 30) return null;
+            return filled || carried < before ? "partial" : "failed";
+        }
+    }
+
+    private String confirmFrame(int tick, int carried) {
+        String result = insertion.result(tick, carried, perception.getObserved(frame));
+        status = result == null ? "checking the End portal frame"
+            : "completed".equals(result) ? "confirmed an Eye in the selected frame"
+            : carried < insertion.before() ? "spent an Eye but could not confirm the frame"
+            : "Eye insertion not confirmed by inventory";
+        return result;
+    }
+
+    private String blocked(String reason) {
+        status = reason;
+        return "blocked";
+    }
+
+    JsonObject snapshot(ClientPlayerEntity player) {
+        JsonObject out = new JsonObject();
+        if (!World.OVERWORLD.equals(player.getWorld().getRegistryKey())) return out;
+        if (committed()) out.addProperty("pending", status);
+        if (previous != null) {
+            out.addProperty("nextThrowTick", previous.nextThrowTick());
+            if (previous.last() != null) out.add("lastFlightSighting", position(BlockPos.ofFloored(previous.last())));
+            out.addProperty("descended", previous.descending());
+        }
+        if (!bearings.isEmpty()) {
+            JsonArray rays = new JsonArray();
+            for (var b : bearings) {
+                JsonObject ray = new JsonObject();
+                ray.addProperty("x", Math.round(b.x()));
+                ray.addProperty("z", Math.round(b.z()));
+                ray.addProperty("bearingDegrees", b.degrees());
+                ray.addProperty("direction", Perception.quantizeCompass8(b.dx(), b.dz()));
+                ray.addProperty("observedBlocks", Math.round(b.span()));
+                rays.add(ray);
+            }
+            out.add("bearings", rays);
+            var estimate = EyeFlight.estimate(bearings);
+            if (estimate != null && !previous.descending()) {
+                JsonObject target = new JsonObject();
+                target.addProperty("x", Math.round(estimate.x()));
+                target.addProperty("z", Math.round(estimate.z()));
+                out.add("estimatedStronghold", target);
+            }
+        }
+        if (!perception.observedEndFrames().isEmpty()) {
+            JsonArray empty = new JsonArray(), filled = new JsonArray();
+            for (var pos : perception.observedEndFrames()) {
+                if (pos.getSquaredDistance(player.getBlockPos()) > 64 * 64) continue;
+                BlockState state = perception.getObserved(pos);
+                if (state == null || !state.isOf(Blocks.END_PORTAL_FRAME)) continue;
+                (emptyFrame(state) ? empty : filled).add(position(pos));
+            }
+            out.add("emptyFrames", empty);
+            out.add("filledFrames", filled);
+        }
+        return out;
+    }
+
+    private static JsonObject position(BlockPos pos) {
+        JsonObject out = new JsonObject();
+        out.addProperty("x", pos.getX());
+        out.addProperty("y", pos.getY());
+        out.addProperty("z", pos.getZ());
+        return out;
+    }
+}

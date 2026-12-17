@@ -10,6 +10,34 @@ import org.junit.jupiter.api.Test;
 final class SurfaceCourseTest {
     private static Vec3d at(int x, int z) { return new Vec3d(x + 0.5, 64, z + 0.5); }
 
+    @Test void shortShoreCircuitsAcrossMultipleLocalTurnsAreStillOneBlockedPocket() {
+        var course = new SurfaceCourse();
+        course.orient(0);
+        int tick = 0;
+        // Each leg moves far enough to look productive by itself.
+        for (int i = 0; i <= 4; i++) {
+            var pos = at(i % 4 == 1 || i % 4 == 2 ? 10 : 0, i % 4 >= 2 ? 10 : 0);
+            course.tick(pos, tick += 55);
+            if (i == 4) break;
+            course.crossed();
+            course.confined(pos);
+            course.commit(pos, i * Math.PI / 2);
+        }
+        assertTrue(course.loopDetected(tick));
+        assertTrue(course.selecting());
+        assertTrue(course.revisits(BlockPos.ofFloored(at(10, 0)), tick));
+        assertFalse(course.revisits(BlockPos.ofFloored(at(10, 0)).down(4), tick));
+        assertFalse(course.revisits(BlockPos.ofFloored(at(-10, 0)), tick));
+        var feet = BlockPos.ofFloored(at(0, 0));
+        ShoreExit.Probe stream = p -> p.getZ() != 0 ? BLOCKED : p.getY() >= 64 ? OPEN
+            : p.getX() > 0 && p.getX() < 10 ? WATER : SOLID;
+        assertFalse(course.startSwim(feet, 0, tick, stream), "don't deliberately repeat the crossing");
+        assertTrue(course.startSwim(feet.east().down(), 0, tick, stream), "a wet player may still use the bank");
+        course.stopSwim(tick);
+        course.orient(Math.PI);
+        assertFalse(course.revisits(BlockPos.ofFloored(at(10, 0)), tick + 1));
+    }
+
     @Test void retracingLongForaysTriggersOnceAndDoesNotReleaseAtTheOldTurnaround() {
         for (int reach : new int[]{30, 42, 55}) {
             SurfaceCourse course = new SurfaceCourse();

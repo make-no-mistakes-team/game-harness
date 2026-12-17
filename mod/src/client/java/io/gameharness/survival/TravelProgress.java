@@ -3,7 +3,9 @@ package io.gameharness.survival;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.registry.RegistryKey;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.World;
 
 /** Refund bounded work already spent gaining ground, never time spent waiting for a route. */
 final class TravelProgress {
@@ -21,6 +23,10 @@ final class TravelProgress {
     // The loop-erased trail loses every stair on the way back up. Keep recent
     // landings separately so an order to return below can find the same flight.
     private final ArrayDeque<BlockPos> walked = new ArrayDeque<>();
+    // Unlike the short route hint, a mined landing survives an uphill supply or ore detour.
+    private record Descent(RegistryKey<World> world, BlockPos tip, int dx, int dz, int tick) {}
+    private Descent descent;
+    private BlockPos previousLanding;
     private final ArrayList<BlockPos> treads = new ArrayList<>();
     private BlockPos lastTread;
     private int returns, treadSince, frontier, inspectUntil;
@@ -33,6 +39,8 @@ final class TravelProgress {
         attempts = scanUntil = 0;
         trail.clear();
         walked.clear();
+        previousLanding = null;
+        descent = null;
         failures.clear();
         clearTreads();
         stairPlan = repairPlan = null;
@@ -63,6 +71,7 @@ final class TravelProgress {
             if (feet.getSquaredDistance(last) > 64) {
                 trail.clear();
                 walked.clear();
+                descent = null;
                 shortestTrail = 0;
             } else {
                 int visited = trail.lastIndexOf(feet);
@@ -82,8 +91,66 @@ final class TravelProgress {
     }
 
     private void rememberLanding(BlockPos feet) {
+        previousLanding = walked.peekLast();
         if (walked.size() == 512) walked.removeFirst();
         walked.addLast(feet.toImmutable());
+    }
+
+    void forgetDescent() { descent = null; }
+
+    void recordDescent(RegistryKey<World> world, BlockPos feet, Pathfinder.Plan plan, int tick) {
+        if (plan == null || previousLanding == null || !feet.equals(walked.peekLast())
+                || previousLanding.getY() != feet.getY() + 1
+                || descent != null && feet.equals(descent.tip)) return;
+        for (var step : plan.steps()) {
+            if (step.kind() == Pathfinder.MoveKind.STAIR_DOWN && feet.equals(step.to())
+                    && (previousLanding.equals(step.from()) || previousLanding.equals(feet.up())) && !step.toBreak().isEmpty()) {
+                descent = new Descent(world, feet.toImmutable(), feet.getX() - step.from().getX(),
+                    feet.getZ() - step.from().getZ(), tick);
+                return;
+            }
+        }
+    }
+
+    private boolean recentDescent(RegistryKey<World> world, BlockPos feet, int tick) {
+        if (descent != null && (!world.equals(descent.world) || tick - descent.tick > 1800
+                || feet.getSquaredDistance(descent.tip) > 24 * 24)) descent = null;
+        return descent != null;
+    }
+
+    Pathfinder.Options descentHeading(Pathfinder.Options opts, RegistryKey<World> world, BlockPos feet, int tick) {
+        return recentDescent(world, feet, tick) && feet.equals(descent.tip)
+            ? opts.withStairHint(descent.dx, descent.dz) : opts;
+    }
+
+    Pathfinder.Plan resumeDescent(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                                  RegistryKey<World> world, BlockPos feet, int targetY, int tick) {
+        if (!recentDescent(world, feet, tick) || tick < retryStairsAt) return null;
+        var tip = descent.tip;
+        if (feet.getY() <= Math.max(tip.getY(), targetY)) return null;
+        if (targetY > tip.getY()) {
+            // A shallower order can stop on the ascent we just walked. Don't
+            // overshoot it or settle for a different tunnel at the same depth.
+            BlockPos landing = null;
+            for (var it = walked.descendingIterator(); it.hasNext();) {
+                var tread = it.next();
+                if (tip.equals(tread)) break;
+                if (tread.getY() == targetY) landing = tread;
+            }
+            if (landing == null) return null;
+            tip = landing;
+        }
+        int saved = feet.getY() - tip.getY();
+        // Only a short, complete walk to the old face beats continuing here. In particular
+        // don't cut a second staircase *to* the first, or walk a partial route into a flood.
+        var plan = paths.search(sight, player, feet, Pathfinder.Goal.near(tip, 0), RETRACE);
+        if (!plan.complete() || plan.steps().size() > 6 + 3 * saved || plan.steps().stream().anyMatch(s ->
+                Pathfinder.isAdjacentToOpenLavaDrop(sight, s.to().getX(), s.to().getY(), s.to().getZ()))) {
+            descent = null;
+            return null;
+        }
+        stairPlan = plan;
+        return plan;
     }
 
     Pathfinder.Plan descentRoute(Pathfinder paths, Perception sight, ClientPlayerEntity player,
@@ -143,6 +210,7 @@ final class TravelProgress {
     boolean retracing(Pathfinder.Plan plan) { return stairPlan != null && stairPlan == plan; }
 
     void blockStairs(int tick) {
+        if (descent != null && stairPlan != null && descent.tip.equals(stairPlan.bestNode())) descent = null;
         stairPlan = null;
         retryStairsAt = tick + 140;
     }

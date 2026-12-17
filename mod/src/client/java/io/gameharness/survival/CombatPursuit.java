@@ -3,6 +3,7 @@ package io.gameharness.survival;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import net.minecraft.util.math.Vec3d;
 
 /** A shield impact, airborne bob, or change of target is not progress toward a hit. */
 final class CombatPursuit {
@@ -14,6 +15,9 @@ final class CombatPursuit {
         int lastSeen;
         int retiredUntil;
         int counterAfter;
+        int attackProgress;
+        double attackRange = Double.POSITIVE_INFINITY;
+        float attackHealth = Float.NaN;
     }
 
     private final Map<Integer, Contact> contacts = new HashMap<>();
@@ -23,11 +27,70 @@ final class CombatPursuit {
     private int aloneSince = -1;
     private int packProgress = -1;
     private int packTick = -1;
+    private int fireSeen = -100;
+    private int pinnedSince = -1;
+    private double anchorX, anchorZ;
+    private int lastFlight = -100;
+    private int shooterId;
 
     void reset() {
         contacts.clear();
         focusUntil = 0;
         aloneSince = packProgress = packTick = -1;
+        fireSeen = lastFlight = -100;
+        pinnedSince = -1;
+    }
+
+    /** A static guard may never have started steering. Measure separation independently
+     * of the escape keys, incoming arrows, changes of target and shield durability. */
+    void watchFire(int tick, Vec3d pos, List<CombatPlanner.ThreatInfo> threats, Vec3d flight) {
+        var shooter = CombatPlanner.firingThreat(threats);
+        if (shooter == null && flight == null) {
+            if (tick - fireSeen > 16) pinnedSince = -1;
+        } else {
+            if (pinnedSince < 0 || tick - fireSeen > 16 || Math.hypot(pos.x - anchorX, pos.z - anchorZ) >= 2.5) {
+                pinnedSince = tick;
+                anchorX = pos.x;
+                anchorZ = pos.z;
+            }
+            fireSeen = tick;
+        }
+        // The attacking pose can last an entire encounter. Only a witnessed flight
+        // along a lone shooter's bearing buys a reload window. Never inspect its owner.
+        if (shooter == null || shooter.occluded() || threats.size() != 1 || shooter.tridentRisk()) {
+            lastFlight = -100;
+        } else if (flight != null) {
+            double ax = flight.x - pos.x, az = flight.z - pos.z;
+            double sx = shooter.x() - pos.x, sz = shooter.z() - pos.z;
+            double dot = ax * sx + az * sz;
+            lastFlight = dot > .9 * Math.hypot(ax, az) * Math.hypot(sx, sz) ? tick : -100;
+            shooterId = shooter.entityId();
+        } else if (shooterId != shooter.entityId()) {
+            lastFlight = -100;
+        }
+    }
+
+    boolean pinned(int tick) {
+        return pinnedSince >= 0 && tick - pinnedSince >= 32 && tick - fireSeen <= 16;
+    }
+
+    boolean opening(int tick) {
+        int elapsed = tick - lastFlight;
+        return elapsed >= 3 && elapsed <= 30;
+    }
+
+    /** Give an explicit attack time to line up and fire. Reissuing the same
+     * order or raising a bow isn't evidence that the target is taking damage. */
+    boolean attackWindow(int tick, CombatPlanner.ThreatInfo target, float health, boolean ranged) {
+        Contact c = contacts.computeIfAbsent(target.entityId(), key -> new Contact());
+        if (Float.isNaN(c.attackHealth) || tick - c.lastSeen > 90 || health < c.attackHealth - .1f
+                || !ranged && target.dist() < c.attackRange - .75) {
+            c.attackProgress = tick;
+            c.attackRange = target.dist();
+        }
+        c.lastSeen = tick;
+        c.attackHealth = health;
+        return tick - c.attackProgress < (ranged ? 70 : 36);
     }
 
     /** Keep a viable target through small range changes. Never defer a fuse,

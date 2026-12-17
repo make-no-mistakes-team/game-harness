@@ -3,13 +3,17 @@ package io.gameharness.survival;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import net.minecraft.block.BlockState;
+import net.minecraft.registry.RegistryKey;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
+import net.minecraft.world.World;
 
 /**
  * Perception-honest cave mouth, ravine, and underground frontier explorer.
@@ -93,8 +97,8 @@ final class CaveExplorer {
     private final Set<Long> visitedSectors = new HashSet<>();
     private final Set<Long> unreachableFrontiers = new HashSet<>();
     private final List<Entrance> entrances = new ArrayList<>();
-    // Persisted across respawns in the same world so the player remembers previously dug staircases!
-    private final List<DugStaircase> dugStaircases = new ArrayList<>();
+    private final Map<RegistryKey<World>, List<DugStaircase>> staircasesByDimension = new HashMap<>();
+    private List<DugStaircase> dugStaircases = stairsIn(World.OVERWORLD);
     private BlockPos activeStaircaseEntry;
     private BlockPos activeStaircaseDeepest;
     private int activeStaircaseStartBroken;
@@ -124,6 +128,14 @@ final class CaveExplorer {
     LavaSearch lava = new LavaSearch();
     private int lastSoundTurn = -100;
     private boolean brokenInFromDigging;
+
+    private List<DugStaircase> stairsIn(RegistryKey<World> dimension) {
+        return staircasesByDimension.computeIfAbsent(dimension, ignored -> new ArrayList<>());
+    }
+
+    void enterDimension(RegistryKey<World> dimension) {
+        dugStaircases = stairsIn(dimension);
+    }
 
     void resetForLife() {
         visitedSectors.clear();

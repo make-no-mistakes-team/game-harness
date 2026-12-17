@@ -27,6 +27,24 @@ final class RetreatCourse {
     private int handoffUntil = -1;
     private Vec3d tridentSource;
     private int lastThrow = -100;
+    private double landingX, landingY, landingZ;
+    private int landingTick = -100;
+
+    void expectLanding(Vec3d pos, CombatPlanner.Approach step, int tick) {
+        landingX = Math.floor(pos.x + step.dx()) + .5;
+        landingZ = Math.floor(pos.z + step.dz()) + .5;
+        landingY = pos.y;
+        landingTick = tick;
+    }
+
+    /** Ground decisions don't transfer to the player's airborne block Y. Steer
+     * only to the witnessed tread, braking before momentum carries us past it. */
+    Vec3d airControl(Vec3d pos, Vec3d velocity, int tick) {
+        if (tick - landingTick > 13 || pos.y < landingY - 1.1) return null;
+        double x = landingX - pos.x - velocity.x * 3;
+        double z = landingZ - pos.z - velocity.z * 3;
+        return x * x + z * z < .04 ? null : new Vec3d(x, 0, z);
+    }
 
     /** The throw may be visible for less than the shield's warm-up. Keep its bearing
      * through the next volley, even if a different mob becomes the primary target. */
@@ -47,6 +65,47 @@ final class RetreatCourse {
         return tick - lastThrow >= 3 && tick - lastThrow <= 16;
     }
 
+    /** Vanilla tests the horizontal front half-plane. Aim between the outside
+     * threats, not back and forth at each new nearest crossbow. If the spread
+     * is too wide to cover, keep the flight (or primary) in front. */
+    static Vec3d shieldAim(Vec3d pos, CombatPlanner.ThreatInfo primary,
+                           List<CombatPlanner.ThreatInfo> threats, Vec3d flight) {
+        Vec3d source = flight != null ? flight : new Vec3d(primary.x(), primary.y() + 1.4, primary.z());
+        double dx = source.x - pos.x, dz = source.z - pos.z;
+        double left = 0, right = 0;
+        for (var t : threats) {
+            if (t.occluded() || !t.kind().isRanged() && t.dist() > 3.2) continue;
+            double x = t.x() - pos.x, z = t.z() - pos.z;
+            double angle = Math.atan2(dx * z - dz * x, dx * x + dz * z);
+            left = Math.min(left, angle);
+            right = Math.max(right, angle);
+        }
+        if (right - left > Math.toRadians(150) || right - left < .01) return source;
+        double mid = Math.atan2(dz, dx) + (left + right) * .5;
+        return new Vec3d(pos.x + 5 * Math.cos(mid), pos.y + 1.4, pos.z + 5 * Math.sin(mid));
+    }
+
+    void guardLine(int tick, Vec3d pos, CombatPlanner.ThreatInfo focus,
+                   List<CombatPlanner.ThreatInfo> threats, Vec3d flight) {
+        // In a pincer there may be no common arc yet. Keep the exposed
+        // attacker in front until a real shot, disappearance or closing melee
+        // calls for switching, not each time two archers trade places by range.
+        if (flight == null && threats.size() > 1 && focus.kind().isRanged() && guardSource(tick) != null) {
+            double dx = guardSource.x - pos.x, dz = guardSource.z - pos.z;
+            if (dx * (focus.x() - pos.x) + dz * (focus.z() - pos.z) < 0) {
+                for (var t : threats) {
+                    if (t.occluded() || !t.kind().isRanged()) continue;
+                    double x = t.x() - pos.x, z = t.z() - pos.z;
+                    if (dx * x + dz * z > .8 * Math.hypot(dx, dz) * Math.hypot(x, z)) {
+                        focus = t;
+                        break;
+                    }
+                }
+            }
+        }
+        guard(tick, shieldAim(pos, focus, threats, flight));
+    }
+
     void guard(int tick, Vec3d source) {
         guardSource = source;
         guardUntil = tick + 12;
@@ -55,6 +114,11 @@ final class RetreatCourse {
     }
 
     Vec3d guardSource(int tick) { return tick < guardUntil ? guardSource : null; }
+
+    /** Lowering the shield between shots needn't turn our back on the next one. */
+    boolean watchingLine(int tick) {
+        return guardSource != null && tick < guardUntil + 20;
+    }
 
     boolean sustained(int tick, int ticks) { return steering() && tick - started >= ticks; }
 
@@ -115,6 +179,7 @@ final class RetreatCourse {
     boolean handingOff(int tick) { return tick <= handoffUntil; }
 
     void reset() {
+        landingTick = -100;
         guardSource = null;
         tridentSource = null;
         lastThrow = -100;

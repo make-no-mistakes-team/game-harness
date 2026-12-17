@@ -16,6 +16,23 @@ record FurnaceBatch(int raw, int cooked, int burnTicks, int storedFuelTicks, int
         return cooked > 0 || storedFuelTicks > 0 ? Action.UNLOAD : Action.EMPTY;
     }
 
+    // A combat interruption can close the screen before the first transfer.
+    // Retrying is safe only when the original input is still in hand and the
+    // same inspected furnace is empty, with no pending withdrawal.
+    static final class FirstLoad {
+        private int before;
+        private boolean retried;
+
+        void started(int carried) { before = carried; }
+
+        boolean retry(FurnaceBatch now, int carried, int age, boolean paidOrRecovering) {
+            if (retried || paidOrRecovering || age < 4 || before <= 0 || carried != before
+                    || now.action(true) != Action.EMPTY) return false;
+            retried = true;
+            return true;
+        }
+    }
+
     int nextCheckTicks() {
         if (action(true) != Action.CHECK_LATER) return 0;
         return Math.min(raw * recipeTicks - progress, burnTicks + storedFuelTicks);

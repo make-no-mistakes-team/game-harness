@@ -39,6 +39,26 @@ final class DryTravelTest {
     }
 
     @Test
+    void leavesDoNotCushionAPlayerWhoStepsOffThem() {
+        tread(START);
+        seen(START.down(), Blocks.OAK_LEAVES);
+        for (int drop : new int[]{5, 4, 3, 2}) {
+            BlockPos landing = START.east().down(drop);
+            tread(landing);
+            for (int h = 4; h <= drop + 1; h++) seen(landing.up(h), Blocks.AIR);
+            var goal = Pathfinder.Goal.near(landing, 0);
+            for (var options : List.of(Pathfinder.Options.surface(0, true), Pathfinder.Options.travel(0, true),
+                    Pathfinder.Options.mining(0, true, true), Pathfinder.Options.flee(0),
+                    new Pathfinder.Options(false, false, false, false, true, true, 5, 0))) {
+                var plan = paths.search(sight, null, START, goal, options);
+                assertEquals(drop <= 3, plan.complete(), "drop " + drop + " with " + options);
+                if (drop <= 3) assertEquals(Pathfinder.MoveKind.DROP, plan.steps().getFirst().kind());
+            }
+            assertEquals(drop <= 2, paths.search(sight, null, START, goal, Pathfinder.Options.travel(0, false)).complete());
+        }
+    }
+
+    @Test
     void spansTheRavineThenBuildsUpFromTheLastNewSupportToTheSeenRim() {
         tread(START);
         for (int x = 1; x <= 5; x++) {

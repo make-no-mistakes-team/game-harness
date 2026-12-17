@@ -19,6 +19,7 @@ final class ShoreExit {
     private int glanceUntil, nextGlance;
     private int scanRow;
     private double glanceBearing;
+    private BlockPos glanceFrom;
     private Vec3d runout;
     private BlockPos target;
     private BlockPos swimFrom;
@@ -50,10 +51,16 @@ final class ShoreExit {
     boolean surveying(int tick) { return tick < glanceUntil; }
     double surveyBearing() { return glanceBearing; }
 
+    void cancelSurvey() { glanceUntil = 0; }
+
     /** A few surface samples justify looking at the far lip, never walking into the gap. */
     Vec3d survey(BlockPos feet, double bearing, int tick, Probe probe) {
         if (surveying(tick)) return runout;
         if (tick < nextGlance) return null;
+        // A failed look at the same stretch of shore shouldn't turn us back
+        // from an inland detour. A different bearing or bank is new evidence.
+        if (glanceFrom != null && tick < nextGlance + 300 && feet.getSquaredDistance(glanceFrom) <= 36
+                && Math.cos(bearing - glanceBearing) > .9) return null;
         double dx = Math.cos(bearing), dz = Math.sin(bearing);
         int samples = 0, distance = 0, level = feet.getY();
         BlockPos previous = feet, water = null;
@@ -82,6 +89,7 @@ final class ShoreExit {
         glanceUntil = tick + 10;
         nextGlance = tick + 100;
         glanceBearing = bearing;
+        glanceFrom = feet.toImmutable();
         scanRow = 0;
         runout = new Vec3d(feet.getX() + 0.5 + distance * dx, level + 1, feet.getZ() + 0.5 + distance * dz);
         return runout;
@@ -260,6 +268,7 @@ final class ShoreExit {
         BlockPos best = null;
         double score = Double.NEGATIVE_INFINITY;
         for (Direction dir : Direction.Type.HORIZONTAL) {
+            if (arrived && projection(dir, crossingHeading) < -.25) continue;
             BlockPos next = tread(feet, dir, probe);
             if (next == null || failed.getOrDefault(next, 0) > tick) continue;
             double gain = horizontal(next, lastWater) - horizontal(feet, lastWater);

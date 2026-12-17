@@ -4,6 +4,9 @@ import static io.gameharness.survival.MiningFace.Kind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import net.minecraft.block.Blocks;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import org.junit.jupiter.api.BeforeAll;
@@ -13,6 +16,249 @@ final class MiningPursuitTest {
     @BeforeAll
     static void bootstrap() {
         VanillaTags.load();
+    }
+
+    private static Pathfinder.Plan approach(MiningFace.Pursuit pursuit, Perception sight,
+                                            BlockPos feet, BlockPos ore, int blocks, boolean landmark) {
+        var approach = pursuit.approach(feet, ore, sight, p -> !sight.isNearKnownLava(p.getX(), p.getY(), p.getZ()),
+            blocks, landmark, false);
+        return new Pathfinder().search(sight, null, feet, approach.goal(), approach.options());
+    }
+
+    @Test
+    void enoughBlocksForTheClimbBeatALoneDirtButDoNotWasteUsefulCobble() {
+        var inv = new SimpleInventory(36);
+        inv.setStack(0, new ItemStack(Items.DIRT));
+        inv.setStack(10, new ItemStack(Items.COBBLESTONE, 8));
+        inv.setStack(11, new ItemStack(Items.ANDESITE, 7));
+        assertEquals(10, TaskRunner.passageStack(inv, 8));
+        assertEquals(11, TaskRunner.passageStack(inv, 7));
+        assertEquals(0, TaskRunner.passageStack(inv, 0));
+    }
+
+    @Test
+    void changingFacesDoesNotPayForAnotherLapButAConfirmedCutOrNewGroundCan() {
+        var pursuit = new MiningFace.Pursuit();
+        var seam = BlockPos.ORIGIN;
+        var lip = seam.east(10).up(3);
+        for (int tick = 0; tick < 220; tick++) {
+            var target = tick < 80 ? seam : tick < 160 ? seam.east() : seam.east().down();
+            var feet = tick % 40 < 20 ? lip : lip.east(4).up();
+            assertTrue(pursuit.advance(target, feet, 0, tick));
+        }
+        assertFalse(pursuit.advance(seam.east(), lip, 0, 220));
+        assertFalse(pursuit.advance(seam, lip, 0, 221));
+        assertTrue(pursuit.advance(seam, lip.west(), 0, 222));
+        for (int tick = 223; tick < 442; tick++) assertTrue(pursuit.advance(seam, lip, 0, tick));
+        pursuit.cutOre(seam.south(9));
+        assertFalse(pursuit.advance(seam, lip, 0, 442));
+        pursuit.cutOre(seam);
+        assertFalse(pursuit.canSearchElsewhere(null));
+        assertTrue(pursuit.advance(seam.east(), lip, 0, 443));
+    }
+
+    @Test
+    void aTallAdjacentShelfCanBeRevisitedWithStockAfterTheFirstApproachFailed() {
+        var sight = new Perception(null, false);
+        var pursuit = new MiningFace.Pursuit();
+        var feet = BlockPos.ORIGIN;
+        var ore = feet.east().up(10);
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        sight.recordObserved(ore.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(feet.down(), Blocks.STONE.getDefaultState(), false);
+        for (int i = 0; i <= 10; i++) sight.recordObserved(feet.up(i), Blocks.AIR.getDefaultState(), false);
+        pursuit.advance(ore, feet, 0, 1);
+        assertTrue(approach(pursuit, sight, feet, ore, 8, false).isEmpty());
+        pursuit.decline(ore);
+        assertTrue(pursuit.declined(ore));
+        pursuit.reset();
+        pursuit.advance(ore, feet, 0, 100);
+        assertFalse(pursuit.declined(ore));
+        var plan = approach(pursuit, sight, feet, ore, 9, false);
+        assertTrue(plan.complete());
+        assertEquals(feet.up(9), plan.bestNode());
+        assertEquals(9, plan.steps().stream().mapToInt(s -> s.toPlace().size()).sum());
+        assertTrue(plan.steps().stream().allMatch(s -> s.kind() == Pathfinder.MoveKind.PILLAR && s.toBreak().isEmpty()));
+        sight.recordObserved(feet.up(6), Blocks.WATER.getDefaultState(), false);
+        assertFalse(approach(pursuit, sight, feet, ore, 10, false).complete());
+    }
+
+    @Test
+    void aShortSurveyClimbNeedsKnownHeadroomStockAndAnActualSeam() {
+        var sight = new Perception(null, false);
+        var pursuit = new MiningFace.Pursuit();
+        var feet = BlockPos.ORIGIN;
+        var ore = feet.west().up(6);
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        sight.recordObserved(ore.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(feet.down(), Blocks.STONE.getDefaultState(), false);
+        for (int i = 0; i <= 2; i++) sight.recordObserved(feet.up(i), Blocks.AIR.getDefaultState(), false);
+        pursuit.advance(ore, feet, 0, 1);
+        assertTrue(approach(pursuit, sight, feet, ore, 5, false).isEmpty());
+        assertTrue(pursuit.retry(2));
+        assertTrue(pursuit.retry(15));
+        assertTrue(approach(pursuit, sight, feet, ore, 4, false).isEmpty());
+        var plan = approach(pursuit, sight, feet, ore, 5, false);
+        assertEquals(feet.up(), plan.bestNode());
+        assertEquals(Pathfinder.MoveKind.PILLAR, plan.steps().getFirst().kind());
+        assertFalse(MiningFace.pickupReach(ore, sight, 0, 1, 0));
+        sight.recordObserved(feet.up(2), Blocks.BEDROCK.getDefaultState(), false);
+        assertTrue(approach(pursuit, sight, feet, ore, 5, false).isEmpty());
+        sight.recordObserved(feet.up(2), Blocks.AIR.getDefaultState(), false);
+        assertTrue(approach(pursuit, sight, feet, ore, 5, true).isEmpty());
+        for (int i = 3; i <= 6; i++) sight.recordObserved(feet.up(i), Blocks.AIR.getDefaultState(), false);
+        assertEquals(feet.up(5), approach(pursuit, sight, feet, ore, 5, false).bestNode(),
+            "Reacquiring the face should try the full stance, not another viewpoint");
+    }
+
+    @Test
+    void aFloorSeamCanBeWorkedFromASupportedSidePocketWithoutTunnellingThroughTheWall() {
+        var sight = new Perception(null, false);
+        var pursuit = new MiningFace.Pursuit();
+        var feet = BlockPos.ORIGIN;
+        var ore = feet.down();
+        var pocket = feet.north();
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        sight.recordObserved(ore.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(feet, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(feet.up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(pocket, Blocks.DIRT.getDefaultState(), false);
+        sight.recordObserved(pocket.up(), Blocks.DIRT.getDefaultState(), false);
+        sight.recordObserved(pocket.down(), Blocks.STONE.getDefaultState(), false);
+        pursuit.advance(ore, feet, 0, 1);
+        var plan = approach(pursuit, sight, feet, ore, 0, false);
+        assertTrue(plan.complete());
+        assertEquals(pocket, plan.bestNode());
+        assertEquals(java.util.List.of(pocket.up(), pocket), plan.steps().getFirst().toBreak());
+        assertFalse(MiningFace.supports(new Box(.2, 0, -.8, .8, 1.8, -.2), ore));
+        sight.recordObserved(pocket.up(2), Blocks.GRAVEL.getDefaultState(), false);
+        assertTrue(approach(pursuit, sight, feet, ore, 0, false).isEmpty());
+        sight.recordObserved(pocket.up(2), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(pocket.west(), Blocks.WATER.getDefaultState(), false);
+        assertTrue(approach(pursuit, sight, feet, ore, 0, false).isEmpty());
+        sight.recordObserved(pocket.west(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(pocket.down(), Blocks.AIR.getDefaultState(), false);
+        assertTrue(approach(pursuit, sight, feet, ore, 0, false).isEmpty());
+    }
+
+    @Test
+    void aLowFaceUsesASupportedStairAndASecondStanceWhenTheFirstIsOccluded() {
+        var sight = new Perception(null, false);
+        var pursuit = new MiningFace.Pursuit();
+        var feet = BlockPos.ORIGIN;
+        var ore = feet.east(2).down(2);
+        var tread = feet.east().down();
+        sight.recordObserved(ore, Blocks.COAL_ORE.getDefaultState(), false);
+        sight.recordObserved(feet.down(), Blocks.STONE.getDefaultState(), false);
+        for (var p : java.util.List.of(feet, tread.up(), tread.south().up())) {
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        for (var p : java.util.List.of(tread, tread.south())) {
+            sight.recordObserved(p, Blocks.DIRT.getDefaultState(), false);
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+        }
+        pursuit.advance(ore, feet, 0, 1);
+        var plan = approach(pursuit, sight, feet, ore, 0, false);
+        assertTrue(plan.complete());
+        assertEquals(tread, plan.bestNode());
+        assertEquals(Pathfinder.MoveKind.STAIR_DOWN, plan.steps().getFirst().kind());
+        sight.recordObserved(tread, Blocks.AIR.getDefaultState(), false);
+        pursuit.advance(ore, tread, 1, 20);
+        assertTrue(pursuit.anotherStance(tread));
+        var alternate = approach(pursuit, sight, tread, ore, 0, false);
+        assertTrue(alternate.complete());
+        assertEquals(tread.south(), alternate.bestNode());
+        sight.recordObserved(tread.south().down(), Blocks.MAGMA_BLOCK.getDefaultState(), false);
+        assertFalse(approach(pursuit, sight, tread, ore, 0, false).complete());
+    }
+
+    @Test
+    void aFailedLongApproachCannotKeepEndingOnTheSameLipButOneNewStepCounts() {
+        var sight = new Perception(null, false);
+        var pursuit = new MiningFace.Pursuit();
+        var feet = BlockPos.ORIGIN;
+        var ore = feet.north(18);
+        sight.recordObserved(ore, Blocks.COAL_ORE.getDefaultState(), false);
+        for (int i = 0; i <= 4; i++) {
+            var p = feet.north(i);
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        pursuit.advance(ore, feet, 0, 1);
+        var oldLip = approach(pursuit, sight, feet, ore, 0, false);
+        assertFalse(oldLip.complete());
+        assertEquals(feet.north(4), oldLip.bestNode());
+        pursuit.advance(ore, oldLip.bestNode(), 0, 41);
+        pursuit.advance(ore, feet, 0, 81);
+        assertTrue(approach(pursuit, sight, feet, ore, 0, false).isEmpty());
+        pursuit.retry(82);
+        pursuit.retry(95);
+        assertTrue(approach(pursuit, sight, feet, ore, 0, false).isEmpty());
+        var next = oldLip.bestNode().north();
+        sight.recordObserved(next.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(next, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(next.up(), Blocks.AIR.getDefaultState(), false);
+        assertEquals(next, approach(pursuit, sight, feet, ore, 0, false).bestNode());
+    }
+
+    @Test
+    void withoutBlocksCutOnlyTheObservedUpperNotchTowardAHigherSeam() {
+        var sight = new Perception(null, false);
+        var pursuit = new MiningFace.Pursuit();
+        var feet = BlockPos.ORIGIN;
+        var step = feet.east().up();
+        var ore = feet.east(2).up(9);
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        sight.recordObserved(feet.down(), Blocks.STONE.getDefaultState(), false);
+        for (int i = 0; i <= 2; i++) sight.recordObserved(feet.up(i), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(step.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(step, Blocks.DIRT.getDefaultState(), false);
+        sight.recordObserved(step.up(), Blocks.DIRT.getDefaultState(), false);
+        pursuit.advance(ore, feet, 0, 1);
+        assertTrue(approach(pursuit, sight, feet, ore, 0, false).isEmpty());
+        pursuit.retry(2);
+        var notch = approach(pursuit, sight, feet, ore, 0, false);
+        assertFalse(notch.complete());
+        assertEquals(step, notch.bestNode());
+        assertEquals(Pathfinder.MoveKind.STEP_UP, notch.steps().getFirst().kind());
+        assertEquals(java.util.List.of(step.up(), step), notch.steps().getFirst().toBreak());
+        sight.recordObserved(step.north(), Blocks.WATER.getDefaultState(), false);
+        assertTrue(approach(pursuit, sight, feet, ore, 0, false).isEmpty());
+    }
+
+    @Test
+    void lastLookStepsAsideOnceOnARealTreadAndReplansForTheNewlyExposedShelf() {
+        var sight = new Perception(null, false);
+        var pursuit = new MiningFace.Pursuit();
+        var feet = BlockPos.ORIGIN;
+        var shoulder = feet.west();
+        var ore = feet.south(2).up(2);
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        sight.recordObserved(ore.down(), Blocks.STONE.getDefaultState(), false);
+        for (var p : java.util.List.of(feet, shoulder)) {
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(2), Blocks.AIR.getDefaultState(), false);
+        }
+        sight.recordObserved(feet.down(), Blocks.STONE.getDefaultState(), false);
+        pursuit.advance(ore, feet, 0, 1);
+        for (int tick : new int[]{2, 15, 28}) assertTrue(pursuit.retry(tick));
+        assertTrue(approach(pursuit, sight, feet, ore, 3, false).isEmpty());
+        sight.recordObserved(shoulder.down(), Blocks.STONE.getDefaultState(), false);
+        var look = approach(pursuit, sight, feet, ore, 3, false);
+        assertEquals(shoulder, look.bestNode());
+        assertEquals(Pathfinder.MoveKind.WALK, look.steps().getFirst().kind());
+        pursuit.advance(ore, shoulder, 0, 55);
+        var shelf = shoulder.south().up();
+        sight.recordObserved(shelf.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(shelf, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(shelf.up(), Blocks.AIR.getDefaultState(), false);
+        var mine = approach(pursuit, sight, shoulder, ore, 3, false);
+        assertEquals(shelf, mine.bestNode());
+        assertEquals(Pathfinder.MoveKind.STEP_UP, mine.steps().getFirst().kind());
+        assertFalse(pursuit.retry(70));
     }
 
     @Test

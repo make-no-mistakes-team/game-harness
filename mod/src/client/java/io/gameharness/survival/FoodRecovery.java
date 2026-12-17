@@ -11,6 +11,8 @@ final class FoodRecovery {
     enum Preparation { NONE, FUEL, COOK }
 
     private Task order;
+    private Task interrupted;
+    private boolean leadOnly;
     private int protectUntil;
     private int retryAfter;
     private int nextPreparation;
@@ -25,6 +27,8 @@ final class FoodRecovery {
 
     void reset() {
         order = null;
+        interrupted = null;
+        leadOnly = false;
         gathering = null;
         protectUntil = retryAfter = nextPreparation = blockedUntil = 0;
         foodDrop = -1;
@@ -64,6 +68,7 @@ final class FoodRecovery {
         ready = meals;
         raw = meat;
         hunger = foodLevel;
+        if (meals + meat > 0) interrupted = null;
         return caught;
     }
 
@@ -132,6 +137,46 @@ final class FoodRecovery {
 
     boolean committed(Task active, int tick) {
         return owns(active) && tick < protectUntil;
+    }
+
+    // A replacement plan can interrupt a blind search immediately. Let a short,
+    // already engaged catch finish within the original commitment, never renew it.
+    boolean holdSearch(Task active, int tick, boolean replacing, boolean engaged) {
+        return committed(active, tick) && (!replacing || engaged || active.kind() != TaskKind.GATHER_FOOD);
+    }
+
+    private static boolean relocation(Task task) {
+        return task != null && switch (task.kind()) {
+            case NAVIGATE, DESCEND_DROP -> true;
+            case EXPLORE -> "model".equals(task.source()) || ResourceExpedition.directed(task);
+            default -> false;
+        };
+    }
+
+    static boolean travelling(Task work, Task next) {
+        return relocation(work) || work != null && work.kind() == TaskKind.FILL_WATER && relocation(next);
+    }
+
+    boolean mayInterrupt(Task work, Task next, boolean lead) {
+        if (work == null) return true;
+        if (alternative(work, next) || work.kind() == TaskKind.HUNT_ENTITY) return false;
+        // A waypoint may itself be the route out of a barren area. Do not
+        // require a food order immediately behind each leg of the journey.
+        if (travelling(work, next)) return false;
+        // A cooldown expiring is not new evidence. Let the interrupted model
+        // order make progress unless something worth picking up actually appears.
+        return lead || work != interrupted;
+    }
+
+    Task startSearch(Task task, Task work, int tick, boolean lead) {
+        interrupted = work;
+        leadOnly = work != null && lead;
+        return commit(task, tick);
+    }
+
+    // Advice can also append a journey while local fallback is already running.
+    boolean leadOnly(Task task, Task next) {
+        return owns(task) && (leadOnly || relocation(next));
     }
 
     void exhausted(int tick) {

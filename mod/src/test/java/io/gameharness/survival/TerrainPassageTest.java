@@ -10,6 +10,27 @@ import org.junit.jupiter.api.Test;
 class TerrainPassageTest {
     private static final BlockPos FEET = new BlockPos(0, 63, 0);
 
+    @Test void observedDownhillStepsOfferAWayAroundARidgeButNotOffACliffOrIntoARavine() {
+        var passage = new TerrainPassage();
+        var course = new SurfaceCourse();
+        ShoreExit.Probe slope = p -> {
+            if (p.getZ() != 0 || p.getX() < 0 || p.getX() > 5) return BLOCKED;
+            return p.getY() < FEET.getY() - Math.min(2, p.getX()) ? SOLID : OPEN;
+        };
+        var landing = passage.select(FEET, 0, null, false, course, slope, 1);
+        assertNotNull(landing);
+        assertEquals(FEET.getY() - 2, landing.getY());
+        assertTrue(landing.getX() > 1);
+        assertNull(passage.select(FEET, 0, null, true, course, slope, 2));
+        assertNull(passage.select(FEET, Math.PI, null, false, course, slope, 3));
+        for (var hazard : new ShoreExit.Cell[] { WATER, BLOCKED }) {
+            assertNull(passage.select(FEET, 0, null, false, course,
+                p -> p.equals(FEET.east().down(2)) ? hazard : slope.at(p), 4));
+        }
+        assertNull(passage.select(FEET, 0, null, false, course,
+            p -> p.getX() >= 1 && p.getY() < FEET.getY() - 4 ? SOLID : OPEN, 5));
+    }
+
     @Test void shortRepeatedForaysAroundTheRimTriggerAnEscapeEvenWithoutALongExcursion() {
         var course = new SurfaceCourse();
         int tick = 0;

@@ -24,6 +24,28 @@ final class ResourceExpeditionTest {
         search.observe(at(0, 0), "desert");
     }
 
+    @Test void directedRetracingKeepsTheJourneyAliveWithoutAddingToTheDistanceQuota() {
+        var progress = new TravelProgress();
+        search.request(order(TaskKind.EXPLORE, "seek:ridge", new BlockPos(80, 65, 0)), at(0, 0));
+        search.observe(at(0, 0), "hills");
+        search.observe(at(500, 0), "hills");
+        search.request(new Task("return", TaskKind.EXPLORE, "seek:ridge", 800,
+            new BlockPos(-50, 65, 0), true, "model"), at(500, 0));
+        progress.begin(BlockPos.ofFloored(at(500, 0)), null, 0);
+        for (int i = 0; i <= 350; i++) {
+            search.observe(at(500 - i, 0), "hills");
+            int tick = i * 10;
+            assertTrue(TaskRunner.effectiveActiveTicks(tick, progress.journeyCredit(search.travelBlocks(), tick)) < 1800);
+        }
+        assertEquals(150, search.netBlocks());
+        assertFalse(search.reached());
+        for (int tick = 3501; tick <= 6000; tick++) {
+            search.observe(at(150 + tick % 8, 0), "hills");
+            progress.journeyCredit(search.travelBlocks(), tick);
+        }
+        assertTrue(TaskRunner.effectiveActiveTicks(6000, progress.journeyCredit(search.travelBlocks(), 6000)) > 1800);
+    }
+
     @Test void newOrdersAndLocalTurnsDoNotEndALongSearchAtTheEdgeOfTheFirstBiome() {
         start();
         Vec3d pos = at(0, 0);

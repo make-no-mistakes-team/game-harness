@@ -15,6 +15,8 @@ final class SurfaceSurvey {
     private Vec3d origin, previous;
     private BlockPos point;
     private int previousTick = -1, targetBlocks, activeTicks, lastNewSector, lastGain;
+    private int credit, creditedBest;
+    private double creditedForward;
     private double landX, landZ, distance, bearing, forwardBest;
     private int netBlocks, bestBlocks, blockedMask;
     private boolean active, poolFound, redirected, interrupted;
@@ -31,7 +33,7 @@ final class SurfaceSurvey {
             double dx = direction.getX() + .5 - from.x, dz = direction.getZ() + .5 - from.z;
             if (dx * dx + dz * dz >= 1) {
                 bearing = Math.atan2(dz, dx);
-                forwardBest = landX * Math.cos(bearing) + landZ * Math.sin(bearing);
+                creditedForward = forwardBest = landX * Math.cos(bearing) + landZ * Math.sin(bearing);
                 redirected = true;
                 return true;
             }
@@ -46,12 +48,30 @@ final class SurfaceSurvey {
         landX *= keep;
         landZ *= keep;
         netBlocks = (int) Math.hypot(landX, landZ);
-        if (keep < 1 && redirected) forwardBest = landX * Math.cos(bearing) + landZ * Math.sin(bearing);
+        if (keep < 1 && redirected) {
+            double now = landX * Math.cos(bearing) + landZ * Math.sin(bearing);
+            if (now > forwardBest) creditedForward = forwardBest = now;
+        }
     }
 
     void pause() {
         active = false;
         interrupted = true;
+        credit = 0;
+        creditedBest = bestBlocks;
+        creditedForward = forwardBest;
+    }
+
+    // The survey spans orders, while the dispatch clock restarts with each one.
+    // Charge stalls, not a long uninterrupted walk. Repeated sectors, crossings
+    // and distance edits do not move either of these high-water marks.
+    int travelCredit(int taskTicks) {
+        if (bestBlocks >= creditedBest + 8 || redirected && forwardBest >= creditedForward + 8) {
+            creditedBest = bestBlocks;
+            creditedForward = forwardBest;
+            credit = taskTicks;
+        }
+        return credit;
     }
 
     void poolFound(boolean found) { poolFound = found; }

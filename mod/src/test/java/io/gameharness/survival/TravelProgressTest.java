@@ -4,6 +4,7 @@ import java.util.List;
 import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +15,78 @@ final class TravelProgressTest {
     private final TravelProgress progress = new TravelProgress();
 
     @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    @Test void afterAnOreDetourTheNextDepthOrderWalksBackToTheLastCutAndKeepsItsHeading() {
+        var sight = new Perception(null, false);
+        var paths = new Pathfinder();
+        var world = World.OVERWORLD;
+        var top = START.up(7);
+        var tip = top.south(7).down(7);
+        progress.begin(top, null, 0);
+        for (int i = 0; i <= 7; i++) {
+            var p = top.south(i).down(i);
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+            for (int h = 0; h <= 2; h++) sight.recordObserved(p.up(h), Blocks.AIR.getDefaultState(), false);
+            progress.observe(p, true, i, i, false);
+        }
+        var step = new Pathfinder.Step(tip.north().up(), tip, Pathfinder.MoveKind.STAIR_DOWN,
+            List.of(tip), List.of(), 20);
+        progress.recordDescent(world, tip, new Pathfinder.Plan(List.of(step), true, tip, false), 8);
+        progress.begin(tip, null, 9);
+        for (int i = 1; i <= 7; i++) progress.observe(tip.north(i).up(i), true, 9 + i, i, false);
+        progress.begin(top, null, 420);
+        var shortLeg = progress.resumeDescent(paths, sight, null, world, top, top.getY() - 3, 420);
+        assertNotNull(shortLeg);
+        assertEquals(top.south(3).down(3), shortLeg.bestNode());
+        var plan = progress.resumeDescent(paths, sight, null, world, top, tip.getY() - 12, 420);
+        assertNotNull(plan);
+        assertEquals(tip, plan.bestNode());
+        assertTrue(plan.steps().stream().allMatch(s -> s.toBreak().isEmpty() && s.toPlace().isEmpty()));
+        for (var s : plan.steps()) progress.observe(s.to(), true, 421, 1, false);
+        var opts = Pathfinder.Options.mining(0, true, true);
+        var hinted = progress.descentHeading(opts, world, tip, 440);
+        assertEquals(1, hinted.preferStairDz());
+        assertEquals(0, progress.descentHeading(opts, world, top, 440).preferStairDz());
+        // The back tread is cheaper to excavate. It still has to remain the way out.
+        sight.recordObserved(tip.north(), Blocks.DIRT.getDefaultState(), false);
+        sight.recordObserved(tip.north().down(), Blocks.DIRT.getDefaultState(), false);
+        sight.recordObserved(tip.north().down(2), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(tip.south().down(2), Blocks.STONE.getDefaultState(), false);
+        for (int i = -1; i <= 1; i++) sight.recordObserved(tip.south().up(i), Blocks.DIRT.getDefaultState(), false);
+        var continued = paths.search(sight, null, tip, Pathfinder.Goal.reachY(tip.getY() - 1), hinted);
+        assertEquals(tip.south().down(), continued.bestNode());
+    }
+
+    @Test void neverResumeAcrossAFloodADimensionChangeOrAMissingLanding() {
+        var sight = new Perception(null, false);
+        var paths = new Pathfinder();
+        var world = World.OVERWORLD;
+        var tip = START.west().down();
+        progress.begin(START, null, 1);
+        for (var p : List.of(START, tip)) {
+            progress.observe(p, true, 2, 1, false);
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+            for (int h = 0; h <= 2; h++) sight.recordObserved(p.up(h), Blocks.AIR.getDefaultState(), false);
+        }
+        var step = new Pathfinder.Step(START, tip, Pathfinder.MoveKind.STAIR_DOWN, List.of(tip), List.of(), 20);
+        var plan = new Pathfinder.Plan(List.of(step), true, tip, false);
+        progress.recordDescent(world, tip, plan, 3);
+        progress.observe(START, true, 5, 2, false);
+        progress.begin(START, null, 10);
+        assertNull(progress.resumeDescent(paths, sight, null, world, START, START.getY(), 10));
+        assertEquals(tip, progress.resumeDescent(paths, sight, null, world, START, tip.getY(), 10).bestNode());
+        sight.recordObserved(tip, Blocks.WATER.getDefaultState(), false);
+        assertNull(progress.resumeDescent(paths, sight, null, world, START, tip.getY(), 12));
+        sight.recordObserved(tip, Blocks.AIR.getDefaultState(), false);
+        assertNull(progress.resumeDescent(paths, sight, null, world, START, tip.getY(), 13));
+        progress.observe(tip, true, 156, 3, false);
+        progress.recordDescent(world, tip, plan, 157);
+        assertNull(progress.resumeDescent(paths, sight, null, World.NETHER, START, tip.getY(), 158));
+        assertNull(progress.resumeDescent(paths, sight, null, world, START, tip.getY(), 159));
+        progress.recordDescent(world, tip, plan, 161);
+        sight.recordObserved(tip.down(), Blocks.AIR.getDefaultState(), false);
+        assertNull(progress.resumeDescent(paths, sight, null, world, START, tip.getY(), 165));
+    }
 
     @Test void anEscapeRetracesTheGalleryAndTurnedStairsAcrossTaskChangesWithoutNewCuts() {
         var sight = new Perception(null, false);

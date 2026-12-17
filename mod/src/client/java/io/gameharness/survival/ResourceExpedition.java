@@ -16,7 +16,7 @@ final class ResourceExpedition {
     private String startBiome, biome, previousBiome, reason;
     private int changes, net, best, stalled;
     private int previousTick = -1;
-    private double bearing = Double.NaN, highWater;
+    private double bearing = Double.NaN, highWater, forwardOffset;
     private boolean wood, redirecting, trunk, paused;
     private String purpose;
     private int targetBlocks;
@@ -28,6 +28,13 @@ final class ResourceExpedition {
 
     int netBlocks() { return net; }
     boolean reached() { return targetBlocks > 0 && net >= targetBlocks; }
+
+    private double forward() { return east * Math.cos(bearing) + south * Math.sin(bearing); }
+
+    /** A requested reversal can earn travel time, never distance toward the quota. */
+    int travelBlocks() {
+        return point == null || !hasBearing() ? net : Math.max(net, (int) (forwardOffset + forward()));
+    }
 
     static boolean supports(Task task) {
         return task != null && (task.kind() == TaskKind.GATHER_WOOD
@@ -87,6 +94,7 @@ final class ResourceExpedition {
 
     private void setBearing(double heading, String why) {
         bearing = heading;
+        forwardOffset = net - forward();
         reason = why;
         redirecting = false;
         stalled = 0;
@@ -129,11 +137,14 @@ final class ResourceExpedition {
         if (pos.x == previous.x && pos.z == previous.z) return;
         double keep = retainedFraction(origin, previous, pos, east, south);
         previous = pos;
+        // A relocation can cancel forward credit, never add to it by
+        // cancelling a negative projection after a requested reversal.
+        if (point != null && hasBearing()) forwardOffset += Math.min(0, forward()) * (1 - keep);
         east *= keep;
         south *= keep;
         int remaining = (int) Math.hypot(east, south);
         if (remaining < net) {
-            highWater = point == null ? remaining : east * Math.cos(bearing) + south * Math.sin(bearing);
+            highWater = point == null ? remaining : forward();
             stalled = 0;
         }
         net = remaining;
@@ -178,7 +189,7 @@ final class ResourceExpedition {
             course.confined(pos);
         }
         if (redirecting) return true;
-        double gain = point == null ? net : east * Math.cos(bearing) + south * Math.sin(bearing);
+        double gain = point == null ? net : forward();
         if (gain >= highWater + 4) {
             highWater = gain;
             stalled = 0;

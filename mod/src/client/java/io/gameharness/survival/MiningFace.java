@@ -35,17 +35,28 @@ final class MiningFace {
 
     /** A task may scout for an unspecified resource, but a deposit isn't a request to dig elsewhere. */
     static final class Pursuit {
+        private static final Pathfinder.Options SIDESTEP = new Pathfinder.Options(false, true, false,
+            false, false, true, 0, 0, 0, 0, false, Pathfinder.Construction.PASSAGE);
         private BlockPos destination;
+        private BlockPos deposit;
+        private BlockPos lastView;
+        private boolean seekingView;
         private double closest;
         private int stalled;
         private int cuts, attempts, scanUntil, lastAdvance;
         private int looking;
         private int nextSurvey;
         private final List<BlockPos> blocked = new ArrayList<>(2);
+        private final List<BlockPos> declined = new ArrayList<>();
         private final List<BlockPos> deferredChores = new ArrayList<>();
 
         void deferChore(BlockPos pos) { deferredChores.add(pos.toImmutable()); }
         boolean deferredChore(BlockPos pos) { return deferredChores.contains(pos); }
+
+        // A missing approach is not a permanent ban. A new task may bring blocks
+        // or approach from another ledge. Keep the failed face out of this attempt.
+        void decline(BlockPos pos) { declined.add(pos.toImmutable()); }
+        boolean declined(BlockPos pos) { return declined.contains(pos); }
 
         boolean canSearchElsewhere(BlockPos requested) {
             return requested == null && destination == null;
@@ -54,15 +65,33 @@ final class MiningFace {
         void focus(BlockPos goal, BlockPos feet) {
             if (goal.equals(destination)) return;
             destination = goal.toImmutable();
-            closest = feet == null ? Double.POSITIVE_INFINITY : goal.getSquaredDistance(feet);
-            stalled = looking = attempts = scanUntil = nextSurvey = 0;
+            lastView = null;
+            seekingView = false;
+            // A neighboring block changes the possible stances, not how much closer
+            // we got to this deposit. Keep one distance record and stall budget.
+            if (deposit == null || deposit.getSquaredDistance(goal) > 3) {
+                deposit = destination;
+                closest = feet == null ? Double.POSITIVE_INFINITY : deposit.getSquaredDistance(feet);
+                stalled = 0;
+                cuts = -1;
+            }
+            looking = attempts = scanUntil = nextSurvey = 0;
+            blocked.clear();
+        }
+
+        void cutOre(BlockPos broken) {
+            if (destination == null || destination.getSquaredDistance(broken) > 3) return;
+            // A cut earns a fresh approach, not permission to prospect elsewhere.
+            closest = Double.POSITIVE_INFINITY;
+            stalled = attempts = scanUntil = 0;
             cuts = -1;
             blocked.clear();
+            declined.clear();
         }
 
         boolean advance(BlockPos goal, BlockPos groundedFeet, int routeCuts, int tick) {
             focus(goal, groundedFeet);
-            double distance = groundedFeet == null ? closest : goal.getSquaredDistance(groundedFeet);
+            double distance = groundedFeet == null ? closest : deposit.getSquaredDistance(groundedFeet);
             if (distance < closest || cuts >= 0 && routeCuts > cuts) {
                 closest = Math.min(distance, closest);
                 attempts = stalled = 0;
@@ -86,14 +115,74 @@ final class MiningFace {
         boolean scanning(int tick) { return tick < scanUntil; }
         int scanOffset() { return attempts == 2 ? 45 : attempts == 3 ? -45 : 0; }
         boolean retrying() { return attempts > 0; }
-        boolean tryWalk() { return attempts == 1; }
+
+        record Approach(Pathfinder.Goal goal, Pathfinder.Options options, boolean intermediate) {}
+
+        Approach approach(BlockPos from, BlockPos target, Perception sight, Predicate<BlockPos> safe,
+                          int blocks, boolean landmark, boolean recentWater) {
+            // Reacquiring an aged-out sighting changes the goal from inspection
+            // to collection. Give the now-witnessed face its own access search.
+            if (seekingView && !landmark) {
+                attempts = 0;
+                lastView = null;
+            }
+            seekingView = landmark;
+            int dx = from.getX() - target.getX(), dz = from.getZ() - target.getZ();
+            int horizontal = dx * dx + dz * dz;
+            int rise = target.getY() - from.getY();
+            // A tall wall can be right beside us. Distance in 3D used to keep a full
+            // pillar or stair route disabled until we were already most of the way up.
+            boolean local = horizontal <= 64 && Math.abs(rise) <= 16;
+            if (attempts == 3) {
+                // Change the sight line once, on existing level ground. Then retry the
+                // actual face from that side; never keep circling to collect viewpoints.
+                if (lastView == null) lastView = from.toImmutable();
+                if (lastView.equals(from)) return new Approach(sideView(from, target, safe), SIDESTEP, true);
+            } else if (attempts >= 2 || !local && (retrying() || recentWater)) {
+                boolean climb = !landmark && local && horizontal <= 2 && horizontal > 0
+                    && rise > 2 && blocks >= rise - 1 && sight.getObserved(target) != null;
+                // Only a witnessed seam within the available stock can justify an
+                // intermediate pillar. Otherwise the new vantage must end on land.
+                return new Approach(nearerBank(from, target, safe),
+                    climb ? Pathfinder.Options.access(blocks) : Pathfinder.Options.passage(blocks), true);
+            }
+            Pathfinder.Goal goal = oreGoal(target, sight, safe, landmark);
+            return new Approach(goal, local && attempts != 1 && !landmark
+                ? Pathfinder.Options.access(blocks) : Pathfinder.Options.travel(blocks, false), false);
+        }
+
+        private Pathfinder.Goal sideView(BlockPos from, BlockPos target, Predicate<BlockPos> safe) {
+            int dx = target.getX() - from.getX(), dz = target.getZ() - from.getZ();
+            return new Pathfinder.Goal() {
+                @Override public boolean isSatisfied(int x, int y, int z) {
+                    int sx = x - from.getX(), sz = z - from.getZ();
+                    if (y != from.getY() || Math.abs(sx) + Math.abs(sz) != 1) return false;
+                    if (sx * dx + sz * dz < 0 || (dx != 0 || dz != 0) && sx * dz == sz * dx) return false;
+                    BlockPos step = new BlockPos(x, y, z);
+                    return !blocked.contains(step) && safe.test(step);
+                }
+
+                @Override public double heuristic(int x, int y, int z) {
+                    return Pathfinder.ticksEstimate(x, y, z, from.getX(), from.getY(), from.getZ());
+                }
+            };
+        }
+
+        private boolean advances(BlockPos target, int x, int y, int z) {
+            if (!target.equals(destination)) return true;
+            int dx = x - deposit.getX(), dy = y - deposit.getY(), dz = z - deposit.getZ();
+            return dx * dx + dy * dy + dz * dz < closest;
+        }
 
         Pathfinder.Goal nearerBank(BlockPos from, BlockPos target, Predicate<BlockPos> safe) {
-            double radius = Math.sqrt(from.getSquaredDistance(target)) - 3;
+            // A short supported notch can expose the next tread even when a three-block
+            // crossing is not yet visible. Never route back to a previously tried lip.
+            double radius = Math.max(0, Math.sqrt(from.getSquaredDistance(target)) - (attempts >= 2 ? 0 : 3));
             return new Pathfinder.Goal() {
                 @Override public boolean isSatisfied(int x, int y, int z) {
                     int dx = x - target.getX(), dy = y - target.getY(), dz = z - target.getZ();
-                    return dx * dx + dy * dy + dz * dz <= radius * radius && safe.test(new BlockPos(x, y, z));
+                    return dx * dx + dy * dy + dz * dz <= radius * radius && advances(target, x, y, z)
+                        && safe.test(new BlockPos(x, y, z));
                 }
 
                 @Override public double heuristic(int x, int y, int z) {
@@ -103,14 +192,29 @@ final class MiningFace {
         }
 
         Pathfinder.Goal oreStance(BlockPos ore, Perception sight, Predicate<BlockPos> safe) {
+            return oreGoal(ore, sight, safe, false);
+        }
+
+        private Pathfinder.Goal oreGoal(BlockPos ore, Perception sight, Predicate<BlockPos> safe, boolean landmark) {
+            var viewpoint = landmark ? Pathfinder.Goal.interactReach(ore, 3.4) : null;
             return new Pathfinder.Goal() {
                 @Override public boolean isSatisfied(int x, int y, int z) {
+                    if (viewpoint != null) return viewpoint.isSatisfied(x, y, z) && safe.test(new BlockPos(x, y, z));
                     if (!pickupReach(ore, sight, x, y, z)) return false;
                     BlockPos feet = new BlockPos(x, y, z);
                     return !blocked.contains(feet) && safe.test(feet);
                 }
 
+                @Override public boolean workPocket(int x, int y, int z) {
+                    return !landmark && isSatisfied(x, y, z) && sight.getObserved(ore) != null;
+                }
+
+                @Override public boolean acceptsPartial(int x, int y, int z) {
+                    return advances(ore, x, y, z);
+                }
+
                 @Override public double heuristic(int x, int y, int z) {
+                    if (viewpoint != null) return viewpoint.heuristic(x, y, z);
                     return Pathfinder.ticksEstimate(x, y, z, ore.getX(), ore.getY() - 1, ore.getZ());
                 }
             };
@@ -149,8 +253,9 @@ final class MiningFace {
         boolean inspect() { return ++looking <= 24; }
 
         void reset() {
-            destination = null;
+            destination = deposit = null;
             blocked.clear();
+            declined.clear();
             deferredChores.clear();
             looking = 0;
             nextSurvey = 0;

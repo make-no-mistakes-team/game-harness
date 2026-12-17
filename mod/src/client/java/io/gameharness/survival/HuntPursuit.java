@@ -8,6 +8,17 @@ import net.minecraft.util.math.Vec3d;
 /** A brief sighting gap is not a reason to switch quarry. Never retain a live, hidden entity. */
 final class HuntPursuit {
     record Lead(int id, Vec3d pos, int tick, boolean fish) {}
+    enum Mode {
+        PASS_BY, FORAGE, SPECIES;
+
+        /** A fish on the far side of the water is not an incidental meal. */
+        boolean affordable(boolean fish, boolean inReach, double distance, double dy, float health) {
+            if (inReach) return true;
+            if (health <= 6 && (fish || distance > 10 || Math.abs(dy) > 2)) return false;
+            if (fish && this != SPECIES) return this == FORAGE && distance <= 8 && Math.abs(dy) <= 2;
+            return this == PASS_BY ? distance <= 12 && Math.abs(dy) <= 4 : distance <= 40 && Math.abs(dy) <= 12;
+        }
+    }
 
     // Perception supplies nearest first. Keep only a position per species, never a hidden entity.
     private final Map<String, Lead> recent = new HashMap<>();
@@ -18,12 +29,13 @@ final class HuntPursuit {
     private int deadline;
     private double bestDistance;
     private int progressTick;
-    private boolean checking, fishing, sawTarget;
+    private boolean checking, fishing, sawTarget, reached;
     private int collected, lastInventoryDelta;
     private Vec3d failedSchool;
     private int avoidUntil;
 
     void remember(String species, int candidate, Vec3d pos, int tick) {
+        if (tick < retryAfter.getOrDefault(candidate, 0)) return;
         Lead previous = recent.get(species);
         if (previous == null || previous.tick() != tick) {
             recent.put(species, new Lead(candidate, pos, tick, FoodRecovery.fishing(species)));
@@ -35,6 +47,11 @@ final class HuntPursuit {
     }
 
     Lead recall(String species, Vec3d from, int tick) {
+        return recall(species, from, tick, 20);
+    }
+
+    Lead recall(String species, Vec3d from, int tick, float health) {
+        Mode mode = species == null ? Mode.FORAGE : Mode.SPECIES;
         Lead best = null;
         double nearest = 40 * 40;
         for (var entry : recent.entrySet()) {
@@ -42,7 +59,9 @@ final class HuntPursuit {
             if (species != null && !species.equals(entry.getKey()) || tick - lead.tick() > 300
                     || !accepts(lead.id(), tick) || lead.fish() && avoidedSchool(lead.pos(), tick)) continue;
             double distance = from.squaredDistanceTo(lead.pos());
-            if (distance < nearest) {
+            // A remembered school moves too quickly for a general food search.
+            if (lead.fish() && species == null && tick - lead.tick() > 40) continue;
+            if (distance < nearest && mode.affordable(lead.fish(), false, Math.sqrt(distance), lead.pos().y - from.y, health)) {
                 best = lead;
                 nearest = distance;
             }
@@ -96,12 +115,21 @@ final class HuntPursuit {
             deadline = tick + (opportunistic ? 120 : 180);
             bestDistance = Double.POSITIVE_INFINITY;
             progressTick = tick;
+            reached = false;
         }
         checking = false;
         fishing = fish;
         sawTarget = true;
         lastSeen = pos;
         sightTick = tick;
+    }
+
+    /** Reaching melee late still leaves time to aim, recharge and land a second hit. */
+    void contact(int tick) {
+        if (reached) return;
+        reached = true;
+        progressTick = tick;
+        deadline = Math.max(deadline, tick + 45);
     }
 
     boolean closing(double distance, int tick) {
@@ -145,7 +173,7 @@ final class HuntPursuit {
     }
 
     static boolean needsFood(int ready, int raw, int hunger, float health, boolean preparing) {
-        if (raw > 0 && (preparing || raw >= 3 && FoodRecovery.needed(health, hunger))) return false;
+        if (raw > 0 && (preparing || FoodRecovery.needed(health, hunger) && (ready == 0 || raw >= 3))) return false;
         return ready + raw < (hunger < 17 ? 8 : 6);
     }
 

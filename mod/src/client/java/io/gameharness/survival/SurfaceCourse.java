@@ -23,7 +23,7 @@ final class SurfaceCourse {
     // retaining a whole out-and-back even when it crosses several local sectors.
     private final Vec3d[] trail = new Vec3d[48];
     private final int[] times = new int[trail.length];
-    private int samples, loopStart, loops, alertUntil;
+    private int samples, loopStart, pocketStart, loops, alertUntil;
     private Task leg;
     private double requested = Double.NaN;
     private double path, net;
@@ -48,8 +48,8 @@ final class SurfaceCourse {
         pursuit = takeoff = landing = null;
         leg = null;
         requested = Double.NaN;
-        swimRetry = retiredTrees = bankFailures = stepFailures = samples = loopStart = loops = 0;
-        path = net = 0;
+        swimRetry = retiredTrees = bankFailures = stepFailures = loops = 0;
+        restartTrail();
         clearPocket();
     }
 
@@ -60,8 +60,10 @@ final class SurfaceCourse {
         reason = "";
     }
 
-    Snapshot snapshot() {
-        String phase = impasse ? "blocked" : landing != null ? "crossing" : committed() ? "detour"
+    Snapshot snapshot() { return snapshot(false); }
+
+    Snapshot snapshot(boolean boating) {
+        String phase = boating || landing != null ? "crossing" : impasse ? "blocked" : committed() ? "detour"
             : selecting() ? "seeking_exit" : "travel";
         return new Snapshot(phase, committed() ? Math.floorMod((int) Math.round(Math.toDegrees(bearing)), 360) : -1,
             (int) net, (int) path, loops, bankFailures, attempts, reason);
@@ -105,7 +107,7 @@ final class SurfaceCourse {
     }
 
     private void restartTrail() {
-        samples = loopStart = 0;
+        samples = loopStart = pocketStart = 0;
         path = net = 0;
     }
 
@@ -137,7 +139,7 @@ final class SurfaceCourse {
         if (samples > 0) {
             int last = (samples - 1) % trail.length;
             double step = distance(trail[last], pos);
-            if (tick - times[last] > 1200 || step > 16) samples = loopStart = 0;
+            if (tick - times[last] > 1200 || step > 16) restartTrail();
             else if (step < 3) return;
         }
         path = net = 0;
@@ -153,10 +155,13 @@ final class SurfaceCourse {
             // Tight circuits around a ravine never reach the old 22-block excursion.
             // A short shuttle can cover just five blocks each way. Require a
             // much tighter return in that case, not a single ordinary sidestep.
-            if (i >= loopStart && path >= 36 && Math.abs(pos.y - old.y) < 3
-                    && (net <= 1.5 || net <= 7 && excursion >= 10)) {
+            // Committing a bypass excuses a single retrace, not repeated laps
+            // in a small pocket split across walking, swimming and local turns.
+            boolean localCircuit = i >= pocketStart && excursion <= 16 && net <= 4;
+            boolean returned = i >= loopStart && (net <= 1.5 || net <= 7 && excursion >= 10);
+            if ((returned || localCircuit) && path >= 36 && Math.abs(pos.y - old.y) < 3) {
                 loops++;
-                loopStart = samples;
+                pocketStart = loopStart = samples;
                 alertUntil = tick + 1200;
                 redirect(pos, "returned to a recently explored pocket");
             }
@@ -164,6 +169,20 @@ final class SurfaceCourse {
         }
         trail[samples % trail.length] = pos;
         times[samples++ % trail.length] = tick;
+    }
+
+    /** A route ending on the circuit isn't an escape. Keep intermediate
+     * treads usable and allow a different elevation or a new model bearing. */
+    boolean revisits(BlockPos target, int tick) {
+        if (!loopDetected(tick) || pocketStart == 0) return false;
+        for (int i = pocketStart - 1; i >= Math.max(0, samples - trail.length); i--) {
+            int index = i % trail.length;
+            if (tick - times[index] > 1200) break;
+            Vec3d p = trail[index];
+            if (Math.abs(p.y - target.getY()) < 2
+                    && Math.hypot(p.x - target.getX() - .5, p.z - target.getZ() - .5) <= 2) return true;
+        }
+        return false;
     }
 
     void failedBank(Vec3d pos, double failedBearing, int tick, String why) {
@@ -301,7 +320,9 @@ final class SurfaceCourse {
             near = Math.min(near, Math.hypot(x - 6 * dx, z - 6 * dz));
             far = Math.min(far, Math.hypot(x - 14 * dx, z - 14 * dz));
         }
-        return alignment + (selecting() ? 5 : 3) * (near - 6) + 2 * (far - 14);
+        boolean escapingCircuit = pocketStart > 0 && pocketStart > samples - trail.length;
+        double nearWeight = selecting() ? (escapingCircuit ? 14 : 5) : 3;
+        return alignment + nearWeight * (near - 6) + 2 * (far - 14);
     }
 
     void pursueTree(BlockPos pos, int tick) {
@@ -347,7 +368,7 @@ final class SurfaceCourse {
             double rad = heading + (i % 2 == 0 ? 1 : -1) * ((i + 1) / 2) * Math.PI / 32;
             if (!allowsWater(origin, rad, tick)) continue;
             BlockPos bank = crossing(feet, rad, probe);
-            if (bank == null) continue;
+            if (bank == null || revisits(bank, tick) && ShoreExit.dry(feet, probe)) continue;
             double actual = Math.atan2(bank.getZ() - feet.getZ(), bank.getX() - feet.getX());
             if (Math.cos(actual - heading) < 0.70 || !allowsWater(origin, actual, tick)
                     || !ShoreExit.continuation(bank, actual, probe)

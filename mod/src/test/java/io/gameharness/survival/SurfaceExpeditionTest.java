@@ -7,6 +7,73 @@ import org.junit.jupiter.api.Test;
 
 final class SurfaceExpeditionTest {
     @Test
+    void steadyLandSurveyRenewsBothTaskLimitsEvenAcrossLongPassagesAndRevisedTargets() {
+        var survey = new SurfaceSurvey();
+        survey.request(420, Vec3d.ZERO, null);
+        for (int tick = 0; tick <= 7200; tick++) {
+            Vec3d pos = new Vec3d(tick / 8.0, 68, 0);
+            if (tick == 3000) survey.request(900, pos, null);
+            // A committed passage can return early, bypassing dispatch for several seconds.
+            if (tick % 400 < 250) {
+                int elapsed = TaskRunner.effectiveActiveTicks(tick, survey.travelCredit(tick));
+                assertTrue(elapsed < 1800);
+                assertTrue(elapsed < TaskRunner.maxTaskTicks(TaskRunner.TaskKind.EXPLORE, false));
+            }
+            survey.observe(pos, tick, true, 0);
+            if (tick < 7200) assertTrue(survey.pending());
+        }
+        assertTrue(survey.reached());
+        assertEquals(900, survey.snapshot().netBlocks());
+    }
+
+    @Test
+    void onlyNewGroundOrARequestedReversalRenewsTheSurveyNotAnotherLapOrRepeatedOrder() {
+        var survey = new SurfaceSurvey();
+        BlockPos east = new BlockPos(50, 67, 0);
+        survey.request(0, Vec3d.ZERO, east);
+        for (int tick = 0; tick <= 3600; tick++) {
+            var pos = new Vec3d(.5 + tick * .125, 67, .5);
+            survey.observe(pos, tick, true, 0);
+            survey.travelCredit(tick);
+        }
+        Vec3d turnaround = new Vec3d(450.5, 67, .5);
+        assertTrue(survey.request(0, turnaround, east.west(100)));
+        for (int tick = 3601; tick <= 6000; tick++) {
+            survey.observe(turnaround.add(-(tick - 3600) * .125, 0, 0), tick, true, 0);
+            assertTrue(TaskRunner.effectiveActiveTicks(tick, survey.travelCredit(tick)) < 1800);
+        }
+        assertEquals(150, survey.snapshot().netBlocks());
+        for (int tick = 6001; tick <= 8500; tick++) {
+            var pos = new Vec3d(150.5 + Math.abs(tick % 80 - 40) * .125, 67, .5);
+            if (tick % 100 == 0) survey.request(0, pos, east.west(100));
+            survey.observe(pos, tick, true, 0);
+            survey.travelCredit(tick);
+        }
+        assertTrue(TaskRunner.effectiveActiveTicks(8500, survey.travelCredit(8500)) > 1800);
+        survey.pause();
+        survey.request(500, turnaround, east.west(100));
+        assertEquals(0, survey.travelCredit(1), "an earlier order's clock cannot extend a resumed one");
+    }
+
+    @Test
+    void ferryingBackToTheSameStartingBankCannotFundRepeatedDryLaps() {
+        var survey = new SurfaceSurvey();
+        survey.request(500, Vec3d.ZERO, new BlockPos(100, 67, 0));
+        int tick = 0;
+        for (int lap = 0; lap < 30; lap++) {
+            for (int i = 0; i <= 80; i++) {
+                survey.observe(new Vec3d(.5 + i * .25, 67, .5), tick, true, 0);
+                survey.travelCredit(tick++);
+            }
+            for (int i = 1; i <= 50; i++) {
+                survey.observe(new Vec3d(20.5 - i * .4, 67, .5), tick++, false, 0);
+            }
+        }
+        assertEquals(20, survey.snapshot().bestNetBlocks());
+        assertTrue(TaskRunner.effectiveActiveTicks(tick, survey.travelCredit(tick)) > 1800);
+    }
+
+    @Test
     void aVerifiedPoolCanInterruptSearchWithoutDiscardingTheBearingIfCastingFails() {
         SurfaceSurvey survey = new SurfaceSurvey();
         survey.request(160, Vec3d.ZERO, null);

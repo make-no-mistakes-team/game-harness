@@ -9,6 +9,38 @@ import net.minecraft.util.math.BlockPos;
 import org.junit.jupiter.api.Test;
 
 class TaskPolicyTest {
+    @Test void onlyHardFailuresCancelExplicitDependentChains() {
+        Task smelt = new Task("b", SMELT, "iron_ingot", 5, null, true, "model", "a");
+        Task bucket = new Task("c", CRAFT, "bucket", 1, null, true, "model", "b");
+        Task fill = new Task("d", FILL_WATER, "water", 1, null, true, "model", "c");
+        Task scout = new Task("e", EXPLORE, "seek:a safer bank", 0, null, true, "model");
+        var q = new ArrayDeque<>(java.util.List.of(smelt, bucket, fill, scout));
+        TaskPolicy.cancelDependents(q, "a", "partial");
+        assertSame(smelt, q.peek(), "a partial vein can still fund a bucket");
+        TaskPolicy.cancelDependents(q, "a", "replaced");
+        assertSame(smelt, q.peek(), "a food diversion can pause the cut");
+        TaskPolicy.cancelDependents(q, "a", "failed");
+        assertArrayEquals(new Task[] {scout}, q.toArray());
+    }
+
+    @Test void criticallyHurtPlayersNeedAFoodLeadBeforeStartingAnOptionalBatch() {
+        Task fuel = new Task("fuel", SMELT, "charcoal", 2, null, true, "model");
+        Task meal = new Task("meal", SMELT, "cooked_chicken", 2, null, true, "model");
+        assertTrue(TaskPolicy.deferBatch(fuel, 2, 16, 0, 0));
+        assertFalse(TaskPolicy.deferBatch(fuel, 2, 16, 0, 2));
+        assertFalse(TaskPolicy.deferBatch(fuel, 2, 20, 0, 0));
+        assertFalse(TaskPolicy.deferBatch(fuel, 18, 12, 0, 0));
+        assertFalse(TaskPolicy.deferBatch(meal, 2, 16, 0, 0));
+    }
+
+    @Test void repeatedInsertionsAreSeparateActionsNotDuplicateInventoryTargets() {
+        var q = new ArrayDeque<Task>();
+        Task first = new Task("a", EYE, "insert", 1, null, true, "model");
+        Task second = new Task("b", EYE, "insert", 1, null, true, "model");
+        TaskPolicy.append(q, first, second);
+        assertSame(second, q.peek());
+    }
+
     @Test void contiguousCraftsShareAnAffordableIronBatchWithoutSmeltingForAnUnfundedItem() {
         int bucket = TaskPolicy.fundedIron(0, 6, 3, 1);
         assertEquals(4, TaskPolicy.fundedIron(bucket, 6, 1, 1));

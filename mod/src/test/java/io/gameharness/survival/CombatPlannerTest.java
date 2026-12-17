@@ -209,7 +209,7 @@ final class CombatPlannerTest {
             if (x == 0 && z <= 0 && z >= -5) {
                 int floorY = 54 + (-z) - 1;
                 if (y <= floorY) return CombatPlanner.CellKind.SOLID;
-                if (y <= floorY + 2) return CombatPlanner.CellKind.PASSABLE;
+                if (y <= floorY + 3) return CombatPlanner.CellKind.PASSABLE; // headroom to jump onto the next step
                 return CombatPlanner.CellKind.SOLID;
             }
             return CombatPlanner.CellKind.SOLID;

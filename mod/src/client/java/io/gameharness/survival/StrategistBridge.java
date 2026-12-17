@@ -86,7 +86,7 @@ final class StrategistBridge {
     void publishState(ClientPlayerEntity player, ClientWorld world, Perception perception,
                       TaskRunner runner, SurvivalReflexes reflexes, SafeDescent descent, CaveExplorer caves,
                       PortalCaster portal, DeathMemory deathMemory, ProgressMonitor progressMonitor,
-                      int life, long tick) {
+                      CampaignProof campaign, int life, long tick) {
         if (closed || player == null || world == null) return;
         JsonObject root = new JsonObject();
         root.addProperty("v", 2);
@@ -102,6 +102,10 @@ final class StrategistBridge {
         root.addProperty("z", Math.round(player.getZ() * 10.0) / 10.0);
         root.addProperty("timeOfDay", world.getTimeOfDay() % 24000L);
         root.addProperty("dimension", world.getRegistryKey().getValue().toString());
+        if (campaign.endVisited()) {
+            root.addProperty("endVisited", true);
+            root.addProperty("creditsSeen", campaign.creditsSeen());
+        }
         root.addProperty("status", reflexes.activeStatus() != null ? reflexes.activeStatus() : runner.statusText());
         root.addProperty("safeExcavation", runner.isSafeExcavationMode());
         root.addProperty("combatFlowActive", perception.isCombatFlowActive());
@@ -182,6 +186,9 @@ final class StrategistBridge {
             receipts.add(ro);
         }
         root.add("recentReceipts", receipts);
+        root.add("travelLeads", perception.travelLeads(player));
+        root.add("eyes", runner.eyes.snapshot(player));
+        root.add("targets", runner.ranged.targets(player));
 
         // Observed environment summary
         BlockPos feet = player.getBlockPos();
@@ -606,7 +613,9 @@ final class StrategistBridge {
                     pos = new BlockPos(to.get("x").getAsInt(), to.get("y").getAsInt(), to.get("z").getAsInt());
                 }
                 boolean safe = safeMode != null ? safeMode : true;
-                tasks.add(new TaskRunner.Task(planId + "-" + (++idx), kind, target, count, pos, safe, "model"));
+                String prerequisite = idx > 0 && to.has("dependsOnPrevious") && to.get("dependsOnPrevious").getAsBoolean()
+                    ? planId + "-" + idx : null;
+                tasks.add(new TaskRunner.Task(planId + "-" + (++idx), kind, target, count, pos, safe, "model", prerequisite));
             }
         }
         boolean goalComplete = obj.has("goalComplete") && obj.get("goalComplete").isJsonPrimitive()
@@ -636,6 +645,7 @@ final class StrategistBridge {
         o.addProperty("target", t.target());
         o.addProperty("count", t.count());
         o.addProperty("source", t.source());
+        if (t.prerequisite() != null) o.addProperty("prerequisite", t.prerequisite());
         if (t.pos() != null) {
             JsonArray p = new JsonArray(3);
             p.add(t.pos().getX());

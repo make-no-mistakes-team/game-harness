@@ -16,8 +16,10 @@ import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.inventory.Inventory;
+import net.minecraft.item.CrossbowItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
@@ -69,7 +71,8 @@ final class SurvivalReflexes {
     private int strafeSign = 1;
     private final CombatPursuit pursuit = new CombatPursuit();
     private int coverStarted = -100;
-    private int recentBlockTicks;
+    private boolean combatSwap;
+    private Entity incomingShot;
     private int lastShieldDamage = -1;
     private float lastTrackedHealth = Float.NaN;
     private float damageTaken;
@@ -129,7 +132,8 @@ final class SurvivalReflexes {
         lastEscape = new CombatPlanner.EscapeAssessment(1, 0, 10.0, 8, false);
         blockedFightLatchUntilTick = -1;
         mealRetryTick = 0;
-        recentBlockTicks = 0;
+        combatSwap = false;
+        incomingShot = null;
         lastShieldDamage = -1;
         lastTrackedHealth = Float.NaN;
         shelterState = ShelterState.NONE;
@@ -216,7 +220,7 @@ final class SurvivalReflexes {
      * Evaluates urgent survival reflexes.
      * Returns true if a reflex claimed the body this tick (preempting ordinary foreground work).
      */
-    boolean tick(int currentTick) {
+    boolean tick(int currentTick, TaskRunner.Task order) {
         activeStatus = null;
         var player = client.player;
         var world = client.world;
@@ -226,14 +230,13 @@ final class SurvivalReflexes {
         boolean committedDrop = descent != null && descent.ownsDescentMovement();
         trackVitalsAndShield(player);
         if (creeperRetreatTicks > 0) creeperRetreatTicks--;
-        if (recentBlockTicks > 0) recentBlockTicks--;
         if (shelterCooldownTicks > 0) shelterCooldownTicks--;
         if (manualShelterTicks > 0) manualShelterTicks--;
         if (equipAutoCooldownTicks > 0) equipAutoCooldownTicks--;
 
         boolean burning = player.isOnFire();
         if (emergencyWater != null && currentTick - waterPlacedAt >= 100) emergencyWater = null;
-        if (!gui.isBusy()) recoverySwap = false;
+        if (!gui.isBusy()) recoverySwap = combatSwap = false;
         if (player.isInLava() || burning) {
             manualShelterTicks = 0;
             abortShelter(40);
@@ -326,6 +329,7 @@ final class SurvivalReflexes {
         pursuit.expire(currentTick);
         List<CombatPlanner.ThreatInfo> threats = filterReachableThreats(perception.activeThreats(player), currentTick);
         boolean incomingArrow = perception.hasIncomingArrow();
+        incomingShot = incomingArrow ? firstImpact(player) : null;
         retreat.watchTrident(currentTick, CombatPlanner.tridentThreat(threats), perception.incomingTridentBearing());
         boolean openOutdoors = world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()) >= 10
             && player.getBlockY() >= 55;
@@ -333,6 +337,7 @@ final class SurvivalReflexes {
         var contacts = combatContacts(threats, player.getBlockX(), player.getBlockY(), player.getBlockZ(),
             openOutdoors, recentlyHurt, player.getHealth(), perception.combatFlowProbe());
         var primary = pursuit.focus(contacts, currentTick);
+        pursuit.watchFire(currentTick, player.getPos(), contacts, incomingArrow ? firingLine() : null);
         boolean blast = primary != null && primary.blastRisk();
 
         // A bite belongs to the held item, not to whichever tactic started it.
@@ -344,7 +349,7 @@ final class SurvivalReflexes {
                 activeStatus = "eating food to recover";
                 return true;
             }
-            if (client.interactionManager != null) client.interactionManager.stopUsingItem(player);
+            if (client.interactionManager != null) RangedSkill.interruptUse(player, client.interactionManager);
             eatingTicks = 0;
             mealRetryTick = currentTick + 16;
         }
@@ -362,7 +367,7 @@ final class SurvivalReflexes {
             if (tickShelter(player, world, currentTick, threats)) {
                 return true;
             }
-        } else if (combatStance == CombatPlanner.CombatStance.SHELTER) {
+        } else if (combatStance == CombatPlanner.CombatStance.SHELTER && canLowerGuard(player, contacts)) {
             beginShelter(player, world, threats);
             if (shelterState != ShelterState.NONE && tickShelter(player, world, currentTick, threats)) return true;
         }
@@ -371,7 +376,7 @@ final class SurvivalReflexes {
         // A distant bystander must neither renew a retreat nor cancel one
         // when the pursuer slips out of sight.
         boolean fleeLatched = retreat.active(currentTick, nearestThreatDist(contacts));
-        if (!fleeLatched) retreat.release(currentTick);
+        if (!fleeLatched && retreat.steering()) retreat.release(currentTick);
         boolean threatLocated = incomingArrow || retreat.tridentSource() != null || primary != null && !primary.occluded();
         if (blast || fleeLatched || threatLocated || !perception.checkBehind(currentTick)
                 || player.isSubmergedInWater() || player.fallDistance >= 2.0f) {
@@ -382,6 +387,12 @@ final class SurvivalReflexes {
         }
         boolean hasNearbyThreat = blast || incomingArrow || retreat.tridentSource() != null || fleeLatched
             || (primary != null && (threatLocated || recentlyHurt || !retreat.handingOff(currentTick)));
+
+        if (hasNearbyThreat && !blast && !incomingArrow && retreat.tridentSource() == null && !combatSwap
+                && canContinueAttack(player, order, contacts, currentTick, fleeLatched)) {
+            if (fleeLatched) retreat.counter(currentTick);
+            return false;
+        }
 
         if (hurtLookTicks > 0) {
             closeScreenIfOpen();
@@ -395,7 +406,20 @@ final class SurvivalReflexes {
             return true;
         }
 
+        if (combatSwap && gui.isBusy()) {
+            if (canResupply(player, threats)) {
+                gui.tick();
+                activeStatus = "readying combat supplies";
+                return true;
+            }
+            closeScreenIfOpen();
+        }
         if (hasNearbyThreat) {
+            if (player.getActiveItem().isOf(Items.BOW) && client.interactionManager != null) {
+                RangedSkill.interruptUse(player, client.interactionManager);
+            }
+            if (!blast && !incomingArrow && retreat.tridentSource() == null
+                    && tryCombatResupply(player, threats)) return true;
             // Equip carried hotbar shield into offhand in 1 tick via vanilla F-key swap!
             if ((!blast || !Motor.hasShieldEquipped(player)) && tryQuickEquipShield(player, threats)) {
                 activeStatus = "equipping shield to offhand";
@@ -496,7 +520,7 @@ final class SurvivalReflexes {
             return true;
         }
         closeScreenIfOpen();
-        if (player.isUsingItem() && client.interactionManager != null) client.interactionManager.stopUsingItem(player);
+        if (player.isUsingItem() && client.interactionManager != null) RangedSkill.interruptUse(player, client.interactionManager);
         player.getInventory().selectedSlot = slot;
         if (shouldTurnAwayBeforeEating(client.currentScreen != null,
                 isCrosshairOnInteractiveBlock(world), eatingTicks, player.isUsingItem())) {
@@ -620,7 +644,6 @@ final class SurvivalReflexes {
             int dmg = shield.getDamage();
             if (lastShieldDamage >= 0 && dmg > lastShieldDamage) {
                 shieldBlocks++;
-                recentBlockTicks = 18;
             }
             lastShieldDamage = dmg;
         } else {
@@ -652,6 +675,64 @@ final class SurvivalReflexes {
             }
         }
         return false;
+    }
+
+    private boolean canResupply(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats) {
+        return player.isOnGround() && !player.isTouchingWater() && !perception.hasIncomingArrow()
+            && retreat.tridentSource() == null && (safeMealWindow(player, threats, 10)
+                || pursuit.opening(lastTickSeen) && nearestThreatDist(threats) > 5.5);
+    }
+
+    private boolean tryCombatResupply(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats) {
+        if (equipAutoCooldownTicks > 0 || gui.isBusy() || client.currentScreen != null || !canResupply(player, threats)) {
+            return false;
+        }
+        boolean cover = pursuit.pinned(lastTickSeen) && motor.findHotbarShelterBlock() < 0
+            && Motor.countShelterBlocks(player) > 0;
+        if (!cover && (Motor.bestHotbarWeaponScore(player) >= 6.5 || Motor.bestBackpackWeaponScore(player) < 6.5)) {
+            return false;
+        }
+        combatSwap = gui.startHotbarSwap(cover ? Motor::isShelterBlock : stack -> Motor.weaponScore(stack) >= 6.5);
+        if (!combatSwap) return false;
+        equipAutoCooldownTicks = 30;
+        gui.tick();
+        activeStatus = cover ? "readying blocks for cover" : "readying a replacement weapon";
+        return true;
+    }
+
+    private boolean canLowerGuard(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats) {
+        return !perception.hasIncomingArrow() && (pursuit.opening(lastTickSeen)
+            || CombatPlanner.firingThreat(threats) == null || !Motor.isShieldReady(player));
+    }
+
+    private boolean canContinueAttack(ClientPlayerEntity player, TaskRunner.Task order,
+                                      List<CombatPlanner.ThreatInfo> contacts, int tick, boolean fleeing) {
+        if (order == null || contacts.size() != 1 || player.isTouchingWater() || !player.isOnGround()
+                || player.isOnFire() || tick - perception.lastAttackTick() <= 8
+                || combatStance == CombatPlanner.CombatStance.FLEE || combatStance == CombatPlanner.CombatStance.SHELTER) {
+            return false;
+        }
+        var target = contacts.getFirst();
+        boolean ranged = order.kind() == TaskRunner.TaskKind.ENGAGE;
+        if ((!ranged && order.kind() != TaskRunner.TaskKind.HUNT_ENTITY) || target.occluded()) return false;
+        var live = perception.findVisibleHostileById(target.entityId());
+        if (live == null || !Registries.ENTITY_TYPE.getId(live.getType()).getPath().equals(FoodRecovery.target(order))
+                || chargedCrossbow(live) || !ranged && Motor.bestHotbarWeaponScore(player) < 6.5) return false;
+        boolean dragon = live.getType() == net.minecraft.entity.EntityType.ENDER_DRAGON;
+        boolean regrouped = ranged && pursuit.isolated(tick) && !target.rangedDrawing()
+            && tick - perception.lastAttackTick() > 30 && player.getHealth() >= 16;
+        if (!attackAllowed(target, ranged, player.getHealth(), fleeing && !regrouped, pursuit.opening(tick), dragon)) return false;
+        return pursuit.attackWindow(tick, target, live.getHealth(), ranged);
+    }
+
+    static boolean attackAllowed(CombatPlanner.ThreatInfo target, boolean ranged, float hp,
+                                 boolean fleeing, boolean opening, boolean dragon) {
+        if (hp < 12 || target.occluded() || target.blastRisk() || target.tridentRisk()) return false;
+        if (target.kind().isRanged() && !opening && (target.rangedDrawing() || !ranged)) return false;
+        // Only the explicit skill can hit an exposed part of a perched dragon.
+        if (dragon) return ranged && !fleeing;
+        if (ranged) return target.dist() >= 5 && (!fleeing || opening);
+        return !fleeing && target.dist() > 3.2 && target.kind() != CombatPlanner.ThreatKind.CREEPER;
     }
 
     /** A calm sighting is not the same as a live attack lane, even underground. */
@@ -744,9 +825,10 @@ final class SurvivalReflexes {
         int currentTick,
         boolean fleeLatched
     ) {
+        Vec3d velocity = incomingArrow ? incomingShot.getVelocity() : Vec3d.ZERO;
         lastEscape = CombatPlanner.evaluateEscapeBearings(
             player.getX(), player.getBlockY(), player.getZ(), threats, perception.combatFlowProbe(),
-            fleeLatched || retreat.tridentSource() != null ? retreat : null, player.getYaw()
+            fleeLatched || retreat.tridentSource() != null ? retreat : null, player.getYaw(), velocity.x, velocity.z
         );
         if (fleeLatched && lastEscape.trapped() && primary != null && primary.blastRisk()) {
             // A failed course must not blacklist every fresh escape from a new blast.
@@ -779,11 +861,16 @@ final class SurvivalReflexes {
             incomingArrow
         );
 
-        boolean counter = retreat.sustained(currentTick, 24) && primary != null && pursuit.isolated(currentTick)
+        boolean counter = (retreat.sustained(currentTick, 24) || pursuit.pinned(currentTick))
+            && primary != null && pursuit.isolated(currentTick)
             && pursuit.canCounter(primary.entityId(), currentTick)
-            && retreat.guardSource(currentTick) == null && !retreat.seekingBank() && player.isOnGround()
+            && (retreat.guardSource(currentTick) == null || pursuit.opening(currentTick))
+            && !retreat.seekingBank() && player.isOnGround()
             && !player.isTouchingWater() && currentTick - perception.lastAttackTick() > 8;
         var action = CombatPlanner.decideAction(ctx, fleeLatched, retreat.tridentSource() != null, primary, counter);
+        if (action == CombatPlanner.TacticalAction.EMERGENCY_SHELTER && !canLowerGuard(player, threats)) {
+            action = CombatPlanner.TacticalAction.FLEE;
+        }
         if (action == CombatPlanner.TacticalAction.FLEE && retreat.sustained(currentTick, 100)
                 && !incomingArrow && shelterBlocks > 0 && shelterCooldownTicks == 0 && CombatPlanner.canTakeRefuge(hazards)) {
             action = CombatPlanner.TacticalAction.EMERGENCY_SHELTER;
@@ -862,10 +949,10 @@ final class SurvivalReflexes {
                 executeFlee(player, threats, hasShield && shieldReady, incomingArrow);
             }
             case SHIELD_HOLD -> {
-                if (fleeLatched) {
+                if (fleeLatched || primary == null) {
                     executeFlee(player, threats, true, incomingArrow);
                 } else if (!escapeToBank(player, threats, primary, true, incomingArrow)) {
-                    executeShieldHold(player, primary, liveTarget, threats, incomingArrow);
+                    executeShieldHold(player, primary, threats, incomingArrow);
                 }
             }
             case RUSH, SHIELD_ADVANCE -> {
@@ -883,14 +970,9 @@ final class SurvivalReflexes {
 
     private void executeCreeperBlock(ClientPlayerEntity player, CombatPlanner.ThreatInfo primary, LivingEntity liveTarget,
                                      List<CombatPlanner.ThreatInfo> threats) {
-        if (player.isUsingItem() && !player.getActiveItem().isOf(Items.SHIELD) && client.interactionManager != null) {
-            client.interactionManager.stopUsingItem(player);
-        }
         Vec3d source = liveTarget != null ? liveTarget.getEyePos() : new Vec3d(primary.x(), primary.y() + 0.9, primary.z());
         retreat.guard(lastTickSeen, source);
-        motor.faceDirectionCoarse(source, 22.0);
-        motor.selectShieldFriendlyMainHand();
-        motor.requestHoldUse();
+        raiseShield(player, source);
         if (!lastEscape.trapped() && !primary.primed()) {
             followRetreat(player, threats, false);
             moveAlongEscape(player, threats, true);
@@ -950,19 +1032,10 @@ final class SurvivalReflexes {
                 motor.lookAtAngles(yaw, 32, Motor.LookMode.COMBAT);
             }
         }
-        if (shieldUsable) {
-            motor.faceDirectionCoarse(retreat.tridentSource(), 18);
-            motor.selectShieldFriendlyMainHand();
-            motor.requestHoldUse();
-        }
+        if (shieldUsable) raiseShield(player, retreat.tridentSource());
         if (!lastEscape.trapped()) {
             followRetreat(player, threats, incoming);
-            double dx = lastEscape.dirX(), dz = lastEscape.dirZ();
-            if (shieldUsable) {
-                motor.moveRelativeToYaw(dx, dz, false, player.isTouchingWater() || shouldJumpDirection(player, dx, dz));
-            } else {
-                moveAlongEscape(player, threats, false);
-            }
+            moveAlongEscape(player, threats, shieldUsable);
         } else if (player.isTouchingWater()) {
             motor.requestJump();
         }
@@ -997,30 +1070,36 @@ final class SurvivalReflexes {
             return;
         }
         if (!blast && escapeToBank(player, threats, primary, shieldUsable, incomingArrow)) return;
-        if (!blast && shieldUsable) {
+        var shooter = CombatPlanner.firingThreat(threats);
+        boolean opening = pursuit.opening(lastTickSeen) || !incomingArrow && allReloading(threats);
+        boolean pinned = pursuit.pinned(lastTickSeen);
+        if (!blast && shieldUsable && !opening) {
+            Vec3d flight = null;
             if (incomingArrow) {
-                Entity arrow = perception.incomingProjectiles().getFirst();
-                Vec3d v = arrow.getVelocity();
-                if (lastEscape.trapped() || player.isBlocking() || retreat.guardSource(lastTickSeen) != null
-                        || CombatPlanner.turnForShot(arrow.getX() - player.getX(), arrow.getZ() - player.getZ(),
-                            v.x, v.z, player.getYaw())) retreat.guard(lastTickSeen, firingLine());
+                Vec3d v = incomingShot.getVelocity();
+                if (lastEscape.trapped() && shooter == null || CombatPlanner.turnForShot(incomingShot.getX() - player.getX(),
+                        incomingShot.getZ() - player.getZ(), v.x, v.z, player.getYaw())) flight = firingLine();
+            }
+            if (flight != null || shooter != null) {
+                var focus = primary != null && primary.dist() < 3.2 ? primary : shooter;
+                retreat.guardLine(lastTickSeen, player.getPos(), focus, threats, flight);
             } else if (lastTickSeen == perception.lastAttackTick() && primary != null && !primary.occluded()
                     && primary.dist() <= 3.8) {
                 retreat.guard(lastTickSeen, new Vec3d(primary.x(), primary.y() + 1.1, primary.z()));
             }
         }
-        Vec3d guard = shieldUsable && (!blast || !primary.primed()) ? retreat.guardSource(lastTickSeen) : null;
-        if (guard != null) {
-            motor.faceDirectionCoarse(guard, 22);
-            motor.selectShieldFriendlyMainHand();
-            motor.requestHoldUse();
-            if (!lastEscape.trapped()) {
-                followRetreat(player, threats, incomingArrow);
-                moveAlongEscape(player, threats, true);
-            } else {
-                retreat.pause(lastTickSeen);
-            }
+        Vec3d guard = shieldUsable && !blast && !opening ? retreat.guardSource(lastTickSeen) : null;
+        if (guard != null && !lastEscape.trapped()) {
+            raiseShield(player, guard);
+            followRetreat(player, threats, incomingArrow);
+            moveAlongEscape(player, threats, true);
             activeStatus = "guarding the firing line during retreat";
+            return;
+        }
+        if ((pinned || retreat.sustained(lastTickSeen, 80)) && shooter != null && !blast && !incomingArrow
+                && (opening || !shieldUsable) && nearestThreatDist(threats) > (pinned ? 3.8 : 6)
+                && placeCover(player, client.world, shooter)) {
+            retreat.pause(lastTickSeen);
             return;
         }
         if (!blast && (lastEscape.trapped() || lastTickSeen < blockedFightLatchUntilTick)) {
@@ -1037,24 +1116,26 @@ final class SurvivalReflexes {
         }
         if (lastEscape.trapped()) {
             if (!player.isOnGround() && !player.isTouchingWater()) {
+                if (guard != null) raiseShield(player, guard);
+                steerLanding(player);
                 activeStatus = "landing during retreat";
                 return;
             }
             boolean lost = primary == null || primary.occluded();
-            if (lost && retreat.inspectFloor()) {
+            if (lost && guard == null && retreat.inspectFloor()) {
                 float bearing = (float) Math.toDegrees(Math.atan2(-retreat.dirX(), retreat.dirZ()));
                 motor.lookAtAngles(bearing, 32f, Motor.LookMode.NORMAL);
                 activeStatus = "checking retreat footing";
                 return;
             }
-            if (lost && !incomingArrow) retreat.release(lastTickSeen);
-            if (retreat.handingOff(lastTickSeen) && lost && !incomingArrow) {
+            if (lost && guard == null && !incomingArrow) retreat.release(lastTickSeen);
+            if (retreat.handingOff(lastTickSeen) && lost && guard == null && !incomingArrow) {
                 activeStatus = "leaving pursuit behind";
                 return;
             }
-            if (primary != null && !primary.occluded() && primary.kind().isRanged()
+            if (guard == null && !incomingArrow && primary != null && !primary.occluded() && primary.kind().isRanged()
                     && placeCover(player, client.world, primary)) return;
-            if (primary != null && !primary.occluded() && player.getHealth() < 14
+            if (guard == null && primary != null && !primary.occluded() && (player.getHealth() < 14 || pinned)
                     && shelterCooldownTicks == 0 && Motor.countShelterBlocks(player) > 0) {
                 beginShelter(player, client.world, filterReachableThreats(perception.activeThreats(player), lastTickSeen));
                 if (shelterState != ShelterState.NONE) {
@@ -1065,31 +1146,46 @@ final class SurvivalReflexes {
             // A single tread may expose a route around the corner. Don't count it
             // as a clear runway or turn back across the same strip every tick.
             var step = CombatPlanner.escapeStep(player.getX(), player.getBlockY(), player.getZ(),
-                player.getYaw(), threats, perception.combatFlowProbe(), retreat);
-            if (shieldUsable) executeShieldHold(player, primary, null, threats, incomingArrow);
+                player.getYaw(), threats, perception.combatFlowProbe(), retreat, pinned);
+            if (guard != null) {
+                raiseShield(player, guard);
+                activeStatus = "guarding a blocked exit";
+            }
             if (step != null) {
                 lastEscape = step;
                 followRetreat(player, threats, incomingArrow);
-                motor.moveRelativeToYaw(step.dirX(), step.dirZ(), false, shouldJumpDirection(player, step.dirX(), step.dirZ()));
+                moveAlongEscape(player, threats, guard != null);
                 activeStatus = "sidestepping a blocked retreat";
-            } else if (!shieldUsable) {
+            } else if (guard == null) {
+                if (pinned && opening && shooter != null && shooter.dist() > 5
+                        && clearFiringLaneExit(player, shooter)) return;
                 float yaw = retreat.steering() ? retreat.travelYaw(lastTickSeen, player.getYaw(), false) : player.getYaw();
                 motor.lookAtAngles(yaw, 28, Motor.LookMode.NORMAL);
                 activeStatus = "checking for a way out";
             }
             return;
         }
-        // A prolonged open firing lane calls for cover, not another lap.
-        if (!blast && !incomingArrow && retreat.sustained(lastTickSeen, 80)
-                && primary != null && !primary.occluded() && primary.kind().isRanged()
-                && nearestThreatDist(threats) > 6 && lastTickSeen - perception.lastAttackTick() > 8
-                && placeCover(player, client.world, primary)) {
-            retreat.pause(lastTickSeen);
-            return;
-        }
         followRetreat(player, threats, incomingArrow);
         moveAlongEscape(player, threats, false);
         activeStatus = "retreating from hostile";
+    }
+
+    private boolean clearFiringLaneExit(ClientPlayerEntity player, CombatPlanner.ThreatInfo shooter) {
+        var feet = player.getBlockPos();
+        var probe = perception.combatFlowProbe();
+        for (var side : CARDINALS) {
+            int y = CombatPlanner.exitObstruction(feet.getX(), feet.getY(), feet.getZ(),
+                side.getOffsetX(), side.getOffsetZ(), shooter, probe);
+            if (y == Integer.MIN_VALUE) continue;
+            BlockPos cut = feet.offset(side).withY(y);
+            var state = perception.getObserved(cut);
+            if (!Pathfinder.travelObstacle(state, player) || Pathfinder.protectedBlock(state)
+                    || !isSafeTunnelBlock(client.world, cut) || motor.findAimPoint(cut) == null) continue;
+            motor.mineBlock(cut, false, false);
+            activeStatus = "clearing a side exit between shots";
+            return true;
+        }
+        return false;
     }
 
     private boolean escapeToBank(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats,
@@ -1098,8 +1194,8 @@ final class SurvivalReflexes {
         var step = retreat.bankStep(player.getPos(), player.isTouchingWater(), player.isOnGround(), lastTickSeen,
             threats, p -> TaskRunner.terrainCell(perception.getObserved(p)));
         if (step == null || step.target() == null && !player.isTouchingWater()) return false;
-        boolean guard = shieldUsable && (incomingArrow || primary != null && primary.rangedDrawing());
-        if (guard) executeShieldHold(player, primary, null, threats, incomingArrow);
+        boolean guard = shieldUsable && !canLowerGuard(player, threats);
+        if (guard) executeShieldHold(player, primary, threats, incomingArrow);
         if (step.target() == null) {
             if (primary != null && !primary.occluded() && !incomingArrow) {
                 var target = perception.findVisibleHostileById(primary.entityId());
@@ -1143,19 +1239,35 @@ final class SurvivalReflexes {
         retreat.follow(lastEscape, lastTickSeen, player.getX(), player.getZ(), contact);
     }
 
+    private Entity firstImpact(ClientPlayerEntity player) {
+        if (perception.incomingProjectiles().size() == 1) return perception.incomingProjectiles().getFirst();
+        var center = player.getBoundingBox().getCenter();
+        Entity first = null;
+        double soonest = Double.POSITIVE_INFINITY;
+        for (var shot : perception.incomingProjectiles()) {
+            var velocity = shot.getVelocity();
+            double time = center.subtract(shot.getPos()).dotProduct(velocity) / velocity.lengthSquared();
+            if (time < soonest) {
+                first = shot;
+                soonest = time;
+            }
+        }
+        return first;
+    }
+
     private Vec3d firingLine() {
-        Entity projectile = perception.incomingProjectiles().getFirst();
-        return projectile.getPos().subtract(projectile.getVelocity().multiply(4));
+        return incomingShot.getPos().subtract(incomingShot.getVelocity().multiply(4));
     }
 
     private CombatPlanner.Approach dodgeShot(ClientPlayerEntity player, CombatPlanner.EscapeAssessment route,
                                              List<CombatPlanner.ThreatInfo> threats) {
-        Vec3d velocity = perception.incomingProjectiles().getFirst().getVelocity();
+        Vec3d velocity = incomingShot.getVelocity();
         return CombatPlanner.escapeInput(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
             route, threats, perception.combatFlowProbe(), velocity.x, velocity.z);
     }
 
     private void moveAlongEscape(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats, boolean guarding) {
+        if (steerLanding(player)) return;
         var probe = perception.combatFlowProbe();
         var danger = CombatPlanner.pickPrimaryThreat(threats);
         boolean blast = danger != null && danger.blastRisk();
@@ -1163,7 +1275,7 @@ final class SurvivalReflexes {
             ? dodgeShot(player, lastEscape, threats)
             : CombatPlanner.escapeInput(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
                 lastEscape, threats, probe);
-        if (!guarding) {
+        if (!guarding && (blast || !retreat.watchingLine(lastTickSeen))) {
             // A jump can briefly change the whole set of apparent exits.
             // Don't turn the camera to follow a different one mid-air.
             boolean runway = player.isOnGround() && (step == null || step.runout());
@@ -1172,13 +1284,28 @@ final class SurvivalReflexes {
             motor.lookAtAngles(yaw, 8, Motor.LookMode.NORMAL);
         }
         if (step != null) {
-            boolean sprint = !guarding && step.runout()
+            boolean sprint = !guarding && !lastEscape.trapped() && step.runout() && !step.jump()
                 && CombatPlanner.hasRunout(player.getX(), player.getBlockY(), player.getZ(), lastEscape, probe);
-            motor.moveRelativeToYaw(step.dx(), step.dz(), sprint,
-                step.jump() || player.isTouchingWater());
+            takeCombatStep(player, step, sprint);
         } else if (player.isTouchingWater()) {
             motor.requestJump();
         }
+    }
+
+    private boolean steerLanding(ClientPlayerEntity player) {
+        if (player.isOnGround() || player.isTouchingWater()) return false;
+        Vec3d correction = retreat.airControl(player.getPos(), player.getVelocity(), lastTickSeen);
+        if (correction != null) motor.moveRelativeToYaw(correction.x, correction.z, false, false);
+        return true;
+    }
+
+    private void takeCombatStep(ClientPlayerEntity player, CombatPlanner.Approach step, boolean sprint) {
+        if (steerLanding(player)) return;
+        if (!player.isTouchingWater()) {
+            retreat.expectLanding(player.getPos(), step, lastTickSeen);
+            if (!step.runout() && !step.jump()) motor.requestSneak();
+        }
+        motor.moveRelativeToYaw(step.dx(), step.dz(), sprint, step.jump() || player.isTouchingWater());
     }
 
     /** A short wall, not a full shelter. A bad placement face cannot consume the entire encounter. */
@@ -1200,13 +1327,23 @@ final class SurvivalReflexes {
         for (int i = 0; i < height; i++) {
             BlockPos pos = wall.up(i);
             if (isSolidWall(perception.getObserved(pos))) continue;
-            if (blast) {
-                Box cell = new Box(pos);
-                for (LivingEntity mob : perception.visibleHostiles()) {
-                    if (mob.getBoundingBox().intersects(cell)) return false;
-                }
+            Box cell = new Box(pos);
+            if (!blast && player.getBoundingBox().intersects(cell)
+                    && Perception.isSolidSupport(perception.getObserved(feet.down()))) {
+                motor.moveToward(Vec3d.ofBottomCenter(feet), false, false, true, false);
+                activeStatus = "making room for cover";
+                return true;
             }
-            if (motor.findPlacementHit(pos) == null) return false;
+            for (LivingEntity mob : perception.visibleHostiles()) {
+                if (mob.getBoundingBox().intersects(cell)) return false;
+            }
+            if (motor.findPlacementHit(pos) == null) {
+                // On an exposed rim the near face may have no floor. Start
+                // one lower against the side of the player's observed tread.
+                if (blast || i != 0 || !Pathfinder.dry(perception.getObserved(pos.down()))
+                        || motor.findPlacementHit(pos.down()) == null) return false;
+                pos = pos.down();
+            }
             if (motor.placeBlockAt(pos, slot)) {
                 shelterBlocksPlaced++;
                 perception.recordObserved(pos, world.getBlockState(pos), false);
@@ -1237,7 +1374,7 @@ final class SurvivalReflexes {
             }
         }
 
-        if (!incomingArrow && (!shieldUsable || lastTickSeen - perception.lastAttackTick() > 8)
+        if (canLowerGuard(player, threats) && (!shieldUsable || lastTickSeen - perception.lastAttackTick() > 8)
                 && nearestMelee > 7.5 && closestVisibleRanged != null
                 && placeCover(player, world, closestVisibleRanged)) {
             retreat.pause(lastTickSeen);
@@ -1247,22 +1384,33 @@ final class SurvivalReflexes {
         executeFlee(player, threats, shieldUsable, incomingArrow);
     }
 
+    /** A single arrow says nothing about the next member of a patrol. If every
+     * crossbow is visibly loading, however, there's time to move at full speed. */
+    private boolean allReloading(List<CombatPlanner.ThreatInfo> threats) {
+        if (threats.isEmpty()) return false;
+        for (var t : threats) {
+            if (t.occluded() || t.kind() != CombatPlanner.ThreatKind.RANGED_OTHER) return false;
+            LivingEntity mob = perception.findVisibleHostileById(t.entityId());
+            if (mob == null || !mob.getActiveItem().isOf(Items.CROSSBOW)) return false;
+        }
+        return true;
+    }
+
+    private void raiseShield(ClientPlayerEntity player, Vec3d source) {
+        if (player.isUsingItem() && !player.getActiveItem().isOf(Items.SHIELD) && client.interactionManager != null) {
+            RangedSkill.interruptUse(player, client.interactionManager);
+        }
+        motor.faceDirectionCoarse(source, 12);
+        if (motor.selectShieldFriendlyMainHand()) motor.requestHoldUse();
+    }
+
     private void executeShieldHold(
         ClientPlayerEntity player,
         CombatPlanner.ThreatInfo primary,
-        LivingEntity liveTarget,
         List<CombatPlanner.ThreatInfo> threats,
         boolean incomingArrow
     ) {
-        if (incomingArrow && !perception.incomingProjectiles().isEmpty()) {
-            motor.faceDirectionCoarse(firingLine(), 24.0);
-        } else if (liveTarget != null) {
-            motor.faceDirectionCoarse(liveTarget.getEyePos(), 22.0);
-        } else if (primary != null) {
-            motor.faceDirectionCoarse(new Vec3d(primary.x(), primary.y() + 1.0, primary.z()), 22.0);
-        }
-        motor.selectShieldFriendlyMainHand();
-        motor.requestHoldUse();
+        raiseShield(player, RetreatCourse.shieldAim(player.getPos(), primary, threats, incomingArrow ? firingLine() : null));
         // Gently backpedal / sidestep if a melee threat is right on us and footing is safe
         if (primary != null && !primary.kind().isRanged() && primary.dist() < 2.8) {
             double bx = player.getX() - primary.x();
@@ -1279,7 +1427,7 @@ final class SurvivalReflexes {
                                  LivingEntity target, List<CombatPlanner.ThreatInfo> threats, boolean guarded) {
         int id = target.getId();
         boolean flank = pursuit.flank(id, lastTickSeen);
-        boolean block = guarded && primary.rangedDrawing() && recentBlockTicks == 0;
+        boolean block = guarded && !pursuit.opening(lastTickSeen) && !allReloading(threats);
         int side = (id & 1) == 0 ? 1 : -1;
         boolean counter = retreat.steering()
             || lastEscape.trapped() && primary.kind() == CombatPlanner.ThreatKind.SKELETON && threats.size() == 1;
@@ -1295,16 +1443,14 @@ final class SurvivalReflexes {
             return;
         }
         if (block) {
-            motor.faceDirectionCoarse(target.getEyePos(), 20);
-            motor.selectShieldFriendlyMainHand();
-            motor.requestHoldUse();
+            raiseShield(player, target.getEyePos());
         } else {
             motor.selectBestWeapon();
             motor.aimAtEntity(target, true);
         }
         if (step != null) {
             if (counter) retreat.counter(lastTickSeen);
-            motor.moveRelativeToYaw(step.dx(), step.dz(), !block && step.runout() && !step.jump(), step.jump());
+            takeCombatStep(player, step, !block && step.runout() && !step.jump());
         }
         activeStatus = (step == null ? "checking footing near " : flank ? "flanking " : block
             ? "shield-advancing on " : "rushing ") + primary.kind().wireName();
@@ -1337,9 +1483,11 @@ final class SurvivalReflexes {
             activeStatus = "cautious peek for occluded " + primary.kind().wireName();
         } else if (perception.hasIncomingArrow()) {
             // Look back along the witnessed flight, not at a hidden owner or a made-up escape bearing.
-            motor.faceDirectionCoarse(firingLine(), 16);
+            var velocity = incomingShot.getVelocity();
+            if (CombatPlanner.turnForShot(incomingShot.getX() - player.getX(), incomingShot.getZ() - player.getZ(),
+                    velocity.x, velocity.z, player.getYaw())) motor.faceDirectionCoarse(firingLine(), 16);
             var dodge = dodgeShot(player, null, List.of());
-            if (dodge != null) motor.moveRelativeToYaw(dodge.dx(), dodge.dz(), false, dodge.jump());
+            if (dodge != null) takeCombatStep(player, dodge, false);
             activeStatus = "locating incoming fire";
         } else {
             activeStatus = "holding guard";
@@ -1360,16 +1508,20 @@ final class SurvivalReflexes {
 
         int closeThreats = 0;
         double nearestMeleeDist = Double.POSITIVE_INFINITY;
-        boolean anySkeletonDrawing = false;
-        CombatPlanner.ThreatInfo closestMeleeThreat = null;
+        boolean shooter = false;
+        boolean aboutToFire = false;
         for (CombatPlanner.ThreatInfo t : threats) {
             if (!t.occluded() && t.dist() <= 8.5) closeThreats++;
-            if (!t.occluded() && t.kind().isRanged() && t.dist() <= 16.0 && t.rangedDrawing()) {
-                anySkeletonDrawing = true;
+            if (!t.occluded() && t.kind().isRanged() && t.dist() <= 18) {
+                shooter = true;
+                LivingEntity visible = perception.findVisibleHostileById(t.entityId());
+                if (visible != null && (chargedCrossbow(visible)
+                        || visible.getActiveItem().isOf(Items.BOW) && visible.getItemUseTime() >= 10)) {
+                    aboutToFire = true;
+                }
             }
             if (!t.occluded() && !t.kind().isRanged() && t.dist() < nearestMeleeDist) {
                 nearestMeleeDist = t.dist();
-                closestMeleeThreat = t;
             }
         }
 
@@ -1381,34 +1533,20 @@ final class SurvivalReflexes {
         float minSwingCooldown = isRanged ? 0.96f : (isBaby && boxDist < 2.2) ? 0.80f : 0.88f;
         boolean recentlyHurt = (lastTickSeen - perception.lastAttackTick()) <= 25;
 
-        // Active shield rhythm: guard between swings against packs, baby zombies, close melee, or drawing skeletons;
-        // drop shield briefly ONLY when sword swing is fully charged and target is in striking range!
         boolean incomingArrow = perception.hasIncomingArrow();
-        boolean readyToStrike = cooldown >= minSwingCooldown && !incomingArrow
-            && (boxDist <= 3.15 || nearestMeleeDist <= 3.1);
-        boolean wantBlockNow = shieldUsable && !readyToStrike && (
-            incomingArrow
-            || (anySkeletonDrawing && cooldown < 0.92f)
-            || (cooldown < 0.84f && (closeThreats >= 2 || isBaby || nearestMeleeDist < 3.6 || recentlyHurt))
-        );
-
-        // Calm directional gaze while holding shield; discrete human flick onto target only when swinging!
-        LivingEntity aimTarget = target;
-        if (wantBlockNow && closestMeleeThreat != null && closestMeleeThreat.dist() < 2.6 && closestMeleeThreat.entityId() != target.getId()) {
-            LivingEntity closerLive = perception.findVisibleHostileById(closestMeleeThreat.entityId());
-            if (closerLive != null) aimTarget = closerLive;
-        }
+        boolean readyToStrike = cooldown >= minSwingCooldown && boxDist <= 2.95;
+        boolean wantBlockNow = shieldUsable && CombatPlanner.guardMelee(incomingArrow, aboutToFire,
+            shooter && !pursuit.opening(lastTickSeen), readyToStrike,
+            closeThreats >= 2 || isBaby || nearestMeleeDist < 3.6 || recentlyHurt);
         if (wantBlockNow) {
-            if (incomingArrow && !perception.incomingProjectiles().isEmpty()) {
-                motor.faceDirectionCoarse(firingLine(), 24.0);
-            } else {
-                motor.faceDirectionCoarse(aimTarget.getEyePos(), 22.0);
-            }
-            motor.selectShieldFriendlyMainHand();
-            motor.requestHoldUse();
+            raiseShield(player, RetreatCourse.shieldAim(player.getPos(), primary, threats,
+                incomingArrow ? firingLine() : null));
         } else {
+            if (readyToStrike && player.getActiveItem().isOf(Items.SHIELD) && client.interactionManager != null) {
+                RangedSkill.interruptUse(player, client.interactionManager);
+            }
             motor.selectBestWeapon();
-            motor.attackEntity(aimTarget, minSwingCooldown, true);
+            motor.attackEntity(target, minSwingCooldown, true);
         }
 
         if (!player.isTouchingWater()) {
@@ -1418,12 +1556,12 @@ final class SurvivalReflexes {
                     pursuit.flank(target.getId(), lastTickSeen), strafeSign);
             if (step != null) {
                 boolean sprint = !wantBlockNow && closeThreats < 2 && boxDist > 3.5 && step.runout() && !step.jump();
-                motor.moveRelativeToYaw(step.dx(), step.dz(), sprint, step.jump());
+                takeCombatStep(player, step, sprint);
             }
         }
 
         activeStatus = (wantBlockNow ? "guarding against " : (closeThreats >= 2 ? "fighting pack (" + closeThreats + ") " : "fighting "))
-            + aimTarget.getType().getName().getString();
+            + target.getType().getName().getString();
     }
 
     // ===================== EMERGENCY SHELTER / BURROW-IN =====================
@@ -2321,6 +2459,7 @@ final class SurvivalReflexes {
     private void closeScreenIfOpen() {
         if (client.currentScreen != null || gui.isBusy()) {
             recoverySwap = false;
+            combatSwap = false;
             gui.abort();
         }
     }
@@ -2426,7 +2565,7 @@ final class SurvivalReflexes {
         if (support == null) return false;
         BlockPos source = support.getY() > feet.getY() ? feet.up() : support.up();
         Vec3d face = Vec3d.ofCenter(support).lerp(Vec3d.ofCenter(source), 0.5);
-        if (player.isUsingItem() && client.interactionManager != null) client.interactionManager.stopUsingItem(player);
+        if (player.isUsingItem() && client.interactionManager != null) RangedSkill.interruptUse(player, client.interactionManager);
         motor.lookAtPoint(face, Motor.LookMode.COMBAT);
         if (motor.useBucket(slot, source)) {
             emergencyWater = new SafeDescent.WaterPickup(slot, source);
@@ -2459,6 +2598,11 @@ final class SurvivalReflexes {
 
     private final BreathEscape breathEscape = new BreathEscape();
     private int lastTickSeen;
+
+    private static boolean chargedCrossbow(LivingEntity mob) {
+        return mob.getMainHandStack().isOf(Items.CROSSBOW) && CrossbowItem.isCharged(mob.getMainHandStack())
+            || mob.getOffHandStack().isOf(Items.CROSSBOW) && CrossbowItem.isCharged(mob.getOffHandStack());
+    }
 
     private List<CombatPlanner.ThreatInfo> filterReachableThreats(List<CombatPlanner.ThreatInfo> raw, int currentTick) {
         var player = client.player;
@@ -2695,14 +2839,6 @@ final class SurvivalReflexes {
             if (Math.hypot(nx - t.x(), nz - t.z()) < 2.2) return false;
         }
         return true;
-    }
-
-    private boolean shouldJumpDirection(ClientPlayerEntity player, double dirX, double dirZ) {
-        if (player.horizontalCollision) return true;
-        int bx = (int) Math.floor(player.getX() + dirX * 0.9);
-        int bz = (int) Math.floor(player.getZ() + dirZ * 0.9);
-        BlockState ahead = perception.getObserved(bx, player.getBlockY(), bz);
-        return ahead != null && Perception.isSolidSupport(ahead);
     }
 
     /**

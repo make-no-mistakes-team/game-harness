@@ -56,7 +56,7 @@ final class Pathfinder {
         boolean allowTerrainDigging,
         boolean allowPlacing,
         boolean allowHypotheses,
-        boolean allowFoliageDrop,
+        boolean allowRunningJump,
         boolean safeStaircase,
         int maxDrop,
         int scaffoldCount,
@@ -66,22 +66,22 @@ final class Pathfinder {
         Construction construction
     ) {
         Options(boolean allowDigging, boolean allowTerrainDigging, boolean allowPlacing,
-                boolean allowHypotheses, boolean allowFoliageDrop, boolean safeStaircase,
+                boolean allowHypotheses, boolean allowRunningJump, boolean safeStaircase,
                 int maxDrop, int scaffoldCount) {
             this(allowDigging, allowTerrainDigging, allowPlacing, allowHypotheses,
-                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, 0, 0, false, Construction.ORDINARY);
+                allowRunningJump, safeStaircase, maxDrop, scaffoldCount, 0, 0, false, Construction.ORDINARY);
         }
 
         Options withStairHint(int dx, int dz) {
             if (dx == preferStairDx && dz == preferStairDz) return this;
             return new Options(allowDigging, allowTerrainDigging, allowPlacing, allowHypotheses,
-                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, dx, dz, allowBareHandedRock, construction);
+                allowRunningJump, safeStaircase, maxDrop, scaffoldCount, dx, dz, allowBareHandedRock, construction);
         }
 
         Options withBareHandedEscape() {
             if (allowBareHandedRock) return this;
             return new Options(allowDigging, allowTerrainDigging, allowPlacing, allowHypotheses,
-                allowFoliageDrop, safeStaircase, maxDrop, scaffoldCount, preferStairDx, preferStairDz, true, construction);
+                allowRunningJump, safeStaircase, maxDrop, scaffoldCount, preferStairDx, preferStairDz, true, construction);
         }
 
         static Options surface(int scaffolds, boolean healthy) {
@@ -121,6 +121,8 @@ final class Pathfinder {
     interface Goal {
         boolean isSatisfied(int x, int y, int z);
         double heuristic(int x, int y, int z);
+        default boolean acceptsPartial(int x, int y, int z) { return true; }
+        default boolean workPocket(int x, int y, int z) { return false; }
 
         static Goal near(BlockPos target, double range) {
             double rSq = range * range;
@@ -284,7 +286,7 @@ final class Pathfinder {
             }
 
             // Track best partial progress node (Baritone-style h + g / coeff)
-            if (!opts.crossing() && cur != root) {
+            if (!opts.crossing() && cur != root && goal.acceptsPartial(cur.x, cur.y, cur.z)) {
                 if (cur.h < nearestH) {
                     nearestH = cur.h;
                     nearestAny = cur;
@@ -389,7 +391,6 @@ final class Pathfinder {
         BlockState feetHere = p.getObserved(x, y, z);
         BlockState belowHere = p.getObserved(x, y - 1, z);
         boolean inWater = feetHere != null && feetHere.getFluidState().isIn(FluidTags.WATER);
-        boolean standingOnLeaves = belowHere != null && belowHere.getBlock() instanceof LeavesBlock;
         // Every placement move puts its scaffold immediately under the destination feet.
         boolean builtSupport = prevStep != null && !prevStep.toPlace().isEmpty();
         boolean canBuild = remaining > 0 && !inWater && (builtSupport || Perception.isSolidSupport(belowHere));
@@ -400,17 +401,17 @@ final class Pathfinder {
             int nz = z + d[1];
 
             // 1a. Same-level walk / swim / dig-walk / bridge
-            tryHorizontal(p, player, from, nx, y, nz, inWater, canBuild, prevStep, opts, out);
+            tryHorizontal(p, player, from, nx, y, nz, inWater, canBuild, prevStep, goal, opts, out);
 
             // 1b. Step up (+1 Y)
             tryStepUp(p, player, from, nx, y + 1, nz, inWater, opts, out);
 
-            // 1c. Descend / Drop (1..maxDrop down, or safe foliage drop up to 5 blocks)
-            tryDropOrStairDown(p, player, from, nx, y, nz, standingOnLeaves, prevStep, opts, out);
+            // 1c. Descend to supported ground or excavate one stair.
+            tryDropOrStairDown(p, player, from, nx, y, nz, prevStep, opts, out);
 
             if (opts.observedTravel() && !inWater) {
                 if (canBuild) tryPlacedStep(p, from, d[0], d[1], out);
-                if (opts.allowFoliageDrop && player != null && player.getHungerManager().getFoodLevel() > 6
+                if (opts.allowRunningJump && player != null && player.getHungerManager().getFoodLevel() > 6
                         && dry(p.getObserved(nx, y - 1, nz)) && !isAdjacentToOpenLavaDrop(p, x, y, z)) {
                     BlockPos landing = from.add(2 * d[0], 0, 2 * d[1]);
                     if (Perception.isSolidSupport(p.getObserved(landing))) landing = landing.up();
@@ -441,7 +442,7 @@ final class Pathfinder {
     }
 
     private void tryHorizontal(Perception p, ClientPlayerEntity player, BlockPos from, int nx, int y, int nz,
-                               boolean inWater, boolean canBuild, Step prevStep, Options opts, List<Step> out) {
+                               boolean inWater, boolean canBuild, Step prevStep, Goal goal, Options opts, List<Step> out) {
         BlockState dstFeet = p.getObserved(nx, y, nz);
         BlockState dstHead = p.getObserved(nx, y + 1, nz);
         BlockState dstBelow = p.getObserved(nx, y - 1, nz);
@@ -495,9 +496,10 @@ final class Pathfinder {
         if (feetCost > 0) { breaks.add(new BlockPos(nx, y, nz)); digCost += feetCost; }
 
         if (breaks.isEmpty()) return;
-        if (opts.observedTravel() && breaks.size() == 2) {
-            // Seeing a solid face isn't evidence of a passage. Only open a full doorway
-            // when the far side is already known, otherwise each replan can dig another one.
+        if (opts.observedTravel() && breaks.size() == 2
+                && !(opts.construction == Construction.ACCESS && goal.workPocket(nx, y, nz))) {
+            // A supported working pocket next to a seam needs no exit through the wall.
+            // A through route still needs to see land on the other side of a full doorway.
             int ex = nx + nx - from.getX(), ez = nz + nz - from.getZ();
             if (!columnClear(p, ex, y, ez) || !Perception.isSolidSupport(p.getObserved(ex, y - 1, ez))) return;
         }
@@ -550,13 +552,13 @@ final class Pathfinder {
     }
 
     private void tryDropOrStairDown(Perception p, ClientPlayerEntity player, BlockPos from, int nx, int y, int nz,
-                                    boolean standingOnLeaves, Step prevStep, Options opts, List<Step> out) {
-        // First: check natural drop through already-open column (1..maxDrop, or up to 5 from leaves onto dry ground, or into water!)
+                                    Step prevStep, Options opts, List<Step> out) {
+        // The takeoff surface does not change vanilla's safe fall distance.
         BlockState stepFeet = p.getObserved(nx, y, nz);
         BlockState stepHead = p.getObserved(nx, y + 1, nz);
 
         if (dry(stepFeet) && dry(stepHead)) {
-            int limit = standingOnLeaves && opts.allowFoliageDrop ? 5 : opts.maxDrop;
+            int limit = Math.min(3, opts.maxDrop);
             // The floor of a drop of N blocks is N+1 cells below the starting feet.
             for (int drop = 1; drop <= limit + 1; drop++) {
                 int ly = y - drop;
@@ -573,8 +575,7 @@ final class Pathfinder {
                     // Landed on solid at ly; feet are at ly + 1!
                     int landY = ly + 1;
                     if (landY < y) {
-                        double fallPenalty = (y - landY) > 3 ? 16.0 : 0.0;
-                        if (opts.observedTravel() && y - landY >= 3) fallPenalty += 14;
+                        double fallPenalty = opts.observedTravel() && y - landY >= 3 ? 14 : 0;
                         out.add(new Step(from, new BlockPos(nx, landY, nz), MoveKind.DROP, List.of(), List.of(),
                             6.5 + (y - landY) * 2.2 + fallPenalty));
                         return;

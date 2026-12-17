@@ -42,7 +42,7 @@ final class TaskPolicy {
                 if (i == tasks.size()) break;
                 if (finished.tick <= basisTick) continue;
                 Task next = tasks.get(i);
-                if (next.kind() != TaskKind.USE_ITEM && sameWork(finished.task, next)) i++;
+                if (!individualAction(next) && sameWork(finished.task, next)) i++;
             }
             return i;
         }
@@ -72,12 +72,18 @@ final class TaskPolicy {
         };
     }
 
+    private static boolean individualAction(Task task) {
+        return switch (task.kind()) {
+            case EYE, USE_ITEM, INTERACT_BLOCK, PLACE_BLOCK, CAMP -> true;
+            default -> false;
+        };
+    }
+
     static void append(Deque<Task> queue, Task active, Task proposed) {
         // A course belongs to the expedition, not to the number of times a plan listed it.
         // Repeated clicks (use_item) and later production after consumption are distinct work.
         if (lavaSurvey(proposed) && (lavaSurvey(active) || queue.stream().anyMatch(TaskPolicy::lavaSurvey))) return;
-        if (proposed.kind() == TaskKind.USE_ITEM || proposed.kind() == TaskKind.INTERACT_BLOCK
-                || proposed.kind() == TaskKind.PLACE_BLOCK || proposed.kind() == TaskKind.CAMP) {
+        if (individualAction(proposed)) {
             if (queue.size() < 8) queue.addLast(proposed);
             return;
         }
@@ -157,6 +163,26 @@ final class TaskPolicy {
             clear();
             return true;
         }
+    }
+
+    // Follow explicit edges from the failed task; never guess dependencies
+    // from a recipe name or throw away an independent detour.
+    static void cancelDependents(Deque<Task> queue, String id, String outcome) {
+        if (!"failed".equals(outcome) && !"blocked".equals(outcome) && !"refused".equals(outcome)
+                && !"timeout".equals(outcome)) return;
+        var iter = queue.iterator();
+        while (iter.hasNext()) {
+            Task task = iter.next();
+            if (id.equals(task.prerequisite())) {
+                id = task.id();
+                iter.remove();
+            }
+        }
+    }
+
+    static boolean deferBatch(Task work, float health, int hunger, int ready, int raw) {
+        return health <= 6 && hunger < 18 && ready == 0 && raw == 0 && work.kind() == TaskKind.SMELT
+            && !TaskRunner.isMeatSmeltTarget(work.target());
     }
 
     static boolean recoveryRoute(Task task) {

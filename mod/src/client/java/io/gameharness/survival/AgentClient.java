@@ -9,17 +9,19 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.util.Set;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.CreditsScreen;
 import net.minecraft.client.gui.screen.DeathScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.Registries;
 import net.minecraft.world.GameMode;
+
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE;
 
 /**
  * Clean, modular Fabric 1.21.4 Survival Agent entrypoint.
@@ -28,9 +30,6 @@ import net.minecraft.world.GameMode;
  */
 public final class AgentClient implements ClientModInitializer {
     private static final boolean REPORT_GUI_SLOTS = Boolean.getBoolean("gh.agent.gui_slots");
-    private static final Set<String> VERIFIED_BENCHMARK_GOALS = Set.of(
-        "wooden_pickaxe", "stone_pickaxe", "iron_pickaxe", "diamond", "diamond_pickaxe", "nether_portal"
-    );
 
     private static AgentClient active;
 
@@ -56,7 +55,7 @@ public final class AgentClient implements ClientModInitializer {
     private StrategistBridge strategist;
     private BehaviorTracer tracer;
     private AgentPauseEpisodes pauses;
-    private boolean modelDeclaredGoalComplete;
+    private final CampaignProof campaign = new CampaignProof();
 
     private long tick;
     private int life = 1;
@@ -119,6 +118,7 @@ public final class AgentClient implements ClientModInitializer {
         progressMonitor = new ProgressMonitor();
         tasks = new TaskRunner(client, motor, perception, pathfinder, route, gui, reflexes, descent, caves, portal, goal);
         tasks.attachMonitors(deathMemory, progressMonitor);
+        perception.onExplosion(tasks.ranged::explosion);
         tracer = new BehaviorTracer(directory, startWallMs);
         gui.attachTracer(tracer);
         pastime.attachTracer(tracer);
@@ -126,31 +126,45 @@ public final class AgentClient implements ClientModInitializer {
         strategist = StrategistBridge.open(directory, goal);
         if (strategist != null) {
             tasks.setModelControlled(true);
+        } else if ("beat_game".equals(goal) || "custom".equals(goal)) {
+            throw new IllegalStateException("This objective requires a model strategist.");
         }
         pauses = new AgentPauseEpisodes(directory, 0);
     }
 
     private void onTick(MinecraftClient client) {
-        if (ended) return;
-
-        // Respect clean runner stop marker immediately
+        // Keep a terminal snapshot intact until the owner requests client shutdown.
         if (Files.exists(runnerStopMarker, LinkOption.NOFOLLOW_LINKS)) {
-            if (motor != null) motor.releaseKeys();
-            if (tick > 0) publishProgress(client, "stopping for runner", false, wasDead ? "death_screen" : "playing");
-            shutdown("runner_stop");
+            if (!ended) {
+                if (tick > 0 && (wasDead || client.world != null && client.player != null && client.player.isAlive())) {
+                    publishProgress(client, "stopping for runner", false, wasDead ? "death_screen" : "playing");
+                }
+                shutdown("runner_stop");
+            }
+            client.scheduleStop();
             return;
         }
+        if (ended) return;
 
         if (pastime != null) pastime.beforeTick();
-        if (client.world == null || client.player == null) return;
-        if (client.interactionManager == null || client.interactionManager.getCurrentGameMode() != GameMode.SURVIVAL) return;
+        boolean outsideSurvival = client.interactionManager != null
+            && client.interactionManager.getCurrentGameMode() != GameMode.SURVIVAL;
+        boolean endCredits = !outsideSurvival && campaign.observeScreen(client.currentScreen);
+        // A removed player with positive health is not a death. During a portal
+        // handoff, wait for the live player and world to agree before acting.
+        if (client.world == null || client.player == null || client.player.getWorld() != client.world
+                || client.interactionManager == null || outsideSurvival
+                || client.player.isRemoved() && !client.player.isDead() && !(client.currentScreen instanceof DeathScreen)) {
+            if (motor != null) motor.releaseKeys();
+            return;
+        }
 
         initSubsystems(client);
         tick++;
         ClientPlayerEntity player = client.player;
 
         // 1. Handle death & vanilla respawn cleanly!
-        if (!player.isAlive() || player.getHealth() <= 0f || client.currentScreen instanceof DeathScreen) {
+        if (player.isDead() || client.currentScreen instanceof DeathScreen) {
             pastime.cancel();
             motor.releaseKeys();
             gui.abort();
@@ -173,26 +187,45 @@ public final class AgentClient implements ClientModInitializer {
             return;
         }
 
-        if (wasDead) {
-            wasDead = false;
-            respawns++;
-            life = respawns + 1;
+        boolean respawned = wasDead;
+        var dimension = client.world.getRegistryKey();
+        boolean transferred = campaign.observeAlive(dimension, respawned);
+        if (tick == 1 || transferred || respawned) caves.enterDimension(dimension);
+        if (respawned || transferred) {
+            pastime.cancel();
+            motor.releaseKeys();
             perception.resetForLife();
             motor.resetForLife();
             reflexes.resetForLife();
-            tasks.resetForLife();
-            if (progressMonitor != null) progressMonitor.resetForLife();
+            if (respawned) tasks.resetForLife();
+            else tasks.dimensionChanged((int) tick);
+            progressMonitor.resetForLife();
+            lastX = lastY = lastZ = Double.NaN;
+            lastYaw = lastPitch = Float.NaN;
+        }
+        if (respawned) {
+            wasDead = false;
+            respawns++;
+            life = respawns + 1;
             writeLifeReceipt(true, "playing");
             appendEvent("respawn", "Respawned into life " + life);
+        } else if (transferred) {
+            appendEvent("dimension_changed", dimension.getValue().toString());
         }
 
         // 2. Check goal victory!
         if (hasAchievedGoal(player)) {
-            motor.releaseKeys();
-            publishProgress(client, "goal verified: " + goal, true, "playing");
+            publishProgress(client, "goal reached: " + goal, true, "playing");
             appendEvent("goal_won", "Achieved goal " + goal + " at tick " + tick);
-            ended = true;
             shutdown("goal_completed");
+            return;
+        }
+        if (endCredits && client.currentScreen instanceof CreditsScreen credits) {
+            motor.releaseKeys();
+            publishProgress(client, "viewing End credits", false, "playing");
+            // Only a campaign stops at the poem. For other objectives use
+            // vanilla Escape to return to play after recording the observation.
+            if (campaign.creditsSeen() && !"beat_game".equals(goal)) credits.keyPressed(GLFW_KEY_ESCAPE, 0, 0);
             return;
         }
 
@@ -215,9 +248,6 @@ public final class AgentClient implements ClientModInitializer {
         if (strategist != null && !player.isSleeping()) {
             StrategistBridge.IncomingPlan plan = strategist.pollNewPlan(tick, life, client.world.getRegistryKey().getValue().toString());
             if (plan != null) {
-                if (plan.goalComplete() && !VERIFIED_BENCHMARK_GOALS.contains(goal)) {
-                    modelDeclaredGoalComplete = true;
-                }
                 if (plan.combatStance() != null && !plan.combatStance().isEmpty()) {
                     reflexes.setCombatStance(CombatPlanner.CombatStance.parse(plan.combatStance()));
                 }
@@ -227,13 +257,23 @@ public final class AgentClient implements ClientModInitializer {
                     + " [stance=" + (plan.combatStance().isEmpty() ? "unchanged" : plan.combatStance())
                     + ", descent=" + (plan.descentMethod() == null ? "unchanged" : plan.descentMethod().wireName())
                     + "]: " + plan.rationale());
+                if (CampaignProof.acceptsReport(goal, plan.goalComplete())) {
+                    // Don't wait for the periodic snapshot: the host needs this
+                    // plan's acknowledgment to attach the unverified report.
+                    publishStrategy(client);
+                    publishProgress(client, "model reported completion (unverified)", true, "playing");
+                    shutdown("goal_completed");
+                    return;
+                }
             }
         }
 
         // 5. Run motor tick -> survival reflexes -> foreground tasks!
         motor.beginTick((int) tick);
-        boolean reflexActive = !player.isSleeping() && reflexes.tick((int) tick);
-        if (!reflexActive) {
+        boolean reflexActive = !player.isSleeping() && reflexes.tick((int) tick, tasks.combatOrder());
+        if (reflexActive) {
+            tasks.ranged.interrupt();
+        } else {
             tasks.tick((int) tick);
         }
         tasks.settleFurnaceJob(player, (int) tick);
@@ -252,16 +292,18 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!
-        if (strategist != null && (tick % 15 == 0 || tick <= 2)) {
-            strategist.publishState(player, client.world, perception, tasks, reflexes, descent, caves, portal,
-                deathMemory, progressMonitor, life, tick);
-        }
+        if (strategist != null && (transferred || respawned || tick % 15 == 0 || tick <= 2)) publishStrategy(client);
         long nowMs = System.currentTimeMillis();
-        if (tick % 5 == 0 || nowMs - lastProgressWriteMs >= 250) {
+        if (transferred || respawned || tick % 5 == 0 || nowMs - lastProgressWriteMs >= 250) {
             lastProgressWriteMs = nowMs;
             String st = reflexes.activeStatus() != null ? reflexes.activeStatus() : tasks.statusText();
             publishProgress(client, st, false, "playing");
         }
+    }
+
+    private void publishStrategy(MinecraftClient client) {
+        strategist.publishState(client.player, client.world, perception, tasks, reflexes, descent, caves, portal,
+            deathMemory, progressMonitor, campaign, life, tick);
     }
 
     private boolean hasAchievedGoal(ClientPlayerEntity player) {
@@ -271,8 +313,7 @@ public final class AgentClient implements ClientModInitializer {
             case "iron_pickaxe" -> GuiHands.countItem(player, Items.IRON_PICKAXE) > 0;
             case "diamond" -> GuiHands.countItem(player, Items.DIAMOND) > 0;
             case "diamond_pickaxe" -> GuiHands.countItem(player, Items.DIAMOND_PICKAXE) > 0;
-            case "nether_portal" -> player.getWorld().getRegistryKey().getValue().toString().equals("minecraft:the_nether");
-            default -> modelDeclaredGoalComplete;
+            default -> campaign.dimensionGoalReached(goal);
         };
     }
 
@@ -297,14 +338,14 @@ public final class AgentClient implements ClientModInitializer {
         lastPitch = player.getPitch();
     }
 
-    private void publishProgress(MinecraftClient client, String status, boolean won, String lifePhase) {
+    private void publishProgress(MinecraftClient client, String status, boolean complete, String lifePhase) {
         ClientPlayerEntity player = client.player;
         boolean alive = "playing".equals(lifePhase) && player != null && player.isAlive() && player.getHealth() > 0f;
         JsonObject obj = new JsonObject();
         obj.addProperty("tick", Math.max(1L, tick));
         obj.addProperty("goal", goal);
         obj.addProperty("status", status);
-        obj.addProperty("won", won && alive);
+        campaign.addProgress(obj, goal, complete && alive);
         obj.addProperty("alive", alive);
         obj.addProperty("wall_ms", System.currentTimeMillis() - startWallMs);
         obj.addProperty("deaths", deaths);
@@ -332,7 +373,7 @@ public final class AgentClient implements ClientModInitializer {
             obj.addProperty("min_y", Math.round(descent.minY() * 100.0) / 100.0);
             obj.addProperty("max_y", Math.round(descent.maxY() * 100.0) / 100.0);
         }
-        if (portal != null && (portal.usedShoreCast() || "nether_portal".equals(goal))) {
+        if (portal != null && (portal.usedShoreCast() || "nether_portal".equals(goal) || "beat_game".equals(goal))) {
             obj.addProperty("frame_blocks", portal.frameBlocks());
             obj.addProperty("ignited", portal.ignited());
             if (portal.usedShoreCast()) {
@@ -463,6 +504,7 @@ public final class AgentClient implements ClientModInitializer {
     }
 
     private void shutdown(String reason) {
+        if (ended) return;
         ended = true;
         if (motor != null) motor.releaseKeys();
         if (pastime != null) pastime.cancel();

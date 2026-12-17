@@ -5,8 +5,10 @@ For product scope, gameplay, model strategy or verification changes, read the
 [behavior contract](docs/survival/behavior.md). The selectable milestones are
 checks on a general player, not a script to follow.
 
-Before editing code, use the [contributor workflow](docs/development/workflow.md)
-to locate the owner and select checks. Before desktop changes, also read
+For every feature or fix, follow the [contributor workflow](docs/development/workflow.md)
+before editing. Research the mechanism, compare approaches and define what
+would prove the change works. On a recurrence, explain what the previous
+checks missed before proposing another fix. Before desktop changes, also read
 [DESIGN.md](DESIGN.md). Check [perception](docs/survival/perception.md)
 before changing what either the player or the model can know.
 
@@ -18,6 +20,10 @@ natural transitions. Declare differences from it. A special prompt, fixture,
 alternate driver or evaluator-assisted run cannot stand in for ordinary play.
 Continuous input is not purposeful progress; smoothing alone is not natural aim.
 Natural waits need no substitute motion. User-reported defects are ground truth.
+
+Distinguish **implemented**, **tested** and **observed in ordinary play**.
+Never report a recurring problem as fixed on the strength of a build, a
+test count or a run that didn't exercise it.
 
 Lead status with the observed gameplay outcome and what remains failed or
 unproven. Reserve time for a representative run, inspection and user feedback.

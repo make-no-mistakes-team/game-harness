@@ -5,6 +5,26 @@ can fail because the model chose the wrong bank, Java kept walking back to an
 old waypoint, or the host lacked proof of entry. Locate the first point where
 intent and observed behavior diverge before changing a prompt or a controller.
 
+## Before implementing a feature or fix
+
+1. **Define success first.** Describe the starting conditions, the result a
+   user should see and what must keep working. For a failure, separate the
+   observation from the suspected cause. A missed pickup doesn't tell you
+   whether the block broke, the drop was lost or the player couldn't reach it.
+2. **Research the mechanism.** Trace the real path from input to outcome.
+   Check existing tests, relevant changes and prior failures. For unfamiliar
+   mechanics or APIs, consult the matching version's source, official docs or
+   a working implementation. Check which assumptions transfer. Identify
+   evidence that would distinguish the leading explanations.
+3. **Compare solutions.** For nontrivial changes, consider at least two
+   approaches. Explain why the chosen one addresses the cause, where it could
+   fail and which other callers it affects. Prefer a reusable capability over
+   a rule for one objective, world or sequence of inputs.
+4. **If a problem returns**, compare the new incident with the previous one.
+   Identify which assumption, controller handoff or missing test let it through.
+   Keep both cases in the regression checks. A similar symptom alone doesn't
+   establish the same cause.
+
 ## Trace a decision
 
 Use the private attempt directory printed by the runner. Keep identifiers,
@@ -54,6 +74,22 @@ of any interface you change.
   check a static layout.
 
 ## Choose checks
+
+Choose checks from the success criteria before editing. After the last
+change, exercise the reported case, a materially different case and a
+counterexample where the new behavior would be wrong. Check the caller and
+what happens immediately afterward, including interruption and recovery
+when relevant. A regression test should fail for the original defect and
+assert a user-visible result, not a particular implementation.
+
+For example, a climbing test should reach usable ground and resume the
+original task. Vary the approach angle or headroom. With an unsafe landing,
+require a safe alternative or a bounded refusal. Check camera behavior
+separately: eliminating spins can still leave rigid, mechanical aim.
+
+If a check fails, revisit the explanation before adjusting thresholds.
+Report which cases passed, failed or never occurred. If ordinary play is
+out of scope or the situation never arose, name the remaining live check.
 
 From the repository root after [setup](../setup.md), select the narrowest
 checks covering the change and its callers. These examples don't start a

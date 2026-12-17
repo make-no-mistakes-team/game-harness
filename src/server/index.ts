@@ -41,7 +41,7 @@ function sameSecret(a: string, b: string) {
 export async function createApplication({ projectRoot = PROJECT_ROOT, directory = DATA_DIR, port = APP_PORT,
     nonce = process.env.GAMEHARNESS_READY_NONCE ?? null } = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const auth = await AuthManager.create(directory, () => {});
+  const auth = await AuthManager.create(directory, () => {}, { autoRefreshModels: true });
   const agent = new SurvivalAgent(projectRoot, directory);
   const history = new RunHistory(projectRoot);
   const readiness = new Readiness(projectRoot, directory);

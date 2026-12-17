@@ -37,8 +37,10 @@ function success() {
   ].join(""), { headers: { "content-type": "text/event-stream" } });
 }
 
-for (const reasoning of [undefined, "low"] as const)
-  test(`authenticated Sol serializes ${reasoning ?? "unchanged backend-default"} reasoning without network`, async () => {
+for (const [modelId, reasoning] of [
+  ["gpt-6.1-sol", undefined], ["gpt-6.1-sol", "low"], ["new-codex-2030.7", "low"],
+] as const)
+  test(`authenticated ${modelId} serializes ${reasoning ?? "unchanged backend-default"} reasoning without network`, async () => {
     const directory = await mkdtemp(join(tmpdir(), "gameharness-auth-reasoning-"));
     await mkdir(join(directory, "auth"), { mode: 0o700 });
     const storage = await AuthStorage.create(join(directory, "auth/gameharness.sqlite"));
@@ -46,19 +48,25 @@ for (const reasoning of [undefined, "low"] as const)
       await storage.credentials.set("openai-codex", { type: "oauth", access: fakeToken(1),
         refresh: "local-unused-refresh", expires: Date.now() + 3_600_000, accountId: "loopback-account" });
     } finally { storage.close(); }
-    const requests: Array<{ account: string | null; body: Record<string, unknown> }> = [];
+    let discoveryVersion: string | null = null;
+    const requests: Array<{ account: string | null; version: string | null; body: Record<string, unknown> }> = [];
     const mockedFetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
-      if (request.method === "GET" && new URL(request.url).pathname.endsWith("/models"))
-        return Response.json({ models: [{ slug: "gpt-6.1-sol", display_name: "GPT-6.1 Sol",
+      if (request.method === "GET" && new URL(request.url).pathname.endsWith("/codex/models")) {
+        discoveryVersion = new URL(request.url).searchParams.get("client_version");
+        // A stale client gets a valid but incomplete account list.
+        if (!discoveryVersion || Bun.semver.order(discoveryVersion, "0.178.0") < 0 ||
+            request.headers.get("version") !== discoveryVersion) return Response.json({ models: [] });
+        return Response.json({ models: [{ slug: modelId, display_name: "Discovered model",
           context_window: 500_000, default_reasoning_level: "medium",
           supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }],
           input_modalities: ["text", "image"], prefer_websockets: false }] });
+      }
       if (request.method !== "POST" || !new URL(request.url).pathname.endsWith("/responses"))
         throw new Error("Offline reasoning test refuses all other requests");
       const bytes = new Uint8Array(await request.arrayBuffer());
       const decoded = request.headers.get("content-encoding") === "zstd" ? Bun.zstdDecompressSync(bytes) : bytes;
-      requests.push({ account: request.headers.get("chatgpt-account-id"),
+      requests.push({ account: request.headers.get("chatgpt-account-id"), version: request.headers.get("version"),
         body: JSON.parse(new TextDecoder().decode(decoded)) });
       return success();
     }, { preconnect: globalThis.fetch.preconnect }));
@@ -67,12 +75,13 @@ for (const reasoning of [undefined, "low"] as const)
       auth = await AuthManager.create(directory, () => {}, { singleInferenceDispatch: true, reasoning });
       await auth.refreshModels();
       expect(auth.snapshot().status).toBe("ready");
-      const agent = await auth.createAgent({ modelId: "gpt-6.1-sol", systemPrompt: ["Offline serialization proof"], tools: [] });
+      const agent = await auth.createAgent({ modelId, systemPrompt: ["Offline serialization proof"], tools: [] });
       expect(agent.state.thinkingLevel).toBe(reasoning ? Effort.Low : undefined);
       await agent.prompt("Offline request only");
       expect(requests).toHaveLength(1);
       expect(requests[0]?.account).toBe("loopback-account");
-      expect(requests[0]?.body.model).toBe("gpt-6.1-sol");
+      expect(requests[0]?.version).toBe(discoveryVersion);
+      expect(requests[0]?.body.model).toBe(modelId);
       if (reasoning) expect(requests[0]?.body.reasoning).toMatchObject({ effort: "low" });
       else expect(requests[0]?.body).not.toHaveProperty("reasoning");
     } finally {

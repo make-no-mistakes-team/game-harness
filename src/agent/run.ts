@@ -5,7 +5,7 @@ import { access, appendFile, lstat, mkdir, mkdtemp, open, readdir, readFile, rea
 import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { SURVIVAL_AGENT_GOALS as GOALS, type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
+import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS as GOALS, type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
 import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
@@ -18,7 +18,7 @@ import { currentKernelBootMs, openOrphanAutosave, ordinaryRunBasename as RUN_BAS
   orphanAutosaveProvenance, readCrashAutosave } from "./crash-autosave.ts";
 import { admitRun, diskBytes } from "./storage.ts";
 import { finalPauseEvidence, PAUSE_DIAGNOSTICS } from "./pause-evidence.ts";
-import { readStrategy, type StrategyOptions } from "./strategy-options.ts";
+import { readStrategy, reasoningStartupFailure, type StrategyOptions } from "./strategy-options.ts";
 import { readSavedPlayerStats, resourcePickupDeltas, savedDeathDelta, verifySurvival } from "./verify.ts";
 import { openOperatorStop, serverSaveEvidence } from "./operator-stop.ts";
 
@@ -99,10 +99,11 @@ class Stop extends Error {
 
 const usage = `GameHarness Survival
 
-Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL] GOAL [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]
+Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL [--reasoning LEVEL]] GOAL [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]
        bun run diagnose:pool
 
 GOAL: ${GOALS.join(" | ")}
+--reasoning LEVEL: auto (default) | ${REASONING_LEVELS.join(" | ")}. Explicit levels require model support.
 --continue-from copies an eligible closed Survival world or saved portal checkpoint.
 --recover-crash-autosave explicitly copies an ordinary autosave after a host reboot.
 --recover-orphan-autosave requires SURVIVAL_AGENT_ORPHAN_SCOPE and confirmed source closure.
@@ -131,8 +132,8 @@ function readParallelWorld(rawArgs: string[]) {
       revealOres = true;
     } else {
       args.push(arg);
-      // A free-form strategy task may literally be "--parallel-world".
-      if (arg === "--task" && i + 1 < rawArgs.length) args.push(rawArgs[++i]!);
+      // Leave strategy option values intact, even when they look like lane flags.
+      if ((arg === "--task" || arg === "--reasoning") && i + 1 < rawArgs.length) args.push(rawArgs[++i]!);
     }
   }
   if (parallelWorld && args[0]?.startsWith("--diagnostic-")) throw new Error(parallelWorldUsage);
@@ -1020,7 +1021,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       if (expeditionAdvisor) {
         stage = "expedition_startup";
         startup.throwIfAborted();
-        // Local control is selected before launch. Authorization opens in the background.
+        // Auto opens authorization in the background. Explicit reasoning requires admission first.
         await expeditionAdvisor.start();
         await record("expedition_ready");
       }
@@ -1217,6 +1218,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       else if (error instanceof ModelActorCompatibilityError) result = new Stop("failed", error.message);
       else if (startupDeadline.aborted && stage !== "playing") {
         result = new Stop("startup_limit", "Minecraft did not start before the startup limit.");
+      } else if (stage === "expedition_startup" && expeditionAdvisor?.declaration.selection.reasoning &&
+          expeditionAdvisor.outcome().admission === "unavailable") {
+        result = new Stop("failed", reasoningStartupFailure(expeditionAdvisor.declaration.model,
+          expeditionAdvisor.declaration.selection.reasoning));
       } else if (orphan && stage === "world_copy" && error instanceof Error) {
         result = new Stop("failed", error.message);
       } else {

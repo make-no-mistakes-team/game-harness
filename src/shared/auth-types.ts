@@ -1,8 +1,11 @@
+import type { ReasoningLevel } from "./goals.ts";
+
 export interface ModelOption {
   id: string;
   name: string;
   provider: string;
   context_window: number | null;
+  reasoning_levels: readonly ReasoningLevel[];
   input_modalities?: readonly string[];
   capability_provenance?: "discovered_sdk_descriptor_not_live_vision";
 }

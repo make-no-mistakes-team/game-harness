@@ -1,7 +1,16 @@
-import type { SurvivalThought } from "../../src/shared/goals.ts";
+import type { ReasoningLevel, SurvivalThought } from "../../src/shared/goals.ts";
 import { spriteImage } from "./art.ts";
 import { h } from "./dom.ts";
 import type { Ladder } from "./milestones.ts";
+
+export const REASONING_NAMES: Record<ReasoningLevel, string> = {
+  minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max",
+};
+
+export function modelLabel(run: { model: string | null; reasoning?: ReasoningLevel }) {
+  const name = run.model ?? "Unknown";
+  return run.reasoning ? `${name} · ${REASONING_NAMES[run.reasoning]} reasoning` : name;
+}
 
 export const clock = (ms: number) => {
   const total = Math.max(0, Math.floor(ms / 1000));

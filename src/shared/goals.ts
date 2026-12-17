@@ -6,9 +6,18 @@ export type SurvivalAgentGoal = (typeof SURVIVAL_AGENT_GOALS)[number];
 
 export const SURVIVAL_AGENT_STRATEGIES = ["deterministic", "model"] as const;
 export type SurvivalAgentStrategy = (typeof SURVIVAL_AGENT_STRATEGIES)[number];
+
+/** Explicit Codex effort tiers only. Auto omits the preference entirely. */
+export const REASONING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
+export function isReasoningLevel(value: unknown): value is ReasoningLevel {
+  return REASONING_LEVELS.some(level => level === value);
+}
+
 export interface SurvivalModelSelection {
   provider: string;
   modelId: string;
+  reasoning?: ReasoningLevel;
 }
 
 /** Identity is explicit; validation does not open credentials or contact a provider. */
@@ -17,6 +26,8 @@ export function survivalModelIdentity(selection: SurvivalModelSelection): string
       !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(selection.provider) ||
       !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(selection.modelId))
     throw new Error("Select an explicit model as PROVIDER/MODEL.");
+  if (selection.reasoning !== undefined && !isReasoningLevel(selection.reasoning))
+    throw new Error("Select a supported reasoning level.");
   return `${selection.provider}/${selection.modelId}`;
 }
 export const SURVIVAL_AGENT_STRATEGY_OUTCOMES = [
@@ -35,6 +46,7 @@ export interface SurvivalAgentSnapshot {
   goal: SurvivalAgentGoal | null;
   strategy: SurvivalAgentStrategy | null;
   model: string | null;
+  reasoning?: ReasoningLevel;
   /** Projected only from the finalized model-strategy outcome. */
   strategyOutcome: (typeof SURVIVAL_AGENT_STRATEGY_OUTCOMES)[number] | null;
   status: string;

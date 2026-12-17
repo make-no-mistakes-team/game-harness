@@ -20,7 +20,9 @@ function applyProperties(node: HTMLElement, previous: Props, next: Props) {
       if (value !== previous[key]) node.addEventListener(key.slice(2), value as EventListener);
     } else if (key === "class") {
       if (node.className !== String(value)) node.className = String(value);
-    } else if (key === "src" || key === "href") {
+    } else if (key === "src" || key === "href" || key === "value" && node instanceof HTMLOptionElement) {
+      // An option without a value attribute adopts its label when the text
+      // child is appended. Keep explicit empty values (e.g. Auto) empty.
       if (node.getAttribute(key) !== String(value)) node.setAttribute(key, String(value));
     }
     else if (key.startsWith("aria-") || key.startsWith("data-") || key === "for") node.setAttribute(key, String(value));

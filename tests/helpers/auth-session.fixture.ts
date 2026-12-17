@@ -70,14 +70,20 @@ try {
           supported_reasoning_levels: ["low", "medium"], priority: 1 },
         { slug: "gpt-6.1-sol-wm", priority: 2, input_modalities: ["text", "image"] },
         { slug: "gpt-6.1-sol", visibility: "hide" },
+        { slug: "gpt-6.3-astra", priority: 3, default_reasoning_level: "medium",
+          supported_reasoning_levels: ["persistent", { effort: "max" }, "medium", "medium", "none"] },
+        { slug: "empty-levels", priority: 4, default_reasoning_level: "low", supported_reasoning_levels: [] },
         { slug: "unusable", supports_tools: false },
         { slug: "image-only", input_modalities: ["image"] },
         { slug: "audio-only", input_modalities: ["audio"] },
         { slug: "bad\nheader" }, { slug: " a-trimmed-id " }, { slug: "a".repeat(193) },
         { slug: novelId, priority: 3 }, null,
       ] });
-      if (catalogRequests === 5) return new Response("private upstream body", { status: 403 });
-      if (catalogRequests === 6) {
+      if (catalogRequests === 5) return Response.json({ models: [
+        { slug: novelId, supported_reasoning_levels: [{ effort: "medium" }] },
+      ] });
+      if (catalogRequests === 6) return new Response("private upstream body", { status: 403 });
+      if (catalogRequests === 7) {
         catalogEntered.resolve();
         await catalogReleased.promise;
       }
@@ -151,14 +157,24 @@ try {
     }
     await refresh();
     const state = manager.snapshot();
-    assert.deepEqual(state.models.map(model => model.id), [novelId, "gpt-6.1-sol-wm"]);
+    assert.deepEqual(state.models.map(model => [model.id, model.reasoning_levels]), [
+      [novelId, ["low", "medium"]], ["gpt-6.1-sol-wm", []],
+      ["gpt-6.3-astra", ["medium", "max"]], ["empty-levels", []],
+    ]);
     assert.equal(state.error, null);
     assert.ok(!JSON.stringify(state).includes("owned-account"));
     assert.ok(!JSON.stringify(state).includes(token(1)));
     assert.throws(() => manager!.createInferenceSession({ modelId, consumer: inertConsumer }));
+    for (const id of ["gpt-6.1-sol-wm", "gpt-6.3-astra", "empty-levels"])
+      assert.throws(() => manager!.createInferenceSession({ modelId: id, consumer: inertConsumer }), /reasoning level/);
     const novel = manager.createInferenceSession({ modelId: novelId, consumer: inertConsumer });
     assert.equal(novel.thinkingLevel, Effort.Low);
     assert.equal(novel.model.id, novelId);
+    await refresh();
+    assert.deepEqual(manager.snapshot().models[0]?.reasoning_levels, ["medium"]);
+    assert.throws(() => manager!.createInferenceSession({ modelId: novelId, consumer: inertConsumer }), /reasoning level/);
+    assert.equal(novel.thinkingLevel, Effort.Low);
+    assert.equal((await novel.getApiKey(novel.model)(initial)).credentialId, selected.id);
     await novel.close();
     assert.equal(active.signal.aborted, false);
     assert.equal((await active.getApiKey(active.model)(initial)).credentialId, selected.id);
@@ -181,6 +197,9 @@ try {
     assert.equal(session.thinkingLevel, Effort.Low);
     assert.equal(session.singleInferenceDispatch, true);
     assert.equal(typeof session.streamFn, "function");
+    assert.throws(() => session.streamFn!(session.model, { messages: [] }, {
+      reasoning: Effort.Medium,
+    }), /reasoning level/);
     const actual = await session.getApiKey(session.model)(initial);
     assert.equal(actual.credentialId, selected.id);
     assert.equal(actual.apiKey, token(1));

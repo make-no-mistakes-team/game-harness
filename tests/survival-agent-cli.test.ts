@@ -11,8 +11,13 @@ async function invoke(...args: string[]) {
 }
 test("ordinary v2 fresh, model, continuation and ore-assisted commands reach the real display guard", async () => {
   for (const args of [["--parallel-world", "diamond"], ["diamond", "--parallel-world", "--continue-from", runName],
-    ["--strategy", "model", "--model", "fixture/model", "nether_portal"], ["--diagnostic-reveal-ores", "diamond"]])
+    ["--strategy", "model", "--model", "fixture/model", "nether_portal"], ["--diagnostic-reveal-ores", "diamond"],
+    ["--strategy", "model", "--model", "fixture/model", "--reasoning", "high", "diamond", "--continue-from", runName]])
     expect(await invoke(...args)).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("refusing to use a desktop display") });
+});
+test("a lane flag cannot hide a missing reasoning value", async () => {
+  expect(await invoke("--strategy", "model", "--model", "fixture/model", "--reasoning", "--parallel-world", "high", "diamond"))
+    .toMatchObject({ code: 1, stderr: expect.stringContaining("Invalid or repeated --reasoning") });
 });
 test("parallel admission rejects recovery and diagnostic worlds before setup", async () => {
   for (const args of [["diamond", "--recover-crash-autosave", runName], ["diamond", "--recover-orphan-autosave", runName],

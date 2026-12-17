@@ -120,7 +120,9 @@ Space inventory slots on a 54px grid inside the 528×498px board.
 
 ## Components
 **Launcher.** Mark selected goals and modes with `aria-pressed`. Keep selection distinct from keyboard focus.
-Show the model selector and data-sharing notice only in **With model**. Explain blockers beside **Start run**.
+Show Model, Reasoning and the data-sharing notice only in **With model**.
+Pair the selectors on desktop and stack them on narrow screens. Explain
+blockers beside **Start run**.
 
 **Buttons.** Use neutral buttons for navigation and gold for Start run (22px/800).
 Hover changes the neutral fill; pressing an enabled button reduces brightness to 90%.

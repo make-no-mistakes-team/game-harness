@@ -1,7 +1,9 @@
+import { mapOpenAIReasoningEffort } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { AmbiguousIdentityError } from "@oh-my-pi/pi-catalog/compat/taxonomy";
 import { fetchCodexModels } from "@oh-my-pi/pi-catalog/discovery/codex";
 import { THINKING_EFFORTS, type Effort } from "@oh-my-pi/pi-catalog/effort";
+import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { modelKind, type Model } from "@oh-my-pi/pi-catalog/types";
 import { discoveryFetch, isRecord } from "@oh-my-pi/pi-catalog/utils";
 import { CODEX_BASE_URL, applyCodexResidencyHeader } from "@oh-my-pi/pi-catalog/wire/codex";
@@ -15,7 +17,7 @@ export const CODEX_WIRE_VERSION = "0.178.0";
 function advertisedModels(payload: unknown) {
   const rows = isRecord(payload) ? payload.models ?? payload.data : undefined;
   if (!Array.isArray(rows)) throw new Error("Missing Codex catalog");
-  const advertised = new Map<string, Effort[] | undefined>();
+  const advertised = new Map<string, Effort[]>();
   let validId = false;
   for (const row of rows) {
     if (!isRecord(row)) continue;
@@ -35,7 +37,7 @@ function advertisedModels(payload: unknown) {
       value => typeof value === "string" && value.trim().toLowerCase() === "text")) continue;
     const levels = row.supported_reasoning_levels;
     const efforts = Array.isArray(levels) ? THINKING_EFFORTS.filter(effort =>
-      levels.some(level => (isRecord(level) ? level.effort : level) === effort)) : undefined;
+      levels.some(level => (isRecord(level) ? level.effort : level) === effort)) : [];
     advertised.set(id, efforts);
   }
   if (rows.length && !validId) throw new Error("Malformed Codex catalog");
@@ -67,13 +69,13 @@ export async function discoverAccountModels(accessToken: string, accountId: stri
   for (const spec of result.models) {
     // The pinned SDK also invents a plain alias for certain worker slugs.
     // An alias not returned for this account must never become selectable.
-    if (!advertised.has(spec.id) || models.has(spec.id)) continue;
     const efforts = advertised.get(spec.id);
-    if (efforts?.length) {
+    if (!efforts || models.has(spec.id)) continue;
+    if (efforts.length) {
       spec.reasoning = true;
       spec.thinking = { mode: "effort", efforts };
     }
-    let model: Model;
+    let model: Model<"openai-codex-responses">;
     try {
       model = buildModel(spec);
     } catch (error) {
@@ -84,6 +86,14 @@ export async function discoverAccountModels(accessToken: string, accountId: stri
     if (model.provider !== "openai-codex" || model.api !== "openai-codex-responses" ||
         model.baseUrl !== CODEX_BASE_URL || modelKind(model) !== "chat" ||
         !model.input.includes("text") || model.supportsTools === false) continue;
+    // The SDK can infer a ladder or remap a tier. Offer only advertised
+    // efforts it will send unchanged. Auto must not trigger its minimum tier.
+    if (model.thinking) {
+      const supported = getSupportedEfforts(model);
+      const exact = efforts.filter(effort => supported.includes(effort) &&
+        mapOpenAIReasoningEffort(model, model.compat, effort) === effort);
+      model.thinking = exact.length ? { ...model.thinking, efforts: exact, requiresEffort: false } : undefined;
+    }
     // Use the same versioned HTTP transport for every selected account session.
     model.preferWebsockets = false;
     models.set(model.id, model);

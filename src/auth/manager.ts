@@ -14,13 +14,13 @@ import type {
 } from "@oh-my-pi/pi-ai/auth-storage";
 import type { ApiKeyResolveContext, ResolvedApiKey } from "@oh-my-pi/pi-ai/auth-retry";
 import { Agent } from "@oh-my-pi/pi-agent-core/agent";
-import type { AgentTool } from "@oh-my-pi/pi-agent-core/types";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { requireSupportedEffort } from "@oh-my-pi/pi-catalog/model-thinking";
+import type { AgentTool, StreamFn } from "@oh-my-pi/pi-agent-core/types";
+import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import { untilAborted } from "@oh-my-pi/pi-utils";
 import { setTransports } from "@oh-my-pi/pi-utils/logger";
 import type { AuthState } from "../shared/auth-types.ts";
+import type { ReasoningLevel } from "../shared/goals.ts";
 import {
   AUTH_MESSAGE_LIMIT,
   authWorkerMessageSchema,
@@ -92,7 +92,7 @@ export class AuthManager {
   readonly #directory: string;
   readonly #onChange: () => void;
   readonly #singleInferenceDispatch: boolean;
-  readonly #reasoning: "low" | undefined;
+  readonly #reasoning: ReasoningLevel | undefined;
   readonly #autoRefreshModels: boolean;
   #refreshTimer: ReturnType<typeof setTimeout> | null = null;
   #state: AuthState = {
@@ -122,7 +122,7 @@ export class AuthManager {
     directory: string,
     onChange: () => void,
     singleInferenceDispatch: boolean,
-    reasoning: "low" | undefined,
+    reasoning: ReasoningLevel | undefined,
     autoRefreshModels: boolean,
   ) {
     this.#auth = auth;
@@ -136,7 +136,7 @@ export class AuthManager {
   static async create(
     dataDir: string,
     onChange: () => void,
-    options: { singleInferenceDispatch?: boolean; reasoning?: "low"; autoRefreshModels?: boolean } = {},
+    options: { singleInferenceDispatch?: boolean; reasoning?: ReasoningLevel; autoRefreshModels?: boolean } = {},
   ): Promise<AuthManager> {
     if (options.singleInferenceDispatch) assertSingleDispatchEnvironment();
     const directory = join(dataDir, "auth");
@@ -371,7 +371,10 @@ export class AuthManager {
       throw new Error(
         "Choose a supported model from the authenticated account’s current discovery result",
       );
-    const thinkingLevel = this.#reasoning === undefined ? undefined : requireSupportedEffort(model, Effort.Low);
+    const thinkingLevel = this.#reasoning === undefined ? undefined :
+      getSupportedEfforts(model).find(effort => effort === this.#reasoning);
+    if (this.#reasoning !== undefined && thinkingLevel === undefined)
+      throw new Error("Choose a reasoning level supported by the selected model or use Auto.");
     const identity = resolveCredentialIdentityKey(PROVIDER, row.credential);
     if (!identity)
       throw new Error("This OAuth account has no routable identity");
@@ -407,12 +410,20 @@ export class AuthManager {
       )
         throw new Error("This session is authorized only for its selected Codex model");
     };
+    const stream = this.#singleInferenceDispatch ? singleDispatchCodexStream : accountCodexStream;
+    const streamFn: StreamFn = (requested, context, settings) => {
+      assertCurrent(requested);
+      if (settings?.reasoning !== thinkingLevel || settings?.disableReasoning ||
+          settings?.forceReasoningOff || settings?.minimizeEffort)
+        throw new Error("The reasoning level cannot change during a model session.");
+      return stream(model, context, settings);
+    };
     return Object.freeze({
       sessionId,
       model: selectedModel,
       thinkingLevel,
       singleInferenceDispatch: this.#singleInferenceDispatch,
-      streamFn: this.#singleInferenceDispatch ? singleDispatchCodexStream : accountCodexStream,
+      streamFn,
       signal: scope.controller.signal,
       getApiKey: (requested: Model) => {
         assertCurrent(requested);
@@ -712,6 +723,7 @@ export class AuthManager {
         id: model.id,
         name: model.name,
         provider: PROVIDER,
+        reasoning_levels: getSupportedEfforts(model),
         input_modalities: [...model.input],
         capability_provenance: "discovered_sdk_descriptor_not_live_vision" as const,
         context_window: Number.isFinite(model.contextWindow)

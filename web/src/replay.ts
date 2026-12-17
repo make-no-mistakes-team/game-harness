@@ -1,6 +1,6 @@
 import type { SurvivalReplay, SurvivalRun } from "../../src/shared/gui.ts";
 import { fetchReplay } from "./api.ts";
-import { clock, deaths, duration, freshFeed, pathList, resultLabel, thoughtFeed, vitals } from "./components.ts";
+import { clock, deaths, duration, freshFeed, modelLabel, pathList, resultLabel, thoughtFeed, vitals } from "./components.ts";
 import { h } from "./dom.ts";
 import { GOAL_NAMES, Ladder } from "./milestones.ts";
 
@@ -179,7 +179,7 @@ export class ReplayView {
       data.run.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
       h("div", { class: "raise" }, pathList(this.ladder)),
       h("div", { class: "vit raise" }, ...vitals(this.synced || !data.run.hasVideo ? point?.health ?? null : null, this.synced || !data.run.hasVideo ? point?.food ?? null : null)),
-      h("span", { class: "model" }, data.run.strategy === "model" ? `${data.run.model ?? "Unknown"} · With model` : "Player only"),
+      h("span", { class: "model" }, data.run.strategy === "model" ? `${modelLabel(data.run)} · With model` : "Player only"),
       data.run.canContinue ? h("button", { class: "btn", disabled: locked, title: locked ? "A run is already in progress." : "", onclick: () => continueRun(data.run) }, "Continue this world") : null);
     dialog.append(h("div", { class: "replay-layout" }, left, aside));
     return dialog;

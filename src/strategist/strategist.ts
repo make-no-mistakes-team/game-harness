@@ -311,7 +311,10 @@ async function openAuthSession(options: StrategistOptions) {
 
   const { AuthManager } = await import("../auth/manager.ts");
   let changed = () => {};
-  const auth = await AuthManager.create(options.authDirectory, () => changed(), { singleInferenceDispatch: true });
+  const auth = await AuthManager.create(options.authDirectory, () => changed(), {
+    singleInferenceDispatch: true,
+    reasoning: options.model.reasoning,
+  });
   const ready = Promise.withResolvers<boolean>();
   const onAbort = () => ready.resolve(false);
   const timer = setTimeout(onAbort, DISCOVERY_TIMEOUT_MS);
@@ -707,7 +710,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     }
   }
 
-  async function loop() {
+  async function admit() {
     try {
       const sys1Config = await resolveSystemOneConfig(options.authDirectory);
       systemOne = createSystemOneDecider(sys1Config);
@@ -722,13 +725,16 @@ export function composeMacroStrategist(options: StrategistOptions,
     try {
       authHandle = await openAuthSession(options);
       admission = "admitted";
-      await logEvent("strategist_admitted", { model: modelName });
+      await logEvent("strategist_admitted", { model: modelName, reasoning: authHandle.session.thinkingLevel });
     } catch (err) {
       admission = "unavailable";
       await logEvent("strategist_unavailable", { reason: err instanceof Error ? err.message : "unknown" });
-      return;
+      return false;
     }
+    return true;
+  }
 
+  async function loop() {
     while (!signal.aborted) {
       const st = await readState();
       if (st) {
@@ -839,7 +845,12 @@ export function composeMacroStrategist(options: StrategistOptions,
         }
       }
       drain = "running";
-      loopTask = loop().catch(() => {});
+      const opening = admit();
+      loopTask = opening.then(admitted => admitted ? loop() : undefined).catch(() => {});
+      // An explicit choice must survive the runner's fresh catalog check before
+      // game startup. Auto retains the ordinary asynchronous admission path.
+      if (options.model.reasoning && !await opening)
+        throw new Error(`Cannot start ${modelName} with ${options.model.reasoning} reasoning. Check model access and supported levels.`);
     },
     async stop() {
       shutdown.abort();

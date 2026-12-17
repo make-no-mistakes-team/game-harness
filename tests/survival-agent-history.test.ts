@@ -89,6 +89,25 @@ test("history keeps missing evidence unknown and does not invent an inventory ti
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("history and replay expose only declared, explicit reasoning without changing the model identity", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-reasoning-"));
+  try {
+    const dir = await fixture(root), history = new RunHistory(root);
+    const model = "openai-codex/fixture-strategy-a";
+    const declare = (reasoning?: string) => writeFile(join(dir, "declaration.json"), JSON.stringify({
+      ...declaration, strategy: { strategy: "model", model,
+        selection: { provider: "openai-codex", modelId: "fixture-strategy-a", reasoning } },
+    }));
+    await declare("high");
+    expect((await history.list(null, null)).items[0]).toMatchObject({ model, reasoning: "high" });
+    expect((await history.replay(run)).run).toMatchObject({ model, reasoning: "high" });
+    for (const level of [undefined, "auto", "persistent", "unknown"]) {
+      await declare(level);
+      expect((await history.replay(run)).run).not.toHaveProperty("reasoning");
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("replay rejects provisional wins and ignores a different attempt's final progress", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-replay-proof-"));
   try {

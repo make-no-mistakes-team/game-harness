@@ -1,10 +1,11 @@
-import type { SurvivalAgentGoal, SurvivalAgentStrategy, SurvivalSlot, SurvivalThought } from "./goals.ts";
+import type { ReasoningLevel, SurvivalAgentGoal, SurvivalAgentStrategy, SurvivalSlot, SurvivalThought } from "./goals.ts";
 
 export interface SurvivalRun {
   run: string;
   goal: SurvivalAgentGoal;
   strategy: SurvivalAgentStrategy;
   model: string | null;
+  reasoning?: ReasoningLevel;
   startedAt: string;
   durationMs: number | null;
   deaths: number | null;

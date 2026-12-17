@@ -7,7 +7,8 @@ import { AuthManager } from "../auth/manager.ts";
 import { APP_PORT, DATA_DIR, PROJECT_ROOT } from "../agent/paths.ts";
 import { privateJson } from "../minecraft/client.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
-import { SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES } from "../shared/goals.ts";
+import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES } from "../shared/goals.ts";
+import { modelPreferences } from "../shared/model-preferences.ts";
 import { resolveSystemOneConfig } from "../strategist/system-one.ts";
 import { GameArt } from "./game-art.ts";
 import { AgentRequestFault, SurvivalAgent } from "./survival-agent.ts";
@@ -23,7 +24,9 @@ const empty = z.strictObject({});
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
   continueFrom: z.string().refine(runNameValid).optional(),
   model: z.strictObject({ provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
-    modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/) }).optional() });
+    modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/),
+    reasoning: z.enum(REASONING_LEVELS).optional() }).optional() })
+  .refine(input => (input.strategy === "model") === (input.model !== undefined));
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -38,9 +41,28 @@ function sameSecret(a: string, b: string) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+async function loadModelPreferences(file: string) {
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT" && error.code !== "ELOOP") throw error;
+    });
+  if (!handle) return null;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 * 1024 || stat.uid !== process.getuid?.()) return null;
+    const parsed = modelPreferences.safeParse(await handle.readFile("utf8").then(JSON.parse).catch(() => null));
+    return parsed.success ? parsed.data : null;
+  } finally { await handle.close(); }
+}
+
 export async function createApplication({ projectRoot = PROJECT_ROOT, directory = DATA_DIR, port = APP_PORT,
     nonce = process.env.GAMEHARNESS_READY_NONCE ?? null } = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
+  // Electron uses a new loopback origin on each launch. Model preferences
+  // belong to the application data directory rather than that temporary port.
+  const preferencesFile = path.join(directory, "model-preferences.json");
+  let preferences = await loadModelPreferences(preferencesFile);
+  let savingPreferences = Promise.resolve();
   const auth = await AuthManager.create(directory, () => {}, { autoRefreshModels: true });
   const agent = new SurvivalAgent(projectRoot, directory);
   const history = new RunHistory(projectRoot);
@@ -103,7 +125,18 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
             const route = `${request.method} ${url.pathname}`;
             switch (route) {
               case "GET /v1/state": return json({ auth: auth.snapshot(), eulaAccepted: await consent(),
-                preparing: !!preparing, preparationError });
+                preparing: !!preparing, preparationError, modelPreferences: preferences });
+              case "POST /v1/model-preferences": {
+                const next = await body(request, modelPreferences);
+                if (closing) throw new HttpError(503, "unavailable", "GameHarness is shutting down.");
+                const saved = savingPreferences.then(async () => {
+                  await privateJson(preferencesFile, next);
+                  preferences = next;
+                });
+                savingPreferences = saved.catch(() => {});
+                await saved;
+                return new Response(null, { status: 204, headers });
+              }
               case "GET /v1/survival-agent": return json(agent.snapshot());
               case "GET /v1/readiness": return json(await readiness.snapshot(agent.busy()));
               case "GET /v1/history": return json(await history.list(url.searchParams.get("goal"), url.searchParams.get("before")));
@@ -142,10 +175,13 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                 if (input.continueFrom && !await history.canContinue(input.continueFrom, input.goal))
                   throw new HttpError(400, "ineligible_continuation", "This world cannot continue with the selected goal.");
                 if (input.model) {
+                  const { provider, modelId, reasoning } = input.model;
                   const catalog = auth.snapshot();
-                  if (catalog.status !== "ready" || !catalog.authenticated ||
-                      !catalog.models.some(model => model.provider === input.model!.provider && model.id === input.model!.modelId))
+                  const selected = catalog.models.find(model => model.provider === provider && model.id === modelId);
+                  if (catalog.status !== "ready" || !catalog.authenticated || catalog.provider !== provider || !selected)
                     throw new HttpError(400, "model_unavailable", "Choose a model from the connected account's catalog.");
+                  if (reasoning && !selected.reasoning_levels.includes(reasoning))
+                    throw new HttpError(400, "unsupported_reasoning", "Choose a reasoning level supported by the selected model.");
                 }
                 const ready = await readiness.snapshot(agent.busy());
                 if (ready.laneBusy) throw new HttpError(409, "busy", "A command-line run is using Minecraft.");
@@ -217,7 +253,7 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
     if (closeTask) return closeTask;
     closing = true; controller.abort();
     closeTask = (async () => {
-      await Promise.all([agent.close(), preparing]);
+      await Promise.all([agent.close(), preparing, savingPreferences]);
       await auth.close();
       await server.stop(true);
       sessions.clear();

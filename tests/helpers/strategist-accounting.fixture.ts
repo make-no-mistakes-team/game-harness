@@ -13,12 +13,13 @@ let calls = 0;
 let correctionSeen = false;
 Date.now = () => now;
 mock.module("../../src/auth/manager.ts", () => ({
-  AuthManager: { create: async () => ({
+  AuthManager: { create: async (_dir: string, _onChange: unknown, config: { reasoning?: string }) => ({
     snapshot: () => ({ status: "ready", authenticated: true, provider: model.provider,
-      models: [{ id: model.modelId, provider: model.provider }] }),
+      models: [{ id: model.modelId, provider: model.provider, reasoning_levels: ["high"] }] }),
     createInferenceSession: () => ({
-      signal: signal.signal, model, getApiKey: () => "", sessionId: "test",
-      streamFn: (_model: unknown, context: { messages: { content: string }[] }, options: { hideThinkingSummary: boolean }) => {
+      signal: signal.signal, model, getApiKey: () => "", sessionId: "test", thinkingLevel: config.reasoning,
+      streamFn: (_model: unknown, context: { messages: { content: string }[] }, options: { hideThinkingSummary: boolean; reasoning?: string }) => {
+        if (options.reasoning !== (desktop ? "high" : undefined)) throw new Error("Wrong reasoning level");
         if (options.hideThinkingSummary !== !desktop) throw new Error("Wrong provider summary mode");
         const call = ++calls;
         if (call === 5) correctionSeen = context.messages[0]!.content.includes("Task 1: count must be an integer.")
@@ -55,7 +56,8 @@ try {
   const dir = join(root, "run");
   const state = { v: 2, run: basename(dir), life: 1, tick: 1, goal: "diamond", health: 20,
     food: 20, y: 64, status: "playing", inventory: {}, queuedTasks: [], recentReceipts: [] };
-  const strategist = composeMacroStrategist({ model, dir, goal: "diamond", objective: "", authDirectory: root,
+  const strategist = composeMacroStrategist({ model: desktop ? { ...model, reasoning: "high" } : model,
+    dir, goal: "diamond", objective: "", authDirectory: root,
     signal: signal.signal, assertDisplay() {} });
   await mkdir(join(dir, "strategist"), { recursive: true });
   const save = (value: unknown) => writeFile(join(dir, "strategist/state.json"), JSON.stringify(value));
@@ -107,6 +109,15 @@ try {
   await strategist.stop();
   const result = strategist.outcome();
   if (result.plansApplied !== 1 || result.plansPublished !== 3) throw new Error(JSON.stringify(result));
+  if (result.selection.reasoning !== (desktop ? "high" : undefined)) throw new Error("Incorrect recorded reasoning level");
+  const unavailable = composeMacroStrategist({ model: { ...model, modelId: "removed", reasoning: "high" },
+    dir: join(root, "unavailable"), goal: "diamond", objective: "", authDirectory: root,
+    signal: signal.signal, assertDisplay() {} });
+  let rejected = false;
+  try { await unavailable.start(); } catch { rejected = true; }
+  await unavailable.stop();
+  if (!rejected || unavailable.outcome().admission !== "unavailable" || unavailable.outcome().requests !== 0)
+    throw new Error("An unavailable explicit choice must fail before play");
   console.log("one applied plan, two published plans before errors, repeated stop: counted once; summary, rationale and failed-call cleanup verified");
 } finally {
   signal.abort();

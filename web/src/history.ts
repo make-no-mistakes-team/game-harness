@@ -1,7 +1,7 @@
 import { SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal } from "../../src/shared/goals.ts";
 import type { SurvivalRun } from "../../src/shared/gui.ts";
 import { fetchHistory } from "./api.ts";
-import { deaths, duration, resultLabel } from "./components.ts";
+import { deaths, duration, modelLabel, resultLabel } from "./components.ts";
 import { h } from "./dom.ts";
 import { GOAL_NAMES } from "./milestones.ts";
 
@@ -56,7 +56,7 @@ export class HistoryView {
       content.append(h("article", { class: "history-run", "data-key": run.run },
         h("div", { class: "history-facts" },
           h("h3", {}, GOAL_NAMES[run.goal], run.continuedFrom ? h("span", { class: "continued" }, "Continued") : null),
-          h("p", { class: "muted" }, run.strategy === "model" ? `With model · ${run.model ?? "Unknown"}` : "Player only"),
+          h("p", { class: "muted" }, run.strategy === "model" ? `With model · ${modelLabel(run)}` : "Player only"),
           h("p", { class: "history-outcome" }, resultLabel(run.result, run.won), h("span", { class: "muted" }, ` · ${duration(run.durationMs)} · ${deaths(run.deaths)}`)),
           h("time", { class: "muted", dateTime: run.startedAt }, new Date(run.startedAt).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))),
         h("div", { class: "history-actions" }, h("button", { class: "btn", id: `watch-${run.run}`, onclick: () => replay(run.run) }, "Watch replay"),

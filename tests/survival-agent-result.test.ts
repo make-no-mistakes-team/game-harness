@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { projectSurvivalResult } from "../src/server/survival-agent.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { projectSurvivalResult, SurvivalAgent } from "../src/server/survival-agent.ts";
 const MODEL_IDENTITY = "openai-codex/fixture-strategy-a";
 
 const goal = { status: "won", verification: { verified: true } };
@@ -20,4 +23,17 @@ test("an applied strategic decision is not an item pickup or victory", () => {
   expect(projectSurvivalResult({ ...goal, strategy: { ...reported, plansPublished: 1, plansApplied: 0 } },
     "model", 0, MODEL_IDENTITY)).toMatchObject({ won: true, strategyOutcome: null });
 
+});
+
+test("the desktop keeps explicit reasoning separate from the model identity across startup and shutdown", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-selection-"));
+  const agent = new SurvivalAgent(root, root);
+  try {
+    const model = { provider: "openai-codex", modelId: "fixture-strategy-a", reasoning: "high" } as const;
+    const snapshot = agent.start({ goal: "diamond", strategy: "model", model,
+      continueFrom: "2026-11-20T12-00-00.000Z-diamond-abcdef" });
+    expect(snapshot).toMatchObject({ model: MODEL_IDENTITY, reasoning: "high", phase: "starting" });
+    await agent.close();
+    expect(agent.snapshot()).toMatchObject({ model: MODEL_IDENTITY, reasoning: "high", phase: "ended" });
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

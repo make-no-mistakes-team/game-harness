@@ -33,8 +33,11 @@ access. Discovery and inference use the same client version; new server
 requirements can still require a GameHarness update.
 
 The desktop requires a current catalog match before launch. The runner opens
-its own manager and checks the requested provider and model again. If it
-cannot open a session, it reports `provider_unavailable` rather than switching
+its own manager and checks the requested model and reasoning level again.
+An explicit level must be advertised for that model and supported by the
+client. If the check fails, the game won't start. **Auto** sends no effort
+override and allows play to start during discovery. If the provider is
+unavailable, the runner reports `provider_unavailable` rather than switching
 models. A [session](../../src/auth/session.ts) pins one account and checks the
 model, API and endpoint each time the SDK requests credentials. It does not import another
 CLI's login or fall back to an ambient OpenAI key.

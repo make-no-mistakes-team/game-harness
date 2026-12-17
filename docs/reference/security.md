@@ -100,8 +100,10 @@ Stop those servers when you finish viewing.
 The [provider manager](providers.md#authentication-ownership) keeps OAuth
 access and refresh tokens out of the UI snapshot. Settings can still show
 account email, sign-in link and device code. It also handles a Jev key when
-you enter it. The renderer can remember goal, mode and model preferences in
-local storage. Treat screenshots and browser diagnostics as private.
+you enter it. The renderer keeps goal and mode in browser storage.
+`model-preferences.json` in the application data directory records the
+last model and explicit reasoning choices by model. Treat screenshots
+and browser diagnostics as private.
 
 Redact tokens, authorization headers, login codes, cookies, account details
 and machine paths **before** writing diagnostics or sharing an error.

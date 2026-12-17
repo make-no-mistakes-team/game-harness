@@ -6,13 +6,13 @@ import "@fontsource/nunito/cyrillic-700.css";
 import "@fontsource/nunito/cyrillic-800.css";
 import "@fontsource/pixelify-sans/latin-500.css";
 import "./styles.css";
-import { SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThought } from "../../src/shared/goals.ts";
+import { isReasoningLevel, SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThought } from "../../src/shared/goals.ts";
 import type { SurvivalReadiness, SurvivalRun } from "../../src/shared/gui.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
 import { ApiError, fetchJev, fetchReadiness, fetchState, fetchSurvivalAgent, fetchThoughts, mutate, openSession, removeJev, saveJev,
   startSurvivalAgent, stopSurvivalAgent, type JevState } from "./api.ts";
 import { itemImage, spriteImage } from "./art.ts";
-import { clock, deaths, freshFeed, pathList, resultLabel, thoughtFeed, vitals } from "./components.ts";
+import { clock, deaths, freshFeed, modelLabel, pathList, REASONING_NAMES, resultLabel, thoughtFeed, vitals } from "./components.ts";
 import { h, reconcile } from "./dom.ts";
 import { HistoryView } from "./history.ts";
 import { GOAL_ICONS, GOAL_NAMES, Ladder } from "./milestones.ts";
@@ -40,6 +40,9 @@ const storedGoal = store.get<SurvivalAgentGoal>("goal", "diamond_pickaxe");
 const storedMode = store.get<"deterministic" | "model">("mode", "model");
 const prefs = { goal: SURVIVAL_AGENT_GOALS.includes(storedGoal) ? storedGoal : "diamond_pickaxe" as SurvivalAgentGoal,
   mode: storedMode === "deterministic" ? "deterministic" as const : "model" as const, model: store.get<string>("model", "") };
+let levelsByModel: NonNullable<Launcher["modelPreferences"]>["reasoning"] = {};
+let preferenceError: string | null = null;
+let savingPreferences = Promise.resolve();
 const ladder = new Ladder(), feedState = freshFeed();
 const frame = h("img", { class: "v", alt: "Minecraft gameplay", draggable: false, hidden: true });
 const video = new AgentVideo(frame, render);
@@ -55,6 +58,22 @@ function goalAllowed(run: Continuation | null, goal: SurvivalAgentGoal) {
 }
 const models = () => launcher?.auth.authenticated && launcher.auth.status === "ready"
   ? launcher.auth.models.filter(model => model.provider === launcher!.auth.provider) : [];
+const selectedModel = () => models().find(model => `${model.provider}/${model.id}` === prefs.model);
+const selectedReasoning = () => levelsByModel[prefs.model];
+
+function saveModelPreferences() {
+  const model = prefs.model;
+  const reasoning = levelsByModel;
+  savingPreferences = savingPreferences.then(async () => {
+    try {
+      await mutate("/v1/model-preferences", { model, reasoning });
+      preferenceError = null;
+    } catch {
+      preferenceError = "Could not save your model preferences. They still apply in this window.";
+    }
+    render();
+  });
+}
 const errorText = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 
 // Each poll owns one timer and one in-flight request. Commands never create another loop.
@@ -119,7 +138,13 @@ function refreshSetup(): Promise<void> {
   if (setupRequest) return setupRequest;
   setupRequest = (async () => {
     const [state, key, ready] = await Promise.allSettled([fetchState(), fetchJev(), fetchReadiness()]);
-    if (state.status === "fulfilled") launcher = state.value;
+    if (state.status === "fulfilled") {
+      if (!launcher && state.value.modelPreferences) {
+        prefs.model = state.value.modelPreferences.model;
+        levelsByModel = state.value.modelPreferences.reasoning;
+      }
+      launcher = state.value;
+    }
     if (key.status === "fulfilled") jev = key.value;
     if (ready.status === "fulfilled") { readiness = ready.value; readinessFresh = true; setupError = null; }
     else { readinessFresh = false; setupError = "Minecraft readiness unavailable. Try again in Settings."; }
@@ -159,15 +184,22 @@ function startBlocker(): string | null {
   if (prefs.mode === "model") {
     if (!launcher.auth.authenticated) return "Connect OpenAI in Settings to use a model.";
     if (launcher.auth.status === "discovering") return "Discovering models…";
-    if (!models().some(model => `${model.provider}/${model.id}` === prefs.model)) return "Choose a model.";
+    const model = selectedModel();
+    if (!model) return "Choose a model.";
+    const level = selectedReasoning();
+    if (level && !model.reasoning_levels.includes(level))
+      return "Your saved reasoning level is unavailable. Choose another level or Auto.";
   }
   return null;
 }
 async function start() {
   if (busy || startBlocker()) return;
-  const selected = models().find(model => `${model.provider}/${model.id}` === prefs.model);
+  const selected = selectedModel();
+  const reasoning = selectedReasoning();
   const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
-    ...(prefs.mode === "model" && selected ? { model: { provider: selected.provider, modelId: selected.id } } : {}),
+    ...(prefs.mode === "model" && selected ? { model: {
+      provider: selected.provider, modelId: selected.id, ...(reasoning ? { reasoning } : {}),
+    } } : {}),
     ...(continued ? { continueFrom: continued.run } : {}) };
   busy = true; stopArmed = 0; startError = null; requestError = null; mutationEpoch++; render();
   try {
@@ -306,7 +338,7 @@ function runScreen() {
     h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
       h("div", { class: "meta" }, h("span", {}, "Deaths ", h("b", {}, snapshot.deaths === null ? "Unknown" : String(snapshot.deaths))))),
     h("button", { id: "inventory-open", class: "btn invb", disabled: !snapshot.slots, onclick: () => openModal("inventory") }, h("span", {}, "Inventory"), h("kbd", {}, "E")),
-    h("div", { class: "foot" }, h("span", { class: "model" }, snapshot.strategy === "model" ? `${snapshot.model ?? "Unknown"} · ${advice}` : "Player only"), active() ? stopButton() : null));
+    h("div", { class: "foot" }, h("span", { class: "model" }, snapshot.strategy === "model" ? `${modelLabel(snapshot)} · ${advice}` : "Player only"), active() ? stopButton() : null));
   return h("main", { id: "run-screen" }, left, aside);
 }
 
@@ -367,6 +399,39 @@ function presentationScreen() {
     h("button", { id: "present-exit", class: "pexit btn", onclick: leavePresentation }, "Exit (Esc)"));
 }
 
+function modelControls() {
+  const options = models();
+  const selected = selectedModel();
+  const levels = selected?.reasoning_levels ?? [];
+  const level = selected && selectedReasoning();
+  const stale = level && !levels.includes(level);
+  const modelSelect = h("select", { id: "model-select", disabled: busy || !options.length, onchange: (event: Event) => {
+    prefs.model = (event.currentTarget as HTMLSelectElement).value;
+    saveModelPreferences();
+    startError = null;
+    render();
+  } }, h("option", { value: "", selected: !selected }, options.length ? "Choose a model" : "No models yet"),
+    ...options.map(model => h("option", { value: `${model.provider}/${model.id}`, selected: model === selected }, model.name)));
+  const effortSelect = h("select", { id: "reasoning-select", disabled: busy || (!levels.length && !stale),
+    title: "Auto uses the provider’s default reasoning level.", "aria-invalid": String(!!stale),
+    onchange: (event: Event) => {
+      const value = (event.currentTarget as HTMLSelectElement).value;
+      if (value !== "" && (!isReasoningLevel(value) || !levels.includes(value))) return;
+      levelsByModel = { ...levelsByModel };
+      if (value === "") delete levelsByModel[prefs.model];
+      else levelsByModel[prefs.model] = value;
+      saveModelPreferences();
+      startError = null;
+      render();
+    },
+  }, stale ? h("option", { value: "unavailable", disabled: true, selected: true }, "Unavailable") : null,
+    h("option", { value: "", selected: !level }, "Auto"),
+    ...levels.map(value => h("option", { value, selected: value === level }, REASONING_NAMES[value])));
+  const field = (label: string, select: HTMLSelectElement) => h("div", { class: "sel-row" },
+    h("label", { for: select.id }, label), h("div", { class: "select inset" }, select));
+  return h("div", { class: "model-controls" }, field("Model", modelSelect), field("Reasoning", effortSelect));
+}
+
 function launcherScreen() {
   // Art routes require the local session established before setup is loaded.
   if (!launcher) return h("div", { class: "launch", id: "launcher-screen", role: "status" }, "Connecting to the local service…");
@@ -376,15 +441,13 @@ function launcherScreen() {
     onclick: () => { prefs.goal = goal; store.set("goal", goal); startError = null; render(); } }, spriteImage(GOAL_ICONS[goal], 36), h("span", {}, GOAL_NAMES[goal])));
   const modes = h("div", { class: "mode", role: "group", "aria-label": "Player mode" }, ...(["deterministic", "model"] as const).map(mode =>
     h("button", { id: `mode-${mode}`, class: `btn${prefs.mode === mode ? " sel" : ""}`, "aria-pressed": String(prefs.mode === mode), onclick: () => { prefs.mode = mode; store.set("mode", mode); startError = null; render(); } }, mode === "model" ? "With model" : "Player only")));
-  const select = h("select", { id: "model-select", onchange: (event: Event) => { prefs.model = (event.currentTarget as HTMLSelectElement).value; store.set("model", prefs.model); startError = null; render(); } },
-    h("option", { value: "", selected: !models().some(model => `${model.provider}/${model.id}` === prefs.model) }, models().length ? "Choose a model" : "No models yet"),
-    ...models().map(model => h("option", { value: `${model.provider}/${model.id}`, selected: prefs.model === `${model.provider}/${model.id}` }, model.name)));
   return h("div", { class: "launch", id: "launcher-screen" }, h("div", { class: "lp raise" },
     h("h2", {}, continued ? "Continue this world" : "New run"),
     continued ? h("div", { class: "continue-source" }, h("span", { class: "continued" }, "Continued"), h("span", {}, GOAL_NAMES[continued.goal]),
       h("button", { class: "btn", id: "detach-world", onclick: () => { continued = null; render(); } }, "New run")) : null,
     goals, modes,
-    prefs.mode === "model" ? h("div", { class: "sel-row" }, h("label", { for: "model-select" }, "Model"), h("div", { class: "select inset" }, select)) : null,
+    prefs.mode === "model" ? modelControls() : null,
+    prefs.mode === "model" && preferenceError ? h("p", { class: "note bad", role: "alert" }, preferenceError) : null,
     prefs.mode === "model" ? h("p", { class: "note" }, jev?.connected
       ? "Sends inventory, status and what the player sees to OpenAI and Jev."
       : "Sends inventory, status and what the player sees to OpenAI.") : null,

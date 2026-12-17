@@ -31,6 +31,28 @@ test("ordinary Model uses local controls with the vanilla goal and no request ca
   });
 });
 
+test("reasoning belongs to the selected model and leaves task and continuation arguments intact", () => {
+  const game = ["diamond", "--continue-from", "2026-11-20T12-00-00.000Z-diamond-abcdef"];
+  const selection = { provider: "openai-codex", modelId: "fixture-strategy-a" };
+  const options = ["--model", "openai-codex/fixture-strategy-a", "--task", "Mine a diamond."];
+  expect(readStrategy(["--strategy", "model", "--reasoning", "xhigh", ...options, ...game])).toEqual({
+    game, model: { strategy: "model", model: { ...selection, reasoning: "xhigh" }, task: "Mine a diamond." },
+  });
+  const auto = readStrategy(["--strategy", "model", ...options, "--reasoning", "auto", ...game]);
+  expect(auto.model?.model).toStrictEqual(selection);
+});
+
+test("reasoning requires one valid model option before the goal", () => {
+  const model = ["--strategy", "model", "--model", "openai-codex/fixture-strategy-a"];
+  for (const args of [
+    ["--reasoning", "high", "diamond"], ["diamond", "--reasoning", "auto"],
+    [...model, "--reasoning"], [...model, "--reasoning", "persistent", "diamond"],
+    [...model, "--reasoning", "unknown", "diamond"], [...model, "diamond", "--reasoning", "high"],
+    [...model, "--reasoning", "auto", "--reasoning", "low", "diamond"],
+    [...model, "--reasoning", "low", "--reasoning", "auto", "diamond"],
+  ]) expect(() => readStrategy(args)).toThrow("--reasoning");
+});
+
 test("the canonical diamond task keeps local Model continuation in the selected save", () => {
   const game = ["diamond", "7200", "--continue-from", "2026-11-20T12-00-00.000Z-diamond-abcdef"];
   expect(readStrategy([

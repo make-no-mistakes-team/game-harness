@@ -45,9 +45,11 @@ model ID. There's no default model.
 bun run play:agent --strategy model --model PROVIDER/MODEL diamond
 ```
 
-After `--strategy model`, put `--model` and optional `--task` before the
-required goal. Put any [continuation or recovery option](recovery.md) and
-its run basename **after** the goal. Don't pass a duration.
+Put `--model` and any `--reasoning` or `--task` option before the goal.
+For example, add `--reasoning high` if the chosen model offers High.
+Omit it or use `--reasoning auto` for the provider default. The CLI
+doesn't inherit the desktop preference. Put [continuation and recovery
+options](recovery.md) **after** the goal. Don't pass a duration.
 
 Usually omit `--task`. The [parser](../../src/agent/strategy-options.ts)
 accepts only recognized ways to restate the selected goal, such as
@@ -65,9 +67,13 @@ doesn't switch to the model-free planner. Check `strategy.outcome` in
 Run `bun run start` after building. **New run** defaults to **Diamond pickaxe**
 and **With model**, then remembers your choices. Select a goal and either
 **Player only** or **With model**. For model play, connect OpenAI in
-**Settings** and choose a model. Select **Start run**. If it's disabled,
-check the message below it and **Settings → Minecraft**. The desktop
-manages one run and can't take over a terminal run.
+**Settings** and choose a model. **Reasoning** offers **Auto** and the
+levels available for that model. The launcher remembers each model's
+choice separately. If a level becomes unavailable, choose another or Auto.
+
+Select **Start run**. If it's disabled, check the message below it and
+**Settings → Minecraft**. The desktop manages one run and can't take over
+a terminal run.
 
 Watch gameplay, milestones, health, food and deaths in the operator view.
 If the video goes stale, use **Reconnect video** when offered. Select

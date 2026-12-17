@@ -6,6 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { requestOperatorStop } from "../agent/operator-stop.ts";
+import { reasoningStartupFailure } from "../agent/strategy-options.ts";
 import { survivalModelIdentity, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
   type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalThoughts, type SurvivalAgentStart } from "../shared/goals.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
@@ -238,6 +239,7 @@ export class SurvivalAgent {
       goal, strategy, ...(model ? { model: { ...model } } : {}), ...(continueFrom ? { continueFrom } : {}),
       began: performance.now(), stop: new AbortController(), done: Promise.resolve(),
       view: { ...IDLE, goal, strategy, model: identity,
+        ...(model?.reasoning ? { reasoning: model.reasoning } : {}),
         continuedFrom: continueFrom ?? null, phase: "starting", status: "Checking Minecraft prerequisites." },
       display: null, video: new AgentVideo(), thoughts: null, timeline: null, timelineStart: null, timelineLast: null, timelineFailed: false,
     };
@@ -340,7 +342,10 @@ export class SurvivalAgent {
 
   private async run(attempt: Attempt, tools: { wrapper: string; xvfb: string; ffmpeg: string }, authority: string) {
     const command = [process.execPath, path.join(this.root, "src/agent/run.ts")];
-    if (attempt.strategy === "model") command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
+    if (attempt.strategy === "model") {
+      command.push("--strategy", "model", "--model", survivalModelIdentity(attempt.model!));
+      if (attempt.model?.reasoning) command.push("--reasoning", attempt.model.reasoning);
+    }
     command.push(attempt.goal);
     if (attempt.continueFrom) command.push("--continue-from", attempt.continueFrom);
     const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir, GAMEHARNESS_GUI_TELEMETRY: "1" };
@@ -440,6 +445,9 @@ export class SurvivalAgent {
         const duration = outcome.durationMs;
         if (typeof duration === "number" && Number.isFinite(duration) && duration >= 0)
           attempt.view.elapsedMs = duration;
+        if (outcome.finalStage === "expedition_startup" && strategyOutcome === "provider_unavailable" &&
+            attempt.view.model && attempt.view.reasoning)
+          return reasoningStartupFailure(attempt.view.model, attempt.view.reasoning);
         if (outcome.finalStage === "macro_startup" && strategyOutcome === "provider_unavailable")
           return `Could not start model strategy. Check the connected account and selected model ${attempt.view.model}.`;
         return outcome.status === "won" && !attempt.view.won ? "The agent’s goal could not be verified." : outcomeStatus(outcome);

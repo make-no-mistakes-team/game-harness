@@ -6,7 +6,6 @@ import { Agent } from "@oh-my-pi/pi-agent-core/agent";
 import type { StreamFn } from "@oh-my-pi/pi-agent-core/types";
 import { streamSimple, type AssistantMessage, type RawSseEvent, type SimpleStreamOptions } from "@oh-my-pi/pi-ai";
 import { AuthStorage } from "@oh-my-pi/pi-ai/auth-storage";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { getBundledModel, getBundledModels } from "@oh-my-pi/pi-catalog/models";
 import { AuthManager } from "../src/auth/manager.ts";
 import { singleDispatchCodexStream } from "../src/auth/inference.ts";
@@ -37,8 +36,17 @@ function success() {
   ].join(""), { headers: { "content-type": "text/event-stream" } });
 }
 
-for (const [modelId, reasoning] of [
-  ["gpt-6.1-sol", undefined], ["gpt-6.1-sol", "low"], ["new-codex-2030.7", "low"],
+const astraLevels = ["low", "medium", "high", "xhigh", "max"] as const;
+for (const [modelId, reasoning, levels] of [
+  ["gpt-6.1-sol", undefined, ["low", "medium", "high"]],
+  ["gpt-6.1-sol", "low", ["low", "medium", "high"]],
+  ["new-codex-2030.7", "low", ["low", "medium"]],
+  ["o3", undefined, ["low", "medium", "high"]],
+  ["gpt-5.1", "minimal", ["minimal", "medium"]],
+  ["gpt-6.3-astra", "medium", astraLevels],
+  ["gpt-6.3-astra", "high", astraLevels],
+  ["gpt-6.3-astra", "xhigh", astraLevels],
+  ["gpt-6.3-astra", "max", astraLevels],
 ] as const)
   test(`authenticated ${modelId} serializes ${reasoning ?? "unchanged backend-default"} reasoning without network`, async () => {
     const directory = await mkdtemp(join(tmpdir(), "gameharness-auth-reasoning-"));
@@ -59,7 +67,7 @@ for (const [modelId, reasoning] of [
             request.headers.get("version") !== discoveryVersion) return Response.json({ models: [] });
         return Response.json({ models: [{ slug: modelId, display_name: "Discovered model",
           context_window: 500_000, default_reasoning_level: "medium",
-          supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }],
+          supported_reasoning_levels: [...levels, "persistent"].map(effort => ({ effort })),
           input_modalities: ["text", "image"], prefer_websockets: false }] });
       }
       if (request.method !== "POST" || !new URL(request.url).pathname.endsWith("/responses"))
@@ -75,14 +83,15 @@ for (const [modelId, reasoning] of [
       auth = await AuthManager.create(directory, () => {}, { singleInferenceDispatch: true, reasoning });
       await auth.refreshModels();
       expect(auth.snapshot().status).toBe("ready");
+      expect(auth.snapshot().models[0]?.reasoning_levels).toEqual(levels);
       const agent = await auth.createAgent({ modelId, systemPrompt: ["Offline serialization proof"], tools: [] });
-      expect(agent.state.thinkingLevel).toBe(reasoning ? Effort.Low : undefined);
+      expect<string | undefined>(agent.state.thinkingLevel).toBe(reasoning);
       await agent.prompt("Offline request only");
       expect(requests).toHaveLength(1);
       expect(requests[0]?.account).toBe("loopback-account");
       expect(requests[0]?.version).toBe(discoveryVersion);
       expect(requests[0]?.body.model).toBe(modelId);
-      if (reasoning) expect(requests[0]?.body.reasoning).toMatchObject({ effort: "low" });
+      if (reasoning) expect(requests[0]?.body.reasoning).toMatchObject({ effort: reasoning });
       else expect(requests[0]?.body).not.toHaveProperty("reasoning");
     } finally {
       await auth?.close();

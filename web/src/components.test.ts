@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { duration, resultLabel } from "./components.ts";
+import { duration, modelLabel, resultLabel } from "./components.ts";
+
+test("run labels report the recorded effort without inventing a setting for older runs", () => {
+  expect(modelLabel({ model: "provider/model", reasoning: "xhigh" })).toBe("provider/model · Extra high reasoning");
+  expect(modelLabel({ model: "provider/model" })).toBe("provider/model");
+});
 
 test("run results use viewer-facing labels without turning unverified success into proof", () => {
   expect(resultLabel("won", true)).toBe("Goal verified");

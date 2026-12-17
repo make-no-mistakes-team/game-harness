@@ -1,9 +1,11 @@
 import { z } from "zod";
-import { SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
+import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
   type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThoughts } from "../../src/shared/goals.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
 import type { SurvivalReadiness, SurvivalReplay, SurvivalRun } from "../../src/shared/gui.ts";
+import { modelPreferences } from "../../src/shared/model-preferences.ts";
 const nullableText = z.string().nullable();
+const reasoning = z.enum(REASONING_LEVELS);
 const auth: z.ZodType<AuthState> = z.object({
   status: z.enum([
     "signed_out",
@@ -22,6 +24,7 @@ const auth: z.ZodType<AuthState> = z.object({
       name: z.string(),
       provider: z.string(),
       context_window: z.number().nullable(),
+      reasoning_levels: z.array(reasoning).default([]),
       input_modalities: z.array(z.string()).optional(),
       capability_provenance: z.literal("discovered_sdk_descriptor_not_live_vision").optional(),
     }),
@@ -145,6 +148,7 @@ const survivalAgentSnapshot: z.ZodType<SurvivalAgentSnapshot> = z.object({
   goal: z.enum(SURVIVAL_AGENT_GOALS).nullable(),
   strategy: z.enum(SURVIVAL_AGENT_STRATEGIES).nullable(),
   model: z.string().min(1).nullable(),
+  reasoning: reasoning.optional(),
   strategyOutcome: z.enum(SURVIVAL_AGENT_STRATEGY_OUTCOMES).nullable(),
   status: z.string(), won: z.boolean().nullable(), run: nullableText,
   elapsedMs: z.number().nonnegative(), health: z.number().nullable(), food: z.number().nullable(),
@@ -191,12 +195,14 @@ export async function stopSurvivalAgent(): Promise<SurvivalAgentSnapshot> {
   return survivalAgentResponse(await request("/v1/survival-agent/stop", {}));
 }
 
-const launcherState = z.object({ auth, eulaAccepted: z.boolean(), preparing: z.boolean(), preparationError: nullableText });
+const launcherState = z.object({ auth, eulaAccepted: z.boolean(), preparing: z.boolean(), preparationError: nullableText,
+  modelPreferences: modelPreferences.nullable() });
 export async function fetchState() { return launcherState.parse(await request("/v1/state")); }
 
 const run: z.ZodType<SurvivalRun> = z.object({
   run: z.string(), goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
   model: nullableText, startedAt: z.string(), durationMs: z.number().nonnegative().nullable(),
+  reasoning: reasoning.optional(),
   deaths: z.number().int().nonnegative().nullable(), result: z.string(), won: z.boolean().nullable(),
   continuedFrom: nullableText, canContinue: z.boolean(), hasVideo: z.boolean(),
 });

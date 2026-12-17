@@ -84,6 +84,11 @@ img.px{image-rendering:pixelated;display:block}
 .mode{display:flex;gap:10px;margin:22px 0 14px}
 .sel-row{display:flex;align-items:center;gap:14px}.sel-row label{font:800 13px var(--body);letter-spacing:.12em;color:var(--mut);width:70px}
 .select{flex:1;padding:4px 10px}.select select{width:100%;padding:8px 4px;background:transparent;border:0;font:700 16px var(--body)}.select option{background:#161c1e}
+.model-controls{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:16px}
+.model-controls .sel-row{gap:12px;min-width:0}.model-controls label{width:auto}
+.model-controls .select{min-width:0}.model-controls select{cursor:pointer;text-overflow:ellipsis}
+.model-controls select:disabled{color:var(--mut);cursor:default}
+.model-controls select[aria-invalid=true]{color:#ff8a7e}
 .note{margin:14px 0 0;color:var(--mut);font:600 14px var(--body)}
 .go{width:100%;margin-top:22px;padding:16px;font:800 22px var(--body);letter-spacing:.03em;color:var(--acc-ink);background:var(--acc);box-shadow:0 0 0 2px var(--lo),inset 3px 3px 0 #ffd98a,inset -3px -3px 0 var(--acc-d)}
 .blocker{margin-top:12px;color:var(--mut);font:700 14px var(--body);text-align:center}.bad,.blocker.bad,.endcard .bad{color:#ff8a7e}
@@ -251,6 +256,10 @@ img.px{image-rendering:pixelated;display:block}
   .ptop{gap:10px}.pr{gap:8px;padding:8px}.pr .live{display:none}.pchain{max-width:62vw;padding:8px}.path-compact .fr{width:27px;height:27px}
   .pchain .path-compact li+li:before{width:4px}.hud.big>span{width:16px;height:16px}
   .cap3{width:60vw;top:calc(2.4vh + 100px);padding:12px}.cap3 p{font-size:20px}
+}
+@media(max-width:700px){
+  .model-controls{grid-template-columns:minmax(0,1fr);gap:12px}
+  .model-controls label{width:88px}
 }
 @media(prefers-reduced-motion:reduce){.H *{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
 @media(forced-colors:active){.H .btn,.H .g,.fr,.it,.book,.raise{border:1px solid CanvasText}.now .fr,.g.sel{outline:2px solid Highlight}.replay-marker{background:ButtonText!important}}

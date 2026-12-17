@@ -43,6 +43,7 @@ final class BehaviorTracer {
     private String lastPortalStage = "";
     private long lastHeartbeatTick = -20;
     private int lastSlot = -1;
+    private boolean lastSprintKey, lastSprinting;
 
     BehaviorTracer(Path runDirectory, long startWallMs) {
         this.file = runDirectory.resolve("behavior-trace.jsonl");
@@ -88,7 +89,9 @@ final class BehaviorTracer {
         String portalStage = portal != null ? portal.stage().name().toLowerCase() : "none";
 
         int slot = player.getInventory().selectedSlot;
+        boolean sprintKey = client != null && client.options.sprintKey.isPressed();
         boolean changed = slot != lastSlot || !Objects.equals(taskKey, lastTaskKey)
+            || sprintKey != lastSprintKey || player.isSprinting() != lastSprinting
             || !Objects.equals(status, lastStatus)
             || !Objects.equals(reflex, lastReflex)
             || !Objects.equals(screen, lastScreen)
@@ -100,6 +103,8 @@ final class BehaviorTracer {
 
         lastTaskKey = taskKey;
         lastSlot = slot;
+        lastSprintKey = sprintKey;
+        lastSprinting = player.isSprinting();
         lastStatus = status;
         lastReflex = reflex;
         lastScreen = screen;
@@ -119,6 +124,8 @@ final class BehaviorTracer {
         obj.addProperty("food", player.getHungerManager().getFoodLevel());
         ItemStack held = player.getMainHandStack();
         obj.addProperty("slot", slot);
+        obj.addProperty("sprintKey", sprintKey);
+        obj.addProperty("sprinting", lastSprinting);
         obj.addProperty("air", player.getAir());
         obj.addProperty("armor", player.getArmor());
         obj.addProperty("held", held.isEmpty() ? "empty" : Registries.ITEM.getId(held.getItem()).getPath());

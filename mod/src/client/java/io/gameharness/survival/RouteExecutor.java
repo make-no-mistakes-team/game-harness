@@ -189,7 +189,7 @@ final class RouteExecutor {
                 pendingCut = bp;
                 pendingTick = currentTick;
                 // A route authorizes only its ordered cuts, not an arbitrary occluder under the cursor.
-                motor.mineBlock(bp, false);
+                motor.mineRouteBlock(bp, step);
                 return Status.RUNNING;
             }
         }
@@ -367,15 +367,23 @@ final class RouteExecutor {
             return Status.RUNNING;
         }
 
-        // 5. Continuous human-like locomotion with multi-step lookahead!
-        Vec3d steerTarget = computeLookaheadTarget(stepIndex);
+        // A tread is a movement target, not a gaze target. Keep the view down
+        // the passage while the keys handle centering, braking and backing up.
+        boolean followEdge = flat(step) || isAscent(step) || step.kind() == Pathfinder.MoveKind.DIG_WALK
+            || step.kind() == Pathfinder.MoveKind.STAIR_DOWN || step.kind() == Pathfinder.MoveKind.DROP;
+        if (followEdge) {
+            int rise = step.to().getY() - step.from().getY();
+            float pitch = (float) Math.min(42, 6 - .55 * Math.toDegrees(Math.atan2(rise, 1.5)));
+            motor.lookAtAngles(travelYaw(step, player.getPos()), pitch, Motor.LookMode.NORMAL);
+        }
         // If a STEP_UP has been snagged against the ledge edge for > 18 ticks, briefly step back toward step.from
         // to get clean run-up alignment instead of rubbing endlessly against the corner!
         if (isAscent(step) && ticksOnStep >= 18 && ticksOnStep % 24 < 5
                 && !player.isTouchingWater() && player.getY() < step.to().getY() - 0.15) {
-            motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, false, true);
+            motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, false, false);
             return Status.RUNNING;
         }
+        Vec3d steerTarget = computeLookaheadTarget(stepIndex);
         boolean needJump = shouldJump(player, step);
         boolean nextIsBridge = plan != null && stepIndex + 1 < plan.steps().size()
             && plan.steps().get(stepIndex + 1).kind() == Pathfinder.MoveKind.BRIDGE;
@@ -393,9 +401,9 @@ final class RouteExecutor {
 
         if (!nearLavaDrop && !player.isTouchingWater()
                 && (step.kind() == Pathfinder.MoveKind.DROP || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
-            motor.moveToLanding(step.to());
+            motor.moveToLanding(step.to(), false);
         } else {
-            motor.moveToward(steerTarget, canSprint, needJump, sneak && !player.isTouchingWater(), true);
+            motor.moveToward(steerTarget, canSprint, needJump, sneak && !player.isTouchingWater(), !followEdge);
         }
         return Status.RUNNING;
     }
@@ -410,6 +418,16 @@ final class RouteExecutor {
         return pos.getY() < box.minY && pos.getY() + 1 >= box.minY - .1
             && pos.getX() < box.maxX && pos.getX() + 1 > box.minX
             && pos.getZ() < box.maxZ && pos.getZ() + 1 > box.minZ;
+    }
+
+    static float travelYaw(Pathfinder.Step step, Vec3d pos) {
+        BlockPos from = step.from();
+        int dx = step.to().getX() - from.getX(), dz = step.to().getZ() - from.getZ();
+        double lateral = ((pos.x - from.getX() - .5) * dz - (pos.z - from.getZ() - .5) * dx) / Math.hypot(dx, dz);
+        // Ignore small centering errors. For larger drift look back toward the
+        // lane two blocks ahead, never at the target passing under our feet.
+        double correction = Math.copySign(Math.max(0, Math.abs(lateral) - .12), lateral);
+        return (float) Math.toDegrees(Math.atan2(-dx, dz) + Math.atan2(correction, 2));
     }
 
     private static boolean flat(Pathfinder.Step step) {

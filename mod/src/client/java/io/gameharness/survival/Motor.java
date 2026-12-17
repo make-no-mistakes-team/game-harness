@@ -65,8 +65,7 @@ final class Motor {
     private float targetYaw;
     private float targetPitch;
     private LookMode lookMode = LookMode.NORMAL;
-    private double yawRate;
-    private double pitchRate;
+    private final CameraMotion motion = new CameraMotion();
     private double gestureEffort = 1.0;
     private double gestureArcSign = 1.0;
     private double gestureArcMag = 0.0;
@@ -97,6 +96,7 @@ final class Motor {
     private long aimNoiseSeed = 0x5EED1234L;
 
     // Desired per-tick controls
+    private final SprintCadence gait = new SprintCadence();
     private boolean wantForward;
     private boolean wantBack;
     private boolean wantLeft;
@@ -164,6 +164,9 @@ final class Motor {
     void resetForLife() {
         cuts.reset();
         footing.reset();
+        gait.reset();
+        motion.damp(0);
+        hasAimTarget = false;
         lastCutState = null;
         miningWorld = client.world;
         cachedAimBlock = null;
@@ -219,6 +222,11 @@ final class Motor {
 
     private void guardMovement(ClientPlayerEntity player) {
         boolean wet = player.isTouchingWater();
+        if (!wet && !committedLaunch && player.isOnGround() && !wantJump && !wantSneak
+                && !wantLeft && !wantRight && landing == null && gait.wouldDoubleTap()) {
+            // Decide to coast before the footing check so it sees the actual stride.
+            wantForward = wantSprint = false;
+        }
         if (!committedLaunch && (wet || player.isOnGround())) {
             double forward = wantForward ? 1 : wantBack ? -1 : 0;
             double right = wantRight ? 1 : wantLeft ? -1 : 0;
@@ -245,10 +253,20 @@ final class Motor {
             recoverWater(player, player.getVelocity());
         }
         if (wantSneak) wantSprint = false;
+        if (wet || committedLaunch) {
+            // Swimming and a verified running jump have their own timing.
+            gait.reset();
+        } else {
+            wantSprint = gait.sprint(wantSprint && wantForward, player.isSprinting(),
+                player.horizontalCollision || attackCooldownTicks > 0 || player.isUsingItem());
+        }
         // Releasing only the sprint key leaves vanilla sprinting until forward is
         // released. Brake for one input tick before a slow move or a normal leap.
         if (releaseSprint(player.isSprinting(), wantSprint, wet) && player.isOnGround() && !committedLaunch) {
             wantForward = wantJump = false;
+        }
+        if (!wet && !committedLaunch) {
+            gait.recordForward(wantForward, player.isOnGround());
         }
     }
 
@@ -262,7 +280,42 @@ final class Motor {
         return sprinting && !requested && !wet;
     }
 
+    /** Filter starts, never extend a sprint across a walk, crouch or footing veto. */
+    static final class SprintCadence {
+        private int clearTicks;
+        private int restartDelay;
+        private boolean pressed;
+        private boolean walking;
+        private int tapTicks;
+
+        boolean sprint(boolean requested, boolean sprinting, boolean interrupted) {
+            if (interrupted || pressed && (!sprinting || !requested)) restartDelay = 10;
+            else if (restartDelay > 0) restartDelay--;
+            clearTicks = requested && !interrupted ? Math.min(5, clearTicks + 1) : 0;
+            pressed = requested && !interrupted && restartDelay == 0 && (sprinting || clearTicks >= 5);
+            return pressed;
+        }
+
+        // Vanilla 1.21.4 also sprints on two rising edges of forward within
+        // seven ticks. Coast before a second short walk, not during a stride.
+        boolean wouldDoubleTap() {
+            return !walking && tapTicks > 1;
+        }
+
+        void recordForward(boolean forward, boolean grounded) {
+            if (tapTicks > 0) tapTicks--;
+            if (forward && !walking && grounded && !pressed) tapTicks = 7;
+            walking = forward;
+        }
+
+        void reset() {
+            clearTicks = restartDelay = tapTicks = 0;
+            pressed = walking = false;
+        }
+    }
+
     void releaseKeys() {
+        gait.reset();
         var opts = client.options;
         if (opts == null) return;
         opts.forwardKey.setPressed(false);
@@ -281,8 +334,7 @@ final class Motor {
 
     void clearAim() {
         hasAimTarget = false;
-        yawRate *= 0.5;
-        pitchRate *= 0.5;
+        motion.damp(.5);
     }
 
     /** Set a smooth camera goal in degrees. */
@@ -335,8 +387,7 @@ final class Motor {
 
         var player = client.player;
         if (player == null || client.currentScreen != null || !hasAimTarget) {
-            yawRate *= Math.max(0.0, 1.0 - dt * 14.0);
-            pitchRate *= Math.max(0.0, 1.0 - dt * 14.0);
+            motion.damp(Math.max(0, 1 - dt * 14));
             return;
         }
 
@@ -344,103 +395,12 @@ final class Motor {
         float curPitch = player.getPitch();
         double dy = MathHelper.wrapDegrees(targetYaw - curYaw);
         double dp = targetPitch - curPitch;
-        double dist = Math.hypot(dy, dp);
-
-        if (dist < 0.08 && Math.hypot(yawRate, pitchRate) < 1.5) {
-            yawRate = 0;
-            pitchRate = 0;
-            return;
-        }
-
-        double maxSpeed;
-        double accel;
-        double brake;
-        double nearGain;
-        switch (lookMode) {
-            case COMBAT -> {
-                // Brisk human emergency reflex speed (~0.24s for 180-deg shield whip-around)
-                // while preserving velocity-carrying acceleration, braking, and wrist curvature!
-                maxSpeed = 820.0 * gestureEffort;
-                accel = 6400.0 * gestureEffort;
-                brake = 5200.0 * gestureEffort;
-                nearGain = 22.0;
-            }
-            case FINE -> {
-                maxSpeed = 280.0 * gestureEffort;
-                accel = 2400.0 * gestureEffort;
-                brake = 2200.0 * gestureEffort;
-                nearGain = 14.0;
-            }
-            case SCAN -> {
-                maxSpeed = 210.0 * gestureEffort;
-                accel = 1600.0 * gestureEffort;
-                brake = 1500.0 * gestureEffort;
-                nearGain = 11.0;
-            }
-            default -> {
-                maxSpeed = 380.0 * gestureEffort;
-                accel = 3100.0 * gestureEffort;
-                brake = 2700.0 * gestureEffort;
-                nearGain = 16.0;
-            }
-        }
-
-        // Subtle organic perpendicular arc mid-turn (fades smoothly to 0 near target)
-        // Guarantees mouse turns curve organically instead of drawing razor-straight mathematical lines!
-        double dirY = dist > 1e-6 ? dy / dist : 0;
-        double dirP = dist > 1e-6 ? dp / dist : 0;
-        if (gestureInitialDist > 10.0 && dist > 3.0 && lookMode != LookMode.FINE) {
-            double progress = MathHelper.clamp(1.0 - dist / gestureInitialDist, 0.0, 1.0);
-            double bell = Math.sin(progress * Math.PI);
-            double perp = gestureArcSign * gestureArcMag * bell;
-            double nx = dirY - dirP * perp;
-            double np = dirP + dirY * perp;
-            double nLen = Math.hypot(nx, np);
-            if (nLen > 1e-6) {
-                dirY = nx / nLen;
-                dirP = np / nLen;
-            }
-        }
-
-        // Braking envelope prevents overshoot while keeping smooth human deceleration
-        double react = brake * dt;
-        double stopSpeed = Math.sqrt(react * react + 2.0 * brake * dist) - react;
-        double desiredSpeed = Math.min(maxSpeed, Math.min(dist * nearGain, stopSpeed));
-
-        double desiredYawRate = dirY * desiredSpeed;
-        double desiredPitchRate = dirP * desiredSpeed;
-
-        double dYawRate = desiredYawRate - yawRate;
-        double dPitchRate = desiredPitchRate - pitchRate;
-        double deltaMag = Math.hypot(dYawRate, dPitchRate);
-        double along = (yawRate * dy + pitchRate * dp) / Math.max(1e-6, dist);
-        double rateLimit = (along < 0 || desiredSpeed < Math.hypot(yawRate, pitchRate)) ? brake : accel;
-        double stepFrac = deltaMag > 1e-6 ? Math.min(1.0, (rateLimit * dt) / deltaMag) : 1.0;
-
-        double nextYawRate = yawRate + dYawRate * stepFrac;
-        double nextPitchRate = pitchRate + dPitchRate * stepFrac;
-
-        double dYaw = 0.5 * (yawRate + nextYawRate) * dt;
-        double dPitch = 0.5 * (pitchRate + nextPitchRate) * dt;
-
-        // Clamp final step so we don't overshoot on tiny remaining distances
-        if (Math.abs(dYaw) > Math.abs(dy) && Math.signum(dYaw) == Math.signum(dy) && dist < 3.0) {
-            dYaw = dy;
-            nextYawRate = 0;
-        }
-        if (Math.abs(dPitch) > Math.abs(dp) && Math.signum(dPitch) == Math.signum(dp) && dist < 3.0) {
-            dPitch = dp;
-            nextPitchRate = 0;
-        }
-
-        // Apply through vanilla's exact sensitivity/cursor scale via changeLookDirection
-        // changeLookDirection multiplies inputs by 0.15 deg per unit
-        player.changeLookDirection(dYaw / 0.15, dPitch / 0.15);
-
-        yawRate = nextYawRate;
-        pitchRate = nextPitchRate;
-        totalYawTravel += Math.abs(dYaw);
-        totalPitchTravel += Math.abs(dPitch);
+        motion.step(dy, dp, dt, lookMode, gestureEffort, gestureInitialDist, gestureArcSign * gestureArcMag);
+        if (motion.yawStep == 0 && motion.pitchStep == 0) return;
+        // Vanilla changeLookDirection multiplies cursor units by 0.15 degrees.
+        player.changeLookDirection(motion.yawStep / .15, motion.pitchStep / .15);
+        totalYawTravel += Math.abs(motion.yawStep);
+        totalPitchTravel += Math.abs(motion.pitchStep);
     }
 
     private void beginGesture(double dist, LookMode mode) {
@@ -518,7 +478,11 @@ final class Motor {
 
     /** A witnessed, bounded step down. No other column inherits its fall allowance. */
     void moveToLanding(BlockPos destination) {
-        moveToward(Vec3d.ofBottomCenter(destination), false, false, false, true);
+        moveToLanding(destination, true);
+    }
+
+    void moveToLanding(BlockPos destination, boolean steerLook) {
+        moveToward(Vec3d.ofBottomCenter(destination), false, false, false, steerLook);
         var player = client.player;
         if (player != null && (player.getHealth() > 10 || player.getY() - destination.getY() <= 3)) {
             landing = destination;
@@ -780,6 +744,33 @@ final class Motor {
     }
 
     boolean mineBlock(BlockPos pos, boolean allowClearMask, boolean allowDigObstructor) {
+        return mineBlock(pos, allowClearMask, allowDigObstructor, null);
+    }
+
+    /** Ordered cuts can usually share a single sight plane down the passage. */
+    static Vec3d routeCutPoint(Vec3d eye, BlockPos pos, Pathfinder.Step step, double offset) {
+        BlockPos from = step.from(), to = step.to();
+        int dx = to.getX() - from.getX(), dz = to.getZ() - from.getZ();
+        if (Math.abs(dx) + Math.abs(dz) != 1) return null;
+        double lateral = dx == 0 ? eye.x - pos.getX() : eye.z - pos.getZ();
+        if (lateral < .08 || lateral > .92) return null;
+        if (pos.getX() == from.getX() && pos.getZ() == from.getZ() && eye.y < pos.getY()) {
+            // Headroom directly above us: aim a little ahead on the underside.
+            return new Vec3d(MathHelper.clamp(eye.x + .2 * dx, pos.getX() + .04, pos.getX() + .96),
+                pos.getY() + .01, MathHelper.clamp(eye.z + .2 * dz, pos.getZ() + .04, pos.getZ() + .96));
+        }
+        if (pos.getX() != to.getX() || pos.getZ() != to.getZ()) return null;
+        boolean top = eye.y > pos.getY() + 1;
+        double along = top ? offset - .5 : -.49;
+        return new Vec3d(dx == 0 ? eye.x : pos.getX() + .5 + along * dx,
+            pos.getY() + (top ? .99 : offset), dz == 0 ? eye.z : pos.getZ() + .5 + along * dz);
+    }
+
+    void mineRouteBlock(BlockPos pos, Pathfinder.Step step) {
+        mineBlock(pos, false, false, step);
+    }
+
+    private boolean mineBlock(BlockPos pos, boolean allowClearMask, boolean allowDigObstructor, Pathfinder.Step step) {
         var player = client.player;
         var world = client.world;
         if (player == null || world == null) return false;
@@ -789,7 +780,15 @@ final class Motor {
             return true;
         }
 
-        Vec3d aim = findAimPoint(pos);
+        Vec3d aim = null;
+        if (step != null) {
+            Vec3d eye = player.getEyePos();
+            double offset = .30 + .40 * ((mix(pos.asLong() ^ seed) >>> 8 & 255) / 255.0);
+            Vec3d candidate = routeCutPoint(eye, pos, step, offset);
+            if (candidate != null && eye.squaredDistanceTo(candidate) <= REACH_SQ
+                    && rayHitsBlock(world, player, eye, candidate, pos)) aim = candidate;
+        }
+        if (aim == null) aim = findAimPoint(pos);
         boolean occluded = (aim == null);
         if (aim == null) {
             aim = Vec3d.ofCenter(pos);

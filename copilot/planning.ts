@@ -4,7 +4,7 @@ const text = (limit: number) => z.string().max(limit).refine(value => !/[\p{Cc}Â
 const id = z.string().regex(/^[A-Za-z0-9_.:-]{1,96}$/);
 const item = z.string().regex(/^[a-z0-9_:.-]{0,96}$/);
 const object = z.record(z.string(), z.unknown());
-export const ACTIONS = ["survey", "guide", "inspect", "mine", "collect", "craft", "smelt", "equip", "place",
+export const ACTIONS = ["survey", "guide", "inspect", "mine", "clear", "collect", "craft", "smelt", "equip", "place",
   "interact", "eat", "defend", "hunt", "use", "wait"] as const;
 
 // Only the documented game observation crosses the pipe. No player name, seed or raw chat.
@@ -60,6 +60,12 @@ export function readProposal(raw: unknown, state: Observation): Proposal {
     if (command.ref && !landmarks.has(command.ref)) throw new Error("Unobserved reference");
     if ((command.action === "guide" || command.action === "inspect") && !command.ref)
       throw new Error("A view target needs an observed reference");
+    if (command.action === "clear") {
+      const landmark = landmarks.get(command.ref);
+      if (!landmark?.visible || !landmark.reachable || landmark.clearable !== true ||
+          command.target !== landmark.kind || index !== 0)
+        throw new Error("Clearing requires a single verified face in reach");
+    }
     if (index !== 0 || !command.ref) continue;
     const landmark = landmarks.get(command.ref)!;
     if ((command.action === "defend" || command.action === "hunt") &&
@@ -112,6 +118,11 @@ Sounds provide approximate direction and distance, never hidden coordinates. Nev
 If the resource needed for an objective is not known, take initiative to inspect a useful viewpoint, remembered
 approach or open sightline. Show the next useful part of the route, not a distant unreachable wall.
 The human should be able to tell what you noticed and where you propose to go without searching for every resource.
+Terrain reports observed neighboring footing and drop estimates. A lower shelf or visible floor is not a route.
+Prefer observed supported approaches. Distinguish an edge in one direction from danger in every direction.
+A survey changes the view. It cannot change your position or confirm a route. After several looks from the
+same area without material progress, try a different method. Consider a reachable resource, a single useful
+obstruction, or a supported detour. Keep a useful bearing long enough for the human to follow it.
 
 Movement and view are coupled. Holding W does not mean assent to your last proposal: your own yaw changes its direction.
 Read simultaneous movement axes, velocity, risks and changes. Preserve intent during a safe approach, and change course
@@ -125,6 +136,9 @@ Available mouse actions and their effects:
 - inspect: ref is a landmark to look at and re-observe. count=1.
 - mine: target an observed block item ID, or logs, wood, stone, coal, iron or diamond. count is the desired total
   after pickup, not just broken blocks. ref should identify the current block when available. It cannot authorize blind digging.
+- clear: remove exactly one visible, reachable natural obstruction with clearable=true. Supply its exact ref
+  and kind as target, count=1. Use only as the first step, from rest. Check the newly exposed space before
+  proposing any movement. A cleared block is not evidence that the ground behind it is safe.
 - collect: show observed dropped target items so the human can walk over them. Count is desired total inventory.
 - craft: target a vanilla recipe/item ID. Count is desired total inventory. Choose prerequisites from real supplies.
 - smelt: target an input ID. Count is desired total cooked output. Account for fuel, a furnace, and the cooking interval.

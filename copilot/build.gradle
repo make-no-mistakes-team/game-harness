@@ -42,6 +42,10 @@ dependencies {
     testImplementation 'net.fabricmc:fabric-loader-junit:0.16.10'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
+// Exercise the same bundled block and fluid tags as the Survival tests.
+tasks.named('compileTestJava') {
+    source file('../mod/src/test/java/io/gameharness/survival/VanillaTags.java')
+}
 tasks.named('test') {
     useJUnitPlatform()
     classpath += sourceSets.client.runtimeClasspath

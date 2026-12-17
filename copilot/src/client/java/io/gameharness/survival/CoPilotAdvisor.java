@@ -50,6 +50,12 @@ final class CoPilotAdvisor implements AutoCloseable {
         if (answer == null || pending == null) return null;
         var basis = pending;
         pending = null;
+        if (answer.has("rejected")) {
+            offline = false;
+            LOG.warn("Model returned an ungrounded or malformed proposal, rechecking the scene");
+            nextRequest = tick + 80;
+            return null;
+        }
         if (answer.has("failed") || answer.has("retry")) {
             offline = true;
             int seconds = answer.has("retry") ? Math.clamp(answer.get("retry").getAsInt(), 5, 600) : 30;

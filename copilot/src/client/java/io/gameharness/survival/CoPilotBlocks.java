@@ -10,6 +10,7 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.registry.Registries;
+import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
@@ -30,7 +31,7 @@ final class CoPilotBlocks {
     private Block cutBlock;
     private String focus = "";
     private int clickedAt = -1, before, lastBreak = -100, lastProgress;
-    private boolean armed;
+    private boolean armed, clearing;
     private Item placed;
     private BlockState prior;
     private BlockPos interacted;
@@ -46,7 +47,7 @@ final class CoPilotBlocks {
     void reset() {
         cut = placement = interacted = null;
         clickedAt = -1;
-        armed = false;
+        armed = clearing = false;
         lastBreak = -100;
         focus = "";
         motor.clearAim();
@@ -101,6 +102,7 @@ final class CoPilotBlocks {
     }
 
     private boolean unsafeCut(BlockPos pos) {
+        if (clearing && camera.moving()) return true;
         if (supporting(pos) || sight.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ())) return true;
         var overhead = sight.getObserved(pos.up());
         if (overhead != null && overhead.getBlock() instanceof net.minecraft.block.FallingBlock) return true;
@@ -152,7 +154,8 @@ final class CoPilotBlocks {
     }
 
     String observe(CoPilotPlan.Step step, int age, int tick) {
-        if (!step.ref().isEmpty() && scene.inspected(step.ref(), tick)) return "done";
+        if (!step.action().equals("guide") && !step.ref().isEmpty() && scene.inspected(step.ref(), tick))
+            return "done";
         Landmark mark = scene.find(step.ref());
         if (mark == null && !step.ref().isBlank()) return "blocked_changed";
         if (mark == null && !step.target().isBlank()) mark = closest(step.target());
@@ -169,7 +172,10 @@ final class CoPilotBlocks {
         Vec3d direction = mark.point().subtract(client.player.getEyePos()).normalize();
         if (age >= 10 && client.player.getRotationVec(1).dotProduct(direction) > .96 &&
                 (mark.visible() || mark.kind().equals("viewpoint"))) {
-            if (!guiding || mark.reachable() || mark.distance() < 3) return "done";
+            if (!guiding) scene.markInspected(mark.id(), tick);
+            if (!guiding || mark.reachable() || mark.distance() < 3 ||
+                    mark.kind().equals("viewpoint") && mark.pos().isWithinDistance(client.player.getBlockPos(), 1.5))
+                return "done";
         }
         return "observing";
     }
@@ -217,6 +223,43 @@ final class CoPilotBlocks {
             cutBlock = candidate.getBlock();
             lastProgress = tick;
         }
+        return workFace(tick, allowSwitch);
+    }
+
+    static boolean naturalObstacle(BlockState state) {
+        return state != null && !state.isAir() && state.getFluidState().isEmpty()
+            && !state.hasBlockEntity() && !Perception.isHazardBlock(state)
+            && (Motor.isClearableMask(state) || state.isIn(BlockTags.DIRT)
+                || state.isIn(BlockTags.BASE_STONE_OVERWORLD) || state.isIn(BlockTags.BASE_STONE_NETHER));
+    }
+
+    /** Clearing is about exposing a face. It never follows a drop or selects a second block. */
+    String clear(CoPilotPlan.Step step, int tick, boolean allowSwitch) {
+        if (cut != null && !client.world.getBlockState(cut).isOf(cutBlock)) {
+            boolean open = client.world.getBlockState(cut).isAir();
+            cut = null;
+            scene.refresh();
+            return open ? "done" : "blocked_changed";
+        }
+        if (camera.moving()) return "awaiting_footing";
+        if (cut == null) {
+            Landmark mark = scene.find(step.ref());
+            if (mark == null || !mark.kind().equals(step.target()) || !mark.reachable() || !mark.visible())
+                return "blocked_changed";
+            var state = client.world.getBlockState(mark.pos());
+            if (!naturalObstacle(state) || !Registries.BLOCK.getId(state.getBlock()).getPath().equals(mark.kind()))
+                return "blocked_unsafe";
+            clearing = true;
+            cut = mark.pos();
+            cutBlock = state.getBlock();
+            focus = mark.id();
+            lastProgress = tick;
+        }
+        return workFace(tick, allowSwitch);
+    }
+
+    private String workFace(int tick, boolean allowSwitch) {
+        var player = client.player;
         var state = client.world.getBlockState(cut);
         if (unsafeCut(cut) || state.hasBlockEntity() || !state.getFluidState().isEmpty()
                 || state.getHardness(client.world, cut) < 0 || Perception.isHazardBlock(state)) {
@@ -228,7 +271,8 @@ final class CoPilotBlocks {
             cut = null;
             return "blocked_lost_face";
         }
-        camera.guide(aim, null);
+        if (clearing) camera.inspect(aim);
+        else camera.guide(aim, null);
         if (!camera.canInteract(aim)) return "aligning";
         var pack = player.getInventory();
         int slot = Motor.miningSlot(pack.selectedSlot, state.isAir(), false, state.getHardness(client.world, cut),

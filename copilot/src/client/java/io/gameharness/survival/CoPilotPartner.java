@@ -25,6 +25,7 @@ final class CoPilotPartner implements AutoCloseable {
     private final Motor motor;
     private final Perception sight;
     private final CoPilotScene scene;
+    private final CoPilotTerrain terrain;
     private final CoPilotCamera camera;
     private final CoPilotBlocks blocks;
     private final CoPilotCrafting crafting;
@@ -39,7 +40,7 @@ final class CoPilotPartner implements AutoCloseable {
     private int tick, revision, stepSince, nextReview, lastSlot = -1, humanSlotUntil;
     private boolean offline, emergency, suspended = true, autoPlacing;
     private final CoPilotProgress progress = new CoPilotProgress();
-    private int firstObservation, lastRequest, lastDiscovery;
+    private int firstObservation, lastRequest, lastDiscovery, recentLooks, stockChangedAt;
     private boolean risk;
     private Set<String> nearby = Set.of();
     private int slot() { return client.player.getInventory().selectedSlot; }
@@ -50,6 +51,7 @@ final class CoPilotPartner implements AutoCloseable {
         this.sight = sight;
         objective = System.getProperty("gh.copilot.goal", "survival").strip();
         scene = new CoPilotScene(client, sight);
+        terrain = new CoPilotTerrain(client, sight);
         camera = new CoPilotCamera(client, motor, sight);
         blocks = new CoPilotBlocks(client, sight, motor, camera, scene);
         crafting = new CoPilotCrafting(client);
@@ -172,6 +174,8 @@ final class CoPilotPartner implements AutoCloseable {
                 && steps.stream().skip(1).findFirst().orElseThrow().canContinueIn(screen)
                 && client.player.currentScreenHandler.getCursorStack().isEmpty() && !crafting.busy();
             if ("done".equals(result) || moreInMenu) {
+                if (step.view()) recentLooks++;
+                else recentLooks = 0;
                 remember("confirmed " + step.label());
                 LOG.info("Confirmed {} at tick {}", step.label(), tick);
                 steps.removeFirst();
@@ -212,6 +216,8 @@ final class CoPilotPartner implements AutoCloseable {
             if (change != 0 && !inventory.isEmpty()) remember("inventory " + id + " " + change);
         }
         inventory = next;
+        stockChangedAt = tick;
+        recentLooks = 0;
     }
 
     private boolean committed() {
@@ -279,6 +285,7 @@ final class CoPilotPartner implements AutoCloseable {
         }
         String result = switch (action) {
             case "survey", "guide", "inspect" -> blocks.observe(step, tick - stepSince, tick);
+            case "clear" -> blocks.clear(step, tick, allow);
             case "mine", "collect" -> blocks.gather(step, tick, allow);
             case "place" -> blocks.place(target, tick, allow);
             case "interact" -> blocks.interact(target, step.ref(), tick);
@@ -373,7 +380,11 @@ final class CoPilotPartner implements AutoCloseable {
         var hotbar = new com.google.gson.JsonArray();
         for (int i = 0; i < 9; i++) hotbar.add(Registries.ITEM.getId(player.getInventory().getStack(i).getItem()).getPath());
         state.add("hotbar", hotbar);
-        state.add("scene", scene.snapshot());
+        var surroundings = scene.snapshot();
+        if (client.currentScreen == null) surroundings.add("terrain", terrain.snapshot());
+        surroundings.addProperty("completedViewsSinceWork", recentLooks);
+        surroundings.addProperty("ticksSinceInventoryChange", tick - stockChangedAt);
+        state.add("scene", surroundings);
         state.add("motion", camera.snapshot());
         var vitals = survival.snapshot();
         vitals.add("armor", ArmorKit.describe(player));

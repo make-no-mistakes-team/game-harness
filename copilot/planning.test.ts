@@ -66,3 +66,19 @@ test("descriptions never become executable targets and single interactions canno
       { ...camera, action: "place", target: "stone", ref: "l1" }])
     expect(() => readProposal({ ...plan(), steps: [step] }, state)).toThrow();
 });
+
+test("one obstruction must be in reach and explicitly clearable in this observation", () => {
+  const state = sample();
+  const face = { id: "l4", kind: "dirt", visible: true, reachable: true, clearable: true };
+  state.scene.landmarks.push(face);
+  const step = { action: "clear", target: "dirt", ref: "l4", count: 1 } as const;
+  const proposal = { ...plan(), steps: [step] };
+  expect(readProposal(proposal, state).steps[0]).toEqual(step);
+  for (const change of [{ count: 2 }, { target: "stone" }, { ref: "" }, { ref: "l1" }])
+    expect(() => readProposal({ ...proposal, steps: [{ ...step, ...change }] }, state)).toThrow();
+  expect(() => readProposal({ ...proposal, steps: [...plan().steps, step] }, state)).toThrow();
+  for (const change of [{ visible: false }, { reachable: false }, { clearable: false }]) {
+    const scene = { landmarks: [{ ...face, ...change }] };
+    expect(() => readProposal(proposal, { ...state, scene })).toThrow();
+  }
+});

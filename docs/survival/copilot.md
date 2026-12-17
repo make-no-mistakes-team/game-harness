@@ -1,71 +1,74 @@
 # Play with Co-Pilot
 
-You control the keyboard. Your partner aims, mines, places workstations
-and clicks through recipes. The default goal is an iron pickaxe. You
-choose the route. Your partner checks what you can see and what you
-carry each time it chooses a task.
+You and a model share one character in singleplayer Survival. You use the
+keyboard. Your partner looks around, aims, uses the mouse buttons, scrolls
+the hotbar and clicks in menus. Press **K** to hand over the mouse or take
+it back. You can play without typing in chat.
 
-## Launch the client
+## Start a world
 
-Use JDK 21 and a graphical desktop. From the repository root, run
+Use a graphical desktop, JDK 21, Bun and the project dependencies. Follow
+[Setup](../setup.md) to connect a GameHarness account. Choose an available
+OpenAI Codex model ID and replace `MODEL_ID` in this command. Run it from
+the repository root.
 
 ```sh
-sh mod/gradlew -p copilot runClient
+sh mod/gradlew -p copilot runClient -PcopilotFresh -PcopilotModel=MODEL_ID
 ```
 
-The first launch needs network access for Fabric and Minecraft 1.21.4
-assets. The Gradle bootstrap uses `curl`, `unzip` and `sha256sum`.
-On macOS, use Java 21 and put GNU coreutils on your path.
+The first build downloads Fabric and Minecraft 1.21.4 assets. The Gradle
+wrapper needs `curl`, `unzip` and `sha256sum`. On macOS, put Java 21 and
+GNU coreutils on your path.
 
-Choose **Singleplayer** and open a Survival world. Add `-PcopilotFresh`
-to the command to create a random Normal Survival world with cheats and
-the bonus chest off. It opens paused at spawn. Each fresh launch reserves
-a new folder under `local/copilot/saves/`. Press **Esc** to play.
+Each fresh launch creates a random Normal Survival world under
+`local/copilot/saves/` with cheats and the bonus chest off. Press **Esc**
+to leave the pause menu at spawn, then **K** to start playing together.
+To return to a save, omit `-PcopilotFresh` and choose **Singleplayer**.
 
-For a shorter goal, add `-PcopilotGoal=wooden_pickaxe` or
-`-PcopilotGoal=stone_pickaxe`. Co-Pilot has its own Fabric entry point
-and reuses the Survival player's perception, aiming and crafting code.
-Load the two mods separately.
+The default objective is Survival. Add `-PcopilotGoal=iron_pickaxe` for a
+specific milestone or pass a short objective in quotes. The model can
+continue after the milestone. Press **K** to stop its work.
 
-## Play together
+## Share the controls
 
-- Press **K** to give your partner the mouse. Walk with **WASD** and use
-  the arrow keys to turn. Stop near a tree or exposed stone to let your
-  partner mine. Walk over the drops to collect them.
-- When prompted, open your inventory with **E**. Leave the crafting grid
-  and cursor clear. Wait for the message to close the screen with **E**.
-  Select a table or furnace with the hotbar key shown in chat and stop
-  where there is room to place it.
-- Lead the way to iron ore. Hold the sneak key while standing still to
-  dig a step ahead. Release it to resume gathering. Stay near the furnace
-  while the iron smelts. Your partner collects the ingots and uses the
-  table to craft the pickaxe.
+- Walk, jump, sneak and select hotbar slots normally. The camera can turn
+  further while you stand still. Watch your footing when you start moving.
+  The partner can point out a drop, but only you can stop walking.
+- Follow the view to approach a landmark or take another path. The partner
+  checks what you can reach and can change plans as you move. Walk over
+  dropped items to pick them up.
+- Open your inventory with **E** when needed. Leave the cursor and crafting
+  grid empty. The partner can open a nearby workbench or furnace by clicking
+  on it. It can make several items in the same window. You close the window.
+- Watch the camera and local chat for guidance. Messages are generated in
+  Russian and also appear in supported menus. They stay on your client.
+  There are no required replies or special movement signals.
 
-The prompts appear only on your client. You can play without typing.
+While Co-Pilot owns the mouse, Minecraft ignores physical mouse motion,
+clicks and scrolling. A gold cross shows the pointer in menus. Press **K**
+to take over even in a menu. Close text chat first. If you rebind the
+toggle under **Controls → Key Binds**, choose a keyboard key.
 
-## Enable model advice
+Pausing, losing focus or opening an unsupported screen suspends work.
+The partner checks the current state when play resumes. Leaving the world
+ends the session. Co-Pilot and the autonomous Survival player have separate
+Fabric entry points. Load only one of them.
 
-The default controller runs locally. For model advice, install the project
-dependencies with Bun, [connect an account](../setup.md) and add
-`-PcopilotModel=MODEL_ID` using an available OpenAI Codex model ID.
-After you press **K**, the model can select a task and suggest a short tip.
-Requests may incur charges. If the provider is temporarily unavailable,
-the local controller keeps playing while the client waits to retry.
+## Model use and limits
 
-Requests include the goal, inventory, held item, health, hunger, elevation,
-heading, movement, distances to visible resources and available tasks.
-The model sees the previous and current observations. Chat, player names,
-world seed and raw keystrokes stay out of these requests.
+Model requests start after handoff and may incur charges. They include
+your objective, position, movement, inventory, health, nearby landmarks,
+terrain, approximate sound cues, open screen, inventory key binding and
+recent actions. See [Survival perception](perception.md) for what the
+client can observe. The planner receives no chat history from the player,
+player names, raw keystrokes, world seed or video.
 
-## Take back the mouse
+Without `-PcopilotModel`, the client can observe, look around and react
+to immediate threats or hunger. It has no planner or partner dialogue.
+If the model goes offline, the client can continue a previously accepted
+plan while it waits to retry. Take the mouse back to play manually.
 
-Press **K** again to take control, including in the inventory, at the
-crafting table, at the furnace or in the pause menu. Close text chat first if it's open.
-If you remap Co-Pilot in **Controls → Key Binds**, use a keyboard key.
-
-While your partner owns the mouse, Minecraft ignores physical mouse motion,
-buttons and scrolling. You can still walk, jump and select hotbar slots
-with the keyboard. Moving pauses the partner's work. The gold cross in
-menus shows where the partner is pointing. After crafting the pickaxe the
-partner waits for you to take back the mouse. Leaving the world ends
-the session.
+Inventory, crafting table and furnace are the supported workspaces.
+A visible resource may be out of reach, and the partner can miss a route
+or suggest an unsafe one. Check the terrain yourself before stepping off
+a ledge.

@@ -46,6 +46,19 @@ final class CoPilotPlanTest {
     }
 
     @Test
+    void clearingCannotFollowAStalePlanOrMatchAnEntireResourceCategory() {
+        var proposal = JsonParser.parseString("""
+            {"intent":"clear a sightline","steps":[{"action":"clear","target":"dirt","ref":"l9","count":1}],"message":""}
+            """).getAsJsonObject();
+        assertEquals("l9", CoPilotPlan.parse(proposal, Set.of("l9")).steps().getFirst().ref());
+        var steps = proposal.getAsJsonArray("steps");
+        steps.add(steps.get(0).deepCopy());
+        assertThrows(IllegalArgumentException.class, () -> CoPilotPlan.parse(proposal, Set.of("l9")));
+        assertThrows(IllegalArgumentException.class, () -> new CoPilotPlan.Step("clear", "logs", "", 1));
+        assertThrows(IllegalArgumentException.class, () -> new CoPilotPlan.Step("clear", "dirt", "l9", 2));
+    }
+
+    @Test
     void delayedDirectionsExpireOnMovementScreenChangesAndHandback() {
         var basis = new CoPilotPlan.Basis(100, 1, "world", Vec3d.ZERO, 175, "stick", Set.of());
         assertTrue(basis.current(125, 1, "world"));

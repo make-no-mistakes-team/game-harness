@@ -8,14 +8,14 @@ import net.minecraft.util.math.Vec3d;
 
 /** A proposal names skills and witnessed references. It never contains executable input. */
 record CoPilotPlan(String intent, List<Step> steps, String message) {
-    private static final Set<String> ACTIONS = Set.of("survey", "inspect", "guide", "mine", "collect", "craft",
+    private static final Set<String> ACTIONS = Set.of("survey", "inspect", "guide", "mine", "clear", "collect", "craft",
         "smelt", "equip", "place", "interact", "eat", "defend", "hunt", "use", "wait");
 
     record Step(String action, String target, String ref, int count) {
         Step {
             if (!ACTIONS.contains(action) || !target.matches("[a-z0-9_:.-]{0,96}") ||
                 !ref.matches("[A-Za-z0-9_.:-]{0,96}") || count < 1 || count > 64 ||
-                (action.equals("guide") || action.equals("inspect")) && ref.isEmpty())
+                (action.equals("guide") || action.equals("inspect") || action.equals("clear")) && ref.isEmpty())
                 throw new IllegalArgumentException("Invalid mouse task");
             if (target.startsWith("minecraft:")) target = target.substring(10);
             if (count != 1 && !Set.of("mine", "collect", "craft", "smelt").contains(action))
@@ -53,6 +53,8 @@ record CoPilotPlan(String intent, List<Step> steps, String message) {
             var step = new Step(raw.get("action").getAsString(), raw.get("target").getAsString(),
                 raw.get("ref").getAsString(), raw.get("count").getAsBigDecimal().intValueExact());
             if (!step.ref.isEmpty() && !witnessed.contains(step.ref)) throw new IllegalArgumentException("Unknown landmark");
+            if (step.action.equals("clear") && (!steps.isEmpty() || step.target.isEmpty()))
+                throw new IllegalArgumentException("Only a current observation can authorize clearing");
             steps.add(step);
         }
         return new CoPilotPlan(result.get("intent").getAsString(), steps, result.get("message").getAsString().strip());

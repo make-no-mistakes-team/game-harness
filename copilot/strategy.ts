@@ -7,6 +7,8 @@ import { AuthManager } from "../src/auth/manager.ts";
 import type { SelectedAccountInferenceSession } from "../src/auth/session.ts";
 import { ACTIONS, PlanMemory, PROMPT, readObservation, readProposal, type Observation } from "./planning.ts";
 
+class InvalidPlan extends Error {}
+
 class ModelFailure extends Error {
   constructor(readonly status: number | undefined, readonly quota: boolean) { super("Model unavailable"); }
 }
@@ -50,11 +52,15 @@ export async function choose(session: SelectedAccountInferenceSession, state: Ob
   }
   const calls = result.content.filter(part => part.type === "toolCall");
   const call = calls[0];
-  if (result.stopReason === "aborted" || calls.length !== 1 || call?.name !== tool.name)
-    throw new Error("Missing plan");
-  const answer = readProposal(call.arguments, state);
-  memory.remember(state, answer);
-  return answer;
+  if (result.stopReason === "aborted") throw new Error("Model interrupted");
+  if (calls.length !== 1 || call?.name !== tool.name) throw new InvalidPlan();
+  try {
+    const answer = readProposal(call.arguments, state);
+    memory.remember(state, answer);
+    return answer;
+  } catch {
+    throw new InvalidPlan();
+  }
 }
 
 async function serve() {
@@ -94,6 +100,10 @@ async function serve() {
         console.log(JSON.stringify(answer));
       } catch (error) {
         if (session.signal.aborted) break;
+        if (error instanceof InvalidPlan) {
+          console.log(JSON.stringify({ rejected: true }));
+          continue;
+        }
         const status = error instanceof ModelFailure ? error.status : undefined;
         const quota = error instanceof ModelFailure && error.quota;
         console.log(JSON.stringify({ status, quota, retry: quota ? 300 : Math.min(120, 10 * 2 ** ++failures) }));

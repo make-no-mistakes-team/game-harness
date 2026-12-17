@@ -66,6 +66,7 @@ final class CoPilotScene {
     }
     void refresh() { nextUpdate = 0; }
     void preferRoute(String id) { preferredRoute = id; }
+    void markInspected(String id, int now) { inspections.put(id, now); }
     boolean inspected(String ref, int now) {
         Integer at = inspections.get(ref);
         return at != null && now - at <= 200;
@@ -118,6 +119,14 @@ final class CoPilotScene {
         blocks(sight.observedForage()); blocks(sight.observedWater()); blocks(sight.observedLava());
         blocks(sight.observedGravel());
         blocks(sight.findNearestObservedBlocks(state -> state.isIn(BlockTags.DIRT), player.getBlockPos(), 16, 24, null));
+        // Preserve individual faces near the captain. A cluster representative cannot authorize a cut.
+        for (var dir : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
+            var adjacent = player.getBlockPos().offset(dir);
+            for (int dy = -1; dy <= 1; dy++) {
+                BlockPos pos = adjacent.up(dy);
+                if (CoPilotBlocks.naturalObstacle(sight.getObserved(pos))) block(pos, Vec3d.ofCenter(pos));
+            }
+        }
         crosshair();
         entitiesByRef.clear();
         entities(sight.visibleDrops(), "drop");
@@ -328,7 +337,7 @@ final class CoPilotScene {
         var clusters = new java.util.HashMap<String, Integer>();
         for (Landmark p : values.stream().sorted(Comparator.comparingDouble(CoPilotScene::priority)).toList()) {
             String group = p.kind + ":" + (p.pos.getX() >> 3) + ":" + (p.pos.getY() >> 2) + ":" + (p.pos.getZ() >> 3);
-            int allowance = p.kind.startsWith("threat:") || p.kind.startsWith("drop:") ? 3 : 1;
+            int allowance = p.reachable || p.kind.startsWith("threat:") || p.kind.startsWith("drop:") ? 3 : 1;
             if (clusters.getOrDefault(group, 0) >= allowance) continue;
             clusters.merge(group, 1, Integer::sum);
             selected.add(p);
@@ -393,6 +402,9 @@ final class CoPilotScene {
             item.addProperty("distance", p.distance()); item.addProperty("bearing", p.bearing());
             item.addProperty("height", p.height()); item.addProperty("source", p.source());
             item.addProperty("inspected", inspected(p.id(), tick));
+            if (p.visible && p.reachable && !p.kind.contains(":") && p.risks.isEmpty()
+                    && CoPilotBlocks.naturalObstacle(sight.getObserved(p.pos)))
+                item.addProperty("clearable", true);
             if (p.ageTicks() < 0) item.add("ageTicks", JsonNull.INSTANCE); else item.addProperty("ageTicks", p.ageTicks());
             item.add("approach", p.approach() == null ? JsonNull.INSTANCE : vector(p.approach()));
             var risks = new JsonArray(); p.risks().forEach(risks::add); item.add("risks", risks);

@@ -62,6 +62,32 @@ final class WaterSearchTest {
     }
 
     @Test
+    void aShortStopNeedsAnObservedStillSourceAndNeverChasesTheOldBankFromDepth() {
+        var feet = new BlockPos(0, 49, 0);
+        var bank = feet.add(8, 6, 11);
+        var sight = new Perception(null, false);
+        var search = new WaterSearch();
+        sight.recordObserved(feet.east(), Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 4), false);
+        sight.recordObserved(feet.up(16), Blocks.WATER.getDefaultState(), false);
+        sight.recordObserved(feet.west(30), Blocks.WATER.getDefaultState(), false);
+        assertNull(search.stopSource(sight, feet, bank, 20));
+        sight.recordObserved(bank, Blocks.WATER.getDefaultState(), false);
+        assertTrue(search.canStop(sight, feet, bank, 21));
+        assertEquals(bank, search.stopSource(sight, feet, bank, 21));
+        assertNull(search.stopSource(sight, feet.down(60), bank, 22));
+        sight.recordObserved(bank.east(), Blocks.LAVA.getDefaultState(), false);
+        assertNull(search.stopSource(sight, feet, bank, 23));
+        sight.recordObserved(bank.east(), Blocks.AIR.getDefaultState(), false);
+        search.reject(bank, 24);
+        search.endTask();
+        assertFalse(search.canStop(sight, feet, bank, 25));
+        assertNull(search.stopSource(sight, feet, bank, 25));
+        sight.recordObserved(feet.west(7), Blocks.WATER.getDefaultState(), false);
+        assertTrue(search.canStop(sight, feet, bank, 50));
+        assertEquals(feet.west(7), search.stopSource(sight, feet, bank, 51));
+    }
+
+    @Test
     void aStaleSurfaceWaypointDoesNotHideThePoolBelowTheCliffOrSendUsBackAcrossTheHill() {
         var feet = new BlockPos(249, 85, 41);
         var old = new BlockPos(204, 103, 12);

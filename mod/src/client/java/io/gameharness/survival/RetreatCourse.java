@@ -1,5 +1,7 @@
 package io.gameharness.survival;
 
+import java.util.List;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
 /** An escape survives a lost sight line, not a lost floor. Only live contact renews the lease. */
@@ -8,8 +10,10 @@ final class RetreatCourse {
     private double dx, dz;
     private int checkpoint = -1;
     private double startX, startZ;
-    private double blockedX, blockedZ;
-    private int failures;
+    private int failedBearings;
+    private int failedAt;
+    private ShoreExit shore;
+    private int shoreTick;
     private int lostFloorTicks;
     private double originX, originZ;
     private boolean displaced;
@@ -41,9 +45,16 @@ final class RetreatCourse {
         handoffUntil = displaced ? tick + 100 : -1;
         checkpoint = until = -1;
         displaced = false;
-        failures = lostFloorTicks = 0;
-        blockedX = blockedZ = 0;
+        failedBearings = lostFloorTicks = 0;
     }
+
+    void counter(int tick) {
+        release(tick);
+        handoffUntil = -1;
+        shore = null;
+    }
+
+    boolean seekingBank() { return shore != null; }
 
     Vec3d consumeHeading(int tick) {
         if (tick > handoffUntil) return null;
@@ -67,28 +78,72 @@ final class RetreatCourse {
         displaced = false;
         until = checkpoint = -1;
         lostFloorTicks = 0;
-        dx = dz = blockedX = blockedZ = 0;
-        failures = 0;
+        dx = dz = 0;
+        failedBearings = 0;
+        shore = null;
     }
 
     boolean active(int tick, double nearest) {
+        if (failedBearings != 0 && tick - failedAt >= 50) failedBearings = 0;
         return SurvivalReflexes.shouldHoldFleeHysteresis(tick, until, nearest);
     }
 
     double dirX() { return dx; }
     double dirZ() { return dz; }
 
+    boolean steering() { return checkpoint >= 0; }
+
     boolean blocked(double x, double z) {
-        return failures >= 2 || x * blockedX + z * blockedZ > 0.72;
+        return failedBearings != 0 && (failedBearings & (1 << (sector(x, z) & 15))) != 0;
+    }
+
+    private static int sector(double x, double z) {
+        return (int) Math.round(Math.atan2(z, x) * 8 / Math.PI);
     }
 
     boolean inspectFloor() {
-        return checkpoint >= 0 && failures < 2 && ++lostFloorTicks <= 6;
+        return checkpoint >= 0 && failedBearings == 0 && ++lostFloorTicks <= 6;
     }
 
     /** Deliberate item use isn't a failed movement attempt or new hostile contact. */
     void pause(int tick) {
         if (checkpoint >= 0) checkpoint = tick;
+    }
+
+    /** A dry escape probe rejects every water tread. Keep moving along a witnessed
+     * channel instead, including the airborne ticks between the water and the lip. */
+    ShoreExit.Step bankStep(Vec3d pos, boolean wet, boolean grounded, int tick,
+                            List<CombatPlanner.ThreatInfo> threats, ShoreExit.Probe terrain) {
+        if (shore != null && tick - shoreTick > 12) shore = null;
+        if (shore == null) {
+            if (!wet) return null;
+            shore = new ShoreExit();
+        }
+        shoreTick = tick;
+        var danger = CombatPlanner.pickPrimaryThreat(threats);
+        double bearing = danger == null ? Math.atan2(dz, dx) : Math.atan2(pos.z - danger.z(), pos.x - danger.x());
+        ShoreExit.Probe safe = p -> {
+            for (var t : threats) {
+                double range = Math.hypot(p.getX() + 0.5 - t.x(), p.getZ() + 0.5 - t.z());
+                if (range < (t.kind() == CombatPlanner.ThreatKind.CREEPER ? 5 : 3.5)
+                        && range + 0.5 < Math.hypot(pos.x - t.x(), pos.z - t.z())) return ShoreExit.Cell.BLOCKED;
+            }
+            return terrain.at(p);
+        };
+        var step = shore.tick(pos, wet, grounded, tick, bearing, safe);
+        if (step == null) {
+            shore = null;
+            return null;
+        }
+        if (step.target() == null) return step;
+        // Never start carving under fire. A channel can change even when its
+        // destination remains dry; recheck the shoulders before committing.
+        if (step.cut() != null || wet && !ShoreExit.clearLane(pos, Vec3d.ofBottomCenter(step.target()),
+                ShoreExit.surface(BlockPos.ofFloored(pos), terrain).getY(), 0.3, false, safe)) {
+            shore.reject(tick);
+            return new ShoreExit.Step(null, wet, null);
+        }
+        return step;
     }
 
     void follow(CombatPlanner.EscapeAssessment route, int tick, double x, double z, boolean contact) {
@@ -100,24 +155,25 @@ final class RetreatCourse {
         if (!displaced && Math.hypot(x - originX, z - originZ) >= 5) displaced = true;
         lostFloorTicks = 0;
         if (contact || until < 0) until = tick + 90;
-        dx = route.dirX();
-        dz = route.dirZ();
-        // Measure net travel, not key presses or per-tick motion. A metre of back-and-forth
-        // at a corner must not keep resetting the watchdog.
-        // Shield walking covers only about 0.04 blocks/tick. Judge it over a
-        // longer interval instead of blacklisting a working route every 12 ticks.
+        // Credit progress along the attempted course, never an arrow knocking
+        // us back a block or two, or a shuffle across the same corner.
+        // Shield walking covers only about 0.04 blocks/tick.
         boolean guarding = tridentSource != null;
-        if (checkpoint < 0 || Math.hypot(x - startX, z - startZ) >= (guarding ? 0.8 : 1.65)) {
+        if (checkpoint < 0 || (x - startX) * dx + (z - startZ) * dz >= (guarding ? 0.8 : 1.3)) {
             checkpoint = tick;
             startX = x;
             startZ = z;
-            failures = 0;
-            blockedX = blockedZ = 0;
-        } else if (tick - checkpoint >= (guarding ? 26 : 12)) {
+            failedBearings = 0;
+        } else if (tick - checkpoint >= (guarding ? 26 : 10)) {
             checkpoint = tick;
-            blockedX = dx;
-            blockedZ = dz;
-            failures++;
+            startX = x;
+            startZ = z;
+            if (failedBearings == 0) failedAt = tick;
+            // Exclude the attempted direction and either neighboring 22.5° sector.
+            int bearing = sector(dx, dz);
+            for (int i = bearing - 1; i <= bearing + 1; i++) failedBearings |= 1 << (i & 15);
         }
+        dx = route.dirX();
+        dz = route.dirZ();
     }
 }

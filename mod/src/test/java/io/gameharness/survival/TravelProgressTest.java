@@ -80,6 +80,22 @@ final class TravelProgressTest {
         assertNull(progress.stairRoute(new Pathfinder(), sight, null, START, null, 6));
     }
 
+    @Test void sustainedTravelCanOutliveSeveralTaskBudgetsButPacingDoesNotRenewThem() {
+        for (BlockPos waypoint : new BlockPos[]{null, START.east(4000)}) {
+            progress.begin(START, waypoint, 0);
+            for (int x = 0; x <= 3000; x++) {
+                int tick = x * 6;
+                progress.observe(START.east(x), true, tick, tick, false);
+                assertTrue(TaskRunner.effectiveActiveTicks(tick, progress.journeyCredit(x, tick)) < 1800);
+            }
+            for (int tick = 18001; tick <= 21000; tick++) {
+                int x = 3000 - tick % 16;
+                progress.observe(START.east(x), true, tick, tick, false);
+                assertEquals(18000, progress.journeyCredit(x, tick));
+            }
+        }
+    }
+
     @Test void uphillSwitchbackMakesProgressEvenBeforeItClosesOnTheWaypoint() {
         progress.begin(START, START.east(30).up(15), 0);
         assertTrue(progress.observe(START.west(6).up(4), true, 80, 80, false) > 0);

@@ -25,6 +25,64 @@ class TaskPolicyTest {
         assertSame(waypoint, TaskPolicy.localWaterOrder(waypoint, 90, 30));
     }
 
+    @Test void appendedRefillWaitsForCookingAndCraftingButNotADeepDescent() {
+        var q = new ArrayDeque<Task>();
+        var stop = new TaskPolicy.WaterStop();
+        Task meal = new Task("a", SMELT, "raw_meat", 6, null, true, "model");
+        Task light = new Task("b", CRAFT, "torch", 20, null, true, "model");
+        Task cave = new Task("c", EXPLORE_CAVE, "lava", -54, null, true, "model");
+        Task water = new Task("d", FILL_WATER, "water", 1, new BlockPos(8, 55, 11), true, "model");
+        Task retry = new Task("e", FILL_WATER, "water", 1, water.pos().east(), true, "model");
+        Task pick = new Task("f", CRAFT, "stone_pickaxe", 4, null, true, "model");
+        q.add(light);
+        q.add(cave);
+        stop.append(q, meal, water);
+        stop.append(q, meal, retry);
+        TaskPolicy.append(q, meal, pick);
+        assertNull(stop.due(q, meal, 49));
+        assertNull(stop.due(q, null, 49));
+        assertSame(light, q.removeFirst());
+        assertNull(stop.due(q, light, 49));
+        assertSame(water, stop.due(q, null, 49));
+        assertArrayEquals(new Task[] {cave, water, pick}, q.toArray());
+        stop.promote(q, null);
+        assertArrayEquals(new Task[] {water, cave, pick}, q.toArray());
+        assertTrue(stop.detour(q.removeFirst()));
+        assertNull(stop.due(q, null, 49));
+    }
+
+    @Test void lateWaterCanPauseAnActiveStairOnlyWhileTheReturnWouldStillBeExpensive() {
+        var q = new ArrayDeque<Task>();
+        var stop = new TaskPolicy.WaterStop();
+        Task stair = new Task("a", DIG_DOWN, "stone", 1, new BlockPos(0, -30, 0), true, "model");
+        Task water = new Task("b", FILL_WATER, "water", 1, null, true, "model");
+        stop.append(q, stair, water);
+        assertNull(stop.due(q, stair, -27));
+        assertSame(water, stop.due(q, stair, 5));
+        stop.promote(q, stair);
+        assertArrayEquals(new Task[] {water, stair}, q.toArray());
+        q.removeFirst();
+        Task resumed = q.removeFirst();
+        Task retry = new Task("c", FILL_WATER, "water", 1, BlockPos.ORIGIN, true, "model");
+        stop.append(q, resumed, retry);
+        assertNull(stop.due(q, resumed, 4), "another reply must not keep restarting the staircase");
+        Task pour = new Task("d", USE_ITEM, "water_bucket", 1, BlockPos.ORIGIN, true, "model");
+        TaskPolicy.append(q, resumed, pour);
+        TaskPolicy.append(q, resumed, water);
+        assertArrayEquals(new Task[] {retry, pour, water}, q.toArray());
+    }
+
+    @Test void aDelayedOrderCanRetryAnInterruptedFillButNotAnAlreadyFilledBucket() {
+        var history = new TaskPolicy.History();
+        Task water = new Task("a", FILL_WATER, "water", 1, BlockPos.ORIGIN, true, "model");
+        Task other = new Task("b", FILL_WATER, "water", 1, null, true, "model");
+        history.record(water, 120, "partial");
+        assertEquals(0, history.firstPending(java.util.List.of(water), 100));
+        history.record(water, 210, "completed");
+        assertEquals(1, history.firstPending(java.util.List.of(other), 200));
+        assertEquals(0, history.firstPending(java.util.List.of(other), 220));
+    }
+
     @Test void newLabelsAndQueuedMaintenanceDoNotDuplicateTheSameJourney() {
         var q = new ArrayDeque<Task>();
         Task nav = new Task("a", NAVIGATE, "waypoint", 2, BlockPos.ORIGIN, true, "model");

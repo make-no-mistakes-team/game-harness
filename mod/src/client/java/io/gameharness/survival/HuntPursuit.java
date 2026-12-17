@@ -41,8 +41,8 @@ final class HuntPursuit {
         }
     }
 
-    static boolean needsFood(int ready, int raw, int hunger) {
-        if (hunger <= 12 && raw >= 3) return false; // cook the catch instead of chasing a herd
+    static boolean needsFood(int ready, int raw, int hunger, float health, boolean preparing) {
+        if (raw > 0 && (preparing || raw >= 3 && FoodRecovery.needed(health, hunger))) return false;
         return ready + raw < (hunger < 17 ? 8 : 6);
     }
 

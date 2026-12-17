@@ -6,7 +6,7 @@ import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
-/** A witnessed inflow through our own fresh cut, not a general aversion to water. */
+/** Remember witnessed tunnel inflows and failed dives without ruling out ordinary water travel. */
 final class FloodResponse {
     enum Cell { UNKNOWN, AIR, WALL, WATER, UNSAFE }
     enum Action { NONE, SEAL, DRAIN }
@@ -29,6 +29,11 @@ final class FloodResponse {
     private Direction inlet;
     private boolean draining;
     private boolean swapping;
+    private BlockPos submergedAt, rescueAt;
+    private int breathingTicks;
+    private BlockPos failedEntry, failedColumn;
+    private int retryDiveAt;
+    private boolean recovered;
 
     void setPortal(PortalCaster portal) { this.portal = portal; }
 
@@ -38,14 +43,48 @@ final class FloodResponse {
         intentionalWater = false;
         sealUntil = avoidUntil = 0;
         draining = swapping = false;
+        submergedAt = rescueAt = failedEntry = failedColumn = null;
+        breathingTicks = 0;
+        recovered = false;
     }
 
     void advance(int currentTick) {
         tick = currentTick;
+        if (tick >= retryDiveAt) failedEntry = failedColumn = null;
         if (breach != null && tick >= avoidUntil) {
             breach = null;
             pivot = -1;
         }
+    }
+
+    /** A bubble above the eyes for one tick is not a handoff to the interrupted route. */
+    boolean needsAir(BlockPos feet, boolean submerged, int air, int maxAir, boolean forced) {
+        if (submerged) {
+            breathingTicks = 0;
+            if (submergedAt == null) submergedAt = feet.toImmutable();
+            if (rescueAt == null && (forced || air < 250)) rescueAt = feet.toImmutable();
+        } else if (rescueAt == null) {
+            submergedAt = null;
+        } else if (++breathingTicks >= 4 && air >= maxAir) {
+            if (!intentionalWater) {
+                failedEntry = submergedAt;
+                failedColumn = rescueAt;
+                retryDiveAt = tick + AVOID_TICKS;
+                recovered = true;
+            }
+            submergedAt = rescueAt = null;
+        }
+        return rescueAt != null;
+    }
+
+    boolean takeBreathRecovery() {
+        boolean pending = recovered;
+        recovered = false;
+        return pending;
+    }
+
+    private static boolean returnsToDive(BlockPos to, BlockPos wet) {
+        return Math.abs(to.getY() - wet.getY()) <= 2 && to.getX() == wet.getX() && to.getZ() == wet.getZ();
     }
 
     static Cell classify(BlockState state) {
@@ -170,8 +209,12 @@ final class FloodResponse {
     }
 
     boolean blocks(Pathfinder.Step step) {
-        if (breach == null) return false;
         BlockPos to = step.to();
+        if (failedEntry != null && !intentionalWater && (step.kind() == Pathfinder.MoveKind.SWIM
+                || to.getY() < step.from().getY()) && (returnsToDive(to, failedEntry) || returnsToDive(to, failedColumn))) {
+            return true;
+        }
+        if (breach == null) return false;
         if (to.getX() == breach.getX() && to.getZ() == breach.getZ()
                 && (to.getY() == breach.getY() || to.getY() + 1 == breach.getY())) return true;
         for (BlockPos cut : step.toBreak()) if (protects(cut)) return true;

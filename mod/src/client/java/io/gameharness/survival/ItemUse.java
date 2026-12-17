@@ -18,8 +18,15 @@ record ItemUse(Item item, int count, int damage, int food, Item exchangedFor, in
 
     static boolean canEat(ItemStack stack, float health, int hunger, boolean canCook, boolean hasSafeFood) {
         if (hunger >= 20) return false;
-        boolean emergency = !hasSafeFood && SurvivalReflexes.shouldAllowEmergencyRawFood(health, hunger, canCook);
-        return Motor.foodScore(stack, emergency) > 0;
+        // At the sprint threshold take a safe raw bite if cooking has stalled. Chicken and
+        // rotten flesh can inflict Hunger and still require a genuine emergency.
+        boolean raw = !hasSafeFood && (SurvivalReflexes.shouldAllowEmergencyRawFood(health, hunger, canCook)
+            || hunger <= 6 && !canCook && !risky(stack));
+        return Motor.foodScore(stack, raw) > 0;
+    }
+
+    static boolean risky(ItemStack stack) {
+        return stack.isOf(Items.CHICKEN) || stack.isOf(Items.ROTTEN_FLESH);
     }
 
     static boolean validBucketTarget(Item item, BlockState observed) {

@@ -13,6 +13,7 @@ final class TravelProgress {
     private double initialDistance;
     private int startY, highestY, closestGain, credited, lastCreditAt;
     private int lastTravel, lastRise, attempts, scanUntil;
+    private int journeyBest, journeyCredit;
     private final ArrayList<BlockPos> trail = new ArrayList<>();
     private int shortestTrail, retryStairsAt;
     private Pathfinder.Plan stairPlan;
@@ -32,6 +33,7 @@ final class TravelProgress {
         startY = highestY = waypoint == null ? Integer.MIN_VALUE : feet.getY();
         initialDistance = waypoint == null ? 0 : Math.sqrt(feet.getSquaredDistance(waypoint));
         lastFeet = null;
+        journeyBest = journeyCredit = 0;
         closestGain = credited = lastCreditAt = scanUntil = 0;
         // Retry limits belong to this patch of terrain, not to the current model order.
         if (waypoint != null) trackVicinity(feet, tick);
@@ -130,6 +132,17 @@ final class TravelProgress {
             lastCreditAt = activeTicks;
         }
         return credited;
+    }
+
+    // A long journey has a stall budget, not a radius. Renew it only on a new high
+    // water mark; a detour back to a previously reached position earns nothing.
+    int journeyCredit(int netBlocks, int activeTicks) {
+        int progress = destination == null ? netBlocks : closestGain;
+        if (progress >= journeyBest + 8) {
+            journeyBest = progress;
+            journeyCredit = activeTicks;
+        }
+        return Math.max(credited, journeyCredit);
     }
 
     private void trackVicinity(BlockPos feet, int tick) {

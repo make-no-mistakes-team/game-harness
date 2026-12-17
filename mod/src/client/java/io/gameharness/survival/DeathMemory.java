@@ -16,13 +16,13 @@ import net.minecraft.registry.Registries;
 import net.minecraft.util.math.BlockPos;
 
 /**
- * Client-side memory of the player's last death across respawns.
- * Captures pre-death inventory, location, dimension, and likely cause from
- * honest local observations so the agent can decide whether a corpse run is
- * worthwhile, safe, and reachable before items despawn.
+ * Pre-death equipment and estimated losses. Inventory gains near a site are
+ * evidence of recovery; losing sight of a pile isn't.
  */
 final class DeathMemory {
     static final int DESPAWN_TICKS = 6000; // 5 minutes in loaded chunks
+    static final int SCATTER_RADIUS = 14;
+    private static final int MAX_SITES = 4;
 
     record DeathRecord(
         int life,
@@ -30,20 +30,30 @@ final class DeathMemory {
         BlockPos pos,
         String dimension,
         String cause,
-        boolean itemsBurnedLikely,
-        Map<String, Integer> notableItems,
-        int worthScore,
         boolean surfaceAccessible,
-        boolean recovered
+        Map<String, Integer> notableItems,
+        Map<String, Integer> missingItems
     ) {
         int remainingTicks(int tick) {
             return Math.max(0, DESPAWN_TICKS - Math.max(0, tick - deathTick));
         }
 
-        DeathRecord withRecovered() {
-            return new DeathRecord(life, deathTick, pos, dimension, cause,
-                itemsBurnedLikely, notableItems, worthScore, surfaceAccessible, true);
+        boolean itemsBurnedLikely() { return areItemsLikelyDestroyed(cause); }
+        int worthScore() { return scoreInventoryWorth(missingItems, itemsBurnedLikely()); }
+        boolean recovered() { return !notableItems.isEmpty() && missingItems.isEmpty(); }
+        boolean partial() { return !missingItems.isEmpty() && !notableItems.equals(missingItems); }
+
+        DeathRecord credit(Map<String, Integer> gains) {
+            var remaining = new LinkedHashMap<>(missingItems);
+            gains.forEach((id, n) -> remaining.computeIfPresent(id, (key, lost) -> lost > n ? lost - n : null));
+            return new DeathRecord(life, deathTick, pos, dimension, cause, surfaceAccessible, notableItems, remaining);
         }
+    }
+
+    static DeathRecord loss(int life, int tick, BlockPos pos, String dimension, String cause,
+                            boolean surfaceAccessible, Map<String, Integer> inventory) {
+        var notable = extractNotableItems(inventory);
+        return new DeathRecord(life, tick, pos.toImmutable(), dimension, cause, surfaceAccessible, notable, notable);
     }
 
     /** The drop clock runs during combat, but only foreground work consumes the approach budget. */
@@ -52,22 +62,35 @@ final class DeathMemory {
         private TaskRunner.Task order;
         private double closest;
         private int lastApproach;
+        private int searchStart = -1;
+        private DeathRecord previous;
 
         Result observe(TaskRunner.Task task, DeathRecord death, double distance, int activeTicks, int tick) {
             if (death != null && death.remainingTicks(tick) == 0) return Result.EXPIRED;
-            if (task != order || distance <= closest - 2 || closest > 4.5 && distance <= 4.5) {
+            if (task != order) searchStart = -1;
+            if (task != order || !searching() && distance <= closest - 2) {
                 order = task;
                 closest = distance;
                 lastApproach = activeTicks;
             }
-            // Allow time to go around a ravine. Near the drop site, bound the
-            // search for missing or unreachable items more tightly.
-            int allowance = closest <= 4.5 ? 160 : 600;
-            return activeTicks - lastApproach >= allowance ? Result.STALLED : Result.CONTINUE;
+            if (distance <= 4.5) beginSearch(activeTicks);
+            // Only confirmed gains extend a sweep. A changing route, a glimpse
+            // of a stack or an interrupted approach cannot keep it alive.
+            if (searching() && previous != death && death != null && death.partial()) lastApproach = activeTicks;
+            previous = death;
+            if (searching() && activeTicks - searchStart >= 400) return Result.STALLED;
+            return activeTicks - lastApproach >= (searching() ? 160 : 600) ? Result.STALLED : Result.CONTINUE;
         }
 
+        void beginSearch(int activeTicks) {
+            if (searching()) return;
+            searchStart = lastApproach = activeTicks;
+        }
+
+        boolean searching() { return searchStart >= 0; }
+
         int searchTicks(int activeTicks) {
-            return activeTicks - lastApproach;
+            return activeTicks - searchStart;
         }
     }
 
@@ -85,9 +108,9 @@ final class DeathMemory {
     private int lastNearbyThreatTick = -1000;
     private boolean lastSurfaceAccessible;
 
-    private DeathRecord lastDeath;
-    private int ticksNearDeathSite;
-    private boolean pickedUpKit;
+    private final List<DeathRecord> sites = new ArrayList<>();
+    private final Map<String, Integer> creditedStock = new LinkedHashMap<>();
+    private int observationTick;
 
     void observeAlive(ClientPlayerEntity player, ClientWorld world, Perception perception, int currentTick) {
         if (player == null || world == null || !player.isAlive() || player.getHealth() <= 0f) return;
@@ -135,39 +158,41 @@ final class DeathMemory {
                 String id = Registries.ITEM.getId(st.getItem()).getPath();
                 snap.merge(id, st.getCount(), Integer::sum);
             }
-            if (!pickedUpKit && lastDeath != null && !lastDeath.recovered() && lastDeath.remainingTicks(currentTick) > 0
-                    && lastDeath.dimension().equals(lastAliveDim) && feet.getSquaredDistance(lastDeath.pos()) <= 14 * 14) {
-                pickedUpKit = kitGain(lastDeath, lastAliveInv, snap);
-            }
-            lastAliveInv = snap;
+            ItemStack cursor = player.currentScreenHandler.getCursorStack();
+            if (!cursor.isEmpty()) snap.merge(Registries.ITEM.getId(cursor.getItem()).getPath(), cursor.getCount(), Integer::sum);
+            observeInventory(feet, lastAliveDim, currentTick, snap);
         }
+    }
 
-        // Check if we returned to the previous death site and cleared its drops
-        if (pickedUpKit && lastDeath != null && !lastDeath.recovered()
-                && lastDeath.dimension().equals(lastAliveDim)
-                && feet.getSquaredDistance(lastDeath.pos()) <= 6.5 * 6.5) {
-            boolean anyDropsNearby = false;
-            if (perception != null) {
-                for (var drop : perception.visibleDrops()) {
-                    if (drop != null && drop.isAlive()
-                            && drop.getBlockPos().getSquaredDistance(lastDeath.pos()) <= 10.0 * 10.0) {
-                        anyDropsNearby = true;
-                        break;
-                    }
-                }
-            }
-            if (!anyDropsNearby) {
-                ticksNearDeathSite++;
-                if (ticksNearDeathSite >= 25) {
-                    lastDeath = lastDeath.withRecovered();
-                    ticksNearDeathSite = 0;
-                }
-            } else {
-                ticksNearDeathSite = 0;
-            }
-        } else {
-            ticksNearDeathSite = 0;
+    void observeInventory(BlockPos feet, String dimension, int tick, Map<String, Integer> inventory) {
+        observationTick = tick;
+        // Attribute a gain only once, to the nearest matching site first. A
+        // drop/re-pick of the same stack must not settle a second loss.
+        List<DeathRecord> nearby = null;
+        for (var site : sites) {
+            if (site.missingItems().isEmpty() || site.itemsBurnedLikely() || site.remainingTicks(tick) == 0
+                    || !dimension.equals(site.dimension())
+                    || feet.getSquaredDistance(site.pos()) > SCATTER_RADIUS * SCATTER_RADIUS) continue;
+            if (nearby == null) nearby = new ArrayList<>();
+            nearby.add(site);
         }
+        if (nearby != null) {
+            if (nearby.size() > 1) nearby.sort(Comparator.comparingDouble(s -> feet.getSquaredDistance(s.pos())));
+            for (var site : nearby) {
+                Map<String, Integer> gains = null;
+                for (var e : site.missingItems().entrySet()) {
+                    String id = e.getKey();
+                    int before = Math.max(lastAliveInv.getOrDefault(id, 0), creditedStock.getOrDefault(id, 0));
+                    int n = Math.min(e.getValue(), inventory.getOrDefault(id, 0) - before);
+                    if (n <= 0) continue;
+                    if (gains == null) gains = new LinkedHashMap<>();
+                    gains.put(id, n);
+                    creditedStock.put(id, before + n);
+                }
+                if (gains != null) sites.set(sites.indexOf(site), site.credit(gains));
+            }
+        }
+        lastAliveInv = inventory;
     }
 
     void recordDeath(int life, int currentTick, BlockPos fallbackPos, String fallbackDim) {
@@ -178,43 +203,53 @@ final class DeathMemory {
             lastInLava, lastVoidFall, lastInFire, lastInCactus,
             lastSubmergedLowAir, lastFallDistance, recentHostile ? lastNearbyThreat : ""
         );
-        boolean burned = areItemsLikelyDestroyed(cause);
-        Map<String, Integer> notable = extractNotableItems(lastAliveInv);
-        int worth = scoreInventoryWorth(lastAliveInv, burned);
-        if (!shouldPreservePreviousDeath(lastDeath, worth, burned, currentTick)) {
-            lastDeath = new DeathRecord(
-                life, currentTick, pos, dim, cause, burned, notable, worth, lastSurfaceAccessible, false
-            );
-        }
-        pickedUpKit = false;
-        ticksNearDeathSite = 0;
+        remember(loss(life, currentTick, pos, dim, cause, lastSurfaceAccessible, lastAliveInv));
     }
 
-    /**
-     * Never let an empty or low-value death during a corpse run overwrite an active,
-     * unrecovered, unburned high-value death record that still has time before despawn.
-     */
-    static boolean shouldPreservePreviousDeath(
-        DeathRecord prev,
-        int newWorth,
-        boolean newBurned,
-        int currentTick
-    ) {
-        if (prev == null || prev.recovered() || prev.itemsBurnedLikely()) return false;
-        if (prev.worthScore() < 25) return false;
-        if (prev.remainingTicks(currentTick) <= 300) return false;
-        return newBurned || newWorth < 20 || newWorth * 2 < prev.worthScore();
+    void remember(DeathRecord loss) {
+        observationTick = loss.deathTick();
+        sites.removeIf(s -> s.missingItems().isEmpty() || s.itemsBurnedLikely() || s.remainingTicks(observationTick) == 0);
+        sites.addFirst(loss);
+        if (sites.size() > MAX_SITES) sites.removeLast();
+        creditedStock.clear();
+        lastAliveInv = Map.of();
+        lastNearbyThreat = "";
     }
 
-    static boolean kitGain(DeathRecord death, Map<String, Integer> before, Map<String, Integer> after) {
-        for (String id : death.notableItems().keySet()) {
-            if (after.getOrDefault(id, 0) > before.getOrDefault(id, 0)) return true;
-        }
-        return false;
-    }
-
+    /** Player-only planning can still prefer an earlier kit over a cheap second death. */
     DeathRecord lastDeath() {
-        return lastDeath;
+        if (sites.isEmpty()) return null;
+        DeathRecord best = sites.getFirst();
+        for (int i = 1; i < sites.size(); i++) {
+            DeathRecord old = sites.get(i);
+            if (old.dimension().equals(lastAliveDim) && old.remainingTicks(observationTick) > 300
+                    && old.worthScore() >= 25 && (best.worthScore() < 20 || best.worthScore() * 2 < old.worthScore())) {
+                best = old;
+            }
+        }
+        return best;
+    }
+
+    /** A model's unqualified last_death always means the most recent death it was shown. */
+    DeathRecord deathAt(BlockPos requested, String dimension) {
+        if (requested == null) return sites.isEmpty() ? null : sites.getFirst();
+        DeathRecord nearest = null;
+        double best = 4.5 * 4.5;
+        for (var site : sites) {
+            double distance = requested.getSquaredDistance(site.pos());
+            if (distance > 4.5 * 4.5) continue;
+            boolean local = site.dimension().equals(dimension);
+            if (nearest != null && !local && nearest.dimension().equals(dimension)) continue;
+            // Two deaths can share a block. Explicit coordinates can still
+            // select the first pile after the second is empty or accounted for.
+            if (nearest == null || local && !nearest.dimension().equals(dimension) || distance < best
+                    || local && site.pos().equals(nearest.pos()) && !site.missingItems().isEmpty()
+                        && (nearest.missingItems().isEmpty() || nearest.itemsBurnedLikely())) {
+                nearest = site;
+                best = distance;
+            }
+        }
+        return nearest;
     }
 
     static String classifyDeathCause(
@@ -267,13 +302,16 @@ final class DeathMemory {
                     || id.equals("flint") || id.equals("cooked_beef") || id.equals("cooked_porkchop")
                     || id.equals("cooked_mutton") || id.equals("cooked_chicken") || id.equals("bread")) {
                 score += 6 * Math.min(n, 16);
-            } else if (id.startsWith("stone_") || id.equals("furnace") || id.equals("coal")
+            } else if (id.endsWith("_pickaxe") || id.endsWith("_axe") || id.endsWith("_sword")
+                    || id.endsWith("_shovel") || id.endsWith("_hoe") || id.endsWith("_helmet")
+                    || id.endsWith("_boots") || id.endsWith("_chestplate") || id.endsWith("_leggings")
+                    || id.endsWith("_bed") || id.equals("crafting_table") || id.equals("furnace")
+                    || id.equals("blast_furnace") || id.equals("smoker") || id.equals("coal")
                     || id.equals("charcoal") || id.equals("torch")) {
                 score += 3 * Math.min(n, 8);
             } else if (id.endsWith("_log") || id.endsWith("_planks") || id.equals("cobblestone")) {
                 score += Math.min(n, 16) / 4;
             }
-            // Wooden tools, dirt, gravel, seeds, saplings intentionally score 0 (faster to recraft!)
         }
         return score;
     }
@@ -284,14 +322,13 @@ final class DeathMemory {
         List<Map.Entry<String, Integer>> ranked = new ArrayList<>();
         for (var e : inv.entrySet()) {
             int single = scoreInventoryWorth(Map.of(e.getKey(), e.getValue()), false);
-            if (single > 0) ranked.add(e);
+            if (single > 0 && !e.getKey().equals("cobblestone") && !e.getKey().endsWith("_log")
+                    && !e.getKey().endsWith("_planks")) ranked.add(e);
         }
         ranked.sort(Comparator.comparingInt(
             (Map.Entry<String, Integer> e) -> scoreInventoryWorth(Map.of(e.getKey(), e.getValue()), false)
         ).reversed());
-        for (int i = 0; i < Math.min(10, ranked.size()); i++) {
-            out.put(ranked.get(i).getKey(), ranked.get(i).getValue());
-        }
+        for (var entry : ranked) out.put(entry.getKey(), entry.getValue());
         return out;
     }
 
@@ -333,8 +370,22 @@ final class DeathMemory {
         return (dist / speed) + 15.0 < remainingSec;
     }
 
-    JsonObject toJson(BlockPos currentPos, String currentDim, int currentTick, boolean hasPickaxe) {
-        if (lastDeath == null) return null;
+    void addDeathState(JsonObject root, BlockPos currentPos, String currentDim, int currentTick, boolean hasPickaxe) {
+        if (sites.isEmpty()) return;
+        root.add("lastDeath", toJson(sites.getFirst(), currentPos, currentDim, currentTick, hasPickaxe));
+        if (sites.size() == 1) return;
+        var earlier = new JsonArray();
+        for (int i = 1; i < sites.size(); i++) {
+            var site = sites.get(i);
+            if (!site.missingItems().isEmpty() && site.remainingTicks(currentTick) > 0) {
+                earlier.add(toJson(site, currentPos, currentDim, currentTick, hasPickaxe));
+            }
+        }
+        if (!earlier.isEmpty()) root.add("earlierUnresolvedDeaths", earlier);
+    }
+
+    private static JsonObject toJson(DeathRecord lastDeath, BlockPos currentPos, String currentDim,
+                                     int currentTick, boolean hasPickaxe) {
         JsonObject o = new JsonObject();
         o.addProperty("life", lastDeath.life());
         o.addProperty("x", lastDeath.pos().getX());
@@ -352,6 +403,10 @@ final class DeathMemory {
         o.addProperty("worthScore", lastDeath.worthScore());
         o.addProperty("surfaceAccessible", lastDeath.surfaceAccessible());
         o.addProperty("recovered", lastDeath.recovered());
+        o.addProperty("partial", lastDeath.partial());
+        var missing = new JsonObject();
+        lastDeath.missingItems().forEach(missing::addProperty);
+        o.add("missingItems", missing);
         boolean needsPick = !lastDeath.surfaceAccessible() && !hasPickaxe && (currentPos.getY() - lastDeath.pos().getY()) > 16;
         o.addProperty("needsPickaxeForUnderground", needsPick);
         o.addProperty("recoveryRecommended", isRecoveryRecommended(lastDeath, currentPos, currentDim, currentTick, hasPickaxe));

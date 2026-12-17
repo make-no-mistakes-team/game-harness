@@ -361,6 +361,7 @@ public final class AgentClient implements ClientModInitializer {
             }
         }
         if (alive) {
+            obj.addProperty("armor_points", player.getArmor());
             obj.addProperty("x", player.getX());
             obj.addProperty("y", player.getY());
             obj.addProperty("z", player.getZ());

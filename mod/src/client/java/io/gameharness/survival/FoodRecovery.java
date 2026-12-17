@@ -13,6 +13,8 @@ final class FoodRecovery {
     private Task order;
     private int protectUntil;
     private int retryAfter;
+    private int nextPreparation;
+    private int blockedUntil;
     private int foodDrop = -1;
     private int pickupDeadline;
     private Task gathering;
@@ -21,7 +23,7 @@ final class FoodRecovery {
     void reset() {
         order = null;
         gathering = null;
-        protectUntil = retryAfter = 0;
+        protectUntil = retryAfter = nextPreparation = blockedUntil = 0;
         foodDrop = -1;
     }
 
@@ -61,6 +63,7 @@ final class FoodRecovery {
 
     int ready() { return ready; }
     int raw() { return raw; }
+    boolean stocked(Task task) { return ready + raw >= Math.max(1, task.count()); }
 
     String report(Task task, String reason) {
         if (gathering != task) return reason;
@@ -73,7 +76,11 @@ final class FoodRecovery {
 
     Task commit(Task task, int tick) {
         order = task;
-        protectUntil = tick + 400;
+        // Protect a short pursuit, not a whole chain of unpaid crafting prerequisites.
+        // Paid inputs have their own commitment in TaskRunner.
+        boolean search = task.kind() == TaskKind.GATHER_FOOD;
+        protectUntil = tick + (search ? 120 : 40);
+        if (!search) nextPreparation = tick + 200;
         return task;
     }
 
@@ -90,6 +97,17 @@ final class FoodRecovery {
         retryAfter = tick + 200;
     }
 
+    void preparationFailed(int tick) {
+        blockedUntil = tick + 200;
+        protectUntil = tick;
+    }
+
+    boolean preparationBlocked(int tick) { return tick < blockedUntil; }
+
+    boolean canPrepare(int tick) {
+        return tick >= nextPreparation && !preparationBlocked(tick);
+    }
+
     /** The long approach must not spend the ordinary close-range pickup's retry allowance. */
     boolean pursueDrop(int entityId, int tick) {
         if (entityId != foodDrop) {
@@ -99,8 +117,8 @@ final class FoodRecovery {
         return tick < pickupDeadline;
     }
 
-    boolean shouldSearch(int tick, float hp, int hunger, int ready, boolean lead) {
-        return ready == 0 && needed(hp, hunger) && (lead || tick >= retryAfter);
+    boolean shouldSearch(int tick, float hp, int hunger, int ready, int rawMeat, boolean lead) {
+        return ready == 0 && rawMeat == 0 && needed(hp, hunger) && (lead || tick >= retryAfter);
     }
 
     static Preparation prepare(boolean furnace, boolean canMakeFurnace, boolean table,
@@ -131,6 +149,32 @@ final class FoodRecovery {
 
     static boolean cooking(Task task) {
         return task != null && task.kind() == TaskKind.SMELT && TaskRunner.isMeatSmeltTarget(task.target());
+    }
+
+    /** A change of site or a tool can be a prerequisite for cooking the catch. */
+    static boolean preparing(Task work, Iterable<Task> queued) {
+        if (work == null) return false;
+        switch (work.kind()) {
+            case GATHER_WOOD, MINE_STONE, CLEAR_INVENTORY -> { return true; }
+            case CRAFT -> {
+                String item = target(work);
+                if (item.equals("crafting_table") || item.equals("furnace") || item.endsWith("_pickaxe")
+                        || item.equals("stick") || item.endsWith("planks")) return true;
+            }
+            case MINE_ORE -> { if (target(work).equals("coal")) return true; }
+            case PLACE_BLOCK -> { if (station(work)) return true; }
+            default -> {}
+        }
+        for (Task task : queued) {
+            if (cooking(task) || (task.kind() == TaskKind.PLACE_BLOCK || task.kind() == TaskKind.CRAFT)
+                    && station(task)) return true;
+        }
+        return false;
+    }
+
+    private static boolean station(Task task) {
+        String item = target(task);
+        return item.equals("crafting_table") || item.equals("furnace");
     }
 
     static boolean alternative(Task task, Task next) {

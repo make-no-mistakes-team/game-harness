@@ -27,6 +27,8 @@ final class WaterSearch {
         {.1, .85, .1}, {.1, .85, .9}, {.9, .85, .1}, {.9, .85, .9}};
     static final double PROBE_RANGE_SQ = (Motor.REACH + .57) * (Motor.REACH + .57);
 
+    final TaskPolicy.WaterStop stop = new TaskPolicy.WaterStop();
+    private int nextStopProbe;
     private final Map<BlockPos, Integer> rejected = new HashMap<>();
     private final Map<BlockPos, Integer> failedClicks = new HashMap<>();
     private final Set<BlockPos> triedBanks = new HashSet<>();
@@ -99,16 +101,37 @@ final class WaterSearch {
 
     BlockPos choose(BlockPos feet, BlockPos poured, BlockPos waypoint, Set<BlockPos> water,
                     Function<BlockPos, BlockState> observed, boolean fit, int tick) {
+        return choose(feet, poured, waypoint, water, observed, fit, tick, null);
+    }
+
+    boolean canStop(Perception sight, BlockPos feet, BlockPos waypoint, int tick) {
+        if (tick < nextStopProbe) return false;
+        if (stopSource(sight, feet, waypoint, tick) != null) return true;
+        // The water index can cover an entire lake above a dry staircase.
+        nextStopProbe = tick + 20;
+        return false;
+    }
+
+    // A brief diversion, not permission to chase flow, climb out or scout a new cave.
+    BlockPos stopSource(Perception sight, BlockPos feet, BlockPos waypoint, int tick) {
+        return choose(feet, null, waypoint, sight.observedWater(), sight::getObserved, true, tick,
+            pos -> feet.getSquaredDistance(pos) <= 18 * 18 && Math.abs(pos.getY() - feet.getY()) <= 8
+                && source(sight.getObserved(pos)) && !sight.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ()));
+    }
+
+    private BlockPos choose(BlockPos feet, BlockPos poured, BlockPos waypoint, Set<BlockPos> water,
+                            Function<BlockPos, BlockState> observed, boolean fit, int tick, Predicate<BlockPos> eligible) {
         if (failedLeads >= 3) return null;
         if (!rejected.isEmpty()) rejected.values().removeIf(until -> until <= tick);
         if (!failedClicks.isEmpty()) failedClicks.values().removeIf(until -> until <= tick);
         if (poured != null && inRange(feet, poured, fit) && !blocked(poured, observed)) return poured;
         if (sourceTarget != null && water.contains(sourceTarget) && source(observed.apply(sourceTarget))
-                && inRange(feet, sourceTarget, fit) && !blocked(sourceTarget, observed)) return sourceTarget;
+                && inRange(feet, sourceTarget, fit) && (eligible == null || eligible.test(sourceTarget))
+                && !blocked(sourceTarget, observed)) return sourceTarget;
         BlockPos best = null;
         double score = Double.POSITIVE_INFINITY;
         for (BlockPos pos : water) {
-            if (!inRange(feet, pos, fit)) continue;
+            if (!inRange(feet, pos, fit) || eligible != null && !eligible.test(pos)) continue;
             BlockState state = observed.apply(pos);
             if ((!source(state) && !(fit && stream(state))) || blocked(pos, observed)) continue;
             int rise = pos.getY() - feet.getY();
@@ -440,6 +463,8 @@ final class WaterSearch {
     }
 
     void reset() {
+        stop.clear();
+        nextStopProbe = 0;
         rejected.clear();
         failedClicks.clear();
         endTask();

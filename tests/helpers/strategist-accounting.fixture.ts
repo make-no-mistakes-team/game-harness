@@ -10,6 +10,7 @@ const model = { provider: "fixture", modelId: "accounting" };
 const desktop = process.env.GAMEHARNESS_GUI_TELEMETRY === "1";
 let now = 100_000;
 let calls = 0;
+let correctionSeen = false;
 Date.now = () => now;
 mock.module("../../src/auth/manager.ts", () => ({
   AuthManager: { create: async () => ({
@@ -17,9 +18,11 @@ mock.module("../../src/auth/manager.ts", () => ({
       models: [{ id: model.modelId, provider: model.provider }] }),
     createInferenceSession: () => ({
       signal: signal.signal, model, getApiKey: () => "", sessionId: "test",
-      streamFn: (_model: unknown, _context: unknown, options: { hideThinkingSummary: boolean }) => {
+      streamFn: (_model: unknown, context: { messages: { content: string }[] }, options: { hideThinkingSummary: boolean }) => {
         if (options.hideThinkingSummary !== !desktop) throw new Error("Wrong provider summary mode");
         const call = ++calls;
+        if (call === 5) correctionSeen = context.messages[0]!.content.includes("Task 1: count must be an integer.")
+          && !context.messages[0]!.content.includes("invalid-private-value");
         return {
           async *[Symbol.asyncIterator]() {
             if (call !== 2) yield { type: "thinking_delta", delta: call === 1 ? "Look for reachable timber." : "This call will fail." };
@@ -28,7 +31,7 @@ mock.module("../../src/auth/manager.ts", () => ({
             if (call === 3) throw new Error("provider failure");
             return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
               rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
-              tasks: [{ kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null }],
+              tasks: [{ kind: "gather_wood", target: "logs", count: call === 4 ? "invalid-private-value" : 4, x: null, y: null, z: null }],
             } }] };
           },
         };
@@ -82,11 +85,19 @@ try {
       published[1].summary !== undefined || published[1].rationale !== "gather") {
     throw new Error("Published thoughts must prefer summaries, retain rationale fallback, and omit failed calls.");
   }
+  now += 30_000;
+  await save({ ...state, tick: 5, inventory: { raw_iron: 1 } });
+  await until(async () => strategist.outcome().providerErrors, n => n === 2);
+  if ((await Bun.file(join(dir, "strategist/plan.json")).json()).planId !== second.planId)
+    throw new Error("An invalid count replaced the pending plan");
+  now += 30_000;
+  await until(async () => strategist.outcome().plansPublished, n => n === 3);
+  if (!correctionSeen) throw new Error("Missing sanitized feedback on rejected task");
   await strategist.stop();
   await strategist.stop();
   const result = strategist.outcome();
-  if (result.plansApplied !== 1 || result.plansPublished !== 2) throw new Error(JSON.stringify(result));
-  console.log("one applied plan, two published plans, repeated stop: counted once; summary, rationale and failed-call cleanup verified");
+  if (result.plansApplied !== 1 || result.plansPublished !== 3) throw new Error(JSON.stringify(result));
+  console.log("one applied plan, two published plans before errors, repeated stop: counted once; summary, rationale and failed-call cleanup verified");
 } finally {
   signal.abort();
   await rm(root, { recursive: true, force: true });

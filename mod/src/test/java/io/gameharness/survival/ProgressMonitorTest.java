@@ -8,6 +8,23 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ProgressMonitorTest {
+    @Test void surfacingReflexCannotHideDrowningUnderALowRoof() {
+        var m = new ProgressMonitor();
+        var route = task(TaskRunner.TaskKind.NAVIGATE, "stairs");
+        for (int tick = 0; tick <= 100; tick += 20) {
+            m.observeBreath(BlockPos.ORIGIN.up(tick / 20 % 2), true, 180 - tick, tick);
+            m.observeWork(route, true, 0, -1, tick);
+            assertEquals(tick >= 40, m.latest().active());
+            assertFalse(m.localEscapeDue(route), "Don't let navigation override the breathing reflex");
+        }
+        assertEquals(1, m.alertSequence());
+        assertEquals("trapped_underwater", m.toAlertJson().get("diagnosis").getAsString());
+        m.observeBreath(BlockPos.ORIGIN.east(3), true, 60, 120);
+        assertFalse(m.latest().active());
+        m.observeBreath(BlockPos.ORIGIN.east(3), false, 70, 140);
+        assertFalse(m.latest().active());
+    }
+
     @Test
     void detectsUndergroundSquareLoopEvenWhileMovingEverySecond() {
         Deque<ProgressMonitor.Sample> history = new ArrayDeque<>();

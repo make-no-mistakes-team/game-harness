@@ -1,0 +1,169 @@
+package io.gameharness.survival;
+
+import io.gameharness.survival.TaskRunner.Task;
+import io.gameharness.survival.TaskRunner.TaskKind;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+
+/** A continuing surface search. A distance target isn't a claim of discovery. */
+final class ResourceExpedition {
+    record Snapshot(String phase, String need, int bearingDegrees, int netBlocks, int bestNetBlocks, int targetBlocks,
+                    String reason, String startBiome, int biomeChanges, String previousBiome) {}
+
+    private Vec3d origin, previous;
+    private double east, south;
+    private BlockPos point, lead;
+    private String startBiome, biome, previousBiome, reason;
+    private int changes, net, best, stalled;
+    private double bearing = Double.NaN, highWater;
+    private boolean wood, redirecting, trunk;
+    private String purpose;
+    private int targetBlocks;
+
+    static boolean directed(Task task) {
+        return task != null && task.kind() == TaskKind.EXPLORE && task.target() != null
+            && task.target().startsWith("seek:") && task.target().length() > 5;
+    }
+
+    int netBlocks() { return net; }
+    boolean reached() { return targetBlocks > 0 && net >= targetBlocks; }
+
+    static boolean supports(Task task) {
+        return task != null && (task.kind() == TaskKind.GATHER_WOOD
+            || task.kind() == TaskKind.EXPLORE && "surface".equalsIgnoreCase(task.target()) || directed(task));
+    }
+
+    boolean needsWood() { return wood; }
+    boolean hasBearing() { return Double.isFinite(bearing); }
+    double bearing() { return bearing; }
+
+    boolean foundWood(BlockPos reachableLog) {
+        if (!wood || reachableLog == null) return false;
+        reset();
+        return true;
+    }
+
+    void reset() {
+        origin = previous = null;
+        purpose = null;
+        targetBlocks = 0;
+        east = south = 0;
+        point = lead = null;
+        previousBiome = null;
+        changes = net = best = stalled = 0;
+        highWater = 0;
+        bearing = Double.NaN;
+        wood = redirecting = trunk = false;
+    }
+
+    /** Sample the model's direction once. Passing the supplied point must not cause a U-turn. */
+    boolean request(Task task, Vec3d from) {
+        if (directed(task)) {
+            String next = task.target().substring(5).strip();
+            if (!next.equals(purpose)) reset();
+            purpose = next;
+            targetBlocks = Math.max(0, task.count());
+        } else if (purpose != null) {
+            reset();
+        }
+        if (task.kind() == TaskKind.GATHER_WOOD) wood = true;
+        BlockPos direction = task.pos();
+        if (direction == null || point != null && direction.getX() == point.getX() && direction.getZ() == point.getZ()) return false;
+        double dx = direction.getX() + .5 - from.x, dz = direction.getZ() + .5 - from.z;
+        if (dx * dx + dz * dz < 1) return false;
+        point = direction;
+        setBearing(Math.atan2(dz, dx), "model bearing");
+        return true;
+    }
+
+    void choose(double heading) {
+        setBearing(heading, redirecting ? "trying a different exit after a blocked approach"
+            : wood ? "no usable tree here; searching new ground" : "scouting new ground");
+    }
+
+    private void setBearing(double heading, String why) {
+        bearing = heading;
+        reason = why;
+        redirecting = false;
+        stalled = 0;
+        highWater = Double.NEGATIVE_INFINITY;
+    }
+
+    /** Use a sighting once, not every nearby leaf as the player passes a crown. */
+    boolean follow(Vec3d from, BlockPos seen, boolean log) {
+        if (!wood || point != null || redirecting || seen == null
+                || lead != null && (trunk || !log) && lead.getSquaredDistance(seen) <= 12 * 12) return false;
+        double dx = seen.getX() + .5 - from.x, dz = seen.getZ() + .5 - from.z;
+        if (dx * dx + dz * dz < 6 * 6) return false;
+        lead = seen;
+        trunk = log;
+        setBearing(Math.atan2(dz, dx), log ? "observed trunk" : "observed canopy");
+        return true;
+    }
+
+    void pause() { previous = null; }
+
+    void observe(Vec3d pos, String here) {
+        if (origin == null) {
+            origin = pos;
+            startBiome = biome = here;
+        } else if (!biome.equals(here)) {
+            previousBiome = biome;
+            biome = here;
+            changes++;
+        }
+        if (previous != null) {
+            east += pos.x - previous.x;
+            south += pos.z - previous.z;
+        }
+        previous = pos;
+        // A trip on another order earns no search distance. Returning to the start still cancels it.
+        net = (int) Math.min(Math.hypot(east, south), Math.hypot(pos.x - origin.x, pos.z - origin.z));
+        best = Math.max(best, net);
+    }
+
+    /** Only actual search ticks spend the patience for a leg. An explicit reversal
+     * can legitimately head back toward the start, so measure its forward projection. */
+    boolean reconsider(Vec3d pos, SurfaceCourse course) {
+        if (course.takeImpasse()) {
+            redirecting = true;
+            course.confined(pos);
+        }
+        if (redirecting) return true;
+        double gain = point == null ? net : east * Math.cos(bearing) + south * Math.sin(bearing);
+        if (gain >= highWater + 4) {
+            highWater = gain;
+            stalled = 0;
+        } else if (++stalled >= 200) {
+            course.confined(pos);
+            stalled = 0;
+        }
+        return false;
+    }
+
+    boolean allows(double candidate, boolean detour) {
+        return !hasBearing() || redirecting || detour || Math.cos(candidate - bearing) >= -.05;
+    }
+
+    double headingScore(Vec3d pos, double candidate, boolean detour) {
+        if (!hasBearing()) return 0;
+        double alignment = Math.cos(candidate - bearing);
+        double score = redirecting ? -100 * Math.max(0, alignment) : (detour ? 30 : 105) * alignment;
+        if (origin != null && net >= 12 && point == null && lead == null) {
+            double outward = Math.atan2(pos.z - origin.z, pos.x - origin.x);
+            score += 24 * Math.cos(candidate - outward);
+        }
+        return score;
+    }
+
+    Snapshot snapshot(boolean active, SurfaceCourse course) {
+        if (origin == null) return null;
+        String need = purpose != null ? purpose : wood ? "wood" : "surface";
+        if (!hasBearing()) return new Snapshot(active ? "blocked" : "paused", need,
+            -1, net, best, targetBlocks, "looking for a safe way out", startBiome, changes, previousBiome);
+        boolean detour = course.selecting() || course.committed() || course.swimming();
+        String phase = !active ? "paused" : redirecting || course.blocked() ? "blocked" : detour ? "detour" : "searching";
+        return new Snapshot(reached() ? "distance_reached" : phase, need, Math.floorMod((int) Math.round(Math.toDegrees(bearing)), 360),
+            net, best, targetBlocks, reason, startBiome, changes, previousBiome);
+    }
+}

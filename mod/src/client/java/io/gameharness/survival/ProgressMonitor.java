@@ -105,6 +105,9 @@ final class ProgressMonitor {
     private int lastMacroAlertSequence;
     private static final StallSnapshot QUIET = new StallSnapshot(false, false, 0, 0, 0, false, "none", BlockPos.ORIGIN, 0);
     private StallSnapshot latest = QUIET;
+    private BlockPos breathAnchor;
+    private int breathSince;
+    private StallSnapshot trapped = QUIET;
     private MacroLoopSnapshot latestMacro = new MacroLoopSnapshot(false, 0, 0, 0, 0, "", 0, "none");
 
     void resetForLife() {
@@ -126,6 +129,8 @@ final class ProgressMonitor {
         lastProgressTick = 0;
         lastLocalEscapeTick = -1000;
         latest = QUIET;
+        breathAnchor = null;
+        trapped = QUIET;
         latestMacro = new MacroLoopSnapshot(false, lastMacroAlertSequence, 0, 0, 0, "", 0, "none");
     }
 
@@ -217,7 +222,24 @@ final class ProgressMonitor {
     }
 
     StallSnapshot latest() {
-        return latest;
+        return trapped.active() ? trapped : latest;
+    }
+
+    // Safety reflexes suspend normal travel accounting. A failed search for air
+    // needs a separate clock: neither head bobbing nor taking damage is progress.
+    void observeBreath(BlockPos feet, boolean submerged, int air, int tick) {
+        if (!submerged || air >= 240) {
+            breathAnchor = null;
+            trapped = QUIET;
+        } else if (breathAnchor == null || breathAnchor.getSquaredDistance(feet) >= 4) {
+            breathAnchor = feet.toImmutable();
+            breathSince = tick;
+            trapped = QUIET;
+        } else if (tick - breathSince >= 40) {
+            if (!trapped.active()) lastAlertSequence++;
+            trapped = new StallSnapshot(true, false, (tick - breathSince) / 20, 0,
+                Math.abs(feet.getY() - breathAnchor.getY()), false, "trapped_underwater", feet, tier1EscapeTicks.size());
+        }
     }
 
     int alertSequence() {
@@ -243,6 +265,7 @@ final class ProgressMonitor {
         pruneOld(tier1EscapeTicks, currentTick - 2400);
 
         BlockPos feet = player.getBlockPos();
+        observeBreath(feet, player.isSubmergedInWater(), player.getAir(), currentTick);
         String taskKind = tasks != null && tasks.activeTask() != null
             ? tasks.activeTask().kind().name().toLowerCase() : "idle";
         boolean includeBulkMining = taskKind.equals("mine_stone") || taskKind.equals("gather_block")
@@ -563,6 +586,7 @@ final class ProgressMonitor {
     }
 
     JsonObject toAlertJson() {
+        StallSnapshot latest = latest();
         JsonObject o = new JsonObject();
         o.addProperty("active", latest.active());
         o.addProperty("seq", lastAlertSequence);

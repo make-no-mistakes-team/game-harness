@@ -34,6 +34,20 @@ test("an expensive tool-less escape changes the next provisioning estimate, not 
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("lighting budget separates carried fuel from the cost of making charcoal on a deep trip", () => {
+  const memory = new ExpeditionExperience();
+  const dig = { ...state(20, 72, 600, 2, true), queuedTasks: [{ kind: "dig_down", count: -48 }] };
+  const dark = memory.context(dig)!.budget;
+  expect(dark.lightingFuelShortfall).toBe(8);
+  expect(dark.additionalLogsIfMakingCharcoal).toBeGreaterThan(dark.suggestedAdditionalLogs);
+  const planks = { ...dig, tools: { ...dig.tools, woodPlanks: 64 } };
+  expect(memory.context(planks)!.budget.additionalLogsIfMakingCharcoal).toBe(8);
+  expect(memory.context({ ...planks, inventory: { acacia_log: 6, oak_log: 2 } })!.budget.additionalLogsIfMakingCharcoal).toBe(0);
+  const lit = memory.context({ ...dig, inventory: { ...dig.inventory, torch: 8, coal: 4, charcoal: 2 } })!.budget;
+  expect(lit.lightingFuelShortfall).toBe(0);
+  expect(lit.additionalLogsIfMakingCharcoal).toBe(lit.suggestedAdditionalLogs);
+});
+
 test("temporary GUI vacancies, respawns and short physical gaps are not a learned shortage", () => {
   const memory = new ExpeditionExperience();
   memory.observe(state(1, 25, 30));

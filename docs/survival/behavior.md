@@ -27,7 +27,8 @@ individual attempts got. A capability in the code isn't a success rate.
 In **With model**, the selected model decides priorities, budgets, routes
 and when to change plans. It might choose a cave over a surface expedition,
 reserve wood for a replacement pick, or abandon an unsafe lava bank. It
-sends a short queue of tasks, not executable programs or mouse coordinates.
+sends a short queue of tasks or keeps existing orders and updates its
+tactics. An empty replacement cannot erase the queue.
 We want those skills to work across models. The [available provider](../reference/providers.md)
 limits which models can currently play.
 
@@ -73,16 +74,16 @@ headroom, cut steps, bridge to a visible landing or climb with blocks.
 Move disposable material into the hotbar before planning placements. Prefer
 an easy step down to a bridge and avoid open lava. On a narrow crossing,
 suppress sprinting and protect the edge. Recheck support as the route changes.
-Keep the camera aligned with the flight of stairs while correcting the
-player's footing. On a hunt, sprint on a clear approach rather than
-restarting the sprint after every swing.
+Face along a staircase while correcting foot placement. Strafe or back
+away without turning a full circle. Sprint only on a sustained, clear
+approach. If a waypoint repeatedly leads back to the same few steps,
+try another approach and report the remaining gap if it fails.
 
-When local options run thin, the strategist can start an expedition for
-any purpose, choose a bearing, and set or revise a distance or leave it
-open. Short detours needn't end the trip. Count displacement, not laps.
-Reaching the requested distance doesn't prove the player found what it
-wanted. Switch tasks on useful sightings. Use navigation to return to a
-known landmark. Gathering wood can also sustain a search across biomes.
+The strategist can start an expedition for any purpose, choose a bearing,
+and set or revise a distance or leave it open. Count displacement, not
+laps. A cave expedition follows passages or cuts short connecting tunnels
+unless the strategist asks to return to the surface. Reaching a distance
+doesn't establish a discovery. Use navigation to return to a landmark.
 
 Sky at the bottom of a ravine doesn't mean the player has reached the rim.
 For water, look for a breathable crossing and a bank with room to walk on.
@@ -118,11 +119,13 @@ in the next ingredient's slot. Reserve room for intermediate products, the
 result and the cursor stack. Clear excess rubble before it crowds out useful
 stock. In a confined stair the player can cut a side pocket for discards.
 Repeating a failed transfer without freeing space isn't recovery.
-Hold a placement target long enough to aim. If it fails, try another
-face or make space. Reissuing a recipe doesn't reset a failed stance.
+Hold a placement target long enough to aim. Reissuing a recipe doesn't
+reset a failed stance. Combine compatible tool orders and keep a nearby
+table available briefly while working rather than waiting for advice.
 
-The player can make a furnace, load it and check that cooking has started.
-Compatible orders can share a furnace and remaining heat. On return, inspect
+In a dark tunnel, spare logs can supply charcoal for torches. Leave wood
+for tools and the return. Compatible orders can share a furnace and heat.
+Check that cooking has started. On return, inspect
 the contents rather than assuming a timer proves completion. During a real
 wait, stationary gestures require stable footing. Sidesteps also require
 level space and full hunger. Restore first-person control before collection
@@ -146,8 +149,9 @@ Distinguish a fall or burn from an attack. Extinguish fire when safe.
 A healthy player can rush a lone skeleton over clear ground. An archer above
 reach calls for a step up, flank, cover or retreat. Blocking a shot doesn't
 close the distance. A trident thrower can remain dangerous between volleys
-even after losing sight of it. Don't release retreat just because melee
-pursuit failed. Abandon exposed shelter work if an intruder can get in.
+even after losing sight of it. A distant bystander shouldn't prolong a
+retreat. Don't return to the same cut while the threat still guards it.
+Abandon exposed shelter work if an intruder can get in.
 
 Hunt, fish, forage, cook and eat before a shortage becomes an emergency.
 Count raw supplies before hunting again. If cooking is blocked at the
@@ -174,10 +178,11 @@ A continuation copies an eligible save into a new attempt; it isn't a fresh star
 
 `cast_portal:shore` can prepare a bank or carry lava from nearby sources to a
 dry mold. The compact shore method forms two cells passively and pours eight;
-the dry mold needs ten pours. `cast_portal:frame` uses ten carried obsidian
-blocks. Both need a viable site, ignition and entry. The strategist can
-revise a surface survey's distance and heading, keep the distance open or
-choose a cave immediately. Backtracking cancels dry displacement.
+the dry mold needs ten pours. Only reuse a failed bank when the obstructed
+support has changed or a different approach opens up. `cast_portal:frame`
+uses ten carried obsidian blocks. Before mining by lava, check where the
+drop will go. Protect the cut and confirm pickup before risking another.
+Both methods need a viable site, ignition and entry.
 
 ## Evidence boundary
 

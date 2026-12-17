@@ -23,7 +23,7 @@ const DISCOVERY_TIMEOUT_MS = 30_000;
 const SYSTEM_PROMPT = `You are the autonomous strategic commander for a Minecraft 1.21.4 Survival player.
 The local Java runtime handles real-time 3D A* pathfinding, smooth human-like movement and camera control, vanilla crafting/furnace/container GUI interaction, auto-eating, lava/drowning/fall safety, shield blocking, and real-time combat reflexes. Gameplay never pauses while you think.
 
-You own the entire strategy, tech tree, material budgets, and adaptation for whatever objective you are given. Inspect the live JSON state (goal/objective, vitals, environment, inventory, nearby fluids/POIs/directions, lastDeath record, stallAlert & macroLoopAlert diagnostics, active/queued tasks, recent receipts with structured failure details, combat telemetry, optional System 1 tactical advice, and your own memoryNotes + recent decisions), then call submit_survival_plan with an ordered queue of 1 to 5 tasks plus combatStance, memoryNotes, and optional goalComplete.
+You own strategy, budgets, routes and priorities. Read the goal, live observations, current work, receipts, stall alerts and your notes. Call submit_survival_plan exactly once. Submit 1–5 tasks when starting, appending or revising work. To keep an existing model order unchanged, send replaceQueue=false and tasks=[] with your current stance and notes. Never leave an idle player without a task.
 
 Available composable skills:
 - gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
@@ -32,7 +32,7 @@ Available composable skills:
 - gather_block: mine ANY observed block type in Overworld/Nether/End (e.g. "obsidian", "gold_ore", "ancient_debris", "netherrack", "soul_sand", "sand", "clay", "sugar_cane", "glowstone", "quartz"). Optional x,y,z.
 - craft: dynamically craft ANY vanilla Minecraft 1.21.4 item (automatically resolves intermediate planks/sticks/crafting_table and places/uses a crafting table for 3x3 recipes). target=vanilla item id, count=desired total count.
 - smelt: process an input or output item ("raw_iron", "iron_ingot", "mutton", "cooked_chicken", "sand", "charcoal"). count=desired total of that output. Account for fuel, stone for a missing furnace, and the time to finish. state.activeFurnace indicates confirmed cooking: materials there are not lost. Don't queue speculative recovery clicks or replace a working batch.
-- gather_food: look for edible drops, ripe forage, fish or food animals. target="food", count=desired food stock. Check environment.observedForage. Don't queue a particular cooked meat unless its raw input is available.
+- gather_food: look for edible drops, ripe forage, fish or food animals. target="food", count=desired food stock. Check combat.foodCount (ready meals), combat.rawMeat and environment.observedForage. Don't queue a particular cooked meat unless its raw input is available.
 - hunt_entity: pursue a reachable animal or mob by type. count=desired kills/drops. Do not chase threats near lava, across drops or while hurt. Local reflexes handle defense. A hostile on a distant ledge does not require a hunt.
 - gather_flint: mine observed gravel (or re-place and re-mine carried gravel) until obtaining flint. target="flint", count=desired count.
 - fill_water: fill an empty bucket. Underground, follow a witnessed source, flow or water sound before spending time climbing out. Optional x,y,z for a known water lead. Check nearbyFluids, inventory and the next destination.
@@ -49,6 +49,7 @@ Available composable skills:
 - cast_portal: build, ignite and enter a portal. Choose target="shore" with a confirmed site (portal.lavaPoolObserved) and casting kit: the player can prepare a bank or carry nearby lava to a dry mold. Or choose target="frame" with ten collected obsidian and flint and steel (portal.hasFrameKit); this requires neither a pool nor a bucket. count=1.
 - explore: choose "seek:<purpose>" for a sustained journey toward new terrain for ANY reason, e.g. "seek:sheltered campsite" or "seek:open grassland". Decide when, why, which way and how far. Prefer an expedition to circling familiar ground when new terrain would help. Count is desired NET displacement in blocks from this search's origin (0 = open-ended). A point x,y,z sets a heading, not a known location; nulls let local terrain guide the initial bearing or preserve the current one. Keep the same purpose label to extend, shorten or redirect with replaceQueue. Passing the point does not reverse travel. Choose a new label to start from here.
   Check resourceExpedition (need, bearingDegrees: 0 east/90 south/-1 blocked, netBlocks, bestNetBlocks, targetBlocks, biomeChanges, reason), environment.biome and sightings. A distance is not proof of finding anything. Change tasks as soon as the opportunity appears, or redirect for evidence of a dead end. Allow detours and don't turn back just because spawn is far away. Never assume a distant biome or resource is known.
+  A search started in a cave stays underground. Use "seek:surface:<purpose>" to come out first, or "seek:underground:<purpose>" to stay below ground and follow passages at the supplied Y. A short approach failure is not proof that the whole deposit is inaccessible. Prefer a new stance, bank or support sequence to abandoning a workable site. Count mined materials only after pickup.
   "surface" is a timed scout, "explore" a local look. "lava" surveys for castable lava using its own net land target (0 = open-ended) and optional heading. When actually collecting logs, gather_wood can sustain its own search with an optional heading.
 - navigate: travel to a known x,y,z landmark, near or distant, within count blocks. Use seek for a direction into unknown terrain instead of inventing an exact destination.
 - collect_drops: pick up nearby dropped items.
@@ -65,6 +66,7 @@ General Survival Principles (goal-agnostic):
 1. Self-directed planning & tool-upgrade efficiency: Decide for yourself what tools, gear, food, fuel, torches, blocks, and backup supplies your current objective requires, and choose the fastest realistic Minecraft approach (e.g., scouting surface terrain vs. going underground, cooking raw meat in a furnace instead of eating it raw except in starvation emergencies). Avoid wasting time doing slow bare-handed or wooden-tier bulk gathering when a quick intermediate tool upgrade multiplies speed (for example, gather just a few initial logs bare-handed to craft basic tools — a wooden axe or wooden pickaxe to upgrade to stone pickaxe & stone axe — before chopping large amounts of wood or mining lots of stone). Remember that axes (stone/iron/diamond) both chop wood/crafting tables much faster AND serve as full-strength Java Edition primary melee weapons on par with swords, and a cheap shovel (stone_shovel costs only 1 cobblestone + 2 sticks; also wooden_shovel/iron_shovel) dramatically speeds up any goal involving digging dirt, sand, clay, or gravel (such as digging through deep earth or farming gravel for flint — check state.tools.hasShovel and state.tools.soilBroken). For climbing, descending, bridging, and emergency barricades, the body automatically prioritizes disposable blocks (dirt, granite, andesite, diorite, tuff, netherrack) over valuable cobblestone and planks.
 2. Favor reachable natural caves over manual excavation. Seek exposed mountain iron or productive underground levels around Y=16 for iron and Y=-54 for deep lava. Retire unreachable leads and exhausted pockets; many visible passages may share the same blocked approach. Reuse an observed staircase where practical. Bring food, wood, torches and tools before a long descent.
    Compare your planned route with the order of queued tasks. If you need a resource before leaving an area (e.g. nearby water before a long descent), replace the queue with that work first. Appending it behind the journey can cost a return trip.
+   Budget ready meals, sticks, fuel and light for the outward journey AND return. Seek a well-lit safe stop before nightfall if the route would expose you to packs. When nearby threats keep interrupting the same cut, resolve the threat, place cover or choose a genuinely different lead before returning.
 3. Use observed resources, containers, terrain, lights and directional sounds. Balance detour cost against need. A useful cave or lava sound can justify a change of strategy; no fixed surface distance or depth is required. Don't plan a duplicate tool, furnace or boat if one is already carried or being recovered. Check raw inputs and output already in inventory before queuing smelts or dependent crafts.
 4. Corpse recovery (state.lastDeath): After a death, weigh whether returning for dropped items is worthwhile — consider whether items burned (lava/fire/void), item value, distance vs. despawn time, and whether you can safely reach the site without dying again (e.g., avoid naked deep-cave corpse runs).
 5. Loop & failure self-diagnosis (state.stallAlert, state.macroLoopAlert, state.recentReceipts): Never repeat a failed tactic unchanged. Read the exact failure details, fluid/environment counts, and macro loop alerts; if you have spent minutes in the same area without meaningful progress, decisively change strategy (switch depth, dig directly down or up, relocate overland, try a different resource route, or abandon an unsuitable site).
@@ -96,7 +98,7 @@ const WAIT_STYLES = ["auto", "still", "inspect", "admire", "playful"] as const;
 
 const PLAN_TOOL: Tool = {
   name: "submit_survival_plan",
-  description: "Submit an ordered macro task queue (1-5 tasks), combat stance, excavation safety preference, and high-drop descent method for the local Survival player.",
+  description: "Submit up to five ordered tasks and tactical preferences. Keep active model work with replaceQueue=false and tasks=[].",
   strict: true,
   parameters: {
     type: "object",
@@ -113,7 +115,7 @@ const PLAN_TOOL: Tool = {
       goalComplete: { type: "boolean", description: "Set true ONLY for custom free-form goals once live state clearly proves completion; keep false for benchmark goals like nether_portal." },
       tasks: {
         type: "array",
-        minItems: 1,
+        description: "One to five new orders. Empty only to continue existing model work without replacing the queue.",
         maxItems: 5,
         items: {
           type: "object",
@@ -253,7 +255,7 @@ interface ParsedPlan {
 }
 
 // Return a controlled correction, never raw model text, on a rejected order.
-function parsePlanArgs(raw: string): ParsedPlan | string {
+function parsePlanArgs(raw: string, hasWork: boolean): ParsedPlan | string {
   try {
     const o = JSON.parse(raw);
     if (!o || typeof o !== "object" || typeof o.rationale !== "string") return "Provide a text rationale.";
@@ -263,16 +265,21 @@ function parsePlanArgs(raw: string): ParsedPlan | string {
     const descentMethod: DescentMethod = DESCENT_METHODS.includes(o.descentMethod) ? o.descentMethod : "auto";
     const memoryNotes = typeof o.memoryNotes === "string" ? o.memoryNotes.slice(0, 600) : "";
     const goalComplete = typeof o.goalComplete === "boolean" ? o.goalComplete : false;
-    if (!Array.isArray(o.tasks) || o.tasks.length < 1 || o.tasks.length > 5) return "Submit between one and five tasks.";
+    if (!Array.isArray(o.tasks)) return "Provide tasks as an array.";
+    if (o.tasks.length > 5) return "Submit at most five tasks. Keep later steps in memoryNotes.";
+    if (!o.tasks.length && (o.replaceQueue || !hasWork))
+      return "An idle or replacement plan needs at least one task. Only use [] to retain existing work with replaceQueue=false.";
     const tasks = [];
     for (const t of o.tasks) {
       if (!t || !TASK_KINDS.includes(t.kind)) return `Task ${tasks.length + 1}: use a listed task kind.`;
       if (typeof t.target !== "string") return `Task ${tasks.length + 1}: target must be text.`;
-      if (!Number.isSafeInteger(t.count)) return `Task ${tasks.length + 1}: count must be an integer.`;
+      if (!Number.isSafeInteger(t.count) || Math.abs(t.count) > 2_147_483_647)
+        return `Task ${tasks.length + 1}: count must be an integer.`;
       if (t.kind === "explore" && t.target.startsWith("seek:") &&
-          (!t.target.slice(5).trim() || t.target.length > 85 || t.count < 0 || t.count > 60_000_000))
+          (!t.target.replace(/^seek:(?:surface:|underground:)?/, "").trim() || t.target.length > 85 || t.count < 0 || t.count > 60_000_000))
         return `Task ${tasks.length + 1}: use seek:<short purpose> and a nonnegative net distance (0 for open-ended).`;
-      const coord = (v: unknown) => v === null || (typeof v === "number" && Number.isSafeInteger(v)) ? v : undefined;
+      const coord = (v: unknown) => v === null || (typeof v === "number" && Number.isSafeInteger(v)
+        && Math.abs(v) <= 30_000_000) ? v : undefined;
       const x = coord(t.x), y = coord(t.y), z = coord(t.z);
       if (x === undefined || y === undefined || z === undefined ||
           (x === null) !== (y === null) || (y === null) !== (z === null) || (t.kind === "navigate" && x === null))
@@ -590,14 +597,15 @@ export function composeMacroStrategist(options: StrategistOptions,
       if (msg.stopReason !== "error") transportFailures = retryAt = 0;
 
       const calls = msg.content.filter(b => b.type === "toolCall");
-      if (calls.length >= 1 && calls[0]?.name === PLAN_TOOL.name) {
+      if (calls.length === 1 && calls[0]?.name === PLAN_TOOL.name) {
         const rawArgs = typeof calls[0].arguments === "string"
           ? calls[0].arguments
           : JSON.stringify(calls[0].arguments ?? {});
         toolArgs = rawArgs;
       }
+      const ongoing = st.activeTask?.source === "model" ? st.activeTask : st.queuedTasks.find(t => t.source === "model");
       const parsed = toolArgs && msg.stopReason !== "error" && msg.stopReason !== "aborted"
-        ? parsePlanArgs(toolArgs) : null;
+        ? parsePlanArgs(toolArgs, !!ongoing) : null;
       if (!parsed || typeof parsed === "string") {
         invalidOrder = msg.stopReason === "aborted" || msg.stopReason === "error" ? ""
           : parsed ?? "Submit a plan using the specified tool.";
@@ -620,6 +628,13 @@ export function composeMacroStrategist(options: StrategistOptions,
       const current = await readState();
       if (!current || current.life !== st.life || current.dimension !== st.dimension || current.tick < st.tick) {
         await logEvent("plan_discarded", { ...request, category: current ? "context_changed" : "missing_state" });
+        return;
+      }
+      // A late decision to continue must never displace a pending order or
+      // attach its tactical preferences to unrelated work on the next leg.
+      if (!parsed.tasks.length && (current.appliedPlan?.planId !== lastPlanId ||
+          current.activeTask?.id !== ongoing?.id && !current.queuedTasks.some(t => t.id === ongoing?.id))) {
+        await logEvent("plan_discarded", { ...request, category: "work_changed" });
         return;
       }
       const planId = randomUUID();
@@ -658,7 +673,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       if (parsed.memoryNotes) {
         memoryNotes = parsed.memoryNotes;
       }
-      const taskSummary = parsed.tasks.map(t => `${t.kind}(${t.target}x${t.count}${t.x !== null ? `@${t.x},${t.y},${t.z}` : ""})`).join(" -> ");
+      const taskSummary = parsed.tasks.map(t => `${t.kind}(${t.target}x${t.count}${t.x !== null ? `@${t.x},${t.y},${t.z}` : ""})`).join(" -> ") || "continue current work";
       recentDecisions.push(`t=${st.tick} life=${st.life} [${parsed.combatStance}]: ${taskSummary} | ${parsed.rationale}`);
       while (recentDecisions.length > 6) recentDecisions.shift();
       await logEvent("plan_published", {
@@ -741,11 +756,12 @@ export function composeMacroStrategist(options: StrategistOptions,
         const onLocalIdle = !st.activeTask || (st.activeTask.source === "local"
           && !(needsMeal && st.activeTask.kind === "gather_food"));
         // Multiple receipts can arrive between snapshots. A later successful no-op
-        // must not mask a blocked recipe, impasse or timeout.
+        // must not mask a blocked recipe, short batch or failed approach.
         let lastFailedKey = "";
         for (let i = st.recentReceipts.length - 1; i >= 0; i--) {
           const r = st.recentReceipts[i]!;
-          if (r.outcome === "failed" || r.outcome === "timeout" || r.outcome === "blocked") {
+          if (r.outcome === "failed" || r.outcome === "timeout" || r.outcome === "blocked" || r.outcome === "refused" ||
+              (r.outcome === "partial" && ["mine_ore", "gather_block", "smelt", "craft", "hunt_entity", "navigate"].includes(r.kind))) {
             lastFailedKey = `${r.id}:${r.tick}`;
             break;
           }
@@ -771,9 +787,10 @@ export function composeMacroStrategist(options: StrategistOptions,
         const lowTool = st.tools?.stable && (st.activeTask?.kind === "dig_down" || st.activeTask?.kind === "explore_cave")
           && st.tools.pickUses < 32 && (st.inventory.stick ?? 0) < 2 && st.tools.woodPlanks < 2;
         const pressure = st.tools?.stable && st.inventorySpace?.freeSlots === 0;
+        const unlit = st.environment?.onSurface === false && !st.inventory.torch && !st.inventory.coal && !st.inventory.charcoal;
         const trip = st.resourceExpedition;
         const traveling = !!trip && trip.phase !== "paused" && trip.phase !== "distance_reached";
-        const signalKey = [lava && "lava", lowTool && "tool", pressure && "inventory",
+        const signalKey = [lava && "lava", lowTool && "tool", pressure && "inventory", unlit && "unlit",
           traveling && trip.phase === "blocked" && "blocked", traveling && trip.biomeChanges > 0 && `biome:${st.environment?.biome}`,
         ].filter(Boolean).join("/");
         if (st.tools?.stable && !signalKey) previousSignal = "";

@@ -54,6 +54,8 @@ its last position and velocity for up to 90 ticks. It checks the entity ID
 for disappearance or death and can forget a visibly empty spot sooner.
 Disappearance can increment `mobs_killed`, so that counter alone cannot
 prove the player killed a mob.
+A short-lived prey sighting can guide a search after a delayed order.
+The player must see the animal again before attacking it.
 
 Ore recovery remembers a drop's last sighting and checks for an inventory
 gain. Boat handling differs by task: `BoatCrossing` uses crosshair hits and
@@ -136,9 +138,10 @@ gets a subset. Neither receives raw chunks, the block map, video or audio.
 reports up to six recent sounds by kind, compass direction, proximity and
 age. Ore targets and landmarks can include exact coordinates. `combat.threats`
 marks estimates as `occluded`; `portal.lastScan` summarizes site selection.
-A reply can arrive after the scene has changed.
-`resourceExpedition` reports search direction, displacement and changes
-of biome along the route. It doesn't reveal the biome beyond the player.
+`combat.foodCount` counts ready meals, separate from `combat.rawMeat`.
+Emergency foods such as rotten flesh don't count as ready meals.
+`resourceExpedition` reports terrain, direction, displacement and changes
+of biome along the way. It doesn't reveal the biome beyond the player.
 
 ## Diagnostic exception
 

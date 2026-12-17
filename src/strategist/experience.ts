@@ -129,15 +129,26 @@ export class ExpeditionExperience {
     // path is much cheaper. Stone is the conservative replacement tier (131 uses).
     const sparePicks = Math.ceil(Math.max(0, cuts - tools.pickUses) / 131);
     const lightSticks = Math.ceil(Math.max(0, Math.ceil(cuts / 24) - (s.inventory.torch ?? 0)) / 4);
+    // Lighting takes one coal or charcoal per stick. Show the cost of the
+    // charcoal alternative separately: the player may see coal en route.
+    const lightingFuelShortfall = Math.max(0, lightSticks - (s.inventory.coal ?? 0) - (s.inventory.charcoal ?? 0));
     const costlyEscape = this.lessons.longestStrandedSeconds >= 60;
     const spareSticks = rise > 0 && costlyEscape ? 4 : 0;
     const sticksShort = Math.max(0, sparePicks * 2 + lightSticks + spareSticks - (s.inventory.stick ?? 0));
     const plankDemand = 2 * Math.ceil(sticksShort / 4) + (rise > 0 && !s.inventory.crafting_table ? 4 : 0);
     const suggestedAdditionalLogs = Math.max(0, Math.ceil((plankDemand - tools.woodPlanks) / 4));
+    const charcoalPlanks = lightingFuelShortfall * 4 + Math.ceil(2 * lightingFuelShortfall / 3);
+    let logs = 0;
+    if (lightingFuelShortfall) {
+      for (const id in s.inventory) if (id.endsWith("_log") || id.endsWith("_wood")) logs += s.inventory[id]!;
+    }
+    const additionalLogsIfMakingCharcoal = Math.max(0, lightingFuelShortfall - logs,
+      Math.ceil((plankDemand + charcoalPlanks - tools.woodPlanks) / 4));
     return {
       episodes: this.episodes, lessons: this.lessons,
       budget: { riseToLastSurface: rise, newStaircaseCutsEstimate: cuts, spareStonePicksEstimate: sparePicks,
-        pickUsesRemaining: tools.pickUses, suggestedAdditionalLogs, spareSticks, lightSticks },
+        pickUsesRemaining: tools.pickUses, suggestedAdditionalLogs, spareSticks, lightSticks,
+        lightingFuelShortfall, additionalLogsIfMakingCharcoal },
       ...(this.stranded ? { currentlyStrandedSeconds: seconds(s.tick - this.stranded.tick) } : {}),
     };
   }

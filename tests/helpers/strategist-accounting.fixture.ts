@@ -30,8 +30,8 @@ mock.module("../../src/auth/manager.ts", () => ({
           result: async () => {
             if (call === 3) throw new Error("provider failure");
             return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
-              rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
-              tasks: [{ kind: "gather_wood", target: "logs", count: call === 4 ? "invalid-private-value" : 4, x: null, y: null, z: null }],
+              rationale: "gather", replaceQueue: call !== 5, excavationMode: "safe_staircase",
+              tasks: call >= 5 ? [] : [{ kind: "gather_wood", target: "logs", count: call === 4 ? "invalid-private-value" : 4, x: null, y: null, z: null }],
             } }] };
           },
         };
@@ -90,9 +90,19 @@ try {
   await until(async () => strategist.outcome().providerErrors, n => n === 2);
   if ((await Bun.file(join(dir, "strategist/plan.json")).json()).planId !== second.planId)
     throw new Error("An invalid count replaced the pending plan");
+  const activeTask = { id: "in-progress", kind: "gather_wood", target: "logs", count: 4, source: "model" };
+  await save({ ...state, tick: 6, activeTask, appliedPlan: { planId: second.planId, tick: 3 } });
   now += 30_000;
   await until(async () => strategist.outcome().plansPublished, n => n === 3);
   if (!correctionSeen) throw new Error("Missing sanitized feedback on rejected task");
+  const preserve = await Bun.file(join(dir, "strategist/plan.json")).json();
+  if (preserve.replaceQueue || preserve.tasks.length || preserve.planId === second.planId)
+    throw new Error("Continue decision must leave the existing work alone");
+  await save({ ...state, tick: 7 });
+  now += 30_000;
+  await until(async () => strategist.outcome().providerErrors, n => n === 3);
+  if ((await Bun.file(join(dir, "strategist/plan.json")).json()).planId !== preserve.planId)
+    throw new Error("Empty replacement must not erase a valid plan");
   await strategist.stop();
   await strategist.stop();
   const result = strategist.outcome();

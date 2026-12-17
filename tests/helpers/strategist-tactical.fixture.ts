@@ -49,6 +49,14 @@ mock.module("../../src/auth/manager.ts", () => ({
               state.tick += 25;
               await save();
             }
+            if (call === 6) {
+              // The work the model wanted to preserve ended during inference.
+              state.tick += 10;
+              await save();
+              return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
+                rationale: "keep mining", replaceQueue: false, excavationMode: "safe_staircase", tasks: [],
+              } }] };
+            }
             return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
               rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
               memoryNotes: call === 4 ? "stale memory" : "",
@@ -101,7 +109,17 @@ try {
   assert.equal(plan.basisLife, 2);
   assert.equal(plan.basisDimension, state.dimension);
   assert.equal(plan.waitStyle, "still");
-  await writeFile(join(mailbox, "state.json"), JSON.stringify({ ...state, appliedPlan: { planId: plan.planId, tick: 50 } }));
+  const activeTask = { id: "batch", kind: "smelt", target: "iron_ingot", count: 8, source: "model" };
+  await writeFile(join(mailbox, "state.json"), JSON.stringify({
+    ...state, activeTask, appliedPlan: { planId: plan.planId, tick: 50 },
+    queuedTasks: [{ ...activeTask, kind: "craft", target: "iron_chestplate", id: "armor" },
+      { ...activeTask, kind: "explore_cave", target: "lava", id: "trip" }],
+    recentReceipts: [{ id: "ore", kind: "mine_ore", outcome: "partial", tick: 41 },
+      { id: "table", kind: "collect_drops", outcome: "completed", tick: 42 }],
+  }));
+  await advance(8000);
+  assert.equal(prompts.length, 6, "a short ore batch needs review even with more queued work");
+  assert.equal(JSON.parse(await readFile(join(mailbox, "plan.json"), "utf8")).planId, plan.planId);
   const closing = strategist.stop();
   (await poll.promise)();
   await closing;
@@ -116,10 +134,11 @@ try {
   assert.equal(errors[1].backoffMs, 8000);
   assert(events.some(row => row.event === "system1_decision" && row.decisionId === errors[1].systemOne.decisionId));
   assert(events.some(row => row.event === "plan_discarded" && row.request === 4));
+  assert(events.some(row => row.event === "plan_discarded" && row.category === "work_changed" && row.request === 6));
   assert.deepEqual(events.filter(row => row.event === "plan_applied").map(row => row.planId), [plan.planId]);
   assert.equal(strategist.outcome().providerErrors, 2);
-  assert.equal(strategist.outcome().requests, 5);
-  assert.equal(strategist.providerTimeline().length, 5);
+  assert.equal(strategist.outcome().requests, 6);
+  assert.equal(strategist.providerTimeline().length, 6);
   console.log("macro receipts reconciled");
 } finally {
   await rm(dir, { recursive: true, force: true });

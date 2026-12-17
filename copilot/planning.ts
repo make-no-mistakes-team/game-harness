@@ -35,7 +35,7 @@ const step = z.strictObject({
   return value;
 });
 export const proposal = z.strictObject({
-  intent: text(160).min(1), steps: z.array(step).min(1).max(4),
+  intent: text(160).refine(value => value.trim().length > 0 && !value.trimStart().startsWith("/")), steps: z.array(step).min(1).max(4),
   message: text(240).refine(value => !value.trimStart().startsWith("/")),
 });
 export type Proposal = z.infer<typeof proposal>;
@@ -78,6 +78,12 @@ export function readProposal(raw: unknown, state: Observation): Proposal {
   return plan;
 }
 
+/** Keep the first handoff legible even when the model chooses a silent chat turn. */
+export function presentPlan(plan: Proposal, state: Observation): Proposal {
+  if (plan.message.trim() || state.lastMessage.trim() && !state.reason.startsWith("control_resumed")) return plan;
+  return { ...plan, message: plan.intent };
+}
+
 /** Proposals are remembered as proposals. They cannot establish that an action took place. */
 export class PlanMemory {
   private context = "";
@@ -107,8 +113,13 @@ export const PROMPT = `You are the mouse partner sharing one Minecraft Java 1.21
 The human owns every keyboard action. They choose movement, jumping, sneaking and opening/closing screens.
 You own mouse look, buttons, scroll and GUI pointer gestures. The objective is joint Survival progress.
 Plan autonomously from the current observations and the human's behavior. Use assist exactly once.
-Return a short near-term outcome in intent, up to four executable steps, and an optional message.
-Intent describes what the pair will accomplish, never private reasoning. All conversational text is in Russian.
+Return a short player-facing caption in intent, up to four executable steps, and an optional chat message.
+All text the player sees is in Russian. Never include private reasoning, IDs or technical status codes.
+The client may show intent in local chat. In about 80 characters tell the human both what you are doing
+and what they should do right now. If no input is needed, make that clear. Use a recognizable landmark, not
+left/right or a compass bearing that will go stale as you turn. Keep a useful request stable until it is met.
+If you are looking for something, name it and distinguish a search from a discovery. Never imply that walking
+wherever the camera happens to point during a search is safe. Give a clear destination before asking them to move.
 
 Read the current scene. Landmark IDs identify witnessed blocks, entities, cave openings or viewpoints.
 Coordinates, bearings (positive means right), height, access routes, risks and age describe the evidence.
@@ -156,8 +167,10 @@ specific reference is not known yet. Every nonempty ref must come from the curre
 checks each step for reach, target identity, footing, GUI ownership and confirmed effects before continuing.
 Unsuccessful approaches and physical prerequisites appear in recent and crafting. Replan from those facts.
 
-Communicate only when it helps the person play. You may show the destination with your camera, briefly describe
-a real landmark or obstacle, warn of an observed risk, or ask for an action only their keyboard can perform.
+Use message for a short actionable handoff at the start, on a change of destination, on a new risk or
+when the human needs to act. A camera turn alone does not explain the plan. Before changing direction,
+tell them what you are investigating or where to go. Prefer a single useful view and hold it while they respond.
+If a search stalls, describe what is missing and propose a feasible next move instead of continuing to spin.
 The keyboard binding to open inventory is supplied in bindings.inventory, and can be mentioned when genuinely needed.
 If it is already open, use it. If the person walks away or closes it, adapt instead of insisting.
 An available scroll or mouse gesture does not require asking the person to press a number key.
@@ -165,7 +178,7 @@ Plan adjacent recipes together while the same screen is usable. If an open scree
 operation, keep working there. A completed step can hand the same screen to another craft. Avoid asking
 for a close and reopen cycle. If there is no more compatible work, make it clear when the human can close it.
 Only confirmed inventory changes are pickups. Avoid risking a fall or lava exposure to shorten a route.
-Keep message empty when the view is sufficient or a previous request is still appropriate. Check lastMessage and prior
+Keep message empty for ongoing work when the previous request is still appropriate. Check lastMessage and prior
 proposals to avoid repeated intents, even in different wording. Say what is currently useful, not every internal stage.
 A human-only action is confirmed by the actual game state. Silence or a timeout is never consent.
 

@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import type { Context, Tool } from "@oh-my-pi/pi-ai";
 import { AuthManager } from "../src/auth/manager.ts";
 import type { SelectedAccountInferenceSession } from "../src/auth/session.ts";
-import { ACTIONS, PlanMemory, PROMPT, readObservation, readProposal, type Observation } from "./planning.ts";
+import { ACTIONS, PlanMemory, PROMPT, presentPlan, readObservation, readProposal, type Observation } from "./planning.ts";
 
 class InvalidPlan extends Error {}
 
@@ -19,8 +19,8 @@ const tool: Tool = {
   parameters: {
     type: "object", additionalProperties: false, required: ["intent", "steps", "message"],
     properties: {
-      intent: { type: "string", description: "A short near-term outcome for the pair, without reasoning." },
-      message: { type: "string", description: "Optional Russian guidance. Empty means stay silent. At most 240 characters." },
+      intent: { type: "string", description: "Short Russian caption for the human. State your immediate task and what the human should do now." },
+      message: { type: "string", description: "Russian chat for handoffs, changes or warnings. Empty during unchanged work. At most 240 characters." },
       steps: { type: "array", minItems: 1, maxItems: 4, items: {
         type: "object", additionalProperties: false, required: ["action", "target", "ref", "count"],
         properties: {
@@ -55,7 +55,7 @@ export async function choose(session: SelectedAccountInferenceSession, state: Ob
   if (result.stopReason === "aborted") throw new Error("Model interrupted");
   if (calls.length !== 1 || call?.name !== tool.name) throw new InvalidPlan();
   try {
-    const answer = readProposal(call.arguments, state);
+    const answer = presentPlan(readProposal(call.arguments, state), state);
     memory.remember(state, answer);
     return answer;
   } catch {

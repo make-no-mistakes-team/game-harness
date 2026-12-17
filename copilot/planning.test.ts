@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PlanMemory, readObservation, readProposal, type Observation } from "./planning.ts";
+import { PlanMemory, presentPlan, readObservation, readProposal, type Observation } from "./planning.ts";
 
 const sample = (): Observation => readObservation(JSON.stringify({
   tick: 20, goal: "survival", dimension: "minecraft:overworld", health: 20, hunger: 20, held: "wooden_pickaxe",
@@ -81,4 +81,15 @@ test("one obstruction must be in reach and explicitly clearable in this observat
     const scene = { landmarks: [{ ...face, ...change }] };
     expect(() => readProposal(proposal, { ...state, scene })).toThrow();
   }
+});
+
+test("the first handoff can use model wording even when chat is silent", () => {
+  const state = sample();
+  const silent = readProposal(plan(), state);
+  expect(presentPlan(silent, state).message).toBe(silent.intent);
+  const midTask = { ...state, lastMessage: "A" };
+  expect(presentPlan(silent, midTask).message).toBe("");
+  expect(presentPlan(silent, { ...midTask, reason: "control_resumed_recheck_world" }).message).toBe(silent.intent);
+  expect(presentPlan({ ...silent, message: "B" }, state).message).toBe("B");
+  for (const intent of ["   ", " /command"]) expect(() => readProposal({ ...plan(), intent }, state)).toThrow();
 });

@@ -24,7 +24,7 @@ final class CoPilotCamera {
     private int selectedSlot = -1, surveyDwell;
     private float routeYaw, lastYaw, surveyYaw = Float.NaN, proposedYaw, proposedPitch;
     private boolean initialized, locomotion, unstable, jumping, sneaking, available;
-    private boolean keepHeading;
+    private boolean keepHeading, inspecting;
     private boolean hazardousProposal;
     private Risk risk = Risk.UNKNOWN;
     private String mode = "idle";
@@ -37,7 +37,7 @@ final class CoPilotCamera {
 
     void reset() {
         initialized = available = locomotion = false;
-        keepHeading = false;
+        keepHeading = inspecting = false;
         hazardousProposal = false;
         unstable = jumping = sneaking = false;
         risk = Risk.UNKNOWN;
@@ -60,6 +60,7 @@ final class CoPilotCamera {
 
     void update(int tick) {
         this.tick = tick;
+        inspecting = false;
         var player = client.player;
         boolean resuming = !available;
         available = player != null && client.world != null && player.isAlive() && client.isWindowFocused()
@@ -140,7 +141,11 @@ final class CoPilotCamera {
         var before = new CoPilotMotion.Yaw(player.getYaw(), player.prevYaw);
         motor.steerFrame();
         // Other mouse skills may have supplied a Motor target after guide(). Recheck this frame's turn too.
-        boolean denyTurn = Math.abs(CoPilotMotion.difference(player.getYaw(), before.current())) > .01
+        boolean leavingDanger = !locomotion && dangerous(risk) && !keepHeading
+            && !dangerous(warning(proposedYaw))
+            && Math.abs(CoPilotMotion.difference(player.getYaw(), proposedYaw))
+                < Math.abs(CoPilotMotion.difference(before.current(), proposedYaw));
+        boolean denyTurn = !leavingDanger && Math.abs(CoPilotMotion.difference(player.getYaw(), before.current())) > .01
             && unsafeTurn(before.current(), player.getYaw());
         hazardousProposal |= denyTurn;
         var after = CoPilotMotion.frameYaw(before, new CoPilotMotion.Yaw(player.getYaw(), player.prevYaw), keepHeading || denyTurn);
@@ -150,14 +155,25 @@ final class CoPilotCamera {
         }
     }
 
+    /** Allow a stationary look over an edge, without offering it as the next route. */
+    void inspect(Vec3d point) {
+        if (!available) return;
+        inspecting = !locomotion && !unstable && tick >= yieldUntil;
+        surveyYaw = Float.NaN;
+        point(point, "inspect");
+    }
+
     void guide(Vec3d point, Vec3d approach) {
         if (!available || point == null) return;
         surveyYaw = Float.NaN;
         if (lastPoint == null || lastPoint.squaredDistanceTo(point) > 1) targetDistance = Double.NaN;
         lastPoint = point;
         // When the landmark is far away, show its usable approach before its mining face.
-        Vec3d look = locomotion && approach != null && client.player.getPos().squaredDistanceTo(point) > 25 ? approach : point;
-        point(look, "guide");
+        if (approach != null && client.player.getPos().squaredDistanceTo(point) > 25) {
+            Vec3d direction = approach.subtract(client.player.getPos());
+            float pitch = direction.y < -.5 ? 30 : direction.y > .5 ? 4 : 14;
+            turn(CoPilotMotion.bearing(direction), pitch, "showing_approach");
+        } else point(point, "guide");
     }
 
     private void point(Vec3d point, String purpose) {
@@ -182,7 +198,7 @@ final class CoPilotCamera {
             return;
         }
         float yaw = CoPilotMotion.constrainedYaw(player.getYaw(), desiredYaw, routeYaw, axes,
-            locomotion, unstable || risk.ordinal() >= Risk.EDGE.ordinal(), yielding);
+            locomotion, unstable || locomotion && dangerous(risk), yielding);
         Risk candidate = warning(yaw);
         boolean unsafe = unsafeTurn(player.getYaw(), yaw);
         hazardousProposal |= unsafe;
@@ -194,6 +210,7 @@ final class CoPilotCamera {
         float pitch = CoPilotMotion.pitch(desiredPitch, locomotion || unsafe,
             keepHeading && (risk == Risk.UNKNOWN || risk == Risk.EDGE || candidate == Risk.UNKNOWN || candidate == Risk.EDGE));
         if (unsafe && dangerous(risk)) pitch = Math.max(pitch, 35);
+        if (inspecting && candidate == Risk.EDGE) pitch = Math.max(pitch, 24);
         proposedYaw = yaw;
         proposedPitch = pitch;
         mode = unsafe ? "observed_hazard" : keepHeading ? "inspecting_travel_ground" : purpose;
@@ -273,12 +290,17 @@ final class CoPilotCamera {
 
     private static boolean dangerous(Risk value) { return value == Risk.EDGE || value == Risk.HAZARD; }
 
+    static boolean blocksHeading(Risk risk, boolean inspecting, boolean moving) {
+        return risk == Risk.HAZARD || risk == Risk.EDGE && (!inspecting || moving);
+    }
+
     private boolean unsafeTurn(float from, float to) {
-        if (dangerous(warning(to))) return true;
-        if (dangerous(warning(from))) return false; // Permit a turn away from a known dangerous heading.
+        if (blocksHeading(warning(to), inspecting, locomotion)) return true;
+        // Check a stationary course change against the destination. steerFrame checks progress.
+        if (!locomotion && dangerous(warning(from))) return false;
         float angle = CoPilotMotion.difference(to, from);
         int samples = Math.max(1, (int) Math.ceil(Math.abs(angle) / 12));
-        for (int i = 1; i < samples; i++) if (dangerous(warning(from + angle * i / samples))) return true;
+        for (int i = 1; i < samples; i++) if (blocksHeading(warning(from + angle * i / samples), inspecting, locomotion)) return true;
         return false;
     }
 
@@ -288,6 +310,7 @@ final class CoPilotCamera {
             BlockPos feet = BlockPos.ofFloored(sample);
             BlockState ground = sight.getObserved(feet.down()), body = sight.getObserved(feet), head = sight.getObserved(feet.up());
             Risk at = observedRisk(ground, body, head);
+            if (at == Risk.EDGE) at = landingRisk(at, observedRisk(sight.getObserved(feet.down(2)), ground, body));
             if (!Perception.isSolidSupport(ground)) {
                 // Look below a witnessed edge, without discovering blocks through a solid floor.
                 int clear = 0;
@@ -303,6 +326,12 @@ final class CoPilotCamera {
             if (at.ordinal() > worst.ordinal()) worst = at;
         }
         return worst;
+    }
+
+    static Risk landingRisk(Risk at, Risk lower) {
+        if (at != Risk.EDGE) return at;
+        // Only a witnessed, unobstructed one-block descent can relax an edge warning.
+        return lower == Risk.CLEAR || lower == Risk.HAZARD ? lower : Risk.EDGE;
     }
 
     static Risk observedRisk(BlockState ground, BlockState body, BlockState head) {

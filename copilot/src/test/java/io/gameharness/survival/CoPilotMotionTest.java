@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import net.minecraft.util.math.Vec3d;
+import io.gameharness.survival.CoPilotCamera.Risk;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -92,6 +93,22 @@ final class CoPilotMotionTest {
         var axes = new CoPilotMotion.Axes(1, 1);
         var kept = CoPilotMotion.frameYaw(before, residualMotion, true);
         assertEquals(axes.direction(before.current()), axes.direction(kept.current()));
+    }
+
+    @Test void observedStepDownMustHaveSupportAndNeverOverrideALavaWarning() {
+        assertEquals(Risk.CLEAR, CoPilotCamera.landingRisk(Risk.EDGE, Risk.CLEAR));
+        assertEquals(Risk.EDGE, CoPilotCamera.landingRisk(Risk.EDGE, Risk.EDGE));
+        assertEquals(Risk.EDGE, CoPilotCamera.landingRisk(Risk.EDGE, Risk.UNKNOWN));
+        assertEquals(Risk.EDGE, CoPilotCamera.landingRisk(Risk.EDGE, Risk.OBSTACLE));
+        assertEquals(Risk.HAZARD, CoPilotCamera.landingRisk(Risk.HAZARD, Risk.CLEAR));
+        assertEquals(Risk.HAZARD, CoPilotCamera.landingRisk(Risk.EDGE, Risk.HAZARD));
+    }
+
+    @Test void inspectingAnEdgeFromRestCannotSteerThePlayerOverIt() {
+        assertFalse(CoPilotCamera.blocksHeading(CoPilotCamera.Risk.EDGE, true, false));
+        assertTrue(CoPilotCamera.blocksHeading(CoPilotCamera.Risk.EDGE, true, true));
+        assertTrue(CoPilotCamera.blocksHeading(CoPilotCamera.Risk.EDGE, false, false));
+        assertTrue(CoPilotCamera.blocksHeading(CoPilotCamera.Risk.HAZARD, true, false));
     }
 
     @Test void standingLooksAheadBeforeOfferingANewForwardCourse() {

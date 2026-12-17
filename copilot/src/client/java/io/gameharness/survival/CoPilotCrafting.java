@@ -11,6 +11,11 @@ import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.AbstractCraftingScreenHandler;
+import net.minecraft.screen.CraftingScreenHandler;
+import net.minecraft.screen.FurnaceScreenHandler;
+import net.minecraft.screen.PlayerScreenHandler;
+import net.minecraft.screen.ScreenHandler;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.util.Identifier;
 
 /** A checked mouse operation on the human's current screen. All coordination is returned as state. */
@@ -19,6 +24,7 @@ final class CoPilotCrafting implements AutoCloseable {
     private final GuiHands hands;
     private final CoPilotGui mouse;
     private Screen owned;
+    private Screen interruptedScreen;
     private String action = "", target = "", status = "idle", detail = "";
     private int count, opened, stepStarted;
     private boolean tableNearby, completed, terminal;
@@ -51,6 +57,18 @@ final class CoPilotCrafting implements AutoCloseable {
             status = "ready";
         }
         tableNearby = table;
+        if (terminal && status.equals("blocked_screen_changed") && client.currentScreen instanceof HandledScreen<?> screen
+                && screen.getScreenHandler() == client.player.currentScreenHandler
+                && canRetry(action, interruptedScreen, screen, screen.getScreenHandler())) {
+            // A new, clean screen starts a fresh plan from current slots. No queued gesture survives.
+            hands.acknowledgeDone(); mouse.clear();
+            owned = interruptedScreen = null;
+            smeltInput = smeltOutput = null;
+            completed = terminal = false;
+            opened = stepStarted = tick;
+            detail = "";
+            status = "ready";
+        }
         if (terminal) return status;
         if (busy()) return status = "busy";
         if (completed) return status = client.currentScreen == null ? "done" : "need_close";
@@ -70,7 +88,7 @@ final class CoPilotCrafting implements AutoCloseable {
     void interrupt() {
         hands.acknowledgeDone();
         mouse.clear();
-        owned = null;
+        owned = interruptedScreen = null;
         action = target = "";
         completed = terminal = false;
         status = "idle";
@@ -82,11 +100,25 @@ final class CoPilotCrafting implements AutoCloseable {
     void screenClosed(int tick) {
         if (owned == null) return;
         boolean unfinished = busy();
+        if (unfinished) interruptedScreen = owned;
         hands.acknowledgeDone(); mouse.clear(); owned = null;
         if (unfinished) {
             terminal = true;
             status = "blocked_screen_changed";
         } else status = completed ? "done" : "ready";
+    }
+
+    static boolean canRetry(String action, Object interrupted, Object candidate, ScreenHandler handler) {
+        if (interrupted == null || candidate == null || interrupted == candidate || handler == null
+                || !handler.getCursorStack().isEmpty()) return false;
+        boolean compatible = switch (action) {
+            case "craft" -> handler instanceof PlayerScreenHandler || handler instanceof CraftingScreenHandler;
+            case "equip" -> handler instanceof PlayerScreenHandler;
+            case "smelt" -> handler instanceof FurnaceScreenHandler;
+            default -> false;
+        };
+        return compatible && (!(handler instanceof AbstractCraftingScreenHandler grid)
+            || grid.getInputSlots().stream().noneMatch(slot -> slot.hasStack()));
     }
 
     void frame() {

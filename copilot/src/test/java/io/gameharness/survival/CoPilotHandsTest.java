@@ -9,6 +9,7 @@ import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.screen.slot.Slot;
+import net.minecraft.screen.CraftingScreenHandler;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.glfw.GLFW;
@@ -19,6 +20,17 @@ final class CoPilotHandsTest {
     @BeforeAll static void items() {
         SharedConstants.createGameVersion();
         Bootstrap.initialize();
+    }
+
+    @Test
+    void openingInventoryDoesNotConfirmAWrongStation() {
+        var bench = net.minecraft.block.Blocks.CRAFTING_TABLE.getDefaultState();
+        var furnace = net.minecraft.block.Blocks.FURNACE.getDefaultState();
+        assertTrue(CoPilotBlocks.matchesStation(bench, "crafting_table"));
+        assertTrue(CoPilotBlocks.matchesStation(furnace, "furnace"));
+        assertFalse(CoPilotBlocks.matchesStation(bench, "inventory"));
+        assertFalse(CoPilotBlocks.matchesStation(bench, "furnace"));
+        assertFalse(CoPilotBlocks.matchesStation(furnace, "crafting_table"));
     }
 
     @Test
@@ -66,5 +78,26 @@ final class CoPilotHandsTest {
         var station = new Slot(new SimpleInventory(1), 0, 0, 0);
         assertNull(CoPilotGui.stowTarget(List.of(station, new Slot(inventory, 0, 0, 0), new Slot(inventory, 9, 0, 0)),
             inventory, new ItemStack(Items.CRAFTING_TABLE)));
+    }
+
+    @Test
+    void anInterruptedRecipeNeedsANewCompatibleScreenWithAnEmptyCursorAndGrid() {
+        var inventory = new PlayerInventory(null);
+        var handler = new CraftingScreenHandler(1, inventory) {
+            // This test checks slot ownership, without a world for recalculating the recipe result.
+            @Override public void onContentChanged(net.minecraft.inventory.Inventory changed) {}
+        };
+        Object closed = new Object(), reopened = new Object();
+        assertTrue(CoPilotCrafting.canRetry("craft", closed, reopened, handler));
+        assertFalse(CoPilotCrafting.canRetry("craft", closed, closed, handler));
+        assertFalse(CoPilotCrafting.canRetry("smelt", closed, reopened, handler));
+        assertFalse(CoPilotCrafting.canRetry("equip", closed, reopened, handler));
+        handler.setCursorStack(new ItemStack(Items.OAK_PLANKS));
+        assertFalse(CoPilotCrafting.canRetry("craft", closed, reopened, handler));
+        handler.setCursorStack(ItemStack.EMPTY);
+        handler.getInputSlots().getFirst().setStack(new ItemStack(Items.OAK_PLANKS));
+        assertFalse(CoPilotCrafting.canRetry("craft", closed, reopened, handler));
+        handler.getInputSlots().getFirst().setStack(ItemStack.EMPTY);
+        assertTrue(CoPilotCrafting.canRetry("craft", closed, reopened, handler));
     }
 }

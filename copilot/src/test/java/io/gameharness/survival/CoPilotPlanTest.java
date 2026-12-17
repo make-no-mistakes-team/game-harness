@@ -31,6 +31,21 @@ final class CoPilotPlanTest {
     }
 
     @Test
+    void continuingInAnOpenWorkspaceRequiresTheRightMouseSkill() {
+        var craft = new CoPilotPlan.Step("craft", "stick", "", 4);
+        var cook = new CoPilotPlan.Step("smelt", "raw_iron", "", 3);
+        var equip = new CoPilotPlan.Step("equip", "bread", "", 1);
+        assertTrue(craft.canContinueIn("inventory"));
+        assertTrue(craft.canContinueIn("crafting_table"));
+        assertFalse(craft.canContinueIn("furnace"));
+        assertTrue(cook.canContinueIn("furnace"));
+        assertFalse(cook.canContinueIn("inventory"));
+        assertTrue(equip.canContinueIn("inventory"));
+        assertFalse(equip.canContinueIn("crafting_table"));
+        assertFalse(new CoPilotPlan.Step("place", "dirt", "", 1).canContinueIn("inventory"));
+    }
+
+    @Test
     void delayedDirectionsExpireOnMovementScreenChangesAndHandback() {
         var basis = new CoPilotPlan.Basis(100, 1, "world", Vec3d.ZERO, 175, "stick", Set.of());
         assertTrue(basis.current(125, 1, "world"));

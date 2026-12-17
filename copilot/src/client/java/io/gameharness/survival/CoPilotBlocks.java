@@ -52,11 +52,32 @@ final class CoPilotBlocks {
         motor.clearAim();
     }
 
-    void openedScreen() {
+    static boolean matchesStation(BlockState state, String screen) {
+        return state.isOf(net.minecraft.block.Blocks.CRAFTING_TABLE) && screen.equals("crafting_table")
+            || state.isOf(net.minecraft.block.Blocks.FURNACE) && screen.equals("furnace");
+    }
+
+    /** Settle pending world clicks even if the captain opens a menu before the next tick. */
+    String receipt(int tick, String screen) {
+        if (!committed()) throw new IllegalStateException("No outstanding click");
         if (interacted != null) {
+            boolean station = prior.isOf(net.minecraft.block.Blocks.CRAFTING_TABLE)
+                || prior.isOf(net.minecraft.block.Blocks.FURNACE);
+            var state = client.world.getBlockState(interacted);
+            boolean confirmed = station ? matchesStation(prior, screen)
+                : state.isOf(prior.getBlock()) && state != prior;
+            if (!confirmed && tick - clickedAt < 20 && screen.equals("world")) return "checking_interaction";
             clickedAt = -1;
             interacted = null;
+            return confirmed ? "done" : "blocked_unconfirmed";
         }
+        if (tick - clickedAt < 7) return "checking_placement";
+        clickedAt = -1;
+        var state = client.world.getBlockState(placement);
+        if (state.getBlock().asItem() != placed || GuiHands.countItem(client.player, placed) >= before)
+            return "blocked_unconfirmed";
+        sight.recordObserved(placement, state, false);
+        return "done";
     }
 
     boolean committed() { return clickedAt >= 0; }
@@ -125,6 +146,7 @@ final class CoPilotBlocks {
 
     private String show(Landmark mark) {
         focus = mark.id();
+        scene.preferRoute(focus);
         camera.guide(mark.point(), mark.approach());
         return mark.visible() ? "approaching" : "checking_memory";
     }
@@ -138,10 +160,16 @@ final class CoPilotBlocks {
             camera.survey();
             return age > 100 ? "blocked_no_evidence" : "searching";
         }
-        show(mark);
-        double turn = Math.abs(CoPilotScene.relativeBearing(client.player.getYaw(), client.player.getEyePos(), mark.point()));
-        if (age >= 10 && turn < 12 && (mark.visible() || mark.kind().equals("viewpoint"))) {
-            if (!step.action().equals("guide") || mark.reachable() || mark.distance() < 3) return "done";
+        boolean guiding = step.action().equals("guide");
+        if (guiding || camera.moving()) show(mark);
+        else {
+            focus = mark.id();
+            camera.inspect(mark.point());
+        }
+        Vec3d direction = mark.point().subtract(client.player.getEyePos()).normalize();
+        if (age >= 10 && client.player.getRotationVec(1).dotProduct(direction) > .96 &&
+                (mark.visible() || mark.kind().equals("viewpoint"))) {
+            if (!guiding || mark.reachable() || mark.distance() < 3) return "done";
         }
         return "observing";
     }
@@ -234,15 +262,6 @@ final class CoPilotBlocks {
     }
 
     String place(String target, int tick, boolean allowSwitch) {
-        if (clickedAt >= 0) {
-            if (tick - clickedAt < 7) return "checking_placement";
-            clickedAt = -1;
-            var state = client.world.getBlockState(placement);
-            if (state.getBlock().asItem() != placed || GuiHands.countItem(client.player, placed) >= before)
-                return "blocked_unconfirmed";
-            sight.recordObserved(placement, state, false);
-            return "done";
-        }
         if (!(item(target) instanceof BlockItem block) || Perception.isHazardBlock(block.getBlock().getDefaultState()))
             return "blocked_item";
         String equipped = equip(target, allowSwitch);
@@ -280,15 +299,7 @@ final class CoPilotBlocks {
     }
 
     String interact(String target, String ref, int tick) {
-        if (interacted != null) {
-            if (client.currentScreen != null || client.world.getBlockState(interacted) != prior) {
-                clickedAt = -1;
-                return "done";
-            }
-            if (tick - clickedAt < 20) return "checking_interaction";
-            clickedAt = -1;
-            return "blocked_unconfirmed";
-        }
+        if (client.currentScreen != null) return "need_close";
         Landmark station = ref.isBlank() ? closest(target) : scene.find(ref);
         if (station == null) return "blocked_no_station";
         if (!target.isEmpty() && !matches(target, station.kind())) return "blocked_changed";
@@ -300,6 +311,9 @@ final class CoPilotBlocks {
         if (!camera.canInteract(aim) || camera.moving()) return "aligning";
         prior = client.world.getBlockState(pos);
         if (!station.kind().equals(Registries.BLOCK.getId(prior.getBlock()).getPath())) return "blocked_changed";
+        if (!(prior.getBlock() instanceof net.minecraft.block.DoorBlock)
+                && !prior.isOf(net.minecraft.block.Blocks.CRAFTING_TABLE)
+                && !prior.isOf(net.minecraft.block.Blocks.FURNACE)) return "blocked_interaction";
         if (motor.interactBlock(pos)) {
             interacted = pos;
             clickedAt = tick;

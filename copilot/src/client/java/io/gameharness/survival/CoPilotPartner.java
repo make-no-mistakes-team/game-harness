@@ -36,7 +36,7 @@ final class CoPilotPartner implements AutoCloseable {
     private CoPilotAdvisor advisor;
     private Map<String, Integer> inventory = Map.of();
     private String intent = "", status = "idle", screen = "world", equipment = "", reason = "delegated";
-    private int tick, revision, stepSince, statusSince, nextReview, lastSlot = -1, humanSlotUntil;
+    private int tick, revision, stepSince, nextReview, lastSlot = -1, humanSlotUntil;
     private boolean offline, emergency, suspended = true, autoPlacing;
     private final CoPilotProgress progress = new CoPilotProgress();
     private int firstObservation, lastRequest, lastDiscovery;
@@ -63,7 +63,7 @@ final class CoPilotPartner implements AutoCloseable {
         crafting.interrupt();
         autoPlacing = false;
         equipment = "";
-        stepSince = statusSince = tick;
+        stepSince = tick;
         status = "idle";
         revision++;
     }
@@ -121,10 +121,7 @@ final class CoPilotPartner implements AutoCloseable {
             revision++;
             motor.clearAim();
             if (client.currentScreen == null) crafting.screenClosed(tick);
-            else {
-                if (steps.peek() != null && steps.peek().gui()) blocks.openedScreen();
-                survival.interrupt();
-            }
+            else survival.interrupt();
             remember("screen " + screen);
             reason = "screen_changed";
         }
@@ -135,7 +132,7 @@ final class CoPilotPartner implements AutoCloseable {
         camera.update(tick);
         if (client.currentScreen == null) {
             if (risk != camera.dangerAhead()) {
-                risk = !risk;
+                risk = camera.dangerAhead();
                 if (risk) {
                     revision++;
                     reason = "hazard_on_course";
@@ -231,7 +228,6 @@ final class CoPilotPartner implements AutoCloseable {
     private void setStatus(String result) {
         if (!status.equals(result)) {
             status = result;
-            statusSince = tick;
             if (status.startsWith("blocked_") || status.startsWith("need_") || status.equals("awaiting_pickup")) {
                 // Pickups often settle on the next ticks. Do not send a speculative request at every cut.
                 if (status.equals("awaiting_pickup")) nextReview = tick + 38;
@@ -257,8 +253,17 @@ final class CoPilotPartner implements AutoCloseable {
         String action = step.action();
         String target = step.target();
         boolean allow = tick >= humanSlotUntil;
+        if (status.equals("blocked_unconfirmed")) return status;
+        if (blocks.committed()) {
+            String result = blocks.receipt(tick, screen);
+            if (!result.equals("done") || !step.gui()) return result;
+            // The station opened or was placed. The recipe itself still needs verification.
+            blocks.reset();
+            scene.refresh();
+            autoPlacing = false;
+            return "checking_station";
+        }
         if (client.currentScreen != null) {
-            if (action.equals("interact")) return blocks.interact(target, step.ref(), tick);
             if (equipment.isEmpty() && !step.canContinueIn(screen)) return "need_close";
             if (!equipment.isEmpty()) crafting.plan("equip", equipment, 1, false, tick);
             else crafting.plan(action, target, step.count(), tableNearby(), tick);
@@ -302,12 +307,7 @@ final class CoPilotPartner implements AutoCloseable {
         if (autoPlacing || blocks.closest(station) == null) {
             if (!autoPlacing && !inventory.containsKey(station)) return result;
             autoPlacing = true;
-            String place = blocks.place(station, tick, allow);
-            if (!place.equals("done")) return place;
-            blocks.reset();
-            scene.refresh();
-            autoPlacing = false;
-            return "checking_station";
+            return blocks.place(station, tick, allow);
         }
         String interaction = blocks.interact(station, "", tick);
         if (interaction.equals("checking_interaction")) crafting.expectStation(tick);
@@ -341,14 +341,16 @@ final class CoPilotPartner implements AutoCloseable {
             reason = "";
             return;
         }
-        if (!first.equals(steps.peek())) relinquishStep();
+        if (!first.equals(steps.peek()) || status.equals("blocked_unconfirmed")
+                || status.equals("blocked_screen_changed") && client.currentScreen == null) relinquishStep();
         steps.clear();
         steps.addAll(plan.steps());
         intent = plan.intent();
         reason = "";
         nextReview = tick + 180;
         advisor.accepted();
-        LOG.info("Plan {} at tick {}, message shown {}", first.label(), tick, dialogue.shownAt(tick));
+        LOG.info("Plan {} at tick {} ({} ticks since observation), message shown {}",
+            first.label(), tick, tick - basis.tick(), dialogue.shownAt(tick));
     }
 
     private String held() { return Registries.ITEM.getId(client.player.getMainHandStack().getItem()).getPath(); }

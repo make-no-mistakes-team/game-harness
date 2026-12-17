@@ -41,12 +41,12 @@ final class CoPilotScene {
     private List<Landmark> landmarks = List.of();
     private JsonObject snapshot = empty();
     private Object world;
-    private String dimension;
+    private String dimension, preferredRoute;
     private int sequence, tick, nextUpdate, nextRoute;
 
     private static final class Place {
         final String id, kind, key;
-        BlockPos pos;
+        BlockPos pos, routedFrom;
         Vec3d point, approach;
         String source;
         int seen = -1, refreshed, routed = -1000;
@@ -65,6 +65,7 @@ final class CoPilotScene {
         return find(ref) == null ? -2 : entitiesByRef.getOrDefault(ref, -2);
     }
     void refresh() { nextUpdate = 0; }
+    void preferRoute(String id) { preferredRoute = id; }
     boolean inspected(String ref, int now) {
         Integer at = inspections.get(ref);
         return at != null && now - at <= 200;
@@ -81,6 +82,7 @@ final class CoPilotScene {
         memory.clear(); rejected.clear(); inspections.clear(); entitiesByRef.clear(); landmarks = List.of(); snapshot = empty();
         java.util.Arrays.fill(viewedFrom, null);
         caves = new CaveExplorer(); world = null; dimension = null;
+        preferredRoute = null;
         nextUpdate = nextRoute = 0;
         // Never reuse an ID from an invalidated scene in a late model response.
     }
@@ -151,21 +153,24 @@ final class CoPilotScene {
         if (now >= nextRoute && !candidates.isEmpty()) {
             nextRoute = now + 20;
             List<Place> routes = candidates.stream().sorted(Comparator.comparingDouble(p ->
-                Math.sqrt(p.pos.getSquaredDistance(player.getBlockPos())) + (p.source.equals("viewpoint") ? 12 : 0)))
+                p.id.equals(preferredRoute) ? -1 : Math.sqrt(p.pos.getSquaredDistance(player.getBlockPos()))
+                    + (p.source.equals("viewpoint") ? 12 : 0)))
                 .toList();
             for (Place p : routes) {
                 if (p.kind.startsWith("threat:") || p.kind.startsWith("animal:") || p.kind.equals("lava") ||
                         inspected(p.id, now) || p.reachable ||
-                        tick - p.routed < (p.approach == null ? 160 : 60) ||
+                        player.getBlockPos().equals(p.routedFrom) && tick - p.routed < (p.approach == null ? 160 : 60) ||
                         p.pos.getSquaredDistance(player.getBlockPos()) > 48 * 48) continue;
                 route(p);
                 break;
             }
         }
+        preferredRoute = null;
         var eye = player.getEyePos();
         landmarks = candidates.stream().map(p -> new Landmark(p.id, p.kind, p.pos, p.point, p.visible, p.reachable,
             eye.distanceTo(p.point), relativeBearing(player.getYaw(), eye, p.point),
-            now - p.routed <= 80 && p.approach != null && walkable(BlockPos.ofFloored(p.approach)) ? p.approach : null,
+            now - p.routed <= 80 && p.approach != null && player.getBlockPos().equals(p.routedFrom)
+                && walkable(BlockPos.ofFloored(p.approach)) ? p.approach : null,
             p.visible ? "visible" : p.source.equals("visible") ? "remembered" : p.source,
             p.seen < 0 ? -1 : now - p.seen, p.point.y - eye.y, p.risks))
             .sorted(Comparator.comparingDouble(CoPilotScene::priority)).toList();
@@ -261,7 +266,7 @@ final class CoPilotScene {
 
     private void route(Place p) {
         var player = client.player;
-        p.approach = null; p.routed = tick;
+        p.approach = null; p.routed = tick; p.routedFrom = player.getBlockPos().toImmutable();
         var opts = new Pathfinder.Options(false, false, false, false, false, true, 1, 0);
         var goal = p.source.equals("viewpoint") ? Pathfinder.Goal.near(p.pos, .7) : Pathfinder.Goal.interactReach(p.pos, 3.2);
         var plan = pathfinder.search(sight, player, player.getBlockPos(), goal, opts);

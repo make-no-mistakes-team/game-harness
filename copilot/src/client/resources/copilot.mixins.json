@@ -1,0 +1,20 @@
+{
+  "required": true,
+  "package": "io.gameharness.survival.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "CoPilotRenderMixin",
+    "CoPilotMiningMixin",
+    "CoPilotMouseMixin",
+    "CoPilotHandsMixin",
+    "AgentHandledScreenAccess",
+    "AgentMouseAccess",
+    "AgentCraftScreenMixin",
+    "AgentFurnaceSyncMixin",
+    "AgentMiningAccess",
+    "AgentSpriteContentsAccess",
+    "AgentMultipartModelAccess",
+    "AgentTextureFilterAccess"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}

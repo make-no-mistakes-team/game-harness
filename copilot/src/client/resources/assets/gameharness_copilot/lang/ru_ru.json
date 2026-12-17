@@ -1,0 +1,12 @@
+{
+  "key.gameharness_copilot.toggle": "Включить или выключить напарника",
+  "copilot.owned": "Мышь у напарника  ·  %s — забрать",
+  "copilot.keyboard": "Для передачи мыши назначь клавишу клавиатуры",
+  "copilot.survival": "Нужен одиночный мир в режиме выживания",
+  "copilot.enabled": "Мышь у напарника",
+  "copilot.released": "Мышь у игрока",
+  "copilot.unavailable": "Co-Pilot  ·  Модель недоступна",
+  "copilot.connected": "Co-Pilot  ·  Модель подключена",
+  "copilot.local": "Co-Pilot  ·  Только локальный обзор",
+  "copilot.name": "Напарник "
+}

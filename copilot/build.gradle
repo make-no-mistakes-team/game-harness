@@ -1,0 +1,54 @@
+plugins { id 'fabric-loom' version '1.9.2' }
+
+base { archivesName = 'gameharness-copilot' }
+version = '1.0'
+group = 'io.gameharness'
+
+repositories { mavenCentral() }
+dependencies {
+    minecraft 'com.mojang:minecraft:1.21.4'
+    mappings 'net.fabricmc:yarn:1.21.4+build.8:v2'
+    modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+    modImplementation 'net.fabricmc.fabric-api:fabric-api:0.119.4+1.21.4'
+}
+
+loom {
+    splitEnvironmentSourceSets()
+    mods { gameharness_copilot { sourceSet sourceSets.main; sourceSet sourceSets.client } }
+    runs {
+        client {
+            runDir '../local/copilot'
+            programArgs '--username', 'Captain', '--width', '1152', '--height', '720'
+            if (project.hasProperty('copilotFresh')) vmArg '-Dgh.copilot.fresh=true'
+            if (project.hasProperty('copilotModel')) {
+                vmArg "-Dgh.copilot.model=${project.property('copilotModel')}"
+                vmArg "-Dgh.copilot.worker=${project.file('strategy.ts').absolutePath}"
+            }
+            if (project.hasProperty('copilotGoal')) vmArg "-Dgh.copilot.goal=${project.property('copilotGoal')}"
+        }
+    }
+}
+
+// Reuse the skills without loading the autonomous tick or render callbacks.
+sourceSets.client.java {
+    srcDir '../mod/src/client/java'
+    exclude '**/AgentClient.java', '**/AgentRenderMixin.java'
+}
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+tasks.withType(JavaCompile).configureEach { options.release = 21 }
+
+dependencies {
+    testImplementation sourceSets.client.output
+    testImplementation 'net.fabricmc:fabric-loader-junit:0.16.10'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+// Exercise the same bundled block and fluid tags as the Survival tests.
+tasks.named('compileTestJava') {
+    source file('../mod/src/test/java/io/gameharness/survival/VanillaTags.java')
+}
+tasks.named('test') {
+    useJUnitPlatform()
+    classpath += sourceSets.client.runtimeClasspath
+    workingDir layout.buildDirectory.dir('test-game').get().asFile
+    doFirst { workingDir.mkdirs() }
+}

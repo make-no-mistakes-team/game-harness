@@ -1,6 +1,8 @@
 package io.gameharness.survival;
 
 import net.minecraft.util.math.Vec3d;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.IntUnaryOperator;
 
 /** Local keyboard axes are evidence of a route, not an instruction to mine or craft. */
@@ -60,6 +62,29 @@ final class CoPilotMotion {
         Vec3d blend = direction.multiply(.7).add(momentum > .015
             ? new Vec3d(velocity.x / momentum, 0, velocity.z / momentum).multiply(.3) : Vec3d.ZERO);
         return blend.normalize().multiply(distance);
+    }
+
+    /** A possible next forward jump matters even while the captain has not pressed a movement key yet. */
+    static Vec3d warningTravel(Axes axes, float yaw, Vec3d velocity, boolean jump, boolean standing) {
+        Axes intent = standing ? new Axes(1, 0) : axes;
+        Vec3d direction = intent.held() ? intent.direction(yaw) : new Vec3d(velocity.x, 0, velocity.z).normalize();
+        double length = standing ? 3.2 : Math.max(1.2, velocity.horizontalLength() * (jump ? 14 : 9));
+        if (jump) length = Math.max(length, 4.2);
+        return direction.multiply(Math.clamp(length, 1.2, 5.5));
+    }
+
+    static List<Vec3d> corridorSamples(Vec3d origin, Vec3d displacement, boolean jump) {
+        var samples = new ArrayList<Vec3d>();
+        double length = displacement.horizontalLength();
+        if (length < .001) return samples;
+        Vec3d direction = displacement.multiply(1 / length);
+        // Include the hitbox edge and a margin for the next key change or landing offset.
+        Vec3d side = new Vec3d(-direction.z, 0, direction.x).multiply(jump ? .8 : .55);
+        for (double distance = .35; distance <= length + .35; distance += .35) {
+            Vec3d centre = origin.add(direction.multiply(Math.min(distance, length)));
+            for (double width : new double[]{-1, 0, 1}) samples.add(centre.add(side.multiply(width)));
+        }
+        return samples;
     }
 
     /** Choose another useful view from the current heading, allowing a full inspection of a new vantage. */

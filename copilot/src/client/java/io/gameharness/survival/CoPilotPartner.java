@@ -34,12 +34,14 @@ final class CoPilotPartner implements AutoCloseable {
     private final ArrayDeque<Step> steps = new ArrayDeque<>();
     private final CoPilotDialogue dialogue = new CoPilotDialogue();
     private CoPilotAdvisor advisor;
-    private Map<String,Integer> inventory = Map.of();
+    private Map<String, Integer> inventory = Map.of();
     private String intent = "", status = "idle", screen = "world", equipment = "", reason = "delegated";
     private int tick, revision, stepSince, statusSince, nextReview, lastSlot = -1, humanSlotUntil;
     private boolean offline, emergency, suspended = true, autoPlacing;
     private final CoPilotProgress progress = new CoPilotProgress();
-    private int firstObservation;
+    private int firstObservation, lastRequest, lastDiscovery;
+    private boolean risk;
+    private Set<String> nearby = Set.of();
     private int slot() { return client.player.getInventory().selectedSlot; }
 
     CoPilotPartner(MinecraftClient client, Motor motor, Perception sight) {
@@ -131,6 +133,17 @@ final class CoPilotPartner implements AutoCloseable {
             scene.update(tick);
         }
         camera.update(tick);
+        if (client.currentScreen == null) {
+            if (risk != camera.dangerAhead()) {
+                risk = !risk;
+                if (risk) {
+                    revision++;
+                    reason = "hazard_on_course";
+                    remember(reason);
+                }
+            }
+            if (tick % 10 == 0) observeChanges();
+        }
         if (lastSlot >= 0 && lastSlot != slot()) {
             humanSlotUntil = tick + 40;
             remember("human selected " + held());
@@ -158,7 +171,10 @@ final class CoPilotPartner implements AutoCloseable {
             setStatus("reflex_" + result);
         } else if (step != null) {
             String result = execute(step);
-            if ("done".equals(result)) {
+            boolean moreInMenu = "need_close".equals(result) && equipment.isEmpty() && steps.size() > 1
+                && steps.stream().skip(1).findFirst().orElseThrow().canContinueIn(screen)
+                && client.player.currentScreenHandler.getCursorStack().isEmpty() && !crafting.busy();
+            if ("done".equals(result) || moreInMenu) {
                 remember("confirmed " + step.label());
                 LOG.info("Confirmed {} at tick {}", step.label(), tick);
                 steps.removeFirst();
@@ -173,7 +189,20 @@ final class CoPilotPartner implements AutoCloseable {
             else motor.clearAim();
         }
         lastSlot = slot();
-        if (tick - firstObservation >= 24 && advisor.ready(tick) && !committed() && shouldRequest()) submit();
+        if (tick - firstObservation >= 24 && advisor.ready(tick) && !committed() &&
+                !status.equals("busy") && !status.equals("selecting") && shouldRequest()) submit();
+    }
+
+    private void observeChanges() {
+        var visible = scene.landmarks().stream().filter(CoPilotScene.Landmark::visible)
+            .map(CoPilotScene.Landmark::kind).collect(Collectors.toUnmodifiableSet());
+        Step current = steps.peek();
+        if (current != null && (current.view() || status.equals("searching") || status.equals("waiting"))
+                && tick - lastDiscovery > 80 && tick - lastRequest > 50 && !nearby.containsAll(visible)) {
+            reason = "new_landmarks";
+            lastDiscovery = tick;
+        }
+        nearby = visible;
     }
 
     private void checkInventory() {
@@ -204,7 +233,9 @@ final class CoPilotPartner implements AutoCloseable {
             status = result;
             statusSince = tick;
             if (status.startsWith("blocked_") || status.startsWith("need_") || status.equals("awaiting_pickup")) {
-                reason = status;
+                // Pickups often settle on the next ticks. Do not send a speculative request at every cut.
+                if (status.equals("awaiting_pickup")) nextReview = tick + 38;
+                else reason = status;
                 remember(status + " " + blocks.focus());
             }
         }
@@ -228,9 +259,9 @@ final class CoPilotPartner implements AutoCloseable {
         boolean allow = tick >= humanSlotUntil;
         if (client.currentScreen != null) {
             if (action.equals("interact")) return blocks.interact(target, step.ref(), tick);
+            if (equipment.isEmpty() && !step.canContinueIn(screen)) return "need_close";
             if (!equipment.isEmpty()) crafting.plan("equip", equipment, 1, false, tick);
-            else if (step.gui()) crafting.plan(action, target, step.count(), tableNearby(), tick);
-            else return "screen_open";
+            else crafting.plan(action, target, step.count(), tableNearby(), tick);
             crafting.tick(tick);
             return crafting.status();
         }
@@ -242,7 +273,7 @@ final class CoPilotPartner implements AutoCloseable {
             crafting.interrupt();
         }
         String result = switch (action) {
-            case "survey", "guide", "inspect" -> blocks.observe(step, tick - stepSince);
+            case "survey", "guide", "inspect" -> blocks.observe(step, tick - stepSince, tick);
             case "mine", "collect" -> blocks.gather(step, tick, allow);
             case "place" -> blocks.place(target, tick, allow);
             case "interact" -> blocks.interact(target, step.ref(), tick);
@@ -291,7 +322,7 @@ final class CoPilotPartner implements AutoCloseable {
         }
         CoPilotPlan plan = response.plan();
         Step first = plan.steps().getFirst();
-        if (!first.ref().isBlank() && scene.find(first.ref()) == null) {
+        if (!first.ref().isBlank() && scene.find(first.ref()) == null && !scene.inspected(first.ref(), tick)) {
             reason = "landmark_lost";
             return;
         }
@@ -302,8 +333,9 @@ final class CoPilotPartner implements AutoCloseable {
             return;
         }
         if (relevant && dialogue.offer(plan, status, screen, tick)) CoPilotClient.say(client, plan.message());
-        // A request to close a completed screen must never restart the still-open gesture.
-        if (status.equals("need_close") && client.currentScreen != null ||
+        // A completed gesture can hand its still-open workspace to a compatible new operation.
+        if (status.equals("need_close") && client.currentScreen != null &&
+                (first.equals(steps.peek()) || !first.canContinueIn(screen)) ||
                 first.action().equals("wait") && status.startsWith("need_")) {
             nextReview = tick + 240;
             reason = "";
@@ -341,7 +373,13 @@ final class CoPilotPartner implements AutoCloseable {
         state.add("hotbar", hotbar);
         state.add("scene", scene.snapshot());
         state.add("motion", camera.snapshot());
-        state.add("survival", survival.snapshot());
+        var vitals = survival.snapshot();
+        vitals.add("armor", ArmorKit.describe(player));
+        vitals.addProperty("pickaxeTier", TaskRunner.bestPickaxeTier(player));
+        vitals.addProperty("scaffolds", TaskRunner.scaffoldCount(player));
+        vitals.addProperty("fuelUnits", GuiHands.countFuelUnits(player));
+        vitals.addProperty("freeSlots", InventoryTriage.freeSlots(player));
+        state.add("survival", vitals);
         state.addProperty("screen", screen);
         state.add("crafting", crafting.snapshot());
         if (steps.isEmpty()) state.add("current", JsonNull.INSTANCE);
@@ -359,6 +397,7 @@ final class CoPilotPartner implements AutoCloseable {
         state.add("bindings", bindings);
         state.addProperty("reason", reason);
         var ids = scene.landmarks().stream().map(CoPilotScene.Landmark::id).collect(Collectors.toUnmodifiableSet());
+        lastRequest = tick;
         advisor.submit(state, new CoPilotPlan.Basis(tick, revision, screen, player.getPos(), player.getYaw(), held(), ids));
         LOG.info("Observation {} at tick {}, {} landmarks, {}", reason, tick, ids.size(), status);
         reason = "";

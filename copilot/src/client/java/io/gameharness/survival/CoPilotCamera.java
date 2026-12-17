@@ -25,6 +25,7 @@ final class CoPilotCamera {
     private float routeYaw, lastYaw, surveyYaw = Float.NaN, proposedYaw, proposedPitch;
     private boolean initialized, locomotion, unstable, jumping, sneaking, available;
     private boolean keepHeading;
+    private boolean hazardousProposal;
     private Risk risk = Risk.UNKNOWN;
     private String mode = "idle";
 
@@ -37,6 +38,7 @@ final class CoPilotCamera {
     void reset() {
         initialized = available = locomotion = false;
         keepHeading = false;
+        hazardousProposal = false;
         unstable = jumping = sneaking = false;
         risk = Risk.UNKNOWN;
         axes = new CoPilotMotion.Axes(0, 0);
@@ -103,7 +105,8 @@ final class CoPilotCamera {
         unstable = !player.isOnGround() || jumping || player.isTouchingWater() || player.hasVehicle()
             || player.isClimbing() || player.hurtTime > 0;
         travel = CoPilotMotion.projectedTravel(axes, player.getYaw(), velocity);
-        risk = locomotion ? corridor(travel) : Risk.CLEAR;
+        risk = warning(player.getYaw());
+        hazardousProposal = false;
         if (lastPoint != null) {
             double distance = player.getPos().distanceTo(lastPoint);
             closingSpeed = Double.isFinite(targetDistance) ? targetDistance - distance : 0;
@@ -116,6 +119,7 @@ final class CoPilotCamera {
     }
 
     boolean moving() { return locomotion; }
+    boolean dangerAhead() { return available && (dangerous(risk) || hazardousProposal); }
 
     /** Render through this boundary so pitch-only inspection cannot alter WASD's world direction. */
     void steerFrame() {
@@ -125,10 +129,22 @@ final class CoPilotCamera {
             motor.clearAim();
             return;
         }
+        var input = client.options;
+        var now = new CoPilotMotion.Axes((input.forwardKey.isPressed() ? 1 : 0) - (input.backKey.isPressed() ? 1 : 0),
+            (input.rightKey.isPressed() ? 1 : 0) - (input.leftKey.isPressed() ? 1 : 0));
+        if (!axes.equals(now) || input.jumpKey.isPressed() != jumping) {
+            // Keyboard events can arrive between ticks. Cancel the previous standing scan immediately.
+            motor.clearAim();
+            return;
+        }
         var before = new CoPilotMotion.Yaw(player.getYaw(), player.prevYaw);
         motor.steerFrame();
-        var after = CoPilotMotion.frameYaw(before, new CoPilotMotion.Yaw(player.getYaw(), player.prevYaw), keepHeading);
-        if (keepHeading) {
+        // Other mouse skills may have supplied a Motor target after guide(). Recheck this frame's turn too.
+        boolean denyTurn = Math.abs(CoPilotMotion.difference(player.getYaw(), before.current())) > .01
+            && unsafeTurn(before.current(), player.getYaw());
+        hazardousProposal |= denyTurn;
+        var after = CoPilotMotion.frameYaw(before, new CoPilotMotion.Yaw(player.getYaw(), player.prevYaw), keepHeading || denyTurn);
+        if (keepHeading || denyTurn) {
             player.setYaw(after.current());
             player.prevYaw = after.previous();
         }
@@ -167,17 +183,20 @@ final class CoPilotCamera {
         }
         float yaw = CoPilotMotion.constrainedYaw(player.getYaw(), desiredYaw, routeYaw, axes,
             locomotion, unstable || risk.ordinal() >= Risk.EDGE.ordinal(), yielding);
-        Risk candidate = locomotion ? corridor(CoPilotMotion.projectedTravel(axes, yaw, velocity)) : Risk.CLEAR;
+        Risk candidate = warning(yaw);
+        boolean unsafe = unsafeTurn(player.getYaw(), yaw);
+        hazardousProposal |= unsafe;
         boolean previousLock = keepHeading;
-        keepHeading = locomotion && (!axes.held() || candidate != Risk.CLEAR);
+        keepHeading = unsafe || locomotion && (!axes.held() || candidate != Risk.CLEAR);
         if (keepHeading) yaw = player.getYaw();
         // Discard the old gesture when changing between view guidance and ground inspection.
         if (previousLock != keepHeading) motor.clearAim();
-        float pitch = CoPilotMotion.pitch(desiredPitch, locomotion,
+        float pitch = CoPilotMotion.pitch(desiredPitch, locomotion || unsafe,
             keepHeading && (risk == Risk.UNKNOWN || risk == Risk.EDGE || candidate == Risk.UNKNOWN || candidate == Risk.EDGE));
+        if (unsafe && dangerous(risk)) pitch = Math.max(pitch, 35);
         proposedYaw = yaw;
         proposedPitch = pitch;
-        mode = keepHeading ? "inspecting_travel_ground" : purpose;
+        mode = unsafe ? "observed_hazard" : keepHeading ? "inspecting_travel_ground" : purpose;
         motor.lookAtAngles(yaw, pitch, keepHeading ? Motor.LookMode.FINE :
             "examining_unseen_view".equals(purpose) ? Motor.LookMode.SCAN : Motor.LookMode.NORMAL);
     }
@@ -202,6 +221,7 @@ final class CoPilotCamera {
         if (Float.isNaN(surveyYaw)) {
             int next = CoPilotMotion.nextSurvey(seen, player.getYaw(), i -> {
                 float yaw = i * 30f;
+                if (unsafeTurn(player.getYaw(), yaw)) return -100;
                 Vec3d direction = new CoPilotMotion.Axes(1, 0).direction(yaw);
                 int unknown = 0;
                 for (int range : new int[]{3, 6, 10}) {
@@ -210,7 +230,7 @@ final class CoPilotCamera {
                 }
                 return unknown;
             });
-            if (next >= 0) surveyYaw = next * 30f;
+            if (next >= 0 && !unsafeTurn(player.getYaw(), next * 30f)) surveyYaw = next * 30f;
         }
         if (Float.isNaN(surveyYaw)) { motor.clearAim(); mode = "awaiting_new_vantage"; return; }
         turn(surveyYaw, 8, "examining_unseen_view");
@@ -227,7 +247,11 @@ final class CoPilotCamera {
         var player = client.player;
         Vec3d delta = aim.subtract(player.getEyePos());
         if (delta.lengthSquared() > player.getBlockInteractionRange() * player.getBlockInteractionRange()) return false;
-        if (!locomotion) return true;
+        if (!locomotion) {
+            BlockPos feet = player.getBlockPos();
+            return !dangerous(observedRisk(sight.getObserved(feet.down()), sight.getObserved(feet), sight.getObserved(feet.up())));
+        }
+        if (dangerAhead()) return false;
         if (risk != Risk.CLEAR || tick - stableSince < 8 || velocity.horizontalLength() > .16 || axes.forward() < 0) return false;
         float yaw = CoPilotMotion.bearing(delta);
         float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength()));
@@ -236,14 +260,46 @@ final class CoPilotCamera {
         return player.getEyePos().add(velocity.multiply(4)).squaredDistanceTo(aim) <= Motor.REACH_SQ;
     }
 
-    private Risk corridor(Vec3d displacement) {
-        if (displacement.horizontalLengthSquared() < .001) return Risk.CLEAR;
-        Vec3d side = new Vec3d(-displacement.z, 0, displacement.x).normalize().multiply(.28);
+    private Risk warning(float yaw) {
+        boolean jump = jumping || !client.player.isOnGround() || velocity.y > .05;
+        Vec3d forward = CoPilotMotion.warningTravel(axes, yaw, velocity, jump, !locomotion);
+        Risk path = corridor(forward, jump);
+        if (locomotion && velocity.horizontalLengthSquared() > .001) {
+            Risk momentum = corridor(CoPilotMotion.warningTravel(new CoPilotMotion.Axes(0, 0), yaw, velocity, jump, false), jump);
+            if (momentum.ordinal() > path.ordinal()) path = momentum;
+        }
+        return path;
+    }
+
+    private static boolean dangerous(Risk value) { return value == Risk.EDGE || value == Risk.HAZARD; }
+
+    private boolean unsafeTurn(float from, float to) {
+        if (dangerous(warning(to))) return true;
+        if (dangerous(warning(from))) return false; // Permit a turn away from a known dangerous heading.
+        float angle = CoPilotMotion.difference(to, from);
+        int samples = Math.max(1, (int) Math.ceil(Math.abs(angle) / 12));
+        for (int i = 1; i < samples; i++) if (dangerous(warning(from + angle * i / samples))) return true;
+        return false;
+    }
+
+    private Risk corridor(Vec3d displacement, boolean jump) {
         Risk worst = Risk.CLEAR;
-        for (double fraction : new double[]{.3, .65, 1}) for (double width : new double[]{-1, 0, 1}) {
-            BlockPos feet = BlockPos.ofFloored(client.player.getPos().add(displacement.multiply(fraction)).add(side.multiply(width)));
+        for (Vec3d sample : CoPilotMotion.corridorSamples(client.player.getPos(), displacement, jump)) {
+            BlockPos feet = BlockPos.ofFloored(sample);
             BlockState ground = sight.getObserved(feet.down()), body = sight.getObserved(feet), head = sight.getObserved(feet.up());
             Risk at = observedRisk(ground, body, head);
+            if (!Perception.isSolidSupport(ground)) {
+                // Look below a witnessed edge, without discovering blocks through a solid floor.
+                int clear = 0;
+                for (int depth = 1; depth <= 4; depth++) {
+                    BlockState below = sight.getObserved(feet.down(depth));
+                    if (below == null) continue;
+                    if (Perception.isHazardBlock(below)) { at = Risk.HAZARD; break; }
+                    if (Perception.isSolidSupport(below)) break;
+                    if (below.isAir() || below.isReplaceable()) clear++;
+                }
+                if (clear >= 2 && at.ordinal() < Risk.EDGE.ordinal()) at = Risk.EDGE;
+            }
             if (at.ordinal() > worst.ordinal()) worst = at;
         }
         return worst;
@@ -279,6 +335,8 @@ final class CoPilotCamera {
         result.addProperty("directionChangedTicksAgo", tick - directionChanged);
         result.addProperty("slotChangedTicksAgo", tick - slotChanged);
         result.addProperty("trajectoryRisk", risk.name().toLowerCase(java.util.Locale.ROOT));
+        result.addProperty("dangerAhead", dangerAhead());
+        result.addProperty("hazardousViewProposal", hazardousProposal);
         result.addProperty("unstable", unstable);
         result.addProperty("preservingMovementHeading", keepHeading);
         result.addProperty("viewMode", mode);

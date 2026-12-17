@@ -73,10 +73,21 @@ final class CoPilotBlocks {
         var player = client.player;
         if (!armed || cut == null || player == null || client.currentScreen != null || player.isUsingItem()
                 || !(client.crosshairTarget instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK
-                || !cut.equals(hit.getBlockPos()) || supporting(cut) || !camera.canInteract(hit.getPos())) return false;
+                || !cut.equals(hit.getBlockPos()) || unsafeCut(cut) || !camera.canInteract(hit.getPos())) return false;
         var state = client.world.getBlockState(cut);
         return state.isOf(cutBlock) && state.getFluidState().isEmpty() && !state.hasBlockEntity()
             && (!state.isToolRequired() || player.getMainHandStack().isSuitableFor(state));
+    }
+
+    private boolean unsafeCut(BlockPos pos) {
+        if (supporting(pos) || sight.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ())) return true;
+        var overhead = sight.getObserved(pos.up());
+        if (overhead != null && overhead.getBlock() instanceof net.minecraft.block.FallingBlock) return true;
+        if (!camera.moving()) return false;
+        var player = client.player;
+        return camera.dangerAhead() || pos.getY() < player.getBlockY() &&
+            player.getBoundingBox().stretch(player.getVelocity().multiply(6)).offset(0, -1, 0)
+                .intersects(new net.minecraft.util.math.Box(pos));
     }
 
     static boolean matches(String target, String kind) {
@@ -118,7 +129,8 @@ final class CoPilotBlocks {
         return mark.visible() ? "approaching" : "checking_memory";
     }
 
-    String observe(CoPilotPlan.Step step, int age) {
+    String observe(CoPilotPlan.Step step, int age, int tick) {
+        if (!step.ref().isEmpty() && scene.inspected(step.ref(), tick)) return "done";
         Landmark mark = scene.find(step.ref());
         if (mark == null && !step.ref().isBlank()) return "blocked_changed";
         if (mark == null && !step.target().isBlank()) mark = closest(step.target());
@@ -178,7 +190,7 @@ final class CoPilotBlocks {
             lastProgress = tick;
         }
         var state = client.world.getBlockState(cut);
-        if (supporting(cut) || state.hasBlockEntity() || !state.getFluidState().isEmpty()
+        if (unsafeCut(cut) || state.hasBlockEntity() || !state.getFluidState().isEmpty()
                 || state.getHardness(client.world, cut) < 0 || Perception.isHazardBlock(state)) {
             cut = null;
             return "blocked_unsafe";

@@ -147,6 +147,10 @@ a real landmark or obstacle, warn of an observed risk, or ask for an action only
 The keyboard binding to open inventory is supplied in bindings.inventory, and can be mentioned when genuinely needed.
 If it is already open, use it. If the person walks away or closes it, adapt instead of insisting.
 An available scroll or mouse gesture does not require asking the person to press a number key.
+Plan adjacent recipes together while the same screen is usable. If an open screen can still serve the next
+operation, keep working there. A completed step can hand the same screen to another craft. Avoid asking
+for a close and reopen cycle. If there is no more compatible work, make it clear when the human can close it.
+Only confirmed inventory changes are pickups. Avoid risking a fall or lava exposure to shorten a route.
 Keep message empty when the view is sufficient or a previous request is still appropriate. Check lastMessage and prior
 proposals to avoid repeated intents, even in different wording. Say what is currently useful, not every internal stage.
 A human-only action is confirmed by the actual game state. Silence or a timeout is never consent.

@@ -3,9 +3,14 @@ package io.gameharness.survival;
 import java.util.ArrayDeque;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.List;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.screen.slot.Slot;
 import io.gameharness.survival.mixin.AgentHandledScreenAccess;
 
@@ -36,6 +41,10 @@ public final class CoPilotGui {
     public static boolean intercept(Object owner, HandledScreen<?> screen, Object raw, double x, double y) {
         CoPilotGui self = OWNERS.get(owner);
         if (self == null) return true; // An unregistered shared controller has no input authority here.
+        if (Screen.hasShiftDown()) {
+            self.failure = "blocked_human_modifier";
+            return true;
+        }
         GuiHands.GuiAction action = (GuiHands.GuiAction) raw;
         if (action.kind() == GuiHands.ClickKind.LEFT || action.kind() == GuiHands.ClickKind.RIGHT) return false;
         if (action.kind() != GuiHands.ClickKind.SHIFT_RESULT) {
@@ -86,6 +95,7 @@ public final class CoPilotGui {
         if (client.currentScreen != screen || client.player == null || client.player.currentScreenHandler != screen.getScreenHandler()) {
             fail("blocked_screen_changed"); return;
         }
+        if (!client.isWindowFocused() || client.getOverlay() != null || Screen.hasShiftDown()) return;
         long now = System.nanoTime();
         if (now < waitUntil) return;
         var handler = screen.getScreenHandler();
@@ -98,15 +108,7 @@ public final class CoPilotGui {
         if (clicks.isEmpty() && stowing) {
             ItemStack held = handler.getCursorStack();
             if (held.isEmpty()) { stowing = false; return; }
-            Slot target = null;
-            for (Slot slot : handler.slots) {
-                if (slot.inventory != client.player.getInventory() || slot.getIndex() < 0 || slot.getIndex() >= 36
-                        || !slot.isEnabled() || !slot.canInsert(held)) continue;
-                if (!slot.hasStack() || ItemStack.areItemsAndComponentsEqual(slot.getStack(), held)
-                        && slot.getStack().getCount() + held.getCount() <= slot.getMaxItemCount(held)) {
-                    target = slot; break;
-                }
-            }
+            Slot target = stowTarget(handler.slots, client.player.getInventory(), held);
             if (target == null) { fail("blocked_inventory"); return; }
             clicks.add(new Click(target, target.getStack().copy(), held.copy()));
         }
@@ -137,4 +139,28 @@ public final class CoPilotGui {
     }
 
     private void fail(String reason) { failure = reason; clicks.clear(); stowing = awaitingEquip = false; }
+
+    /** Keep an existing stack together, and leave usable products ready for the human's next action. */
+    static Slot stowTarget(List<Slot> slots, PlayerInventory inventory, ItemStack held) {
+        boolean usable = held.getItem() instanceof BlockItem || held.isDamageable()
+            || Motor.foodScore(held, false) > 0 || held.isOf(Items.BUCKET) || held.isOf(Items.WATER_BUCKET)
+            || held.isOf(Items.LAVA_BUCKET) || held.isOf(Items.ENDER_PEARL) || held.isOf(Items.ENDER_EYE);
+        Slot best = null;
+        int bestRank = Integer.MAX_VALUE;
+        for (Slot slot : slots) {
+            if (slot.inventory != inventory || slot.getIndex() < 0 || slot.getIndex() >= 36
+                    || !slot.isEnabled() || !slot.canInsert(held)) continue;
+            boolean merge = slot.hasStack();
+            if (merge && (!ItemStack.areItemsAndComponentsEqual(slot.getStack(), held)
+                    || slot.getStack().getCount() + held.getCount() > slot.getMaxItemCount(held))) continue;
+            if (!merge && held.getCount() > slot.getMaxItemCount(held)) continue;
+            boolean hotbar = slot.getIndex() < 9;
+            int rank = merge ? (hotbar ? 0 : 1) : hotbar == usable ? 2 : 3;
+            if (rank < bestRank || rank == bestRank && slot.getIndex() < best.getIndex()) {
+                best = slot;
+                bestRank = rank;
+            }
+        }
+        return best;
+    }
 }

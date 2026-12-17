@@ -41,6 +41,8 @@ final class CoPilotCrafting implements AutoCloseable {
                 || !(nextAction.equals("craft") || nextAction.equals("smelt") || nextAction.equals("equip")))
             return status = "blocked_request";
         if (!Objects.equals(action, nextAction) || !target.equals(id) || count != desired) {
+            // A new plan may arrive between picking up a stack and putting it down.
+            if (busy()) return status = "busy";
             interrupt();
             action = nextAction; target = id; count = desired;
             completed = terminal = false;

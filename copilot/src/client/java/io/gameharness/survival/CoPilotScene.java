@@ -35,6 +35,7 @@ final class CoPilotScene {
     private final Map<String, Place> memory = new LinkedHashMap<>();
     private final Map<String, Integer> entitiesByRef = new HashMap<>();
     private final Map<String, Integer> rejected = new HashMap<>();
+    private final Map<String, Integer> inspections = new HashMap<>();
     private final int[] viewedAt = new int[12];
     private final Vec3d[] viewedFrom = new Vec3d[12];
     private List<Landmark> landmarks = List.of();
@@ -64,6 +65,10 @@ final class CoPilotScene {
         return find(ref) == null ? -2 : entitiesByRef.getOrDefault(ref, -2);
     }
     void refresh() { nextUpdate = 0; }
+    boolean inspected(String ref, int now) {
+        Integer at = inspections.get(ref);
+        return at != null && now - at <= 200;
+    }
 
     JsonObject snapshot() { return snapshot.deepCopy(); }
 
@@ -73,7 +78,7 @@ final class CoPilotScene {
     }
 
     void reset() {
-        memory.clear(); rejected.clear(); entitiesByRef.clear(); landmarks = List.of(); snapshot = empty();
+        memory.clear(); rejected.clear(); inspections.clear(); entitiesByRef.clear(); landmarks = List.of(); snapshot = empty();
         java.util.Arrays.fill(viewedFrom, null);
         caves = new CaveExplorer(); world = null; dimension = null;
         nextUpdate = nextRoute = 0;
@@ -98,9 +103,10 @@ final class CoPilotScene {
         if (now < nextUpdate) return;
         nextUpdate = now + 10;
         rejected.values().removeIf(until -> until <= now);
+        inspections.values().removeIf(at -> now - at > 200);
         memory.values().removeIf(p -> now - p.refreshed > MEMORY_TICKS ||
             p.pos.getSquaredDistance(player.getBlockPos()) > 96 * 96 ||
-            (p.key.startsWith("entity:") || p.source.equals("viewpoint")) && now - p.refreshed > 40 ||
+            (p.key.startsWith("entity:") || p.source.equals("viewpoint") && !inspected(p.id, now)) && now - p.refreshed > 40 ||
             p.key.startsWith("block:") && changed(p));
         for (Place p : memory.values()) { p.visible = p.reachable = false; }
 
@@ -128,8 +134,18 @@ final class CoPilotScene {
         }
         viewpoints();
         while (memory.size() > MAX_PLACES) {
-            Place oldest = memory.values().stream().min(Comparator.comparingInt(p -> p.refreshed)).orElseThrow();
-            memory.remove(oldest.key);
+            Place leastUseful = memory.values().stream().max(Comparator.comparingDouble(p ->
+                priority(p.kind, p.visible, p.seen < 0 ? -1 : now - p.seen,
+                    player.getPos().distanceTo(p.point), p.source, p.risks))).orElseThrow();
+            memory.remove(leastUseful.key);
+        }
+        for (Place p : memory.values()) {
+            var risks = new java.util.ArrayList<>(p.risks);
+            risks.remove("lava_on_direct_approach");
+            if (!p.kind.equals("lava") && sight.observedLava().stream().anyMatch(lava ->
+                    corridorHazard(player.getPos(), Vec3d.ofBottomCenter(p.pos), Vec3d.ofCenter(lava))))
+                risks.add("lava_on_direct_approach");
+            p.risks = List.copyOf(risks);
         }
         List<Place> candidates = memory.values().stream().filter(p -> !rejected.containsKey(p.id)).toList();
         if (now >= nextRoute && !candidates.isEmpty()) {
@@ -138,7 +154,8 @@ final class CoPilotScene {
                 Math.sqrt(p.pos.getSquaredDistance(player.getBlockPos())) + (p.source.equals("viewpoint") ? 12 : 0)))
                 .toList();
             for (Place p : routes) {
-                if (p.kind.startsWith("threat:") || p.kind.startsWith("animal:") || p.reachable ||
+                if (p.kind.startsWith("threat:") || p.kind.startsWith("animal:") || p.kind.equals("lava") ||
+                        inspected(p.id, now) || p.reachable ||
                         tick - p.routed < (p.approach == null ? 160 : 60) ||
                         p.pos.getSquaredDistance(player.getBlockPos()) > 48 * 48) continue;
                 route(p);
@@ -151,8 +168,7 @@ final class CoPilotScene {
             now - p.routed <= 80 && p.approach != null && walkable(BlockPos.ofFloored(p.approach)) ? p.approach : null,
             p.visible ? "visible" : p.source.equals("visible") ? "remembered" : p.source,
             p.seen < 0 ? -1 : now - p.seen, p.point.y - eye.y, p.risks))
-            .sorted(Comparator.comparingDouble(p -> p.distance() + (p.visible() ? 0 : 6)))
-            .limit(40).toList();
+            .sorted(Comparator.comparingDouble(CoPilotScene::priority)).toList();
         buildSnapshot(sky);
     }
 
@@ -267,10 +283,24 @@ final class CoPilotScene {
 
     private void viewpoints() {
         var player = client.player;
+        for (Place p : memory.values()) {
+            if (!p.kind.equals("viewpoint") || inspected(p.id, tick)) continue;
+            Vec3d delta = p.point.subtract(player.getEyePos());
+            if (delta.lengthSquared() > .1 && player.getRotationVec(1).dotProduct(delta.normalize()) > .95) {
+                inspections.put(p.id, tick);
+                p.risks = List.of("already_inspected");
+                p.seen = tick;
+            }
+        }
         for (int sector = 0; sector < 12; sector++) {
             String key = "view:" + (player.getBlockX() >> 3) + ":" + (player.getBlockZ() >> 3) + ":" + sector;
             if (viewedFrom[sector] != null && viewedFrom[sector].squaredDistanceTo(player.getPos()) < 36 && tick - viewedAt[sector] < 600) {
-                memory.remove(key);
+                Place previous = memory.get(key);
+                if (previous != null && !inspected(previous.id, tick)) {
+                    inspections.put(previous.id, tick);
+                    previous.risks = List.of("already_inspected");
+                    previous.seen = tick;
+                }
                 continue;
             }
             double yaw = sector * 30.0;
@@ -285,6 +315,50 @@ final class CoPilotScene {
             Place p = remember(key, "viewpoint", stand, point, "viewpoint");
             p.visible = false; p.reachable = false; p.risks = List.of("unexamined_direction");
         }
+    }
+
+    /** Select a compact scene without letting nearby dirt bury a previously used workstation. */
+    static List<Landmark> select(List<Landmark> values, int limit) {
+        var selected = new java.util.ArrayList<Landmark>();
+        var clusters = new java.util.HashMap<String, Integer>();
+        for (Landmark p : values.stream().sorted(Comparator.comparingDouble(CoPilotScene::priority)).toList()) {
+            String group = p.kind + ":" + (p.pos.getX() >> 3) + ":" + (p.pos.getY() >> 2) + ":" + (p.pos.getZ() >> 3);
+            int allowance = p.kind.startsWith("threat:") || p.kind.startsWith("drop:") ? 3 : 1;
+            if (clusters.getOrDefault(group, 0) >= allowance) continue;
+            clusters.merge(group, 1, Integer::sum);
+            selected.add(p);
+            if (selected.size() == limit) break;
+        }
+        return List.copyOf(selected);
+    }
+
+    private static double priority(Landmark p) {
+        return priority(p.kind, p.visible, p.ageTicks, p.distance, p.source, p.risks);
+    }
+
+    private static double priority(String kind, boolean visible, int age, double distance, String source, List<String> risks) {
+        double rank = switch (kind) {
+            case "crafting_table", "furnace", "chest", "barrel", "cave" -> 5;
+            case "lava", "water" -> 10;
+            case "viewpoint" -> risks.contains("already_inspected") ? 95 : 65;
+            case "dirt", "grass_block", "podzol", "coarse_dirt", "rooted_dirt", "sand", "gravel" -> 70;
+            default -> kind.startsWith("threat:") ? 0 : kind.startsWith("drop:") ? 12 :
+                kind.contains("ore") || kind.endsWith("_log") || kind.endsWith("_stem") ? 20 :
+                kind.equals("stone") || kind.equals("deepslate") || kind.equals("blackstone") ? 25 : 45;
+        };
+        return rank + Math.min(distance, 96) * .12 + (visible ? -7 : 4) + (age < 0 ? 2 : Math.min(age / 1200., 4));
+    }
+
+    /** Test the direct approach corridor only. This never claims a safe path around the hazard. */
+    static boolean corridorHazard(Vec3d from, Vec3d to, Vec3d hazard) {
+        Vec3d delta = to.subtract(from);
+        double length = delta.horizontalLengthSquared();
+        if (length < .1) return false;
+        double along = ((hazard.x - from.x) * delta.x + (hazard.z - from.z) * delta.z) / length;
+        if (along < 0 || along > 1) return false;
+        Vec3d onRoute = from.add(delta.multiply(along));
+        return Math.abs(hazard.y - onRoute.y) < 3 &&
+            Math.hypot(hazard.x - onRoute.x, hazard.z - onRoute.z) < 1.8;
     }
 
     static int sector(float yaw) { return Math.floorMod(Math.round(yaw / 30), 12); }
@@ -306,13 +380,14 @@ final class CoPilotScene {
         out.addProperty("tick", tick); out.addProperty("dimension", dimension);
         out.addProperty("bearingConvention", "degrees relative to view; positive right");
         var array = out.getAsJsonArray("landmarks");
-        for (Landmark p : landmarks) {
+        for (Landmark p : select(landmarks, 40)) {
             var item = new JsonObject();
             item.addProperty("id", p.id()); item.addProperty("kind", p.kind());
             item.add("position", vector(Vec3d.ofCenter(p.pos()))); item.add("point", vector(p.point()));
             item.addProperty("visible", p.visible()); item.addProperty("reachable", p.reachable());
             item.addProperty("distance", p.distance()); item.addProperty("bearing", p.bearing());
             item.addProperty("height", p.height()); item.addProperty("source", p.source());
+            item.addProperty("inspected", inspected(p.id(), tick));
             if (p.ageTicks() < 0) item.add("ageTicks", JsonNull.INSTANCE); else item.addProperty("ageTicks", p.ageTicks());
             item.add("approach", p.approach() == null ? JsonNull.INSTANCE : vector(p.approach()));
             var risks = new JsonArray(); p.risks().forEach(risks::add); item.add("risks", risks);
@@ -325,6 +400,18 @@ final class CoPilotScene {
         env.addProperty("timeOfDay", client.world.getTimeOfDay() % 24000L);
         env.addProperty("unexploredCaves", caves.countUnexploredEntrances());
         out.add("environment", env);
+        var hazards = new JsonArray();
+        sight.observedLava().stream().sorted(Comparator.comparingDouble(pos -> pos.getSquaredDistance(feet))).limit(6).forEach(pos -> {
+            var value = new JsonObject();
+            Vec3d point = Vec3d.ofCenter(pos);
+            value.addProperty("kind", "lava");
+            value.addProperty("bearing", relativeBearing(client.player.getYaw(), client.player.getEyePos(), point));
+            value.addProperty("distance", client.player.getEyePos().distanceTo(point));
+            value.addProperty("height", point.y - client.player.getEyeY());
+            value.addProperty("source", inView(point) && clearRay(point, pos) ? "visible" : "remembered");
+            hazards.add(value);
+        });
+        out.add("directionalHazards", hazards);
         var sounds = new JsonArray();
         for (var cue : sight.recentAudioCues(tick)) {
             var value = new JsonObject(); value.addProperty("kind", cue.category());

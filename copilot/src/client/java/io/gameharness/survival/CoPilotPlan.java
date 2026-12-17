@@ -24,6 +24,15 @@ record CoPilotPlan(String intent, List<Step> steps, String message) {
                 throw new IllegalArgumentException("This skill selects a nearby target, not an arbitrary reference");
         }
 
+        boolean canContinueIn(String screen) {
+            return switch (screen) {
+                case "inventory" -> action.equals("craft") || action.equals("equip");
+                case "crafting_table" -> action.equals("craft");
+                case "furnace" -> action.equals("smelt");
+                default -> false;
+            };
+        }
+
         boolean gui() { return action.equals("craft") || action.equals("smelt") || action.equals("equip"); }
         boolean view() { return action.equals("guide") || action.equals("inspect") || action.equals("survey"); }
         String label() { return action + " " + target + (ref.isEmpty() ? "" : " @" + ref) + " x" + count; }

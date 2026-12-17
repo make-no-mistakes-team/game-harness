@@ -93,4 +93,22 @@ final class CoPilotMotionTest {
         var kept = CoPilotMotion.frameYaw(before, residualMotion, true);
         assertEquals(axes.direction(before.current()), axes.direction(kept.current()));
     }
+
+    @Test void standingLooksAheadBeforeOfferingANewForwardCourse() {
+        Vec3d next = CoPilotMotion.warningTravel(new CoPilotMotion.Axes(0, 0), 90, Vec3d.ZERO, false, true);
+        assertTrue(next.x < -3);
+        assertEquals(0, next.z, .0001);
+        assertTrue(CoPilotMotion.corridorSamples(new Vec3d(.5, 65, .5), next, false).stream().anyMatch(p -> p.x < -2));
+    }
+
+    @Test void jumpingChecksTheWiderLandingAndSamplesTheBoundaryBetweenEndpoints() {
+        Vec3d jump = CoPilotMotion.warningTravel(new CoPilotMotion.Axes(1, 1), 0, new Vec3d(0, .4, .22), true, false);
+        assertTrue(jump.horizontalLength() >= 4.1999);
+        var origin = new Vec3d(.5, 65, .5);
+        var samples = CoPilotMotion.corridorSamples(origin, new Vec3d(0, 0, 4.2), true);
+        assertTrue(samples.stream().anyMatch(p -> p.x < 0));
+        assertTrue(samples.stream().anyMatch(p -> p.x > 1));
+        assertTrue(samples.stream().anyMatch(p -> p.z > 2 && p.z < 2.4));
+        assertTrue(samples.stream().anyMatch(p -> p.z >= 4.6));
+    }
 }

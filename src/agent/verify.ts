@@ -13,6 +13,7 @@ const progressSchema = z.object({
     tick: z.int().nonnegative().optional(), life: z.int().positive().optional(),
     inventory: z.record(z.string(), z.number().int().nonnegative()),
     dimension: z.string().optional(), frame_blocks: z.int().optional(), ignited: z.boolean().optional(),
+    end_visited: z.boolean().optional(), credits_seen: z.boolean().optional(),
     cast_method: z.enum(["shore", "mold"]).optional(),
     cast_frame_blocks: z.int().optional(),
     cast_passive_blocks: z.int().optional(),
@@ -21,8 +22,14 @@ const progressSchema = z.object({
     cast_poured_cells: z.array(blockPosition).optional(),
 });
 const statsSchema = z.object({ stats: z.record(z.string(), z.record(z.string(), z.number().int().nonnegative())) });
-type SavedPlayerStats = z.infer<typeof statsSchema> & { file: string; netherCriterion: string | null };
+type SavedPlayerStats = z.infer<typeof statsSchema> & {
+    file: string; netherCriterion: string | null; endEnteredMs: number | null; dragonKilledMs: number | null;
+};
 
+/** Host observations only; never take identity, scope or the time window from the client. */
+type EndAttempt = {
+    scope: string; playerFile: string; firstEndTick: number | null; startedAtMs: number; creditsAtMs: number;
+};
 
 export type MinedObsidianBaseline = {
     diamondOre: number; deepslateDiamondOre: number; diamondsPickedUp: number;
@@ -43,6 +50,22 @@ function absent(error: unknown) {
     return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
+// AdvancementProgress uses "yyyy-MM-dd HH:mm:ss Z" at whole-second precision.
+const second = z.iso.datetime({ offset: true, precision: 0 });
+function criterionTime(advancement: { done?: unknown; criteria?: Record<string, unknown> } | undefined, key: string) {
+    const value = advancement?.criteria?.[key];
+    if (advancement?.done !== true || typeof value !== "string") return null;
+    const match = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) ([+-]\d\d)(\d\d)$/.exec(value);
+    if (!match) return null;
+    const iso = `${match[1]}T${match[2]}${match[3]}:${match[4]}`;
+    return second.safeParse(iso).success ? Date.parse(iso) : null;
+}
+
+async function requireSaveDirectory(directory: string) {
+    const entry = await lstat(directory);
+    if (!entry.isDirectory() || entry.uid !== process.getuid?.()) throw new Error("Expected an owned vanilla save directory.");
+}
+
 async function readSavedJson(file: string) {
     const entry = await lstat(file);
     if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== process.getuid?.() || entry.size > 4_000_000) {
@@ -53,24 +76,29 @@ async function readSavedJson(file: string) {
 
 /** Read only in a copied world before launch or after the owned server has saved and closed. */
 export async function readSavedPlayerStats(directory: string): Promise<SavedPlayerStats | null> {
-    const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
-        if (absent(error)) return [];
-        throw error;
-    });
+    const entries = await requireSaveDirectory(directory).then(() => readdir(directory, { withFileTypes: true }))
+        .catch(error => {
+            if (absent(error)) return [];
+            throw error;
+        });
     const files = entries.filter(entry => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/i.test(entry.name));
     if (!files.length) return null;
     if (files.length !== 1 || !files[0]!.isFile()) throw new Error("Expected one saved vanilla player.");
     const file = files[0]!.name;
     const saved = statsSchema.parse(await readSavedJson(path.join(directory, file)));
-    const advancements = await readSavedJson(path.join(directory, "../advancements", file)).catch(error => {
-        if (absent(error)) return null;
-        throw error;
-    });
+    const directoryOfAdvancements = path.join(directory, "../advancements");
+    const advancements = await requireSaveDirectory(directoryOfAdvancements)
+        .then(() => readSavedJson(path.join(directoryOfAdvancements, file))).catch(error => {
+            if (absent(error)) return null;
+            throw error;
+        });
     const nether = advancements?.["minecraft:story/enter_the_nether"];
     const criterion = nether?.criteria?.entered_nether;
     const netherCriterion = nether?.done === true && typeof criterion === "string" && criterion.length > 0
         ? criterion : null;
-    return { ...saved, file, netherCriterion };
+    return { ...saved, file, netherCriterion,
+        endEnteredMs: criterionTime(advancements?.["minecraft:story/enter_the_end"], "entered_end"),
+        dragonKilledMs: criterionTime(advancements?.["minecraft:end/kill_dragon"], "killed_dragon") };
 }
 
 function count(saved: SavedPlayerStats | null, key: string, item: string) {
@@ -140,10 +168,11 @@ function hasCompleteCast(progress: z.infer<typeof progressSchema>) {
  * data to the actor. A client-predicted craft and a timed-out pickup are not wins. */
 export async function verifySurvival(statsDirectory: string, goal: string, progress: unknown, requireCast = false,
         before: SavedPlayerStats | null = null,
-        { requireMinedObsidian = false, campaign }: PortalRequirements = {}) {
+        { requireMinedObsidian = false, campaign, endAttempt }: PortalRequirements & { endAttempt?: EndAttempt } = {}) {
     let mined = 0, crafted = 0, pickedUp = 0;
     let bucketCast = false;
     const result = (verified: boolean, reason: string) => ({ verified, reason, mined, crafted, pickedUp });
+    if (goal === "custom") return result(false, "A model report cannot verify a custom objective");
     if (requireMinedObsidian && (goal !== "nether_portal" || requireCast))
         return result(false, "Mined obsidian requires the ordinary nether_portal goal, not a casting diagnostic");
     if (requireMinedObsidian && (!campaign?.rootRun || !campaign.playerFile || !campaign.baseline ||
@@ -156,7 +185,16 @@ export async function verifySurvival(statsDirectory: string, goal: string, progr
     if (!p.success || p.data.goal !== goal ||
         !p.data.won)
         return result(false, "Missing live player victory");
-    if (goal === "nether_portal") {
+    if (goal === "beat_game") {
+        if (before || requireCast || endAttempt?.scope !== "fresh-attempt")
+            return result(false, "Only a fresh, unaided Survival attempt can verify the campaign. Continued or assisted play is practice.");
+        if (!p.data.end_visited || !p.data.credits_seen || p.data.dimension !== "minecraft:the_end" ||
+            !p.data.tick || !endAttempt.firstEndTick || !Number.isSafeInteger(endAttempt.firstEndTick) ||
+            endAttempt.firstEndTick < 1 || endAttempt.firstEndTick >= p.data.tick ||
+            !Number.isSafeInteger(endAttempt.startedAtMs) || !Number.isSafeInteger(endAttempt.creditsAtMs) ||
+            endAttempt.creditsAtMs < endAttempt.startedAtMs)
+            return result(false, "Missing an observed End visit followed by the credits");
+    } else if (goal === "nether_portal") {
         if (p.data.dimension !== "minecraft:the_nether" || p.data.frame_blocks !== FRAME_BLOCKS || !p.data.ignited)
             return result(false, "No observed construction, ignition and Nether arrival");
         bucketCast = hasCompleteCast(p.data);
@@ -168,7 +206,7 @@ export async function verifySurvival(statsDirectory: string, goal: string, progr
             return result(false, "Missing or inconsistent bucket-cast frame cells");
     } else if (!(p.data.inventory[`minecraft:${goal}`]! > 0))
         return result(false, "Live player did not retain the declared item");
-    if (!["wooden_pickaxe", "stone_pickaxe", "iron_pickaxe", "diamond", "diamond_pickaxe", "nether_portal"].includes(goal))
+    if (!["wooden_pickaxe", "stone_pickaxe", "iron_pickaxe", "diamond", "diamond_pickaxe", "nether_portal", "beat_game"].includes(goal))
         return result(false, "Unsupported proof");
     try {
         const saved = await readSavedPlayerStats(statsDirectory);
@@ -183,6 +221,19 @@ export async function verifySurvival(statsDirectory: string, goal: string, progr
             return change;
         };
         mined = delta("mined", "diamond_ore") + delta("mined", "deepslate_diamond_ore");
+        if (goal === "beat_game" && endAttempt) {
+            if (saved.file !== endAttempt.playerFile)
+                return result(false, "Saved End evidence does not belong to the authenticated player");
+            const { endEnteredMs, dragonKilledMs } = saved;
+            const dragonKills = total("killed", "ender_dragon");
+            const endEntered = endEnteredMs !== null && endEnteredMs >= Math.floor(endAttempt.startedAtMs / 1000) * 1000;
+            const dragonKilled = endEntered && dragonKilledMs !== null && dragonKilledMs >= endEnteredMs &&
+                dragonKilledMs <= endAttempt.creditsAtMs && dragonKills > 0;
+            return { ...result(dragonKilled, dragonKilled
+                ? "The player's saved End entry and Ender Dragon kill corroborate the observed credits"
+                : "Missing a saved End entry and Ender Dragon kill in this attempt before the credits"),
+                dragonKills, endEntered, dragonKilled, firstEndTick: endAttempt.firstEndTick, creditsTick: p.data.tick };
+        }
         if (goal === "nether_portal") {
             const placed = total("used", "obsidian"), fires = total("used", "flint_and_steel");
             const lavaBuckets = total("used", "lava_bucket"), waterBuckets = total("used", "water_bucket");

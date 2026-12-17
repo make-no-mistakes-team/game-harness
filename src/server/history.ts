@@ -4,8 +4,10 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { ordinaryRunBasename } from "../agent/crash-autosave.ts";
 import { savedWorld } from "../agent/run.ts";
-import { isReasoningLevel, SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalSlot } from "../shared/goals.ts";
+import { isCustomObjective, isReasoningLevel, SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalSlot } from "../shared/goals.ts";
 import type { SurvivalReplay, SurvivalReplayPoint, SurvivalRun } from "../shared/gui.ts";
+import { planRevisionSchema, type PlanRevision } from "../shared/plan.ts";
+import { displayThought } from "../strategist/thought-text.ts";
 import { ThoughtLog } from "./thoughts.ts";
 
 type RecordValue = Record<string, any>;
@@ -16,7 +18,22 @@ export class HistoryFault extends Error {
 const missing = () => new HistoryFault(404, "not_found", "The recorded run is unavailable.");
 export const runNameValid = (run: string) => ordinaryRunBasename.test(run);
 export function machineResult(outcome: RecordValue | null): string {
-  return outcome && statuses.has(outcome.status) ? outcome.status === "won" && outcome.verification?.verified !== true ? "unverified" : outcome.status : "unknown";
+  if (!outcome || !statuses.has(outcome.status)) return "unknown";
+  if (outcome.status !== "won") return outcome.status;
+  if (outcome.goal === "custom" || outcome.verification?.verified !== true) return "unverified";
+  if (outcome.goal === "beat_game") {
+    const { verification, progress } = outcome;
+    if (outcome.world?.fresh !== true || outcome.claimScope !== "fresh-attempt" || outcome.benchmark?.practice ||
+        outcome.assistance || outcome.campaignProof === false || verification.scope !== "fresh-attempt" ||
+        verification.endEntered !== true || verification.dragonKilled !== true ||
+        !Number.isSafeInteger(verification.dragonKills) || verification.dragonKills <= 0 ||
+        progress?.won !== true || progress.end_visited !== true || progress.credits_seen !== true) return "unverified";
+  }
+  return "won";
+}
+export function completionReport(outcome: RecordValue | null): string | undefined {
+  if (outcome?.goal !== "custom" || outcome.status !== "unverified" || typeof outcome.completionReport !== "string") return;
+  return displayThought(outcome.completionReport).slice(0, 400).replace(/[\p{Cc}\p{Cs}\u2028\u2029]/gu, " ").trim() || undefined;
 }
 export function inventory(value: unknown): Record<string, number> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -36,6 +53,8 @@ const number = (v: unknown, max = Infinity) => typeof v === "number" && Number.i
 const deaths = (v: unknown) => Number.isSafeInteger(v) ? number(v) : null;
 function ordinary(declared: RecordValue | null): declared is RecordValue {
   return !!declared && declared.schemaVersion === 1 && SURVIVAL_AGENT_GOALS.includes(declared.goal) &&
+    (declared.goal !== "custom" && declared.goal !== "beat_game" || declared.strategy?.strategy === "model") &&
+    (declared.goal !== "custom" || isCustomObjective(declared.strategy.task)) &&
     declared.world?.type === "vanilla" && declared.world.mode === "survival" && declared.world.difficulty === "normal" &&
     declared.campaignProof !== false && declared.claimScope !== "ore-assisted-diagnostic" && !declared.assistance &&
     typeof declared.startedAt === "string" && Number.isFinite(Date.parse(declared.startedAt));
@@ -72,6 +91,82 @@ async function rows(directory: FileHandle, name: string, consume: (row: RecordVa
   finally { await file?.close(); }
 }
 
+const PLAN_BYTES = 32 * 1024 * 1024, PLAN_LINES = 8192, PLAN_LINE_BYTES = 64 * 1024, PLAN_PAGE = 128;
+type PlanCursor = {
+  dev: number; ino: number; size: number; mtimeMs: number;
+  offset: number; seq: number; atMs: number; life: number; exhausted: boolean;
+};
+
+// Keep the newest complete snapshots of a long campaign, never a partial
+// first line. Only scan the unconsumed suffix on subsequent requests.
+async function planStart(file: FileHandle, offset: number, size: number, buffer: Buffer) {
+  const floor = Math.max(offset, size - PLAN_BYTES);
+  if (size - floor <= PLAN_LINES) return floor;
+  let lines = 0, start = floor, end = size;
+  while (end > floor) {
+    const length = Math.min(end - floor, buffer.length);
+    end -= length;
+    if ((await file.read(buffer, 0, length, end)).bytesRead !== length) throw missing();
+    let before = length;
+    while (before > 0) {
+      const i = buffer.lastIndexOf(10, before - 1);
+      if (i < 0) break;
+      before = i;
+      start = end + i + 1;
+      if (++lines > PLAN_LINES) return start;
+    }
+  }
+  return floor === offset ? offset : lines ? start : size;
+}
+
+function planLine(bytes: Buffer): PlanRevision | undefined {
+  if (!bytes.length || bytes.length > PLAN_LINE_BYTES) return;
+  let row;
+  try { row = JSON.parse(bytes.toString("utf8")); } catch { return; }
+  if (!Array.isArray(row?.nodes) || row.nodes.length > 96) return;
+  const parsed = planRevisionSchema.safeParse(row);
+  if (!parsed.success) return;
+  for (const n of parsed.data.nodes) {
+    if (displayThought(n.id) !== n.id) return;
+    n.label = displayThought(n.label);
+  }
+  return parsed.data;
+}
+
+async function planPage(file: FileHandle, cursor: PlanCursor, after: number, sameWindow: boolean) {
+  const items: PlanRevision[] = [];
+  if (cursor.offset === cursor.size) return items;
+  const buffer = Buffer.allocUnsafe(Math.min(cursor.size - cursor.offset, 2 * PLAN_LINE_BYTES));
+  let position = sameWindow ? cursor.offset : await planStart(file, cursor.offset, cursor.size, buffer);
+  let pending = 0, discarding = false;
+  while (position < cursor.size) {
+    const length = Math.min(buffer.length - pending, cursor.size - position);
+    const { bytesRead } = await file.read(buffer, pending, length, position);
+    if (!bytesRead) throw missing();
+    position += bytesRead;
+    const bytes = buffer.subarray(0, pending + bytesRead);
+    let start = 0, end: number;
+    while ((end = bytes.indexOf(10, start)) >= 0) {
+      const revision = discarding ? undefined : planLine(bytes.subarray(start, end));
+      discarding = false;
+      start = end + 1;
+      cursor.offset = position - bytes.length + start;
+      if (!revision || revision.seq <= cursor.seq || revision.atMs < cursor.atMs || revision.life < cursor.life) continue;
+      cursor.seq = revision.seq;
+      cursor.atMs = revision.atMs;
+      cursor.life = revision.life;
+      if (revision.seq > after) items.push(revision);
+      if (items.length === PLAN_PAGE) return items;
+    }
+    // Offset commits only through the newline. A later append can finish a torn row.
+    pending = bytes.length - start;
+    if (pending > PLAN_LINE_BYTES) discarding = true;
+    if (discarding) pending = 0;
+    else if (pending && start) bytes.copyWithin(0, start);
+  }
+  return items;
+}
+
 /** Byte ranges are inclusive; malformed/multiple/unsatisfiable ranges are rejected. */
 export function videoRange(value: string | null, size: number): { start: number; end: number } | null | false {
   if (value === null) return null;
@@ -87,6 +182,7 @@ export function videoRange(value: string | null, size: number): { start: number;
 
 export class RunHistory {
   readonly runs: string;
+  private readonly planCursors = new Map<string, PlanCursor>();
   constructor(root: string) { this.runs = path.join(root, "local/survival-agent/runs"); }
   private async directory(run: string) {
     if (!runNameValid(run)) throw new HistoryFault(400, "invalid_run", "The run identifier is invalid.");
@@ -105,7 +201,9 @@ export class RunHistory {
   private async project(run: string, dir: FileHandle, declared: RecordValue | null, outcome: RecordValue | null): Promise<SurvivalRun | null> {
     if (!ordinary(declared)) return null;
     const finalized = outcome?.schemaVersion === 1 && outcome.goal === declared.goal && outcome.startedAt === declared.startedAt ? outcome : null;
-    const result = machineResult(finalized);
+    const result = declared.goal === "beat_game" && declared.world.fresh !== true && finalized?.status === "won"
+      ? "unverified" : machineResult(finalized);
+    const report = completionReport(finalized);
     let hasVideo = false;
     try { const video = await regular(dir, "screen.mp4"); try { hasVideo = (await video.stat()).size > 0; } finally { await video.close(); } } catch { /* No recording. */ }
     // Before the model lane existed, ordinary declarations omitted strategy.
@@ -114,6 +212,8 @@ export class RunHistory {
     const reasoning = declared.strategy?.selection?.reasoning;
     const finishedAt = typeof finalized?.finishedAt === "string" ? Date.parse(finalized.finishedAt) : NaN;
     return { run, goal: declared.goal, strategy: declared.strategy?.strategy === "model" || model !== null ? "model" : "deterministic", model,
+      ...(declared.goal === "custom" ? { objective: declared.strategy.task } : {}),
+      ...(report ? { completionReport: report } : {}),
       ...(model && isReasoningLevel(reasoning) ? { reasoning } : {}),
       startedAt: declared.startedAt, durationMs: number(finalized?.durationMs) ?? number(finishedAt - Date.parse(declared.startedAt)),
       deaths: deaths(finalized?.lifecycle?.deaths ?? finalized?.progress?.deaths),
@@ -126,10 +226,12 @@ export class RunHistory {
     if (!dir) return false;
     try {
       const declaration = await record(dir, "declaration.json");
-      if (declaration?.world?.type !== "vanilla" || declaration.assistance || declaration.campaignProof === false) return false;
+      if (!ordinary(declaration)) return false;
       if (goal === undefined) {
-        const portalWin = declaration.goal === "nether_portal" && machineResult(await record(dir, "outcome.json")) === "won";
-        goal = portalWin ? SURVIVAL_AGENT_GOALS[0] : "nether_portal";
+        // Probe a permissible destination, not a prescribed next stage. A portal retry
+        // uses the original save even if a separate practice checkpoint is damaged.
+        const retryPortal = declaration.goal === "nether_portal" && machineResult(await record(dir, "outcome.json")) !== "won";
+        goal = retryPortal ? "nether_portal" : "custom";
       }
       await savedWorld(run, goal, new AbortController().signal, [this.runs]);
       return true;
@@ -193,6 +295,32 @@ export class RunHistory {
       finally { await strategist?.close(); }
       return { run: item, thoughts, timeline, videoOffsetMs };
     } finally { await dir.close(); }
+  }
+  async plan(run: string, after: number): Promise<{ items: PlanRevision[] }> {
+    const dir = await this.directory(run);
+    let file: FileHandle | undefined;
+    try {
+      if (!ordinary(await record(dir, "declaration.json"))) throw missing();
+      file = await regular(dir, "plan-events.jsonl").catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw missing();
+        return undefined;
+      });
+      if (!file) return { items: [] };
+      const { dev, ino, size, mtimeMs, mode } = await file.stat();
+      if (mode & 0o077) throw missing();
+      const last = this.planCursors.get(run);
+      const resume = last && last.dev === dev && last.ino === ino && last.seq === after &&
+        (size > last.size || size === last.size && mtimeMs === last.mtimeMs);
+      if (resume && size === last.size && last.exhausted) return { items: [] };
+      const cursor = { dev, ino, size, mtimeMs, offset: resume ? last.offset : 0, seq: resume ? last.seq : 0,
+        atMs: resume ? last.atMs : 0, life: resume ? last.life : 0, exhausted: false };
+      const items = await planPage(file, cursor, after, !!resume && size === last.size);
+      cursor.exhausted = items.length < PLAN_PAGE;
+      this.planCursors.delete(run);
+      if (this.planCursors.size >= 4) this.planCursors.delete(this.planCursors.keys().next().value!);
+      this.planCursors.set(run, cursor);
+      return { items };
+    } finally { await file?.close(); await dir.close(); }
   }
   async video(run: string, request: Request, headers: Record<string, string>): Promise<Response> {
     const dir = await this.directory(run);

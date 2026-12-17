@@ -2,6 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { Ladder } from "./milestones.ts";
 
 describe("inventory-backed milestones", () => {
+  test("a model report has no verification frame and End equipment cannot stand in for the exit", () => {
+    const ladder = new Ladder();
+    ladder.update({ run: "plain", goal: "custom", inventory: {}, slots: null, won: false });
+    expect(ladder.current).toBe(-1);
+    ladder.update({ run: "full", goal: "beat_game", inventory: { "minecraft:dragon_egg": 1 }, slots: null, won: false });
+    expect(ladder.count).toBe(0);
+    ladder.update({ run: "full", goal: "beat_game", inventory: {}, slots: null, won: true });
+    expect(ladder.count).toBe(1);
+  });
+
   test("a later tool does not invent earlier observed milestones", () => {
     const ladder = new Ladder();
     ladder.update({ run: "run-a", goal: "diamond_pickaxe", inventory: { "minecraft:iron_pickaxe": 1 }, slots: null, won: null });

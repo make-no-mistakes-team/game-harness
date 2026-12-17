@@ -12,6 +12,8 @@ async function invoke(...args: string[]) {
 test("ordinary v2 fresh, model, continuation and ore-assisted commands reach the real display guard", async () => {
   for (const args of [["--parallel-world", "diamond"], ["diamond", "--parallel-world", "--continue-from", runName],
     ["--strategy", "model", "--model", "fixture/model", "nether_portal"], ["--diagnostic-reveal-ores", "diamond"],
+    ["--strategy", "model", "--model", "fixture/model", "beat_game"],
+    ["--strategy", "model", "--model", "fixture/model", "--task", "Build a shelter", "custom", "--continue-from", runName],
     ["--strategy", "model", "--model", "fixture/model", "--reasoning", "high", "diamond", "--continue-from", runName]])
     expect(await invoke(...args)).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("refusing to use a desktop display") });
 });

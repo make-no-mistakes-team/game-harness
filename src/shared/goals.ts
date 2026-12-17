@@ -1,8 +1,23 @@
 export const SURVIVAL_AGENT_GOALS = [
   "wooden_pickaxe", "stone_pickaxe", "iron_pickaxe", "diamond", "diamond_pickaxe", "nether_portal",
+  "beat_game", "custom",
 ] as const;
 
 export type SurvivalAgentGoal = (typeof SURVIVAL_AGENT_GOALS)[number];
+
+export function isCustomObjective(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 500 && value.trim().length > 0 &&
+    !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value);
+}
+
+/** Goal eligibility only. Reusing an earlier milestone after a portal win also needs a saved checkpoint. */
+export function canSelectGoal(source: SurvivalAgentGoal, won: boolean, goal: SurvivalAgentGoal): boolean {
+  const from = SURVIVAL_AGENT_GOALS.indexOf(source), to = SURVIVAL_AGENT_GOALS.indexOf(goal);
+  if (from < 0 || to < 0) return false;
+  if (source === "custom") return !won && (goal === "custom" || goal === "beat_game");
+  if (won && source === "nether_portal") return goal !== source;
+  return to >= from + Number(won);
+}
 
 export const SURVIVAL_AGENT_STRATEGIES = ["deterministic", "model"] as const;
 export type SurvivalAgentStrategy = (typeof SURVIVAL_AGENT_STRATEGIES)[number];
@@ -36,6 +51,7 @@ export const SURVIVAL_AGENT_STRATEGY_OUTCOMES = [
 
 export interface SurvivalAgentStart {
   goal: SurvivalAgentGoal;
+  objective?: string;
   strategy: SurvivalAgentStrategy;
   model?: SurvivalModelSelection;
   continueFrom?: string;
@@ -44,6 +60,7 @@ export interface SurvivalAgentStart {
 export interface SurvivalAgentSnapshot {
   phase: "idle" | "starting" | "playing" | "stopping" | "ended";
   goal: SurvivalAgentGoal | null;
+  objective?: string;
   strategy: SurvivalAgentStrategy | null;
   model: string | null;
   reasoning?: ReasoningLevel;

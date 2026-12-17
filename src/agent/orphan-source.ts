@@ -338,7 +338,8 @@ export async function openOrphanSource(input: SourceInput,
       // Only a positively identified separate ordinary parallel run is skipped.
       const benchmark = record(result.benchmark);
       if (result.executionSlot !== "parallel" || result.schemaVersion !== 1 ||
-          result.goal !== name.slice(25, -7) || benchmark.verifier !== "vanilla-survival" ||
+          result.goal !== name.slice(25, -7) ||
+          benchmark.verifier !== (result.goal === "custom" ? "model-report" : "vanilla-survival") ||
           record(result.world).type !== "vanilla" || (result.claimScope !== "fresh-attempt" && result.claimScope !== "continuation-chain"))
         throw new Error("the source is not the unique latest ordinary primary run");
     }

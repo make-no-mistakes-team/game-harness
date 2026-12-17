@@ -4,6 +4,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preservePortalWorld, savedWorld } from "../src/agent/run.ts";
 import { RunHistory } from "../src/server/history.ts";
+import { canSelectGoal } from "../src/shared/goals.ts";
+
+test("the open goals allow practice, not a way back to earlier verified milestones", () => {
+  expect(canSelectGoal("diamond", false, "diamond")).toBe(true);
+  expect(canSelectGoal("diamond", true, "diamond")).toBe(false);
+  expect(canSelectGoal("diamond", false, "iron_pickaxe")).toBe(false);
+  expect(canSelectGoal("nether_portal", true, "diamond")).toBe(true);
+  expect(canSelectGoal("nether_portal", true, "nether_portal")).toBe(false);
+  expect(canSelectGoal("nether_portal", true, "beat_game")).toBe(true);
+  expect(canSelectGoal("beat_game", false, "beat_game")).toBe(true);
+  expect(canSelectGoal("beat_game", true, "beat_game")).toBe(false);
+  expect(canSelectGoal("beat_game", true, "custom")).toBe(true);
+  expect(canSelectGoal("custom", false, "custom")).toBe(true);
+  expect(canSelectGoal("custom", false, "beat_game")).toBe(true);
+  expect(canSelectGoal("custom", false, "diamond")).toBe(false);
+  expect(canSelectGoal("custom", true, "beat_game")).toBe(false);
+});
 
 function ordinaryDeclaration(goal: string) {
   return { schemaVersion: 1, goal, minecraftVersion: "1.21.4",
@@ -13,6 +30,46 @@ function ordinaryDeclaration(goal: string) {
     world: { type: "vanilla", mode: "survival", difficulty: "normal", fresh: true, seed: "random" },
     claimScope: "fresh-attempt" };
 }
+
+test.each(["custom", "beat_game"] as const)("a closed %s world can be copied for practice, without inheriting a claim", async goal => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-continuation-"));
+  const runs = join(root, "runs"), name = `2026-11-23T14-05-01.000Z-${goal}-Ab1Cd2`;
+  const run = join(runs, name), world = join(run, "server/world");
+  try {
+    for (const dir of ["region", "playerdata", "stats"]) await mkdir(join(world, dir), { recursive: true, mode: 0o700 });
+    const declaration = { ...ordinaryDeclaration(goal), strategy: { strategy: "model",
+      task: goal === "custom" ? "Find a dungeon" : null } };
+    const outcome = { schemaVersion: 1, startedAt: declaration.startedAt, finishedAt: "2026-11-23T14:06:01.000Z",
+      goal, status: "unverified", progress: { goal, won: false, custom_complete: goal === "custom" },
+      exits: { server: { code: 0, signal: null } } };
+    const declare = (value: unknown) => writeFile(join(run, "declaration.json"), JSON.stringify(value));
+    const close = async (value: { status: string }) => {
+      await writeFile(join(run, "outcome.json"), JSON.stringify(value));
+      await writeFile(join(run, "history.jsonl"), JSON.stringify({
+        event: "closed", status: value.status, at: outcome.finishedAt,
+      }) + "\n");
+    };
+    for (const file of ["screen.mp4", "server/world/level.dat", "server/world/session.lock"])
+      await writeFile(join(run, file), "record");
+    const resume = (next: "custom" | "beat_game" | "diamond") =>
+      savedWorld(name, next, new AbortController().signal, [runs]);
+    await declare(declaration);
+    await close(outcome);
+    expect((await resume("beat_game")).world).toBe(world);
+    expect((await resume("custom")).world).toBe(world);
+    await expect(resume("diamond")).rejects.toThrow("Cannot continue");
+    await declare({ ...declaration, strategy: { strategy: "deterministic" } });
+    await expect(resume("custom")).rejects.toThrow("Cannot continue");
+    if (goal === "custom") {
+      await declare({ ...declaration, strategy: { strategy: "model", task: " " } });
+      await expect(resume("custom")).rejects.toThrow("Cannot continue");
+      await declare(declaration);
+      const forged = { ...outcome, status: "won", verification: { verified: true } };
+      await close(forged);
+      await expect(resume("beat_game")).rejects.toThrow("Cannot continue");
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 test("ordinary continuation refuses ore-assisted or explicitly non-campaign parents", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-continuation-"));
@@ -94,6 +151,9 @@ test("a private portal checkpoint survives run rotation and takes precedence for
     await expect(lstat(join(checkpoint, "screen.mp4"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await preservePortalWorld(portalName, runs)).toBe(checkpoint);
     expect((await resume()).world).toBe(saved);
+    for (const goal of ["beat_game", "custom"] as const) {
+      expect((await savedWorld(portalName, goal, signal, [runs])).world).toBe(saved);
+    }
     const history = new RunHistory(root);
     expect(await history.canContinue(portalName)).toBe(true);
     expect(await history.canContinue(portalName, "nether_portal")).toBe(false);

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApplication } from "../src/server/index.ts";
 import { RunHistory, slots, videoRange } from "../src/server/history.ts";
+import type { PlanRevision } from "../src/shared/plan.ts";
 
 const run = "2026-12-01T10-00-00.000Z-wooden_pickaxe-Ab1Cd2";
 const startedAt = "2026-12-01T10:00:00.000Z";
@@ -18,7 +19,7 @@ async function fixture(root: string, name = run, goal = declaration.goal) {
   return dir;
 }
 
-async function cleanWorld(root: string, goal: string, status: "won" | "interrupted") {
+async function cleanWorld(root: string, goal: string, status: "won" | "interrupted" | "unverified") {
   const name = run.replace(declaration.goal, goal);
   const dir = await fixture(root, name, goal);
   await chmod(dir, 0o700);
@@ -108,6 +109,53 @@ test("history and replay expose only declared, explicit reasoning without changi
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("only custom runs expose their declared objective; reports do not certify victories", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-objective-"));
+  try {
+    const history = new RunHistory(root);
+    for (const goal of ["custom", "beat_game"] as const) {
+      const { name, dir, outcome } = await cleanWorld(root, goal, "unverified");
+      const task = "Locate an ocean monument";
+      const strategy = { strategy: "model", task, summary: "private reasoning" };
+      await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, goal, strategy }));
+      const report = "The monument is visible across the bay.";
+      await writeFile(join(dir, "outcome.json"), JSON.stringify({ ...outcome, completionReport: report }));
+      const [item] = (await history.list(goal, null)).items;
+      expect(item).toMatchObject({ result: "unverified", won: false, canContinue: true });
+      expect(item?.objective).toBe(goal === "custom" ? task : undefined);
+      expect(item?.completionReport).toBe(goal === "custom" ? report : undefined);
+      expect(await history.canContinue(name, "beat_game")).toBe(true);
+      expect(await history.canContinue(name, "custom")).toBe(true);
+      expect(await history.canContinue(name, "diamond_pickaxe")).toBe(false);
+      const replay = await history.replay(name);
+      expect(replay.run).toEqual(item!);
+      expect(JSON.stringify(replay)).not.toContain("private reasoning");
+      if (goal === "beat_game") expect(JSON.stringify(replay)).not.toContain(task);
+      if (goal === "custom") {
+        const publish = async (completionReport: unknown) => {
+          await writeFile(join(dir, "outcome.json"), JSON.stringify({ ...outcome, completionReport }));
+          return (await history.replay(name)).run.completionReport;
+        };
+        expect(await publish("Found /tmp/private.log")).toBe("[redacted]");
+        expect(await publish("a".repeat(401))).toBe("a".repeat(400));
+        expect(await publish({ reasoning: "not a report" })).toBeUndefined();
+        expect(await publish("   ")).toBeUndefined();
+        expect(await publish(undefined)).toBeUndefined();
+      }
+      await writeFile(join(dir, "outcome.json"), JSON.stringify({ ...outcome, status: "won",
+        verification: { verified: true, scope: "fresh-attempt" }, claimScope: "fresh-attempt",
+        world: { fresh: goal === "custom" }, progress: { won: true }, durationMs: 2000 }));
+      const forged = await history.replay(name);
+      expect(forged.run).toMatchObject({ result: "unverified", won: false, canContinue: false });
+      expect(forged.timeline[0]?.won).toBe(false);
+      if (goal === "custom") {
+        await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, goal, strategy: { ...strategy, task: "\n" } }));
+        expect((await history.list(goal, null)).items).toEqual([]);
+      }
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("replay rejects provisional wins and ignores a different attempt's final progress", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-replay-proof-"));
   try {
@@ -155,7 +203,7 @@ test("continuation uses the runner's clean-save and selected-goal authority", as
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("an interrupted portal run can retry, but a portal win needs a preserved world", async () => {
+test("ordinary portal saves allow practice, but only checkpoints unlock earlier milestones", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-portal-history-"));
   try {
     const history = new RunHistory(root);
@@ -164,7 +212,9 @@ test("an interrupted portal run can retry, but a portal win needs a preserved wo
     expect(await history.canContinue(name, "nether_portal")).toBe(true);
     expect(await history.canContinue(name, "diamond_pickaxe")).toBe(false);
     await cleanWorld(root, "nether_portal", "won");
-    expect((await history.list("nether_portal", null)).items[0]).toMatchObject({ won: true, canContinue: false });
+    expect((await history.list("nether_portal", null)).items[0]).toMatchObject({ won: true, canContinue: true });
+    expect(await history.canContinue(name, "beat_game")).toBe(true);
+    expect(await history.canContinue(name, "custom")).toBe(true);
     expect(await history.canContinue(name, "nether_portal")).toBe(false);
     expect(await history.canContinue(name, "diamond_pickaxe")).toBe(false);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -199,6 +249,83 @@ test("authenticated replay serves exact ranges and rejects run/file symlinks", a
     expect((await fetch(`${origin}/v1/history/${linked}`, { headers: { cookie } })).status).toBe(404);
     expect((await fetch(`${origin}/v1/history`, { headers: { cookie } })).status).toBe(200);
   } finally { await app.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+const revision = (seq: number): PlanRevision => ({ seq, atMs: seq * 100, life: 1, nodes: [
+  { id: "supplies", parentId: null, kind: "stage", label: "Gather supplies", status: "active" },
+  { id: "food", parentId: "supplies", kind: "step", label: "Collect berries", status: "active" },
+] });
+
+test("authenticated live and replay plans publish only complete ordered public revisions", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-plan-"));
+  const app = await createApplication({ directory: join(root, "data"), projectRoot: root, port: 0, nonce: null });
+  const origin = `http://127.0.0.1:${app.server.port}`;
+  try {
+    const dir = await fixture(root), file = join(dir, "plan-events.jsonl");
+    const endpoint = `${origin}/v1/history/${run}/plan`;
+    expect((await fetch(endpoint)).status).toBe(401);
+    const cookie = (await fetch(`${origin}/v1/session`)).headers.get("set-cookie")!.split(";")[0]!;
+    const get = (url = endpoint) => fetch(url, { headers: { cookie } });
+    expect(await (await get()).json()).toEqual({ items: [] });
+    for (const query of ["after=-1", "after=", "after=1.5", "after=1&after=2", "after=9007199254740992", "file=events"])
+      expect((await get(`${endpoint}?${query}`)).status).toBe(400);
+    expect((await get(`${origin}/v1/history/${run}%2Fother/plan`)).status).toBe(400);
+    const model = { ...declaration, strategy: { strategy: "model", selection: { account: "private" } } };
+    await writeFile(join(dir, "declaration.json"), JSON.stringify(model));
+    const first = revision(1), next = revision(2);
+    const invalid = [
+      { ...next, reasoning: "private reasoning" },
+      { ...next, nodes: [{ ...next.nodes[0], account: "private account" }] },
+      { ...next, nodes: [next.nodes[1]] },
+      { ...next, atMs: 0 },
+      first,
+    ];
+    await writeFile(file, [JSON.stringify(first), ...invalid.map(row => JSON.stringify(row)),
+      "not JSON", " ".repeat(140_000) + JSON.stringify(revision(20)), JSON.stringify(next)].join("\n"), { mode: 0o600 });
+    expect(await (await get()).json()).toEqual({ items: [first] });
+    expect(await (await get(`${endpoint}?after=1`)).json()).toEqual({ items: [] });
+    const redacted = revision(3);
+    redacted.nodes[0]!.label = "Authorization: confidential";
+    redacted.nodes[1]!.label = "Read /tmp/private.log";
+    await appendFile(file, `\n${JSON.stringify(redacted)}\n`);
+    const safe = revision(3);
+    for (const node of safe.nodes) node.label = "[redacted]";
+    expect(await (await get(`${endpoint}?after=1`)).json()).toEqual({ items: [next, safe] });
+    await writeFile(join(dir, "outcome.json"), JSON.stringify({ schemaVersion: 1, goal: model.goal, startedAt, status: "interrupted" }));
+    expect(await (await get()).json()).toEqual({ items: [first, next, safe] });
+    await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...model, campaignProof: false }));
+    expect((await get()).status).toBe(404);
+    await writeFile(join(dir, "declaration.json"), JSON.stringify(model));
+    const linked = run.replace("Ab1Cd2", "Xy1Zf2");
+    await symlink(dir, join(root, "local/survival-agent/runs", linked));
+    expect((await get(`${origin}/v1/history/${linked}/plan`)).status).toBe(404);
+    await link(file, join(root, "private"));
+    expect((await get()).status).toBe(404);
+    await rm(file);
+    await symlink(join(root, "private"), file);
+    expect((await get()).status).toBe(404);
+  } finally { await app.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("plan pages resume across boundaries and retain the newest revisions after the lifetime limit", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-plan-pages-"));
+  try {
+    const history = new RunHistory(root), dir = await fixture(root), file = join(dir, "plan-events.jsonl");
+    await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, strategy: { strategy: "model" } }));
+    const rows = Array.from({ length: 8193 }, (_, i) => JSON.stringify({ seq: i + 1, atMs: i, life: 1, nodes: [] }));
+    await writeFile(file, rows.join("\n") + "\n", { mode: 0o600 });
+    const first = await history.plan(run, 0);
+    expect(first.items.map(item => item.seq)).toEqual(Array.from({ length: 128 }, (_, i) => i + 2));
+    expect((await history.plan(run, 129)).items[0]?.seq).toBe(130);
+    expect((await history.plan(run, 8192)).items.map(item => item.seq)).toEqual([8193]);
+    expect((await history.plan(run, 8193)).items).toEqual([]);
+    await appendFile(file, `${JSON.stringify({ ...revision(8194), life: 2 })}\n${JSON.stringify(revision(8195))}\n`);
+    expect((await history.plan(run, 8193)).items.map(item => item.seq)).toEqual([8194]);
+    await writeFile(file, `${JSON.stringify(revision(8196))}\n`);
+    expect((await history.plan(run, 8194)).items).toEqual([revision(8196)]);
+    await chmod(file, 0o644);
+    await expect(history.plan(run, 8196)).rejects.toMatchObject({ status: 404 });
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 for (const environment of [false, true]) {

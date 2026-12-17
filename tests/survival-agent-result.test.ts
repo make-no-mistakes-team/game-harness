@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { projectSurvivalResult, SurvivalAgent } from "../src/server/survival-agent.ts";
+import { readStrategy } from "../src/agent/strategy-options.ts";
+import { projectSurvivalResult, SurvivalAgent, survivalArguments } from "../src/server/survival-agent.ts";
 const MODEL_IDENTITY = "openai-codex/fixture-strategy-a";
 
 const goal = { status: "won", verification: { verified: true } };
@@ -23,6 +24,44 @@ test("an applied strategic decision is not an item pickup or victory", () => {
   expect(projectSurvivalResult({ ...goal, strategy: { ...reported, plansPublished: 1, plansApplied: 0 } },
     "model", 0, MODEL_IDENTITY)).toMatchObject({ won: true, strategyOutcome: null });
 
+});
+
+test("custom reports and continued campaigns cannot earn a verified win", () => {
+  const campaign = { ...goal, goal: "beat_game", strategy: local, claimScope: "fresh-attempt",
+    verification: { verified: true, scope: "fresh-attempt", endEntered: true, dragonKilled: true, dragonKills: 1 },
+    world: { fresh: true }, progress: { won: true, end_visited: true, credits_seen: true } };
+  const win = (changes: object) => projectSurvivalResult({ ...campaign, ...changes }, "model", 0, MODEL_IDENTITY).won;
+  expect(win({})).toBe(true);
+  expect(win({ world: { fresh: false } })).toBe(false);
+  expect(win({ claimScope: "continuation-chain" })).toBe(false);
+  expect(win({ campaignProof: false })).toBe(false);
+  expect(win({ benchmark: { practice: true } })).toBe(false);
+  expect(win({ verification: { ...campaign.verification, dragonKills: 0 } })).toBe(false);
+  expect(win({ verification: { ...campaign.verification, endEntered: false } })).toBe(false);
+  expect(win({ progress: { ...campaign.progress, credits_seen: false } })).toBe(false);
+  expect(win({ goal: "custom", completionReport: { completed: true } })).toBe(false);
+  expect(win({ goal: "custom", status: "unverified" })).toBe(false);
+});
+
+test("custom desktop goals stay one CLI argument through model selection and continuation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-objective-"));
+  const agent = new SurvivalAgent(root, root);
+  try {
+    const model = { provider: "openai-codex", modelId: "fixture-strategy-a", reasoning: "high" } as const;
+    const input = { goal: "custom", strategy: "model", model, objective: "Gather flint & steel; leave 'camp' intact.",
+      continueFrom: "2026-11-20T12-00-00.000Z-custom-abcdef" } as const;
+    for (const task of [input.objective, "--parallel-world", "--diagnostic-reveal-ores"]) {
+      expect(readStrategy(survivalArguments({ ...input, objective: task }))).toEqual({
+        game: ["custom", "--continue-from", input.continueFrom], model: { strategy: "model", model, task },
+      });
+    }
+    expect(() => agent.start({ ...input, objective: "first\nsecond" })).toThrow("one line");
+    expect(() => agent.start({ goal: "beat_game", strategy: "deterministic" })).toThrow("With model");
+    expect(() => agent.start({ ...input, goal: "beat_game" })).toThrow("Only custom");
+    expect(agent.start(input)).toMatchObject({ goal: "custom", objective: input.objective, phase: "starting" });
+    await agent.close();
+    expect(agent.snapshot()).toMatchObject({ objective: input.objective, phase: "ended" });
+  } finally { await agent.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("the desktop keeps explicit reasoning separate from the model identity across startup and shutdown", async () => {

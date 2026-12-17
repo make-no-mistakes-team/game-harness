@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { readStrategy } from "../src/agent/strategy-options.ts";
 import { AuthManager } from "../src/auth/manager.ts";
+import { isCustomObjective } from "../src/shared/goals.ts";
 
 test("explicit model selection accepts distinct IDs without consulting credentials or the network", () => {
   const auth = spyOn(AuthManager, "create");
@@ -73,6 +74,7 @@ test("goal labels and unrestricted canonical instructions stay local", () => {
     ["iron_pickaxe", " Obtain an iron pickaxe in Survival. "],
     ["diamond", "Mine a diamond."],
     ["nether_portal", "Enter the Nether in Survival."],
+    ["beat_game", "Beat Minecraft in Survival."],
   ] as const) {
     expect(readStrategy(["--strategy", "model", "--model", "openai-codex/fixture-strategy-a", "--task", task, goal]).model?.strategy).toBe("model");
   }
@@ -82,6 +84,34 @@ test("neither an unknown goal nor a mismatched known goal becomes an advisory ta
   expect(() => readStrategy(["--strategy", "model", "--model", "openai-codex/fixture-strategy-a", "emerald"])).toThrow('Unknown Survival goal "emerald"');
   expect(() => readStrategy(["--strategy", "model", "--model", "openai-codex/fixture-strategy-a", "--task", "Enter the Nether.", "diamond"]))
     .toThrow("--task names nether_portal, but the selected goal is diamond");
+});
+
+test("custom objectives preserve the exact text and never change the selected goal", () => {
+  const model = ["--strategy", "model", "--model", "fixture/model"];
+  const game = ["custom", "--continue-from", "2026-11-20T12-00-00.000Z-diamond-abcdef"];
+  for (const task of ["  Gather enough iron for two picks.  ", "Find a dungeon", "Mine a diamond.",
+    "Предметы для двух кирок", "x".repeat(500), "--parallel-world"]) {
+    expect(readStrategy([...model, "--task", task, ...game])).toMatchObject({ game, model: { task } });
+  }
+  for (const task of ["", "   ", "a\nb", "a\rb", "a\u0000b", "a\u0085b", "a\u2028b", "a\u2029b", "x".repeat(501)]) {
+    expect(isCustomObjective(task)).toBe(false);
+    expect(() => readStrategy([...model, "--task", task, "custom"])).toThrow("--task");
+  }
+  expect(isCustomObjective(12)).toBe(false);
+  expect(() => readStrategy([...model, "custom"])).toThrow("--task");
+  expect(() => readStrategy([...model, "--task", "Explore", "--task", "Build", "custom"])).toThrow("--task");
+  for (const goal of ["diamond", "beat_game"]) {
+    expect(() => readStrategy([...model, "--task", "Find a dungeon", goal])).toThrow("--task");
+  }
+});
+
+test("campaign and custom play cannot fall back to deterministic or replay mode", () => {
+  for (const goal of ["beat_game", "custom"]) {
+    expect(() => readStrategy([goal])).toThrow("--strategy model");
+    expect(() => readStrategy(["--strategy", "model", "--model", "fixture/model", goal, "--replay-incident", "run"]))
+      .toThrow("not an incident replay");
+  }
+  expect(() => readStrategy(["--task", "Look for a village", "custom"])).toThrow("--strategy model");
 });
 
 test("model-free and frozen diagnostic arguments pass through without selecting the ordinary advisor", () => {

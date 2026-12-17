@@ -80,6 +80,71 @@ async function saveWorld(stats: Record<string, Record<string, number>>,
     return savedStats;
 }
 
+const endAttempt = {
+    scope: "fresh-attempt", playerFile: player, firstEndTick: 800,
+    startedAtMs: Date.parse("2026-11-19T11:00:00Z"), creditsAtMs: Date.parse("2026-11-19T12:06:00Z"),
+};
+const liveCredits = {
+    goal: "beat_game", alive: true, won: true, inventory: {}, dimension: "minecraft:the_end",
+    tick: 900, life: 2, end_visited: true, credits_seen: true,
+};
+const endReceipts = {
+    "minecraft:story/enter_the_end": { done: true, criteria: { entered_end: "2026-11-19 13:01:00 +0100" } },
+    "minecraft:end/kill_dragon": { done: true, criteria: { killed_dragon: "2026-11-19 12:05:00 +0000" } },
+};
+
+async function endWorld(kills = 1) {
+    const stats = await saveWorld({ "minecraft:killed": { "minecraft:ender_dragon": kills } });
+    await writeFile(join(stats, "../advancements", player), JSON.stringify(endReceipts));
+    return stats;
+}
+
+test("the campaign needs a live End visit followed by credits and the authenticated player's saved kill", async () => {
+    const stats = await endWorld();
+    const verify = (progress: unknown) => verifySurvival(stats, "beat_game", progress, false, null, { endAttempt });
+    expect(await verify(liveCredits)).toMatchObject({ verified: true, dragonKills: 1, endEntered: true, dragonKilled: true });
+    for (const change of [{ alive: false }, { won: false }, { end_visited: false }, { credits_seen: undefined },
+        { credits_seen: "true" }, { dimension: "minecraft:the_nether" }, { tick: endAttempt.firstEndTick },
+        { goal: "custom", custom_complete: true }]) {
+        expect((await verify({ ...liveCredits, ...change })).verified).toBe(false);
+    }
+    expect((await verifySurvival(stats, "beat_game", liveCredits)).verified).toBe(false);
+    expect((await verifySurvival(stats, "beat_game", liveCredits, true, null, { endAttempt })).verified).toBe(false);
+    expect((await verifySurvival(stats, "beat_game", liveCredits, false, await readSavedPlayerStats(stats),
+        { endAttempt })).verified).toBe(false);
+    for (const change of [{ scope: "continuation-chain" }, { scope: "ore-assisted-diagnostic" }, { firstEndTick: null },
+        { playerFile: "5627dd98-e6be-3c21-b8a8-e92344183641.json" }]) {
+        expect((await verifySurvival(stats, "beat_game", liveCredits, false, null,
+            { endAttempt: { ...endAttempt, ...change } })).verified).toBe(false);
+    }
+    expect((await verifySurvival(await endWorld(0), "beat_game", liveCredits, false, null, { endAttempt })).verified)
+        .toBe(false);
+});
+
+test("a stale, late, malformed, missing or different player's advancement cannot corroborate credits", async () => {
+    const stats = await endWorld();
+    const file = join(stats, "../advancements", player);
+    const verify = () => verifySurvival(stats, "beat_game", liveCredits, false, null, { endAttempt });
+    for (const kill of [undefined, { done: false, criteria: endReceipts["minecraft:end/kill_dragon"].criteria },
+        { done: true, criteria: { entered_end: "2026-11-19 12:02:00 +0000" } },
+        ...["not a date", "2026-11-19 10:00:00 +0000", "2026-11-19 12:00:59 +0000",
+            "2026-11-19 12:07:00 +0000"].map(killed_dragon => ({ done: true, criteria: { killed_dragon } }))]) {
+        await writeFile(file, JSON.stringify({ ...endReceipts, "minecraft:end/kill_dragon": kill }));
+        expect((await verify()).verified).toBe(false);
+    }
+    await writeFile(file, JSON.stringify({ "minecraft:end/kill_dragon": endReceipts["minecraft:end/kill_dragon"] }));
+    expect((await verify()).verified).toBe(false);
+    await writeFile(join(stats, "../advancements", "5627dd98-e6be-3c21-b8a8-e92344183641.json"), JSON.stringify(endReceipts));
+    await rm(file);
+    expect((await verify()).verified).toBe(false);
+});
+
+test("even real campaign receipts and a fabricated custom item cannot verify a model report", async () => {
+    const stats = await endWorld();
+    const claim = { ...liveCredits, goal: "custom", custom_complete: true, inventory: { "minecraft:custom": 1 } };
+    expect((await verifySurvival(stats, "custom", claim, false, null, { endAttempt })).verified).toBe(false);
+});
+
 test("the supplied kit verifies ten compact frame cells with only eight saved lava bucket uses", async () => {
     const stats = await saveWorld({ "minecraft:used": shoreUse });
     expect(await verifySurvival(stats, goal, liveShore, true)).toMatchObject({
@@ -323,7 +388,7 @@ test("continuation credits new mining and pickup, not an inherited diamond or li
 });
 
 test("resource audit keeps pickup shortfalls and surplus separate across saves", () => {
-    const before = { file: player, netherCriterion: null, stats: {
+    const before = { file: player, netherCriterion: null, endEnteredMs: null, dragonKilledMs: null, stats: {
         "minecraft:mined": { "minecraft:iron_ore": 56, "minecraft:deepslate_iron_ore": 3 },
         "minecraft:picked_up": { "minecraft:raw_iron": 59 },
     } };

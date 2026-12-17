@@ -1,4 +1,4 @@
-import { isReasoningLevel, SURVIVAL_AGENT_GOALS, survivalModelIdentity, type ReasoningLevel,
+import { isCustomObjective, isReasoningLevel, SURVIVAL_AGENT_GOALS, survivalModelIdentity, type ReasoningLevel,
   type SurvivalAgentGoal, type SurvivalModelSelection } from "../shared/goals.ts";
 
 export interface StrategyOptions {
@@ -10,8 +10,10 @@ function namedGoal(task: string): SurvivalAgentGoal | undefined {
   const text = task.trim().toLowerCase().replace(/\s+/g, " ").replace(/\.$/, "");
   const phrase = text.replace(/ in survival$/, "");
   return SURVIVAL_AGENT_GOALS.find(goal => {
+    if (goal === "custom") return false;
     const label = goal.replaceAll("_", " ");
     if (text === goal || text === label) return true;
+    if (goal === "beat_game") return phrase === "beat minecraft" || phrase === "beat the game";
     if (goal === "nether_portal") return phrase === "enter the nether";
     const item = `${goal === "iron_pickaxe" ? "an" : "a"} ${label}`;
     return phrase === `obtain ${item}` || phrase === `${goal === "diamond" ? "mine" : "craft"} ${item}`;
@@ -31,6 +33,8 @@ export function reasoningStartupFailure(model: string, reasoning: ReasoningLevel
 export function readStrategy(args: string[]): { game: string[]; model?: StrategyOptions } {
   if (args[0] !== "--strategy") {
     if (args.includes("--reasoning")) throw new Error("--reasoning requires --strategy model.");
+    if (args.includes("--task")) throw new Error("--task requires --strategy model.");
+    if (args[0] === "custom" || args[0] === "beat_game") throw new Error(`${args[0]} requires --strategy model.`);
     return { game: args };
   }
   if (args[1] !== "model") throw new Error("Expected --strategy model. Omit it for model-free play.");
@@ -54,8 +58,12 @@ export function readStrategy(args: string[]): { game: string[]; model?: Strategy
   const game = args.slice(i);
   if (game.includes("--reasoning")) throw new Error("Specify --reasoning once, before the Survival goal.");
   if (game.includes("--replay-incident")) throw new Error("Strategic play uses the ordinary lane, not an incident replay.");
-  const taskGoal = task && namedGoal(task);
-  if (taskGoal && taskGoal !== goal) throw new Error(`--task names ${taskGoal}, but the selected goal is ${goal}.`);
-  if (task && !taskGoal) throw new Error("Local Model accepts only the selected built-in goal; custom constrained programs are no longer supported.");
+  if (goal === "custom") {
+    if (!isCustomObjective(task)) throw new Error("custom requires --task with one nonblank line of up to 500 characters.");
+  } else if (task) {
+    const taskGoal = namedGoal(task);
+    if (!taskGoal) throw new Error("Use --task with custom for a free-form objective.");
+    if (taskGoal !== goal) throw new Error(`--task names ${taskGoal}, but the selected goal is ${goal}.`);
+  }
   return { game, model: { strategy: "model", model, ...(task ? { task } : {}) } };
 }

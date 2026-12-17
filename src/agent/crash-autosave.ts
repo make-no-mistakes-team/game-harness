@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, readFile, readlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { SURVIVAL_AGENT_GOALS as GOALS, type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
+import { canSelectGoal, isCustomObjective, SURVIVAL_AGENT_GOALS as GOALS, type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
 import { offlineUuid } from "../diagnostics/pool.ts";
 import { openOrphanSource, orphanScopeName, type SystemdEvidenceSource } from "./orphan-source.ts";
 
@@ -33,8 +33,10 @@ const declarationSchema = z.object({
   minecraftVersion: z.literal("1.21.4"),
   agentJarSha256: z.string().regex(/^[a-f0-9]{64}$/),
   claimScope: z.enum(["fresh-attempt", "continuation-chain"]),
+  assistance: z.null().optional(), campaignProof: z.literal(true).optional(),
+  strategy: z.object({ strategy: z.string(), task: z.unknown().optional() }).optional(),
   benchmark: z.object({
-    goal: z.enum(GOALS), verifier: z.literal("vanilla-survival"),
+    goal: z.enum(GOALS), verifier: z.enum(["vanilla-survival", "model-report"]),
     claimScope: z.enum(["fresh-attempt", "continuation-chain"]),
   }),
   connection: z.object({
@@ -63,6 +65,13 @@ const regionFile = /^r\.-?\d+\.-?\d+\.mca$/;
 const profileName = /^[A-Za-z0-9_]{1,16}$/;
 const offlinePlayer = /^[0-9a-f]{8}-[0-9a-f]{4}-3[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+function matchesDeclaredGoal(declared: z.infer<typeof orphanDeclaration>) {
+  return declared.benchmark.goal === declared.goal && declared.benchmark.claimScope === declared.claimScope &&
+    declared.benchmark.verifier === (declared.goal === "custom" ? "model-report" : "vanilla-survival") &&
+    (declared.goal !== "custom" || isCustomObjective(declared.strategy?.task)) &&
+    (declared.goal !== "custom" && declared.goal !== "beat_game" || declared.strategy?.strategy === "model");
+}
 
 export async function currentKernelBootMs() {
   // Linux btime has one-second precision. Proof must be strictly older, not equal.
@@ -137,7 +146,7 @@ export async function readPreviousBootReservation(input: Omit<RecoveryInput, "go
     const declared = declaration.data;
     const startedAtMs = Date.parse(declared.startedAt);
     const runStartedAtMs = Date.parse(run.slice(0, 24).replace(/T(\d{2})-(\d{2})-/, "T$1:$2:"));
-    if (declared.goal !== run.slice(25, -7) || !Number.isFinite(runStartedAtMs) ||
+    if (!matchesDeclaredGoal(declared) || declared.goal !== run.slice(25, -7) || !Number.isFinite(runStartedAtMs) ||
         startedAtMs < runStartedAtMs || !(startedAtMs < bootMs) || markerTime < startedAtMs)
       reject("the source is not an eligible previous-boot ordinary run");
     return {
@@ -257,17 +266,17 @@ async function readAutosaveEvidence({
     const priorGoal = prior && GOALS.find(candidate => prior.slice(25, -7) === candidate);
     const startedAtMs = Date.parse(declared.startedAt);
     const runStartedAtMs = Date.parse(run.slice(0, 24).replace(/T(\d{2})-(\d{2})-/, "T$1:$2:"));
-    if (declared.benchmark.goal !== declared.goal || declared.benchmark.claimScope !== declared.claimScope ||
+    if (!matchesDeclaredGoal(declared) ||
         declared.goal !== run.slice(25, -7) || !Number.isFinite(runStartedAtMs) ||
         new Date(runStartedAtMs).toISOString().replaceAll(":", "-") !== run.slice(0, 24) ||
         startedAtMs < runStartedAtMs || (orphan ? startedAtMs <= bootMs : startedAtMs >= bootMs) ||
         activityTime(markerEntry) < startedAtMs ||
-        GOALS.indexOf(declared.goal) > GOALS.indexOf(goal) ||
+        !canSelectGoal(declared.goal, false, goal) ||
         (declared.world.fresh
           ? declared.claimScope !== "fresh-attempt" || declared.world.seed !== "random" || prior || declared.world.crashAutosave
           : declared.claimScope !== "continuation-chain" || declared.world.seed !== undefined ||
             !prior || !priorGoal || prior.slice(0, 24) >= run.slice(0, 24) ||
-            GOALS.indexOf(priorGoal) > GOALS.indexOf(declared.goal) ||
+            !canSelectGoal(priorGoal, false, declared.goal) ||
             declared.world.crashAutosave && declared.world.crashAutosave.sourceRun !== prior))
       reject("the source is not in the requested ordinary Survival goal chain");
 
@@ -293,7 +302,8 @@ async function readAutosaveEvidence({
         copied = true;
       }
     }
-    const progress = z.object({ goal: z.literal(declared.goal), tick: z.int().positive(), won: z.literal(false) })
+    const progress = z.object({ goal: z.literal(declared.goal), tick: z.int().positive(),
+      won: z.literal(false), custom_complete: z.literal(false).optional() })
       .safeParse(await parse(path.join(root, "progress.json")));
     if (ordinal !== requiredHistory.length || readyTick < 1 || copied !== Boolean(prior) ||
         !progress.success || progress.data.tick < readyTick)

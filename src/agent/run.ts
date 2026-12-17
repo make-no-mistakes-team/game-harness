@@ -5,7 +5,8 @@ import { access, appendFile, lstat, mkdir, mkdtemp, open, readdir, readFile, rea
 import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS as GOALS, type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
+import { canSelectGoal, isCustomObjective, REASONING_LEVELS, SURVIVAL_AGENT_GOALS as GOALS,
+  type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
 import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
@@ -57,6 +58,9 @@ type Progress = {
   stall_phase?: string;
   stall_detail?: string;
   dimension?: string;
+  end_visited?: boolean;
+  credits_seen?: boolean;
+  custom_complete?: boolean;
   rock_broken?: number;
   armor_points?: number;
   frame_blocks?: number;
@@ -99,10 +103,12 @@ class Stop extends Error {
 
 const usage = `GameHarness Survival
 
-Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL [--reasoning LEVEL]] GOAL [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]
+Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL [--reasoning LEVEL] [--task TEXT]] GOAL [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]
        bun run diagnose:pool
 
 GOAL: ${GOALS.join(" | ")}
+beat_game and custom require --strategy model. Only a fresh, unaided campaign can verify beat_game.
+Use --task "Find a dungeon" custom for a one-line objective (up to 500 characters). Model reports are unverified.
 --reasoning LEVEL: auto (default) | ${REASONING_LEVELS.join(" | ")}. Explicit levels require model support.
 --continue-from copies an eligible closed Survival world or saved portal checkpoint.
 --recover-crash-autosave explicitly copies an ordinary autosave after a host reboot.
@@ -453,9 +459,16 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
           Date.parse(declared.sourceSaveLastWriteAt) > Date.parse(declared.sourceLastActivityAt) ||
           JSON.stringify(orphanAutosaveProvenance.parse(recordedRecovery)) !== orphanProof) throw invalid();
     }
-    const parentTier = GOALS.indexOf(declaration?.goal);
-    if (declaration?.schemaVersion !== 1 || parentTier < 0 ||
-        (portalSave ? declaration.goal !== "nether_portal" : parentTier > GOALS.indexOf(goal)) ||
+    const won = outcome?.status === "won";
+    if (declaration?.schemaVersion !== 1 || !GOALS.includes(declaration.goal) || declaration.goal !== parentRun.slice(25, -7) ||
+        (portalSave ? declaration.goal !== "nether_portal" :
+          !canSelectGoal(declaration.goal, won, goal) ||
+          // Backward steps require the separately validated portal checkpoint, never the ordinary parent.
+          declaration.goal === "nether_portal" && GOALS.indexOf(goal) < GOALS.indexOf("nether_portal")) ||
+        ((declaration.goal === "custom" || declaration.goal === "beat_game") && declaration.strategy?.strategy !== "model") ||
+        (declaration.goal === "custom" && (!isCustomObjective(declaration.strategy.task) ||
+          outcome?.progress?.won === true || outcome?.verification?.verified === true || outcome?.benchmark?.confirmed === true)) ||
+        (declaration.goal === "beat_game" && won && !fresh) ||
         declaration.minecraftVersion !== "1.21.4" ||
         typeof jarSha256 !== "string" || !/^[a-f0-9]{64}$/.test(jarSha256) ||
         declaration.connection?.host !== "127.0.0.1" ||
@@ -464,8 +477,7 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
         !(fresh || continued) ||
         outcome?.schemaVersion !== 1 || outcome.goal !== declaration.goal || !time(declaration.startedAt) ||
         outcome.startedAt !== declaration.startedAt || !time(outcome.finishedAt) ||
-        !STATUSES.includes(outcome.status) || (outcome.status === "won" &&
-          (goal === declaration.goal || outcome.verification?.verified !== true)) ||
+        !STATUSES.includes(outcome.status) || (won && outcome.verification?.verified !== true) ||
         (outcome.operatorStop !== undefined && outcome.operatorStop?.serverSaved !== true) ||
         outcome.exits?.server?.code !== 0 || outcome.exits.server.signal !== null) throw invalid();
     if (portalSave) {
@@ -690,6 +702,10 @@ async function readProgress(file: string): Promise<Progress | null> {
   const value = JSON.parse(text) as Progress;
   if (!Number.isSafeInteger(value?.tick) || typeof value.status !== "string" || typeof value.goal !== "string" ||
       typeof value.won !== "boolean" || typeof value.alive !== "boolean" || (!value.alive && value.won) ||
+      (value.goal === "custom" && value.won) ||
+      (value.custom_complete !== undefined && typeof value.custom_complete !== "boolean") ||
+      (value.end_visited !== undefined && typeof value.end_visited !== "boolean") ||
+      (value.credits_seen !== undefined && typeof value.credits_seen !== "boolean") ||
       (value.macro_fallback_ticks !== undefined &&
         (!Number.isSafeInteger(value.macro_fallback_ticks) || value.macro_fallback_ticks < 0)) ||
       ![value.x, value.y, value.z, value.health].every(v => !value.alive && v === undefined || Number.isFinite(v)) ||
@@ -710,12 +726,23 @@ function materialChange(current: PlayingProgress, prior: PlayingProgress) {
 }
 
 function retainsGoal(goal: Goal, progress: PlayingProgress) {
+  if (goal === "custom") return false;
+  if (goal === "beat_game") return progress.won && progress.end_visited === true &&
+    progress.credits_seen === true && progress.dimension === "minecraft:the_end";
   return goal === "nether_portal" ? progress.dimension === "minecraft:the_nether" :
     (progress.inventory[`minecraft:${goal}`] ?? 0) > 0;
 }
 
+/** A provisional stop signal, never proof. Only the closed vanilla save can verify a win. */
+export function goalSignal(goal: Goal, progress: PlayingProgress) {
+  if (goal !== progress.goal) return null;
+  if (goal === "custom") return !progress.won && progress.custom_complete === true ? "unverified" : null;
+  return progress.won && retainsGoal(goal, progress) ? "won" : null;
+}
+
 export function goalMilestones(goal: Goal, progress: PlayingProgress, highWater: Map<string, number>) {
   const changes: Record<string, number> = {};
+  if (goal === "custom") return changes;
   const tier = GOALS.indexOf(goal);
   const count = (item: string) => progress.inventory[`minecraft:${item}`] ?? 0;
   const capped = (key: string, amount: number, target: number) => {
@@ -758,7 +785,7 @@ export function goalMilestones(goal: Goal, progress: PlayingProgress, highWater:
       // window. Count rock actually broken, not requested digs or repeated rotations.
       capped("prospectingBlocks", 16 * Math.floor(progress.rock_broken / 16), Number.MAX_SAFE_INTEGER);
     }
-    if (goal === "nether_portal") {
+    if (goal === "nether_portal" || goal === "beat_game") {
       capped("diamondPickaxe", count("diamond_pickaxe"), 1);
       capped("obsidian", count("obsidian"), 10);
       capped("bucket", count("bucket") + count("water_bucket"), 1);
@@ -766,6 +793,11 @@ export function goalMilestones(goal: Goal, progress: PlayingProgress, highWater:
       capped("igniter", count("flint_and_steel"), 1);
       capped("portalFrame", progress.frame_blocks ?? 0, 10);
       capped("castFrame", progress.cast_frame_blocks ?? 0, 10);
+    }
+    if (goal === "beat_game") {
+      if (progress.dimension === "minecraft:the_nether") capped("netherEntered", 1, 1);
+      if (progress.end_visited) capped("endVisited", 1, 1);
+      if (progress.credits_seen) capped("creditsSeen", 1, 1);
     }
     const depthBand = -Math.floor(Math.max(-64, progress.y) / 8);
     const best = highWater.get("minedDepthBand");
@@ -883,11 +915,12 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     };
     const video = path.join(dir, "screen.mp4");
     const live = { run: path.basename(dir), display: display.display, authority: display.authority };
-    const benchmark = diagnostic ? undefined : { goal, verifier: "vanilla-survival", claimScope,
+    const benchmark = diagnostic ? undefined : { goal, verifier: goal === "custom" ? "model-report" : "vanilla-survival", claimScope,
+      ...(goal === "beat_game" && claimScope !== "fresh-attempt" ? { practice: true } : {}),
       ...(oreAssistance ? { campaignProof: false, assistance: oreAssistance.kind } : {}) };
     const expeditionAdvisor = localOptions && composeMacroStrategist({
       model: localOptions.model,
-      dir, goal, objective: localOptions.task ?? "", authDirectory: process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
+      dir, goal, startedAt, objective: localOptions.task ?? "", authDirectory: process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
       ...(!revealOres ? { experiencePath: path.join(AGENT_LOCAL, `experience-${executionSlot}.json`) } : {}),
       signal,
       assertDisplay: () => {
@@ -912,6 +945,9 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     let lastProgress: Progress | null = null;
     let claimProgress: PlayingProgress | null = null;
     let goalClaim: { life: number; tick: number; wall_ms: number | null; deaths: number } | null = null;
+    let endPlayerFile: string | undefined;
+    let firstEndTick: number | null = null;
+    let creditsAtMs = 0;
     const statsDirectory = path.join(dir, "server/world/stats");
     let beforeStats: Awaited<ReturnType<typeof readSavedPlayerStats>> = null;
     let measuredBytes: number | null = null;
@@ -954,7 +990,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         ...(executionSlot ? { executionSlot } : {}),
         pauseDiagnostics: PAUSE_DIAGNOSTICS,
         ...(benchmark ? { benchmark, strategy: expeditionAdvisor?.declaration ?? DETERMINISTIC_STRATEGY } : {}),
-        inactivity: { unchangedMs: STALL_MS, noGoalMilestoneMs: GOAL_STALL_MS,
+        inactivity: { unchangedMs: STALL_MS, ...(goal === "custom" ? {} : { noGoalMilestoneMs: GOAL_STALL_MS }),
           action: provisioned ? "end_diagnostic" : "record_only" },
         connection: { host: "127.0.0.1", port, auth: "host-verified-official-launcher" },
         limits: {
@@ -1118,20 +1154,27 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           await provisionPoolDiagnostic(runningServer.child, worldDir, profileName, startup);
           await record("diagnostic_sealed");
           stage = "client_startup";
-        } : recovery ? async (profileName) => {
-          if (profileName !== recovery.profileName || beforeStats?.file !== `${offlineUuid(profileName)}.json`)
-            throw new Stop("failed", "The verified official profile does not own the copied autosave player.");
-        } : source?.checkpoint ? async (profileName) => {
-          if (beforeStats?.file !== `${offlineUuid(profileName)}.json`)
-            throw new Stop("failed", "Use the official Launcher profile that owns the portal checkpoint.");
-        } : parentDeath ? async (profileName) => {
-          const baseline = savedDeathDelta(null, beforeStats);
-          if (baseline && /^[A-Za-z0-9_]{1,16}$/.test(profileName)) {
-            ledger.expectInheritedDeath(parentDeath, {
-              savedDeaths: baseline.after, matchesProfile: beforeStats?.file === `${offlineUuid(profileName)}.json`,
-            });
+        } : async (profileName) => {
+          if (goal === "beat_game") {
+            endPlayerFile = `${offlineUuid(profileName)}.json`;
+            if (beforeStats && beforeStats.file !== endPlayerFile)
+              throw new Stop("failed", "Use the official Launcher profile that owns the continued campaign.");
           }
-        } : undefined,
+          if (recovery) {
+            if (profileName !== recovery.profileName || beforeStats?.file !== `${offlineUuid(profileName)}.json`)
+              throw new Stop("failed", "The verified official profile does not own the copied autosave player.");
+          } else if (source?.checkpoint) {
+            if (beforeStats?.file !== `${offlineUuid(profileName)}.json`)
+              throw new Stop("failed", "Use the official Launcher profile that owns the portal checkpoint.");
+          } else if (parentDeath) {
+            const baseline = savedDeathDelta(null, beforeStats);
+            if (baseline && /^[A-Za-z0-9_]{1,16}$/.test(profileName)) {
+              ledger.expectInheritedDeath(parentDeath, {
+                savedDeaths: baseline.after, matchesProfile: beforeStats?.file === `${offlineUuid(profileName)}.json`,
+              });
+            }
+          }
+        },
       }, startup);
       client = own(launched.child, launched.closed);
       void launched.closed.then(() => { clientClosedNs = osMonotonicNs(); });
@@ -1180,10 +1223,18 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           }
           if (provisioned && progress.stall_phase === "blocked")
             throw new Stop("stalled", progress.stall_detail || "Local recovery could not complete the diagnostic.");
-          if (progress.won && retainsGoal(goal, progress)) {
+          if (goal === "beat_game" && progress.dimension === "minecraft:the_end" && progress.end_visited &&
+              !progress.credits_seen) firstEndTick ??= progress.tick;
+          const stop = goalSignal(goal, progress);
+          if (stop === "unverified") {
+            throw new Stop(stop, "The model reported the custom objective complete. This report is not independently verified.");
+          }
+          if (stop === "won") {
+            if (goal === "beat_game") creditsAtMs = Date.now();
             claimProgress = progress;
             goalClaim = { life: ledger.life!, tick: progress.tick, wall_ms: progress.wall_ms ?? null, deaths: ledger.deaths };
             throw new Stop("won", diagnostic === "pool" ? "The agent cast and lit a portal and entered the Nether."
+              : goal === "beat_game" ? "The agent defeated the Ender Dragon and reached the credits."
               : goal === "nether_portal" ? "The agent built a portal and entered the Nether." : `The agent obtained ${goal}.`);
           }
         }
@@ -1203,7 +1254,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           materialWarning = true;
           await record("no_material_change", { tick: lastProgress.tick, elapsedMs: Math.round(now - changedAt) });
         }
-        if (lastProgress?.alive && !goalWarning && now - goalChangedAt >= GOAL_STALL_MS) {
+        if (goal !== "custom" && lastProgress?.alive && !goalWarning && now - goalChangedAt >= GOAL_STALL_MS) {
           if (provisioned) throw new Stop("goal_stalled", "The agent reached no new goal milestone for five minutes.");
           goalWarning = true;
           await record("no_goal_milestone", { tick: lastProgress.tick, elapsedMs: Math.round(now - goalChangedAt) });
@@ -1313,7 +1364,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           let progressError = false;
           const finalProgress = await readProgress(progressFile).catch(() => { progressError = true; return null; });
           await observeLife(finalProgress, performance.now(), true);
-          if (progressError) throw new Error("Final progress was unreadable.");
+          if (progressError || (goal === "beat_game" && !finalProgress)) throw new Error("Final progress was unreadable.");
           lastProgress = finalProgress ?? lastProgress;
           lifeEvidenceReadable = true;
         } catch {
@@ -1336,16 +1387,22 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         result = new Stop("unverified", "The run did not retain a live, current-life goal claim through shutdown.");
       }
       let verification: Awaited<ReturnType<typeof verifySurvival>> | null = null;
-      if (result.status === "won" && !serverSaved) {
+      if ((result.status === "won" || (goal === "custom" && result.status === "unverified")) && !serverSaved) {
         result = new Stop("server_exit", "The vanilla server did not stop cleanly after the goal.");
       } else if (result.status === "won") {
-        verification = await verifySurvival(statsDirectory, goal, claimProgress, diagnostic === "pool", beforeStats);
+        verification = await verifySurvival(statsDirectory, goal, claimProgress, diagnostic === "pool", beforeStats,
+          endPlayerFile ? { endAttempt: { scope: claimScope, playerFile: endPlayerFile, firstEndTick,
+            startedAtMs: Date.parse(startedAt), creditsAtMs } } : {});
         const videoExists = await stat(video).then((entry) => entry.size > 0, () => false);
         if (!verification.verified) result = new Stop("unverified", verification.reason);
         else if (!videoExists || recorder?.exit?.code !== 0)
           result = new Stop("recorder_exit", "The verified goal has no completed screen recording.");
       }
       const strategy = expeditionAdvisor?.outcome() ?? DETERMINISTIC_STRATEGY;
+      const completionReport = goal === "custom" && result.status === "unverified"
+        ? expeditionAdvisor?.completionReport() : null;
+      if (goal === "custom" && result.status === "unverified" && !completionReport)
+        result = new Stop("unverified", "The client stopped without a confirmed model completion report.");
       const pauseEvidence = await finalPauseEvidence(dir, {
         runStartedNs, cutoffNs: clientClosedNs ?? osMonotonicNs(), recordingStartedNs, runnerStopRequestedNs,
         providerSpans: expeditionAdvisor?.providerTimeline() ?? [],
@@ -1353,6 +1410,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const benchmarkConfirmed = result.status === "won";
       const outcome = {
         schemaVersion: 1, status: result.status, reason: result.message, goal, startedAt, world, claimScope, deathPolicy,
+        ...(completionReport ? { completionReport } : {}),
         ...(oreAssistance ? { assistance: oreAssistance, campaignProof: false } : {}),
         ...(executionSlot ? { executionSlot } : {}),
         finishedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - start),

@@ -1,8 +1,31 @@
 import { expect, test } from "bun:test";
-import { goalMilestones } from "../src/agent/run.ts";
+import { goalMilestones, goalSignal } from "../src/agent/run.ts";
 
 const base = { alive: true as const, won: false, tick: 20, goal: "nether_portal", status: "exploring",
   x: 0, y: 67, z: 0, health: 20, inventory: {} };
+
+test("portal arrival is progress, not the end of a campaign", () => {
+  const seen = new Map<string, number>();
+  const nether = { ...base, goal: "beat_game" as const, won: true, dimension: "minecraft:the_nether",
+    ignited: true, frame_blocks: 10, inventory: { "minecraft:beat_game": 1 } };
+  expect(goalMilestones("beat_game", nether, seen)).toMatchObject({ portalFrame: 10, netherEntered: 1 });
+  expect(goalSignal("beat_game", nether)).toBeNull();
+  const end = { ...nether, dimension: "minecraft:the_end", end_visited: true };
+  expect(goalMilestones("beat_game", end, seen)).toEqual({ endVisited: 1 });
+  expect(goalSignal("beat_game", end)).toBeNull();
+  expect(goalSignal("beat_game", { ...end, credits_seen: true })).toBe("won");
+  expect(goalSignal("beat_game", { ...end, credits_seen: true, won: false })).toBeNull();
+});
+
+test("only custom can stop on the model's completion signal, without claiming a win", () => {
+  const custom = { ...base, goal: "custom" as const, inventory: { "minecraft:custom": 1, "minecraft:diamond": 1 } };
+  expect(goalSignal("custom", custom)).toBeNull();
+  expect(goalSignal("custom", { ...custom, won: true })).toBeNull();
+  expect(goalSignal("custom", { ...custom, custom_complete: true })).toBe("unverified");
+  expect(goalSignal("diamond", { ...custom, goal: "diamond", custom_complete: true })).toBeNull();
+  expect(goalSignal("diamond", { ...custom, goal: "diamond", won: true })).toBe("won");
+  expect(goalMilestones("custom", custom, new Map())).toEqual({});
+});
 
 test("water, shield and equipped armor are new progress after the empty bucket", () => {
   const seen = new Map<string, number>();

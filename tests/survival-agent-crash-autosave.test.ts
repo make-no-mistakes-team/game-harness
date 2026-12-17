@@ -14,12 +14,13 @@ const iso = (ms: number) => new Date(ms).toISOString();
 async function fixture<T>(use: (proof: {
   admit: (overrides?: Partial<Parameters<typeof readCrashAutosave>[0]>) => ReturnType<typeof readCrashAutosave>;
   root: string; runs: string; world: string;
-}) => Promise<T>) {
+}) => Promise<T>, sourceGoal: "diamond" | "beat_game" | "custom" = "diamond") {
   const temporary = await mkdtemp(join(tmpdir(), "crash-autosave-"));
   try {
     const runs = join(temporary, "ordinary/runs");
     const historicRuns = join(temporary, "legacy/runs");
-    const root = join(runs, run);
+    const sourceRun = run.replace("-diamond-", `-${sourceGoal}-`);
+    const root = join(runs, sourceRun);
     const server = join(root, "server");
     const world = join(server, "world");
     const live = join(temporary, "ordinary/live.json");
@@ -27,12 +28,14 @@ async function fixture<T>(use: (proof: {
       await mkdir(dir, { recursive: true, mode: 0o700 });
     const json = (path: string, record: unknown) => writeFile(path, JSON.stringify(record), { mode: 0o600 });
     const startedAt = "2026-01-01T00:00:02.005Z";
-    await json(live, { run, active: true });
+    await json(live, { run: sourceRun, active: true });
     await json(join(root, "declaration.json"), {
-      schemaVersion: 1, startedAt, goal: "diamond", minecraftVersion: "1.21.4", agentJarSha256: "b".repeat(64),
+      schemaVersion: 1, startedAt, goal: sourceGoal, minecraftVersion: "1.21.4", agentJarSha256: "b".repeat(64),
+      strategy: { strategy: "model", task: sourceGoal === "custom" ? "Find a dungeon" : null },
       world: { type: "vanilla", mode: "survival", difficulty: "normal", fresh: false, parentRun: parent },
       claimScope: "continuation-chain",
-      benchmark: { goal: "diamond", verifier: "vanilla-survival", claimScope: "continuation-chain" },
+      benchmark: { goal: sourceGoal, verifier: sourceGoal === "custom" ? "model-report" : "vanilla-survival",
+        claimScope: "continuation-chain" },
       connection: { host: "127.0.0.1", port: 12345, auth: "host-verified-official-launcher" },
       recording: { file: "screen.mp4" }, limits: { reserveBytes: 1_500_000_000 },
     });
@@ -41,7 +44,7 @@ async function fixture<T>(use: (proof: {
       event, at: iso(Date.parse(startedAt) + i), elapsedMs: i,
       ...(event === "world_copied" ? { parentRun: parent } : {}), ...(event === "agent_ready" ? { tick: 1 } : {}),
     })).join("\n") + "\n", { mode: 0o600 });
-    await json(join(root, "progress.json"), { goal: "diamond", tick: 184, won: false });
+    await json(join(root, "progress.json"), { goal: sourceGoal, tick: 184, won: false });
     await writeFile(join(root, "screen.mp4"), Buffer.from([0, 0, 0, 8, ...Buffer.from("ftyp")]), { mode: 0o600 });
     await writeFile(join(server, "server.properties"), [
       "server-ip=127.0.0.1", "server-port=12345", "online-mode=false", "gamemode=survival", "force-gamemode=false",
@@ -64,7 +67,7 @@ async function fixture<T>(use: (proof: {
     return await use({
       root, runs, world,
       admit: (overrides = {}) => readCrashAutosave({
-        runs, historicRuns, live, run, goal: "diamond", bootMs: Date.now() + 60_000,
+        runs, historicRuns, live, run: sourceRun, goal: sourceGoal, bootMs: Date.now() + 60_000,
         signal: new AbortController().signal, ...overrides,
       }),
     });
@@ -87,6 +90,23 @@ test("the latest prior-boot ordinary save yields unclaimed autosave provenance w
     expect(admitted.provenance.sourceLastActivityAt < admitted.provenance.recoveryKernelBootAt).toBe(true);
     expect(await readFile(join(root, "history.jsonl"))).toEqual(history);
   });
+});
+
+test.each(["custom", "beat_game"] as const)("an unfinished %s autosave permits practice, not earlier milestones", async goal => {
+  await fixture(async ({ admit, root }) => {
+    expect(await admit({ goal: "beat_game" })).toMatchObject({ goal, provenance: { carriedClaim: null } });
+    expect(await admit({ goal: "custom" })).toMatchObject({ goal, provenance: { carriedClaim: null } });
+    await expect(admit({ goal: "diamond" })).rejects.toThrow("goal chain");
+    const file = join(root, "declaration.json");
+    const declaration = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify({ ...declaration, strategy: { strategy: "deterministic" } }));
+    await expect(admit()).rejects.toThrow();
+    if (goal === "custom") {
+      await writeFile(file, JSON.stringify(declaration));
+      await writeFile(join(root, "progress.json"), JSON.stringify({ goal, tick: 185, won: false, custom_complete: true }));
+      await expect(admit()).rejects.toThrow("unclaimed reported tick");
+    }
+  }, goal);
 });
 
 test("same-boot activity and an earlier goal cannot be admitted", async () => {

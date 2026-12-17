@@ -65,10 +65,11 @@ test("only a private request for the exact active owner can stop an ordinary run
   }
 });
 
-test("two live ordinary runs receive only their own basename stop requests", async () => {
+test.each([["diamond", "nether_portal"], ["beat_game", "custom"]])(
+  "two live ordinary runs (%s and %s) receive only their own basename stop requests", async (primaryGoal, parallelGoal) => {
   const root = await mkdtemp(join(tmpdir(), "survival-operator-stop-"));
-  const primaryRun = "2026-11-20T05-10-46.155Z-diamond-AbCd12";
-  const parallelRun = "2026-11-20T05-10-46.155Z-nether_portal-EfGh34";
+  const primaryRun = `2026-11-20T05-10-46.155Z-${primaryGoal}-AbCd12`;
+  const parallelRun = `2026-11-20T05-10-46.155Z-${parallelGoal}-EfGh34`;
   const primaryDir = join(root, "runs", primaryRun);
   const parallelDir = join(root, "runs", parallelRun);
   const primaryDisplay = { display: ":100", authority: join(root, "primary.Xauthority") };

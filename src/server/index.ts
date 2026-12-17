@@ -11,7 +11,7 @@ import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES } fro
 import { modelPreferences } from "../shared/model-preferences.ts";
 import { resolveSystemOneConfig } from "../strategist/system-one.ts";
 import { GameArt } from "./game-art.ts";
-import { AgentRequestFault, SurvivalAgent } from "./survival-agent.ts";
+import { AgentRequestFault, SurvivalAgent, validateObjective } from "./survival-agent.ts";
 import { HistoryFault, RunHistory, runNameValid } from "./history.ts";
 import { eulaAccepted, Readiness } from "./readiness.ts";
 
@@ -22,6 +22,7 @@ const headers = {
 };
 const empty = z.strictObject({});
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
+  objective: z.string().optional(),
   continueFrom: z.string().refine(runNameValid).optional(),
   model: z.strictObject({ provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
     modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/),
@@ -172,6 +173,7 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
               case "POST /v1/survival-agent/start": {
                 if (preparing) throw new HttpError(409, "busy", "Wait for Minecraft server preparation to finish.");
                 const input = await body(request, startBody);
+                validateObjective(input);
                 if (input.continueFrom && !await history.canContinue(input.continueFrom, input.goal))
                   throw new HttpError(400, "ineligible_continuation", "This world cannot continue with the selected goal.");
                 if (input.model) {
@@ -225,11 +227,18 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
               case "POST /v1/auth/logout": requireIdle(); await body(request, empty); await auth.logout(); return json(auth.snapshot());
               case "POST /v1/auth/refresh": requireIdle(); await body(request, empty); await auth.refreshModels(); return json(auth.snapshot());
             }
-            const replay = /^\/v1\/history\/([^/]+)(\/video)?$/.exec(url.pathname);
-            if (replay && (request.method === "GET" || request.method === "HEAD" && replay[2])) {
+            const replay = /^\/v1\/history\/([^/]+)(\/video|\/plan)?$/.exec(url.pathname);
+            if (replay && (request.method === "GET" || request.method === "HEAD" && replay[2] === "/video")) {
               let run: string;
               try { run = decodeURIComponent(replay[1]!); }
               catch { throw new HttpError(400, "invalid_run", "The run identifier is invalid."); }
+              if (replay[2] === "/plan") {
+                const after = url.searchParams.get("after") ?? "0";
+                if (url.searchParams.size > 1 || (url.searchParams.size && !url.searchParams.has("after")) ||
+                    !/^\d{1,16}$/.test(after) || !Number.isSafeInteger(Number(after)))
+                  throw new HttpError(400, "invalid_request", "Use one nonnegative plan sequence number.");
+                return json(await history.plan(run, Number(after)));
+              }
               return replay[2] ? await history.video(run, request, headers) : json(await history.replay(run));
             }
             throw new HttpError(404, "not_found", "API route not found.");

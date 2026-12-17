@@ -23,10 +23,12 @@ const PORTAL: Milestone = { label: "Nether portal", icon: "item/flint_and_steel"
 export const GOAL_NAMES: Record<SurvivalAgentGoal, string> = {
   wooden_pickaxe: "Wooden pickaxe", stone_pickaxe: "Stone pickaxe", iron_pickaxe: "Iron pickaxe",
   diamond: "Diamond", diamond_pickaxe: "Diamond pickaxe", nether_portal: "Nether portal",
+  beat_game: "Beat Minecraft", custom: "Custom goal",
 };
 export const GOAL_ICONS: Record<SurvivalAgentGoal, string> = {
   wooden_pickaxe: "item/wooden_pickaxe", stone_pickaxe: "item/stone_pickaxe", iron_pickaxe: "item/iron_pickaxe",
   diamond: "item/diamond", diamond_pickaxe: "item/diamond_pickaxe", nether_portal: "item/flint_and_steel",
+  beat_game: "item/ender_eye", custom: "item/writable_book",
 };
 
 const GOAL_STEPS: Record<SurvivalAgentGoal, Milestone[]> = {
@@ -36,6 +38,8 @@ const GOAL_STEPS: Record<SurvivalAgentGoal, Milestone[]> = {
   diamond: [LOGS, TABLE, WOOD, STONE, IRON_ORE, IRON, DIAMOND],
   diamond_pickaxe: [LOGS, TABLE, WOOD, STONE, IRON_ORE, IRON, DIAMOND, DIAMOND_PICK],
   nether_portal: [LOGS, TABLE, WOOD, STONE, IRON_ORE, IRON, BUCKET, FLINT, PORTAL],
+  beat_game: [{ label: "Dragon defeated and End exited", icon: "item/ender_eye", has: () => false }],
+  custom: [],
 };
 
 export function milestonesFor(goal: SurvivalAgentGoal): Milestone[] { return GOAL_STEPS[goal]; }

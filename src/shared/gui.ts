@@ -3,6 +3,8 @@ import type { ReasoningLevel, SurvivalAgentGoal, SurvivalAgentStrategy, Survival
 export interface SurvivalRun {
   run: string;
   goal: SurvivalAgentGoal;
+  objective?: string;
+  completionReport?: string;
   strategy: SurvivalAgentStrategy;
   model: string | null;
   reasoning?: ReasoningLevel;

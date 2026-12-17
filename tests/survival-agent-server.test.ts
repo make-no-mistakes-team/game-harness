@@ -60,6 +60,20 @@ test("desktop start checks reasoning against the selected account model before l
     expect(await start("low")).toBe("unsupported_reasoning");
     expect(await start("high")).toBe("not_ready");
     expect(await start(undefined)).toBe("not_ready");
+    const launch = async (goal: string, objective?: unknown, useModel = true) => {
+      const response = await fetch(`${origin}/v1/survival-agent/start`, { method: "POST", headers,
+        body: JSON.stringify({ goal, objective, strategy: useModel ? "model" : "deterministic",
+          model: useModel ? { provider, modelId: "first" } : undefined }) });
+      return (await response.json() as { error: { code: string } }).error.code;
+    };
+    for (const invalid of [undefined, null, 2, " ", "two\nlines", "a\u0000b", "x".repeat(501)])
+      expect(await launch("custom", invalid)).toBe("invalid_request");
+    expect(await launch("custom", "Find a dungeon", false)).toBe("invalid_request");
+    expect(await launch("beat_game", undefined, false)).toBe("invalid_request");
+    expect(await launch("beat_game", "Find a dungeon")).toBe("invalid_request");
+    expect(await launch("diamond", "Mine a diamond")).toBe("invalid_request");
+    expect(await launch("custom", "x".repeat(500))).toBe("not_ready");
+    expect(await launch("beat_game")).toBe("not_ready");
   } finally {
     readiness.mockRestore(); catalog.mockRestore();
     await app.close(); await rm(directory, { recursive: true, force: true });

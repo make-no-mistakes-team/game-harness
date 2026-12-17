@@ -6,7 +6,9 @@ import "@fontsource/nunito/cyrillic-700.css";
 import "@fontsource/nunito/cyrillic-800.css";
 import "@fontsource/pixelify-sans/latin-500.css";
 import "./styles.css";
-import { isReasoningLevel, SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThought } from "../../src/shared/goals.ts";
+import { PlanPanel } from "./plan-panel.ts";
+import { canSelectGoal, isCustomObjective, isReasoningLevel, SURVIVAL_AGENT_GOALS,
+  type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThought } from "../../src/shared/goals.ts";
 import type { SurvivalReadiness, SurvivalRun } from "../../src/shared/gui.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
 import { ApiError, fetchJev, fetchReadiness, fetchState, fetchSurvivalAgent, fetchThoughts, mutate, openSession, removeJev, saveJev,
@@ -20,7 +22,7 @@ import { ReplayView } from "./replay.ts";
 import { AgentVideo } from "./video.ts";
 
 type Launcher = Awaited<ReturnType<typeof fetchState>>;
-type Modal = "settings" | "inventory" | "history" | "replay" | null;
+type Modal = "settings" | "inventory" | "history" | "replay" | "plan" | null;
 type Continuation = Pick<SurvivalRun, "run" | "goal" | "won" | "canContinue">;
 const store = {
   get<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(`gh.${key}`) ?? "null") ?? fallback; } catch { return fallback; } },
@@ -40,6 +42,10 @@ const storedGoal = store.get<SurvivalAgentGoal>("goal", "diamond_pickaxe");
 const storedMode = store.get<"deterministic" | "model">("mode", "model");
 const prefs = { goal: SURVIVAL_AGENT_GOALS.includes(storedGoal) ? storedGoal : "diamond_pickaxe" as SurvivalAgentGoal,
   mode: storedMode === "deterministic" ? "deterministic" as const : "model" as const, model: store.get<string>("model", "") };
+let objective = "";
+const modelOnly = (goal: SurvivalAgentGoal) => goal === "beat_game" || goal === "custom";
+if (modelOnly(prefs.goal)) prefs.mode = "model";
+const plan = new PlanPanel(render, false);
 let levelsByModel: NonNullable<Launcher["modelPreferences"]>["reasoning"] = {};
 let preferenceError: string | null = null;
 let savingPreferences = Promise.resolve();
@@ -52,9 +58,7 @@ const changesLocked = () => !snapshotFresh || busy || active();
 const setupLocked = () => changesLocked() || !!readiness?.laneBusy;
 const stopLocked = () => !snapshotFresh || busy || !active() || agent?.phase === "stopping";
 function goalAllowed(run: Continuation | null, goal: SurvivalAgentGoal) {
-  if (!run) return true;
-  if (run.goal === "nether_portal" && run.won === true) return goal !== run.goal;
-  return SURVIVAL_AGENT_GOALS.indexOf(goal) >= SURVIVAL_AGENT_GOALS.indexOf(run.goal) + (run.won === true ? 1 : 0);
+  return !run || canSelectGoal(run.goal, run.won === true, goal);
 }
 const models = () => launcher?.auth.authenticated && launcher.auth.status === "ready"
   ? launcher.auth.models.filter(model => model.provider === launcher!.auth.provider) : [];
@@ -87,6 +91,7 @@ function acceptSnapshot(next: SurvivalAgentSnapshot) {
   agent = next; known = true; snapshotFresh = true; online = true; connectionError = null;
   if (next.run !== thoughtsRun) {
     thoughtAbort?.abort(); thoughtAbort = null;
+    plan.clear();
     thoughtsRun = next.run; thoughts = []; liveThought = null; thoughtsUnavailable = false;
     Object.assign(feedState, freshFeed());
   }
@@ -106,7 +111,10 @@ async function pollAgent() {
     const next = await fetchSurvivalAgent(AbortSignal.timeout(6000));
     if (epoch === mutationEpoch) {
       acceptSnapshot(next);
-      if (next.strategy === "model" && next.run) void pollThoughts(next.run);
+      if (next.strategy === "model" && next.run && next.run !== dismissedEnd) {
+        void pollThoughts(next.run);
+        void plan.update(next.run, next.phase === "ended");
+      }
     }
   } catch (error) {
     if (epoch === mutationEpoch) { stopArmed = 0; snapshotFresh = false; online = false; connectionError = errorText(error, "The local service is unavailable."); }
@@ -175,6 +183,8 @@ function startBlocker(): string | null {
   if (!known || !snapshotFresh) return "Checking the player…";
   if (active()) return "A run is already in progress.";
   if (!goalAllowed(continued, prefs.goal)) return "Choose an available goal for this world.";
+  if (modelOnly(prefs.goal) && prefs.mode !== "model") return "Select With model to use this goal.";
+  if (prefs.goal === "custom" && !isCustomObjective(objective)) return "Enter a goal in one line, up to 500 characters.";
   if (!launcher || !readiness || !readinessFresh) return setupError ?? "Checking setup…";
   if (readiness.laneBusy) return "A terminal run is in progress.";
   if (launcher.preparing) return "Preparing the Minecraft server…";
@@ -197,6 +207,7 @@ async function start() {
   const selected = selectedModel();
   const reasoning = selectedReasoning();
   const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
+    ...(prefs.goal === "custom" ? { objective } : {}),
     ...(prefs.mode === "model" && selected ? { model: {
       provider: selected.provider, modelId: selected.id, ...(reasoning ? { reasoning } : {}),
     } } : {}),
@@ -225,10 +236,12 @@ function newRun() {
 }
 function continueRun(run: Continuation) {
   if (!run.canContinue || changesLocked()) return;
-  const next = SURVIVAL_AGENT_GOALS.find(goal => goalAllowed(run, goal));
+  const next = run.goal === "nether_portal" && run.won ? "beat_game"
+    : run.goal === "custom" ? "custom" : SURVIVAL_AGENT_GOALS.find(goal => goalAllowed(run, goal));
   if (!next) return;
   continued = run;
   prefs.goal = next;
+  if (modelOnly(next)) prefs.mode = "model";
   store.set("goal", prefs.goal);
   dismissedEnd = agent?.run ?? null; startError = null;
   if (presentation) leavePresentation();
@@ -305,11 +318,12 @@ function stopButton() {
 function endCard() {
   const snapshot = agent!;
   return h("div", { class: "endcard", role: "region", "aria-label": "Run result" },
-    h("h2", { class: snapshot.won === true ? "ok" : "" }, resultLabel(snapshot.result, snapshot.won)),
+    h("h2", { class: snapshot.won === true ? "ok" : "" }, snapshot.goal === "custom" && snapshot.result === "unverified"
+      ? "Custom goal · Unverified" : resultLabel(snapshot.result, snapshot.won)),
     snapshot.won !== true && snapshot.result !== "interrupted" && snapshot.result !== "died" && snapshot.result !== "wall_limit"
-      ? h("p", { class: "bad", role: "status" }, snapshot.status) : null,
+      ? h("p", { class: snapshot.goal === "custom" && snapshot.result === "unverified" ? "" : "bad", role: "status" }, snapshot.status) : null,
     h("p", {}, `${clock(snapshot.elapsedMs)} · ${deaths(snapshot.deaths)}`),
-    h("p", { class: "end-milestones" }, `Milestones observed: ${ladder.count}/${ladder.steps.length}`),
+    ladder.steps.length ? h("p", { class: "end-milestones" }, `Milestones observed: ${ladder.count}/${ladder.steps.length}`) : null,
     h("div", { class: "row" }, h("button", { id: "new-run", class: "btn", onclick: newRun }, "New run"),
       snapshot.canContinue === true ? h("button", { id: "continue-run", class: "btn", disabled: changesLocked(), onclick: () => { const run = currentRun(); if (run) continueRun(run); } }, "Continue this world") : null,
       snapshot.run ? h("button", { id: "watch-replay", class: "btn", onclick: () => openReplay(snapshot.run!) }, "Watch replay") : null));
@@ -333,8 +347,9 @@ function runScreen() {
   const advice = snapshot.strategyOutcome === "provider_unavailable" ? "Advice unavailable"
     : snapshot.strategyOutcome === "no_advice_applied" ? "No advice applied" : "With model";
   const aside = h("aside", {}, h("div", { class: "goal" }, h("h2", {}, GOAL_NAMES[snapshot.goal ?? "diamond_pickaxe"])),
+    snapshot.objective ? h("p", { class: "objective-text" }, snapshot.objective) : null,
     snapshot.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
-    h("div", { class: "raise ladder-panel" }, pathList(ladder)),
+    snapshot.strategy === "model" ? plan.view(ladder, Infinity, () => openModal("plan")) : h("div", { class: "raise ladder-panel" }, pathList(ladder)),
     h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
       h("div", { class: "meta" }, h("span", {}, "Deaths ", h("b", {}, snapshot.deaths === null ? "Unknown" : String(snapshot.deaths))))),
     h("button", { id: "inventory-open", class: "btn invb", disabled: !snapshot.slots, onclick: () => openModal("inventory") }, h("span", {}, "Inventory"), h("kbd", {}, "E")),
@@ -388,11 +403,13 @@ function presentationScreen() {
   const snapshot = agent!;
   const current = ladder.current, now = ladder.steps[current], next = ladder.steps.slice(current + 1).find((_, offset) => !ladder.done(current + offset + 1));
   const caption = liveThought ?? thoughts.at(-1)?.text;
+  const action = snapshot.strategy === "model" ? plan.current() : null;
   return h("div", { class: "pv", id: "presentation-screen" }, videoSurface(),
     h("div", { class: "ptop" },
-      h("div", { class: "pchain" }, pathList(ladder, true),
-        h("p", {}, snapshot.won === true ? "Goal verified" : now ? h("span", {}, "Now ", h("b", {}, now.label)) : "Unknown",
-          snapshot.won !== true && next ? h("span", {}, " › next ", h("i", {}, next.label)) : null)),
+      h("div", { class: "pchain" }, ladder.steps.length ? pathList(ladder, true) : null,
+        h("p", {}, snapshot.won === true ? "Goal verified" : action ? action.label
+          : snapshot.strategy === "model" ? "Awaiting plan" : now ? h("span", {}, "Now ", h("b", {}, now.label)) : "Unknown",
+          snapshot.strategy !== "model" && snapshot.won !== true && next ? h("span", {}, " › next ", h("i", {}, next.label)) : null)),
       h("div", { class: "pr" }, liveStatus(), h("div", { class: "presentation-vitals" }, ...vitals(snapshot.health, snapshot.food, true)), h("time", { class: "clock" }, clock(snapshot.elapsedMs)))),
     snapshot.strategy === "model" && caption ? h("div", { class: "cap3" }, h("p", {}, caption, liveThought ? h("b", { class: "caret", "aria-hidden": "true" }) : null)) : null,
     eventBanner ? h("div", { class: "event-banner", role: "status" }, eventBanner) : null,
@@ -438,14 +455,29 @@ function launcherScreen() {
   const blocker = startBlocker();
   const goals = h("div", { class: "goals", role: "group", "aria-label": "Goal" });
   for (const goal of SURVIVAL_AGENT_GOALS) goals.append(h("button", { id: `goal-${goal}`, class: `g${prefs.goal === goal ? " sel" : ""}`, "aria-pressed": String(prefs.goal === goal), disabled: !goalAllowed(continued, goal),
-    onclick: () => { prefs.goal = goal; store.set("goal", goal); startError = null; render(); } }, spriteImage(GOAL_ICONS[goal], 36), h("span", {}, GOAL_NAMES[goal])));
+    onclick: () => {
+      prefs.goal = goal;
+      if (modelOnly(goal)) prefs.mode = "model";
+      store.set("goal", goal); startError = null; render();
+    } }, spriteImage(GOAL_ICONS[goal], 36), h("span", {}, GOAL_NAMES[goal])));
   const modes = h("div", { class: "mode", role: "group", "aria-label": "Player mode" }, ...(["deterministic", "model"] as const).map(mode =>
-    h("button", { id: `mode-${mode}`, class: `btn${prefs.mode === mode ? " sel" : ""}`, "aria-pressed": String(prefs.mode === mode), onclick: () => { prefs.mode = mode; store.set("mode", mode); startError = null; render(); } }, mode === "model" ? "With model" : "Player only")));
+    h("button", { id: `mode-${mode}`, class: `btn${prefs.mode === mode ? " sel" : ""}`, "aria-pressed": String(prefs.mode === mode),
+      disabled: mode === "deterministic" && modelOnly(prefs.goal),
+      onclick: () => { prefs.mode = mode; store.set("mode", mode); startError = null; render(); } }, mode === "model" ? "With model" : "Player only")));
   return h("div", { class: "launch", id: "launcher-screen" }, h("div", { class: "lp raise" },
     h("h2", {}, continued ? "Continue this world" : "New run"),
     continued ? h("div", { class: "continue-source" }, h("span", { class: "continued" }, "Continued"), h("span", {}, GOAL_NAMES[continued.goal]),
       h("button", { class: "btn", id: "detach-world", onclick: () => { continued = null; render(); } }, "New run")) : null,
-    goals, modes,
+    goals,
+    prefs.goal === "custom" ? h("label", { class: "objective-field" }, "What should the player do?",
+      h("input", { id: "objective", type: "text", class: "inset", maxLength: 500, autocomplete: "off", value: objective,
+        placeholder: "Build a shelter beside a river and sleep there",
+        oninput: (e: Event) => { objective = (e.currentTarget as HTMLInputElement).value; startError = null; render(); } }),
+      h("span", { class: "muted" }, "Only the model judges completion. Your goal goes to the model and stays in local history.")) : null,
+    prefs.goal === "beat_game" ? h("p", { class: "note" }, continued
+      ? "Practice only. A verified victory requires a fresh world."
+      : "Defeat the Ender Dragon and enter the exit portal in one run. Requires a model.") : null,
+    modes,
     prefs.mode === "model" ? modelControls() : null,
     prefs.mode === "model" && preferenceError ? h("p", { class: "note bad", role: "alert" }, preferenceError) : null,
     prefs.mode === "model" ? h("p", { class: "note" }, jev?.connected
@@ -537,6 +569,10 @@ function render() {
     else { if (presentation) presentation = false; screen.append(header(), running ? runScreen() : launcherScreen()); }
     const dialog = modal === "settings" ? settingsDialog() : modal === "inventory" ? inventoryDialog()
       : modal === "history" ? history.view(closeModal, openReplay, continueRun, changesLocked())
+      : modal === "plan" ? h("dialog", { class: "raise plan-dialog", "aria-labelledby": "plan-title",
+        oncancel: (e: Event) => { e.preventDefault(); closeModal(); } },
+        h("div", { class: "dialog-heading" }, h("h2", { id: "plan-title" }, "Player plan"),
+          h("button", { class: "btn", onclick: closeModal }, "Close")), plan.diagram(Infinity))
       : modal === "replay" ? replay.view(closeModal, () => openModal("history"), continueRun, changesLocked()) : null;
     if (dialog) screen.append(dialog);
     if ((requestError || connectionError) && modal !== "settings" && !presentation) screen.append(h("div", { class: "toast", role: "alert" },

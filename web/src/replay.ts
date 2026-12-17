@@ -3,6 +3,7 @@ import { fetchReplay } from "./api.ts";
 import { clock, deaths, duration, freshFeed, modelLabel, pathList, resultLabel, thoughtFeed, vitals } from "./components.ts";
 import { h } from "./dom.ts";
 import { GOAL_NAMES, Ladder } from "./milestones.ts";
+import { PlanPanel } from "./plan-panel.ts";
 
 export class ReplayView {
   data: SurvivalReplay | null = null;
@@ -20,9 +21,11 @@ export class ReplayView {
   private rowsKey = "";
   private readonly ladder = new Ladder();
   private changed: () => void;
+  private readonly plan: PlanPanel;
 
   constructor(changed: () => void) {
     this.changed = changed;
+    this.plan = new PlanPanel(changed, true);
     this.media.addEventListener("timeupdate", () => this.updateTime());
     this.media.addEventListener("loadedmetadata", () => this.updateTime());
     this.media.addEventListener("durationchange", () => this.changed());
@@ -43,6 +46,7 @@ export class ReplayView {
       const data = await fetchReplay(id, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]));
       if (this.controller !== controller) return;
       this.data = data;
+      if (data.run.strategy === "model" && (!data.run.hasVideo || data.videoOffsetMs !== null)) void this.plan.update(id, true);
       if (data.run.hasVideo) {
         this.media.controls = data.videoOffsetMs === null;
         this.media.src = `/v1/history/${encodeURIComponent(id)}/video`;
@@ -56,6 +60,7 @@ export class ReplayView {
   }
 
   close() {
+    this.plan.clear();
     this.controller?.abort(); this.controller = null; this.selected = null;
     this.media.pause(); this.media.removeAttribute("src"); this.media.load();
     this.mediaError = false;
@@ -174,10 +179,14 @@ export class ReplayView {
       this.rowsKey = key;
     }
     const aside = h("aside", { class: "replay-rail" },
-      h("p", { class: "replay-result" }, resultLabel(data.run.result, data.run.won)),
+      h("p", { class: "replay-result" }, data.run.completionReport && data.run.result === "unverified"
+        ? "Model reported completion · Unverified" : resultLabel(data.run.result, data.run.won)),
+      data.run.objective ? h("p", { class: "objective-text" }, data.run.objective) : null,
+      data.run.completionReport ? h("p", { class: "objective-text" }, data.run.completionReport) : null,
       h("p", { class: "muted" }, `${duration(data.run.durationMs)} · ${deaths(data.run.deaths)}`),
       data.run.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
-      h("div", { class: "raise" }, pathList(this.ladder)),
+      data.run.strategy === "model" && (!data.run.hasVideo || this.synced) ? this.plan.view(this.ladder, this.atMs)
+        : this.ladder.steps.length ? h("div", { class: "raise" }, pathList(this.ladder)) : null,
       h("div", { class: "vit raise" }, ...vitals(this.synced || !data.run.hasVideo ? point?.health ?? null : null, this.synced || !data.run.hasVideo ? point?.food ?? null : null)),
       h("span", { class: "model" }, data.run.strategy === "model" ? `${modelLabel(data.run)} · With model` : "Player only"),
       data.run.canContinue ? h("button", { class: "btn", disabled: locked, title: locked ? "A run is already in progress." : "", onclick: () => continueRun(data.run) }, "Continue this world") : null);

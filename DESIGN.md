@@ -95,7 +95,7 @@ The renderer bundles Nunito (Latin and Cyrillic) and Pixelify Sans (Latin).
 The launcher centers a panel up to 740px wide with three columns of goals.
 Under the 60px header, the operator grid uses `minmax(0,1fr) 320px` with `workspace` padding and gap.
 **With model** puts the feed 20px below the player. **Player only** centers the player without a feed.
-The rail holds the goal, path, vitals, inventory access, mode and run controls.
+The rail holds the goal, plan or milestones, vitals, inventory access, mode and run controls.
 
 Dialogs use 24px padding and leave at least 40px total clearance on each axis.
 Replay has its own 270px rail. Width and height rules can apply together:
@@ -121,6 +121,7 @@ Space inventory slots on a 54px grid inside the 528×498px board.
 ## Components
 **Launcher.** Mark selected goals and modes with `aria-pressed`. Keep selection distinct from keyboard focus.
 Show Model, Reasoning and the data-sharing notice only in **With model**.
+The last row pairs Beat Minecraft with Custom goal. Both require a model.
 Pair the selectors on desktop and stack them on narrow screens. Explain
 blockers beside **Start run**.
 
@@ -137,6 +138,11 @@ Pair readiness symbols with screen-reader text. Announce status changes and erro
 **Player.** Fit the entire image in the 16:9 frame. Distinguish waiting for video from a stale frame.
 Offer **Reconnect video** for a lost stream. In Presentation, reveal Exit on hover or focus; Escape also returns to the operator view.
 End cards show the result and observed milestone count over the game. Offer continuation only for eligible runs.
+
+**Plan.** Keep branches in place as their actions change. Use text as well
+as color to distinguish queued, active, finished, blocked and cancelled work.
+Expand opens the same plan in a dialog. Scrubbing replay must not reveal a
+later outcome early. A completed branch never awards a verified goal.
 
 **[Milestones](web/src/milestones.ts).** Keep observed steps after items are consumed. A later item never fills gaps in earlier observations.
 Only supervisor verification completes the final step or earns **Goal verified**.

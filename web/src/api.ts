@@ -4,6 +4,7 @@ import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES, SURV
 import type { AuthState } from "../../src/shared/auth-types.ts";
 import type { SurvivalReadiness, SurvivalReplay, SurvivalRun } from "../../src/shared/gui.ts";
 import { modelPreferences } from "../../src/shared/model-preferences.ts";
+import { planRevisionSchema } from "../../src/shared/plan.ts";
 const nullableText = z.string().nullable();
 const reasoning = z.enum(REASONING_LEVELS);
 const auth: z.ZodType<AuthState> = z.object({
@@ -146,6 +147,7 @@ export async function mutate(path: string, body: unknown = {}): Promise<void> {
 const survivalAgentSnapshot: z.ZodType<SurvivalAgentSnapshot> = z.object({
   phase: z.enum(["idle", "starting", "playing", "stopping", "ended"]),
   goal: z.enum(SURVIVAL_AGENT_GOALS).nullable(),
+  objective: z.string().max(500).optional(),
   strategy: z.enum(SURVIVAL_AGENT_STRATEGIES).nullable(),
   model: z.string().min(1).nullable(),
   reasoning: reasoning.optional(),
@@ -201,6 +203,8 @@ export async function fetchState() { return launcherState.parse(await request("/
 
 const run: z.ZodType<SurvivalRun> = z.object({
   run: z.string(), goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
+  objective: z.string().max(500).optional(),
+  completionReport: z.string().max(400).optional(),
   model: nullableText, startedAt: z.string(), durationMs: z.number().nonnegative().nullable(),
   reasoning: reasoning.optional(),
   deaths: z.number().int().nonnegative().nullable(), result: z.string(), won: z.boolean().nullable(),
@@ -227,4 +231,17 @@ export async function fetchHistory(goal: SurvivalAgentStart["goal"] | "", before
 }
 export async function fetchReplay(id: string, signal: AbortSignal) {
   return replay.parse(await request(`/v1/history/${encodeURIComponent(id)}`, undefined, undefined, signal));
+}
+const planPage = z.object({ items: z.array(planRevisionSchema) });
+export async function fetchPlan(id: string, after: number, signal: AbortSignal) {
+  const items = [];
+  for (;;) {
+    const url = `/v1/history/${encodeURIComponent(id)}/plan?after=${after}`;
+    const page = planPage.parse(await request(url, undefined, undefined, signal));
+    items.push(...page.items);
+    if (page.items.length < 128) return { items };
+    const last = page.items.at(-1)!.seq;
+    if (last <= after) throw new Error("Plan cursor did not advance.");
+    after = last;
+  }
 }

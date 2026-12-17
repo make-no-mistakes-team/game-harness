@@ -55,7 +55,7 @@ export class HistoryView {
       if (group !== previous) { content.append(h("h3", { class: "history-group", "data-key": `group-${group}` }, group)); previous = group; }
       content.append(h("article", { class: "history-run", "data-key": run.run },
         h("div", { class: "history-facts" },
-          h("h3", {}, GOAL_NAMES[run.goal], run.continuedFrom ? h("span", { class: "continued" }, "Continued") : null),
+          h("h3", {}, run.objective ?? GOAL_NAMES[run.goal], run.continuedFrom ? h("span", { class: "continued" }, "Continued") : null),
           h("p", { class: "muted" }, run.strategy === "model" ? `With model · ${modelLabel(run)}` : "Player only"),
           h("p", { class: "history-outcome" }, resultLabel(run.result, run.won), h("span", { class: "muted" }, ` · ${duration(run.durationMs)} · ${deaths(run.deaths)}`)),
           h("time", { class: "muted", dateTime: run.startedAt }, new Date(run.startedAt).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))),

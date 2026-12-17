@@ -77,6 +77,24 @@ img.px{image-rendering:pixelated;display:block}
 .lp{width:min(740px,100%);padding:34px 38px 30px}
 .lp h2{font:800 34px var(--body);margin-bottom:20px}
 .goals{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.goals:has(#goal-custom){grid-template-columns:repeat(6,minmax(0,1fr))}
+.goals .g{grid-column:span 2}
+.goals #goal-beat_game,.goals #goal-custom{grid-column:span 3}
+.objective-field{display:grid;gap:6px;margin-top:18px;font:800 15px var(--body)}
+.objective-field input{padding:10px 12px;border:0;min-width:0;font:600 16px var(--body)}
+.objective-field span{font:600 14px/1.35 var(--body)}
+.objective-field input::placeholder{color:var(--mut)}
+.objective-text,.history-run h3{overflow-wrap:anywhere}
+.objective-text{max-height:5.5em;overflow:auto;color:var(--ink);font:700 15px/1.35 var(--body)}
+.plan-panel,.plan-diagram{display:flex;flex-direction:column;min-height:0;flex:1}
+.plan-panel{gap:10px}
+.replay-rail .plan-panel{min-height:230px}
+.plan-switch,.plan-meta{display:flex;align-items:center;gap:7px;flex:none}
+.plan-switch .btn{font-size:14px;padding:7px 10px}
+.plan-switch .text-button{margin-left:auto}
+.plan-meta{justify-content:space-between;font:800 14px var(--body);color:var(--mut);padding:9px 13px;border-bottom:1px solid var(--hi)}
+.plan-meta time{font:500 16px var(--disp)}
+.H .plan-dialog[open]{width:min(820px,94vw);height:min(780px,90vh);display:flex;flex-direction:column}
 .g{display:flex;align-items:center;gap:14px;padding:12px 16px;text-align:left;font:800 16px var(--body);background:#2b3638;box-shadow:0 0 0 2px var(--lo),inset 2px 2px 0 #4a5d5e,inset -2px -2px 0 #1c2526}
 .g img{width:36px;height:36px;flex:none}
 .g.sel{background:#463a1e;box-shadow:0 0 0 2px var(--lo),0 0 0 5px var(--acc),inset 2px 2px 0 #7a6130,inset -2px -2px 0 #2b2210;color:#ffe3a1}
@@ -240,7 +258,12 @@ img.px{image-rendering:pixelated;display:block}
   .hud>span{width:17px;height:17px}.meta{font-size:13px}.invb{padding:7px 12px}
   .foot{gap:7px}.foot .stop{padding:9px}.model{font-size:13px}.book{min-height:130px}
   .endcard{gap:5px;padding:12px}.endcard h2{font-size:29px}.endcard p{font-size:14px}.endcard .btn{font-size:13px;padding:7px 9px}
-  .lp{padding:24px 30px}.lp h2{font-size:28px;margin-bottom:18px}.go{padding:12px;margin-top:18px}
+  .lp h2{font-size:28px}.go{padding:12px;margin-top:18px}
+  .launch{padding:12px 18px}.lp{padding:18px 26px}.lp h2{margin-bottom:12px}
+  .goals{gap:10px}.g{padding:8px 14px}
+  .lp:has(.objective-field) .mode{display:none}.lp:has(.objective-field) .model-controls{margin-top:12px}
+  .mode{margin:14px 0 10px}.objective-field{margin-top:12px;gap:4px}
+  .lp .note,.lp .blocker{margin-top:8px}.lp .go{padding:9px;margin-top:12px}
   .H dialog{max-height:calc(100dvh - 24px);padding:18px}.H .replay-dialog{height:calc(100dvh - 24px)}
   .dialog-heading{margin-bottom:12px}.dialog-heading h2{font-size:24px}
   .replay-left .book{padding-block:8px}.replay-rail .adv{gap:4px}.replay-rail .fr{width:30px;height:30px}
@@ -250,6 +273,9 @@ img.px{image-rendering:pixelated;display:block}
   .H{overflow:auto}.H main{grid-template-columns:1fr;overflow:auto}.left{min-height:400px}.H aside{overflow:visible}
   .H header{gap:12px;min-height:60px;height:auto;flex-wrap:wrap;padding:10px 14px}.wm{font-size:22px}
   .H nav{gap:6px}.H nav .btn{font-size:13px;padding:7px 9px}.goals{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .goals:has(#goal-custom){grid-template-columns:repeat(2,minmax(0,1fr))}
+  .goals .g,.goals #goal-beat_game,.goals #goal-custom{grid-column:auto}
+  .plan-panel{min-height:320px;max-height:60vh}
   .g{padding:10px;gap:10px}.lp{padding:24px}.launch{padding:18px}
   .H .replay-dialog{overflow:auto}.replay-layout{display:flex;flex-direction:column}.replay-picture{min-height:200px}.replay-left .book{min-height:220px}
   .replay-rail{flex:none;overflow:visible}.history-run{align-items:flex-start;gap:12px}.history-actions .btn{font-size:13px;padding:8px}

@@ -7,6 +7,21 @@ through the Ender Dragon. A server-verified result also says nothing about
 how natural the player looked. See the [product contract](../survival/behavior.md)
 and [review criteria](../development/model-runs.md#manual-review).
 
+## Portal trial with a continuation, 18 December 2026
+
+The player died three times and placed **zero frame blocks** in 90 minutes.
+By minute 14 it had a shield, a water bucket and flint and steel. It later
+crafted a diamond pickaxe but never recorded more than three nearby lava
+sources at once. The player kept cutting a passage as lava spread overhead.
+The escape reflex kicked in at first damage, two seconds before death.
+After two more deaths, it spent the last seven minutes on a spruce canopy.
+
+The fresh Normal world and its continuation used the same build, model
+strategy and Jev, without ore reveal or a supplied kit. The clock included
+provider waits and excluded the gap between sessions. Both saves closed
+cleanly. Across the two sessions, 274 strategy requests produced 232 plans.
+Java acknowledged 225. The trial ended without ignition or Nether entry.
+
 ## Interrupted portal trials, 12 December 2026
 
 Three fresh Normal worlds used model strategy with Jev enabled and no ore

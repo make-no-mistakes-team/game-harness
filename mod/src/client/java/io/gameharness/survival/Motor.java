@@ -158,14 +158,15 @@ final class Motor {
                 || player.isRemoved() || player.isSleeping() || player.isUsingItem()
                 || client.interactionManager == null || client.interactionManager.getCurrentGameMode() != GameMode.SURVIVAL
                 || client.currentScreen != null || client.getOverlay() != null || !client.isWindowFocused()
-                || player.isInLava() || player.isOnFire()
+                || player.isInLava()
                 || !cut.matches(tick, world, player, cut.target(), world.getBlockState(cut.target()))) return false;
         double reach = Math.min(REACH, player.getBlockInteractionRange());
         if (!cut.ready(client.crosshairTarget, player.raycast(reach, 1, false), player.getEyePos(), reach,
                 player.getPos(), player.getPose(), player.isOnGround(), HeldMining.Support.under(world, player),
                 player.getInventory().selectedSlot, player.getMainHandStack())) return false;
-        return cut.safeCut(LavaBreach.sight(client, perception), world.getDimension().ultrawarm(), player.isTouchingWater())
-            && (!cut.route() || world.getBlockState(cut.target().up()).getFluidState().isEmpty());
+        return cut.safeCut(LavaBreach.sight(client, perception), world.getDimension().ultrawarm(),
+                player.isTouchingWater(), player.isOnFire())
+            && (cut.purpose() != HeldMining.Purpose.ROUTE || world.getBlockState(cut.target().up()).getFluidState().isEmpty());
     }
 
     static final class CutHistory {
@@ -887,12 +888,16 @@ final class Motor {
     }
 
     boolean mineBlock(BlockPos pos, boolean allowClearMask, boolean allowDigObstructor) {
-        return mineBlock(pos, allowClearMask, allowDigObstructor, null, () -> true);
+        return mineBlock(pos, allowClearMask, allowDigObstructor, null, HeldMining.Purpose.ORDINARY, () -> true);
     }
 
-    /** Recheck a specialist's local safety conditions at consumption. The guard must be read-only. */
+    /** The guard must verify live containment and retreat for this exact cut without acting. */
     void mineGuarded(BlockPos pos, BooleanSupplier guard) {
-        mineBlock(pos, false, false, null, guard);
+        mineBlock(pos, false, false, null, HeldMining.Purpose.CONTAINED, guard);
+    }
+
+    void clearEmbeddedBlock(BlockPos pos) {
+        mineBlock(pos, false, false, null, HeldMining.Purpose.UNBURY, () -> true);
     }
 
     static Vec3d routeCutPoint(Vec3d eye, BlockPos pos, Pathfinder.Step step, double offset, double side) {
@@ -917,11 +922,11 @@ final class Motor {
     }
 
     void mineRouteBlock(BlockPos pos, Pathfinder.Step step, BooleanSupplier guard) {
-        mineBlock(pos, false, false, step, guard);
+        mineBlock(pos, false, false, step, HeldMining.Purpose.ROUTE, guard);
     }
 
     private boolean mineBlock(BlockPos pos, boolean allowClearMask, boolean allowDigObstructor,
-                              Pathfinder.Step step, BooleanSupplier guard) {
+                              Pathfinder.Step step, HeldMining.Purpose purpose, BooleanSupplier guard) {
         var player = client.player;
         var world = client.world;
         if (player == null || world == null) return false;
@@ -963,7 +968,7 @@ final class Motor {
         // Let an acquired face hold the swing. A missed ray on the next
         // tick acquires it again; a leaf on the way is not the final target.
         if (hitPos.equals(pos) && currentAimErrorDeg() <= 2.5) clearAim();
-        mining.request(HeldMining.arm(tick, world, player, hitPos, contact, step != null, guard));
+        mining.request(HeldMining.arm(tick, world, player, hitPos, contact, purpose, guard));
         return false;
     }
 

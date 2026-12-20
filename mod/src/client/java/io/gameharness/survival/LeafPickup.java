@@ -28,25 +28,25 @@ final class LeafPickup {
         return body.expand(1, .5, 1).intersects(stack);
     }
 
-    static BlockPos landing(BlockPos feet, Box body, Box stack, BlockPos leaf, boolean resting, CanopyExit.Probe probe) {
+    static BlockPos landing(BlockPos feet, Box body, Box stack, BlockPos leaf, boolean resting, LedgeExit.Probe probe) {
         // A stack on a seam may stay on the other block. Never clear a second support to find out.
         if (!resting || leaf.getY() < feet.getY() || Math.abs(stack.minY - leaf.getY() - 1) > .01
                 || stack.minX < leaf.getX() || stack.maxX > leaf.getX() + 1
                 || stack.minZ < leaf.getZ() || stack.maxZ > leaf.getZ() + 1
                 || MiningFace.supports(body, leaf) || touching(body, stack)
-                || probe.at(leaf) != CanopyExit.Cell.LEAF || probe.at(leaf.up()) != CanopyExit.Cell.OPEN) return null;
+                || probe.at(leaf) != LedgeExit.Cell.LEAF || probe.at(leaf.up()) != LedgeExit.Cell.OPEN) return null;
         for (int y = leaf.getY() - 1; y >= feet.getY(); y--) {
             BlockPos below = leaf.withY(y);
-            CanopyExit.Cell cell = probe.at(below);
-            if (cell == CanopyExit.Cell.BLOCKED) return null;
-            if (cell != CanopyExit.Cell.OPEN) {
+            LedgeExit.Cell cell = probe.at(below);
+            if (cell == LedgeExit.Cell.BLOCKED) return null;
+            if (cell != LedgeExit.Cell.OPEN) {
                 // A lower shelf is fine if the stack will fall straight into pickup range.
                 // Never plan another cut or a climb to that shelf.
                 return touching(body, stack.offset(0, y + 1 - stack.minY, 0)) ? below.up() : null;
             }
         }
         BlockPos at = leaf.withY(feet.getY());
-        return CanopyExit.levelPath(feet, at, p -> p.equals(leaf) ? CanopyExit.Cell.OPEN : probe.at(p)) ? at : null;
+        return LedgeExit.levelPath(feet, at, p -> p.equals(leaf) ? LedgeExit.Cell.OPEN : probe.at(p)) ? at : null;
     }
 
     Action next(int tick, int carried, boolean gone, BlockPos seen, boolean close) {

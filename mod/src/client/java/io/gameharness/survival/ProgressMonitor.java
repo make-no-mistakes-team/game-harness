@@ -88,6 +88,9 @@ final class ProgressMonitor {
     private final Deque<Integer> routeStuckTicks = new ArrayDeque<>();
     private final Deque<Integer> tier1EscapeTicks = new ArrayDeque<>();
 
+    private RouteRecovery recovery = new RouteRecovery();
+    private int recoveryInventory = Integer.MIN_VALUE;
+    private boolean cutSinceSample;
     private int lastSampleTick = -100;
     private int lastMacroSampleTick = -400;
     private BlockPos progressAnchor;
@@ -111,6 +114,9 @@ final class ProgressMonitor {
     private MacroLoopSnapshot latestMacro = new MacroLoopSnapshot(false, 0, 0, 0, 0, "", 0, "none");
 
     void resetForLife() {
+        recovery = new RouteRecovery();
+        recoveryInventory = Integer.MIN_VALUE;
+        cutSinceSample = false;
         samples.clear();
         macroSamples.clear();
         avoidZones.clear();
@@ -132,6 +138,36 @@ final class ProgressMonitor {
         breathAnchor = null;
         trapped = QUIET;
         latestMacro = new MacroLoopSnapshot(false, lastMacroAlertSequence, 0, 0, 0, "", 0, "none");
+    }
+
+    void recordFailedApproach(BlockPos feet, TaskRunner.TaskKind kind, int tick) {
+        int revision = recovery.revision();
+        recovery.failure(feet, kind, tick);
+        if (revision != recovery.revision()) lastAlertSequence++;
+    }
+
+    void observeApproach(BlockPos feet, boolean travelling, int tick) {
+        int revision = recovery.revision();
+        recovery.travel(feet, travelling, foreground, tick);
+        if (revision != recovery.revision()) lastAlertSequence++;
+    }
+
+    void escapeRefused(String reason) {
+        int revision = recovery.revision();
+        recovery.refused(reason);
+        if (revision != recovery.revision()) lastAlertSequence++;
+    }
+
+    boolean needsEscape() {
+        return !trapped.active() && recovery.localRetry();
+    }
+
+    boolean visitedDuringStall(BlockPos tread) {
+        return recovery.visited(tread);
+    }
+
+    boolean unresolvedEscape() {
+        return recovery.active();
     }
 
     void recordRouteStuck(int currentTick) {
@@ -157,6 +193,7 @@ final class ProgressMonitor {
     }
 
     void recordLocalEscapeHandled(BlockPos pos, String reason, int currentTick) {
+        recovery.attempt();
         lastLocalEscapeTick = currentTick;
         tier1EscapeTicks.addLast(currentTick);
         pruneOld(tier1EscapeTicks, currentTick - 2400);
@@ -185,6 +222,8 @@ final class ProgressMonitor {
         enum Response { NONE, REPLAN, ABANDON }
         private double x, y, z;
         private int stationary;
+
+        void reset() { stationary = 0; }
 
         Response observe(boolean travelling, double px, double py, double pz) {
             double dx = px - x, dy = py - y, dz = pz - z;
@@ -219,7 +258,9 @@ final class ProgressMonitor {
         }
         // A held mouse button or repeatedly restarting the same cut is not work.
         boolean cut = lastCutTick == tick;
+        cutSinceSample |= cut;
         if (cut || occupied || crack > bestCrack) {
+            recovery.pause();
             workSinceSample = true;
             latest = QUIET;
             if (latestMacro.active()) clearMacro();
@@ -228,7 +269,8 @@ final class ProgressMonitor {
     }
 
     boolean localEscapeDue(TaskRunner.Task task) {
-        return task != null && task == foreground && latest.localEscapeDue();
+        return task != null && task == foreground && !trapped.active()
+            && (recovery.active() ? recovery.localRetry() : latest.localEscapeDue());
     }
 
     private void clearMacro() {
@@ -239,7 +281,10 @@ final class ProgressMonitor {
     }
 
     StallSnapshot latest() {
-        return trapped.active() ? trapped : latest;
+        if (trapped.active()) return trapped;
+        if (!recovery.active()) return latest;
+        return new StallSnapshot(true, recovery.localRetry(), recovery.duration(), latest.bboxSpan(),
+            latest.ySpan(), latest.loopDetected(), recovery.diagnosis(), recovery.anchor(), tier1EscapeTicks.size());
     }
 
     // Safety reflexes suspend normal travel accounting. A failed search for air
@@ -312,7 +357,7 @@ final class ProgressMonitor {
             macroSamples.addLast(new MacroSample(currentTick, feet.getX(), feet.getY(), feet.getZ(), dim, macroInvHash, taskKind));
             while (macroSamples.size() > MAX_MACRO_SAMPLES) macroSamples.removeFirst();
 
-            List<TaskRunner.TaskReceipt> receipts = tasks != null ? tasks.recentReceipts() : List.of();
+            List<TaskRunner.TaskReceipt> receipts = tasks != null ? tasks.executionReceipts() : List.of();
             boolean wasMacroActive = latestMacro.active();
             MacroLoopSnapshot evaluated = analyzeMacroLoop(macroSamples, receipts, currentTick, lastMacroAlertSequence);
             if (evaluated.active() && !wasMacroActive) {
@@ -333,6 +378,13 @@ final class ProgressMonitor {
         int tick = s.tick();
         boolean paused = workSinceSample || s.legitimateWait();
         workSinceSample = false;
+        // Keep the same inventory basis across tasks (including switches into and out of bulk mining).
+        int inventory = player == null ? s.meaningfulInvHash() : computeMeaningfulInventoryHash(player, true);
+        boolean progress = cutSinceSample || recoveryInventory != Integer.MIN_VALUE
+            && (inventory != recoveryInventory || portalFrames > lastPortalFrameBlocks);
+        recovery.sample(feet, onGround, paused, progress, tick);
+        cutSinceSample = false;
+        recoveryInventory = inventory;
         boolean gained = progressAnchor != null && (lastMeaningfulInvHash != s.meaningfulInvHash()
             || portalFrames > lastPortalFrameBlocks);
         lastMeaningfulInvHash = s.meaningfulInvHash();
@@ -387,7 +439,7 @@ final class ProgressMonitor {
         String diagnosis = surfaceWarning && circling ? "repeated_surface_approach" : (escape || alert)
             ? diagnoseBlocker(feet, player, perception, s.status(), s.taskKind(), circling, stuckRouteBurst)
             : "none";
-        if (alert && !latest.active()) lastAlertSequence++;
+        if (alert && !latest.active() && !recovery.active()) lastAlertSequence++;
         latest = new StallSnapshot(alert, escape, circling ? Math.max(idleSeconds, loop.windowSec()) : idleSeconds,
             loop.bboxSpan(), loop.ySpan(), circling, diagnosis, feet, tier1EscapeTicks.size());
     }
@@ -615,6 +667,7 @@ final class ProgressMonitor {
         o.addProperty("ySpan", latest.ySpan());
         o.addProperty("tier1EscapesRecent", latest.tier1EscapesRecent());
         o.addProperty("avoidZones", avoidZones.size());
+        if (recovery.tracked()) o.add("recovery", recovery.json());
         if (latest.active()) {
             JsonArray trail = new JsonArray();
             List<Sample> list = new ArrayList<>(samples);

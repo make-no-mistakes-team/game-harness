@@ -226,4 +226,37 @@ final class SafeDescentTest {
         assertEquals(SafeDescent.Method.AVOID, SafeDescent.Method.parse("avoid"));
         assertEquals(SafeDescent.Method.AUTO, SafeDescent.Method.parse("auto"));
     }
+
+    @Test void aMissingOrEvaporatingBucketCannotAuthorizeAClutchOrWaterfall() {
+        assertTrue(SafeDescent.canLaunchWithWater(false, 8));
+        assertFalse(SafeDescent.canLaunchWithWater(false, 9));
+        assertFalse(SafeDescent.canLaunchWithWater(false, -1));
+        assertFalse(SafeDescent.canLaunchWithWater(true, 0));
+        var missing = new SafeDescent.AssessmentInput(18, true, false, false, false, true, 0,
+            false, false, true, true, false, false, 0, 20, true, 0);
+        for (var request : new SafeDescent.Method[]{SafeDescent.Method.AUTO,
+                SafeDescent.Method.WATER_CLUTCH, SafeDescent.Method.WATER_POUR}) {
+            assertEquals(SafeDescent.Method.BOAT_DROP, SafeDescent.evaluateBestMethod(missing, request).method());
+        }
+    }
+
+    @Test void aDelayedClutchCannotLaunchOffCenterOrTowardAnotherShelf() {
+        VanillaTags.load();
+        BlockPos top = BlockPos.ORIGIN.up(24);
+        var ov = new SafeDescent.Overlook(top, Direction.EAST, top.east(), 0, 24, true,
+            SafeDescent.LandingSurface.DRY_SOLID, false, false, 0, null, null, false);
+        var lip = Vec3d.ofBottomCenter(top).add(.63, 0, 0);
+        assertTrue(SafeDescent.clutchAligned(lip, Vec3d.ZERO, top, Direction.EAST, true, false));
+        for (boolean first : new boolean[]{true, false}) {
+            assertFalse(SafeDescent.clutchAligned(lip.add(0, 0, .35), Vec3d.ZERO, top, Direction.EAST, first, false));
+            assertFalse(SafeDescent.clutchAligned(lip.add(-.45, 0, 0), Vec3d.ZERO, top, Direction.EAST, first, false));
+        }
+        var pad = BlockPos.ORIGIN.east().down();
+        var rock = Blocks.STONE.getDefaultState();
+        assertTrue(SafeDescent.clutchFloor(ov, pad, Direction.UP, rock));
+        assertFalse(SafeDescent.clutchFloor(ov, pad.down(), Direction.UP, rock));
+        assertFalse(SafeDescent.clutchFloor(ov, pad.east(), Direction.UP, rock));
+        assertFalse(SafeDescent.clutchFloor(ov, pad, Direction.NORTH, rock));
+        assertFalse(SafeDescent.clutchFloor(ov, pad, Direction.UP, Blocks.LAVA.getDefaultState()));
+    }
 }

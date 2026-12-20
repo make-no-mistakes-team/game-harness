@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
@@ -256,7 +257,6 @@ final class SurvivalReflexes {
 
         // 1. Reactive water-bucket MLG fall clutch & reclaim (delegated to SafeDescent; skips active intentional descent / boat rides!)
         if (descent != null && descent.tickReactiveFallClutch(player, world, currentTick)) {
-            escapeMenu();
             activeStatus = descent.statusText();
             return true;
         }
@@ -281,7 +281,7 @@ final class SurvivalReflexes {
             boolean headSolid = insideWall && !headSt.isAir() && headSt.getFluidState().isEmpty()
                 && !Perception.isUnbreakable(headSt);
             BlockPos toDig = headSolid ? headPos : feetPos;
-            motor.mineBlock(toDig, true, false);
+            motor.clearEmbeddedBlock(toDig);
             activeStatus = headSolid ? "clearing suffocating block" : "digging out embedded feet";
             return true;
         }
@@ -2476,6 +2476,33 @@ final class SurvivalReflexes {
                 && client.player.currentScreenHandler == client.player.playerScreenHandler) return true;
         recoverySwap = combatSwap = false;
         return gui.escapeDanger();
+    }
+
+    /** A last-tick clutch cannot wait for the foreground task's later interrupt.
+     * Cancel a draw with its original slot still selected. Only close this menu. */
+    static boolean prepareClutch(MinecraftClient client, GuiHands gui, ClientPlayerEntity player,
+                                 ClientWorld world, int slot) {
+        var interaction = client.interactionManager;
+        var menu = client.currentScreen;
+        var handler = player.currentScreenHandler;
+        return prepareClutch(
+            () -> interaction != null && interaction == client.interactionManager
+                && client.player == player && client.world == world && player.getWorld() == world
+                && player.isAlive() && !player.isRemoved() && !world.getDimension().ultrawarm()
+                && slot >= 0 && slot < 9 && player.getInventory().getStack(slot).isOf(Items.WATER_BUCKET),
+            () -> {
+                if (player.isUsingItem()) RangedSkill.interruptUse(player, interaction);
+            },
+            () -> client.currentScreen == menu && player.currentScreenHandler == handler && gui.escapeDanger(),
+            () -> client.currentScreen == null && player.currentScreenHandler == player.playerScreenHandler
+                && !player.isUsingItem());
+    }
+
+    static boolean prepareClutch(BooleanSupplier current, Runnable release, BooleanSupplier close,
+                                 BooleanSupplier ready) {
+        if (!current.getAsBoolean()) return false;
+        release.run();
+        return current.getAsBoolean() && close.getAsBoolean() && current.getAsBoolean() && ready.getAsBoolean();
     }
 
     private boolean escapeSpill(ClientPlayerEntity player, ClientWorld world, int tick) {

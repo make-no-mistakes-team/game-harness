@@ -1,7 +1,6 @@
 package io.gameharness.survival;
 
 import java.util.function.BooleanSupplier;
-import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -16,7 +15,9 @@ import net.minecraft.util.math.Vec3d;
 /** Capture the actual contact, including a deliberately selected mask, before deferring to vanilla. */
 record HeldMining(int tick, ClientWorld world, ClientPlayerEntity player, BlockPos target, BlockState block,
                   Vec3d stance, EntityPose pose, boolean grounded, Support floor, int slot,
-                  ItemStack hand, boolean route, BooleanSupplier guard) {
+                  ItemStack hand, Purpose purpose, BooleanSupplier guard) {
+    enum Purpose { ORDINARY, ROUTE, UNBURY, CONTAINED }
+
     record Support(BlockPos pos, BlockState state) {
         static Support under(ClientWorld world, ClientPlayerEntity player) {
             // On a lip the actual supporting block may be behind the player's center.
@@ -31,10 +32,10 @@ record HeldMining(int tick, ClientWorld world, ClientPlayerEntity player, BlockP
     }
 
     static HeldMining arm(int tick, ClientWorld world, ClientPlayerEntity player, BlockPos pos,
-                          BlockState block, boolean route, BooleanSupplier guard) {
+                          BlockState block, Purpose purpose, BooleanSupplier guard) {
         return new HeldMining(tick, world, player, pos, block, player.getPos(), player.getPose(),
             player.isOnGround(), Support.under(world, player),
-            player.getInventory().selectedSlot, player.getMainHandStack(), route, guard);
+            player.getInventory().selectedSlot, player.getMainHandStack(), purpose, guard);
     }
 
     boolean matches(int decision, Object visit, Object actor, BlockPos pos, BlockState state) {
@@ -49,10 +50,12 @@ record HeldMining(int tick, ClientWorld world, ClientPlayerEntity player, BlockP
             && slot == selected && ItemStack.areEqual(hand, tool);
     }
 
-    boolean safeCut(Function<BlockPos, BlockState> sight, boolean ultrawarm, boolean wet) {
+    boolean safeCut(LavaBreach.Sight sight, boolean ultrawarm, boolean wet, boolean burning) {
         BlockPos feet = BlockPos.ofFloored(stance);
+        if (burning && (purpose != Purpose.UNBURY || !target.equals(feet) && !target.equals(feet.up()))) return false;
         return LavaBreach.threat(feet, sight, ultrawarm) == null
-            && !LavaBreach.exposes(feet, target, floor.pos(), sight, route && !wet);
+            && !LavaBreach.exposes(feet, target, floor.pos(), sight, purpose == Purpose.ROUTE && !wet,
+                purpose == Purpose.CONTAINED);
     }
 
     private boolean hits(HitResult result, Vec3d eye, double reach) {

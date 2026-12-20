@@ -16,8 +16,8 @@ final class LeafPickupTest {
 
     @Test void aSecondLayerIsNotPermissionToStripMoreLeaves() {
         BlockPos near = LEAF.west();
-        CanopyExit.Probe shelf = p -> p.equals(near) || p.equals(near.down()) || p.equals(LEAF.down())
-            ? CanopyExit.Cell.LEAF : clearing(p);
+        LedgeExit.Probe shelf = p -> p.equals(near) || p.equals(near.down()) || p.equals(LEAF.down())
+            ? LedgeExit.Cell.LEAF : clearing(p);
         assertEquals(near, LeafPickup.landing(FEET, BODY, DROP.offset(-1, 0, 0), near, true, shelf));
         assertNull(LeafPickup.landing(FEET, BODY, DROP, LEAF, true, shelf));
     }
@@ -26,15 +26,15 @@ final class LeafPickupTest {
 
     @Test void logsAndWetLeavesAreNotDisposableSupports() {
         var leaves = Blocks.OAK_LEAVES.getDefaultState();
-        assertTrue(CanopyExit.dryLeaf(leaves));
-        assertFalse(CanopyExit.dryLeaf(leaves.with(net.minecraft.state.property.Properties.WATERLOGGED, true)));
-        assertFalse(CanopyExit.dryLeaf(Blocks.OAK_LOG.getDefaultState()));
-        assertFalse(CanopyExit.dryLeaf(null));
+        assertTrue(LedgeExit.dryLeaf(leaves));
+        assertFalse(LedgeExit.dryLeaf(leaves.with(net.minecraft.state.property.Properties.WATERLOGGED, true)));
+        assertFalse(LedgeExit.dryLeaf(Blocks.OAK_LOG.getDefaultState()));
+        assertFalse(LedgeExit.dryLeaf(null));
     }
 
-    private static CanopyExit.Cell clearing(BlockPos pos) {
-        if (pos.equals(LEAF)) return CanopyExit.Cell.LEAF;
-        return pos.getY() == -1 ? CanopyExit.Cell.GROUND : CanopyExit.Cell.OPEN;
+    private static LedgeExit.Cell clearing(BlockPos pos) {
+        if (pos.equals(LEAF)) return LedgeExit.Cell.LEAF;
+        return pos.getY() == -1 ? LedgeExit.Cell.GROUND : LedgeExit.Cell.OPEN;
     }
 
     @Test void cutOnlyTheSettledStacksSupportAndRequireAWalkableDropDestination() {
@@ -43,13 +43,13 @@ final class LeafPickupTest {
         assertNull(LeafPickup.landing(FEET, BODY, DROP.offset(0, .3, 0), LEAF, true, LeafPickupTest::clearing));
         assertNull(LeafPickup.landing(FEET, BODY, DROP.offset(.45, 0, 0), LEAF, true, LeafPickupTest::clearing));
         assertNull(LeafPickup.landing(FEET, BODY, DROP, LEAF, true,
-            p -> p.equals(LEAF) ? CanopyExit.Cell.GROUND : clearing(p)));
+            p -> p.equals(LEAF) ? LedgeExit.Cell.GROUND : clearing(p)));
         for (BlockPos unsafe : new BlockPos[]{LEAF.down(), LEAF.down(2), LEAF.down(3), FEET.east().down(), FEET.east().up()}) {
             assertNull(LeafPickup.landing(FEET, BODY, DROP, LEAF, true,
-                p -> p.equals(unsafe) ? CanopyExit.Cell.BLOCKED : clearing(p)));
+                p -> p.equals(unsafe) ? LedgeExit.Cell.BLOCKED : clearing(p)));
         }
         assertNull(LeafPickup.landing(FEET, BODY, DROP, LEAF, true,
-            p -> p.equals(LEAF.down(3)) ? CanopyExit.Cell.OPEN : clearing(p)));
+            p -> p.equals(LEAF.down(3)) ? LedgeExit.Cell.OPEN : clearing(p)));
     }
 
     @Test void noCutUnderHeelsOrWithinVanillaPickupRange() {
@@ -57,20 +57,20 @@ final class LeafPickupTest {
         Box low = DROP.offset(-1, -2, 0);
         assertTrue(LeafPickup.touching(BODY, low));
         assertNull(LeafPickup.landing(FEET, BODY, low, side, true,
-            p -> p.equals(side) ? CanopyExit.Cell.LEAF : clearing(p)));
+            p -> p.equals(side) ? LedgeExit.Cell.LEAF : clearing(p)));
         assertNull(LeafPickup.landing(FEET, BODY.offset(.4, 0, 0), low.offset(0, -1, 0), side.down(), true,
-            p -> p.equals(side.down()) ? CanopyExit.Cell.LEAF : clearing(p)));
+            p -> p.equals(side.down()) ? LedgeExit.Cell.LEAF : clearing(p)));
         assertEquals(FEET.east(2), LeafPickup.landing(FEET, BODY, low.offset(1, 0, 0), side.east(), true,
-            p -> p.equals(side.east()) ? CanopyExit.Cell.LEAF : clearing(p)));
+            p -> p.equals(side.east()) ? LedgeExit.Cell.LEAF : clearing(p)));
     }
 
     @Test void anObservedDiagonalApproachMustNotCrossAnOpenCorner() {
         BlockPos leaf = LEAF.north(2);
         Box stack = DROP.offset(0, 0, -2);
-        CanopyExit.Probe path = p -> p.equals(leaf) ? CanopyExit.Cell.LEAF : clearing(p);
+        LedgeExit.Probe path = p -> p.equals(leaf) ? LedgeExit.Cell.LEAF : clearing(p);
         assertEquals(leaf.down(2), LeafPickup.landing(FEET, BODY, stack, leaf, true, path));
         assertNull(LeafPickup.landing(FEET, BODY, stack, leaf, true,
-            p -> p.equals(FEET.north().down()) ? CanopyExit.Cell.OPEN : path.at(p)));
+            p -> p.equals(FEET.north().down()) ? LedgeExit.Cell.OPEN : path.at(p)));
     }
 
     @Test void losingTheDropCannotAuthorizeAnotherSwingOrClaimSuccess() {
@@ -95,10 +95,10 @@ final class LeafPickupTest {
     }
 
     @Test void knownHazardAndPartialSupportCannotCatchADrop() {
-        assertEquals(CanopyExit.Cell.BLOCKED, CanopyExit.cell(null));
+        assertEquals(LedgeExit.Cell.BLOCKED, LedgeExit.cell(null));
         for (var block : new net.minecraft.block.Block[]{Blocks.WATER, Blocks.LAVA, Blocks.CAMPFIRE,
                 Blocks.SWEET_BERRY_BUSH, Blocks.STONE_SLAB, Blocks.MAGMA_BLOCK, Blocks.POWDER_SNOW}) {
-            assertEquals(CanopyExit.Cell.BLOCKED, CanopyExit.cell(block.getDefaultState()));
+            assertEquals(LedgeExit.Cell.BLOCKED, LedgeExit.cell(block.getDefaultState()));
         }
     }
 }

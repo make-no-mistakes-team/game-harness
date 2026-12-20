@@ -21,6 +21,7 @@ final class LavaBreachTest {
     private final BlockState air = Blocks.AIR.getDefaultState();
     private final BlockState falling = Blocks.LAVA.getDefaultState().with(FluidBlock.LEVEL, 8);
     private final Map<BlockPos, BlockState> seen = new HashMap<>();
+    private final LavaBreach.Sight sight = new LavaBreach.Sight(feet, seen::get, seen::get);
     private final LavaBreach breach = new LavaBreach();
 
     private void tread(BlockPos step) {
@@ -107,19 +108,19 @@ final class LavaBreachTest {
         seen.put(feet.up(2), stone);
         seen.put(feet.up(3), falling);
         assertNull(danger());
-        assertTrue(LavaBreach.exposes(feet, feet.up(2), feet.down(), seen::get, false), "keep the cap");
+        assertTrue(LavaBreach.exposes(feet, feet.up(2), feet.down(), sight, false, false), "keep the cap");
         seen.put(feet.east(), Blocks.WATER.getDefaultState());
         seen.put(feet.east().up(), falling);
         seen.put(feet.east().down(), stone);
         seen.put(feet.east(2).down(), Blocks.LAVA.getDefaultState());
         assertNull(danger());
-        assertFalse(LavaBreach.exposes(feet, feet.east().down(), feet.down(), seen::get, false),
+        assertFalse(LavaBreach.exposes(feet, feet.east().down(), feet.down(), sight, false, false),
             "wet portal trench below the stance");
-        assertTrue(LavaBreach.exposes(feet, feet.east().down(), feet.east().down(), seen::get, false),
+        assertTrue(LavaBreach.exposes(feet, feet.east().down(), feet.east().down(), sight, false, false),
             "a trench under the trailing foot is not a safe cut");
-        assertTrue(LavaBreach.exposes(feet, feet.east().down(), feet.down(), seen::get, true),
+        assertTrue(LavaBreach.exposes(feet, feet.east().down(), feet.down(), sight, true, false),
             "ordinary dry tunnel cut would open water");
-        assertFalse(LavaBreach.exposes(feet, feet.west(), feet.down(), seen::get, false));
+        assertFalse(LavaBreach.exposes(feet, feet.west(), feet.down(), sight, false, false));
     }
 
     @Test void weakLevelFlowHasDifferentHorizontalReachInUltrawarmTerrain() {

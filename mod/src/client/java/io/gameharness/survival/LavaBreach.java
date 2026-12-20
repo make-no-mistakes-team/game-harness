@@ -24,28 +24,39 @@ final class LavaBreach {
 
     /** Outside the physical neighborhood only recheck a witnessed cell. A change there
      * invalidates the old sighting without discovering a new block behind a wall. */
-    static Function<BlockPos, BlockState> sight(MinecraftClient client, Perception perception) {
-        BlockPos feet = client.player.getBlockPos();
-        return p -> {
+    static Sight sight(MinecraftClient client, Perception perception) {
+        return new Sight(client.player.getBlockPos(), perception::getObserved, client.world::getBlockState);
+    }
+
+    record Sight(BlockPos feet, Function<BlockPos, BlockState> witnessed,
+                 Function<BlockPos, BlockState> live) implements Function<BlockPos, BlockState> {
+        @Override public BlockState apply(BlockPos p) {
             if (Math.abs(p.getX() - feet.getX()) <= 1 && Math.abs(p.getZ() - feet.getZ()) <= 1
                     && p.getY() >= feet.getY() - 1 && p.getY() <= feet.getY() + 2) {
-                return client.world.getBlockState(p);
+                return live.apply(p);
             }
-            BlockState seen = perception.getObserved(p);
+            BlockState seen = witnessed.apply(p);
             if (seen == null) return null;
-            BlockState now = client.world.getBlockState(p);
+            BlockState now = live.apply(p);
             return seen == now || lava(seen) && lava(now) ? now : null;
-        };
+        }
     }
 
     static boolean exposes(BlockPos feet, BlockPos cut, BlockPos support,
-                           Function<BlockPos, BlockState> sight, boolean avoidWater) {
+                           Sight sight, boolean avoidWater, boolean contained) {
         // A shore trench can be opened below a dry stance, even next to lava.
         boolean bank = cut.getY() < feet.getY() && !cut.equals(support) && !cut.equals(feet.down());
         for (Direction side : Direction.values()) {
             if (side == Direction.DOWN && !cut.equals(support)) continue;
-            BlockState st = sight.apply(cut.offset(side));
-            if (st == null) continue;
+            BlockPos neighbor = cut.offset(side);
+            BlockState st = sight.apply(neighbor);
+            if (st == null) {
+                // A changed witness revokes the cut without revealing the replacement.
+                // Only a recessed trench with its own live containment check may drain
+                // between samples. Never waive a change at the stance or above it.
+                if (!(bank && contained) && sight.witnessed().apply(neighbor) != null) return true;
+                continue;
+            }
             if (lava(st) && !bank || avoidWater && st.getFluidState().isIn(FluidTags.WATER)) return true;
         }
         return false;

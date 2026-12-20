@@ -30,7 +30,7 @@ final class HeldMiningTest {
 
     private HeldMining decision(int tick, BlockPos pos) {
         return new HeldMining(tick, null, null, pos, stone, stance, EntityPose.STANDING, true, floor, 2, pick,
-            true, () -> true);
+            HeldMining.Purpose.ROUTE, () -> true);
     }
 
     private static BlockHitResult hit(BlockPos pos) {
@@ -98,22 +98,23 @@ final class HeldMiningTest {
 
     @Test void interveningLavaCancelsAnOtherwiseValidSwingAndDoesNotEarnABreak() {
         var seen = new HashMap<BlockPos, BlockState>();
+        var sight = new LavaBreach.Sight(feet, seen::get, seen::get);
         seen.put(feet, Blocks.AIR.getDefaultState());
         seen.put(feet.up(), Blocks.AIR.getDefaultState());
         seen.put(feet.down(), stone);
         seen.put(mask, stone);
         key.request(decision(10, mask));
-        assertTrue(key.consume(true, cut -> ready(cut, mask, mask) && cut.safeCut(seen::get, false, false)));
+        assertTrue(key.consume(true, cut -> ready(cut, mask, mask) && cut.safeCut(sight, false, false, false)));
         key.beginTick(11);
         key.request(decision(11, mask));
         seen.put(feet.up(2), Blocks.LAVA.getDefaultState());
-        assertFalse(key.consume(true, cut -> ready(cut, mask, mask) && cut.safeCut(seen::get, false, false)));
+        assertFalse(key.consume(true, cut -> ready(cut, mask, mask) && cut.safeCut(sight, false, false, false)));
         assertNull(key.consumed());
         assertFalse(key.confirm(11, null, null, mask, stone));
         seen.put(feet.up(2), stone);
-        assertTrue(decision(12, mask).safeCut(seen::get, false, false));
+        assertTrue(decision(12, mask).safeCut(sight, false, false, false));
         seen.put(behind, Blocks.LAVA.getDefaultState());
-        assertFalse(decision(12, mask).safeCut(seen::get, false, false), "do not open the remaining barrier");
+        assertFalse(decision(12, mask).safeCut(sight, false, false, false), "do not open the remaining barrier");
     }
 
     @Test void aLostRetreatCancelsAnOtherwiseValidSpecialistCut() {
@@ -121,12 +122,81 @@ final class HeldMiningTest {
         BlockPos retreat = feet.west().down();
         seen.put(retreat, stone);
         key.request(new HeldMining(21, null, null, mask, stone, stance, EntityPose.STANDING, true, floor, 2, pick,
-            false, () -> Perception.isSolidSupport(seen.get(retreat))));
+            HeldMining.Purpose.ORDINARY, () -> Perception.isSolidSupport(seen.get(retreat))));
         seen.remove(retreat);
         assertFalse(key.consume(true, cut -> ready(cut, mask, mask)));
         assertFalse(key.confirm(21, null, null, mask, stone));
         seen.put(retreat, stone);
         assertFalse(key.consume(true, cut -> ready(cut, mask, mask)), "restoring a route requires a fresh decision");
+    }
+
+    @Test void aChangedAirWitnessBeyondTheBodyVetoesTheCutWithoutIdentifyingItsReplacement() {
+        var seen = new HashMap<BlockPos, BlockState>();
+        seen.put(feet, Blocks.AIR.getDefaultState());
+        seen.put(feet.up(), Blocks.AIR.getDefaultState());
+        seen.put(feet.down(), stone);
+        seen.put(mask, stone);
+        seen.put(behind, Blocks.AIR.getDefaultState());
+        var live = new HashMap<>(seen);
+        var sight = new LavaBreach.Sight(feet, seen::get, live::get);
+        var request = decision(20, mask);
+        assertTrue(request.safeCut(sight, false, false, false));
+        key.request(request);
+        live.put(behind, Blocks.LAVA.getDefaultState());
+        assertTrue(ready(request, mask, mask));
+        assertFalse(key.consume(true, cut -> cut.safeCut(sight, false, false, false)));
+        assertNull(sight.apply(behind));
+        assertTrue(seen.get(behind).isAir());
+        assertFalse(key.confirm(20, null, null, mask, stone));
+        seen.remove(behind);
+        var unknown = new LavaBreach.Sight(feet, seen::get, p -> {
+            assertNotEquals(behind, p, "do not probe a never-witnessed neighbor");
+            return live.get(p);
+        });
+        assertTrue(decision(21, mask).safeCut(unknown, false, false, false));
+    }
+
+    @Test void fireAllowsOnlyAnExplicitRescueOfTheEmbeddedBodyBlock() {
+        var seen = new HashMap<BlockPos, BlockState>();
+        var sight = new LavaBreach.Sight(feet, seen::get, seen::get);
+        seen.put(feet, Blocks.AIR.getDefaultState());
+        seen.put(feet.up(), stone);
+        seen.put(feet.down(), stone);
+        for (BlockPos target : new BlockPos[] {feet.up(), feet, mask}) {
+            seen.put(target, stone);
+            var rescue = new HeldMining(21, null, null, target, stone, stance, EntityPose.STANDING, true, floor,
+                2, pick, HeldMining.Purpose.UNBURY, () -> true);
+            assertFalse(decision(21, target).safeCut(sight, false, false, true));
+            key.request(rescue);
+            assertEquals(!target.equals(mask), key.consume(true, cut -> ready(cut, target, target)
+                && cut.safeCut(sight, false, false, true)));
+            seen.put(target.up(), Blocks.LAVA.getDefaultState());
+            assertFalse(rescue.safeCut(sight, false, false, true), "keep the fluid guard during rescue");
+            seen.put(target.up(), stone);
+        }
+    }
+
+    @Test void onlyALiveContainmentGuardCanAllowDrainageBelowADryStance() {
+        BlockPos trench = feet.east().down();
+        BlockPos boundary = trench.east();
+        var seen = new HashMap<BlockPos, BlockState>();
+        seen.put(feet, Blocks.AIR.getDefaultState());
+        seen.put(feet.up(), Blocks.AIR.getDefaultState());
+        seen.put(feet.down(), stone);
+        seen.put(trench, stone);
+        seen.put(boundary, Blocks.WATER.getDefaultState());
+        var live = new HashMap<>(seen);
+        var sight = new LavaBreach.Sight(feet, seen::get, live::get);
+        live.put(boundary, Blocks.AIR.getDefaultState());
+        assertFalse(decision(40, trench).safeCut(sight, false, false, false));
+        for (int tick = 40; tick <= 41; tick++) {
+            key.beginTick(tick);
+            key.request(new HeldMining(tick, null, null, trench, stone, stance, EntityPose.STANDING, true, floor,
+                2, pick, HeldMining.Purpose.CONTAINED, () -> live.get(boundary).isAir()));
+            if (tick == 41) live.put(boundary, Blocks.LAVA.getDefaultState());
+            assertEquals(tick == 40, key.consume(true, cut -> ready(cut, trench, trench)
+                && cut.safeCut(sight, false, false, false)));
+        }
     }
 
     @Test void changingVisitLifeOrBlockInvalidatesProgressAndBreakReceipts() {

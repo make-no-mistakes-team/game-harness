@@ -11,6 +11,7 @@ import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.vehicle.AbstractBoatEntity;
 import net.minecraft.item.BoatItem;
 import net.minecraft.item.Item;
@@ -109,8 +110,12 @@ final class SafeDescent {
                 hasPickaxe, scaffoldBlocks, health, wantDescend, hasWaterBucket ? 1 : 0);
         }
 
+        boolean usableWater() {
+            return hasWaterBucket && waterBucketCount > 0;
+        }
+
         boolean hasSpareWaterBucket() {
-            return hasWaterBucket && waterBucketCount >= 2;
+            return usableWater() && waterBucketCount >= 2;
         }
     }
 
@@ -141,7 +146,7 @@ final class SafeDescent {
 
     private enum Phase {
         IDLE,
-        PEEKING,
+        PEEKING, SHORT_DROP,
         // Water clutch
         CLUTCH_PREP, CLUTCH_JUMP, CLUTCH_FALL, CLUTCH_RECLAIM,
         // Water pour
@@ -170,6 +175,9 @@ final class SafeDescent {
 
     // Active descent execution state
     private Phase phase = Phase.IDLE;
+    private ShortDrop shortDrop;
+    private BlockPos inspectedLedge;
+    private final java.util.Set<BlockPos> rejectedLandings = new java.util.HashSet<>();
     private Method activeMethod = Method.AUTO;
     private Method requestedMethod = Method.AUTO;
     private Overlook activeOverlook;
@@ -296,7 +304,7 @@ final class SafeDescent {
         //    Also NEVER auto-strand our sole water bucket on a high cliff via WATER_POUR unless carrying >= 2 buckets
         //    or explicitly requested by the strategist!
         if (!in.floorObserved()) {
-            if (pref == Method.WATER_POUR && in.hasWaterBucket()) {
+            if (pref == Method.WATER_POUR && in.usableWater()) {
                 return new Decision(Method.WATER_POUR, true, "",
                     "floor unseen; pouring waterfall per explicit strategy");
             }
@@ -320,12 +328,12 @@ final class SafeDescent {
         if (pref != Method.AUTO) {
             switch (pref) {
                 case WATER_CLUTCH -> {
-                    if (in.hasWaterBucket() && (in.landingSolidDry() || in.landingWater())) {
+                    if (in.usableWater() && (in.landingSolidDry() || in.landingWater())) {
                         return new Decision(Method.WATER_CLUTCH, true, "", "water-bucket MLG fall clutch selected");
                     }
                 }
                 case WATER_POUR -> {
-                    if (in.hasWaterBucket()) {
+                    if (in.usableWater()) {
                         return new Decision(Method.WATER_POUR, true, "", "water-pour waterfall descent selected");
                     }
                 }
@@ -350,7 +358,7 @@ final class SafeDescent {
         }
 
         // 7. AUTO selection: pick best human-like safe descent method for terrain + gear!
-        if (in.hasWaterBucket()) {
+        if (in.usableWater()) {
             // Very clear dry landing + healthy + no hostiles + drop >= 8..36 -> crisp MLG clutch (immediately reclaims water at bottom!)
             if (in.landingSolidDry() && in.landingHostiles() == 0 && in.health() >= 14.0f
                     && in.dropDepth() >= 8 && in.dropDepth() <= 36 && !in.hasSteppedShelf()) {
@@ -397,6 +405,10 @@ final class SafeDescent {
 
     void resetForLife() {
         clearActive();
+        inspectedLedge = null;
+        rejectedLandings.clear();
+        preferredMethod = Method.AUTO;
+        lastOverlook = null;
         reactiveClutchActive = false;
         clutchSettleTicks = 0;
         lastTrackedHealth = Float.NaN;
@@ -417,7 +429,7 @@ final class SafeDescent {
     /** Critical movement only. Scouting, gearing up and working on solid ground remain interruptible. */
     boolean ownsDescentMovement() {
         return switch (phase) {
-            case POUR_PLACE, POUR_WAIT_STREAM, POUR_RECLAIM, POUR_RIDE,
+            case SHORT_DROP, POUR_PLACE, POUR_WAIT_STREAM, POUR_RECLAIM, POUR_RIDE,
                  CLUTCH_JUMP, CLUTCH_FALL, BOAT_STEER_OFF, BOAT_FALL, BOAT_DISMOUNT -> true;
             default -> false;
         };
@@ -426,7 +438,10 @@ final class SafeDescent {
     boolean isInBoatDrop() { return activeMethod == Method.BOAT_DROP && phase != Phase.IDLE; }
     boolean isReactiveClutchActive() { return reactiveClutchActive; }
     String activePhaseName() { return phase.name().toLowerCase(Locale.ROOT); }
-    String activeMethodName() { return phase == Phase.IDLE ? lastExecutedMethod : activeMethod.wireName(); }
+    String activeMethodName() {
+        if (phase == Phase.SHORT_DROP) return "short_drop";
+        return phase == Phase.IDLE ? lastExecutedMethod : activeMethod.wireName();
+    }
     String statusText() { return statusText; }
     String refusedHazard() { return refusedHazard; }
     boolean descentCompletedEver() { return descentCompletedEver; }
@@ -444,6 +459,11 @@ final class SafeDescent {
     /** Called every tick by AgentClient to maintain damage/altitude telemetry and passive overlook assessment. */
     void tickTelemetry(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (player == null || world == null || !player.isAlive()) return;
+        // Relinquish an inspection before reflexes run, even if an attacker appears at the lip.
+        if (shortDrop != null && player.isOnGround() && ShortDrop.exposed(player, perception, currentTick)
+                && player.getY() >= shortDrop.origin().getY()) {
+            clearActive();
+        }
         double y = player.getY();
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
@@ -499,7 +519,7 @@ final class SafeDescent {
     boolean tickReactiveFallClutch(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (player == null || world == null || !player.isAlive()) return false;
         // Let intentional SafeDescent own the body if it is currently running!
-        if (phase != Phase.IDLE) {
+        if (phase != Phase.IDLE || world.getDimension().ultrawarm()) {
             reactiveClutchActive = false;
             return false;
         }
@@ -583,7 +603,71 @@ final class SafeDescent {
         this.statusText = "inspecting cavern drop";
     }
 
+    static boolean boatDeck(BlockPos tread, LedgeExit.Probe probe) {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            if (LedgeExit.levelPath(tread, tread.offset(side, 2), probe)) return true;
+        }
+        return false;
+    }
+
+    private LedgeExit.Risk shortDropRisk(ClientPlayerEntity player, int tick) {
+        // Walking and a reachable side cut have already been checked. A pick,
+        // spare planks or loose blocks alone do not establish another descent.
+        BlockPos tread = ShortDrop.support(player, perception);
+        boolean equipped = usableWaterBuckets(player) > 0 || countBoats(player) > 0 && tread != null
+            && boatDeck(tread, p -> LedgeExit.cell(perception.getObserved(p)));
+        return new LedgeExit.Risk(player.getHealth(), player.getHungerManager().getFoodLevel(),
+            player.getAttributeValue(EntityAttributes.SAFE_FALL_DISTANCE),
+            player.getAttributeValue(EntityAttributes.FALL_DAMAGE_MULTIPLIER),
+            ShortDrop.exposed(player, perception, tick), equipped || preferredMethod == Method.AVOID);
+    }
+
+    boolean tryShortDrop(ClientPlayerEntity player, ClientWorld world, int tick, ProgressMonitor monitor) {
+        if (phase != Phase.IDLE || !monitor.needsEscape() || !player.isOnGround() || player.isUsingItem()
+                || player.isSleeping() || client.currentScreen != null || gui.isBusy()) return false;
+        BlockPos origin = ShortDrop.support(player, perception);
+        if (origin == null) return false;
+        var seen = ShortDrop.corridor(perception, world);
+        if (!LedgeExit.stranded(origin, seen, monitor::visitedDuringStall)) return false;
+        var risk = shortDropRisk(player, tick);
+        if (!risk.allows(4)) {
+            monitor.escapeRefused(risk.equipped() ? "prefer_equipped_descent_or_avoid"
+                : risk.threatened() ? "unsafe_ledge_exposure" : "insufficient_fall_reserve");
+            return false;
+        }
+        // Retire only the failed approach. A newly witnessed landing can reopen
+        // this method without replaying the same inspection or launch.
+        if (!origin.equals(inspectedLedge)) rejectedLandings.clear();
+        else if (LedgeExit.drop(origin, risk, seen, rejectedLandings, monitor::visitedDuringStall) == null) return false;
+        clearActive();
+        shortDrop = new ShortDrop(motor, perception, monitor, origin,
+            Direction.fromHorizontalDegrees(player.getYaw()), rejectedLandings, tick);
+        monitor.recordLocalEscapeHandled(origin, "inspect_ledge", tick);
+        setPhase(Phase.SHORT_DROP);
+        statusText = shortDrop.status();
+        refusedHazard = "";
+        motor.requestSneak();
+        return true;
+    }
+
+    private RunStatus tickShortDrop(ClientPlayerEntity player, ClientWorld world, int tick) {
+        RunStatus result = shortDrop.tick(player, world, shortDropRisk(player, tick), tick);
+        statusText = shortDrop.status();
+        if (result != RunStatus.RUNNING) {
+            if (result == RunStatus.COMPLETED) {
+                descentCompletedEver = true;
+                lastExecutedMethod = "short_drop";
+            } else {
+                inspectedLedge = shortDrop.origin();
+                if (shortDrop.target() != null) rejectedLandings.add(shortDrop.target().landing());
+            }
+            clearActive();
+        }
+        return result;
+    }
+
     void clearActive() {
+        shortDrop = null;
         phase = Phase.IDLE;
         activeMethod = Method.AUTO;
         activeOverlook = null;
@@ -641,7 +725,8 @@ final class SafeDescent {
 
         // Between blocks vanilla briefly reports no breaking progress. Use the
         // actual cut receipt, not a held attack or a more generous travel timeout.
-        if (phase != Phase.PEEKING && phase != Phase.POUR_WAIT_STREAM && phase != Phase.POUR_RECLAIM) {
+        if (phase != Phase.PEEKING && phase != Phase.SHORT_DROP
+                && phase != Phase.POUR_WAIT_STREAM && phase != Phase.POUR_RECLAIM) {
             BlockPos cut = motor.lastBrokenTick() == currentTick ? motor.lastBrokenBlock() : null;
             if (progress.stalled(player.getPos(), motor.isMining(), stairNextStep, cut)) {
                 clearActive();
@@ -661,6 +746,7 @@ final class SafeDescent {
         }
 
         return switch (phase) {
+            case SHORT_DROP -> tickShortDrop(player, world, currentTick);
             case PEEKING -> tickPeeking(player, world);
             case CLUTCH_PREP -> tickClutchPrep(player, world);
             case CLUTCH_JUMP -> tickClutchJump(player, world);
@@ -788,72 +874,85 @@ final class SafeDescent {
 
     private RunStatus tickClutchPrep(ClientPlayerEntity player, ClientWorld world) {
         statusText = "preparing water-bucket clutch";
+        if (phaseTicks > 45 || activeOverlook == null) return refuseWaterDescent("unconfirmed_launch");
+        if (world.getDimension().ultrawarm()) return refuseWaterDescent("water_evaporates");
+        if (client.currentScreen != null || player.isUsingItem()) return refuseWaterDescent("hands_occupied");
         if (!ensureItemInHotbar(player, st -> st.isOf(Items.WATER_BUCKET))) {
-            if (GuiHands.countItem(player, Items.WATER_BUCKET) <= 0) {
-                clearActive();
-                return RunStatus.FAILED;
-            }
+            if (usableWaterBuckets(player) <= 0) return refuseWaterDescent("water_unavailable");
             return RunStatus.RUNNING;
         }
         int waterSlot = motor.findHotbarItem(Items.WATER_BUCKET);
+        if (waterSlot < 0) return refuseWaterDescent("water_unavailable");
         player.getInventory().selectedSlot = waterSlot;
-
-        if (activeOverlook == null) {
-            clearActive();
-            return RunStatus.FAILED;
-        }
-        // Final lava double-check before jumping!
-        if (isLandingLavaObserved(activeOverlook.dropCol(), activeOverlook.landingY())) {
-            refusedHazard = "lava_landing";
-            activeMethod = Method.AVOID;
-            lastExecutedMethod = Method.AVOID.wireName();
-            setPhase(Phase.AVOID_RETREAT);
-            return RunStatus.RUNNING;
-        }
-
-        // Stand slightly back from edge, facing out over the drop column
-        Vec3d takeoff = Vec3d.ofBottomCenter(activeOverlook.takeoffPos());
-        double dist = Math.hypot(player.getX() - takeoff.x, player.getZ() - takeoff.z);
-        Vec3d aimDown = new Vec3d(
-            activeOverlook.dropCol().getX() + 0.5,
-            activeOverlook.landingY(),
-            activeOverlook.dropCol().getZ() + 0.5
-        );
-        motor.lookAtPoint(aimDown, Motor.LookMode.NORMAL);
-
-        if (dist > 0.55 && phaseTicks < 45) {
-            motor.moveToward(takeoff, false, false, true, false);
-            return RunStatus.RUNNING;
-        }
-        if (phaseTicks >= 4) {
-            setPhase(Phase.CLUTCH_JUMP);
-        }
+        Direction side = activeOverlook.dropDir();
+        Vec3d lip = Vec3d.ofBottomCenter(activeOverlook.takeoffPos()).add(
+            .63 * side.getOffsetX(), 0, .63 * side.getOffsetZ());
+        if (!player.isOnGround() || player.isTouchingWater() || player.hasVehicle()
+                || player.getBlockY() != activeOverlook.takeoffPos().getY()
+                || player.getPos().squaredDistanceTo(lip) > 2.25) return refuseWaterDescent("off_launch_tread");
+        motor.lookAtAngles(dirToYaw(side), 89.5f, Motor.LookMode.FINE);
+        motor.moveToward(lip, false, false, true, false);
+        if (phaseTicks >= 4 && clutchReady(player, world, true)) setPhase(Phase.CLUTCH_JUMP);
         return RunStatus.RUNNING;
     }
 
+    static boolean clutchAligned(Vec3d pos, Vec3d velocity, BlockPos takeoff, Direction side,
+                                 boolean first, boolean sprinting) {
+        Vec3d delta = pos.subtract(Vec3d.ofBottomCenter(takeoff));
+        double along = delta.x * side.getOffsetX() + delta.z * side.getOffsetZ();
+        double across = delta.x * side.getOffsetZ() - delta.z * side.getOffsetX();
+        return !sprinting && Math.abs(delta.y) <= .01 && Math.abs(across) <= .1
+            && along >= .54 && along <= .81 && velocity.y <= 0
+            && velocity.horizontalLengthSquared() <= (first ? .0016 : .0225);
+    }
+
+    static boolean clutchFloor(Overlook ov, BlockPos floor, Direction face, BlockState surface) {
+        return ov.floorObserved() && !ov.landingHazard() && !ov.landingLava()
+            && face == Direction.UP && floor.equals(ov.dropCol().withY(ov.landingY() - 1))
+            && (ov.landingSurface() == LandingSurface.WATER
+                ? surface != null && surface.getFluidState().isIn(FluidTags.WATER)
+                : ov.landingSurface() == LandingSurface.DRY_SOLID && LedgeExit.cell(surface) == LedgeExit.Cell.GROUND);
+    }
+
+    private boolean clutchReady(ClientPlayerEntity player, ClientWorld world, boolean first) {
+        Overlook ov = activeOverlook;
+        if (ov == null || !player.isOnGround() || player.isUsingItem() || client.currentScreen != null
+                || player.isTouchingWater() || player.hasVehicle() || player.isOnFire()
+                || perception.hasIncomingArrow() || !perception.activeThreats(player).isEmpty()
+                || preferredMethod == Method.AVOID || player.getPitch() < 87
+                || Math.abs(MathHelper.wrapDegrees(player.getYaw() - dirToYaw(ov.dropDir()))) > 8
+                || !clutchAligned(player.getPos(), player.getVelocity(),
+                    ov.takeoffPos(), ov.dropDir(), first, player.isSprinting())) return false;
+        BlockPos support = ov.takeoffPos().down();
+        var tread = ShortDrop.checked(support, perception::getObserved, world::getBlockState);
+        if (!Perception.isSolidSupport(tread) || tread.getBlock().getSlipperiness() > .6f
+                || !tread.isFullCube(world, support)) return false;
+        // A distant shelf in the overlook fan cannot vouch for the actual drop column.
+        BlockHitResult sight = raycastPlayerLook(player, world, 50, RaycastContext.FluidHandling.ANY);
+        if (sight.getType() != HitResult.Type.BLOCK) return false;
+        BlockPos floor = sight.getBlockPos();
+        BlockState surface = world.getBlockState(floor);
+        perception.recordObserved(floor, surface, false);
+        return clutchFloor(ov, floor, sight.getSide(), surface) && !isLandingLavaObserved(ov.dropCol(), ov.landingY());
+    }
+
     private RunStatus tickClutchJump(ClientPlayerEntity player, ClientWorld world) {
-        statusText = "leaping for water clutch";
-        int waterSlot = motor.findHotbarItem(Items.WATER_BUCKET);
-        if (waterSlot >= 0) player.getInventory().selectedSlot = waterSlot;
-
-        Direction dir = activeOverlook.dropDir();
-        // Aim smoothly down toward the landing pad while stepping/hopping cleanly past the lip
-        Vec3d dropTarget = new Vec3d(
-            activeOverlook.dropCol().getX() + 0.5 + dir.getOffsetX() * 0.55,
-            activeOverlook.landingY(),
-            activeOverlook.dropCol().getZ() + 0.5 + dir.getOffsetZ() * 0.55
-        );
-        motor.lookAtPoint(dropTarget, Motor.LookMode.COMBAT);
-        motor.moveToward(dropTarget, false, phaseTicks == 1 && player.isOnGround(), false, false);
-        motor.commitLaunch();
-
-        // Once airborne and falling (or clearly past the lip), transition to CLUTCH_FALL!
-        if (!player.isOnGround() && (player.getY() < startY - 0.5 || player.getVelocity().y < -0.15)) {
+        if (!player.isOnGround()) {
             setPhase(Phase.CLUTCH_FALL);
-        } else if (phaseTicks > 50) {
-            clearActive();
-            return RunStatus.FAILED;
+            return tickClutchFall(player, world);
         }
+        statusText = "stepping off for a water clutch";
+        int waterSlot = motor.findHotbarItem(Items.WATER_BUCKET);
+        if (!canLaunchWithWater(world.getDimension().ultrawarm(), waterSlot)) {
+            return refuseWaterDescent("water_unavailable");
+        }
+        if (phaseTicks > 8 || !clutchReady(player, world, phaseTicks == 1)) {
+            return refuseWaterDescent("launch_or_landing_changed");
+        }
+        player.getInventory().selectedSlot = waterSlot;
+        motor.lookAtAngles(dirToYaw(activeOverlook.dropDir()), 89.5f, Motor.LookMode.FINE);
+        motor.moveToward(Vec3d.ofBottomCenter(activeOverlook.dropCol()), false, false, false, false);
+        motor.commitLaunch();
         return RunStatus.RUNNING;
     }
 
@@ -882,14 +981,13 @@ final class SafeDescent {
             return RunStatus.COMPLETED;
         }
 
-        // Gently keep horizontal alignment over the drop column so we don't snag a cliff lip
-        if (activeOverlook != null && player.getY() > activeOverlook.landingY() + 6.0) {
-            Vec3d colCenter = new Vec3d(activeOverlook.dropCol().getX() + 0.5 + activeOverlook.dropDir().getOffsetX() * 0.35,
-                player.getY(), activeOverlook.dropCol().getZ() + 0.5 + activeOverlook.dropDir().getOffsetZ() * 0.35);
-            double horizErr = Math.hypot(player.getX() - colCenter.x, player.getZ() - colCenter.z);
-            if (horizErr > 0.6) {
-                motor.moveRelativeToYaw(colCenter.x - player.getX(), colCenter.z - player.getZ(), false, false);
-            }
+        if (activeOverlook != null) {
+            Vec3d pad = Vec3d.ofBottomCenter(activeOverlook.dropCol());
+            Vec3d v = player.getVelocity();
+            double dx = pad.x - player.getX() - 4 * v.x;
+            double dz = pad.z - player.getZ() - 4 * v.z;
+            if (dx * dx + dz * dz > .025) motor.moveRelativeToYaw(dx, dz, false, false);
+            motor.commitLaunch();
         }
 
         if (waterSlot >= 0) {
@@ -919,6 +1017,7 @@ final class SafeDescent {
      * Motor.LookMode.COMBAT (no snap!) and right-clicks within vanilla block reach (~4.45m from eye).
      */
     private boolean stepMidAirWaterClutch(ClientPlayerEntity player, ClientWorld world, int waterSlot) {
+        if (!canLaunchWithWater(world.getDimension().ultrawarm(), waterSlot)) return false;
         // Predict landing block directly below current/next-tick XZ using observed blocks (or immediate vertical column)
         double predX = player.getX() + player.getVelocity().x * 1.5;
         double predZ = player.getZ() + player.getVelocity().z * 1.5;
@@ -932,19 +1031,17 @@ final class SafeDescent {
                 BlockPos hit = sight.getBlockPos();
                 BlockState state = world.getBlockState(hit);
                 perception.recordObserved(hit, state, false);
-                if (Perception.isSolidSupport(state)) landing = hit;
+                if (Perception.isSolidSupport(state) || observedWater(hit)) landing = hit;
             }
         }
+        if (landing != null && (observedWater(landing) || observedWater(landing.up()))) return false;
+        // Cancel an active draw and close a matching menu before any slot change.
+        if (!SurvivalReflexes.prepareClutch(client, gui, player, world, waterSlot)) return true;
         if (landing == null) {
             // Look down to acquire the real landing rather than probing unobserved terrain.
             player.getInventory().selectedSlot = waterSlot;
             motor.lookAtAngles(player.getYaw(), 86.5f, Motor.LookMode.COMBAT);
             return true;
-        }
-
-        // If landing is already water, no need to place!
-        if (observedWater(landing) || observedWater(landing.up())) {
-            return false;
         }
 
         player.getInventory().selectedSlot = waterSlot;
@@ -1045,6 +1142,7 @@ final class SafeDescent {
 
     private RunStatus tickPourApproach(ClientPlayerEntity player, ClientWorld world) {
         statusText = "approaching edge to pour waterfall";
+        if (world.getDimension().ultrawarm()) return refuseWaterDescent("water_evaporates");
         if (!ensureItemInHotbar(player, st -> st.isOf(Items.WATER_BUCKET))) {
             if (GuiHands.countItem(player, Items.WATER_BUCKET) <= 0) {
                 clearActive();
@@ -1061,7 +1159,7 @@ final class SafeDescent {
         // Peek straight down the actual column before the waterfall obscures it.
         holdPourPosition(player, 0.63);
         motor.lookAtAngles(dirToYaw(activeOverlook.dropDir()), 89.2f, Motor.LookMode.FINE);
-        if (phaseTicks > 65) return refusePour("unseen_floor");
+        if (phaseTicks > 65) return refuseWaterDescent("unseen_floor");
         if (!player.isOnGround() || player.getPitch() < 80f) return RunStatus.RUNNING;
         BlockHitResult sight = raycastPlayerLook(player, world, 50.0, RaycastContext.FluidHandling.ANY);
         BlockPos floor = sight.getBlockPos();
@@ -1070,11 +1168,11 @@ final class SafeDescent {
                 || floor.getX() != col.getX() || floor.getZ() != col.getZ()) return RunStatus.RUNNING;
         BlockState surface = world.getBlockState(floor);
         perception.recordObserved(floor, surface, false);
-        if (surface.getFluidState().isIn(FluidTags.LAVA)) return refusePour("lava_landing");
+        if (surface.getFluidState().isIn(FluidTags.LAVA)) return refuseWaterDescent("lava_landing");
         waterLanding = surface.getFluidState().isIn(FluidTags.WATER);
-        if (!waterLanding && !Perception.isSolidSupport(surface)) return refusePour("hazard_landing");
+        if (!waterLanding && !Perception.isSolidSupport(surface)) return refuseWaterDescent("hazard_landing");
         targetFloorY = floor.getY() + 1;
-        if (col.getY() - targetFloorY < 4) return refusePour("shallow_drop");
+        if (col.getY() - targetFloorY < 4) return refuseWaterDescent("shallow_drop");
         setPhase(Phase.POUR_PLACE);
         return RunStatus.RUNNING;
     }
@@ -1084,15 +1182,16 @@ final class SafeDescent {
         holdPourPosition(player, 0.0);
         BlockPos lip = activeOverlook.takeoffPos();
         int slot = motor.findHotbarItem(Items.WATER_BUCKET);
-        if (slot < 0 || phaseTicks > 45) return refusePour("pour_unavailable");
+        if (!canLaunchWithWater(client.world.getDimension().ultrawarm(), slot) || phaseTicks > 45)
+            return refuseWaterDescent("pour_unavailable");
         if (!player.isOnGround() || player.getPos().squaredDistanceTo(Vec3d.ofBottomCenter(lip)) > 0.08) {
             return RunStatus.RUNNING;
         }
         String hazard = pourHazard(player);
-        if (!hazard.isEmpty()) return refusePour(hazard);
+        if (!hazard.isEmpty()) return refuseWaterDescent(hazard);
         BlockState cell = perception.getObserved(lip);
         if (cell == null || !cell.isAir() || !Perception.isSolidSupport(perception.getObserved(lip.down()))) {
-            return refusePour("unsafe_lip");
+            return refuseWaterDescent("unsafe_lip");
         }
         motor.lookAtAngles(dirToYaw(activeOverlook.dropDir()), 86f, Motor.LookMode.FINE);
         if (motor.useBucket(slot, lip)) {
@@ -1141,7 +1240,7 @@ final class SafeDescent {
         return "";
     }
 
-    private RunStatus refusePour(String reason) {
+    private RunStatus refuseWaterDescent(String reason) {
         motor.requestSneak();
         refusedHazard = reason;
         clearActive();
@@ -1177,9 +1276,9 @@ final class SafeDescent {
         holdPourPosition(player, refusedHazard.isEmpty() ? 0.45 : 0.0);
         RunStatus result = recoverSource(player);
         if (result == RunStatus.RUNNING) return result;
-        if (result == RunStatus.FAILED) return refusePour("water_pickup_unconfirmed");
-        if (!refusedHazard.isEmpty()) return refusePour(refusedHazard);
-        if (!observedWater(activeOverlook.dropCol().down())) return refusePour("missing_waterfall");
+        if (result == RunStatus.FAILED) return refuseWaterDescent("water_pickup_unconfirmed");
+        if (!refusedHazard.isEmpty()) return refuseWaterDescent(refusedHazard);
+        if (!observedWater(activeOverlook.dropCol().down())) return refuseWaterDescent("missing_waterfall");
         setPhase(Phase.POUR_RIDE);
         return RunStatus.RUNNING;
     }
@@ -1199,10 +1298,12 @@ final class SafeDescent {
             return RunStatus.RUNNING;
         }
         if (player.isOnGround()) {
-            if (belowLip || phaseTicks > 25) return refusePour("blocked_waterfall");
+            if (belowLip || phaseTicks > 25) return refuseWaterDescent("blocked_waterfall");
+            if (!canLaunchWithWater(world.getDimension().ultrawarm(), motor.findHotbarItem(Items.WATER_BUCKET)))
+                return refuseWaterDescent("water_unavailable");
             String hazard = pourHazard(player);
-            if (!hazard.isEmpty()) return refusePour(hazard);
-            if (!observedWater(col.down())) return refusePour("missing_waterfall");
+            if (!hazard.isEmpty()) return refuseWaterDescent(hazard);
+            if (!observedWater(col.down())) return refuseWaterDescent("missing_waterfall");
         }
         steerInWater(player, col.getX() + 0.5, col.getZ() + 0.5);
         motor.commitLaunch();
@@ -2341,8 +2442,21 @@ final class SafeDescent {
         return avoidDropDir != null ? avoidDropDir.getOpposite() : Direction.NORTH;
     }
 
+    static boolean canLaunchWithWater(boolean ultrawarm, int waterSlot) {
+        return !ultrawarm && waterSlot >= 0 && waterSlot < 9;
+    }
+
+    private static int usableWaterBuckets(ClientPlayerEntity player) {
+        if (player.getWorld().getDimension().ultrawarm()) return 0;
+        int buckets = 0;
+        for (int i = 0; i < 36; i++) {
+            if (player.getInventory().getStack(i).isOf(Items.WATER_BUCKET)) buckets++;
+        }
+        return buckets;
+    }
+
     AssessmentInput buildInput(ClientPlayerEntity player, Overlook ov, boolean wantDescend) {
-        int waterBuckets = GuiHands.countItem(player, Items.WATER_BUCKET);
+        int waterBuckets = usableWaterBuckets(player);
         return new AssessmentInput(
             ov.dropDepth(),
             ov.floorObserved(),

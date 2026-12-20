@@ -228,4 +228,167 @@ final class ProgressMonitorTest {
         );
         assertEquals(rim, chosen, "Must aim at adjacent solid rim block when standing inside lava");
     }
+
+    private static ProgressMonitor blockedAcrossOrders() {
+        var monitor = new ProgressMonitor();
+        var watch = new ProgressMonitor.TravelWatch();
+        int tick = 0;
+        for (var kind : new TaskRunner.TaskKind[]{TaskRunner.TaskKind.NAVIGATE,
+                TaskRunner.TaskKind.GATHER_WOOD, TaskRunner.TaskKind.MINE_STONE}) {
+            var order = task(kind, kind.name());
+            assertFalse(monitor.needsEscape());
+            for (int i = 0; i < 120; i++) {
+                tick++;
+                if (tick % 20 == 0) sample(monitor, tick, BlockPos.ORIGIN, 10, false);
+                monitor.observeWork(order, false, 0, -1, tick);
+                monitor.observeApproach(BlockPos.ORIGIN, true, tick);
+                if (watch.observe(true, 0, 0, 0) == ProgressMonitor.TravelWatch.Response.ABANDON)
+                    monitor.recordFailedApproach(BlockPos.ORIGIN, kind, tick);
+            }
+        }
+        assertTrue(monitor.needsEscape());
+        assertEquals(3, monitor.toAlertJson().getAsJsonObject("recovery").get("failedApproaches").getAsInt());
+        return monitor;
+    }
+
+    @Test void newOrdersCannotEraseFailedTravelAndAnUnsuccessfulEscapeEscalatesExactlyOnce() {
+        var monitor = blockedAcrossOrders();
+        int first = monitor.alertSequence();
+        var retry = task(TaskRunner.TaskKind.EXPLORE, "new direction");
+        monitor.observeWork(retry, false, 0, -1, 361);
+        assertTrue(monitor.localEscapeDue(retry));
+        monitor.recordLocalEscapeHandled(BlockPos.ORIGIN, "new approach", 361);
+        assertFalse(monitor.localEscapeDue(retry));
+        for (int tick = 362; tick < 1362; tick++) {
+            monitor.observeWork(task(TaskRunner.TaskKind.SMELT, "iron"), true, 0, -1, tick);
+            monitor.observeApproach(BlockPos.ORIGIN, false, tick);
+            if (tick % 20 == 0) sample(monitor, tick, BlockPos.ORIGIN, 10, false);
+            assertFalse(monitor.needsEscape(), "a live furnace or safety response owns the body");
+            assertEquals(first, monitor.alertSequence());
+        }
+        sample(monitor, 1380, BlockPos.ORIGIN, 10, false);
+        sample(monitor, 1400, BlockPos.ORIGIN, 10, false);
+        assertTrue(monitor.latest().active());
+        assertFalse(monitor.needsEscape(), "do not replay a dispatched repair");
+        for (int i = 1; i <= 350; i++) {
+            int tick = 1400 + i;
+            var order = task(i % 2 == 0 ? TaskRunner.TaskKind.GATHER_FOOD : TaskRunner.TaskKind.NAVIGATE, "attempt-" + i);
+            monitor.observeWork(order, false, 0, -1, tick);
+            monitor.observeApproach(BlockPos.ORIGIN, true, tick);
+            if (tick % 20 == 0) sample(monitor, tick, BlockPos.ORIGIN, 10, false);
+            assertEquals(first + (i >= 120 ? 1 : 0), monitor.alertSequence());
+            assertFalse(monitor.localEscapeDue(order));
+        }
+        assertEquals("escape_failed", monitor.latest().diagnosis());
+        assertTrue(monitor.toAlertJson().getAsJsonObject("recovery").has("nextAction"));
+    }
+
+    @Test void leavingBrieflyOrPickingSomethingUpInTheTrapDoesNotProveRecovery() {
+        var monitor = blockedAcrossOrders();
+        sample(monitor, 380, BlockPos.ORIGIN, 11, false);
+        sample(monitor, 400, BlockPos.ORIGIN.west(8), 11, false);
+        assertFalse(monitor.needsEscape(), "do not redirect work outside the obstruction");
+        sample(monitor, 420, BlockPos.ORIGIN, 11, false);
+        assertTrue(monitor.needsEscape());
+        sample(monitor, 440, BlockPos.ORIGIN.down(5), 11, false);
+        sample(monitor, 460, BlockPos.ORIGIN.down(5).east(), 12, false);
+        sample(monitor, 480, BlockPos.ORIGIN, 12, false);
+        assertFalse(monitor.needsEscape(), "walking back through a known location is normal");
+        int seq = monitor.alertSequence();
+        monitor.recordFailedApproach(BlockPos.ORIGIN, TaskRunner.TaskKind.GATHER_WOOD, 600);
+        assertFalse(monitor.needsEscape(), "a relapse needs a different method");
+        assertTrue(monitor.latest().active());
+        assertEquals("returned_to_blocked_approach", monitor.latest().diagnosis());
+        assertEquals(seq + 1, monitor.alertSequence());
+        monitor.resetForLife();
+        monitor.recordFailedApproach(BlockPos.ORIGIN, TaskRunner.TaskKind.NAVIGATE, 720);
+        assertFalse(monitor.needsEscape());
+    }
+
+    @Test void anUnfundedExitNamesTheMissingConditionAndCannotCycleOnOneChangeOfHeading() {
+        var monitor = blockedAcrossOrders();
+        monitor.recordLocalEscapeHandled(BlockPos.ORIGIN, "inspection", 370);
+        monitor.observeWork(null, true, 0, -1, 380);
+        monitor.escapeRefused("missing_landing");
+        int first = monitor.alertSequence();
+        for (int i = 1; i <= 6; i++) {
+            monitor.escapeRefused("missing_landing");
+            sample(monitor, 380 + i * 20, BlockPos.ORIGIN, 10, false);
+        }
+        assertEquals("missing_landing", monitor.toAlertJson().getAsJsonObject("recovery").get("obstacle").getAsString());
+        assertEquals(first, monitor.alertSequence());
+        assertFalse(monitor.latest().localEscapeDue());
+    }
+
+    @Test void distantFailuresAndProductiveStopsCannotCombineIntoAnEscapeOrder() {
+        var monitor = new ProgressMonitor();
+        var kind = TaskRunner.TaskKind.EXPLORE;
+        sample(monitor, 0, BlockPos.ORIGIN, 10, false);
+        monitor.recordFailedApproach(BlockPos.ORIGIN, kind, 120);
+        monitor.recordFailedApproach(BlockPos.ORIGIN, kind, 240);
+        sample(monitor, 260, BlockPos.ORIGIN, 11, false);
+        monitor.recordFailedApproach(BlockPos.ORIGIN, kind, 400);
+        monitor.recordFailedApproach(BlockPos.ORIGIN.west(9), kind, 560);
+        monitor.recordFailedApproach(BlockPos.ORIGIN.west(9), kind, 2000);
+        monitor.recordFailedApproach(BlockPos.ORIGIN.west(9), kind, 2000);
+        assertFalse(monitor.needsEscape());
+        var watch = new ProgressMonitor.TravelWatch();
+        for (int i = 0; i < 119; i++) watch.observe(true, 0, 0, 0);
+        watch.reset();
+        assertEquals(ProgressMonitor.TravelWatch.Response.NONE, watch.observe(true, 0, 0, 0));
+    }
+
+    @Test void interruptedTravelNeedsAPriorFailureAndTheSameStationaryFooting() {
+        var monitor = new ProgressMonitor();
+        for (int tick = 0; tick < 600; tick++) monitor.observeApproach(BlockPos.ORIGIN, tick % 5 != 0, tick);
+        assertFalse(monitor.needsEscape());
+        monitor.recordFailedApproach(BlockPos.ORIGIN, TaskRunner.TaskKind.NAVIGATE, 600);
+        for (int tick = 601; tick <= 900; tick++) {
+            // Moving between stands on a small shelf is not stationary.
+            monitor.observeApproach(BlockPos.ORIGIN.west(tick % 3), true, tick);
+        }
+        assertFalse(monitor.needsEscape());
+        for (int tick = 901; tick <= 1200; tick++) {
+            var next = task(TaskRunner.TaskKind.EXPLORE, "probe" + tick);
+            monitor.observeWork(next, false, 0, -1, tick);
+            monitor.observeApproach(BlockPos.ORIGIN.west(), tick % 5 != 0, tick);
+        }
+        assertTrue(monitor.needsEscape());
+        monitor.recordLocalEscapeHandled(BlockPos.ORIGIN.west(), "new approach", 1200);
+        int seq = monitor.alertSequence();
+        for (int tick = 1201; tick <= 1500; tick++) {
+            monitor.observeApproach(BlockPos.ORIGIN.east(tick % 3), true, tick);
+        }
+        assertEquals(seq, monitor.alertSequence());
+        assertEquals("recovering", monitor.toAlertJson().getAsJsonObject("recovery").get("phase").getAsString());
+        sample(monitor, 1520, BlockPos.ORIGIN.east(8), 11, false);
+        assertEquals("verifying_exit", monitor.toAlertJson().getAsJsonObject("recovery").get("phase").getAsString());
+        sample(monitor, 1540, BlockPos.ORIGIN.east(9), 11, false);
+        assertEquals("recovered", monitor.toAlertJson().getAsJsonObject("recovery").get("phase").getAsString());
+        sample(monitor, 2800, BlockPos.ORIGIN, 11, false);
+        assertFalse(monitor.toAlertJson().has("recovery"));
+    }
+
+    @Test void replacementsAndTwoTreadPacingCannotStarveTheFirstIntervention() {
+        for (int span : new int[]{1, 2, 3}) {
+            var monitor = new ProgressMonitor();
+            var watch = new ProgressMonitor.TravelWatch();
+            for (int tick = 1; tick <= 420; tick++) {
+                BlockPos feet = BlockPos.ORIGIN.east((tick / 12) % span);
+                boolean moving = tick % 100 != 0;
+                var kind = tick / 100 % 2 == 0 ? TaskRunner.TaskKind.NAVIGATE : TaskRunner.TaskKind.GATHER_WOOD;
+                monitor.observeWork(moving ? task(kind, "order" + tick / 100) : null, false, 0, -1, tick);
+                monitor.observeApproach(feet, moving, tick);
+                assertNotEquals(ProgressMonitor.TravelWatch.Response.ABANDON, watch.observe(moving, feet.getX(), 0, 0));
+                if (tick % 20 == 0) sample(monitor, tick, feet, 1, false);
+            }
+            assertEquals(span < 3, monitor.needsEscape());
+            if (span < 3) {
+                monitor.recordLocalEscapeHandled(BlockPos.ORIGIN, "inspect", 421);
+                monitor.escapeRefused("no_safe_landing");
+                assertTrue(monitor.latest().active());
+                assertFalse(monitor.needsEscape());
+            }
+        }
+    }
 }

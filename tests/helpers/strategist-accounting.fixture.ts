@@ -22,6 +22,9 @@ mock.module("../../src/auth/manager.ts", () => ({
         if (options.reasoning !== (desktop ? "high" : undefined)) throw new Error("Wrong reasoning level");
         if (options.hideThinkingSummary !== !desktop) throw new Error("Wrong provider summary mode");
         const call = ++calls;
+        if (call === 2 && context.messages[0]!.content.includes("declined-memory")) {
+          throw new Error("Unadmitted notebook reached the next decision");
+        }
         if (call === 5) correctionSeen = context.messages[0]!.content.includes("Task 1: count must be an integer.")
           && !context.messages[0]!.content.includes("invalid-private-value");
         return {
@@ -36,6 +39,7 @@ mock.module("../../src/auth/manager.ts", () => ({
             } }] };
             return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
               rationale: "gather", replaceQueue: call !== 5, excavationMode: "safe_staircase",
+              memoryNotes: call === 1 ? "declined-memory" : "working",
               tasks: call >= 5 ? [] : [{ kind: "gather_wood", target: "logs", count: call === 4 ? "invalid-private-value" : 4, x: null, y: null, z: null }],
             } }] };
           },

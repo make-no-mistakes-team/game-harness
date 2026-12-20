@@ -451,6 +451,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   let plansApplied = 0;
   let seenApplied = "";
   let seenDecision = "";
+  let pendingNotes: { memory: string; summary: string } | undefined;
   let providerErrors = 0;
   let lastPlanId = "";
   let lastTriggerKey = "";
@@ -498,12 +499,19 @@ export function composeMacroStrategist(options: StrategistOptions,
   async function recordApplication(applied: LiveState["appliedPlan"]) {
     if (!applied?.planId || applied.planId === seenDecision || applied.planId !== lastPlanId) return;
     seenDecision = applied.planId;
+    const notes = pendingNotes;
+    pendingNotes = undefined;
     if (applied.accepted === false) {
       invalidOrder = "The player declined your revision. Check appliedPlan.reason and live orders before replanning.";
       await logEvent("plan_declined", applied);
       return;
     }
     seenApplied = applied.planId;
+    if (notes) {
+      if (notes.memory) memoryNotes = notes.memory;
+      recentDecisions.push(notes.summary);
+      while (recentDecisions.length > 6) recentDecisions.shift();
+    }
     plansApplied++;
     await logEvent("plan_applied", applied);
   }
@@ -726,12 +734,9 @@ export function composeMacroStrategist(options: StrategistOptions,
       if (parsed.goalComplete) completion = { id: planId, report: displayThought(parsed.rationale) };
       lastPlanId = planId;
       plansPublished++;
-      if (parsed.memoryNotes) {
-        memoryNotes = parsed.memoryNotes;
-      }
       const taskSummary = parsed.tasks.map(t => `${t.kind}(${t.target}x${t.count}${t.x !== null ? `@${t.x},${t.y},${t.z}` : ""})`).join(" -> ") || "continue current work";
-      recentDecisions.push(`t=${st.tick} life=${st.life} [${parsed.combatStance}]: ${taskSummary} | ${parsed.rationale}`);
-      while (recentDecisions.length > 6) recentDecisions.shift();
+      pendingNotes = { memory: parsed.memoryNotes,
+        summary: `t=${st.tick} life=${st.life} [${parsed.combatStance}]: ${taskSummary} | ${parsed.rationale}` };
       await logEvent("plan_published", {
         planId,
         ...request,
@@ -872,7 +877,8 @@ export function composeMacroStrategist(options: StrategistOptions,
         // Every revision gets a decision, including refusals after a
         // transfer. Never overwrite the actor's single mailbox.
         const awaitingAck = lastPlanId !== seenDecision;
-        if (eligible && waitMs <= 0 && !awaitingAck) {
+        const crossingComplete = options.goal === "nether_portal" && st.dimension === "minecraft:the_nether";
+        if (eligible && waitMs <= 0 && !awaitingAck && !crossingComplete) {
           lastTriggerKey = key;
           lastRequestAt = now;
           mealReported = needsMeal;

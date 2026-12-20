@@ -7,7 +7,7 @@ import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
 import { displayThought } from "./thought-text.ts";
 import { ExpeditionExperience } from "./experience.ts";
-import { PlanTimeline, unseenWork } from "./plan-timeline.ts";
+import { PlanTimeline, unseenWork, type OrderDisposition } from "./plan-timeline.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
   createSystemOneDecider,
@@ -159,6 +159,7 @@ interface LiveState {
   v: number;
   run: string;
   life: number;
+  visit?: number;
   tick: number;
   goal: string;
   health: number;
@@ -198,7 +199,8 @@ interface LiveState {
     incomingArrow: boolean;
     threats: { kind: string; dist: number; occluded: boolean; swelling?: boolean; drawing?: boolean }[];
   };
-  appliedPlan?: { planId: string; tick: number };
+  modelOrders?: OrderDisposition[];
+  appliedPlan?: { planId: string; tick: number; accepted?: boolean; reason?: string; dispositions?: OrderDisposition[] };
   descent?: {
     nearbyDrop: boolean;
     dropDepth: number;
@@ -448,9 +450,9 @@ export function composeMacroStrategist(options: StrategistOptions,
   let plansPublished = 0;
   let plansApplied = 0;
   let seenApplied = "";
+  let seenDecision = "";
   let providerErrors = 0;
   let lastPlanId = "";
-  let publishedAt = 0;
   let lastTriggerKey = "";
   let lastHandledFailedReceiptKey = "";
   let lastRequestAt = 0;
@@ -464,6 +466,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   let retryAt = 0;
   let lastLife: number | undefined;
   let lastDimension: string | undefined;
+  let lastVisit: number | undefined;
   const shutdown = new AbortController();
   const signal = AbortSignal.any([options.signal, shutdown.signal]);
   let advisor: ReturnType<typeof createSystemOneAdvisor> | undefined;
@@ -493,10 +496,16 @@ export function composeMacroStrategist(options: StrategistOptions,
   }
 
   async function recordApplication(applied: LiveState["appliedPlan"]) {
-    if (!applied?.planId || applied.planId === seenApplied) return;
+    if (!applied?.planId || applied.planId === seenDecision || applied.planId !== lastPlanId) return;
+    seenDecision = applied.planId;
+    if (applied.accepted === false) {
+      invalidOrder = "The player declined your revision. Check appliedPlan.reason and live orders before replanning.";
+      await logEvent("plan_declined", applied);
+      return;
+    }
     seenApplied = applied.planId;
     plansApplied++;
-    await logEvent("plan_applied", { planId: seenApplied, tick: applied.tick });
+    await logEvent("plan_applied", applied);
   }
 
   function computeTriggerKey(st: LiveState): string {
@@ -665,7 +674,7 @@ export function composeMacroStrategist(options: StrategistOptions,
 
       invalidOrder = "";
       const current = await readState();
-      if (!current || current.life !== st.life || current.dimension !== st.dimension || current.tick < st.tick) {
+      if (!current || current.life !== st.life || current.dimension !== st.dimension || current.visit !== st.visit || current.tick < st.tick) {
         await logEvent("plan_discarded", { ...request, category: current ? "context_changed" : "missing_state" });
         return;
       }
@@ -686,6 +695,11 @@ export function composeMacroStrategist(options: StrategistOptions,
         basisTick: st.tick,
         basisLife: st.life,
         basisDimension: st.dimension,
+        basisVisit: st.visit,
+        basisWorkIds: [...new Set([
+          ...(st.activeTask ? [st.activeTask.id] : []), ...st.queuedTasks.map(t => t.id),
+          ...(st.modelOrders ?? []).flatMap(t => [t.id, t.workId]),
+        ].filter(Boolean))],
         rationale: parsed.rationale,
         memoryNotes: parsed.memoryNotes,
         replaceQueue: parsed.replaceQueue,
@@ -711,7 +725,6 @@ export function composeMacroStrategist(options: StrategistOptions,
       timeline.published(planId, parsed.tasks);
       if (parsed.goalComplete) completion = { id: planId, report: displayThought(parsed.rationale) };
       lastPlanId = planId;
-      publishedAt = Date.now();
       plansPublished++;
       if (parsed.memoryNotes) {
         memoryNotes = parsed.memoryNotes;
@@ -783,9 +796,10 @@ export function composeMacroStrategist(options: StrategistOptions,
         await recordApplication(st.appliedPlan);
         timeline.observe(st);
         experience.observe(st);
-        if (st.life !== lastLife || st.dimension !== lastDimension) {
+        if (st.life !== lastLife || st.dimension !== lastDimension || st.visit !== lastVisit) {
           lastLife = st.life;
           lastDimension = st.dimension;
+          lastVisit = st.visit;
           lastTriggerKey = "";
           lastHandledFailedReceiptKey = "";
           lastHandledStallSeq = lastHandledMacroLoopSeq = 0;
@@ -855,10 +869,10 @@ export function composeMacroStrategist(options: StrategistOptions,
 
         prevVisibleHostiles = visibleHostiles;
         const waitMs = Math.max(lastRequestAt + cooldownMs, retryAt) - now;
-        // A slow call can outlast the request cooldown. Let the client publish
-        // its next two 15-tick samples before treating the old idle state as new.
-        const awaitingAck = lastPlanId && lastPlanId !== st.appliedPlan?.planId && now - publishedAt < 1_600;
-        if (eligible && waitMs <= 0 && (!awaitingAck || urgent)) {
+        // Every revision gets a decision, including refusals after a
+        // transfer. Never overwrite the actor's single mailbox.
+        const awaitingAck = lastPlanId !== seenDecision;
+        if (eligible && waitMs <= 0 && !awaitingAck) {
           lastTriggerKey = key;
           lastRequestAt = now;
           mealReported = needsMeal;

@@ -53,3 +53,70 @@ test("public trees cannot contain cycles, excessive nesting, hidden notes or edg
     expect(planRevisionSchema.safeParse({ ...base, nodes }).success).toBe(false);
   }
 });
+
+test("returning to the same dimension or gaining an unseen alias invalidates a destructive reply", () => {
+  const basis = { ...idle, visit: 1, activeTask: dig, modelOrders: [] };
+  expect(unseenWork(basis, { ...basis, visit: 3 })).toBe(true);
+  expect(unseenWork(basis, { ...basis, modelOrders: [
+    { id: "new-1", workId: dig.id, status: "retained", reason: "" },
+  ] })).toBe(true);
+});
+
+test("shared furnace orders follow the physical pause and settle by their individual receipts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "plan-"));
+  try {
+    const log = new PlanTimeline(dir, 1000);
+    log.published("fire", [{ label: "Three ingots", path: ["Smelt"] }, { label: "Five ingots", path: ["Smelt"] }]);
+    const work = { id: "fire-1", source: "model" };
+    const modelOrders = [
+      { id: "fire-1", status: "waiting", workId: work.id, reason: "" },
+      { id: "fire-2", status: "retained", workId: work.id, reason: "" },
+    ];
+    const start = { ...idle, modelOrders, activeTask: work,
+      appliedPlan: { planId: "fire", accepted: true, dispositions: modelOrders } };
+    expect(log.observe(start)!.nodes.map(n => n.status)).toEqual(["active", "active", "active"]);
+    const paused = { ...idle, tick: 20, modelOrders, queuedTasks: [work],
+      recentReceipts: [{ id: work.id, outcome: "interrupted" }] };
+    expect(log.observe(paused)!.nodes.map(n => n.status)).toEqual(["planned", "planned", "planned"]);
+    const settled = log.observe({ ...idle, tick: 30, modelOrders: [], recentReceipts: [
+      { id: "fire-1", outcome: "completed" }, { id: "fire-2", outcome: "partial" },
+    ] })!;
+    expect(settled.nodes.map(n => n.status)).toEqual(["blocked", "completed", "blocked"]);
+    expect(await log.drain()).toBe(true);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a refusal does not install orders and a missing receipt does not prove cancellation", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "plan-"));
+  try {
+    const log = new PlanTimeline(dir, 1000);
+    const batch = [{ label: "Dig", path: ["Search"] }];
+    log.published("route", batch);
+    const live = { ...idle, activeTask: dig, modelOrders: [
+      { id: dig.id, workId: dig.id, status: "waiting", reason: "" },
+    ] };
+    log.observe({ ...live, appliedPlan: { planId: "route", accepted: true } });
+    log.published("bad", batch);
+    expect(log.observe({ ...live, tick: 20, appliedPlan: { planId: "bad", accepted: false },
+      recentReceipts: [{ id: "bad-1", outcome: "blocked" }] })).toBeUndefined();
+    expect(log.observe({ ...idle, tick: 30, modelOrders: [] })!.nodes).toEqual([]);
+    expect(await log.drain()).toBe(true);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("supersession is visible even while an old physical action is settling", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "plan-"));
+  try {
+    const log = new PlanTimeline(dir, 1000);
+    log.published("route", [{ label: "Cut steps", path: ["Search"] }]);
+    const live = { ...idle, activeTask: dig };
+    log.observe({ ...live, appliedPlan: { planId: "route", accepted: true } });
+    log.published("new", [{ label: "Look", path: ["Search"] }]);
+    const next = { ...live, tick: 20, modelOrders: [], appliedPlan: { planId: "new", accepted: true, dispositions: [
+      { id: "route-1", status: "superseded", workId: dig.id, reason: "" },
+      { id: "new-1", status: "satisfied", workId: "", reason: "" },
+    ] } };
+    expect(log.observe(next)!.nodes.filter(n => n.kind === "step").map(n => n.status)).toEqual(["cancelled", "completed"]);
+    expect(await log.drain()).toBe(true);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

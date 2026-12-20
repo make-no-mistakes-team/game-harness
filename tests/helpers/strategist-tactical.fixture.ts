@@ -19,7 +19,7 @@ async function advance(ms: number) {
 }
 
 const dir = await mkdtemp(join(tmpdir(), "strategist-tactical-"));
-const state = { v: 2, run: "run", life: 1, tick: 20, goal: "diamond", dimension: "minecraft:overworld",
+const state = { v: 2, run: "run", life: 1, visit: 1, tick: 20, goal: "diamond", dimension: "minecraft:overworld",
   health: 9, food: 20, x: 0, y: 64, z: 0, status: "playing", inventory: {}, activeTask: null,
   queuedTasks: [], recentReceipts: [] };
 const mailbox = join(dir, "run/strategist");
@@ -45,7 +45,7 @@ mock.module("../../src/auth/manager.ts", () => ({
             if (call === 2 || call === 3) return { stopReason: "error", errorStatus: 429,
               errorMessage: "do not log this payload", content: [] };
             if (call === 4) {
-              state.life++;
+              state.visit += 2; // Left and returned through the same gate in this life.
               state.tick += 25;
               await save();
             }
@@ -85,6 +85,9 @@ try {
   assert.equal(prompts.length, 1);
   await advance(500);
   assert.equal(tacticalCalls, 1);
+  const first = await Bun.file(join(mailbox, "plan.json")).json();
+  await writeFile(join(mailbox, "state.json"), JSON.stringify({ ...state,
+    appliedPlan: { planId: first.planId, tick: state.tick, accepted: false, reason: "unseen work" } }));
   await advance(3000); // Pending evaluation cannot hold request 2.
   assert.equal(prompts.length, 2);
   assert(!prompts[1]!.includes("shouldInterruptProb"));
@@ -100,14 +103,15 @@ try {
   assert(prompts[2]!.includes("shouldInterruptProb"));
   await advance(3500);
   assert.equal(prompts.length, 3);
-  await advance(4500); // Repeated provider error waited 8s; life changes during request 4.
+  await advance(4500); // Repeated provider error waited 8s. Visit changes during request 4.
   assert.equal(prompts.length, 4);
   assert.equal(strategist.outcome().plansPublished, 1);
   await advance(3500); // Valid transport reset backoff, even though its plan was stale.
   assert.equal(prompts.length, 5);
   assert(!prompts[4]!.includes("stale memory"));
   const plan = JSON.parse(await readFile(join(mailbox, "plan.json"), "utf8"));
-  assert.equal(plan.basisLife, 2);
+  assert.equal(plan.basisLife, 1);
+  assert.equal(plan.basisVisit, 3);
   assert.equal(plan.basisDimension, state.dimension);
   assert.equal(plan.waitStyle, "still");
   await advance(500);
@@ -139,6 +143,7 @@ try {
   assert(events.some(row => row.event === "plan_discarded" && row.request === 4));
   assert(events.some(row => row.event === "plan_discarded" && row.category === "work_changed" && row.request === 6));
   assert.deepEqual(events.filter(row => row.event === "plan_applied").map(row => row.planId), [plan.planId]);
+  assert.deepEqual(events.filter(row => row.event === "plan_declined").map(row => row.planId), [first.planId]);
   assert.equal(strategist.outcome().providerErrors, 2);
   assert.equal(strategist.outcome().requests, 6);
   assert.equal(strategist.providerTimeline().length, 6);

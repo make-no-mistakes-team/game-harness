@@ -40,6 +40,16 @@ final class CraftBatchTest {
         assertEquals(List.of(trip, furnace, four), List.copyOf(pending));
     }
 
+    @Test void urgentToolReplacementCannotClaimADependentSpare() {
+        Task trip = order(MINE_ORE, "iron", 5);
+        Task picks = new Task("picks", CRAFT, "stone_pickaxe", 3, null, true, "model", trip.id());
+        var pending = new ArrayDeque<>(List.of(trip, picks));
+        Task repair = TaskRunner.replacementPick(pending, 10, 64);
+        assertEquals("local", repair.source());
+        assertEquals(1, repair.count());
+        assertEquals(List.of(trip, picks), List.copyOf(pending));
+    }
+
     @Test void adjacentInventoryQuotasTakeTheMaximumAndStopAtConsumption() {
         Task one = order(CRAFT, "stone_pickaxe", 1);
         Task two = order(CRAFT, "stone_pickaxe", 2);

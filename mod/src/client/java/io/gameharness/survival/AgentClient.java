@@ -59,6 +59,7 @@ public final class AgentClient implements ClientModInitializer {
 
     private long tick;
     private int life = 1;
+    private int visit = 1;
     private int deaths;
     private int respawns;
     private boolean wasDead;
@@ -200,6 +201,7 @@ public final class AgentClient implements ClientModInitializer {
         boolean transferred = campaign.observeAlive(dimension, respawned);
         if (tick == 1 || transferred || respawned) caves.enterDimension(dimension);
         if (respawned || transferred) {
+            visit++;
             pastime.cancel();
             gui.revoke();
             motor.releaseKeys();
@@ -224,6 +226,8 @@ public final class AgentClient implements ClientModInitializer {
 
         // 2. Check goal victory!
         if (hasAchievedGoal(player)) {
+            // A transfer can end the attempt before the next periodic state.
+            if (strategist != null) publishStrategy(client);
             publishProgress(client, "goal reached: " + goal, true, "playing");
             appendEvent("goal_won", "Achieved goal " + goal + " at tick " + tick);
             shutdown("goal_completed");
@@ -253,15 +257,23 @@ public final class AgentClient implements ClientModInitializer {
             progressMonitor.tick(player, client.world, perception, tasks, reflexes, portal, (int) tick);
         }
 
-        // 4. Poll any new macro plan from the async LLM strategist!
+        boolean decided = false;
         if (strategist != null && !player.isSleeping()) {
-            StrategistBridge.IncomingPlan plan = strategist.pollNewPlan(tick, life, client.world.getRegistryKey().getValue().toString());
+            StrategistBridge.IncomingPlan plan = strategist.pollNewPlan();
+            if (plan != null) {
+                var result = plan.admit(tasks, life, dimension.getValue().toString(), visit, (int) tick);
+                strategist.acknowledge(plan.planId(), tick, result);
+                decided = true;
+                if (!result.accepted()) {
+                    appendEvent("model_plan_declined", plan.planId() + " " + result.reason());
+                    plan = null;
+                }
+            }
             if (plan != null) {
                 if (plan.combatStance() != null && !plan.combatStance().isEmpty()) {
                     reflexes.setCombatStance(CombatPlanner.CombatStance.parse(plan.combatStance()));
                 }
                 if (!plan.waitStyle().isEmpty()) pastime.prefer(plan.waitStyle());
-                tasks.applyModelPlan(plan.tasks(), plan.replaceQueue(), plan.safeExcavation(), plan.descentMethod(), plan.basisTick(), (int) tick);
                 appendEvent("model_plan_applied", plan.planId()
                     + " [stance=" + (plan.combatStance().isEmpty() ? "unchanged" : plan.combatStance())
                     + ", descent=" + (plan.descentMethod() == null ? "unchanged" : plan.descentMethod().wireName())
@@ -302,7 +314,7 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!
-        if (strategist != null && (transferred || respawned || tick % 15 == 0 || tick <= 2)) publishStrategy(client);
+        if (strategist != null && (decided || transferred || respawned || tick % 15 == 0 || tick <= 2)) publishStrategy(client);
         long nowMs = System.currentTimeMillis();
         if (transferred || respawned || tick % 5 == 0 || nowMs - lastProgressWriteMs >= 250) {
             lastProgressWriteMs = nowMs;
@@ -313,7 +325,7 @@ public final class AgentClient implements ClientModInitializer {
 
     private void publishStrategy(MinecraftClient client) {
         strategist.publishState(client.player, client.world, perception, tasks, reflexes, descent, caves, portal,
-            deathMemory, progressMonitor, campaign, life, tick);
+            deathMemory, progressMonitor, campaign, life, visit, tick);
     }
 
     private boolean hasAchievedGoal(ClientPlayerEntity player) {

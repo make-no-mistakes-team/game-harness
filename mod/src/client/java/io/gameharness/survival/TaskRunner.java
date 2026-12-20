@@ -105,7 +105,7 @@ final class TaskRunner {
 
     private final ArrayDeque<Task> queue = new ArrayDeque<>();
     private final ArrayDeque<TaskReceipt> recentReceipts = new ArrayDeque<>();
-    private final TaskPolicy.History workHistory = new TaskPolicy.History();
+    private final OrderLedger orders = new OrderLedger();
     private final Set<BlockPos> blacklistedTargets = new HashSet<>();
     private final Set<Integer> ignoredDrops = new HashSet<>();
     private final java.util.Map<Integer, Integer> dropChaseCounts = new java.util.HashMap<>();
@@ -332,6 +332,7 @@ final class TaskRunner {
         lastAutoTriageTick = -240;
         pickupRouteId = pursuitId = -1;
         pursuitGoal = null;
+        orders.clear();
         queue.clear();
         active = null;
         activeTargetBlock = null;
@@ -416,6 +417,8 @@ final class TaskRunner {
     String statusText() { return statusText; }
     Task activeTask() { return active; }
     List<Task> queuedTasks() { return new ArrayList<>(queue); }
+    List<OrderLedger.Disposition> liveOrders() { return orders.liveOrders(); }
+    List<TaskReceipt> executionReceipts() { return orders.executionReceipts(); }
     Task combatOrder() { return active != null ? active : queue.peekFirst(); }
     List<TaskReceipt> recentReceipts() { return new ArrayList<>(recentReceipts); }
     int rockBrokenCount() { return rockBrokenCount; }
@@ -442,7 +445,7 @@ final class TaskRunner {
         };
     }
 
-    private static boolean sameSmelt(Task current, Task next) {
+    static boolean sameSmelt(Task current, Task next) {
         return current.kind() == TaskKind.SMELT && next != null && next.kind() == TaskKind.SMELT
             && current.target() != null && next.target() != null && Objects.equals(current.pos(), next.pos())
             && smeltGoal(current.target()).equals(smeltGoal(next.target()));
@@ -473,6 +476,8 @@ final class TaskRunner {
     }
 
     private void mergeQueuedSmelts() {
+        // Model quotas have already been merged and bound to order ids at admission.
+        if (modelControlled) return;
         if (!smeltRecovery && active != null && active.kind() == TaskKind.SMELT) {
             Task merged = mergeSmelts(active, queue);
             if (merged != active) reviseSmelt(merged);
@@ -585,62 +590,104 @@ final class TaskRunner {
         finishActive("replaced", "released after committed action", tick);
     }
 
-    void applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode, SafeDescent.Method descentMethod,
-                        int basisTick, int currentTick) {
-        this.modelControlled = true;
-        if (safeMode != null) this.safeExcavationMode = safeMode;
-        if (descent != null && descentMethod != null) {
-            descent.setPreferredMethod(descentMethod);
+    OrderLedger.Admission applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode,
+            SafeDescent.Method descentMethod, int basisTick, int currentTick) {
+        return applyModelPlan(tasks, replaceQueue, safeMode, descentMethod, basisTick, currentTick, null);
+    }
+
+    OrderLedger.Admission applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode,
+            SafeDescent.Method descentMethod, int basisTick, int currentTick, Set<String> seenIds) {
+        Task current = changingPlan ? null : active;
+        Task previous = queue.isEmpty() ? current : queue.getLast();
+        var change = orders.admit(active, changingPlan, queue, tasks == null ? List.of() : tasks, replaceQueue,
+            seenIds, basisTick, currentTick, this::satisfiedNow, this::recordReceipt);
+        if (!change.admission().accepted()) return change.admission();
+
+        modelControlled = true;
+        if (safeMode != null) safeExcavationMode = safeMode;
+        if (descent != null && descentMethod != null) descent.setPreferredMethod(descentMethod);
+        if (change.replacing()) waterSearch.stop.clear();
+        if (change.refill() != null) waterSearch.stop.appended(previous, change.refill());
+
+        Task retained = change.retained();
+        if (retained != null && retained != current) {
+            if (TaskPolicy.lavaSurvey(retained)) {
+                active = retained;
+                if (client.player != null) requestSurfaceSurvey(active, client.player);
+                if (passage.target() == null && !route.isMidPillar()) route.clear();
+            } else if (!reviseSmelt(retained)) {
+                active = retained;
+            }
         }
-        if (tasks == null || tasks.isEmpty()) return;
-        int startIndex = workHistory.firstPending(tasks, basisTick);
-        if (startIndex == tasks.size()) return;
-        if (!replaceQueue && active != null && "local".equals(active.source())
-                && (active.kind() == TaskKind.EXPLORE || active.kind() == TaskKind.EXPLORE_CAVE)) {
+        if (current != null && change.replacing() && retained == null) {
+            Task first = queue.getFirst();
+            var it = queue.iterator();
+            it.next();
+            boolean recoveryOrder = FoodRecovery.alternative(first, it.hasNext() ? it.next() : null);
+            double distance = activeTargetBlock != null && client.player != null
+                ? client.player.getBlockPos().getSquaredDistance(activeTargetBlock) : Double.POSITIVE_INFINITY;
+            float hp = client.player != null ? client.player.getHealth() : 20.0f;
+            boolean finishResource = !recoveryOrder && (shouldPreserveLockedResourceTask(
+                current.kind(), activeTargetBlock != null, first.kind(), hp, distance) || preserveSurfaceWork(first, currentTick));
+            changingPlan = true;
+            finishResourceUntil = finishResource ? currentTick + 40 : currentTick;
+            yieldToPlan(currentTick);
+        } else if (!replaceQueue && current != null && "local".equals(current.source())
+                && (current.kind() == TaskKind.EXPLORE || current.kind() == TaskKind.EXPLORE_CAVE)
+                && change.admission().dispositions().stream().anyMatch(d -> "waiting".equals(d.status()))) {
             changingPlan = true;
             finishResourceUntil = currentTick;
             yieldToPlan(currentTick);
         }
-        if (replaceQueue) {
-            changingPlan = false;
-            queue.clear();
-            waterSearch.stop.clear();
-            if (active != null) {
-                Task firstNew = tasks.get(startIndex);
-                Task secondNew = startIndex + 1 < tasks.size() ? tasks.get(startIndex + 1) : null;
-                boolean recoveryOrder = FoodRecovery.alternative(firstNew, secondNew);
-                boolean sameActive = TaskPolicy.sameWork(active, firstNew);
-                double targetDistSq = (activeTargetBlock != null && client.player != null)
-                    ? client.player.getBlockPos().getSquaredDistance(activeTargetBlock)
-                    : Double.POSITIVE_INFINITY;
-                float playerHp = client.player != null ? client.player.getHealth() : 20.0f;
-                boolean preserveLockedResource = shouldPreserveLockedResourceTask(
-                    active.kind(), activeTargetBlock != null, firstNew.kind(), playerHp, targetDistSq);
-                if (TaskPolicy.lavaSurvey(active) && TaskPolicy.lavaSurvey(firstNew) && client.player != null) {
-                    if (!sameActive) {
-                        active = firstNew;
-                        requestSurfaceSurvey(active, client.player);
-                        if (passage.target() == null && !route.isMidPillar()) route.clear();
-                    }
-                    startIndex++;
-                } else if (sameActive || reviseCraft(firstNew) || reviseSmelt(firstNew)) {
-                    startIndex++;
-                } else {
-                    boolean finishResource = !recoveryOrder && (preserveLockedResource || preserveSurfaceWork(firstNew, currentTick));
-                    changingPlan = true;
-                    finishResourceUntil = finishResource ? currentTick + 40 : currentTick;
-                    yieldToPlan(currentTick);
-                }
+        return change.admission();
+    }
+
+    private void recordReceipt(TaskReceipt receipt) {
+        recentReceipts.addLast(receipt);
+        while (recentReceipts.size() > 24) recentReceipts.removeFirst();
+    }
+
+    private boolean satisfiedNow(Task task) {
+        ClientPlayerEntity player = client.player;
+        if (player == null || gui.isBusy()) return false;
+        int target = Math.max(1, task.count());
+        String item = task.target() == null ? "" : VanillaRecipeCatalog.stripNamespace(
+            task.target().trim().toLowerCase(java.util.Locale.ROOT));
+        return switch (task.kind()) {
+            case GATHER_WOOD -> GuiHands.countLogs(player) >= target;
+            case MINE_STONE -> GuiHands.countStone(player) >= target;
+            case GATHER_FLINT -> GuiHands.countItem(player, Items.FLINT) >= target;
+            case FILL_WATER -> GuiHands.countItem(player, Items.WATER_BUCKET) > 0;
+            case GATHER_FOOD -> GuiHands.countEdibleFood(player, false) + countRawMeat(player) >= target;
+            case CLEAR_INVENTORY -> InventoryTriage.freeSlots(player) >= target;
+            case MINE_ORE -> {
+                Perception.OreKind ore = gatherOreKind(item);
+                yield ore != null && GuiHands.countItem(player, OreRecovery.drop(miningKind(ore))) >= target;
             }
-        }
-        for (int i = startIndex; i < tasks.size(); i++) {
-            Task proposed = tasks.get(i);
-            if (!replaceQueue && i == startIndex && proposed.kind() == TaskKind.FILL_WATER)
-                waterSearch.stop.append(queue, changingPlan ? null : active, proposed);
-            else TaskPolicy.append(queue, changingPlan ? null : active, proposed);
-        }
-        mergeQueuedSmelts();
-        mergeQueuedCrafts();
+            case GATHER_BLOCK -> {
+                if (isStoneRequest(item)) yield GuiHands.countStone(player) >= target;
+                Item drop = gatheredOreDrop(item);
+                if (drop != null) yield GuiHands.countItem(player, drop) >= target;
+                yield GuiHands.inventoryCounts(player).getOrDefault(item, 0) >= target;
+            }
+            case SMELT -> {
+                Item output = active != null && sameSmelt(active, task) && smeltOutputItem != null
+                    ? smeltOutputItem : resolveSmeltOutput(resolveSmeltInput(item, player));
+                yield smeltOutputCount(player, item, output) >= target;
+            }
+            case CRAFT -> {
+                GuiHands.RecipeId recipe = parseRecipe(item);
+                if (item.equals("planks")) yield GuiHands.countPlanks(player) >= target;
+                if (item.equals("boat")) yield SafeDescent.countBoats(player) >= target;
+                if (recipe != null && recipe.output != null) yield GuiHands.countItem(player, recipe.output) >= target;
+                yield GuiHands.inventoryCounts(player).getOrDefault(item, 0) >= target;
+            }
+            case NAVIGATE -> {
+                double radius = Math.max(1.5, task.count() > 0 ? task.count() : 2.5);
+                yield task.pos() != null && player.getBlockPos().getSquaredDistance(task.pos()) <= radius * radius;
+            }
+            default -> false;
+        };
     }
 
     com.google.gson.JsonObject campState(int tick) { return camp.describe(tick); }
@@ -1021,7 +1068,7 @@ final class TaskRunner {
                 && client.currentScreen == null && pendingUse == null && furnacePickup == null) {
             meal = foodRecoveryTask(player, world, currentTick);
             if (meal != null && active != null) {
-                if ("model".equals(active.source())) queue.addFirst(active);
+                if (!changingPlan && "model".equals(active.source())) queue.addFirst(active);
                 finishActive("replaced", "pausing for food and recovery", currentTick);
             }
         }
@@ -1404,17 +1451,11 @@ final class TaskRunner {
         packTable(world);
     }
 
-    private boolean reviseCraft(Task next) {
-        if (!CraftBatch.picks(active) || !CraftBatch.picks(next) || !Objects.equals(active.pos(), next.pos())) return false;
-        // A click already in flight will settle before tickCraft consults the new inventory target.
-        active = next;
-        return true;
-    }
-
     private void mergeQueuedCrafts() {
         if (!changingPlan && CraftBatch.picks(active)) {
-            active = CraftBatch.merge(active, queue);
-            if (!gui.isBusy() && queue.size() > 1 && craftBatch.replacingBefore(queue.peekFirst())) {
+            if (!modelControlled) active = CraftBatch.merge(active, queue);
+            if ("local".equals(active.source()) && !gui.isBusy() && queue.size() > 1
+                    && craftBatch.replacingBefore(queue.peekFirst())) {
                 active = craftBatch.extend(active, queue, GuiHands.countStone(client.player));
             }
         }
@@ -1422,7 +1463,7 @@ final class TaskRunner {
 
     /** Supply missing tools for the requested operation, never a hard-coded objective sequence. */
     private Task prepareWorkstation(Task requested, ClientPlayerEntity player, ClientWorld world, int tick) {
-        Task work = requested.kind() == TaskKind.CRAFT ? CraftBatch.merge(requested, queue) : requested;
+        Task work = !modelControlled && requested.kind() == TaskKind.CRAFT ? CraftBatch.merge(requested, queue) : requested;
         if (work.kind() == TaskKind.CRAFT) {
             GuiHands.RecipeId recipe = parseRecipe(work.target());
             if (recipe == null || recipe.output == null || GuiHands.countItem(player, recipe.output) >= work.count()) return work;
@@ -2127,6 +2168,7 @@ final class TaskRunner {
     }
 
     private void queueStonePickAndResume(int tick) {
+        if (changingPlan) return;
         if (queue.isEmpty() || !queue.peekFirst().id().equals(active.id())) queue.addFirst(active);
         craftBatch.interrupt(queue.peekFirst());
         queue.addFirst(replacementPick(queue, tick, GuiHands.countStone(client.player)));
@@ -4250,7 +4292,6 @@ final class TaskRunner {
         rimProbe = null;
         nextPassageTick = nextBlockSwap = 0;
         foodRecovery.reset();
-        workHistory.clear();
         shoreExit = new ShoreExit();
         crossing = new BoatCrossing();
         crossingRequest = null;
@@ -9424,11 +9465,7 @@ final class TaskRunner {
                     && InventoryTriage.freeSlots(client.player) < InventoryTriage.WORKSPACE_SLOTS) {
                 pickWorkspace.failed(InventoryTriage.freeSlots(client.player));
             }
-            workHistory.record(active, tick, outcome);
-            TaskPolicy.cancelDependents(queue, active.id(), outcome);
-            recentReceipts.addLast(new TaskReceipt(active.id(), active.kind().name().toLowerCase(),
-                active.target(), outcome, detail, tick));
-            while (recentReceipts.size() > 8) recentReceipts.removeFirst();
+            orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);
         }
         if (active != null && active.kind() == TaskKind.SMELT) {
             if (smeltRecovery && unfinishedSmelts.containsKey(placedFurnacePos)) smeltRetryTick = tick + 1200;

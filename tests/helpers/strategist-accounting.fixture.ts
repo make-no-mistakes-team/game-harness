@@ -58,7 +58,7 @@ try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
   const dir = join(root, "run");
-  const state = { v: 2, run: basename(dir), life: 1, tick: 1, goal: "diamond", health: 20,
+  const state = { v: 2, run: basename(dir), life: 1, dimension: "minecraft:overworld", visit: 3, tick: 1, goal: "diamond", health: 20,
     food: 20, y: 64, status: "playing", inventory: {}, queuedTasks: [], recentReceipts: [] };
   const strategist = composeMacroStrategist({ model: desktop ? { ...model, reasoning: "high" } : model,
     dir, goal: "diamond", objective: "", authDirectory: root,
@@ -71,8 +71,14 @@ try {
   const first = JSON.parse(await readFile(join(dir, "strategist/plan.json"), "utf8"));
   now += 30_000;
   await save({ ...state, tick: 2, inventory: { raw_iron: 3 } });
+  await delay(500);
+  if (strategist.outcome().plansPublished !== 1 || calls !== 1) throw new Error("Overwrote unacknowledged plan");
+  await save({ ...state, tick: 3, appliedPlan: { planId: first.planId, tick: 2, accepted: false, reason: "visit changed" },
+    modelOrders: [{ id: "request", status: "retained", workId: "physical", reason: "" }] });
   await until(async () => strategist.outcome().plansPublished, n => n === 2);
   const second = JSON.parse(await readFile(join(dir, "strategist/plan.json"), "utf8"));
+  if (second.basisVisit !== 3 || !["request", "physical"].every(id => second.basisWorkIds.includes(id)) ||
+      strategist.outcome().plansApplied !== 0) throw new Error("Lost visit, work identities or refusal");
   if (first.planId === second.planId) throw new Error("Expected two distinct published plans");
   await save({ ...state, appliedPlan: { planId: second.planId, tick: 3 } });
   await until(async () => strategist.outcome().plansApplied, n => n === 1);
@@ -104,7 +110,7 @@ try {
   const preserve = await Bun.file(join(dir, "strategist/plan.json")).json();
   if (preserve.replaceQueue || preserve.tasks.length || preserve.planId === second.planId)
     throw new Error("Continue decision must leave the existing work alone");
-  await save({ ...state, tick: 7 });
+  await save({ ...state, tick: 7, appliedPlan: { planId: preserve.planId, tick: 7, accepted: false } });
   now += 30_000;
   await until(async () => strategist.outcome().providerErrors, n => n === 3);
   if ((await Bun.file(join(dir, "strategist/plan.json")).json()).planId !== preserve.planId)

@@ -1,8 +1,6 @@
 package io.gameharness.survival;
 
-import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.List;
 import java.util.Objects;
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
@@ -12,6 +10,7 @@ final class TaskPolicy {
     private TaskPolicy() {}
 
     static boolean sameWork(Task current, Task proposed) {
+        if (current.safeMode() != proposed.safeMode()) return false;
         // A water coordinate is a lead, not a second bucket quota.
         if (current.kind() == TaskKind.FILL_WATER && proposed.kind() == TaskKind.FILL_WATER) return true;
         return current.kind() == proposed.kind() && current.count() == proposed.count()
@@ -24,78 +23,6 @@ final class TaskPolicy {
         return task != null && task.kind() == TaskKind.EXPLORE && SurfaceSurvey.lava(task.target());
     }
 
-    /** A reply may arrive after the player finished its first orders. Skip
-     * only a matching prefix. A later repeat after spending stock is valid. */
-    static final class History {
-        private record Finished(Task task, int tick) {}
-        private final ArrayDeque<Finished> recent = new ArrayDeque<>();
-
-        void record(Task task, int tick, String outcome) {
-            if ("replaced".equals(outcome) || task.kind() == TaskKind.FILL_WATER && !"completed".equals(outcome)) return;
-            if (recent.size() == 16) recent.removeFirst();
-            recent.addLast(new Finished(task, tick));
-        }
-
-        int firstPending(List<Task> tasks, int basisTick) {
-            int i = 0;
-            for (Finished finished : recent) {
-                if (i == tasks.size()) break;
-                if (finished.tick <= basisTick) continue;
-                Task next = tasks.get(i);
-                if (!individualAction(next) && sameWork(finished.task, next)) i++;
-            }
-            return i;
-        }
-
-        void clear() { recent.clear(); }
-    }
-
-    private static boolean replenishableAfter(Task proposed, Task intervening) {
-        return switch (proposed.kind()) {
-            case MINE_ORE -> intervening.kind() == TaskKind.SMELT || intervening.kind() == TaskKind.CRAFT;
-            case SMELT -> intervening.kind() == TaskKind.CRAFT || intervening.kind() == TaskKind.MINE_ORE
-                || intervening.kind() == TaskKind.GATHER_FOOD;
-            case CRAFT -> intervening.kind() == TaskKind.USE_ITEM || intervening.kind() == TaskKind.PLACE_BLOCK
-                || intervening.kind() == TaskKind.CAMP || intervening.kind() == TaskKind.CRAFT
-                    && !Objects.equals(intervening.target(), proposed.target());
-            case FILL_WATER -> intervening.kind() == TaskKind.USE_ITEM || intervening.kind() == TaskKind.CAST_PORTAL
-                || intervening.kind() == TaskKind.DESCEND_DROP;
-            case GATHER_FLINT -> intervening.kind() == TaskKind.CRAFT;
-            case GATHER_WOOD, MINE_STONE, GATHER_BLOCK -> intervening.kind() == TaskKind.CRAFT
-                || intervening.kind() == TaskKind.SMELT || intervening.kind() == TaskKind.PLACE_BLOCK;
-            case GATHER_FOOD -> intervening.kind() == TaskKind.SMELT || intervening.kind() == TaskKind.USE_ITEM;
-            case EXPLORE_CAVE, DIG_DOWN, NAVIGATE, EXPLORE -> switch (intervening.kind()) {
-                case DIG_DOWN, NAVIGATE, DESCEND_DROP, EXPLORE, EXPLORE_CAVE, RECOVER_ITEMS -> true;
-                default -> false;
-            };
-            default -> false;
-        };
-    }
-
-    private static boolean individualAction(Task task) {
-        return switch (task.kind()) {
-            case EYE, USE_ITEM, INTERACT_BLOCK, PLACE_BLOCK, CAMP -> true;
-            default -> false;
-        };
-    }
-
-    static void append(Deque<Task> queue, Task active, Task proposed) {
-        // A course belongs to the expedition, not to the number of times a plan listed it.
-        // Repeated clicks (use_item) and later production after consumption are distinct work.
-        if (lavaSurvey(proposed) && (lavaSurvey(active) || queue.stream().anyMatch(TaskPolicy::lavaSurvey))) return;
-        if (individualAction(proposed)) {
-            if (queue.size() < 8) queue.addLast(proposed);
-            return;
-        }
-        Task pending = active;
-        for (Task task : queue) {
-            if (replenishableAfter(proposed, task)) pending = null;
-            if (sameWork(task, proposed)) pending = task;
-        }
-        if (pending != null && sameWork(pending, proposed)) return;
-        if (queue.size() < 8) queue.addLast(proposed);
-    }
-
     /** A separate refill request can use a nearby bank before the preceding
      * descent. Never reorder a sequence the model sent together. */
     static final class WaterStop {
@@ -104,12 +31,10 @@ final class TaskPolicy {
         private Task paused;
         private String detourId;
 
-        void append(Deque<Task> queue, Task active, Task proposed) {
-            Task previous = queue.isEmpty() ? active : queue.peekLast();
-            TaskPolicy.append(queue, active, proposed);
+        void appended(Task previous, Task proposed) {
             if (previous != null && previous != paused && proposed.kind() == TaskKind.FILL_WATER
-                    && (previous.kind() == TaskKind.EXPLORE_CAVE || previous.kind() == TaskKind.DIG_DOWN)
-                    && queue.peekLast() == proposed) {
+                    && proposed.prerequisite() == null
+                    && (previous.kind() == TaskKind.EXPLORE_CAVE || previous.kind() == TaskKind.DIG_DOWN)) {
                 descent = previous;
                 refill = proposed;
             }
@@ -147,7 +72,7 @@ final class TaskPolicy {
         if (task.kind() != TaskKind.FILL_WATER || task.pos() == null) return task;
         double dx = task.pos().getX() + .5 - x, dz = task.pos().getZ() + .5 - z;
         if (dx * dx + dz * dz <= 24 * 24) return task;
-        return new Task(task.id(), task.kind(), task.target(), task.count(), null, task.safeMode(), task.source());
+        return new Task(task.id(), task.kind(), task.target(), task.count(), null, task.safeMode(), task.source(), task.prerequisite());
     }
 
     /** A blocked auto-craft can be retried after making room, not simply
@@ -162,21 +87,6 @@ final class TaskPolicy {
             if (failedAt >= 0 && freeSlots <= failedAt) return false;
             clear();
             return true;
-        }
-    }
-
-    // Follow explicit edges from the failed task; never guess dependencies
-    // from a recipe name or throw away an independent detour.
-    static void cancelDependents(Deque<Task> queue, String id, String outcome) {
-        if (!"failed".equals(outcome) && !"blocked".equals(outcome) && !"refused".equals(outcome)
-                && !"timeout".equals(outcome)) return;
-        var iter = queue.iterator();
-        while (iter.hasNext()) {
-            Task task = iter.next();
-            if (id.equals(task.prerequisite())) {
-                id = task.id();
-                iter.remove();
-            }
         }
     }
 

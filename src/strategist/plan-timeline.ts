@@ -4,11 +4,14 @@ import type { PlanNode, PlanRevision } from "../shared/plan.ts";
 import { displayThought } from "./thought-text.ts";
 
 type Work = { id: string; source: string };
+export interface OrderDisposition { id: string; status: string; workId: string; reason: string }
 interface Snapshot {
   life: number;
   tick: number;
   dimension: string;
-  appliedPlan?: { planId: string };
+  visit?: number;
+  appliedPlan?: { planId: string; accepted?: boolean; reason?: string; dispositions?: OrderDisposition[] };
+  modelOrders?: OrderDisposition[];
   activeTask?: Work | null;
   queuedTasks: Work[];
   recentReceipts: { id: string; outcome: string }[];
@@ -24,9 +27,32 @@ function clean(label: string) {
 // acknowledgement arrived in flight. Finishing an earlier task in the *same*
 // queue is expected: the actor already skips a completed prefix in that case.
 export function unseenWork(basis: Snapshot, current: Snapshot) {
+  if (basis.life !== current.life || basis.dimension !== current.dimension || basis.visit !== current.visit) return true;
+  if (current.modelOrders?.some(order => !basis.modelOrders?.some(t => t.id === order.id))) return true;
   const known = (w: Work) => w.id === basis.activeTask?.id || basis.queuedTasks.some(t => t.id === w.id);
   return (current.activeTask?.source === "model" && !known(current.activeTask)) ||
     current.queuedTasks.some(t => t.source === "model" && !known(t));
+}
+
+// A retained order follows a physical job while running. Only its own receipt
+// can settle it: collecting four ingots may meet one quota and miss another.
+function orderStatus(s: Snapshot, id: string): Entry["status"] | undefined {
+  const live = s.modelOrders?.find(t => t.id === id);
+  const decision = s.appliedPlan?.dispositions?.find(t => t.id === id);
+  if (decision?.status === "superseded") return "cancelled";
+  if (decision?.status === "satisfied") return "completed";
+  if (decision?.status === "blocked") return "blocked";
+  if (live || !s.modelOrders) {
+    const workId = live?.workId ?? decision?.workId ?? id;
+    if (s.activeTask?.id === workId) return "active";
+    if (s.queuedTasks.some(t => t.id === workId)) return "planned";
+  }
+  for (let i = s.recentReceipts.length - 1; i >= 0; i--) {
+    const receipt = s.recentReceipts[i]!;
+    if (receipt.id !== id || receipt.outcome === "interrupted") continue;
+    return receipt.outcome === "completed" ? "completed" : receipt.outcome === "replaced" ? "cancelled" : "blocked";
+  }
+  return undefined;
 }
 
 function tree(entries: Entry[], life: number): PlanNode[] {
@@ -70,6 +96,7 @@ export class PlanTimeline {
   private pending = new Map<string, readonly Description[]>();
   private life = 0;
   private dimension = "";
+  private visit?: number;
   private tick = -1;
   private seq = 0;
   private lastMs = 0;
@@ -84,39 +111,37 @@ export class PlanTimeline {
   }
 
   observe(s: Snapshot, now = Date.now()): PlanRevision | undefined {
-    if (s.tick < this.tick || s.life < this.life) return;
+    if (s.tick < this.tick || s.life < this.life
+        || (s.life === this.life && s.visit !== undefined && this.visit !== undefined && s.visit < this.visit)) return;
     this.tick = s.tick;
     let changed = false;
-    if (this.life !== s.life || this.dimension !== s.dimension) {
+    if (this.life !== s.life || this.dimension !== s.dimension || this.visit !== s.visit) {
       if (this.life !== s.life) {
         changed = this.entries.length > 0;
         this.entries = [];
       }
       this.life = s.life;
       this.dimension = s.dimension;
+      this.visit = s.visit;
     }
     const planId = s.appliedPlan?.planId;
     const batch = planId && this.pending.get(planId);
-    const liveStatus = (id: string): Entry["status"] | undefined => {
-      if (s.activeTask?.id === id) return "active";
-      if (s.queuedTasks.some(t => t.id === id)) return "planned";
-      let receipt;
-      for (let i = s.recentReceipts.length - 1; i >= 0; i--) {
-        if (s.recentReceipts[i]!.id === id) { receipt = s.recentReceipts[i]!; break; }
-      }
-      return !receipt ? undefined : receipt.outcome === "completed" ? "completed" : receipt.outcome === "replaced" ? "cancelled" : "blocked";
-    };
-    for (const entry of this.entries) {
-      if (entry.status !== "active" && entry.status !== "planned") continue;
-      const status = liveStatus(entry.id) ?? "cancelled";
+    this.entries = this.entries.filter(entry => {
+      if (entry.status !== "active" && entry.status !== "planned") return true;
+      const observed = orderStatus(s, entry.id);
+      // Only legacy snapshots inferred cancellation from absence. A gap in
+      // the bounded receipt window has no known terminal outcome.
+      if (!observed && s.modelOrders) { changed = true; return false; }
+      const status = observed ?? "cancelled";
       if (entry.status !== status) { entry.status = status; changed = true; }
-    }
+      return true;
+    });
     if (batch && planId) {
       this.pending.delete(planId);
-      batch.forEach((task, i) => {
+      if (s.appliedPlan?.accepted !== false) batch.forEach((task, i) => {
         const id = `${planId}-${i + 1}`;
-        const status = liveStatus(id);
-        if (!status) return; // merged, skipped or already satisfied; no execution receipt
+        const status = orderStatus(s, id);
+        if (!status) return;
         this.entries.push({ id, status, label: clean(task.label), path: task.path.map(clean) });
         changed = true;
       });

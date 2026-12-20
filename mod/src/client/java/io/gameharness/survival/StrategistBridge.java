@@ -12,7 +12,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -33,6 +36,8 @@ final class StrategistBridge {
         int basisTick,
         int basisLife,
         String basisDimension,
+        int basisVisit,
+        Set<String> basisWorkIds,
         String rationale,
         boolean replaceQueue,
         Boolean safeExcavation,
@@ -40,10 +45,23 @@ final class StrategistBridge {
         SafeDescent.Method descentMethod,
         String waitStyle,
         boolean goalComplete,
-        List<TaskRunner.Task> tasks
+        List<TaskRunner.Task> tasks,
+        String invalid
     ) {
-        boolean matches(int life, String dimension) {
-            return basisLife == life && dimension.equals(basisDimension);
+        boolean matches(int life, String dimension, int visit) {
+            return basisLife == life && dimension.equals(basisDimension) && basisVisit == visit;
+        }
+
+        OrderLedger.Admission admit(TaskRunner actor, int life, String dimension, int visit, int tick) {
+            String refusal = invalid;
+            if (refusal.isEmpty() && (!matches(life, dimension, visit) || basisTick < 0 || basisTick > tick)) {
+                refusal = "the observation no longer matches this visit";
+            }
+            if (refusal.isEmpty()) return actor.applyModelPlan(tasks, replaceQueue, safeExcavation, descentMethod,
+                basisTick, tick, basisWorkIds);
+            String reason = refusal;
+            return new OrderLedger.Admission(false, reason, tasks.stream()
+                .map(task -> new OrderLedger.Disposition(task.id(), "declined", "", reason)).toList());
         }
     }
 
@@ -56,9 +74,8 @@ final class StrategistBridge {
     private final AtomicReference<String> pendingStateJson = new AtomicReference<>();
     private final AtomicReference<IncomingPlan> incomingPlan = new AtomicReference<>();
 
-    private volatile String lastAppliedPlanId = "";
-    private String lastAppliedRationale = "";
-    private long lastAppliedTick = -1;
+    private volatile String decided = "";
+    private JsonObject decision;
     private volatile boolean closed;
 
     static StrategistBridge open(Path runDir, String goal) {
@@ -86,12 +103,13 @@ final class StrategistBridge {
     void publishState(ClientPlayerEntity player, ClientWorld world, Perception perception,
                       TaskRunner runner, SurvivalReflexes reflexes, SafeDescent descent, CaveExplorer caves,
                       PortalCaster portal, DeathMemory deathMemory, ProgressMonitor progressMonitor,
-                      CampaignProof campaign, int life, long tick) {
+                      CampaignProof campaign, int life, int visit, long tick) {
         if (closed || player == null || world == null) return;
         JsonObject root = new JsonObject();
         root.addProperty("v", 2);
         root.addProperty("run", runId);
         root.addProperty("life", life);
+        root.addProperty("visit", visit);
         root.addProperty("tick", tick);
         root.addProperty("goal", goal);
         root.addProperty("health", Math.round(player.getHealth() * 10.0) / 10.0);
@@ -172,6 +190,7 @@ final class StrategistBridge {
         JsonArray q = new JsonArray();
         for (TaskRunner.Task t : runner.queuedTasks()) q.add(taskJson(t));
         root.add("queuedTasks", q);
+        root.add("modelOrders", dispositions(runner.liveOrders()));
 
         // Recent receipts
         JsonArray receipts = new JsonArray();
@@ -524,28 +543,41 @@ final class StrategistBridge {
             root.add("macroLoopAlert", progressMonitor.toMacroLoopJson());
         }
 
-        if (!lastAppliedPlanId.isEmpty()) {
-            JsonObject app = new JsonObject();
-            app.addProperty("planId", lastAppliedPlanId);
-            app.addProperty("tick", lastAppliedTick);
-            root.add("appliedPlan", app);
-        }
+        if (decision != null) root.add("appliedPlan", decision);
 
         pendingStateJson.set(root.toString());
     }
 
-    IncomingPlan pollNewPlan(long currentTick, int life, String dimension) {
+    IncomingPlan pollNewPlan() {
         IncomingPlan p = incomingPlan.getAndSet(null);
-        if (p == null || p.planId().equals(lastAppliedPlanId)) return null;
-        if (!p.matches(life, dimension)) return null;
-        lastAppliedPlanId = p.planId();
-        lastAppliedRationale = p.rationale();
-        lastAppliedTick = currentTick;
-        return p;
+        return p == null || p.planId().equals(decided) ? null : p;
     }
 
-    String lastAppliedPlanId() { return lastAppliedPlanId; }
-    String lastAppliedRationale() { return lastAppliedRationale; }
+    // The host waits for a decision, including for a rejected or superseded plan.
+    // Snapshotting a file or parsing its contents does not admit a single order.
+    void acknowledge(String planId, long tick, OrderLedger.Admission admission) {
+        JsonObject app = new JsonObject();
+        app.addProperty("planId", planId);
+        app.addProperty("tick", tick);
+        app.addProperty("accepted", admission.accepted());
+        app.addProperty("reason", admission.reason());
+        app.add("dispositions", dispositions(admission.dispositions()));
+        decision = app;
+        decided = planId;
+    }
+
+    static JsonArray dispositions(List<OrderLedger.Disposition> orders) {
+        JsonArray array = new JsonArray(orders.size());
+        for (OrderLedger.Disposition order : orders) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("id", order.id());
+            entry.addProperty("status", order.status());
+            entry.addProperty("workId", order.workId());
+            entry.addProperty("reason", order.reason());
+            array.add(entry);
+        }
+        return array;
+    }
 
     void close() {
         closed = true;
@@ -571,21 +603,40 @@ final class StrategistBridge {
         if (Files.isRegularFile(planFile, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 String raw = Files.readString(planFile, StandardCharsets.UTF_8);
-                IncomingPlan parsed = parsePlan(raw);
-                if (parsed != null && !parsed.planId().equals(lastAppliedPlanId)) {
+                IncomingPlan parsed = parsePlan(raw, runId);
+                if (parsed != null && !parsed.planId().equals(decided)) {
                     incomingPlan.set(parsed);
                 }
             } catch (IOException | RuntimeException ignored) {}
         }
     }
 
-    private IncomingPlan parsePlan(String raw) {
+    static IncomingPlan parsePlan(String raw, String runId) {
         JsonObject obj = JsonParser.parseString(raw).getAsJsonObject();
         if (!runId.equals(str(obj, "run"))) return null;
         String planId = str(obj, "planId");
         if (planId.isEmpty()) return null;
+        try {
+            return decode(obj, planId);
+        } catch (RuntimeException malformed) {
+            // An acknowledged rejection lets the producer correct an invalid
+            // envelope. Never shift ordinals by dropping one task and using the rest.
+            return new IncomingPlan(planId, -1, -1, "", -1, Set.of(), "", false, null, "",
+                null, "", false, List.of(), "invalid plan envelope or task");
+        }
+    }
+
+    private static IncomingPlan decode(JsonObject obj, String planId) {
+        if (integer(obj, "v") != 2 || !obj.get("tasks").isJsonArray() || obj.getAsJsonArray("tasks").size() > 5)
+            throw new IllegalArgumentException();
+        var seen = new HashSet<String>();
+        for (JsonElement id : obj.getAsJsonArray("basisWorkIds")) {
+            if (!id.isJsonPrimitive() || !id.getAsJsonPrimitive().isString() || id.getAsString().isBlank())
+                throw new IllegalArgumentException();
+            seen.add(id.getAsString());
+        }
         String rationale = str(obj, "rationale");
-        boolean replace = obj.has("replaceQueue") && obj.get("replaceQueue").getAsBoolean();
+        boolean replace = flag(obj, "replaceQueue");
         Boolean safeMode = null;
         if (obj.has("excavationMode") && !obj.get("excavationMode").isJsonNull()) {
             String m = obj.get("excavationMode").getAsString();
@@ -598,40 +649,36 @@ final class StrategistBridge {
             descentMethod = SafeDescent.Method.parse(obj.get("descentMethod").getAsString());
         }
         List<TaskRunner.Task> tasks = new ArrayList<>();
-        if (obj.has("tasks") && obj.get("tasks").isJsonArray()) {
-            int idx = 0;
-            for (JsonElement el : obj.getAsJsonArray("tasks")) {
-                if (!el.isJsonObject()) continue;
-                JsonObject to = el.getAsJsonObject();
-                TaskRunner.TaskKind kind = parseKind(str(to, "kind"));
-                if (kind == null) continue;
-                String target = str(to, "target");
-                int count = to.has("count") && to.get("count").isJsonPrimitive() ? to.get("count").getAsInt() : 1;
-                BlockPos pos = null;
-                if (to.has("x") && to.has("y") && to.has("z")
-                        && !to.get("x").isJsonNull() && !to.get("y").isJsonNull() && !to.get("z").isJsonNull()) {
-                    pos = new BlockPos(to.get("x").getAsInt(), to.get("y").getAsInt(), to.get("z").getAsInt());
-                }
-                boolean safe = safeMode != null ? safeMode : true;
-                String prerequisite = idx > 0 && to.has("dependsOnPrevious") && to.get("dependsOnPrevious").getAsBoolean()
-                    ? planId + "-" + idx : null;
-                tasks.add(new TaskRunner.Task(planId + "-" + (++idx), kind, target, count, pos, safe, "model", prerequisite));
-            }
+        for (JsonElement el : obj.getAsJsonArray("tasks")) {
+            JsonObject to = el.getAsJsonObject();
+            var kind = TaskRunner.TaskKind.valueOf(str(to, "kind").toUpperCase(Locale.ROOT));
+            if (!to.getAsJsonPrimitive("target").isString()) throw new IllegalArgumentException();
+            boolean noPos = to.get("x").isJsonNull() && to.get("y").isJsonNull() && to.get("z").isJsonNull();
+            if (noPos && kind == TaskRunner.TaskKind.NAVIGATE) throw new IllegalArgumentException();
+            BlockPos pos = noPos ? null : new BlockPos(integer(to,"x"), integer(to,"y"), integer(to,"z"));
+            int idx = tasks.size();
+            boolean depends = flag(to, "dependsOnPrevious");
+            if (depends && idx == 0) throw new IllegalArgumentException();
+            tasks.add(new TaskRunner.Task(planId + "-" + (idx + 1), kind, str(to, "target"), integer(to, "count"),
+                pos, safeMode == null || safeMode, "model", depends ? planId + "-" + idx : null));
         }
-        boolean goalComplete = obj.has("goalComplete") && obj.get("goalComplete").isJsonPrimitive()
-            && obj.get("goalComplete").getAsBoolean();
-        int basisLife = obj.get("basisLife").getAsInt();
-        return new IncomingPlan(planId, obj.get("basisTick").getAsInt(), basisLife, str(obj, "basisDimension"), rationale, replace,
-            safeMode, combatStance, descentMethod, str(obj, "waitStyle"), goalComplete, tasks);
+        boolean goalComplete = flag(obj, "goalComplete");
+        if (goalComplete && !tasks.isEmpty() || !goalComplete && replace && tasks.isEmpty()) throw new IllegalArgumentException();
+        return new IncomingPlan(planId, integer(obj, "basisTick"), integer(obj, "basisLife"), str(obj, "basisDimension"),
+            integer(obj, "basisVisit"), Set.copyOf(seen), rationale, replace, safeMode, combatStance, descentMethod,
+            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), "");
     }
 
-    private static TaskRunner.TaskKind parseKind(String raw) {
-        if (raw == null || raw.isBlank()) return null;
-        try {
-            return TaskRunner.TaskKind.valueOf(raw.trim().toUpperCase());
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
+    private static int integer(JsonObject o, String key) {
+        var n = o.getAsJsonPrimitive(key);
+        if (!n.isNumber()) throw new IllegalArgumentException();
+        return n.getAsBigDecimal().intValueExact();
+    }
+
+    private static boolean flag(JsonObject o, String key) {
+        var b = o.getAsJsonPrimitive(key);
+        if (!b.isBoolean()) throw new IllegalArgumentException();
+        return b.getAsBoolean();
     }
 
     private static String str(JsonObject o, String key) {

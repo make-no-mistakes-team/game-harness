@@ -27,14 +27,16 @@ final class CraftBatch {
     }
 
     static Task takePicks(ArrayDeque<Task> pending, int stone) {
-        return takePicks(pending, stone, 0, true);
+        return takePicks(pending, stone, 0, true, 0);
     }
 
-    private static Task takePicks(ArrayDeque<Task> pending, int stone, int held, boolean urgent) {
+    private static Task takePicks(ArrayDeque<Task> pending, int stone, int held, boolean urgent, int alreadyOrdered) {
         int reserve = 0;
         for (var it = pending.iterator(); it.hasNext();) {
             Task order = it.next();
             if (picks(order)) {
+                // A promoted pick must never outrun an unresolved model prerequisite.
+                if (order.prerequisite() != null || order.count() <= alreadyOrdered) return null;
                 // Leave the gathering order intact; it may still be needed later.
                 int missing = Math.max(1, order.count()) - held;
                 if (missing <= 0 || (reserve > 0 || !urgent) && (stone - reserve) / 3 < missing) break;
@@ -66,13 +68,13 @@ final class CraftBatch {
 
     Task extend(Task order, ArrayDeque<Task> pending, int stone) {
         if (!replacingBefore(pending.peekFirst())) return order;
-        Task requested = takePicks(pending, stone);
+        Task requested = takePicks(pending, stone, 0, true, order.count());
         return requested != null && requested.count() > order.count() ? requested : order;
     }
 
     boolean promoteFollowUp(Task work, ArrayDeque<Task> pending, int stone, int held) {
         if (work != interrupted || packBy == 0) return false;
-        Task picks = takePicks(pending, stone, held, false);
+        Task picks = takePicks(pending, stone, held, false, 0);
         if (picks == null) return false;
         pending.addFirst(work);
         pending.addFirst(picks);

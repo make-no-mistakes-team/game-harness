@@ -125,4 +125,142 @@ final class PortalWorksiteTest {
         assertNotEquals(site, PortalWorksite.findDry(bank, FEET, Method.FRAME, 4, Set.of(site)).site());
         assertNull(PortalWorksite.findDry(bank, FEET, Method.MOLD, 10, Set.of()));
     }
+
+    private static PortalSurvey.Stock stock(int supports) {
+        return new PortalSurvey.Stock(supports, 10, 0, 1, 0, true, 80);
+    }
+
+    private static PortalSurvey survey(Bank bank, int supports, boolean frame) {
+        return PortalSurvey.find(bank, bank.lava, FEET, stock(supports), frame,
+            Set.of(), Set.of(), Set.of(), Set.of());
+    }
+
+    @Test void priceTheActualPadBeforeSpendingOrRelocating() {
+        Bank bank = new Bank();
+        for (int z = -4; z <= 4; z += 2) {
+            bank.lava.add(FEET.add(-5, -1, z));
+            bank.lava.add(FEET.add(6, -1, z));
+        }
+        var shortfall = survey(bank, 9, false);
+        assertEquals("mold", shortfall.quote().method());
+        assertTrue(shortfall.quote().validSite(), shortfall.quote().reason());
+        assertFalse(shortfall.quote().ready());
+        assertEquals(2, shortfall.quote().missingSupports());
+        var funded = survey(bank, 11, false);
+        assertTrue(funded.quote().ready());
+        assertEquals(shortfall.work(), funded.work());
+        var frame = survey(bank, 0, true);
+        assertEquals(4, frame.quote().missingSupports());
+        assertFalse(frame.quote().ready());
+        assertTrue(survey(bank, 4, true).quote().ready());
+        bank.gaps.add(PAD.a0().down());
+        var notch = PortalWorksite.dry(bank, PAD, Method.MOLD);
+        var supply = PortalSupply.from(notch, bank, bank.lava, Set.of(), Set.of());
+        assertEquals(1, PortalSurvey.price(notch, stock(11), supply, frame.report(),
+            PortalSurvey.Progress.NEW, null).quote().missingSupports());
+    }
+
+    @Test void compactPoolKeepsItsOwnSupplyAndLeavesRoomForTheReturn() {
+        Bank bank = new Bank();
+        for (int x = -3; x <= 3; x++) for (int z = 2; z <= 7; z++) bank.lava.add(FEET.add(x, -1, z));
+        var compact = survey(bank, 9, false);
+        assertEquals("shore", compact.quote().method(), compact.quote().reason());
+        assertTrue(compact.quote().ready(), compact.quote().reason());
+        assertEquals(9, compact.quote().supports());
+        assertTrue(compact.quote().sources() >= 8);
+        assertFalse(compact.work().displacesBank(bank));
+        var inset = new ShoreSite(FEET.add(-1, -1, 3), Direction.EAST, Direction.SOUTH);
+        assertTrue(PortalWorksite.shore(bank, inset).displacesBank(bank));
+        var stocked = survey(bank, 64, false);
+        assertTrue(stocked.quote().ready());
+        assertEquals(9, stocked.quote().supports());
+        assertFalse(stocked.work().displacesBank(bank));
+        var work = compact.work();
+        var site = work.site();
+        assertFalse(work.suppliesPour(site.a2()));
+        assertFalse(work.suppliesPour(site.a2().offset(site.inward())));
+        assertFalse(work.suppliesPour(site.waterFoot0()));
+        var supply = PortalSupply.from(work, bank, bank.lava, Set.of(), Set.of());
+        for (var pair : supply.sources().values()) {
+            assertFalse(PortalSupply.reserved(work).contains(pair.stand()));
+            assertTrue(supply.returnPaths().containsKey(pair.stand()));
+        }
+    }
+
+    @Test void oneBlockedAngleDoesNotConsumeTheSourceAndAPaidMoldNeedsOnlyItsLastPour() {
+        Bank bank = new Bank();
+        var work = PortalWorksite.dry(bank, PAD, Method.MOLD);
+        var source = FEET.add(4, -1, 0);
+        var far = FEET.add(0, -1, -21);
+        bank.lava.add(source);
+        bank.lava.add(far);
+        var supply = PortalSupply.from(work, bank, bank.lava, Set.of(), Set.of());
+        assertEquals(Set.of(source), supply.sources().keySet());
+        var first = supply.sources().get(source);
+        var retry = PortalSupply.from(work, bank, bank.lava, Set.of(), Set.of(first));
+        assertEquals(Set.of(source), retry.sources().keySet());
+        assertNotEquals(first.stand(), retry.sources().get(source).stand());
+        var nine = new PortalSurvey.Progress(0, 9, 11, true, false, false);
+        var inventory = new PortalSurvey.Stock(0, 0, 0, 0, 1, true, 0);
+        var suffix = PortalSurvey.price(work, inventory, retry, PortalCaster.ScanReport.EMPTY, nine, null);
+        assertTrue(suffix.quote().inProgress());
+        assertTrue(suffix.quote().ready(), suffix.quote().reason());
+        var spent = PortalSupply.from(work, bank, bank.lava, Set.of(source), Set.of());
+        assertEquals(1, PortalSurvey.price(work, inventory, spent,
+            PortalCaster.ScanReport.EMPTY, nine, null).quote().missingSources());
+    }
+
+    @Test void aWalledOffPoolCannotBeSuppliedThroughTheFutureFrame() {
+        Bank bank = new Bank();
+        var work = PortalWorksite.dry(bank, PAD, Method.MOLD);
+        BlockPos source = FEET.add(0, -1, 6);
+        bank.lava.add(source);
+        for (int x = -12; x <= 12; x++) {
+            if (x != 0) {
+                bank.rock.add(FEET.add(x, 0, 2));
+                bank.rock.add(FEET.add(x, 1, 2));
+            }
+        }
+        assertTrue(PortalWorksite.sources(bank, bank.lava, FEET, Set.of()).containsKey(source));
+        assertTrue(PortalSupply.from(work, bank, bank.lava, Set.of(), Set.of()).sources().isEmpty());
+    }
+
+    @Test void aNarrowBankCanLeadToAPricedPadButAnUnknownGapCannot() {
+        Bank bank = new Bank();
+        for (int x = -10; x <= 10; x++) for (int z = -10; z <= 10; z++) {
+            if (x >= 4 && x <= 8 && Math.abs(z) <= 2 || x >= 0 && x < 4 && z == 0) continue;
+            bank.gaps.add(FEET.add(x, -1, z));
+            bank.gaps.add(FEET.add(x, -2, z));
+        }
+        for (int x = 0; x <= 3; x++) for (int z = 1; z <= 5; z++) bank.lava.add(FEET.add(x, -1, z));
+        assertNull(PortalWorksite.findDry(bank, FEET, Method.MOLD, 11, Set.of()));
+        var cast = survey(bank, 11, false);
+        assertTrue(cast.quote().ready(), cast.quote().reason());
+        assertTrue(cast.quote().relocate());
+        assertTrue(cast.quote().anchor().getX() >= 4);
+        var frame = survey(bank, 4, true);
+        assertTrue(frame.quote().ready(), frame.quote().reason());
+        assertTrue(frame.quote().relocate());
+        bank.gaps.add(FEET.add(2, -1, 0));
+        bank.gaps.add(FEET.add(2, -2, 0));
+        assertFalse(survey(bank, 11, false).quote().ready());
+        assertFalse(survey(bank, 4, true).quote().ready());
+    }
+
+    @Test void anExactlySuppliedMoldChecksTheLimitingRayButAlsoCountsCarriedLava() {
+        Bank bank = new Bank();
+        var work = PortalWorksite.dry(bank, PAD, Method.MOLD);
+        for (int i = 0; i < 9; i++) bank.lava.add(FEET.add(5, -1, i - 4));
+        var supply = PortalSupply.from(work, bank, bank.lava, Set.of(), Set.of());
+        assertEquals(9, supply.sources().size());
+        assertNotNull(supply.limiting(9));
+        assertNull(supply.limiting(8));
+        var loaded = new PortalSurvey.Stock(11, 0, 1, 1, 0, true, 80);
+        var quote = PortalSurvey.price(work, loaded, supply, PortalCaster.ScanReport.EMPTY,
+            PortalSurvey.Progress.NEW, null).quote();
+        assertTrue(quote.ready());
+        assertEquals(0, quote.missingSources());
+        assertEquals(1, PortalSurvey.price(work, stock(11), supply, PortalCaster.ScanReport.EMPTY,
+            PortalSurvey.Progress.NEW, null).quote().missingSources());
+    }
 }

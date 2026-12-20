@@ -1,0 +1,163 @@
+package io.gameharness.survival;
+
+import io.gameharness.survival.PortalCaster.CellProbe;
+import io.gameharness.survival.PortalCaster.Quote;
+import io.gameharness.survival.PortalCaster.ScanReport;
+import io.gameharness.survival.PortalCaster.ShoreSite;
+import io.gameharness.survival.PortalWorksite.Method;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.item.Items;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+
+/** Compare the cost of finishing a specific build with reachable stock. No live world reads. */
+record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cost) {
+    record Stock(int supports, int obsidian, int lava, int water, int empty, boolean igniter, int pickUses) {
+        static Stock carried(ClientPlayerEntity player) {
+            var inv = player.getInventory();
+            int supports = 0, obsidian = 0, lava = 0, water = 0, empty = 0, uses = 0;
+            boolean igniter = false;
+            for (int i = 0; i < 36; i++) {
+                var stack = inv.getStack(i);
+                if (stack.isEmpty()) continue;
+                if (stack.isOf(Items.OBSIDIAN)) obsidian += stack.getCount();
+                else if (stack.isOf(Items.LAVA_BUCKET)) lava++;
+                else if (stack.isOf(Items.WATER_BUCKET)) water++;
+                else if (stack.isOf(Items.BUCKET)) empty += stack.getCount();
+                else if (stack.isOf(Items.FLINT_AND_STEEL)) igniter = true;
+                else if (TaskRunner.pickaxeTier(stack.getItem()) > 0) uses += stack.getMaxDamage() - stack.getDamage();
+                else if (Motor.isNonFlammableScaffoldItem(stack.getItem())) supports += stack.getCount();
+            }
+            return new Stock(supports, obsidian, lava, water, empty, igniter, uses);
+        }
+    }
+
+    record Progress(int placed, int poured, int supports, boolean wet, boolean lit, boolean needsCuts) {
+        static final Progress NEW = new Progress(0, 0, 0, false, false, true);
+    }
+
+    static PortalSurvey unavailable(String reason, ScanReport report) {
+        return new PortalSurvey(null, new Quote(false, false, false, "none", reason, 0, 0,
+            0, 0, 0, false, false, false, null, false), report, Integer.MAX_VALUE);
+    }
+
+    static PortalSurvey price(PortalWorksite work, Stock stock, PortalSupply supply, ScanReport report,
+                              Progress progress, String obstacle) {
+        return price(work, stock, supply, report, progress, obstacle, 0);
+    }
+
+    private static PortalSurvey price(PortalWorksite work, Stock stock, PortalSupply supply, ScanReport report,
+                                      Progress progress, String obstacle, int steps) {
+        boolean frame = work.method() == Method.FRAME;
+        boolean shore = work.method() == Method.SHORE;
+        int supports = Math.max(0, work.supports() - progress.supports());
+        int missingSupports = Math.max(0, supports - stock.supports());
+        int missingObsidian = frame ? Math.max(0, 10 - progress.placed() - stock.obsidian()) : 0;
+        int pours = frame ? 0 : (shore ? 8 : 10) - progress.poured();
+        int carries = Math.max(0, pours - stock.lava());
+        int sources = supply.sources().size();
+        int missingSources = Math.max(0, carries - sources);
+        boolean needWater = pours > 0 && !progress.wet() && stock.water() == 0;
+        boolean needIgniter = !progress.lit() && !stock.igniter();
+        int cuts = progress == Progress.NEW ? (shore ? 8 : 4) : progress.needsCuts() ? 1 : 0;
+        boolean needPick = !frame && stock.pickUses() < cuts;
+        List<String> reasons = new ArrayList<>();
+        if (obstacle != null) reasons.add(obstacle);
+        if (missingSources > 0) reasons.add("need " + missingSources + " more reachable lava sources");
+        if (missingSupports > 0) reasons.add("need " + missingSupports + " more nonflammable supports");
+        if (missingObsidian > 0) reasons.add("need " + missingObsidian + " more obsidian");
+        if (needWater) reasons.add("need water bucket");
+        if (progress.wet() && stock.empty() + stock.lava() == 0) reasons.add("need empty bucket to recover water");
+        if (needIgniter) reasons.add("need flint and steel");
+        if (needPick) reasons.add("need a pickaxe with at least " + cuts + " uses");
+        boolean valid = obstacle == null && missingSources == 0;
+        String reason = reasons.isEmpty() ? "funded, verify live stance and aim" : String.join(", ", reasons);
+        Quote quote = new Quote(valid, reasons.isEmpty(), progress != Progress.NEW,
+            work.method().name().toLowerCase(Locale.ROOT), reason, supports, missingSupports,
+            sources, missingSources, missingObsidian, needWater, needIgniter, needPick, work.dock(), steps > 0);
+        // Shore clearance cost is included by the shore ranker, whose list covers the whole air volume.
+        int cost = steps + supports * 2 + supply.tripsCost(carries) + (shore ? 0 : work.clear().size());
+        return new PortalSurvey(work, quote, report, cost);
+    }
+
+    private boolean betterThan(PortalSurvey other) {
+        if (other.work == null) return true;
+        if (quote.validSite() != other.quote.validSite()) return quote.validSite();
+        if (quote.ready() != other.quote.ready()) return quote.ready();
+        if (quote.missingSources() != other.quote.missingSources())
+            return quote.missingSources() < other.quote.missingSources();
+        if (quote.missingSupports() != other.quote.missingSupports())
+            return quote.missingSupports() < other.quote.missingSupports();
+        return cost < other.cost;
+    }
+
+    static PortalSurvey find(CellProbe probe, Collection<BlockPos> lava, BlockPos feet, Stock stock,
+                             boolean frame, Set<ShoreSite> rejected, Set<BlockPos> blocked,
+                             Set<BlockPos> spent, Set<PortalSupply.Approach> failed) {
+        var local = new ArrayList<BlockPos>();
+        if (!frame) for (BlockPos p : lava) if (p.getSquaredDistance(feet) <= 30 * 30) local.add(p);
+        var shores = new ArrayList<PortalWorksite>();
+        ScanReport report = ScanReport.EMPTY;
+        if (!frame) {
+            var scan = PortalCaster.findBestShoreSiteDetailed(probe, local, feet, candidate -> {
+                if (rejected.contains(candidate)) return false;
+                var plan = PortalWorksite.shore(probe, candidate);
+                if (!plan.canPrepare(probe, blocked) || !plan.sealable(probe)) return false;
+                shores.add(plan);
+                return true;
+            });
+            report = scan.report();
+            if (report.stillLavaCount() == 0 && stock.lava() < 10) return unavailable(report.summary(), report);
+            shores.sort(Comparator.comparingDouble(work -> work.site().equals(scan.site()) ? -1
+                : work.supports() + work.dock().getSquaredDistance(feet)));
+        }
+        var reachable = PortalWorksite.walks(probe, feet, 10);
+        var best = unavailable(frame ? "need a dry pad with room for a recessed threshold and stair"
+            : report.summary(), report);
+        var tested = new HashSet<ShoreSite>(rejected);
+        var dryMethod = frame ? Method.FRAME : Method.MOLD;
+        for (var candidates : List.of(shores, PortalWorksite.dryCandidates(probe, feet, dryMethod, rejected, blocked))) {
+            int count = 0;
+            for (PortalWorksite plan : candidates) {
+                var approach = reachable.get(plan.dock());
+                if (approach == null || !tested.add(plan.site())) continue;
+                PortalSupply supply = PortalSupply.from(plan, probe, local, spent, failed);
+                var priced = price(plan, stock, supply, report, Progress.NEW, null, approach.distance());
+                if (priced.betterThan(best)) best = priced;
+                if (priced.quote.ready() && plan.method() == Method.SHORE && plan.supports() <= 9) return priced;
+                if (++count == 4) break;
+            }
+        }
+        // A cramped bank may lead to a usable pad around the corner. Price the same destination
+        // now and on arrival, including the path back out after each fill or scoop.
+        if (best.quote.ready() || !frame && report.stillLavaCount() + stock.lava() < 10) return best;
+        int tried = 0;
+        for (var entry : reachable.entrySet()) {
+            if (entry.getValue().distance() < 2 || entry.getValue().distance() > 6) continue;
+            var stand = entry.getKey();
+            int neighbors = 0;
+            for (var side : Direction.Type.HORIZONTAL)
+                if (reachable.containsKey(stand.offset(side))) neighbors++;
+            if (neighbors < 3) continue;
+            var plans = PortalWorksite.dryCandidates(probe, stand, dryMethod, tested, blocked);
+            for (var plan : plans) {
+                var approach = reachable.get(plan.dock());
+                if (approach == null || !tested.add(plan.site())) continue;
+                PortalSupply supply = PortalSupply.from(plan, probe, local, spent, failed);
+                var priced = price(plan, stock, supply, report, Progress.NEW, null, approach.distance());
+                if (priced.betterThan(best)) best = priced;
+                if (best.quote.ready()) return best;
+                break;
+            }
+            if (++tried == 6) break;
+        }
+        return best;
+    }
+}

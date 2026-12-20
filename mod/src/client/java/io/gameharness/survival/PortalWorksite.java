@@ -5,6 +5,7 @@ import io.gameharness.survival.PortalCaster.ShoreSite;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,6 +35,23 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
         return new PortalWorksite(site, Method.SHORE, site.bankClearCells(), fill, supports);
     }
 
+    boolean displacesBank(CellProbe probe) {
+        return method == Method.SHORE && fill.stream().filter(probe::isStillLava).limit(2).count() >= 2;
+    }
+
+    boolean sealable(CellProbe probe) {
+        for (BlockPos base : List.of(site.a1(), site.a2())) {
+            BlockPos threshold = base.down();
+            BlockPos back = base.offset(site.inward());
+            if (!probe.isSolid(back) && !probe.isStillLava(back) && !probe.unknown(back)) return false;
+            for (BlockPos p : List.of(threshold.down(), back.down(), threshold.offset(site.shore()),
+                    base.equals(site.a1()) ? site.a0().down() : site.a3().down())) {
+                if (!probe.isSolid(p) && !probe.unknown(p) && !fill.contains(p)) return false;
+            }
+        }
+        return true;
+    }
+
     boolean canPrepare(CellProbe probe, Set<BlockPos> blocked) {
         for (BlockPos p : blocked) {
             if (fill.contains(p) && !probe.isSolid(p)) return false;
@@ -49,8 +67,13 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
 
     static PortalWorksite findDry(CellProbe probe, BlockPos feet, Method method, int available,
                                   Set<ShoreSite> rejected, Set<BlockPos> blocked) {
-        PortalWorksite best = null;
-        double bestCost = Double.POSITIVE_INFINITY;
+        return dryCandidates(probe, feet, method, rejected, blocked).stream()
+            .filter(plan -> plan.supports <= available).findFirst().orElse(null);
+    }
+
+    static List<PortalWorksite> dryCandidates(CellProbe probe, BlockPos feet, Method method,
+                                              Set<ShoreSite> rejected, Set<BlockPos> blocked) {
+        List<PortalWorksite> candidates = new ArrayList<>();
         for (Direction inward : Direction.Type.HORIZONTAL) {
             Direction along = inward.rotateYCounterclockwise();
             for (int depth = 1; depth <= 3; depth++) {
@@ -58,16 +81,18 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                     ShoreSite site = new ShoreSite(feet.offset(inward, depth).offset(along, x), along, inward);
                     if (rejected.contains(site)) continue;
                     PortalWorksite plan = dry(probe, site, method);
-                    if (plan == null || plan.supports > available || !plan.canPrepare(probe, blocked)) continue;
-                    double cost = plan.supports * 2 + plan.clear.size() + Math.abs(x + 1.5) + Math.abs(depth - 2);
-                    if (cost < bestCost) {
-                        bestCost = cost;
-                        best = plan;
-                    }
+                    if (plan != null && plan.canPrepare(probe, blocked)) candidates.add(plan);
                 }
             }
         }
-        return best;
+        candidates.sort(Comparator.comparingDouble(plan -> plan.supports * 2 + plan.clear.size()
+            + Math.sqrt(plan.dock().getSquaredDistance(feet))));
+        return candidates;
+    }
+
+    BlockPos dock() {
+        BlockPos stand = site.a2().offset(site.shore(), 2);
+        return method == Method.SHORE ? stand.up() : stand;
     }
 
     static PortalWorksite dry(CellProbe probe, ShoreSite s, Method method) {
@@ -122,7 +147,11 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
 
     /** Cardinal paths over witnessed dry ground. A surveyed cap or planned fill is never a tread. */
     static Map<BlockPos, Walk> walks(CellProbe probe, BlockPos feet, int limit) {
-        if (!standing(probe, feet)) return Map.of();
+        return walks(probe, feet, limit, Set.of());
+    }
+
+    static Map<BlockPos, Walk> walks(CellProbe probe, BlockPos feet, int limit, Set<BlockPos> reserved) {
+        if (!standing(probe, feet) || reserved.contains(feet)) return Map.of();
         Map<BlockPos, Walk> steps = new LinkedHashMap<>();
         List<BlockPos> open = new ArrayList<>();
         open.add(feet);
@@ -140,7 +169,8 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                     if (!probe.isPassableAir(next.up())) continue;
                     next = next.down();
                 }
-                if (!steps.containsKey(next) && standing(probe, next)) {
+                if (!steps.containsKey(next) && !reserved.contains(next) && !reserved.contains(next.down())
+                        && !reserved.contains(next.up()) && standing(probe, next)) {
                     steps.put(next, new Walk(p, distance));
                     open.add(next);
                 }
@@ -247,12 +277,15 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
         return probe.isSolid(feet.down()) && probe.isPassableAir(feet) && probe.isPassableAir(feet.up());
     }
 
+    boolean suppliesPour(BlockPos source) {
+        return !site.isFrameOrInterior(source) && !fill.contains(source)
+            && !source.equals(site.a1().offset(site.inward())) && !source.equals(site.a2().offset(site.inward()));
+    }
+
     boolean enoughSources(Collection<BlockPos> sources) {
         int need = method == Method.SHORE ? 8 : 10;
         for (BlockPos source : sources) {
-            if (method == Method.SHORE && (source.equals(site.a1().offset(site.inward()))
-                    || source.equals(site.a2().offset(site.inward())) || fill.contains(source)
-                    || site.isFrameOrInterior(source))) continue;
+            if (!suppliesPour(source)) continue;
             if (--need == 0) return true;
         }
         return false;

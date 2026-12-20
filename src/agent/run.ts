@@ -10,6 +10,7 @@ import { canSelectGoal, isCustomObjective, REASONING_LEVELS, SURVIVAL_AGENT_GOAL
 import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
+import { AttemptClock } from "./attempt-clock.ts";
 import { ModelActorCompatibilityError } from "../minecraft/mod-artifact.ts";
 import { composeMacroStrategist } from "../strategist/strategist.ts";
 import { offlineUuid, poolDiagnosticServerProperties, poolDiagnosticWorld, provisionPoolDiagnostic } from "../diagnostics/pool.ts";
@@ -740,6 +741,24 @@ export function goalSignal(goal: Goal, progress: PlayingProgress) {
   return progress.won && retainsGoal(goal, progress) ? "won" : null;
 }
 
+/** A failed final storage scan must still block a win, but cannot erase saved-world evidence. */
+export async function finalRunEvidence(dir: string, video: string, recorderCode: number | null | undefined,
+    verify: (() => ReturnType<typeof verifySurvival>) | null, measure = diskBytes) {
+  const verification = verify ? await verify() : null;
+  const recordingBytes = await stat(video).then(entry => entry.isFile() ? entry.size : null, () => null);
+  let measuredBytes: number | null = null;
+  let storageFailure: string | null = null;
+  try { measuredBytes = await measure(dir); }
+  catch (error) {
+    storageFailure = error instanceof Error ? error.message : "Could not measure final run storage.";
+  }
+  const rejection = storageFailure !== null ? new Stop("failed", storageFailure) :
+    !verification?.verified ? new Stop("unverified", verification?.reason ?? "Missing verified goal evidence.") :
+    !recordingBytes || recorderCode !== 0 ? new Stop("recorder_exit", "The verified goal has no completed screen recording.") :
+    null;
+  return { verification, recordingBytes, measuredBytes, storageFailure, rejection };
+}
+
 export function goalMilestones(goal: Goal, progress: PlayingProgress, highWater: Map<string, number>) {
   const changes: Record<string, number> = {};
   if (goal === "custom") return changes;
@@ -894,11 +913,11 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     const runDevice = (await lstat(dir)).dev;
     console.log(dir);
     const startedAt = new Date().toISOString();
-    const start = performance.now();
-    const runStartedNs = osMonotonicNs();
+    const clock = new AttemptClock();
+    const runStartedNs = clock.startedNs;
     const record = (event: string, fields: Record<string, unknown> = {}) => appendFile(
       path.join(dir, "history.jsonl"),
-      `${JSON.stringify({ at: new Date().toISOString(), elapsedMs: Math.round(performance.now() - start), event, ...fields })}\n`,
+      `${JSON.stringify({ at: new Date().toISOString(), ...clock.stamp(), event, ...fields })}\n`,
       { mode: 0o600 },
     );
     const progressFile = path.join(dir, "progress.json");
@@ -1038,6 +1057,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         stopWatch = (async () => {
           while (!signal.aborted) {
             if (await channel.requested() && !signal.aborted) {
+              clock.acceptOperatorStop();
               operatorStop = new Stop("interrupted", "Stopped by operator.");
               controller.abort(operatorStop);
               return;
@@ -1196,7 +1216,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
             startup.throwIfAborted();
             stage = "playing";
             goalChangedAt = now;
-            await record("agent_ready", { tick: progress.tick });
+            await record("agent_ready", { tick: progress.tick, ...clock.ready() });
           }
           if (!lastProgress || progress.tick !== lastProgress.tick) tickAt = now;
         }
@@ -1205,7 +1225,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         const lifeStop = ledger.stop(now);
         if (lifeStop) throw new Stop(lifeStop.status, lifeStop.reason);
         signal.throwIfAborted();
-        if (progress?.alive && !hasMoreLifeReceipts && ledger.currentPlaying(progress)) {
+        const current = progress?.alive && !hasMoreLifeReceipts && ledger.currentPlaying(progress);
+        const transfer = clock.observe(current && !client.exit ? progress : null);
+        if (transfer) await record("first_nether_transfer", transfer);
+        if (current) {
           if (!previous || progress.tick !== previous.tick || progress.life !== previous.life || !previous.alive) {
             const milestones = goalMilestones(goal, progress, highWater);
             const names = Object.keys(milestones);
@@ -1252,12 +1275,12 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         if (lastProgress?.alive && !materialWarning && now - changedAt >= STALL_MS) {
           if (provisioned) throw new Stop("stalled", "The agent stopped moving or changing inventory and health.");
           materialWarning = true;
-          await record("no_material_change", { tick: lastProgress.tick, elapsedMs: Math.round(now - changedAt) });
+          await record("no_material_change", { tick: lastProgress.tick, unchangedMs: Math.round(now - changedAt) });
         }
         if (goal !== "custom" && lastProgress?.alive && !goalWarning && now - goalChangedAt >= GOAL_STALL_MS) {
           if (provisioned) throw new Stop("goal_stalled", "The agent reached no new goal milestone for five minutes.");
           goalWarning = true;
-          await record("no_goal_milestone", { tick: lastProgress.tick, elapsedMs: Math.round(now - goalChangedAt) });
+          await record("no_goal_milestone", { tick: lastProgress.tick, unchangedMs: Math.round(now - goalChangedAt) });
         }
         await delay(350, undefined, { signal });
       }
@@ -1288,6 +1311,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     } finally {
       // A stop can arrive while the launcher is still resolving. Only this owner
       // can attest that no Java client was spawned or join its exact close event.
+      const provisionalWin = result.status === "won";
+      clock.beginShutdown();
       controller.abort();
       // Only the run owner may request gameplay shutdown. Macro revocation
       // alone is not a gameplay boundary. Keep the vanilla server and footage
@@ -1326,7 +1351,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const settled = await Promise.allSettled([
         clientDrain, serverDrainTask, clientDrain.finally(() => drain(recorder, "q\n")), meter, strategyDrain,
         Promise.resolve(stopWatch).finally(() => stopChannel?.close()),
-        operatorStop && record("operator_stop_accepted", { run: live.run }),
+        operatorStop && record("operator_stop_accepted", {
+          run: live.run, acceptedMonotonicNs: clock.operatorStop?.monotonicNs,
+          acceptedReadyElapsedMs: clock.operatorStop?.readyElapsedMs,
+        }),
       ]);
       const drained = [client, server, recorder].every(owned => !owned || owned.exit !== undefined) &&
         settled.every(step => step.status === "fulfilled");
@@ -1350,14 +1378,6 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           result = new Stop("failed", "Could not mark the live view inactive.");
         }
       }
-      try { measuredBytes = await diskBytes(dir); }
-      catch (error) {
-        const reason = error instanceof Error ? error.message : "Could not measure final run storage.";
-        measuredBytes = null;
-        if (result.status === "won")
-          result = new Stop("failed", reason);
-        await record("final_storage_unreadable", { reason }).catch(() => {});
-      }
       let lifeEvidenceReadable = !client;
       if (client?.exit) {
         try {
@@ -1378,26 +1398,29 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const finalStats = serverSaved ? await readSavedPlayerStats(statsDirectory).catch(() => null) : null;
       const recordedDeaths = savedDeathDelta(beforeStats, finalStats);
       const life = ledger.summary();
-      if (provisioned && (ledger.deaths > 0 || (recordedDeaths?.attempt ?? 0) > 0)) {
+      const strictDeath = provisioned && (ledger.deaths > 0 || (recordedDeaths?.attempt ?? 0) > 0);
+      const retainedClaim = provisionalWin && !strictDeath && lifeEvidenceReadable && lastProgress?.alive &&
+        retainsGoal(goal, lastProgress) && ledger.currentPlaying(lastProgress) && goalClaim &&
+        ledger.life === goalClaim.life && goalClaim.deaths === ledger.deaths &&
+        (recordedDeaths?.attempt ?? 0) <= ledger.deaths;
+      if (strictDeath) {
         result = new Stop("died", `The agent died during the prepared ${diagnostic} proof.`);
-      } else if (result.status === "won" && (!lifeEvidenceReadable || !lastProgress?.alive ||
-          !retainsGoal(goal, lastProgress) ||
-          !ledger.currentPlaying(lastProgress) || !goalClaim || ledger.life !== goalClaim.life ||
-          goalClaim.deaths !== ledger.deaths || (recordedDeaths?.attempt ?? 0) > ledger.deaths)) {
+      } else if (result.status === "won" && !retainedClaim) {
         result = new Stop("unverified", "The run did not retain a live, current-life goal claim through shutdown.");
       }
-      let verification: Awaited<ReturnType<typeof verifySurvival>> | null = null;
       if ((result.status === "won" || (goal === "custom" && result.status === "unverified")) && !serverSaved) {
         result = new Stop("server_exit", "The vanilla server did not stop cleanly after the goal.");
-      } else if (result.status === "won") {
-        verification = await verifySurvival(statsDirectory, goal, claimProgress, diagnostic === "pool", beforeStats,
-          endPlayerFile ? { endAttempt: { scope: claimScope, playerFile: endPlayerFile, firstEndTick,
-            startedAtMs: Date.parse(startedAt), creditsAtMs } } : {});
-        const videoExists = await stat(video).then((entry) => entry.size > 0, () => false);
-        if (!verification.verified) result = new Stop("unverified", verification.reason);
-        else if (!videoExists || recorder?.exit?.code !== 0)
-          result = new Stop("recorder_exit", "The verified goal has no completed screen recording.");
       }
+      // Assess a retained claim even if a separate drain failed. Never promote a failure.
+      const evidence = await finalRunEvidence(dir, video, recorder?.exit?.code, retainedClaim && serverSaved
+        ? () => verifySurvival(statsDirectory, goal, claimProgress, diagnostic === "pool", beforeStats,
+          endPlayerFile ? { endAttempt: { scope: claimScope, playerFile: endPlayerFile, firstEndTick,
+            startedAtMs: Date.parse(startedAt), creditsAtMs } } : {})
+        : null);
+      const { verification, recordingBytes, storageFailure } = evidence;
+      measuredBytes = evidence.measuredBytes;
+      if (storageFailure !== null) await record("final_storage_unreadable", { reason: storageFailure }).catch(() => {});
+      if (result.status === "won" && evidence.rejection) result = evidence.rejection;
       const strategy = expeditionAdvisor?.outcome() ?? DETERMINISTIC_STRATEGY;
       const completionReport = goal === "custom" && result.status === "unverified"
         ? expeditionAdvisor?.completionReport() : null;
@@ -1413,8 +1436,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         ...(completionReport ? { completionReport } : {}),
         ...(oreAssistance ? { assistance: oreAssistance, campaignProof: false } : {}),
         ...(executionSlot ? { executionSlot } : {}),
-        finishedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - start),
-        finalStage: stage, measuredBytes, progress: lastProgress,
+        finishedAt: new Date().toISOString(), durationMs: clock.stamp().elapsedMs, timing: clock.summary(),
+        finalStage: stage, measuredBytes, recordingBytes, progress: lastProgress,
         ...(operatorStop ? { operatorStop: { serverSaved: saveEvidence } } : {}),
         ...(pauseEvidence ? { pauseEvidence } : {}),
         ...(benchmark ? { benchmark: { ...benchmark, confirmed: benchmarkConfirmed }, strategy } : {}),

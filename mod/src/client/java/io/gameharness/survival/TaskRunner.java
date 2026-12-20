@@ -4393,11 +4393,22 @@ final class TaskRunner {
             return true;
         }
         statusText = lead.audio() ? "following lava sounds" : "approaching a dry flank above lava";
-        Pathfinder.Options opts = underground ? Pathfinder.Options.mining(0, false, true)
-            : Pathfinder.Options.surface(0, false);
-        if (navigateProbe(player, lead.stand(), opts, tick) == RouteExecutor.Status.STUCK) {
+        var plan = route.currentPlan();
+        if (!route.hasPlan() || !lead.stand().equals(plan.bestNode())) {
+            plan = pathfinder.search(perception, player, feet, Pathfinder.Goal.near(lead.stand(), 0),
+                search.options(underground));
+            if (!plan.isEmpty() && plan.complete()) route.setPlan(plan);
+        }
+        if (plan.isEmpty() || !search.admit(perception, plan, tick, PortalSurvey.Stock.carried(player).pickUses())) {
             search.retire();
             route.clear();
+            statusText = search.summary();
+            return true;
+        }
+        var result = route.tick(tick, true);
+        if (result == RouteExecutor.Status.INVALIDATED || result == RouteExecutor.Status.STUCK) {
+            route.clear();
+            if (result == RouteExecutor.Status.STUCK) search.retire();
         }
         return true;
     }
@@ -4559,7 +4570,7 @@ final class TaskRunner {
                 if (tryStartCaveSafeDescent(player, world, targetY)) return;
 
                 // Prioritize investigating visible distant cave light glows (often underground lava pools!)
-                Double lavaAudioRad = perception.recentLavaAudioBearing(currentTick);
+                Double lavaAudioRad = caves.lava.bearing(perception, player.getBlockPos(), currentTick);
                 BlockPos visibleGlow = caves.nearbyGlow(perception.observedCaveLights(), feet, blacklistedTargets);
                 if (caveLightTarget != null) {
                     if (caves.isVisitedOrUnreachable(caveLightTarget) || blacklistedTargets.contains(caveLightTarget)
@@ -4905,7 +4916,7 @@ final class TaskRunner {
             if (caves != null) {
                 caves.recordManualDescentProgress(player.getBlockPos(), rockBrokenCount + soilBlocksBroken + route.blocksBrokenCount(), currentTick);
             }
-            Double bearing = perception.recentLavaAudioBearing(currentTick);
+            Double bearing = caves.lava.bearing(perception, player.getBlockPos(), currentTick);
             if (bearing != null && caves != null && route.hasPlan() && !motor.isMining() && !route.isMidPillar()
                     && caves.turnStairTowardSound(feet, route.currentPlan().bestNode(), bearing, currentTick)) {
                 route.clear();
@@ -4943,7 +4954,7 @@ final class TaskRunner {
                     branchDirIndex = (branchDirIndex + 1) & 3;
                 } else {
                     Direction direction = descentLateralTicks > 0 ? BRANCH_DIRECTIONS[branchDirIndex]
-                        : CaveExplorer.branchDirection(perception.recentLavaAudioBearing(currentTick), BRANCH_DIRECTIONS[branchDirIndex]);
+                        : CaveExplorer.branchDirection(caves.lava.bearing(perception, player.getBlockPos(), currentTick), BRANCH_DIRECTIONS[branchDirIndex]);
                     int desiredY = branchWaypointY(feet.getY(), targetY, descentLateralTicks > 0, false);
                     int length = descentLateralTicks > 0 ? 6 : 16;
                     branchWaypoint = feet.add(direction.getOffsetX() * length, desiredY - feet.getY(), direction.getOffsetZ() * length);
@@ -5223,7 +5234,7 @@ final class TaskRunner {
         boolean underground = isUndergroundOrRoofed(player, world);
         int ascent = underground ? WaterSearch.ascentCost(feet.getY(),
             world.getLightLevel(net.minecraft.world.LightType.SKY, feet), hasAnyPickaxe(player)) : 0;
-        var cue = perception.recentWaterAudio(tick);
+        var cue = waterSearch.cue(perception, feet, tick);
         var action = waterSearch.scout(feet, player.getYaw(), ascent, true, cue, tick,
             perception.observedCaveSights(), pos -> caves.observedTread(perception, pos), this::dryMiningRim);
         if (!Objects.equals(activeTargetBlock, waterSearch.frontier())) {
@@ -8176,7 +8187,7 @@ final class TaskRunner {
         double bestScore = Double.NEGATIVE_INFINITY;
         boolean reversing = true;
         int by = player.getBlockY();
-        Double lavaAudioRad = resources ? null : perception.recentLavaAudioBearing(lastTick);
+        Double lavaAudioRad = resources ? null : caves.lava.bearing(perception, player.getBlockPos(), lastTick);
         double center = resources && expedition.hasBearing() ? expedition.bearing() : currentRad;
         int[] farDists = {20, 28, 36, 44};
         for (int i = 0; i < 16; i++) {

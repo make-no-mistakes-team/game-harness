@@ -1,5 +1,6 @@
 package io.gameharness.survival;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -48,8 +49,11 @@ final class WaterSearch {
     private float scanYaw;
     private boolean inspect = true;
     private boolean listening;
-    private int inspectedCue = -1;
+    private final ArrayList<Perception.WaterSound> investigated = new ArrayList<>();
+    private Perception.WaterSound listeningFrom;
+    private Perception.WaterSound inspected;
     private int nextSurvey;
+    private int searchEpoch;
 
     static boolean source(BlockState state) {
         return state != null && state.isOf(Blocks.WATER) && state.getFluidState().isStill();
@@ -165,6 +169,31 @@ final class WaterSearch {
         return Math.max(3, 63 - y) * (pickaxe ? 34 : 90);
     }
 
+    Perception.AudioCue cue(Perception sight, BlockPos feet, int tick) {
+        if (searchEpoch != sight.searchEpoch()) {
+            resetScout();
+            investigated.clear();
+            searchEpoch = sight.searchEpoch();
+        }
+        investigated.removeIf(sample -> sample.nearby(feet, tick) == null);
+        if (listeningFrom != null && listeningFrom.nearby(feet, tick) == null) listeningFrom = null;
+        if (listeningFrom == null && frontier == null) {
+            for (var sample : sight.recentWaterSounds(feet, tick)) {
+                if (sample.alongBearing(feet) >= 8 || investigated.stream().anyMatch(sample::sameSector)) continue;
+                listeningFrom = sample;
+                break;
+            }
+        }
+        return listeningFrom == null ? null : listeningFrom.cue();
+    }
+
+    private void finishListening() {
+        if (listeningFrom == null) return;
+        investigated.add(listeningFrom);
+        if (investigated.size() > 16) investigated.removeFirst();
+        listeningFrom = null;
+    }
+
     float scanYaw() { return scanYaw; }
     BlockPos frontier() { return frontier; }
 
@@ -172,9 +201,11 @@ final class WaterSearch {
                 Collection<Perception.CaveSight> openings, Function<BlockPos, BlockPos> tread, Predicate<BlockPos> dry) {
         if (frontier != null) {
             if (fit && ++frontierTicks <= 220 && dry.test(frontier)) return Scout.WALK;
+            if (listeningFrom != null) sound = null;
             endLeg(false);
         }
-        boolean newSound = sound != null && (inspectedCue < 0 || sound.tick() - inspectedCue >= 60);
+        var sample = sound == null ? null : listeningFrom != null ? listeningFrom : new Perception.WaterSound(sound, feet);
+        boolean newSound = sample != null && (inspected == null || !sample.sameSector(inspected));
         if (scanTicks == 0 && (newSound || inspect)) {
             inspect = false;
             listening = newSound;
@@ -182,7 +213,7 @@ final class WaterSearch {
             scanTicks = newSound ? 12 : 24;
         }
         if (scanTicks > 0) {
-            if (listening && sound != null) inspectedCue = sound.tick();
+            if (listening && sample != null) inspected = sample;
             if (!listening && scanTicks % 8 == 0) scanYaw += 90;
             if (--scanTicks == 0) nextSurvey = tick + 1;
             return Scout.LOOK;
@@ -192,6 +223,11 @@ final class WaterSearch {
             nextSurvey = tick + 60;
             frontier = selectFrontier(feet, ascent, sound, openings, tread, dry);
             if (frontier != null) return Scout.WALK;
+            if (listeningFrom != null && investigated.size() < 5) {
+                finishListening();
+                nextSurvey = tick + 1;
+                return Scout.LOOK;
+            }
         }
         return ascent > 1200 ? Scout.DEFER : Scout.SURFACE;
     }
@@ -200,6 +236,7 @@ final class WaterSearch {
                                     Collection<Perception.CaveSight> openings, Function<BlockPos, BlockPos> tread,
                                     Predicate<BlockPos> dry) {
         BlockPos best = null;
+        BlockPos origin = listeningFrom == null ? feet : listeningFrom.heardAt();
         double bestCost = Math.min(240, ascent);
         for (var opening : openings) {
             if (opening.pos().getSquaredDistance(feet) > 32 * 32) continue;
@@ -209,7 +246,7 @@ final class WaterSearch {
             if (distance < 3) continue;
             double cost = 42 + distance * 5 + Math.abs(pos.getY() - feet.getY()) * 10;
             if (sound != null) {
-                double direction = Math.atan2(pos.getZ() - feet.getZ(), pos.getX() - feet.getX());
+                double direction = Math.atan2(pos.getZ() - origin.getZ(), pos.getX() - origin.getX());
                 cost -= 100 * Math.cos(direction - sound.bearingRad());
             }
             if (cost < bestCost) {
@@ -221,17 +258,19 @@ final class WaterSearch {
         // A sound in a visited corridor can still be useful. Only walk to an actual dry tread,
         // never dig toward a guessed water cell or add the guess to optical memory.
         for (int step = 8; step >= 3; step--) {
+            if (listeningFrom != null && step <= listeningFrom.alongBearing(feet)) break;
             int dx = (int) Math.round(Math.cos(sound.bearingRad()) * step);
             int dz = (int) Math.round(Math.sin(sound.bearingRad()) * step);
             for (int dy = -1; dy <= 1; dy++) {
-                BlockPos pos = feet.add(dx, dy, dz);
-                if (!explored.contains(CaveExplorer.sectorKey(pos)) && dry.test(pos)) return pos;
+                BlockPos pos = origin.add(dx, dy, dz);
+                if (pos.getSquaredDistance(feet) > 4 && !explored.contains(CaveExplorer.sectorKey(pos)) && dry.test(pos)) return pos;
             }
         }
         return null;
     }
 
     void endLeg(boolean arrived) {
+        finishListening();
         explored.add(CaveExplorer.sectorKey(frontier));
         frontier = null;
         frontierTicks = nextSurvey = 0;
@@ -467,6 +506,7 @@ final class WaterSearch {
         nextStopProbe = 0;
         rejected.clear();
         failedClicks.clear();
+        investigated.clear();
         endTask();
     }
 
@@ -475,11 +515,16 @@ final class WaterSearch {
         stepUntil = -40;
         failedLeads = 0;
         triedBanks.clear();
-        inspect = true;
         swapped = false;
+        sourceTarget = scoop = null;
+        resetScout();
+    }
+
+    private void resetScout() {
+        inspect = true;
         explored.clear();
-        sourceTarget = scoop = frontier = null;
+        frontier = null;
         frontierTicks = scanTicks = nextSurvey = 0;
-        inspectedCue = -1;
+        inspected = listeningFrom = null;
     }
 }

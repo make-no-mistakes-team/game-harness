@@ -2,11 +2,13 @@ package io.gameharness.survival;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -169,6 +171,8 @@ final class Perception {
         final Set<BlockPos> diamond = new HashSet<>();
         final Set<BlockPos> water = new HashSet<>();
         final Set<BlockPos> lava = new HashSet<>();
+        // Keep a small sample beyond the local resource index for return trips.
+        final LinkedHashSet<BlockPos> lavaHistory = new LinkedHashSet<>();
         final Set<BlockPos> gravel = new HashSet<>();
         final Set<BlockPos> berries = new HashSet<>();
         final Set<BlockPos> forage = new HashSet<>();
@@ -191,16 +195,56 @@ final class Perception {
     private RegistryKey<World> dimension;
     private Terrain terrain = new Terrain();
     private final Map<Long, BlockState> combatFlowMemory = new HashMap<>(256);
-    private final java.util.concurrent.ConcurrentLinkedDeque<AudioCue> audioCues = new java.util.concurrent.ConcurrentLinkedDeque<>();
+    private final ArrayDeque<AudioCue> audioCues = new ArrayDeque<>();
     // Keep the listener's position, not the sound's. A bearing from another part of a cave is misleading.
-    record WaterSound(AudioCue cue, BlockPos heardAt) {
+    interface Hearing {
+        AudioCue cue();
+        BlockPos heardAt();
+
+        default double alongBearing(BlockPos pos) {
+            return (pos.getX() - heardAt().getX()) * Math.cos(cue().bearingRad())
+                + (pos.getZ() - heardAt().getZ()) * Math.sin(cue().bearingRad());
+        }
+
+        default boolean sameSector(Hearing other) {
+            return Math.abs(heardAt().getY() - other.heardAt().getY()) < 2
+                && heardAt().getSquaredDistance(other.heardAt()) < 9
+                && cue().proximity().equals(other.cue().proximity())
+                && Math.cos(cue().bearingRad() - other.cue().bearingRad()) > .92;
+        }
+    }
+
+    record WaterSound(AudioCue cue, BlockPos heardAt) implements Hearing {
         AudioCue nearby(BlockPos feet, int now) {
             return now - cue.tick() <= AUDIO_CUE_TTL_TICKS && heardAt.getSquaredDistance(feet) <= 12 * 12
                 ? cue : null;
         }
     }
-    private volatile WaterSound waterSound;
-    private volatile LavaSearch.Sound lavaSound;
+    private final List<WaterSound> waterSounds = new ArrayList<>();
+    private final List<LavaSearch.Sound> lavaSounds = new ArrayList<>();
+    private int searchEpoch;
+
+    int searchEpoch() { return searchEpoch; }
+
+    // One recent sample per listening position, direction and distance band. Repeated
+    // pops in the same sector shouldn't evict the other side of a fork.
+    synchronized void hear(AudioCue cue, BlockPos feet) {
+        if ("water".equals(cue.category())) retain(waterSounds, new WaterSound(cue, feet.toImmutable()));
+        if ("lava".equals(cue.category())) retain(lavaSounds, new LavaSearch.Sound(cue, feet.toImmutable()));
+        audioCues.addLast(cue);
+        while (audioCues.size() > 16) audioCues.pollFirst();
+    }
+
+    private <T extends Hearing> void retain(List<T> history, T sample) {
+        history.removeIf(prior -> {
+            if (!sample.sameSector(prior)) return false;
+            audioCues.remove(prior.cue());
+            return true;
+        });
+        history.addFirst(sample);
+        if (history.size() > 16) history.removeLast();
+    }
+
     private net.minecraft.client.sound.SoundInstanceListener soundListener;
 
     private ObjIntConsumer<Vec3d> explosionListener;
@@ -288,10 +332,8 @@ final class Perception {
             }
             String prox = dist <= 12.0 ? "close" : (dist <= 24.0 ? "medium" : "far");
             AudioCue cue = new AudioCue(category, quantizeCompass8(dx, dz), quantizeBearingRad(dx, dz), prox, tick);
-            if ("water".equals(category)) waterSound = new WaterSound(cue, player.getBlockPos());
-            if ("lava".equals(category)) lavaSound = new LavaSearch.Sound(cue, player.getBlockPos());
-            audioCues.addLast(cue);
-            while (audioCues.size() > 16) audioCues.pollFirst();
+            if (player.getWorld().getRegistryKey() != dimension) return;
+            hear(cue, player.getBlockPos());
         };
         client.getSoundManager().registerListener(soundListener);
     }
@@ -316,7 +358,7 @@ final class Perception {
         return null;
     }
 
-    List<AudioCue> recentAudioCues(int currentTick) {
+    synchronized List<AudioCue> recentAudioCues(int currentTick) {
         List<AudioCue> out = new ArrayList<>();
         for (AudioCue c : audioCues) {
             if (currentTick - c.tick() <= AUDIO_CUE_TTL_TICKS) {
@@ -327,17 +369,26 @@ final class Perception {
     }
 
     AudioCue recentWaterAudio(int currentTick) {
-        WaterSound heard = waterSound;
-        return heard == null || client.player == null ? null : heard.nearby(client.player.getBlockPos(), currentTick);
+        if (client == null || client.player == null) return null;
+        var sounds = recentWaterSounds(client.player.getBlockPos(), currentTick);
+        return sounds.isEmpty() ? null : sounds.getFirst().cue();
     }
 
-    LavaSearch.Sound recentLavaSound(BlockPos feet, int currentTick) {
-        LavaSearch.Sound heard = lavaSound;
-        return heard == null ? null : heard.nearby(feet, currentTick);
+    synchronized List<WaterSound> recentWaterSounds(BlockPos feet, int currentTick) {
+        return waterSounds.stream().filter(s -> s.nearby(feet, currentTick) != null).toList();
+    }
+
+    synchronized List<LavaSearch.Sound> recentLavaSounds(BlockPos feet, int currentTick) {
+        return lavaSounds.stream().filter(s -> s.nearby(feet, currentTick) != null).toList();
+    }
+
+    synchronized LavaSearch.Sound recentLavaSound(BlockPos feet, int currentTick) {
+        for (var sound : lavaSounds) if (sound.nearby(feet, currentTick) != null) return sound;
+        return null;
     }
 
     Double recentLavaAudioBearing(int currentTick) {
-        if (lavaSound == null || client.player == null) return null;
+        if (client == null || client.player == null) return null;
         var heard = recentLavaSound(client.player.getBlockPos(), currentTick);
         return heard == null ? null : heard.cue().bearingRad();
     }
@@ -368,10 +419,11 @@ final class Perception {
 
     boolean isDiagnosticRevealOres() { return diagnosticRevealOres; }
 
-    void resetForLife() {
+    synchronized void resetForLife() {
+        searchEpoch++;
         audioCues.clear();
-        waterSound = null;
-        lavaSound = null;
+        waterSounds.clear();
+        lavaSounds.clear();
         combatFlowMemory.clear();
         combatFlowUntilTick = -1;
         visibleHostiles.clear();
@@ -525,6 +577,17 @@ final class Perception {
                 }
             }
         }
+    }
+
+    // Fill sparse samples around a witnessed edge during a deliberate inspection.
+    // These are normal first-hit rays restricted to the current field of view.
+    void inspectLavaRim(BlockPos edge, int phase) {
+        if (client == null) return;
+        Direction side = Direction.fromHorizontalDegrees(90 * phase);
+        var sample = edge.offset(side, 1 + phase / 4);
+        inspectChannelPoint(Vec3d.ofCenter(edge).add(0, .35, 0));
+        inspectChannelPoint(Vec3d.ofCenter(sample).add(0, .35, 0));
+        inspectChannelPoint(Vec3d.ofCenter(sample.up()));
     }
 
     /** Fill gaps in the ordinary fan while actually looking along a channel. The
@@ -996,6 +1059,12 @@ final class Perception {
             String kind = combatFlow ? null : classifyNotablePoi(state);
             if (kind != null) terrain.landmarks.put(imm, kind);
             else if (old != null) terrain.landmarks.remove(imm);
+            if (b == Blocks.LAVA && !combatFlow && state.getFluidState().isStill()) {
+                if (terrain.lavaHistory.add(imm) && terrain.lavaHistory.size() > 256)
+                    terrain.lavaHistory.removeFirst();
+            } else if (old != null && old.state().isOf(Blocks.LAVA)) {
+                terrain.lavaHistory.remove(imm);
+            }
             updateIndex(terrain.frames, imm, !combatFlow && b == Blocks.END_PORTAL_FRAME);
             updateIndex(terrain.torches, imm, b == Blocks.TORCH || b == Blocks.WALL_TORCH);
         }
@@ -1111,9 +1180,6 @@ final class Perception {
             e.getValue().pos().getSquaredDistance(p) > 128 * 128 || (tick - e.getValue().tick()) > 3600);
         terrain.caveLights.entrySet().removeIf(e ->
             e.getValue().getSquaredDistance(p) > 128 * 128 || isNearKnownTorch(e.getValue(), 8.0));
-        while (!audioCues.isEmpty() && tick - audioCues.peekFirst().tick() > AUDIO_CUE_TTL_TICKS) {
-            audioCues.pollFirst();
-        }
     }
 
     private boolean isNearKnownTorch(BlockPos pos, double radius) {
@@ -1172,7 +1238,7 @@ final class Perception {
             // Return gates and key discoveries must outlive the intervening journey.
             if (b == Blocks.NETHER_PORTAL || b == Blocks.END_PORTAL || b == Blocks.END_PORTAL_FRAME
                     || b == Blocks.END_GATEWAY || b == Blocks.SPAWNER || b == Blocks.TRIAL_SPAWNER
-                    || b == Blocks.BELL || terrain.containers.contains(bp)) return false;
+                    || b == Blocks.BELL || terrain.containers.contains(bp) || terrain.lavaHistory.contains(bp)) return false;
             terrain.landmarks.remove(bp);
             return true;
         });
@@ -1362,6 +1428,8 @@ final class Perception {
             if (kind.equals("obsidian") && !hasExposedFace(pos)) continue;
             nearest.put(kind, pos);
         }
+        var bank = local ? null : LavaSurvey.returnBank(this, terrain.lavaHistory, feet);
+        if (bank != null) nearest.put("lava_bank_clue", bank.getFirst());
         JsonArray result = new JsonArray();
         for (var entry : nearest.entrySet()) {
             BlockPos p = entry.getValue();
@@ -1374,7 +1442,13 @@ final class Perception {
             point.addProperty("dist", Math.round(Math.sqrt(p.getSquaredDistance(feet))));
             if (!local) {
                 point.addProperty("block", Registries.BLOCK.getId(seen.state().getBlock()).getPath());
-                point.addProperty("ageTicks", tick - seen.tick());
+                int age = tick - seen.tick();
+                if (bank != null && entry.getKey().equals("lava_bank_clue")) {
+                    for (var cell : bank) age = Math.max(age, tick - terrain.memory.get(cell.asLong()).tick());
+                    point.addProperty("previouslySeenStill", bank.size());
+                    point.addProperty("needsRecheck", true);
+                }
+                point.addProperty("ageTicks", age);
             }
             if (seen.state().isOf(Blocks.END_PORTAL_FRAME)) point.addProperty("eye", seen.state().get(EndPortalFrameBlock.EYE));
             result.add(point);

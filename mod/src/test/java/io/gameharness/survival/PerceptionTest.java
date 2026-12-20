@@ -79,6 +79,34 @@ final class PerceptionTest {
         assertNull(lead("nether_portal"));
     }
 
+    @Test void aPreviouslyWitnessedBankSurvivesTravelButNeverCountsAsLocalSupply() {
+        sight.enterDimension(World.OVERWORLD);
+        var rim = FEET.east(130);
+        for (int i = 0; i < 3; i++) see(rim.east(i), Blocks.LAVA);
+        see(rim.up(4), Blocks.LAVA);
+        assertNull(lead("lava_bank_clue"), "separate shelves must stay separate");
+        see(rim.east(3), Blocks.LAVA);
+        // Model the local resource index aging out during travel.
+        sight.observedLava().clear();
+        sight.resetForLife();
+        var bank = lead("lava_bank_clue");
+        assertEquals(130, bank.get("x").getAsInt());
+        assertEquals(4, bank.get("previouslySeenStill").getAsInt());
+        assertTrue(bank.get("needsRecheck").getAsBoolean());
+        assertTrue(sight.observedLava().isEmpty());
+        assertEquals(0, LavaSearch.bestClusterSize(sight, FEET, 40));
+        assertEquals("lava_bank_clue", sight.travelLeadsFrom(rim.west(15)).getAsJsonArray("nearest")
+            .get(0).getAsJsonObject().get("kind").getAsString(), "near the bank still needs a sighting");
+        see(rim, Blocks.LAVA);
+        assertTrue(sight.travelLeadsFrom(rim.west(15)).getAsJsonArray("nearest").isEmpty());
+        sight.enterDimension(World.NETHER);
+        assertNull(lead("lava_bank_clue"));
+        sight.enterDimension(World.OVERWORLD);
+        assertNotNull(lead("lava_bank_clue"));
+        see(rim.east(), Blocks.OBSIDIAN);
+        assertNull(lead("lava_bank_clue"), "a consumed deposit breaks the group");
+    }
+
     @Test void framesAndFountainAreCluesNotActiveFields() {
         var frame = FEET.west(2);
         sight.enterDimension(World.OVERWORLD);

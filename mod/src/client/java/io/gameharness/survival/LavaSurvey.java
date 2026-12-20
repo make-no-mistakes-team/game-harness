@@ -1,0 +1,280 @@
+package io.gameharness.survival;
+
+import io.gameharness.survival.LavaSearch.Candidate;
+import io.gameharness.survival.LavaSearch.Lead;
+import io.gameharness.survival.LavaSearch.Opportunity;
+import io.gameharness.survival.LavaSearch.Sound;
+import io.gameharness.survival.LavaSearch.Trial;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.registry.tag.FluidTags;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.BlockView;
+
+/** Compare one untried view per independent lead. The same offers drive
+ *  local selection and the brief. Nothing here records hypothesized cells. */
+final class LavaSurvey {
+    private final Perception sight;
+    private final BlockPos feet;
+    private final boolean underground;
+    private final List<Trial> history;
+    private Candidate best;
+    private int options;
+    private Opportunity unavailable;
+
+    LavaSurvey(Perception sight, BlockPos feet, boolean underground, List<Trial> history) {
+        this.sight = sight;
+        this.feet = feet;
+        this.underground = underground;
+        this.history = history;
+    }
+
+    Candidate best() { return best; }
+
+    Opportunity choose(Sound heard, int tick) {
+        for (var cells : clusters(sight, sight.observedLava(), feet, 32, false)) bank(cells);
+        if (heard != null && heard.nearby(feet, tick) != null) listen(heard);
+        for (var sample : sight.recentLavaSounds(feet, tick)) {
+            if (heard == null || !heard.sameSector(sample)) listen(sample);
+        }
+        return best == null ? unavailable : best.describe(options - 1);
+    }
+
+    private void offer(Candidate candidate) {
+        options++;
+        if (best == null || candidate.score() < best.score()) best = candidate;
+    }
+
+    private void unavailable(String method, String reason, int tried, int sources) {
+        if (unavailable == null || sources > unavailable.sources())
+            unavailable = new Opportunity(null, method, reason, false, 0, tried, sources, 0);
+    }
+
+    static boolean source(Perception sight, BlockPos pos) {
+        var state = sight.getObserved(pos);
+        return state != null && state.getFluidState().isIn(FluidTags.LAVA) && state.getFluidState().isStill();
+    }
+
+    static boolean tread(Perception sight, BlockPos pos) {
+        return Perception.isSolidSupport(sight.getObserved(pos.down()))
+            && Pathfinder.dry(sight.getObserved(pos)) && Pathfinder.dry(sight.getObserved(pos.up()));
+    }
+
+    static int bestClusterSize(Perception sight, BlockPos feet, int radius) {
+        int most = 0;
+        for (var cells : clusters(sight, sight.observedLava(), feet, radius, true)) most = Math.max(most, cells.size());
+        return most;
+    }
+
+    // Travel memory only. Do not copy distant samples back to the local supply index.
+    static List<BlockPos> returnBank(Perception sight, Set<BlockPos> history, BlockPos feet) {
+        if (history.size() < 4) return null;
+        List<BlockPos> best = null;
+        double score = Double.POSITIVE_INFINITY;
+        for (var group : clusters(sight, history, feet, -1, true)) {
+            if (group.size() < 4) continue;
+            group.sort(java.util.Comparator.comparingDouble(feet::getSquaredDistance));
+            double distance = Math.sqrt(feet.getSquaredDistance(group.getFirst()));
+            if (distance <= 32 && sight.observedLava().contains(group.getFirst())) continue;
+            double cost = distance / Math.min(10, group.size());
+            if (cost < score) {
+                best = group;
+                score = cost;
+            }
+        }
+        return best;
+    }
+
+    // Don't add up separate shelves or let a waterfall connecting two levels
+    // count as one supply. A disconnected source can still serve a dry mold.
+    private static List<List<BlockPos>> clusters(Perception sight, Set<BlockPos> samples,
+                                                  BlockPos feet, int radius, boolean stillOnly) {
+        var remaining = new HashSet<BlockPos>();
+        for (var pos : samples) {
+            if (radius >= 0 && pos.getSquaredDistance(feet) > radius * radius) continue;
+            var state = sight.getObserved(pos);
+            if (state != null && state.getFluidState().isIn(FluidTags.LAVA)
+                    && (!stillOnly || state.getFluidState().isStill())) remaining.add(pos);
+        }
+        var groups = new ArrayList<List<BlockPos>>();
+        for (var first : samples) {
+            if (!remaining.remove(first)) continue;
+            boolean still = source(sight, first);
+            var cells = new ArrayList<BlockPos>();
+            groups.add(cells);
+            cells.add(first);
+            for (int i = 0; i < cells.size(); i++) {
+                for (var side : Direction.values()) {
+                    if (still && side.getOffsetY() != 0) continue;
+                    var neighbor = cells.get(i).offset(side);
+                    if (remaining.contains(neighbor) && source(sight, neighbor) == still) {
+                        cells.add(neighbor);
+                        remaining.remove(neighbor);
+                    }
+                }
+            }
+        }
+        return groups;
+    }
+
+    private void bank(List<BlockPos> cells) {
+        boolean flow = !source(sight, cells.getFirst());
+        int sources = flow ? 0 : cells.size();
+        var tried = new ArrayList<Trial>();
+        for (var trial : history) {
+            var view = trial.view();
+            if (view.sound() == null && view.sources() >= sources && cells.contains(view.lead().focus()))
+                tried.add(trial);
+        }
+        int height = cells.getFirst().getY();
+        if (flow) for (var cell : cells) height = Math.max(height, cell.getY());
+        Candidate choice = null;
+        boolean unresolved = flow || sources >= 10;
+        for (var edge : cells) {
+            if (edge.getY() != height) continue;
+            for (var side : Direction.Type.HORIZONTAL) {
+                var outside = edge.offset(side);
+                if (sight.observedLava().contains(outside)) continue;
+                boolean unknown = sight.getObserved(outside) == null;
+                if (unknown) unresolved = true;
+                for (int distance = 2; distance <= 5; distance++) {
+                    var flank = edge.offset(side, distance);
+                    for (int across = -1; across <= 1; across++) {
+                        var base = flank.offset(side.rotateYClockwise(), across);
+                        choice = lookout(choice, base, edge, tried, unknown, sources, across);
+                    }
+                }
+            }
+        }
+        if (unresolved && choice != null) offer(choice);
+        else unavailable(flow ? "flow" : "bank", unresolved ? "no untried safe rim view"
+            : "small patch with no unseen edge", tried.size(), sources);
+    }
+
+    private Candidate lookout(Candidate choice, BlockPos base, BlockPos edge, List<Trial> tried,
+                              boolean unknown, int sources, int across) {
+        for (int rise = 1; rise <= 3; rise++) {
+            var stand = base.up(rise);
+            boolean dry = tread(sight, stand);
+            if (!dry && (!underground || rise != 1 || across != 0 || stand.getSquaredDistance(feet) > 100)) continue;
+            if (!fresh(stand, dry, tried, sources >= 4 ? 4 : 2) || !LavaSearch.safeColumn(sight, stand)) continue;
+            int ticks = estimate(stand, dry);
+            if (ticks > LavaSearch.BUDGET) continue;
+            // Spend more travel on a substantial patch. Failed angles make
+            // another local lead more attractive without writing off a whole area.
+            double cost = ticks - 40 * Math.min(sources, 10) + 60 * tried.size()
+                + (unknown ? 0 : 20) + (rise - 1) * 8 + Math.abs(across) * 24;
+            if (choice != null && cost >= choice.score()) continue;
+            if (!canInspect(sight, stand, edge)) continue;
+            String reason = sources == 0 ? "check the top of a lava flow" : sources < 10
+                ? "inspect an incomplete bank (" + sources + " still)"
+                : "check dry access to " + sources + " adjoining sources";
+            choice = new Candidate(new Lead(stand, edge, false), null, sources, dry, ticks, tried.size(),
+                cost, reason + (dry ? " from a dry tread" : " via a short probe"));
+        }
+        return choice;
+    }
+
+    // Check the lip from the proposed eye level. Unknown space is worth a look,
+    // a witnessed wall across the approach is a reason to try another side.
+    static boolean canInspect(Perception sight, BlockPos stand, BlockPos edge) {
+        Vec3d eye = Vec3d.ofBottomCenter(stand).add(0, 1.62, 0);
+        return BlockView.raycast(eye, Vec3d.ofCenter(edge.up()), sight, (view, cell) -> {
+            if (cell.equals(stand) || cell.equals(stand.up())) return null;
+            var state = view.getObserved(cell);
+            return state != null && state.blocksMovement() ? Boolean.FALSE : null;
+        }, view -> Boolean.TRUE);
+    }
+
+    private static boolean fresh(BlockPos stand, boolean dry, List<Trial> tried, int limit) {
+        int attempts = 0;
+        for (var trial : tried) {
+            var view = trial.view();
+            // The identical approach is different if its missing tread is now witnessed.
+            if (dry && !view.bank() && !trial.inspected()) continue;
+            var old = view.lead().stand();
+            boolean sameHeight = Math.abs(old.getY() - stand.getY()) < 2;
+            if (sameHeight && old.getSquaredDistance(stand) < 9) return false;
+            if (sameHeight && view.sound() != null) {
+                // Shortening the same blind tunnel is not a new angle on the sound.
+                var listener = view.sound().heardAt();
+                double prior = Math.atan2(old.getZ() - listener.getZ(), old.getX() - listener.getX());
+                double next = Math.atan2(stand.getZ() - listener.getZ(), stand.getX() - listener.getX());
+                if (Math.cos(next - prior) > .95) return false;
+            }
+            if (!dry || sameHeight) attempts++;
+        }
+        return attempts < limit;
+    }
+
+    static boolean spent(Sound sound, List<Trial> history) {
+        int nearby = 0, matching = 0;
+        for (var trial : history) {
+            var prior = trial.view().sound();
+            if (prior == null) continue;
+            if (sound.sameSector(prior) && (trial.inspected() || ++matching >= 3)) return true;
+            if (prior.heardAt().getSquaredDistance(sound.heardAt()) <= 12 * 12
+                    && Math.abs(prior.heardAt().getY() - sound.heardAt().getY()) < 2
+                    && Math.cos(prior.cue().bearingRad() - sound.cue().bearingRad()) > .7 && ++nearby >= 4) return true;
+        }
+        return false;
+    }
+
+    private void listen(Sound sound) {
+        if (sound.explainedBy(sight) || spent(sound, history)) {
+            unavailable("sound", "sound already investigated or explained by observed lava", 0, 0);
+            return;
+        }
+        var tried = new ArrayList<Trial>();
+        for (var trial : history)
+            if (trial.view().sound() != null && trial.view().sound().sameSector(sound)) tried.add(trial);
+        double bearing = sound.cue().bearingRad();
+        int reach = sound.reach();
+        // A delayed order might arrive after the player has already passed
+        // the listening point's whole probe. Keep the original anchor.
+        double covered = sound.alongBearing(feet);
+        if (covered >= reach) {
+            unavailable("sound", "already passed the listening approach", tried.size(), 0);
+            return;
+        }
+        Candidate choice = null;
+        for (int offset : new int[]{0, 1, -1, 2, -2}) {
+            double angle = bearing + offset * Math.PI / 8;
+            for (int distance = reach; distance >= 3; distance--) {
+                int dx = (int) Math.round(distance * Math.cos(angle));
+                int dz = (int) Math.round(distance * Math.sin(angle));
+                if (dx * Math.cos(bearing) + dz * Math.sin(bearing) <= covered) continue;
+                for (int rise : new int[]{0, 2, -2, 1, -1, 3, -3}) {
+                    var stand = sound.heardAt().add(dx, rise, dz);
+                    boolean dry = tread(sight, stand);
+                    if (!dry && (!underground || distance < reach - 3 || Math.abs(rise) > 2
+                            || stand.getManhattanDistance(feet) > LavaApproach.MAX_CUTS / 2)) continue;
+                    if (stand.getSquaredDistance(feet) < 4 || !fresh(stand, dry, tried, 3)
+                            || !LavaSearch.safeColumn(sight, stand)) continue;
+                    int ticks = estimate(stand, dry);
+                    if (ticks > LavaSearch.BUDGET) continue;
+                    double cost = ticks + Math.abs(offset) * 18 + (reach - distance) * (dry ? 16 : 54)
+                        + 50 * tried.size();
+                    if (choice != null && cost >= choice.score()) continue;
+                    var gaze = stand.add((int) Math.round(3 * Math.cos(bearing)), 1, (int) Math.round(3 * Math.sin(bearing)));
+                    choice = new Candidate(new Lead(stand, gaze, true), sound, 0, dry, ticks, tried.size(), cost,
+                        "check " + sound.cue().direction() + " lava sound " + (dry ? "from a dry tread" : "via a short probe"));
+                }
+            }
+        }
+        if (choice != null) offer(choice);
+        else unavailable("sound", "no safe listening approach", tried.size(), 0);
+    }
+
+    // Rank before paying for A*. Roughly one walk out and back, plus two
+    // assumed cuts per step for a blind approach. Admission charges the actual plan.
+    private int estimate(BlockPos stand, boolean dry) {
+        double distance = Math.sqrt(feet.getSquaredDistance(stand));
+        return LavaSearch.LOOK_TICKS + (int) Math.ceil(distance * (dry ? 14 : 49))
+            + Math.abs(stand.getY() - feet.getY()) * 4;
+    }
+}

@@ -80,17 +80,20 @@ final class MiningFaceTest {
     @Test
     void doNotRerouteForEveryLooseRockOrDelayTheFinalPickup() {
         var face = new MiningFace();
+        var quarry = new OreRecovery();
         BlockPos pos = new BlockPos(38, 60, -23);
         for (int i = 0; i < 3; i++) {
             BlockPos p = pos.south(i);
             face.request(p, STONE, p, STONE, 30 * i, 0);
             face.confirm(p, 30 * i + 20);
-            assertEquals(i < 2, face.batchStone(0, 12));
-            assertFalse(face.batchStone(11, 12));
+            quarry.confirm(STONE, p, 30 * i + 20);
+            assertEquals(i < 2, quarry.batchStone(0, 12));
+            assertFalse(quarry.batchStone(11, 12));
         }
         face.endTask();
         assertNull(face.last());
-        assertFalse(face.batchStone(0, 12));
+        assertFalse(quarry.batchStone(0, 12));
+        assertEquals(3, quarry.pending(STONE));
     }
 
     @Test

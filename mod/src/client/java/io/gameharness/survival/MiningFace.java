@@ -14,9 +14,10 @@ final class MiningFace {
     private static final Direction[] SIDES = Direction.values();
 
     enum Kind {
-        STONE, OTHER, HARD, IRON, COAL, DIAMOND, GOLD;
+        STONE, DEEPSLATE, OTHER, HARD, IRON, COAL, DIAMOND, GOLD;
 
-        boolean ore() { return this != STONE && this != OTHER && this != HARD; }
+        boolean stone() { return this == STONE || this == DEEPSLATE; }
+        boolean ore() { return !stone() && this != OTHER && this != HARD; }
 
         int requiredTier() {
             return switch (this) {
@@ -291,6 +292,25 @@ final class MiningFace {
         return grounded && !wet && !lava && air >= 280;
     }
 
+    // On a descending stair the first exposed stone can be the next tread.
+    // The pick can reach down farther than the player can collect a drop.
+    static boolean quarryHeight(BlockPos stone, int feetY) {
+        return feetY <= stone.getY() + 1;
+    }
+
+    static Pathfinder.Goal quarryApproach(BlockPos stone) {
+        var reach = Pathfinder.Goal.interactReach(stone, 3.4);
+        return new Pathfinder.Goal() {
+            @Override public boolean isSatisfied(int x, int y, int z) {
+                return quarryHeight(stone, y) && reach.isSatisfied(x, y, z);
+            }
+
+            @Override public double heuristic(int x, int y, int z) {
+                return Math.max(reach.heuristic(x, y, z), (y - stone.getY() - 1) * 4.5);
+            }
+        };
+    }
+
     private BlockPos target;
     private Kind targetKind;
     private BlockPos cut;
@@ -301,7 +321,6 @@ final class MiningFace {
     private BlockPos last;
     private Kind lastKind;
     private int lastTick;
-    private int stoneBatch;
     private Kind vein;
     private final List<BlockPos> veinCuts = new ArrayList<>();
     private int veinStart;
@@ -317,7 +336,7 @@ final class MiningFace {
 
     // A front/headroom cut is not the objective. Retain the objective while opening the passage.
     boolean request(BlockPos goal, Kind kind, BlockPos block, Kind material, int tick, float progress) {
-        if (!block.equals(cut)) {
+        if (!block.equals(cut) || cutKind != material) {
             started = progressTick = tick;
             cut = block.toImmutable();
             cutKind = material;
@@ -344,7 +363,6 @@ final class MiningFace {
         lastTick = tick;
         approach = null;
         toolGraceUntil = 0;
-        if (cutKind == Kind.STONE) stoneBatch++;
         if (cutKind.ore()) {
             inspectionStart = -1;
             if (cutKind != vein || !connected(cut)) {
@@ -443,12 +461,6 @@ final class MiningFace {
         return false;
     }
 
-    boolean batchStone(int carried, int goal) {
-        return stoneBatch > 0 && stoneBatch < 3 && carried + stoneBatch < goal;
-    }
-
-    void allowPickup() { stoneBatch = 0; }
-
     // Swapping out a broken pick can include two recipes and packing up the table. The original
     // seam deadline still applies, and repeated failed crafts cannot keep extending the grace.
     void replacingPick(int tick) {
@@ -475,7 +487,6 @@ final class MiningFace {
     void endTask() {
         if (target != null && !targetKind.ore()) abandonTarget();
         if (vein == null) last = null;
-        allowPickup();
     }
 
     void clear() {

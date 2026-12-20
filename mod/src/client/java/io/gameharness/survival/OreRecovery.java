@@ -5,12 +5,22 @@ import java.util.List;
 import java.util.function.Predicate;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
 /** A cut is a reason to look for loot, not proof of a pickup. Keep this independent of tool and task lifetimes. */
 final class OreRecovery {
+    // A missing path during the pickup delay is common when a cut has just
+    // exposed a pocket. Leave time for the server to deliver a delayed stack.
+    private static final int SETTLE_TICKS = 40;
+    private static final int QUARRY_BATCH = 3;
+    // Require a complete, dry walk. A broken stair tread can leave a
+    // two-block drop. Never excavate or spend scaffolds for loose stone.
+    static final Pathfinder.Options QUARRY_WALK =
+        new Pathfinder.Options(false, true, false, false, false, true, 2, 0, 0, 0, false,
+            Pathfinder.Construction.PASSAGE);
     static final class Cut {
         private final MiningFace.Kind kind;
         private final BlockPos pos;
@@ -38,14 +48,22 @@ final class OreRecovery {
     private int routeCuts = -1;
     private double closest = Double.POSITIVE_INFINITY;
     private BlockPos inspectingFrom;
+    private BlockPos armed;
+    private MiningFace.Kind armedKind;
+    private int armedTick;
+    private boolean collecting, blockedQuarry, paidStone;
+    private BlockPos missedPocket;
+    private int missedTick;
 
     static Item drop(MiningFace.Kind kind) {
         return switch (kind) {
+            case STONE -> Items.COBBLESTONE;
+            case DEEPSLATE -> Items.COBBLED_DEEPSLATE;
             case IRON -> Items.RAW_IRON;
             case COAL -> Items.COAL;
             case DIAMOND -> Items.DIAMOND;
             case GOLD -> Items.RAW_GOLD;
-            default -> throw new IllegalArgumentException("Expected ore");
+            default -> throw new IllegalArgumentException("Expected a mining drop");
         };
     }
 
@@ -64,6 +82,52 @@ final class OreRecovery {
 
     int pending(MiningFace.Kind kind) { return due[kind.ordinal()]; }
 
+    // Only arm this for an explicit quarry order. The motor publishes its
+    // receipt next tick, possibly after the planner has retired the face.
+    void armQuarry(MiningFace.Kind kind, BlockPos pos, Inventory inventory, int tick) {
+        if (!kind.stone()) return;
+        beginCut(kind, inventory);
+        armed = pos.toImmutable();
+        armedKind = kind;
+        armedTick = tick;
+    }
+
+    boolean confirmQuarry(MiningFace.Kind kind, BlockPos pos, int tick) {
+        if (armed == null || tick != armedTick + 1 || !armed.equals(pos) || kind != armedKind) return false;
+        armed = null;
+        confirm(kind, pos, tick);
+        return true;
+    }
+
+    boolean batchStone(int have, int requested) {
+        return !collecting && !unpaid.isEmpty() && unpaid.size() < QUARRY_BATCH
+            && have + unpaid.size() < requested;
+    }
+
+    boolean blockedQuarry() { return blockedQuarry; }
+
+    boolean missedNearby(BlockPos candidate, int tick) {
+        return missedPocket != null && tick - missedTick < 600 && candidate.getSquaredDistance(missedPocket) <= 3;
+    }
+
+    // Each variant needs at most one new slot in a three-block batch. A
+    // pending stack cannot share that slot with a different material.
+    boolean roomForQuarryCut(Inventory pack, MiningFace.Kind material) {
+        int stone = pending(MiningFace.Kind.STONE) + (material == MiningFace.Kind.STONE ? 1 : 0);
+        int slate = pending(MiningFace.Kind.DEEPSLATE) + (material == MiningFace.Kind.DEEPSLATE ? 1 : 0);
+        int free = 0;
+        var cobble = Items.COBBLESTONE.getDefaultStack();
+        var deep = Items.COBBLED_DEEPSLATE.getDefaultStack();
+        for (int i = 0; i < Math.min(36, pack.size()); i++) {
+            ItemStack slot = pack.getStack(i);
+            if (slot.isEmpty()) free++;
+            else if (ItemStack.areItemsAndComponentsEqual(slot, cobble)) stone -= slot.getMaxCount() - slot.getCount();
+            else if (ItemStack.areItemsAndComponentsEqual(slot, deep)) slate -= slot.getMaxCount() - slot.getCount();
+            if (free >= (stone > 0 ? 1 : 0) + (slate > 0 ? 1 : 0)) return true;
+        }
+        return false;
+    }
+
     // Sample before attacking, not on confirmation. A previous drop can enter the pack during
     // this swing; reconcile's newer count must survive even if it just settled the last claim.
     void beginCut(MiningFace.Kind kind, Inventory inventory) {
@@ -80,6 +144,9 @@ final class OreRecovery {
     void reconcile(Inventory inventory, Vec3d feet, int tick) {
         // A suspended craft, combat or a second face is not a failed pickup attempt.
         while (!unpaid.isEmpty() && tick - first().tick >= 6000) remove(0);
+        // Moving on to another site releases an exhausted quarry. Renaming
+        // work at the same face does not buy another batch.
+        if (blockedQuarry && feet.squaredDistanceTo(Vec3d.ofCenter(first().pos)) > 8 * 8) clear();
         for (MiningFace.Kind kind : KINDS) {
             int index = kind.ordinal();
             if (due[index] == 0) continue;
@@ -93,6 +160,9 @@ final class OreRecovery {
                 for (int j = 0; j < unpaid.size(); j++) {
                     Cut cut = unpaid.get(j);
                     if (cut.kind != kind || feet.y < cut.pos.getY() - 7 || feet.y > cut.pos.getY() + 2) continue;
+                    // A previous stack may arrive on the exact tick the motor
+                    // confirms a nearer break. Prefer the already loose loot.
+                    if (nearest >= 0 && cut.tick == tick && unpaid.get(nearest).tick < tick) continue;
                     double distance = horizontalDistanceSq(feet, cut.pos);
                     if (distance < best) {
                         best = distance;
@@ -104,6 +174,7 @@ final class OreRecovery {
                 if (id >= 0) {
                     for (Cut cut : unpaid) if (cut.seenId == id) cut.sighting = null;
                 }
+                if (kind.stone()) paidStone = true;
                 remove(nearest);
             }
         }
@@ -131,7 +202,8 @@ final class OreRecovery {
 
     /** Charge only active attempts on this claim. Neither a jump nor a replan renews the clock. */
     boolean pursue(BlockPos groundedFeet, int cuts, int tick) {
-        if (unpaid.isEmpty()) return false;
+        if (unpaid.isEmpty() || blockedQuarry) return false;
+        collecting = true;
         double distance = groundedFeet == null ? closest : groundedFeet.getSquaredDistance(first().pos);
         if (distance < closest || routeCuts >= 0 && cuts > routeCuts) {
             closest = Math.min(closest, distance);
@@ -139,12 +211,13 @@ final class OreRecovery {
         }
         routeCuts = cuts;
         lastPursuit = tick;
-        if (++idle > 140 || ++spent > 420) abandonFirst();
-        return !unpaid.isEmpty();
+        boolean stone = first().kind.stone();
+        if (++idle > (stone ? 60 : 140) || ++spent > (stone ? 120 : 420)) exhaustApproach();
+        return !unpaid.isEmpty() && !blockedQuarry;
     }
 
     boolean committed(int tick) {
-        return !unpaid.isEmpty() && (tick - unpaid.getLast().tick <= MiningFace.PICKUP_GRACE
+        return !unpaid.isEmpty() && !blockedQuarry && (tick - unpaid.getLast().tick <= MiningFace.PICKUP_GRACE
             || spent > 0 && tick - lastPursuit <= 4);
     }
 
@@ -153,7 +226,7 @@ final class OreRecovery {
         if (first().kind == kind && spent > 0 && tick - lastPursuit <= 4) return true;
         for (int i = unpaid.size() - 1; i >= 0; i--) {
             Cut cut = unpaid.get(i);
-            if (tick - cut.tick > MiningFace.PICKUP_GRACE) break;
+            if (tick - cut.tick > SETTLE_TICKS) break;
             if (cut.kind == kind) return true;
         }
         return false;
@@ -172,10 +245,24 @@ final class OreRecovery {
     }
 
     void routeFailed() {
-        if (lastPursuit - first().tick > MiningFace.PICKUP_GRACE && ++failures >= 4) abandonFirst();
+        if (lastPursuit - first().tick > SETTLE_TICKS && ++failures >= 4) exhaustApproach();
     }
 
     void abandonFirst() { remove(0); }
+
+    private void exhaustApproach() {
+        if (first().kind.stone() && unpaid.size() == 1) {
+            // A dry batch needs new evidence. If some drops did arrive,
+            // abandon the inaccessible pocket and work another face instead.
+            if (!paidStone) {
+                blockedQuarry = true;
+                return;
+            }
+            missedPocket = first().pos;
+            missedTick = lastPursuit;
+        }
+        abandonFirst();
+    }
 
     /** Let A* choose among all contact cells, including ones it can open or build.
      * The goal does not grant footing: each intervening step still needs a safe plan. */
@@ -206,6 +293,7 @@ final class OreRecovery {
 
     private void remove(int index) {
         due[unpaid.remove(index).kind.ordinal()]--;
+        if (unpaid.isEmpty()) paidStone = collecting = blockedQuarry = false;
         if (index == 0) resetFocus();
     }
 
@@ -219,6 +307,9 @@ final class OreRecovery {
 
     void clear() {
         unpaid.clear();
+        paidStone = collecting = blockedQuarry = false;
+        missedPocket = null;
+        armed = null;
         java.util.Arrays.fill(due, 0);
         resetFocus();
     }

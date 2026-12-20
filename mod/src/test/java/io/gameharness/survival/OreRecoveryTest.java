@@ -20,6 +20,285 @@ final class OreRecoveryTest {
     }
 
     @Test
+    void oreOrdersRequireTheActualDropAndOnlySelectBlocksThatCanYieldIt() {
+        var pack = new SimpleInventory(41);
+        pack.setStack(0, new ItemStack(Items.GOLD_INGOT, 4));
+        pack.setStack(1, new ItemStack(Items.GOLD_NUGGET, 9));
+        pack.setStack(2, new ItemStack(Items.COPPER_INGOT, 3));
+        pack.setStack(3, new ItemStack(Items.IRON_INGOT, 2));
+        for (String target : List.of("gold", "gold_ore", "deepslate_gold_ore", "raw_gold",
+                "copper", "copper_ore", "iron_ore", "deepslate_iron_ore")) {
+            assertEquals(0, pack.count(TaskRunner.gatheredOreDrop(target)));
+        }
+        assertEquals(9, pack.count(TaskRunner.gatheredOreDrop("nether_gold_ore")));
+        assertFalse(TaskRunner.matchesGatherTarget(Blocks.NETHER_GOLD_ORE.getDefaultState(), "gold_ore"));
+        assertTrue(TaskRunner.matchesGatherTarget(Blocks.NETHER_GOLD_ORE.getDefaultState(), "nether_gold_ore"));
+        assertTrue(TaskRunner.matchesGatherTarget(Blocks.DEEPSLATE_GOLD_ORE.getDefaultState(), "gold_ore"));
+        assertTrue(TaskRunner.matchesGatherTarget(Blocks.COPPER_ORE.getDefaultState(), "raw_copper"));
+        assertFalse(TaskRunner.matchesGatherTarget(Blocks.CRYING_OBSIDIAN.getDefaultState(), "obsidian"));
+        pack.setStack(4, new ItemStack(Items.RAW_GOLD, 2));
+        assertEquals(2, pack.count(TaskRunner.gatheredOreDrop("gold_ore")));
+        assertNull(TaskRunner.gatherOreKind("gold_ore"));
+    }
+
+    @Test
+    void aLatePickupDuringASlowCutDoesNotInterruptItOrSettleTheNextCut() {
+        var face = new MiningFace();
+        var quarry = new OreRecovery();
+        var pack = new SimpleInventory(41);
+        var p = BlockPos.ORIGIN;
+        var here = Vec3d.ofBottomCenter(p);
+        quarry.armQuarry(DEEPSLATE, p.east(), pack, 10);
+        assertTrue(quarry.confirmQuarry(DEEPSLATE, p.east(), 11));
+        for (int tick = 12; tick <= 100; tick++) {
+            if (tick == 61) pack.setStack(0, new ItemStack(Items.COBBLED_DEEPSLATE, 1));
+            quarry.reconcile(pack, here, tick);
+            assertTrue(face.request(p, DEEPSLATE, p, DEEPSLATE, tick, (tick - 12) / 90f));
+            quarry.armQuarry(DEEPSLATE, p, pack, tick);
+            if (tick > 12) assertTrue(face.working(tick));
+        }
+        assertTrue(face.confirm(p, 101));
+        assertTrue(quarry.confirmQuarry(DEEPSLATE, p, 101));
+        quarry.reconcile(pack, here, 101);
+        assertEquals(1, quarry.pending(DEEPSLATE));
+        assertFalse(quarry.batchStone(1, 2));
+        quarry.clear();
+        assertNull(quarry.first());
+        assertFalse(quarry.confirmQuarry(DEEPSLATE, p, 101));
+    }
+
+    @Test
+    void fullPackReservesRoomForUnpaidStoneBeforeAuthorizingAnotherCut() {
+        var quarry = new OreRecovery();
+        var pack = new SimpleInventory(41);
+        for (int i = 0; i < 36; i++) pack.setStack(i, new ItemStack(Items.DIRT, 64));
+        assertFalse(quarry.roomForQuarryCut(pack, STONE));
+        pack.setStack(0, new ItemStack(Items.COBBLESTONE, 63));
+        assertTrue(quarry.roomForQuarryCut(pack, STONE));
+        assertFalse(quarry.roomForQuarryCut(pack, DEEPSLATE));
+        quarry.beginCut(STONE, pack);
+        quarry.confirm(STONE, BlockPos.ORIGIN, 10);
+        assertFalse(quarry.roomForQuarryCut(pack, STONE));
+        pack.setStack(0, ItemStack.EMPTY);
+        assertTrue(quarry.roomForQuarryCut(pack, STONE));
+        assertFalse(quarry.roomForQuarryCut(pack, DEEPSLATE), "one empty slot cannot hold both");
+        pack.setStack(1, new ItemStack(Items.COBBLED_DEEPSLATE, 63));
+        assertTrue(quarry.roomForQuarryCut(pack, DEEPSLATE));
+        pack.setStack(0, new ItemStack(Items.COBBLESTONE, 64));
+        quarry.reconcile(pack, Vec3d.ZERO, 30);
+        assertNull(quarry.first());
+        assertFalse(quarry.roomForQuarryCut(pack, STONE));
+    }
+
+    @Test
+    void bothQuarryShortfallsStopAtOneBatchAndLateMergedPickupReopensTheFace() {
+        for (int target : new int[]{17, 15}) {
+            var quarry = new OreRecovery();
+            var face = new MiningFace();
+            var pack = new SimpleInventory(41);
+            int before = target == 17 ? 1 : 0;
+            if (before > 0) pack.setStack(0, new ItemStack(Items.COBBLESTONE, before));
+            var feet = BlockPos.ORIGIN;
+            var here = Vec3d.ofBottomCenter(feet);
+            for (int i = 0; i < 3; i++) {
+                var p = feet.east().north(i);
+                int tick = 30 * i;
+                face.request(p, STONE, p, STONE, tick, 0);
+                quarry.armQuarry(STONE, p, pack, tick + 20);
+                face.endTask();
+                assertTrue(quarry.confirmQuarry(STONE, p, tick + 21));
+                assertFalse(quarry.confirmQuarry(STONE, p, tick + 21));
+                assertEquals(i < 2, quarry.batchStone(before, target));
+            }
+            for (int tick = 82; tick <= (target == 17 ? 1800 : 1100); tick++) {
+                face.endTask();
+                quarry.reconcile(pack, here, tick);
+                if (quarry.pursue(feet, 0, tick)) quarry.routeFailed();
+                assertFalse(quarry.batchStone(before, target));
+            }
+            assertTrue(quarry.blockedQuarry());
+            assertNotNull(quarry.first());
+            pack.setStack(0, new ItemStack(Items.COBBLESTONE, before + 3));
+            quarry.reconcile(pack, here, 1810);
+            assertFalse(quarry.blockedQuarry());
+            assertNull(quarry.first());
+            quarry.confirm(STONE, feet.east(), 1850);
+            assertTrue(quarry.batchStone(before + 3, target));
+        }
+    }
+
+    @Test
+    void passageAndWrongMaterialDoNotBecomeQuarryClaimsOrPayThem() {
+        var quarry = new OreRecovery();
+        var pack = new SimpleInventory(41);
+        var p = BlockPos.ORIGIN;
+        var here = Vec3d.ofBottomCenter(p);
+        assertFalse(quarry.confirmQuarry(STONE, p, 40));
+        quarry.armQuarry(DEEPSLATE, p, pack, 80);
+        assertFalse(quarry.confirmQuarry(STONE, p, 81));
+        assertFalse(quarry.confirmQuarry(DEEPSLATE, p.up(), 81));
+        assertFalse(quarry.confirmQuarry(DEEPSLATE, p, 83));
+        assertNull(quarry.first());
+        quarry.armQuarry(DEEPSLATE, p, pack, 100);
+        assertTrue(quarry.confirmQuarry(DEEPSLATE, p, 101));
+        assertTrue(quarry.pursue(p, 0, 101));
+        pack.setStack(0, new ItemStack(Items.COBBLESTONE, 2));
+        pack.setStack(1, new ItemStack(Items.BLACKSTONE, 1));
+        assertFalse(quarry.observe(Items.COBBLESTONE, 4, here, 106));
+        quarry.reconcile(pack, here, 112);
+        assertFalse(quarry.batchStone(3, 10), "a pickup attempt cannot restart a batch");
+        assertEquals(1, quarry.pending(DEEPSLATE));
+        pack.setStack(2, new ItemStack(Items.COBBLED_DEEPSLATE, 1));
+        quarry.reconcile(pack, here, 139);
+        assertNull(quarry.first());
+    }
+
+    @Test
+    void gainOnTheBreakTickPaysThePreviousLocalDropBeforeANearerNewOne() {
+        var drops = new OreRecovery();
+        var pack = new SimpleInventory(41);
+        var feet = BlockPos.ORIGIN;
+        drops.beginCut(IRON, pack);
+        drops.confirm(IRON, feet.east(2), 80);
+        drops.beginCut(IRON, pack);
+        drops.confirm(IRON, feet.east(), 112);
+        pack.setStack(0, new ItemStack(Items.RAW_IRON, 1));
+        drops.reconcile(pack, Vec3d.ofBottomCenter(feet), 112);
+        assertEquals(feet.east(), drops.first().pos());
+        assertNull(drops.outcome(IRON, 0, 1, 2, 119));
+        pack.setStack(0, new ItemStack(Items.RAW_IRON, 2));
+        drops.reconcile(pack, Vec3d.ofBottomCenter(feet), 124);
+        assertNull(drops.first());
+    }
+
+    @Test
+    void delayedOrePickupCanArriveAfterARejectedApproachAndAnInterruption() {
+        var drops = new OreRecovery();
+        var pack = new SimpleInventory(41);
+        var p = BlockPos.ORIGIN;
+        drops.beginCut(IRON, pack);
+        drops.confirm(IRON, p, 20);
+        for (int tick = 21; tick < 45; tick++) {
+            assertTrue(drops.pursue(p, 0, tick));
+            drops.routeFailed();
+        }
+        assertNull(drops.outcome(IRON, 0, 0, 1, 53));
+        pack.setStack(0, new ItemStack(Items.RAW_IRON, 1));
+        drops.reconcile(pack, Vec3d.ofBottomCenter(p), 55);
+        assertEquals("completed", drops.outcome(IRON, 0, pack.count(Items.RAW_IRON), 1, 55));
+        assertNull(drops.first());
+    }
+
+    @Test
+    void onePickupAndTwoInaccessibleDropsPermitADifferentWallButNotAnotherUnpaidBatch() {
+        var quarry = new OreRecovery();
+        var pack = new SimpleInventory(41);
+        var feet = BlockPos.ORIGIN;
+        var here = Vec3d.ofBottomCenter(feet);
+        var pocket = feet.east(2);
+        quarry.beginCut(STONE, pack);
+        quarry.confirm(STONE, feet.east().down(), 10);
+        quarry.confirm(STONE, pocket, 30);
+        quarry.confirm(STONE, pocket.north(), 50);
+        pack.setStack(0, new ItemStack(Items.COBBLESTONE));
+        quarry.reconcile(pack, here, 55);
+        assertEquals(2, quarry.pending(STONE));
+        for (int tick = 56; tick <= 180 && quarry.first() != null; tick++) {
+            if (quarry.pursue(feet, 0, tick)) quarry.routeFailed();
+        }
+        assertNull(quarry.first());
+        assertFalse(quarry.blockedQuarry());
+        assertTrue(quarry.missedNearby(pocket.up(), 190));
+        var newWall = feet.west();
+        assertFalse(quarry.missedNearby(newWall, 190));
+        quarry.beginCut(STONE, pack);
+        quarry.confirm(STONE, newWall, 210);
+        for (int tick = 211; tick < 320; tick++) if (quarry.pursue(feet, 0, tick)) quarry.routeFailed();
+        assertTrue(quarry.blockedQuarry(), "the previous payment cannot fund repeated attempts");
+        assertEquals(1, pack.count(Items.COBBLESTONE));
+        quarry.clear();
+        assertFalse(quarry.missedNearby(pocket.up(), 330));
+    }
+
+    @Test
+    void firstExposedStoneCanBeTheLastStairTreadInsteadOfAnUncollectableCut() {
+        var sight = new Perception(null, false);
+        var feet = BlockPos.ORIGIN;
+        var stone = feet.south().down(2);
+        sight.recordObserved(feet.down(), Blocks.DIRT.getDefaultState(), false);
+        sight.recordObserved(feet, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(feet.up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(stone, Blocks.STONE.getDefaultState(), false);
+        for (int dy = 1; dy <= 3; dy++) sight.recordObserved(stone.up(dy), Blocks.AIR.getDefaultState(), false);
+        assertTrue(Pathfinder.Goal.interactReach(stone, 3.4).isSatisfied(0, 0, 0));
+        assertFalse(MiningFace.quarryHeight(stone, feet.getY()));
+        var step = new Pathfinder().search(sight, null, feet, MiningFace.quarryApproach(stone), OreRecovery.QUARRY_WALK);
+        assertTrue(step.complete());
+        assertEquals(stone.up(), step.bestNode());
+        assertEquals(1, step.steps().size());
+        assertTrue(step.steps().getFirst().toBreak().isEmpty());
+        var wall = step.bestNode().east();
+        assertTrue(MiningFace.quarryHeight(wall, step.bestNode().getY()));
+        assertTrue(MiningFace.quarryHeight(wall.up(), step.bestNode().getY()));
+    }
+
+    @Test
+    void brokenTreadCanBeRecoveredOnlyOverAnObservedSafeLanding() {
+        var sight = new Perception(null, false);
+        var feet = BlockPos.ORIGIN;
+        var stone = feet.west().down(2);
+        sight.recordObserved(feet.down(), Blocks.DIRT.getDefaultState(), false);
+        sight.recordObserved(feet, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(feet.up(), Blocks.AIR.getDefaultState(), false);
+        for (int dy = 0; dy <= 3; dy++) sight.recordObserved(stone.up(dy), Blocks.AIR.getDefaultState(), false);
+        var drops = new OreRecovery();
+        drops.confirm(STONE, stone, 31);
+        var goal = drops.contact(Vec3d.ofBottomCenter(stone), p -> true);
+        var planner = new Pathfinder();
+        assertFalse(planner.search(sight, null, feet, goal, OreRecovery.QUARRY_WALK).complete());
+        for (var hazard : List.of(Blocks.LAVA, Blocks.WATER, Blocks.MAGMA_BLOCK)) {
+            sight.recordObserved(stone.down(), hazard.getDefaultState(), false);
+            assertFalse(planner.search(sight, null, feet, goal, OreRecovery.QUARRY_WALK).complete());
+        }
+        sight.recordObserved(stone.down(), Blocks.DEEPSLATE.getDefaultState(), false);
+        var walk = planner.search(sight, null, feet, goal, OreRecovery.QUARRY_WALK);
+        assertTrue(walk.complete());
+        assertEquals(stone, walk.bestNode());
+        assertEquals(Pathfinder.MoveKind.DROP, walk.steps().getFirst().kind());
+        var pack = new SimpleInventory(41);
+        drops.reconcile(pack, Vec3d.ofBottomCenter(walk.bestNode()), 42);
+        assertEquals(1, drops.pending(STONE));
+        pack.setStack(0, new ItemStack(Items.COBBLESTONE));
+        drops.reconcile(pack, Vec3d.ofBottomCenter(walk.bestNode()), 43);
+        assertNull(drops.first());
+        sight.recordObserved(stone.up(3), Blocks.STONE.getDefaultState(), false);
+        assertFalse(planner.search(sight, null, feet, goal, OreRecovery.QUARRY_WALK).complete());
+    }
+
+    @Test
+    void quarryCanStepIntoAWitnessedOpeningButCannotTunnelOrBuildToPayItself() {
+        var drops = new OreRecovery();
+        var sight = new Perception(null, false);
+        var feet = BlockPos.ORIGIN;
+        var aim = Vec3d.ofBottomCenter(feet.east(3));
+        var goal = drops.contact(aim, p -> true);
+        for (int i = 0; i <= 2; i++) {
+            var p = feet.east(i);
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        var path = new Pathfinder().search(sight, null, feet, goal, OreRecovery.QUARRY_WALK);
+        assertTrue(path.complete());
+        assertEquals(feet.east(2), path.bestNode());
+        sight.recordObserved(feet.east().up(), Blocks.STONE.getDefaultState(), false);
+        assertFalse(new Pathfinder().search(sight, null, feet, goal, OreRecovery.QUARRY_WALK).complete());
+        sight.recordObserved(feet.east().up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(feet.east().down(), Blocks.LAVA.getDefaultState(), false);
+        assertFalse(new Pathfinder().search(sight, null, feet, goal, OreRecovery.QUARRY_WALK).complete());
+    }
+
+    @Test
     void previousPickupDuringLastSwingCannotPayForBothCuts() {
         var face = new MiningFace();
         var drops = new OreRecovery();

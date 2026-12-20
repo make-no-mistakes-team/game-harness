@@ -232,6 +232,7 @@ final class TaskRunner {
     private BlockPos lastChoppedLogPos;
     private final MiningFace miningFace = new MiningFace();
     private final OreRecovery oreRecovery = new OreRecovery();
+    private final OreRecovery quarry = new OreRecovery();
     private BlockPos oreStep;
     private Task oreAttempt;
     private int oreBeforeAttempt;
@@ -885,7 +886,7 @@ final class TaskRunner {
                     }
                 }
                 if (!shovelInHotbar) {
-                    gui.startHotbarSwap(st -> st.getItem() instanceof ShovelItem);
+                    if (gui.startHotbarSwap(st -> st.getItem() instanceof ShovelItem)) return;
                 }
             }
         }
@@ -1597,7 +1598,7 @@ final class TaskRunner {
                 if (route.hasPlan()) route.clear();
                 motor.mineBlock(cut, false, false);
                 statusText = direct ? "chopping wood" : "clearing view to trunk";
-                if (motor.breakingProgress() > 0.01f) noMineProgressTicks = 0;
+                if (motor.breakingProgress(cut) > 0.01f) noMineProgressTicks = 0;
                 else if (++noMineProgressTicks > 45) retireTree(log, false, currentTick);
                 return;
             }
@@ -1753,11 +1754,26 @@ final class TaskRunner {
         return dist + Math.abs(dy) * 1.1 + waterPenalty - (sameTreeTrunk ? 12.0 : 0.0);
     }
 
+    private int miningQuota() { return Math.max(1, active.count()); }
+
     private void tickMineStone(ClientPlayerEntity player, ClientWorld world, int currentTick) {
-        int targetStone = Math.max(1, active.count());
+        int targetStone = miningQuota();
         int have = GuiHands.countStone(player);
         if (have >= targetStone) {
-            finishActive("completed", "collected " + have + " cobblestone", currentTick);
+            finishActive("completed", "carrying " + have + " stone crafting blocks", currentTick);
+            return;
+        }
+        // A newly activated order can reach dispatch before continueMiningFace
+        // has had a safe tick to resolve the preceding order's cuts.
+        if (quarry.first() != null) {
+            if (miningExit(player, world, currentTick)) return;
+            if (quarry.blockedQuarry() || oreThreatened(player.getBlockPos(), quarry.first().pos())
+                    || activeTicks > 0 && !quarry.committed(currentTick)
+                        && (player.getHealth() < 13 || !perception.visibleHostiles().isEmpty())) {
+                stopQuarry(player, "no safe pickup approach", currentTick);
+            } else {
+                statusText = "waiting for safe stone pickup";
+            }
             return;
         }
 
@@ -1792,27 +1808,48 @@ final class TaskRunner {
                 exploreForResources(player, world, currentTick, "getting onto dry land before mining stone");
                 return;
             }
-            if (canAimAt(player, activeTargetBlock)) {
+            if (!player.isOnGround() && route.hasPlan()) {
+                route.tick(currentTick, true);
+                return;
+            }
+            boolean below = !MiningFace.quarryHeight(activeTargetBlock, player.getBlockY());
+            if (!below && canAimAt(player, activeTargetBlock)) {
                 workMineFace(player, world, activeTargetBlock, "mining stone");
                 return;
             }
             boolean trySurfaceWalk = !isUndergroundOrRoofed(player, world)
                 && activeTargetBlock.getSquaredDistance(player.getBlockPos()) > 5.0 * 5.0
                 && activeTargetBlock.getY() >= player.getBlockY() - 8;
-            Pathfinder.Options opts = trySurfaceWalk
+            // Step onto an exposed stair before mining its walls. Walking onto
+            // the target turns it into support; select another face on landing.
+            boolean tread = below && activeTargetBlock.getSquaredDistance(player.getBlockPos()) <= 6
+                && dryMiningRim(activeTargetBlock.up()) && safeOreStep(activeTargetBlock.up());
+            if (tread && oreThreatened(player.getBlockPos(), activeTargetBlock)) {
+                abandonMineTarget(activeTargetBlock);
+                return;
+            }
+            Pathfinder.Goal stance = MiningFace.quarryApproach(activeTargetBlock);
+            Pathfinder.Options opts = tread ? OreRecovery.QUARRY_WALK : trySurfaceWalk
                 ? Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f)
                 : Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
-            RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.interactReach(activeTargetBlock, 3.4), opts, currentTick);
+            RouteExecutor.Status st = navigateToward(player, stance, opts, currentTick);
             if (st == RouteExecutor.Status.STUCK && trySurfaceWalk) {
                 replanCooldown = 0;
                 route.clear();
-                st = navigateToward(player, Pathfinder.Goal.interactReach(activeTargetBlock, 3.4),
+                st = navigateToward(player, stance,
                     Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true), currentTick);
             }
-            statusText = "walking to stone";
+            statusText = tread ? "stepping down to stone" : "walking to stone";
             if (st == RouteExecutor.Status.COMPLETE) {
-                clearMineOcclusion(player, world, activeTargetBlock);
+                if (MiningFace.supports(player.getBoundingBox(), activeTargetBlock)) {
+                    activeTargetBlock = null;
+                    route.clear();
+                } else clearMineOcclusion(player, world, activeTargetBlock);
             } else if (st == RouteExecutor.Status.STUCK) {
+                if (tread) {
+                    abandonMineTarget(activeTargetBlock);
+                    return;
+                }
                 blacklistNearbyObserved(perception.observedStone(), activeTargetBlock, 2, 2);
                 activeTargetBlock = null;
                 route.clear();
@@ -1900,13 +1937,14 @@ final class TaskRunner {
 
     private boolean committedOreWork() {
         return oreRecovery.committed(lastTick)
+            || stoneTask() && quarry.committed(lastTick)
             || miningFace.working(lastTick) && miningFace.targetKind().ore()
             || oreTask() && (minePursuit.committed(lastTick) || miningFace.working(lastTick));
     }
 
     private boolean oreTask() {
-        return active != null && (active.kind() == TaskKind.MINE_ORE
-            || active.kind() == TaskKind.GATHER_BLOCK && gatheredOreKind() != null);
+        return active != null && (active.kind() == TaskKind.MINE_ORE || active.kind() == TaskKind.GATHER_BLOCK)
+            && requestedOreKind() != null;
     }
 
     private void finishOreAttempt(ClientPlayerEntity player, String reason, int tick) {
@@ -1917,17 +1955,21 @@ final class TaskRunner {
         MiningFace.Kind kind = miningKind(requestedOreKind());
         Item drop = OreRecovery.drop(kind);
         int have = GuiHands.countItem(player, drop);
-        String outcome = oreRecovery.outcome(kind, oreAttempt == active ? oreBeforeAttempt : have, have, active.count(), tick);
+        String outcome = oreRecovery.outcome(kind, oreAttempt == active ? oreBeforeAttempt : have, have, miningQuota(), tick);
         if (outcome == null) {
             statusText = "waiting for " + drop.getName().getString() + " pickup";
             return;
         }
-        String total = "carrying " + have + " of " + active.count() + " " + Registries.ITEM.getId(drop).getPath();
+        String total = "carrying " + have + " of " + miningQuota() + " " + Registries.ITEM.getId(drop).getPath();
         finishActive(outcome, outcome.equals("completed") ? total : reason + "; " + total, tick);
     }
 
     private void tickMineOre(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         Perception.OreKind oreKind = requestedOreKind();
+        if (oreKind == null) {
+            finishActive("blocked", "mine_ore needs coal, iron or diamond", currentTick);
+            return;
+        }
         MiningFace.Kind kind = miningKind(oreKind);
         Item drop = OreRecovery.drop(kind);
         int have = GuiHands.countItem(player, drop);
@@ -1940,7 +1982,7 @@ final class TaskRunner {
             statusText = "waiting for " + drop.getName().getString() + " pickup";
             return;
         }
-        if (have >= active.count()) {
+        if (have >= miningQuota()) {
             // Same-vein work runs before drop collection; never extend the quota to an unrelated deposit.
             finishOreAttempt(player, "", currentTick);
             return;
@@ -2367,7 +2409,7 @@ final class TaskRunner {
 
     private boolean isObservedStone(BlockPos pos) {
         BlockState observed = perception.getObserved(pos);
-        return observed != null && isStoneBlock(observed);
+        return observed != null && isStoneBlock(observed) && !quarry.missedNearby(pos, lastTick);
     }
 
     private BlockPos findBestStoneTarget(ClientPlayerEntity player, ClientWorld world, BlockPos furnace, boolean adjacentOnly) {
@@ -2390,6 +2432,9 @@ final class TaskRunner {
             boolean upperSolid = upper != null && !Perception.isPassable(upper);
             if (dy < 0 && upperSolid) continue;
             double score = mineScore(player, pos, upperSolid);
+            if (furnace == null && MiningFace.pickupReach(pos, perception, feet.getX(), feet.getY(), feet.getZ())) {
+                score -= 8;
+            }
             if (score < bestScore && canAimAt(player, pos) && isStoneBlock(world.getBlockState(pos))) {
                 best = pos;
                 bestScore = score;
@@ -2452,6 +2497,7 @@ final class TaskRunner {
 
     private static MiningFace.Kind miningKind(BlockState state) {
         if (isHardBlock(state)) return MiningFace.Kind.HARD;
+        if (state.isOf(Blocks.DEEPSLATE) || state.isOf(Blocks.COBBLED_DEEPSLATE)) return MiningFace.Kind.DEEPSLATE;
         if (matchesOreBlock(state, Perception.OreKind.IRON)) return MiningFace.Kind.IRON;
         if (matchesOreBlock(state, Perception.OreKind.COAL)) return MiningFace.Kind.COAL;
         if (matchesOreBlock(state, Perception.OreKind.DIAMOND)) return MiningFace.Kind.DIAMOND;
@@ -2541,18 +2587,24 @@ final class TaskRunner {
 
     private static boolean isStoneRequest(String target) {
         if (target == null) return false;
-        String clean = VanillaRecipeCatalog.stripNamespace(target);
+        String clean = VanillaRecipeCatalog.stripNamespace(target.trim().toLowerCase(java.util.Locale.ROOT));
         return clean.equals("stone") || clean.equals("cobblestone");
     }
 
-    private Perception.OreKind gatheredOreKind() {
-        String target = active.target() == null ? "" : active.target().trim().toLowerCase(java.util.Locale.ROOT);
-        return gatherOreKind(VanillaRecipeCatalog.stripNamespace(target));
+    private boolean stoneTask() {
+        return active != null && (active.kind() == TaskKind.MINE_STONE
+            || active.kind() == TaskKind.GATHER_BLOCK && isStoneRequest(active.target()));
+    }
+
+    private void stopQuarry(ClientPlayerEntity player, String reason, int tick) {
+        stopOreStep();
+        finishActive("blocked", reason + ", carrying " + GuiHands.countStone(player)
+            + " of " + miningQuota() + " stone crafting blocks", tick);
     }
 
     private Perception.OreKind requestedOreKind() {
-        Perception.OreKind kind = gatheredOreKind();
-        return kind != null ? kind : parseOreKind(active.target());
+        String target = active.target() == null ? "" : active.target().trim().toLowerCase(java.util.Locale.ROOT);
+        return gatherOreKind(VanillaRecipeCatalog.stripNamespace(target));
     }
 
     private void stopOreStep() {
@@ -2570,7 +2622,7 @@ final class TaskRunner {
 
     private boolean recoverOrFinishOre(ClientPlayerEntity player, int tick) {
         if (recoverOre(player, tick)) return true;
-        if (!oreTask() || GuiHands.countItem(player, OreRecovery.drop(miningKind(requestedOreKind()))) < active.count()) return false;
+        if (!oreTask() || GuiHands.countItem(player, OreRecovery.drop(miningKind(requestedOreKind()))) < miningQuota()) return false;
         finishOreAttempt(player, "", tick);
         return true;
     }
@@ -2581,19 +2633,32 @@ final class TaskRunner {
     }
 
     private boolean recoverOre(ClientPlayerEntity player, int tick) {
-        OreRecovery.Cut cut = oreRecovery.first();
+        return recoverMiningDrop(player, tick, oreRecovery);
+    }
+
+    private boolean recoverMiningDrop(ClientPlayerEntity player, int tick, OreRecovery drops) {
+        OreRecovery.Cut cut = drops.first();
         if (cut == null) return false;
         BlockPos feet = player.getBlockPos();
-        while (feet.getSquaredDistance(cut.pos()) > 12 * 12 || reflexes.flood.protects(cut.pos())) {
+        boolean stone = drops == quarry;
+        if (stone && drops.blockedQuarry()) {
+            stopQuarry(player, "stone pickup approaches exhausted", tick);
+            return true;
+        }
+        while (feet.getSquaredDistance(cut.pos()) > (stone ? 8 * 8 : 12 * 12) || reflexes.flood.protects(cut.pos())) {
             stopOreStep();
-            oreRecovery.abandonFirst();
-            cut = oreRecovery.first();
+            drops.abandonFirst();
+            cut = drops.first();
             if (cut == null) return false;
         }
-        Vec3d aim = oreRecovery.aim(feet.getY(), tick, p -> Perception.isSolidSupport(perception.getObserved(p)));
+        Vec3d aim = drops.aim(feet.getY(), tick, p -> Perception.isSolidSupport(perception.getObserved(p)));
         BlockPos landing = BlockPos.ofFloored(aim);
         if (oreThreatened(feet, cut.pos()) || oreThreatened(feet, landing) || !safeOreStep(landing)) {
             stopOreStep();
+            if (stone) {
+                stopQuarry(player, "unsafe stone pickup", tick);
+                return true;
+            }
             return false;
         }
         Item drop = OreRecovery.drop(cut.kind());
@@ -2604,48 +2669,55 @@ final class TaskRunner {
                 return true;
             }
             if (startWorkspaceClear(player, tick)) return true;
-            oreRecovery.abandonFirst();
+            if (stone) {
+                stopQuarry(player, "no room for stone drops", tick);
+                return true;
+            }
+            drops.abandonFirst();
             return false;
         }
         statusText = "collecting " + drop.getName().getString();
-        if (!oreRecovery.pursue(player.isOnGround() ? feet : null, route.blocksBrokenCount(), tick)
-                || cut != oreRecovery.first()) {
+        if (!drops.pursue(player.isOnGround() ? feet : null, route.blocksBrokenCount(), tick)
+                || cut != drops.first()) {
             stopOreStep();
-            return false;
+            return drops.first() != null;
         }
         if (oreStep == null || player.isOnGround() && !landing.equals(oreStep)) {
             route.clear();
             replanCooldown = 0;
             oreStep = landing;
         }
-        Pathfinder.Goal contact = oreRecovery.contact(aim, this::safeOreStep);
+        Pathfinder.Goal contact = drops.contact(aim, step -> safeOreStep(step)
+            && (!stone || dryMiningRim(step) && !oreThreatened(feet, step)));
         if (player.isOnGround() && contact.isSatisfied(feet.getX(), feet.getY(), feet.getZ())) {
             route.clear();
             Vec3d center = Vec3d.ofBottomCenter(feet);
             Vec3d point = center.add(Math.clamp(aim.x - center.x, -.2, .2), 0, Math.clamp(aim.z - center.z, -.2, .2));
             if (point.squaredDistanceTo(player.getPos()) > .025) motor.moveToward(point, false, false, true, false);
-            oreRecovery.inspect(feet);
+            drops.inspect(feet);
         } else {
-            boolean valuable = cut.kind() != MiningFace.Kind.COAL;
+            boolean valuable = !stone && cut.kind() != MiningFace.Kind.COAL;
             boolean access = valuable && bestPickaxeTier(player) > 0;
             if (access && !route.hasPlan() && player.isOnGround()) {
                 if (!ensureToolInHotbar(player, stack -> pickaxeTier(stack.getItem()) > 0)) return true;
                 if (scaffoldCount(player) < 4 && stagePassageBlocks(player, tick)) return true;
             }
-            var result = navigateToward(player, contact, access
+            // A quarry should get closer on witnessed ground. No scaffolds,
+            // new mining or hypothetical floors just to collect loose rock.
+            var result = navigateToward(player, contact, stone ? OreRecovery.QUARRY_WALK : access
                 ? Pathfinder.Options.access(scaffoldCount(player)) : Pathfinder.Options.surface(0, false), tick);
             if (result == RouteExecutor.Status.RUNNING && route.hasPlan()) return true;
             if (result == RouteExecutor.Status.STUCK) {
                 route.clear();
                 // A broken pick does not prevent walking over a drop. Replace it only for blocked access.
-                if (valuable && !access && active != null && active.kind() != TaskKind.SMELT
+                if (!changingPlan && valuable && !access && active != null && active.kind() != TaskKind.SMELT
                         && canCraftStonePickaxeNow(player) && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", tick)) {
                     stopOreStep();
                     queueStonePickAndResume(tick);
                     return true;
                 }
-                oreRecovery.routeFailed();
-                if (cut != oreRecovery.first()) stopOreStep();
+                drops.routeFailed();
+                if (cut != drops.first()) stopOreStep();
             }
         }
         motor.lookAtPoint(aim.add(0, .15, 0), Motor.LookMode.NORMAL);
@@ -2655,6 +2727,7 @@ final class TaskRunner {
     private void resetMiningFace() {
         miningFace.clear();
         oreRecovery.clear();
+        quarry.clear();
         oreStep = null;
         oreAttempt = null;
         smeltChoreTarget = null;
@@ -2669,9 +2742,23 @@ final class TaskRunner {
         smeltChoreTarget = null;
     }
 
+    private void reconcileMiningDrops(OreRecovery drops, ClientPlayerEntity player, int tick) {
+        OreRecovery.Cut previous = drops.first();
+        if (previous == null || !inventorySettled()) return;
+        drops.reconcile(player.getInventory(), player.getPos(), tick);
+        if (previous != drops.first() && (drops != quarry || stoneTask())) stopOreStep();
+        if (drops.first() == null) return;
+        for (ItemEntity item : perception.visibleDrops()) {
+            if (item.squaredDistanceTo(player) <= 64 && !gui.discarded.near(item.getStack().getItem(), item.getBlockPos(), player.age)) {
+                drops.observe(item.getStack().getItem(), item.getId(), item.getPos(), tick);
+            }
+        }
+    }
+
     /** Reconcile the previous vanilla attack before either a drop chase or target revalidation can erase it. */
     private boolean continueMiningFace(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         BlockPos broken = motor.lastBrokenBlock();
+        if (broken != null) quarry.confirmQuarry(miningKind(motor.lastBrokenState()), broken, motor.lastBrokenTick());
         boolean gathering = active != null && active.kind() == TaskKind.GATHER_BLOCK
             && !isStoneRequest(active.target()) && !oreTask();
         if (miningFace.confirm(broken, motor.lastBrokenTick())) {
@@ -2688,18 +2775,8 @@ final class TaskRunner {
             if (tracer != null) tracer.event("mining_cut", "pos", broken.toShortString(),
                 "block", Registries.BLOCK.getId(motor.lastBrokenState().getBlock()).getPath());
         }
-        if (oreRecovery.first() != null) {
-            OreRecovery.Cut previous = oreRecovery.first();
-            oreRecovery.reconcile(player.getInventory(), player.getPos(), currentTick);
-            if (previous != oreRecovery.first()) stopOreStep();
-            if (oreRecovery.first() != null) {
-                for (ItemEntity item : perception.visibleDrops()) {
-                    if (item.squaredDistanceTo(player) <= 64 && !gui.discarded.near(item.getStack().getItem(), item.getBlockPos(), player.age)) {
-                        oreRecovery.observe(item.getStack().getItem(), item.getId(), item.getPos(), currentTick);
-                    }
-                }
-            }
-        }
+        reconcileMiningDrops(oreRecovery, player, currentTick);
+        reconcileMiningDrops(quarry, player, currentTick);
         if (miningFace.vein() != null && bestPickaxeTier(player) < miningFace.vein().requiredTier()) {
             miningFace.replacingPick(currentTick);
         }
@@ -2715,7 +2792,10 @@ final class TaskRunner {
         if (active != null && (active.kind() == TaskKind.MINE_ORE || active.kind() == TaskKind.GATHER_BLOCK)
                 && activeTicks <= maxTaskTicks(active.kind(), perception.isDiagnosticRevealOres())
                 && miningExit(player, world, currentTick)) return true;
-        if (miningFace.target() == null && miningFace.last() == null && oreRecovery.first() == null) return false;
+        boolean stone = stoneTask();
+        int carried = stone ? GuiHands.countStone(player) : 0;
+        boolean unpaidStone = stone && carried < miningQuota() && quarry.first() != null;
+        if (miningFace.target() == null && miningFace.last() == null && oreRecovery.first() == null && !unpaidStone) return false;
         if (client.currentScreen != null || !perception.visibleHostiles().isEmpty()
                 || player.getHealth() < 13 || player.hurtTime > 0
                 || descent != null && descent.isActivelyDescending() || portal != null && portal.isActive()) {
@@ -2724,7 +2804,7 @@ final class TaskRunner {
         }
         if (!canMineNow(player)) {
             if (oreStep != null && !player.isOnGround() && !player.isTouchingWater() && !player.isInLava()
-                    && player.getAir() >= 280) return recoverOre(player, currentTick);
+                    && player.getAir() >= 280) return recoverMiningDrop(player, currentTick, unpaidStone ? quarry : oreRecovery);
             stopOreStep();
             return false;
         }
@@ -2742,10 +2822,15 @@ final class TaskRunner {
             return false;
         }
         if (next != null && next.kind() == TaskKind.CRAFT && (active != null || bestPickaxeTier(player) < 1)) return false;
-        boolean stone = active != null && (active.kind() == TaskKind.MINE_STONE
-            || active.kind() == TaskKind.GATHER_BLOCK && isStoneRequest(active.target()));
-        int carried = stone ? GuiHands.countStone(player) : 0;
+        if (unpaidStone && (miningFace.last() == null || !quarry.batchStone(carried, miningQuota())
+                || bestPickaxeTier(player) < 1 || changingPlan)) {
+            return recoverMiningDrop(player, currentTick, quarry);
+        }
         BlockPos target = miningFace.target();
+        if (stone && target != null && miningFace.targetKind().stone() && quarry.missedNearby(target, currentTick)) {
+            miningFace.abandonTarget();
+            return false;
+        }
         if (target != null && miningFace.targetKind().ore() && oreThreatened(player.getBlockPos(), target)) {
             miningFace.abandonTarget();
             route.clear();
@@ -2770,7 +2855,7 @@ final class TaskRunner {
                 && bestPickaxeTier(player) < miningFace.targetKind().requiredTier()) {
             return recoverOrFinishOre(player, currentTick);
         }
-        if (target != null && (miningFace.targetKind().ore() || stone && carried < active.count() || smelting)) {
+        if (target != null && (miningFace.targetKind().ore() || stone && carried < miningQuota() || smelting)) {
             BlockPos cut = miningFace.cut();
             if (cut != null && !cut.equals(target) && safeMineSite(player, target)
                     && usefulPassageCut(player, world, cut, target)) {
@@ -2798,7 +2883,7 @@ final class TaskRunner {
             if (oreRecovery.first() == null && !smelting && stepCloserToVein(player, currentTick)) return true;
         }
         if (recoverOrFinishOre(player, currentTick)) return true;
-        if (stone && miningFace.batchStone(carried, active.count()) && bestPickaxeTier(player) > 0) {
+        if (unpaidStone) {
             BlockPos nearby = findBestStoneTarget(player, world, null, true);
             if (nearby != null) {
                 activeTargetBlock = nearby;
@@ -2809,8 +2894,8 @@ final class TaskRunner {
                 statusText = "checking exposed stone face";
                 return true;
             }
+            return recoverMiningDrop(player, currentTick, quarry);
         }
-        miningFace.allowPickup();
         return false;
     }
 
@@ -2820,7 +2905,7 @@ final class TaskRunner {
     }
 
     private boolean needsCoal(ClientPlayerEntity player) {
-        int requested = oreTask() && requestedOreKind() == Perception.OreKind.COAL ? active.count() : 0;
+        int requested = oreTask() && requestedOreKind() == Perception.OreKind.COAL ? miningQuota() : 0;
         return MiningFace.needsCoal(GuiHands.countItem(player, Items.COAL), oreRecovery.pending(MiningFace.Kind.COAL),
             requested, GuiHands.countItem(player, Items.CHARCOAL), GuiHands.countItem(player, Items.TORCH));
     }
@@ -2909,8 +2994,7 @@ final class TaskRunner {
         stopOreStep();
         MiningFace.Kind material = miningKind(actual);
         if (material.ore() && !atOreStance(player, cut)) return;
-        if (material.ore() && !cut.equals(miningFace.cut())) oreRecovery.beginCut(material, player.getInventory());
-        if (!miningFace.request(target, goal, cut, material, lastTick, motor.breakingProgress())) {
+        if (!miningFace.request(target, goal, cut, material, lastTick, motor.breakingProgress(cut))) {
             abandonMineTarget(target);
             return;
         }
@@ -2923,6 +3007,19 @@ final class TaskRunner {
         if (actual.isToolRequired() && !ensureToolInHotbar(player, st -> st.isSuitableFor(actual))) {
             statusText = "preparing mining tool";
             return;
+        }
+        if (material.ore()) oreRecovery.beginCut(material, player.getInventory());
+        if (material.stone() && goal.stone() && stoneTask()) {
+            if (!quarry.roomForQuarryCut(player.getInventory(), material)) {
+                if (quarry.first() != null) {
+                    miningFace.abandonTarget();
+                    recoverMiningDrop(player, lastTick, quarry);
+                    return;
+                }
+                if (!startWorkspaceClear(player, lastTick)) stopQuarry(player, "no room for stone drops", lastTick);
+                return;
+            }
+            quarry.armQuarry(material, cut, player.getInventory(), lastTick);
         }
         // Never swing at an arbitrary crosshair obstruction while turning toward the chosen face.
         motor.mineBlock(cut, false, false);
@@ -4882,7 +4979,7 @@ final class TaskRunner {
         if (exploring && descentLateralTicks <= 0 && feet.getY() >= targetY - 4
                 && (feet.getY() <= targetY || branchWaypoint != null && feet.getY() <= targetY + 2)) {
             BlockPos probe = caves == null ? null : caves.probeWaypoint(oreLabel, targetY, feet,
-                route.blocksBrokenCount(), CaveExplorer.branchDirection(perception.recentLavaAudioBearing(currentTick),
+                route.blocksBrokenCount(), CaveExplorer.branchDirection(caves.lava.bearing(perception, player.getBlockPos(), currentTick),
                     BRANCH_DIRECTIONS[branchDirIndex]), perception);
             if (probe == null) {
                 finishActive("partial", "no further safe leads for " + oreLabel + " near y=" + targetY, currentTick);
@@ -5034,7 +5131,7 @@ final class TaskRunner {
                     && motor.findAimPoint(activeTargetBlock) != null) {
                 motor.mineBlock(activeTargetBlock, false, false);
                 statusText = "mining gravel for flint";
-                if (motor.breakingProgress() > 0.01f) {
+                if (motor.breakingProgress(activeTargetBlock) > 0.01f) {
                     noMineProgressTicks = 0;
                 } else if (++noMineProgressTicks > 45) {
                     blacklistedTargets.add(activeTargetBlock);
@@ -5837,13 +5934,33 @@ final class TaskRunner {
         };
     }
 
+    static Item gatheredOreDrop(String target) {
+        Perception.OreKind ore = gatherOreKind(target);
+        if (ore != null) return OreRecovery.drop(miningKind(ore));
+        return switch (target) {
+            case "gold", "gold_ore", "deepslate_gold_ore", "raw_gold" -> Items.RAW_GOLD;
+            case "nether_gold_ore" -> Items.GOLD_NUGGET;
+            case "copper", "copper_ore", "deepslate_copper_ore", "raw_copper" -> Items.RAW_COPPER;
+            case "redstone", "redstone_ore", "deepslate_redstone_ore" -> Items.REDSTONE;
+            case "lapis", "lapis_ore", "deepslate_lapis_ore" -> Items.LAPIS_LAZULI;
+            case "quartz", "nether_quartz_ore" -> Items.QUARTZ;
+            case "emerald", "emerald_ore", "deepslate_emerald_ore" -> Items.EMERALD;
+            default -> null;
+        };
+    }
+
     private static boolean isHardBlock(BlockState st) {
         return st != null && (st.isOf(Blocks.OBSIDIAN) || st.isOf(Blocks.CRYING_OBSIDIAN) || st.isOf(Blocks.ANCIENT_DEBRIS));
     }
 
-    private static boolean matchesGatherTarget(BlockState st, String target) {
+    static boolean matchesGatherTarget(BlockState st, String target) {
+        if (st == null) return false;
+        // The Nether ore pays nuggets. Mining it cannot satisfy a raw gold order.
+        if (st.isOf(Blocks.NETHER_GOLD_ORE)) return target.equals("nether_gold_ore");
+        if (target.equals("raw_copper")) return st.isOf(Blocks.COPPER_ORE) || st.isOf(Blocks.DEEPSLATE_COPPER_ORE);
+        if (target.equals("emerald")) return st.isOf(Blocks.EMERALD_ORE) || st.isOf(Blocks.DEEPSLATE_EMERALD_ORE);
         // Crying obsidian is not an interchangeable portal building block.
-        return target.equals("obsidian") ? st != null && st.isOf(Blocks.OBSIDIAN) : Perception.matchesBlockTarget(st, target);
+        return target.equals("obsidian") ? st.isOf(Blocks.OBSIDIAN) : Perception.matchesBlockTarget(st, target);
     }
 
     /** Hunt or engage ANY visible living entity matching active.target() (cow, sheep, blaze, enderman, spider, etc.). */
@@ -6651,20 +6768,13 @@ final class TaskRunner {
     private static int countMatchingItemByName(ClientPlayerEntity player, String target) {
         String clean = VanillaRecipeCatalog.stripNamespace(target);
         if (clean.equals("obsidian")) return GuiHands.countItem(player, Items.OBSIDIAN);
+        Item drop = gatheredOreDrop(clean);
+        if (drop != null) return GuiHands.countItem(player, drop);
         Map<String, Integer> counts = GuiHands.inventoryCounts(player);
         if (counts.containsKey(clean)) return counts.get(clean);
         int total = 0;
         for (var e : counts.entrySet()) {
-            String k = e.getKey();
-            if (clean.equals("iron_ore") && (k.equals("raw_iron") || k.equals("iron_ingot"))) total += e.getValue();
-            else if (clean.equals("gold_ore") && (k.equals("raw_gold") || k.equals("gold_ingot"))) total += e.getValue();
-            else if (clean.equals("copper_ore") && (k.equals("raw_copper") || k.equals("copper_ingot"))) total += e.getValue();
-            else if (clean.equals("diamond_ore") && k.equals("diamond")) total += e.getValue();
-            else if (clean.equals("coal_ore") && k.equals("coal")) total += e.getValue();
-            else if (clean.equals("redstone_ore") && k.equals("redstone")) total += e.getValue();
-            else if (clean.equals("lapis_ore") && k.equals("lapis_lazuli")) total += e.getValue();
-            else if (clean.equals("nether_quartz_ore") && k.equals("quartz")) total += e.getValue();
-            else if (k.contains(clean)) total += e.getValue();
+            if (e.getKey().contains(clean)) total += e.getValue();
         }
         return total;
     }

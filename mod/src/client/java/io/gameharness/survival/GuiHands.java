@@ -550,6 +550,26 @@ final class GuiHands {
         pointer.interrupt();
     }
 
+    enum FurnaceHandoff { KEEP, CLOSE, RECOVER }
+
+    static FurnaceHandoff furnaceHandoff(int loadCount, RecipeId recipe, ScreenHandler handler, PlayerInventory pack) {
+        if (loadCount <= 0 && recipe != RecipeId.PLANKS) return FurnaceHandoff.KEEP;
+        return CraftCapacity.canClose(handler, pack) ? FurnaceHandoff.CLOSE : FurnaceHandoff.RECOVER;
+    }
+
+    /** Stop future input/fuel clicks, including a preview between ticks.
+     * Leave an unsafe cursor to the ordinary guarded workspace recovery. */
+    boolean revokeFurnaceSpend() {
+        if (!isBusy() || recoveryScreen != null) return false;
+        var handoff = furnaceHandoff(furnaceHandler == null ? 0 : furnaceCount, pendingRecipe,
+            owner.currentScreenHandler, owner.getInventory());
+        if (handoff == FurnaceHandoff.KEEP) return false;
+        authorized = false;
+        if (handoff == FurnaceHandoff.CLOSE && ownsMenu()) closeOpenScreen();
+        revoke();
+        return true;
+    }
+
     private boolean livePlayer() {
         var player = client.player;
         return player != null && client.world != null && player.getWorld() == client.world

@@ -33,6 +33,9 @@ final class OrderLedger {
     private List<Slot> slots = new ArrayList<>();
     private final Set<String> paused = new HashSet<>();
     private final Deque<Finished> recent = new ArrayDeque<>();
+    // There is at most one foreground owner. Retirement removes its logical
+    // slots immediately, but the skill may still observe a pending effect.
+    private Task settling;
     private int lostThrough = -1;
 
     List<Disposition> liveOrders() {
@@ -48,6 +51,7 @@ final class OrderLedger {
         slots.clear();
         paused.clear();
         recent.clear();
+        settling = null;
         lostThrough = -1;
     }
 
@@ -136,6 +140,7 @@ final class OrderLedger {
 
     private boolean validRequests(List<Task> requests, List<Task> live) {
         var ids = new HashSet<String>();
+        if (settling != null) ids.add(settling.id());
         for (Task task : live) ids.add(task.id());
         for (Slot slot : slots) ids.add(slot.request.id());
         String previous = null;
@@ -258,6 +263,7 @@ final class OrderLedger {
 
         queue.clear();
         queue.addAll(jobs);
+        if (replacing && active != null && model(active) && head == null) settling = active;
         slots = next;
         paused.removeIf(id -> slots.stream().noneMatch(s -> s.workId.equals(id)));
         terminals.forEach(receipt);
@@ -271,16 +277,23 @@ final class OrderLedger {
 
     void finish(Task work, Deque<Task> queue, String outcome, String detail, int tick,
                 Predicate<Task> satisfied, Consumer<TaskReceipt> receipt) {
+        boolean retired = work.equals(settling);
+        if (model(work) && !retired && slots.stream().noneMatch(s -> s.workId.equals(work.id()))) return;
         if (queue.stream().anyMatch(t -> t.id().equals(work.id()))) {
             if (model(work)) paused.add(work.id());
             receipt.accept(result(work, "interrupted", detail, tick));
             return;
         }
         paused.remove(work.id());
-        TaskReceipt physical = result(work, outcome, detail, tick);
+        TaskReceipt physical = result(work, outcome, retired ? "settled after retirement, " + detail : detail, tick);
         if (!"replaced".equals(outcome) || individual(work)) {
             if (recent.size() == HISTORY) lostThrough = recent.removeFirst().receipt.tick();
             recent.addLast(new Finished(work, physical));
+        }
+        if (retired) {
+            settling = null;
+            if (!"replaced".equals(outcome)) receipt.accept(physical);
+            return;
         }
         if (!model(work)) {
             receipt.accept(physical);

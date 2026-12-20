@@ -107,6 +107,23 @@ final class GuiPreviewTest {
     }
 
     @Test
+    void aRevokedFurnaceLoadPreservesTheCursorAndLeavesCollectionAlone() {
+        var pack = new PlayerInventory(null);
+        var handler = new PlayerScreenHandler(pack, false, null);
+        for (int i = 0; i < PlayerInventory.MAIN_SIZE; i++) pack.setStack(i, new ItemStack(Items.STONE, 64));
+        handler.setCursorStack(new ItemStack(Items.RAW_IRON, 2));
+        assertEquals(GuiHands.FurnaceHandoff.RECOVER, GuiHands.furnaceHandoff(1, null, handler, pack));
+        assertEquals(GuiHands.FurnaceHandoff.KEEP, GuiHands.furnaceHandoff(0, null, handler, pack));
+        assertEquals(GuiHands.FurnaceHandoff.RECOVER,
+            GuiHands.furnaceHandoff(0, GuiHands.RecipeId.PLANKS, handler, pack));
+        assertEquals(2, handler.getCursorStack().getCount());
+        pack.setStack(10, new ItemStack(Items.RAW_IRON, 62));
+        assertEquals(GuiHands.FurnaceHandoff.CLOSE, GuiHands.furnaceHandoff(1, null, handler, pack));
+        assertEquals(2, handler.getCursorStack().getCount());
+        assertEquals(62, pack.getStack(10).getCount());
+    }
+
+    @Test
     void emergencyMayRiskOverflowButCannotCloseASuccessorEvenWithTheSameHandler() {
         var pack = new PlayerInventory(null);
         var handler = new CraftingScreenHandler(1, pack);

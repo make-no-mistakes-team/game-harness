@@ -325,12 +325,62 @@ class OrderLedgerTest {
         assertFalse(update.replacing());
         assertEquals("blocked", outcome(retry));
         assertEquals(List.of(scout), List.copyOf(queue));
-        orders.finish(use, queue, "replaced", "released", 205, satisfied, receipts::add);
-        assertTrue(orders.executionReceipts().isEmpty());
+        orders.finish(use, queue, "completed", "used ender_pearl", 205, satisfied, receipts::add);
+        orders.finish(use, queue, "completed", "used ender_pearl", 206, satisfied, receipts::add);
+        assertEquals(1, orders.executionReceipts().size());
+        assertEquals(List.of("replaced", "completed"),
+            receipts.stream().filter(r -> use.id().equals(r.id())).map(TaskReceipt::outcome).toList());
+        assertEquals(1, receipts.stream().filter(r -> r.detail().contains("used ender_pearl")).count());
+        assertEquals(List.of(scout.id()), orders.liveOrders().stream().map(OrderLedger.Disposition::id).toList());
         Task delayed = job("d", USE_ITEM, "ender_pearl", 1);
         orders.admit(null, false, queue, List.of(delayed), false, null, 200, 210, satisfied, receipts::add);
         assertEquals("blocked", outcome(delayed));
         assertEquals(List.of(scout), List.copyOf(queue));
+    }
+
+    @Test void retiringAHotBatchAllowsCollectionButNoFifthInputOrFreshFuel() {
+        Task work = job("iron", SMELT, "iron_ingot", 5);
+        start(work);
+        var hot = new FurnaceBatch(0, 4, 810, 0, 0, 200);
+        var same = job("same", SMELT, "iron_ingot", 5);
+        var renewal = orders.admit(active, false, queue, List.of(same), true, Set.of("iron"),
+            100, 110, satisfied, receipts::add);
+        assertSame(work, renewal.retained());
+        assertFalse(TaskRunner.revokeSmeltSpend(work, renewal));
+        assertEquals(1, TaskRunner.furnaceLoad(hot, hot.action(true), renewal.retained() == null, 5, 1, 64));
+        Task leave = job("leave", EXPLORE, "surface", 0);
+        var change = orders.admit(active, false, queue, List.of(leave), true, Set.of("iron", "same"),
+            110, 115, satisfied, receipts::add);
+        boolean retiring = change.replacing() && change.retained() == null;
+        assertTrue(retiring);
+        assertTrue(TaskRunner.revokeSmeltSpend(work, change));
+        assertEquals(FurnaceBatch.Action.UNLOAD, hot.action(true));
+        assertEquals(0, TaskRunner.furnaceLoad(hot, hot.action(true), retiring, 5, 1, 64));
+        var stalled = new FurnaceBatch(1, 4, 0, 0, 0, 200);
+        assertEquals(1, TaskRunner.furnaceLoad(stalled, stalled.action(true), false, 5, 1, 64));
+        assertEquals(0, TaskRunner.furnaceLoad(stalled, stalled.action(true), retiring, 5, 1, 64));
+        var output = new FurnaceBatch.Output();
+        output.expect(4, 0);
+        assertTrue(output.reconcileEmpty(4));
+        orders.finish(work, queue, "partial", "collected " + output.collected(), 125, satisfied, receipts::add);
+        assertEquals(1, receipts.stream().filter(r -> r.detail().contains("collected 4")).count());
+        assertEquals("replaced", outcome(same));
+        assertEquals(List.of(leave), List.copyOf(queue));
+    }
+
+    @Test void smallerQuotaCancelsThePreviewButKeepsTheFurnaceForCollection() {
+        Task five = job("five", SMELT, "iron_ingot", 5);
+        Task four = job("four", SMELT, "iron_ingot", 4);
+        start(five);
+        var revision = orders.admit(active, false, queue, List.of(four), true, Set.of("five"),
+            100, 110, satisfied, receipts::add);
+        assertSame(four, revision.retained());
+        assertTrue(TaskRunner.revokeSmeltSpend(five, revision));
+        var hot = new FurnaceBatch(0, 4, 810, 0, 0, 200);
+        assertEquals(0, TaskRunner.furnaceLoad(hot, hot.action(true), false, revision.retained().count(), 1, 64));
+        orders.finish(four, queue, "completed", "collected 4", 120, satisfied, receipts::add);
+        assertEquals("replaced", outcome(five));
+        assertEquals("completed", outcome(four));
     }
 
     @Test void staleWaterChecksUseTheCurrentBucketAndReplenishAfterAPour() {

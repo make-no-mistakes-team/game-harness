@@ -614,6 +614,11 @@ final class TaskRunner {
         if (change.refill() != null) waterSearch.stop.appended(previous, change.refill());
 
         Task retained = change.retained();
+        if (revokeSmeltSpend(current, change) && gui.revokeFurnaceSpend()) {
+            // A split deposit may have committed only some clicks. Keep
+            // the claim and inspect it again before any revised load.
+            smeltOpenTick = -1;
+        }
         if (retained != null && retained != current) {
             if (TaskPolicy.lavaSurvey(retained)) {
                 active = retained;
@@ -3275,7 +3280,7 @@ final class TaskRunner {
             return;
         }
         int have = smeltOutputCount(player);
-        if (smeltOutput.remaining(active.count(), have) == 0 || smeltRecovery || smeltFuelFailed) {
+        if (smeltOutput.remaining(active.count(), have) == 0 || changingPlan || smeltRecovery || smeltFuelFailed) {
             finishSmelt(have, tick);
             return;
         }
@@ -3297,6 +3302,24 @@ final class TaskRunner {
         gui.startCraft(GuiHands.RecipeId.PLANKS, 1);
         statusText = "crafting planks for furnace fuel";
         return true;
+    }
+
+    static boolean revokeSmeltSpend(Task current, OrderLedger.Change change) {
+        return current != null && current.kind() == TaskKind.SMELT && change.replacing()
+            && (change.retained() == null || change.retained().count() < current.count());
+    }
+
+    // A positive number authorizes starting one GUI load. Recovery and
+    // handoff can inspect or retrieve the claimed contents, never top them up.
+    static int furnaceLoad(FurnaceBatch batch, FurnaceBatch.Action action, boolean settling,
+                           int outstanding, int available, int outputLimit) {
+        if (settling) return 0;
+        return switch (action) {
+            case LOAD -> Math.max(0, outstanding);
+            case REFUEL -> 1;
+            case UNLOAD -> batch.extension(outstanding, available, outputLimit);
+            default -> 0;
+        };
     }
 
     private void tickSmelt(ClientPlayerEntity player, ClientWorld world, int currentTick) {
@@ -3328,11 +3351,17 @@ final class TaskRunner {
             smeltOwnsFurnace = true;
             perception.recordObserved(placedFurnacePos, world.getBlockState(placedFurnacePos), false);
         }
+        boolean claimed = unfinishedSmelts.containsKey(placedFurnacePos);
+        boolean settling = changingPlan || smeltRecovery || smeltFuelFailed;
+        if (settling && !claimed) {
+            if (smeltOwnsFurnace) recoverEmptyFurnace();
+            finishActive(changingPlan ? "replaced" : "blocked", "no confirmed furnace batch to recover", currentTick);
+            return;
+        }
         if (smeltInputItem == null) {
             smeltInputItem = resolveSmeltInput(active.target(), player);
             smeltOutputItem = resolveSmeltOutput(smeltInputItem);
         }
-        boolean claimed = unfinishedSmelts.containsKey(placedFurnacePos);
         int needed = claimed ? 1 : smeltOutput.remaining(active.count(), smeltOutputCount(player));
         if (!claimed && needed <= 0) {
             if (smeltOwnsFurnace) recoverEmptyFurnace();
@@ -3389,7 +3418,7 @@ final class TaskRunner {
         if (smeltCooking(currentTick) && client.currentScreen == null) {
             int remTicks = smeltReadyTick - currentTick;
             double distToFurnaceSq = player.getBlockPos().getSquaredDistance(furnace);
-            boolean canDoProductiveChore = remTicks > 140
+            boolean canDoProductiveChore = !settling && remTicks > 140
                 && player.getHealth() >= 13.0f
                 && !player.isTouchingWater()
                 && perception.visibleHostiles().isEmpty()
@@ -3463,14 +3492,14 @@ final class TaskRunner {
         // The opening slot packet can briefly precede the flame/cooking properties.
         if ((action == FurnaceBatch.Action.REFUEL || action == FurnaceBatch.Action.LOAD || action == FurnaceBatch.Action.EMPTY)
                 && currentTick - smeltOpenTick < 4) return;
-        if (action == FurnaceBatch.Action.EMPTY && !handler.getSlot(1).hasStack()
+        if (!settling && action == FurnaceBatch.Action.EMPTY && !handler.getSlot(1).hasStack()
                 && firstLoad.retry(batch, GuiHands.countItem(player, smeltInputItem), currentTick - smeltOpenTick,
-                    smeltRecovery || smeltFuelFailed || smeltLoaded || smeltOutput.collected() != 0)) {
+                    smeltLoaded || smeltOutput.collected() != 0)) {
             unfinishedSmelts.remove(furnace);
             statusText = "resuming interrupted furnace load";
             return;
         }
-        if (action == FurnaceBatch.Action.LOAD && prepareSmeltFuel(player, needed, batch.burnTicks())) return;
+        if (!settling && action == FurnaceBatch.Action.LOAD && prepareSmeltFuel(player, needed, batch.burnTicks())) return;
         if (action == FurnaceBatch.Action.SYNC) {
             if (currentTick - smeltOpenTick > 30) {
                 gui.closeOpenScreen();
@@ -3487,20 +3516,15 @@ final class TaskRunner {
             statusText = "smelting " + batch.raw() + " remaining";
             return;
         }
-        if (action == FurnaceBatch.Action.UNLOAD && !smeltRecovery && !smeltFuelFailed && batch.cooked() > 0) {
-            int additional = batch.extension(smeltOutput.remaining(active.count(), smeltOutputCount(player)),
-                GuiHands.countItem(player, smeltInputItem), handler.getSlot(2).getStack().getMaxCount());
-            if (additional > 0 && gui.startFurnaceLoad(smeltInputItem, additional, true)) {
-                statusText = "adding " + additional + " to the hot furnace";
-                return;
-            }
-        }
-        if (action == FurnaceBatch.Action.LOAD || action == FurnaceBatch.Action.REFUEL && !smeltFuelFailed) {
-            if (gui.startFurnaceLoad(smeltInputItem, Math.max(1, needed), true)) {
+        int load = furnaceLoad(batch, action, settling, smeltOutput.remaining(active.count(), smeltOutputCount(player)),
+            GuiHands.countItem(player, smeltInputItem), handler.getSlot(2).getStack().getMaxCount());
+        if (load > 0) {
+            if (gui.startFurnaceLoad(smeltInputItem, load, true)) {
                 if (action == FurnaceBatch.Action.LOAD)
                     firstLoad.started(GuiHands.countItem(player, smeltInputItem));
                 claimSmelt();
-                statusText = action == FurnaceBatch.Action.REFUEL ? "refueling furnace" : "loading furnace";
+                statusText = action == FurnaceBatch.Action.REFUEL ? "refueling furnace"
+                    : action == FurnaceBatch.Action.UNLOAD ? "adding " + load + " to the hot furnace" : "loading furnace";
             }
             return;
         }
@@ -3509,7 +3533,7 @@ final class TaskRunner {
             settleEmptyFurnace(player, currentTick);
             return;
         }
-        // Only withdraw unfinished input if the fire really stalled and refueling failed.
+        // An unfunded or retired batch may return raw input instead of refueling.
         smeltFuelFailed |= batch.raw() > 0;
         smeltCollecting = gui.startFurnaceUnload(smeltOutput);
         if (smeltCollecting) {

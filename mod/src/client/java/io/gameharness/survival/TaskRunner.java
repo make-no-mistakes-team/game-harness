@@ -12,6 +12,8 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.LeavesBlock;
+import net.minecraft.registry.RegistryKey;
+import net.minecraft.world.World;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.CraftingScreen;
 import net.minecraft.client.gui.screen.ingame.FurnaceScreen;
@@ -310,15 +312,31 @@ final class TaskRunner {
         reflexes.flood.setPortal(portal);
     }
 
-    void dimensionChanged(int tick) {
+    static boolean expectedTransfer(Task task, RegistryKey<World> from, RegistryKey<World> to,
+                                    boolean enteringCast, boolean gateObserved) {
+        if (task.kind() == TaskKind.CAST_PORTAL)
+            return enteringCast && from == World.OVERWORLD && to == World.NETHER;
+        if (!gateObserved) return false;
+        Block field = gate(task);
+        if (field == Blocks.NETHER_PORTAL)
+            return from == World.OVERWORLD && to == World.NETHER || from == World.NETHER && to == World.OVERWORLD;
+        return field == Blocks.END_PORTAL && (from == World.OVERWORLD && to == World.END
+            || from == World.END && to == World.OVERWORLD);
+    }
+
+    void dimensionChanged(int tick, RegistryKey<World> from, RegistryKey<World> to) {
+        recentReceipts.clear();
         if (active != null) {
-            boolean crossing = active.kind() == TaskKind.CAST_PORTAL || gate(active) != null;
-            finishActive(crossing ? "completed" : "replaced", "changed dimension", tick);
+            boolean crossing = expectedTransfer(active, from, to, portal != null && portal.enteringBuiltPortal(),
+                activeTargetBlock != null);
+            finishActive(crossing ? "completed" : "replaced", crossing
+                ? "entered " + to.getValue() : "unexpected transfer to " + to.getValue(), tick);
         }
         resetWork(false);
     }
 
     void resetForLife() {
+        recentReceipts.clear();
         resetWork(true);
     }
 
@@ -418,6 +436,7 @@ final class TaskRunner {
     void setSafeExcavationMode(boolean safe) { this.safeExcavationMode = safe; }
     boolean isSafeExcavationMode() { return safeExcavationMode; }
     String statusText() { return statusText; }
+    void arriving(String status) { statusText = status; }
     Task activeTask() { return active; }
     List<Task> queuedTasks() { return new ArrayList<>(queue); }
     List<OrderLedger.Disposition> liveOrders() { return orders.liveOrders(); }

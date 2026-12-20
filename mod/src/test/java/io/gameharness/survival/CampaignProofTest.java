@@ -1,10 +1,12 @@
 package io.gameharness.survival;
 
 import com.google.gson.JsonObject;
-import net.minecraft.Bootstrap;
-import net.minecraft.SharedConstants;
+import java.util.HashMap;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.client.gui.screen.CreditsScreen;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -14,12 +16,61 @@ import static org.junit.jupiter.api.Assertions.*;
 final class CampaignProofTest {
     @BeforeAll
     static void bootstrap() {
-        SharedConstants.createGameVersion();
-        Bootstrap.initialize();
+        VanillaTags.load();
     }
 
     private static CreditsScreen credits(boolean endPoem) {
         return new CreditsScreen(endPoem, () -> fail("Observing credits must not dismiss them"));
+    }
+
+    @Test void transferReceiptsRequireTheIntendedFieldAndDirection() {
+        var cast = new TaskRunner.Task("build", TaskRunner.TaskKind.CAST_PORTAL, "shore", 1, null, true, "model");
+        var gate = new TaskRunner.Task("travel", TaskRunner.TaskKind.INTERACT_BLOCK, "nether_portal", 1, null, true, "model");
+        assertTrue(TaskRunner.expectedTransfer(cast, World.OVERWORLD, World.NETHER, true, false));
+        assertFalse(TaskRunner.expectedTransfer(cast, World.OVERWORLD, World.NETHER, false, true));
+        assertFalse(TaskRunner.expectedTransfer(cast, World.NETHER, World.OVERWORLD, true, true));
+        assertFalse(TaskRunner.expectedTransfer(gate, World.OVERWORLD, World.END, false, true));
+        assertFalse(TaskRunner.expectedTransfer(gate, World.OVERWORLD, World.NETHER, false, false));
+        assertTrue(TaskRunner.expectedTransfer(gate, World.NETHER, World.OVERWORLD, false, true));
+    }
+
+    @Test void firstWorldRenderAfterLoadingStartsTheLandingCheck() {
+        var landing = new PortalArrival();
+        landing.rendered(1);
+        assertFalse(landing.active(3));
+        landing.begin(10);
+        assertTrue(landing.active(43));
+        landing.rendered(44);
+        landing.rendered(54);
+        assertTrue(landing.active(73));
+        assertFalse(landing.active(74));
+        landing.begin(80);
+        assertFalse(landing.active(160));
+        landing.begin(200);
+        landing.clear();
+        assertFalse(landing.active(202));
+    }
+
+    @Test void doNotWalkOffTheNewPortalIntoAnUnseenDropOrFire() {
+        var seen = new HashMap<BlockPos, BlockState>();
+        var feet = BlockPos.ORIGIN;
+        var gaze = new Vec3d(1, 0, 0);
+        seen.put(feet, Blocks.NETHER_PORTAL.getDefaultState());
+        seen.put(feet.down(), Blocks.OBSIDIAN.getDefaultState());
+        for (var p : new BlockPos[] {feet.east(), feet.west()}) {
+            seen.put(p, Blocks.AIR.getDefaultState());
+            seen.put(p.up(), Blocks.AIR.getDefaultState());
+        }
+        assertNull(PortalArrival.choose(feet, gaze, seen::get));
+        seen.put(feet.east().down(), Blocks.MAGMA_BLOCK.getDefaultState());
+        assertNull(PortalArrival.choose(feet, gaze, seen::get));
+        seen.put(feet.east().down(), Blocks.NETHERRACK.getDefaultState());
+        seen.put(feet.west().down(), Blocks.OBSIDIAN.getDefaultState());
+        assertEquals(feet.east(), PortalArrival.choose(feet, gaze, seen::get));
+        seen.put(feet.east(), Blocks.FIRE.getDefaultState());
+        assertEquals(feet.west(), PortalArrival.choose(feet, gaze, seen::get));
+        seen.put(feet.west().up(), Blocks.NETHERRACK.getDefaultState());
+        assertNull(PortalArrival.choose(feet, gaze, seen::get));
     }
 
     @Test void netherEntryEndsOnlyThePortalBenchmarkAndVisitsSurviveRespawn() {

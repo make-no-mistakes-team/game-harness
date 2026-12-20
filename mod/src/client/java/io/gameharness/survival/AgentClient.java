@@ -56,6 +56,7 @@ public final class AgentClient implements ClientModInitializer {
     private BehaviorTracer tracer;
     private AgentPauseEpisodes pauses;
     private final CampaignProof campaign = new CampaignProof();
+    private final PortalArrival arrival = new PortalArrival();
 
     private long tick;
     private int life = 1;
@@ -103,6 +104,7 @@ public final class AgentClient implements ClientModInitializer {
     public static void steerFrame() {
         AgentClient a = active;
         if (a == null || a.ended) return;
+        if (MinecraftClient.getInstance().currentScreen == null) a.arrival.rendered(a.tick);
         if (a.gui != null && a.gui.isBusy()) {
             a.gui.renderFrame();
         } else if (a.motor != null) {
@@ -198,10 +200,13 @@ public final class AgentClient implements ClientModInitializer {
 
         boolean respawned = wasDead;
         var dimension = client.world.getRegistryKey();
+        var previousDimension = campaign.dimension();
         boolean transferred = campaign.observeAlive(dimension, respawned);
         if (tick == 1 || transferred || respawned) caves.enterDimension(dimension);
         if (respawned || transferred) {
             visit++;
+            arrival.clear();
+            if (transferred && !respawned && dimension == net.minecraft.world.World.NETHER) arrival.begin(tick);
             pastime.cancel();
             gui.revoke();
             motor.releaseKeys();
@@ -209,7 +214,7 @@ public final class AgentClient implements ClientModInitializer {
             motor.resetForLife();
             reflexes.resetForLife();
             if (respawned) tasks.resetForLife();
-            else tasks.dimensionChanged((int) tick);
+            else tasks.dimensionChanged((int) tick, previousDimension, dimension);
             progressMonitor.resetForLife();
             lastX = lastY = lastZ = Double.NaN;
             lastYaw = lastPitch = Float.NaN;
@@ -225,7 +230,8 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 2. Check goal victory!
-        if (hasAchievedGoal(player)) {
+        boolean arriving = arrival.active(tick);
+        if (!arriving && hasAchievedGoal(player)) {
             // A transfer can end the attempt before the next periodic state.
             if (strategist != null) publishStrategy(client);
             publishProgress(client, "goal reached: " + goal, true, "playing");
@@ -258,7 +264,7 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         boolean decided = false;
-        if (strategist != null && !player.isSleeping()) {
+        if (strategist != null && !player.isSleeping() && !arriving) {
             StrategistBridge.IncomingPlan plan = strategist.pollNewPlan();
             if (plan != null) {
                 var result = plan.admit(tasks, life, dimension.getValue().toString(), visit, (int) tick);
@@ -295,6 +301,8 @@ public final class AgentClient implements ClientModInitializer {
         boolean reflexActive = !player.isSleeping() && reflexes.tick((int) tick, tasks.combatOrder());
         if (reflexActive) {
             tasks.ranged.interrupt();
+        } else if (arriving) {
+            tasks.arriving(arrival.tick(player, perception, motor));
         } else {
             tasks.tick((int) tick);
         }
@@ -314,7 +322,8 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!
-        if (strategist != null && (decided || transferred || respawned || tick % 15 == 0 || tick <= 2)) publishStrategy(client);
+        if (strategist != null && (decided || transferred || respawned || tick % 15 == 0 || tick <= 2))
+            publishStrategy(client);
         long nowMs = System.currentTimeMillis();
         if (transferred || respawned || tick % 5 == 0 || nowMs - lastProgressWriteMs >= 250) {
             lastProgressWriteMs = nowMs;

@@ -15,6 +15,7 @@ final class CampaignProof {
 
     boolean endVisited() { return endVisited; }
     boolean creditsSeen() { return creditsSeen; }
+    RegistryKey<World> dimension() { return dimension; }
 
     boolean observeScreen(Screen screen) {
         // In 1.21.4 GAME_WON opens the non-pausing End poem; menu credits pause.

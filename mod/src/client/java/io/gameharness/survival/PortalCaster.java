@@ -377,6 +377,7 @@ final class PortalCaster {
     }
 
     boolean canPause() { return !isActive() || exchange == null && pendingMaterial == null && !hasActiveWater(); }
+    boolean enteringBuiltPortal() { return stage == Stage.ENTER_PORTAL && latchedIgnited && latchedFrameBlocks == 10; }
     String castMethod() { return moldCast ? "mold" : "shore"; }
     Stage stage() { return stage; }
     ShoreSite site() { return site; }
@@ -859,8 +860,8 @@ final class PortalCaster {
             return fail("player or world unavailable");
         }
         if (!net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())) {
-            if (!net.minecraft.world.World.NETHER.equals(world.getRegistryKey()) || stage != Stage.ENTER_PORTAL
-                    || !latchedIgnited || latchedFrameBlocks != 10) return fail("changed dimension outside portal entry");
+            if (!net.minecraft.world.World.NETHER.equals(world.getRegistryKey()) || !enteringBuiltPortal())
+                return fail("changed dimension outside portal entry");
             statusText = "arrived in the nether";
             clearActive();
             return RunStatus.COMPLETED;

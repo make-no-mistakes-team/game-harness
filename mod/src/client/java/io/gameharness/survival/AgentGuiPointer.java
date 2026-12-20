@@ -5,22 +5,33 @@ import net.minecraft.screen.slot.Slot;
 
 /** One gesture in GUI-scaled coordinates with natural human speed, curve, and landing variability. */
 final class AgentGuiPointer {
-    private static final long BASE_BRAKE_NANOS = 135_000_000L;
+    private static final long BASE_BRAKE_NANOS = 105_000_000L;
     private static final long VELOCITY_SAMPLE_NANOS = 24_000_000L;
     private static final double LOG_2 = Math.log(2);
 
-    private final SplittableRandom rng = new SplittableRandom(System.nanoTime() ^ 0x517cc1b727220a95L);
+    private final SplittableRandom rng;
+
+    AgentGuiPointer() { this(new SplittableRandom()); }
+
+    AgentGuiPointer(SplittableRandom rng) { this.rng = rng; }
 
     private double left, top, width, height, insetX, insetY;
     private double scaleX, scaleY;
     private double fromX, fromY, startControlX, startControlY, endControlX, endControlY, entryX, entryY;
     private long start, approachEnd, stop, brakeNanos, sampleAt;
     private double sampleX, sampleY;
-    boolean planned, braking, settled;
+    private boolean planned, crossed;
+    private double pressDepth;
+    boolean settled;
     double x, y, landingX, landingY, vx, vy;
 
     void reset() {
         planned = false;
+    }
+
+    void interrupt() {
+        reset();
+        vx = vy = 0;
     }
 
     boolean matches(double left, double top, double width, double height, double scaleX, double scaleY) {
@@ -44,7 +55,7 @@ final class AgentGuiPointer {
         sampleAt = start = now;
         vx = vy = 0;
         planned = true;
-        braking = false;
+        crossed = false;
         if (inside(fromX, fromY)) {
             landingX = fromX;
             landingY = fromY;
@@ -56,28 +67,29 @@ final class AgentGuiPointer {
 
         double anchorX = left + width * .5, anchorY = top + height * .5;
         double halfX = width * .5 - insetX, halfY = height * .5 - insetY;
-        if (!precise) {
-            // Choose one entry lane for this approach; never add noise to frame samples.
-            double dx = fromX - anchorX, dy = fromY - anchorY;
-            double nx = nextX - anchorX, ny = nextY - anchorY;
-            double in = Math.max(Math.abs(dx), Math.abs(dy));
-            double out = Math.max(Math.abs(nx), Math.abs(ny));
-            double inBias = Math.min(3.3, Math.min(halfX, halfY) * .52) / in;
-            double outBias = out > 0 ? Math.min(4.5, Math.min(halfX, halfY) * .70) / out : 0;
-            double jitterX = (rng.nextDouble() - rng.nextDouble()) * halfX * 0.58;
-            double jitterY = (rng.nextDouble() - rng.nextDouble()) * halfY * 0.58;
-            anchorX += bounded(dx * inBias + nx * outBias + jitterX, halfX * .82);
-            anchorY += bounded(dy * inBias + ny * outBias + jitterY, halfY * .82);
-        }
+        // A linked movement can favor the next cell. Keep a wider safety
+        // margin on a discard or exchange. Choose the lane once per approach.
+        double nx = nextX - anchorX, ny = nextY - anchorY;
+        double out = Math.hypot(nx, ny);
+        double bias = out == 0 || precise ? 0 : .3 / out;
+        double spread = precise ? .35 : .65;
+        anchorX += halfX * bounded(nx * bias + (rng.nextDouble() - rng.nextDouble()) * spread, .72);
+        anchorY += halfY * bounded(ny * bias + (rng.nextDouble() - rng.nextDouble()) * spread, .72);
         double dx = anchorX - fromX, dy = anchorY - fromY;
         double distance = Math.hypot(dx, dy), ux = dx / distance, uy = dy / distance;
         // The chord accounts for approach angle and rectangle aspect, unlike horizontal width.
         double backward = chord(anchorX, anchorY, -ux, -uy);
         double forward = chord(anchorX, anchorY, ux, uy);
-        boolean glide = !precise && Math.min(width, height) >= 12 && backward + forward >= 8;
-        double landingFrac = 0.52 + rng.nextDouble() * 0.34;
-        double landing = glide ? Math.min(7, forward) * landingFrac : -Math.min(7, backward) * (0.28 + rng.nextDouble() * 0.28);
-        double entry = glide ? -Math.min(7, backward) * (0.65 + rng.nextDouble() * 0.25) : landing;
+        boolean glide = Math.min(width, height) >= 12 && backward + forward >= 8;
+        double landing = glide ? Math.min(precise ? 3 : 7, forward) * rng.nextDouble(.55, .85) : 0;
+        double entry = glide ? -Math.min(7, backward) * rng.nextDouble(.65, .90) : 0;
+        // Press partway through braking, inside the inset rectangle. Carry
+        // momentum through a linked pass. Brake further on a turn or a
+        // costly action. Repeated taps already in the slot have no approach.
+        double carry = bounded((incomingVx * ux + incomingVy * uy) / 150, 1);
+        double turn = out == 0 ? 0 : (nx * ux + ny * uy) / out;
+        pressDepth = precise ? rng.nextDouble(.60, .82)
+                : rng.nextDouble(.28, .72) - .06 * carry - .05 * turn;
         landingX = anchorX + ux * landing;
         landingY = anchorY + uy * landing;
         entryX = anchorX + ux * entry;
@@ -91,7 +103,7 @@ final class AgentGuiPointer {
         else if (moodRoll > 0.88) speedFactor *= 0.84;
 
         double difficulty = Math.log1p(distance / (backward + forward)) / LOG_2;
-        double baseApproachMs = Math.min(235, 56 + 30 * difficulty);
+        double baseApproachMs = Math.min(215, 48 + 25 * difficulty);
         long approach = (long) Math.max(42_000_000L, (baseApproachMs / speedFactor) * 1_000_000.0);
         brakeNanos = (long) Math.max(65_000_000L, (BASE_BRAKE_NANOS * (0.78 + rng.nextDouble() * 0.48)) / Math.sqrt(speedFactor));
         approachEnd = now + approach;
@@ -215,10 +227,16 @@ final class AgentGuiPointer {
             y = landingY;
             settled = true;
         } else if (now >= approachEnd) {
-            braking = true;
             double remaining = (double) (stop - now) / Math.max(1L, brakeNanos);
-            x = landingX - (landingX - entryX) * remaining * remaining;
-            y = landingY - (landingY - entryY) * remaining * remaining;
+            double depth = 1 - remaining * remaining;
+            if (!crossed && depth >= pressDepth) {
+                // Sample contact itself even if adjacent frames straddle it.
+                // A pending server result can continue through the rest of the glide.
+                depth = pressDepth;
+                crossed = true;
+            }
+            x = entryX + (landingX - entryX) * depth;
+            y = entryY + (landingY - entryY) * depth;
         } else {
             double t = (double) (now - start) / (approachEnd - start), u = 1 - t;
             double a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
@@ -232,14 +250,6 @@ final class AgentGuiPointer {
                 && y >= top + insetY && y < top + height - insetY;
     }
 
-    boolean visibleAt(double x, double y) {
-        return x >= left && x < left + width && y >= top && y < top + height;
-    }
-
-    double offsetX(double x) { return x - (left + width * .5); }
-
-    double offsetY(double y) { return y - (top + height * .5); }
-
     void observe(long now, double x, double y) {
         long elapsed = now - sampleAt;
         if (elapsed < VELOCITY_SAMPLE_NANOS) return;
@@ -252,7 +262,6 @@ final class AgentGuiPointer {
     }
 
     boolean ready() {
-        // A sampled speed cap rejects fast arrivals after a hitch without insisting on rest.
-        return planned && (braking || settled) && vx * vx + vy * vy <= 150 * 150;
+        return planned && (crossed || settled) && inside(x, y);
     }
 }

@@ -4,6 +4,7 @@ import io.gameharness.survival.mixin.AgentKeyboardAccess;
 import io.gameharness.survival.mixin.AgentMiningAccess;
 import io.gameharness.survival.mixin.AgentSprintAccess;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntToDoubleFunction;
 import net.fabricmc.fabric.api.event.client.player.ClientPlayerBlockBreakEvents;
 import net.minecraft.block.Block;
@@ -39,6 +40,7 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.GameMode;
 import net.minecraft.world.RaycastContext;
 
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_F;
@@ -104,7 +106,7 @@ final class Motor {
     private boolean wantSneak;
     private BlockPos landing;
     private boolean committedLaunch;
-    private boolean wantAttack;
+    private final HeldMining.Binding mining = new HeldMining.Binding();
     private boolean wantUse;
 
     // Telemetry
@@ -123,14 +125,47 @@ final class Motor {
         this.client = client;
         this.perception = perception;
         footing = new FootingGuard(pos -> client.world.getBlockState(pos), perception::getObserved);
-        // The motor is installed once by AgentClient. Vanilla consumes the held attack on
-        // the next tick, and may actually break a mask rather than the requested target.
+        // AFTER is synchronous inside the vanilla break. Credit only the contact
+        // admitted at handleBlockBreaking, including a deliberately cleared mask.
         ClientPlayerBlockBreakEvents.AFTER.register((world, player, pos, state) -> {
-            if (wantAttack && world == miningWorld && player == client.player) {
+            if (mining.confirm(tick, world, player, pos, state)) {
                 cuts.confirm(pos);
                 lastCutState = state;
             }
         });
+    }
+
+    /** Called at the held-input boundary, after vanilla updates the crosshair. Do
+     * not touch clicks, or any held input that the motor didn't issue. */
+    boolean consumeHeldMining(boolean pressed) {
+        HeldMining cut = mining.armed();
+        if (mining.consume(pressed, this::validContact)) return true;
+        if (!mining.owned()) return false;
+        client.options.attackKey.setPressed(false);
+        // Vanilla ordinarily cancels on false, but skips that branch while using an item.
+        if (cut != null && client.player == cut.player() && client.world == cut.world()
+                && client.player.isUsingItem() && client.interactionManager != null
+                && cut.target().equals(((AgentMiningAccess) client.interactionManager).agent$breakingPos())) {
+            client.interactionManager.cancelBlockBreaking();
+        }
+        return false;
+    }
+
+    private boolean validContact(HeldMining cut) {
+        var player = client.player;
+        var world = client.world;
+        if (player != cut.player() || world != cut.world() || player.getWorld() != world || !player.isAlive()
+                || player.isRemoved() || player.isSleeping() || player.isUsingItem()
+                || client.interactionManager == null || client.interactionManager.getCurrentGameMode() != GameMode.SURVIVAL
+                || client.currentScreen != null || client.getOverlay() != null || !client.isWindowFocused()
+                || player.isInLava() || player.isOnFire()
+                || !cut.matches(tick, world, player, cut.target(), world.getBlockState(cut.target()))) return false;
+        double reach = Math.min(REACH, player.getBlockInteractionRange());
+        if (!cut.ready(client.crosshairTarget, player.raycast(reach, 1, false), player.getEyePos(), reach,
+                player.getPos(), player.getPose(), player.isOnGround(), HeldMining.Support.under(world, player),
+                player.getInventory().selectedSlot, player.getMainHandStack())) return false;
+        return cut.safeCut(LavaBreach.sight(client, perception), world.getDimension().ultrawarm(), player.isTouchingWater())
+            && (!cut.route() || world.getBlockState(cut.target().up()).getFluidState().isEmpty());
     }
 
     static final class CutHistory {
@@ -168,8 +203,9 @@ final class Motor {
         glanceHoldUntilTick = -1;
         lastCutState = null;
         miningWorld = client.world;
+        mining.release();
         cachedAimBlock = null;
-        wantAttack = wantUse = false;
+        wantUse = false;
         attackCooldownTicks = useCooldownTicks = bucketRetryTicks = jumpCooldownTicks = swapCooldownTicks = 0;
     }
 
@@ -177,6 +213,7 @@ final class Motor {
     void beginTick(int currentTick) {
         if (miningWorld != client.world) resetForLife();
         tick = currentTick;
+        mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
         focused = shortApproach = false;
         cuts.beginTick(currentTick);
@@ -189,7 +226,6 @@ final class Motor {
         wantSneak = false;
         landing = null;
         committedLaunch = false;
-        wantAttack = false;
         wantUse = false;
         if (bucketRetryTicks > 0) bucketRetryTicks--;
         if (attackCooldownTicks > 0) attackCooldownTicks--;
@@ -222,7 +258,7 @@ final class Motor {
         AgentSprintAccess driver = player == null || player.hasVehicle() ? null : (AgentSprintAccess) player;
         sprintKey(sprintInput(driver, wantForward, wantSprint));
         opts.sneakKey.setPressed(wantSneak);
-        opts.attackKey.setPressed(wantAttack);
+        opts.attackKey.setPressed(mining.owned());
         opts.useKey.setPressed(wantUse);
     }
 
@@ -283,7 +319,7 @@ final class Motor {
         } else {
             wantSprint = gait.sprint(wantSprint && wantForward && (player.isOnGround() || player.isSprinting()),
                 player.isSprinting(), player.horizontalCollision || attackCooldownTicks > 0
-                    || player.isUsingItem() || wantUse || wantAttack);
+                    || player.isUsingItem() || wantUse || mining.owned());
         }
         // Releasing only the sprint key leaves vanilla sprinting until forward is
         // released. Brake for one input tick before a slow move or a normal leap.
@@ -342,6 +378,7 @@ final class Motor {
     }
 
     void releaseKeys() {
+        mining.release();
         gait.reset();
         clearAim();
         glanceHoldUntilTick = -1;
@@ -357,7 +394,7 @@ final class Motor {
         opts.sneakKey.setPressed(false);
         opts.attackKey.setPressed(false);
         opts.useKey.setPressed(false);
-        wantForward = wantBack = wantLeft = wantRight = wantJump = wantSprint = wantSneak = wantAttack = wantUse = false;
+        wantForward = wantBack = wantLeft = wantRight = wantJump = wantSprint = wantSneak = wantUse = false;
     }
 
     long aimRevision() { return aimRevision; }
@@ -850,7 +887,12 @@ final class Motor {
     }
 
     boolean mineBlock(BlockPos pos, boolean allowClearMask, boolean allowDigObstructor) {
-        return mineBlock(pos, allowClearMask, allowDigObstructor, null);
+        return mineBlock(pos, allowClearMask, allowDigObstructor, null, () -> true);
+    }
+
+    /** Recheck a specialist's local safety conditions at consumption. The guard must be read-only. */
+    void mineGuarded(BlockPos pos, BooleanSupplier guard) {
+        mineBlock(pos, false, false, null, guard);
     }
 
     static Vec3d routeCutPoint(Vec3d eye, BlockPos pos, Pathfinder.Step step, double offset, double side) {
@@ -874,11 +916,12 @@ final class Motor {
             pos.getY() + (top ? .99 : offset), dz == 0 ? eye.z + cross : pos.getZ() + .5 + along * dz);
     }
 
-    void mineRouteBlock(BlockPos pos, Pathfinder.Step step) {
-        mineBlock(pos, false, false, step);
+    void mineRouteBlock(BlockPos pos, Pathfinder.Step step, BooleanSupplier guard) {
+        mineBlock(pos, false, false, step, guard);
     }
 
-    private boolean mineBlock(BlockPos pos, boolean allowClearMask, boolean allowDigObstructor, Pathfinder.Step step) {
+    private boolean mineBlock(BlockPos pos, boolean allowClearMask, boolean allowDigObstructor,
+                              Pathfinder.Step step, BooleanSupplier guard) {
         var player = client.player;
         var world = client.world;
         if (player == null || world == null) return false;
@@ -920,7 +963,7 @@ final class Motor {
         // Let an acquired face hold the swing. A missed ray on the next
         // tick acquires it again; a leaf on the way is not the final target.
         if (hitPos.equals(pos) && currentAimErrorDeg() <= 2.5) clearAim();
-        wantAttack = true;
+        mining.request(HeldMining.arm(tick, world, player, hitPos, contact, step != null, guard));
         return false;
     }
 
@@ -1728,16 +1771,25 @@ final class Motor {
     }
 
     boolean isMining() {
-        return wantAttack || breakingProgress() > 0f;
+        return mining.owned() || breakingProgress() > 0f;
     }
 
     float breakingProgress() {
-        if (client.interactionManager == null) return 0f;
-        return ((AgentMiningAccess) client.interactionManager).agent$breakingProgress();
+        return mining.consumed() == null ? 0f : breakingProgress(mining.consumed().target());
+    }
+
+    float breakingProgress(BlockPos expected) {
+        HeldMining consumedCut = mining.consumed();
+        if (expected == null || consumedCut == null || client.world == null
+                || client.interactionManager == null || !client.interactionManager.isBreakingBlock()) return 0f;
+        var access = (AgentMiningAccess) client.interactionManager;
+        if (!expected.equals(access.agent$breakingPos())
+                || !consumedCut.matches(tick - 1, client.world, client.player, expected, client.world.getBlockState(expected))) return 0f;
+        return access.agent$breakingProgress();
     }
 
     boolean anyMovementKey() {
-        return wantForward || wantBack || wantLeft || wantRight || wantJump || wantAttack || wantUse;
+        return wantForward || wantBack || wantLeft || wantRight || wantJump || mining.owned() || wantUse;
     }
 
     double totalYawTravel() { return totalYawTravel; }

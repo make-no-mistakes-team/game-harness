@@ -83,6 +83,8 @@ final class BreathEscape {
         return failedDy == 0 || (p.getY() - from.getY()) * failedDy > 0;
     }
 
+    BlockPos cut() { return cut; }
+
     BlockPos continuingCut(int tick, float damage, Predicate<BlockPos> safe) {
         if (cut == null) return null;
         if (!safe.test(cut)) {

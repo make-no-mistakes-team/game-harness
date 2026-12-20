@@ -1,0 +1,125 @@
+package io.gameharness.survival;
+
+import io.gameharness.survival.mixin.AgentHandledScreenAccess;
+import java.util.ArrayDeque;
+import net.minecraft.Bootstrap;
+import net.minecraft.SharedConstants;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.screen.CraftingScreenHandler;
+import net.minecraft.screen.PlayerScreenHandler;
+import net.minecraft.screen.slot.Slot;
+import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.text.Text;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class GuiPreviewTest {
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.createGameVersion();
+        Bootstrap.initialize();
+    }
+
+    // Use vanilla hit testing and release handling. Intercept outgoing slot
+    // clicks so a cancelled release cannot spend anything unnoticed.
+    private static class Table extends HandledScreen<CraftingScreenHandler> {
+        int clicks, closes;
+
+        @Override public void close() { closes++; }
+
+        Table(CraftingScreenHandler handler, PlayerInventory pack) {
+            super(handler, pack, Text.empty());
+        }
+
+        @Override protected void drawBackground(DrawContext context, float delta, int x, int y) {}
+
+        @Override protected void onMouseClick(Slot slot, int id, int button, SlotActionType type) {
+            clicks++;
+        }
+    }
+
+    @Test
+    void releaseRequiresTheSameHandlerCursorLayoutAndEverySelectedCell() {
+        var pack = new PlayerInventory(null);
+        var handler = new CraftingScreenHandler(1, pack);
+        var table = new Table(handler, pack);
+        var input = (AgentHandledScreenAccess) table;
+        var grid = handler.getInputSlots();
+        Slot a = grid.get(0), b = grid.get(1);
+        var held = new ItemStack(Items.COBBLESTONE, 8);
+        var drag = new GuiHands.GuiAction(new Slot[]{a, b}, held.copy(), 0, held.getCount());
+        handler.setCursorStack(held);
+        input.agent$setCursorDragging(true);
+        input.agent$setCancelNextRelease(false);
+        var selected = input.agent$cursorDragSlots();
+        selected.add(a);
+        int x = b.x + 8, y = b.y + 8;
+        assertFalse(drag.canReleaseDrag(handler, input, x, y));
+        selected.add(b);
+        assertTrue(drag.canReleaseDrag(handler, input, x, y));
+        assertFalse(drag.canReleaseDrag(handler, input, x - 18, y));
+        var replacement = new CraftingScreenHandler(handler.syncId, pack);
+        replacement.setCursorStack(held.copy());
+        assertFalse(drag.canReleaseDrag(replacement, input, x, y));
+        selected.add(grid.get(2));
+        assertFalse(drag.canReleaseDrag(handler, input, x, y));
+        selected.remove(grid.get(2));
+        a.setStack(new ItemStack(Items.DIRT));
+        assertFalse(drag.canReleaseDrag(handler, input, x, y));
+        a.setStack(ItemStack.EMPTY);
+        held.decrement(1);
+        assertFalse(drag.canReleaseDrag(handler, input, x, y));
+        held.increment(1);
+        assertTrue(drag.canReleaseDrag(handler, input, x, y));
+
+        GuiHands.cancelPreview(input);
+        assertFalse(input.agent$cursorDragging());
+        assertTrue(selected.isEmpty());
+        assertFalse(drag.canReleaseDrag(handler, input, x, y));
+        table.mouseReleased(x, y, 1);
+        assertEquals(0, table.clicks);
+        assertEquals(8, handler.getCursorStack().getCount());
+    }
+
+    @Test
+    void rescueCanExchangeWaterWithoutEverHoldingAStackOnTheCursor() {
+        var pack = new PlayerInventory(null);
+        var screen = new PlayerScreenHandler(pack, false, null);
+        pack.setStack(10, new ItemStack(Items.WATER_BUCKET));
+        for (int i = 0; i < 9; i++) pack.setStack(i, new ItemStack(Items.COBBLESTONE));
+        var swap = GuiHands.InventorySwap.find(screen, pack, stack -> stack.isOf(Items.WATER_BUCKET), false);
+        var actions = new ArrayDeque<GuiHands.GuiAction>();
+        swap.enqueue(actions, true);
+        assertEquals(1, actions.size());
+        var action = actions.getFirst();
+        assertEquals(GuiHands.ClickKind.SWAP, action.kind());
+        assertTrue(action.ready(screen) && swap.ready(screen));
+        assertFalse(swap.ready(new PlayerScreenHandler(pack, false, null)));
+        swap.target().setStack(new ItemStack(Items.DIAMOND));
+        assertFalse(swap.ready(screen));
+        assertTrue(screen.getCursorStack().isEmpty());
+    }
+
+    @Test
+    void emergencyMayRiskOverflowButCannotCloseASuccessorEvenWithTheSameHandler() {
+        var pack = new PlayerInventory(null);
+        var handler = new CraftingScreenHandler(1, pack);
+        var original = new Table(handler, pack);
+        var replacement = new Table(handler, pack);
+        assertFalse(GuiHands.requestClose(original, replacement, handler, false, true));
+        assertFalse(GuiHands.requestClose(original, original, new CraftingScreenHandler(1, pack), false, true));
+        assertFalse(GuiHands.requestClose(original, original, handler, true, false));
+        assertEquals(0, original.closes);
+        assertEquals(0, replacement.closes);
+        assertTrue(GuiHands.requestClose(original, original, handler, true, true));
+        assertEquals(1, original.closes);
+        assertTrue(GuiHands.requestClose(replacement, replacement, handler, false, false));
+        assertEquals(1, replacement.closes);
+    }
+}

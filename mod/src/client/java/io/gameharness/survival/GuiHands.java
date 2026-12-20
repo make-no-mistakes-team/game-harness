@@ -23,6 +23,7 @@ import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.util.Window;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
@@ -36,9 +37,9 @@ import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.text.TranslatableTextContent;
+import net.minecraft.world.GameMode;
 
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_E;
-import static org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE;
 import static org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_LEFT;
 import static org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_RIGHT;
 import static org.lwjgl.glfw.GLFW.GLFW_PRESS;
@@ -151,6 +152,15 @@ final class GuiHands {
             return true;
         }
 
+        boolean canReleaseDrag(ScreenHandler handler, AgentHandledScreenAccess input, double x, double y) {
+            if (drag == null || !input.agent$cursorDragging() || !ready(handler)
+                    || input.agent$slotAt(x, y) != drag[drag.length - 1]) return false;
+            Set<Slot> selected = input.agent$cursorDragSlots();
+            if (selected.size() != drag.length) return false;
+            for (Slot target : drag) if (!selected.contains(target)) return false;
+            return true;
+        }
+
         boolean dragApplied(ScreenHandler handler) {
             if (!matches(handler.getCursorStack(), expectedCursor, cursorCount - drag.length)) return false;
             for (Slot target : drag) if (!matches(target.getStack(), expectedSlot, slotCount + 1)) return false;
@@ -240,10 +250,14 @@ final class GuiHands {
         }
 
         void enqueue(ArrayDeque<GuiAction> actions) {
+            enqueue(actions, false);
+        }
+
+        void enqueue(ArrayDeque<GuiAction> actions, boolean urgent) {
             if (source == target) return;
             // A number-key/offhand swap exchanges both slots in one vanilla transaction.
             // In a packed inventory it leaves no transient vacancy for a pickup to steal.
-            if (source.inventory instanceof PlayerInventory pack && pack.getEmptySlot() < 0
+            if (source.inventory instanceof PlayerInventory pack && (urgent || pack.getEmptySlot() < 0)
                     && (target.getIndex() < 9 || target.getIndex() == PlayerInventory.OFF_HAND_SLOT)) {
                 actions.add(new GuiAction(source, ClickKind.SWAP, upgrade, ItemStack.EMPTY));
                 return;
@@ -251,6 +265,10 @@ final class GuiHands {
             actions.add(new GuiAction(source, ClickKind.LEFT, upgrade, ItemStack.EMPTY));
             actions.add(new GuiAction(target, ClickKind.LEFT, displaced, upgrade));
             if (!displaced.isEmpty()) actions.add(new GuiAction(source, ClickKind.LEFT, ItemStack.EMPTY, displaced));
+        }
+
+        boolean ready(ScreenHandler handler) {
+            return GuiAction.live(handler, source) && GuiAction.live(handler, target) && intact();
         }
 
         boolean intact() {
@@ -271,6 +289,12 @@ final class GuiHands {
     private State state = State.IDLE;
     private String failReason = "";
     private GuiAction activeAction;
+    private ClientPlayerEntity owner;
+    private ClientWorld world;
+    private Screen menu;
+    private boolean inventoryRequested;
+    private boolean authorized;
+    private boolean waterRescue;
     private HandledScreen<?> craftingScreen;
     private CraftGestures craft;
     private AgentGuiPointer.Stroke stroke;
@@ -279,8 +303,6 @@ final class GuiHands {
     private long waitUntilNs;
     private long closeAfterNs;
     private boolean screenOpenedBeatPending;
-    private double curGuiX, curGuiY;
-    private boolean curPosInit;
     private boolean closeWhenDone;
     private boolean screenAlreadyOpen;
     private int jobTicks;
@@ -359,8 +381,7 @@ final class GuiHands {
         recoveryScreen = screen;
         recoveryStock = protectedStock;
         closeWhenDone = true;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
     }
 
     private void tickRecovery(ScreenHandler handler, ClientPlayerEntity player) {
@@ -394,7 +415,7 @@ final class GuiHands {
             }
         }
         fail("workspace_overflow");
-        if (client.currentScreen == recoveryScreen) sendKey(GLFW_KEY_ESCAPE);
+        if (client.currentScreen == recoveryScreen) closeMenu(true);
     }
 
     private void traceOverflow(CraftCapacity stock, ItemStack stack) {
@@ -455,8 +476,21 @@ final class GuiHands {
         return remaining;
     }
 
+    private void beginJob() {
+        owner = client.player;
+        world = client.world;
+        menu = client.currentScreen;
+        state = State.WORKING;
+        jobTicks = 0;
+        pointer.interrupt();
+    }
+
     private void clearState() {
         cancelDrag();
+        owner = null;
+        world = null;
+        menu = null;
+        inventoryRequested = authorized = waterRescue = false;
         craftingScreen = null;
         craft = null;
         actions.clear();
@@ -498,22 +532,115 @@ final class GuiHands {
         clearState();
     }
 
-    /** Close any currently open HandledScreen cleanly via ESC without disturbing other state. */
+    // A render can fall between any two decisions, or after several ticks.
+    // Only the owner who ran the menu this tick can continue a gesture.
+    void beginTick() {
+        if (!authorized && isBusy()) pauseGesture();
+        authorized = false;
+    }
+
+    private void pauseGesture() {
+        cancelDrag();
+        pointer.interrupt();
+    }
+
+    /** Stop, respawn or world handoff. Never send input to the successor. */
+    void revoke() {
+        clearState();
+        pointer.interrupt();
+    }
+
+    private boolean livePlayer() {
+        var player = client.player;
+        return player != null && client.world != null && player.getWorld() == client.world
+            && player.isAlive() && !player.isRemoved() && !player.isSleeping()
+            && client.interactionManager != null && client.interactionManager.getCurrentGameMode() == GameMode.SURVIVAL
+            && (owner == null || owner == player && world == client.world);
+    }
+
+    private boolean inputAvailable() {
+        return !client.isPaused() && client.isWindowFocused() && client.getOverlay() == null
+            && !client.options.getTouchscreen().getValue() && !Screen.hasShiftDown();
+    }
+
+    private Screen expectedMenu() {
+        // Only a requested E press may introduce a new menu during a job.
+        if (menu == null && inventoryRequested && client.currentScreen instanceof InventoryScreen inventory
+                && inventory.getScreenHandler() == owner.playerScreenHandler) {
+            menu = inventory;
+        }
+        return menu;
+    }
+
+    private boolean ownsMenu() {
+        if (owner == null || !livePlayer()) return false;
+        if (expectedMenu() == null) {
+            return client.currentScreen == null && owner.currentScreenHandler == owner.playerScreenHandler;
+        }
+        return sameMenu(menu, client.currentScreen, owner.currentScreenHandler);
+    }
+
+    static boolean sameMenu(Screen expected, Screen current, ScreenHandler handler) {
+        return expected == current && current instanceof HandledScreen<?> screen && screen.getScreenHandler() == handler;
+    }
+
+    private boolean checkJob() {
+        if (!ownsMenu()) {
+            fail("inventory_screen_changed");
+            return false;
+        }
+        if (!inputAvailable()) {
+            fail("inventory_input_blocked");
+            return false;
+        }
+        if (owner.isInLava() || LavaBreach.imminent(client) || owner.isInsideWall()
+                || owner.isSubmergedInWater() && owner.getAir() < 80
+                || owner.fallDistance > 2.5f && !owner.isTouchingWater()
+                || !waterRescue && (owner.isOnFire() || owner.hurtTime > 0)) {
+            fail("inventory_danger");
+            return false;
+        }
+        return true;
+    }
+
     void closeOpenScreen() {
         cancelDrag();
-        if (client.currentScreen instanceof HandledScreen<?> hs && canCloseScreen()) {
-            if (tracer != null) {
-                tracer.event("gui_screen_close", "screen", hs.getClass().getSimpleName());
-            }
-            sendKey(GLFW_KEY_ESCAPE);
-        }
+        closeMenu(false);
+    }
+
+    private boolean closeMenu(boolean urgent) {
+        if (!livePlayer()) return false;
+        if (client.currentScreen == null) return client.player.currentScreenHandler == client.player.playerScreenHandler;
+        Screen screen = owner == null ? client.currentScreen : expectedMenu();
+        if (!inputAvailable() || !sameMenu(screen, client.currentScreen, client.player.currentScreenHandler)) return false;
+        boolean overflow = !canCloseScreen();
+        if (!requestClose(screen, client.currentScreen, client.player.currentScreenHandler, overflow, urgent)) return false;
+        boolean closed = client.currentScreen == null && livePlayer()
+            && client.player.currentScreenHandler == client.player.playerScreenHandler;
+        if (tracer != null) tracer.event("gui_screen_close", "screen", screen.getClass().getSimpleName(),
+            "closed", closed, "overflowRisk", overflow);
+        return closed;
+    }
+
+    // Invoke vanilla's close on this exact menu. A global Escape can be
+    // consumed by a recipe book, or reach a replacement screen.
+    static boolean requestClose(Screen expected, Screen current, ScreenHandler handler, boolean overflow, boolean urgent) {
+        if (!sameMenu(expected, current, handler) || overflow && !urgent) return false;
+        expected.close();
+        return true;
     }
 
     void abort() {
+        if (owner != null) closeOpenScreen();
         clearState();
-        if (client.currentScreen instanceof HandledScreen<?> && canCloseScreen()) {
-            sendKey(GLFW_KEY_ESCAPE);
-        }
+    }
+
+    /** An emergency can outweigh losing a cursor stack. Recheck closure before steering. */
+    boolean escapeDanger() {
+        cancelDrag();
+        boolean closed = closeMenu(true);
+        clearState();
+        return closed;
     }
 
     /** Start crafting `executions` batches of `recipe`. For 3x3 recipes, caller must open CraftingScreen first! */
@@ -532,8 +659,7 @@ final class GuiHands {
         screenAlreadyOpen = hasCraftScreen;
         needOpenInventory = !recipe.needsTable && !hasCraftScreen;
         closeWhenDone = !keepScreenOpen;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
         if (tracer != null) {
             tracer.event("gui_craft_start", "recipe", recipe.name().toLowerCase(), "execs", executions,
                 "keepOpen", keepScreenOpen, "alreadyOpen", screenAlreadyOpen);
@@ -557,8 +683,7 @@ final class GuiHands {
         screenAlreadyOpen = hasCraftScreen;
         needOpenInventory = !recipe.needsTable() && !hasCraftScreen;
         closeWhenDone = !keepScreenOpen;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
         if (tracer != null) {
             tracer.event("gui_craft_start", "recipe", recipe.outputId(), "execs", executions,
                 "keepOpen", keepScreenOpen, "alreadyOpen", screenAlreadyOpen);
@@ -572,8 +697,7 @@ final class GuiHands {
         clearState();
         pendingLootContainer = true;
         closeWhenDone = true;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
         return true;
     }
 
@@ -595,8 +719,7 @@ final class GuiHands {
         clearState();
         camp = transfer;
         closeWhenDone = true;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
         return true;
     }
 
@@ -613,7 +736,13 @@ final class GuiHands {
         return map;
     }
 
-    /** Start moving an item matching `pred` from backpack into a hotbar slot. */
+    /** Allow only the quench bucket through the fire veto. */
+    boolean startWaterRescueSwap() {
+        if (!startHotbarSwap(stack -> stack.isOf(Items.WATER_BUCKET))) return false;
+        waterRescue = true;
+        return true;
+    }
+
     boolean startHotbarSwap(Predicate<ItemStack> pred) {
         if (isBusy()) return false;
         clearState();
@@ -621,8 +750,7 @@ final class GuiHands {
         swapWanted = pred;
         needOpenInventory = !(client.currentScreen instanceof InventoryScreen);
         closeWhenDone = true;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
         return true;
     }
 
@@ -635,8 +763,7 @@ final class GuiHands {
         swapWanted = pred;
         needOpenInventory = !(client.currentScreen instanceof InventoryScreen);
         closeWhenDone = true;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
         return true;
     }
 
@@ -654,8 +781,7 @@ final class GuiHands {
         pendingSwap = true;
         needOpenInventory = client.currentScreen == null;
         closeWhenDone = true;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
         return true;
     }
 
@@ -671,8 +797,7 @@ final class GuiHands {
         furnaceItem = input;
         furnaceCount = count;
         closeWhenDone = !keepOpen;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
         return true;
     }
 
@@ -685,8 +810,7 @@ final class GuiHands {
         discarding = true;
         needOpenInventory = !(client.currentScreen instanceof InventoryScreen);
         closeWhenDone = true;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
         return true;
     }
 
@@ -698,33 +822,33 @@ final class GuiHands {
         furnaceItem = furnaceHandler.getSlot(2).getStack().getItem();
         furnaceCount = 0;
         closeWhenDone = true;
-        state = State.WORKING;
-        jobTicks = 0;
+        beginJob();
         return true;
     }
 
     /** Handle vanilla DeathScreen respawn with smooth pointer motion. */
     void tickDeathScreen(DeathScreen screen) {
+        if (client.currentScreen != screen || !inputAvailable()) {
+            pointer.interrupt();
+            return;
+        }
         ButtonWidget btn = findRespawnButton(screen);
         if (btn == null) return;
         Window win = client.getWindow();
         double scaleX = (double) win.getWidth() / Math.max(1, win.getScaledWidth());
         double scaleY = (double) win.getHeight() / Math.max(1, win.getScaledHeight());
         long now = System.nanoTime();
-        if (!curPosInit) {
-            curGuiX = screen.width * 0.5;
-            curGuiY = screen.height * 0.5;
-            curPosInit = true;
-        }
+        if (scaleX <= 0 || scaleY <= 0) return;
         if (!pointer.matches(btn.getX(), btn.getY(), btn.getWidth(), btn.getHeight(), scaleX, scaleY)) {
-            pointer.plan(now, curGuiX, curGuiY, btn.getX(), btn.getY(), btn.getWidth(), btn.getHeight(),
+            pointer.plan(now, client.mouse.getX() / scaleX, client.mouse.getY() / scaleY, btn.getX(), btn.getY(), btn.getWidth(), btn.getHeight(),
                 scaleX, scaleY, false, 0, 0, btn.getX() + btn.getWidth() * 0.5, btn.getY() + btn.getHeight() * 0.5);
         }
         pointer.advance(now);
         movePointerTo(pointer.x, pointer.y);
-        if (pointer.settled) {
+        if (pointer.settled && client.currentScreen == screen && inputAvailable()
+                && findRespawnButton(screen) == btn && btn.isMouseOver(pointer.x, pointer.y)) {
             screen.mouseClicked(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_LEFT);
-            screen.mouseReleased(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_LEFT);
+            if (client.currentScreen == screen) screen.mouseReleased(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_LEFT);
             pointer.reset();
         }
     }
@@ -743,8 +867,8 @@ final class GuiHands {
     /** Called every tick while working on a GUI job. */
     void tick() {
         if (state != State.WORKING) return;
-        var player = client.player;
-        if (player == null) { fail("no_player"); return; }
+        if (!checkJob()) return;
+        var player = owner;
 
         jobTicks++;
         if (jobTicks > 480) { fail("gui_timeout"); return; }
@@ -752,7 +876,10 @@ final class GuiHands {
         // Step 1: Open inventory if needed
         if (needOpenInventory) {
             if (client.currentScreen == null) {
-                sendKey(GLFW_KEY_E);
+                if (!inventoryRequested) {
+                    inventoryRequested = true;
+                    sendKey(GLFW_KEY_E);
+                } else if (jobTicks > 15) fail("screen_not_open");
                 return;
             }
             if (client.currentScreen instanceof InventoryScreen) {
@@ -760,16 +887,13 @@ final class GuiHands {
                 screenOpenedBeatPending = true;
             } else {
                 if (!canCloseScreen()) { fail(CraftCapacity.FULL); return; }
-                sendKey(GLFW_KEY_ESCAPE);
+                if (!closeMenu(false)) { fail("inventory_close_blocked"); return; }
+                menu = null;
                 return;
             }
         }
 
         // Step 2: Ensure expected HandledScreen is open
-        if (craftingScreen != null && !craftScreenActive()) {
-            fail("craft_screen_changed");
-            return;
-        }
         if (!(client.currentScreen instanceof HandledScreen<?> screen)) {
             if (jobTicks > 15) fail("screen_not_open");
             return;
@@ -781,6 +905,7 @@ final class GuiHands {
             fail("inventory_screen_changed");
             return;
         }
+        authorized = true;
         if (pendingThrow != null) {
             if (System.nanoTime() < waitUntilNs) return;
             Item item = pendingThrow.expectedSlot().getItem();
@@ -863,9 +988,9 @@ final class GuiHands {
                         return;
                     }
                 }
-                swap.enqueue(actions);
+                swap.enqueue(actions, waterRescue);
                 pendingSwap = false;
-                waitUntilNs = System.nanoTime() + randMs(85, 130);
+                if (!waterRescue) waitUntilNs = System.nanoTime() + randMs(85, 130);
             } else if (pendingLootContainer) {
                 if (!(screen instanceof GenericContainerScreen)
                         || !(screen.getScreenHandler() instanceof GenericContainerScreenHandler csh)) {
@@ -909,7 +1034,7 @@ final class GuiHands {
             } else {
                 // Queue drained — short natural beat before closing GUI so item transfers stay readable!
                 long now = System.nanoTime();
-                if (closeAfterNs == 0L) {
+                if (!waterRescue && closeAfterNs == 0L) {
                     closeAfterNs = now + randMs(100, 150);
                     return;
                 }
@@ -1002,18 +1127,14 @@ final class GuiHands {
         return (minMs + pacingRng.nextInt(Math.max(1, maxMs - minMs + 1))) * 1_000_000L;
     }
 
-    /** Called every render frame (60fps) for smooth, skilled human-paced GUI cursor motion and clicks! */
+    /** Render cadence can differ from the inventory decision tick. */
     void renderFrame() {
         if (state != State.WORKING || pendingThrow != null) return;
-        if (craftingScreen != null && !craftScreenActive()) {
-            fail("craft_screen_changed");
+        if (!authorized) {
+            pauseGesture();
             return;
         }
-        if (!(client.currentScreen instanceof HandledScreen<?> screen)) return;
-        if (client.player == null || client.player.currentScreenHandler != screen.getScreenHandler()) {
-            fail("inventory_screen_changed");
-            return;
-        }
+        if (!checkJob() || !(menu instanceof HandledScreen<?> screen)) return;
         long now = System.nanoTime();
         if (now < waitUntilNs) return;
 
@@ -1036,7 +1157,8 @@ final class GuiHands {
                 resync(screen);
                 return;
             }
-            if (!advanceDrag(screen, acc, now)) fail("craft_drag_interrupted");
+            GuiAction drag = activeAction;
+            if (!advanceDrag(screen, acc, now) && activeAction == drag) fail("craft_drag_interrupted");
             return;
         }
         if (stroke != null) {
@@ -1050,45 +1172,31 @@ final class GuiHands {
             return;
         }
 
-        if (craftingScreen != null && !sameGeometry) {
-            curGuiX = client.mouse.getX() / scaleX;
-            curGuiY = client.mouse.getY() / scaleY;
-            curPosInit = true;
-        } else if (!curPosInit) {
-            curGuiX = screen.width * 0.5;
-            curGuiY = screen.height * 0.5;
-            curPosInit = true;
-        }
-
         GuiAction next = actions.peek();
         Slot toward = activeAction.drag() != null ? activeAction.drag()[1] : next != null ? next.slot() : activeAction.slot();
         double nextX = acc.agent$x() + toward.x + 8.0;
         double nextY = acc.agent$y() + toward.y + 8.0;
 
         if (!sameGeometry) {
-            pointer.plan(now, curGuiX, curGuiY, slotLeft, slotTop, 16.0, 16.0, scaleX, scaleY,
-                false, pointer.vx * 0.35, pointer.vy * 0.35, nextX, nextY);
+            pointer.plan(now, client.mouse.getX() / scaleX, client.mouse.getY() / scaleY, slotLeft, slotTop, 16.0, 16.0, scaleX, scaleY,
+                activeAction.kind() == ClickKind.THROW_STACK || activeAction.kind() == ClickKind.SWAP,
+                pointer.vx * 0.35, pointer.vy * 0.35, nextX, nextY);
         }
-        // Per-stroke human speed, wrist-arc curvature, and landing variability are planned natively in AgentGuiPointer!
+        GuiAction action = activeAction;
         pointer.advance(now);
         pointer.observe(now, pointer.x, pointer.y);
         movePointerTo(pointer.x, pointer.y);
 
-        boolean readyToClick = pointer.settled
-            || (pointer.braking && pointer.inside(pointer.x, pointer.y) && (now - actionStartedNs) >= 75_000_000L);
-        if (readyToClick) {
-            if (!client.isWindowFocused() || client.getOverlay() != null || client.options.getTouchscreen().getValue()
-                    || Screen.hasShiftDown()) {
-                fail("inventory_input_blocked");
-                return;
-            }
+        if (pointer.ready()) {
+            if (!authorized || action != activeAction || !checkJob()) return;
             ScreenHandler handler = screen.getScreenHandler();
-            if (acc.agent$cursorDragging() || acc.agent$slotAt(pointer.x, pointer.y) != activeAction.slot()) {
+            if (acc.agent$cursorDragging() || !sameLayout(acc, action)
+                    || acc.agent$slotAt(pointer.x, pointer.y) != action.slot()) {
                 fail("inventory_pointer_changed");
                 return;
             }
             if (!activeAction.ready(handler) || (swap != null && activeAction.slot() == swap.source()
-                    && activeAction.cursorCount() == 0 && !swap.intact())) {
+                    && activeAction.cursorCount() == 0 && !swap.ready(handler))) {
                 resync(screen);
                 return;
             }
@@ -1099,8 +1207,11 @@ final class GuiHands {
             if (activeAction.drag() != null) {
                 stroke = pointer.stroke(now, activeAction.drag());
                 visitedSlots = 0;
-                if (!screen.mouseClicked(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_RIGHT)
-                        || !acc.agent$cursorDragging() || !acc.agent$cursorDragSlots().isEmpty()) fail("craft_drag_rejected");
+                boolean pressed = screen.mouseClicked(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_RIGHT);
+                if (activeAction != action) return;
+                if (!pressed || !acc.agent$cursorDragging() || !acc.agent$cursorDragSlots().isEmpty()) {
+                    fail("craft_drag_rejected");
+                }
                 return;
             }
             if (craft != null && activeAction.kind() == ClickKind.SHIFT_RESULT) {
@@ -1119,7 +1230,7 @@ final class GuiHands {
                 }
             }
             executeClick(screen, activeAction, pointer.x, pointer.y);
-            if (state != State.WORKING) return;
+            if (state != State.WORKING || action != activeAction) return;
             if (activeAction == stowing) {
                 if (!stowing.stowed(handler)) {
                     fail("cursor_return_unconfirmed");
@@ -1165,6 +1276,7 @@ final class GuiHands {
             if (recoveryScreen != null && canCloseScreen()) return;
             client.interactionManager.clickSlot(screen.getScreenHandler().syncId, action.slot().id, 1,
                 net.minecraft.screen.slot.SlotActionType.THROW, client.player);
+            if (activeAction != action) return;
             if (!action.thrown(screen.getScreenHandler())) {
                 fail("discard_rejected");
                 return;
@@ -1174,7 +1286,9 @@ final class GuiHands {
         }
         if (action.kind() == ClickKind.SHIFT_RESULT) {
             if (craftingScreen != null) {
-                if (!((AgentCraftClick) screen).agent$shiftClick(action.slot(), x, y)) fail("craft_shift_rejected");
+                if (!((AgentCraftClick) screen).agent$shiftClick(action.slot(), x, y) && activeAction == action) {
+                    fail("craft_shift_rejected");
+                }
                 return;
             }
             // Fallback for FurnaceScreen / non-craft shift-click: quick-move via InteractionManager
@@ -1184,13 +1298,21 @@ final class GuiHands {
         }
         int button = action.kind() == ClickKind.RIGHT ? GLFW_MOUSE_BUTTON_RIGHT : GLFW_MOUSE_BUTTON_LEFT;
         boolean pressed = screen.mouseClicked(x, y, button);
-        screen.mouseReleased(x, y, button);
-        if (!pressed) fail("inventory_click_rejected");
+        // An empty-hand pickup commits on press. With a held stack vanilla
+        // starts a preview even for a single placement, and commits on release.
+        AgentHandledScreenAccess acc = (AgentHandledScreenAccess) screen;
+        if (!pressed || !authorized || activeAction != action || !checkJob()
+                || !sameLayout(acc, action) || acc.agent$slotAt(x, y) != action.slot()
+                || action.cursorCount() > 0 && (!acc.agent$cursorDragging()
+                    || !acc.agent$cursorDragSlots().isEmpty() || !action.ready(screen.getScreenHandler()))) {
+            cancelPreview(acc);
+            if (isBusy() && activeAction == action) fail("inventory_click_rejected");
+            return;
+        }
+        if (!screen.mouseReleased(x, y, button) && activeAction == action) fail("inventory_release_rejected");
     }
 
     private void movePointerTo(double guiX, double guiY) {
-        curGuiX = guiX;
-        curGuiY = guiY;
         Window win = client.getWindow();
         // GLFW cursor positions use window units, not HiDPI framebuffer pixels.
         double rawX = guiX * win.getWidth() / Math.max(1.0, win.getScaledWidth());
@@ -1211,8 +1333,8 @@ final class GuiHands {
         String scr = client.currentScreen != null ? client.currentScreen.getClass().getSimpleName() : "none";
         if (closeWhenDone && client.currentScreen instanceof HandledScreen<?>) {
             if (!canCloseScreen()) { fail(CraftCapacity.FULL); return; }
-            sendKey(GLFW_KEY_ESCAPE);
-            closed = true;
+            closed = closeMenu(false);
+            if (!closed) { fail("inventory_close_blocked"); return; }
         }
         if (tracer != null) {
             boolean skipped = (discarding && throwsConfirmed == 0) || (swap != null && swap.source() == swap.target());
@@ -1231,18 +1353,9 @@ final class GuiHands {
         }
         actions.clear();
         activeAction = null;
-        if (client.currentScreen instanceof HandledScreen<?> && (craftingScreen == null || client.currentScreen == craftingScreen)
-                && (recoveryScreen == null || client.currentScreen == recoveryScreen) && canCloseScreen()) {
-            sendKey(GLFW_KEY_ESCAPE);
-        }
         state = State.FAILED;
-    }
-
-    private boolean craftScreenActive() {
-        return client.currentScreen == craftingScreen && client.player != null
-            && client.player.currentScreenHandler == craftingScreen.getScreenHandler()
-            && client.isWindowFocused() && client.getOverlay() == null
-            && !client.options.getTouchscreen().getValue() && !Screen.hasShiftDown();
+        authorized = false;
+        if (owner != null && !reason.equals("inventory_close_blocked")) closeMenu(false);
     }
 
     private String craftPreparationFailure(ScreenHandler handler, ClientPlayerEntity player) {
@@ -1259,10 +1372,7 @@ final class GuiHands {
     private boolean prepareCraft(HandledScreen<?> screen) {
         if (!(screen.getScreenHandler() instanceof AbstractCraftingScreenHandler handler)
                 || !handler.getCursorStack().isEmpty()) return false;
-        if (craftingScreen == null) {
-            craftingScreen = screen;
-            if (!craftScreenActive()) return false;
-        }
+        if (craftingScreen == null) craftingScreen = screen;
         if (!CraftCapacity.canClose(handler, client.player.getInventory())) return false;
         if (!clearingGrid) {
             // Shift-moving a previous recipe's remainders can merge into any source.
@@ -1283,27 +1393,37 @@ final class GuiHands {
         return true;
     }
 
+    private boolean sameLayout(AgentHandledScreenAccess acc, GuiAction action) {
+        Window win = client.getWindow();
+        return pointer.matches(acc.agent$x() + action.slot().x, acc.agent$y() + action.slot().y, 16, 16,
+            (double) win.getWidth() / Math.max(1, win.getScaledWidth()),
+            (double) win.getHeight() / Math.max(1, win.getScaledHeight()));
+    }
+
     private boolean advanceDrag(HandledScreen<?> screen, AgentHandledScreenAccess acc, long now) {
         ScreenHandler handler = screen.getScreenHandler();
         if (!acc.agent$cursorDragging()) return false;
-        Slot[] path = activeAction.drag();
+        GuiAction action = activeAction;
+        Slot[] path = action.drag();
         Set<Slot> selected = acc.agent$cursorDragSlots();
         while (stroke.sample(now)) {
             Slot hit = acc.agent$slotAt(stroke.x, stroke.y);
             if (visitedSlots < path.length && hit == path[visitedSlots]) visitedSlots++;
             else if (visitedSlots == 0 || hit != path[visitedSlots - 1]) return false;
             if (!screen.mouseDragged(stroke.x, stroke.y, GLFW_MOUSE_BUTTON_RIGHT,
-                    stroke.x - pointer.x, stroke.y - pointer.y) || !selected.contains(hit)) return false;
+                    stroke.x - pointer.x, stroke.y - pointer.y) || action != activeAction
+                    || !selected.contains(hit) || selected.size() != visitedSlots) return false;
             pointer.x = stroke.x;
             pointer.y = stroke.y;
         }
         pointer.observe(now, pointer.x, pointer.y);
         movePointerTo(pointer.x, pointer.y);
+        if (!authorized || activeAction != action || stroke == null) return true;
         if (!stroke.finished()) return true;
-        if (visitedSlots != path.length || selected.size() != path.length) return false;
-        for (Slot slot : path) if (!selected.contains(slot)) return false;
+        if (!checkJob() || visitedSlots != path.length || !sameLayout(acc, action)
+                || !action.canReleaseDrag(handler, acc, pointer.x, pointer.y)) return false;
         if (!screen.mouseReleased(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_RIGHT)
-                || acc.agent$cursorDragging() || !activeAction.dragApplied(handler)) return false;
+                || activeAction != action || acc.agent$cursorDragging() || !action.dragApplied(handler)) return false;
         stroke = null;
         activeAction = null;
         waitUntilNs = now + randMs(38, 84);
@@ -1313,16 +1433,17 @@ final class GuiHands {
     private void cancelDrag() {
         if (stroke == null) return;
         stroke = null;
-        // Only the screen saw the press. Cancel its uncommitted preview before
-        // releasing, or vanilla could place a partial recipe (or drop the stack).
-        AgentHandledScreenAccess acc = (AgentHandledScreenAccess) craftingScreen;
+        // A release can commit QUICK_CRAFT. No physical button was pressed,
+        // so discard only our own local preview. Vanilla clears the cancel
+        // flag on the next press.
+        cancelPreview((AgentHandledScreenAccess) craftingScreen);
+    }
+
+    static void cancelPreview(AgentHandledScreenAccess acc) {
         if (!acc.agent$cursorDragging()) return;
         acc.agent$cursorDragSlots().clear();
         acc.agent$setCursorDragging(false);
-        if (client.currentScreen == craftingScreen) {
-            acc.agent$setCancelNextRelease(true);
-            craftingScreen.mouseReleased(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_RIGHT);
-        }
+        acc.agent$setCancelNextRelease(true);
     }
 
     static boolean matchesSymbol(ItemStack stack, char sym, Item lockedSpecies) {

@@ -1,0 +1,149 @@
+package io.gameharness.survival;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.HashMap;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.entity.EntityPose;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+final class HeldMiningTest {
+    @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    private final BlockPos feet = new BlockPos(2, 20, -8);
+    private final BlockPos mask = feet.east().up();
+    private final BlockPos behind = mask.east();
+    private final Vec3d stance = Vec3d.ofBottomCenter(feet);
+    private final Vec3d eye = stance.add(0, 1.62, 0);
+    private final BlockState stone = Blocks.STONE.getDefaultState();
+    private final HeldMining.Support floor = new HeldMining.Support(feet.down(), stone);
+    private final ItemStack pick = new ItemStack(Items.IRON_PICKAXE);
+    private final HeldMining.Binding key = new HeldMining.Binding();
+
+    private HeldMining decision(int tick, BlockPos pos) {
+        return new HeldMining(tick, null, null, pos, stone, stance, EntityPose.STANDING, true, floor, 2, pick,
+            true, () -> true);
+    }
+
+    private static BlockHitResult hit(BlockPos pos) {
+        return new BlockHitResult(Vec3d.ofCenter(pos), Direction.WEST, pos, false);
+    }
+
+    private boolean ready(HeldMining cut, BlockPos cursor, BlockPos ray) {
+        return cut.ready(hit(cursor), hit(ray), eye, Motor.REACH, stance, EntityPose.STANDING, true, floor, 2, pick);
+    }
+
+    @Test void maskCannotPassAnAttackOrCreditToTheBlockBehindIt() {
+        key.request(decision(10, mask));
+        assertFalse(key.consume(true, cut -> ready(cut, behind, behind)));
+        assertFalse(key.consume(true, cut -> ready(cut, mask, mask)), "a failed sample spent the grant");
+        assertFalse(key.confirm(10, null, null, behind, stone));
+        key.beginTick(11);
+        key.request(decision(11, mask));
+        assertFalse(key.consume(true, cut -> ready(cut, mask, behind)), "cached hit with no intervening frame");
+        key.beginTick(12);
+        key.request(decision(12, mask));
+        assertTrue(key.consume(true, cut -> ready(cut, mask, mask)));
+        assertFalse(key.confirm(12, null, null, behind, stone));
+        assertTrue(key.confirm(12, null, null, mask, stone));
+        assertFalse(key.confirm(12, null, null, mask, stone));
+        key.beginTick(13);
+        key.request(decision(13, behind));
+        assertTrue(key.consume(true, cut -> ready(cut, behind, behind)));
+        assertTrue(key.confirm(13, null, null, behind, stone));
+    }
+
+    @Test void aHeldKeyRenewsOncePerTickAndUnownedVanillaInputPassesThrough() {
+        assertTrue(key.consume(true, cut -> fail("manual input")));
+        assertFalse(key.consume(false, cut -> fail("manual release")));
+        for (int tick = 30; tick < 36; tick++) {
+            key.beginTick(tick);
+            key.request(decision(tick, mask));
+            assertTrue(key.consume(true, cut -> ready(cut, mask, mask)));
+            assertEquals(mask, key.consumed().target());
+        }
+        assertFalse(key.consume(true, cut -> fail("duplicate")));
+        key.beginTick(36);
+        key.request(decision(36, behind));
+        assertFalse(key.consume(false, cut -> fail("vanilla rejected the input")));
+        assertNull(key.consumed());
+        key.release();
+        assertTrue(key.consume(true, cut -> fail("manual input after release")));
+    }
+
+    @Test void toolMutationSlotPoseCorrectionSupportLossAndOutOfReachAllCancel() {
+        var cut = decision(1, mask);
+        var hit = hit(mask);
+        assertTrue(ready(cut, mask, mask));
+        assertFalse(cut.ready(hit, hit, eye, .2, stance, EntityPose.STANDING, true, floor, 2, pick));
+        assertFalse(cut.ready(hit, hit, eye, 4, stance.add(.4, 0, 0), EntityPose.STANDING, true, floor, 2, pick));
+        assertFalse(cut.ready(hit, hit, eye, 4, stance, EntityPose.CROUCHING, true, floor, 2, pick));
+        assertFalse(cut.ready(hit, hit, eye, 4, stance, EntityPose.STANDING, false, floor, 2, pick));
+        var lost = new HeldMining.Support(feet.down(), Blocks.AIR.getDefaultState());
+        var shifted = new HeldMining.Support(feet.down().west(), stone);
+        assertFalse(cut.ready(hit, hit, eye, 4, stance, EntityPose.STANDING, true, lost, 2, pick));
+        assertFalse(cut.ready(hit, hit, eye, 4, stance, EntityPose.STANDING, true, shifted, 2, pick));
+        assertFalse(cut.ready(hit, hit, eye, 4, stance, EntityPose.STANDING, true, floor, 3, pick));
+        pick.setDamage(1);
+        assertFalse(ready(cut, mask, mask), "held stack was mutated in place");
+    }
+
+    @Test void interveningLavaCancelsAnOtherwiseValidSwingAndDoesNotEarnABreak() {
+        var seen = new HashMap<BlockPos, BlockState>();
+        seen.put(feet, Blocks.AIR.getDefaultState());
+        seen.put(feet.up(), Blocks.AIR.getDefaultState());
+        seen.put(feet.down(), stone);
+        seen.put(mask, stone);
+        key.request(decision(10, mask));
+        assertTrue(key.consume(true, cut -> ready(cut, mask, mask) && cut.safeCut(seen::get, false, false)));
+        key.beginTick(11);
+        key.request(decision(11, mask));
+        seen.put(feet.up(2), Blocks.LAVA.getDefaultState());
+        assertFalse(key.consume(true, cut -> ready(cut, mask, mask) && cut.safeCut(seen::get, false, false)));
+        assertNull(key.consumed());
+        assertFalse(key.confirm(11, null, null, mask, stone));
+        seen.put(feet.up(2), stone);
+        assertTrue(decision(12, mask).safeCut(seen::get, false, false));
+        seen.put(behind, Blocks.LAVA.getDefaultState());
+        assertFalse(decision(12, mask).safeCut(seen::get, false, false), "do not open the remaining barrier");
+    }
+
+    @Test void aLostRetreatCancelsAnOtherwiseValidSpecialistCut() {
+        var seen = new HashMap<BlockPos, BlockState>();
+        BlockPos retreat = feet.west().down();
+        seen.put(retreat, stone);
+        key.request(new HeldMining(21, null, null, mask, stone, stance, EntityPose.STANDING, true, floor, 2, pick,
+            false, () -> Perception.isSolidSupport(seen.get(retreat))));
+        seen.remove(retreat);
+        assertFalse(key.consume(true, cut -> ready(cut, mask, mask)));
+        assertFalse(key.confirm(21, null, null, mask, stone));
+        seen.put(retreat, stone);
+        assertFalse(key.consume(true, cut -> ready(cut, mask, mask)), "restoring a route requires a fresh decision");
+    }
+
+    @Test void changingVisitLifeOrBlockInvalidatesProgressAndBreakReceipts() {
+        key.request(decision(15, mask));
+        assertTrue(key.consume(true, cut -> ready(cut, mask, mask)));
+        assertFalse(key.confirm(15, new Object(), null, mask, stone));
+        assertFalse(key.confirm(15, null, new Object(), mask, stone));
+        assertFalse(key.confirm(15, null, null, mask, Blocks.GRAVEL.getDefaultState()));
+        key.beginTick(16);
+        assertFalse(key.confirm(16, null, null, mask, stone));
+        assertTrue(key.consumed().matches(15, null, null, mask, stone));
+        assertFalse(key.consumed().matches(15, null, null, behind, stone));
+        key.beginTick(17);
+        assertNull(key.consumed(), "a skipped input tick must age out the prior crack");
+        key.request(decision(17, mask));
+        assertTrue(key.consume(true, cut -> ready(cut, mask, mask)));
+        key.release();
+        assertFalse(key.confirm(17, null, null, mask, stone));
+    }
+}

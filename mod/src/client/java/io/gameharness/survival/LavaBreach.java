@@ -1,0 +1,147 @@
+package io.gameharness.survival;
+
+import java.util.function.Function;
+import net.minecraft.block.BlockState;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.registry.tag.FluidTags;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
+
+/** Short, open spill paths into the body. A pool below the bank cannot flow uphill. */
+final class LavaBreach {
+    private static final int HEIGHT = 5;
+    private BlockPos destination;
+    private double bestDistance;
+    private int stalled;
+
+    // GUI callbacks have only the normal body probe. They never advance the escape.
+    static boolean imminent(MinecraftClient client) {
+        return client.player != null && client.world != null
+            && threat(client.player.getBlockPos(), client.world::getBlockState, 2,
+                client.world.getDimension().ultrawarm()) != null;
+    }
+
+    /** Outside the physical neighborhood only recheck a witnessed cell. A change there
+     * invalidates the old sighting without discovering a new block behind a wall. */
+    static Function<BlockPos, BlockState> sight(MinecraftClient client, Perception perception) {
+        BlockPos feet = client.player.getBlockPos();
+        return p -> {
+            if (Math.abs(p.getX() - feet.getX()) <= 1 && Math.abs(p.getZ() - feet.getZ()) <= 1
+                    && p.getY() >= feet.getY() - 1 && p.getY() <= feet.getY() + 2) {
+                return client.world.getBlockState(p);
+            }
+            BlockState seen = perception.getObserved(p);
+            if (seen == null) return null;
+            BlockState now = client.world.getBlockState(p);
+            return seen == now || lava(seen) && lava(now) ? now : null;
+        };
+    }
+
+    static boolean exposes(BlockPos feet, BlockPos cut, BlockPos support,
+                           Function<BlockPos, BlockState> sight, boolean avoidWater) {
+        // A shore trench can be opened below a dry stance, even next to lava.
+        boolean bank = cut.getY() < feet.getY() && !cut.equals(support) && !cut.equals(feet.down());
+        for (Direction side : Direction.values()) {
+            if (side == Direction.DOWN && !cut.equals(support)) continue;
+            BlockState st = sight.apply(cut.offset(side));
+            if (st == null) continue;
+            if (lava(st) && !bank || avoidWater && st.getFluidState().isIn(FluidTags.WATER)) return true;
+        }
+        return false;
+    }
+
+    static BlockPos threat(BlockPos feet, Function<BlockPos, BlockState> sight, boolean ultrawarm) {
+        return threat(feet, sight, HEIGHT, ultrawarm);
+    }
+
+    private static BlockPos threat(BlockPos feet, Function<BlockPos, BlockState> sight, int height, boolean ultrawarm) {
+        // Trace backwards up the body column, stopping at a roof or water. A neighboring
+        // flow can spread from a sill, or drop onto it through a witnessed clear shaft.
+        for (int dy = 0; dy <= height; dy++) {
+            BlockPos body = feet.up(dy);
+            BlockState here = sight.apply(body);
+            if (lava(here)) return body;
+            // Wading through water at boot level does not shield the head.
+            if (dy == 0 && here != null && here.getFluidState().isIn(FluidTags.WATER)) continue;
+            if (!open(here)) break;
+            for (Direction direction : Direction.Type.HORIZONTAL) {
+                BlockPos side = body.offset(direction);
+                BlockState below = sight.apply(side.down());
+                if (below == null || !below.blocksMovement() || !below.getFluidState().isEmpty()) continue;
+                for (int y = dy; y <= height; y++) {
+                    BlockPos p = side.up(y - dy);
+                    BlockState state = sight.apply(p);
+                    if (lava(state) && (y > dy || state.getFluidState().getLevel() > (ultrawarm ? 1 : 2))) return p;
+                    if (!open(state)) break;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean lava(BlockState st) {
+        return st != null && st.getFluidState().isIn(FluidTags.LAVA);
+    }
+
+    private static boolean open(BlockState st) {
+        return st != null && !st.blocksMovement() && st.getFluidState().isEmpty();
+    }
+
+    void reset() { destination = null; }
+
+    record Escape(BlockPos hazard, BlockPos step) {}
+
+    /** Keep steering until the whole player has left the previous column. Reject a
+     * vanished floor or newly obstructed head space even halfway down the stair. */
+    Escape escape(Vec3d pos, boolean grounded, Function<BlockPos, BlockState> sight, boolean ultrawarm) {
+        BlockPos feet = BlockPos.ofFloored(pos);
+        BlockPos hazard = threat(feet, sight, HEIGHT, ultrawarm);
+        BlockPos blocked = null;
+        if (destination != null && reachable(feet, destination, sight)) {
+            Vec3d delta = Vec3d.ofBottomCenter(destination).subtract(pos);
+            if (delta.horizontalLengthSquared() > .22 * .22 || !grounded) {
+                if (delta.lengthSquared() < bestDistance - .01) {
+                    bestDistance = delta.lengthSquared();
+                    stalled = 0;
+                }
+                if (++stalled < 9) return new Escape(hazard, destination);
+                // A mob or a collision may block a seemingly open doorway.
+                blocked = destination;
+            }
+        }
+        destination = null;
+        if (hazard == null) return null;
+        int best = Integer.MIN_VALUE;
+        for (Direction d : Direction.Type.HORIZONTAL) {
+            BlockPos next = feet.offset(d);
+            if (!Perception.isSolidSupport(sight.apply(next.down()))) next = next.down();
+            if (next.equals(blocked) || !reachable(feet, next, sight)) continue;
+            int score = (next.getX() - hazard.getX()) * d.getOffsetX()
+                + (next.getZ() - hazard.getZ()) * d.getOffsetZ();
+            if (threat(next, sight, HEIGHT, ultrawarm) == null) score += 5;
+            if (next.getY() == feet.getY()) score++;
+            if (score > best) {
+                destination = next;
+                bestDistance = Vec3d.ofBottomCenter(next).squaredDistanceTo(pos);
+                stalled = 0;
+                best = score;
+            }
+        }
+        return new Escape(hazard, destination);
+    }
+
+    private static boolean reachable(BlockPos feet, BlockPos next, Function<BlockPos, BlockState> sight) {
+        int dy = feet.getY() - next.getY();
+        if (Math.abs(next.getX() - feet.getX()) + Math.abs(next.getZ() - feet.getZ()) > 1 || dy < 0 || dy > 1
+                || !Perception.isSolidSupport(sight.apply(next.down()))
+                || !Pathfinder.dry(sight.apply(next)) || !Pathfinder.dry(sight.apply(next.up()))
+                || dy == 1 && !Pathfinder.dry(sight.apply(next.up(2)))) return false;
+        for (int y = 2; y <= HEIGHT; y++) {
+            BlockState st = sight.apply(next.up(y));
+            if (lava(st)) return false;
+            if (!open(st)) break;
+        }
+        return true;
+    }
+}

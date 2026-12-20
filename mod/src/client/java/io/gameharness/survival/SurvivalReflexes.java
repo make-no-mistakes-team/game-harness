@@ -49,6 +49,7 @@ final class SurvivalReflexes {
     private final Perception perception;
     private final GuiHands gui;
     private final SafeDescent descent;
+    private final LavaBreach breach = new LavaBreach();
 
     private String activeStatus;
     private boolean recoverySwap;
@@ -116,6 +117,7 @@ final class SurvivalReflexes {
 
     void resetForLife() {
         flood.reset();
+        breach.reset();
         activeStatus = null;
         combatStance = CombatPlanner.CombatStance.AUTO;
         recoverySwap = false;
@@ -240,8 +242,9 @@ final class SurvivalReflexes {
         if (player.isInLava() || burning) {
             manualShelterTicks = 0;
             abortShelter(40);
-            if (!recoverySwap || player.isInLava()) closeScreenIfOpen();
+            if (!recoverySwap || player.isInLava()) escapeMenu();
             if (player.isInLava()) {
+                breach.reset();
                 if (descent != null && descent.isActivelyDescending()) descent.clearActive();
                 handleLavaEscape(player, world, currentTick);
                 activeStatus = "escaping lava";
@@ -253,7 +256,7 @@ final class SurvivalReflexes {
 
         // 1. Reactive water-bucket MLG fall clutch & reclaim (delegated to SafeDescent; skips active intentional descent / boat rides!)
         if (descent != null && descent.tickReactiveFallClutch(player, world, currentTick)) {
-            closeScreenIfOpen();
+            escapeMenu();
             activeStatus = descent.statusText();
             return true;
         }
@@ -272,7 +275,7 @@ final class SurvivalReflexes {
         if (insideWall || feetEmbedded) {
             if (committedDrop) descent.clearActive();
             abortShelter(60);
-            closeScreenIfOpen();
+            escapeMenu();
             BlockPos headPos = feetPos.up();
             BlockState headSt = world.getBlockState(headPos);
             boolean headSolid = insideWall && !headSt.isAir() && headSt.getFluidState().isEmpty()
@@ -282,6 +285,9 @@ final class SurvivalReflexes {
             activeStatus = headSolid ? "clearing suffocating block" : "digging out embedded feet";
             return true;
         }
+
+        if (committedDrop || player.hasVehicle() || player.isSubmergedInWater()) breach.reset();
+        else if (escapeSpill(player, world, currentTick)) return true;
 
         // A fire continues for seconds after reaching dry ground. Stay put to aim at
         // the floor instead of repeatedly jumping away from the last lava sighting.
@@ -515,7 +521,7 @@ final class SurvivalReflexes {
         if (slot >= 9) {
             eatingTicks = 0;
             var item = player.getInventory().getStack(slot).getItem();
-            if (!startRecoverySwap(player, st -> st.isOf(item))) return false;
+            if (!startRecoverySwap(player, st -> st.isOf(item), false)) return false;
             activeStatus = "moving food to hotbar";
             return true;
         }
@@ -580,12 +586,12 @@ final class SurvivalReflexes {
             fuel, false) == FoodRecovery.Preparation.COOK;
     }
 
-    private boolean startRecoverySwap(ClientPlayerEntity player, Predicate<ItemStack> wanted) {
+    private boolean startRecoverySwap(ClientPlayerEntity player, Predicate<ItemStack> wanted, boolean extinguish) {
         // GuiHands can only swap backpack stacks, not offhand or cursor contents.
         for (int i = 9; i < 36; i++) {
             if (!wanted.test(player.getInventory().getStack(i))) continue;
             closeScreenIfOpen();
-            recoverySwap = gui.startHotbarSwap(wanted);
+            recoverySwap = extinguish ? gui.startWaterRescueSwap() : gui.startHotbarSwap(wanted);
             gui.tick();
             return true;
         }
@@ -2460,8 +2466,43 @@ final class SurvivalReflexes {
         if (client.currentScreen != null || gui.isBusy()) {
             recoverySwap = false;
             combatSwap = false;
-            gui.abort();
+            if (gui.state() == GuiHands.State.IDLE) gui.closeOpenScreen();
+            else gui.abort();
         }
+    }
+
+    private boolean escapeMenu() {
+        if (client.currentScreen == null && !gui.isBusy()
+                && client.player.currentScreenHandler == client.player.playerScreenHandler) return true;
+        recoverySwap = combatSwap = false;
+        return gui.escapeDanger();
+    }
+
+    private boolean escapeSpill(ClientPlayerEntity player, ClientWorld world, int tick) {
+        var escape = breach.escape(player.getPos(), player.isOnGround(),
+            LavaBreach.sight(client, perception), world.getDimension().ultrawarm());
+        if (escape == null) return false;
+        abortShelter(40);
+        if (!escapeMenu()) {
+            activeStatus = "closing menu to escape lava";
+            return true;
+        }
+        if (player.isUsingItem() && client.interactionManager != null) {
+            RangedSkill.interruptUse(player, client.interactionManager);
+        }
+        BlockPos step = escape.step();
+        if (step != null) {
+            // Hold the view while backing down a stair or strafing. Keep the usual
+            // footing guard in charge of the actual stride, including the landing.
+            motor.clearAim();
+            motor.moveRelativeToYaw(step.getX() + .5 - player.getX(), step.getZ() + .5 - player.getZ(), false, false);
+            activeStatus = "moving clear of spreading lava";
+        } else {
+            motor.requestSneak();
+            if (player.isOnGround() && tryQuench(player, world, tick)) activeStatus = "quenching incoming lava";
+            else activeStatus = "no dry step away from lava";
+        }
+        return true;
     }
 
     private SafeDescent.WaterPickup emergencyWater;
@@ -2529,7 +2570,7 @@ final class SurvivalReflexes {
             return true;
         }
         if (waterSlot < 0 && !threatened && !player.isUsingItem()
-                && startRecoverySwap(player, st -> st.isOf(Items.WATER_BUCKET))) {
+                && startRecoverySwap(player, st -> st.isOf(Items.WATER_BUCKET), true)) {
             activeStatus = "moving water to hotbar";
             return true;
         }
@@ -2650,7 +2691,15 @@ final class SurvivalReflexes {
                 activeStatus = "readying blocks for water breach";
                 return true;
             }
-            if (gui.isBusy() || client.currentScreen != null) gui.abort();
+            // Dry repairs can wait. Only sacrifice overflow space for an emergency.
+            if (!player.isSubmergedInWater() && !gui.canCloseScreen()) {
+                flood.stopSealing();
+                return false;
+            }
+            if (!escapeMenu()) {
+                activeStatus = "closing menu to seal water breach";
+                return true;
+            }
             int slot = motor.findHotbarScaffold();
             if (slot < 0 && !flood.swapping()) {
                 for (int i = 9; i < 36; i++) {
@@ -2684,7 +2733,7 @@ final class SurvivalReflexes {
         BlockPos feet = player.getBlockPos();
         if (!flood.needsAir(feet, submerged, player.getAir(), player.getMaxAir(), flooded)) return false;
         abortShelter(40);
-        closeScreenIfOpen();
+        escapeMenu();
         if (!submerged) {
             breathEscape.reset();
             if (player.isTouchingWater() && !player.isOnGround()
@@ -2715,7 +2764,8 @@ final class SurvivalReflexes {
 
     private void handleDrownEscape(ClientPlayerEntity player, int tick) {
         BlockPos feet = player.getBlockPos();
-        BlockPos airCut = breathEscape.continuingCut(tick, motor.breakingProgress(), this::safeAirCut);
+        float progress = motor.breakingProgress(breathEscape.cut());
+        BlockPos airCut = breathEscape.continuingCut(tick, progress, this::safeAirCut);
         if (airCut == null) {
             BlockPos step = breathEscape.step(player.getPos(), tick, flood, this::floodSight);
             if (step != null) {

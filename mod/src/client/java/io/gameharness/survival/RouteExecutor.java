@@ -87,6 +87,9 @@ final class RouteExecutor {
     }
 
     void setPlan(Pathfinder.Plan newPlan) {
+        updateCutProgress();
+        pendingCut = null;
+        bestCutProgress = 0;
         this.plan = newPlan;
         bridgeHit = null;
         this.stepIndex = 0;
@@ -125,7 +128,7 @@ final class RouteExecutor {
         }
 
         updateCutProgress();
-        float progress = pendingCut == null ? 0 : motor.breakingProgress();
+        float progress = motor.breakingProgress(pendingCut);
         boolean cutting = progress > bestCutProgress;
         if (cutting) bestCutProgress = progress;
 
@@ -195,7 +198,10 @@ final class RouteExecutor {
                 pendingCut = bp;
                 pendingTick = currentTick;
                 // A route authorizes only its ordered cuts, not an arbitrary occluder under the cursor.
-                motor.mineRouteBlock(bp, step);
+                var owner = plan;
+                int index = stepIndex;
+                motor.mineRouteBlock(bp, step, () -> plan == owner && stepIndex == index
+                    && bp.equals(pendingCut) && validateStepSafety(world, step));
                 return Status.RUNNING;
             }
         }
@@ -771,6 +777,11 @@ final class RouteExecutor {
 
     private boolean validateStepSafety(ClientWorld world, Pathfinder.Step step) {
         BlockPos to = step.to();
+        // A dry square can still be in the path of a fall of lava. Don't walk
+        // straight back into it once the reflex has made room to turn away.
+        if (LavaBreach.threat(to, LavaBreach.sight(client, perception), world.getDimension().ultrawarm()) != null) {
+            return false;
+        }
         BlockState dstFeet = world.getBlockState(to);
         BlockState dstHead = world.getBlockState(to.up());
         BlockState dstBelow = world.getBlockState(to.down());

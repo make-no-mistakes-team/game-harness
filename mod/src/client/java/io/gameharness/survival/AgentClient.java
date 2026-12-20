@@ -91,7 +91,14 @@ public final class AgentClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> shutdown("actor_exit"));
     }
 
-    /** Called every render frame from AgentRenderMixin BEFORE camera update (60fps!). */
+    /** Recheck a held mining action against the actual ray just before vanilla consumes it. */
+    public static boolean allowHeldMining(boolean pressed) {
+        AgentClient a = active;
+        if (a == null || a.motor == null || a.ended) return pressed;
+        return a.motor.consumeHeldMining(pressed);
+    }
+
+    /** Called every render frame from AgentRenderMixin before camera update. */
     public static void steerFrame() {
         AgentClient a = active;
         if (a == null || a.ended) return;
@@ -156,6 +163,7 @@ public final class AgentClient implements ClientModInitializer {
                 || client.interactionManager == null || outsideSurvival
                 || client.player.isRemoved() && !client.player.isDead() && !(client.currentScreen instanceof DeathScreen)) {
             if (motor != null) motor.releaseKeys();
+            if (gui != null) gui.revoke();
             return;
         }
 
@@ -167,7 +175,7 @@ public final class AgentClient implements ClientModInitializer {
         if (player.isDead() || client.currentScreen instanceof DeathScreen) {
             pastime.cancel();
             motor.releaseKeys();
-            gui.abort();
+            if (!wasDead) gui.revoke();
             if (!wasDead) {
                 wasDead = true;
                 deaths++;
@@ -193,6 +201,7 @@ public final class AgentClient implements ClientModInitializer {
         if (tick == 1 || transferred || respawned) caves.enterDimension(dimension);
         if (respawned || transferred) {
             pastime.cancel();
+            gui.revoke();
             motor.releaseKeys();
             perception.resetForLife();
             motor.resetForLife();
@@ -270,6 +279,7 @@ public final class AgentClient implements ClientModInitializer {
 
         // 5. Run motor tick -> survival reflexes -> foreground tasks!
         motor.beginTick((int) tick);
+        gui.beginTick();
         boolean reflexActive = !player.isSleeping() && reflexes.tick((int) tick, tasks.combatOrder());
         if (reflexActive) {
             tasks.ranged.interrupt();
@@ -508,7 +518,7 @@ public final class AgentClient implements ClientModInitializer {
         ended = true;
         if (motor != null) motor.releaseKeys();
         if (pastime != null) pastime.cancel();
-        if (gui != null && gui.isBusy()) gui.abort();
+        if (gui != null) gui.revoke();
         if (perception != null) perception.close();
         if (strategist != null) strategist.close();
         if (tracer != null) tracer.close();

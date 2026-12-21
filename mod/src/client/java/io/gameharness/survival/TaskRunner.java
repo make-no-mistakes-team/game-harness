@@ -6846,6 +6846,8 @@ final class TaskRunner {
             caveJourney.plan(feet, perception.observedCaveSights(), pos -> caves.observedTread(perception, pos),
                 pos -> LavaSearch.safeColumn(perception, pos) && !behindRetreat(feet, pos),
                 !caveJourney.exhausted() && hasAnyPickaxe(player) && !reflexes.flood.near(feet), perception);
+            if (tracer != null && caveJourney.hasLeg()) tracer.event("cave_leg", "from", feet.toShortString(),
+                "target", caveJourney.target().toShortString(), "cut", caveJourney.excavating());
             if (!caveJourney.hasLeg()) {
                 String reason = caveJourney.needsBearing(feet)
                     ? "no opening after " + caveJourney.blindCuts() + " cuts near y=" + feet.getY()
@@ -6865,7 +6867,7 @@ final class TaskRunner {
             statusText = "checking a different approach along the cave bearing";
             return;
         }
-        var goal = Pathfinder.Goal.near(target, 1.8);
+        var goal = caveJourney.goal(feet, perception, p -> LavaSearch.safeColumn(perception, p) && !behindRetreat(feet, p));
         // With an empty belt the pathfinder cannot even price a tunnel.
         // Do this only once a walk has given way to actual excavation.
         if (caveJourney.excavating() && !route.hasPlan() && stageTravelPick(null)) {
@@ -6880,9 +6882,12 @@ final class TaskRunner {
             + active.target().substring(5);
         if (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK) {
             if (!caveJourney.excavating()) {
-                if (st == RouteExecutor.Status.COMPLETE) caves.markFrontierVisited(target);
-                else caves.markFrontierUnreachable(target);
+                if (st == RouteExecutor.Status.COMPLETE)
+                    caves.markFrontierVisited(feet.getSquaredDistance(target) <= 3.24 ? target : feet);
+                else if (!caveJourney.surveying()) caves.markFrontierUnreachable(target);
             }
+            if (tracer != null) tracer.event("cave_arrival", "feet", feet.toShortString(),
+                "target", target.toShortString(), "result", st.name());
             if (st == RouteExecutor.Status.COMPLETE) caveJourney.arrive();
             else caveJourney.reject();
             route.clear();

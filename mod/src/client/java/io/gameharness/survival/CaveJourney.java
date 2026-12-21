@@ -100,6 +100,55 @@ final class CaveJourney {
     boolean reached() { return distance.reached(); }
     boolean hasLeg() { return target != null; }
     BlockPos target() { return target; }
+
+    Pathfinder.Goal goal(BlockPos feet, Perception sight, Predicate<BlockPos> safe) {
+        var exact = Pathfinder.Goal.near(target, 1.8);
+        if (!surveying()) return exact;
+        // A view across a gulf is evidence of open space, not a destination
+        // worth retracing the entire bank for. Search for a reachable shelf
+        // along the requested bearing in the same pass as the preferred one.
+        double east = Math.cos(distance.bearing()), south = Math.sin(distance.bearing());
+        int height = Math.abs(feet.getY() - level);
+        return new Pathfinder.Goal() {
+            double forward(int x, int z) {
+                return (x - feet.getX()) * east + (z - feet.getZ()) * south;
+            }
+
+            double across(int x, int z) {
+                return Math.abs((x - feet.getX()) * south - (z - feet.getZ()) * east);
+            }
+
+            public boolean isSatisfied(int x, int y, int z) {
+                if (exact.isSatisfied(x, y, z)) return true;
+                double gain = forward(x, z);
+                if (excavating || gain < 6 || across(x, z) > gain + 1
+                        || Math.abs(y - level) > Math.max(12, height)) return false;
+                var landing = new BlockPos(x, y, z);
+                return LavaSurvey.tread(sight, landing) && usable(landing, safe);
+            }
+
+            public double heuristic(int x, int y, int z) {
+                double cost = exact.heuristic(x, y, z);
+                if (excavating) return cost;
+                return Math.min(cost, 4.5 * Math.max(0, 6 - forward(x, z)) + 1.5 * across(x, z)
+                    + 2 * Math.max(0, Math.abs(y - level) - height));
+            }
+
+            public boolean acceptsPartial(int x, int y, int z) {
+                // A replan starts at the new feet. One sideways or downhill
+                // step toward distant air does not pay for another attempt.
+                double gain = forward(x, z);
+                if (excavating && height - Math.abs(y - level) >= 2 && gain >= 0) return true;
+                return gain >= 3 && across(x, z) <= gain + 1
+                    && (excavating || LavaSurvey.tread(sight, new BlockPos(x, y, z)));
+            }
+
+            public boolean allowsStep(Pathfinder.Step step) {
+                var p = step.to();
+                return forward(p.getX(), p.getZ()) >= -3 && across(p.getX(), p.getZ()) <= 14;
+            }
+        };
+    }
     boolean excavating() { return excavating; }
     boolean exhausted() { return cutMisses >= 3; }
     ResourceExpedition.Snapshot snapshot() { return distance.snapshot(true, !rejected.isEmpty(), exhausted()); }

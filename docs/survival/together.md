@@ -37,7 +37,8 @@ a request and stop, or return directly to the base goal. Cancellation
 applies to the current request from its author.
 
 For example, ask it to bring logs, make and hand over a tool, or follow
-you through a cave. The local player checks the route and immediate
+you through a cave. Ask “Where are you?” for the agent’s coordinates
+and dimension. The local player checks the route and immediate
 danger. Completion replies wait for an observed result. A handoff needs
 a matching pickup by the requesting player, so leave room to collect it.
 

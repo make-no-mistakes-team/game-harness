@@ -256,6 +256,7 @@ final class TaskRunner {
     private Item collectingItem;
     private int collectingBefore;
     private PickupPassage.Sighting lowPickup;
+    private final java.util.Map<Integer, PickupPassage.Refusal> refusedPockets = new java.util.HashMap<>();
     private boolean clearedThisTask;
     private int rockBrokenCount;
     private int soilBlocksBroken;
@@ -390,6 +391,7 @@ final class TaskRunner {
         blacklistedTargets.clear();
         obsidianCut.reset();
         ignoredDrops.clear();
+        refusedPockets.clear();
         gui.discarded.clear();
         dropChaseCounts.clear();
         autoTorchSessionActive = false;
@@ -1013,6 +1015,7 @@ final class TaskRunner {
         if (continueMiningFace(player, world, currentTick)) return;
         if (active != null && active.kind() == TaskKind.GATHER_FLINT && collectFlint(player, currentTick)) return;
         boolean allowDropPickup = !changingPlan && !recoveringWorkstation && !committedOreWork()
+            && (active != null || queue.isEmpty() || queue.peekFirst().kind() != TaskKind.COLLECT_DROPS)
             && !route.isMidPillar() && !route.isMidBridge() && (active == null
             || (!handlingItem && active.kind() != TaskKind.CRAFT
                 && active.kind() != TaskKind.RECOVER_ITEMS
@@ -5924,13 +5927,28 @@ final class TaskRunner {
             && ObsidianCut.unchanged(perception, world::getBlockState, pocket.up());
     }
 
-    private boolean openPocket(ClientPlayerEntity player, ClientWorld world, BlockPos pocket) {
+    private boolean openPocket(ClientPlayerEntity player, ClientWorld world, BlockPos pocket,
+                               java.util.function.BooleanSupplier claim) {
         BlockPos wall = PickupPassage.blocker(perception, player.getBlockPos(), pocket);
-        if (wall == null || !mayOpenPocket(player, world, pocket, wall)) return false;
+        if (wall == null || !claim.getAsBoolean() || !mayOpenPocket(player, world, pocket, wall)) return false;
         route.clear();
+        Task owner = active;
         statusText = "clearing pickup headroom at " + wall.toShortString();
-        motor.minePassage(wall, () -> mayOpenPocket(player, world, pocket, wall));
+        motor.minePassage(wall, () -> active == owner && claim.getAsBoolean() && mayOpenPocket(player, world, pocket, wall));
         return true;
+    }
+
+    // The entity ID can veto a stale sighting. It never supplies a new target.
+    private boolean stillAtPocket(PickupPassage.Sighting sighting, ClientPlayerEntity player, ClientWorld world) {
+        return lowPickup == sighting && world.getEntityById(sighting.id()) instanceof ItemEntity item
+            && item.isAlive() && sighting.matches(item.getId(), item.getStack().getItem(), item.getBlockPos())
+            && sighting.valid(lastTick, player.getBlockPos(), GuiHands.countItem(player, sighting.item()));
+    }
+
+    private void ignoreLowPickup(int id, BlockPos feet, int tick) {
+        refusedPockets.entrySet().removeIf(e -> tick - e.getValue().tick() >= 160);
+        refusedPockets.put(id, new PickupPassage.Refusal(feet.toImmutable(), tick));
+        dropChaseCounts.remove(id);
     }
 
     private boolean tickLowPickup(ClientPlayerEntity player, ClientWorld world, ItemEntity candidate, int tick) {
@@ -5943,22 +5961,21 @@ final class TaskRunner {
         }
         var drop = lowPickup;
         if (drop == null) return false;
-        if (ignoredDrops.contains(drop.id()) || !drop.valid(tick, feet, GuiHands.countItem(player, drop.item()))
-                || !pickupRim(player, drop.at()) || candidate != null && candidate.getId() == drop.id()
-                    && !candidate.getBlockPos().equals(drop.at())) {
+        if (ignoredDrops.contains(drop.id()) || !stillAtPocket(drop, player, world)
+                || !pickupRim(player, drop.at())) {
             lowPickup = null;
-            return false;
+            return candidate != null && candidate.getId() == drop.id();
         }
         int attempts = dropChaseCounts.merge(drop.id(), 1, Integer::sum);
         if (attempts > 64) {
             lowPickup = null;
-            ignoredDrops.add(drop.id());
+            ignoreLowPickup(drop.id(), feet, tick);
             route.clear();
             return true;
         }
         var pocket = drop.at();
         inspectPocket(pocket);
-        if (openPocket(player, world, pocket)) return true;
+        if (openPocket(player, world, pocket, () -> stillAtPocket(drop, player, world))) return true;
         statusText = "checking footing below " + Registries.ITEM.getId(drop.item()).getPath();
         motor.lookAtPoint(Vec3d.ofCenter(pocket), Motor.LookMode.NORMAL);
         if (ObsidianCut.canDescendToCut(perception, feet, pocket, p -> clearSheetStep(world, p),
@@ -5969,9 +5986,11 @@ final class TaskRunner {
             return true;
         }
         if (attempts < 9) return true;
-        // A missing stair, a dangerous cap or a changed floor calls for a different route.
+        // Do not feed the same refused drop to an unconstrained pathfinder.
+        ignoreLowPickup(drop.id(), feet, tick);
         lowPickup = null;
-        return false;
+        route.clear();
+        return true;
     }
 
     static Item requestedDrop(Task task) {
@@ -6144,7 +6163,8 @@ final class TaskRunner {
         if (portal.protects(pos) || reflexes.flood.protects(pos) || oreThreatened(feet, pos)
                 || MiningFace.supports(player.getBoundingBox(), pos) || !clearSheetStep(world, feet)
                 || !ObsidianCut.liveCover(perception, world::getBlockState, pos)) return false;
-        if (canMineNow(player)) return ObsidianCut.stance(perception, pos, feet, false, false);
+        if (canMineNow(player)) return ObsidianCut.stance(perception, pos, feet, false, false,
+            p -> ObsidianCut.unchanged(perception, world::getBlockState, p));
         return canWade(player, world, pos) && ObsidianCut.balanced(feet, player.getPos(), player.getVelocity())
             && ObsidianCut.wetStance(perception, pos, feet, p -> clearSheetStep(world, p));
     }
@@ -6357,7 +6377,9 @@ final class TaskRunner {
         BlockPos feet = player.getBlockPos();
         if (cover == ObsidianCut.Protection.CUT_READY && pickupRim(player, pos) && canAimAt(player, pos)) {
             inspectPocket(pos);
-            if (openPocket(player, world, pos)) return false;
+            if (openPocket(player, world, pos, () -> pos.equals(activeTargetBlock) && obsidianTask()
+                    && ObsidianCut.unchanged(perception, world::getBlockState, pos)
+                    && ObsidianCut.protection(perception, pos) == ObsidianCut.Protection.CUT_READY)) return false;
         }
         boolean dry = canMineNow(player) && ObsidianCut.stance(perception, pos, feet, pour, false);
         boolean wet = !dry && canWade(player, world, pos)
@@ -6447,19 +6469,24 @@ final class TaskRunner {
             return;
         }
         Vec3d aim = obsidianCut.aim();
-        if (obsidianCut.age(tick) >= 3 && pickupRim(player, cut)) {
-            inspectPocket(cut);
-            if (openPocket(player, world, cut)) return;
+        BlockPos landing = BlockPos.ofFloored(aim).equals(cut.down()) ? cut.down() : cut;
+        if (obsidianCut.age(tick) >= 3 && pickupRim(player, landing)) {
+            inspectPocket(landing);
+            if (openPocket(player, world, landing, () -> obsidianCut.pending() && cut.equals(obsidianCut.block())
+                    && !obsidianCut.collected(GuiHands.countItem(player, obsidianCut.item())))) return;
         }
-        motor.lookAtPoint(aim, Motor.LookMode.NORMAL);
+        // Aiming at the item from directly above can turn the camera through
+        // half a revolution during the last metre of the fall.
+        if (player.getPos().subtract(aim).horizontalLengthSquared() >= .65 * .65)
+            motor.lookAtPoint(aim, Motor.LookMode.NORMAL);
         perception.inspectChannelPoint(Vec3d.ofCenter(cut.down()));
         statusText = "retrieving " + active.target() + " from the cut";
         if (obsidianCut.age(tick) < 5 || !player.isOnGround() && !player.isTouchingWater()) return;
         BlockPos feet = player.getBlockPos();
-        if (canMineNow(player) && aim.y < feet.getY() - 1 && BlockPos.ofFloored(aim).equals(cut)
-                && ObsidianCut.canDescendToCut(perception, feet, cut, p -> clearSheetStep(world, p),
+        if (canMineNow(player) && aim.y < feet.getY() - 1 && BlockPos.ofFloored(aim).equals(landing)
+                && ObsidianCut.canDescendToCut(perception, feet, landing, p -> clearSheetStep(world, p),
                     p -> ObsidianCut.unchanged(perception, world::getBlockState, p))) {
-            motor.moveToLanding(cut, false);
+            motor.moveToLanding(landing, false);
             return;
         }
         BlockPos next = ObsidianCut.pickupStep(perception, feet, aim);
@@ -10135,6 +10162,10 @@ final class TaskRunner {
             boolean food = Motor.foodScore(item.getStack(), true) > 0;
             if (food && (behindRetreat(player.getBlockPos(), dropPos) || !safeForFood(player, lastTick))) continue;
             boolean low = high && PickupPassage.adjacent(player.getBlockPos(), dropPos);
+            var refused = refusedPockets.get(item.getId());
+            if (refused != null && refused.holds(player.getBlockPos(), lastTick)) continue;
+            if (low && !pickupRim(player, dropPos)) continue;
+            if (!low && dy < -1.4 && !PickupPassage.exit(perception, dropPos, p -> clearSheetStep(client.world, p))) continue;
             if (!raised && !low && !dryPassage(dropPos)
                     || (food || low || it == Items.OBSIDIAN) && perception.isNearKnownLava(dropPos.getX(), dropPos.getY(), dropPos.getZ())) continue;
             boolean requested = it == match || active != null && active.kind() == TaskKind.GATHER_BLOCK && active.target() != null

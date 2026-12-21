@@ -99,6 +99,11 @@ final class ObsidianCut {
 
     /** Require a short pickup lane as well as a dry mining stance. Pour from one level above the sheet. */
     static boolean stance(Perception sight, BlockPos cut, BlockPos feet, boolean pouring, boolean build) {
+        return stance(sight, cut, feet, pouring, build, p -> true);
+    }
+
+    static boolean stance(Perception sight, BlockPos cut, BlockPos feet, boolean pouring, boolean build,
+                          Predicate<BlockPos> current) {
         int dx = cut.getX() - feet.getX(), dz = cut.getZ() - feet.getZ(), rise = feet.getY() - cut.getY();
         int steps = Math.abs(dx) + Math.abs(dz);
         if (steps == 0 || steps > 2 || rise > 2 || rise < -1 || pouring && rise != 2) return false;
@@ -111,14 +116,17 @@ final class ObsidianCut {
         if (rise < 1 && sight.isNearKnownFluidAboveOrSide(cut.getX(), cut.getY(), cut.getZ())) return false;
         if (rise < 2 && Math.abs(dx) <= 1 && Math.abs(dz) <= 1) return true;
         if (!pouring && steps == 1 && rise == 2 && PickupPassage.open(sight, cut)
-                && PickupPassage.exit(sight, cut, p -> true)) return true;
+                && current.test(cut.up()) && current.test(cut.up(2)) && current.test(cut.up(3))
+                && PickupPassage.exit(sight, cut, p -> current.test(p) && current.test(p.up())
+                    && current.test(p.down()))) return true;
         // From a raised tread the player must be able to step down beside the opening. The
         // cut itself cannot be that step: its new floor is unknown until after the break.
         for (Direction side : Direction.Type.HORIZONTAL) {
             BlockPos step = feet.offset(side).down(rise == 2 ? 1 : 0);
             int x = Math.abs(step.getX() - cut.getX()), z = Math.abs(step.getZ() - cut.getZ());
             if (x + z != 0 && x <= 1 && z <= 1 && landing(sight, step)
-                    && (rise != 2 || Pathfinder.dry(sight.getObserved(step.up(2))))) return true;
+                    && current.test(step) && current.test(step.down()) && current.test(step.up())
+                    && (rise != 2 || Pathfinder.dry(sight.getObserved(step.up(2))) && current.test(step.up(2)))) return true;
         }
         return false;
     }
@@ -208,6 +216,9 @@ final class ObsidianCut {
     static boolean liveCover(Perception sight, Function<BlockPos, BlockState> live, BlockPos cut) {
         if (protection(sight, cut) != Protection.CUT_READY || !unchanged(sight, live, cut)) return false;
         if (sight.getObserved(cut.down()) != null && !unchanged(sight, live, cut.down())) return false;
+        var below = sight.getObserved(cut.down());
+        if (below != null && !Perception.isSolidSupport(below) && !below.isOf(Blocks.LAVA)
+                && !unchanged(sight, live, cut.down(2))) return false;
         if (sight.getObserved(cut.up()) != null && !unchanged(sight, live, cut.up())) return false;
         for (Direction side : Direction.Type.HORIZONTAL) {
             BlockPos p = cut.offset(side);

@@ -48,6 +48,7 @@ final class PickupPassageTest {
         assertFalse(ObsidianCut.stance(sight, drop, feet, false, false));
         tread(drop.east().up());
         assertTrue(ObsidianCut.stance(sight, drop, feet, false, false));
+        assertFalse(ObsidianCut.stance(sight, drop, feet, false, false, p -> !p.equals(drop.east())));
         sight.recordObserved(wall, Blocks.DEEPSLATE.getDefaultState(), false);
         assertFalse(ObsidianCut.stance(sight, drop, feet, false, false));
     }
@@ -77,6 +78,26 @@ final class PickupPassageTest {
         assertFalse(seen.valid(40, feet, 4));
         assertFalse(seen.valid(56, feet, 3));
         assertFalse(seen.valid(20, feet.east(), 3));
+        assertFalse(seen.matches(3, Items.OBSIDIAN, drop));
+        assertFalse(seen.matches(2, Items.OBSIDIAN, drop.west()));
+        assertFalse(seen.matches(2, Items.COAL, drop));
+        assertTrue(seen.matches(2, Items.OBSIDIAN, drop));
+    }
+
+    @Test void refusalOutlastsAnImmediateReorderButNotANewApproachOrLife() {
+        var refusal = new PickupPassage.Refusal(drop, 50);
+        assertTrue(refusal.holds(drop, 130));
+        assertFalse(refusal.holds(drop.east(2), 131));
+        assertFalse(refusal.holds(drop, 210));
+    }
+
+    @Test void aLostLowerShelfInvalidatesAFreeStandingCutBeforeConsumption() {
+        sight.recordObserved(drop, Blocks.OBSIDIAN.getDefaultState(), false);
+        sight.recordObserved(drop.down(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(drop.down(2), Blocks.STONE.getDefaultState(), false);
+        assertTrue(ObsidianCut.liveCover(sight, sight::getObserved, drop));
+        assertFalse(ObsidianCut.liveCover(sight,
+            p -> p.equals(drop.down(2)) ? Blocks.LAVA.getDefaultState() : sight.getObserved(p), drop));
     }
 
     @Test void anExplicitItemFiltersEvenHigherValueIncidentalPickups() {

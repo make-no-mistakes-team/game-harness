@@ -60,10 +60,20 @@ final class PickupPassage {
         return true;
     }
 
+    record Refusal(BlockPos from, int tick) {
+        boolean holds(BlockPos feet, int now) {
+            return now - tick < 160 && feet.getSquaredDistance(from) <= 1;
+        }
+    }
+
     /** Briefly remember a visible item when looking up to strike the lip. */
     record Sighting(int id, Item item, BlockPos at, int before, int tick) {
         boolean valid(int now, BlockPos feet, int stock) {
             return stock <= before && now >= tick && now - tick < 45 && adjacent(feet, at);
+        }
+
+        boolean matches(int currentId, Item current, BlockPos position) {
+            return currentId == id && item == current && at.equals(position);
         }
     }
 }

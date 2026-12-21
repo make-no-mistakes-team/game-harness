@@ -51,6 +51,81 @@ final class PolarBearSafetyTest {
         assertFalse(bears.attacker(116, 4, false, true, 4), "old injury");
     }
 
+    @Test void aVisibleRetreatEndsAttributionBeforeAnUnrelatedWarning() {
+        bears.hit(10, "mob_attack", 4, 4);
+        bears.observe(10, 4, ADULT, false, false, PLAYER);
+        assertTrue(bears.attacker(11, 4, false, true, 4), "pose can drop at impact");
+        // Classification happens before the sight gate. An unseen adult
+        // moving in the client world must not change this memory.
+        assertFalse(bears.attacker(12, 4, false, false, 25));
+        assertTrue(bears.attacker(13, 4, false, true, 4));
+        bears.observe(14, 4, ADULT.offset(3, 0, 0), false, false, PLAYER);
+        bears.beginTick(30);
+        bears.observe(30, 4, ADULT, false, true, PLAYER);
+        assertNotNull(bears.warning());
+        assertFalse(bears.attacker(30, 4, false, true, 4));
+        bears.hit(31, "mob_attack", 4, 4);
+        assertTrue(bears.attacker(31, 4, false, false, 4));
+    }
+
+    private static final BlockPos WATER = BlockPos.ofFloored(PLAYER);
+    private static final BlockPos FRONT = WATER.east().up();
+    private static final BlockPos BACK = WATER.west().up();
+    private static final ShoreExit.Probe ICE = p -> {
+        if (p.getZ() != 0) return ShoreExit.Cell.BLOCKED;
+        if (p.getY() > WATER.getY()) return ShoreExit.Cell.OPEN;
+        return p.getX() == 0 ? ShoreExit.Cell.WATER : ShoreExit.Cell.SOLID;
+    };
+
+    @Test void aSwimmerChangesBanksOnSeeingACubButKeepsTheOnlyDryExit() {
+        var exit = new ShoreExit();
+        bears.observe(10, 4, ADULT.offset(0, 1, 0), false, false, PLAYER);
+        bears.finishScan();
+        var calm = ShoreExit.bankChoices(ICE, bears, false, 300);
+        assertEquals(FRONT, exit.tick(PLAYER, true, false, 10, 0, calm).target());
+        bears.observe(11, 7, CUB.offset(0, 1, 0), true, false, PLAYER);
+        bears.finishScan();
+        var cautious = ShoreExit.bankChoices(ICE, bears, false, 300);
+        assertEquals(BACK, new ShoreExit().findBank(WATER, 11, 0, cautious));
+        var stroke = exit.tick(PLAYER, true, false, 11, 0, cautious);
+        assertEquals(BACK, stroke.target());
+        assertTrue(stroke.jump());
+        assertEquals(BACK, exit.tick(PLAYER.add(0, 1.1, 0), false, false, 12, 0, cautious).target());
+        var blocked = ShoreExit.bankChoices(p -> p.equals(BACK.up()) ? ShoreExit.Cell.BLOCKED : ICE.at(p),
+            bears, false, 300);
+        assertEquals(FRONT, exit.tick(PLAYER, true, false, 13, 0, blocked).target());
+        assertEquals(FRONT.east(), exit.tick(Vec3d.ofBottomCenter(FRONT), false, true, 14, 0, blocked).target());
+    }
+
+    @Test void theAdultsDistanceDoesNotHideTheCubAtTheLip() {
+        bears.observe(10, 4, ADULT.offset(-2.2, 1, 2), false, false, PLAYER);
+        bears.observe(10, 7, CUB.offset(.15, 1, .6), true, false, PLAYER);
+        bears.finishScan();
+        var cautious = ShoreExit.bankChoices(ICE, bears, false, 300);
+        var step = new ShoreExit().tick(PLAYER.add(0, .45, 0), true, false, 11, 0, cautious);
+        assertEquals(BACK, step.target());
+    }
+
+    @Test void wetWarningsChangeTheBankWithoutStealingAirOrAPlannedLanding() {
+        bears.observe(14, 4, ADULT.offset(0, 1, 0), false, true, PLAYER);
+        bears.finishScan();
+        assertTrue(bears.families().isEmpty());
+        var warning = ShoreExit.bankChoices(ICE, bears, false, 300);
+        var stroke = new ShoreExit().tick(PLAYER, true, false, 14, 0, warning);
+        assertEquals(BACK, stroke.target());
+        assertTrue(stroke.jump());
+        assertFalse(bears.attacker(14, 4, false, true, 4));
+        for (var urgent : List.of(ShoreExit.bankChoices(ICE, bears, true, 300),
+                ShoreExit.bankChoices(ICE, bears, false, 60))) {
+            var step = new ShoreExit().tick(PLAYER, true, false, 15, 0, urgent);
+            assertEquals(FRONT, step.target());
+            assertTrue(step.jump());
+        }
+        var crossing = new ShoreExit();
+        crossing.land(FRONT, 0, 16);
+        assertEquals(FRONT, crossing.tick(PLAYER, true, false, 17, 0, warning).target());
+    }
+
     @Test void aWarningCallsForASafeStepWithoutAuthorizingASwing() {
         bears.observe(10, 4, ADULT, false, true, PLAYER);
         assertNotNull(bears.warning());

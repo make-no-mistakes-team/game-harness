@@ -47,8 +47,13 @@ final class PolarBearSafety {
 
     void observe(int tick, int id, Box body, boolean cub, boolean threatening, Vec3d player) {
         seen.put(id, new Sighting(tick, body, cub));
-        if (cub || !threatening) return;
         Vec3d center = body.getCenter();
+        // Only a sighting can end the encounter early. The pre-sight
+        // attacker check is also called for entities behind a wall.
+        if (!attacker(tick, id, cub, threatening, player.squaredDistanceTo(center.x, body.minY, center.z))) {
+            hits.remove(id);
+        }
+        if (cub || !threatening) return;
         double distance = player.squaredDistanceTo(center);
         if (distance <= 25 && (warning == null || distance < player.squaredDistanceTo(warning))) warning = center;
     }

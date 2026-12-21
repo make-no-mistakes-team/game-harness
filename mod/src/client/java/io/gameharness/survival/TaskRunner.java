@@ -10739,8 +10739,13 @@ final class TaskRunner {
             ? ShoreExit.Cell.SOLID : ShoreExit.Cell.BLOCKED;
     }
 
-    private BlockPos findNearestDryShore(ClientPlayerEntity player, ClientWorld world) {
-        return shoreExit.findBank(player.getBlockPos(), lastTick, exploreHeadingRad, this::shoreCell);
+    private boolean warningExit(ClientPlayerEntity player, int tick) {
+        if (!player.isTouchingWater() || player.isSubmergedInWater() || player.getAir() < 250
+                || course.swimming() || perception.bears.warning() == null) return false;
+        if (shoreExit.active()) return true;
+        var probe = bankChoices(player);
+        var water = ShoreExit.surface(player.getBlockPos(), probe);
+        return shoreExit.findBank(water, tick, waterBearing(player), probe) != null;
     }
 
     private static boolean isBoatUse(Task task) {
@@ -10864,6 +10869,9 @@ final class TaskRunner {
         // Keep the crossing controller available on actual loss of either.
         if (obsidianTask() && !shoreExit.active() && obsidianCut.committed(tick)
                 && canWade(player, world, obsidianCut.block())) return false;
+        // Respond at the waterline through the same swimmer that owns
+        // the jump and landing. Don't turn back mid-crossing or delay air.
+        if (warningExit(player, tick)) return leaveWater(player, tick);
         if (tickChannelSwim(player, tick)) return true;
         if (shoreExit.active() && (!shoreExit.inChannel() || crossingRequest != null
                 || shoreExit.stalledTicks() > 0)) return leaveWater(player, tick);
@@ -10912,6 +10920,10 @@ final class TaskRunner {
             return Math.atan2(active.pos().getZ() + 0.5 - player.getZ(), active.pos().getX() + 0.5 - player.getX());
         }
         return active != null && active.kind() == TaskKind.EXPLORE ? surfaceBearing(player) : course.bearingOr(exploreHeadingRad);
+    }
+
+    private ShoreExit.Probe bankChoices(ClientPlayerEntity player) {
+        return ShoreExit.bankChoices(this::checkedShore, perception.bears, player.isSubmergedInWater(), player.getAir());
     }
 
     private ShoreExit.Cell checkedShore(BlockPos p) {
@@ -10981,7 +10993,7 @@ final class TaskRunner {
             sideStepUntil = 0;
         }
         ShoreExit.Step step = shoreExit.tick(player.getPos(), player.isTouchingWater(), player.isOnGround(),
-            tick, waterBearing(player), this::checkedShore);
+            tick, waterBearing(player), bankChoices(player));
         if (progressMonitor != null) progressMonitor.observeShore(shoreExit, player.getBlockPos(), tick);
         if (step == null) {
             exploreHeadingRad = shoreExit.heading();

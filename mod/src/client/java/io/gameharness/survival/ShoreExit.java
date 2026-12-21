@@ -11,7 +11,31 @@ import net.minecraft.util.math.Vec3d;
 /** A water jump loses fluid contact well before touchdown. Own the whole crossing of the lip. */
 final class ShoreExit {
     enum Cell { OPEN, WATER, SOLID, BLOCKED }
-    interface Probe { Cell at(BlockPos p); }
+    interface Probe {
+        Cell at(BlockPos p);
+        default double risk(BlockPos bank) { return 0; }
+    }
+
+    /** Prefer a dry exit away from witnessed danger without turning the
+     * only way out into a wall. Surfacing keeps its normal priority. */
+    static Probe bankChoices(Probe terrain, PolarBearSafety bears, boolean submerged, int air) {
+        var families = bears.families();
+        var warning = bears.warning();
+        if (submerged || air < 250 || families.isEmpty() && warning == null) return terrain;
+        return new Probe() {
+            public Cell at(BlockPos p) { return terrain.at(p); }
+
+            public double risk(BlockPos bank) {
+                double risk = PolarBearSafety.cost(families, bank);
+                if (warning != null) risk = Math.max(risk, 8 * (9 - Math.sqrt(bank.getSquaredDistance(warning))));
+                // Two banks can be equally far from the adult while only
+                // one would put the swimmer shoulder to shoulder with a cub.
+                double cubSpace = 3;
+                for (var pair : families) cubSpace = Math.min(cubSpace, Math.sqrt(bank.getSquaredDistance(pair.cub())));
+                return risk + 8 * (3 - cubSpace);
+            }
+        };
+    }
     record Step(BlockPos target, boolean jump, BlockPos cut) {}
 
     private final Map<BlockPos, Integer> failed = new HashMap<>();
@@ -287,7 +311,7 @@ final class ShoreExit {
                     next = next.up();
                 }
                 if (dry(next, probe) && !tried.contains(next) && failed.getOrDefault(next, 0) <= tick) {
-                    double score = projection(dir, bearing) * 4 - d;
+                    double score = projection(dir, bearing) * 4 - d - probe.risk(next);
                     if (tread(next, dir, probe) != null) score += 4;
                     if (score > best) {
                         best = score;
@@ -309,7 +333,7 @@ final class ShoreExit {
             if (next == null || failed.getOrDefault(next, 0) > tick) continue;
             double gain = horizontal(next, lastWater) - horizontal(feet, lastWater);
             if (gain < 0) continue;
-            double s = projection(dir, heading) + gain;
+            double s = projection(dir, heading) + gain - probe.risk(next);
             if (s > score) {
                 best = next;
                 score = s;
@@ -499,6 +523,16 @@ final class ShoreExit {
                     || swimming && !breathable(target, probe)
                     || !swimming && !carving && !dry(target, probe) || distance > 7) {
                 reject(tick);
+            }
+        }
+        // Reconsider fresh evidence before an ordinary takeoff. Keep the
+        // old bank eligible in case the alternative closes. Never redirect
+        // a committed crossing, airborne jump or productive cut here.
+        if (wet && plannedBank == null && target != null && !swimming && !carving
+                && probe.risk(target) > 0 && breathable(lastWater, probe)) {
+            var alternate = findBank(lastWater, tick, heading, probe);
+            if (alternate != null && probe.risk(alternate) + 4 < probe.risk(target)) {
+                aim(lastWater, alternate, tick);
             }
         }
         if (target == null && wet) seek(lastWater, tick, probe);

@@ -90,7 +90,14 @@ final class DragonSight {
     double range() { return range; }
 
     void tick(MinecraftClient client, int now) {
-        if (world != client.world || player != client.player || now < tick) reset();
+        if (world != client.world || player != client.player || now < tick) {
+            // One DragonSight belongs to one diagnostic. Respawn invalidates entity
+            // references, but a witnessed explosion still happened on this island.
+            boolean sameFight = now >= tick && world != null && client.world != null
+                    && world.getRegistryKey() == World.END && client.world.getRegistryKey() == World.END;
+            if (!sameFight) clearedCrystalMemory.clear();
+            reset();
+        }
         world = client.world;
         player = client.player;
         tick = now;
@@ -133,7 +140,6 @@ final class DragonSight {
     private void reset() {
         lastDragon = null;
         crystalMemory.clear();
-        clearedCrystalMemory.clear();
         towers.clear();
         breathMemory.clear();
         hazards = List.of();
@@ -237,6 +243,7 @@ final class DragonSight {
     Vec3d dragonVelocity() { return dragon != null && lastDragon != null ? lastDragon.seen.velocity : Vec3d.ZERO; }
     boolean perched() { return perched; }
     List<EndCrystalEntity> crystals() { return List.copyOf(crystals); }
+    List<TowerSight.Face> towerLandmarks() { return towers.landmarks(); }
     List<TowerSight.Face> towerFaces() { return towers.faces(); }
     List<BlockPos> cageBars() { return towers.bars(); }
     List<Vec3d> clearedCrystals() { return List.copyOf(clearedCrystalMemory.values()); }

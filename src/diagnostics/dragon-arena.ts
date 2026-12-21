@@ -137,7 +137,7 @@ export function trialKit(seed: string, name: string) {
   const angle = random() * Math.PI * 2, radius = 18 + random() * 12;
   const spawn = { x: Math.floor(Math.cos(angle) * radius) + 0.5,
     z: Math.floor(Math.sin(angle) * radius) + 0.5,
-    heightmap: "motion_blocking_no_leaves", yaw: integer(-180, 179), pitch: 0 };
+    heightmap: "motion_blocking_no_leaves", yaw: integer(-180, 179), pitch: integer(18, 30) };
   const items: TrialItem[] = [
     { slot: "hotbar.0", item: sword, count: 1 },
     { slot: "hotbar.3", ...food },
@@ -158,7 +158,7 @@ export function trialKit(seed: string, name: string) {
     ...items.map(({ slot, item, count }) => `item replace entity ${name} ${slot} with minecraft:${item} ${count}`),
     `execute in minecraft:the_end positioned ${spawn.x} 0 ${spawn.z} positioned over ${spawn.heightmap} run tp ${name} ~ ~ ~ ${spawn.yaw} ${spawn.pitch}`,
   ];
-  return { version: 1, seed, armor, sword, pickaxe, ranged, ammunition, food, blocks, spawn, items, commands } as const;
+  return { version: 2, seed, armor, sword, pickaxe, ranged, ammunition, food, blocks, spawn, items, commands } as const;
 }
 
 /** Record the actual vanilla surface height after entry, once per prepared attempt. */

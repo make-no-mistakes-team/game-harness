@@ -5,6 +5,56 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class DragonFallTest {
     @Test
+    void missedScoopKeepsTheWitnessedWaterAvailableBeyondTheOldRetryWindow() {
+        var reclaim = new DragonFall.Reclaim();
+        reclaim.start(100);
+        for (int tick = 100; tick < 103; tick++)
+            assertFalse(reclaim.eligible(tick, false, true, false, 2));
+        assertTrue(reclaim.eligible(103, false, true, false, 2));
+        assertTrue(reclaim.canScoop(103));
+        reclaim.clicked(103);
+        assertFalse(reclaim.canScoop(104));
+        assertTrue(reclaim.canScoop(111));
+        for (int tick = 104; tick < 170; tick++)
+            assertTrue(reclaim.eligible(tick, false, true, false, 2));
+        assertTrue(reclaim.pending());
+        assertFalse(reclaim.eligible(170, true, true, false, 2));
+        assertFalse(reclaim.pending());
+        assertFalse(reclaim.canScoop(171));
+    }
+
+    @Test
+    void escapeAndAirborneTicksYieldThenPermitAQuickSafeReturn() {
+        var reclaim = new DragonFall.Reclaim();
+        reclaim.start(0);
+        for (int tick = 0; tick < 100; tick++)
+            assertFalse(reclaim.eligible(tick, false, true, true, 6));
+        for (int tick = 100; tick < 110; tick++)
+            assertFalse(reclaim.eligible(tick, false, false, false, 6));
+        assertTrue(reclaim.pending());
+        for (int tick = 110; tick < 113; tick++)
+            assertFalse(reclaim.eligible(tick, false, true, false, 6));
+        assertTrue(reclaim.eligible(113, false, true, false, 6));
+        assertFalse(reclaim.eligible(114, false, true, true, 6));
+        assertFalse(reclaim.eligible(115, false, true, false, 6));
+    }
+
+    @Test
+    void recoveryCannotBecomeAnUnlimitedTripOrHoldTheControlsForever() {
+        var reclaim = new DragonFall.Reclaim();
+        reclaim.start(0);
+        assertFalse(reclaim.eligible(1, false, true, false, 10));
+        assertFalse(reclaim.pending());
+        reclaim.start(0);
+        assertFalse(reclaim.eligible(601, false, true, true, 2));
+        assertFalse(reclaim.pending());
+        reclaim.start(0);
+        for (int tick = 0; tick < 160; tick++) reclaim.eligible(tick, false, true, false, 2);
+        assertFalse(reclaim.eligible(160, false, true, false, 2));
+        assertFalse(reclaim.pending());
+    }
+
+    @Test
     void brakeStrongHorizontalKnockbackButDoNotOscillateAtRest() {
         assertTrue(DragonFall.brake(2.4, -2.4));
         assertTrue(DragonFall.brake(-.05, 0));

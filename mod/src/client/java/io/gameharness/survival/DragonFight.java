@@ -36,6 +36,7 @@ final class DragonFight {
     private final ArrayDeque<TaskRunner.TaskReceipt> receipts = new ArrayDeque<>();
     private TaskRunner.Task active;
     private String status = "observing the arena";
+    private ArenaSearch.Focus focus = ArenaSearch.Focus.SURVEY;
     private int tick, activeSince, targetId = -1, meleeSwings, lastMeal, foodSlot = -1;
     private int lastStrike = -100, lastDefense = -100, lastCrystalProgress;
     private int foodBefore, foodStarted;
@@ -57,11 +58,11 @@ final class DragonFight {
         this.sight = sight;
         this.perception = perception;
         this.gui = gui;
-        recovery = new DragonRecovery(client, motor, perception, gui);
+        recovery = new DragonRecovery(client, motor, perception, gui, sight);
         bow = new DragonBow(client, motor);
         search = new ArenaSearch(client, perception, sight);
         tower = new TowerAccess(client, motor, perception, sight, bow, descent);
-        fall = new DragonFall(client, motor, descent, bow);
+        fall = new DragonFall(client, motor, descent, bow, perception, sight);
     }
 
     static boolean accepts(TaskRunner.Task task) {
@@ -99,22 +100,32 @@ final class DragonFight {
 
     OrderLedger.Admission admit(StrategistBridge.IncomingPlan plan, int life, int visit, int now) {
         String reason = refusal(plan, life, visit, now);
-        if (!reason.isEmpty()) return new OrderLedger.Admission(false, reason, plan.tasks().stream()
+        if (reason.isEmpty() && !plan.replaceQueue() && queue.size() + plan.tasks().size() > 10)
+            return declined(plan, "arena queue full");
+        if (!reason.isEmpty()) return declined(plan, reason);
+        tick = now;
+        return new OrderLedger.Admission(true, "", apply(plan.tasks(), plan.replaceQueue()));
+    }
+
+    private static OrderLedger.Admission declined(StrategistBridge.IncomingPlan plan, String reason) {
+        return new OrderLedger.Admission(false, reason, plan.tasks().stream()
                 .map(task -> new OrderLedger.Disposition(task.id(), "declined", "", reason)).toList());
-        apply(plan.tasks(), plan.replaceQueue());
-        return new OrderLedger.Admission(true, "", liveOrders());
     }
 
     static String refusal(StrategistBridge.IncomingPlan plan, int life, int visit, int now) {
         if (!plan.invalid().isEmpty()) return plan.invalid();
         if (!plan.matches(life, "minecraft:the_end", visit) || plan.basisTick() < 0 || plan.basisTick() > now)
             return "observation from a different arena visit";
+        if (plan.fieldWork() != null && !plan.fieldWork().isEmpty()
+                || plan.tasks().stream().anyMatch(t -> t.prerequisite() != null))
+            return "send only independent arena actions";
         if (plan.goalComplete() || plan.tasks().stream().anyMatch(t -> !accepts(t)))
             return "only arena actions are supported";
         return "";
     }
 
-    void apply(List<TaskRunner.Task> tasks, boolean replaceQueue) {
+    private List<OrderLedger.Disposition> apply(List<TaskRunner.Task> tasks, boolean replaceQueue) {
+        var decisions = new java.util.ArrayList<OrderLedger.Disposition>();
         boolean keepTarget = replaceQueue && active != null && !tasks.isEmpty()
                 && active.kind() == TaskRunner.TaskKind.HUNT_ENTITY
                 && active.kind() == tasks.getFirst().kind() && active.target().equals(tasks.getFirst().target())
@@ -127,12 +138,17 @@ final class DragonFight {
                 finish("replaced", "new model plan");
             }
         }
+        if (keepTarget) decisions.add(retain(tasks.getFirst(), active));
         for (int i = keepTarget ? 1 : 0; i < tasks.size(); i++) {
             var task = tasks.get(i);
-            if (queue.size() >= 10) record(task, "partial", "arena queue full");
-            else if (accepts(task)) queue.add(task);
-            else record(task, "failed", "unsupported arena action");
+            queue.add(task);
+            decisions.add(new OrderLedger.Disposition(task.id(), "waiting", task.id(), ""));
         }
+        return decisions;
+    }
+
+    static OrderLedger.Disposition retain(TaskRunner.Task request, TaskRunner.Task current) {
+        return new OrderLedger.Disposition(request.id(), "retained", current.id(), "");
     }
 
     TaskRunner.Task activeTask() { return active; }
@@ -173,10 +189,15 @@ final class DragonFight {
             status = "waiting to enter the End";
             return;
         }
+        var pursuer = perception.visibleHostiles().stream()
+                .filter(mob -> mob instanceof EndermanEntity && mob.isAlive() && mob.squaredDistanceTo(player) < 20)
+                .min(Comparator.comparingDouble(mob -> mob.squaredDistanceTo(player))).orElse(null);
         if (gui.isBusy()) {
-            if (player.getVelocity().y > .65 || sight.danger() != null) gui.abort();
-            else gui.tick();
-            return;
+            if (player.getVelocity().y > .65 || sight.danger() != null || pursuer != null) gui.escapeDanger();
+            else {
+                gui.tick();
+                return;
+            }
         }
         if (client.currentScreen != null) {
             bow.reset();
@@ -193,7 +214,7 @@ final class DragonFight {
         wasMoving = false;
         search.observe(tick);
 
-        if (fall.tick(tick)) {
+        if (fall.tick(tick, breath.active() || pursuer != null)) {
             breath.reset();
             tower.interrupted(tick);
             foodSlot = -1;
@@ -229,25 +250,30 @@ final class DragonFight {
             return;
         }
         if (evadeBreath()) return;
-        if (recovery.tick(tick, this::move)) {
-            status = recovery.status();
-            return;
-        }
-        if (foodSlot >= 0) {
-            if (continueMeal()) return;
-        }
-        var pursuer = perception.visibleHostiles().stream()
-                .filter(mob -> mob instanceof EndermanEntity && mob.isAlive() && mob.squaredDistanceTo(player) < 20)
-                .min(Comparator.comparingDouble(mob -> mob.squaredDistanceTo(player))).orElse(null);
-        if (pursuer != null && player.getHealth() > 7) {
+        if (pursuer != null && (!recovery.active() || motor.findHotbarItem(Items.IRON_SWORD) >= 0
+                || motor.findHotbarItem(Items.DIAMOND_SWORD) >= 0)) {
             bow.reset();
+            if (foodSlot >= 0) {
+                if (player.isUsingItem() && client.interactionManager != null)
+                    client.interactionManager.stopUsingItem(player);
+                foodSlot = -1;
+            }
             lastDefense = tick;
             motor.selectBestWeapon();
+            if (pursuer.squaredDistanceTo(player) < 2.6 * 2.6) {
+                Vec3d away = retreatVector(player.getPos(), pursuer.getPos(), player.getYaw());
+                if (canEscape(away)) move(player.getPos().add(away.multiply(2)), false);
+            }
             motor.attackEntity(pursuer, .9f, true);
             status = "defending against an attacking enderman";
             return;
         }
-        if (shouldEat(player.getHealth(), player.getHungerManager().getFoodLevel(),
+        if (recovery.tick(tick, this::move, pursuer != null)) {
+            status = recovery.status();
+            return;
+        }
+        if (foodSlot >= 0 && continueMeal()) return;
+        if (tick - lastDefense >= 12 && shouldEat(player.getHealth(), player.getHungerManager().getFoodLevel(),
                 player.hasStatusEffect(StatusEffects.REGENERATION), tick - lastMeal)) {
             int slot = player.getHealth() <= 13 && !player.hasStatusEffect(StatusEffects.REGENERATION)
                     ? motor.findHotbarItem(Items.GOLDEN_APPLE) : -1;
@@ -263,13 +289,15 @@ final class DragonFight {
         }
         if (active == null) {
             active = queue.pollFirst();
+            if (active != null && active.kind() == TaskRunner.TaskKind.HUNT_ENTITY)
+                focus = active.target().equals("end_crystal") ? ArenaSearch.Focus.CRYSTAL : ArenaSearch.Focus.DRAGON;
             activeSince = lastCrystalProgress = tick;
             targetId = -1;
             crystalsCleared = 0;
             rememberedTarget = null;
         }
         if (active == null) {
-            reposition(ArenaSearch.Focus.SURVEY);
+            reposition(focus);
             return;
         }
         switch (active.kind()) {
@@ -291,10 +319,10 @@ final class DragonFight {
                 }
             }
             case EXPLORE -> {
-                if (sight.dragon() != null || !sight.crystals().isEmpty()) {
+                if (focus != ArenaSearch.Focus.CRYSTAL && sight.dragon() != null || !sight.crystals().isEmpty()) {
                     finish("complete", "spotted a target from the arena");
                 } else {
-                    reposition(ArenaSearch.Focus.SURVEY);
+                    reposition(focus);
                     if (tick - activeSince > 94) finish("partial", "no target seen from this approach");
                 }
             }
@@ -456,6 +484,10 @@ final class DragonFight {
         return nextAction && !perched && elapsed >= 360 && (!drawing || elapsed >= 400);
     }
 
+    static boolean needsTower(boolean visible, boolean blocked, boolean drawing, boolean missedThroughBars) {
+        return !visible || !drawing && (blocked || missedThroughBars);
+    }
+
     private void attackCrystal() {
         var player = client.player;
         if (tower.busy()) {
@@ -483,7 +515,11 @@ final class DragonFight {
             if (targetId >= 0) bow.reset();
             crystal = seen.stream().min(Comparator.comparingDouble(c -> c.squaredDistanceTo(player))).orElse(null);
         }
-        if ((crystal == null || sight.caged(crystal) || bow.obstructed())
+        // Bars on a different ray do not obstruct an actually reachable opening.
+        boolean needTower = needsTower(crystal != null, bow.obstructed(), bow.drawing(),
+                crystalShot >= 0 && crystal != null && crystal.getId() == crystalShot
+                        && sight.caged(crystal) && tick - shotTick >= 22);
+        if (needTower
                 && tick >= nextRestock && player.isOnGround() && motor.findHotbarScaffold() < 0
                 && GuiHands.countItem(player, Items.COBBLESTONE) > 0) {
             bow.reset();
@@ -500,7 +536,7 @@ final class DragonFight {
             else reposition(ArenaSearch.Focus.CRYSTAL);
             return;
         }
-        if ((crystal == null || sight.caged(crystal) || bow.obstructed())
+        if (needTower
                 && (tick - lastCrystalProgress > 32 || !sight.cageBars().isEmpty()) && tower.start(tick)) {
             targetId = crystalShot = -1;
             workOnTower();
@@ -628,7 +664,12 @@ final class DragonFight {
                 break;
             }
         }
-        motor.moveToward(target, look && detour == null && ArenaSearch.horizontal(player.getPos(), target) > 6, jump, false, look);
+        double distance = ArenaSearch.horizontal(player.getPos(), target);
+        motor.moveToward(target, look && detour == null && distance > 6, jump, false, false);
+        if (look && distance >= .85) {
+            float yaw = (float) Math.toDegrees(Math.atan2(player.getX() - target.x, target.z - player.getZ()));
+            motor.lookAlongTravel(yaw, 21, distance);
+        }
     }
 
     private void reposition(ArenaSearch.Focus focus) {

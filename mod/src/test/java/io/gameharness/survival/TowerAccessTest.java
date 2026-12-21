@@ -8,6 +8,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class TowerAccessTest {
+    @Test void escapeFromBreathUsesObservedGroundAndWaterInsteadOfMiningThroughMoreDamage() {
+        assertTrue(TowerEscape.allowed(6, 2, true, true));
+        assertTrue(TowerEscape.allowed(19, 20, true, true));
+        assertTrue(TowerEscape.allowed(1, 2, false, true));
+        assertFalse(TowerEscape.allowed(6, 20, false, true));
+        assertFalse(TowerEscape.allowed(19, 20, true, false));
+        assertFalse(TowerEscape.allowed(70, 20, true, true));
+        assertFalse(TowerEscape.allowed(Double.NaN, 20, true, true));
+    }
     @Test void newOrdersAndDangerYieldAtTheNextSafeStep() {
         var climbing = TowerAccess.Phase.ASCEND;
         assertTrue(TowerAccess.shouldDescend(climbing, false, true, false));

@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { readModelSelection } from "../agent/strategy-options.ts";
 import { JAVA, MinecraftClient } from "../minecraft/client.ts";
+import { requireDragonArenaActor } from "../minecraft/arena-artifact.ts";
 import { ARENA_PLAYER, arenaPlayerName, offlineUuid } from "../minecraft/arena-profile.ts";
 import { composeMacroStrategist } from "../strategist/strategist.ts";
 import { enterArena, fightEnd, prepareArena, practiceCommands, teamKit, trialKit, trialSetup, trialRespawn, trialWon, verifiedKill } from "./dragon-arena.ts";
@@ -33,7 +34,7 @@ if (![1, 2, 4].includes(count) || team && (mode !== "full" || values.enchanted))
   throw new Error("Use --agents 2 or --agents 4 with --mode full and plain gear for team fights.");
 if (!values.model || mode !== "practice" && mode !== "full" && mode !== "portal"
     || (seconds !== null && (!Number.isSafeInteger(seconds) || seconds < 1)) || !/^-?\d{1,18}$/.test(seed))
-  throw new Error("Usage: bun run diagnose:dragon --model PROVIDER/MODEL [--mode practice|full|portal] [--enchanted] [--no-potions] [--agents 1|2|4] [--seconds N] [--seed N]");
+  throw new Error("Usage: bun run diagnose:dragon --model PROVIDER/MODEL [--trial | --mode practice|full|portal] [--enchanted] [--no-potions] [--agents 1|2|4] [--seconds N] [--seed N]");
 const model = readModelSelection(values.model);
 const display = process.env.DISPLAY, authority = process.env.XAUTHORITY;
 if (!display || !authority) throw new Error("Run with diagnose:dragon on a private Xvfb display.");
@@ -73,12 +74,12 @@ const trial = values.trial ? trialKit(seed, ARENA_PLAYER) : undefined;
 const setup = trial ? trialSetup() : prepareArena(mode);
 const objective = [
   "Defeat the Ender Dragon in a prepared Survival fight. Destroy every End crystal before killing the dragon. Choose your own tactics from arena observations.",
-  mode === "practice" ? "The practice arena starts without healing crystals." : "This is the full fight with healing crystals.",
+  mode === "practice" ? "The practice arena starts without healing crystals." : "A full fight starts with ten healing crystals. Use arena.clearedCrystals for observed disappearances.",
   "Arena skills only: hunt_entity target ender_dragon (track and shoot in flight, melee on landing),",
   "hunt_entity target end_crystal (count = crystals to destroy), explore target scan,",
   "navigate to a nearby safe position with integer x,y,z, use_item food. Do not set dependencies or fieldWork in the arena.",
-  "During hunt_entity end_crystal, the agent can use cobblestone to gain elevation at witnessed towers,",
-  "mine observed iron bars, fire from a safe distance or seek cover for a melee strike without ammunition. A committed climb finishes its safe descent before a new order.",
+  "A crystal hunt can search for unseen targets, approach witnessed pillars and use cobblestone to gain elevation,",
+  "mine observed iron bars, fire from a safe distance or seek cover for a melee strike without ammunition. Prefer continuous hunts over many short walks. Reassess after progress stops. A committed climb finishes its safe descent before a new order.",
   "Check arena.towerAccess and arena.arenaStructures for current work and observed structures.",
   "Local controls aim, dodge and eat for survival. Reassess targets after failures. Never claim completion.",
 ].join(" ");
@@ -167,7 +168,10 @@ try {
   if (team) screens = await teamScreens(run, count);
   const displays = screens?.displays ?? [display];
   const auth = screens?.authority ?? authority;
-  const actors = await Promise.all(members.map(m => m.launcher.stageAgentArtifact(modJar, true)));
+  const actors = await Promise.all(members.map(async m => {
+    const stagedHash = await m.launcher.stageAgentArtifact(modJar, true);
+    return requireDragonArenaActor(path.join(m.launcher.directory, "mods/survival-agent.jar"), stagedHash);
+  }));
   if (new Set(actors).size !== 1) throw new Error("Arena client artifacts differ");
   await save("declaration.json", { actor: actors[0], goal, mode, seed, seconds, model, objective,
     port, display: displays[0], kit: members[0]!.kit, enchanted: values.enchanted, setup, ...(trial ? { trial, respawn: trialRespawn(ARENA_PLAYER) } : {}),
@@ -300,6 +304,10 @@ try {
   const passed = (trial ? trialWon(firstClearMs, killMs, gearLost, credited) : credited && (team || !deaths)) && saved && server?.exitCode === 0 && video?.exitCode === 0
     && players.every(p => p.outcome.plansApplied > 0 && p.outcome.drain === "closed");
   if (passed) reason = "agent credited with dragon kill in saved server statistics";
+  else if (trial && credited && (firstClearMs === undefined || killMs !== undefined && firstClearMs >= killMs))
+    reason = "dragon killed before all crystals were confirmed destroyed";
+  else if (trial && credited && killMs !== undefined && killMs > 2700000)
+    reason = "time elapsed";
   const result = { mode, seed, firstClearMs, killMs, gearLost, enchanted: values.enchanted, passed, credited, reason, elapsed, deaths, initialCrystals,
     crystals, startHp, minHp, dragonHp, saved, ...(team ? { players } : { outcome: players[0]!.outcome }) };
   await save("result.json", result);

@@ -2,10 +2,52 @@ package io.gameharness.survival;
 
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class DragonFightTest {
+    @Test void visibleCrystalThroughAnOpeningGetsAFullDrawBeforeAnotherClimb() {
+        assertFalse(DragonFight.needsTower(true, false, false, false));
+        assertFalse(DragonFight.needsTower(true, false, true, true));
+        assertTrue(DragonFight.needsTower(true, false, false, true));
+        assertTrue(DragonFight.needsTower(true, true, false, false));
+        assertTrue(DragonFight.needsTower(false, false, false, false));
+    }
+
+    private static StrategistBridge.IncomingPlan plan(List<TaskRunner.Task> tasks) {
+        return new StrategistBridge.IncomingPlan("p", 55, 2, "minecraft:the_end", 3, Set.of(),
+            "", false, null, "", null, "", false, tasks, List.of(), "");
+    }
+
+    @Test void decisionsBelongToTheirObservedArenaLifeAndVisitOnly() {
+        var hunt = task(TaskRunner.TaskKind.HUNT_ENTITY, "end_crystal", null);
+        var valid = plan(List.of(hunt));
+        assertEquals("", DragonFight.refusal(valid, 2, 3, 60));
+        assertFalse(DragonFight.refusal(valid, 3, 3, 60).isEmpty());
+        assertFalse(DragonFight.refusal(valid, 2, 4, 60).isEmpty());
+        assertFalse(DragonFight.refusal(valid, 2, 3, 54).isEmpty());
+        var conditional = new TaskRunner.Task("p-2", hunt.kind(), hunt.target(), 1, null, true, "model", hunt.id());
+        assertFalse(DragonFight.refusal(plan(List.of(hunt, conditional)), 2, 3, 60).isEmpty());
+        var retained = DragonFight.retain(conditional, hunt);
+        assertEquals("p-2", retained.id());
+        assertEquals(hunt.id(), retained.workId());
+    }
+
+    @Test void aFullQueueDeclinesEveryAdditionalOrderWithoutDisplacingAnyExistingTask() {
+        var fight = new DragonFight(null, null, null, null, null, null);
+        for (int i = 0; i < 10; i++) {
+            var next = new TaskRunner.Task("order-" + i, TaskRunner.TaskKind.EXPLORE, "scan", 1, null, true, "model");
+            assertTrue(fight.admit(plan(List.of(next)), 2, 3, 60).accepted());
+        }
+        var original = fight.queuedTasks();
+        var extra = task(TaskRunner.TaskKind.HUNT_ENTITY, "ender_dragon", null);
+        var decision = fight.admit(plan(List.of(extra)), 2, 3, 60);
+        assertFalse(decision.accepted());
+        assertEquals(extra.id(), decision.dispositions().getFirst().id());
+        assertEquals(original, fight.queuedTasks());
+    }
     @Test
     void arrivingUnderAnUnreachableWaypointStopsHorizontalSteering() {
         Vec3d feet = new Vec3d(-24.4, 60, 39.5);

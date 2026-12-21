@@ -18,8 +18,9 @@ final class ArenaSearch {
     private final MinecraftClient client;
     private final Perception perception;
     private final DragonSight sight;
+    private final TowerSurvey towerSurvey = new TowerSurvey();
     private final ArrayDeque<Vec3d> visited = new ArrayDeque<>();
-    private Vec3d fountain, pillar, destination, origin, lastProgress, failedDirection;
+    private Vec3d fountain, destination, origin, lastProgress, failedDirection, towerLead;
     private int chosenAt, advancedAt, nextSearch, blockedUntil;
     private Focus focus;
     private float restYaw;
@@ -38,7 +39,7 @@ final class ArenaSearch {
         if (origin == null) origin = pos;
         if (player.isOnGround() && (visited.isEmpty() || horizontal(pos, visited.getLast()) > 4)) {
             visited.addLast(pos);
-            if (visited.size() > 14) visited.removeFirst();
+            if (visited.size() > 72) visited.removeFirst();
         }
         // Keep only witnessed landmarks. A pillar is a reason to check a different
         // angle, never evidence of a crystal on top of it.
@@ -52,7 +53,6 @@ final class ArenaSearch {
             BlockPos block = hit.getBlockPos();
             var state = client.world.getBlockState(block);
             if (state.isOf(Blocks.BEDROCK)) fountain = hit.getPos();
-            if (state.isOf(Blocks.OBSIDIAN)) pillar = hit.getPos();
         }
     }
 
@@ -67,6 +67,12 @@ final class ArenaSearch {
     Vec3d choose(Focus wanted, int tick) {
         var player = client.player;
         Vec3d here = player.getPos();
+        Vec3d crystal = wanted == Focus.CRYSTAL ? sight.recentCrystal() : null;
+        Vec3d leadNow = wanted == Focus.CRYSTAL ? crystal != null ? crystal
+                : towerSurvey.choose(here, sight.towerLandmarks(), sight.clearedCrystals(), tick) : null;
+        if (towerLead != null && (leadNow == null || horizontal(towerLead, leadNow) > 7)
+                || towerLead == null && leadNow != null) destination = null;
+        towerLead = leadNow;
         if (destination != null && horizontal(here, lastProgress) > .85) {
             advancedAt = tick;
             lastProgress = here;
@@ -82,12 +88,10 @@ final class ArenaSearch {
         if (tick < nextSearch) return null;
         focus = wanted;
         nextSearch = tick + 6;
-        Vec3d track = sight.recentDragon();
-        Vec3d crystal = wanted == Focus.CRYSTAL ? sight.recentCrystal() : null;
+        Vec3d track = wanted == Focus.CRYSTAL ? null : sight.recentDragon();
         Vec3d anchor = fountain != null ? fountain : origin;
-        boolean returnToFight = horizontal(here, anchor) > sight.range() && track == null && crystal == null;
-        boolean tower = !returnToFight && (crystal != null || wanted == Focus.CRYSTAL && pillar != null);
-        Vec3d lead = tower ? (crystal != null ? crystal : pillar) : track != null ? track : anchor;
+        boolean tower = towerLead != null;
+        Vec3d lead = tower ? towerLead : track != null ? track : anchor;
         double spacing = tower ? 20 : 8;
         boolean closeIn = horizontal(here, lead) > spacing + 3;
         Vec3d forward = Vec3d.fromPolar(0, player.getYaw());
@@ -101,7 +105,7 @@ final class ArenaSearch {
                 Vec3d candidate = floor(here, direction, depth);
                 if (candidate == null || horizontal(here, candidate) < 3 || sight.unsafe(candidate)) continue;
                 if (closeIn && direction.dotProduct(preferred) < -.1) continue;
-                if (track == null && crystal == null
+                if (!tower && track == null
                         && !keepsContact(here, candidate, anchor, sight.range())) continue;
                 double score = score(here, candidate, lead, spacing, visited) + 2 * direction.dotProduct(preferred);
                 for (var entity : perception.visibleLiving()) {
@@ -127,7 +131,7 @@ final class ArenaSearch {
             }
         }
         if (destination != null) {
-            reason = tower ? "changing angle on an observed pillar" : track != null ? "closing on the last dragon sighting"
+            reason = tower ? "checking an uncleared tower from new ground" : track != null ? "closing on the last dragon sighting"
                     : fountain != null ? "seeking a view of the fountain" : "moving to check open ground";
             lastProgress = here;
             advancedAt = chosenAt = tick;
@@ -194,12 +198,18 @@ final class ArenaSearch {
 
     void look(Motor motor, int tick) {
         if (destination == null) {
-            if (inspecting) motor.lookAtAngles(restYaw + sweep(tick - chosenAt), 22, Motor.LookMode.NORMAL);
+            if (inspecting && towerLead != null && tick - chosenAt >= 14)
+                motor.lookAtPoint(towerLead, Motor.LookMode.NORMAL);
+            else if (inspecting) motor.lookAtAngles(restYaw + sweep(tick - chosenAt), 22, Motor.LookMode.NORMAL);
             return;
         }
         Vec3d direction = bearing(client.player.getPos(), destination);
         int elapsed = tick - chosenAt;
         // Look along the route first. A brief side glance never becomes a new sweep origin.
+        if (towerLead != null && elapsed >= 9) {
+            motor.lookAtPoint(towerLead, Motor.LookMode.NORMAL);
+            return;
+        }
         motor.lookAtAngles(yaw(direction) + sweep(elapsed), elapsed < 9 ? 10 : focus == Focus.CRYSTAL ? -34 : -16, Motor.LookMode.NORMAL);
     }
 

@@ -1,6 +1,9 @@
 package io.gameharness.survival;
 
+import java.util.List;
 import java.util.Set;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.Bootstrap;
 import net.minecraft.SharedConstants;
 import net.minecraft.inventory.SimpleInventory;
@@ -11,6 +14,24 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class DragonRecoveryTest {
+    @Test void aMissingToolTakesPrecedenceOverNearbyDuplicateSupplies() {
+        var lost = Set.of(DragonRecovery.Supply.BLOCKS, DragonRecovery.Supply.PICK);
+        var held = Set.of(DragonRecovery.Supply.BLOCKS);
+        assertTrue(DragonRecovery.missing(Set.of(DragonRecovery.Supply.PICK), lost, held));
+        assertFalse(DragonRecovery.missing(held, lost, held));
+        assertFalse(DragonRecovery.missing(Set.of(DragonRecovery.Supply.RANGED), lost, held));
+    }
+
+    @Test void pickupCanUseAnObservedStepButNeverWalkThroughBreathForADrop() {
+        var feet = new BlockPos(0, 65, 0);
+        var lower = feet.east().down();
+        var landing = new Pathfinder.Step(feet, lower, Pathfinder.MoveKind.DROP, List.of(), List.of(), 1);
+        var plan = new Pathfinder.Plan(List.of(landing), true, lower, true);
+        assertTrue(DragonRecovery.safeApproach(plan, List.of()));
+        assertFalse(DragonRecovery.safeApproach(new Pathfinder.Plan(List.of(), false, feet, true), List.of()));
+        assertFalse(DragonRecovery.safeApproach(plan, List.of(
+                new DragonSight.Breath(Vec3d.ofBottomCenter(lower), 4.5))));
+    }
     @BeforeAll static void bootstrapItems() {
         SharedConstants.createGameVersion();
         Bootstrap.initialize();

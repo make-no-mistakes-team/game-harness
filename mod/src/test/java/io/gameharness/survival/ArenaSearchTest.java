@@ -2,6 +2,8 @@ package io.gameharness.survival;
 
 import java.util.List;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -57,5 +59,46 @@ final class ArenaSearchTest {
         assertFalse(ArenaSearch.keepsContact(fountain, far, fountain, 40));
         assertFalse(ArenaSearch.keepsContact(far, far.add(5, 0, 0), fountain, 40));
         assertTrue(ArenaSearch.keepsContact(far, far.add(-8, 0, 0), fountain, 40));
+    }
+
+    private static TowerSight.Face tower(int x, int y, int z) {
+        return new TowerSight.Face(new BlockPos(x, y, z), Direction.WEST, 1);
+    }
+
+    @Test
+    void crystalSearchSkipsAReobservedClearedPillarAndKeepsAHigherUnclearedLead() {
+        var survey = new TowerSurvey();
+        var low = tower(16, 68, 0);
+        var high = tower(30, 99, 0);
+        var tallCleared = tower(4, 110, 0);
+        var here = new Vec3d(0, 62, 0);
+        var cleared = List.of(new Vec3d(5, 114, 0));
+        assertEquals(Vec3d.ofCenter(high.pos()), survey.choose(here, List.of(tallCleared, low, high), cleared, 1));
+        assertEquals(Vec3d.ofCenter(high.pos()), survey.choose(here.add(3, 0, 0), List.of(tallCleared, low, high), cleared, 2));
+        assertFalse(TowerSurvey.uncleared(new Vec3d(5, 65, 0), cleared));
+        assertTrue(TowerSurvey.uncleared(new Vec3d(20, 65, 0), cleared));
+    }
+
+    @Test
+    void fruitlessGroundSurveyMovesToAnotherWitnessedTower() {
+        var survey = new TowerSurvey();
+        var a = tower(16, 90, 0);
+        var b = tower(-20, 85, 0);
+        var here = new Vec3d(0, 62, 0);
+        for (int tick = 1; tick <= 180; tick++)
+            assertEquals(Vec3d.ofCenter(a.pos()), survey.choose(here, List.of(a, b), List.of(), tick));
+        assertEquals(Vec3d.ofCenter(b.pos()), survey.choose(here, List.of(a, b), List.of(), 181));
+        assertNull(survey.choose(here, List.of(a, b), List.of(Vec3d.ofCenter(b.pos())), 182));
+    }
+
+    @Test
+    void aClimbDoesNotConsumeTheBudgetForSearchingFromTheGround() {
+        var survey = new TowerSurvey();
+        var a = tower(16, 90, 0);
+        var here = new Vec3d(0, 62, 0);
+        assertEquals(Vec3d.ofCenter(a.pos()), survey.choose(here, List.of(a), List.of(), 1));
+        assertEquals(Vec3d.ofCenter(a.pos()), survey.choose(here, List.of(a), List.of(), 5000));
+        assertNull(survey.choose(here, List.of(a), List.of(Vec3d.ofCenter(a.pos())), 5001));
+        assertNull(survey.choose(here, List.of(), List.of(), 5002), "A cleared observation store also releases its selected lead");
     }
 }

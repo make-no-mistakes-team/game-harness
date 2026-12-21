@@ -13,12 +13,13 @@ import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 
-/** Short-lived records of first-hit pillar faces and cage bars seen by the arena player. */
+/** Fresh work faces and bounded landmarks from first-hit pillar and cage observations. */
 final class TowerSight {
     enum Kind { OBSIDIAN, BARS }
     record Face(BlockPos pos, Direction outward, int tick) {}
     private final Map<BlockPos, Face> faces = new LinkedHashMap<>();
     private final Map<BlockPos, Face> bars = new LinkedHashMap<>();
+    private final Map<BlockPos, Face> landmarks = new LinkedHashMap<>();
     private int tick;
 
     void observe(MinecraftClient client, int now, double range) {
@@ -50,24 +51,44 @@ final class TowerSight {
         BlockPos pos = position.toImmutable();
         memory.remove(pos);
         memory.put(pos, new Face(pos, outward, now));
+        rememberLandmark(new Face(pos, outward, now));
         int bound = kind == Kind.OBSIDIAN ? 24 : 32;
         while (memory.size() > bound) memory.remove(memory.keySet().iterator().next());
     }
 
     void expire(int now) {
+        if (now < tick) clear();
         tick = now;
         faces.values().removeIf(face -> now < face.tick || now - face.tick > 200);
         bars.values().removeIf(face -> now < face.tick || now - face.tick > 200);
     }
 
-    void clear() { faces.clear(); bars.clear(); }
+    private void rememberLandmark(Face seen) {
+        // A cluster is a witnessed structure, not an inferred crystal or tower centre.
+        BlockPos key = landmarks.keySet().stream()
+                .filter(p -> horizontalSq(p, seen.pos) <= 100)
+                .min(java.util.Comparator.comparingDouble(p -> horizontalSq(p, seen.pos))).orElse(null);
+        Face old = key == null ? null : landmarks.remove(key);
+        Face highest = old != null && old.pos.getY() > seen.pos.getY() ? old : seen;
+        landmarks.put(key == null ? seen.pos : key, highest);
+        while (landmarks.size() > 24) landmarks.remove(landmarks.keySet().iterator().next());
+    }
+
+    private static double horizontalSq(BlockPos a, BlockPos b) {
+        double x = a.getX() - b.getX(), z = a.getZ() - b.getZ();
+        return x * x + z * z;
+    }
+
+    void clear() { faces.clear(); bars.clear(); landmarks.clear(); }
     List<Face> faces() { return List.copyOf(faces.values()); }
     List<BlockPos> bars() { return List.copyOf(bars.keySet()); }
+    List<Face> landmarks() { return List.copyOf(landmarks.values()); }
 
     JsonObject snapshot() {
         JsonObject out = new JsonObject();
         out.add("pillarFaces", records(faces));
         out.add("cageBars", records(bars));
+        out.add("towerLandmarks", records(landmarks));
         return out;
     }
 

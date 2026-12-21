@@ -118,7 +118,7 @@ test("seeded trial equipment and position reproduce without depending on the pla
   expect(trialKit("different-seed", "Agent").spawn).not.toEqual(first.spawn);
   expect(first.commands.slice(0, 2)).toEqual(["gamemode survival Agent", "clear Agent"]);
   expect(first.commands.at(-1)).toBe(`execute in minecraft:the_end positioned ${first.spawn.x} 0 ${first.spawn.z}`
-    + ` positioned over motion_blocking_no_leaves run tp Agent ~ ~ ~ ${first.spawn.yaw} 0`);
+    + ` positioned over motion_blocking_no_leaves run tp Agent ~ ~ ~ ${first.spawn.yaw} ${first.spawn.pitch}`);
 });
 
 test("trials preserve the natural arena and equip normal resources with rare ranged disadvantages", () => {
@@ -136,6 +136,8 @@ test("trials preserve the natural arena and equip normal resources with rare ran
     expect(radius).toBeLessThan(31);
     positions.add(`${trial.spawn.x},${trial.spawn.z}`);
     yaws.add(trial.spawn.yaw);
+    expect(trial.spawn.pitch).toBeGreaterThanOrEqual(18);
+    expect(trial.spawn.pitch).toBeLessThanOrEqual(30);
     for (const item of [...Object.values(trial.armor), trial.sword, trial.pickaxe]) {
       expect(item).toMatch(/^(iron|diamond)_(helmet|chestplate|leggings|boots|sword|pickaxe)$/);
       materials.add(item.split("_")[0]!);

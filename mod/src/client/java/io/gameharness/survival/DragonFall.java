@@ -5,6 +5,9 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.item.Items;
+import net.minecraft.registry.tag.FluidTags;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
 /** Starts the shared fall controller early enough to turn after a dragon launch. */
@@ -13,17 +16,46 @@ final class DragonFall {
     private final Motor motor;
     private final SafeDescent descent;
     private final DragonBow bow;
+    private final Perception perception;
+    private final DragonSight sight;
     private ClientPlayerEntity previousPlayer;
     private double takeoffY = Double.NaN, peakY;
     private boolean armed, touchedWater, usedBucket;
     private int waterSlot = -1, episodes, bucketUses, waterContacts, recoveries, protectedLandings;
+    private int previousWaterSlot = -1, placedAt;
+    private BlockPos waterSource;
+    private final Reclaim reclaim = new Reclaim();
     private String status = "fall protection ready";
 
-    DragonFall(MinecraftClient client, Motor motor, SafeDescent descent, DragonBow bow) {
+    DragonFall(MinecraftClient client, Motor motor, SafeDescent descent, DragonBow bow,
+               Perception perception, DragonSight sight) {
         this.client = client;
         this.motor = motor;
         this.descent = descent;
         this.bow = bow;
+        this.perception = perception;
+        this.sight = sight;
+    }
+
+    /** A click can miss or its inventory update can be delayed. Danger pauses local recovery. */
+    static final class Reclaim {
+        private int started = -1, attempts, safeTicks, settled, retryAt;
+        void start(int tick) { started = tick; attempts = safeTicks = settled = 0; retryAt = tick; }
+        void clear() { started = -1; }
+        boolean pending() { return started >= 0; }
+        boolean eligible(int tick, boolean filled, boolean settledNow, boolean danger, double distance) {
+            if (!pending()) return false;
+            if (filled || tick < started || tick - started > 600 || safeTicks >= 160 || distance > 9) {
+                clear();
+                return false;
+            }
+            if (!settledNow || danger) { settled = 0; return false; }
+            safeTicks++;
+            return ++settled >= 4;
+        }
+        boolean canScoop(int tick) { return pending() && tick >= retryAt; }
+        void clicked(int tick) { attempts++; retryAt = tick + 8; }
+        int attempts() { return attempts; }
     }
 
     /** Keep normal jumps and short, harmless drops outside emergency control. */
@@ -42,13 +74,16 @@ final class DragonFall {
         return vx * vx + vz * vz > .04 * .04;
     }
 
-    boolean tick(int tick) {
+    boolean tick(int tick, boolean escaping) {
         var player = client.player;
         if (player != previousPlayer) {
             previousPlayer = player;
             armed = usedBucket = touchedWater = false;
             takeoffY = Double.NaN;
             waterSlot = -1;
+            previousWaterSlot = -1;
+            waterSource = null;
+            reclaim.clear();
         }
         if (player == null || client.world == null || !player.isAlive()
                 || !World.END.equals(client.world.getRegistryKey())) return false;
@@ -57,6 +92,17 @@ final class DragonFall {
         peakY = Math.max(peakY, player.getY());
         boolean recovering = descent.isReactiveClutchActive();
         int carriedWater = motor.findHotbarItem(Items.WATER_BUCKET);
+        // Also observe a bucket placed by intentional tower descent, which owns its launch itself.
+        if (previousWaterSlot >= 0 && player.getInventory().getStack(previousWaterSlot).isOf(Items.BUCKET)) {
+            waterSlot = previousWaterSlot;
+            usedBucket = touchedWater = false;
+            placedAt = tick;
+            waterSource = null;
+            reclaim.start(tick);
+        }
+        previousWaterSlot = carriedWater;
+        observeBucket(player);
+        rememberSource(player, tick);
         // Client fallDistance can remain zero after the dragon knocks us off a scaffold.
         float drop = measuredDrop(peakY, player.getY(), player.fallDistance);
         boolean prepare = carriedWater >= 0 && prepare(player.isOnGround(), player.isTouchingWater(),
@@ -75,6 +121,16 @@ final class DragonFall {
             episodes++;
         }
         observeBucket(player);
+
+        boolean settled = player.isOnGround() || player.isTouchingWater();
+        boolean unsafe = escaping || sight.danger() != null || sight.unsafe(player.getPos())
+                || player.hurtTime > 0 || player.getHealth() <= 8;
+        if (recovering && settled && (unsafe || waterSource != null)) {
+            // End the shared controller's short retry window while retaining the witnessed source here.
+            descent.clearActive();
+            descent.tickReactiveFallClutch(player, client.world, tick, 0);
+            recovering = false;
+        }
 
         if (prepare || recovering) {
             // Cancel bow by slot sync first. An active meal would otherwise reject bucket use.
@@ -107,8 +163,68 @@ final class DragonFall {
             armed = false;
             takeoffY = peakY = player.getY();
         } else if (player.hasVehicle() || player.hasStatusEffect(StatusEffects.SLOW_FALLING)) armed = false;
+        if (reclaimWater(player, tick, unsafe)) return true;
         status = "fall protection ready";
         return false;
+    }
+
+    private void rememberSource(ClientPlayerEntity player, int tick) {
+        if (!reclaim.pending() || waterSource != null || tick - placedAt > 80) return;
+        double closest = 81;
+        for (BlockPos candidate : perception.observedWater()) {
+            var state = perception.getObserved(candidate);
+            if (state == null || !state.getFluidState().isIn(FluidTags.WATER) || !state.getFluidState().isStill()
+                    || !perception.witnessedSince(candidate, placedAt - 2)) continue;
+            double distance = player.getPos().squaredDistanceTo(Vec3d.ofCenter(candidate));
+            if (distance < closest) {
+                closest = distance;
+                waterSource = candidate.toImmutable();
+            }
+        }
+    }
+
+    private boolean reclaimWater(ClientPlayerEntity player, int tick, boolean unsafe) {
+        if (!reclaim.pending() || descent.ownsDescentMovement()) return false;
+        if (waterSource == null) {
+            // A source which has never been observed cannot become a navigation destination.
+            if (tick - placedAt > 80) reclaim.clear();
+            return false;
+        }
+        Vec3d source = Vec3d.ofCenter(waterSource);
+        boolean water = motor.findHotbarItem(Items.WATER_BUCKET) >= 0;
+        if (!reclaim.eligible(tick, water, player.isOnGround() || player.isTouchingWater(),
+                unsafe || sight.unsafe(source), player.getPos().distanceTo(source))) return false;
+        int empty = motor.findHotbarItem(Items.BUCKET);
+        if (empty < 0 || player.getAir() < 80 || player.hasVehicle()) return false;
+        var known = perception.getObserved(waterSource);
+        if (known == null || !known.getFluidState().isIn(FluidTags.WATER) || !known.getFluidState().isStill()) {
+            reclaim.clear();
+            return false;
+        }
+        if (BreathAvoidance.blocked(player.getPos(), source, sight.hazards())) return false;
+        if (descent.isActivelyDescending()) return false;
+        bow.reset();
+        if (player.isUsingItem()) return false;
+        player.getInventory().selectedSlot = empty;
+        motor.lookAtPoint(source, Motor.LookMode.FINE);
+        if (player.getEyePos().distanceTo(source) < player.getBlockInteractionRange() - .2) {
+            if (reclaim.canScoop(tick) && motor.useBucket(empty, waterSource)) reclaim.clicked(tick);
+            status = "refilling the bucket from the witnessed landing water";
+            return true;
+        }
+        // Return only along immediately supported footing. Never climb or cross an unseen drop for water.
+        Vec3d delta = source.subtract(player.getPos());
+        if (Math.abs(delta.y) > 2 || delta.horizontalLengthSquared() < .01) return false;
+        Vec3d direction = new Vec3d(delta.x, 0, delta.z).normalize();
+        BlockPos next = BlockPos.ofFloored(player.getPos().add(direction.multiply(.7)));
+        var world = client.world;
+        if (!Perception.isSolidSupport(world.getBlockState(next.down()))
+                || !Perception.isPassable(world.getBlockState(next))
+                || !Perception.isPassable(world.getBlockState(next.up()))
+                || sight.unsafe(Vec3d.ofBottomCenter(next))) return false;
+        motor.moveRelativeToYaw(direction.x, direction.z, false, false);
+        status = "returning a few steps to reclaim landing water";
+        return true;
     }
 
     private void observeBucket(ClientPlayerEntity player) {
@@ -125,6 +241,8 @@ final class DragonFall {
         if (usedBucket && touchedWater && stack.isOf(Items.WATER_BUCKET)) {
             recoveries++;
             waterSlot = -1;
+            waterSource = null;
+            reclaim.clear();
         }
     }
 
@@ -138,5 +256,7 @@ final class DragonFall {
         out.addProperty("fallWaterContacts", waterContacts);
         out.addProperty("fallWaterRecovered", recoveries);
         out.addProperty("fallProtectedLandings", protectedLandings);
+        out.addProperty("landingWaterPending", reclaim.pending());
+        out.addProperty("landingWaterScoopAttempts", reclaim.attempts());
     }
 }

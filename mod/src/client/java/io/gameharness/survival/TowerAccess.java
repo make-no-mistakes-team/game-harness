@@ -28,6 +28,7 @@ final class TowerAccess {
     private final RouteExecutor route;
     private final SafeDescent descent;
     private final CrystalMelee crystalMelee;
+    private final TowerEscape escape;
     private final ArrayDeque<Tried> tried = new ArrayDeque<>();
     private final ArrayDeque<BlockPos> placed = new ArrayDeque<>();
     private Phase phase = Phase.IDLE;
@@ -47,6 +48,7 @@ final class TowerAccess {
         this.bow = bow;
         this.descent = descent;
         crystalMelee = new CrystalMelee(client, motor, sight);
+        escape = new TowerEscape(client, motor, sight);
         route = new RouteExecutor(client, motor, perception);
     }
 
@@ -117,6 +119,7 @@ final class TowerAccess {
         nextTry = now + 12;
         melee = closeAttack;
         crystalMelee.reset();
+        escape.reset();
         tried.removeIf(t -> t.until <= now);
         Vec3d here = player.getPos();
         BlockPos bars = sight.cageBars().stream().filter(p -> eligible(Vec3d.ofCenter(p)))
@@ -179,6 +182,7 @@ final class TowerAccess {
         status = message;
         site = null;
         crystalMelee.reset();
+        escape.reset();
         placed.clear();
         route.clear();
         base = next = cutting = bar = null;
@@ -201,6 +205,22 @@ final class TowerAccess {
         tick = now;
         var player = client.player;
         if (!busy()) return;
+        if (base != null && phase != Phase.APPROACH && (player.isOnGround() || escape.active())
+                && (sight.danger() != null || escape.active())) {
+            // Mining our column is too slow while breath is damaging us. A supported
+            // lateral exit lets the shared fall controller protect the following drop.
+            bow.reset();
+            route.clear();
+            if (player.isOnGround()) next = null;
+            if (escape.leave(base, tick)) {
+                status = "leaving the scaffold for an observed safe landing";
+                return;
+            }
+            if (sight.danger() != null && player.isOnGround()) {
+                status = "looking for a safe landing outside dragon breath";
+                return;
+            }
+        }
         if (phase == Phase.RECOVER) {
             recover();
             return;
@@ -235,7 +255,7 @@ final class TowerAccess {
         if (site.cage == null) {
             BlockPos cage = nearbyCage();
             if (cage != null && !inspectingOpening) site = cageSite(cage, here);
-            else if (target() != null && !melee) {
+            else if (target() != null && !melee && !inspectingOpening) {
                 end("crystal now visible from the ground", 0);
                 return;
             }

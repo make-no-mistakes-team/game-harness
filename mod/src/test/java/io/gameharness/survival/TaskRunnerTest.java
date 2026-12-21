@@ -51,6 +51,14 @@ final class TaskRunnerTest {
         assertFalse(TaskRunner.handoffDue(local, 2350, false, false));
     }
 
+    @Test void changingRoofHeightCannotStartAnAutomaticSurfaceTripOrLightingOrderInTheNether() {
+        var trip = new TaskRunner.Task("scout", TaskRunner.TaskKind.EXPLORE, "seek:a valley", 96, null, true, "model");
+        assertTrue(PassageLighting.lightRoute(trip, 0, 3));
+        assertTrue(TaskRunner.surfaceSupplies(net.minecraft.world.World.OVERWORLD));
+        assertFalse(TaskRunner.surfaceSupplies(net.minecraft.world.World.NETHER));
+        assertFalse(TaskRunner.surfaceSupplies(net.minecraft.world.World.END));
+    }
+
     @Test
     void onlyALocalLongDescentCanConsiderAnOptionalSupplyStop() {
         var departure = new PassageLighting.Departure();

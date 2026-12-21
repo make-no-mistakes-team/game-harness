@@ -974,7 +974,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         const pressure = st.tools?.stable && st.inventorySpace?.freeSlots === 0;
         // A low roof or tree crown can hide the sky while admitting ample
         // daylight. Match the player's passage-lighting supply threshold.
-        const unlit = st.environment?.onSurface === false && Number(st.environment.skyLight) <= 3
+        const unlit = st.dimension === "minecraft:overworld" && st.environment?.onSurface === false && Number(st.environment.skyLight) <= 3
           && !st.inventory.torch && !st.inventory.coal && !st.inventory.charcoal;
         const trip = st.resourceExpedition;
         const traveling = !!trip && trip.phase !== "paused" && trip.phase !== "distance_reached";

@@ -1220,7 +1220,7 @@ final class TaskRunner {
             || active.kind() == TaskKind.SMELT
             || active.kind() == TaskKind.CLEAR_INVENTORY);
         if (!changingPlan && !committedOreWork() && !route.isMidBridge() && tickAutoTriage(player, currentTick, handlingItem)) return;
-        if (tickAutoTorch(player, world, currentTick, criticalBusy)) return;
+        if (surfaceSupplies(world.getRegistryKey()) && tickAutoTorch(player, world, currentTick, criticalBusy)) return;
 
         // 1. Always pick up reachable valuable dropped items right next to us (<= 6m, cumulative cap so jumping never resets it!)
         //    Also collect drops while a furnace is actively smelting with >5s left (so drops from smelt chores never pile up!).
@@ -4947,6 +4947,12 @@ final class TaskRunner {
         return Math.max(0, activeTicks - Math.max(0, climbTicksSpent));
     }
 
+    // The automatic supply and light checks assume a daylight surface
+    // above a dark tunnel. Neither inference applies in other dimensions.
+    static boolean surfaceSupplies(RegistryKey<World> dimension) {
+        return dimension == World.OVERWORLD;
+    }
+
     static int taskLimit(Task task, boolean diagnostic) {
         int limit = maxTaskTicks(task.kind(), diagnostic);
         // A dry obsidian cut alone costs about 188 ticks with diamond.
@@ -4998,6 +5004,7 @@ final class TaskRunner {
     }
 
     private Task provisionDescent(Task work, ClientPlayerEntity player, ClientWorld world, int tick) {
+        if (!surfaceSupplies(world.getRegistryKey())) return work;
         BlockPos feet = player.getBlockPos();
         if (!departure.eligible(work, modelControlled, feet, tick) || !canMineNow(player)
                 || player.getHealth() <= 12 || player.getHungerManager().getFoodLevel() <= 12
@@ -6827,6 +6834,13 @@ final class TaskRunner {
     }
 
     private void tickExplore(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        // Directed journeys have their own route. A free survey in the
+        // Nether cannot use an Overworld shore, pit or daylight controller.
+        if (world.getRegistryKey() == World.NETHER) {
+            if (FieldWork.observation(active)) endObservation(currentTick);
+            else finishActive("partial", "no surface exit in the Nether, use a seek bearing or a landmark", currentTick);
+            return;
+        }
         boolean refilling = !modelControlled && "local".equals(active.source()) && "water".equals(active.target());
         if (refilling && !route.isMidPillar() && !route.isMidBridge() && !motor.isMining()
                 && !player.isUsingItem() && player.isOnGround() && !player.isTouchingWater()) {
@@ -9023,6 +9037,9 @@ final class TaskRunner {
                 return localTask(TaskKind.COLLECT_DROPS, "drops", 1, null);
             }
             statusText = "awaiting route at last safe footing";
+            // While the model decides, Outlook can inspect unsampled
+            // directions in place. Never start an unrequested ceiling cut.
+            if (client.world == null || !surfaceSupplies(client.world.getRegistryKey())) return null;
             BlockPos feet = player.getBlockPos();
             BlockPos unfinished = portal == null ? null : portal.nearbyWorksite(feet);
             if (unfinished != null) {
@@ -9587,6 +9604,10 @@ final class TaskRunner {
     }
 
     private void climbToSurface(ClientPlayerEntity player, ClientWorld world, int currentTick, String label, boolean critical) {
+        if (!surfaceSupplies(world.getRegistryKey())) {
+            finishActive("partial", "no daylight surface here, choose another supply source or route", currentTick);
+            return;
+        }
         statusText = label;
         if (surfaceClimbDetourTicks == 0 && leaveSurfaceOverhang(player, currentTick)) return;
         if (surfaceClimbDetourTicks == 0 && followStairs(player, null, 0, currentTick)) return;

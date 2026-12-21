@@ -430,7 +430,7 @@ final class RouteExecutor {
             motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, false, false);
             return Status.RUNNING;
         }
-        Vec3d steerTarget = computeLookaheadTarget(stepIndex);
+        Vec3d steerTarget = computeLookaheadTarget(plan.steps(), stepIndex, player.isTouchingWater(), flood);
         boolean needJump = shouldJump(player, step);
         boolean nextIsBridge = plan != null && stepIndex + 1 < plan.steps().size()
             && plan.steps().get(stepIndex + 1).kind() == Pathfinder.MoveKind.BRIDGE;
@@ -464,7 +464,11 @@ final class RouteExecutor {
             return Status.RUNNING;
         }
 
-        if (!nearLavaDrop && !player.isTouchingWater()
+        Vec3d clearance = player.isOnGround() && !player.isTouchingWater()
+            ? cornerClearance(step, player.getPos(), player.getVelocity(), perception::getObserved) : null;
+        if (clearance != null) {
+            motor.moveToward(clearance, false, false, sneak, false);
+        } else if (!nearLavaDrop && !player.isTouchingWater()
                 && (step.kind() == Pathfinder.MoveKind.DROP || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
             motor.moveToLanding(step.to(), false);
         } else {
@@ -740,10 +744,34 @@ final class RouteExecutor {
         return (dx * dx + dz * dz) <= horizTol * horizTol && Math.abs(dy) <= 0.65;
     }
 
-    private Vec3d computeLookaheadTarget(int idx) {
-        List<Pathfinder.Step> steps = plan.steps();
+    // At a bend, a point two steps ahead can ask for straight-ahead keys
+    // while the shoulder is still against the corner. Account for residual
+    // sideways motion before committing to the next one-block opening.
+    static Vec3d cornerClearance(Pathfinder.Step step, Vec3d pos, Vec3d velocity,
+                                 Function<BlockPos, BlockState> seen) {
+        if (step.kind() != Pathfinder.MoveKind.WALK) return null;
+        BlockPos from = step.from(), to = step.to();
+        int dx = to.getX() - from.getX(), dz = to.getZ() - from.getZ();
+        if (Math.abs(dx) + Math.abs(dz) != 1 || Math.abs(pos.y - from.getY()) > .05) return null;
+        double x = pos.x - from.getX() - .5, z = pos.z - from.getZ() - .5;
+        double along = x * dx + z * dz, cross = z * dx - x * dz;
+        if (along < -.6 || along > .30 || Math.abs(cross) > .95) return null;
+        double coast = cross + 1.8 * (velocity.z * dx - velocity.x * dz);
+        // A 0.6-block body fits with 0.2 blocks to either side of center.
+        if (Math.abs(coast) <= .16 || Math.abs(cross) < .07 && Math.abs(coast) < .20) return null;
+        int side = coast > 0 ? 1 : -1;
+        BlockPos corner = to.add(-dz * side, 0, dx * side);
+        if (dryTread(corner, seen) || !dryTread(from, seen) || !dryTread(to, seen)
+                || !dryTread(from.add(-dz * side, 0, dx * side), seen)) return null;
+        double ahead = Math.min(.18, along + .08);
+        return Vec3d.ofBottomCenter(from).add(ahead * dx, 0, ahead * dz);
+    }
+
+    static Vec3d computeLookaheadTarget(List<Pathfinder.Step> steps, int idx, boolean wet, FloodResponse flood) {
         Pathfinder.Step first = steps.get(idx);
-        if (!flat(first)) {
+        // Check a possible swimming stroke against this tread in both
+        // controllers, even with a long row of clear steps ahead.
+        if (!flat(first) || wet) {
             return Vec3d.ofBottomCenter(first.to());
         }
         // Look ahead up to 3 pure movement steps if they remain nearly collinear & same elevation!

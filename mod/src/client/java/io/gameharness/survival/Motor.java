@@ -716,18 +716,11 @@ final class Motor {
             lookAlongTravel(desiredYaw, desiredPitch, horiz);
         }
 
-        // Convert world bearing into player-relative forward/strafe input
-        double relRad = Math.toRadians(MathHelper.wrapDegrees(desiredYaw - player.getYaw()));
-        double fwd = Math.cos(relRad);
-        double side = Math.sin(relRad); // positive = right in Minecraft yaw coords
-
-        wantForward = fwd > 0.25;
-        wantBack = fwd < -0.35;
-        wantRight = side > 0.32;
-        wantLeft = side < -0.32;
-        // Never cancel forward+back or left+right
-        if (wantForward && wantBack) { wantForward = false; wantBack = false; }
-        if (wantLeft && wantRight) { wantLeft = false; wantRight = false; }
+        WalkKeys keys = walkKeys(desiredYaw, player.getYaw());
+        wantForward = keys.forward() > 0;
+        wantBack = keys.forward() < 0;
+        wantRight = keys.right() > 0;
+        wantLeft = keys.right() < 0;
 
         wantSneak = sneak;
         shortApproach |= horiz < 3.25;
@@ -741,6 +734,15 @@ final class Motor {
             wantJump = true;
             if (player.isOnGround()) jumpCooldownTicks = 1;
         }
+    }
+
+    record WalkKeys(int forward, int right) {}
+
+    static WalkKeys walkKeys(float desiredYaw, float yaw) {
+        double relative = Math.toRadians(MathHelper.wrapDegrees(desiredYaw - yaw));
+        double forward = Math.cos(relative), right = Math.sin(relative);
+        return new WalkKeys(forward > .25 ? 1 : forward < -.35 ? -1 : 0,
+            right > .32 ? 1 : right < -.32 ? -1 : 0);
     }
 
     boolean waterStroke(ClientPlayerEntity player, Vec3d target, double rise) {

@@ -68,6 +68,7 @@ final class Motor {
     private int tick;
     private long aimRevision;
     private final CameraMotion motion = new CameraMotion();
+    private CameraTrace cameraTrace;
     final RouteAim routeAim = new RouteAim(seed);
     // Humanized discrete saccade-and-fixation glance state (eliminates all robotic sine-wave camera pans!)
     private float glanceYawOffset;
@@ -463,6 +464,10 @@ final class Motor {
         }
     }
 
+    void attachCameraTrace(CameraTrace trace) {
+        cameraTrace = trace;
+    }
+
     /**
      * Per-render-frame smooth human-like camera controller.
      * Uses velocity-carrying bounded acceleration/braking, natural effort variation,
@@ -471,6 +476,7 @@ final class Motor {
     void steerFrame() {
         long now = System.nanoTime();
         if (lastFrameNs == 0) {
+            if (cameraTrace != null) cameraTrace.gap();
             lastFrameNs = now;
             return;
         }
@@ -478,8 +484,14 @@ final class Motor {
         lastFrameNs = now;
 
         var player = client.player;
+        boolean record = cameraTrace != null && player != null && client.currentScreen == null
+            && !client.isPaused() && client.getOverlay() == null && player.isAlive()
+            && player.getWorld() == client.world;
+        if (cameraTrace != null && !record) cameraTrace.gap();
         if (player == null || client.currentScreen != null || !motion.active) {
             motion.damp(Math.max(0, 1 - dt * 14));
+            if (record) cameraTrace.sample(now, tick, null, false, player.getYaw(), player.getPitch(),
+                player.getYaw(), player.getPitch(), 0, 0);
             return;
         }
 
@@ -488,11 +500,14 @@ final class Motor {
         double dy = motion.yawError(curYaw, motion.targetYaw);
         double dp = motion.targetPitch - curPitch;
         motion.step(dy, dp, dt);
-        if (motion.yawStep == 0 && motion.pitchStep == 0) return;
-        // Vanilla changeLookDirection multiplies cursor units by 0.15 degrees.
-        player.changeLookDirection(motion.yawStep / .15, motion.pitchStep / .15);
-        totalYawTravel += Math.abs(motion.yawStep);
-        totalPitchTravel += Math.abs(motion.pitchStep);
+        if (motion.yawStep != 0 || motion.pitchStep != 0) {
+            // Vanilla changeLookDirection multiplies cursor units by 0.15 degrees.
+            player.changeLookDirection(motion.yawStep / .15, motion.pitchStep / .15);
+            totalYawTravel += Math.abs(motion.yawStep);
+            totalPitchTravel += Math.abs(motion.pitchStep);
+        }
+        if (record) cameraTrace.sample(now, tick, motion.mode(), motion.travel(), curYaw, curPitch,
+            player.getYaw(), player.getPitch(), dy, dp);
     }
 
     /**

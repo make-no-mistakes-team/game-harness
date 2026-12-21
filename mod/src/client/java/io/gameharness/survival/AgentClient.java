@@ -54,6 +54,7 @@ public final class AgentClient implements ClientModInitializer {
     private ProgressMonitor progressMonitor;
     private StrategistBridge strategist;
     private BehaviorTracer tracer;
+    private CameraTrace cameraTrace;
     private AgentPauseEpisodes pauses;
     private final CampaignProof campaign = new CampaignProof();
     private final PortalArrival arrival = new PortalArrival();
@@ -106,6 +107,7 @@ public final class AgentClient implements ClientModInitializer {
         if (a == null || a.ended) return;
         if (MinecraftClient.getInstance().currentScreen == null) a.arrival.rendered(a.tick);
         if (a.gui != null && a.gui.isBusy()) {
+            if (a.cameraTrace != null) a.cameraTrace.gap();
             a.gui.renderFrame();
         } else if (a.motor != null) {
             a.motor.steerFrame();
@@ -140,6 +142,8 @@ public final class AgentClient implements ClientModInitializer {
             throw new IllegalStateException("This objective requires a model strategist.");
         }
         pauses = new AgentPauseEpisodes(directory, 0);
+        cameraTrace = new CameraTrace(directory, startWallMs);
+        motor.attachCameraTrace(cameraTrace);
     }
 
     private void onTick(MinecraftClient client) {
@@ -544,5 +548,6 @@ public final class AgentClient implements ClientModInitializer {
         if (strategist != null) strategist.close();
         if (tracer != null) tracer.close();
         if (pauses != null) pauses.close(reason);
+        if (cameraTrace != null) cameraTrace.close();
     }
 }

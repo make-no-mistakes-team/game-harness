@@ -27,6 +27,9 @@ final class CameraMotion {
     private double initialDist, effort, arc, tolerance;
     private double shortYaw, shortPitch;
 
+    Motor.LookMode mode() { return mode; }
+    boolean travel() { return travel; }
+
     void reset() {
         stance = null;
         turnTick = -10;

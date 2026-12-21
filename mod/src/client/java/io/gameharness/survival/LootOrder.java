@@ -55,6 +55,7 @@ final class LootOrder {
     private int before, gained;
     private Sighting last;
     private int checkUntil;
+    private int defenseTick = -1, lookUntil = -1;
     private boolean sawDrop;
     private int victim = -1, attackedAt, deaths;
 
@@ -114,7 +115,7 @@ final class LootOrder {
         if (now > gained) {
             gained = now;
             sawDrop = true;
-            last = null;
+            forgetDrop();
             checkUntil = tick + 20;
         }
         return gained >= (any ? 1 : Math.max(1, owner.count()));
@@ -138,11 +139,53 @@ final class LootOrder {
             before = count.applyAsInt(item);
         }
         last = new Sighting(id, at, tick);
+        lookUntil = -1;
         sawDrop = true;
         checkUntil = tick + 24;
     }
 
-    void forgetDrop() { last = null; }
+    void forgetDrop() {
+        last = null;
+        lookUntil = -1;
+    }
+
+    void defense(int tick) { defenseTick = tick; }
+
+    void seeQuarry(int id, Vec3d position, int tick) {
+        pursuit.sight(id, position, tick, false);
+        if (interruptedDrop() == null) lookUntil = -1;
+    }
+
+    Sighting interruptedDrop() {
+        return last != null && last.tick() <= defenseTick ? last : null;
+    }
+
+    boolean interruptedQuarry(int tick) {
+        return pursuit.interruptedSight(defenseTick, tick);
+    }
+
+    boolean checkingQuarry(int tick) {
+        return (lookUntil < 0 || tick < lookUntil) && interruptedQuarry(tick);
+    }
+
+    /** The first safe tick can be much later than pickup contact. Start one
+     * short look from a real sighting. More defense cannot restart the look. */
+    Vec3d lookAfterDefense(Vec3d from, int tick) {
+        if (lookUntil >= 0 && tick >= lookUntil) return null;
+        Sighting drop = interruptedDrop();
+        Vec3d point;
+        if (drop != null) {
+            if ((lookUntil < 0 && tick - drop.tick() > 60) || from.squaredDistanceTo(drop.position()) > 18 * 18)
+                return null;
+            point = drop.position();
+        } else {
+            if (!checkingQuarry(tick) || from.squaredDistanceTo(pursuit.lastSeen()) > 28 * 28) return null;
+            point = pursuit.lastSeen().add(0, .35, 0);
+        }
+        if (lookUntil < 0) lookUntil = tick + 16;
+        return point;
+    }
+
     Sighting recent(int tick) { return tick <= checkUntil ? last : null; }
     boolean checking(int tick) { return tick <= checkUntil; }
 }

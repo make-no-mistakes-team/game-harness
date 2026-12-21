@@ -266,4 +266,98 @@ final class LootOrderTest {
         assertTrue(runner.queuedTasks().isEmpty());
         assertEquals(1, runner.executionReceipts().size());
     }
+
+    @Test void theFirstSafeTickAfterASecondFightLooksBackEvenAfterBothShortClaimsExpire() {
+        for (int gap : List.of(25, 40, 60)) {
+            for (var order : List.of(order("hunt", HUNT_ENTITY, "blaze", 1),
+                    order("pickup", COLLECT_DROPS, "ender_pearl", 1))) {
+                inventory.clear();
+                var loot = new LootOrder(order, this::count, 1);
+                var rodOrPearl = loot.item();
+                var drop = new Vec3d(3, 0, 4);
+                if (order.kind() == HUNT_ENTITY) loot.seeQuarry(1, new Vec3d(4, 0, 1), 36);
+                loot.sight(rodOrPearl, 2, drop, 40, this::count);
+                for (int tick = 41; tick < 40 + gap; tick++) {
+                    loot.defense(tick);
+                    loot.sight(Items.BLAZE_POWDER, 9, new Vec3d(-1, 0, -1), tick, this::count);
+                    assertFalse(loot.acquired(this::count, tick));
+                }
+                int safe = 40 + gap;
+                assertFalse(loot.pursuit.committed(safe));
+                assertNull(loot.recent(safe));
+                assertEquals(drop, loot.lookAfterDefense(Vec3d.ZERO, safe));
+                assertEquals(drop, loot.lookAfterDefense(Vec3d.ZERO, safe + 12));
+                assertNull(loot.recent(safe + 12), "a look cannot renew approach authority");
+                loot.sight(rodOrPearl, 8, drop.add(.3, 0, 0), safe + 13, this::count);
+                assertNull(loot.interruptedDrop());
+                assertEquals(8, loot.recent(safe + 13).id());
+                assertFalse(loot.acquired(this::count, safe + 13));
+                inventory.put(rodOrPearl, 1);
+                assertTrue(loot.acquired(this::count, safe + 14));
+                assertNull(loot.interruptedDrop());
+            }
+        }
+    }
+
+    @Test void renewedDangerDoesNotRearmTheSameLookAndAVisibleStackMustMatch() {
+        var loot = new LootOrder(order("hunt", HUNT_ENTITY, "enderman", 1), this::count, 5);
+        var pearl = new Vec3d(2, 0, 0);
+        loot.sight(Items.ENDER_EYE, 3, pearl, 10, this::count);
+        loot.defense(20);
+        assertNull(loot.lookAfterDefense(Vec3d.ZERO, 21));
+        loot.sight(Items.ENDER_PEARL, 4, pearl, 25, this::count);
+        assertNull(loot.lookAfterDefense(Vec3d.ZERO, 30), "a previous fight is unrelated");
+        loot.defense(31);
+        assertNotNull(loot.interruptedDrop(), "even a short interruption needs a new sighting before walking");
+        assertEquals(pearl, loot.lookAfterDefense(Vec3d.ZERO, 32));
+        loot.defense(40);
+        loot.sight(Items.ENDER_EYE, 5, pearl, 45, this::count);
+        assertEquals(pearl, loot.lookAfterDefense(Vec3d.ZERO, 47));
+        assertNull(loot.lookAfterDefense(Vec3d.ZERO, 48));
+        loot.defense(49);
+        assertNull(loot.lookAfterDefense(Vec3d.ZERO, 50));
+        assertFalse(loot.acquired(this::count, 51));
+        loot.sight(Items.ENDER_PEARL, 6, pearl, 52, this::count);
+        loot.defense(53);
+        assertEquals(pearl, loot.lookAfterDefense(Vec3d.ZERO, 54), "a genuinely new sighting may be checked");
+        loot.forgetDrop();
+        assertNull(loot.lookAfterDefense(Vec3d.ZERO, 55));
+    }
+
+    @Test void aLostQuarryCanBeSeenAgainWithoutExtendingItsOriginalPursuit() {
+        var loot = new LootOrder(order("hunt", HUNT_ENTITY, "enderman", 1), this::count, 1);
+        var position = new Vec3d(-3, 0, 2);
+        loot.seeQuarry(3, position, 2);
+        loot.defense(51);
+        assertFalse(loot.pursuit.committed(52));
+        assertTrue(loot.checkingQuarry(52));
+        assertEquals(position.add(0, .35, 0), loot.lookAfterDefense(Vec3d.ZERO, 52));
+        assertTrue(loot.pursuit.accepts(3, 53));
+        assertFalse(loot.pursuit.accepts(7, 53));
+        loot.seeQuarry(3, position, 54);
+        assertNull(loot.lookAfterDefense(Vec3d.ZERO, 55));
+        assertTrue(loot.pursuit.committed(55));
+        loot.seeQuarry(3, position, 170);
+        loot.defense(180);
+        assertNull(loot.lookAfterDefense(Vec3d.ZERO, 183));
+        assertFalse(loot.acquired(this::count, 183));
+    }
+
+    @Test void staleDistantOrUnwitnessedCoordinatesCannotStartARecoveryLook() {
+        var order = new Task("rod", COLLECT_DROPS, "blaze_rod", 1, net.minecraft.util.math.BlockPos.ORIGIN, true, "model");
+        var loot = new LootOrder(order, this::count, 1);
+        loot.defense(20);
+        assertNull(loot.lookAfterDefense(Vec3d.ZERO, 21));
+        loot.sight(Items.BLAZE_ROD, 4, Vec3d.ZERO, 24, this::count);
+        loot.defense(50);
+        assertNull(loot.lookAfterDefense(new Vec3d(19, 0, 0), 51));
+        assertNull(loot.lookAfterDefense(Vec3d.ZERO, 85));
+        var hunt = new LootOrder(order("mob", HUNT_ENTITY, "blaze", 1), this::count, 10);
+        hunt.pursuit.check(new HuntPursuit.Lead(9, Vec3d.ZERO, 10, false), 12);
+        hunt.defense(40);
+        assertNull(hunt.lookAfterDefense(Vec3d.ZERO, 41));
+        hunt.seeQuarry(9, Vec3d.ZERO, 42);
+        hunt.defense(100);
+        assertNull(hunt.lookAfterDefense(Vec3d.ZERO, 133));
+    }
 }

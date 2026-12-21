@@ -159,6 +159,13 @@ final class HuntPursuit {
     boolean committed(int tick) {
         return tracking() && tick <= deadline && (checking || tick - sightTick <= (fishing ? 40 : 18));
     }
+
+    /** A defense interruption may justify one look without renewing the
+     * pursuit deadline. A recalled lead alone is not a sighting. */
+    boolean interruptedSight(int defenseTick, int tick) {
+        return tracking() && !checking && sightTick <= defenseTick && tick <= deadline && tick - sightTick <= 90;
+    }
+
     boolean accepts(int candidate, int tick) {
         return tracking() ? candidate == id : tick >= retryAfter.getOrDefault(candidate, 0);
     }

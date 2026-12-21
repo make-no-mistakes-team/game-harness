@@ -993,6 +993,7 @@ final class TaskRunner {
         observePrey(player, tick);
         if (safetyActive && !changingPlan && loot != null && loot.owner == combatOrder()) {
             // The reflex can do the whole fight before the first task tick.
+            loot.defense(tick);
             if (loot.owner.kind() == TaskKind.HUNT_ENTITY) observeQuarry(player, tick);
             if (loot.any() && loot.item() == null && inventorySettled()) {
                 var drop = findNearbyValuableDrop(player, 8);
@@ -7163,13 +7164,31 @@ final class TaskRunner {
             finishActive("blocked", "unknown dropped item " + active.target(), currentTick);
             return;
         }
-        if (activeTicks <= 180 && pursueLoot(player, world, currentTick)) return;
+        if (activeTicks <= 180 && (pursueLoot(player, world, currentTick)
+                || lookAfterDefense(player, currentTick))) return;
         if (activeTicks <= 180 && loot.item() != null && loot.checking(currentTick)) {
             checkLootBearing(player, currentTick);
             statusText = "checking pickup";
             return;
         }
         finishActive("partial", loot.report() + ", no more safe pickups in reach", currentTick);
+    }
+
+    private boolean lookAfterDefense(ClientPlayerEntity player, int tick) {
+        if (!player.isOnGround() || player.isTouchingWater() || player.isInLava() || player.isOnFire()
+                || player.hasVehicle() || player.isUsingItem() || perception.hasIncomingArrow()) return false;
+        Vec3d point = loot.lookAfterDefense(player.getPos(), tick);
+        if (point == null || !safeQuarry(player, BlockPos.ofFloored(point))) return false;
+        var drop = loot.interruptedDrop();
+        if (drop != null) {
+            var refused = refusedPockets.get(drop.id());
+            if (ignoredDrops.contains(drop.id()) || refused != null && refused.holds(player.getBlockPos(), tick)
+                    || !canPickUp(player, loot.item().getDefaultStack())) return false;
+        }
+        route.clear();
+        motor.lookAtPoint(point, Motor.LookMode.NORMAL);
+        statusText = drop != null ? "checking the drop after combat" : "checking the last sighting after combat";
+        return true;
     }
 
     private void checkLootBearing(ClientPlayerEntity player, int tick) {
@@ -7188,7 +7207,12 @@ final class TaskRunner {
         if (drop != null) {
             loot.sight(drop.getStack().getItem(), drop.getId(), drop.getPos(), tick, item -> GuiHands.countItem(player, item));
         }
-        if (tickLowPickup(player, world, drop, tick) || tickLeafPickup(player, world, drop, tick)) return true;
+        if (drop == null && loot.interruptedDrop() != null) {
+            // Previous stance and support checks cannot authorize movement
+            // after defense. Reacquire the stack in sight before a new approach.
+            lowPickup = null;
+            leafPickup = null;
+        } else if (tickLowPickup(player, world, drop, tick) || tickLeafPickup(player, world, drop, tick)) return true;
         if (drop == null) {
             if (dropChaseEntityId != -1) {
                 route.clear();
@@ -7196,7 +7220,7 @@ final class TaskRunner {
                 pursuitGoal = null;
             }
             var last = loot.recent(tick);
-            if (last == null || ignoredDrops.contains(last.id())) return false;
+            if (last == null || loot.interruptedDrop() != null || ignoredDrops.contains(last.id())) return false;
             BlockPos at = BlockPos.ofFloored(last.position());
             var refused = refusedPockets.get(last.id());
             if (!safeQuarry(player, at) || !canPickUp(player, loot.item().getDefaultStack())
@@ -7889,7 +7913,8 @@ final class TaskRunner {
         if (quarry == null) {
             route.clear();
             pursuitGoal = null;
-            if (pursuit.committed(currentTick)) {
+            if (lookAfterDefense(player, currentTick)) return;
+            if (pursuit.committed(currentTick) && !loot.interruptedQuarry(currentTick)) {
                 motor.lookAtPoint(pursuit.lastSeen().add(0, .35, 0), Motor.LookMode.NORMAL);
                 statusText = "checking last " + target + " sighting for drops";
                 return;
@@ -7945,7 +7970,7 @@ final class TaskRunner {
      * A remembered position can guide a look, never an attack. */
     private LivingEntity observeQuarry(ClientPlayerEntity player, int tick) {
         var pursuit = loot.pursuit;
-        if (pursuit.tracking() && !pursuit.committed(tick)) {
+        if (pursuit.tracking() && !pursuit.committed(tick) && !loot.checkingQuarry(tick)) {
             pursuit.retire(tick);
             pursuitGoal = null;
         }
@@ -7955,7 +7980,7 @@ final class TaskRunner {
             if (!(seen instanceof net.minecraft.entity.mob.MobEntity) || !seen.isAlive() || !seen.canHit()
                     || !pursuit.accepts(seen.getId(), tick)
                     || !species.equals(Registries.ENTITY_TYPE.getId(seen.getType()).getPath())) continue;
-            pursuit.sight(seen.getId(), seen.getPos(), tick, false);
+            loot.seeQuarry(seen.getId(), seen.getPos(), tick);
             pursuit.observeHealth(seen.getHealth(), tick);
             return seen;
         }

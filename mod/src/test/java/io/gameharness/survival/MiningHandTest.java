@@ -2,32 +2,89 @@ package io.gameharness.survival;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.util.function.IntToDoubleFunction;
+import net.minecraft.block.Block;
+import net.minecraft.block.Blocks;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 final class MiningHandTest {
-    @Test
-    void staleCrosshairAndInstantMasksNeverPreferAnEmptyOrDisposableFirstSlot() {
-        // After a rock breaks, the rendered block hit can still point at its now-replaceable air cell.
-        int pick = 6;
-        IntToDoubleFunction oldMaskScores = i -> i == 0 ? 2 : i == 1 ? 1.5 : 0.5;
-        assertEquals(-1, Motor.miningSlot(pick, true, false, 0, oldMaskScores));
-        assertEquals(-1, Motor.miningSlot(pick, false, true, 100, oldMaskScores));
-        assertEquals(-1, Motor.miningSlot(pick, false, false, -1, oldMaskScores));
-        assertEquals(pick, Motor.miningSlot(pick, false, false, 0, oldMaskScores));
+    private final SimpleInventory pack = new SimpleInventory(41);
+
+    @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    private int choose(int selected, Block contact, boolean continuing) {
+        var state = contact.getDefaultState();
+        return Motor.miningSlot(pack, selected, state, state.getHardness(null, BlockPos.ORIGIN), continuing);
     }
 
-    @Test
-    void deliberateCutsKeepEquivalentToolsButSwitchForAnActualMiningAdvantage() {
-        int pick = Motor.miningSlot(6, false, false, 1.5f, i -> i == 0 || i == 6 ? 25 : 0.1);
-        assertEquals(6, pick);
-        int shovel = Motor.miningSlot(pick, false, false, 0.5f, i -> i == 3 ? 14 : 1);
-        assertEquals(3, shovel);
-        assertEquals(pick, Motor.miningSlot(shovel, false, false, 3, i -> i == pick ? 16 : 0.1));
+    @Test void staleCrosshairAndInstantMasksNeverPreferAnEmptyOrDisposableFirstSlot() {
+        pack.setStack(6, new ItemStack(Items.WOODEN_PICKAXE));
+        assertEquals(-1, choose(6, Blocks.AIR, false));
+        assertEquals(-1, choose(6, Blocks.WATER, false));
+        assertEquals(-1, choose(6, Blocks.BEDROCK, false));
+        assertEquals(6, choose(6, Blocks.SHORT_GRASS, false));
+    }
+
+    @Test void deliberateCutsKeepEquivalentToolsButSwitchForAnActualMiningAdvantage() {
+        pack.setStack(0, new ItemStack(Items.STONE_PICKAXE));
+        pack.setStack(6, new ItemStack(Items.STONE_PICKAXE));
+        pack.setStack(3, new ItemStack(Items.STONE_SHOVEL));
+        assertEquals(6, choose(6, Blocks.STONE, false));
+        assertEquals(3, choose(6, Blocks.DIRT, false));
+        assertEquals(0, choose(3, Blocks.STONE, false));
+    }
+
+    @Test void aSwordWithoutAnAxeGivesWayOnceAcrossATableAndLogs() {
+        pack.setStack(5, new ItemStack(Items.STONE_SWORD));
+        pack.setStack(12, new ItemStack(Items.IRON_AXE));
+        int hand = choose(5, Blocks.CRAFTING_TABLE, false);
+        assertTrue(pack.getStack(hand).isEmpty());
+        for (int i = 0; i < 3; i++) assertEquals(hand, choose(hand, Blocks.OAK_LOG, false));
+        assertTrue(pack.getStack(choose(5, Blocks.OAK_LOG, false)).isEmpty());
+        assertTrue(Motor.weaponScore(pack.getStack(5)) > Motor.weaponScore(pack.getStack(hand)));
+        assertEquals(5, choose(hand, Blocks.COBWEB, false));
+        pack.setStack(7, pack.removeStack(12));
+        assertEquals(7, choose(5, Blocks.CRAFTING_TABLE, false));
+        assertEquals(7, choose(5, Blocks.OAK_LOG, false));
+    }
+
+    @Test void fullBeltSpendsNoPickDurabilityOnDirtAndNeverShufflesMidCut() {
+        for (int i = 0; i < 9; i++) pack.setStack(i, new ItemStack(Items.WOODEN_PICKAXE));
+        assertEquals(5, choose(5, Blocks.DIRT, false));
+        pack.setStack(7, new ItemStack(Items.COBBLESTONE));
+        assertEquals(5, choose(5, Blocks.DIRT, true), "picking up rubble should not reset progress");
+        assertEquals(7, choose(5, Blocks.DIRT, false));
+        assertEquals(7, choose(7, Blocks.DIRT, false));
+        pack.setStack(2, new ItemStack(Items.STONE_SHOVEL));
+        assertEquals(7, choose(7, Blocks.DIRT, true));
+        assertEquals(2, choose(7, Blocks.DIRT, false));
+    }
+
+    @Test void wearingAWeaponAndHoldingAnItemThatDoesNotWearAreDifferentTies() {
+        pack.setStack(4, new ItemStack(Items.WOODEN_SWORD));
+        pack.setStack(5, new ItemStack(Items.BOW));
+        assertEquals(5, choose(5, Blocks.OAK_LOG, false));
+        assertTrue(pack.getStack(choose(4, Blocks.DIRT, false)).isEmpty());
+        assertEquals(4, choose(4, Blocks.STONE, true), "no tie swap on an ongoing clearance cut");
+        pack.setStack(7, new ItemStack(Items.WOODEN_PICKAXE));
+        assertEquals(7, choose(4, Blocks.STONE, true), "switch for a newly possible harvest");
+    }
+
+    @Test void scarceIronStillHarvestsDiamondsAndStoneDoesTheBulkCuts() {
+        var iron = new ItemStack(Items.IRON_PICKAXE);
+        iron.setDamage(iron.getMaxDamage() - 3);
+        pack.setStack(1, iron);
+        pack.setStack(7, new ItemStack(Items.STONE_PICKAXE));
+        assertEquals(7, choose(1, Blocks.COBBLESTONE, false));
+        assertEquals(1, choose(7, Blocks.DIAMOND_ORE, false));
+        assertEquals(1, choose(7, Blocks.DIAMOND_ORE, true));
     }
 
     @Test

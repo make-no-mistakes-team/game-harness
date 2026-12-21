@@ -5,7 +5,6 @@ import io.gameharness.survival.mixin.AgentMiningAccess;
 import io.gameharness.survival.mixin.AgentSprintAccess;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BooleanSupplier;
-import java.util.function.IntToDoubleFunction;
 import net.fabricmc.fabric.api.event.client.player.ClientPlayerBlockBreakEvents;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
@@ -18,8 +17,10 @@ import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.Window;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.component.DataComponentTypes;
+import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.item.AxeItem;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.BucketItem;
@@ -1104,8 +1105,11 @@ final class Motor {
                     || !rayHitsBlock(world, player, player.getEyePos(), aim, hitPos)) return false;
         }
         var inv = player.getInventory();
-        int slot = miningSlot(inv.selectedSlot, contact.isAir(), !contact.getFluidState().isEmpty(),
-            contact.getHardness(world, hitPos), i -> toolScore(inv.getStack(i), contact));
+        var previous = mining.consumed();
+        boolean continuing = previous != null && previous.matches(tick - 1, world, player, hitPos, contact)
+            && previous.slot() == inv.selectedSlot
+            && ItemStack.areItemsAndComponentsEqual(previous.hand(), player.getMainHandStack());
+        int slot = miningSlot(inv, inv.selectedSlot, contact, contact.getHardness(world, hitPos), continuing);
         if (slot < 0 || !HeldMining.permits(contact, inv.getStack(slot), purpose, player.getBlockPos(), hitPos))
             return false;
         if (slot != inv.selectedSlot) inv.selectedSlot = slot;
@@ -1711,20 +1715,39 @@ final class Motor {
 
     // The old rendered hit can briefly point at freshly broken air. It is replaceable,
     // but isn't a mask to attack. Real zero-hardness masks cost no tool durability.
-    static int miningSlot(int selected, boolean air, boolean fluid, float hardness, IntToDoubleFunction score) {
-        if (air || fluid || hardness < 0) return -1;
+    static int miningSlot(Inventory inv, int selected, BlockState contact, float hardness, boolean continuing) {
+        if (contact.isAir() || !contact.getFluidState().isEmpty() || hardness < 0) return -1;
         if (hardness == 0) return selected;
+        var held = inv.getStack(selected);
+        // Keep a valid cut through pickups. A newly available harvest tool
+        // still matters if finishing with this hand would lose the drop.
+        if (continuing && (!contact.isToolRequired() || held.isSuitableFor(contact))) return selected;
+        boolean spare = !continuing && needlessWear(held, contact);
         int best = selected;
-        double bestScore = score.applyAsDouble(selected);
+        double bestScore = toolScore(held, contact);
         for (int i = 0; i < 9; i++) {
             if (i == selected) continue;
-            double candidate = score.applyAsDouble(i);
-            if (candidate > bestScore + 0.05) {
+            var stack = inv.getStack(i);
+            double candidate = toolScore(stack, contact);
+            if (candidate > bestScore + 0.05
+                    || spare && best == selected && candidate == bestScore && !stack.isDamageable()) {
                 bestScore = candidate;
                 best = i;
             }
         }
         return best;
+    }
+
+    private static boolean needlessWear(ItemStack held, BlockState contact) {
+        var tool = held.get(DataComponentTypes.TOOL);
+        if (tool == null || tool.damagePerBlock() <= 0 || !held.isDamageable()
+                || held.isSuitableFor(contact) || held.getMiningSpeedMultiplier(contact) > 1) return false;
+        // Some drops depend on the held item even at ordinary hand speed.
+        if (held.isOf(Items.SHEARS)) return false;
+        for (var enchantment : held.getEnchantments().getEnchantments()) {
+            if (enchantment.matchesKey(Enchantments.SILK_TOUCH) || enchantment.matchesKey(Enchantments.FORTUNE)) return false;
+        }
+        return true;
     }
 
     static float toolScore(ItemStack stack, BlockState state) {

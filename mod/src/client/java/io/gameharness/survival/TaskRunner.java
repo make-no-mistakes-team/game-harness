@@ -5831,6 +5831,15 @@ final class TaskRunner {
         }
     }
 
+    static boolean mayExtendSurvey(Task task, boolean modelControlled, int targetY) {
+        // A bounded inspection never grants a model or field order an
+        // open-ended tunnel. Player only owns its own choice of the next
+        // gallery when a deep inspection runs out of fresh faces.
+        return !modelControlled && task != null && "local".equals(task.source()) && task.pos() == null
+            && task.kind() == TaskKind.EXPLORE_CAVE && SurfaceSurvey.lava(task.target())
+            && task.count() == targetY && targetY <= -51;
+    }
+
     private void tickDescentAndBranchMine(ClientPlayerEntity player, ClientWorld world,
                                           String oreLabel, int targetY, int currentTick) {
         boolean digging = active.kind() == TaskKind.DIG_DOWN;
@@ -5873,11 +5882,17 @@ final class TaskRunner {
         }
         if (exploring && descentLateralTicks <= 0 && feet.getY() >= targetY - 4
                 && (feet.getY() <= targetY || branchWaypoint != null && feet.getY() <= targetY + 2)) {
+            boolean extend = mayExtendSurvey(active, modelControlled, targetY);
+            if (extend && branch.current() != null && branch.current().contains(feet)) {
+                advanceGallery(player, feet, oreLabel, targetY, opts, currentTick);
+                return;
+            }
             BlockPos probe = caves == null ? null : caves.probeWaypoint(oreLabel, targetY, feet,
                 route.blocksBrokenCount(), CaveExplorer.branchDirection(caves.lava.bearing(perception, player.getBlockPos(), currentTick),
                     BRANCH_DIRECTIONS[branchDirIndex]), perception);
             if (probe == null) {
-                finishActive("partial", "no further safe leads for " + oreLabel + " near y=" + targetY, currentTick);
+                if (extend) advanceGallery(player, feet, oreLabel, targetY, opts, currentTick);
+                else finishActive("partial", "no further safe leads for " + oreLabel + " near y=" + targetY, currentTick);
                 return;
             }
             if (!probe.equals(branchWaypoint)) {
@@ -5967,7 +5982,9 @@ final class TaskRunner {
         if (leg == null) {
             route.clear();
             branchWaypoint = null;
-            finishOreAttempt(player, "no fresh safe mining face at this level", tick);
+            if (active.kind() == TaskKind.EXPLORE_CAVE)
+                finishActive("partial", "no fresh safe gallery for " + oreLabel + " near y=" + targetY, tick);
+            else finishOreAttempt(player, "no fresh safe mining face at this level", tick);
             return;
         }
         if (leg != old || !leg.end().equals(branchWaypoint)) {
@@ -8463,17 +8480,28 @@ final class TaskRunner {
     /** Unassigned time permits local observation and recovery. Only player-only play chooses a new goal here. */
     private Task planNextLocalTask(ClientPlayerEntity player) {
         var proposed = chooseLocalTask(player);
-        if (proposed == null || modelControlled || proposed.pos() != null
-                || proposed.kind() != TaskKind.MINE_ORE && proposed.kind() != TaskKind.MINE_STONE
-                    && proposed.kind() != TaskKind.FILL_WATER
-                || !isLocalTaskOnCooldown(proposed.kind(), proposed.target(), lastTick)) return proposed;
+        if (proposed == null || modelControlled || proposed.pos() != null) return proposed;
+        boolean search = switch (proposed.kind()) {
+            case MINE_ORE, MINE_STONE, FILL_WATER, GATHER_WOOD, GATHER_FLINT, EXPLORE_CAVE -> true;
+            default -> false;
+        };
+        if (!search || !isLocalTaskOnCooldown(proposed.kind(), proposed.target(), lastTick)) return proposed;
         var feet = player.getBlockPos();
+        if (proposed.kind() == TaskKind.EXPLORE_CAVE && SurfaceSurvey.lava(proposed.target())
+                && caves.lava.available(perception, feet, lastTick)) return proposed;
         if (proposed.kind() == TaskKind.FILL_WATER && passByBuckets(player, lastTick) > 0
                 && (findArmReachStillWater(player, client.world, lastTick) != null
                     || waterSearch.canStop(perception, feet, null, lastTick))) return proposed;
-        return localSearch(proposed, perception, feet, blacklistedTargets,
+        var alternative = localSearch(proposed, perception, feet, blacklistedTargets,
             p -> !MiningFace.supports(player.getBoundingBox(), p) && availableOre(feet, p),
             isUndergroundOrRoofed(player, client.world));
+        if (alternative != proposed && ResourceExpedition.directed(alternative)
+                && isLocalTaskOnCooldown(alternative.kind(), alternative.target(), lastTick)) {
+            // Both the face and the way into a different pocket failed.
+            // Let the climb controller retrace a witnessed exit.
+            return localTask(TaskKind.EXPLORE, "explore", 10, null);
+        }
+        return alternative;
     }
 
     static Task localSearch(Task task, Perception sight, BlockPos feet, Set<BlockPos> skipped,
@@ -8484,6 +8512,7 @@ final class TaskRunner {
             // earlier opportunity during the exit, even below the surface.
             return new Task(task.id(), TaskKind.EXPLORE, "water", 10, null, true, "local");
         }
+        if (isSurfaceSeekingTask(task.kind())) underground = false;
         var kind = gatherOreKind(task.target());
         if (task.kind() == TaskKind.MINE_ORE && kind != null) {
             var seen = new OreDeposits(sight, Vec3d.ofBottomCenter(feet), true, p -> false)
@@ -8492,7 +8521,15 @@ final class TaskRunner {
         }
         // A failed blind dig needs new ground, not a mandatory trip to the surface.
         return new Task(task.id(), TaskKind.EXPLORE,
-            underground ? "seek:underground:" + task.target() + " approach" : "explore", 10, null, true, "local");
+            underground ? "seek:underground:" + task.target() + " approach" : "explore",
+            task.kind() == TaskKind.EXPLORE_CAVE ? 24 : 10, null, true, "local");
+    }
+
+    static TaskKind localMeal(boolean safe, boolean canCook, boolean canHunt,
+                              java.util.function.BiPredicate<TaskKind, String> cooling) {
+        if (!safe) return null;
+        if (canCook && !cooling.test(TaskKind.SMELT, "raw_meat")) return TaskKind.SMELT;
+        return canHunt && !cooling.test(TaskKind.GATHER_FOOD, "food") ? TaskKind.GATHER_FOOD : null;
     }
 
     private Task chooseLocalTask(ClientPlayerEntity player) {
@@ -8597,24 +8634,22 @@ final class TaskRunner {
             return localLavaSearch(player);
         }
 
-        // 0. Food acquisition & cooking:
-        //    - If injured/hungry with no food, grab visible food immediately
-        //    - When armed on the surface with < 4 edible food and animals/berries right in sight, stock up before caving!
-        //    - When carrying raw meat + furnace + fuel (and low on cooked food), cook it into high-saturation cooked meat!
+        // A visible sheep cannot authorize a hunt while safety still rules
+        // out foraging. Check that gate before issuing any new meal order.
         int edibleFood = GuiHands.countEdibleFood(player, true);
         int rawMeat = countRawMeat(player);
         int cookedMeat = countCookedMeat(player);
         boolean hungryOrHurt = player.getHealth() < 12f || player.getHungerManager().getFoodLevel() <= 10;
-        if (hungryOrHurt && edibleFood == 0
-                && (!perception.visibleFoodAnimals().isEmpty() || !perception.observedBerries().isEmpty())) {
-            return localTask(TaskKind.GATHER_FOOD, "food", 4, null);
-        }
-        if (hasFurnace && rawMeat > 0 && (hungryOrHurt || (pickTier >= 1 && rawMeat >= 2)) && cookedMeat < 6
-                && GuiHands.countFuelUnits(player) >= 2) {
+        boolean cook = hasFurnace && rawMeat > 0 && (hungryOrHurt || pickTier >= 1 && rawMeat >= 2)
+            && cookedMeat < 6 && GuiHands.countFuelUnits(player) >= 2;
+        boolean huntNow = (hungryOrHurt && edibleFood == 0 || pickTier >= 2 && player.getBlockY() >= 54 && edibleFood < 4)
+            && (!perception.visibleFoodAnimals().isEmpty() || !perception.observedBerries().isEmpty());
+        var meal = localMeal((cook || huntNow) && safeForFood(player, lastTick), cook, huntNow,
+            (kind, target) -> isLocalTaskOnCooldown(kind, target, lastTick));
+        if (meal == TaskKind.SMELT) {
             return localTask(TaskKind.SMELT, "raw_meat", cookedMeat + Math.min(rawMeat, 6), null);
         }
-        if (pickTier >= 2 && player.getBlockY() >= 54 && edibleFood < 4
-                && (!perception.visibleFoodAnimals().isEmpty() || !perception.observedBerries().isEmpty())) {
+        if (meal == TaskKind.GATHER_FOOD) {
             return localTask(TaskKind.GATHER_FOOD, "food", 4, null);
         }
 

@@ -45,7 +45,9 @@ final class CaveJourney {
             pause();
             return false;
         }
-        if (!label.equals(purpose)) {
+        // A fresh local relocation starts at the latest failed face.
+        // A model revising a journey retains the distance it requested.
+        if (!label.equals(purpose) || "local".equals(task.source()) && distance.reached()) {
             reset();
             purpose = label;
             level = BlockPos.ofFloored(from).getY();

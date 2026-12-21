@@ -89,7 +89,7 @@ final class BranchMine {
 
     int emptyLegs() { return dryWalks; }
 
-    /** Called only for a blind ore search that already owns movement.
+    /** Called only for a blind search that already owns movement.
      * A replan, a meal or a replacement pick doesn't buy a fresh trial. */
     Leg next(Perception sight, BlockPos feet, int y, Direction preferred, int tick) {
         if (origin == null || tick - last > 2400 || Math.abs(level - y) > 3

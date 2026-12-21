@@ -166,6 +166,39 @@ final class TravelGazeTest {
         assertFalse(Motor.clearRunway(sight, new Vec3d(.5, -.125, .5), 1, 0));
     }
 
+    @Test void oneStepUpWithAWideExitCarriesMomentumUntilActualTouchdown() {
+        VanillaTags.load();
+        var a = BlockPos.ORIGIN;
+        var lip = a.south().up();
+        var map = new HashMap<BlockPos, BlockState>();
+        var walk = new java.util.ArrayList<Pathfinder.Step>();
+        walk.add(step(a, lip, STEP_UP));
+        for (int i = 0; i < 4; i++) {
+            var p = lip.south(i);
+            if (i > 0) walk.add(step(p.north(), p, WALK));
+            for (int dx = -1; dx <= 1; dx++) {
+                var land = p.east(dx);
+                map.put(land.down(), Blocks.NETHERRACK.getDefaultState());
+                for (int j = 0; j < 3; j++) map.put(land.up(j), Blocks.AIR.getDefaultState());
+            }
+        }
+        var pos = Vec3d.ofBottomCenter(a);
+        assertTrue(RouteExecutor.riseLane(walk, 0, pos, 0, map::get, null));
+        assertFalse(RouteExecutor.riseLane(walk, 0, pos, 40, map::get, null));
+        assertEquals(3, RouteExecutor.afterRise(walk, 0));
+        var touchdown = Vec3d.ofBottomCenter(lip.south(2));
+        assertFalse(RouteExecutor.reached(touchdown, false, walk.get(2), false, false));
+        assertTrue(RouteExecutor.reached(touchdown, true, walk.get(2), false, false));
+        var shelf = lip.south(2).east().down();
+        map.remove(shelf);
+        assertFalse(RouteExecutor.riseLane(walk, 0, pos, 0, map::get, null));
+        map.put(shelf, Blocks.LAVA.getDefaultState());
+        assertFalse(RouteExecutor.riseLane(walk, 0, pos, 0, map::get, null));
+        walk.set(2, step(lip.south(), lip.south().east(), WALK));
+        assertEquals(1, RouteExecutor.afterRise(walk, 0));
+        assertFalse(RouteExecutor.riseLane(walk, 0, pos, 0, map::get, null));
+    }
+
     @Test
     void aSprintCannotStartInMidairAboveARollingSeriesOfLedges() {
         VanillaTags.load();

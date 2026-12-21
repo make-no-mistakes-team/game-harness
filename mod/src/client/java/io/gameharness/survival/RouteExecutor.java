@@ -535,12 +535,18 @@ final class RouteExecutor {
             || Pathfinder.besideCliff(perception, player.getBlockPos());
         boolean steerLook = !align && !lookAhead(player, step, nearLavaDrop || cliff);
 
+        // A broad landing can carry the stride through a rise. A lone
+        // stair or an exposed lip still needs the ordinary landing brake.
+        boolean through = !nearLavaDrop && !cliff && step.kind() == Pathfinder.MoveKind.STEP_UP
+            && riseLane(plan.steps(), stepIndex, player.getPos(), player.getYaw(), perception::getObserved, flood);
         // Stay with the landing until contact. Continuing to press forward until the
         // center is underfoot carries a jumping player off a one-block-wide tread.
         if (!player.isOnGround() && !player.isTouchingWater()
                 && (isAscent(step) || step.kind() == Pathfinder.MoveKind.DROP
                     || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
-            motor.moveToward(flightTarget(step, player.getVelocity()), false, false, false, false);
+            if (through) motor.followRoute(Vec3d.ofBottomCenter(plan.steps().get(stepIndex + 3).to()),
+                player.isSprinting(), false, false, false);
+            else motor.moveToward(flightTarget(step, player.getVelocity()), false, false, false, false);
             return Status.RUNNING;
         }
 
@@ -556,6 +562,7 @@ final class RouteExecutor {
         boolean nextIsBridge = plan != null && stepIndex + 1 < plan.steps().size()
             && plan.steps().get(stepIndex + 1).kind() == Pathfinder.MoveKind.BRIDGE;
         boolean canSprint = !nextIsBridge && !nearLavaDrop && !cliff && canSprintSegment(player, stepIndex);
+        if (isAscent(step)) canSprint &= through;
         boolean sneak = step.kind() == Pathfinder.MoveKind.BRIDGE
             || nextIsBridge
             || nearLavaDrop || cliff && !isAscent(step) && step.kind() != Pathfinder.MoveKind.SWIM;
@@ -834,8 +841,8 @@ final class RouteExecutor {
     private void advanceArrivedSteps(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         List<Pathfinder.Step> steps = plan.steps();
         // Check if we're already at a slightly later step along a pure walking segment
-        int lookMax = stepIndex;
-        while (lookMax < stepIndex + 2 && lookMax + 1 < steps.size()
+        int lookMax = afterRise(steps, stepIndex);
+        while (flat(steps.get(stepIndex)) && lookMax < stepIndex + 2 && lookMax + 1 < steps.size()
                 && flat(steps.get(lookMax)) && flat(steps.get(lookMax + 1))) lookMax++;
         for (int i = lookMax; i >= stepIndex; i--) {
             Pathfinder.Step s = steps.get(i);
@@ -865,6 +872,43 @@ final class RouteExecutor {
                 return;
             }
         }
+    }
+
+    // On touchdown the center may already be past the first upper
+    // block. Only skip through uninterrupted level ground, never a cut,
+    // a placement, a turn, or another rise. reached() still needs support.
+    static int afterRise(List<Pathfinder.Step> steps, int idx) {
+        var first = steps.get(idx);
+        if (first.kind() != Pathfinder.MoveKind.STEP_UP || !first.toBreak().isEmpty()
+                || !first.toPlace().isEmpty()) return idx;
+        var dir = first.to().subtract(first.from()).down();
+        if (dir.getManhattanDistance(BlockPos.ORIGIN) != 1) return idx;
+        int last = idx;
+        while (last + 1 < steps.size() && last < idx + 3) {
+            var next = steps.get(last + 1);
+            if (next.kind() != Pathfinder.MoveKind.WALK || !next.toBreak().isEmpty() || !next.toPlace().isEmpty()
+                    || !next.from().equals(steps.get(last).to()) || !next.to().equals(next.from().add(dir))) break;
+            last++;
+        }
+        return last;
+    }
+
+    static boolean riseLane(List<Pathfinder.Step> steps, int idx, Vec3d pos, float yaw,
+                            Function<BlockPos, BlockState> seen, FloodResponse flood) {
+        if (afterRise(steps, idx) < idx + 3) return false;
+        var first = steps.get(idx);
+        BlockPos from = first.from();
+        int dx = first.to().getX() - from.getX(), dz = first.to().getZ() - from.getZ();
+        if (Math.abs(MathHelper.wrapDegrees(yaw - landingYaw(first))) > 12
+                || Math.abs((pos.x - from.getX() - .5) * dz - (pos.z - from.getZ() - .5) * dx) > .27) return false;
+        for (int i = idx; i <= idx + 3; i++) {
+            var step = steps.get(i);
+            var p = step.to();
+            if (flood != null && flood.blocks(step) || !dryTread(p, seen)
+                    || !protectedEnd(p.add(-dz, 0, dx), seen) || !protectedEnd(p.add(dz, 0, -dx), seen)
+                    || i <= idx + 1 && !Pathfinder.dry(seen.apply(p.up(2)))) return false;
+        }
+        return true;
     }
 
     /**
@@ -1021,6 +1065,8 @@ final class RouteExecutor {
             Pathfinder.Step next = steps.get(i);
             if (flood != null && flood.blocks(next) || Pathfinder.besideCliff(perception, next.to())
                     || nearLavaEdge(next.to())) return false;
+            if (isAscent(next) && !riseLane(steps, i, player.getPos(), player.getYaw(),
+                    perception::getObserved, flood)) return false;
         }
         return true;
     }

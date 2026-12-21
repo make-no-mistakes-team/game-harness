@@ -78,6 +78,10 @@ final class DragonFightTest {
 
     @Test
     void healingDoesNotWasteApplesDuringRegeneration() {
+        assertTrue(DragonFight.mayEat(false, 12));
+        assertTrue(DragonFight.shouldEat(6.7f, 16, false, 200));
+        assertFalse(DragonFight.mayEat(true, 200));
+        assertFalse(DragonFight.mayEat(false, 5));
         assertTrue(DragonFight.shouldEat(10, 20, false, 46));
         assertFalse(DragonFight.shouldEat(10, 20, true, 46));
         assertTrue(DragonFight.shouldEat(20, 12, false, 46));

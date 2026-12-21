@@ -8,6 +8,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class TowerAccessTest {
+    @Test void landingOnAnElevatedFragmentDoesNotReturnControlToOrdinaryTravel() {
+        assertEquals(TowerAccess.Phase.LANDING, TowerAccess.afterFall(1, false, false));
+        assertEquals(TowerAccess.Phase.DESCEND, TowerAccess.afterFall(14, true, true));
+        assertEquals(TowerAccess.Phase.RECOVER, TowerAccess.afterFall(13, true, false));
+        assertEquals(TowerAccess.Phase.IDLE, TowerAccess.afterFall(0, true, false));
+    }
+
     @Test void escapeFromBreathUsesObservedGroundAndWaterInsteadOfMiningThroughMoreDamage() {
         assertTrue(TowerEscape.allowed(6, 2, true, true));
         assertTrue(TowerEscape.allowed(19, 20, true, true));

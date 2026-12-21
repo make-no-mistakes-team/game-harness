@@ -17,7 +17,7 @@ import net.minecraft.util.hit.HitResult;
 
 /** Physical access to a witnessed tower. The model chooses crystal work. No assumed tower coordinates. */
 final class TowerAccess {
-    enum Phase { IDLE, APPROACH, ASCEND, SURVEY, OPEN, FIRE, MELEE, DESCEND, RECOVER }
+    enum Phase { IDLE, APPROACH, ASCEND, SURVEY, OPEN, FIRE, MELEE, DESCEND, LANDING, RECOVER }
     record Site(Vec3d pillar, Vec3d stance, BlockPos cage) {}
     private record Tried(Vec3d pos, int until) {}
 
@@ -54,7 +54,7 @@ final class TowerAccess {
 
     boolean busy() { return phase != Phase.IDLE; }
     boolean committed() { return busy() && phase != Phase.APPROACH; }
-    boolean canPause() { return next == null && !descent.ownsDescentMovement(); }
+    boolean canPause() { return phase != Phase.LANDING && next == null && !descent.ownsDescentMovement(); }
     String status() { return status; }
     int shots() { return elevatedShots; }
     int confirmed() { return confirmed; }
@@ -196,6 +196,26 @@ final class TowerAccess {
         end("left scaffold after interruption", 100);
     }
 
+    /** A successful clutch can leave the player on a fragment of the original pillar. */
+    void fallStarted(int now) {
+        if (!committed() || base == null) {
+            interrupted(now);
+            return;
+        }
+        if (phase == Phase.LANDING) return;
+        tick = now;
+        route.clear();
+        escape.reset();
+        next = null;
+        set(Phase.LANDING);
+    }
+
+    static Phase afterFall(int heightAboveBase, boolean supported, boolean ownScaffold) {
+        if (!supported) return Phase.LANDING;
+        if (heightAboveBase <= 2) return Phase.IDLE;
+        return ownScaffold ? Phase.DESCEND : Phase.RECOVER;
+    }
+
     static boolean shouldDescend(Phase phase, boolean pendingPlacement, boolean changedGoal, boolean danger) {
         return phase != Phase.IDLE && phase != Phase.APPROACH && phase != Phase.DESCEND && phase != Phase.RECOVER
                 && !pendingPlacement && (changedGoal || danger);
@@ -205,6 +225,25 @@ final class TowerAccess {
         tick = now;
         var player = client.player;
         if (!busy()) return;
+        if (phase == Phase.LANDING) {
+            BlockPos floor = player.getBlockPos().down();
+            Phase nextPhase = afterFall(player.getBlockY() - base.getY(), player.isOnGround(),
+                    placed.contains(floor) && client.world.getBlockState(floor).isOf(Blocks.COBBLESTONE));
+            if (nextPhase == Phase.LANDING) {
+                if (player.isTouchingWater() && player.getBlockY() <= base.getY() + 2)
+                    end("landed in water below the tower", 70);
+                else status = "checking footing after the fall";
+                return;
+            }
+            if (nextPhase == Phase.IDLE) {
+                end("landed below the tower", 70);
+                return;
+            }
+            if (nextPhase == Phase.DESCEND) {
+                while (!placed.isEmpty() && !placed.peek().equals(floor)) placed.pop();
+            }
+            set(nextPhase);
+        }
         if (base != null && phase != Phase.APPROACH && (player.isOnGround() || escape.active())
                 && (sight.danger() != null || escape.active())) {
             // Mining our column is too slow while breath is damaging us. A supported
@@ -227,7 +266,8 @@ final class TowerAccess {
         }
         if (base != null && (ArenaSearch.horizontal(player.getPos(), Vec3d.ofBottomCenter(base)) > 1.15
                 || player.getY() < base.getY() - .6)) {
-            end("knocked away from scaffold", 70);
+            if (player.getY() > base.getY() + 2) fallStarted(now);
+            else end("knocked away from scaffold", 70);
             return;
         }
         boolean withdraw = tick - started > 1050 || player.getHealth() < 9 || sight.danger() != null

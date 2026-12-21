@@ -216,7 +216,7 @@ final class DragonFight {
 
         if (fall.tick(tick, breath.active() || pursuer != null)) {
             breath.reset();
-            tower.interrupted(tick);
+            tower.fallStarted(tick);
             foodSlot = -1;
             landing = null;
             detour = null;
@@ -268,17 +268,18 @@ final class DragonFight {
             status = "defending against an attacking enderman";
             return;
         }
-        if (recovery.tick(tick, this::move, pursuer != null)) {
-            status = recovery.status();
-            return;
-        }
+        // A missing drop must not monopolize the controls while the player can heal.
         if (foodSlot >= 0 && continueMeal()) return;
-        if (tick - lastDefense >= 12 && shouldEat(player.getHealth(), player.getHungerManager().getFoodLevel(),
+        if (mayEat(pursuer != null, tick - lastDefense) && shouldEat(player.getHealth(), player.getHungerManager().getFoodLevel(),
                 player.hasStatusEffect(StatusEffects.REGENERATION), tick - lastMeal)) {
             int slot = player.getHealth() <= 13 && !player.hasStatusEffect(StatusEffects.REGENERATION)
                     ? motor.findHotbarItem(Items.GOLDEN_APPLE) : -1;
             if (slot < 0) slot = motor.findHotbarFood(false);
             if (slot >= 0 && startMeal(slot)) return;
+        }
+        if (recovery.tick(tick, this::move, pursuer != null)) {
+            status = recovery.status();
+            return;
         }
         if (!player.hasStatusEffect(StatusEffects.SLOW_FALLING) && tick - lastPotion > 100) {
             int slot = motor.findHotbarItem(Items.POTION);
@@ -339,6 +340,10 @@ final class DragonFight {
             }
             default -> finish("failed", "unsupported arena action");
         }
+    }
+
+    static boolean mayEat(boolean threatened, int ticksSinceDefense) {
+        return !threatened && ticksSinceDefense >= 12;
     }
 
     static boolean shouldEat(float health, int food, boolean regeneration, int sinceMeal) {

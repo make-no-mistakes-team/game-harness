@@ -525,7 +525,7 @@ final class WaterSearch {
 
     static boolean possibleRay(Perception sight, BlockPos feet, BlockPos target) {
         var eye = Vec3d.ofBottomCenter(feet).add(0, 1.62, 0);
-        return contact(eye, target, point -> obstruction(sight, eye, point, null) == null) != null;
+        return possibleContact(eye, target, point -> obstruction(sight, eye, point, null) == null);
     }
 
     // Only the single witnessed obstruction of a reachable ray, never a tunnel into a pocket.
@@ -599,7 +599,7 @@ final class WaterSearch {
                         || x == target.getX() && z == target.getZ()
                         || !Perception.isSolidSupport(sight.getObserved(stand.down()))) return false;
                 var eye = Vec3d.ofBottomCenter(stand).add(0, 1.62, 0);
-                return contact(eye, target, point -> obstruction(sight, eye, point, stand.up()) == null) != null;
+                return possibleContact(eye, target, point -> obstruction(sight, eye, point, stand.up()) == null);
             }
             public boolean workPocket(int x, int y, int z) { return isSatisfied(x, y, z); }
             public boolean allowsStep(Pathfinder.Step step) {
@@ -675,11 +675,19 @@ final class WaterSearch {
 
     static Contact contact(Vec3d eye, BlockPos pos, Predicate<Vec3d> hit) {
         if (eye.squaredDistanceTo(pos.getX() + .5, pos.getY() + .85, pos.getZ() + .5) > PROBE_RANGE_SQ) return null;
+        var aim = BucketSight.find(eye, pos, OFFSETS, null, hit);
+        return aim == null ? null : new Contact(pos, aim);
+    }
+
+    // Path search scores many hypothetical stances. Check fine aim only
+    // when the player is actually in place to use the bucket.
+    private static boolean possibleContact(Vec3d eye, BlockPos pos, Predicate<Vec3d> hit) {
+        if (eye.squaredDistanceTo(aim(pos)) > PROBE_RANGE_SQ) return false;
         for (var offset : OFFSETS) {
-            var point = new Vec3d(pos.getX() + offset[0], pos.getY() + offset[1], pos.getZ() + offset[2]);
-            if (eye.squaredDistanceTo(point) <= Motor.REACH_SQ && hit.test(point)) return new Contact(pos, point);
+            var point = Vec3d.of(pos).add(offset[0], offset[1], offset[2]);
+            if (eye.squaredDistanceTo(point) <= Motor.REACH_SQ && hit.test(point)) return true;
         }
-        return null;
+        return false;
     }
 
     boolean canScoop(BlockPos pos, int tick) {

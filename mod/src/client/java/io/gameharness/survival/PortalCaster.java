@@ -2906,11 +2906,23 @@ final class PortalCaster {
         } else if (!player.getBlockPos().equals(approach.stand())) {
             if (!approach.accessible(observedProbe()) || !navigateDryAroundPool(player, world, approach.stand()))
                 abandonAngle();
-        } else if (canSeeLiquidSource(player, world, source, false)) {
-            tryScoopLiquid(player, world, source, false);
         } else {
-            motor.lookAtPoint(Vec3d.ofCenter(source), Motor.LookMode.FINE);
-            if (++blockedAimTicks > 12) abandonAngle();
+            Vec3d aim = findLiquidAimPoint(player, world, source, false);
+            if (aim == null) {
+                motor.lookAtPoint(Vec3d.ofCenter(source), Motor.LookMode.FINE);
+                if (++blockedAimTicks > 12) abandonAngle();
+            } else if (!scoopAt(player, world, source, false, aim) && approach != null
+                    && motor.workPoseReady() && motor.currentAimErrorDeg() <= CameraMotion.FINE_TOLERANCE) {
+                // A plausible point isn't a usable ray. Once the turn settles,
+                // count missed contacts separately from time walking to the rim.
+                if (previousAim != null && previousAim.tick() == currentTick) blockedAimTicks = 0;
+                else if (++blockedAimTicks >= 4) {
+                    if (tracer != null) tracer.event("portal_miss", "stage", stage.name(),
+                        "from", player.getBlockPos().toShortString(), "target", source.toShortString(),
+                        "reason", "no contact after turn");
+                    abandonAngle();
+                }
+            }
         }
         return RunStatus.RUNNING;
     }
@@ -3344,43 +3356,28 @@ final class PortalCaster {
         return false;
     }
 
-    /** Probes multiple points across a water/lava source surface so a shore lip never blocks bucket scooping. */
     private Vec3d findLiquidAimPoint(ClientPlayerEntity player, ClientWorld world, BlockPos sourcePos, boolean water) {
         if (water ? !isStillWater(world, sourcePos) : !isStillLava(world, sourcePos)) return null;
         Vec3d eye = player.getEyePos();
-        if (water && (stage == Stage.RECOVER_WATERFALL || stage == Stage.RECOVER_FRAME_WATER
-                || stage == Stage.IDLE && departure != null) && site != null) {
-            Vec3d low = new ShoreWaterfall(site).reclaimAim();
-            if (eye.squaredDistanceTo(low) <= 4.35 * 4.35) {
-                var hit = world.raycast(new RaycastContext(
-                    eye, low, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.SOURCE_ONLY, player));
-                if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(sourcePos)) return low;
-            }
-        }
-        double[] ys = water ? new double[] { 0.88, 0.72, 0.55, 0.35 } : new double[] { 0.86, 0.70, 0.52 };
-        double[][] xzs = { { 0.5, 0.5 }, { 0.32, 0.5 }, { 0.68, 0.5 }, { 0.5, 0.32 }, { 0.5, 0.68 } };
-        for (double dy : ys) {
-            for (double[] xz : xzs) {
-                Vec3d candidate = new Vec3d(sourcePos.getX() + xz[0], sourcePos.getY() + dy, sourcePos.getZ() + xz[1]);
-                if (eye.squaredDistanceTo(candidate) > 4.35 * 4.35) continue;
-                BlockHitResult hit = world.raycast(new RaycastContext(
-                    eye, candidate, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.SOURCE_ONLY, player));
-                if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(sourcePos)) {
-                    return candidate;
-                }
-            }
-        }
-        return null;
+        boolean reclaim = water && (stage == Stage.RECOVER_WATERFALL || stage == Stage.RECOVER_FRAME_WATER
+            || stage == Stage.IDLE && departure != null) && site != null;
+        var low = reclaim ? new ShoreWaterfall(site).reclaimAim() : null;
+        return BucketSight.find(eye, sourcePos, water, low, point -> {
+            var hit = world.raycast(new RaycastContext(eye, point, RaycastContext.ShapeType.OUTLINE,
+                RaycastContext.FluidHandling.SOURCE_ONLY, player));
+            return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(sourcePos);
+        });
     }
 
     private boolean tryScoopLiquid(ClientPlayerEntity player, ClientWorld world, BlockPos sourcePos, boolean water) {
+        Vec3d aim = findLiquidAimPoint(player, world, sourcePos, water);
+        return aim != null && scoopAt(player, world, sourcePos, water, aim);
+    }
+
+    private boolean scoopAt(ClientPlayerEntity player, ClientWorld world, BlockPos sourcePos, boolean water, Vec3d aim) {
         int emptySlot = motor.findHotbarItem(Items.BUCKET);
         if (emptySlot < 0) return false;
         player.getInventory().selectedSlot = emptySlot;
-        Vec3d aim = findLiquidAimPoint(player, world, sourcePos, water);
-        if (aim == null) {
-            aim = new Vec3d(sourcePos.getX() + 0.5, sourcePos.getY() + 0.86, sourcePos.getZ() + 0.5);
-        }
         motor.lookAtPoint(aim, Motor.LookMode.FINE);
         if (bucketCooldownTicks > 0) return false;
         BlockHitResult hit = raycastPlayerLook(player, world, 4.45, RaycastContext.FluidHandling.SOURCE_ONLY);

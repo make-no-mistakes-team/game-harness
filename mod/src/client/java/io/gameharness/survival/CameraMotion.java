@@ -5,6 +5,7 @@ import net.minecraft.util.math.Vec3d;
 
 /** Angular velocity is carried between frames, including a change of target mid-turn. */
 final class CameraMotion {
+    static final double FINE_TOLERANCE = .045;
     private double yawRate;
     private double pitchRate;
     double yawStep;
@@ -151,7 +152,7 @@ final class CameraMotion {
         gesture = sample;
         atRest = false;
         tolerance = travel ? .65 + (sample >>> 16 & 255) * .004
-            : mode == Motor.LookMode.SCAN ? .35 : .045;
+            : mode == Motor.LookMode.SCAN ? .35 : FINE_TOLERANCE;
         stroke.begin(dy, dp, yawRate, pitchRate, mode, travel, working, sample);
     }
 

@@ -61,8 +61,13 @@ and dimension. The agent can sprint on clear ground, take an existing
 way down or cut steps beside a pit. It needs to see a safe landing and
 may need a suitable pickaxe.
 
-Completion replies wait for an observed result. A handoff needs a matching
-pickup by the requesting player, so leave room to collect it.
+If you're on a ledge or up a tree, stay in view and leave room beside
+you. The agent looks for a walking route first. With spare blocks and
+clear headroom, it can build a column to reach you. It can take that
+column down after a delivery or follow you back to the ground.
+
+Keep a slot free for deliveries. The agent waits for the requesting
+player to pick up the stack before confirming a handoff.
 
 Nearby rendered name tags help the agent search after losing sight of
 you. The route still needs observed footing. A remembered tag does not

@@ -3,6 +3,7 @@ package io.gameharness.survival;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.Registries;
@@ -17,6 +18,7 @@ import static io.gameharness.survival.TaskRunner.TaskKind;
 /** A stack entry owns a program. Only the matching foreground receipt can advance it. */
 final class ChatPlan {
     final UUID speaker;
+    final PursuitColumn column = new PursuitColumn();
     private final List<ChatStep> steps;
     private final int[] defeats;
     private int index, failures, preparations;
@@ -91,6 +93,27 @@ final class ChatPlan {
             case "planks" -> stack.isIn(ItemTags.PLANKS);
             default -> Registries.ITEM.getId(stack.getItem()).getPath().equals(target);
         };
+    }
+
+    /** Follow the motor's disposable-first slot order, stopping before any promised stack. */
+    int availableForClimb(Inventory pack) {
+        var slots = new java.util.ArrayList<Integer>();
+        for (int i = 0; i < 9; i++)
+            if (Motor.isScaffoldItem(pack.getStack(i).getItem())) slots.add(i);
+        slots.sort(java.util.Comparator.comparingInt(i -> Motor.scaffoldDisposableRank(pack.getStack(i).getItem())));
+        int available = 0;
+        for (int slot : slots) {
+            var stack = pack.getStack(slot);
+            int spare = stack.getCount();
+            for (int i = index; i < steps.size(); i++) {
+                ChatStep step = steps.get(i);
+                if ((step.kind().equals("give") || step.kind().equals("drop")) && matches(stack, step.target()))
+                    spare -= step.count() - (i == index ? tossed : 0);
+            }
+            available += Math.max(0, spare);
+            if (spare < stack.getCount()) break;
+        }
+        return available;
     }
 
     static int carried(ClientPlayerEntity player, String target) {

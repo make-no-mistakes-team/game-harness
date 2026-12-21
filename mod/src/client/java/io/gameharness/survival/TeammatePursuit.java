@@ -65,12 +65,14 @@ final class TeammatePursuit {
     private static final int[] OFFSETS = {0, 40, -40, 85, 140, 180, 225, 275, 320, 360};
     private float scanYaw;
     private String status;
-    private boolean detour;
+    private boolean detour, climbing;
+    private int inspectAboveUntil;
+    private BlockPos checkedTop;
 
     String status() { return status; }
 
     static boolean reached(Vec3d feet, Vec3d target, boolean bodyVisible, boolean give) {
-        return bodyVisible && target != null && Math.abs(feet.y - target.y) <= 1.5
+        return bodyVisible && target != null && Math.abs(feet.y - target.y) <= (give ? .55 : 1.5)
             && feet.distanceTo(target) <= (give ? 2.45 : 3.0);
     }
 
@@ -169,7 +171,9 @@ final class TeammatePursuit {
             if (index >= OFFSETS.length + 6) stalledSince = 0;
             return;
         }
-        float pitch = lower ? (index == 0 ? 56 : 33) : (index % 2 == 0 ? 16 : 3);
+        boolean higher = point != null && point.y > player.getY() + 1.5;
+        float pitch = lower ? (index == 0 ? 56 : 33)
+                : higher ? (index == 0 ? -46 : -20) : (index % 2 == 0 ? 16 : 3);
         if (point == null && index == 0) pitch = 68;
         motor.lookAtAngles(scanYaw + OFFSETS[index], pitch, Motor.LookMode.SCAN);
     }
@@ -303,6 +307,12 @@ final class TeammatePursuit {
         moved(feet, tick);
         Vec3d seen = plan.lastSeen;
         boolean fresh = plan.bodyVisible(tick) || plan.recentLabel(tick);
+        // Complete the current jump before accepting a new heading or a displaced speaker.
+        if (route.isMidPillar() && !player.isOnGround()) {
+            plan.column.advance(player, world, motor, route, tick);
+            status = "finishing a step toward the player";
+            return;
+        }
         if (player.isOnGround() && progress.rest(player.getPos(), seen, fresh, tick)) {
             route.clear();
             rim = null;
@@ -326,7 +336,7 @@ final class TeammatePursuit {
             status = "checking the player's last position";
             return;
         }
-        if (runToPlayer(player, plan, tick, motor, sight)) {
+        if (!climbing && runToPlayer(player, plan, tick, motor, sight)) {
             route.clear();
             destination = target;
             stair = null;
@@ -334,11 +344,20 @@ final class TeammatePursuit {
             nextSearch = 0;
             return;
         }
+        boolean higher = PursuitClimb.candidate(feet, seen, tick - plan.seenTick);
+        if (climbing && route.hasPlan() && (tick - plan.seenTick > PursuitClimb.SIGHT_TICKS || destination == null
+                || !destination.equals(target))) {
+            route.clear();
+            nextSearch = 0;
+            climbing = false;
+        }
         if (stair != null && (retarget(stairGoal, target) || tick - plan.seenTick > 600)) {
             stair = null;
             route.clear();
         }
         if (retarget(destination, target)) {
+            inspectAboveUntil = 0;
+            checkedTop = null;
             route.clear();
             nextSearch = scans = stalledSince = 0;
             destination = target;
@@ -354,10 +373,40 @@ final class TeammatePursuit {
                 sight.inspectChannelPoint(surface);
             }
         }
+        if (higher && !route.hasPlan()) {
+            PursuitClimb.inspect(sight, feet, seen, tick);
+            if (tick < inspectAboveUntil && player.isOnGround()) {
+                motor.lookAtAngles(player.getYaw(), -78, Motor.LookMode.NORMAL);
+                status = "checking room to climb toward the player";
+                if (player.getPitch() > -65) return;
+                if (PursuitClimb.inspectAbove(player, world, sight, feet, target.getY()))
+                    checkedTop = feet.withY(target.getY());
+                inspectAboveUntil = tick;
+            }
+        }
         if (!route.hasPlan() && tick >= nextSearch) {
             var options = walking(player.getHealth());
             var path = pathfinder.search(sight, player, feet, Pathfinder.Goal.near(target, .75), options);
-            detour = false;
+            detour = climbing = false;
+            if (higher && !path.complete() && player.isOnGround() && !player.isTouchingWater()) {
+                var up = PursuitClimb.access(sight, pathfinder, player, feet, seen, plan.availableForClimb(player.getInventory()));
+                if (up != null) {
+                    path = up;
+                    climbing = true;
+                    inspectAboveUntil = 0;
+                } else {
+                    var closer = PursuitClimb.approach(sight, pathfinder, player, feet, seen, options);
+                    if (closer.complete() && !closer.isEmpty()) {
+                        path = closer;
+                        inspectAboveUntil = 0;
+                    } else if (closer.complete() && inspectAboveUntil == 0 && plan.availableForClimb(player.getInventory()) > 0) {
+                        inspectAboveUntil = tick + 36;
+                        motor.lookAtAngles(player.getYaw(), -78, Motor.LookMode.NORMAL);
+                        status = "checking room to climb toward the player";
+                        return;
+                    }
+                }
+            }
             checked.values().removeIf(until -> tick >= until);
             boolean blocked = path.isEmpty() || !path.complete() && visited.contains(path.bestNode());
             if (path.complete()) stair = null;
@@ -429,9 +478,31 @@ final class TeammatePursuit {
             }
         }
         if (route.hasPlan()) {
+            if (climbing && route.isMidPillar() && player.isOnGround()) {
+                var top = feet.withY(target.getY());
+                if (!top.equals(checkedTop)) {
+                    motor.lookAtAngles(player.getYaw(), -78, Motor.LookMode.NORMAL);
+                    status = "checking overhead before climbing";
+                    if (player.getPitch() > -65) return;
+                    if (!PursuitClimb.inspectAbove(player, world, sight, feet, target.getY())) {
+                        route.clear();
+                        nextSearch = tick + 1;
+                        return;
+                    }
+                    checkedTop = top;
+                }
+            }
             var result = route.tick(tick, true);
+            if (climbing && result == RouteExecutor.Status.COMPLETE) {
+                motor.lookAtPoint(seen.add(0, 1, 0), Motor.LookMode.NORMAL);
+                status = "checking the way across to the player";
+                checkedTop = null;
+                nextSearch = tick + 6;
+                climbing = false;
+                return;
+            }
             if (result != RouteExecutor.Status.INVALIDATED && result != RouteExecutor.Status.STUCK) {
-                status = detour ? "taking a detour toward the player"
+                status = climbing ? "climbing toward the requesting player" : detour ? "taking a detour toward the player"
                     : lower && route.currentPlan().bestNode().getY() < feet.getY() ? "descending toward the player"
                     : plan.recentLabel(tick) ? "approaching the player's name tag"
                     : fresh ? "walking to the requesting player" : "retracing the player's path";

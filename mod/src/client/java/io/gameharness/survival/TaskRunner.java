@@ -143,13 +143,14 @@ final class TaskRunner {
     private boolean socialWork;
     private ChatPlan chatPlan;
     private TeammatePursuit pursuit;
+    private PursuitColumn returningColumn;
     private final PlayerTasks.CollectionProgress playerCollection = new PlayerTasks.CollectionProgress();
     private int transferTick = -1;
     private int transferBefore;
     private ItemStack transferStack;
     private PlayerPickup handoff;
     private float tossYaw = Float.NaN;
-    private int nextTransfer;
+    private int nextTransfer, returnedThrows;
     private int localSeq;
 
     // Task-specific transient state
@@ -382,6 +383,7 @@ final class TaskRunner {
         transferTick = -1;
         chatPlan = null;
         pursuit = null;
+        returningColumn = null;
         reflexes.cancelShelterRequest();
         eyes.resetForLife();
         ranged.reset();
@@ -1017,6 +1019,15 @@ final class TaskRunner {
         }
         if (replanCooldown > 0) replanCooldown--;
         route.memory().expire(currentTick);
+        if (returningColumn != null) {
+            if (work == null && client.currentScreen == null && !gui.isBusy()
+                    && returningColumn.tick(player, world, perception, pathfinder, route, motor, currentTick)) {
+                statusText = "returning down the delivery column";
+                return;
+            }
+            returningColumn = null;
+            route.clear();
+        }
         // The entity list can still be empty while joining or changing
         // dimensions. Don't spend approach or pickup attempts on that view.
         if (client.currentScreen instanceof net.minecraft.client.gui.screen.DownloadingTerrainScreen) return;
@@ -7506,6 +7517,12 @@ final class TaskRunner {
                 finishActive("failed", "left", tick);
                 return;
             }
+            if (step.kind().equals("follow") && chatPlan.column.followDown(chatPlan, player, client.world,
+                    perception, pathfinder, route, motor, tick)) {
+                pursuit = null;
+                statusText = "following the player back down the column";
+                return;
+            }
             Vec3d seen = chatPlan.lastSeen;
             boolean visible = chatPlan.bodyVisible(tick);
             if (!TeammatePursuit.reached(player.getPos(), seen, visible, give)
@@ -7513,6 +7530,15 @@ final class TaskRunner {
                 if (activeTicks > 1200 && !step.kind().equals("follow")) {
                     finishActive("timeout", seen != null && tick - chatPlan.seenTick < 160 ? "route" : "lost", tick);
                     return;
+                }
+                if (seen != null && player.isOnGround() && !route.hasPlan()
+                        && PursuitClimb.candidate(player.getBlockPos(), seen, tick - chatPlan.seenTick)
+                        && scaffoldCount(player) == 0) {
+                    ensureToolInHotbar(player, stack -> Motor.isScaffoldItem(stack.getItem()));
+                    if (gui.isBusy()) {
+                        statusText = "preparing blocks to climb toward the player";
+                        return;
+                    }
                 }
                 if (pursuit == null) pursuit = new TeammatePursuit();
                 pursuit.seek(player, client.world, chatPlan, tick, motor, perception, pathfinder, route, descent);
@@ -7522,8 +7548,8 @@ final class TaskRunner {
             pursuit = null;
             chatPlan.routeNotice = false;
             route.clear();
-            // Q adds upward velocity. Aim at the feet so a nearby handoff lands within pickup range.
-            Vec3d aim = give ? seen.add(0, seen.y > player.getY() + .5 ? .38 : 0, 0) : seen.add(0, 1.1, 0);
+            // Aim beyond our own pickup box, so the stack can reach the recipient before it settles.
+            Vec3d aim = give ? seen.add(0, returnedThrows == 0 ? .4 : .65, 0) : seen.add(0, 1.1, 0);
             motor.lookAtPoint(aim, Motor.LookMode.NORMAL);
             if (step.kind().equals("follow")) {
                 statusText = "following the requesting player";
@@ -7578,7 +7604,7 @@ final class TaskRunner {
         }
         transferTick = tick;
         handoff = give ? ((PlayerPickup.Source) player.networkHandler).agent$pickup() : null;
-        if (handoff != null) handoff.begin(chatPlan.speakerEntity, transferStack.getCount());
+        if (handoff != null) handoff.begin(chatPlan.speakerEntity, transferStack.getCount(), player.getId());
         statusText = "dropping " + target;
     }
 
@@ -7601,7 +7627,13 @@ final class TaskRunner {
                 return;
             }
             transferTick = -1;
-            if (!lost) {
+            if (!lost && handoff != null && handoff.returned() && returnedThrows < 2
+                    && ChatPlan.carried(player, active.target()) == transferBefore) {
+                // A witnessed self-pickup is safe to retry. Unknown or partial transfers never are.
+                returnedThrows++;
+                nextTransfer = tick + 10;
+                statusText = "repositioning for the handoff";
+            } else if (!lost) {
                 finishActive("failed", "unconfirmed", tick);
             } else if (handoff != null && !handoff.confirmed()) {
                 finishActive("failed", "pickup", tick);
@@ -7609,7 +7641,11 @@ final class TaskRunner {
                 gui.discarded.record(transferStack, GuiHands.countItem(player, transferStack.getItem()),
                     player.getBlockPos(), player.age);
                 chatPlan.tossed += amount;
-                if (last) finishActive("completed", "dropped " + active.count() + " " + active.target(), tick);
+                if (last) {
+                    finishActive("completed", "dropped " + active.count() + " " + active.target(), tick);
+                    if (handoff != null && chatPlan.done() && chatPlan.column.start(tick))
+                        returningColumn = chatPlan.column;
+                }
             }
             transferStack = null;
             handoff = null;
@@ -11541,7 +11577,10 @@ final class TaskRunner {
 
     private void finishActive(String outcome, String detail, int tick) {
         placementClearance.clear();
-        if (active != null && active.kind() == TaskKind.ASSIST) tossYaw = Float.NaN;
+        if (active != null && active.kind() == TaskKind.ASSIST) {
+            tossYaw = Float.NaN;
+            returnedThrows = 0;
+        }
         if (active != null && active.kind() == TaskKind.BUILD_SHELTER) reflexes.cancelShelterRequest();
         if (chestVisit != null) {
             gui.releaseLoot(chestVisit);

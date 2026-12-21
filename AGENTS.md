@@ -14,6 +14,17 @@ before changing what either the player or the model can know.
 
 ## Evidence
 
+**Watch every gameplay run closely in real time, including diagnostics.**
+Use Video Understanding for recordings. Follow play from spawn through the
+end in consecutive windows. Track what the player is trying to do, what
+actually changes and what happens next. Check for pointless trips, abandoned
+drops, repeated approaches, stalls and unnatural camera or key movements,
+even on a verified win. Replay suspicious sequences at 1× with the lead-in
+and aftermath, then match them to the trace. Keep a private timestamped log
+of coverage, gaps and defects. After compaction, resume from that log.
+Catch up on missed footage before reporting quality. Disclose any remaining
+gaps. Telemetry and milestone checks alone cannot establish believable play.
+
 For gameplay changes, keep a small real-model end-to-end slice on the critical
 path unless the user rules out a run. Verify the ordinary control path and
 natural transitions. Declare differences from it. A special prompt, fixture,

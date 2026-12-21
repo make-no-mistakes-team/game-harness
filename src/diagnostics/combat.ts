@@ -18,7 +18,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { finishDiagnostic } from "./shutdown.ts";
-import { macCapture, macRecorderArgs } from "../agent/mac-capture.ts";
+import { macCapture } from "../agent/mac-capture.ts";
 import { macOS } from "../agent/platform.ts";
 import { JAVA, MinecraftClient } from "../minecraft/client.ts";
 import { composeMacroStrategist } from "../strategist/strategist.ts";
@@ -935,7 +935,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
 
     // 4. Record only this scenario, without a live viewer.
     if (macOS) capture = await macCapture();
-    recorderProc = spawn(ffmpeg, capture ? macRecorderArgs(capture.framePipe, videoPath, false) : [
+    recorderProc = capture ? capture.startRecorder(ffmpeg, videoPath, runDir, process.env, ffmpegLogFd.fd, false) : spawn(ffmpeg, [
       "-hide_banner", "-loglevel", "warning", "-nostats",
       "-f", "x11grab", "-draw_mouse", "1", "-framerate", "30", "-video_size", SIZE,
       "-i", `${display}+0,0`, "-an",
@@ -978,6 +978,8 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     const joinDeadline = Date.now() + 90_000;
     let firstProgress: ProgressSnapshot | null = null;
     while (!firstProgress || firstProgress.tick < 5) {
+      const problem = capture?.problem();
+      if (problem) throw new Error(problem);
       if (clientProc.exitCode !== null) throw new Error("Client exited before joining.");
       if (Date.now() > joinDeadline) throw new Error("Client join timed out.");
       firstProgress = await readProgress(progressFile);
@@ -1030,6 +1032,8 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     let settleAfterDoneMs: number | null = null;
 
     while (Date.now() - combatStartMs < maxWallMs) {
+      const problem = capture?.problem();
+      if (problem) throw new Error(problem);
       if (clientProc.exitCode !== null) break;
       const p = await readProgress(progressFile);
       if (p) {

@@ -405,7 +405,7 @@ export class MinecraftClient {
       evidenceDir: string;
       display: string;
       authority: string;
-      framePipe?: string;
+      frameDescriptors?: readonly [number, number];
       stillOwned: () => boolean;
       revealOresDiagnostic?: boolean;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
@@ -436,9 +436,9 @@ export class MinecraftClient {
     }
     signal.throwIfAborted();
     if (!config.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
-    if (macOS && !config.framePipe) throw new Error("Missing private Minecraft frame pipe.");
+    if (macOS && !config.frameDescriptors) throw new Error("Missing private Minecraft frame pipe.");
     const child = spawn(this.java, [
-      ...(macOS ? ["-XstartOnFirstThread", `-Dgh.agent.framePipe=${config.framePipe}`] : []),
+      ...(macOS ? ["-XstartOnFirstThread", "-Dgh.agent.framePipe=true"] : []),
       ...javaProxyArguments(process.env),
       "-Xms512M",
       "-Xmx2048M",
@@ -459,13 +459,14 @@ export class MinecraftClient {
     ], {
       cwd: this.directory,
       detached: true,
-      stdio: ["pipe", "pipe", "pipe"],
+      // MacCapture opens these inherited descriptors, never a later occupant of the original path.
+      stdio: ["pipe", "pipe", "pipe", ...(macOS ? config.frameDescriptors! : [])],
       env: {
         PATH: "/usr/bin:/bin", HOME: this.directory, TMPDIR: tmp, LANG: "C.UTF-8",
         ALSOFT_DRIVERS: "null",
         ...(macOS ? {} : { DISPLAY: config.display, XAUTHORITY: config.authority }),
       },
-    });
+    }) as ChildProcessWithoutNullStreams;
     const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
       (resolve) => child.once("close", (code, signal) => resolve({ code, signal })),
     );

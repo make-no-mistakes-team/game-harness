@@ -11,7 +11,7 @@ import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
 import { macRecorderProblem } from "./recorder-tools.ts";
-import { macCapture, macRecorderArgs } from "./mac-capture.ts";
+import { macCapture } from "./mac-capture.ts";
 import { macOS, toolPath } from "./platform.ts";
 import { openEntry } from "./directory.ts";
 import { AttemptClock } from "./attempt-clock.ts";
@@ -1157,11 +1157,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         startup.throwIfAborted();
         if (!display.stillOwned()) throw new Stop("failed", "The run no longer owns its private recording display.");
         if (capture) {
-          const encoder = spawn(ffmpeg, macRecorderArgs(capture.framePipe, video), {
-            cwd: dir, env, detached: true, stdio: ["ignore", "pipe", ffmpegErr.fd],
-          });
-          recorder = own(encoder);
-          capture.publish(encoder.stdout!);
+          recorder = own(capture.startRecorder(ffmpeg, video, dir, env, ffmpegErr.fd));
         } else {
           recordingStartedNs = osMonotonicNs();
           recorder = own(spawn(ffmpeg, [
@@ -1234,6 +1230,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const highWater = new Map<string, number>();
       let anchor: PlayingProgress | null = null;
       while (!signal.aborted) {
+        const problem = capture?.problem();
+        if (problem) throw new Stop("recorder_exit", problem);
         const progress = await readProgress(progressFile);
         const now = performance.now();
         const hasMoreLifeReceipts = await observeLife(progress, now);
@@ -1241,7 +1239,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           if (!lastProgress) {
             startup.throwIfAborted();
             if (capture) {
-              recordingStartedNs = await capture.startTime();
+              recordingStartedNs = capture.startTime();
               if (recordingStartedNs < runStartedNs || recordingStartedNs > osMonotonicNs())
                 throw new Stop("recorder_exit", "Invalid Minecraft recording time.");
               // Keep history append times ordered. The first frame preceded this
@@ -1512,7 +1510,13 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       result.status === "won" ? 0 : 1;
   } finally {
     try {
-      try { await Promise.all([orphanFence?.close(), capture?.close()]); }
+      try {
+        await Promise.all([orphanFence?.close(), capture?.close().catch(() => {
+          // A refused directory cleanup must not overturn an already-published
+          // result or invalidate its checkpoint. Leave all unknown files intact.
+          console.warn("Capture cleanup incomplete. Private temporary files were preserved.");
+        })]);
+      }
       finally {
         if (canRelease) {
           release?.();

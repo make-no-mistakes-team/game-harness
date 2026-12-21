@@ -19,6 +19,7 @@ import { DATA_DIR } from "../agent/paths.ts";
 import { z } from "zod";
 import { javaProxyArguments } from "./java-network.ts";
 import { OfficialSessionUnavailableError } from "./launch-fault.ts";
+import { renderEnvironment } from "./renderer.ts";
 import { requireModelActorWire, ModelActorCompatibilityError } from "./mod-artifact.ts";
 import {
   hasCompletedFabricInstallation,
@@ -432,6 +433,13 @@ export class MinecraftClient {
       { mode: 0o600 },
     );
     config.onSetup?.("client_startup");
+    if (!config.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
+    const baseEnv = {
+      PATH: "/usr/bin:/bin", HOME: this.directory, TMPDIR: tmp, LANG: "C.UTF-8",
+      ALSOFT_DRIVERS: "null",
+    };
+    const env = macOS ? baseEnv : await renderEnvironment(
+      { ...baseEnv, DISPLAY: config.display, XAUTHORITY: config.authority }, signal);
     if (config.beforeConnect) {
       signal.throwIfAborted();
       await config.beforeConnect(profile.name);
@@ -463,11 +471,7 @@ export class MinecraftClient {
       detached: true,
       // MacCapture opens these inherited descriptors, never a later occupant of the original path.
       stdio: ["pipe", "pipe", "pipe", ...(macOS ? config.frameDescriptors! : [])],
-      env: {
-        PATH: "/usr/bin:/bin", HOME: this.directory, TMPDIR: tmp, LANG: "C.UTF-8",
-        ALSOFT_DRIVERS: "null",
-        ...(macOS ? {} : { DISPLAY: config.display, XAUTHORITY: config.authority }),
-      },
+      env,
     }) as ChildProcessWithoutNullStreams;
     const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
       (resolve) => child.once("close", (code, signal) => resolve({ code, signal })),

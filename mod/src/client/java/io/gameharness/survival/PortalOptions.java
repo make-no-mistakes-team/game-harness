@@ -90,6 +90,7 @@ record PortalOptions(int tick, Quote casting, Quote frame, LavaSearch.Opportunit
         obj.addProperty("needObsidian", q.missingObsidian());
         if (q.anchor() != null) obj.add("anchor", position(q.anchor()));
         if (q.relocate()) obj.addProperty("relocate", true);
+        if (q.alternative() != null) obj.add("alternative", price(q.alternative()));
         return obj;
     }
 }

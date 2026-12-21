@@ -225,6 +225,11 @@ final class Perception {
     }
     private final List<WaterSound> waterSounds = new ArrayList<>();
     private final List<LavaSearch.Sound> lavaSounds = new ArrayList<>();
+    // Views belong to this life and dimension. A remembered bank survives
+    // travel, but crossing the local search radius does not reset its views.
+    private List<LavaSearch.Trial> lavaTrials = new ArrayList<>();
+    List<LavaSearch.Trial> lavaTrials() { return lavaTrials; }
+
     private int searchEpoch;
 
     int searchEpoch() { return searchEpoch; }
@@ -427,6 +432,7 @@ final class Perception {
 
     synchronized void resetForLife() {
         searchEpoch++;
+        lavaTrials = new ArrayList<>();
         terrain.surfaceLava.interrupt();
         terrain.banks.leaveVisit(tick);
         terrain.stairs.endVisit();

@@ -349,4 +349,93 @@ final class LavaSearchTest {
         tread(second);
         assertEquals(second, search.next(sight, feet, null, 120, false).stand());
     }
+
+    private boolean advertisesBank(BlockPos from) {
+        for (var entry : sight.travelLeadsFrom(from).getAsJsonArray("nearest")) {
+            if ("lava_bank_clue".equals(entry.getAsJsonObject().get("kind").getAsString())) return true;
+        }
+        return false;
+    }
+
+    @Test void aSmallBoundedPoolDoesNotBuyAnotherTripOnLeavingLocalRange() {
+        var bank = feet.east(5).down();
+        var away = bank.west(33);
+        for (int x = 0; x < 4; x++) sight.recordObserved(bank.east(x), Blocks.LAVA.getDefaultState(), false);
+        assertTrue(advertisesBank(away));
+        for (var p : sight.observedLava()) for (var side : Direction.Type.HORIZONTAL) {
+            if (!sight.observedLava().contains(p.offset(side)))
+                sight.recordObserved(p.offset(side), Blocks.STONE.getDefaultState(), false);
+        }
+        assertFalse(search.opportunity(sight, feet, 100, true).available());
+        assertNull(search.next(sight, feet, null, 100, true));
+        assertFalse(advertisesBank(away));
+    }
+
+    @Test void checkingTheOnlyKnownViewSuppressesTheSameDistantBank() {
+        var bank = feet.east(5).down();
+        for (int x = 0; x < 4; x++) sight.recordObserved(bank.east(x), Blocks.LAVA.getDefaultState(), false);
+        tread(feet.east(2));
+        inspect(search.next(sight, feet, null, 50, false));
+        assertFalse(search.opportunity(sight, feet, 90, false).available());
+        assertFalse(advertisesBank(bank.west(33)));
+    }
+
+    @Test void aDifferentRimOrAnExtraSourceCanStillEarnATrip() {
+        var bank = feet.east(5).down();
+        var away = bank.west(33);
+        for (int x = 0; x < 4; x++) sight.recordObserved(bank.east(x), Blocks.LAVA.getDefaultState(), false);
+        tread(feet.east(2));
+        inspect(search.next(sight, feet, null, 50, false));
+        sight.observedLava().clear();
+        assertFalse(advertisesBank(away));
+        tread(bank.south(3).up());
+        assertTrue(advertisesBank(away));
+        assertTrue(sight.observedLava().isEmpty());
+        sight.recordObserved(bank.south(3), Blocks.AIR.getDefaultState(), false);
+        assertFalse(advertisesBank(away));
+        sight.recordObserved(bank.east(4), Blocks.LAVA.getDefaultState(), false);
+        assertTrue(advertisesBank(away));
+        assertEquals(Set.of(bank.east(4)), sight.observedLava());
+        sight.recordObserved(bank.east(4), Blocks.AIR.getDefaultState(), false);
+        assertFalse(advertisesBank(away));
+        sight.resetForLife();
+        assertTrue(advertisesBank(away));
+    }
+
+    @Test void aSpentRimDoesNotMaskAnotherShelfOrAnIndependentPatch() {
+        var bank = feet.east(5).down();
+        var away = bank.west(33);
+        for (int x = 0; x < 4; x++) sight.recordObserved(bank.east(x), Blocks.LAVA.getDefaultState(), false);
+        tread(feet.east(2));
+        inspect(search.next(sight, feet, null, 50, false));
+        for (var other : List.of(bank.up(7), bank.south(15))) {
+            for (int x = 0; x < 4; x++) sight.recordObserved(other.east(x), Blocks.LAVA.getDefaultState(), false);
+            var clues = sight.travelLeadsFrom(away).getAsJsonArray("nearest");
+            assertEquals(1, clues.size());
+            var clue = clues.get(0).getAsJsonObject();
+            assertEquals("lava_bank_clue", clue.get("kind").getAsString());
+            assertEquals(other.getY(), clue.get("y").getAsInt());
+            assertEquals(other.getZ(), clue.get("z").getAsInt());
+            for (int x = 0; x < 4; x++) sight.recordObserved(other.east(x), Blocks.AIR.getDefaultState(), false);
+        }
+    }
+
+    @Test void fourInspectionsExhaustThisBankUntilMoreSourcesAreSeen() {
+        var bank = feet.east(5).down();
+        var away = bank.west(33);
+        for (int x = 0; x < 4; x++) sight.recordObserved(bank.east(x), Blocks.LAVA.getDefaultState(), false);
+        for (var edge : List.of(bank.west(3), bank.east(6), bank.north(3), bank.south(3))) tread(edge.up());
+        var at = feet;
+        for (int i = 0; i < 4; i++) {
+            var lead = search.next(sight, at, null, 50 + 50 * i, false);
+            assertNotNull(lead);
+            inspect(lead);
+            at = lead.stand();
+        }
+        assertFalse(search.opportunity(sight, at, 255, false).available());
+        assertFalse(advertisesBank(away));
+        sight.recordObserved(bank.east(4), Blocks.LAVA.getDefaultState(), false);
+        assertTrue(advertisesBank(away));
+        assertTrue(search.opportunity(sight, at, 260, false).available());
+    }
 }

@@ -52,7 +52,7 @@ final class LavaSearch {
 
     static final int LOOK_TICKS = 14;
     static final int BUDGET = 560;
-    private final List<Trial> history = new ArrayList<>();
+    private List<Trial> history = List.of();
     private final LinkedHashSet<BlockPos> walked = new LinkedHashSet<>();
     private int started, lastTick;
     private int epoch = -1;
@@ -66,8 +66,8 @@ final class LavaSearch {
     Lead active() { return selected == null ? null : selected.lead(); }
 
     private void sync(Perception sight) {
-        if (epoch == sight.searchEpoch()) return;
-        history.clear();
+        if (epoch == sight.searchEpoch() && history == sight.lavaTrials()) return;
+        history = sight.lavaTrials();
         walked.clear();
         selected = null;
         approach = null;

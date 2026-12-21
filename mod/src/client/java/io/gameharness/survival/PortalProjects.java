@@ -11,6 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
 
 /** Per-visit records of unfinished work. A price and its evidence always
@@ -95,10 +96,26 @@ final class PortalProjects {
                 stage.ordinal() < Stage.WATERFALL_SUPPORTS.ordinal());
         }
 
-        String obstacle(BlockPos feet) {
-            if (!near(feet)) return "return to the paid portal worksite";
+        String problem() {
             if (obstruction != null) return obstruction;
             return intact == paid() ? null : "inspect damaged paid frame";
+        }
+
+        String problem(PortalCaster.CellProbe probe) {
+            var known = problem();
+            if (known != null) return known;
+            for (var p : work.site().allFrameCells()) {
+                if (!placed.contains(p) && !passive.contains(p) && !poured.contains(p)) continue;
+                var state = probe.observed(p);
+                if (state != null && !state.isOf(Blocks.OBSIDIAN)) return "recheck changed paid frame at " + p.toShortString();
+            }
+            return null;
+        }
+
+        String obstacle(BlockPos feet) {
+            var known = problem();
+            if (known != null || near(feet)) return known;
+            return "return to the paid portal worksite and recheck access";
         }
     }
 
@@ -161,7 +178,11 @@ final class PortalProjects {
     static PortalSurvey choose(PortalSurvey paid, PortalSurvey fresh, BlockPos feet) {
         if (paid == null) return fresh;
         if (paid.quote().ready()) return paid;
-        if (fresh.quote().ready()) return fresh;
-        return fresh.work() != null && feet.getSquaredDistance(paid.work().dock()) > 24 * 24 ? fresh : paid;
+        if (PortalOptions.startable(fresh.quote())) return fresh;
+        if (fresh.work() == null || feet.getSquaredDistance(paid.work().dock()) <= 24 * 24) return paid;
+        // Distance alone cannot turn a fresh ten-block bill into a better
+        // material estimate. A remote estimate never authorizes a return.
+        return paid.quote().missingObsidian() < fresh.quote().missingObsidian()
+            || paid.quote().missingSources() < fresh.quote().missingSources() ? paid : fresh;
     }
 }

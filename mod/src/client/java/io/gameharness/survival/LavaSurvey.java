@@ -99,15 +99,23 @@ final class LavaSurvey {
         List<BlockPos> best = null;
         double score = Double.POSITIVE_INFINITY;
         for (var group : clusters(sight, history, feet, -1, true)) {
-            if (group.size() < 4) continue;
+            if (group.size() < 4 || !unresolved(sight, group, group.size())) continue;
             group.sort(java.util.Comparator.comparingDouble(feet::getSquaredDistance));
             double distance = Math.sqrt(feet.getSquaredDistance(group.getFirst()));
-            if (distance <= 32 && sight.observedLava().contains(group.getFirst())) continue;
+            if (distance <= 32 && group.stream().anyMatch(p -> sight.observedLava().contains(p)
+                    && p.getSquaredDistance(feet) <= 32 * 32)) continue;
             double cost = distance / Math.min(10, group.size());
-            if (cost < score) {
-                best = group;
-                score = cost;
+            if (cost >= score) continue;
+            var tried = trials(sight.lavaTrials(), group, group.size());
+            if (!tried.isEmpty()) {
+                // A trip needs a different dry view. Test it from the previous
+                // approach, without budgeting a blind tunnel from far away.
+                var prior = new LavaSurvey(sight, tried.getLast().from(), false, tried, Set.of());
+                prior.bank(group);
+                if (prior.best() == null) continue;
             }
+            best = group;
+            score = cost;
         }
         return best;
     }
@@ -144,9 +152,14 @@ final class LavaSurvey {
         return groups;
     }
 
-    private void bank(List<BlockPos> cells) {
-        boolean flow = !source(sight, cells.getFirst());
-        int sources = flow ? 0 : cells.size();
+    private static boolean unresolved(Perception sight, List<BlockPos> cells, int sources) {
+        if (sources == 0 || sources >= 10) return true;
+        for (var edge : cells) for (var side : Direction.Type.HORIZONTAL)
+            if (sight.getObserved(edge.offset(side)) == null) return true;
+        return false;
+    }
+
+    private static List<Trial> trials(List<Trial> history, List<BlockPos> cells, int sources) {
         var tried = new ArrayList<Trial>();
         for (var trial : history) {
             var view = trial.view();
@@ -155,6 +168,13 @@ final class LavaSurvey {
             if (view.sound() == null && view.sources() >= Math.min(10, sources)
                     && cells.contains(view.lead().focus())) tried.add(trial);
         }
+        return tried;
+    }
+
+    private void bank(List<BlockPos> cells) {
+        boolean flow = !source(sight, cells.getFirst());
+        int sources = flow ? 0 : cells.size();
+        var tried = trials(history, cells, sources);
         int height = cells.getFirst().getY();
         if (flow) for (var cell : cells) height = Math.max(height, cell.getY());
         if (flow && coveredFlow(cells, height)) {
@@ -168,14 +188,13 @@ final class LavaSurvey {
             return;
         }
         Candidate choice = null;
-        boolean unresolved = flow || sources >= 10;
-        for (var edge : cells) {
+        boolean unresolved = unresolved(sight, cells, sources);
+        if (unresolved) for (var edge : cells) {
             if (edge.getY() != height) continue;
             for (var side : Direction.Type.HORIZONTAL) {
                 var outside = edge.offset(side);
-                if (sight.observedLava().contains(outside)) continue;
+                if (sight.observedLava().contains(outside) || source(sight, outside)) continue;
                 boolean unknown = sight.getObserved(outside) == null;
-                if (unknown) unresolved = true;
                 for (int distance = 2; distance <= 5; distance++) {
                     var flank = edge.offset(side, distance);
                     for (int across = -1; across <= 1; across++) {

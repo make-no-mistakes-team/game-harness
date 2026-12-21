@@ -130,10 +130,12 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         return new PortalSurvey(work, quote, report, cost);
     }
 
-    private boolean betterThan(PortalSurvey other) {
+    boolean betterThan(PortalSurvey other) {
         if (other.work == null) return true;
-        if (quote.validSite() != other.quote.validSite()) return quote.validSite();
         if (quote.ready() != other.quote.ready()) return quote.ready();
+        if (quote.missingObsidian() != other.quote.missingObsidian())
+            return quote.missingObsidian() < other.quote.missingObsidian();
+        if (quote.validSite() != other.quote.validSite()) return quote.validSite();
         if (quote.missingSources() != other.quote.missingSources())
             return quote.missingSources() < other.quote.missingSources();
         if (quote.missingSupports() != other.quote.missingSupports())

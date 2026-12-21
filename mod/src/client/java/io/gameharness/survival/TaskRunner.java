@@ -5186,15 +5186,21 @@ final class TaskRunner {
     /** Permit a dry lateral approach, including a short climb over a pocket,
      * only as part of a plan to get below the failed tread. */
     static Pathfinder.Goal bypassStair(BlockPos tip, int lowerY, Perception sight) {
+        return bypassStair(tip, lowerY, sight, null);
+    }
+
+    static Pathfinder.Goal bypassStair(BlockPos tip, int lowerY, Perception sight, RouteRecovery.Descent watch) {
+        int ceiling = (watch == null ? tip : watch.tip()).getY() + 3;
         return new Pathfinder.Goal() {
             public boolean isSatisfied(int x, int y, int z) { return y <= lowerY; }
             public double heuristic(int x, int y, int z) { return Math.max(0, y - lowerY) * 42.0; }
             public boolean acceptsPartial(int x, int y, int z) { return false; }
             public boolean allowsStep(Pathfinder.Step step) {
                 BlockPos to = step.to();
-                if (to.getY() > tip.getY() + 3 || to.getSquaredDistance(tip) > 16 * 16
+                if (to.getY() > ceiling || to.getSquaredDistance(tip) > 16 * 16
                         || step.kind() == Pathfinder.MoveKind.SWIM || step.kind() == Pathfinder.MoveKind.DIG_DOWN
                         || !step.toPlace().isEmpty()) return false;
+                if (watch != null && !watch.preservesExit(step)) return false;
                 // Do not turn a detour back into the same wet stair mouth.
                 if (to.getSquaredDistance(tip) <= 4 && to.getSquaredDistance(tip) < step.from().getSquaredDistance(tip))
                     return false;
@@ -5223,7 +5229,7 @@ final class TaskRunner {
             if (!player.isOnGround()) return;
             route.clear();
             finishActive("partial", "no safe route below y=" + watch.tip().getY()
-                + " from this stair, try a different entrance", tick);
+                + " from this stair. " + watch.nextAction(), tick);
             return;
         }
         if (!route.hasPlan() || !watch.owns(route.currentPlan())) {
@@ -5232,7 +5238,7 @@ final class TaskRunner {
             route.clearStairHint();
             route.clear();
             branchWaypoint = null;
-            var goal = bypassStair(watch.tip(), watch.lowerGoal(), perception);
+            var goal = bypassStair(watch.entrance(), watch.lowerGoal(), perception, watch);
             var plan = pathfinder.search(perception, player, player.getBlockPos(), goal,
                 bypassOptions(player.getHealth() > 10));
             if (plan.isEmpty() || !plan.complete()) {
@@ -5244,10 +5250,16 @@ final class TaskRunner {
             watch.follow(plan);
         }
         statusText = "taking a different stair below y=" + watch.tip().getY();
+        var proposed = route.currentPlan();
         var result = route.tick(tick, true);
         if (result != RouteExecutor.Status.RUNNING) {
             route.clear();
-            if (result != RouteExecutor.Status.COMPLETE) progressMonitor.descentBlocked(false);
+            if (result != RouteExecutor.Status.COMPLETE) {
+                if (tracer != null) tracer.event("stair_bypass_replan", "result", result.name(),
+                    "feet", player.getBlockPos().toShortString(), "firstStep", proposed.steps().getFirst().to().toShortString(),
+                    "lowerGoal", watch.lowerGoal());
+                progressMonitor.descentBlocked(false);
+            }
         }
     }
 
@@ -5288,7 +5300,7 @@ final class TaskRunner {
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f,
             digging ? active.safeMode() : safeExcavationMode);
         RouteRecovery.Descent depth = progressMonitor == null ? null
-            : progressMonitor.observeDepth(feet, descentThreshold, player.isOnGround(), currentTick);
+            : progressMonitor.observeDepth(feet, descentThreshold, player.isOnGround() && dryMiningRim(feet), currentTick);
         // Flood escape has its own live safety checks. Resume the requested depth
         // only after it has moved clear of the actual breach.
         if (depth != null && depth.bypass() && descentLateralTicks <= 0 && feet.getY() > descentThreshold) {

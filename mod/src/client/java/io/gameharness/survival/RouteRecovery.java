@@ -3,7 +3,9 @@ package io.gameharness.survival;
 import com.google.gson.JsonObject;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import net.minecraft.util.math.BlockPos;
 
 /** One physical obstruction survives changes of destination, order and plan.
@@ -12,8 +14,14 @@ final class RouteRecovery {
     /** A staircase can be stuck while every local step and every cut succeeds.
      * Keep the deepest supported tread through detours and changes of order. */
     static final class Descent {
-        private BlockPos deepest;
-        private int target, ticks, failures, last = -1;
+        private static final int MAX_ENTRANCES = 3;
+        private static final int ENTRANCE_SPACING = 6;
+        private record Edge(BlockPos from, BlockPos to) {}
+        private final Set<Edge> vetoes = new HashSet<>();
+        private final Deque<BlockPos> starts = new ArrayDeque<>();
+        private final Deque<BlockPos> blocked = new ArrayDeque<>();
+        private BlockPos deepest, previous, exitFloor;
+        private int target, ticks, entered, failures, last = -1, plannedAt;
         private boolean bypass, refused;
         private Pathfinder.Plan plan;
 
@@ -23,28 +31,79 @@ final class RouteRecovery {
             last = tick;
             target = threshold;
             if (grounded && (deepest == null || feet.getY() < deepest.getY())) {
+                BlockPos prior = previous;
                 clear();
                 deepest = feet.toImmutable();
+                starts.add(deepest);
+                // Keep the walk out intact when abandoning a blocked face.
+                if (prior != null && prior.getY() == feet.getY() + 1
+                        && prior.getSquaredDistance(feet) == 2) exitFloor = prior.down();
             }
+            if (grounded) previous = feet.toImmutable();
             if (!descending()) return;
+            if (refused && grounded && freshEntrance(feet)) {
+                starts.add(feet.toImmutable());
+                entered = ticks;
+                // Keep the bypass and the original depth requirement. Lateral
+                // travel earns a new approach, never credit for digging down.
+                failures = 0;
+                vetoes.clear();
+                refused = false;
+                plan = null;
+            }
             ticks++;
-            if (ticks >= 360) bypass = true;
-            if (ticks >= 900) refused = true;
+            if (ticks - entered >= 360) bypass = true;
+            if (ticks - entered >= 900) refuse();
+        }
+
+        private boolean freshEntrance(BlockPos feet) {
+            if (starts.size() >= MAX_ENTRANCES || feet.getY() > deepest.getY() + 3) return false;
+            for (var start : starts) if (near(start, feet)) return false;
+            for (var failure : blocked) if (near(failure, feet)) return false;
+            return true;
+        }
+
+        private static boolean near(BlockPos a, BlockPos b) {
+            int dx = a.getX() - b.getX(), dz = a.getZ() - b.getZ();
+            return dx * dx + dz * dz < ENTRANCE_SPACING * ENTRANCE_SPACING;
+        }
+
+        private void refuse() {
+            if (!refused) blocked.add(previous);
+            refused = true;
+        }
+
+        boolean preservesExit(Pathfinder.Step step) {
+            if (exitFloor != null && step.toBreak().contains(exitFloor)) return false;
+            return !starts.contains(step.to()) && !blocked.contains(step.to());
+        }
+
+        BlockPos entrance() {
+            return starts.getLast();
         }
 
         private void clear() {
-            deepest = null;
-            ticks = failures = 0;
+            deepest = previous = exitFloor = null;
+            starts.clear();
+            blocked.clear();
+            vetoes.clear();
+            ticks = entered = failures = 0;
             bypass = refused = false;
             plan = null;
         }
 
         void failed(boolean noRoute) {
             if (!descending()) return;
-            failures++;
+            // The executor can disprove a predicted first step before any
+            // movement. RouteMemory already excludes that edge on the replan.
+            // Count those separately from losing a route after starting it.
+            if (!noRoute && plan != null && !plan.isEmpty() && plannedAt == last) {
+                var step = plan.steps().getFirst();
+                if (!vetoes.add(new Edge(step.from(), step.to()))) failures++;
+            } else failures++;
             bypass = true;
             plan = null;
-            if (noRoute || failures >= 4) refused = true;
+            if (noRoute || failures >= 4 || vetoes.size() >= 12) refuse();
         }
 
         private boolean descending() { return deepest != null && target < deepest.getY(); }
@@ -55,7 +114,10 @@ final class RouteRecovery {
         int elapsed() { return ticks; }
         BlockPos tip() { return deepest; }
         int lowerGoal() { return Math.max(target, deepest.getY() - 2); }
-        void follow(Pathfinder.Plan selected) { plan = selected; }
+        void follow(Pathfinder.Plan selected) {
+            plan = selected;
+            plannedAt = last;
+        }
         boolean owns(Pathfinder.Plan current) { return current != null && current == plan; }
 
         JsonObject json() {
@@ -63,11 +125,18 @@ final class RouteRecovery {
             info.addProperty("deepestTread", deepest.toShortString());
             info.addProperty("targetY", target);
             info.addProperty("failedApproaches", failures);
+            info.addProperty("rejectedFirstSteps", vetoes.size());
+            info.addProperty("entrance", entrance().toShortString());
+            info.addProperty("entrancesTried", starts.size());
             info.addProperty("ticksWithoutLowerTread", ticks);
-            info.addProperty("nextAction", refused
-                ? "No safe lower route here. Try a different entrance or leave this patch."
-                : "Testing a different staircase. Confirm a lower grounded tread before returning to this area.");
+            info.addProperty("nextAction", nextAction());
             return info;
+        }
+
+        String nextAction() {
+            if (!refused) return "Testing a different staircase. Confirm a lower grounded tread before returning to this area.";
+            if (starts.size() >= MAX_ENTRANCES) return "Leave this patch after exhausting the alternate starts.";
+            return "Try dry ground at least " + ENTRANCE_SPACING + " blocks sideways or leave this patch.";
         }
     }
 

@@ -110,6 +110,7 @@ final class TaskRunner {
     private final ArrayDeque<TaskReceipt> recentReceipts = new ArrayDeque<>();
     private final OrderLedger orders = new OrderLedger();
     final FieldWork fieldWork = new FieldWork();
+    private final LocalObservation observation = new LocalObservation();
     private PortalOptions portalOptions = PortalOptions.EMPTY;
 
     PortalOptions portalOptions() { return portalOptions; }
@@ -365,6 +366,7 @@ final class TaskRunner {
         pursuitGoal = null;
         orders.clear();
         fieldWork.clear();
+        observation.clear();
         portalOptions = PortalOptions.EMPTY;
         queue.clear();
         active = null;
@@ -899,6 +901,7 @@ final class TaskRunner {
             }
         }
         boolean travelling = !safetyActive && active != null && !gui.isBusy() && client.currentScreen == null
+            && !(FieldWork.observation(active) && "inspect".equals(active.target()))
             && !shoreExit.active()
             && !hunt.committed(tick) && !smeltCooking(tick)
             && !committedOreWork() && passage.target() == null && !course.swimming() && !crossing.active()
@@ -1192,6 +1195,9 @@ final class TaskRunner {
             if (active == null && fieldWork.pending()) active = fieldTask(player, currentTick, true);
             if (active == null) {
                 active = planNextLocalTask(player);
+                // Idle is not a task. The next tick still checks reflexes, paid
+                // work, pickups, the queue and authorized field work first.
+                if (active == null && modelControlled) return;
             }
             if (active != null) active = TaskPolicy.localWaterOrder(active, player.getX(), player.getZ());
             if (active != null) active = fundNearbyCraft(active, player, world, currentTick);
@@ -1326,13 +1332,13 @@ final class TaskRunner {
                 inspectWorksite(player, currentTick);
                 return;
             }
-            if (activeTicks == 0) {
-                activeTargetBlock = caves.selectBestCaveFrontier(perception, player.getBlockPos(), player.getYaw(),
-                    player.getBlockY(), null, perception.nearestCaveLight(player.getBlockPos(), 24, null), currentTick);
+            BlockPos view = observation.passage();
+            if (view == null || activeTicks >= LocalObservation.LOOK_TICKS || perception.witnessedSince(view, currentTick - 1)) {
+                endObservation(currentTick);
+                return;
             }
-            statusText = activeTargetBlock == null ? "awaiting route at last safe footing" : "checking nearby cave passage";
-            if (activeTargetBlock != null && activeTicks < 24) motor.lookAtPoint(Vec3d.ofCenter(activeTargetBlock), Motor.LookMode.SCAN);
-            if (activeTicks >= 80) finishActive("partial", statusText, currentTick);
+            statusText = "checking nearby cave passage";
+            motor.lookAtPoint(Vec3d.ofCenter(view), Motor.LookMode.SCAN);
             return;
         }
         if (caveJourney.active()) {
@@ -5895,7 +5901,8 @@ final class TaskRunner {
         if (!journey && !survey.pending() && surfaceScout && !(resourceSearch() && expedition.needsWood())
                 && portal != null && currentTick >= portalRetryAfterTick
                 && portal.hasObservedLavaPoolSite(player, world)) {
-            finishActive("completed", "spotted castable surface lava pool while scouting", currentTick);
+            if (FieldWork.observation(active)) endObservation(currentTick);
+            else finishActive("completed", "spotted castable surface lava pool while scouting", currentTick);
             return;
         }
         if (!survey.pending() && surfaceScout && onIslandLikely && islandConfinedTicks >= 160 && SafeDescent.countBoats(player) == 0) {
@@ -7539,10 +7546,27 @@ final class TaskRunner {
         return new Task(task.id(), task.kind(), task.target(), task.count(), at, task.safeMode(), task.source());
     }
 
+    private LocalObservation.Site worksiteView(BlockPos pad) {
+        var site = portal.site();
+        if (site == null) return null;
+        BlockPos focus = site.a2().up();
+        BlockState observed = perception.getObserved(focus);
+        return new LocalObservation.Site(pad, focus, portal.frameBlocks(), portal.ignited(),
+            observed == null ? null : observed.getBlock());
+    }
+
+    private void endObservation(int tick) {
+        statusText = "awaiting route at last safe footing";
+        finishActive("replaced", statusText, tick);
+    }
+
     private void inspectWorksite(ClientPlayerEntity player, int tick) {
         BlockPos pad = active.pos();
-        if (activeTicks >= 80 || portal == null || !pad.equals(portal.nearbyWorksite(player.getBlockPos()))) {
-            finishActive("partial", "checked the paid worksite", tick);
+        var view = portal == null || !pad.equals(portal.nearbyWorksite(player.getBlockPos())) ? null : worksiteView(pad);
+        if (view == null || activeTicks >= 80 || perception.witnessedSince(view.focus(), tick - 1)) {
+            // A first sighting during this check belongs to this same look.
+            if (view != null) observation.inspect(view);
+            endObservation(tick);
             return;
         }
         // Re-establish a view without paying for another attempt. Only the
@@ -7551,15 +7575,14 @@ final class TaskRunner {
             statusText = "returning to view the unfinished worksite";
             navigateToward(player, Pathfinder.Goal.near(pad, 1.5),
                 new Pathfinder.Options(false, false, false, false, false, true, 1, 0), tick);
-        } else {
+        } else if (observation.takeSiteLook()) {
             statusText = "checking the unfinished worksite";
             route.clear();
-            var site = portal.site();
-            if (site != null) {
-                BlockPos p = site.a2().up();
-                motor.lookAtPoint(Vec3d.ofCenter(p), Motor.LookMode.SCAN);
-                perception.inspectChannelPoint(Vec3d.ofCenter(p));
-            }
+            Vec3d point = Vec3d.ofCenter(view.focus());
+            motor.lookAtPoint(point, Motor.LookMode.SCAN);
+            perception.inspectChannelPoint(point);
+        } else {
+            endObservation(tick);
         }
     }
 
@@ -7571,13 +7594,23 @@ final class TaskRunner {
             if (client.world != null && findNearbyValuableDrop(player, 8.0) != null) {
                 return localTask(TaskKind.COLLECT_DROPS, "drops", 1, null);
             }
-            BlockPos unfinished = portal == null ? null : portal.nearbyWorksite(player.getBlockPos());
-            if (unfinished != null) return localTask(TaskKind.EXPLORE, "inspect", 1, unfinished);
+            statusText = "awaiting route at last safe footing";
+            BlockPos feet = player.getBlockPos();
+            BlockPos unfinished = portal == null ? null : portal.nearbyWorksite(feet);
+            if (unfinished != null) {
+                return observation.inspect(worksiteView(unfinished))
+                    ? localTask(TaskKind.EXPLORE, "inspect", 1, unfinished) : null;
+            }
             if (client.world != null && isUndergroundOrRoofed(player, client.world)) {
                 // A nearby sound is useful evidence, not an instruction to abandon this site.
-                return localTask(TaskKind.EXPLORE, "inspect", 1, null);
+                if (caves == null || !observation.checkPassages(lastTick)) return null;
+                BlockPos view = caves.selectBestCaveFrontier(perception, feet, player.getYaw(),
+                    player.getBlockY(), null, perception.nearestCaveLight(feet, 24, null), lastTick);
+                return observation.inspectPassage(view) ? localTask(TaskKind.EXPLORE, "inspect", 1, null) : null;
             }
-            return localTask(TaskKind.EXPLORE, "surface", 12, null);
+            var price = portalOptions.casting();
+            return observation.scout(feet, price != null && price.validSite())
+                ? localTask(TaskKind.EXPLORE, "surface", 12, null) : null;
         }
         int logs = GuiHands.countLogs(player);
         int planks = GuiHands.countPlanks(player);
@@ -10415,16 +10448,19 @@ final class TaskRunner {
         if (TaskPolicy.lavaSurvey(active)) survey.pause();
         if (active != null && active.kind() == TaskKind.CAST_PORTAL && portal.isActive()) portal.clearActive();
         if (active != null) {
+            boolean observing = FieldWork.observation(active);
+            if (observing && "surface".equals(active.target()) && client.player != null)
+                observation.endScout(client.player.getBlockPos());
             if (active.kind() == TaskKind.EYE) eyes.reset();
             if (active.kind() == TaskKind.ENGAGE) ranged.reset();
-            if (tracer != null) {
+            if (!observing && tracer != null) {
                 tracer.event("task_finish",
                     "kind", active.kind().name().toLowerCase(),
                     "target", active.target(),
                     "outcome", outcome,
                     "detail", detail);
             }
-            if (!"completed".equals(outcome) && !"replaced".equals(outcome) && "local".equals(active.source())) {
+            if (!observing && !"completed".equals(outcome) && !"replaced".equals(outcome) && "local".equals(active.source())) {
                 localTaskFailureCooldownUntil.put(
                     localCooldownKey(active.kind(), active.target()),
                     tick + LOCAL_TASK_FAILURE_COOLDOWN_TICKS);

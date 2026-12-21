@@ -278,6 +278,9 @@ final class OrderLedger {
 
     void finish(Task work, Deque<Task> queue, String outcome, String detail, int tick,
                 Predicate<Task> satisfied, Consumer<TaskReceipt> receipt) {
+        // An unassigned look is neither an execution attempt nor evidence for
+        // a delayed survey order. Do not evict paid receipts with idle ticks.
+        if (FieldWork.observation(work)) return;
         boolean retired = work.equals(settling);
         if (model(work) && !retired && slots.stream().noneMatch(s -> s.workId.equals(work.id()))) return;
         if (queue.stream().anyMatch(t -> t.id().equals(work.id()))) {

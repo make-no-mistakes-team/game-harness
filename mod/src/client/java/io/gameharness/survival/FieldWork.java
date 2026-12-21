@@ -74,7 +74,11 @@ final class FieldWork {
     // The last order can finish mid-jump, during a menu change or in
     // water. An unassigned scout is still idle when safe footing returns.
     static boolean unassigned(Task work, boolean queueEmpty) {
-        return queueEmpty && work != null && "local".equals(work.source()) && work.kind() == TaskKind.EXPLORE
+        return queueEmpty && observation(work);
+    }
+
+    static boolean observation(Task work) {
+        return work != null && "local".equals(work.source()) && work.kind() == TaskKind.EXPLORE
             && ("surface".equals(work.target()) || "inspect".equals(work.target()));
     }
 

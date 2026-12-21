@@ -1,0 +1,104 @@
+package io.gameharness.survival;
+
+import static io.gameharness.survival.TaskRunner.TaskKind.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+import io.gameharness.survival.TaskRunner.Task;
+import io.gameharness.survival.TaskRunner.TaskReceipt;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.block.Blocks;
+import net.minecraft.util.math.BlockPos;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+class LocalObservationTest {
+    @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    @Test void knownSiteSuppressesRepeatedFallbackWithoutSatisfyingAnOrder() {
+        var idle = new LocalObservation();
+        var orders = new OrderLedger();
+        var pending = new ArrayDeque<Task>();
+        var receipts = new ArrayList<TaskReceipt>();
+        var survey = new Task("survey", EXPLORE, "lava", 200, null, true, "model");
+        orders.admit(null, false, pending, List.of(survey), true, Set.of(), 0, 10, t -> false, receipts::add);
+        orders.finish(pending.removeFirst(), pending, "completed", "observed a site", 15, t -> false, receipts::add);
+
+        for (int i = 0; i < 58; i++) {
+            assertFalse(idle.scout(BlockPos.ORIGIN, true));
+            // Even a scout already running when the site appears cannot
+            // fill the receipt window or acknowledge a future model order.
+            var local = new Task("local-" + i, EXPLORE, "surface", 12, null, true, "local");
+            orders.finish(local, pending, "completed", "scout", 20 + i, t -> false, receipts::add);
+        }
+        for (int i = 0; i < 8; i++) {
+            var look = new Task("look-" + i, EXPLORE, "inspect", 1, BlockPos.ORIGIN, true, "local");
+            orders.finish(look, pending, "partial", "look", 100 + i * 81, t -> false, receipts::add);
+        }
+        assertEquals(List.of("survey"), receipts.stream().map(TaskReceipt::id).toList());
+        assertEquals(receipts, orders.executionReceipts());
+        var next = new Task("next", EXPLORE, "surface", 12, null, true, "model");
+        var change = orders.admit(null, false, pending, List.of(next), false, Set.of(), 16, 800, t -> false, receipts::add);
+        assertTrue(change.admission().accepted());
+        assertSame(next, pending.removeFirst());
+        orders.finish(next, pending, "completed", "scouted", 900, t -> false, receipts::add);
+        assertEquals("next", receipts.getLast().id());
+        var field = new Task("granted", EXPLORE, "surface", 12, null, true, "field");
+        orders.finish(field, pending, "completed", "scouted", 1000, t -> false, receipts::add);
+        assertEquals("granted", receipts.getLast().id());
+    }
+
+    @Test void theSamePaidSiteNeedsEvidenceBeforeAnotherLook() {
+        var idle = new LocalObservation();
+        BlockPos pad = new BlockPos(10, 64, 5);
+        var first = new LocalObservation.Site(pad, pad.up(), 1, false, Blocks.STONE);
+        assertTrue(idle.inspect(first));
+        for (int i = 0; i < LocalObservation.LOOK_TICKS; i++) assertTrue(idle.takeSiteLook());
+        for (int i = 0; i < 8; i++) {
+            assertFalse(idle.inspect(first));
+            assertFalse(idle.takeSiteLook());
+        }
+        assertFalse(idle.inspect(new LocalObservation.Site(pad, pad.up(), 1, false, null)));
+        assertTrue(idle.inspect(new LocalObservation.Site(pad, pad.up(), 1, false, Blocks.AIR)));
+        assertTrue(idle.takeSiteLook());
+        assertFalse(idle.inspect(first), "alternating old observations do not rearm the same view");
+        assertTrue(idle.inspect(new LocalObservation.Site(pad, pad.up(), 2, false, Blocks.AIR)));
+        assertTrue(idle.inspect(new LocalObservation.Site(pad.east(), pad.up(), 1, false, Blocks.STONE)));
+        idle.clear();
+        assertTrue(idle.inspect(first), "new visit");
+    }
+
+    @Test void passagePollingDoesNotRenewAnExhaustedLookOrBlockAFieldStart() {
+        var idle = new LocalObservation();
+        assertTrue(idle.checkPassages(20));
+        assertFalse(idle.inspectPassage(null));
+        assertFalse(idle.checkPassages(21));
+        assertTrue(idle.checkPassages(40));
+        assertTrue(idle.inspectPassage(BlockPos.ORIGIN));
+        assertFalse(idle.inspectPassage(BlockPos.ORIGIN.east()));
+        assertTrue(idle.checkPassages(400));
+        assertFalse(idle.inspectPassage(BlockPos.ORIGIN));
+
+        var rules = new FieldWork();
+        rules.accept("resupply", false, List.of(new FieldWork.Rule(FieldWork.When.IDLE, GATHER_FOOD, "food", 4)));
+        var food = rules.choose(true, true, BlockPos.ORIGIN, 401, t -> false, t -> null);
+        assertEquals(GATHER_FOOD, food.kind());
+        assertFalse(FieldWork.observation(food));
+        assertTrue(idle.inspectPassage(BlockPos.ORIGIN.south(9)));
+        idle.clear();
+        assertNull(idle.passage());
+        assertTrue(idle.inspectPassage(BlockPos.ORIGIN));
+    }
+
+    @Test void movingWithinOneScoutedAreaDoesNotRestartAFullScout() {
+        var idle = new LocalObservation();
+        assertTrue(idle.scout(BlockPos.ORIGIN, false));
+        idle.endScout(BlockPos.ORIGIN);
+        assertFalse(idle.scout(BlockPos.ORIGIN.east(3), false));
+        assertTrue(idle.scout(BlockPos.ORIGIN.east(30), false));
+        idle.clear();
+        assertTrue(idle.scout(BlockPos.ORIGIN, false));
+    }
+}

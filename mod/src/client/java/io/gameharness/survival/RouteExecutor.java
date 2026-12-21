@@ -133,6 +133,14 @@ final class RouteExecutor {
 
     Pathfinder.Plan currentPlan() { return plan; }
 
+    int remainingPlacements() {
+        int blocks = 0;
+        if (hasPlan()) {
+            for (int i = stepIndex; i < plan.steps().size(); i++) blocks += plan.steps().get(i).toPlace().size();
+        }
+        return blocks;
+    }
+
     boolean cuttingFrom(BlockPos feet) {
         if (!hasPlan()) return false;
         var step = plan.steps().get(stepIndex);

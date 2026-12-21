@@ -1593,6 +1593,10 @@ final class TaskRunner {
         if (batch == 0 || isLocalTaskOnCooldown(TaskKind.SMELT, "charcoal", tick)
                 || !perception.activeThreats(player).isEmpty()
                 || perception.isNearKnownLava(player.getBlockX(), player.getBlockY(), player.getBlockZ())) return false;
+        // Do not interrupt this route or clear inventory for an optional
+        // furnace if the only available placement would close the exit.
+        if (findNearbyWorkstation(player, client.world, Blocks.FURNACE, 14.0) == null
+                && findPlacementSpotNearPlayer(player, client.world, null, true) == null) return false;
         if (InventoryTriage.freeSlots(player) < InventoryTriage.WORKSPACE_SLOTS) return startWorkspaceClear(player, tick);
         nextLightingStop = tick + 1200;
         queue.addFirst(active);
@@ -1641,8 +1645,9 @@ final class TaskRunner {
                 if (route.lighting.canPlace(tick, player.getBlockPos()) && motor.findHotbarItem(Items.TORCH) < 0
                         && (PassageLighting.tunnel(active) || route.hasPlan())
                         && (!route.isMidPillar() || route.cuttingFrom(player.getBlockPos()))
-                        && PassageLighting.canStage(player.getInventory(), player.playerScreenHandler)
-                        && gui.startHotbarSwap(stack -> stack.isOf(Items.TORCH))) {
+                        && PassageLighting.canStage(player.getInventory(), player.playerScreenHandler, route.remainingPlacements())
+                        && gui.startHotbarSwap(stack -> stack.isOf(Items.TORCH),
+                            slot -> PassageLighting.canFree(slot, route.remainingPlacements()))) {
                     statusText = "moving torches to hotbar";
                     return true;
                 }
@@ -4001,6 +4006,11 @@ final class TaskRunner {
         }
         BlockPos furnace = placedFurnacePos;
         if (furnace == null) {
+            if (PassageLighting.optionalFurnace(active) && placement.target() == null
+                    && findPlacementSpotNearPlayer(player, world, null, true) == null) {
+                finishActive("blocked", "no safe furnace site for passage lighting", currentTick);
+                return;
+            }
             if (client.currentScreen == null && prepareSmeltFuel(player, needed, 0)) return;
             if (GuiHands.countFuelUnits(player) == 0) {
                 finishActive("failed", "no usable furnace fuel", currentTick);
@@ -12077,20 +12087,26 @@ final class TaskRunner {
             finishActive("blocked", label + " is not available in the hotbar", tick);
             return null;
         }
+        boolean keepExit = PassageLighting.optionalFurnace(active);
         if (!placement.begin(player.getBlockPos(), tick)) {
-            foodRecovery.preparationFailed(tick);
+            if (!keepExit) foodRecovery.preparationFailed(tick);
             finishActive("blocked", "cannot place " + label + " from this stance; move to clear ground", tick);
             return null;
         }
         BlockPos spot = placement.target();
         if (spot != null && (!world.getBlockState(spot).isReplaceable()
-                || !world.getFluidState(spot).isEmpty() || motor.findPlacementHit(spot) == null)) {
+                || !world.getFluidState(spot).isEmpty() || motor.findPlacementHit(spot) == null
+                || keepExit && !leavesFurnaceExit(world, player.getBlockPos(), spot))) {
             placement.reject();
             spot = null;
         }
         if (spot == null) {
-            spot = findPlacementSpotNearPlayer(player, world, placement);
+            spot = findPlacementSpotNearPlayer(player, world, placement, keepExit);
             if (spot == null) {
+                if (keepExit) {
+                    finishActive("blocked", "no safe furnace site for passage lighting", tick);
+                    return null;
+                }
                 if (clearAlcoveForWorkstation(player, world)) statusText = "clearing space for " + label;
                 else exploreForResources(player, world, tick, "finding space for " + label);
                 return null;
@@ -12114,10 +12130,18 @@ final class TaskRunner {
     }
 
     private BlockPos findPlacementSpotNearPlayer(ClientPlayerEntity player, ClientWorld world) {
-        return findPlacementSpotNearPlayer(player, world, null);
+        return findPlacementSpotNearPlayer(player, world, null, false);
     }
 
-    private BlockPos findPlacementSpotNearPlayer(ClientPlayerEntity player, ClientWorld world, WorkstationPlacement attempt) {
+    private boolean leavesFurnaceExit(ClientWorld world, BlockPos feet, BlockPos site) {
+        return WorkstationPlacement.leavesExit(feet, site, pos -> {
+            var seen = perception.getObserved(pos);
+            return seen != null && seen.equals(world.getBlockState(pos)) ? seen : null;
+        });
+    }
+
+    private BlockPos findPlacementSpotNearPlayer(ClientPlayerEntity player, ClientWorld world,
+                                                 WorkstationPlacement attempt, boolean keepExit) {
         BlockPos feet = player.getBlockPos();
         BlockPos bestSpot = null;
         double bestScore = Double.NEGATIVE_INFINITY;
@@ -12134,7 +12158,9 @@ final class TaskRunner {
                         if (!st.getFluidState().isEmpty()) continue;
                         boolean solidFloor = Perception.isSolidSupport(world.getBlockState(cand.down()));
                         if (!solidFloor && dy < 0) continue;
+                        if (keepExit && !leavesFurnaceExit(world, feet, cand)) continue;
                         if (motor.findPlacementHit(cand) == null) continue;
+                        if (keepExit && attempt == null) return cand; // Only checking room before the stop.
                         double score = scoreWorkstationPlacement(player, world, cand, solidFloor);
                         if (attempt != null && craftBatch.replacingBefore(queue.peekFirst())
                                 && WorkstationPlacement.inDescent(feet, cand, route.stairHintDx(lastTick), route.stairHintDz(lastTick))) {

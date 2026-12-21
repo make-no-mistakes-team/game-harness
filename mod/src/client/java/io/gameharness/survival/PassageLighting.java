@@ -14,6 +14,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.PlayerScreenHandler;
+import net.minecraft.screen.slot.Slot;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -60,6 +61,11 @@ final class PassageLighting {
         };
     }
 
+    static boolean optionalFurnace(Task work) {
+        return work != null && work.kind() == TaskKind.SMELT && "local".equals(work.source())
+            && "charcoal".equals(work.target()) && work.pos() == null;
+    }
+
     /** A torch in the offhand cannot be staged by the main-inventory swap. */
     static int carried(Inventory pack) {
         int count = 0;
@@ -71,15 +77,26 @@ final class PassageLighting {
     }
 
     static boolean canStage(PlayerInventory pack, PlayerScreenHandler screen) {
-        var swap = GuiHands.InventorySwap.find(screen, pack, stack -> stack.isOf(Items.TORCH), false);
-        if (swap == null || swap.source() == swap.target()) return false;
-        var displaced = swap.displaced();
+        return canStage(pack, screen, 0);
+    }
+
+    static boolean canStage(PlayerInventory pack, PlayerScreenHandler screen, int placements) {
+        var swap = GuiHands.InventorySwap.find(screen, pack, stack -> stack.isOf(Items.TORCH), false,
+            slot -> canFree(slot, placements));
+        return swap != null && swap.source() != swap.target();
+    }
+
+    /** A second stack can have fewer blocks than the remaining climb. */
+    static boolean canFree(Slot target, int placements) {
+        var displaced = target.getStack();
         if (displaced.isDamageable() || displaced.isOf(Items.WATER_BUCKET)) return false;
         if (!Motor.isScaffoldItem(displaced.getItem())) return true;
+        int left = 0;
         for (int i = 0; i < 9; i++) {
-            if (i != swap.target().getIndex() && Motor.isNonFlammableScaffoldItem(pack.getStack(i).getItem())) return true;
+            var stack = target.inventory.getStack(i);
+            if (i != target.getIndex() && Motor.isNonFlammableScaffoldItem(stack.getItem())) left += stack.getCount();
         }
-        return false;
+        return left >= Math.max(1, placements);
     }
 
     static int spare(int torches, Iterable<Task> queued) {

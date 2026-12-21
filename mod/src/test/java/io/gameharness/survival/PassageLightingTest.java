@@ -5,7 +5,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import io.gameharness.survival.GuiHands.RecipeId;
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
+import java.util.ArrayDeque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.function.Predicate;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.WallTorchBlock;
 import net.minecraft.entity.player.PlayerInventory;
@@ -13,6 +17,7 @@ import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.screen.PlayerScreenHandler;
+import net.minecraft.screen.slot.Slot;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -277,6 +282,106 @@ final class PassageLightingTest {
         assertEquals(2, stock.charcoal(trip, 37, List.of(), 240));
         assertEquals(0, stock.charcoal(trip, 37, List.of(order(TaskKind.CRAFT, "boat", 1)), 240));
         assertEquals(0, supply(kit(2, 1, 2)).charcoal(trip, 37, List.of(), 240));
+    }
+
+    private static void tread(HashMap<BlockPos, BlockState> seen, BlockPos p) {
+        seen.put(p.down(), Blocks.STONE.getDefaultState());
+        seen.put(p, Blocks.AIR.getDefaultState());
+        seen.put(p.up(), Blocks.AIR.getDefaultState());
+    }
+
+    @Test void aFundedLightingStopMustLeaveTheOnlyWayOutOfADeadEnd() {
+        var trip = order(TaskKind.EXPLORE, "seek:a viewpoint", 256);
+        assertTrue(supply(kit(8, 1, 3)).charcoal(trip, 37, List.of(), 240) > 0);
+        var here = new BlockPos(2, 37, -4);
+        var sight = new HashMap<BlockPos, BlockState>();
+        tread(sight, here);
+        tread(sight, here.west());
+        tread(sight, here.west(2));
+        for (var site : List.of(here.west(), here.west().up(), here.west(2), here.west(2).up())) {
+            assertFalse(WorkstationPlacement.leavesExit(here, site, sight::get));
+        }
+        sight.remove(here.west(2).down());
+        assertFalse(WorkstationPlacement.leavesExit(here, here.west(2), sight::get), "Unconfirmed continuation");
+        sight.put(here.north(), Blocks.AIR.getDefaultState());
+        assertTrue(WorkstationPlacement.leavesExit(here, here.north(), sight::get), "Side alcove");
+        tread(sight, here.west(2));
+        tread(sight, here.north());
+        assertFalse(WorkstationPlacement.leavesExit(here, here.west(), sight::get), "One-tread side pocket");
+        assertTrue(WorkstationPlacement.leavesExit(here, here.north(), sight::get));
+        tread(sight, here.north(2));
+        assertTrue(WorkstationPlacement.leavesExit(here, here.west(), sight::get));
+        var aim = new WorkstationPlacement();
+        aim.begin(here, 70);
+        aim.aim(here.west());
+        for (var hazard : List.of(Blocks.WATER, Blocks.LAVA, Blocks.COBWEB, Blocks.STONE)) {
+            sight.put(here.north().up(), hazard.getDefaultState());
+            assertFalse(WorkstationPlacement.leavesExit(here, aim.target(), sight::get));
+        }
+        sight.put(here.north().up(), Blocks.AIR.getDefaultState());
+        sight.put(here.north().down(), Blocks.MAGMA_BLOCK.getDefaultState());
+        assertFalse(WorkstationPlacement.leavesExit(here, aim.target(), sight::get));
+        sight.remove(here.north().down());
+        assertFalse(WorkstationPlacement.leavesExit(here, aim.target(), sight::get));
+    }
+
+    @Test void preserveStairClearanceAndBendsForDiscretionaryFurnaces() {
+        var here = BlockPos.ORIGIN;
+        var sight = new HashMap<BlockPos, BlockState>();
+        var lower = here.east().down();
+        tread(sight, here);
+        tread(sight, lower);
+        sight.put(lower.up(2), Blocks.AIR.getDefaultState());
+        tread(sight, lower.south());
+        sight.put(here.north(), Blocks.AIR.getDefaultState());
+        assertTrue(WorkstationPlacement.leavesExit(here, here.north(), sight::get));
+        assertFalse(WorkstationPlacement.leavesExit(here, lower.up(2), sight::get), "Clearance on the drop");
+        assertFalse(WorkstationPlacement.leavesExit(here, lower.south(), sight::get), "Landing around the bend");
+        sight.put(lower.up(2), Blocks.STONE.getDefaultState());
+        assertFalse(WorkstationPlacement.leavesExit(here, here.north(), sight::get), "No dry way out");
+        assertTrue(PassageLighting.optionalFurnace(new Task("stop", TaskKind.SMELT, "charcoal", 1, null, true, "local")));
+        assertFalse(PassageLighting.optionalFurnace(order(TaskKind.SMELT, "charcoal", 1)));
+        assertFalse(PassageLighting.optionalFurnace(new Task("claim", TaskKind.SMELT, "charcoal", 1, here, true, "local")));
+        assertFalse(PassageLighting.optionalFurnace(new Task("meal", TaskKind.SMELT, "raw_meat", 1, null, true, "local")));
+    }
+
+    @Test void torchExchangeKeepsBothPillarsFundedEvenIfAnotherStackChangesBeforeTheClick() {
+        var feet = new BlockPos(2, 37, -4);
+        var route = new RouteExecutor(null, null, landing(feet));
+        route.setPlan(new Pathfinder.Plan(List.of(pillar(feet), pillar(feet.up())), true, feet.up(2), false));
+        assertEquals(2, route.remainingPlacements());
+        var pack = new PlayerInventory(null);
+        var screen = new PlayerScreenHandler(pack, false, null);
+        pack.setStack(0, new ItemStack(Items.COBBLESTONE, 64));
+        pack.setStack(1, new ItemStack(Items.TUFF));
+        for (int i = 2; i < 9; i++) pack.setStack(i, new ItemStack(Items.IRON_PICKAXE));
+        pack.setStack(10, new ItemStack(Items.TORCH, 5));
+        Predicate<ItemStack> wanted = s -> s.isOf(Items.TORCH);
+        assertEquals(0, GuiHands.InventorySwap.find(screen, pack, wanted, false).target().getIndex());
+        assertTrue(PassageLighting.canStage(pack, screen, route.remainingPlacements()));
+        Predicate<Slot> allowed = slot -> PassageLighting.canFree(slot, route.remainingPlacements());
+        var swap = GuiHands.InventorySwap.find(screen, pack, wanted, false, allowed);
+        assertEquals(1, swap.target().getIndex());
+        var actions = new ArrayDeque<GuiHands.GuiAction>();
+        swap.enqueue(actions, true);
+        assertEquals(1, actions.size());
+        assertEquals(GuiHands.ClickKind.SWAP, actions.getFirst().kind());
+        assertTrue(swap.ready(screen, allowed));
+        pack.getStack(0).setCount(1);
+        assertTrue(swap.ready(screen), "Source and destination are unchanged");
+        assertFalse(swap.ready(screen, allowed));
+        assertNull(GuiHands.InventorySwap.find(screen, pack, wanted, false, allowed));
+        assertFalse(PassageLighting.canStage(pack, screen, route.remainingPlacements()));
+        pack.getStack(0).setCount(2);
+        assertTrue(swap.ready(screen, allowed));
+        var displaced = pack.removeStack(swap.target().getIndex());
+        pack.setStack(swap.target().getIndex(), pack.removeStack(swap.source().getIndex()));
+        pack.setStack(swap.source().getIndex(), displaced);
+        assertTrue(swap.confirmed(screen));
+        assertTrue(pack.getStack(1).isOf(Items.TORCH));
+        assertEquals(route.remainingPlacements(), pack.getStack(0).getCount());
+        route.clear();
+        assertEquals(0, route.remainingPlacements());
     }
 
     @Test void aSurfaceSearchCanBringALightWithoutSpendingTheToolOrders() {

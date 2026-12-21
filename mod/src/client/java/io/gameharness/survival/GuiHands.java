@@ -267,6 +267,11 @@ final class GuiHands {
 
         static InventorySwap find(ScreenHandler handler, PlayerInventory inventory,
                                   Predicate<ItemStack> wanted, boolean offhand) {
+            return find(handler, inventory, wanted, offhand, null);
+        }
+
+        static InventorySwap find(ScreenHandler handler, PlayerInventory inventory,
+                                  Predicate<ItemStack> wanted, boolean offhand, Predicate<Slot> allowed) {
             Slot source = null, target = null;
             int best = Integer.MAX_VALUE;
             for (Slot slot : handler.slots) {
@@ -277,6 +282,7 @@ final class GuiHands {
                 if (offhand ? i == PlayerInventory.OFF_HAND_SLOT : i >= 0 && i < 9) {
                     if (matches) return new InventorySwap(slot, slot);
                     if (slot.getStack().contains(DataComponentTypes.BUNDLE_CONTENTS)) continue;
+                    if (allowed != null && !allowed.test(slot)) continue;
                     int score = offhand ? 0 : hotbarKeepPriority(slot.getStack());
                     if (score < best) {
                         target = slot;
@@ -294,11 +300,11 @@ final class GuiHands {
             enqueue(actions, false);
         }
 
-        void enqueue(ArrayDeque<GuiAction> actions, boolean urgent) {
+        void enqueue(ArrayDeque<GuiAction> actions, boolean atomic) {
             if (source == target) return;
             // A number-key/offhand swap exchanges both slots in one vanilla transaction.
             // In a packed inventory it leaves no transient vacancy for a pickup to steal.
-            if (source.inventory instanceof PlayerInventory pack && (urgent || pack.getEmptySlot() < 0)
+            if (source.inventory instanceof PlayerInventory pack && (atomic || pack.getEmptySlot() < 0)
                     && (target.getIndex() < 9 || target.getIndex() == PlayerInventory.OFF_HAND_SLOT)) {
                 actions.add(new GuiAction(source, ClickKind.SWAP, upgrade, ItemStack.EMPTY));
                 return;
@@ -309,7 +315,12 @@ final class GuiHands {
         }
 
         boolean ready(ScreenHandler handler) {
-            return GuiAction.live(handler, source) && GuiAction.live(handler, target) && intact();
+            return ready(handler, null);
+        }
+
+        boolean ready(ScreenHandler handler, Predicate<Slot> allowed) {
+            return GuiAction.live(handler, source) && GuiAction.live(handler, target) && intact()
+                && (allowed == null || allowed.test(target));
         }
 
         boolean intact() {
@@ -356,6 +367,7 @@ final class GuiHands {
     private boolean needOpenInventory;
     private boolean pendingSwap;
     private Predicate<ItemStack> swapWanted;
+    private Predicate<Slot> swapAllowed;
     private boolean activeEquipOffhandJob;
     private InventorySwap swap;
     private int resyncs;
@@ -542,6 +554,7 @@ final class GuiHands {
         pendingDynamicRecipe = null;
         pendingSwap = false;
         swapWanted = null;
+        swapAllowed = null;
         swap = null;
         resyncs = 0;
         clearingGrid = false;
@@ -825,10 +838,15 @@ final class GuiHands {
     }
 
     boolean startHotbarSwap(Predicate<ItemStack> pred) {
+        return startHotbarSwap(pred, null);
+    }
+
+    boolean startHotbarSwap(Predicate<ItemStack> pred, Predicate<Slot> allowed) {
         if (isBusy()) return false;
         clearState();
         pendingSwap = true;
         swapWanted = pred;
+        swapAllowed = allowed;
         needOpenInventory = !(client.currentScreen instanceof InventoryScreen);
         closeWhenDone = true;
         beginJob();
@@ -1058,8 +1076,12 @@ final class GuiHands {
                 tickCampTransfer();
             } else if (pendingSwap) {
                 if (swapWanted != null) {
-                    swap = InventorySwap.find(handler, player.getInventory(), swapWanted, activeEquipOffhandJob);
+                    swap = InventorySwap.find(handler, player.getInventory(), swapWanted, activeEquipOffhandJob, swapAllowed);
                     if (swap == null) {
+                        if (swapAllowed != null) {
+                            finish();
+                            return;
+                        }
                         fail(activeEquipOffhandJob ? "offhand_item_missing" : "item_not_in_backpack");
                         return;
                     }
@@ -1075,7 +1097,9 @@ final class GuiHands {
                         return;
                     }
                 }
-                swap.enqueue(actions, waterRescue);
+                // A guarded exchange must keep both slots intact until its
+                // final check. Use one vanilla number-key transaction.
+                swap.enqueue(actions, waterRescue || swapAllowed != null);
                 pendingSwap = false;
                 if (!waterRescue) waitUntilNs = System.nanoTime() + randMs(85, 130);
             } else if (furnaceHandler != null) {
@@ -1267,7 +1291,7 @@ final class GuiHands {
             if (!activeAction.ready(handler) || (action == loadReturn
                     && !action.canReturnViaMerge(handler, client.player.getInventory(), discardStock.get()))
                     || (swap != null && activeAction.slot() == swap.source()
-                    && activeAction.cursorCount() == 0 && !swap.ready(handler))) {
+                    && activeAction.cursorCount() == 0 && !swap.ready(handler, swapAllowed))) {
                 resync(screen);
                 return;
             }

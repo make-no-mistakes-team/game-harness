@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -20,6 +21,10 @@ final class FieldWork {
     enum When { NEARBY, IDLE }
 
     record Rule(When when, TaskKind kind, String target, int count) {
+        boolean sameResult(Rule other) {
+            return kind == other.kind && target.equals(other.target) && count == other.count;
+        }
+
         Rule {
             if (when == null || kind == null || target == null || target.isBlank() || target.length() > 85)
                 throw new IllegalArgumentException("missing field instruction");
@@ -44,6 +49,9 @@ final class FieldWork {
     }
 
     private record Option(String id, Rule rule) {}
+    private record Used(Rule rule, int tick) {}
+    // At most three options can be consumed while a single decision is in flight.
+    private final ArrayDeque<Used> used = new ArrayDeque<>();
     private final List<Option> remaining = new ArrayList<>();
     private String excursion;
     private BlockPos from;
@@ -55,6 +63,7 @@ final class FieldWork {
 
     void clear() {
         remaining.clear();
+        used.clear();
         excursion = waitingSearch = null;
         interruptedSearch = deposit = filled = null;
         from = null;
@@ -67,11 +76,29 @@ final class FieldWork {
         if (rules == null && !replace) return;
         arrival = false;
         remaining.clear();
-        if (rules != null) {
-            for (int i = 0; i < rules.size(); i++) {
-                remaining.add(new Option(id + "-field-" + (i + 1), rules.get(i)));
-            }
+        if (rules != null) append(id, rules);
+    }
+
+    // Validate before admitting any accompanying tasks. Never reconstruct
+    // the old list from a stale snapshot or restore a consumed one-shot.
+    boolean canAppendIdle(List<Rule> rules, int basis) {
+        if (rules == null || rules.isEmpty() || remaining.size() + rules.size() > 3) return false;
+        for (Rule rule : rules) {
+            if (rule.when() != When.IDLE || remaining.stream().anyMatch(o -> o.rule().sameResult(rule))
+                    || used.stream().anyMatch(u -> u.tick() >= basis && u.rule().sameResult(rule))) return false;
         }
+        return true;
+    }
+
+    void append(String id, List<Rule> rules) {
+        for (int i = 0; i < rules.size(); i++) {
+            remaining.add(new Option(id + "-field-" + (i + 1), rules.get(i)));
+        }
+    }
+
+    private void consumed(Rule rule, int tick) {
+        if (used.size() == 3) used.removeFirst();
+        used.addLast(new Used(rule, tick));
     }
 
     static boolean travel(Task work) {
@@ -144,12 +171,14 @@ final class FieldWork {
             if (!idle && rule.when() == When.IDLE) continue;
             Task request = new Task(option.id(), rule.kind(), rule.target(), rule.count(), null, safeMode, "field");
             if (satisfied.test(request)) {
+                consumed(rule, tick);
                 it.remove();
                 continue;
             }
             Task chosen = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL
                 ? resolve.apply(request) : request;
             if (chosen == null) continue;
+            consumed(rule, tick);
             it.remove();
             if (rule.when() == When.NEARBY && rule.kind() != TaskKind.CAST_PORTAL) {
                 excursion = chosen.id();

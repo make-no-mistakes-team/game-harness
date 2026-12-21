@@ -482,7 +482,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   const planning = new PlanningWindow();
   const journey = new JourneyReview();
   let lastHostileRequestAt = 0;
-  let prevVisibleHostiles = 0;
+  let visibleHostilesReported = false;
   let mealReported = false;
   let lastHandledStallSeq = 0;
   let lastHandledMacroLoopSeq = 0;
@@ -633,8 +633,10 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (options.objective) parts.push(`Objective: ${options.objective}`);
     const continuity = continuityPrompt(buffer);
     if (continuity) parts.push(continuity);
-    if (preparingTail) parts.push("A local descent is in progress. Preserve its controls. You can append independent work " +
-      "or grant an idle alternative now for the landing. Leave replaceQueue=false.");
+    if (preparingTail) parts.push("A local descent is in progress. Preserve its controls. Leave replaceQueue=false. " +
+      "You can append independent tasks or add new idle fieldWork for the landing. " +
+      "During this descent request, new idle rules follow the remaining permissions in order, up to three in total. " +
+      "Do not repeat existing rules. Use null to leave them unchanged.");
     if (travel) parts.push(
       "Review the yield of the trip across recent orders. Compare the next stretch with a specific alternative. " +
       "A necessary return or a new lead can justify the cost. If the same tactic has failed repeatedly, " +
@@ -737,15 +739,16 @@ export function composeMacroStrategist(options: StrategistOptions,
         await logEvent("plan_discarded", { ...request, category: current ? "context_changed" : "missing_state" });
         return;
       }
-      // An append can wait behind a detour authorized in the original snapshot.
-      // Replacing orders or changing permissions still requires observing it.
-      const appendOnly = !parsed.replaceQueue && parsed.tasks.length > 0 && parsed.fieldWork === null;
       const idleGrant = parsed.fieldWork?.some(rule => rule.when === "idle");
       if (preparingTail && (parsed.replaceQueue || parsed.goalComplete
           || parsed.fieldWork?.some(rule => rule.when !== "idle"))) {
         await logEvent("plan_discarded", { ...request, category: "descent_in_progress" });
         return;
       }
+      // Only a landing prefetch may add idle permissions. All regular
+      // revisions, including an explicit clear, retain replacement semantics.
+      const appendIdle = preparingTail && !!idleGrant;
+      const appendOnly = appendIdle || !parsed.replaceQueue && parsed.tasks.length > 0 && parsed.fieldWork === null;
       const keepOnly = !parsed.goalComplete && !parsed.tasks.length && !idleGrant;
       if (current.appliedPlan?.planId !== st.appliedPlan?.planId || unseenWork(st, current, appendOnly)
           || (keepOnly && !itinerary(current).some(t => t.id === ongoing?.id))) {
@@ -778,6 +781,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         replaceQueue: parsed.replaceQueue,
         ...controls,
         goalComplete: parsed.goalComplete,
+        appendIdle,
         fieldWork: parsed.fieldWork,
         tasks: parsed.tasks,
       };
@@ -808,6 +812,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         rationale: displayThought(parsed.rationale),
         ...(thinking.trim() ? { summary: displayThought(thinking) } : {}),
         ...controls,
+        appendIdle,
         fieldWork: parsed.fieldWork,
         tasks: parsed.tasks,
       });
@@ -877,7 +882,8 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastHandledFailedReceiptKey = "";
           lastHandledStallSeq = lastHandledMacroLoopSeq = 0;
           previousSignal = "";
-          prevVisibleHostiles = lastHostileRequestAt = 0;
+          visibleHostilesReported = false;
+          lastHostileRequestAt = 0;
           mealReported = false;
           recentDecisions.length = 0;
         }
@@ -908,7 +914,10 @@ export function composeMacroStrategist(options: StrategistOptions,
         const freshMacroLoop = Boolean(st.macroLoopAlert?.active && st.macroLoopAlert.seq > lastHandledMacroLoopSeq);
         const freshDeath = Boolean(st.lastDeath && !st.lastDeath.recovered && st.lastDeath.life > lastHandledDeathLife);
         const visibleHostiles = st.combat?.visibleThreatCount ?? 0;
-        const freshHostileOnset = visibleHostiles > 0 && prevVisibleHostiles === 0
+        // A poll can see a threat while another plan owns the mailbox.
+        // Keep the onset pending only until it disappears or gets reported.
+        if (visibleHostiles === 0) visibleHostilesReported = false;
+        const freshHostileOnset = visibleHostiles > 0 && !visibleHostilesReported
           && now - lastHostileRequestAt >= 25_000;
         const criticalCombat = visibleHostiles > 0 && !st.combat?.shelterSealed && (
           st.health < 12
@@ -945,12 +954,12 @@ export function composeMacroStrategist(options: StrategistOptions,
           : schedule.cooldownMs;
         const prefetch = midDescent && !urgent && schedule.replenish;
         const eligible = (!midDescent || urgent || prefetch)
-          && (requests === 0 || onLocalIdle || newSignal || travel || !!invalidOrder || freshFailure || schedule.replenish || (urgent && key !== lastTriggerKey)
+          && (requests === 0 || onLocalIdle || newSignal || travel || !!invalidOrder || freshFailure || freshHostileOnset
+              || schedule.replenish || (urgent && key !== lastTriggerKey)
               || ((buffer.state === "uncovered" || st.surfaceSurvey?.phase === "surveying" || traveling
                     || !!st.stallAlert?.active || !!st.macroLoopAlert?.active)
                 && now - lastRequestAt >= schedule.reviewMs));
 
-        prevVisibleHostiles = visibleHostiles;
         const waitMs = Math.max(lastRequestAt + cooldownMs, retryAt,
           fast || urgent ? 0 : lastReplyAt + MIN_COOLDOWN_MS) - now;
         // Every revision gets a decision, including refusals after a
@@ -966,6 +975,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           // A transport failure or discarded answer did not address the trigger.
           // Keep the normal cooldown and provider backoff on every attempt.
           if (plansPublished !== before) {
+            visibleHostilesReported = visibleHostiles > 0;
             if (travel) journey.reported(st);
             lastTriggerKey = key;
             mealReported = needsMeal;

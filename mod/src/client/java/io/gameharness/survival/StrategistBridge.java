@@ -47,6 +47,7 @@ final class StrategistBridge {
         boolean goalComplete,
         List<TaskRunner.Task> tasks,
         List<FieldWork.Rule> fieldWork,
+        boolean appendIdle,
         String invalid
     ) {
         boolean matches(int life, String dimension, int visit) {
@@ -58,10 +59,16 @@ final class StrategistBridge {
             if (refusal.isEmpty() && (!matches(life, dimension, visit) || basisTick < 0 || basisTick > tick)) {
                 refusal = "the observation no longer matches this visit";
             }
+            if (refusal.isEmpty() && appendIdle && !actor.fieldWork.canAppendIdle(fieldWork, basisTick)) {
+                refusal = "landing alternatives overlap existing work or exceed the three-rule limit";
+            }
             if (refusal.isEmpty()) {
                 var result = actor.applyModelPlan(tasks, replaceQueue, safeExcavation, descentMethod,
                     basisTick, tick, basisWorkIds);
-                if (result.accepted()) actor.fieldWork.accept(planId, replaceQueue, fieldWork);
+                if (result.accepted()) {
+                    if (appendIdle) actor.fieldWork.append(planId, fieldWork);
+                    else actor.fieldWork.accept(planId, replaceQueue, fieldWork);
+                }
                 return result;
             }
             String reason = refusal;
@@ -642,7 +649,7 @@ final class StrategistBridge {
             // An acknowledged rejection lets the producer correct an invalid
             // envelope. Never shift ordinals by dropping one task and using the rest.
             return new IncomingPlan(planId, -1, -1, "", -1, Set.of(), "", false, null, "",
-                null, "", false, List.of(), null, "invalid plan envelope or task");
+                null, "", false, List.of(), null, false, "invalid plan envelope or task");
         }
     }
 
@@ -699,9 +706,13 @@ final class StrategistBridge {
             }
             field = List.copyOf(rules);
         }
+        boolean appendIdle = obj.has("appendIdle") && flag(obj, "appendIdle");
+        if (appendIdle && (replace || goalComplete || safeMode != null || !combatStance.isEmpty()
+                || descentMethod != null || !str(obj, "waitStyle").isEmpty() || field == null || field.isEmpty()
+                || field.stream().anyMatch(rule -> rule.when() != FieldWork.When.IDLE))) throw new IllegalArgumentException();
         return new IncomingPlan(planId, integer(obj, "basisTick"), integer(obj, "basisLife"), str(obj, "basisDimension"),
             integer(obj, "basisVisit"), Set.copyOf(seen), rationale, replace, safeMode, combatStance, descentMethod,
-            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, "");
+            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, appendIdle, "");
     }
 
     private static int integer(JsonObject o, String key) {

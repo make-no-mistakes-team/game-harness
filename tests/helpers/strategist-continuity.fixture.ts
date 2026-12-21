@@ -126,6 +126,55 @@ try {
     await run.stop();
   }
 
+  for (const mode of ["authorized", "unknown", "life", "visit", "rewrite", "ordinary"]) {
+    const descent = { activePhase: "stair_carve" };
+    const landing = { when: "idle", kind: "gather_food", target: "food", count: 5 };
+    const remaining = { ...nearby, id: "reserve-2", kind: "mine_ore", target: "iron" };
+    const run = await scenario("reserve-" + mode, { activeTask: route, fieldWork: [nearby, remaining],
+      descent: mode === "ordinary" ? undefined : descent }, async save => {
+      now += 9336;
+      await save({ tick: 207, visit: mode === "visit" ? 3 : 1, life: mode === "life" ? 2 : 1,
+        activeTask: mode === "unknown" ? { ...field, id: "other" } : field,
+        queuedTasks: [route], fieldWork: [remaining], descent: { activePhase: "idle" } });
+      return { tasks: [], fieldWork: mode === "rewrite" ? [nearby] : [landing] };
+    });
+    assert.equal(run.result().plansPublished, mode === "authorized" ? 1 : 0, mode);
+    if (mode === "authorized") {
+      const plan = await run.readPlan();
+      assert.equal(plan.appendIdle, true);
+      assert.deepEqual(plan.fieldWork, [landing], "send only new permissions, never a copy of the old list");
+      assert.deepEqual(plan.tasks, []);
+      assert.equal(plan.combatStance, undefined);
+      assert.equal(plan.descentMethod, undefined);
+      assert.equal(plan.excavationMode, undefined);
+    }
+    await run.stop();
+  }
+
+  for (const gate of ["ack", "cooldown"]) for (const sustained of [false, true]) {
+    // A buffered non-travel order has no independent reason to call again.
+    const combat = { visibleThreatCount: 1, armed: true, shelterSealed: false, threats: [] };
+    const run = await scenario("onset-" + gate + "-" + sustained,
+      { queuedTasks: [{ ...route, kind: "craft", target: "stick" }] }, async () => ({}));
+    if (gate === "cooldown") await run.ack();
+    await run.advance(gate === "ack" ? 5000 : 1000, { combat });
+    assert.equal(run.result().requests, 1, "the current gate still applies");
+    if (gate === "ack") await run.ack();
+    await run.advance(gate === "ack" ? 350 : 2500, { combat: sustained ? combat : undefined });
+    assert.equal(run.result().requests, sustained ? 2 : 1, "only a still-visible encounter needs review");
+    if (sustained) {
+      await run.ack();
+      await run.advance(20_000);
+      assert.equal(run.result().requests, 2, "one sighting must not poll repeatedly");
+      await run.advance(500, { combat: undefined });
+      await run.advance(500, { combat });
+      assert.equal(run.result().requests, 2, "a second encounter must respect the hostile cooldown");
+      await run.advance(4000);
+      assert.equal(run.result().requests, 3, "a new encounter can have the same trigger key");
+    }
+    await run.stop();
+  }
+
   let first = true;
   const stalled = await scenario("stalled", { queuedTasks: [{ ...route, kind: "craft", target: "stick" }],
     stallAlert: { active: true, seq: 1, diagnosis: "no progress" } }, async () => {
@@ -176,6 +225,7 @@ try {
       assert.equal(run.result().plansPublished, 1);
       const pending = await run.readPlan();
       assert.equal(pending.replaceQueue, false);
+      assert.equal(pending.appendIdle, mode !== "append");
       assert.equal(pending.combatStance, undefined);
       assert.equal(pending.descentMethod, undefined);
       if (mode === "append") assert.equal(pending.tasks.length, 1);

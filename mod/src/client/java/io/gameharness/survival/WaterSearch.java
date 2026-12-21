@@ -50,6 +50,8 @@ final class WaterSearch {
     private int scanTicks;
     private float scanYaw;
     private boolean inspect = true;
+    private BlockPos scanned;
+    private int scannedAt;
     private boolean listening;
     private final ArrayList<Perception.WaterSound> investigated = new ArrayList<>();
     private Perception.WaterSound listeningFrom;
@@ -336,6 +338,7 @@ final class WaterSearch {
         if (searchEpoch != sight.searchEpoch()) {
             resetScout();
             investigated.clear();
+            scanned = null;
             searchEpoch = sight.searchEpoch();
         }
         investigated.removeIf(sample -> sample.nearby(feet, tick) == null);
@@ -369,7 +372,8 @@ final class WaterSearch {
         }
         var sample = sound == null ? null : listeningFrom != null ? listeningFrom : new Perception.WaterSound(sound, feet);
         boolean newSound = sample != null && (inspected == null || !sample.sameSector(inspected));
-        if (scanTicks == 0 && (newSound || inspect)) {
+        boolean freshView = scanned == null || tick - scannedAt >= 600 || scanned.getSquaredDistance(feet) >= 16;
+        if (scanTicks == 0 && (newSound || inspect && freshView)) {
             inspect = false;
             listening = newSound;
             scanYaw = newSound ? (float) Math.toDegrees(sound.bearingRad()) - 90 : yaw;
@@ -378,7 +382,13 @@ final class WaterSearch {
         if (scanTicks > 0) {
             if (listening && sample != null) inspected = sample;
             if (!listening && scanTicks % 8 == 0) scanYaw += 90;
-            if (--scanTicks == 0) nextSurvey = tick + 1;
+            if (--scanTicks == 0) {
+                nextSurvey = tick + 1;
+                if (!listening) {
+                    scanned = feet.toImmutable();
+                    scannedAt = tick;
+                }
+            }
             return Scout.LOOK;
         }
         // Do not turn a bucket chore into an indefinite cave expedition or a blind shaft.
@@ -716,6 +726,7 @@ final class WaterSearch {
 
     void reset() {
         stop.clear();
+        scanned = null;
         nextStopProbe = 0;
         rejected.clear();
         failedClicks.clear();

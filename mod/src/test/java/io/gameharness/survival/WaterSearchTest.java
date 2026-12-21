@@ -18,6 +18,48 @@ final class WaterSearchTest {
         VanillaTags.load();
     }
 
+    @Test void onlyTheLocalPlannerCanTurnAnUnfundedSearchIntoATrip() {
+        var sight = new Perception(null, false);
+        var feet = new BlockPos(-16, 20, 33);
+        for (String source : List.of("model", "field", "local")) {
+            var task = new TaskRunner.Task(source, TaskRunner.TaskKind.FILL_WATER, "water", 1, null, true, source);
+            var next = TaskRunner.localSearch(task, sight, feet, Set.of(), p -> true, true);
+            if (source.equals("local")) {
+                assertEquals(TaskRunner.TaskKind.EXPLORE, next.kind());
+                assertFalse(ResourceExpedition.directed(next));
+                assertFalse(FieldWork.observation(next));
+                assertEquals("water", next.target());
+            } else assertSame(task, next);
+        }
+        var directed = new TaskRunner.Task("given", TaskRunner.TaskKind.FILL_WATER, "water", 1,
+            feet.east(8), true, "local");
+        assertSame(directed, TaskRunner.localSearch(directed, sight, feet, Set.of(), p -> true, true));
+    }
+
+    @Test void anEmptySurveyAtTheSameFeetIsNotFreshWorkAfterEveryOrder() {
+        var feet = new BlockPos(-7, 17, -4);
+        var search = new WaterSearch();
+        int looks = 0;
+        for (int tick = 1; tick <= 500; ++tick) {
+            var decision = search.scout(feet, 90, 1500, true, null, tick, List.of(), p -> p, p -> true);
+            if (decision == WaterSearch.Scout.LOOK) looks++;
+            else {
+                assertEquals(WaterSearch.Scout.DEFER, decision);
+                search.endTask();
+            }
+        }
+        assertEquals(24, looks, "one scan, not 20 identical orders");
+        var sound = new Perception.AudioCue("water", "east", 0, "close", 501);
+        assertEquals(WaterSearch.Scout.LOOK, search.scout(feet, 0, 1500, true, sound, 501,
+            List.of(), p -> p, p -> true));
+        search.endTask();
+        assertEquals(WaterSearch.Scout.LOOK, search.scout(feet.west(8), 0, 1500, true, null, 502,
+            List.of(), p -> p, p -> true));
+        search.reset();
+        assertEquals(WaterSearch.Scout.LOOK, search.scout(feet, 0, 1500, true, null, 505,
+            List.of(), p -> p, p -> true));
+    }
+
     @Test
     void aStillSourceBeatsFlowUntilItsBankFails() {
         BlockPos feet = new BlockPos(77, -43, -138);

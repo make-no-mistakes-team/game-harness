@@ -6223,6 +6223,8 @@ final class TaskRunner {
             waterSearch.finishInspection();
             activeTargetBlock = target;
             waterFillStuckTicks = 0;
+            if (tracer != null) tracer.event("water_approach", "feet", feet.toShortString(),
+                "target", target.toShortString(), "source", WaterSearch.source(perception.getObserved(target)));
             route.clear();
             replanCooldown = 0;
         }
@@ -6243,6 +6245,9 @@ final class TaskRunner {
         // Re-evaluate the live bucket ray and the new view before retiring the lead.
         if (!player.isOnGround() && !player.isTouchingWater()) return;
         if (fit && waterSearch.changeBank(feet)) return;
+        if (tracer != null) tracer.event("water_rejected", "feet", feet.toShortString(),
+            "target", target.toShortString(), "route", st.name(),
+            "reach", Math.round(player.getEyePos().distanceTo(WaterSearch.aim(target)) * 100) / 100.);
         waterSearch.reject(target, currentTick);
     }
 
@@ -6473,6 +6478,19 @@ final class TaskRunner {
     }
 
     private void tickExplore(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        boolean refilling = !modelControlled && "local".equals(active.source()) && "water".equals(active.target());
+        if (refilling && !route.isMidPillar() && !route.isMidBridge() && !motor.isMining()
+                && !player.isUsingItem() && player.isOnGround() && !player.isTouchingWater()) {
+            if (GuiHands.countItem(player, Items.WATER_BUCKET) > 0) {
+                finishActive("completed", "collected water during relocation", currentTick);
+                return;
+            }
+            if (activeTicks > 10 && passByBuckets(player, currentTick) > 0
+                    && waterSearch.canStop(perception, player.getBlockPos(), null, currentTick)) {
+                finishActive("completed", "found another water source to inspect", currentTick);
+                return;
+            }
+        }
         boolean journey = ResourceExpedition.directed(active);
         boolean surfaceScout = journey || "surface".equalsIgnoreCase(active.target()) || SurfaceSurvey.lava(active.target());
         // Sustained searches spend a stall budget; only a local scout is timed.
@@ -6485,7 +6503,8 @@ final class TaskRunner {
                 return;
             }
             if (belowSurfaceRim(player) && tryTerrainPassage(player, world, null, currentTick)) return;
-            climbToSurface(player, world, currentTick, "climbing out to surface to explore");
+            climbToSurface(player, world, currentTick,
+                refilling ? "looking for water on the way out" : "climbing out to surface to explore", refilling);
             return;
         }
         if (journey && expedition.reached() && player.isOnGround() && !player.isTouchingWater()) {
@@ -6521,7 +6540,8 @@ final class TaskRunner {
             else finishActive("completed", surfaceScout ? "scouted surface terrain" : "explored terrain", currentTick);
             return;
         }
-        exploreForResources(player, world, currentTick, journey ? "traveling for " + active.target().substring(5)
+        exploreForResources(player, world, currentTick, refilling ? "looking for another water bank"
+            : journey ? "traveling for " + active.target().substring(5)
             : surfaceScout ? "scouting surface terrain" : "exploring surroundings");
     }
 
@@ -8471,8 +8491,12 @@ final class TaskRunner {
         var proposed = chooseLocalTask(player);
         if (proposed == null || modelControlled || proposed.pos() != null
                 || proposed.kind() != TaskKind.MINE_ORE && proposed.kind() != TaskKind.MINE_STONE
+                    && proposed.kind() != TaskKind.FILL_WATER
                 || !isLocalTaskOnCooldown(proposed.kind(), proposed.target(), lastTick)) return proposed;
         var feet = player.getBlockPos();
+        if (proposed.kind() == TaskKind.FILL_WATER && passByBuckets(player, lastTick) > 0
+                && (findArmReachStillWater(player, client.world, lastTick) != null
+                    || waterSearch.canStop(perception, feet, null, lastTick))) return proposed;
         return localSearch(proposed, perception, feet, blacklistedTargets,
             p -> !MiningFace.supports(player.getBoundingBox(), p) && availableOre(feet, p),
             isUndergroundOrRoofed(player, client.world));
@@ -8481,6 +8505,11 @@ final class TaskRunner {
     static Task localSearch(Task task, Perception sight, BlockPos feet, Set<BlockPos> skipped,
                             java.util.function.Predicate<BlockPos> available, boolean underground) {
         if (!"local".equals(task.source()) || task.pos() != null) return task;
+        if (task.kind() == TaskKind.FILL_WATER) {
+            // A failed local survey needs a different bank. Check for an
+            // earlier opportunity during the exit, even below the surface.
+            return new Task(task.id(), TaskKind.EXPLORE, "water", 10, null, true, "local");
+        }
         var kind = gatherOreKind(task.target());
         if (task.kind() == TaskKind.MINE_ORE && kind != null) {
             var seen = new OreDeposits(sight, Vec3d.ofBottomCenter(feet), true, p -> false)

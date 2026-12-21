@@ -215,7 +215,7 @@ interface LiveState {
     threats: { kind: string; dist: number; occluded: boolean; swelling?: boolean; drawing?: boolean }[];
   };
   modelOrders?: OrderDisposition[];
-  fieldWork?: FieldRule[];
+  fieldWork?: (FieldRule & { id?: string })[];
   appliedPlan?: { planId: string; tick: number; accepted?: boolean; reason?: string; dispositions?: OrderDisposition[] };
   descent?: {
     nearbyDrop: boolean;
@@ -715,10 +715,13 @@ export function composeMacroStrategist(options: StrategistOptions,
         await logEvent("plan_discarded", { ...request, category: current ? "context_changed" : "missing_state" });
         return;
       }
-      // Discard a decision based on a superseded work list, not just stale
-      // 'continue' calls. A newly issued task may have started during inference.
-      if (unseenWork(st, current) || (!parsed.goalComplete && !parsed.tasks.length &&
-          (current.appliedPlan?.planId !== lastPlanId || !itinerary(current).some(t => t.id === ongoing?.id)))) {
+      // An append can wait behind a detour authorized in the original snapshot.
+      // Replacing orders or changing permissions still requires observing it.
+      const appendOnly = !parsed.replaceQueue && parsed.tasks.length > 0 && parsed.fieldWork === null;
+      const idleGrant = parsed.fieldWork?.some(rule => rule.when === "idle");
+      const keepOnly = !parsed.goalComplete && !parsed.tasks.length && !idleGrant;
+      if (current.appliedPlan?.planId !== st.appliedPlan?.planId || unseenWork(st, current, appendOnly)
+          || (keepOnly && !itinerary(current).some(t => t.id === ongoing?.id))) {
         planning.reset();
         await logEvent("plan_discarded", { ...request, category: "work_changed" });
         return;
@@ -862,7 +865,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         for (let i = st.recentReceipts.length - 1; i >= 0; i--) {
           const r = st.recentReceipts[i]!;
           if (r.outcome === "failed" || r.outcome === "timeout" || r.outcome === "blocked" || r.outcome === "refused" ||
-              (r.outcome === "partial" && ["mine_ore", "gather_block", "smelt", "craft", "hunt_entity", "navigate", "engage", "eye"].includes(r.kind))) {
+              (r.outcome === "partial" && !(r.kind === "explore" && r.id.startsWith("local-")))) {
             lastFailedKey = `${r.id}:${r.tick}`;
             break;
           }
@@ -906,8 +909,9 @@ export function composeMacroStrategist(options: StrategistOptions,
           : criticalCombat ? 16_000 : freshFailure || newSignal || invalidOrder ? 8_000
           : schedule.cooldownMs;
         const eligible = (!midDescent || urgent)
-          && (requests === 0 || onLocalIdle || newSignal || !!invalidOrder || schedule.replenish || (urgent && key !== lastTriggerKey)
-              || ((buffer.state === "uncovered" || st.surfaceSurvey?.phase === "surveying" || traveling)
+          && (requests === 0 || onLocalIdle || newSignal || !!invalidOrder || freshFailure || schedule.replenish || (urgent && key !== lastTriggerKey)
+              || ((buffer.state === "uncovered" || st.surfaceSurvey?.phase === "surveying" || traveling
+                    || !!st.stallAlert?.active || !!st.macroLoopAlert?.active)
                 && now - lastRequestAt >= schedule.reviewMs));
 
         prevVisibleHostiles = visibleHostiles;
@@ -918,18 +922,23 @@ export function composeMacroStrategist(options: StrategistOptions,
         const awaitingAck = lastPlanId !== seenDecision;
         const crossingComplete = options.goal === "nether_portal" && st.dimension === "minecraft:the_nether";
         if (eligible && waitMs <= 0 && !awaitingAck && !crossingComplete) {
-          lastTriggerKey = key;
           lastRequestAt = now;
-          mealReported = needsMeal;
-          if (st.tools?.stable) previousSignal = signalKey;
-          if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
-          if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
-          if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;
-          if (freshDeath && st.lastDeath) lastHandledDeathLife = st.lastDeath.life;
           if (visibleHostiles > 0) lastHostileRequestAt = now;
-          planning.requested(buffer);
+          const before = plansPublished;
           await callModel(st, buffer);
           lastReplyAt = Date.now();
+          // A transport failure or discarded answer did not address the trigger.
+          // Keep the normal cooldown and provider backoff on every attempt.
+          if (plansPublished !== before) {
+            lastTriggerKey = key;
+            mealReported = needsMeal;
+            if (st.tools?.stable) previousSignal = signalKey;
+            if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
+            if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
+            if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;
+            if (freshDeath && st.lastDeath) lastHandledDeathLife = st.lastDeath.life;
+            planning.requested(buffer);
+          }
         } else if (advisor) {
           // Speculate only when a macro request is approaching its own cooldown.
           const salient = urgent || visibleHostiles > 0 || Boolean(st.descent?.nearbyDrop) || st.health < 14;

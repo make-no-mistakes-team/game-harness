@@ -75,3 +75,39 @@ test("recent task latency moves the furnace review ahead of exhaustion, within b
   window.recordOrders(500_000);
   expect(window.inspect(state).leadSec).toBe(30);
 });
+
+test("equivalent inventory quotas cannot cover themselves across verbs", () => {
+  const window = new PlanningWindow();
+  const fieldWork = [{ when: "idle", kind: "mine_stone", target: "stone", count: 8 }] as const;
+  const stone = { ...cut, target: "minecraft:cobblestone" };
+  const duplicate = { ...cut, id: "duplicate", kind: "mine_stone" };
+  expect(window.inspect({ activeTask: stone, queuedTasks: [duplicate], inventory: {}, fieldWork: [...fieldWork] }).state)
+    .toBe("uncovered");
+  expect(window.inspect({ activeTask: stone, queuedTasks: [{ ...duplicate, count: 12 }], inventory: {} }).state)
+    .toBe("buffered");
+  expect(window.inspect({ activeTask: { ...cut, target: "deepslate_iron_ore" }, queuedTasks: [], inventory: {},
+    fieldWork: [{ when: "idle", kind: "mine_ore", target: "iron", count: 8 }] }).idleOptions).toBe(0);
+  expect(window.inspect({ activeTask: { ...cook, target: "raw_iron" }, inventory: {},
+    queuedTasks: [{ ...cook, id: "ingots", target: "iron_ingot", prerequisite: undefined }] }).state).toBe("uncovered");
+});
+
+test("resuming the interrupted route after an authorized detour still needs a follow-on", () => {
+  const window = new PlanningWindow();
+  const trip = { ...cut, id: "route", kind: "dig_down", target: "stone" };
+  const field = { ...cut, source: "field", kind: "mine_ore", target: "iron" };
+  const state = { activeTask: field, queuedTasks: [trip], inventory: {} };
+  expect(window.inspect(state).state).toBe("uncovered");
+  expect(window.inspect({ ...state, queuedTasks: [trip, { ...craft, prerequisite: undefined }] }).state).toBe("buffered");
+});
+
+test("production loop handles delayed permissions, detours, protected waits and failed reviews", async () => {
+  const child = Bun.spawn([process.execPath, new URL("./helpers/strategist-continuity.fixture.ts", import.meta.url).pathname], {
+    env: { ...process.env, GAMEHARNESS_GUI_TELEMETRY: "", TYPESAFE_API_KEY: "" },
+    stdout: "pipe", stderr: "pipe", timeout: 4000,
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+  ]);
+  expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+  expect(stdout).toContain("continuity loop checked");
+});

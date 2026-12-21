@@ -12,6 +12,7 @@ interface Snapshot {
   visit?: number;
   appliedPlan?: { planId: string; accepted?: boolean; reason?: string; dispositions?: OrderDisposition[] };
   modelOrders?: OrderDisposition[];
+  fieldWork?: { id?: string }[];
   activeTask?: Work | null;
   queuedTasks: Work[];
   recentReceipts: { id: string; outcome: string }[];
@@ -26,10 +27,11 @@ function clean(label: string) {
 // A decision made on an idle sample must not cancel a new expedition whose
 // acknowledgement arrived in flight. Finishing an earlier task in the *same*
 // queue is expected: the actor already skips a completed prefix in that case.
-export function unseenWork(basis: Snapshot, current: Snapshot) {
+export function unseenWork(basis: Snapshot, current: Snapshot, appendOnly = false) {
   if (basis.life !== current.life || basis.dimension !== current.dimension || basis.visit !== current.visit) return true;
   if (current.modelOrders?.some(order => !basis.modelOrders?.some(t => t.id === order.id))) return true;
-  const known = (w: Work) => w.id === basis.activeTask?.id || basis.queuedTasks.some(t => t.id === w.id);
+  const known = (w: Work) => w.id === basis.activeTask?.id || basis.queuedTasks.some(t => t.id === w.id)
+    || (appendOnly && w.source === "field" && basis.fieldWork?.some(t => t.id === w.id));
   const unseen = (w: Work) => (w.source === "model" || w.source === "field") && !known(w);
   return Boolean(current.activeTask && unseen(current.activeTask)) || current.queuedTasks.some(unseen);
 }

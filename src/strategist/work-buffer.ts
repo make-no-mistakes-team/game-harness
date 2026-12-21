@@ -15,8 +15,35 @@ interface Snapshot {
   modelOrders?: { workId: string }[];
   fieldWork?: FieldRule[];
   activeFurnace?: { remainingSec: number };
+  recentReceipts?: { id: string; outcome: string }[];
   inventory: Record<string, number>;
   combat?: { foodCount?: number; rawMeat?: number };
+}
+
+// Treat alternative verbs for the same inventory total as one objective.
+// Never change the actual order, which can still specify a different site.
+type Target = Pick<Order, "kind" | "target" | "count">;
+function stockKey(work: Target) {
+  const item = work.target.trim().toLowerCase().replace(/^minecraft:/, "");
+  if (work.kind === "mine_stone" || work.kind === "gather_block" && ["stone", "cobblestone"].includes(item))
+    return "stone";
+  if (work.kind === "mine_ore" || work.kind === "gather_block") {
+    const ore = item.replace(/^deepslate_/, "").replace(/_ore$/, "");
+    if (ore === "iron" || ore === "raw_iron") return "raw_iron";
+    if (ore === "coal" || ore === "diamond") return ore;
+  }
+  if (["gather_food", "gather_wood", "fill_water", "gather_flint"].includes(work.kind)) return work.kind;
+  if (work.kind === "smelt") {
+    if (["iron", "raw_iron"].includes(item)) return "smelt:iron_ingot";
+    if (["gold", "raw_gold"].includes(item)) return "smelt:gold_ingot";
+    if (["food", "meat"].includes(item)) return "smelt:raw_meat";
+  }
+  if (["craft", "smelt", "gather_block"].includes(work.kind)) return work.kind + ":" + item;
+}
+
+function covered(target: Target, earlier: Order[]) {
+  const key = stockKey(target);
+  return key !== undefined && earlier.some(t => stockKey(t) === key && t.count >= target.count);
 }
 
 export function itinerary(state: Snapshot): Order[] {
@@ -29,7 +56,8 @@ export function itinerary(state: Snapshot): Order[] {
 // the actual inventory, witnesses and feasibility every time a rule can fire.
 function reserve(rule: FieldRule, state: Snapshot, orders: Order[]) {
   if (rule.when !== "idle" || rule.kind === "cast_portal") return false; // Requires a funded site.
-  if (orders.some(t => t.kind === rule.kind && t.target === rule.target && t.count >= rule.count)) return false;
+  if (covered(rule, orders) || orders.some(t => t.kind === rule.kind && t.target === rule.target && t.count === rule.count))
+    return false;
   const inv = state.inventory;
   const count = (id: string) => inv[id] ?? 0;
   switch (rule.kind) {
@@ -69,9 +97,16 @@ export class PlanningWindow {
     const leadSec = Math.min(30, Math.max(5, Math.ceil(p80 / 1000) + 1));
     const orders = itinerary(snapshot);
     const idleOptions = snapshot.fieldWork?.filter(rule => reserve(rule, snapshot, orders)).length ?? 0;
-    const independent = orders.slice(1).some(order => !order.prerequisite);
+    // A field detour borrows the foreground from a route. The resumed
+    // route remains the head of the itinerary, not an extra follow-on.
+    const route = orders[1];
+    const detour = orders[0]?.source === "field" && route?.source === "model"
+      && (["explore", "explore_cave", "dig_down"].includes(route.kind)
+        || snapshot.recentReceipts?.some(r => r.id === route.id && r.outcome === "interrupted"));
+    const independent = orders.some((order, i) => i >= (detour ? 2 : 1)
+      && !order.prerequisite && !covered(order, orders.slice(0, i)));
     const cooking = snapshot.activeTask?.kind === "smelt" && (snapshot.activeFurnace?.remainingSec ?? 0) > leadSec;
-    const state = !orders.length ? "empty" : independent || idleOptions ? "buffered" : cooking ? "cooking" : "uncovered";
+    const state = cooking ? "cooking" : !orders.length ? "empty" : independent || idleOptions ? "buffered" : "uncovered";
     return { state, leadSec, orders: orders.length, idleOptions, tailId: orders.at(-1)?.id };
   }
 

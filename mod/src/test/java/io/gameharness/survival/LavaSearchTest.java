@@ -40,6 +40,24 @@ final class LavaSearchTest {
         return source;
     }
 
+    @Test void recordingAnUnresolvedSourceDoesNotRevealTheBlockAboveIt() {
+        var point = feet.east().down();
+        sight.recordObserved(feet.east(42), Blocks.LAVA.getDefaultState(), false);
+        sight.recordObserved(feet.west(), Blocks.LAVA.getDefaultState().with(FluidBlock.LEVEL, 4), false);
+        var out = new com.google.gson.JsonObject();
+        BehaviorTracer.recordBank(out, sight, feet);
+        assertEquals(0, out.get("nearbySources").getAsInt());
+        assertFalse(out.has("nearestSource"));
+        sight.recordObserved(point, Blocks.LAVA.getDefaultState(), false);
+        BehaviorTracer.recordBank(out, sight, feet);
+        assertEquals(1, out.get("nearbySources").getAsInt());
+        assertEquals("unknown", out.get("aboveSource").getAsString());
+        assertNull(sight.getObserved(point.up()));
+        sight.recordObserved(point.up(), Blocks.DEEPSLATE.getDefaultState(), false);
+        BehaviorTracer.recordBank(out, sight, feet);
+        assertEquals("deepslate", out.get("aboveSource").getAsString());
+    }
+
     @Test void approachABankInWitnessedStagesBeforeRejectingTheCostOfTheFinalRoute() {
         var source = brokenBank();
         var near = feet.east(9);

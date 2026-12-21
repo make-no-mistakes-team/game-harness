@@ -14,6 +14,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
+import net.minecraft.util.math.BlockPos;
 
 /**
  * Lightweight, structured per-run behavior tracer writing NDJSON to `<runDir>/behavior-trace.jsonl`.
@@ -179,12 +180,38 @@ final class BehaviorTracer {
             obj.addProperty("logs", perception.observedLogs().size());
             obj.addProperty("stone", perception.observedStone().size());
             obj.addProperty("lava", perception.observedLava().size());
+            if (heartbeat && !perception.observedLava().isEmpty()) {
+                recordBank(obj, perception, player.getBlockPos());
+                if (caves != null) obj.addProperty("lavaSurvey", caves.lava.summary());
+            }
             obj.addProperty("water", perception.observedWater().size());
             obj.addProperty("caveLights", perception.observedCaveLights().size());
             obj.addProperty("animals", perception.visibleFoodAnimals().size());
             obj.addProperty("hostiles", perception.visibleHostiles().size());
         }
         writeLine(obj, heartbeat);
+    }
+
+    // The total includes waterfalls. Record the closest still cell and
+    // what was actually observed above it, without probing the world.
+    static void recordBank(JsonObject out, Perception sight, BlockPos feet) {
+        BlockPos first = null;
+        double nearest = Double.POSITIVE_INFINITY;
+        int sources = 0;
+        for (var point : sight.observedLava()) {
+            double distance = point.getSquaredDistance(feet);
+            if (distance > 32 * 32 || !LavaSurvey.source(sight, point)) continue;
+            sources++;
+            if (distance < nearest) {
+                nearest = distance;
+                first = point;
+            }
+        }
+        out.addProperty("nearbySources", sources);
+        if (first == null) return;
+        out.addProperty("nearestSource", first.toShortString());
+        var top = sight.getObserved(first.up());
+        out.addProperty("aboveSource", top == null ? "unknown" : Registries.BLOCK.getId(top.getBlock()).getPath());
     }
 
     /** Emit a structured decision event (e.g. heading_change, gui_craft, task_finish, opportunistic_food). */

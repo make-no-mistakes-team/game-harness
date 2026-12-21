@@ -5292,6 +5292,8 @@ final class TaskRunner {
         var lead = search.next(perception, feet, perception.recentLavaSound(feet, tick), tick, underground);
         if (lead != old) {
             if (lead != null) {
+                if (tracer != null) tracer.event("lava_view", "from", feet.toShortString(),
+                    "stand", lead.stand().toShortString(), "focus", lead.focus().toShortString(), "reason", search.summary());
                 caves.abandonProbeLeg();
                 caves.setActiveFrontier(null);
                 caveLightTarget = null;
@@ -5303,7 +5305,8 @@ final class TaskRunner {
         if (search.inspect(perception, feet, player.isOnGround(), player.getEyePos(), player.getRotationVec(1))) {
             route.clear();
             motor.lookAtPoint(Vec3d.ofCenter(lead.focus()), Motor.LookMode.SCAN);
-            statusText = lead.audio() ? "checking the passage toward lava sounds" : "inspecting the upper lava rim";
+            statusText = lead.audio() ? "checking the passage toward lava sounds"
+                : lead.approach() ? "checking the ground toward the bank" : "inspecting the upper lava rim";
             return true;
         }
         statusText = lead.audio() ? "following lava sounds" : "approaching a dry flank above lava";

@@ -57,6 +57,21 @@ test("skip an unbounded or paused search and a local detour when estimating the 
   expect(window.schedule(window.inspect(state)).replenish).toBeTrue();
 });
 
+test("a sideways detour cannot spend distance still owed along the requested bearing", () => {
+  const window = new PlanningWindow();
+  window.recordOrders(7000);
+  const seek = { ...cut, kind: "explore", target: "seek:upper level", count: 64, pos: [90, 65, 0] };
+  const state = { activeTask: seek, queuedTasks: [], inventory: {}, y: 65 };
+  const trip = { phase: "detour", terrain: "underground", netBlocks: 64, creditedBlocks: 42, targetBlocks: 64, cutsWithoutView: 24 };
+  const early = window.inspect({ ...state, resourceExpedition: trip });
+  expect(early.handoff).toBeUndefined();
+  expect(early.routeRisk?.reason).toBe("probe");
+  expect(window.schedule(early).replenish).toBeTrue();
+  window.requested(early);
+  const near = window.inspect({ ...state, resourceExpedition: { ...trip, creditedBlocks: 57 } });
+  expect(near.handoff?.reason).toBe("arrival");
+});
+
 test("prepare for a narrowing survey before it runs out of permitted cuts, once per physical order", () => {
   const window = new PlanningWindow();
   window.recordOrders(7000);

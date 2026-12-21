@@ -1416,7 +1416,7 @@ final class TaskRunner {
             climbTicksSpent = Math.max(climbTicksSpent, foodRecovery.ascent.travelCredit(active, activeTicks));
         if (caves != null && player.isOnGround()) caves.lava.recordTread(perception, player.getBlockPos());
         if (active.kind() == TaskKind.NAVIGATE || active.kind() == TaskKind.GATHER_WOOD || ResourceExpedition.directed(active)) {
-            int net = caveJourney.active() ? caveJourney.netBlocks() : expedition.travelBlocks();
+            int net = caveJourney.active() ? caveJourney.creditedBlocks() : expedition.travelBlocks();
             climbTicksSpent = travelProgress.journeyCredit(net, activeTicks);
         }
         if (TaskPolicy.lavaSurvey(active))
@@ -1633,7 +1633,7 @@ final class TaskRunner {
         // Stock and threats need not be rescanned every dark tick.
         nextLightingStop = tick + 20;
         int left = caveJourney.active() && caveJourney.excavating() && route.cuttingFrom(player.getBlockPos())
-            ? active.count() > 0 ? Math.max(0, active.count() - caveJourney.netBlocks()) : 12 : 0;
+            ? active.count() > 0 ? Math.max(0, active.count() - caveJourney.creditedBlocks()) : 12 : 0;
         int batch = supply.charcoal(active, player.getBlockY(), queue, left);
         if (batch == 0 || isLocalTaskOnCooldown(TaskKind.SMELT, "charcoal", tick)
                 || !perception.activeThreats(player).isEmpty()

@@ -16,6 +16,7 @@ export interface Expedition {
   phase: string;
   terrain?: string;
   netBlocks?: number;
+  creditedBlocks?: number;
   bestNetBlocks?: number;
   targetBlocks?: number;
   cutsWithoutView?: number;
@@ -149,7 +150,7 @@ function remaining(snapshot: Snapshot, work: Order) {
   }
   if (work.kind === "explore" && work.target.startsWith("seek:") && trip && trip.phase !== "paused"
       && work.count > 0 && trip.targetBlocks === work.count && trip.netBlocks !== undefined)
-    return work.count - trip.netBlocks;
+    return work.count - Math.min(trip.netBlocks, trip.creditedBlocks ?? trip.netBlocks);
 }
 
 function routeRisk(work: Order, trip: Expedition, y: number | undefined, leadSec: number): WorkBuffer["routeRisk"] {

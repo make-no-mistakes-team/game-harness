@@ -7,7 +7,7 @@ import net.minecraft.util.math.Vec3d;
 
 /** A continuing surface search. A distance target isn't a claim of discovery. */
 final class ResourceExpedition {
-    record Snapshot(String phase, String need, int bearingDegrees, int netBlocks, int bestNetBlocks, int targetBlocks,
+    record Snapshot(String phase, String need, int bearingDegrees, int netBlocks, int bestNetBlocks, int creditedBlocks, int targetBlocks,
                     String reason, String startBiome, int biomeChanges, String previousBiome) {}
 
     private Vec3d origin, previous;
@@ -27,7 +27,8 @@ final class ResourceExpedition {
     }
 
     int netBlocks() { return net; }
-    boolean reached() { return targetBlocks > 0 && net >= targetBlocks && travelBlocks() >= targetBlocks; }
+    int creditedBlocks() { return Math.min(net, travelBlocks()); }
+    boolean reached() { return targetBlocks > 0 && creditedBlocks() >= targetBlocks; }
 
     private double forward() { return east * Math.cos(bearing) + south * Math.sin(bearing); }
 
@@ -226,10 +227,10 @@ final class ResourceExpedition {
         if (origin == null) return null;
         String need = purpose != null ? purpose : wood ? "wood" : "surface";
         if (!hasBearing()) return new Snapshot(active ? "blocked" : "paused", need,
-            -1, net, best, targetBlocks, "looking for a safe way out", startBiome, changes, previousBiome);
+            -1, net, best, creditedBlocks(), targetBlocks, "looking for a safe way out", startBiome, changes, previousBiome);
         String phase = !active ? "paused" : redirecting || blocked ? "blocked" : detour ? "detour" : "searching";
         return new Snapshot(active && reached() ? "distance_reached" : phase, need, Math.floorMod((int) Math.round(Math.toDegrees(bearing)), 360),
-            net, best, targetBlocks, point == null ? reason : reason + ", " + travelBlocks()
+            net, best, creditedBlocks(), targetBlocks, point == null ? reason : reason + ", " + travelBlocks()
                 + " blocks credited along requested bearings", startBiome, changes, previousBiome);
     }
 }

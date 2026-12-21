@@ -24,6 +24,19 @@ final class ResourceExpeditionTest {
         search.observe(at(0, 0), "desert");
     }
 
+    @Test void lateralDetoursLeaveTheSameDistanceOutstandingForThePlayerAndTheModel() {
+        var target = new BlockPos(90, 65, 0);
+        search.request(new Task("route", TaskKind.EXPLORE, "seek:a level", 64, target, true, "model"), at(0, 0));
+        for (int i = 0; i <= 7; i++) search.observe(at(6 * i, 7 * i), "valley");
+        var summary = search.snapshot(true, true, false);
+        assertEquals(64, summary.netBlocks());
+        assertEquals(42, summary.creditedBlocks());
+        assertFalse(search.reached());
+        search.observe(at(64, 49), "valley");
+        assertTrue(search.reached());
+        assertEquals(64, search.snapshot(true, false, false).creditedBlocks());
+    }
+
     @Test void directedRetracingKeepsTheJourneyAliveWithoutAddingToTheDistanceQuota() {
         var progress = new TravelProgress();
         search.request(order(TaskKind.EXPLORE, "seek:ridge", new BlockPos(80, 65, 0)), at(0, 0));

@@ -311,6 +311,7 @@ final class StrategistBridge {
             search.addProperty("need", expedition.need());
             search.addProperty("bearingDegrees", expedition.bearingDegrees());
             search.addProperty("netBlocks", expedition.netBlocks());
+            search.addProperty("creditedBlocks", expedition.creditedBlocks());
             search.addProperty("bestNetBlocks", expedition.bestNetBlocks());
             search.addProperty("targetBlocks", expedition.targetBlocks());
             search.addProperty("reason", expedition.reason());

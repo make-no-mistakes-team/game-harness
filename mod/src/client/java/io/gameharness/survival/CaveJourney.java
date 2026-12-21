@@ -105,6 +105,7 @@ final class CaveJourney {
             && level - feet.getY() >= 5 && distance.hasBearing();
     }
     int netBlocks() { return distance.netBlocks(); }
+    int creditedBlocks() { return distance.creditedBlocks(); }
     boolean reached() { return distance.reached(); }
     boolean hasLeg() { return target != null; }
     BlockPos target() { return target; }

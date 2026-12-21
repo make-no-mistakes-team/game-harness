@@ -1,0 +1,128 @@
+package io.gameharness.survival;
+
+import static io.gameharness.survival.StairApproach.Action.*;
+import static io.gameharness.survival.TaskRunner.TaskKind.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+import net.minecraft.block.Block;
+import net.minecraft.block.Blocks;
+import net.minecraft.util.math.BlockPos;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+final class StairApproachTest {
+    private static final BlockPos ORIGIN = new BlockPos(-5, 63, 24);
+    private final Perception sight = new Perception(null, false);
+    private final StairApproach search = new StairApproach();
+    private final ProgressMonitor progress = new ProgressMonitor();
+
+    @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    private void tread(BlockPos at, Block floor) {
+        sight.recordObserved(at.down(), floor.getDefaultState(), false);
+        for (int i = 0; i <= 2; i++) sight.recordObserved(at.up(i), Blocks.AIR.getDefaultState(), false);
+    }
+
+    private StairApproach.Action decide(BlockPos feet, int tick) {
+        return search.next(sight, feet, true, 0, tick, p -> progress.permitsStair(p, 16, tick));
+    }
+
+    @Test void followTheWalkedBankBeforeConsideringATreeOrAnotherIceSheet() {
+        var bank = ORIGIN.west(17);
+        tread(bank.west(), Blocks.GRASS_BLOCK);
+        tread(bank, Blocks.DIRT);
+        sight.recordObserved(bank, Blocks.SNOW.getDefaultState(), false);
+        sight.recordTread(bank);
+        for (int i = 16; i >= 0; --i) {
+            var p = ORIGIN.west(i);
+            tread(p, Blocks.ICE);
+            sight.recordTread(p);
+        }
+        tread(ORIGIN.north(), Blocks.BLUE_ICE);
+        tread(ORIGIN.north(2), Blocks.PACKED_ICE);
+        sight.recordObserved(ORIGIN.south(6), Blocks.SPRUCE_LOG.getDefaultState(), false);
+        assertTrue(StairApproach.thin(sight, ORIGIN));
+        assertEquals(APPROACH, decide(ORIGIN, 10));
+        assertEquals(bank, search.target());
+        var path = new Pathfinder().search(sight, null, ORIGIN,
+            Pathfinder.Goal.near(search.target(), 0), TerrainPassage.WALK);
+        assertTrue(path.complete());
+        assertEquals(17, path.steps().size());
+        int tick = 11;
+        for (var step : path.steps()) {
+            assertTrue(step.toBreak().isEmpty() && step.toPlace().isEmpty());
+            assertEquals(step.to().equals(bank) ? DIG : APPROACH, decide(step.to(), tick += 4));
+        }
+        assertFalse(search.active());
+    }
+
+    @Test void neverSpendAnEntranceOnAJumpAndRecheckAFloodedBank() {
+        for (int i = 0; i < 13; i++) tread(ORIGIN.east(i), Blocks.ANDESITE);
+        progress.observeDepth(ORIGIN, 16, true, 1);
+        progress.descentBlocked(true);
+        assertEquals(APPROACH, decide(ORIGIN, 2));
+        var pad = ORIGIN.east(6);
+        assertEquals(pad, search.target());
+        assertNotEquals(DIG, search.next(sight, pad, false, 40, 100, p -> progress.permitsStair(p, 16, 100)));
+        assertFalse(progress.permitsStair(ORIGIN, 16, 101));
+        sight.recordObserved(pad.down(2), Blocks.WATER.getDefaultState(), false);
+        assertEquals(APPROACH, decide(pad, 102));
+        assertNotEquals(pad, search.target());
+        var other = search.target();
+        assertTrue(progress.permitsStair(other, 16, 103));
+        assertEquals(DIG, decide(other, 103));
+        assertFalse(progress.observeDepth(other, 16, true, 103).refused());
+    }
+
+    @Test void aSingleCoverBlockOrIceAboveWaterDoesNotPayButAChangedShoreDoes() {
+        tread(ORIGIN, Blocks.GRAVEL);
+        assertFalse(StairApproach.ready(sight, ORIGIN));
+        tread(ORIGIN.north(), Blocks.GRAVEL);
+        assertTrue(StairApproach.ready(sight, ORIGIN));
+        sight.recordObserved(ORIGIN.down(2), Blocks.AIR.getDefaultState(), false);
+        assertTrue(StairApproach.thin(sight, ORIGIN));
+        assertFalse(StairApproach.ready(sight, ORIGIN));
+        sight.recordObserved(ORIGIN.down(2), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(ORIGIN.east().down(), Blocks.WATER.getDefaultState(), false);
+        sight.recordObserved(ORIGIN.west().down(), Blocks.WATER.getDefaultState(), false);
+        assertTrue(StairApproach.wet(sight, ORIGIN));
+        assertFalse(StairApproach.ready(sight, ORIGIN));
+        for (var p : new BlockPos[]{ORIGIN.east(), ORIGIN.west()}) tread(p, Blocks.SAND);
+        assertTrue(StairApproach.ready(sight, ORIGIN));
+    }
+
+    @Test void onAColdStartLookForLandAndUseNewEvidenceWithoutDiggingAtATree() {
+        tread(ORIGIN, Blocks.ICE);
+        assertEquals(LOOK, decide(ORIGIN, 1));
+        var log = ORIGIN.south(30);
+        sight.recordObserved(log, Blocks.OAK_LOG.getDefaultState(), false);
+        for (int i = 2; i <= 6; ++i) decide(ORIGIN, i);
+        assertEquals(log, search.target());
+        var bank = ORIGIN.south(28);
+        tread(bank, Blocks.PACKED_ICE);
+        assertNotEquals(DIG, decide(bank, 110));
+        tread(bank, Blocks.SANDSTONE);
+        tread(bank.west(), Blocks.SANDSTONE);
+        assertEquals(DIG, decide(bank, 111));
+    }
+
+    @Test void taskChangesDoNotProlongTheSearchAndOnlyLocalBlindFailuresCallForAScout() {
+        tread(ORIGIN, Blocks.ICE);
+        int tick = 0;
+        for (int i = 0; i < 420; i++) {
+            if (i % 80 == 0) tick += 80; // temporary survival work
+            var action = decide(ORIGIN, ++tick);
+            assertTrue(action == LOOK || action == SCOUT);
+            if (i > 42) assertEquals(SCOUT, action);
+        }
+        assertEquals(BLOCKED, decide(ORIGIN, ++tick));
+        var local = new TaskRunner.Task("local-1", MINE_ORE, "iron", 4, null, true, "local");
+        assertEquals(EXPLORE, TaskRunner.localSearch(local, true).kind());
+        assertSame(local, TaskRunner.localSearch(local, false));
+        var selected = new TaskRunner.Task("local-2", MINE_ORE, "iron", 4, ORIGIN, true, "local");
+        assertSame(selected, TaskRunner.localSearch(selected, true));
+        var order = new TaskRunner.Task("choice", MINE_ORE, "iron", 4, null, true, "model");
+        assertSame(order, TaskRunner.localSearch(order, true));
+        assertEquals(LOOK, decide(ORIGIN, tick + 501));
+    }
+}

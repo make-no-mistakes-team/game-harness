@@ -172,6 +172,7 @@ final class Perception {
         final Set<BlockPos> diamond = new HashSet<>();
         final Set<BlockPos> water = new HashSet<>();
         final WaterBanks banks = new WaterBanks();
+        final LinkedHashSet<BlockPos> ground = new LinkedHashSet<>();
         final Set<BlockPos> lava = new HashSet<>();
         // Keep a small sample beyond the local resource index for return trips.
         final LinkedHashSet<BlockPos> lavaHistory = new LinkedHashSet<>();
@@ -1137,6 +1138,11 @@ final class Perception {
             }
             updateIndex(terrain.frames, imm, !combatFlow && b == Blocks.END_PORTAL_FRAME);
             updateIndex(terrain.torches, imm, b == Blocks.TORCH || b == Blocks.WALL_TORCH);
+            // A bounded sample of possible land, including shores without trees.
+            // A sighting supplies a bearing, never proof of a walk or a safe cut.
+            if (imm.getY() >= 59 && !combatFlow && StairApproach.terrain(state)) {
+                if (terrain.ground.add(imm) && terrain.ground.size() > 512) terrain.ground.removeFirst();
+            } else if (old != null) terrain.ground.remove(imm);
         }
 
         // Even an unchanged block may have aged out of a local resource index.
@@ -1639,6 +1645,7 @@ final class Perception {
     }
     void rememberWaterBank(BlockPos stand) { terrain.banks.note(this, stand, tick); }
     Set<BlockPos> observedWater() { return terrain.water; }
+    Set<BlockPos> observedGround() { return terrain.ground; }
     Set<BlockPos> observedLava() { return terrain.lava; }
     Set<BlockPos> observedGravel() { return terrain.gravel; }
     Set<BlockPos> observedBerries() { return terrain.berries; }

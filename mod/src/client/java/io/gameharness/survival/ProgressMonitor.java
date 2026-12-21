@@ -154,6 +154,10 @@ final class ProgressMonitor {
         return depth;
     }
 
+    boolean permitsStair(BlockPos feet, int threshold, int tick) {
+        return depth.permitsStart(feet, threshold, tick);
+    }
+
     void descentBlocked(boolean noRoute) {
         boolean alert = depth.alert(), refused = depth.refused();
         depth.failed(noRoute);

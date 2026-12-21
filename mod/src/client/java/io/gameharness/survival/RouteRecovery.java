@@ -63,6 +63,14 @@ final class RouteRecovery {
             return true;
         }
 
+        /** The approach can compare possible landings without spending one.
+         * Only observe() can accept a new grounded start. */
+        boolean permitsStart(BlockPos feet, int threshold, int tick) {
+            return !refused || deepest == null || threshold >= deepest.getY()
+                || feet.getY() < deepest.getY() || tick - last > 2400
+                || feet.getSquaredDistance(deepest) > 24 * 24 || freshEntrance(feet);
+        }
+
         private static boolean near(BlockPos a, BlockPos b) {
             int dx = a.getX() - b.getX(), dz = a.getZ() - b.getZ();
             return dx * dx + dz * dz < ENTRANCE_SPACING * ENTRANCE_SPACING;

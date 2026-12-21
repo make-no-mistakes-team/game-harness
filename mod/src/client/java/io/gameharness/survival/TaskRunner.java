@@ -182,7 +182,7 @@ final class TaskRunner {
     private BlockPos surfaceClimbDetourTarget;
     private BlockPos surfaceClimbDetourOrigin;
     private int surfaceClimbNextDetourTick;
-    private int dryInlandSeekTicks;
+    private final StairApproach stairApproach = new StairApproach();
     private ShoreExit shoreExit = new ShoreExit();
     private BoatCrossing crossing = new BoatCrossing();
     private Task crossingRequest;
@@ -368,6 +368,7 @@ final class TaskRunner {
         eyes.resetForLife();
         ranged.reset();
         route.memory().reset();
+        stairApproach.clear();
         travelWatch.reset();
         changingPlan = false;
         torchWorkspace.clear();
@@ -2331,26 +2332,18 @@ final class TaskRunner {
             exploreForResources(player, world, currentTick, "scouting downhill for exposed stone");
             return;
         }
-        // Ensure we're on DRY inland ground (not a waterlogged sea-level beach!) before digging a staircase down!
-        if (dryInlandSeekTicks > 0) {
-            dryInlandSeekTicks--;
-            exploreForResources(player, world, currentTick, "moving inland to dry ground for stone");
-            return;
-        }
-        if (isWetSurfaceSpot(player, world)) {
-            dryInlandSeekTicks = 60;
-            clearRouteForExplore();
-            exploreForResources(player, world, currentTick, "moving to dry ground before digging");
-            return;
-        }
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
         int goalY = Math.min(player.getBlockY() - 6, 56);
+        if (approachStair(player, world, "stone", goalY, currentTick)) return;
         RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.reachY(goalY), opts, currentTick);
         statusText = "digging down to stone";
         if (st == RouteExecutor.Status.STUCK) {
-            // Commit to walking inland for ~4.5s before retrying downward excavation so we leave wet/sandy shorelines cleanly!
-            dryInlandSeekTicks = 90;
             route.clear();
+            if (progressMonitor != null && openSurface(player, world)) {
+                var feet = player.getBlockPos();
+                progressMonitor.observeDepth(feet, goalY, player.isOnGround() && dryMiningRim(feet), currentTick);
+                if (player.isOnGround() && dryMiningRim(feet)) progressMonitor.descentBlocked(true);
+            }
             exploreForResources(player, world, currentTick, "seeking dry inland ground for stone");
         }
     }
@@ -5636,7 +5629,8 @@ final class TaskRunner {
                     statusText = ent.ravineLike ? "spotted ravine!" : "spotted cave mouth!";
                     return;
                 }
-                if (insideCave || SurfaceSurvey.lava(purpose)) {
+                if (insideCave || SurfaceSurvey.lava(purpose)
+                        || player.isOnGround() && openSurface(player, world) && StairApproach.thin(perception, feet)) {
                     caves.setMode(CaveExplorer.Mode.DEEP_BRANCH_MINE, currentTick);
                     route.clear();
                     tickDescentAndBranchMine(player, world, purpose, targetY, currentTick);
@@ -5850,12 +5844,11 @@ final class TaskRunner {
 
     private void tickDescentAndBranchMine(ClientPlayerEntity player, ClientWorld world,
                                           String oreLabel, int targetY, int currentTick) {
-        // Never start digging down from water or a flooded surface shoreline!
-        if (isWetSurfaceSpot(player, world)) {
-            clearRouteForExplore();
-            exploreForResources(player, world, currentTick, "moving to dry land before mining " + oreLabel);
-            return;
-        }
+        boolean digging = active.kind() == TaskKind.DIG_DOWN;
+        boolean exploring = active.kind() == TaskKind.EXPLORE_CAVE;
+        int descentThreshold = digging || exploring ? targetY : targetY + 3;
+        if (player.getBlockY() > descentThreshold
+                && approachStair(player, world, oreLabel, descentThreshold, currentTick)) return;
         // Never keep descending or looping inside a flooded underground aquifer; climb straight onto dry rock first!
         if (player.isSubmergedInWater() || player.isTouchingWater()) {
             BlockPos feet = player.getBlockPos();
@@ -5878,9 +5871,6 @@ final class TaskRunner {
             statusText = "climbing out of flooded aquifer";
             return;
         }
-        boolean digging = active.kind() == TaskKind.DIG_DOWN;
-        boolean exploring = active.kind() == TaskKind.EXPLORE_CAVE;
-        int descentThreshold = digging || exploring ? targetY : targetY + 3;
         BlockPos feet = player.getBlockPos();
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f,
             digging ? active.safeMode() : safeExcavationMode);
@@ -8441,6 +8431,22 @@ final class TaskRunner {
 
     /** Unassigned time permits local observation and recovery. Only player-only play chooses a new goal here. */
     private Task planNextLocalTask(ClientPlayerEntity player) {
+        var proposed = chooseLocalTask(player);
+        if (proposed == null || modelControlled) return proposed;
+        return localSearch(proposed, isLocalTaskOnCooldown(proposed.kind(), proposed.target(), lastTick));
+    }
+
+    static Task localSearch(Task task, boolean cooling) {
+        // A failed blind dig needs new terrain. Leave explicit orders, a
+        // newly located ore and model work untouched.
+        if (cooling && "local".equals(task.source()) && task.pos() == null
+                && (task.kind() == TaskKind.MINE_ORE || task.kind() == TaskKind.MINE_STONE)) {
+            return new Task(task.id(), TaskKind.EXPLORE, "explore", 10, null, true, "local");
+        }
+        return task;
+    }
+
+    private Task chooseLocalTask(ClientPlayerEntity player) {
         // In model-driven runs, Java NEVER injects hardcoded goal recipes or material counts.
         // A safe wait is preferable to acting on a goal the model never set.
         if (modelControlled) {
@@ -10469,31 +10475,61 @@ final class TaskRunner {
         return bestRad;
     }
 
-    /** True when player is in water or on a flooded OPEN-SURFACE shoreline (never triggers inside underground caves!). */
-    private boolean isWetSurfaceSpot(ClientPlayerEntity player, ClientWorld world) {
+    private static boolean openSurface(ClientPlayerEntity player, ClientWorld world) {
+        return player.getBlockY() >= 60 && world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()) >= 12;
+    }
+
+    private boolean approachStair(ClientPlayerEntity player, ClientWorld world, String purpose, int threshold, int tick) {
         BlockPos feet = player.getBlockPos();
-        // Inside a shaded cave/tunnel or below sea level, mining pathfinder handles nearby puddles directly —
-        // NEVER divert underground branch-mining into surface "swimming toward land"!
-        if (feet.getY() < 60 || world.getLightLevel(net.minecraft.world.LightType.SKY, feet) < 12) {
+        boolean surface = openSurface(player, world);
+        if (route.isMidPillar() || route.isMidBridge() || motor.breakingProgress() > 0
+                || reflexes.flood.near(feet) || !surface) {
+            if (stairApproach.owns(route.currentPlan())) route.clear();
+            if (!surface) stairApproach.clear();
             return false;
         }
-        if (player.isTouchingWater() || player.isSubmergedInWater()) return true;
-        boolean onBeachSand = feet.getY() <= 65 && (world.getBlockState(feet.down()).isOf(Blocks.SAND)
-            || world.getBlockState(feet.down()).isOf(Blocks.GRAVEL));
-        int radius = onBeachSand ? 3 : 2;
-        int threshold = onBeachSand ? 2 : 4;
-        int wetNeighbors = 0;
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dz = -radius; dz <= radius; dz++) {
-                if (shoreCell(feet.add(dx, 0, dz)) == ShoreExit.Cell.WATER
-                        || shoreCell(feet.add(dx, -1, dz)) == ShoreExit.Cell.WATER
-                        || shoreCell(feet.add(dx, -2, dz)) == ShoreExit.Cell.WATER) {
-                    wetNeighbors++;
-                    if (wetNeighbors >= threshold) return true;
+        if ((player.isTouchingWater() || shoreExit.active()) && leaveWater(player, tick)) return true;
+        if (!stairApproach.active() && (!player.isOnGround()
+                || !StairApproach.thin(perception, feet) && !StairApproach.wet(perception, feet)
+                && (progressMonitor == null || progressMonitor.permitsStair(feet, threshold, tick)))) return false;
+        var action = stairApproach.next(perception, feet, player.isOnGround() && !player.isTouchingWater(),
+            player.getYaw(), tick, at -> (progressMonitor == null || progressMonitor.permitsStair(at, threshold, tick))
+                && !oreThreatened(feet, at));
+        if (!stairApproach.owns(route.currentPlan())) route.clear();
+        switch (action) {
+            case DIG -> {
+                replanCooldown = 0;
+                return false;
+            }
+            case LOOK -> {
+                motor.lookAtAngles(stairApproach.turn(), 5, Motor.LookMode.NORMAL);
+                statusText = "looking for solid ground to mine " + purpose;
+            }
+            case SCOUT -> exploreForResources(player, world, tick, "seeking an inland approach for " + purpose);
+            case BLOCKED -> finishActive("partial", "could not reach firm ground for " + purpose
+                + " from this patch. Try another shore or an observed cave", tick);
+            case APPROACH -> {
+                BlockPos goal = stairApproach.target();
+                statusText = "returning to firm ground for " + purpose;
+                if (player.isOnGround() && !route.hasPlan() && replanCooldown <= 0) {
+                    var plan = pathfinder.search(perception, player, feet, Pathfinder.Goal.near(goal, 0), TerrainPassage.WALK);
+                    if (!plan.isEmpty() && (plan.complete()
+                            || plan.bestNode().getSquaredDistance(goal) < feet.getSquaredDistance(goal))) {
+                        stairApproach.follow(plan);
+                        route.setPlan(plan);
+                    } else replanCooldown = 8;
+                }
+                if (route.hasPlan()) {
+                    var state = route.tick(tick, false);
+                    if (state != RouteExecutor.Status.RUNNING) route.clear();
+                    if (state == RouteExecutor.Status.STUCK) stairApproach.reject();
+                } else {
+                    double bearing = Math.atan2(goal.getZ() - feet.getZ(), goal.getX() - feet.getX());
+                    walkDryHeading(player, world, bearing, tick, statusText);
                 }
             }
         }
-        return false;
+        return true;
     }
 
     private ShoreExit.Cell shoreCell(BlockPos pos) {

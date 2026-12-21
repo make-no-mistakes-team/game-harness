@@ -38,6 +38,13 @@ final class WalkedStairs {
         recent.clear();
     }
 
+    BlockPos lastLanding(java.util.function.Predicate<BlockPos> usable) {
+        for (int i = recent.size() - 1; i >= 0; --i) {
+            if (usable.test(recent.get(i))) return recent.get(i);
+        }
+        return null;
+    }
+
     private void save() {
         if (recent.isEmpty()) return;
         int low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;

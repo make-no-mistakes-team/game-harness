@@ -120,10 +120,6 @@ final class FoodRecovery {
         return ready >= (hunger <= 12 ? 4 : 3);
     }
 
-    static boolean woodReserve(int logs, int planks, int sticks) {
-        return sticks >= 2 || planks >= 2 || logs > 0;
-    }
-
     // Keep an explicit hunt while there's prey, produce or a pickup to pursue.
     // With no lead, even a useful top-up needn't cost a full trip out of a deep mine.
     static boolean deferSearch(int ready, int hunger, int ascentCost, boolean lead) {

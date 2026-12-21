@@ -125,6 +125,25 @@ final class WaypointToolsTest {
         assertEquals(STAGE, tools.repair(pack, true, () -> false));
     }
 
+    @Test void aLongSupplyClimbCanEquipACraftedPickWithoutWaitingForTheWoodenOneToBreak() {
+        var work = new Task("exit", TaskKind.EXPLORE, "seek:surface:provisions", 80, null, true, "model");
+        pack.setStack(6, new ItemStack(Items.WOODEN_PICKAXE));
+        pack.setStack(40, new ItemStack(Items.IRON_PICKAXE));
+        tools.begin(work, false);
+        assertNull(tools.sparePick(pack));
+        pack.setStack(14, new ItemStack(Items.IRON_PICKAXE));
+        pack.setStack(29, new ItemStack(Items.STONE_PICKAXE));
+        assertEquals(Items.STONE_PICKAXE, tools.sparePick(pack));
+        pack.removeStack(6);
+        tools.begin(work, false);
+        assertEquals(Items.STONE_PICKAXE, tools.sparePick(pack));
+        assertNull(tools.sparePick(pack), "no repeated menu loop");
+        pack.setStack(6, pack.removeStack(29));
+        assertNull(tools.sparePick(pack), "keep the useful stone tool");
+        pack.removeStack(6);
+        assertEquals(Items.IRON_PICKAXE, tools.sparePick(pack));
+    }
+
     @Test void onlyAnUrgentUndergroundAscentPreservesTheOrdinaryRockEscape() {
         var feet = BlockPos.ORIGIN;
         var up = feet.up(20);

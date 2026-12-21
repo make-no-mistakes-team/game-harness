@@ -7,6 +7,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntPredicate;
 import net.minecraft.block.BlockState;
 import net.minecraft.inventory.Inventory;
+import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.util.math.BlockPos;
@@ -17,13 +18,13 @@ final class WaypointTools {
 
     private Task owner;
     private BlockState missing;
-    private int swaps;
+    private int swaps, spareAttempts;
     private boolean replacing, escape, byHand;
 
     void begin(Task work, boolean emergencyAscent) {
         if (owner != work) {
             owner = work;
-            swaps = 0;
+            swaps = spareAttempts = 0;
             replacing = false;
             byHand = false;
         }
@@ -39,6 +40,29 @@ final class WaypointTools {
 
     static boolean rock(BlockState block) {
         return block != null && block.isToolRequired() && block.isIn(BlockTags.PICKAXE_MINEABLE);
+    }
+
+    /** A model can order a new pick between legs of a long ascent.
+     * Prefer stone over wood for bulk rock. A working stone pick does
+     * not require an upgrade to a more expensive tool. */
+    Item sparePick(Inventory inventory) {
+        int equipped = 0, best = 0;
+        Item spare = null;
+        for (int i = 0; i < Math.min(36, inventory.size()); i++) {
+            var stack = inventory.getStack(i);
+            if (stack.isEmpty()) continue;
+            int tier = TaskRunner.pickaxeTier(stack.getItem());
+            if (i < 9) equipped = Math.max(equipped, tier);
+            else if (tier > best && best < 2 || tier == 2 && best > 2) {
+                spare = stack.getItem();
+                best = tier;
+            }
+        }
+        if (equipped >= 2 || equipped >= best) {
+            spareAttempts = 0;
+            return null;
+        }
+        return ++spareAttempts <= 2 ? spare : null;
     }
 
     boolean permits(BlockState block, Inventory inventory) {

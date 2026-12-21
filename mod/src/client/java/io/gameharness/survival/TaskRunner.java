@@ -1820,9 +1820,13 @@ final class TaskRunner {
     private BlockPos requestedGrove() { return requestedGrove(active); }
 
     private boolean haveWood(ClientPlayerEntity player, int logs) {
-        int target = Math.max(1, active.count());
-        return logs >= target || active.kind() == TaskKind.GATHER_WOOD && active.source().equals("local")
-            && logs + GuiHands.countPlanks(player) / 4 >= target;
+        return haveWood(active, logs, GuiHands.countPlanks(player));
+    }
+
+    static boolean haveWood(Task order, int logs, int planks) {
+        int target = Math.max(1, order.count());
+        return logs >= target || order.kind() == TaskKind.GATHER_WOOD && order.source().equals("local")
+            && logs + planks / 4 >= target;
     }
 
     private void choppedLog(BlockPos log) {
@@ -1841,7 +1845,6 @@ final class TaskRunner {
             return;
         }
         int haveLogs = GuiHands.countLogs(player);
-        int planks = GuiHands.countPlanks(player);
         if (haveWood(player, haveLogs)) {
             expedition.reset();
             finishActive("completed", "gathered " + haveLogs + " logs", currentTick);
@@ -1931,16 +1934,8 @@ final class TaskRunner {
                     route.clear();
                     replanCooldown = 0;
                 }
-                Task next = queue.peekFirst();
-                if (!foodRecovery.owns(active) && "model".equals(active.source())
-                        && FoodRecovery.woodReserve(haveLogs, planks, GuiHands.countItem(player, Items.STICK))
-                        && (hasAnyPickaxe(player) || canCraftStonePickaxeNow(player))
-                        && (next == null || next.kind() != TaskKind.CRAFT || "torch".equals(next.target())
-                            || next.target() != null && next.target().endsWith("pickaxe"))
-                        && ascentCost(player, world) >= 600) {
-                    finishActive("partial", "keeping tool supplies in hand rather than leaving the mine for extra wood", currentTick);
-                    return;
-                }
+                // The strategist can weigh the ascent against the cost
+                // of a top-up. Spare sticks cannot satisfy a log order.
                 climbToSurface(player, world, currentTick, "climbing to surface for wood");
                 treeApproach.climbing(route.hasPlan() ? route.currentPlan() : null);
                 return;
@@ -9375,11 +9370,20 @@ final class TaskRunner {
         statusText = label;
         if (surfaceClimbDetourTicks == 0 && leaveSurfaceOverhang(player, currentTick)) return;
         if (surfaceClimbDetourTicks == 0 && followStairs(player, null, 0, currentTick)) return;
+        ascentTools.begin(active, false);
+        if (!changingPlan && !route.isMidPillar() && !route.isMidBridge() && motor.breakingProgress() == 0
+                && player.isOnGround() && !player.isTouchingWater() && !player.isUsingItem()
+                && inventorySettled() && safeForFood(player, currentTick)) {
+            Item pick = ascentTools.sparePick(player.getInventory());
+            if (pick != null && gui.startHotbarSwap(stack -> stack.isOf(pick))) {
+                statusText = "equipping the pickaxe for the way out";
+                return;
+            }
+        }
         // Preserve the walked route before considering any gear expense.
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
         Pathfinder.Options climbOpts = hasAnyPickaxe(player) ? opts : opts.withBareHandedEscape();
         WaypointTools tools = critical ? ascentTools : null;
-        if (tools != null) tools.begin(active, false);
         BlockPos feet = player.getBlockPos();
 
         // If an overhead waterfall/aquifer blocked vertical climbing, route laterally away first before resuming climb!

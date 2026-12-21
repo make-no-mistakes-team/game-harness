@@ -32,9 +32,15 @@ final class FoodRecoveryTest {
         assertFalse(FoodRecovery.deferSearch(3, 13, 0, false));
         assertFalse(FoodRecovery.deferSearch(1, 13, 3400, false));
         assertFalse(FoodRecovery.deferSearch(0, 6, 3400, false));
-        assertTrue(FoodRecovery.woodReserve(0, 0, 2));
-        assertTrue(FoodRecovery.woodReserve(0, 2, 0));
-        assertFalse(FoodRecovery.woodReserve(0, 1, 1));
+    }
+
+    @Test void aToolReserveDoesNotPayForTheLogsNeededByLaterOrders() {
+        var wood = new Task("logs", TaskKind.GATHER_WOOD, "logs", 12, null, true, "model");
+        assertFalse(TaskRunner.haveWood(wood, 1, 2));
+        assertFalse(TaskRunner.haveWood(wood, 11, 4));
+        assertTrue(TaskRunner.haveWood(wood, 12, 0));
+        var local = new Task("reserve", TaskKind.GATHER_WOOD, "logs", 2, null, true, "local");
+        assertTrue(TaskRunner.haveWood(local, 1, 4));
     }
 
     @Test void foodReceiptsSeparateTheCatchFromCarriedAndEatenFood() {

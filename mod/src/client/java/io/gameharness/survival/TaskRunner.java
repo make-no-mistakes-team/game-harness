@@ -4700,7 +4700,10 @@ final class TaskRunner {
     private void requestSurfaceSurvey(Task task, ClientPlayerEntity player) {
         boolean resuming = !survey.pending();
         boolean redirected = survey.request(task.count(), player.getPos(), task.pos());
-        if (redirected) shoreExit.cancelSurvey();
+        if (redirected) {
+            shoreExit.cancelSurvey();
+            if (!resuming) perception.surfaceLava().redirect(player.getBlockPos(), survey.bearing());
+        }
         if (!survey.hasBearing() || !resuming && !redirected) return;
         course.orient(survey.bearing());
         surfaceMacroHeadingRad = survey.bearing();
@@ -4825,6 +4828,7 @@ final class TaskRunner {
                 return true;
             }
             if (surveyLavaRim(player, tick, underground)) return true;
+            if (inspectSurfaceLava(player, tick, land)) return true;
         }
         if (!overlandWaypoint) {
             if (!ResourceExpedition.supports(active) && course.takeImpasse()) {
@@ -4866,6 +4870,47 @@ final class TaskRunner {
             exploreHeadingRad = pickBestDryHeading(player, world, direct, true, true);
             overlandDetourUntil = tick + 35;
         }
+        return true;
+    }
+
+    private boolean inspectSurfaceLava(ClientPlayerEntity player, int tick, boolean land) {
+        SurfaceLava look = perception.surfaceLava();
+        BlockPos feet = player.getBlockPos();
+        boolean own = look.plan() != null && route.currentPlan() == look.plan();
+        if (passage.target() != null || route.isMidPillar() || route.isMidBridge()
+                || ledgeExit != null || player.hasVehicle() || crossing.active() || shoreExit.active()
+                || player.isTouchingWater() || player.isInLava() || player.getHealth() <= 10
+                || !perception.visibleHostiles().isEmpty() || perception.hasIncomingArrow()
+                || motor.isMining() || player.isUsingItem() || reflexes.flood.near(feet)
+                || escapeHeading != null && tick - escapedAt < 100
+                || !look.begin(active, feet, tick, land && player.isOnGround())
+                || behindRetreat(feet, look.focus()) || !look.charge(player.isOnGround())) {
+            if (own) {
+                route.clear();
+                look.displaced();
+            }
+            return false;
+        }
+        if (own && player.isOnGround() && !look.onLeg(feet)) {
+            route.clear();
+            own = false;
+        }
+        if (!own && look.plan() != null) look.displaced();
+        if (!own && !player.isOnGround()) return false;
+        Vec3d focus = Vec3d.ofCenter(look.focus());
+        if (look.look(player.getRotationVec(1).dotProduct(focus.subtract(player.getEyePos()).normalize()) > .84)) {
+            route.clear();
+            motor.lookAtPoint(focus, Motor.LookMode.SCAN);
+            perception.inspectSurfaceLava(look.focus(), look.phase());
+            statusText = "rechecking a distant lava sighting";
+            return true;
+        }
+        if (!look.advance(perception, feet, p -> !behindRetreat(feet, p))) return false;
+        if (!own) route.setPlan(look.plan());
+        statusText = look.returning() ? "returning from the lava overlook" : "approaching a distant lava sighting";
+        var result = SurfaceLava.safe(perception, look.plan()) ? route.tick(tick, false) : RouteExecutor.Status.INVALIDATED;
+        if (result != RouteExecutor.Status.RUNNING) route.clear();
+        look.settled(feet, result);
         return true;
     }
 

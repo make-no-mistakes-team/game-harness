@@ -173,6 +173,7 @@ final class Perception {
         final Set<BlockPos> lava = new HashSet<>();
         // Keep a small sample beyond the local resource index for return trips.
         final LinkedHashSet<BlockPos> lavaHistory = new LinkedHashSet<>();
+        final SurfaceLava surfaceLava = new SurfaceLava();
         final Set<BlockPos> gravel = new HashSet<>();
         final Set<BlockPos> berries = new HashSet<>();
         final Set<BlockPos> forage = new HashSet<>();
@@ -421,6 +422,7 @@ final class Perception {
 
     synchronized void resetForLife() {
         searchEpoch++;
+        terrain.surfaceLava.interrupt();
         audioCues.clear();
         waterSounds.clear();
         lavaSounds.clear();
@@ -593,16 +595,33 @@ final class Perception {
     /** Fill gaps in the ordinary fan while actually looking along a channel. The
      * requested point is not an observation: the first surface can hide it. */
     void inspectChannelPoint(Vec3d target) {
+        inspectPoint(target, 28);
+    }
+
+    // Recheck the actual ray from the current viewpoint. Neither the old sighting
+    // nor the adjacent samples reveal the far side of the first opaque surface.
+    void inspectSurfaceLava(BlockPos sighting, int phase) {
+        Vec3d target = Vec3d.ofCenter(sighting);
+        inspectPoint(target, renderSightRange());
+        inspectPoint(Vec3d.ofCenter(sighting.offset(Direction.fromHorizontalDegrees(90 * phase))), renderSightRange());
+        Vec3d eye = client.player.getEyePos();
+        Vec3d ahead = target.subtract(eye).multiply(1, 0, 1).normalize();
+        Vec3d tread = eye.add(ahead.multiply(2 + phase % 6)).add(0, -2.7, 0);
+        inspectChannelPoint(tread);
+        inspectChannelPoint(tread.add(0, 1, 0));
+    }
+
+    private void inspectPoint(Vec3d target, double limit) {
         ClientPlayerEntity player = client.player;
         if (player == null || client.world == null) return;
         Vec3d eye = player.getEyePos();
         Vec3d delta = target.subtract(eye);
         double distance = delta.length();
-        if (distance > 28) return;
+        if (distance > limit) return;
         float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90;
         float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));
         if (Math.abs(MathHelper.wrapDegrees(yaw - player.getYaw())) > 47 || Math.abs(pitch - player.getPitch()) > 31) return;
-        castSingleSightRay(client.world, player, eye, yaw, pitch, Math.min(28, distance + 1));
+        castSingleSightRay(client.world, player, eye, yaw, pitch, Math.min(limit, distance + 1));
     }
 
     // A long ray can witness the empty space needed for a bridge, never the
@@ -634,11 +653,11 @@ final class Perception {
         if (solidHit.getType() == HitResult.Type.BLOCK) {
             BlockPos hitPos = solidHit.getBlockPos();
             BlockState hitState = world.getBlockState(hitPos);
-            recordObserved(hitPos, hitState, false);
+            recordSight(player, hitPos, hitState);
             // Air/space immediately in front of the hit face is also clearly seen along the ray
             BlockPos front = hitPos.offset(solidHit.getSide());
             BlockState frontState = world.getBlockState(front);
-            recordObserved(front, frontState, false);
+            recordSight(player, front, frontState);
 
             // Honest cave mouth, ravine, and underground passage detection from visible rock + air faces!
             // Require genuine rock walls (or very dark sky<=5) so shaded dirt under dark oak trees is never mistaken for a cave!
@@ -665,7 +684,7 @@ final class Perception {
                 BlockHitResult optHit = opticalSight.raycast(world, eye, end, net.minecraft.block.ShapeContext.of(player));
                 if (optHit.getType() == HitResult.Type.BLOCK && !optHit.getBlockPos().equals(hitPos)) {
                     BlockPos op = optHit.getBlockPos();
-                    recordObserved(op, world.getBlockState(op), false);
+                    recordSight(player, op, world.getBlockState(op));
                 }
             }
         } else {
@@ -1050,6 +1069,24 @@ final class Perception {
         return b == Blocks.MELON;
     }
 
+    SurfaceLava surfaceLava() { return terrain.surfaceLava; }
+
+    private void recordSight(ClientPlayerEntity player, BlockPos pos, BlockState state) {
+        if (state.isOf(Blocks.LAVA)) {
+            var observer = player.getBlockPos();
+            recordLavaSight(observer, pos, state,
+                player.getWorld().getLightLevel(net.minecraft.world.LightType.SKY, observer));
+        } else recordObserved(pos, state, false);
+    }
+
+    void recordLavaSight(BlockPos observer, BlockPos pos, BlockState state, int skyLight) {
+        boolean known = terrain.lavaHistory.contains(pos);
+        recordObserved(pos, state, false);
+        if (dimension == World.OVERWORLD && state.isOf(Blocks.LAVA) && state.getFluidState().isStill()
+                && skyLight >= 6 && (!known || terrain.surfaceLava.remembers(pos)))
+            terrain.surfaceLava.seen(observer, pos, tick);
+    }
+
     /** Record an observed block and index notable resources/landmarks. */
     void recordObserved(BlockPos pos, BlockState state, boolean combatFlow) {
         BlockPos imm = pos.toImmutable();
@@ -1064,6 +1101,7 @@ final class Perception {
                     terrain.lavaHistory.removeFirst();
             } else if (old != null && old.state().isOf(Blocks.LAVA)) {
                 terrain.lavaHistory.remove(imm);
+                terrain.surfaceLava.remove(imm);
             }
             updateIndex(terrain.frames, imm, !combatFlow && b == Blocks.END_PORTAL_FRAME);
             updateIndex(terrain.torches, imm, b == Blocks.TORCH || b == Blocks.WALL_TORCH);
@@ -1238,7 +1276,8 @@ final class Perception {
             // Return gates and key discoveries must outlive the intervening journey.
             if (b == Blocks.NETHER_PORTAL || b == Blocks.END_PORTAL || b == Blocks.END_PORTAL_FRAME
                     || b == Blocks.END_GATEWAY || b == Blocks.SPAWNER || b == Blocks.TRIAL_SPAWNER
-                    || b == Blocks.BELL || terrain.containers.contains(bp) || terrain.lavaHistory.contains(bp)) return false;
+                    || b == Blocks.BELL || terrain.containers.contains(bp) || terrain.lavaHistory.contains(bp)
+                    || b == Blocks.LAVA && terrain.surfaceLava.remembers(bp)) return false;
             terrain.landmarks.remove(bp);
             return true;
         });
@@ -1435,6 +1474,8 @@ final class Perception {
         }
         var bank = local ? null : LavaSurvey.returnBank(this, terrain.lavaHistory, feet);
         if (bank != null) nearest.put("lava_bank_clue", bank.getFirst());
+        var glimpse = local ? null : terrain.surfaceLava.nearest(feet, tick, false);
+        if (glimpse != null) nearest.put("lava_sighting", glimpse.pos);
         JsonArray result = new JsonArray();
         for (var entry : nearest.entrySet()) {
             BlockPos p = entry.getValue();
@@ -1448,6 +1489,10 @@ final class Perception {
             if (!local) {
                 point.addProperty("block", Registries.BLOCK.getId(seen.state().getBlock()).getPath());
                 int age = tick - seen.tick();
+                if (glimpse != null && entry.getKey().equals("lava_sighting")) {
+                    point.addProperty("needsRecheck", glimpse.retired == null);
+                    point.addProperty("approach", glimpse.status());
+                }
                 if (bank != null && entry.getKey().equals("lava_bank_clue")) {
                     for (var cell : bank) age = Math.max(age, tick - terrain.memory.get(cell.asLong()).tick());
                     point.addProperty("previouslySeenStill", bank.size());

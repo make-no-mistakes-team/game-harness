@@ -116,6 +116,7 @@ final class Motor {
     private boolean wantUse;
 
     // Telemetry
+    private int attackedId = -1;
     private int attackCooldownTicks;
     private int useCooldownTicks;
     private int bucketRetryTicks;
@@ -198,11 +199,13 @@ final class Motor {
         }
     }
 
+    int attackedId() { return attackedId; }
     BlockPos lastBrokenBlock() { return cuts.lastBlock(); }
     int lastBrokenTick() { return cuts.lastTick(); }
     BlockState lastBrokenState() { return lastCutState; }
 
     void resetForLife() {
+        attackedId = -1;
         cuts.reset();
         footing.reset();
         workStance.reset();
@@ -225,6 +228,7 @@ final class Motor {
         motion.observe(client.player.getPos(), client.player.getYaw());
         focused = shortApproach = working = walkingWorkPad = releaseForStep = false;
         lastGuard = null;
+        attackedId = -1;
         cuts.beginTick(currentTick);
         wantForward = false;
         wantBack = false;
@@ -1604,6 +1608,7 @@ final class Motor {
             if (hitEntity != null) {
                 if (client.interactionManager != null) {
                     client.interactionManager.attackEntity(player, hitEntity);
+                    attackedId = hitEntity.getId();
                     player.swingHand(Hand.MAIN_HAND);
                     attackCooldownTicks = 4;
                     return true;

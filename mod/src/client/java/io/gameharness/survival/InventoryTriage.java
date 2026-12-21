@@ -103,7 +103,7 @@ final class InventoryTriage {
         "crafting_table", "furnace", "torch", "coal", "charcoal",
         "raw_iron", "iron_ingot", "diamond", "obsidian",
         "bucket", "flint_and_steel", "flint", "shield", "stick", "bow",
-        "leather", "shears", "chest", "trapped_chest", "barrel"
+        "arrow", "feather", "string", "leather", "shears", "chest", "trapped_chest", "barrel"
     );
 
     private static final Set<String> TIER1_JUNK = Set.of(
@@ -114,7 +114,7 @@ final class InventoryTriage {
         "sunflower", "lilac", "rose_bush", "peony", "short_grass", "tall_grass",
         "fern", "large_fern", "dead_bush", "vine", "lily_pad", "kelp", "seagrass",
         "rotten_flesh", "spider_eye", "poisonous_potato", "bone",
-        "feather", "ink_sac", "glow_ink_sac", "slime_ball", "snowball", "egg",
+        "ink_sac", "glow_ink_sac", "slime_ball", "snowball", "egg",
         "gunpowder", "amethyst_shard", "moss_block", "moss_carpet",
         "azalea", "flowering_azalea", "hanging_roots", "spore_blossom",
         "big_dripleaf", "small_dripleaf", "clay_ball", "sugar_cane",
@@ -409,11 +409,11 @@ final class InventoryTriage {
             String p = s.itemPath();
             if (ALWAYS_KEEP.contains(p) || p.endsWith("_bucket") || p.endsWith("_bed")) continue;
             // Keep each colour separate until a bed is ready: mixed wool cannot form a bed.
-            if (!hasBed && (p.endsWith("_wool") || p.equals("string"))) continue;
+            if (!hasBed && p.endsWith("_wool")) continue;
             int prio = -1;
 
             if (TIER1_JUNK.contains(p) || p.endsWith("_sapling") || p.endsWith("_leaves")
-                    || p.endsWith("_wool") || p.endsWith("_carpet") || p.equals("arrow")) {
+                    || p.endsWith("_wool") || p.endsWith("_carpet")) {
                 prio = 10; // drop pure junk first!
             } else if (p.equals("gravel")) {
                 prio = hasFlintOrIgniter ? 18 : 22;

@@ -261,6 +261,13 @@ final class StrategistBridge {
         env.addProperty("visibleHostiles", perception.visibleHostiles().size());
         env.addProperty("visibleFoodAnimals", perception.visibleFoodAnimals().size());
         env.addProperty("visibleDrops", perception.visibleDrops().size());
+        JsonArray nearbyDrops = new JsonArray();
+        for (var drop : perception.visibleDrops()) {
+            if (nearbyDrops.size() == 8) break;
+            if (drop.isAlive() && !drop.getStack().isEmpty())
+                nearbyDrops.add(describeDrop(drop.getStack(), drop.getPos(), player.getPos()));
+        }
+        env.add("nearbyDrops", nearbyDrops);
         env.addProperty("nearbyTables", perception.observedTables().size());
         env.addProperty("nearbyFurnaces", perception.observedFurnaces().size());
         var offers = perception.observedContainers().stream()
@@ -603,6 +610,19 @@ final class StrategistBridge {
         app.add("dispositions", dispositions(admission.dispositions()));
         decision = app;
         decided = planId;
+    }
+
+    /** A visible stack can still be falling or out of reach. */
+    static JsonObject describeDrop(ItemStack stack, Vec3d at, Vec3d from) {
+        BlockPos cell = BlockPos.ofFloored(at);
+        var drop = new JsonObject();
+        drop.addProperty("item", Registries.ITEM.getId(stack.getItem()).getPath());
+        drop.addProperty("count", stack.getCount());
+        drop.addProperty("x", cell.getX());
+        drop.addProperty("y", cell.getY());
+        drop.addProperty("z", cell.getZ());
+        drop.addProperty("distance", Math.round(from.distanceTo(at) * 10) / 10.0);
+        return drop;
     }
 
     static JsonArray dispositions(List<OrderLedger.Disposition> orders) {

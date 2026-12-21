@@ -123,7 +123,8 @@ final class TaskRunner {
     private int finishResourceUntil;
     private final TaskPolicy.Workspace torchWorkspace = new TaskPolicy.Workspace();
     private final TaskPolicy.Workspace pickWorkspace = new TaskPolicy.Workspace();
-    private int pursuitId = -1;
+    private final LootOrder.Leads lootLeads = new LootOrder.Leads();
+    private LootOrder loot;
     private BlockPos pursuitGoal;
     private int pickupRouteId = -1;
     private final ProgressMonitor.TravelWatch travelWatch = new ProgressMonitor.TravelWatch();
@@ -254,9 +255,6 @@ final class TaskRunner {
     private Vec3d ledgeLastPos;
     private int ledgeStuckTicks;
     private int dropChaseEntityId = -1;
-    private int dropChaseTicks;
-    private Item collectingItem;
-    private int collectingBefore;
     private PickupPassage.Sighting lowPickup;
     private final java.util.Map<Integer, PickupPassage.Refusal> refusedPockets = new java.util.HashMap<>();
     private boolean clearedThisTask;
@@ -381,7 +379,9 @@ final class TaskRunner {
         nextLightingStop = 0;
         departure.reset();
         lastAutoTriageTick = -240;
-        pickupRouteId = pursuitId = -1;
+        pickupRouteId = -1;
+        loot = null;
+        lootLeads.clear();
         pursuitGoal = null;
         orders.clear();
         if (portal != null) portal.replacingWith(null, -1);
@@ -489,7 +489,32 @@ final class TaskRunner {
     Task beforeReflexes(int tick) {
         if (changingPlan && !queue.isEmpty() && queue.getFirst().kind() == TaskKind.BUILD_SHELTER)
             yieldToPlan(tick);
+        // A pickup can release the next order. Give that order its own
+        // baseline before the same tick's defensive movement.
+        if (reconcileLoot(combatOrder(), tick)) reconcileLoot(combatOrder(), tick);
         return combatOrder();
+    }
+
+    private boolean reconcileLoot(Task work, int tick) {
+        if (changingPlan || !LootOrder.applies(work) || client == null || client.player == null || !inventorySettled())
+            return false;
+        if (loot != null && loot.owner == work) {
+            loot.observeDeath(tick, id -> client.world.getEntityById(id) instanceof LivingEntity mob
+                && mob.isDead() && !mob.isRemoved()
+                && Registries.ENTITY_TYPE.getId(mob.getType()).getPath().equals(FoodRecovery.target(work)));
+        }
+        return settleLoot(work, item -> GuiHands.countItem(client.player, item), tick);
+    }
+
+    /** The head can already be fighting before foreground dispatch. Never
+     * transfer its baseline or a pickup to a later identical order. */
+    boolean settleLoot(Task work, java.util.function.ToIntFunction<Item> count, int tick) {
+        if (changingPlan || !LootOrder.applies(work) || work != combatOrder()) return false;
+        if (loot == null || loot.owner != work) loot = new LootOrder(work, count, tick);
+        if (!loot.acquired(count, tick)) return false;
+        if (active == null) active = queue.removeFirst();
+        finishActive("completed", loot.report(), tick);
+        return true;
     }
 
     Task combatOrder() {
@@ -727,6 +752,9 @@ final class TaskRunner {
 
     OrderLedger.Admission applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode,
             SafeDescent.Method descentMethod, int basisTick, int currentTick, Set<String> seenIds) {
+        // A plan can arrive on the same tick as the inventory update. Settle
+        // the old physical order first so a delayed retry cannot spend it twice.
+        if (loot != null && loot.owner == combatOrder()) reconcileLoot(loot.owner, currentTick);
         Task current = changingPlan ? null : active;
         // The order ID survives completion of the frame and ignition. A
         // replacement based on an unfinished frame has not seen this change.
@@ -963,6 +991,22 @@ final class TaskRunner {
                 isUndergroundOrRoofed(player, client.world));
         }
         observePrey(player, tick);
+        if (safetyActive && !changingPlan && loot != null && loot.owner == combatOrder()) {
+            // The reflex can do the whole fight before the first task tick.
+            if (loot.owner.kind() == TaskKind.HUNT_ENTITY) observeQuarry(player, tick);
+            if (loot.any() && loot.item() == null && inventorySettled()) {
+                var drop = findNearbyValuableDrop(player, 8);
+                if (drop != null) loot.sight(drop.getStack().getItem(), drop.getId(), drop.getPos(), tick,
+                    item -> GuiHands.countItem(player, item));
+            } else if (loot.item() != null) {
+                for (ItemEntity seen : perception.visibleDrops()) {
+                    if (!seen.isAlive() || !seen.getStack().isOf(loot.item()) || ignoredDrops.contains(seen.getId())
+                            || gui.discarded.near(loot.item(), seen.getBlockPos(), player.age)) continue;
+                    loot.sight(loot.item(), seen.getId(), seen.getPos(), tick, item -> GuiHands.countItem(player, item));
+                    break;
+                }
+            }
+        }
         if (motor.lastBrokenTick() == tick) branch.cut(route.currentPlan(), motor.lastBrokenBlock());
         // A break can settle while reflexes own the controls. Keep the receipt without steering back.
         if (obsidianCut.block() != null) {
@@ -971,6 +1015,7 @@ final class TaskRunner {
             // a drop is swept away. Refresh its sighting without steering.
             if (obsidianCut.committed(tick)) observeCutDrop(tick);
         }
+        if (loot != null && loot.owner == combatOrder() && !changingPlan) loot.attacked(motor.attackedId(), tick);
         if (!safetyActive) observeSurfaceSurvey(player, tick);
         else expedition.pause();
         boolean tendingWater = portal != null && portal.tendingWater(tick);
@@ -994,7 +1039,9 @@ final class TaskRunner {
                     player.isOnGround() || player.hasVehicle() || player.isTouchingWater(), tick);
             }
         }
-        boolean travelling = !safetyActive && !tendingWater && active != null && !gui.isBusy() && client.currentScreen == null
+        boolean gathering = loot != null && loot.owner == active
+            && (loot.pursuit.committed(tick) || loot.recent(tick) != null);
+        boolean travelling = !safetyActive && !tendingWater && !gathering && active != null && !gui.isBusy() && client.currentScreen == null
             && !(FieldWork.observation(active) && "inspect".equals(active.target()))
             && !shoreExit.active()
             && !hunt.committed(tick) && !smeltCooking(tick)
@@ -1181,7 +1228,8 @@ final class TaskRunner {
         if (harvestPickup != null && followHarvest(player, currentTick)) return;
         if (active != null && active.kind() == TaskKind.GATHER_FLINT && collectFlint(player, currentTick)) return;
         boolean allowDropPickup = !changingPlan && packing == null && !committedOreWork()
-            && (active != null || queue.isEmpty() || queue.peekFirst().kind() != TaskKind.COLLECT_DROPS)
+            && !LootOrder.applies(combatOrder())
+            && (active != null || queue.isEmpty() || queue.peekFirst().kind() != TaskKind.HUNT_ENTITY)
             && !route.isMidPillar() && !route.isMidBridge() && (active == null
             || (!handlingItem && active.kind() != TaskKind.CRAFT
                 && active.kind() != TaskKind.RECOVER_ITEMS
@@ -1306,7 +1354,6 @@ final class TaskRunner {
             if (active != null) active = admitSurfaceTask(active, player, world, currentTick);
             if (active != null) active = prepareWorkstation(active, player, world, currentTick);
             mergeQueuedSmelts();
-            pursuitId = -1;
             pursuitGoal = null;
             activeTargetBlock = null;
             workstationOpenStuckTicks = 0;
@@ -1411,7 +1458,7 @@ final class TaskRunner {
 
         // A short-lived local route failure can still use a cheaper steering repair.
         if (progressMonitor != null && progressMonitor.localEscapeDue(active) && !committedOreWork()
-                && !hunt.committed(currentTick)
+                && !hunt.committed(currentTick) && !LootOrder.applies(active)
                 && !course.committed() && !course.selecting() && passage.target() == null && !course.swimming() && !crossing.active()
                 && !miningFace.working(currentTick)
                 && active.kind() != TaskKind.CRAFT && active.kind() != TaskKind.SMELT
@@ -4171,6 +4218,7 @@ final class TaskRunner {
         Identifier dimension = player.getWorld().getRegistryKey().getValue();
         if (!dimension.equals(preyDimension)) {
             preyDimension = dimension;
+            lootLeads.clear();
             hunt = new HuntPursuit();
             pursuitRoute = null;
         }
@@ -4179,7 +4227,14 @@ final class TaskRunner {
             String species = Registries.ENTITY_TYPE.getId(animal.getType()).getPath();
             if (Perception.isFoodAnimal(animal) || FoodRecovery.fishing(species)) {
                 hunt.remember(species, animal.getId(), animal.getPos(), tick);
+            } else if (animal instanceof net.minecraft.entity.mob.MobEntity) {
+                lootLeads.mob(species, animal.getId(), animal.getPos(), tick);
             }
+        }
+        for (ItemEntity seen : perception.visibleDrops()) {
+            if (!seen.isAlive() || ignoredDrops.contains(seen.getId())
+                    || gui.discarded.near(seen.getStack().getItem(), seen.getBlockPos(), player.age)) continue;
+            lootLeads.drop(seen.getStack().getItem(), seen.getId(), seen.getPos(), tick);
         }
     }
 
@@ -7069,67 +7124,86 @@ final class TaskRunner {
 
     static Item requestedDrop(Task task) {
         if (task == null || task.kind() != TaskKind.COLLECT_DROPS || task.target() == null) return null;
-        String request = VanillaRecipeCatalog.stripNamespace(task.target());
+        String request = FoodRecovery.target(task);
         if (request.isEmpty() || request.equals("drops") || request.equals("any")) return null;
         Identifier id = Identifier.tryParse(request);
         return id == null ? Items.AIR : Registries.ITEM.get(id);
     }
 
     private void tickCollectDrops(ClientPlayerEntity player, ClientWorld world, int currentTick) {
-        Item requested = requestedDrop(active);
-        if (requested == Items.AIR) {
+        if (changingPlan || settleLoot(active, item -> GuiHands.countItem(player, item), currentTick)) return;
+        if (loot.item() == Items.AIR) {
             finishActive("blocked", "unknown dropped item " + active.target(), currentTick);
             return;
         }
-        if (requested != null && collectingItem == null) {
-            collectingItem = requested;
-            collectingBefore = GuiHands.countItem(player, collectingItem);
-        }
-        if (collectingItem != null) {
-            int gained = GuiHands.countItem(player, collectingItem) - collectingBefore;
-            if (gained >= (requested == null ? 1 : Math.max(1, active.count()))) {
-                finishActive("completed", "gained " + gained + " " + Registries.ITEM.getId(collectingItem).getPath(), currentTick);
-                return;
-            }
-        }
-        ItemEntity drop = findNearbyValuableDrop(player, 8);
-        if (drop != null && collectingItem == null) {
-            collectingItem = drop.getStack().getItem();
-            collectingBefore = GuiHands.countItem(player, collectingItem);
-        }
-        if (activeTicks <= 180 && (tickLowPickup(player, world, drop, currentTick)
-                || tickLeafPickup(player, world, drop, currentTick))) return;
-        if (drop == null || activeTicks > 180) {
-            if (collectingItem != null && activeTicks <= 180 && ++dropChaseTicks <= (dropChaseEntityId < 0 ? 20 : 5)) {
-                statusText = "checking pickup";
-                return;
-            }
-            int gained = collectingItem == null ? 0 : GuiHands.countItem(player, collectingItem) - collectingBefore;
-            finishActive("partial", gained > 0 ? "gained " + gained + " " + active.target() + ", no more in reach"
-                : "no eligible pickup confirmed", currentTick);
+        if (activeTicks <= 180 && pursueLoot(player, world, currentTick)) return;
+        if (activeTicks <= 180 && loot.item() != null && loot.checking(currentTick)) {
+            checkLootBearing(player, currentTick);
+            statusText = "checking pickup";
             return;
         }
-        dropChaseTicks = 0;
-        if (dropChaseEntityId != drop.getId()) {
-            route.clear();
-            dropChaseEntityId = drop.getId();
-            if (collectingItem != drop.getStack().getItem()) {
-                collectingItem = drop.getStack().getItem();
-                collectingBefore = GuiHands.countItem(player, collectingItem);
+        finishActive("partial", loot.report() + ", no more safe pickups in reach", currentTick);
+    }
+
+    private void checkLootBearing(ClientPlayerEntity player, int tick) {
+        if (loot.sawDrop() || activeTicks > 20) return;
+        Vec3d point = lootLeads.bearing(loot, player.getPos(), tick);
+        if (point == null && active.pos() != null && active.pos().getSquaredDistance(player.getBlockPos()) < 28 * 28)
+            point = Vec3d.ofCenter(active.pos());
+        if (point != null && !behindRetreat(player.getBlockPos(), BlockPos.ofFloored(point)))
+            motor.lookAtPoint(point, Motor.LookMode.NORMAL);
+    }
+
+    /** Explicit collection and a material hunt use the same pickup and recovery checks. */
+    private boolean pursueLoot(ClientPlayerEntity player, ClientWorld world, int tick) {
+        if (player.isOnFire() || player.isInLava() || player.hasVehicle() || perception.hasIncomingArrow()) return false;
+        ItemEntity drop = findNearbyValuableDrop(player, loot.any() ? 8 : 18);
+        if (drop != null) {
+            loot.sight(drop.getStack().getItem(), drop.getId(), drop.getPos(), tick, item -> GuiHands.countItem(player, item));
+        }
+        if (tickLowPickup(player, world, drop, tick) || tickLeafPickup(player, world, drop, tick)) return true;
+        if (drop == null) {
+            if (dropChaseEntityId != -1) {
+                route.clear();
+                dropChaseEntityId = -1;
+                pursuitGoal = null;
             }
+            var last = loot.recent(tick);
+            if (last == null || ignoredDrops.contains(last.id())) return false;
+            BlockPos at = BlockPos.ofFloored(last.position());
+            var refused = refusedPockets.get(last.id());
+            if (!safeQuarry(player, at) || !canPickUp(player, loot.item().getDefaultStack())
+                    || refused != null && refused.holds(player.getBlockPos(), tick)) return false;
+            // Do not fetch a hidden entity's current position. Only close a short
+            // witnessed lane, otherwise look back and allow the inventory to settle.
+            if (player.getPos().distanceTo(last.position()) > .7 && !player.horizontalCollision
+                    && dryApproach(player.getBlockPos(), at)) {
+                motor.moveToward(last.position(), false, false, false, true);
+            } else motor.lookAtPoint(last.position(), Motor.LookMode.NORMAL);
+            statusText = "checking the last drop sighting";
+            return true;
+        }
+        if (dropChaseEntityId != drop.getId() || !drop.getBlockPos().equals(pursuitGoal)) {
+            route.clear();
+            pursuitGoal = drop.getBlockPos().toImmutable();
+            dropChaseEntityId = drop.getId();
         }
         int attempts = dropChaseCounts.merge(drop.getId(), 1, Integer::sum);
-        if (attempts > 80) {
-            ignoredDrops.add(drop.getId());
+        if (attempts > 100) {
+            ignoreLowPickup(drop.getId(), player.getBlockPos(), tick);
+            loot.forgetDrop();
             route.clear();
         } else if (safeDirectPickup(player, drop) && !player.horizontalCollision) {
-            if (player.distanceTo(drop) >= 0.65) motor.moveToward(drop.getPos(), false, false, false, true);
-        } else if (navigateToward(player, Pathfinder.Goal.near(drop.getBlockPos(), 0.5),
-                Pathfinder.Options.surface(0, false), currentTick) == RouteExecutor.Status.STUCK) {
-            ignoredDrops.add(drop.getId());
+            route.clear();
+            if (player.distanceTo(drop) >= .65) motor.moveToward(drop.getPos(), false, false, false, true);
+        } else if (navigateToward(player, Pathfinder.Goal.near(drop.getBlockPos(), .5),
+                Pathfinder.Options.surface(0, false), tick) == RouteExecutor.Status.STUCK) {
+            ignoreLowPickup(drop.getId(), player.getBlockPos(), tick);
+            loot.forgetDrop();
             route.clear();
         }
         statusText = "collecting " + drop.getStack().getItem().getName().getString();
+        return true;
     }
 
     private void resetDropCollection() {
@@ -7137,8 +7211,6 @@ final class TaskRunner {
         lowPickup = null;
         leafPickup = null;
         dropChaseEntityId = -1;
-        dropChaseTicks = 0;
-        collectingItem = null;
         clearedThisTask = false;
     }
 
@@ -7745,7 +7817,7 @@ final class TaskRunner {
             int gained = hunt.collected(GuiHands.countItem(player, meat) - huntLootAtStart);
             if (gained >= Math.max(1, active.count())) {
                 hunt.release();
-                finishActive("completed", "collected " + gained + " from " + target, currentTick);
+                finishActive("completed", "gained " + gained + " " + Registries.ITEM.getId(meat).getPath(), currentTick);
                 return;
             }
             if (!safeForFood(player, currentTick)) {
@@ -7779,57 +7851,88 @@ final class TaskRunner {
             }
             return;
         }
-        LivingEntity best = null;
-        double bestSq = 28.0 * 28.0;
-        for (LivingEntity le : perception.visibleLiving()) {
-            if (le == null || !le.isAlive()) continue;
-            String eid = Registries.ENTITY_TYPE.getId(le.getType()).getPath();
-            if (!eid.equals(target)) continue;
-            double dSq = le.squaredDistanceTo(player);
-            if (dSq < bestSq) {
-                bestSq = dSq;
-                best = le;
-            }
+        if (changingPlan || settleLoot(active, item -> GuiHands.countItem(player, item), currentTick)) return;
+        LivingEntity quarry = observeQuarry(player, currentTick);
+        if (loot.item() != null && pursueLoot(player, world, currentTick)) return;
+        if (loot.item() != null && !canPickUp(player, loot.item().getDefaultStack())) {
+            finishActive("partial", loot.report() + ", no room for more", currentTick);
+            return;
         }
-        if (best != null) {
-            BlockPos here = player.getBlockPos();
-            BlockPos dest = best.getBlockPos();
-            if (!TaskPolicy.canPursue(player.getHealth(), player.isOnFire(), player.isInLava() || player.isTouchingWater(),
-                    perception.isNearKnownLava(here.getX(), here.getY(), here.getZ())
-                        || perception.isNearKnownLava(dest.getX(), dest.getY(), dest.getZ()),
-                    !(best instanceof AnimalEntity), reflexes.disengaged(best.getId(), currentTick))) {
-                finishActive("partial", "unsafe pursuit; leaving immediate defense to reflexes", currentTick);
+        var pursuit = loot.pursuit;
+        if (quarry == null) {
+            route.clear();
+            pursuitGoal = null;
+            if (pursuit.committed(currentTick)) {
+                motor.lookAtPoint(pursuit.lastSeen().add(0, .35, 0), Motor.LookMode.NORMAL);
+                statusText = "checking last " + target + " sighting for drops";
                 return;
             }
-            motor.selectBestWeapon();
-            // Chase only over witnessed, traversable ground. A line of sight can cross a lava lake.
-            double dist = Math.sqrt(bestSq);
-            if (dist <= 3.1) {
-                motor.aimAtEntity(best, false);
-                motor.attackEntity(best, 0.88f, false);
-                statusText = "fighting " + target;
-            } else {
-                if (pursuitId != best.getId() || pursuitGoal == null || dest.getSquaredDistance(pursuitGoal) > 4) {
-                    route.clear();
-                    pursuitId = best.getId();
-                    pursuitGoal = dest.toImmutable();
-                }
-                if (navigateToward(player, Pathfinder.Goal.near(pursuitGoal, 2.2),
-                        Pathfinder.Options.surface(0, false), currentTick) == RouteExecutor.Status.STUCK) {
-                    finishActive("partial", "no safe walking route to " + target, currentTick);
-                    return;
-                }
-                statusText = "approaching " + target;
+            if (loot.sawDrop() || pursuit.sawTarget() || activeTicks > 20) {
+                finishActive("partial", loot.report() + ", no further " + target + " in sight", currentTick);
+                return;
             }
+            // A delayed order can name a sighting that just went out of view.
+            // Check that bearing briefly without walking to an unseen hostile.
+            checkLootBearing(player, currentTick);
+            statusText = "checking for " + target;
             return;
         }
         BlockPos here = player.getBlockPos();
-        if (pursuitId != -1 || player.getHealth() <= 8 || player.isTouchingWater()
-                || perception.isNearKnownLava(here.getX(), here.getY(), here.getZ()) || activeTicks > 500) {
-            finishActive("partial", "no " + target + " spotted nearby", currentTick);
+        BlockPos dest = quarry.getBlockPos();
+        if (!TaskPolicy.canPursue(player.getHealth(), player.isOnFire(), player.isInLava() || player.isTouchingWater(),
+                perception.isNearKnownLava(here.getX(), here.getY(), here.getZ())
+                    || perception.isNearKnownLava(dest.getX(), dest.getY(), dest.getZ()),
+                !(quarry instanceof AnimalEntity), reflexes.disengaged(quarry.getId(), currentTick))
+                || behindRetreat(here, dest) || reflexes.flood.near(dest) || perception.hasIncomingArrow()) {
+            finishActive("partial", loot.report() + ", unsafe pursuit of " + target, currentTick);
             return;
         }
-        exploreForResources(player, world, currentTick, "searching for " + target);
+        double reach = Motor.distanceToBox(player.getEyePos(), quarry.getBoundingBox());
+        if (!pursuit.closing(reach, currentTick)) {
+            finishActive("partial", loot.report() + ", no progress against " + target, currentTick);
+            return;
+        }
+        if (reach <= 3.0 && player.canInteractWithEntityIn(quarry.getBoundingBox(), 0)) {
+            route.clear();
+            pursuitGoal = null;
+            pursuit.contact(currentTick);
+            motor.selectBestWeapon();
+            motor.attackEntity(quarry, .88f, false);
+            statusText = "fighting " + target;
+            return;
+        }
+        if (pursuitGoal == null || dest.getSquaredDistance(pursuitGoal) > 2) {
+            route.clear();
+            pursuitGoal = dest.toImmutable();
+        }
+        var approach = navigateToward(player, Pathfinder.Goal.near(pursuitGoal, 1.6),
+            HuntPursuit.incidentalPath(), currentTick);
+        if (approach == RouteExecutor.Status.STUCK || approach == RouteExecutor.Status.COMPLETE) {
+            finishActive("partial", loot.report() + ", no safe melee approach to " + target, currentTick);
+            return;
+        }
+        statusText = "approaching " + target;
+    }
+
+    /** Keep one sighted target through short gaps and safety interruptions.
+     * A remembered position can guide a look, never an attack. */
+    private LivingEntity observeQuarry(ClientPlayerEntity player, int tick) {
+        var pursuit = loot.pursuit;
+        if (pursuit.tracking() && !pursuit.committed(tick)) {
+            pursuit.retire(tick);
+            pursuitGoal = null;
+        }
+        String species = FoodRecovery.target(loot.owner);
+        for (LivingEntity seen : perception.visibleLiving()) {
+            if (seen.squaredDistanceTo(player) > 28 * 28) break;
+            if (!(seen instanceof net.minecraft.entity.mob.MobEntity) || !seen.isAlive() || !seen.canHit()
+                    || !pursuit.accepts(seen.getId(), tick)
+                    || !species.equals(Registries.ENTITY_TYPE.getId(seen.getType()).getPath())) continue;
+            pursuit.sight(seen.getId(), seen.getPos(), tick, false);
+            pursuit.observeHealth(seen.getHealth(), tick);
+            return seen;
+        }
+        return null;
     }
 
     private static Item huntMeat(String target) {
@@ -12095,10 +12198,6 @@ final class TaskRunner {
             Item item = candidate.getStack().getItem();
             int before = GuiHands.countItem(player, item);
             leafPickup = new LeafPickup(candidate.getId(), item, candidate.getBlockPos().down(), before, tick);
-            if (active != null && active.kind() == TaskKind.COLLECT_DROPS && collectingItem != item) {
-                collectingItem = item;
-                collectingBefore = before;
-            }
             route.clear();
             pickupRouteId = -1;
             replanCooldown = 0;
@@ -12173,8 +12272,13 @@ final class TaskRunner {
             && (active.kind() == TaskKind.MINE_ORE || active.kind() == TaskKind.GATHER_BLOCK);
         boolean wantGravel = active != null && active.kind() == TaskKind.GATHER_FLINT;
         Item match = requestedDrop(active);
+        if (active != null && active.kind() == TaskKind.HUNT_ENTITY) {
+            String species = FoodRecovery.target(active);
+            match = FoodRecovery.hunt(active) ? huntMeat(species) : LootOrder.material(species);
+        }
         for (ItemEntity item : perception.visibleDrops()) {
-            if (match != null && !item.getStack().isOf(match)) continue;
+            if (!item.isAlive() || match != null && !item.getStack().isOf(match)
+                    || loot != null && loot.owner == active && !loot.accepts(item.getStack().getItem(), lastTick)) continue;
             if (ignoredDrops.contains(item.getId())) continue;
             double dSq = item.squaredDistanceTo(player);
             if (dSq > rSq) continue;
@@ -12183,6 +12287,7 @@ final class TaskRunner {
             boolean raised = onRaisedLeaves(player, item);
             if (dy < -2.4 || dy > 1.5 && !raised) continue;
             BlockPos dropPos = item.getBlockPos();
+            if (LootOrder.applies(active) && !safeQuarry(player, dropPos)) continue;
             Item it = item.getStack().getItem();
             boolean high = isHighValueDrop(it);
             boolean timber = woodTask() && item.getStack().isIn(ItemTags.LOGS);
@@ -12265,6 +12370,7 @@ final class TaskRunner {
             obsidianCut.endTask(have, tick);
         }
         if (active != null && active.kind() == TaskKind.GATHER_FOOD) detail = foodRecovery.report(active, detail);
+        if (loot != null && active == loot.owner && !queue.contains(active)) loot = null;
         pendingDropSlots = null;
         pendingPocket = null;
         treeApproach.clear();

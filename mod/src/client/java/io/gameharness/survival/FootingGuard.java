@@ -9,7 +9,7 @@ import net.minecraft.util.math.Vec3d;
 
 /** Last check on the actual keys and residual motion, independent of who owns this tick. */
 final class FootingGuard {
-    enum Action { FREE, WALK, EDGE, RECOVER, STEER }
+    enum Action { FREE, WALK, EDGE, BRAKE, RECOVER, STEER }
     private int recoveryTicks;
     private BlockPos takeoff;
     private BlockPos tread;
@@ -46,6 +46,10 @@ final class FootingGuard {
 
     Action check(Vec3d pos, Vec3d velocity, double dx, double dz, boolean wet, boolean jump, BlockPos landing,
                  boolean grounded, float health) {
+        // Sneak can stop a fall, but walking in a crouch still enters a
+        // lava stream over solid ground. Include both shoulders in the
+        // projected stride, even when the centre line runs beside the flow.
+        if (grounded && !wet && lavaInStride(pos, velocity, dx, dz)) return Action.BRAKE;
         if (!grounded && !wet) return flight(pos, velocity, dx, dz);
         // Vanilla can still report grounded (or wet) when only the back edge of the body
         // touches the block. The center and the outgoing stride both have to be safe.
@@ -111,6 +115,29 @@ final class FootingGuard {
 
     private boolean guardedSide(BlockPos side) {
         return Perception.isSolidSupport(seen.apply(side)) || Perception.isSolidSupport(seen.apply(side.down()));
+    }
+
+    boolean lavaInStride(Vec3d pos, Vec3d velocity, double dx, double dz) {
+        double x = velocity.x * 2.5 + .52 * dx;
+        double z = velocity.z * 2.5 + .52 * dz;
+        double scale = Math.max(1, Math.max(Math.abs(x), Math.abs(z)) / .88);
+        if (x * x + z * z < .0001) return false;
+        for (int step = 1; step <= 3; step++) {
+            double cx = pos.x + x / scale * step / 3;
+            double cz = pos.z + z / scale * step / 3;
+            for (int bx = (int) Math.floor(cx - .299); bx <= (int) Math.floor(cx + .299); bx++) {
+                for (int bz = (int) Math.floor(cz - .299); bz <= (int) Math.floor(cz + .299); bz++) {
+                    if (Math.abs(bx + .5 - pos.x) < .799 && Math.abs(bz + .5 - pos.z) < .799) continue;
+                    var feet = new BlockPos(bx, (int) Math.floor(pos.y), bz);
+                    if (lava(local.apply(feet)) || lava(local.apply(feet.up()))) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean lava(BlockState state) {
+        return state != null && state.getFluidState().isIn(FluidTags.LAVA);
     }
 
     private Action steer(double x, double z) {

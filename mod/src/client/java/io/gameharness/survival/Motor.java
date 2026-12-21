@@ -305,6 +305,10 @@ final class Motor {
             switch (footing.check(player.getPos(), v, dx, dz, wet, wantJump, landing, player.isOnGround(), player.getHealth())) {
                 case FREE -> {}
                 case WALK -> wantSprint = false;
+                case BRAKE -> {
+                    wantForward = wantBack = wantLeft = wantRight = wantSprint = wantJump = false;
+                    wantSneak = true;
+                }
                 case EDGE -> {
                     // Keep the displacement keys: vanilla sneak permits backing up and
                     // leaning over a bridge edge, but a jump would defeat its clamp.

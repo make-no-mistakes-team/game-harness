@@ -25,6 +25,30 @@ final class FootingGuardTest {
 
     private void tread(BlockPos feet) { terrain.put(feet.down(), Blocks.STONE.getDefaultState()); }
 
+    @Test void crouchingDoesNotProtectFromALavaStreamAboveASolidPath() {
+        tread(FEET);
+        tread(FEET.east());
+        var flow = Blocks.LAVA.getDefaultState().with(net.minecraft.block.FluidBlock.LEVEL, 4);
+        terrain.put(FEET.east(), flow);
+        assertEquals(BRAKE, ground(CENTER, Vec3d.ZERO, 1, 0, false, null));
+        assertEquals(BRAKE, ground(CENTER, new Vec3d(.14, 0, 0), 0, 0, false, null));
+        assertNotEquals(BRAKE, ground(CENTER, Vec3d.ZERO, -1, 0, false, null));
+        terrain.remove(FEET.east());
+        terrain.put(FEET.east().up(), flow);
+        assertEquals(BRAKE, ground(CENTER, Vec3d.ZERO, 1, 0, true, null));
+    }
+
+    @Test void shoulderSweepChecksCornersWithoutStoppingALevelWalkBesideThePool() {
+        tread(FEET);
+        tread(FEET.east());
+        terrain.put(FEET.east().south(), Blocks.LAVA.getDefaultState());
+        assertEquals(BRAKE, ground(CENTER.add(0,0,.24), Vec3d.ZERO, 1, 0, false, null));
+        assertNotEquals(BRAKE, ground(CENTER, Vec3d.ZERO, 1, 0, false, null));
+        terrain.remove(FEET.east().south());
+        terrain.put(FEET.east().south().down(), Blocks.LAVA.getDefaultState());
+        assertNotEquals(BRAKE, ground(CENTER.add(0,0,.24), Vec3d.ZERO, 1, 0, false, null));
+    }
+
     private FootingGuard.Action ground(Vec3d pos, Vec3d v, double dx, double dz, boolean jump, BlockPos landing) {
         return guard.check(pos, v, dx, dz, false, jump, landing, true, 20);
     }

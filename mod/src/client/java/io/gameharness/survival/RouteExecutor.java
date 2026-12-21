@@ -137,7 +137,8 @@ final class RouteExecutor {
         if (!hasPlan()) return false;
         var step = plan.steps().get(stepIndex);
         var to = step.to();
-        return step.kind() == Pathfinder.MoveKind.DROP && feet.getY() > to.getY()
+        return (step.kind() == Pathfinder.MoveKind.DROP || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)
+            && feet.getY() > to.getY()
             && feet.getX() == to.getX() && feet.getZ() == to.getZ();
     }
 

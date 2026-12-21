@@ -96,6 +96,7 @@ final class LedgeExit {
         private BlockPos looking;
         private int lastTick, effort, looks, started;
         private final Set<BlockPos> checked = new HashSet<>();
+        private final Set<BlockPos> attempted = new HashSet<>();
 
         void clear() {
             trail.clear();
@@ -105,10 +106,13 @@ final class LedgeExit {
         private void resetLook() {
             looking = null;
             checked.clear();
+            attempted.clear();
             effort = looks = 0;
         }
 
-        boolean visited(BlockPos feet) { return trail.visited(feet); }
+        boolean visited(BlockPos feet) { return trail.visited(feet) || attempted.contains(feet); }
+
+        void issued(BlockPos landing) { attempted.add(landing.toImmutable()); }
 
         boolean confined(BlockPos feet, int tick) {
             if (tick - lastTick > 160) clear();
@@ -212,11 +216,13 @@ final class LedgeExit {
                 int steps = Math.max(Math.abs(dx), Math.abs(dz));
                 if (steps == 0) continue;
                 BlockPos landing = landing(feet, dx, dz, steps, health, probe);
-                if (landing == null) continue;
+                // A recovery step must leave the small patch that was
+                // already tried. A score penalty still picks the same
+                // landing whenever it happens to be the only candidate.
+                if (landing == null || visited.test(landing)) continue;
                 double distance = Math.hypot(dx, dz);
                 double score = (probe.at(landing.down()) == Cell.GROUND ? 18 : 0) - 2 * distance
                     - 4 * (feet.getY() - landing.getY()) + 2 * (dx * forwardX + dz * forwardZ) / distance;
-                if (visited.test(landing)) score -= 32;
                 if (score > bestScore) {
                     bestScore = score;
                     best = landing;

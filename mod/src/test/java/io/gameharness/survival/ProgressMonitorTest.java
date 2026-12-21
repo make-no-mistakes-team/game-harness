@@ -201,6 +201,24 @@ final class ProgressMonitorTest {
         assertFalse(ProgressMonitor.analyzeMacroLoop(descending, java.util.List.of(), 14600, 1).active());
     }
 
+    @Test void aTwoTreadLoopAndAJumpCannotRenewTravelForever() {
+        var watch = new ProgressMonitor.TravelWatch();
+        int replans = 0, releases = 0;
+        for (int tick = 0; tick < 160; tick++) {
+            double x = tick % 20 < 10 ? -12.6 : -11.9;
+            double y = tick % 20 < 7 ? 70 : tick % 20 < 11 ? 71.2 : 71;
+            var response = watch.observe(true, x, y, 9.5);
+            if (response == ProgressMonitor.TravelWatch.Response.REPLAN) replans++;
+            if (response == ProgressMonitor.TravelWatch.Response.ABANDON) releases++;
+        }
+        assertEquals(1, replans);
+        assertEquals(1, releases);
+        watch.reset();
+        for (int tick = 0; tick < 480; tick++)
+            assertEquals(ProgressMonitor.TravelWatch.Response.NONE,
+                watch.observe(true, -12.6, 70 - tick / 38, 9.5 + tick % 2));
+    }
+
     @Test void travelWithoutMovementReplansThenReleasesTheTaskButWorkAndRealStepsResetIt() {
         var watch = new ProgressMonitor.TravelWatch();
         var none = ProgressMonitor.TravelWatch.Response.NONE;
@@ -215,6 +233,17 @@ final class ProgressMonitorTest {
             assertEquals(none, watch.observe(true, 1, -24, 0));
         }
         for (int tick = 0; tick < 200; tick++) assertEquals(none, watch.observe(true, 1, -24 - tick / 40, 0));
+    }
+
+    @Test void neverCancelTheLaunchAtTheExactReplanTick() {
+        var watch = new ProgressMonitor.TravelWatch();
+        for (int tick = 1; tick <= 59; tick++) watch.observe(true, 0, 0, 0);
+        for (int tick = 60; tick <= 70; tick++)
+            assertEquals(ProgressMonitor.TravelWatch.Response.NONE, watch.observe(true, 0, 1, 0, false));
+        assertEquals(ProgressMonitor.TravelWatch.Response.REPLAN, watch.observe(true, 0, 0, 0, true));
+        for (int tick = 61; tick <= 119; tick++) watch.observe(true, 0, 0, 0);
+        assertEquals(ProgressMonitor.TravelWatch.Response.NONE, watch.observe(true, 0, -.2, 0, false));
+        assertEquals(ProgressMonitor.TravelWatch.Response.NONE, watch.observe(true, 0, -1, 0, true));
     }
 
     @Test

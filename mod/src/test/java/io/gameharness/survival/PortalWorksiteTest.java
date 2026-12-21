@@ -74,6 +74,12 @@ final class PortalWorksiteTest {
         assertFalse(executor.overLanding(next));
         executor.clear();
         assertFalse(executor.overLanding(lower.up()));
+        for (var kind : java.util.List.of(Pathfinder.MoveKind.STAIR_DOWN, Pathfinder.MoveKind.WALK)) {
+            var step = new Pathfinder.Step(FEET, lower, kind, java.util.List.of(), java.util.List.of(), 8);
+            executor.setPlan(new Pathfinder.Plan(java.util.List.of(step), true, lower, false));
+            assertEquals(kind == Pathfinder.MoveKind.STAIR_DOWN, executor.overLanding(lower.up()));
+            assertFalse(executor.overLanding(lower));
+        }
     }
 
     @Test void newConstructionAllowsLocalWalksWithoutForgettingARejectedEdge() {

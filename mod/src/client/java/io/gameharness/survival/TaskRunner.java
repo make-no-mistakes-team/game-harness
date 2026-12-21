@@ -999,7 +999,8 @@ final class TaskRunner {
                 default -> false;
             };
         if (progressMonitor != null) progressMonitor.observeApproach(player.getBlockPos(), travelling, tick);
-        var response = travelWatch.observe(travelling, player.getX(), player.getY(), player.getZ());
+        var response = travelWatch.observe(travelling, player.getX(), player.getY(), player.getZ(),
+            player.isOnGround() || player.isTouchingWater());
         if (response == ProgressMonitor.TravelWatch.Response.NONE) return;
         if (progressMonitor != null) progressMonitor.recordRouteStuck(tick);
         route.clear();
@@ -2248,7 +2249,7 @@ final class TaskRunner {
                 exploreForResources(player, world, currentTick, "getting onto dry land before mining stone");
                 return;
             }
-            if (!player.isOnGround() && route.hasPlan()) {
+            if (!player.isOnGround() && route.hasPlan() || route.overLanding(player.getBlockPos())) {
                 route.tick(currentTick, true);
                 return;
             }
@@ -10913,6 +10914,14 @@ final class TaskRunner {
 
     private boolean approachStair(ClientPlayerEntity player, ClientWorld world, String purpose, int threshold, int tick) {
         BlockPos feet = player.getBlockPos();
+        // While the heel still touches the launch tread, the center of
+        // the body can be over air. Let the executor recheck and land the
+        // step before testing this position as a new stair entrance.
+        if (route.overLanding(feet) && !player.isTouchingWater()) {
+            route.tick(tick, true);
+            statusText = "finishing the step down";
+            return true;
+        }
         boolean surface = openSurface(player, world);
         if (route.isMidPillar() || route.isMidBridge() || motor.breakingProgress() > 0
                 || reflexes.flood.near(feet) || !surface) {
@@ -11398,6 +11407,7 @@ final class TaskRunner {
             return true;
         }
         if (plan.action() == LedgeAction.CUT) return beginLedgeCut(player, plan.target(), tick);
+        shelfSearch.issued(plan.target());
         ledgeExit = plan.target();
         ledgeLastPos = player.getPos();
         ledgeStuckTicks = 0;

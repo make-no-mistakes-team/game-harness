@@ -152,6 +152,28 @@ class LowerTreadTest {
         }
     }
 
+    @Test void aClimbBackUpCannotTriggerTheSameAutomaticExitAgain() {
+        shelf(Blocks.STONE, false);
+        var landing = TOP.south().down();
+        column(TOP.south(), 1);
+        tread(landing, Blocks.DIRT, false);
+        for (int tick = 1; tick <= 27; tick++) choose(TOP, tick, null, p -> false);
+        assertEquals(new TaskRunner.LedgePlan(STEP, landing), choose(TOP, 28, null, p -> false));
+        search.issued(landing);
+        assertNotEquals(STEP, choose(TOP, 32, null, p -> false).action(), "even a failed takeoff spends the attempt");
+        choose(landing, 36, null, p -> false);
+        for (int tick = 37; tick < 125; tick++) {
+            assertNotEquals(STEP, choose(TOP, tick, null, p -> false).action());
+        }
+        // A newly observed different route is still available.
+        var alternative = TOP.north().down(2);
+        column(TOP.north(), 2);
+        tread(alternative, Blocks.DIRT, false);
+        assertEquals(alternative, choose(TOP, 125, null, p -> false).target());
+        // The rejected automatic exit is not a permanent ban on walking here.
+        assertTrue(LedgeExit.valid(TOP, landing, 20, this::probe));
+    }
+
     @Test void preferANewWayDownToTheSameFailedSideStep() {
         shelf(Blocks.STONE, true);
         var old = TOP.north().down();

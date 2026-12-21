@@ -249,21 +249,39 @@ final class ProgressMonitor {
         enum Response { NONE, REPLAN, ABANDON }
         private double x, y, z;
         private int stationary;
+        private final ArrayDeque<BlockPos> recent = new ArrayDeque<>();
 
-        void reset() { stationary = 0; }
+        void reset() {
+            stationary = 0;
+            recent.clear();
+        }
 
         Response observe(boolean travelling, double px, double py, double pz) {
+            return observe(travelling, px, py, pz, true);
+        }
+
+        Response observe(boolean travelling, double px, double py, double pz, boolean supported) {
+            if (!travelling) {
+                reset();
+                return Response.NONE;
+            }
             double dx = px - x, dy = py - y, dz = pz - z;
-            if (!travelling || stationary == 0 || dx * dx + dy * dy + dz * dz >= 0.64) {
+            // A jump can move more than a block without reaching the
+            // next tread. Nor is the climb back up a fresh approach.
+            if (stationary == 0 || supported && dx * dx + dy * dy + dz * dz >= 0.64
+                    && !recent.contains(BlockPos.ofFloored(px, py, pz))) {
                 x = px;
                 y = py;
                 z = pz;
-                stationary = travelling ? 1 : 0;
+                if (recent.size() == 24) recent.removeFirst();
+                recent.addLast(BlockPos.ofFloored(px, py, pz));
+                stationary = 1;
                 return Response.NONE;
             }
+            if (!supported && (stationary == 59 || stationary == 119)) return Response.NONE;
             if (++stationary == 60) return Response.REPLAN;
             if (stationary >= 120) {
-                stationary = 0;
+                reset();
                 return Response.ABANDON;
             }
             return Response.NONE;

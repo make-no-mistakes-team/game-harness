@@ -974,6 +974,17 @@ final class TaskRunner {
         if (response == ProgressMonitor.TravelWatch.Response.ABANDON) {
             if (progressMonitor != null) progressMonitor.recordFailedApproach(player.getBlockPos(), active.kind(), tick);
             if (obsidianTask()) rejectObsidian(activeTargetBlock != null ? activeTargetBlock : active.pos(), player, tick);
+            // A failed tread is not a reason to reverse a critical ascent.
+            // Keep the same order and the actual trail, but change the approach.
+            if (!changingPlan && player.isOnGround() && active.kind() == TaskKind.GATHER_FOOD
+                    && foodRecovery.criticalClimb(active, queue.peekFirst(), player.getHealth(),
+                        player.getHungerManager().getFoodLevel(), isUndergroundOrRoofed(player, client.world))
+                    && safeForFood(player, tick) && foodRecovery.ascent.reroute(active, tick)) {
+                route.clearStairHint();
+                branchDirIndex = (branchDirIndex + 1) & 3;
+                startClimbDetour(player.getBlockPos(), tick);
+                return;
+            }
             finishActive("partial", "no physical progress after a fresh approach", tick);
         }
     }
@@ -1307,6 +1318,8 @@ final class TaskRunner {
         boolean climbing = (isSurfaceSeekingTask(active.kind()) || active.kind() == TaskKind.EXPLORE
             || active.kind() == TaskKind.HUNT_ENTITY) && !caveJourney.active() && isUndergroundOrRoofed(player, world);
         climbTicksSpent = travelProgress.observe(player.getBlockPos(), player.isOnGround(), currentTick, activeTicks, climbing);
+        if (active.kind() == TaskKind.GATHER_FOOD)
+            climbTicksSpent = Math.max(climbTicksSpent, foodRecovery.ascent.travelCredit(active, activeTicks));
         if (caves != null && player.isOnGround()) caves.lava.recordTread(perception, player.getBlockPos());
         if (active.kind() == TaskKind.NAVIGATE || active.kind() == TaskKind.GATHER_WOOD || ResourceExpedition.directed(active)) {
             int net = caveJourney.active() ? caveJourney.netBlocks() : expedition.travelBlocks();
@@ -4361,8 +4374,10 @@ final class TaskRunner {
         }
         boolean underground = isUndergroundOrRoofed(player, world);
         boolean localLead = foodRecovery.leadOnly(active, queue.peekFirst());
+        boolean critical = foodRecovery.criticalClimb(active, queue.peekFirst(), player.getHealth(), hunger, underground);
         boolean spent = localLead || !net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())
-            || foodRecovery.searchSpent(effectiveActiveTicks(activeTicks, climbTicksSpent), player.getPos(), underground, queue);
+            || (critical ? !foodRecovery.ascent.observe(active, currentTick, activeTicks, player.getBlockY(), player.isOnGround())
+                : foodRecovery.searchSpent(effectiveActiveTicks(activeTicks, climbTicksSpent), player.getPos(), underground, queue));
         int cost = underground ? ascentCost(player, world) : 0;
         boolean safe = safeForFood(player, currentTick);
         if (safe && raw > 0 && (urgent || stocked || !hunt.committed(currentTick)
@@ -4407,7 +4422,7 @@ final class TaskRunner {
                 + "; stocked " + (ready + raw) + " of " + active.count(), currentTick);
             return;
         }
-        if (underground) climbToSurface(player, world, currentTick, "climbing to surface to find food");
+        if (underground) climbToSurface(player, world, currentTick, "climbing to surface to find food", critical);
         else exploreForResources(player, world, currentTick, "looking for food");
     }
 
@@ -8747,18 +8762,29 @@ final class TaskRunner {
         return continuePassage(player, tick);
     }
 
+    private final WaypointTools ascentTools = new WaypointTools();
+
     private void climbToSurface(ClientPlayerEntity player, ClientWorld world, int currentTick, String label) {
+        climbToSurface(player, world, currentTick, label, false);
+    }
+
+    private void climbToSurface(ClientPlayerEntity player, ClientWorld world, int currentTick, String label, boolean critical) {
         statusText = label;
         if (surfaceClimbDetourTicks == 0 && leaveSurfaceOverhang(player, currentTick)) return;
         if (surfaceClimbDetourTicks == 0 && followStairs(player, null, 0, currentTick)) return;
+        // Preserve the walked route before considering any gear expense.
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
         Pathfinder.Options climbOpts = hasAnyPickaxe(player) ? opts : opts.withBareHandedEscape();
+        WaypointTools tools = critical ? ascentTools : null;
+        if (tools != null) tools.begin(active, false);
         BlockPos feet = player.getBlockPos();
 
         // If an overhead waterfall/aquifer blocked vertical climbing, route laterally away first before resuming climb!
         if (surfaceClimbDetourTicks > 0 && surfaceClimbDetourTarget != null) {
             surfaceClimbDetourTicks--;
-            RouteExecutor.Status dst = navigateToward(player, Pathfinder.Goal.near(surfaceClimbDetourTarget, 2.2), climbOpts, currentTick);
+            RouteExecutor.Status dst = navigateToward(player, Pathfinder.Goal.near(surfaceClimbDetourTarget, 2.2),
+                climbOpts, currentTick, tools);
+            if (tools != null && repairAscentTool(player, currentTick)) return;
             statusText = "detouring around overhead hazard";
             boolean done = dst == RouteExecutor.Status.COMPLETE
                 || dst == RouteExecutor.Status.STUCK
@@ -8779,25 +8805,51 @@ final class TaskRunner {
 
         // A short horizon gives walked exits another chance at each replan. Bare-handed
         // cuts already cost more in A*; don't start with an impossible pick-only search.
-        RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.climbToY(feet.getY() + 6), climbOpts, currentTick);
+        RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.climbToY(feet.getY() + 6), climbOpts, currentTick, tools);
+        if (tools != null && repairAscentTool(player, currentTick)) return;
         boolean startDetour = st == RouteExecutor.Status.STUCK;
         if (currentTick >= surfaceClimbNextDetourTick && travelProgress.riseStalled(currentTick)
                 && !route.isMidPillar() && !motor.isMining() && currentTick - motor.lastBrokenTick() >= 30) {
             // No upward Y gain for 7s (e.g., blocked by a wide aquifer ceiling): march further out in the same direction!
             startDetour = true;
         }
-        if (startDetour) {
-            int[][] dirs = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
-            int[] d = dirs[branchDirIndex & 3];
-            surfaceClimbDetourOrigin = feet.toImmutable();
-            surfaceClimbDetourTarget = new BlockPos(
-                feet.getX() + d[0] * 16, feet.getY() + 1, feet.getZ() + d[1] * 16);
-            surfaceClimbDetourTicks = 200;
-            surfaceClimbNextDetourTick = currentTick + 200;
-            route.clear();
-            replanCooldown = 0;
-            statusText = "detouring around overhead hazard";
+        if (startDetour) startClimbDetour(feet, currentTick);
+    }
+
+    private void startClimbDetour(BlockPos feet, int tick) {
+        int[][] dirs = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+        int[] d = dirs[branchDirIndex & 3];
+        surfaceClimbDetourOrigin = feet.toImmutable();
+        surfaceClimbDetourTarget = feet.add(d[0] * 16, 1, d[1] * 16);
+        surfaceClimbDetourTicks = 200;
+        surfaceClimbNextDetourTick = tick + 200;
+        route.clear();
+        replanCooldown = 0;
+        statusText = "detouring around overhead hazard";
+    }
+
+    private boolean repairAscentTool(ClientPlayerEntity player, int tick) {
+        BlockState face = ascentTools.missing();
+        if (face == null) return false;
+        if (changingPlan || !player.isOnGround() || player.isTouchingWater() || player.isUsingItem()
+                || player.hurtTime > 0 || !safeForFood(player, tick) || !inventorySettled()) return true;
+        switch (ascentTools.repair(player.getInventory(), true, () -> canCraftStonePickaxeNow(player))) {
+            case STAGE -> {
+                gui.startHotbarSwap(stack -> stack.isSuitableFor(face));
+                statusText = "equipping the pickaxe for the way out";
+            }
+            case REPLACE -> {
+                // One replacement for the observed obstruction. Do not consume
+                // a queued model quota or replace the interrupted search.
+                ascentTools.suspendForPick(queue, tick, count -> canCraftStonePicksNow(player, count));
+                finishActive("partial", "crafting a pickaxe for the way out", tick);
+            }
+            case BLOCKED -> {
+                if (!ascentTools.allowHandEscape()) startClimbDetour(player.getBlockPos(), tick);
+            }
+            case CONTINUE -> { return false; }
         }
+        return true;
     }
 
     private RouteExecutor.Status navigateToward(ClientPlayerEntity player, Pathfinder.Goal navGoal,

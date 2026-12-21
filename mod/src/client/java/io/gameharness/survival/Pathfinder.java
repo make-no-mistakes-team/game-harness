@@ -708,6 +708,10 @@ final class Pathfinder {
             }
             if (!exit || isAdjacentToOpenLavaDrop(p, x, y, z)) return;
         }
+        // A climb through a buried ceiling has no lateral retreat from
+        // falling gravel. Keep open-air pillars and ordinary stairs usable.
+        if (player != null && FoodRecovery.critical(player.getHealth(), player.getHungerManager().getFoodLevel())
+                && !dry(p.getObserved(x, y + 2, z))) return;
         double headCost = cellDigCost(p, player, x, y + 2, z, opts);
         if (headCost < 0) return;
         List<BlockPos> breaks = headCost > 0 ? List.of(new BlockPos(x, y + 2, z)) : List.of();
@@ -806,6 +810,7 @@ final class Pathfinder {
         BlockState above = p.getObserved(x, y + 1, z);
         if (protectedBlock(st) || protectedBlock(above)) return -1.0;
         boolean falling = above != null && above.getBlock() instanceof FallingBlock;
+        if (falling && player != null && player.getHealth() <= 6 && y >= player.getBlockY()) return -1.0;
         if (opts.observedTravel()) {
             if (falling || !travelObstacle(st, player)) return -1.0;
             double ticks = Math.ceil(30 * st.getHardness(null, BlockPos.ORIGIN) / bestHotbarSpeed(player, st));

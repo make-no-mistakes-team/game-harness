@@ -137,6 +137,12 @@ final class RouteExecutor {
         return true;
     }
 
+    /** A ceiling supporting loose material can bury a player on the next
+     * physics tick. Check the same local neighbor before pressing and at use. */
+    static boolean fallingRisk(float health, BlockPos feet, BlockPos cut, BlockState above) {
+        return health <= 6 && cut.getY() >= feet.getY() && above.getBlock() instanceof FallingBlock;
+    }
+
     Status tick(int currentTick, boolean allowTorches) {
         return tick(currentTick, allowTorches, null);
     }
@@ -206,6 +212,7 @@ final class RouteExecutor {
                 boolean waterUnsafe = !above.getFluidState().isEmpty() || (!player.isTouchingWater()
                     && perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ()));
                 if (Perception.isHazardBlock(st) || Perception.isUnbreakable(st)
+                        || fallingRisk(player.getHealth(), player.getBlockPos(), bp, above)
                         || Pathfinder.protectedBlock(st) || Pathfinder.protectedBlock(above)
                         || (step.kind() != Pathfinder.MoveKind.DIG_DOWN && supportsPlayer(player.getBoundingBox(), bp))
                         || (plan.observedTravel() && (above.getBlock() instanceof FallingBlock
@@ -233,7 +240,8 @@ final class RouteExecutor {
                 var owner = plan;
                 int index = stepIndex;
                 motor.mineRouteBlock(bp, step, () -> plan == owner && stepIndex == index
-                    && bp.equals(pendingCut) && validateStepSafety(world, step));
+                    && bp.equals(pendingCut) && validateStepSafety(world, step)
+                    && !fallingRisk(player.getHealth(), player.getBlockPos(), bp, world.getBlockState(bp.up())));
                 return Status.RUNNING;
             }
         }
@@ -298,7 +306,15 @@ final class RouteExecutor {
                                     && (flood == null || !flood.protects(overhead))
                                     && !perception.isNearKnownLava(overhead.getX(), overhead.getY(), overhead.getZ())) {
                                 if (tools != null && !tools.permits(overSt, player.getInventory())) return Status.RUNNING;
-                                motor.mineBlock(overhead, true, false);
+                                BlockState above = world.getBlockState(overhead.up());
+                                if (fallingRisk(player.getHealth(), player.getBlockPos(), overhead, above)) {
+                                    perception.recordObserved(overhead.up(), above, false);
+                                    return failedApproach(step, currentTick);
+                                }
+                                var owner = plan;
+                                int index = stepIndex;
+                                motor.mineRouteBlock(overhead, step, () -> plan == owner && stepIndex == index
+                                    && !fallingRisk(player.getHealth(), player.getBlockPos(), overhead, world.getBlockState(overhead.up())));
                             } else if (centerDist > 0.06) {
                                 motor.moveToward(center, false, false, true, false);
                             } else {

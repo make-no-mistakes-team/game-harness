@@ -11,6 +11,59 @@ final class FoodRecovery {
     enum Preparation { NONE, FUEL, COOK }
     private static final int MEAL_BATCH = 6;
 
+    /** Keep one critical climb through a local blockage. A landed rise,
+     * not a new order id, a jump, or circling on a landing, renews retries. */
+    static final class Ascent {
+        private static final int TIMEOUT = 12000;
+        private static final int STALL = 750;
+        private int high, lastRepairY, repairs, lastRise, started, credit;
+        private Task owner;
+
+        void clear() { owner = null; }
+
+        boolean observe(Task food, int tick, int activeTicks, int y, boolean grounded) {
+            if (owner != food) {
+                owner = food;
+                started = lastRise = tick;
+                high = lastRepairY = grounded ? y : Integer.MIN_VALUE;
+                credit = repairs = 0;
+            } else if (grounded && y > high) {
+                high = y;
+                lastRise = tick;
+                if (tick - started < TIMEOUT) credit = activeTicks;
+                if (lastRepairY == Integer.MIN_VALUE || high - lastRepairY >= 4) {
+                    repairs = 0;
+                    lastRepairY = high;
+                }
+            }
+            return tick - started < TIMEOUT && tick - lastRise <= STALL;
+        }
+
+        // Surface foraging must still have a budget after a long, successful
+        // climb. A tool swap may restart the task clock, never the climb bound.
+        int travelCredit(Task task, int activeTicks) {
+            if (task != owner) return 0;
+            if (activeTicks < credit) credit = 0;
+            return credit;
+        }
+
+        boolean reroute(Task task, int tick) {
+            if (owner == null || owner != task || repairs >= 2 || tick - started >= TIMEOUT || tick - lastRise > STALL)
+                return false;
+            repairs++;
+            return true;
+        }
+    }
+
+    final Ascent ascent = new Ascent();
+
+    static boolean critical(float health, int hunger) { return health <= 6 && hunger < 18; }
+
+    boolean criticalClimb(Task task, Task next, float health, int hunger, boolean underground) {
+        return underground && owns(task) && task.kind() == TaskKind.GATHER_FOOD && !leadOnly(task, next)
+            && critical(health, hunger) && ready == 0 && raw == 0;
+    }
+
     private Task order;
     private Task interrupted;
     private boolean leadOnly;
@@ -28,6 +81,7 @@ final class FoodRecovery {
     private int lastAdvance;
 
     void reset() {
+        ascent.clear();
         order = null;
         interrupted = null;
         leadOnly = false;

@@ -18,15 +18,16 @@ final class WaypointTools {
     private Task owner;
     private BlockState missing;
     private int swaps;
-    private boolean replacing, escape;
+    private boolean replacing, escape, byHand;
 
     void begin(Task work, boolean emergencyAscent) {
         if (owner != work) {
             owner = work;
             swaps = 0;
             replacing = false;
+            byHand = false;
         }
-        escape = emergencyAscent;
+        escape = emergencyAscent || byHand;
         missing = null;
     }
 
@@ -45,7 +46,7 @@ final class WaypointTools {
         for (int i = 0; i < Math.min(9, inventory.size()); i++) {
             if (inventory.getStack(i).isSuitableFor(block)) {
                 swaps = 0;
-                replacing = false;
+                replacing = byHand = false;
                 return true;
             }
         }
@@ -73,7 +74,8 @@ final class WaypointTools {
 
     Action repair(Inventory inventory, boolean safe, BooleanSupplier funded) {
         if (missing == null) return Action.CONTINUE;
-        if (!safe || owner == null || owner.kind() != TaskKind.NAVIGATE) return Action.BLOCKED;
+        if (!safe || owner == null || owner.kind() != TaskKind.NAVIGATE
+                && owner.kind() != TaskKind.GATHER_FOOD) return Action.BLOCKED;
         for (int i = 9; i < Math.min(36, inventory.size()); i++) {
             if (inventory.getStack(i).isSuitableFor(missing)) return ++swaps <= 2 ? Action.STAGE : Action.BLOCKED;
         }
@@ -83,11 +85,22 @@ final class WaypointTools {
         return Action.REPLACE;
     }
 
+    // A real rock obstruction can justify a repair on the way to food.
+    // If the backpack or recipe cannot help, keep the existing last-resort
+    // dig available on soft rock. Harvest-only cuts remain prohibited.
+    boolean allowHandEscape() {
+        if (owner == null || owner.kind() != TaskKind.GATHER_FOOD || missing == null
+                || HeldMining.needsHarvest(missing) || missing.getHardness(null, BlockPos.ORIGIN) > 3.5f) return false;
+        byHand = true;
+        return true;
+    }
+
     // At a verified obstruction the immediately following, independent pick
     // order can fund this very trip. Never advance a dependent or remote job.
     void suspendForPick(ArrayDeque<Task> pending, int tick, IntPredicate funded) {
         Task job = pending.peekFirst();
-        boolean promote = CraftBatch.picks(job) && "model".equals(job.source()) && job.prerequisite() == null
+        boolean promote = owner.kind() == TaskKind.NAVIGATE && CraftBatch.picks(job)
+            && "model".equals(job.source()) && job.prerequisite() == null
             && job.pos() == null && job.count() > 0 && job.count() <= 36 && funded.test(job.count());
         if (promote) pending.removeFirst();
         pending.addFirst(owner);

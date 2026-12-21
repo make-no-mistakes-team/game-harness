@@ -207,9 +207,12 @@ final class ObsidianCut {
     // may reveal a dry floor and a one-step way back out on another side.
     static boolean canDescendToCut(Perception sight, BlockPos feet, BlockPos cut,
                                    Predicate<BlockPos> clear, Predicate<BlockPos> unchanged) {
-        if (feet.getY() != cut.getY() + 2 || feet.getManhattanDistance(cut.up(2)) != 1
+        // The player's center can already be over the hole while the
+        // trailing edge of the bounding box is still supported by the lip.
+        int drop = feet.getY() - cut.getY();
+        if (drop < 1 || drop > 2 || feet.getManhattanDistance(cut.up(drop)) > 1
                 || !landing(sight, cut) || !Pathfinder.dry(sight.getObserved(cut)) || !clear.test(cut)) return false;
-        for (int dy = 2; dy <= 3; dy++) {
+        for (int dy = 2; dy <= drop + 1; dy++) {
             if (!Pathfinder.dry(sight.getObserved(cut.up(dy))) || !unchanged.test(cut.up(dy))) return false;
         }
         return PickupPassage.exit(sight, cut, clear);

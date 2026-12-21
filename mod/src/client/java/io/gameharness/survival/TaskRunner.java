@@ -7180,9 +7180,10 @@ final class TaskRunner {
         statusText = "retrieving " + active.target() + " from the cut";
         if (obsidianCut.age(tick) < 5 || !player.isOnGround() && !player.isTouchingWater()) return;
         BlockPos feet = player.getBlockPos();
-        if (canMineNow(player) && aim.y < feet.getY() - 1 && BlockPos.ofFloored(aim).equals(landing)
+        if (canMineNow(player) && BlockPos.ofFloored(aim).equals(landing)
                 && ObsidianCut.canDescendToCut(perception, feet, landing, p -> clearSheetStep(world, p),
                     p -> ObsidianCut.unchanged(perception, world::getBlockState, p))) {
+            statusText = "stepping down to collect " + active.target();
             motor.moveToLanding(landing, false);
             return;
         }

@@ -109,6 +109,22 @@ final class ObsidianCutTest {
         assertFalse(ObsidianCut.canDescendToCut(sight, feet, CUT, p -> true, p -> true));
     }
 
+    @Test void aOneBlockPocketCanBeEnteredFromItsOwnDryExitEvenWithFeetAlreadyOverTheLip() {
+        var rim = CUT.south().up();
+        tread(rim, false);
+        tread(CUT, false);
+        assertFalse(ObsidianCut.canDescendToCut(sight, rim, CUT, p -> true, p -> true));
+        sight.recordObserved(CUT.up(2), Blocks.AIR.getDefaultState(), false);
+        assertTrue(ObsidianCut.canDescendToCut(sight, rim, CUT, p -> true, p -> true));
+        assertTrue(ObsidianCut.canDescendToCut(sight, CUT.up(), CUT, p -> true, p -> true));
+        assertFalse(ObsidianCut.canDescendToCut(sight, CUT.up(), CUT, p -> !p.equals(rim), p -> true));
+        assertFalse(ObsidianCut.canDescendToCut(sight, rim, CUT, p -> true, p -> !p.equals(CUT.up(2))));
+        assertFalse(ObsidianCut.canDescendToCut(sight, rim.south(), CUT, p -> true, p -> true));
+        assertFalse(ObsidianCut.canDescendToCut(sight, rim, CUT, p -> !p.equals(CUT), p -> true));
+        sight.recordObserved(CUT.down(), Blocks.LAVA.getDefaultState(), false);
+        assertFalse(ObsidianCut.canDescendToCut(sight, rim, CUT, p -> true, p -> true));
+    }
+
     @Test void aLostSealFallingWaterOrProjectedDriftCancelsTheHold() {
         sheet();
         var feet = CUT.west().up();

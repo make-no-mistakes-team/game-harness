@@ -268,6 +268,17 @@ final class PassageLightingTest {
         return pack;
     }
 
+    @Test void anUnqualifiedBearingThroughRockCanBudgetLightWithoutAssumingTheWholeTripNeedsDigging() {
+        var trip = order(TaskKind.EXPLORE, "seek:a viewpoint", 256);
+        var stock = supply(kit(8, 1, 3));
+        assertEquals(0, stock.charcoal(trip, 37, List.of(), 0), "open passage");
+        assertEquals(0, stock.charcoal(trip, 37, List.of(), 6), "almost there");
+        assertEquals(1, stock.charcoal(trip, 37, List.of(), 21));
+        assertEquals(2, stock.charcoal(trip, 37, List.of(), 240));
+        assertEquals(0, stock.charcoal(trip, 37, List.of(order(TaskKind.CRAFT, "boat", 1)), 240));
+        assertEquals(0, supply(kit(2, 1, 2)).charcoal(trip, 37, List.of(), 240));
+    }
+
     @Test void aSurfaceSearchCanBringALightWithoutSpendingTheToolOrders() {
         var wood = order(TaskKind.GATHER_WOOD, "logs", 12);
         var queued = List.of(wood, order(TaskKind.CRAFT, "shield", 1), order(TaskKind.CRAFT, "stone_axe", 1));

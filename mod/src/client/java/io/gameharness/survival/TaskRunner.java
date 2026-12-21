@@ -1544,7 +1544,9 @@ final class TaskRunner {
                 || reflexes.flood.near(player.getBlockPos())) return false;
         // Stock and threats need not be rescanned every dark tick.
         nextLightingStop = tick + 20;
-        int batch = supply.charcoal(active, player.getBlockY(), queue);
+        int left = caveJourney.active() && caveJourney.excavating() && route.cuttingFrom(player.getBlockPos())
+            ? active.count() > 0 ? Math.max(0, active.count() - caveJourney.netBlocks()) : 12 : 0;
+        int batch = supply.charcoal(active, player.getBlockY(), queue, left);
         if (batch == 0 || isLocalTaskOnCooldown(TaskKind.SMELT, "charcoal", tick)
                 || !perception.activeThreats(player).isEmpty()
                 || perception.isNearKnownLava(player.getBlockX(), player.getBlockY(), player.getBlockZ())) return false;

@@ -263,8 +263,20 @@ final class PassageLighting {
         }
 
         int charcoal(Task work, int feetY, Iterable<Task> queued) {
+            return charcoal(work, feetY, queued, 0);
+        }
+
+        int charcoal(Task work, int feetY, Iterable<Task> queued, int tunnelLeft) {
             if (!furnace || coal != 0) return 0;
             int levels = descent(work, feetY);
+            // A plain bearing started underground can become a real tunnel.
+            // Only budget a short run of light, never the entire expedition.
+            if (tunnelLeft >= 12 && ResourceExpedition.directed(work) && table && picks > 0) {
+                for (int n = Math.min(tunnelLeft >= 48 ? 2 : 1, logs); n > 0; n--) {
+                    if (funded(n, n, TaskPolicy.RETURN_PLANKS, queued)) return n;
+                }
+                return 0;
+            }
             // Four torches cover about sixteen stair treads. Two planks in
             // one stack can cook three logs. Never count unrelated residual
             // heat, or consume an input needed to craft the fuel itself.

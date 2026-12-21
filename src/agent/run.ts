@@ -10,6 +10,7 @@ import { canSelectGoal, isCustomObjective, REASONING_LEVELS, SURVIVAL_AGENT_GOAL
 import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
+import { macRecorderProblem } from "./recorder-tools.ts";
 import { macCapture, macRecorderArgs } from "./mac-capture.ts";
 import { macOS, toolPath } from "./platform.ts";
 import { openEntry } from "./directory.ts";
@@ -217,6 +218,10 @@ async function isolatedDisplay() {
 async function verifyInputs(actorJar: string, requiresModelWorkWire: boolean) {
   const ffmpeg = Bun.which("ffmpeg");
   if (!ffmpeg) throw new Error("ffmpeg is required for the run recording.");
+  if (macOS) {
+    const problem = await macRecorderProblem(ffmpeg);
+    if (problem) throw new Error(problem);
+  }
   const hasConsent = async (directory: string) => {
     const consent = await readFile(path.join(directory, "provisioning-consent.json"), "utf8")
       .then((content) => JSON.parse(content)).catch(() => null);

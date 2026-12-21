@@ -43,3 +43,24 @@ test("readiness accepts the same existing EULA consent as the runner", async () 
     expect(await eulaAccepted(root, directory)).toBe(false);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("Mac preview requires the multipart JPEG muxer separately from the JPEG encoder", async () => {
+  const { macRecorderProblem } = await import("../src/agent/recorder-tools.ts");
+  const dir = await mkdtemp(join(tmpdir(), "recorder-tools-"));
+  const file = join(dir, "ffmpeg");
+  try {
+    for (const available of [false, true]) {
+      await writeFile(file, `#!/bin/sh
+case "$2" in
+  -encoders) echo ' V..... libx264 H.264
+ V..... mjpeg Motion JPEG' ;;
+  -muxers) echo '  E  mjpeg raw MJPEG
+  E  ${available ? "mpjpeg" : "other"} MIME multipart JPEG' ;;
+esac
+`, { mode: 0o700 });
+      const result = await macRecorderProblem(file);
+      if (available) expect(result).toBeNull();
+      else expect(result).toContain("mpjpeg muxer");
+    }
+  } finally { await rm(dir, { recursive: true }); }
+});

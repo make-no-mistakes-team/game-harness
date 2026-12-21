@@ -1,5 +1,5 @@
-import { constants, mkdtempSync } from "node:fs";
-import { chmod, lstat, mkdir, open, rm } from "node:fs/promises";
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, rmdirSync } from "node:fs";
+import { chmod, lstat, mkdir, open } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
@@ -38,11 +38,30 @@ const LOGIN_FAILURE =
 // Upstream refresh errors can contain response bodies. Keep them out of both
 // generic application logs and OMP's default home-directory file transport.
 setTransports({ console: false, file: false });
+// Keep the allocated inode live, so a replacement cannot reuse its identity.
+// The worker has no persistent files. Only an empty, still-owned home may go.
+function loginHome(directory: string) {
+  const path = mkdtempSync(join(resolve(directory), "oauth-"));
+  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  return {
+    path,
+    close() {
+      try {
+        const owned = fstatSync(fd, { bigint: true });
+        const current = lstatSync(path, { bigint: true });
+        if (current.isDirectory() && current.dev === owned.dev && current.ino === owned.ino)
+          rmdirSync(path);
+      } catch { /* Missing, displaced or nonempty. Never recurse into an OAuth home. */ }
+      finally { closeSync(fd); }
+    },
+  };
+}
+
 type LoginJob = {
   id: string;
   mode: "browser" | "device";
   child: Subprocess<"pipe", "pipe", "ignore">;
-  home: string;
+  home: ReturnType<typeof loginHome>;
   cancelled: boolean;
   committing: boolean;
   done: Promise<void>;
@@ -202,7 +221,7 @@ export class AuthManager {
     // Numeric Linux users may have no passwd entry. An empty per-login home
     // also keeps the SDK's own dotenv loader away from the user's profiles.
     // Allocate synchronously so another startLogin cannot interleave admission.
-    const home = mkdtempSync(join(resolve(this.#directory), "oauth-"));
+    const home = loginHome(this.#directory);
     let child: LoginJob["child"];
     try {
       child = Bun.spawn(
@@ -216,14 +235,15 @@ export class AuthManager {
           stdin: "pipe",
           stdout: "pipe",
           stderr: "ignore",
-          cwd: home,
+          cwd: home.path,
           // Preserve the trusted network route, but never ambient provider keys,
           // home paths, dotenv settings, logging configuration or preload flags.
-          env: authWorkerEnvironment(process.env, home),
+          // Disable the transpiler cache so the disposable home stays empty.
+          env: { ...authWorkerEnvironment(process.env, home.path), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
         },
       );
     } catch {
-      await rm(home, { recursive: true, force: true });
+      home.close();
       throw new Error("The OpenAI authorization helper could not start. Try again.");
     }
     const job: LoginJob = {
@@ -646,7 +666,7 @@ export class AuthManager {
       clearTimeout(timeout);
       job.child.kill("SIGKILL");
       await job.child.exited;
-      await rm(job.home, { recursive: true, force: true }).catch(() => {});
+      job.home.close();
       grant = null;
       if (this.#job === job) {
         this.#job = null;

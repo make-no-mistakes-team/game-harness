@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "node:http";
@@ -171,3 +171,42 @@ test("failed helper spawn releases the temporary home and permits another attemp
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+for (const mode of ["cancel", "spawn-failure", "unexpected-file"] as const) {
+  test(`OAuth home cleanup preserves unrelated files on ${mode}`, async () => {
+    const directory = mkdtempSync(join(tmpdir(), "login-ownership-"));
+    const auth = await AuthManager.create(directory, () => {});
+    const spawn = Bun.spawn;
+    let home = "";
+    const replace = () => {
+      if (mode !== "unexpected-file") {
+        renameSync(home, home + "-original");
+        mkdirSync(home, { mode: 0o700 });
+      }
+      writeFileSync(join(home, "sentinel"), "unrelated");
+    };
+    const intercepted = spyOn(Bun, "spawn").mockImplementation(((command: string[], options: { cwd: string }) => {
+      home = options.cwd;
+      if (mode === "spawn-failure") {
+        replace();
+        throw new Error("test worker failed");
+      }
+      return spawn([command[0]!, "--no-env-file", "-e", "setInterval(() => {}, 1000)"], options);
+    }) as typeof Bun.spawn);
+    try {
+      if (mode === "spawn-failure") await expect(auth.startLogin("device")).rejects.toThrow("could not start");
+      else {
+        const job = await auth.startLogin("browser");
+        replace();
+        await auth.cancelLogin(job.login!.id);
+      }
+      expect(readFileSync(join(home, "sentinel"), "utf8")).toBe("unrelated");
+      if (mode !== "unexpected-file") expect(existsSync(home + "-original")).toBe(true);
+      expect(auth.snapshot().login).toBeNull();
+    } finally {
+      intercepted.mockRestore();
+      await auth.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}

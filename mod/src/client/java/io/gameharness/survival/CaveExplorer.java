@@ -106,6 +106,9 @@ final class CaveExplorer {
 
     private Mode mode = Mode.SURFACE_SCOUT;
     private Entrance activeEntrance;
+    private BlockPos dropOrigin;
+    private boolean lowerPool;
+    private Pathfinder.Plan swim;
     private BlockPos caveEntryPos;
     private BlockPos lastOutside;
     private Departure departure;
@@ -144,6 +147,7 @@ final class CaveExplorer {
         visitedSectors.clear();
         unreachableFrontiers.clear();
         entrances.clear();
+        clearApproach();
         departure = null;
         lastOutside = null;
         mode = Mode.SURFACE_SCOUT;
@@ -272,6 +276,7 @@ final class CaveExplorer {
 
     void setMode(Mode next, int currentTick) {
         if (this.mode != next) {
+            clearApproach();
             this.mode = next;
             departure = null;
             this.activeFrontier = null;
@@ -425,6 +430,7 @@ final class CaveExplorer {
     }
 
     void beginApproachEntrance(Entrance entrance, int currentTick) {
+        if (activeEntrance != entrance) clearApproach();
         this.activeEntrance = entrance;
         setMode(Mode.APPROACHING_ENTRANCE, currentTick);
         if (surfaceScoutStartTick < 0) surfaceScoutStartTick = currentTick;
@@ -707,11 +713,45 @@ final class CaveExplorer {
         lastCaveExhaustedTick = currentTick;
     }
 
+    private void clearApproach() {
+        dropOrigin = null;
+        lowerPool = false;
+        swim = null;
+    }
+
+    // Only the descent started for this approach may replace its old mouth.
+    void startEntranceDrop(BlockPos feet) {
+        if (mode == Mode.APPROACHING_ENTRANCE && activeEntrance != null)
+            dropOrigin = feet.toImmutable();
+    }
+
+    boolean descendingToEntrance() {
+        return mode == Mode.APPROACHING_ENTRANCE && activeEntrance != null && dropOrigin != null && !lowerPool;
+    }
+
+    boolean landedBelow(BlockPos feet, boolean dryGround, boolean swimming, int tick) {
+        if (!descendingToEntrance()) return false;
+        if (feet.getY() > dropOrigin.getY() - 3 || feet.getY() >= activeEntrance.pos.getY() - 2) {
+            dropOrigin = null;
+            return false;
+        }
+        if (dryGround) {
+            beginExploringCave(feet, tick);
+            return true;
+        }
+        // A pool can complete a waterfall or a clutch before the player
+        // has reached a bank. Keep the lower search local until touchdown.
+        if (swimming) lowerPool = true;
+        else finishCaveIntoDeepMine(feet, tick);
+        return false;
+    }
+
     /** Shade can return at the old mouth. Check proximity to the selected
      * opening, including its height, after the player lands. */
     boolean atEntrance(BlockPos feet, boolean grounded) {
         return grounded && activeEntrance != null && !activeEntrance.exhausted
-            && feet.getSquaredDistance(activeEntrance.pos) <= 4.5 * 4.5;
+            && (feet.getSquaredDistance(activeEntrance.pos) <= 4.5 * 4.5
+                || lowerPool && feet.getY() <= dropOrigin.getY() - 2);
     }
 
     // A swimmer can already be within range of the opening. The approach
@@ -726,6 +766,60 @@ final class CaveExplorer {
                 return vicinity.heuristic(x, y, z);
             }
         };
+    }
+
+    private static boolean openWater(Perception sight, BlockPos p) {
+        return WaterSearch.source(sight.getObserved(p)) && Pathfinder.dry(sight.getObserved(p.up()))
+            && Pathfinder.dry(sight.getObserved(p.up(2)))
+            && !sight.isNearKnownLava(p.getX(), p.getY(), p.getZ())
+            && !Pathfinder.isAdjacentToOpenLavaDrop(sight, p.getX(), p.getY(), p.getZ());
+    }
+
+    // Normal dry travel forbids swimming. Restrict this exception to a
+    // swimmer who can see a complete, level surface route to a dry bank.
+    Pathfinder.Plan swimToBank(Pathfinder paths, Perception sight, BlockPos feet, Predicate<BlockPos> avoid) {
+        swim = null;
+        BlockPos start = Pathfinder.dry(sight.getObserved(feet)) ? feet.down() : feet;
+        if (mode != Mode.APPROACHING_ENTRANCE || activeEntrance == null || activeEntrance.exhausted
+                || !openWater(sight, start) || avoid.test(start)) return null;
+        var goal = new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                return safeTread(sight, new BlockPos(x, y, z));
+            }
+            public double heuristic(int x, int y, int z) {
+                // One additional swim stroke toward the entrance can be
+                // cheaper than landing on the wrong side of the channel.
+                return lowerPool ? 0 : 18 * Math.hypot(activeEntrance.pos.getX() - x, activeEntrance.pos.getZ() - z);
+            }
+            public boolean allowsStep(Pathfinder.Step step) {
+                var to = step.to();
+                if (to.getManhattanDistance(start) > 6 || avoid.test(to)) return false;
+                return switch (step.kind()) {
+                    case SWIM -> to.getY() == start.getY() && openWater(sight, to);
+                    case WALK, STEP_UP -> safeTread(sight, to);
+                    default -> false;
+                };
+            }
+            public boolean acceptsPartial(int x, int y, int z) { return false; }
+        };
+        var options = new Pathfinder.Options(false, false, false, false, false, true, 0, 0);
+        var plan = paths.search(sight, null, start, goal, options);
+        if (!plan.complete() || plan.isEmpty() || plan.steps().size() > 6) return null;
+        swim = plan;
+        return plan;
+    }
+
+    boolean swimming(Pathfinder.Plan path) { return swim != null && swim == path; }
+
+    boolean clearSwim(Perception sight, BlockPos feet, Predicate<BlockPos> avoid) {
+        if (swim == null || !safeTread(sight, swim.bestNode()) || avoid.test(swim.bestNode())) return false;
+        boolean onLane = feet.equals(swim.bestNode()) || feet.down().equals(swim.bestNode());
+        for (var step : swim.steps()) {
+            var water = step.from();
+            if (avoid.test(water) || !openWater(sight, water)) return false;
+            if (feet.equals(water) || feet.down().equals(water)) onLane = true;
+        }
+        return onLane;
     }
 
     private static boolean safeTread(Perception sight, BlockPos p) {

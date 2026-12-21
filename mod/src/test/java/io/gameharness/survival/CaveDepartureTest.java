@@ -39,6 +39,170 @@ final class CaveDepartureTest {
             .isSatisfied(landing.getX(), landing.getY() - 6, landing.getZ()));
     }
 
+    private void pool(BlockPos source) {
+        sight.recordObserved(source, Blocks.WATER.getDefaultState(), false);
+        sight.recordObserved(source.up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(source.up(2), Blocks.AIR.getDefaultState(), false);
+    }
+
+    private CaveExplorer.Entrance approach(BlockPos mouth) {
+        var entrance = new CaveExplorer.Entrance(mouth, mouth.getY() - 10, true, 10);
+        cave.beginApproachEntrance(entrance, 11);
+        return entrance;
+    }
+
+    @Test void theDescentOwnsTheNewSearchOriginEvenWhenTheOldEntranceHasAnEasyReturnRoute() {
+        var floor = feet.down(10);
+        var mouth = feet.east(7);
+        var entrance = approach(mouth);
+        for (int i = 0; i <= 10; i++) tread(floor.east(i).up(i));
+        var back = new Pathfinder().search(sight, null, floor,
+            CaveExplorer.entranceGoal(mouth, p -> LavaSurvey.tread(sight, p)), TerrainPassage.WALK);
+        assertTrue(back.complete() && back.bestNode().getY() > floor.getY());
+        assertFalse(cave.atEntrance(floor, true));
+        cave.startEntranceDrop(feet);
+        assertTrue(cave.descendingToEntrance());
+        assertTrue(cave.landedBelow(floor, true, false, 85));
+        assertEquals(EXPLORING_CAVE, cave.mode());
+        assertEquals(floor, cave.caveEntryPos());
+        assertEquals(floor.getY(), cave.caveDeepestY());
+        assertFalse(cave.descendingToEntrance());
+        assertFalse(entrance.exhausted);
+        var passage = floor.west(7).down(4);
+        tread(passage);
+        var lead = new Perception.CaveSight(passage, passage.getY(), 0, false, 87);
+        assertEquals(passage, cave.breakthrough(List.of(lead), sight, floor, 0, 16, 89));
+    }
+
+    @Test void aDryLandingBesideAnObservedPoolCanRequireASecondWaterCell() {
+        for (int rise : new int[]{0, 1}) {
+            var water = feet.withY(50);
+            var landing = water.east(2).up(rise);
+            var entrance = approach(landing);
+            pool(water);
+            pool(water.east());
+            tread(landing);
+            var paths = new Pathfinder();
+            var ordinary = paths.search(sight, null, water,
+                CaveExplorer.entranceGoal(landing, p -> LavaSurvey.tread(sight, p)), Pathfinder.Options.travel(0, true));
+            assertFalse(ordinary.complete(), "ordinary dry travel may not plan a swim");
+            var exit = cave.swimToBank(paths, sight, water, p -> false);
+            assertNotNull(exit);
+            assertTrue(exit.complete());
+            assertEquals(landing, exit.bestNode());
+            assertEquals(2, exit.steps().size());
+            assertEquals(Pathfinder.MoveKind.SWIM, exit.steps().getFirst().kind());
+            assertEquals(rise == 0 ? Pathfinder.MoveKind.WALK : Pathfinder.MoveKind.STEP_UP,
+                exit.steps().getLast().kind());
+            assertTrue(exit.steps().stream().allMatch(s -> s.toBreak().isEmpty() && s.toPlace().isEmpty()));
+            assertTrue(cave.clearSwim(sight, water, p -> false));
+            assertFalse(cave.atEntrance(water, false));
+            assertTrue(cave.atEntrance(landing, true));
+            assertFalse(entrance.exhausted);
+            cave.resetForLife();
+        }
+    }
+
+    @Test void preferTheCaveBankToTheShoreBehindAndRecheckAfterDisplacement() {
+        var water = feet.withY(50);
+        var landing = water.east(2);
+        approach(landing);
+        pool(water);
+        pool(water.east());
+        tread(landing);
+        tread(water.west());
+        var plan = cave.swimToBank(new Pathfinder(), sight, water, p -> false);
+        assertNotNull(plan);
+        assertEquals(landing, plan.bestNode());
+        assertTrue(cave.clearSwim(sight, water.east().up(), p -> false));
+        assertFalse(cave.clearSwim(sight, water.south(3), p -> false));
+        approach(water.west(8));
+        assertFalse(cave.swimming(plan));
+    }
+
+    @Test void noSwimLaunchForAnUnseenOverheadOrAChannelWithoutAShortExit() {
+        var water = feet.withY(50);
+        approach(water.east(8));
+        pool(water);
+        sight.recordObserved(water.east(), Blocks.WATER.getDefaultState(), false);
+        sight.recordObserved(water.east().up(), Blocks.AIR.getDefaultState(), false);
+        tread(water.east(2));
+        var paths = new Pathfinder();
+        assertNull(cave.swimToBank(paths, sight, water, p -> false));
+        for (int i = 1; i < 8; i++) pool(water.east(i));
+        tread(water.east(8));
+        assertNull(cave.swimToBank(paths, sight, water, p -> false));
+    }
+
+    @Test void wetCompletionKeepsTheSearchBelowTheLipAndNeedsARealDryArrival() {
+        var pool = feet.down(10);
+        var landing = pool.east(2).up();
+        approach(feet.east(7));
+        cave.startEntranceDrop(feet);
+        assertFalse(cave.landedBelow(pool, false, true, 100));
+        assertEquals(APPROACHING_ENTRANCE, cave.mode());
+        assertFalse(cave.atEntrance(pool, false));
+        pool(pool);
+        pool(pool.east());
+        tread(landing);
+        var exit = cave.swimToBank(new Pathfinder(), sight, pool, p -> false);
+        assertNotNull(exit);
+        assertEquals(landing, exit.bestNode());
+        assertFalse(cave.atEntrance(landing, false));
+        assertTrue(cave.atEntrance(landing, true));
+        cave.beginExploringCave(landing, 122);
+        assertEquals(landing, cave.caveEntryPos());
+        assertFalse(cave.swimming(exit));
+    }
+
+    @Test void refuseAnUnknownSubmergedObstructedOrUnsafeSwimEvenIfTheBankIsVisible() {
+        var water = feet.withY(50);
+        var middle = water.east();
+        var landing = water.east(2);
+        var entrance = approach(landing);
+        var paths = new Pathfinder();
+        pool(water);
+        tread(landing);
+        assertNull(cave.swimToBank(paths, sight, water, p -> false));
+        pool(middle);
+        assertNull(cave.swimToBank(paths, sight, water, middle::equals));
+        var plan = cave.swimToBank(paths, sight, water, p -> false);
+        assertNotNull(plan);
+        assertTrue(cave.swimming(plan));
+        assertFalse(cave.clearSwim(sight, water, landing::equals));
+        for (var obstruction : List.of(Blocks.WATER, Blocks.STONE)) {
+            sight.recordObserved(middle.up(), obstruction.getDefaultState(), false);
+            assertFalse(cave.clearSwim(sight, water, p -> false));
+            assertNull(cave.swimToBank(paths, sight, water, p -> false));
+        }
+        pool(middle);
+        sight.recordObserved(middle.north(), Blocks.LAVA.getDefaultState(), false);
+        assertNull(cave.swimToBank(paths, sight, water, p -> false));
+        sight.recordObserved(middle.north(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(water.up(), Blocks.WATER.getDefaultState(), false);
+        assertNull(cave.swimToBank(paths, sight, water, p -> false));
+        pool(water);
+        sight.recordObserved(landing.down(), Blocks.AIR.getDefaultState(), false);
+        assertNull(cave.swimToBank(paths, sight, water, p -> false));
+        assertFalse(entrance.exhausted);
+    }
+
+    @Test void changingApproachOrLandingNearTheOriginalLevelCannotClaimANewCave() {
+        var mouth = feet.south(7);
+        approach(mouth);
+        cave.startEntranceDrop(feet);
+        assertFalse(cave.landedBelow(feet.down(), true, false, 12));
+        assertEquals(APPROACHING_ENTRANCE, cave.mode());
+        cave.startEntranceDrop(feet);
+        approach(feet.west(9));
+        assertFalse(cave.descendingToEntrance());
+        cave.startEntranceDrop(feet);
+        cave.resumeSurfaceScout(25);
+        assertFalse(cave.landedBelow(feet.down(10), true, false, 30));
+        assertEquals(SURFACE_SCOUT, cave.mode());
+        assertFalse(cave.descendingToEntrance());
+    }
+
     private Pathfinder.Plan resolve(int targetY) {
         var verdict = cave.evaluateCurrentCave(feet.getY(), targetY, false, false, false, 21);
         return TaskRunner.resolvePocket(cave, sight, feet, "iron", targetY, 21, verdict, p -> false);

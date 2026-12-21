@@ -1052,6 +1052,8 @@ final class TaskRunner {
         if (descent.ownsDescentMovement()) {
             if (active != null && active.kind() == TaskKind.DESCEND_DROP) {
                 tickDescendDrop(player, world, currentTick);
+            } else if (caves != null && caves.descendingToEntrance()) {
+                tickCaveDescent(player, world, currentTick);
             } else {
                 var result = descent.tickActiveDescent(player, world, currentTick);
                 statusText = descent.statusText();
@@ -5292,7 +5294,14 @@ final class TaskRunner {
         if (result != SafeDescent.RunStatus.RUNNING) {
             boolean landed = result == SafeDescent.RunStatus.COMPLETED;
             safeDescentCooldownUntilTick = tick + (landed ? 80 : 300);
-            if (!landed && caves != null) {
+            if (landed && caves != null && caves.descendingToEntrance()) {
+                var feet = player.getBlockPos();
+                boolean dry = player.isOnGround() && !player.isTouchingWater() && dryMiningRim(feet);
+                if (caves.landedBelow(feet, dry, player.isTouchingWater(), tick)) {
+                    caves.beginGlance(player.getYaw(), 14);
+                    statusText = "checking passages at the foot of the drop";
+                }
+            } else if (!landed && caves != null) {
                 caves.markFrontierUnreachable(caves.activeFrontier());
                 caves.markFrontierUnreachable(caveLightTarget);
                 caves.finishCaveIntoDeepMine(player.getBlockPos(), tick);
@@ -5301,6 +5310,33 @@ final class TaskRunner {
             }
             route.clear();
         }
+        return true;
+    }
+
+    private boolean swimOutAtEntrance(ClientPlayerEntity player, BlockPos feet, int tick) {
+        boolean wet = player.isTouchingWater();
+        if (!wet && (!caves.swimming(route.currentPlan()) || player.isOnGround())) return false;
+        if (wet && !player.hasVehicle()) motor.requestJump();
+        if (player.isSubmergedInWater() || player.getAir() < 200 || player.isInLava()
+                || player.hasVehicle() || reflexes.flood.near(feet) || perception.hasIncomingArrow()
+                || !perception.activeThreats(player).isEmpty()) {
+            route.clear();
+            statusText = "surfacing before approaching the cave";
+            return true;
+        }
+        if (!route.hasPlan() || !caves.swimming(route.currentPlan())
+                || !caves.clearSwim(perception, feet, p -> oreThreatened(feet, p))) {
+            route.clear();
+            var swim = wet ? caves.swimToBank(pathfinder, perception, feet, p -> oreThreatened(feet, p)) : null;
+            if (swim == null) {
+                if (wet) motor.lookAroundHumanized(player.getYaw(), 8, 40, 8, tick, Motor.LookMode.SCAN);
+                statusText = "checking for a dry cave bank";
+                return true;
+            }
+            route.setPlan(swim);
+        }
+        statusText = "swimming to a dry cave bank";
+        if (route.tick(tick, false) != RouteExecutor.Status.RUNNING) route.clear();
         return true;
     }
 
@@ -5364,6 +5400,7 @@ final class TaskRunner {
                     route.clear();
                     return;
                 }
+                if (swimOutAtEntrance(player, feet, currentTick)) return;
                 double distSq = feet.getSquaredDistance(ent.pos);
                 // Reached the cave mouth or ravine lip? Enter and scan the interior!
                 if (caves.atEntrance(feet, player.isOnGround() && dryMiningRim(feet))) {
@@ -5374,7 +5411,10 @@ final class TaskRunner {
                     return;
                 }
                 // Check SafeDescent if we arrived right at a ravine rim overlooking a deep drop
-                if (tryStartCaveSafeDescent(player, world, targetY)) return;
+                if (tryStartCaveSafeDescent(player, world, targetY)) {
+                    caves.startEntranceDrop(feet);
+                    return;
+                }
 
                 Pathfinder.Options opts = Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f);
                 var landing = CaveExplorer.entranceGoal(ent.pos, this::dryMiningRim);

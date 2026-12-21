@@ -138,6 +138,10 @@ final class RouteExecutor {
     }
 
     Status tick(int currentTick, boolean allowTorches) {
+        return tick(currentTick, allowTorches, null);
+    }
+
+    Status tick(int currentTick, boolean allowTorches, WaypointTools tools) {
         var player = client.player;
         var world = client.world;
         if (player == null || world == null || plan == null || stepIndex >= plan.steps().size()) {
@@ -203,11 +207,17 @@ final class RouteExecutor {
                     && perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ()));
                 if (Perception.isHazardBlock(st) || Perception.isUnbreakable(st)
                         || Pathfinder.protectedBlock(st) || Pathfinder.protectedBlock(above)
-                        || HeldMining.needsHarvest(st) && !Pathfinder.hasSuitableHotbarTool(player, st)
                         || (step.kind() != Pathfinder.MoveKind.DIG_DOWN && supportsPlayer(player.getBoundingBox(), bp))
                         || (plan.observedTravel() && (above.getBlock() instanceof FallingBlock
                             || !Pathfinder.travelObstacle(st, player) || !st.equals(perception.getObserved(bp))))
                         || perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ()) || waterUnsafe) {
+                    perception.recordObserved(bp, st, false);
+                    perception.recordObserved(bp.up(), above, false);
+                    return failedApproach(step, currentTick);
+                }
+                // A step can outlive the tool that made its original price valid.
+                if (tools != null && !tools.permits(st, player.getInventory())) return Status.RUNNING;
+                if (HeldMining.needsHarvest(st) && !Pathfinder.hasSuitableHotbarTool(player, st)) {
                     perception.recordObserved(bp, st, false);
                     perception.recordObserved(bp.up(), above, false);
                     return failedApproach(step, currentTick);
@@ -287,6 +297,7 @@ final class RouteExecutor {
                                     && !Perception.isUnbreakable(overSt) && !Perception.isHazardBlock(overSt)
                                     && (flood == null || !flood.protects(overhead))
                                     && !perception.isNearKnownLava(overhead.getX(), overhead.getY(), overhead.getZ())) {
+                                if (tools != null && !tools.permits(overSt, player.getInventory())) return Status.RUNNING;
                                 motor.mineBlock(overhead, true, false);
                             } else if (centerDist > 0.06) {
                                 motor.moveToward(center, false, false, true, false);

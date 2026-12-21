@@ -4718,10 +4718,14 @@ final class TaskRunner {
     }
 
     private boolean canCraftStonePickaxeNow(ClientPlayerEntity player) {
+        return canCraftStonePicksNow(player, 1);
+    }
+
+    private boolean canCraftStonePicksNow(ClientPlayerEntity player, int count) {
         if (changingPlan || isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", lastTick)
                 || !pickWorkspace.available(InventoryTriage.freeSlots(player))) return false;
         boolean near = findNearbyWorkstation(player, client.world, Blocks.CRAFTING_TABLE, 10.0) != null;
-        return GuiHands.craftBlocker(player, GuiHands.RecipeId.STONE_PICKAXE, 1, near) == null;
+        return GuiHands.craftBlocker(player, GuiHands.RecipeId.STONE_PICKAXE, count, near) == null;
     }
 
     /** True if a portal cast is running, or a real pool candidate exists and no recent scan failed. */
@@ -4741,6 +4745,10 @@ final class TaskRunner {
     static Task replacementPick(ArrayDeque<Task> pending, int tick, int stone) {
         Task batch = CraftBatch.takePicks(pending, stone);
         if (batch != null) return batch;
+        return singleReplacementPick(tick);
+    }
+
+    static Task singleReplacementPick(int tick) {
         return new Task("local-repick-" + tick, TaskKind.CRAFT, "stone_pickaxe", 1, null, true, "local");
     }
 
@@ -6368,6 +6376,8 @@ final class TaskRunner {
             : surfaceScout ? "scouting surface terrain" : "exploring surroundings");
     }
 
+    private final WaypointTools waypointTools = new WaypointTools();
+
     private void tickNavigate(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (active.pos() == null) {
             finishActive("failed", "missing destination", currentTick);
@@ -6409,11 +6419,17 @@ final class TaskRunner {
         boolean healthy = player.getHealth() > 10;
         Pathfinder.Options opts = surface ? Pathfinder.Options.travel(blocks, healthy)
             : Pathfinder.Options.mining(blocks, healthy, safeExcavationMode);
-        if (!surface && dest.getY() > feet.getY() && !hasAnyPickaxe(player) && isUndergroundOrRoofed(player, world)) {
-            opts = opts.withBareHandedEscape();
-        }
+        boolean escape = !surface && dest.getY() > feet.getY() && !hasAnyPickaxe(player)
+            && WaypointTools.emergencyAscent(feet, dest, isUndergroundOrRoofed(player, world),
+                player.getHealth(), player.getHungerManager().getFoodLevel());
+        if (escape) opts = opts.withBareHandedEscape();
+        waypointTools.begin(active, escape);
         Pathfinder.Goal goal = travelProgress.approach(feet, dest, range, surface);
-        RouteExecutor.Status st = navigateToward(player, goal, opts, currentTick);
+        RouteExecutor.Status st = navigateToward(player, goal, opts, currentTick, waypointTools);
+        if (waypointTools.missing() != null) {
+            recoverWaypointTool(player, currentTick);
+            return;
+        }
         statusText = "navigating to " + dest.toShortString();
         if (st == RouteExecutor.Status.COMPLETE) {
             // A flank or short climb is not arrival. Recheck the actual destination next tick.
@@ -6421,6 +6437,34 @@ final class TaskRunner {
             replanCooldown = 0;
         } else if (st == RouteExecutor.Status.STUCK && !travelProgress.tryAnotherApproach(currentTick)) {
             if (!recoverWaypoint(player, range, currentTick, true)) route.clear();
+        }
+    }
+
+    private void recoverWaypointTool(ClientPlayerEntity player, int tick) {
+        if (changingPlan) return;
+        BlockState face = waypointTools.missing();
+        boolean safe = player.isOnGround() && !player.isTouchingWater() && !player.isUsingItem()
+            && player.hurtTime == 0 && !route.isMidPillar() && !route.isMidBridge()
+            && !descent.isActivelyDescending() && safeForFood(player, tick)
+            && client.currentScreen == null && !gui.isBusy();
+        var action = waypointTools.repair(player.getInventory(), safe,
+            () -> !fieldWork.limited(active) && player.getHealth() > 8
+                && !FoodRecovery.needed(player.getHealth(), player.getHungerManager().getFoodLevel())
+                && canCraftStonePickaxeNow(player));
+        switch (action) {
+            case STAGE -> {
+                gui.startHotbarSwap(stack -> stack.isSuitableFor(face));
+                statusText = "moving a suitable pickaxe to the hotbar";
+            }
+            case REPLACE -> {
+                waypointTools.suspendForPick(queue, tick, count -> canCraftStonePicksNow(player, count));
+                craftBatch.interrupt(active);
+                finishActive("partial", "crafting replacement stone pickaxe", tick);
+            }
+            case BLOCKED -> finishActive("blocked", "cannot equip a suitable pickaxe for "
+                + Registries.BLOCK.getId(face.getBlock()).getPath() + " on the route to "
+                + active.pos().toShortString(), tick);
+            case CONTINUE -> { }
         }
     }
 
@@ -8684,6 +8728,11 @@ final class TaskRunner {
 
     private RouteExecutor.Status navigateToward(ClientPlayerEntity player, Pathfinder.Goal navGoal,
                                                 Pathfinder.Options opts, int currentTick) {
+        return navigateToward(player, navGoal, opts, currentTick, null);
+    }
+
+    private RouteExecutor.Status navigateToward(ClientPlayerEntity player, Pathfinder.Goal navGoal,
+                                               Pathfinder.Options opts, int currentTick, WaypointTools tools) {
         if (!route.hasPlan()) {
             if (replanCooldown > 0) return RouteExecutor.Status.RUNNING;
             Pathfinder.Options effectiveOpts = opts.allowTerrainDigging() && opts.preferStairDx() == 0 && opts.preferStairDz() == 0
@@ -8692,6 +8741,13 @@ final class TaskRunner {
             Pathfinder.Plan plan = pathfinder.search(perception, player, player.getBlockPos(), navGoal, effectiveOpts);
             if (plan.isEmpty()) {
                 if (plan.complete()) return RouteExecutor.Status.COMPLETE;
+                if (tools != null && effectiveOpts.allowHypotheses() && !effectiveOpts.allowBareHandedRock()
+                        && !Pathfinder.hasSuitableHotbarTool(player, Blocks.STONE.getDefaultState())) {
+                    var probe = pathfinder.search(perception, player, player.getBlockPos(), navGoal,
+                        effectiveOpts.withBareHandedEscape());
+                    tools.inspectFirstCut(probe, perception, player.getInventory());
+                    if (tools.missing() != null) return RouteExecutor.Status.RUNNING;
+                }
                 replanCooldown = 6;
                 if (progressMonitor != null) progressMonitor.recordRouteStuck(currentTick);
                 return RouteExecutor.Status.STUCK;
@@ -8700,7 +8756,7 @@ final class TaskRunner {
             consecutivePlanFailures = 0;
             route.setPlan(plan);
         }
-        RouteExecutor.Status st = route.tick(currentTick, true);
+        RouteExecutor.Status st = route.tick(currentTick, true, tools);
         if (st == RouteExecutor.Status.INVALIDATED) {
             if (++consecutiveRouteInvalidations >= 4) {
                 consecutiveRouteInvalidations = 0;

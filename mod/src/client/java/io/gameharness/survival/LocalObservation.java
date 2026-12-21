@@ -63,5 +63,9 @@ final class LocalObservation {
         return !knownSite && (lastScout == null || feet.getSquaredDistance(lastScout) >= 16 * 16);
     }
 
+    static boolean keepBank(PortalCaster.Quote price) {
+        return price != null && (price.validSite() || price.inProgress() || PortalOptions.startable(price));
+    }
+
     void endScout(BlockPos feet) { lastScout = feet.toImmutable(); }
 }

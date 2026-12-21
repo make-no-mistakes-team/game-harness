@@ -220,12 +220,20 @@ final class LavaSearch {
     // Applied to intermediate route steps as well as the lookout. Unknown rock remains a
     // hypothesis; live cut and footing checks in the executor still have the final say.
     static boolean safeColumn(Perception sight, BlockPos stand) {
+        return safeColumn(sight, stand, false);
+    }
+
+    static boolean canLeaveRim(Perception sight, BlockPos stand) {
+        return LavaSurvey.tread(sight, stand) && safeColumn(sight, stand, true);
+    }
+
+    private static boolean safeColumn(Perception sight, BlockPos stand, boolean departing) {
         int x = stand.getX(), y = stand.getY(), z = stand.getZ();
         for (int dy = -1; dy <= 2; dy++) {
             BlockState cell = sight.getObserved(x, y + dy, z);
             if (dy == -1 && cell != null && !Perception.isSolidSupport(cell)) return false;
             if (cell != null && (Perception.isHazardBlock(cell) || !cell.getFluidState().isEmpty())) return false;
-            if (dy < 2 && sight.isNearKnownLava(x, y + dy, z)) return false;
+            if (dy < 2 && (!departing || dy >= 0) && sight.isNearKnownLava(x, y + dy, z)) return false;
         }
         for (int dy = 3; dy <= 8; dy++) {
             var above = sight.getObserved(x, y + dy, z);

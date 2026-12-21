@@ -58,6 +58,24 @@ final class LavaSearchTest {
         assertEquals("deepslate", out.get("aboveSource").getAsString());
     }
 
+    @Test void theFirstDryStepCanBackAwayFromALowerPoolButNotGoBackToItsRim() {
+        var lip = feet.south().down();
+        tread(feet);
+        tread(feet.north());
+        sight.recordObserved(lip, Blocks.LAVA.getDefaultState(), false);
+        var away = new LavaApproach(feet, feet.north(), 100, Set.of());
+        var dry = PortalWorksite.walks(PortalCaster.observedProbe(sight), feet, 1);
+        var step = PortalWorksite.path(dry, feet.north());
+        assertTrue(away.admit(sight, step, 100, 0), away::refusal);
+        away.observe(feet.north());
+        assertTrue(away.retreatSafe(sight));
+        var closer = new LavaApproach(feet.north(), feet, 120, Set.of());
+        var back = PortalWorksite.walks(PortalCaster.observedProbe(sight), feet.north(), 1);
+        assertFalse(closer.admit(sight, PortalWorksite.path(back, feet), 120, 0));
+        sight.recordObserved(lip.up(), Blocks.LAVA.getDefaultState(), false);
+        assertFalse(away.retreatSafe(sight));
+    }
+
     @Test void approachABankInWitnessedStagesBeforeRejectingTheCostOfTheFinalRoute() {
         var source = brokenBank();
         var near = feet.east(9);

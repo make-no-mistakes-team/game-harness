@@ -58,7 +58,11 @@ final class LavaApproach {
     boolean retreatSafe(Perception sight) {
         BlockPos previous = retreat.getFirst();
         for (var pos : retreat) {
-            if (!LavaSearch.safeColumn(sight, pos) || route != null && !LavaSurvey.tread(sight, pos)) return false;
+            // A newly sighted lower pool can border the original support.
+            // It cannot flow up onto it. Keep every destination dry and
+            // clear of the edge, including later visits to the same point.
+            boolean leaving = pos.equals(origin()) && LavaSearch.canLeaveRim(sight, pos);
+            if (!leaving && (!LavaSearch.safeColumn(sight, pos) || route != null && !LavaSurvey.tread(sight, pos))) return false;
             if (previous.getY() != pos.getY()) {
                 var low = previous.getY() < pos.getY() ? previous : pos;
                 if (!Pathfinder.dry(sight.getObserved(low.up(2)))) return false;
@@ -77,6 +81,13 @@ final class LavaApproach {
         if (plan == null || !plan.complete() || !stand.equals(plan.bestNode())) return refuse("incomplete route");
         if (!retreatSafe(sight) || !LavaSurvey.tread(sight, retreat.getFirst()) || !LavaSearch.safeRoute(sight, plan))
             return refuse("unsafe approach or retreat");
+        if (feet.equals(origin()) && !LavaSearch.safeColumn(sight, feet)) {
+            if (plan.isEmpty()) return refuse("need a step away from the rim");
+            var first = plan.steps().getFirst();
+            if (first.kind() != Pathfinder.MoveKind.WALK || !feet.equals(first.from()) || !first.toBreak().isEmpty()
+                    || !first.toPlace().isEmpty() || !LavaSurvey.tread(sight, first.to()))
+                return refuse("need a dry step away from the rim");
+        }
         if (plan != route) {
             if (++plans > 3) return refuse("repeated route failure");
             // A defensive sidestep can still rejoin the prior tread. Do not

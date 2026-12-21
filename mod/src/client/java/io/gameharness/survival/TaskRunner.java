@@ -1430,6 +1430,12 @@ final class TaskRunner {
             motor.lookAtPoint(Vec3d.ofCenter(view), Motor.LookMode.SCAN);
             return;
         }
+        if (modelControlled && FieldWork.observation(active) && "surface".equals(active.target())
+                && !route.isMidPillar() && !route.isMidBridge() && player.isOnGround()
+                && LocalObservation.keepBank(portalOptions.casting())) {
+            endObservation(currentTick);
+            return;
+        }
         if (foundLocalPortalWork(player, world, currentTick)) return;
         if (caveJourney.active()) {
             tickCaveJourney(player, world, currentTick);
@@ -8666,7 +8672,7 @@ final class TaskRunner {
                 return observation.inspectPassage(view) ? localTask(TaskKind.EXPLORE, "inspect", 1, null) : null;
             }
             var price = portalOptions.casting();
-            return observation.scout(feet, price != null && price.validSite())
+            return observation.scout(feet, LocalObservation.keepBank(price))
                 ? localTask(TaskKind.EXPLORE, "surface", 12, null) : null;
         }
         int logs = GuiHands.countLogs(player);

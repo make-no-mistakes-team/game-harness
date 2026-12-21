@@ -209,6 +209,8 @@ final class PortalOpeningTest {
         var offer = tunnel.offer(FEET);
         assertFalse(offer.quote().ready());
         assertTrue(offer.quote().canPrepare(), offer.quote().reason());
+        assertTrue(LocalObservation.keepBank(offer.quote()), "don't scout away from a newly usable angle");
+        assertFalse(LocalObservation.keepBank(PortalOptions.EMPTY.casting()));
         assertTrue(offer.quote().sources() < 10);
         assertEquals(10 - offer.quote().sources(), offer.quote().missingSources());
         assertTrue(offer.opening().cut());

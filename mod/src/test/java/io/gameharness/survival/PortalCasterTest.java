@@ -39,7 +39,7 @@ final class PortalCasterTest {
             assertEquals(2, passive.size());
             assertEquals(8, poured.size());
             var support = new ShoreWaterfall(site);
-            assertEquals(8, support.supports().size() + 1, "seven guide blocks and one base divider");
+            assertEquals(10, support.supports().size() + 1, "nine guide blocks and one base divider");
 
             // Verify exact verify.ts hasCompleteShoreCast invariant!
             BlockPos p0 = passive.get(0);

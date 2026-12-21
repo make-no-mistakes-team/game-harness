@@ -18,12 +18,15 @@ import net.minecraft.world.EmptyBlockView;
  * pillars nor placing the last lintel requires moving the source over the lake.
  */
 record ShoreWaterfall(ShoreSite site) {
+    static final int GUIDE_BLOCKS = 9;
+
     BlockPos plug() { return site.a2(); }
     BlockPos tower() { return site.a3().offset(site.shore()); }
     BlockPos step() { return site.a1().offset(site.shore()).up(); }
-    // On flat terrain a rear stream can reach side pools. Continue the
-    // low curb behind its inner end, leaving the adjacent channel open.
+    // A scoop can change the nearest downhill path while the curtain
+    // is running. Stop the rear branch above the open approach step.
     BlockPos rearCurb() { return step().offset(site.shore()); }
+    BlockPos baffle() { return channel().offset(site.shore()).up(); }
     BlockPos arm() { return site.a3().up(3); }
     BlockPos channel() { return site.a2().offset(site.shore()).up(); }
     BlockPos source() { return channel().up(2); }
@@ -35,7 +38,7 @@ record ShoreWaterfall(ShoreSite site) {
 
     List<BlockPos> supports() {
         return List.of(site.a0().offset(site.shore()).up(), step(),
-            tower().up(), tower().up(2), tower().up(3), rearCurb(), arm());
+            tower().up(), tower().up(2), tower().up(3), rearCurb(), rearCurb().up(), baffle(), arm());
     }
 
     /**

@@ -184,7 +184,8 @@ final class PortalOpening {
             if (step != null) opening = offer(work, step, report, work.supports(), supply.total(), 0, origin,
                 "inspect the covered floor of a possible dry mold");
         }
-        if (opening != null || stock.pickUses() < 5 || stock.water() == 0 || !stock.igniter() || stock.supports() < 7)
+        if (opening != null || stock.pickUses() < 5 || stock.water() == 0 || !stock.igniter()
+                || stock.supports() < ShoreWaterfall.GUIDE_BLOCKS)
             return opening;
         return rim(probe, reachable, local, report, failed, 10 - stock.lava());
     }
@@ -251,7 +252,8 @@ final class PortalOpening {
                 }
             }
         }
-        return best == null ? null : offer(null, best, report, 7, served.size(), needed - served.size(), walks.keySet().iterator().next(),
+        return best == null ? null : offer(null, best, report, ShoreWaterfall.GUIDE_BLOCKS, served.size(),
+            needed - served.size(), walks.keySet().iterator().next(),
             "open a second dry angle on the observed lava before pricing a mold");
     }
 

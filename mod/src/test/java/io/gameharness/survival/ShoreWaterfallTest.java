@@ -150,12 +150,18 @@ final class ShoreWaterfallTest {
                 assertTrue(attached);
                 set(p, Blocks.COBBLESTONE);
             }
-            assertEquals(7, fall.supports().size());
+            assertEquals(ShoreWaterfall.GUIDE_BLOCKS, fall.supports().size());
+            var outlet = fall.channel().offset(site.shore());
+            assertEquals(outlet.up(), fall.baffle());
+            assertEquals(outlet.offset(site.backAlong()), fall.rearCurb());
             var boundary = new PortalContainment(site, false, this::read);
             assertTrue(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));
             set(fall.rearCurb(), Blocks.AIR);
             assertFalse(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));
             set(fall.rearCurb(), Blocks.COBBLESTONE);
+            set(fall.baffle(), Blocks.AIR);
+            assertFalse(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));
+            set(fall.baffle(), Blocks.COBBLESTONE);
             assertFalse(boundary.canWater(Stage.FEED_WATERFALL, site.a3().up(3)));
             set(fall.channel().offset(site.shore()), Blocks.DIRT);
             assertFalse(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));

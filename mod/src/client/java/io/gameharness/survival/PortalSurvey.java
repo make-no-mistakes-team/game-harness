@@ -163,7 +163,8 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
                 PortalSupply supply = PortalSupply.from(plan, probe, local, spent, failed);
                 var priced = price(plan, stock, supply, report, Progress.NEW, null, approach.distance());
                 if (priced.betterThan(best)) best = priced;
-                if (priced.quote.ready() && plan.method() == Method.SHORE && plan.supports() <= 9) return priced;
+                if (priced.quote.ready() && plan.method() == Method.SHORE
+                        && plan.supports() <= ShoreWaterfall.GUIDE_BLOCKS + 1) return priced;
                 if (++count == 4) break;
             }
         }

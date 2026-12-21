@@ -382,15 +382,23 @@ final class MiningFace {
         return feetY <= stone.getY() + 1;
     }
 
-    static Pathfinder.Goal quarryApproach(BlockPos stone) {
-        var reach = Pathfinder.Goal.interactReach(stone, 3.4);
+    static Pathfinder.Goal quarryApproach(BlockPos stone, Perception sight) {
+        var top = stone.up();
         return new Pathfinder.Goal() {
             @Override public boolean isSatisfied(int x, int y, int z) {
-                return quarryHeight(stone, y) && reach.isSatisfied(x, y, z);
+                // Reaching the top is a request to choose a different
+                // wall on landing. A pick can reach across a ravine but
+                // an item on the opposite bank cannot reach the pack.
+                return top.getX() == x && top.getY() == y && top.getZ() == z
+                    || pickupReach(stone, sight, x, y, z);
+            }
+
+            @Override public boolean allowsStep(Pathfinder.Step step) {
+                return !step.toBreak().contains(stone);
             }
 
             @Override public double heuristic(int x, int y, int z) {
-                return Math.max(reach.heuristic(x, y, z), (y - stone.getY() - 1) * 4.5);
+                return Pathfinder.ticksEstimate(x, y, z, stone.getX(), stone.getY(), stone.getZ());
             }
         };
     }

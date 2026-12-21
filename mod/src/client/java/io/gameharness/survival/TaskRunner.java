@@ -2254,7 +2254,7 @@ final class TaskRunner {
                 return;
             }
             boolean below = !MiningFace.quarryHeight(activeTargetBlock, player.getBlockY());
-            if (!below && canAimAt(player, activeTargetBlock)) {
+            if (!below && quarryReach(player, activeTargetBlock) && canAimAt(player, activeTargetBlock)) {
                 workMineFace(player, world, activeTargetBlock, "mining stone");
                 return;
             }
@@ -2272,16 +2272,17 @@ final class TaskRunner {
                 abandonMineTarget(activeTargetBlock);
                 return;
             }
-            Pathfinder.Goal stance = MiningFace.quarryApproach(activeTargetBlock);
+            Pathfinder.Goal stance = MiningFace.quarryApproach(activeTargetBlock, perception);
+            int scaffolds = below ? 0 : scaffoldCount(player);
             Pathfinder.Options opts = tread || localRepair ? OreRecovery.QUARRY_WALK : trySurfaceWalk
-                ? Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f)
-                : Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+                ? Pathfinder.Options.surface(scaffolds, player.getHealth() > 10f)
+                : Pathfinder.Options.mining(scaffolds, player.getHealth() > 10f, true);
             RouteExecutor.Status st = navigateToward(player, stance, opts, currentTick);
             if (st == RouteExecutor.Status.STUCK && trySurfaceWalk && !localRepair) {
                 replanCooldown = 0;
                 route.clear();
                 st = navigateToward(player, stance,
-                    Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true), currentTick);
+                    Pathfinder.Options.mining(scaffolds, player.getHealth() > 10f, true), currentTick);
             }
             statusText = tread ? "stepping down to stone" : "walking to stone";
             if (st == RouteExecutor.Status.COMPLETE) {
@@ -2915,10 +2916,8 @@ final class TaskRunner {
             boolean upperSolid = upper != null && !Perception.isPassable(upper);
             if (dy < 0 && upperSolid) continue;
             double score = mineScore(player, pos, upperSolid);
-            if (furnace == null && MiningFace.pickupReach(pos, perception, feet.getX(), feet.getY(), feet.getZ())) {
-                score -= 8;
-            }
-            if (score < bestScore && canAimAt(player, pos) && isStoneBlock(world.getBlockState(pos))) {
+            boolean close = furnace != null || quarryReach(player, pos);
+            if (close && score < bestScore && canAimAt(player, pos) && isStoneBlock(world.getBlockState(pos))) {
                 best = pos;
                 bestScore = score;
             } else if (!adjacentOnly && best == null && distance < approachCost) {
@@ -3078,6 +3077,10 @@ final class TaskRunner {
     private boolean stoneTask() {
         return active != null && (active.kind() == TaskKind.MINE_STONE
             || active.kind() == TaskKind.GATHER_BLOCK && isStoneRequest(active.target()));
+    }
+
+    private boolean quarryReach(ClientPlayerEntity player, BlockPos target) {
+        return MiningFace.pickupReach(target, perception, player.getBlockX(), player.getBlockY(), player.getBlockZ());
     }
 
     private void stopQuarry(ClientPlayerEntity player, String reason, int tick) {
@@ -3379,7 +3382,8 @@ final class TaskRunner {
             return recoverMiningDrop(player, currentTick, quarry);
         }
         BlockPos target = miningFace.target();
-        if (stone && target != null && miningFace.targetKind().stone() && quarry.missedNearby(target, currentTick)) {
+        if (stone && target != null && miningFace.targetKind().stone()
+                && (quarry.missedNearby(target, currentTick) || !quarryReach(player, target))) {
             miningFace.abandonTarget();
             return false;
         }
@@ -3590,6 +3594,10 @@ final class TaskRunner {
             Task owner = active;
             motor.mineGuarded(cut, () -> active == owner && cut.equals(activeTargetBlock)
                 && player.getMainHandStack().isSuitableFor(actual) && readyForObsidian(player, client.world, cut));
+        } else if (goal.stone() && material.stone() && stoneTask()) {
+            Task owner = active;
+            motor.minePassage(cut, () -> active == owner && canMineNow(player) && safeMineSite(player, cut)
+                && quarryReach(player, cut) && player.getMainHandStack().isSuitableFor(actual));
         } else motor.mineBlock(cut, false, false);
         statusText = cut.equals(target) ? label : "clearing passage to mining face";
     }

@@ -319,6 +319,49 @@ final class OreRecoveryTest {
         assertFalse(drops.blockedQuarry());
     }
 
+    @Test void approachTheWallBeforeLeavingStoneInAOneBlockRecess() {
+        var sight = new Perception(null, false);
+        var from = BlockPos.ORIGIN;
+        var wall = from.east(3);
+        for (int i = 0; i < 3; i++) {
+            var p = from.east(i);
+            sight.recordObserved(p.down(), Blocks.GRASS_BLOCK.getDefaultState(), false);
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        sight.recordObserved(wall, Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(wall.up(), Blocks.STONE.getDefaultState(), false);
+        assertTrue(Pathfinder.Goal.interactReach(wall, 3.4).isSatisfied(0, 0, 0));
+        var contact = MiningFace.quarryApproach(wall, sight);
+        assertFalse(contact.isSatisfied(0, 0, 0));
+        var path = new Pathfinder().search(sight, null, from, contact, OreRecovery.QUARRY_WALK);
+        assertTrue(path.complete());
+        assertEquals(from.east(2), path.bestNode());
+        assertTrue(path.steps().stream().allMatch(s -> s.toBreak().isEmpty() && s.toPlace().isEmpty()));
+        assertFalse(contact.allowsStep(new Pathfinder.Step(from.east(2), wall, Pathfinder.MoveKind.DIG_WALK,
+            List.of(wall), List.of(), 20)));
+        var pack = new SimpleInventory(41);
+        var quarry = new OreRecovery();
+        quarry.armQuarry(STONE, wall, pack, 80);
+        assertTrue(quarry.confirmQuarry(STONE, wall, 81));
+        pack.setStack(0, new ItemStack(Items.COBBLESTONE));
+        quarry.reconcile(pack, Vec3d.ofBottomCenter(path.bestNode()), 94);
+        assertNull(quarry.first());
+    }
+
+    @Test void aReachableWallAboveAStreamIsNotADryPickup() {
+        var sight = new Perception(null, false);
+        var wall = BlockPos.ORIGIN.south();
+        sight.recordObserved(wall, Blocks.STONE.getDefaultState(), false);
+        var contact = MiningFace.quarryApproach(wall, sight);
+        for (var gap : List.of(Blocks.AIR, Blocks.WATER, Blocks.LAVA)) {
+            sight.recordObserved(wall.down(), gap.getDefaultState(), false);
+            assertFalse(contact.isSatisfied(0, 0, 0));
+        }
+        sight.recordObserved(wall.down(), Blocks.STONE.getDefaultState(), false);
+        assertTrue(contact.isSatisfied(0, 0, 0));
+    }
+
     @Test
     void firstExposedStoneCanBeTheLastStairTreadInsteadOfAnUncollectableCut() {
         var sight = new Perception(null, false);
@@ -331,7 +374,7 @@ final class OreRecoveryTest {
         for (int dy = 1; dy <= 3; dy++) sight.recordObserved(stone.up(dy), Blocks.AIR.getDefaultState(), false);
         assertTrue(Pathfinder.Goal.interactReach(stone, 3.4).isSatisfied(0, 0, 0));
         assertFalse(MiningFace.quarryHeight(stone, feet.getY()));
-        var step = new Pathfinder().search(sight, null, feet, MiningFace.quarryApproach(stone), OreRecovery.QUARRY_WALK);
+        var step = new Pathfinder().search(sight, null, feet, MiningFace.quarryApproach(stone, sight), OreRecovery.QUARRY_WALK);
         assertTrue(step.complete());
         assertEquals(stone.up(), step.bestNode());
         assertEquals(1, step.steps().size());

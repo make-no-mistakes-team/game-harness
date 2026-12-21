@@ -260,6 +260,9 @@ final class PortalCaster {
     private List<BlockState> aperture = List.of();
     private BlockPos activeWaterPos;
     private BlockPos activeRouteDest;
+    private BehaviorTracer tracer;
+
+    void attachTracer(BehaviorTracer tracer) { this.tracer = tracer; }
     private int lavaScoopStuckTicks;
     private int dividerRetries;
     private final Set<BlockPos> skippedLavaCells = new HashSet<>();
@@ -2883,6 +2886,11 @@ final class PortalCaster {
             Pathfinder.Options opts = new Pathfinder.Options(false, false, false, false, false, true, 1, 0);
             Pathfinder.Plan plan = pathfinder.search(perception, player, player.getBlockPos(),
                 PortalWorksite.dryApproach(perception, dest), opts);
+            if (tracer != null && !player.getBlockPos().equals(dest)) {
+                var steps = plan.steps().stream().limit(12).map(s -> s.to().toShortString()).toList();
+                tracer.event("portal_walk", "stage", stage.name(), "from", player.getBlockPos().toShortString(),
+                    "to", dest.toShortString(), "steps", String.join(" / ", steps) + (plan.complete() ? "" : " ..."));
+            }
             if (!plan.isEmpty()) {
                 route.setPlan(plan);
             } else {
@@ -2901,6 +2909,8 @@ final class PortalCaster {
         if (!route.isMidBridge() && !route.isMidPillar()) motor.walkOnWorkPad();
         RouteExecutor.Status st = route.tick(currentTick, false);
         if (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
+            if (tracer != null) tracer.event("portal_landing", "stage", stage.name(), "target", dest.toShortString(),
+                "feet", player.getBlockPos().toShortString(), "result", st.name());
             route.clear();
             activeRouteDest = null;
         }

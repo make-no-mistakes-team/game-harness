@@ -650,6 +650,7 @@ final class TaskRunner {
 
     void attachTracer(BehaviorTracer tracer) {
         this.tracer = tracer;
+        if (portal != null) portal.attachTracer(tracer);
     }
 
     void setModelControlled(boolean modelControlled) {

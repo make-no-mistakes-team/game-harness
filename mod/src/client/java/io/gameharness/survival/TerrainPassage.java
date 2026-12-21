@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import java.util.Arrays;
+import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -14,16 +15,55 @@ final class TerrainPassage {
     private int rejected, lastGain;
     private double best;
     private BlockPos origin, destination;
-    private boolean replanned;
+    private boolean replanned, leavingCover;
+    private BlockPos exterior;
+    private int exteriorTick;
+    static final Pathfinder.Options WALK = new Pathfinder.Options(false, true, false, false, false, true, 2, 0);
 
     void reset() {
         Arrays.fill(retired, null);
         rejected = 0;
+        exterior = null;
         clear();
     }
 
     BlockPos target() { return destination; }
-    void clear() { origin = destination = null; }
+    void clear() {
+        origin = destination = null;
+        leavingCover = false;
+    }
+
+    boolean leavingCover() { return leavingCover; }
+
+    /** A recent exterior landing can be several steps downhill from a dark
+     * overhang. Do not treat sky light at the bottom of a shaft as a route. */
+    void walkedOutside(BlockPos tread, int tick) {
+        if (leavingCover) return;
+        exterior = tread.toImmutable();
+        exteriorTick = tick;
+    }
+
+    boolean nearExterior(BlockPos feet, int tick) {
+        return exterior != null && tick - exteriorTick <= 160 && !feet.equals(exterior)
+            && feet.getSquaredDistance(exterior) <= 16 * 16
+            && feet.getY() >= exterior.getY() - 2 && feet.getY() <= exterior.getY() + 8;
+    }
+
+    Pathfinder.Plan walkOut(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                            BlockPos feet, int tick) {
+        if (!nearExterior(feet, tick)) return null;
+        var plan = paths.search(sight, player, feet, Pathfinder.Goal.near(exterior, 0), WALK);
+        if (!plan.complete() || plan.isEmpty() || plan.steps().size() > 22) return null;
+        for (var step : plan.steps()) {
+            var p = step.to();
+            if (!step.toBreak().isEmpty() || !step.toPlace().isEmpty()
+                    || Pathfinder.isAdjacentToOpenLavaDrop(sight, p.getX(), p.getY(), p.getZ())) return null;
+        }
+        begin(feet, exterior, tick);
+        leavingCover = true;
+        exterior = null;
+        return plan;
+    }
 
     private void retire(BlockPos site, int radiusSquared, boolean landed, int tick) {
         retired[rejected++ % retired.length] = new Retired(site.toImmutable(), radiusSquared, landed, tick + 1200);
@@ -133,7 +173,8 @@ final class TerrainPassage {
     /** A set of acceptable landings gives A* a choice of approaches. An ordinary
      * stair and a short contour compete with cuts and placements on actual cost.
      * The destination must be witnessed ground with room to continue beyond it. */
-    Pathfinder.Goal onward(BlockPos feet, double axis, SurfaceCourse course, ShoreExit.Probe probe, int tick) {
+    Pathfinder.Goal onward(BlockPos feet, double axis, SurfaceCourse course, ShoreExit.Probe probe,
+                           int tick, boolean walking) {
         double east = Math.cos(axis), south = Math.sin(axis);
         Vec3d from = Vec3d.ofBottomCenter(feet);
         return new Pathfinder.Goal() {
@@ -141,7 +182,8 @@ final class TerrainPassage {
                 int dx = x - feet.getX(), dz = z - feet.getZ();
                 double along = dx * east + dz * south;
                 int rise = y - feet.getY();
-                if (along < 7 && (rise < 2 || along < 3)) return false;
+                if (along < (walking ? 5 : 7) && (rise < 2 || along < 3)) return false;
+                if (walking && rise < -1) return false;
                 BlockPos end = new BlockPos(x, y, z);
                 return advances(feet, end, axis) && !avoids(end, tick) && !course.revisits(end, tick)
                     && course.allowsWater(from, Math.atan2(dz, dx), tick)

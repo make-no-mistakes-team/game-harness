@@ -183,4 +183,58 @@ class SurfaceBearingTest {
         assertNotEquals(FEET.south(), route.steps().getFirst().to());
         assertTrue(TerrainPassage.gain(FEET, route.bestNode(), SOUTH) >= 7);
     }
+
+    @Test void aSurfaceWalkThatRunsUnderARoofCanReturnDownhillWithoutExcavating() {
+        var sight = new Perception(null, false);
+        var outside = FEET.up(38);
+        for (int i = 0; i <= 8; i++) tread(sight, outside.east(i).up(i / 2), Blocks.GRASS_BLOCK);
+        var covered = outside.east(8).up(4);
+        sight.recordObserved(covered.up(2), Blocks.STONE.getDefaultState(), false);
+        assertTrue(CaveExplorer.isInsideNaturalCave(covered.getY(), 6, true));
+        var passage = new TerrainPassage();
+        passage.walkedOutside(outside, 10);
+        var route = passage.walkOut(new Pathfinder(), sight, null, covered, 64);
+        assertNotNull(route);
+        assertEquals(outside, route.bestNode());
+        assertTrue(route.steps().stream().allMatch(s -> s.toBreak().isEmpty() && s.toPlace().isEmpty()));
+        assertTrue(passage.leavingCover());
+        var course = new SurfaceCourse();
+        course.failedPassage(Vec3d.ofBottomCenter(outside), passage.heading() + Math.PI, 130);
+        passage.arrived(130);
+        assertFalse(course.allows(Vec3d.ofBottomCenter(outside), 0, 131));
+        assertTrue(course.allows(Vec3d.ofBottomCenter(outside), SOUTH, 131));
+        assertFalse(passage.leavingCover());
+    }
+
+    @Test void aChangedReturnOrARealDescentLeavesCaveRecoveryInCharge() {
+        var sight = new Perception(null, false);
+        for (int i = 0; i <= 8; i++) tread(sight, FEET.south(i), Blocks.DIRT);
+        var passage = new TerrainPassage();
+        var paths = new Pathfinder();
+        var start = FEET.south(8);
+        assertNull(passage.walkOut(paths, sight, null, start, 1));
+        passage.walkedOutside(FEET, 10);
+        assertFalse(passage.nearExterior(start.down(4), 12));
+        assertNull(passage.walkOut(paths, sight, null, start, 200));
+        sight.recordObserved(FEET.south(4).down(), Blocks.WATER.getDefaultState(), false);
+        assertNull(passage.walkOut(paths, sight, null, start, 60));
+        assertNull(passage.target());
+        assertFalse(passage.leavingCover());
+        passage.reset();
+        assertFalse(passage.nearExterior(start, 61));
+    }
+
+    @Test void takeAShortVisibleContourBeforeBuildingAcrossTheCliff() {
+        var sight = new Perception(null, false);
+        for (int n = 0; n <= 9; n++) tread(sight, FEET.south(n), Blocks.STONE);
+        for (int n = 1; n <= 4; n++) sight.recordObserved(FEET.south(n).down(),
+            Blocks.AIR.getDefaultState(), false);
+        assertEquals(4, onward(sight, new SurfaceCourse(), 6).steps().stream().mapToInt(s -> s.toPlace().size()).sum());
+        tread(sight, FEET.east(), Blocks.STONE);
+        for (int n = 0; n <= 6; n++) tread(sight, FEET.east(2).south(n), Blocks.STONE);
+        var plan = onward(sight, new SurfaceCourse(), 6);
+        assertNotNull(plan);
+        assertTrue(plan.steps().stream().allMatch(s -> s.toBreak().isEmpty() && s.toPlace().isEmpty()));
+        assertEquals(FEET.east(2).south(5), plan.bestNode());
+    }
 }

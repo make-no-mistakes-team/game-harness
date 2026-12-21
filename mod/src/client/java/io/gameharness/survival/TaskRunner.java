@@ -895,6 +895,11 @@ final class TaskRunner {
                 && !motor.isMining() && !committedOreWork() && !hunt.committed(tick)
                 && (player.hasVehicle() || !isUndergroundOrRoofed(player, client.world) || belowSurfaceRim(player))) {
             course.tick(player.getPos(), tick);
+            if (player.isOnGround() && !player.isTouchingWater() && !player.hasVehicle()
+                    && client.world.isSkyVisible(player.getBlockPos()) && !belowSurfaceRim(player)
+                    && ShoreExit.dry(player.getBlockPos(), this::shoreCell)) {
+                passage.walkedOutside(player.getBlockPos(), tick);
+            }
             if (directedSurfaceLeg()) {
                 course.observeAxis(player.getPos(), surfaceBearing(player),
                     player.isOnGround() || player.hasVehicle() || player.isTouchingWater(), tick);
@@ -8051,8 +8056,34 @@ final class TaskRunner {
         return true;
     }
 
+    private boolean leaveSurfaceOverhang(ClientPlayerEntity player, int tick) {
+        if (!terrainTask() || overlandWaypoint || route.hasPlan() || passage.target() != null
+                || player.isTouchingWater() || player.isInLava() || player.hasVehicle()
+                || player.isUsingItem() || motor.isMining() || committedOreWork() || hunt.committed(tick)
+                || reflexes.flood.near(player.getBlockPos()) || perception.hasIncomingArrow()
+                || !perception.visibleHostiles().isEmpty()) return false;
+        // Don't start an excavation in the middle of the jump into cover.
+        if (!player.isOnGround()) {
+            if (player.isClimbing() || !passage.nearExterior(player.getBlockPos(), tick)) return false;
+            statusText = "settling on the ledge under cover";
+            return true;
+        }
+        var plan = passage.walkOut(pathfinder, perception, player, player.getBlockPos(), tick);
+        if (plan == null) return false;
+        if (behindRetreat(player.getBlockPos(), plan.bestNode())) {
+            passage.clear();
+            return false;
+        }
+        sideStepUntil = replanCooldown = 0;
+        exploreClimbingOut = false;
+        passagePlan = plan;
+        route.setPlan(plan);
+        return continuePassage(player, tick);
+    }
+
     private void climbToSurface(ClientPlayerEntity player, ClientWorld world, int currentTick, String label) {
         statusText = label;
+        if (surfaceClimbDetourTicks == 0 && leaveSurfaceOverhang(player, currentTick)) return;
         if (surfaceClimbDetourTicks == 0 && followStairs(player, null, 0, currentTick)) return;
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
         Pathfinder.Options climbOpts = hasAnyPickaxe(player) ? opts : opts.withBareHandedEscape();
@@ -8223,9 +8254,16 @@ final class TaskRunner {
     static Pathfinder.Plan onwardPassage(Pathfinder paths, Perception sight, ClientPlayerEntity player,
                                          TerrainPassage passage, SurfaceCourse course, ShoreExit.Probe probe,
                                          BlockPos feet, double axis, int supply, int tick) {
-        var goal = passage.onward(feet, axis, course, probe, tick);
+        var goal = passage.onward(feet, axis, course, probe, tick, false);
         var plan = paths.search(sight, player, feet, goal, Pathfinder.Options.passage(Math.min(6, supply)));
-        return TerrainPassage.useful(plan, feet, axis) ? plan : null;
+        boolean useful = TerrainPassage.useful(plan, feet, axis);
+        if (useful && plan.steps().stream().allMatch(s -> s.toPlace().isEmpty() && s.toBreak().isEmpty())) return plan;
+        // A shorter walk around a cliff may miss the farther search horizon.
+        // Look for that contour before spending blocks on a bridge or a tower.
+        var walk = paths.search(sight, player, feet, passage.onward(feet, axis, course, probe, tick, true),
+            TerrainPassage.WALK);
+        if (TerrainPassage.useful(walk, feet, axis)) return walk;
+        return useful ? plan : null;
     }
 
     private boolean tryTerrainPassage(ClientPlayerEntity player, ClientWorld world, BlockPos trunk, int tick) {
@@ -8312,7 +8350,7 @@ final class TaskRunner {
         if (passagePlan != route.currentPlan() || !terrainTask() || wet || reflexes.flood.near(player.getBlockPos())
                 || active.kind() == TaskKind.GATHER_WOOD && !passageCommitted()
                     && findImmediateReachableLog(player, client.world) != null
-                || TaskPolicy.lavaSurvey(active) && !passageCommitted()
+                || TaskPolicy.lavaSurvey(active) && !passage.leavingCover() && !passageCommitted()
                     && (survey.reached() || Math.cos(passage.heading() - surfaceBearing(player)) < 0)) {
             if (passagePlan == route.currentPlan()) route.clear();
             passagePlan = null;
@@ -8323,12 +8361,14 @@ final class TaskRunner {
         boolean progressing = !player.isOnGround() || route.isMidPillar() || passage.advancing(player.getBlockPos(), tick);
         RouteExecutor.Status result = progressing && route.hasPlan() ? route.tick(tick, false) : RouteExecutor.Status.STUCK;
         if (result == RouteExecutor.Status.RUNNING) {
-            statusText = "crossing to observed land at " + site.toShortString();
+            statusText = passage.leavingCover() ? "walking back out from under the overhang"
+                : "crossing to observed land at " + site.toShortString();
             return true;
         }
         // A disproved edge isn't a disproved destination. Try one complete route
         // around the newly retired step, without restarting the passage budget.
-        if (result == RouteExecutor.Status.INVALIDATED && player.isOnGround() && passage.retryEdge()) {
+        if (result == RouteExecutor.Status.INVALIDATED && !passage.leavingCover()
+                && player.isOnGround() && passage.retryEdge()) {
             Pathfinder.Plan alternate = pathfinder.search(perception, player, player.getBlockPos(),
                 Pathfinder.Goal.near(site, 0), Pathfinder.Options.passage(scaffoldCount(player)));
             if (alternate.complete() && !alternate.isEmpty() && (!directedSurfaceLeg()
@@ -8343,7 +8383,8 @@ final class TaskRunner {
         route.clear();
         passagePlan = null;
         if (arrived) {
-            if (directedSurfaceLeg() && Math.cos(passage.heading() - surfaceBearing(player)) >= .5) course.rejoined();
+            if (passage.leavingCover()) course.failedPassage(player.getPos(), passage.heading() + Math.PI, tick);
+            else if (directedSurfaceLeg() && Math.cos(passage.heading() - surfaceBearing(player)) >= .5) course.rejoined();
             passage.arrived(tick);
             exploreLastPos = player.getPos();
             exploreStuckTicks = headingBadFlipStreak = overlandDetourUntil = 0;

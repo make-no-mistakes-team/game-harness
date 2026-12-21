@@ -12,7 +12,7 @@ import net.minecraft.util.math.Vec3d;
 final class CaveJourney {
     private final ResourceExpedition distance = new ResourceExpedition();
     private String purpose;
-    private int level, failures;
+    private int level, walkMisses, cutMisses;
     private boolean active, excavating, survey;
     private int blindCuts, countedAt;
     private final List<BlockPos> rejected = new ArrayList<>();
@@ -25,7 +25,7 @@ final class CaveJourney {
         blindCuts = countedAt = 0;
         survey = false;
         purpose = null;
-        failures = 0;
+        walkMisses = cutMisses = 0;
         rejected.clear();
         listened = glance = null;
         distance.reset();
@@ -62,7 +62,7 @@ final class CaveJourney {
         if (distance.request(task, from) || task.pos() != null && level != task.pos().getY()) {
             blindCuts = 0;
             target = null;
-            failures = 0;
+            walkMisses = cutMisses = 0;
             rejected.clear();
             listened = glance = null;
         }
@@ -101,11 +101,11 @@ final class CaveJourney {
     boolean hasLeg() { return target != null; }
     BlockPos target() { return target; }
     boolean excavating() { return excavating; }
-    boolean exhausted() { return failures >= 3; }
-    ResourceExpedition.Snapshot snapshot() { return distance.snapshot(true, failures > 0, exhausted()); }
+    boolean exhausted() { return cutMisses >= 3; }
+    ResourceExpedition.Snapshot snapshot() { return distance.snapshot(true, !rejected.isEmpty(), exhausted()); }
 
     void arrive() {
-        failures = 0;
+        walkMisses = cutMisses = 0;
         target = null;
         rejected.clear();
     }
@@ -114,7 +114,8 @@ final class CaveJourney {
         if (target == null) return;
         rejected.add(target);
         target = null;
-        failures++;
+        if (excavating) cutMisses++;
+        else walkMisses++;
     }
 
     // A directed journey has no resource-specific authority. Check an in-course
@@ -157,15 +158,17 @@ final class CaveJourney {
 
     void plan(BlockPos feet, Collection<Perception.CaveSight> sights, Function<BlockPos, BlockPos> tread,
               Predicate<BlockPos> safe, boolean canMine, Perception terrain) {
-        // After the ordinary alternatives fail, allow one newly seen dry
-        // extension to reopen the route, but no more speculative excavation.
-        if (failures >= 4) return;
+        // A shelf across a gap can look promising at several points and
+        // fail every walking search. Keep a separate allowance for short
+        // cuts, without revisiting those same destinations indefinitely.
+        boolean tryTreads = walkMisses < 3;
+        if (!tryTreads && exhausted()) return;
         legTicks = stalled = 0;
         double heading = distance.bearing();
         double dx = Math.cos(heading), dz = Math.sin(heading);
         double best = Double.NEGATIVE_INFINITY;
         excavating = false;
-        for (var sight : sights) {
+        if (tryTreads) for (var sight : sights) {
             BlockPos pos = sight.pos();
             double range = feet.getSquaredDistance(pos);
             if (range > (survey ? 32 * 32 : 24 * 24) || range < 9 || sight.skyLight() > 11) continue;
@@ -184,7 +187,7 @@ final class CaveJourney {
         }
         // A sunlit bank or a gallery in unfamiliar rock may never be labelled
         // a cave. Check remembered footing along the course before tunnelling.
-        if (terrain != null && target == null) {
+        if (tryTreads && terrain != null && target == null) {
             for (int turn : new int[]{0, -1, 1, -2, 2}) {
                 double angle = heading + turn * Math.PI / 8;
                 for (int range = 12; range >= 4; range--) {

@@ -112,6 +112,26 @@ final class CaveJourneyTest {
         assertFalse(trip.admit(seek("meadows", FEET.north(100)), START, false));
     }
 
+    @Test void unreachableWalkingGoalsDoNotSpendTheOnlyChanceToCutThroughRock() {
+        var candidates = java.util.stream.IntStream.rangeClosed(1, 6)
+            .mapToObj(i -> new Perception.CaveSight(FEET.east(3 * i), -48, 0, false, 1)).toList();
+        assertTrue(trip.admit(seek("a higher viewpoint", FEET.east(60).up(9)), START, true, true));
+        trip.observe(START, "nether_wastes", 0, 1);
+        for (int i = 0; i < 3; i++) {
+            trip.plan(FEET, candidates, p -> p, p -> true, true);
+            assertTrue(trip.hasLeg());
+            assertFalse(trip.excavating());
+            trip.reject();
+        }
+        assertFalse(trip.exhausted(), "no excavation has been attempted");
+        trip.plan(FEET, candidates, p -> p, p -> true, true);
+        assertTrue(trip.excavating());
+        assertTrue(trip.target().getY() > FEET.getY());
+        trip.reject();
+        trip.plan(FEET, candidates, p -> p, p -> false, true);
+        assertFalse(trip.hasLeg(), "never override an unsafe wall");
+    }
+
     @Test void reissuedOrderKeepsDistanceAndDoesNotTurnTowardAPassedMarker() {
         var task = seek("quartz", FEET.east(30));
         trip.admit(task, START, true);

@@ -106,6 +106,43 @@ final class StairApproachTest {
         assertEquals(DIG, decide(bank, 111));
     }
 
+    @Test void anActualBankOutranksAnImprovingTreeBearing() {
+        var old = ORIGIN.east(60);
+        var shore = ORIGIN.west(8);
+        for (int x = -7; x <= 10; x++) tread(ORIGIN.east(x), Blocks.ICE);
+        sight.recordObserved(old, Blocks.SPRUCE_LOG.getDefaultState(), false);
+        assertEquals(APPROACH, decide(ORIGIN, 1));
+        assertEquals(old, search.target());
+        tread(shore, Blocks.SAND);
+        tread(shore.west(), Blocks.SANDSTONE);
+        for (int tick = 2; tick <= 15; ++tick) decide(ORIGIN.east(tick / 4), tick);
+        assertEquals(shore, search.target());
+    }
+
+    @Test void keepTheSearchWhenTheBankIsOneStepAwayAtBudget() {
+        var shore = ORIGIN.north(42);
+        for (int z = 0; z < 42; z++) tread(ORIGIN.north(z), Blocks.ICE);
+        tread(shore, Blocks.GRASS_BLOCK);
+        tread(shore.north(), Blocks.STONE);
+        for (int tick = 0; tick <= 420; ++tick) {
+            assertEquals(APPROACH, decide(ORIGIN.north(Math.min(tick / 10, 41)), tick + 1));
+        }
+        assertEquals(DIG, decide(shore, 422));
+    }
+
+    @Test void aRefusalIsBoundedEvenIfNewOrdersKeepArrivingAndFreshGroundCanReopenIt() {
+        tread(ORIGIN, Blocks.ICE);
+        for (int tick = 1; tick <= 420; ++tick) decide(ORIGIN, tick);
+        assertEquals(BLOCKED, decide(ORIGIN, 421));
+        assertEquals(BLOCKED, decide(ORIGIN, 440));
+        assertEquals(LOOK, decide(ORIGIN, 680));
+        for (int tick = 681; tick <= 1100; ++tick) decide(ORIGIN, tick);
+        assertEquals(BLOCKED, decide(ORIGIN, 1101));
+        tread(ORIGIN.north(3), Blocks.STONE);
+        tread(ORIGIN.north(4), Blocks.STONE);
+        assertEquals(APPROACH, decide(ORIGIN, 1111));
+    }
+
     @Test void taskChangesDoNotProlongTheSearchAndOnlyLocalBlindFailuresCallForAScout() {
         tread(ORIGIN, Blocks.ICE);
         int tick = 0;
@@ -117,12 +154,25 @@ final class StairApproachTest {
         }
         assertEquals(BLOCKED, decide(ORIGIN, ++tick));
         var local = new TaskRunner.Task("local-1", MINE_ORE, "iron", 4, null, true, "local");
-        assertEquals(EXPLORE, TaskRunner.localSearch(local, true).kind());
-        assertSame(local, TaskRunner.localSearch(local, false));
+        assertEquals(EXPLORE, TaskRunner.localSearch(local, sight, ORIGIN, java.util.Set.of(), p -> true, false).kind());
         var selected = new TaskRunner.Task("local-2", MINE_ORE, "iron", 4, ORIGIN, true, "local");
-        assertSame(selected, TaskRunner.localSearch(selected, true));
+        assertSame(selected, TaskRunner.localSearch(selected, sight, ORIGIN, java.util.Set.of(), p -> true, false));
         var order = new TaskRunner.Task("choice", MINE_ORE, "iron", 4, null, true, "model");
-        assertSame(order, TaskRunner.localSearch(order, true));
+        assertSame(order, TaskRunner.localSearch(order, sight, ORIGIN, java.util.Set.of(), p -> true, false));
         assertEquals(LOOK, decide(ORIGIN, tick + 501));
+    }
+
+    @Test void reconsiderNewOreBeforeLeavingTheLevelDuringLocalCooldown() {
+        var local = new TaskRunner.Task("local", MINE_ORE, "iron", 4, null, true, "local");
+        var feet = ORIGIN.down(47);
+        var ore = feet.south(7);
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        sight.recordObserved(ore.up(), Blocks.AIR.getDefaultState(), false);
+        assertSame(local, TaskRunner.localSearch(local, sight, feet, java.util.Set.of(), p -> true, true));
+        var detour = TaskRunner.localSearch(local, sight, feet, java.util.Set.of(ore), p -> true, true);
+        assertEquals(EXPLORE, detour.kind());
+        var journey = new CaveJourney();
+        assertTrue(journey.admit(detour, net.minecraft.util.math.Vec3d.ofBottomCenter(feet), true));
+        assertEquals(16, journey.level());
     }
 }

@@ -8432,18 +8432,27 @@ final class TaskRunner {
     /** Unassigned time permits local observation and recovery. Only player-only play chooses a new goal here. */
     private Task planNextLocalTask(ClientPlayerEntity player) {
         var proposed = chooseLocalTask(player);
-        if (proposed == null || modelControlled) return proposed;
-        return localSearch(proposed, isLocalTaskOnCooldown(proposed.kind(), proposed.target(), lastTick));
+        if (proposed == null || modelControlled || proposed.pos() != null
+                || proposed.kind() != TaskKind.MINE_ORE && proposed.kind() != TaskKind.MINE_STONE
+                || !isLocalTaskOnCooldown(proposed.kind(), proposed.target(), lastTick)) return proposed;
+        var feet = player.getBlockPos();
+        return localSearch(proposed, perception, feet, blacklistedTargets,
+            p -> !MiningFace.supports(player.getBoundingBox(), p) && availableOre(feet, p),
+            isUndergroundOrRoofed(player, client.world));
     }
 
-    static Task localSearch(Task task, boolean cooling) {
-        // A failed blind dig needs new terrain. Leave explicit orders, a
-        // newly located ore and model work untouched.
-        if (cooling && "local".equals(task.source()) && task.pos() == null
-                && (task.kind() == TaskKind.MINE_ORE || task.kind() == TaskKind.MINE_STONE)) {
-            return new Task(task.id(), TaskKind.EXPLORE, "explore", 10, null, true, "local");
+    static Task localSearch(Task task, Perception sight, BlockPos feet, Set<BlockPos> skipped,
+                            java.util.function.Predicate<BlockPos> available, boolean underground) {
+        if (!"local".equals(task.source()) || task.pos() != null) return task;
+        var kind = gatherOreKind(task.target());
+        if (task.kind() == TaskKind.MINE_ORE && kind != null) {
+            var seen = new OreDeposits(sight, Vec3d.ofBottomCenter(feet), true, p -> false)
+                .prospect(kind, false, skipped, available);
+            if (seen != null) return task;
         }
-        return task;
+        // A failed blind dig needs new ground, not a mandatory trip to the surface.
+        return new Task(task.id(), TaskKind.EXPLORE,
+            underground ? "seek:underground:" + task.target() + " approach" : "explore", 10, null, true, "local");
     }
 
     private Task chooseLocalTask(ClientPlayerEntity player) {
@@ -10048,6 +10057,11 @@ final class TaskRunner {
     }
 
     private void walkDryHeading(ClientPlayerEntity player, ClientWorld world, double headingRad, int currentTick, String label) {
+        walkDryHeading(player, world, headingRad, currentTick, label, null);
+    }
+
+    private void walkDryHeading(ClientPlayerEntity player, ClientWorld world, double headingRad, int currentTick,
+                                String label, BlockPos landmark) {
         statusText = label;
         if ((player.isTouchingWater() || shoreExit.active()) && leaveWater(player, currentTick)) return;
         double dx = Math.cos(headingRad);
@@ -10095,7 +10109,9 @@ final class TaskRunner {
         // Humanized discrete curved glances left/right while marching along the committed dry-land heading
         // (holds each gaze fixation still instead of robotic continuous sine-wave camera panning!)
         float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        motor.lookAroundHumanized(moveYaw, 4.0f, 52.0f, 8.0f, currentTick, Motor.LookMode.NORMAL);
+        if (landmark != null)
+            motor.lookAlongTravel(moveYaw, 8, Math.sqrt(landmark.getSquaredDistance(player.getBlockPos())));
+        else motor.lookAroundHumanized(moveYaw, 4.0f, 52.0f, 8.0f, currentTick, Motor.LookMode.NORMAL);
         motor.moveToward(target, !player.isTouchingWater(), jump, false, false);
     }
 
@@ -10492,9 +10508,16 @@ final class TaskRunner {
         if (!stairApproach.active() && (!player.isOnGround()
                 || !StairApproach.thin(perception, feet) && !StairApproach.wet(perception, feet)
                 && (progressMonitor == null || progressMonitor.permitsStair(feet, threshold, tick)))) return false;
+        var previous = stairApproach.target();
         var action = stairApproach.next(perception, feet, player.isOnGround() && !player.isTouchingWater(),
             player.getYaw(), tick, at -> (progressMonitor == null || progressMonitor.permitsStair(at, threshold, tick))
                 && !oreThreatened(feet, at));
+        if (tracer != null && (!java.util.Objects.equals(previous, stairApproach.target())
+                || action == StairApproach.Action.BLOCKED)) {
+            tracer.event("stair_site", "action", action.name(), "from", feet.toShortString(),
+                "target", stairApproach.target() == null ? "" : stairApproach.target().toShortString(),
+                "bearingOnly", stairApproach.target() != null && stairApproach.hint());
+        }
         if (!stairApproach.owns(route.currentPlan())) route.clear();
         switch (action) {
             case DIG -> {
@@ -10525,7 +10548,7 @@ final class TaskRunner {
                     if (state == RouteExecutor.Status.STUCK) stairApproach.reject();
                 } else {
                     double bearing = Math.atan2(goal.getZ() - feet.getZ(), goal.getX() - feet.getX());
-                    walkDryHeading(player, world, bearing, tick, statusText);
+                    walkDryHeading(player, world, bearing, tick, statusText, goal);
                 }
             }
         }

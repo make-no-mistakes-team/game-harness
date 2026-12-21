@@ -16,7 +16,7 @@ final class StairApproach {
     enum Action { DIG, LOOK, APPROACH, SCOUT, BLOCKED }
     private final List<BlockPos> rejected = new ArrayList<>();
     private BlockPos origin, target;
-    private int spent, last, check, progress, looks, sinceLook;
+    private int spent, last, check, progress, looks, sinceLook, refusedAt = -1;
     private float turn;
     private double best;
     private boolean hint;
@@ -25,6 +25,7 @@ final class StairApproach {
     boolean active() { return origin != null; }
     BlockPos target() { return target; }
     float turn() { return turn; }
+    boolean hint() { return hint; }
     boolean owns(Pathfinder.Plan plan) { return path != null && path == plan; }
     void follow(Pathfinder.Plan plan) { path = plan; }
 
@@ -33,6 +34,7 @@ final class StairApproach {
         path = null;
         rejected.clear();
         spent = looks = check = 0;
+        refusedAt = -1;
     }
 
     static boolean terrain(BlockState state) {
@@ -84,7 +86,7 @@ final class StairApproach {
         return accept.test(at);
     }
 
-    private BlockPos select(Perception sight, BlockPos feet, Predicate<BlockPos> accept) {
+    private BlockPos select(Perception sight, BlockPos feet, Predicate<BlockPos> accept, boolean firmOnly) {
         var walked = sight.stairs().lastLanding(p -> allowed(feet, p, accept) && ready(sight, p));
         if (walked != null) return walked;
         BlockPos ground = null, landmark = null;
@@ -97,12 +99,12 @@ final class StairApproach {
             if (ready(sight, at)) {
                 near = d;
                 ground = at;
-            } else if (d > 4 && d < distance && !thin(sight, at) && !wet(sight, at)) {
+            } else if (!firmOnly && d > 4 && d < distance && !thin(sight, at) && !wet(sight, at)) {
                 distance = d;
                 landmark = at;
             }
         }
-        if (ground != null) return ground;
+        if (ground != null || firmOnly) return ground;
         for (var log : sight.observedLogs()) {
             double d = feet.getSquaredDistance(log);
             if (d > 9 && d < distance && allowed(feet, log, accept) && sight.getObserved(log) != null) {
@@ -124,7 +126,8 @@ final class StairApproach {
      * reissued orders. A meal or a changed order ID buys no new attempt. */
     Action next(Perception sight, BlockPos feet, boolean grounded, float yaw, int tick,
                 Predicate<BlockPos> accept) {
-        if (active() && (tick - last > 400 || feet.getSquaredDistance(origin) > 72 * 72)) clear();
+        if (active() && (tick - last > 400 || refusedAt >= 0 && tick - refusedAt >= 200
+                || feet.getSquaredDistance(origin) > 72 * 72)) clear();
         last = tick;
         if (grounded && ready(sight, feet) && accept.test(feet)) {
             clear();
@@ -134,7 +137,7 @@ final class StairApproach {
             origin = feet.toImmutable();
             turn = yaw;
         }
-        if (++spent > 420 || rejected.size() >= 5) return Action.BLOCKED;
+        spent++;
         if (target != null) {
             double now = feet.getSquaredDistance(target);
             if (best - now >= 1) {
@@ -144,14 +147,27 @@ final class StairApproach {
             if (spent - progress >= 36 || grounded && (now == 0 || hint && now <= 4)
                     || !accept.test(target) || !hint && !ready(sight, target)) reject();
         }
-        if (target == null && spent >= check) {
-            check = spent + 5;
-            target = select(sight, feet, accept);
-            if (target != null) {
+        // A tree suggests a bearing only until a genuine landing comes into
+        // view. Don't keep aiming at a trunk across the next bay.
+        boolean exhausted = spent > 420 || rejected.size() >= 5;
+        if ((target == null || hint) && tick >= check) {
+            check = tick + (target == null ? 5 : 10);
+            var landing = select(sight, feet, accept, exhausted || target != null);
+            if (landing != null) {
+                refusedAt = -1;
+                path = null;
+                target = landing;
                 progress = spent;
                 best = feet.getSquaredDistance(target);
                 hint = !ready(sight, target);
             }
+        }
+        // Budget blind scouting separately from a progressing return.
+        // Refusing a duplicate request must not push the retry time out.
+        if (spent > 840 || exhausted && (target == null || hint && spent - progress >= 20)) {
+            if (refusedAt < 0) refusedAt = tick;
+            path = null;
+            return Action.BLOCKED;
         }
         if (target != null) return Action.APPROACH;
         if (looks < 3 && (spent == 1 || Math.abs(MathHelper.wrapDegrees(yaw - turn)) < 12

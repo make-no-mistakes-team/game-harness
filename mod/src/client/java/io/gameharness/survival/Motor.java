@@ -224,6 +224,7 @@ final class Motor {
         mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
         focused = shortApproach = working = walkingWorkPad = releaseForStep = false;
+        lastGuard = null;
         cuts.beginTick(currentTick);
         wantForward = false;
         wantBack = false;
@@ -292,6 +293,9 @@ final class Motor {
         }
     }
 
+    private FootingGuard.Action lastGuard;
+    FootingGuard.Action lastGuard() { return lastGuard; }
+
     private void guardMovement(ClientPlayerEntity player) {
         boolean wet = player.isTouchingWater();
         boolean atWork = working && player.isOnGround() && !wet && !committedLaunch
@@ -309,7 +313,8 @@ final class Motor {
             // Only a dry work walk may relax a route's general proximity
             // warning. The actual stride vetoes below always take precedence.
             if (atWork) wantSneak = workStance.hold(footing, player.getPos(), v, dx, dz, wantSneak, walkingWorkPad);
-            switch (footing.check(player.getPos(), v, dx, dz, wet, wantJump, landing, player.isOnGround(), player.getHealth())) {
+            lastGuard = footing.check(player.getPos(), v, dx, dz, wet, wantJump, landing, player.isOnGround(), player.getHealth());
+            switch (lastGuard) {
                 case FREE -> {}
                 case WALK -> wantSprint = false;
                 case BRAKE -> {

@@ -34,6 +34,7 @@ final class BehaviorTracer {
     private long bytesWritten;
     private boolean capped;
     private long lastTick;
+    private FootingGuard.Action lastGuard;
 
     // Last-seen transition state
     private String lastTaskKey = "";
@@ -74,6 +75,7 @@ final class BehaviorTracer {
         SurvivalReflexes reflexes,
         CaveExplorer caves,
         PortalCaster portal,
+        FootingGuard.Action guard,
         long tick
     ) {
         if (writer == null || capped || player == null) return;
@@ -101,7 +103,8 @@ final class BehaviorTracer {
         boolean atSite = !"idle".equals(portalStage) && !"none".equals(portalStage);
         boolean contact = player.horizontalCollision, wet = player.isTouchingWater(), ground = player.isOnGround();
         boolean changed = slot != lastSlot || !Objects.equals(taskKey, lastTaskKey)
-            || atSite && (walk != lastWalk || contact != lastContact || wet != lastWet || ground != lastGround)
+            || atSite && (walk != lastWalk || contact != lastContact || wet != lastWet || ground != lastGround
+                || guard != lastGuard)
             || sprintKey != lastSprintKey || player.isSprinting() != lastSprinting
             || sneakKey != lastSneakKey || player.isSneaking() != lastSneaking
             || !Objects.equals(status, lastStatus)
@@ -117,6 +120,7 @@ final class BehaviorTracer {
         lastSlot = slot;
         lastSprintKey = sprintKey;
         lastWalk = walk;
+        lastGuard = guard;
         lastGround = ground;
         lastWet = wet;
         lastContact = contact;
@@ -152,6 +156,7 @@ final class BehaviorTracer {
         obj.addProperty("ground", ground);
         obj.addProperty("wet", wet);
         obj.addProperty("collision", contact);
+        if (guard != null && guard != FootingGuard.Action.FREE) obj.addProperty("footing", guard.name());
         obj.addProperty("eyeHeight", Math.round(player.getEyeHeight(player.getPose()) * 1_000.0) / 1_000.0);
         obj.addProperty("air", player.getAir());
         obj.addProperty("armor", player.getArmor());

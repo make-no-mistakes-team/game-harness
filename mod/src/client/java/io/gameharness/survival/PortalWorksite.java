@@ -215,7 +215,8 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
 
     static boolean exposedDrop(Perception sight, BlockPos from, BlockPos to) {
         return Pathfinder.isAdjacentToOpenLavaDrop(sight, from.getX(), from.getY(), from.getZ())
-            || Pathfinder.isAdjacentToOpenLavaDrop(sight, to.getX(), to.getY(), to.getZ());
+            || Pathfinder.isAdjacentToOpenLavaDrop(sight, to.getX(), to.getY(), to.getZ())
+            || RouteExecutor.cornerFlow(sight, from, to);
     }
 
     /** Sneaking can leave the center over air while an edge of the body still

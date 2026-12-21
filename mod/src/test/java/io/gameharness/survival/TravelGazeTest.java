@@ -169,6 +169,45 @@ final class TravelGazeTest {
         assertFalse(RouteExecutor.dryTerrace(drop, map::get, map::get), "one-wide ledge");
     }
 
+    @Test void theFarCornerOfARecessCanBrakeASkewedStepEvenWithAClearCenter() {
+        VanillaTags.load();
+        for (var dir : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
+            var sight = new Perception(null, false);
+            var side = dir.rotateYCounterclockwise();
+            var from = BlockPos.ORIGIN;
+            var lower = from.offset(dir).down();
+            var drop = step(from, lower, DROP);
+            for (var stand : List.of(from, lower, lower.offset(side), lower.offset(side.getOpposite()))) {
+                sight.recordObserved(stand.down(), Blocks.OBSIDIAN.getDefaultState(), false);
+                for (int h = 0; h < 3; h++) sight.recordObserved(stand.up(h), Blocks.AIR.getDefaultState(), false);
+            }
+            for (var stop : List.of(lower.offset(dir), lower.offset(dir).offset(side.getOpposite()))) {
+                sight.recordObserved(stop, Blocks.OBSIDIAN.getDefaultState(), false);
+                sight.recordObserved(stop.up(), Blocks.AIR.getDefaultState(), false);
+            }
+            var lava = lower.offset(dir).offset(side);
+            sight.recordObserved(lava, Blocks.LAVA.getDefaultState(), false);
+            var guard = new FootingGuard(p -> {
+                var cell = sight.getObserved(p);
+                return cell == null ? Blocks.AIR.getDefaultState() : cell;
+            }, sight::getObserved);
+            var pos = Vec3d.ofBottomCenter(from).add(.71 * dir.getOffsetX(), 0, .71 * dir.getOffsetZ());
+            int dx = dir.getOffsetX(), dz = dir.getOffsetZ();
+            float straight = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            double yaw = Math.toRadians(straight - 70);
+            var keys = Motor.walkKeys(straight, (float) Math.toDegrees(yaw));
+            double x = (-keys.forward() * Math.sin(yaw) - keys.right() * Math.cos(yaw)) * Math.sqrt(.5);
+            double z = (keys.forward() * Math.cos(yaw) - keys.right() * Math.sin(yaw)) * Math.sqrt(.5);
+            assertEquals(FootingGuard.Action.BRAKE, guard.check(pos, Vec3d.ZERO, x, z, false, false, lower, true, 20));
+            assertTrue(PortalWorksite.exposedDrop(sight, from, lower), "align before the diagonal corner");
+            assertTrue(RouteExecutor.dryTerrace(drop, sight::getObserved, sight::getObserved));
+            assertTrue(RouteExecutor.terraceAligned(drop, pos, Vec3d.ZERO, straight));
+            assertEquals(FootingGuard.Action.WALK, guard.check(pos, Vec3d.ZERO, dx, dz, false, false, lower, true, 20));
+            sight.recordObserved(lower.offset(dir), Blocks.LAVA.getDefaultState(), false);
+            assertFalse(PortalWorksite.dryApproach(sight, lower).allowsStep(drop));
+        }
+    }
+
     @Test void aSingleStepHollowWithAnIntactFarWallCanBeEnteredFromEverySide() {
         VanillaTags.load();
         for (var dir : net.minecraft.util.math.Direction.Type.HORIZONTAL) {

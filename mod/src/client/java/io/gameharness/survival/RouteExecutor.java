@@ -436,7 +436,8 @@ final class RouteExecutor {
         boolean needJump = shouldJump(player, step);
         boolean nextIsBridge = plan != null && stepIndex + 1 < plan.steps().size()
             && plan.steps().get(stepIndex + 1).kind() == Pathfinder.MoveKind.BRIDGE;
-        boolean nearLavaDrop = nearLavaEdge(step.to()) || nearLavaEdge(player.getBlockPos());
+        boolean nearLavaDrop = nearLavaEdge(step.to()) || nearLavaEdge(player.getBlockPos())
+            || step.kind() == Pathfinder.MoveKind.DROP && cornerFlow(perception, step.from(), step.to());
         boolean cliff = Pathfinder.besideCliff(perception, step.to())
             || Pathfinder.besideCliff(perception, player.getBlockPos());
         boolean canSprint = !nextIsBridge && !nearLavaDrop && !cliff && canSprintSegment(player, stepIndex);
@@ -544,6 +545,23 @@ final class RouteExecutor {
         return pos.getY() < box.minY && pos.getY() + 1 >= box.minY - .1
             && pos.getX() < box.maxX && pos.getX() + 1 > box.minX
             && pos.getZ() < box.maxZ && pos.getZ() + 1 > box.minZ;
+    }
+
+    /** A diagonal key can carry the far shoulder over a stream at
+     * the end of a recessed step even with a dry center and both sides.
+     * Align before release. The final stride check still has veto power. */
+    static boolean cornerFlow(Perception sight, BlockPos from, BlockPos to) {
+        int dx = to.getX() - from.getX(), dz = to.getZ() - from.getZ();
+        if (from.getY() - to.getY() != 1 || Math.abs(dx) + Math.abs(dz) != 1) return false;
+        var end = to.add(dx, 0, dz);
+        for (int side = -1; side <= 1; side += 2) {
+            var corner = end.add(side * dz, 0, -side * dx);
+            for (int height = 0; height <= 1; height++) {
+                var cell = sight.getObserved(corner.up(height));
+                if (cell != null && cell.getFluidState().isIn(FluidTags.LAVA)) return true;
+            }
+        }
+        return false;
     }
 
     static boolean terraceAligned(Pathfinder.Step step, Vec3d pos, Vec3d velocity, float yaw) {

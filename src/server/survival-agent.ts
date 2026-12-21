@@ -405,8 +405,11 @@ export class SurvivalAgent {
     // to the server. Supply the same private file explicitly on both sides.
     const launch = tools.kind === "mac" ? command : [tools.wrapper, "-a", "-f", authority, "-s",
       `-screen 0 1280x720x24 -nolisten tcp -auth ${authority}`, ...command];
+    // Keep the write end for the lifetime of this backend. An abrupt exit
+    // closes it even if the detached runner has already been reparented.
+    if (tools.kind === "mac") env.GAMEHARNESS_DESKTOP_OWNER_PIPE = "1";
     const child = spawn(launch[0]!, launch.slice(1), {
-      cwd: this.root, env, detached: true, stdio: ["ignore", "pipe", "pipe"],
+      cwd: this.root, env, detached: true, stdio: [tools.kind === "mac" ? "pipe" : "ignore", "pipe", "pipe"],
     });
     const wrapper = child.pid;
     const basename = new RegExp(`^\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}\\.\\d{3}Z-${attempt.goal}-[A-Za-z0-9]{6}$`);
@@ -417,7 +420,7 @@ export class SurvivalAgent {
         attempt.view.run = path.basename(line);
       startupStatus ??= startupFailure(line);
     };
-    for (const stream of [child.stdout, child.stderr]) {
+    for (const stream of [child.stdout!, child.stderr!]) {
       let pending = "";
       stream.setEncoding("utf8");
       stream.on("data", (text: string) => {

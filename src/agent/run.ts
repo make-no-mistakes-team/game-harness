@@ -879,6 +879,9 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
   const controller = new AbortController();
   const signal = controller.signal;
   const abort = (status: Status, message: string) => controller.abort(new Stop(status, message));
+  const ownerPipe = macOS && process.env.GAMEHARNESS_DESKTOP_OWNER_PIPE === "1" ? process.stdin : null;
+  const ownerLost = () => abort("interrupted", "The desktop backend exited.");
+  ownerPipe?.once("end", ownerLost).once("error", ownerLost).once("close", ownerLost).resume();
   let receivedSignal: NodeJS.Signals | undefined;
   function interrupt(name: NodeJS.Signals) {
     receivedSignal ??= name;
@@ -1515,6 +1518,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         }
       }
     } finally {
+      ownerPipe?.off("end", ownerLost).off("error", ownerLost).off("close", ownerLost).destroy();
       for (const { name, listener } of interrupts) process.off(name, listener);
     }
   }

@@ -106,8 +106,10 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
     BlockPos dock() {
         if (dockOverride != null) return dockOverride;
         if (method == Method.MOLD) return new ShoreWaterfall(site).pad();
-        BlockPos stand = site.a2().offset(site.shore(), 2);
-        return method == Method.SHORE ? stand.up() : stand;
+        // The middle of the bank becomes the outlet and its baffle.
+        // Return around the low end, which remains open even after conversion.
+        if (method == Method.SHORE) return site.a0().offset(site.shore(), 2).up();
+        return site.a2().offset(site.shore(), 2);
     }
 
     /** Cut a recessed basin in a dry pad. The water curtain is on the far
@@ -190,6 +192,27 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
     }
 
     record Walk(BlockPos from, int distance) {}
+
+    /** A fast route over a cooled corner can ask the motor to release
+     * crouch beside an open lava drop. Price only executable descents.
+     * Execution still checks alignment and the live runout. */
+    static Pathfinder.Goal dryApproach(Perception sight, BlockPos dest) {
+        var goal = Pathfinder.Goal.near(dest, .75);
+        return new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) { return goal.isSatisfied(x, y, z); }
+            public double heuristic(int x, int y, int z) { return goal.heuristic(x, y, z); }
+
+            public boolean allowsStep(Pathfinder.Step step) {
+                if (step.kind() == Pathfinder.MoveKind.SWIM) return false;
+                if (step.kind() != Pathfinder.MoveKind.DROP) return true;
+                BlockPos from = step.from(), to = step.to();
+                if (!Pathfinder.dry(sight.getObserved(to))) return false;
+                boolean exposed = Pathfinder.isAdjacentToOpenLavaDrop(sight, from.getX(), from.getY(), from.getZ())
+                    || Pathfinder.isAdjacentToOpenLavaDrop(sight, to.getX(), to.getY(), to.getZ());
+                return !exposed || RouteExecutor.dryTerrace(step, sight::getObserved, sight::getObserved);
+            }
+        };
+    }
 
     /** Sneaking can leave the center over air while an edge of the body still
      * rests on a stair. Walk back onto that tread before using it as a route origin. */

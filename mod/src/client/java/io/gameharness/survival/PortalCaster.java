@@ -2649,14 +2649,20 @@ final class PortalCaster {
 
     // ===================== STAGE 5: DRAIN, IGNITE, ENTER NETHER =====================
 
+    private BlockPos ignitionApproach(ClientPlayerEntity player) {
+        var approach = route.hasPlan() || !player.isOnGround() ? activeRouteDest : null;
+        return CarriedFrame.ignition(work, observedProbe(), player.getBlockPos(), approach);
+    }
+
     private RunStatus tickDrainInterior(ClientPlayerEntity player, ClientWorld world) {
         statusText = "waiting for portal interior to drain";
-        // Walk calmly to dry shore in front of the open a2 portal lane while water finishes draining
+        // Keep the cooled stance during drainage. If displaced, find an
+        // accessible face again with the installed guide in the way.
         BlockPos stand = !frameRequested
                 && new ShoreWaterfall(site).canStand(player.getBlockPos(), world::getBlockState)
-            ? player.getBlockPos() : frameRequested
-                ? CarriedFrame.ignition(work, observedProbe(), player.getBlockPos()) : workStand(site.a2(), 2);
+            ? player.getBlockPos() : ignitionApproach(player);
         if (!player.getBlockPos().equals(stand)) {
+            statusText = "approaching an ignition face from " + stand.toShortString();
             navigateDryAroundPool(player, world, stand);
         } else {
             motor.lookAtPoint(Vec3d.ofCenter(site.a2()), Motor.LookMode.FINE);
@@ -2702,21 +2708,24 @@ final class PortalCaster {
             setStage(Stage.ENTER_PORTAL);
             return RunStatus.RUNNING;
         }
-        if (!dryFooting(player, world) || bucketCooldownTicks > 0) return RunStatus.RUNNING;
+        if (!dryFooting(player, world)) {
+            if (route.hasPlan() && activeRouteDest != null)
+                navigateDryAroundPool(player, world, activeRouteDest);
+            return RunStatus.RUNNING;
+        }
+        if (bucketCooldownTicks > 0) return RunStatus.RUNNING;
         int flintSlot = ensureItemInHotbar(player, Items.FLINT_AND_STEEL);
         if (flintSlot < 0) {
             if (gui.isBusy()) return RunStatus.RUNNING;
             return fail("missing flint and steel: " + statusText);
         }
 
-        // Stand directly on open dry shore in front of the drain gutter a2.offset(shore, 2).up() (or inside dry gutter a2.offset(shore))
         BucketPlaceAim aim = findExplicitFaceAim(player, world, site.a2().down(), Direction.UP);
         if (aim == null) aim = findExplicitFaceAim(player, world, site.a1().down(), Direction.UP);
         if (aim == null) aim = findExplicitFaceAim(player, world, site.a3(), site.backAlong());
-        if (frameRequested && aim == null) aim = findExplicitFaceAim(player, world, site.a0(), site.along());
+        if (aim == null) aim = findExplicitFaceAim(player, world, site.a0(), site.along());
         if (aim == null) {
-            BlockPos stand = frameRequested ? CarriedFrame.ignition(work, observedProbe(), player.getBlockPos())
-                : workStand(site.a2(), 2);
+            BlockPos stand = ignitionApproach(player);
             navigateDryAroundPool(player, world, stand);
             return RunStatus.RUNNING;
         }
@@ -2872,7 +2881,8 @@ final class PortalCaster {
         // A missing route is not permission to walk straight off a ledge toward a waypoint.
         if (!route.hasPlan()) {
             Pathfinder.Options opts = new Pathfinder.Options(false, false, false, false, false, true, 1, 0);
-            Pathfinder.Plan plan = pathfinder.search(perception, player, player.getBlockPos(), Pathfinder.Goal.near(dest, 0.75), opts);
+            Pathfinder.Plan plan = pathfinder.search(perception, player, player.getBlockPos(),
+                PortalWorksite.dryApproach(perception, dest), opts);
             if (!plan.isEmpty()) {
                 route.setPlan(plan);
             } else {

@@ -29,6 +29,37 @@ final class PortalWorksiteTest {
         @Override public boolean isClearableDryBlock(BlockPos p) { return isSolid(p) && !protectedBlocks.contains(p); }
     }
 
+    @Test void walkAroundTheGuideAvoidsAnUnusableDescentBesideLava() {
+        VanillaTags.load();
+        var rock = net.minecraft.block.Blocks.STONE.getDefaultState();
+        var air = net.minecraft.block.Blocks.AIR.getDefaultState();
+        var lava = net.minecraft.block.Blocks.LAVA.getDefaultState();
+        for (var side : Direction.Type.HORIZONTAL) {
+            var site = new ShoreSite(FEET, side.rotateYCounterclockwise(), side);
+            var fall = new ShoreWaterfall(site);
+            var sight = new Perception(null, false);
+            for (int x = -3; x <= 6; x++) for (int z = -4; z <= 3; z++) {
+                var p = FEET.offset(site.along(), x).offset(side, z);
+                sight.recordObserved(p, z >= 0 ? lava : rock, false);
+                for (int y = 1; y <= 5; y++) sight.recordObserved(p.up(y), air, false);
+            }
+            for (var p : site.interiorCells()) sight.recordObserved(p, air, false);
+            for (var p : java.util.List.of(site.a1().down(), site.a2().down(), site.a0(), site.a3(),
+                    fall.pad().down(), fall.alternate().down())) sight.recordObserved(p, rock, false);
+            for (var p : fall.supports()) if (!p.equals(fall.arm())) sight.recordObserved(p, rock, false);
+            var start = site.a0().offset(site.shore()).up(2);
+            var goal = PortalWorksite.dryApproach(sight, fall.pad());
+            var wrong = new Pathfinder.Step(start, site.a0().up(), Pathfinder.MoveKind.DROP,
+                java.util.List.of(), java.util.List.of(), 8);
+            assertFalse(goal.allowsStep(wrong));
+            var plan = new Pathfinder().search(sight, null, start, goal,
+                new Pathfinder.Options(false, false, false, false, false, true, 1, 0));
+            assertTrue(plan.complete(), plan::toString);
+            assertEquals(fall.pad(), plan.bestNode());
+            assertTrue(plan.steps().stream().allMatch(goal::allowsStep));
+        }
+    }
+
     @Test void cliffObservationDoesNotAuthorizeClearingTheShoreFromAbove() {
         Bank bank = new Bank();
         for (int x = -4; x <= 4; x++) for (int z = 2; z < 9; z++) bank.lava.add(FEET.add(x, -1, z));

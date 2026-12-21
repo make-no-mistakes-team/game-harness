@@ -129,6 +129,36 @@ final class CarriedFrameTest {
         }
     }
 
+    @Test void aCompletedGuideMustLeaveAReachableReturnAndAnIgnitionAngleAfterChangingMethods() {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            var bank = new Pad();
+            var site = new ShoreSite(BlockPos.ORIGIN, side.rotateYCounterclockwise(), side);
+            var work = new PortalWorksite(site, Method.SHORE, List.of(), site.bankFillCells(), 10);
+            var fall = new ShoreWaterfall(site);
+            bank.solid.addAll(fall.supports());
+            bank.solid.addAll(work.fill());
+            bank.solid.add(fall.pad().down());
+            bank.solid.add(fall.alternate().down());
+            bank.paid.addAll(List.of(site.a1().down(), site.a2().down(), site.a0(), site.a3(), site.a3().up()));
+            var exits = PortalWorksite.walks(bank, fall.pad(), 10);
+            assertFalse(exits.containsKey(fall.baffle().down()));
+            assertTrue(exits.containsKey(work.dock()), "the return cannot be under the baffle");
+            var converted = work.asFrame();
+            assertEquals(work.dock(), converted.dock());
+            bank.paid.addAll(site.allFrameCells());
+            for (var start : List.of(fall.step().up(), fall.baffle().up(), converted.dock())) {
+                var ignition = CarriedFrame.ignition(converted, bank, start);
+                var airborne = start.up();
+                assertEquals(ignition, CarriedFrame.ignition(converted, bank, airborne, ignition));
+                assertTrue(PortalWorksite.walks(bank, start, 10).containsKey(ignition));
+                assertFalse(site.isFrameOrInterior(ignition));
+                var eye = Vec3d.ofBottomCenter(ignition).add(0, 1.27, 0);
+                assertTrue(CarriedFrame.face(bank, eye, site.a2()) != null || CarriedFrame.face(bank, eye, site.a1()) != null,
+                    "the last placement may leave the player on top of the guide");
+            }
+        }
+    }
+
     @Test void ignitionFindsTheOpenLowerFaceFromEitherApproach() {
         var pad = new Pad();
         var work = PortalWorksite.dry(pad, SITE, Method.FRAME);

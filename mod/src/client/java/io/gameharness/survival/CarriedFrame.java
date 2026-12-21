@@ -170,13 +170,29 @@ final class CarriedFrame {
 
     /** A raised lip can hide the ignition face from the original return point. */
     static BlockPos ignition(PortalWorksite work, CellProbe probe, BlockPos feet) {
+        return ignition(work, probe, feet, null);
+    }
+
+    static BlockPos ignition(PortalWorksite work, CellProbe probe, BlockPos feet, BlockPos approach) {
         var site = work.site();
-        for (var stand : PortalWorksite.walks(probe, feet, 6).keySet()) {
+        // A jump can put the feet over open air. Rebuilding the walk map
+        // from that cell would redirect a working route to its origin.
+        if (approach != null) return approach;
+        for (var stand : PortalWorksite.walks(probe, feet, 10).keySet()) {
             int height = stand.getY() - site.a2().getY();
-            if (height < 0 || height > 1 || stand.down(height).getManhattanDistance(site.a2()) != 1
-                    || site.isFrameOrInterior(stand)) continue;
+            if (height < 0 || height > 1 || site.isFrameOrInterior(stand)) continue;
+            var floor = stand.down(height);
+            if (floor.getManhattanDistance(site.a2()) != 1 && floor.getManhattanDistance(site.a1()) != 1) continue;
             var eye = Vec3d.ofBottomCenter(stand).add(0, 1.27, 0);
             if (face(probe, eye, site.a2()) != null || face(probe, eye, site.a1()) != null) return stand;
+        }
+        // From above the guide the lane floor can be visible even when
+        // the eye ray to the ignition face is not. Find its approach with
+        // the normal route planner, then require a live face for the click.
+        if (work.method() == PortalWorksite.Method.SHORE || work.dockOverride() != null) {
+            var inner = new ShoreWaterfall(site).channel();
+            if (probe.isSolid(inner.down()) && probe.isWalkableSpace(inner)
+                    && probe.isWalkableSpace(inner.up())) return inner;
         }
         return work.dock();
     }

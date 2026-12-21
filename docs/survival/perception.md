@@ -133,11 +133,16 @@ It includes position, health, inventory, tasks, recent results and local
 assessments. The optional [tactical advisor](../../src/strategist/system-one.ts)
 gets a subset. Neither receives raw chunks, the block map, video or audio.
 
-`environment.visibleLava` counts remembered cells, not lava on screen.
+`environment.visibleLava` counts remembered cells. For wood, compare
+`environment.rememberedLogs` with `logInReach` before assuming the player
+can cut a trunk. A distant `logLead` may need a new approach.
 `nearbyFluids` distinguishes still and flowing fluids. `environment.audioCues`
 reports up to six recent sounds by kind, compass direction, proximity and
 age. Ore targets and landmarks can include exact coordinates. `combat.threats`
-marks estimates as `occluded`; `portal.lastScan` summarizes site selection.
+marks estimates as `occluded`. A `portal.lavaLead` suggests a viewpoint.
+`portal.casting` and `portal.frame` describe the site last assessed at
+`portal.assessedAt`, including supplies still needed. The player checks
+the site and the actual bucket ray again before acting.
 `combat.foodCount` counts ready meals, separate from `combat.rawMeat`.
 Emergency foods such as rotten flesh don't count as ready meals.
 `resourceExpedition` reports terrain, direction, displacement and changes

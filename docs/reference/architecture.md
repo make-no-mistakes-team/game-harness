@@ -22,8 +22,9 @@ player lives in the client. The recorder captures the private display.
 - **Attempt:** one launch, one goal, one recording and one final outcome.
   Storage admission and run ownership are separate from provider sessions.
 - **Life:** ordinary Survival can respawn within the attempt. The [life ledger](../../src/agent/lives.ts)
-  reconciles client receipts with saved death counts. A plan for a previous
-  life or dimension is stale.
+  reconciles client receipts with saved death counts. Each respawn or
+  dimension change starts a new visit. Returning through a portal doesn't
+  make a delayed order from the last visit valid again.
 
 The host uses wall time for supervision. The player acts on game ticks.
 Recording starts before `agent_ready`; video timestamps, plan latency and
@@ -53,9 +54,12 @@ Jev hints, failures and call accounting.
 [StrategistBridge](../../mod/src/client/java/io/gameharness/survival/StrategistBridge.java)
 exchanges snapshots and plans through the attempt's private `strategist/`
 directory. `state.json` is the latest state, not a stream of every tick.
-The host writes `plan.json` after validating the reply and checking context.
-Java checks the run, life and dimension. `plan_applied` acknowledges receipt;
-the player may skip completed work, defer a switch or reject an unsafe action.
+The host writes one revision to `plan.json` and waits for Java's decision
+before publishing another. Java checks the run, life, dimension, visit and
+the work visible when the model decided. A late reply can't discard an
+order it never saw. Only an accepted revision updates the model's notebook.
+`plan_applied` records acceptance. The player can still refuse an unsafe cut
+or discover that a task is already complete.
 
 The [plan timeline](../../src/strategist/plan-timeline.ts) joins the model's
 public branch labels to actor task IDs. Only the active task, queue or
@@ -63,13 +67,17 @@ receipts can put an action on the diagram. A paused order still in the queue
 hasn't been cancelled. The desktop and replay read the same timestamped
 revisions from `plan-events.jsonl`.
 
-A replacement can supersede an obsolete journey once a committed interaction
-or crossing finishes. Appending work does not interrupt an active model task.
-Explicit dependencies let a hard failure cancel unfunded follow-up orders
-without dropping unrelated work. A partial haul may still be useful.
-If the queue empties underground, the local player can inspect nearby leads
-without automatically climbing to the surface. Model unavailability does not
-activate the separate Player only progression planner.
+Two orders can share a furnace batch. `OrderLedger` keeps each order's
+identity and quota, so four ingots may satisfy one order while another
+still needs two. When the model changes plans, the player can recover what
+it already put in the furnace. Starting another load needs permission.
+
+The model can also authorize up to three alternatives in `fieldWork` for
+the current visit. A nearby deposit can interrupt travel at a safe step.
+An idle order can start once the queue empties. Each permission covers
+one attempt. A replacement clears omitted permissions, while an append
+can leave them intact. Without advice, the player can inspect a nearby
+lead or eat. It never switches to the Player only progression planner.
 
 ## Client ownership
 
@@ -83,13 +91,13 @@ contains the following starting points:
 | Question | Start here |
 | --- | --- |
 | Why could it see or remember that? | `Perception`, `AgentOpticalSight`, [observation limits](../survival/perception.md) |
-| Why did it start, interrupt or repeat a task? | `TaskRunner`, `TaskPolicy`, `ProgressMonitor`, `BehaviorTracer` |
-| Why that path, landing or crossing? | `Pathfinder`, `RouteExecutor`, `TerrainPassage`, `SurfaceCourse`, `TravelProgress`, `BoatCrossing`, `ShoreExit` |
+| Why did it start, interrupt or repeat a task? | `TaskRunner`, `OrderLedger`, `FieldWork`, `ProgressMonitor`, `RouteRecovery`, `BehaviorTracer` |
+| Why that path, landing or crossing? | `Pathfinder`, `RouteExecutor`, `TerrainPassage`, `LedgeExit`, `SurfaceCourse`, `BoatCrossing`, `ShoreExit` |
 | Why did the camera or movement change? | `Motor`, `FootingGuard`, `SafeDescent`, `SurvivalReflexes` |
-| What directed a search or a cut? | `SurfaceSurvey`, `CaveExplorer`, `LavaSearch`, `WaterSearch`, `MiningFace`, `OreRecovery` |
+| What directed a search or a cut? | `SurfaceSurvey`, `CaveExplorer`, `LavaSurvey`, `WaterSearch`, `MiningFace`, `HeldMining`, `OreRecovery` |
 | Why was an item used, kept or dropped? | `GuiHands`, `CraftCapacity`, `CraftGestures`, `InventoryTriage`, `FurnaceBatch`, `FurnacePastime` |
 | What happened during danger or recovery? | `CombatPlanner`, `CombatPursuit`, `RetreatCourse`, `FloodResponse`, `FoodRecovery`, `DeathMemory` |
-| How did it use a site? | `Camp`, `BedRest`, `PortalWorksite`, `PortalCaster` |
+| How did it use a site? | `Camp`, `BedRest`, `PortalSurvey`, `PortalSupply`, `ShoreWaterfall`, `PortalCaster` |
 
 ## What survives a transition
 

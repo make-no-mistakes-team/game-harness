@@ -105,15 +105,17 @@ the failed dive. Fire, suffocation and critically low air take priority.
 An ore coordinate identifies a deposit, not permission to dig an unrelated
 shaft. Ordinary local pursuit is limited to 64 blocks. For elevated ore,
 find or build a stance within pickup range. Avoid submerged or flood-exposing
-cuts and mine obsidian from supported dry ground. A cut starts a search for
-the drop. Check inventory gains before counting it as collected.
+cuts. Prefer a dry stance for obsidian. A shallow flow needs firm footing,
+air, a witnessed exit and protection for the drop. Check inventory gains
+before counting a broken block as collected.
 
 A fresh cave search needs a chance to investigate the requested area.
 Old stairwell openings shouldn't pull an explicit excavation back uphill.
 Lava sounds guide short probes; flowing lava calls for a safe view of the
 upper bank. Neither identifies a usable pool. A bucket needs an actual
 source and a clear use ray. Recheck nearby sources before walking back to an
-old waypoint.
+old waypoint. Use `clear_block` to open a specific cell in reach. A
+`gather_block` stock target can already be met while that cell is still solid.
 
 Use the vanilla inventory or crafting table. A right drag can distribute
 ingredients across adjacent cells. A backpack exchange can leave the remainder
@@ -178,13 +180,13 @@ A continuation copies an eligible save into a new attempt; it isn't a fresh star
 
 ### Portal construction
 
-`cast_portal:shore` can prepare a bank or carry lava from nearby sources to a
-dry mold. The compact shore method forms two cells passively and pours eight;
-the dry mold needs ten pours. Only reuse a failed bank when the obstructed
-support has changed or a different approach opens up. `cast_portal:frame`
-uses ten carried obsidian blocks. Before mining by lava, check where the
-drop will go. Protect the cut and confirm pickup before risking another.
-Both methods need a viable site, ignition and entry.
+`cast_portal:shore` can prepare a bank or carry lava to a dry mold. The
+bank forms two feet passively and needs eight pours. The dry mold needs
+ten. Recess the threshold and keep the upper waterfall behind the frame
+to protect the remaining lava. A bucket exchange needs both a changed
+inventory and the expected change at the target. Recheck paid work before
+resuming. `cast_portal:frame` uses ten carried obsidian blocks. All routes
+require ignition and entry.
 
 ## Evidence boundary
 

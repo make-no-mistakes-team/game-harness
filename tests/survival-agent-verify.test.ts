@@ -35,6 +35,12 @@ const shoreUse = {
     "minecraft:lava_bucket": 8, "minecraft:water_bucket": 3,
     "minecraft:flint_and_steel": 1, "minecraft:cobblestone": 9,
 };
+const hybrid = {
+    ...liveShore, cast_lava_deposits: 5, cast_poured_cells: liveShore.cast_poured_cells.slice(0, 5),
+    cast_placed_cells: liveShore.cast_poured_cells.slice(5),
+};
+const hybridUse = { "minecraft:obsidian": 3, "minecraft:lava_bucket": 5,
+    "minecraft:water_bucket": 1, "minecraft:flint_and_steel": 1 };
 const netherAdvancement = { criteria: { entered_nether: "2026-11-19 12:00:00 +0000" }, done: true };
 const worlds: string[] = [];
 
@@ -166,6 +172,87 @@ test("a transported-lava mold requires ten distinct pours, and cannot satisfy ei
     const short = await saveWorld({ "minecraft:used": { ...shoreUse, "minecraft:lava_bucket": 9 } });
     expect((await verifySurvival(short, goal, mold)).verified).toBe(false);
     expect((await verifySurvival(stats, goal, { ...mold, cast_poured_cells: [cells[1], ...cells.slice(1)] })).verified).toBe(false);
+});
+
+test("a shore cast can finish with carried obsidian without claiming a purely cast or mined frame", async () => {
+    const stats = await saveWorld({ "minecraft:used": hybridUse });
+    expect(await verifySurvival(stats, goal, hybrid)).toMatchObject({
+        verified: true, cast: false, hybrid: true, framePayments: { passive: 2, poured: 5, placed: 3 },
+    });
+    // Even unrelated extra work cannot promote this frame to either restricted route.
+    const mined = await saveWorld({ ...minedPortalStats, "minecraft:used": { ...shoreUse, "minecraft:obsidian": 10 } });
+    expect((await verifySurvival(mined, goal, hybrid, false, null, minedPortal)).verified).toBe(false);
+    const orphaned = { ...livePortal, cast_placed_cells: hybrid.cast_placed_cells };
+    expect((await verifySurvival(mined, goal, orphaned, false, null, minedPortal)).verified).toBe(false);
+    const diagnostic = await saveWorld({ "minecraft:used": shoreUse });
+    expect((await verifySurvival(diagnostic, goal, hybrid, true)).verified).toBe(false);
+    expect((await verifySurvival(diagnostic, goal, { ...liveShore, cast_placed_cells: [] }, true)).verified).toBe(true);
+});
+
+test("one passive foot and nine placements can complete a shore frame without a lava pour", async () => {
+    const stats = await saveWorld({ "minecraft:used": { ...hybridUse, "minecraft:obsidian": 9, "minecraft:lava_bucket": 0 } });
+    const foot = { ...liveShore, cast_passive_blocks: 1, cast_passive_cells: liveShore.cast_passive_cells.slice(0, 1),
+        cast_lava_deposits: 0, cast_poured_cells: [],
+        cast_placed_cells: [...liveShore.cast_poured_cells, liveShore.cast_passive_cells[1]] };
+    expect(await verifySurvival(stats, goal, foot)).toMatchObject({
+        verified: true, hybrid: true, framePayments: { passive: 1, poured: 0, placed: 9 },
+    });
+    const swapped = { ...foot, cast_passive_cells: [foot.cast_placed_cells[0]],
+        cast_placed_cells: [foot.cast_passive_cells[0], ...foot.cast_placed_cells.slice(1)] };
+    expect((await verifySurvival(stats, goal, swapped)).verified).toBe(false);
+});
+
+test("a rotated dry mold can mix poured and placed feet and thresholds", async () => {
+    const cells = [...liveShore.cast_passive_cells, ...liveShore.cast_poured_cells].map(([x, y, z]) => [z, y, -x!]);
+    const mold = { ...hybrid, cast_method: "mold", cast_passive_blocks: 0, cast_passive_cells: [],
+        cast_poured_cells: cells.filter((_, i) => i % 2), cast_placed_cells: cells.filter((_, i) => !(i % 2)).reverse() };
+    const stats = await saveWorld({ "minecraft:used": { ...hybridUse, "minecraft:obsidian": 10 } });
+    expect(await verifySurvival(stats, goal, mold)).toMatchObject({
+        verified: true, hybrid: true, framePayments: { passive: 0, poured: 5, placed: 5 },
+    });
+    expect((await verifySurvival(stats, goal, { ...mold, cast_method: "shore" })).verified).toBe(false);
+    expect((await verifySurvival(stats, goal, { ...mold, cast_lava_deposits: 0, cast_poured_cells: [],
+        cast_placed_cells: cells })).verified).toBe(false);
+});
+
+test.each([
+    ["method omitted", { cast_method: undefined }],
+    ["passive feet claimed in a mold", { cast_method: "mold" }],
+    ["count inconsistent", { cast_lava_deposits: 6 }],
+    ["passive count missing", { cast_passive_blocks: undefined }],
+    ["wrong cast total", { cast_frame_blocks: 9 }],
+    ["missing hand placements", { cast_placed_cells: undefined }],
+    ["overpaid frame", { cast_placed_cells: [...hybrid.cast_placed_cells, [1, 66, 9]] }],
+    ["duplicate placement", { cast_placed_cells: [[3, 66, 9], [1, 67, 9], [1, 67, 9]] }],
+    ["placement overlaps a pour", { cast_placed_cells: [[3, 65, 9], [1, 67, 9], [2, 67, 9]] }],
+    ["placement overlaps a passive foot", { cast_placed_cells: [[3, 64, 9], [1, 67, 9], [2, 67, 9]] }],
+    ["out-of-plane placement", { cast_placed_cells: [[3, 66, 8], [1, 67, 9], [2, 67, 9]] }],
+    ["fractional coordinate", { cast_placed_cells: [[3, 66.5, 9], [1, 67, 9], [2, 67, 9]] }],
+    ["missing ignition", { ignited: false }],
+    ["no transfer", { dimension: "minecraft:overworld" }],
+] as const)("even full lifetime placement and bucket counts cannot rescue a malformed hybrid: %s", async (_, change) => {
+    const stats = await saveWorld({ "minecraft:used": { ...shoreUse, "minecraft:obsidian": 10 } });
+    expect((await verifySurvival(stats, goal, { ...hybrid, ...change })).verified).toBe(false);
+});
+
+test.each([
+    ["minecraft:obsidian", 2], ["minecraft:lava_bucket", 4], ["minecraft:water_bucket", 0], ["minecraft:flint_and_steel", 0],
+] as const)("a mixed frame requires saved %s uses", async (item, count) => {
+    const stats = await saveWorld({ "minecraft:used": { ...hybridUse, [item]: count } });
+    expect((await verifySurvival(stats, goal, hybrid)).verified).toBe(false);
+});
+
+test("mixed receipts cannot borrow construction from an older attempt or replace a missing advancement", async () => {
+    const stats = await saveWorld({ "minecraft:used": hybridUse }, { criteria: {}, done: false });
+    expect((await verifySurvival(stats, goal, hybrid)).verified).toBe(false);
+    const before = await readSavedPlayerStats(stats);
+    await writeFile(join(stats, "../advancements", player), JSON.stringify({
+        "minecraft:story/enter_the_nether": netherAdvancement,
+    }));
+    expect((await verifySurvival(stats, goal, hybrid, false, before)).verified).toBe(false);
+    const doubled = Object.fromEntries(Object.entries(hybridUse).map(([item, n]) => [item, 2 * n]));
+    await writeFile(join(stats, player), JSON.stringify({ stats: { "minecraft:used": doubled } }));
+    expect((await verifySurvival(stats, goal, hybrid, false, before)).verified).toBe(true);
 });
 
 test.each([

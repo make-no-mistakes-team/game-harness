@@ -350,6 +350,63 @@ class ChannelSwimTest {
         }
     }
 
+    @Test void aShortObliqueIsletMustNotStealTheDirectCrossingToTheDestination() {
+        var beach = reach(28);
+        BlockPos goal = HOME.east(30);
+        var order = new Task("across", TaskKind.NAVIGATE, "grove", 2, goal, true, "model");
+        for (int east : new int[]{18, 21, 24}) {
+            BlockPos islet = HOME.east(east).south(4);
+            ShoreExit.Probe view = p -> p.equals(islet.down()) || p.equals(islet.east().down())
+                ? SOLID : beach.at(p);
+            var course = new SurfaceCourse();
+            var shore = new ShoreExit();
+            assertTrue(TaskRunner.channelObjective(order, null, goal, true, false, ShoreExit.dry(goal, view)));
+            var decision = TaskRunner.destinationChannel(order, course, shore, at(0, 0), goal, 1, WELL, view,
+                step -> fail("already at a low launch"));
+            assertNotNull(decision);
+            assertNull(decision.tread());
+            assertFalse(course.preparingSwim(), "intervening stop " + course.swimBank());
+            var bank = HOME.east(28);
+            for (int i = 0; i <= 28; i++) {
+                var step = course.channel.tick(at(i, 0), i == 0 || i == 28, i > 0 && i < 28, i * 6 + 2, WELL, true, view);
+                assertEquals(i < 28 ? SWIM : LAND, step.action());
+                if (i < 28) assertEquals(bank, course.swimBank());
+                else {
+                    assertEquals(bank, step.target());
+                    shore.land(step.target(), step.bearing(), 170);
+                    assertEquals(bank.east(), shore.tick(at(i, 0), false, true, 171, Math.PI, view).target());
+                }
+            }
+        }
+    }
+
+    @Test void aSurveyWaitsForAnOnwardBankWhenOnlyAnInterveningIsletIsVisible() {
+        var beach = reach(28);
+        BlockPos goal = HOME.east(30), islet = HOME.east(18).south(4);
+        ShoreExit.Probe view = p -> p.equals(islet.down()) || p.equals(islet.east().down())
+            ? SOLID : p.getX() >= HOME.getX() + 28 && p.getX() < goal.getX() ? BLOCKED : beach.at(p);
+        var course = new SurfaceCourse();
+        var order = new Task("across", TaskKind.NAVIGATE, "grove", 2, goal, true, "model");
+        assertNotNull(TaskRunner.destinationChannel(order, course, new ShoreExit(), at(0, 0), goal, 1, WELL, view,
+            step -> fail("already at a low launch")));
+        assertTrue(course.channel.active());
+        assertEquals(LOOK, course.channel.tick(at(0, 0), true, false, 2, WELL, true, view).action());
+        assertEquals(SWIM, course.channel.tick(at(0, 0), true, false, 3, WELL, true, beach).action());
+        assertEquals(HOME.east(28), course.swimBank());
+    }
+
+    @Test void aShortCrossingCanFinishNearItsTargetWithoutFourExtraInlandSteps() {
+        var river = reach(18);
+        BlockPos goal = HOME.east(20);
+        ShoreExit.Probe view = p -> p.getX() > goal.getX() ? BLOCKED : river.at(p);
+        var course = new SurfaceCourse();
+        var order = new Task("across", TaskKind.NAVIGATE, "grove", 2, goal, true, "model");
+        assertNotNull(TaskRunner.destinationChannel(order, course, new ShoreExit(), at(0, 0), goal, 1, WELL, view,
+            step -> fail("already at a low launch")));
+        assertTrue(course.preparingSwim());
+        assertEquals(HOME.east(18), course.swimBank());
+    }
+
     @Test void aNewTrunkCanAlsoDisplaceAShortDestinationCrossingUntilWaterContact() {
         var river = reach(11);
         var wood = new Task("wood", TaskKind.GATHER_WOOD, "logs", 4, null, true, "model");

@@ -428,7 +428,7 @@ final class Perception {
     synchronized void resetForLife() {
         searchEpoch++;
         terrain.surfaceLava.interrupt();
-        terrain.banks.leaveVisit();
+        terrain.banks.leaveVisit(tick);
         terrain.stairs.endVisit();
         audioCues.clear();
         waterSounds.clear();
@@ -1621,7 +1621,9 @@ final class Perception {
     Set<BlockPos> observedGold() { return terrain.gold; }
     Set<BlockPos> observedDiamond() { return terrain.diamond; }
     Set<BlockPos> observedContainers() { return terrain.containers; }
-    boolean recentSurfaceWater(BlockPos cell, int now) { return terrain.banks.recent(cell, now); }
+    boolean recentSurfaceWater(BlockPos cell, int now) {
+        return dimension == World.OVERWORLD && terrain.banks.recent(this, cell, now);
+    }
     void rememberWaterBank(BlockPos stand) { terrain.banks.note(this, stand, tick); }
     Set<BlockPos> observedWater() { return terrain.water; }
     Set<BlockPos> observedLava() { return terrain.lava; }

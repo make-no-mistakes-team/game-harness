@@ -63,34 +63,34 @@ final class ChannelSwim {
         return Math.hypot(pos.x - p.getX() - .5, pos.z - p.getZ() - .5);
     }
 
-    /** The requested point may be inland. Refuse an intervening islet or a
-     * nearer unrelated bank, even if it is the easiest place to get out. */
+    /** Bound the survey to shores near the requested point. This geometric
+     * filter alone cannot tell a useful landing from an intervening islet. */
     static boolean toward(BlockPos start, BlockPos goal, BlockPos landing) {
         double needed = distance(start, goal), span = distance(start, landing);
         return span >= 9 && span <= RANGE && distance(landing, goal) <= Math.min(16, needed * .45)
             && Math.cos(angle(start, goal) - angle(start, landing)) >= .91;
     }
 
-    /** A short wade toward a distant landmark must lead somewhere useful.
-     * A tiny intervening islet should not steal a deliberate channel approach. */
+    /** Require observed footing toward the objective. A nearby landing can
+     * turn inland after a step up. Farther away, require a longer stretch
+     * on the requested axis to avoid walking sideways along a thin sandbar. */
     static boolean usefulStop(BlockPos start, BlockPos goal, BlockPos landing, ShoreExit.Probe probe) {
-        double needed = distance(start, goal), remaining = distance(landing, goal);
-        if (remaining >= needed) return false;
-        if (remaining <= 8 || toward(start, goal, landing)) return true;
-        BlockPos tread = landing;
-        for (int i = 0; i < 4; i++) {
-            BlockPos best = null;
-            for (Direction side : Direction.Type.HORIZONTAL) {
-                BlockPos step = ShoreExit.tread(tread, side, probe);
-                if (step != null && distance(step, goal) < distance(best == null ? tread : best, goal)) best = step;
-            }
-            if (best == null) return false;
-            tread = best;
+        if (distance(landing, goal) >= distance(start, goal)) return false;
+        return onward(landing, landing, goal, angle(start, goal), toward(start, goal, landing) ? 2 : 2.5, 4, probe);
+    }
+
+    private static boolean onward(BlockPos bank, BlockPos tread, BlockPos goal, double axis,
+                                   double advance, int steps, ShoreExit.Probe probe) {
+        double remaining = distance(tread, goal);
+        if (remaining <= 2.5) return true;
+        if (steps == 0) return remaining + 2 <= distance(bank, goal)
+            && TerrainPassage.gain(bank, tread, axis) + 1e-6 >= advance;
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            BlockPos step = ShoreExit.tread(tread, side, probe);
+            if (step != null && distance(step, goal) < remaining
+                    && onward(bank, step, goal, axis, advance, steps - 1, probe)) return true;
         }
-        // An oblique landing can get closer merely by turning along
-        // a thin sandbar. Require progress on the requested axis too.
-        return distance(tread, goal) + 2 <= remaining
-            && TerrainPassage.gain(landing, tread, angle(start, goal)) >= 2.5;
+        return false;
     }
 
     /** A source only fills 8/9 of a block. A tread two cells above
@@ -176,7 +176,8 @@ final class ChannelSwim {
                 objective.getZ() + .5 - i * dz + lateral * dx);
             // A low landing can lead inland via one step up. Sight both
             // the next tread and the space to rise above the landing.
-            if (!known.test(p)) cast.accept(Vec3d.ofBottomCenter(p).add(0, .99, 0));
+            if (!known.test(p.up())) cast.accept(Vec3d.ofBottomCenter(p.up()).add(0, .99, 0));
+            if (!known.test(p) && !solid.test(p.up())) cast.accept(Vec3d.ofBottomCenter(p).add(0, .99, 0));
             if (solid.test(p) || solid.test(p.up())) {
                 inspectColumn(p, known, solid, cast);
                 for (Direction side : Direction.Type.HORIZONTAL) {
@@ -210,7 +211,7 @@ final class ChannelSwim {
                 BlockPos p = BlockPos.ofFloored(objective.getX() + .5 - back * dx - side * dz, level() + 1,
                     objective.getZ() + .5 - back * dz + side * dx);
                 if (!toward(launch, objective, p) || !shore(p, level(), angle(launch, p), probe)
-                        || !reversible(launch, p, probe)) continue;
+                        || !reversible(launch, p, probe) || !usefulStop(launch, objective, p, probe)) continue;
                 double score = distance(p, objective) + 2 * Math.abs(side);
                 if (score < best) {
                     best = score;

@@ -221,6 +221,78 @@ final class WaterBanksTest {
         return search.admit(work, sight, travel, Vec3d.ofBottomCenter(hill), true, tick);
     }
 
+    @Test void anAdvertisedBankRemainsAReturnLeadAfterALakeCrowdsOutItsSample() {
+        sight.enterDimension(World.OVERWORLD);
+        var inlet = hill.east(75);
+        var order = new TaskRunner.Task("return", TaskRunner.TaskKind.FILL_WATER,
+            "water", 1, inlet, true, "model", "bucket");
+        var stand = inlet.west(3).up();
+        tread(stand);
+        see(inlet, Blocks.WATER);
+        sight.rememberWaterBank(stand);
+        for (int i = 1; i <= 64; i++) see(inlet.south(i), Blocks.WATER);
+        sight.observedWater().removeIf(p -> p.getSquaredDistance(hill) > 64 * 64);
+        var entry = banks().get(0).getAsJsonObject();
+        assertEquals(inlet.getZ(), entry.getAsJsonObject("source").get("z").getAsInt());
+        assertTrue(entry.get("needsRecheck").getAsBoolean());
+        assertSame(order, admit(order, 780));
+        assertTrue(search.overland(order));
+        assertEquals(WaterSearch.Return.WALK, search.surfaceReturn(order, sight, hill, 1, 781, true, p -> false));
+        assertEquals(WaterSearch.Return.LOOK, search.surfaceReturn(order, sight, stand, 200, 980, true, p -> false));
+        Vec3d eye = Vec3d.ofBottomCenter(stand).add(0, 1.62, 0);
+        assertTrue(sight.observedWater().isEmpty());
+        assertNull(search.reachable(sight, eye, null, 980, p -> fail("no local observation yet")));
+        see(inlet, Blocks.WATER);
+        assertEquals(WaterSearch.Return.LOCAL, search.surfaceReturn(order, sight, stand, 201, 981, true, p -> false));
+        assertNull(search.reachable(sight, eye, null, 981, p -> null));
+        assertEquals(inlet, search.reachable(sight, eye, null, 982, p -> WaterSearch.contact(eye, p, q -> true)).cell());
+    }
+
+    @Test void aRetainedBankDoesNotRenewItsOwnAgeOrCrossVisitAndHazardBoundaries() {
+        sight.enterDimension(World.OVERWORLD);
+        var stand = pond.west(3).up();
+        tread(stand);
+        see(pond, Blocks.WATER);
+        for (int i = 1; i <= 80; i++) see(pond.south(i), Blocks.WATER);
+        sight.rememberWaterBank(stand);
+        sight.observedWater().clear();
+        see(stand.down(), Blocks.AIR);
+        assertNull(admit(explicit, 500).pos());
+        tread(stand);
+        see(stand.north(), Blocks.LAVA);
+        assertNull(admit(explicit, 501).pos());
+        see(stand.north(), Blocks.AIR);
+        assertSame(explicit, admit(explicit, 502), "the samples can overflow before the next bank check");
+        search.endTask();
+        sight.resetForLife();
+        assertFalse(banks().isEmpty());
+        assertNull(admit(explicit, 503).pos());
+        sight.enterDimension(World.NETHER);
+        sight.enterDimension(World.OVERWORLD);
+        assertNull(admit(explicit, 504).pos());
+    }
+
+    @Test void aBankWitnessAndAnOrdinarySampleUseTheSameExpiry() {
+        sight.enterDimension(World.OVERWORLD);
+        var stand = pond.west(3).up();
+        tread(stand);
+        see(pond, Blocks.WATER);
+        sight.rememberWaterBank(stand);
+        for (int i = 1; i <= 80; i++) see(pond.south(i), Blocks.WATER);
+        sight.observedWater().clear();
+        assertSame(explicit, admit(explicit, 1200));
+        search.endTask();
+        assertNull(admit(explicit, 1201).pos());
+    }
+
+    @Test void ordinaryUnretainedSourcesStillAgeOutOfTheBoundedSampleCache() {
+        seenFromEarlierView();
+        for (int i = 1; i <= 64; i++) see(pond.south(i), Blocks.WATER);
+        sight.observedWater().clear();
+        assertTrue(banks().isEmpty());
+        assertNull(admit(explicit, 120).pos());
+    }
+
     @Test void delayedSurfaceRefillKeepsIdentityUntilLocalBankWorkAndBucketProof() {
         seenFromEarlierView();
         assertNull(TaskPolicy.localWaterOrder(explicit, hill.getX(), hill.getZ()).pos());

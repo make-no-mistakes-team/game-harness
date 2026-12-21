@@ -13,6 +13,7 @@ import net.minecraft.util.math.BlockPos;
 final class WaterBanks {
     private record Bank(BlockPos stand, BlockPos source, int tick) {}
     private final List<Bank> banks = new ArrayList<>();
+    private int visitStart;
     // The local fluid index can drop a cell while a model reply is pending.
     // These samples expire with the visit and do not imply a walkable bank.
     private final LinkedHashMap<BlockPos, Integer> recent = new LinkedHashMap<>(64, .75f, true);
@@ -22,12 +23,23 @@ final class WaterBanks {
         if (recent.size() > 64) recent.pollFirstEntry();
     }
 
-    boolean recent(BlockPos source, int tick) {
+    boolean recent(Perception sight, BlockPos source, int tick) {
         Integer when = recent.get(source);
-        return when != null && tick >= when && tick - when <= 1200;
+        if (when != null) return tick >= when && tick - when <= 1200;
+        // A lake can fill the sample cache in a single view. A retained
+        // bank has its own source observation. Use its actual sighting age,
+        // never the time we happened to stand nearby or list the bank.
+        if (source.getY() < 54 || !sight.witnessedSince(source, Math.max(visitStart, tick - 1200))) return false;
+        for (var bank : banks) {
+            if (source.equals(bank.source()) && usable(sight, bank.stand(), source)) return true;
+        }
+        return false;
     }
 
-    void leaveVisit() { recent.clear(); }
+    void leaveVisit(int tick) {
+        recent.clear();
+        visitStart = tick + 1;
+    }
 
     static boolean usable(Perception sight, BlockPos stand, BlockPos source) {
         return WaterSearch.source(sight.getObserved(source)) && LavaSurvey.tread(sight, stand)

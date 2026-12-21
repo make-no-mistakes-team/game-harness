@@ -88,8 +88,13 @@ final class EmergencyFoodTest {
         var snow = new Task("snow", USE_ITEM, "snowball", 1, null, true, "model");
         stock.reserve(snow);
         assertFalse(InventoryTriage.stillDisposable(pack, stock, 5));
+        var clear = InventoryTriage.plan(InventoryTriage.snapshotSlots(pack, i -> false), stock, false, 6);
+        assertEquals(java.util.List.of(0, 1, 3), clear,
+            "only sapling, spider eye and bones are expendable after both reservations");
+        assertFalse(InventoryTriage.stillDisposable(pack, stock, 2), "keep the arrow even before the bow");
+        pack.setStack(2, new ItemStack(Items.EGG));
         assertEquals(4, InventoryTriage.plan(InventoryTriage.snapshotSlots(pack, i -> false), stock, false, 6).size(),
-            "a partial clear must leave reserved items alone");
+            "the clear can still use the same slot if it contains clutter");
     }
 
     @Test void aPaidMealOrSaferFoodDefersRiskButNotIndefinitely() {

@@ -262,7 +262,6 @@ final class PortalCaster {
     private BlockPos activeRouteDest;
     private BehaviorTracer tracer;
 
-    void attachTracer(BehaviorTracer tracer) { this.tracer = tracer; }
     private int lavaScoopStuckTicks;
     private int dividerRetries;
     private final Set<BlockPos> skippedLavaCells = new HashSet<>();
@@ -362,7 +361,15 @@ final class PortalCaster {
         statusText = "";
     }
 
+    void attachTracer(BehaviorTracer tracer) { this.tracer = tracer; }
     boolean isActive() { return stage != Stage.IDLE; }
+
+    /** A construction receipt ends a bout of local walking, just as a
+     * completed bridge step does. A repeated observation buys no time
+     * and confirmed obstructions still apply to the next walk. */
+    void placed(BlockPos cell, boolean frame) {
+        if ((frame ? placedFrame : paidSupports).add(cell)) route.memory().worked();
+    }
     boolean isCommitted() { return isActive() && (committed || pendingMaterial != null); }
     boolean hasActiveWater() {
         return isActive() && (activeWaterPos != null || exchange != null && exchange.use() == Use.PLACE_WATER);
@@ -1137,8 +1144,7 @@ final class PortalCaster {
                 if (guideBlock) bucketCooldownTicks = Math.min(bucketCooldownTicks, 2);
                 perception.recordObserved(pendingPlacement, placed, false);
                 committed = true;
-                if (pendingMaterial == Items.OBSIDIAN) placedFrame.add(pendingPlacement);
-                else paidSupports.add(pendingPlacement);
+                placed(pendingPlacement, pendingMaterial == Items.OBSIDIAN);
             } else if (bucketCooldownTicks > 0) {
                 return RunStatus.RUNNING;
             } else {
@@ -2953,7 +2959,7 @@ final class PortalCaster {
                     case PLACE_WATER -> activeWaterPos = p;
                     case POUR_LAVA -> {
                         if (afterPour == null || !plannedFrame.contains(p)) return fail("unexpected lava receipt");
-                        observedPouredCells.add(p);
+                        if (observedPouredCells.add(p)) route.memory().worked();
                         tickTelemetry(world, currentTick);
                         setStage(afterPour);
                     }

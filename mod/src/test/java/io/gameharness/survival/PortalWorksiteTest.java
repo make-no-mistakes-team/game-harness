@@ -60,6 +60,30 @@ final class PortalWorksiteTest {
         }
     }
 
+    @Test void newConstructionAllowsLocalWalksWithoutForgettingARejectedEdge() {
+        var executor = new RouteExecutor(null, null, null);
+        var caster = new PortalCaster(null, null, null, null, executor, null);
+        var memory = executor.memory();
+        var edge = new Pathfinder.Step(FEET, FEET.east(), Pathfinder.MoveKind.WALK,
+            java.util.List.of(), java.util.List.of(), 4);
+        memory.block(edge, 0);
+        var fall = new ShoreWaterfall(PAD);
+        var at = net.minecraft.util.math.Vec3d.ofBottomCenter(FEET);
+        for (int tick = 1; tick < 140; tick++) {
+            if (tick == 32) caster.placed(fall.step(), false);
+            if (tick == 84) caster.placed(fall.baffle(), false);
+            if (tick == 119) caster.placed(PAD.a1().down(), true);
+            assertFalse(memory.stalled(at.add(tick % 10 * .2, 0, 0), true, tick));
+        }
+        assertTrue(memory.blocks(edge));
+        int failures = 0;
+        for (int tick = 140; tick < 243; tick++) {
+            caster.placed(fall.baffle(), false);
+            if (memory.stalled(at.add(tick % 10 * .2, 0, 0), true, tick)) failures++;
+        }
+        assertEquals(1, failures);
+    }
+
     @Test void cliffObservationDoesNotAuthorizeClearingTheShoreFromAbove() {
         Bank bank = new Bank();
         for (int x = -4; x <= 4; x++) for (int z = 2; z < 9; z++) bank.lava.add(FEET.add(x, -1, z));

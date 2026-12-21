@@ -16,6 +16,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.passive.PolarBearEntity;
 import net.minecraft.entity.vehicle.AbstractBoatEntity;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.CrossbowItem;
@@ -508,6 +509,12 @@ final class SurvivalReflexes {
             return true;
         }
 
+        // A rearing or charging adult may be after another animal. Give it
+        // space without offering a combat target or overriding other threats.
+        var warning = perception.bears.warning();
+        if (warning != null && !player.hasVehicle() && !burning && !player.isTouchingWater()
+                && player.isOnGround() && giveBearSpace(player, warning)) return true;
+
         if (emergencyWater != null) {
             if (!burning && currentTick - perception.lastAttackTick() > 10 && tickReclaimEmergencyWater(player)) {
                 activeStatus = "reclaiming emergency water";
@@ -916,6 +923,34 @@ final class SurvivalReflexes {
         return contacts == null ? threats : contacts;
     }
 
+    private boolean giveBearSpace(ClientPlayerEntity player, Vec3d warning) {
+        var step = bearBackstep(player.getPos(), player.getYaw(), warning, perception.combatFlowProbe());
+        boolean shield = Motor.hasShieldEquipped(player) && Motor.isShieldReady(player);
+        if (step == null && !shield) return false;
+        closeScreenIfOpen();
+        if (player.getActiveItem().isOf(Items.BOW) && client.interactionManager != null) {
+            RangedSkill.interruptUse(player, client.interactionManager);
+        }
+        if (shield) raiseShield(player, warning);
+        if (step != null) takeCombatStep(player, step, false);
+        activeStatus = "giving a warning bear space";
+        return true;
+    }
+
+    static CombatPlanner.Approach bearBackstep(Vec3d pos, float yaw, Vec3d warning, CombatPlanner.CellProbe probe) {
+        var away = pos.subtract(warning);
+        int y = (int) Math.floor(pos.y);
+        var lane = CombatPlanner.evaluateEscapeBearings(pos.x, y, pos.z, List.of(), probe, null, yaw, away.x, away.z);
+        // Before combat the player may only have seen one safe tread.
+        // Ask the normal key and footing checks for a single step away.
+        if (lane.trapped() && away.horizontalLengthSquared() > .001) {
+            double length = away.horizontalLength();
+            lane = new CombatPlanner.EscapeAssessment(away.x / length, away.z / length, -100, 0, true);
+        }
+        var step = CombatPlanner.escapeInput(pos.x, y, pos.z, yaw, lane, List.of(), probe);
+        return step != null && step.dx() * away.x + step.dz() * away.z > 0 ? step : null;
+    }
+
     /** Compute a soft horizontal repulsion vector away from ambient outdoor hostiles (7.5-15m) so navigation skirts them cleanly. */
     Vec3d softHostileRepulsion(ClientPlayerEntity player) {
         if (player == null) return Vec3d.ZERO;
@@ -930,6 +965,13 @@ final class SurvivalReflexes {
                 rx += (dx / dist) * weight;
                 rz += (dz / dist) * weight;
             }
+        }
+        for (var pair : perception.bears.families()) {
+            var gap = player.getPos().subtract(pair.adult());
+            if (Math.abs(gap.y) > 5 || gap.horizontalLengthSquared() > 15 * 15) continue;
+            double distance = Math.max(.25, gap.horizontalLength());
+            rx += gap.x / distance;
+            rz += gap.z / distance;
         }
         double len = Math.hypot(rx, rz);
         return len > 1e-3 ? new Vec3d(rx / len, 0.0, rz / len) : Vec3d.ZERO;
@@ -1011,6 +1053,7 @@ final class SurvivalReflexes {
             action = CombatPlanner.TacticalAction.FLEE;
         }
         LivingEntity liveTarget = primary == null ? null : perception.findVisibleHostileById(primary.entityId());
+        if (liveTarget instanceof PolarBearEntity) action = PolarBearSafety.defend(ctx, action);
         if (action != CombatPlanner.TacticalAction.EVADE_TRIDENT && liveTarget != null
                 && primary.kind() != CombatPlanner.ThreatKind.CREEPER) {
             int id = primary.entityId();

@@ -315,7 +315,7 @@ final class Pathfinder {
                             || isAdjacentToOpenLavaDrop(perception, step.to().getX(), step.to().getY(), step.to().getZ())) continue;
                 } else if (opts.observedTravel() && (cuts > 2 || placements > 1)) continue;
                 long nk = step.to().asLong();
-                double ng = cur.g + step.cost();
+                double ng = cur.g + step.cost() + PolarBearSafety.cost(perception.bears.families(), step.to());
                 if (opts.observedTravel() && step.kind() != MoveKind.BRIDGE && besideCliff(perception, step.to())) ng += 15;
                 Node existing = nodes.get(nk);
                 if (opts.crossing()) {

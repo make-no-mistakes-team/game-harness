@@ -54,6 +54,7 @@ import net.minecraft.entity.passive.AnimalEntity;
 import net.minecraft.entity.passive.ChickenEntity;
 import net.minecraft.entity.passive.CowEntity;
 import net.minecraft.entity.passive.PigEntity;
+import net.minecraft.entity.passive.PolarBearEntity;
 import net.minecraft.entity.passive.RabbitEntity;
 import net.minecraft.entity.passive.SheepEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
@@ -278,6 +279,7 @@ final class Perception {
     private float lastHealth = Float.NaN;
     private DamageSource previousSource;
     private DamageHistory damage = new DamageHistory();
+    final PolarBearSafety bears = new PolarBearSafety();
     private int raySweepPhase;
 
     /** A health change by itself says nothing about an attacker or its location. */
@@ -451,6 +453,7 @@ final class Perception {
         visibleCrystals.clear();
         visibleEyes.clear();
         seenHostileIds.clear();
+        bears.reset();
         damage = new DamageHistory();
         previousSource = null;
         lastHealth = Float.NaN;
@@ -475,6 +478,7 @@ final class Perception {
         if (player == null || world == null) return;
         boolean transferred = enterDimension(world.getRegistryKey());
 
+        bears.beginTick(currentTick);
         float hp = player.getHealth();
         // Vanilla creates a new DamageSource per client damage event, then caches it for
         // 40 ticks. Never apply that stale arrow to a later fall or periodic burn.
@@ -483,7 +487,12 @@ final class Perception {
             String cause = source.getTypeRegistryEntry().getKey()
                 .map(key -> key.getValue().getPath()).orElse("unknown");
             damage.record(currentTick, cause, source.getAttacker() == player);
-            if (damage.lastAttackTick == currentTick) combatFlowUntilTick = currentTick + COMBAT_FLOW_TICKS;
+            if (damage.lastAttackTick == currentTick) {
+                combatFlowUntilTick = currentTick + COMBAT_FLOW_TICKS;
+                if (source.getAttacker() != null && source.getSource() != null) {
+                    bears.hit(currentTick, cause, source.getAttacker().getId(), source.getSource().getId());
+                }
+            }
         } else if (hp < lastHealth - 0.01f && currentTick - damage.lastHurtTick > 2) {
             // Metadata and health can arrive a tick or two apart.
             damage.record(currentTick, player.isInLava() ? "lava" : player.isOnFire() ? "on_fire" : "unknown", false);
@@ -813,6 +822,7 @@ final class Perception {
                 // Combat-flow allows 360-deg angle awareness at close range, but STILL strictly requires LOS (never X-ray!)
                 boolean allowPeripheral = distSq <= 25.0 || (flowActive && distSq <= 49.0);
                 if (canSeeEntity(world, player, eye, look, mob, allowPeripheral)) {
+                    if (mob instanceof PolarBearEntity bear) observeBear(bear, player);
                     visibleHostiles.add(mob);
                     visibleLiving.add(mob);
                     currentlyVisibleIds.add(mob.getId());
@@ -837,12 +847,14 @@ final class Perception {
                 }
             } else if (entity instanceof LivingEntity living && canSeeEntity(world, player, eye, look, living, false)) {
                 visibleLiving.add(living);
+                if (living instanceof PolarBearEntity bear) observeBear(bear, player);
                 // A visible calm piglin or Enderman supersedes its earlier attack pose.
                 hostileMemory.remove(living.getId());
                 seenHostileIds.remove(living.getId());
             }
         }
 
+        bears.finishScan();
         // Update / prune short-term occluded hostile memory (never X-ray; expire if old or if last spot is clearly empty)
         var it = hostileMemory.entrySet().iterator();
         while (it.hasNext()) {
@@ -938,8 +950,17 @@ final class Perception {
         return hit.getType() == HitResult.Type.MISS || eye.squaredDistanceTo(hit.getPos()) >= distSq - 0.65;
     }
 
+    private void observeBear(PolarBearEntity bear, ClientPlayerEntity player) {
+        bears.observe(tick, bear.getId(), bear.getBoundingBox(), bear.isBaby(),
+            bear.isWarning() || bear.isAttacking(), player.getPos());
+    }
+
     boolean isHostileThreat(Entity e, ClientWorld world, ClientPlayerEntity player) {
         if (!(e instanceof LivingEntity)) return false;
+        if (e instanceof PolarBearEntity bear) {
+            return bears.attacker(tick, bear.getId(), bear.isBaby(), bear.isWarning() || bear.isAttacking(),
+                bear.squaredDistanceTo(player));
+        }
         if (e instanceof EndermanEntity enderman) return enderman.isAngry();
         if (e instanceof ZombifiedPiglinEntity piglin) return piglin.isAttacking();
         if (e instanceof PiglinEntity piglin) {

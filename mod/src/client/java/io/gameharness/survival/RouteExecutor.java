@@ -31,6 +31,7 @@ final class RouteExecutor {
     private FloodResponse flood;
 
     private Pathfinder.Plan plan;
+    private List<PolarBearSafety.Family> plannedFamilies = List.of();
     private int stepIndex;
     private int ticksOnStep;
     private final RouteMemory memory = new RouteMemory();
@@ -90,9 +91,20 @@ final class RouteExecutor {
         pendingCut = null;
         bestCutProgress = 0;
         this.plan = newPlan;
+        plannedFamilies = perception == null ? List.of() : perception.bears.families();
         bridgeHit = null;
         this.stepIndex = 0;
         this.ticksOnStep = 0;
+    }
+
+    // Give the planner one chance to skirt newly witnessed danger. The
+    // replacement may still need the same tread in a one-way passage.
+    boolean newlyExposed(Pathfinder.Step step) {
+        var now = perception.bears.families();
+        if (now.isEmpty()) return false;
+        double cost = PolarBearSafety.cost(now, step.to());
+        return cost > PolarBearSafety.cost(now, step.from())
+            && cost > PolarBearSafety.cost(plannedFamilies, step.to()) + 3;
     }
 
     void clear() {
@@ -185,6 +197,11 @@ final class RouteExecutor {
         if (!cutting && step.kind() != Pathfinder.MoveKind.BRIDGE
                 && memory.stalled(player.getPos(), player.isOnGround(), currentTick)) {
             return failedApproach(step, currentTick);
+        }
+        if (!cutting && player.isOnGround() && !player.isTouchingWater()
+                && step.toPlace().isEmpty() && newlyExposed(step)) {
+            clear();
+            return Status.INVALIDATED;
         }
         if (flood != null && flood.blocks(step)) {
             clear();

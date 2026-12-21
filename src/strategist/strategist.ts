@@ -970,10 +970,13 @@ export function composeMacroStrategist(options: StrategistOptions,
           : criticalCombat ? 16_000 : freshFailure || newSignal || travel || invalidOrder ? 8_000
           : schedule.cooldownMs;
         const prefetch = midDescent && !urgent && schedule.replenish;
+        // Only defer the routine timer. Keep the first request for a
+        // fragile tail and recheck all real discoveries and interruptions.
+        const longClimb = buffer.orders >= 3 && journey.climbing(st);
         const eligible = (!midDescent || urgent || prefetch)
           && (requests === 0 || onLocalIdle || newSignal || travel || !!invalidOrder || freshFailure || freshHostileOnset
               || schedule.replenish || (urgent && key !== lastTriggerKey)
-              || ((buffer.state === "uncovered" || st.surfaceSurvey?.phase === "surveying" || traveling
+              || ((!longClimb && (buffer.state === "uncovered" || traveling) || st.surfaceSurvey?.phase === "surveying"
                     || !!st.stallAlert?.active || !!st.macroLoopAlert?.active)
                 && now - lastRequestAt >= schedule.reviewMs));
 

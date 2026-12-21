@@ -14,7 +14,7 @@ interface TrailSample {
   health: number;
   food: number;
   inventory: Record<string, number>;
-  activeTask: { kind: string; target: string } | null;
+  activeTask: { id?: string; kind: string; target: string } | null;
   queuedTasks: { kind: string }[];
   environment?: Record<string, unknown>;
   combat?: { foodCount?: number; rawMeat?: number };
@@ -60,20 +60,45 @@ export class JourneyReview {
   private scope = "";
   private trail: Point[] = [];
   private reportedAt = -Infinity;
+  private ascent?: { id: string; high: number; gainedAt: number };
 
   observe(state: TrailSample) {
     const scope = JSON.stringify([state.life, state.visit, state.dimension]);
     if (this.scope !== scope) {
       this.scope = scope;
       this.trail = [];
+      this.ascent = undefined;
       this.reportedAt = -Infinity;
     }
     const last = this.trail.at(-1);
     // Outer polling and the in-flight sampler may deliver the same frame.
     if (last && state.tick - last.tick < 15) return;
-    if (last && state.tick - last.tick > 100) this.trail = [];
+    if (last && state.tick - last.tick > 100) {
+      this.trail = [];
+      this.ascent = undefined;
+    }
+    // Three bare-handed cuts can take over twenty seconds for a
+    // single stair. Two samples must agree on each new level so that
+    // a jump, or a return to the same shelf, cannot renew the grace.
+    const task = state.activeTask;
+    if (!task?.id || !travel.has(task.kind) || state.environment?.onSurface !== false) {
+      this.ascent = undefined;
+    } else if (this.ascent?.id !== task.id || !last) {
+      this.ascent = { id: task.id, high: state.y, gainedAt: -Infinity };
+    } else {
+      const height = Math.min(last.y, state.y);
+      if (height >= this.ascent.high + 1) {
+        this.ascent.high = height;
+        this.ascent.gainedAt = state.tick;
+      } else if (state.y < this.ascent.high - 1) this.ascent.gainedAt = -Infinity;
+    }
     this.trail.push(sample(state));
     while (this.trail.length && state.tick - this.trail[0]!.tick > 20 * 180) this.trail.shift();
+  }
+
+  climbing(state: TrailSample) {
+    return !!this.ascent && state.activeTask?.id === this.ascent.id && state.environment?.onSurface === false
+      && !state.environment.logInReach && state.tick - this.ascent.gainedAt <= 20 * 35;
   }
 
   assess(current?: TrailSample) {

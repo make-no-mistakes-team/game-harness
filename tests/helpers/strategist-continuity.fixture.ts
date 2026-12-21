@@ -87,6 +87,31 @@ try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
   const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
+  for (const reason of ["stall", "portal", "ore", "ended", "reversal", "threat"]) {
+    const wood = { ...cut, kind: "gather_wood", target: "logs" };
+    const stone = { ...cut, id: "pick", kind: "craft", target: "stone_pickaxe", count: 1, prerequisite: "cut" };
+    const environment = { onSurface: false, skyLight: 0 };
+    const run = await scenario("ascent-" + reason, {
+      activeTask: wood, y: 45, tools: { stable: true, pickUses: 0, pickaxes: 0, woodPlanks: 0 },
+      queuedTasks: [stone, { ...route, prerequisite: "pick" }], environment,
+    }, async () => ({}));
+    await run.ack();
+    for (let second = 1; second <= 92; second++)
+      await run.advance(1000, { y: 45 + Math.floor(second / 21) });
+    assert.equal(run.result().requests, 1, "an unchanged queue is still gaining ground");
+    if (reason === "portal") await run.advance(1000, { portal: { casting: { ready: true } } });
+    if (reason === "ore") await run.advance(1000, { environment: { ...environment,
+      oreDeposits: { iron: { sites: [{ access: "walk" }] } } } });
+    if (reason === "ended") await run.advance(1000, { activeTask: inspect, queuedTasks: [] });
+    if (reason === "reversal") await run.advance(1000, { y: 46 });
+    if (reason === "threat") await run.advance(1000, { combat: { visibleThreatCount: 1, armed: true } });
+    if (reason === "stall") {
+      for (let i = 0; i < 50 && run.result().requests === 1; i++)
+        await run.advance(1000, { y: 49 + i % 2 });
+    }
+    assert.equal(run.result().requests, 2, reason);
+    await run.stop();
+  }
   {
     const stone = { ...cut, id: "pick", kind: "craft", target: "stone_pickaxe", count: 1, prerequisite: "cut" };
     const tools = { stable: true, pickUses: 42, pickaxes: 1, woodPlanks: 12 };

@@ -146,6 +146,13 @@ final class FieldWork {
         ready = false;
     }
 
+    // Appending a logical alias of the same search adds no physical work.
+    // Any different follow-on, including one after a terminal partial,
+    // takes priority over the conditional alternative.
+    void ordersAdded(OrderLedger orders) {
+        if (branch != null && orders.finalSearch(branch.after()) == null) cancelBranch();
+    }
+
     // Validate before admitting any accompanying tasks. Never reconstruct
     // the old list from a stale snapshot or restore a consumed one-shot.
     boolean canAppendIdle(List<Rule> rules, int basis) {

@@ -303,8 +303,8 @@ final class PortalAnchorTest {
     }
 
     private void publish(int tick) {
-        var q = portal.survey(feet, true, stock(3, 1)).quote();
-        var options = new PortalOptions(tick, null, q, null, 20, portal.quotedCast(q));
+        var frame = portal.survey(feet, true, stock(3, 1));
+        var options = new PortalOptions(tick, null, frame.quote(), null, 20, portal.quotedCast(frame));
         portal.published(tick, options);
     }
 
@@ -490,5 +490,70 @@ final class PortalAnchorTest {
         portal.start(feet, true, stock(3, 1));
         assertEquals(mold.site(), portal.site());
         assertEquals(Stage.RECOVER_FRAME_WATER, portal.stage());
+    }
+
+    @Test void aQueuedReturnKeepsTheOriginalSiteEvenAfterQuoteHistoryRotates() {
+        mixed(9);
+        publish(10);
+        portal.clearActive();
+        var travel = new Task("travel", TaskKind.NAVIGATE, "bank", 2, mold.dock(), true, "model");
+        assertTrue(runner.applyModelPlan(List.of(travel, finish), false, true, null, 10, 70, Set.of()).accepted());
+        assertEquals(List.of(travel, finish), runner.queuedTasks());
+        // Other eligible work does not prematurely acquire this handoff.
+        assertTrue(portal.permitsOrder(travel));
+        for (int tick = 80; tick <= 220; tick++) publish(tick);
+        assertTrue(portal.expiredFrame(finish, 10));
+        assertTrue(portal.beginOrder(runner.queuedTasks().getLast()));
+        portal.start(feet, true, stock(3, 1));
+        assertEquals(mold.site(), portal.site());
+    }
+
+    @Test void quoteOfSuspendedFrameCannotMoveToAnotherLaterSite() {
+        bank();
+        restore(mold, 8);
+        portal.clearActive();
+        publish(10);
+        restore(dry, 9);
+        portal.clearActive();
+        assertEquals(dry.site(), portal.survey(feet, true, stock(3, 1)).work().site());
+        assertTrue(runner.applyModelPlan(List.of(finish), false, true, null, 10, 70, Set.of()).accepted());
+        portal.start(feet, true, stock(3, 1));
+        assertEquals(mold.site(), portal.site());
+    }
+
+    private void inspecting() throws ReflectiveOperationException {
+        var active = TaskRunner.class.getDeclaredField("active");
+        active.setAccessible(true);
+        active.set(runner, new Task("looking", TaskKind.EXPLORE, "inspect", 1, mold.dock(), true, "local"));
+        // Keep the handoff pending until the in-flight inventory action ends.
+        // This is the same check as an immediate handoff, before the next player tick.
+        var inventory = TaskRunner.class.getDeclaredField("pendingDropSlots");
+        inventory.setAccessible(true);
+        inventory.set(runner, List.of());
+        runner.setModelControlled(true);
+    }
+
+    @Test void delayedFrameDuringAnIdleLookKeepsTheQuotedCast() throws ReflectiveOperationException {
+        mixed(9);
+        publish(10);
+        portal.clearActive();
+        inspecting();
+        assertTrue(runner.applyModelPlan(List.of(finish), false, true, null, 10, 70, Set.of()).accepted());
+        assertSame(finish, runner.queuedTasks().getFirst());
+        assertTrue(portal.permitsOrder(finish));
+        portal.start(feet, true, stock(3, 1));
+        assertEquals(mold.site(), portal.site());
+        assertEquals(Stage.RECOVER_FRAME_WATER, portal.stage());
+    }
+
+    @Test void anIdleLookCannotReviveAnExpiredFrameQuote() throws ReflectiveOperationException {
+        mixed(9);
+        for (int tick = 10; tick <= 138; tick++) publish(tick);
+        portal.clearActive();
+        inspecting();
+        var stale = runner.applyModelPlan(List.of(finish), false, true, null, 10, 140, Set.of());
+        assertFalse(stale.accepted());
+        assertTrue(stale.reason().contains("expired"));
+        assertTrue(runner.queuedTasks().isEmpty());
     }
 }

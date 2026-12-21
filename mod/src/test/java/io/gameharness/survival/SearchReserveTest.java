@@ -188,6 +188,36 @@ final class SearchReserveTest {
             gui, new SurvivalReflexes(null, null, null, gui, null), null, null, null, "custom");
     }
 
+    @Test void appendingTheSamePhysicalSearchKeepsItsConditionalFallback() throws ReflectiveOperationException {
+        var actor = actor();
+        assertTrue(actor.applyModelPlan(List.of(search), false, true, null, 10, 20).accepted());
+        var proposal = StrategistBridge.parsePlan(WIRE, "current");
+        assertTrue(proposal.admit(actor, 2, "minecraft:overworld", 4, 60).accepted());
+        String alias = """
+            {"run":"current","v":2,"basisLife":2,"basisVisit":4,"basisDimension":"minecraft:overworld",
+             "basisTick":65,"basisWorkIds":["old"],"planId":"alias","replaceQueue":false,"fieldWork":null,
+             "goalComplete":false,"tasks":[{"kind":"explore_cave","target":"iron","count":16,
+             "x":null,"y":null,"z":null,"dependsOnPrevious":false}]}
+            """;
+        var reply = StrategistBridge.parsePlan(alias, "current").admit(actor, 2, "minecraft:overworld", 4, 70);
+        assertTrue(reply.accepted());
+        assertEquals("retained", reply.dispositions().getFirst().status());
+        assertEquals(List.of(search), actor.queuedTasks());
+        assertTrue(actor.fieldWork.pending());
+        var jobs = TaskRunner.class.getDeclaredField("queue");
+        var active = TaskRunner.class.getDeclaredField("active");
+        var end = TaskRunner.class.getDeclaredMethod("finishActive", String.class, String.class, int.class);
+        jobs.setAccessible(true);
+        active.setAccessible(true);
+        end.setAccessible(true);
+        active.set(actor, ((java.util.Deque<?>) jobs.get(actor)).removeFirst());
+        end.invoke(actor, "partial", "no safe opening", 100);
+        Task alternative = actor.fieldWork.choose(true, true, BlockPos.ORIGIN, 101, t -> false, t -> t);
+        assertNotNull(alternative);
+        assertEquals("reserve-field-1", alternative.id());
+        assertFalse(actor.fieldWork.pending());
+    }
+
     @Test void explicitClearRetiresAConditionalPlanEvenWhileItsSearchIsStillLive() {
         var actor = actor();
         actor.applyModelPlan(List.of(search), false, true, null, 10, 20);

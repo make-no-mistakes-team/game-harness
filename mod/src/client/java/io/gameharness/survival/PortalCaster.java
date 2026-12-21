@@ -250,6 +250,7 @@ final class PortalCaster {
     private final PortalHandoff handoff = new PortalHandoff();
     private TaskRunner.Task handOrder;
     private ShoreSite handSite;
+    private final java.util.IdentityHashMap<TaskRunner.Task, ShoreSite> queuedFrames = new java.util.IdentityHashMap<>();
     private BlockPos pendingPlacement;
     private Item pendingMaterial;
     private PortalFrameUse handUse;
@@ -360,6 +361,7 @@ final class PortalCaster {
         placedFrame.clear();
         handOrder = null;
         handSite = null;
+        queuedFrames.clear();
         barriers.clear();
         clearance.clear();
         departure = null;
@@ -425,10 +427,11 @@ final class PortalCaster {
             pendingMaterial == Items.OBSIDIAN || exchange != null && exchange.use() == Use.POUR_LAVA);
     }
 
-    ShoreSite quotedCast(Quote frame) {
-        return frame != null && frame.inProgress() && invested() && !frameRequested
-            && work.dock().equals(frame.anchor()) && castFrameBlocks() > 0 && castFrameBlocks() < 10
-            ? site : null;
+    ShoreSite quotedCast(PortalSurvey frame) {
+        if (frame == null || !frame.quote().inProgress() || frame.work() == null) return null;
+        var target = frame.work().site();
+        if (isActive() && invested() && target.equals(site)) return target;
+        return projects.at(target) == null ? null : target;
     }
 
     void published(int tick, PortalOptions options) {
@@ -440,6 +443,24 @@ final class PortalCaster {
             && projects.expired(basisTick);
     }
 
+    /** A quote can arrive with a gather or return leg ahead of it. Only
+     * bind newly admitted physical jobs. An alias cannot move an old job. */
+    void bindQueuedFrames(List<TaskRunner.Task> offered, Collection<TaskRunner.Task> queue, int basisTick) {
+        queuedFrames.keySet().removeIf(t -> queue.stream().noneMatch(job -> job == t));
+        var cast = projects.quoted(basisTick);
+        if (cast == null) return;
+        for (var t : offered) {
+            if (t.kind() == TaskRunner.TaskKind.CAST_PORTAL && "frame".equalsIgnoreCase(t.target())
+                    && queue.stream().anyMatch(job -> job == t)) queuedFrames.put(t, cast);
+        }
+    }
+
+    boolean beginOrder(TaskRunner.Task owner) {
+        if (!permitsOrder(owner)) return false;
+        if (handOrder == null && queuedFrames.containsKey(owner)) replacingWith(owner, -1);
+        return true;
+    }
+
     /** Only the accepted physical replacement can inherit the active
      * bank. A survey, alias or a later order with the same text cannot. */
     void replacingWith(TaskRunner.Task next, int basisTick) {
@@ -449,7 +470,8 @@ final class PortalCaster {
         frameSurvey = null;
         if (next == null || next.kind() != TaskRunner.TaskKind.CAST_PORTAL
                 || !"frame".equalsIgnoreCase(next.target())) return;
-        handSite = projects.quoted(basisTick);
+        handSite = queuedFrames.remove(next);
+        if (handSite == null) handSite = projects.quoted(basisTick);
         if (handSite == null && isActive() && !frameRequested && invested()
                 && castFrameBlocks() > 0 && castFrameBlocks() < 10) handSite = site;
         if (handSite != null) handOrder = next;
@@ -458,6 +480,7 @@ final class PortalCaster {
     boolean permitsOrder(TaskRunner.Task owner) { return handOrder == null || handOrder == owner; }
 
     void releaseOrder(TaskRunner.Task owner) {
+        queuedFrames.remove(owner);
         if (handOrder == owner) replacingWith(null, -1);
     }
 

@@ -24,11 +24,12 @@ record PortalOptions(int tick, Quote casting, Quote frame, LavaSearch.Opportunit
         boolean consideringCast = near || stock.lava() > 0 || portal.hasWork(false);
         boolean consideringFrame = stock.obsidian() >= 10 || portal.hasWork(true);
         var cast = consideringCast ? portal.quote(player, world, false) : null;
-        var frame = consideringFrame ? portal.quote(player, world, true) : null;
+        var frame = consideringFrame ? portal.estimate(player, world, true) : null;
         var lead = !portal.isActive() && (cast == null || !cast.validSite())
                 && (near || sight.recentLavaSound(player.getBlockPos(), tick) != null)
             ? lava.opportunity(sight, player.getBlockPos(), tick, underground) : null;
-        return new PortalOptions(tick, cast, frame, lead, stock.supports(), portal.quotedCast(frame));
+        return new PortalOptions(tick, cast, frame == null ? null : frame.quote(), lead,
+            stock.supports(), portal.quotedCast(frame));
     }
 
     /** A paid frame has a different remaining cost from a new one. */

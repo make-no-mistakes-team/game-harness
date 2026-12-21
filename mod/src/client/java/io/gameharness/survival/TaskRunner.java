@@ -718,15 +718,14 @@ final class TaskRunner {
                 && tasks != null && !tasks.isEmpty() && portal != null && portal.finishingSince(basisTick, currentTick)) {
             return OrderLedger.decline(tasks, "portal finishing or igniting, reassess current site").admission();
         }
-        boolean firstOrder = active == null && queue.isEmpty();
-        if ((replaceQueue || firstOrder) && portal != null && tasks != null && !tasks.isEmpty()
-                && portal.expiredFrame(tasks.getFirst(), basisTick))
+        boolean firstOrder = queue.isEmpty() && (current == null || FieldWork.observation(current));
+        if (portal != null && tasks != null && tasks.stream().anyMatch(t -> portal.expiredFrame(t, basisTick)))
             return OrderLedger.decline(tasks, "portal quote expired, reassess the frame").admission();
         Task previous = queue.isEmpty() ? current : queue.getLast();
         var change = orders.admit(active, changingPlan, queue, tasks == null ? List.of() : tasks, replaceQueue,
             seenIds, basisTick, currentTick, this::satisfiedNow, this::recordReceipt);
         if (!change.admission().accepted()) return change.admission();
-        if (change.admission().addsOrders()) fieldWork.cancelBranch();
+        if (change.admission().addsOrders()) fieldWork.ordersAdded(orders);
 
         modelControlled = true;
         if (safeMode != null) safeExcavationMode = safeMode;
@@ -735,8 +734,12 @@ final class TaskRunner {
         if (change.refill() != null) waterSearch.stop.appended(previous, change.refill());
 
         Task retained = change.retained();
-        if (portal != null && (change.replacing() || firstOrder && !queue.isEmpty()))
-            portal.replacingWith(retained != null ? retained : queue.peekFirst(), basisTick);
+        if (portal != null && change.admission().addsOrders()) {
+            portal.bindQueuedFrames(tasks, queue, basisTick);
+            if (change.replacing() || firstOrder && !queue.isEmpty()) {
+                portal.replacingWith(change.replacing() && retained != null ? retained : queue.peekFirst(), basisTick);
+            }
+        }
         if (revokeSmeltSpend(current, change) && gui.revokeFurnaceSpend(this::protectedStock)) {
             // A split deposit may have committed only some clicks. Keep
             // the claim and inspect it again before any revised load.
@@ -6528,7 +6531,7 @@ final class TaskRunner {
             return;
         }
         boolean frame = "frame".equalsIgnoreCase(active.target());
-        if (!portal.isActive() && !portal.permitsOrder(active)) {
+        if (!portal.isActive() && !portal.beginOrder(active)) {
             finishActive("blocked", "paid frame belongs to the pending method change", currentTick);
             return;
         }

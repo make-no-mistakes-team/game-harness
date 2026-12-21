@@ -107,6 +107,62 @@ test("a partial-only branch cannot cover successful arrival after real travel", 
   expect(window.schedule(covered).replenish).toBeFalse();
 });
 
+test("recent net progress moves the arrival review ahead of a walked gallery, without speeding up a tunnel", () => {
+  const seek = { ...cut, kind: "explore", target: "seek:gallery", count: 48 };
+  const state = (tick: number, netBlocks: number, cutsWithoutView = 0) => ({
+    tick, activeTask: seek, queuedTasks: [], inventory: {},
+    resourceExpedition: { phase: "searching", terrain: "underground", netBlocks, targetBlocks: 48, cutsWithoutView },
+  });
+  const walk = new PlanningWindow();
+  walk.recordOrders(7000);
+  const requests: number[] = [];
+  const samples = [1, 3, 5, 6, 8, 10, 11, 13, 15, 16, 18, 19, 21, 23, 25, 28, 30, 31, 32, 33, 34, 35, 35, 35];
+  for (const [i, net] of samples.entries()) {
+    const snapshot = state(15 * i, net);
+    if (i >= 11 && i < 14) snapshot.resourceExpedition.phase = "detour";
+    const buffer = walk.inspect(snapshot);
+    if (!walk.schedule(buffer).replenish) continue;
+    expect(buffer.handoff?.reason).toBe("arrival");
+    walk.requested(buffer);
+    requests.push(net);
+  }
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toBeGreaterThan(19);
+  expect(requests[0]).toBeLessThan(35);
+  expect(walk.schedule(walk.inspect(state(452, 47))).replenish).toBeFalse();
+  const tunnel = new PlanningWindow();
+  tunnel.recordOrders(7000);
+  for (let i = 0; i <= 8; i++) {
+    const slow = tunnel.inspect(state(i * 20, 25 + i, 2 * i));
+    expect(tunnel.schedule(slow).replenish).toBeFalse();
+  }
+  const approach = tunnel.inspect(state(300, 41, 18));
+  expect(tunnel.schedule(approach).replenish).toBeTrue();
+  expect(approach.handoff?.reason).toBe("arrival");
+});
+
+test("a fresh physical leg cannot inherit the prior pace or force a last-stride-only request", () => {
+  const window = new PlanningWindow();
+  window.recordOrders(8000);
+  const seek = { ...cut, kind: "explore", target: "seek:gallery", count: 64 };
+  const state = (tick: number, netBlocks: number) => ({
+    tick, activeTask: seek, queuedTasks: [], inventory: {},
+    resourceExpedition: { phase: "searching", terrain: "underground", netBlocks, targetBlocks: 64 },
+  });
+  for (let i = 0; i < 5; i++) window.inspect(state(i * 20, i * 5));
+  const other = { ...seek, id: "another" };
+  expect(window.inspect({ ...state(100, 40), activeTask: other }).handoff).toBeUndefined();
+  expect(window.schedule(window.inspect({ ...state(120, 63), activeTask: other })).replenish).toBeFalse();
+  const near = { ...state(140, 0), x: 14, y: 61, z: 8, activeTask: { ...cut, kind: "navigate",
+    target: "ledge", count: 3, pos: [20, 61, 8] } };
+  expect(window.schedule(window.inspect(near)).replenish).toBeFalse();
+  const far = { ...near, x: -40, tick: 160 };
+  expect(window.schedule(window.inspect(far)).replenish).toBeFalse();
+  for (let i = 1; i <= 5; i++) window.inspect({ ...far, x: -40 + 4 * i, tick: 160 + i * 20 });
+  const arriving = window.inspect({ ...far, x: -16, tick: 280 });
+  expect(arriving.handoff?.reason).toBe("arrival");
+});
+
 test("independent follow-ons, field orders and interrupted model work survive a local detour", () => {
   const window = new PlanningWindow();
   const standby = { ...cut, id: "reserve", source: "field", kind: "gather_wood", target: "logs" };

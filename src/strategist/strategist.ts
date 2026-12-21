@@ -632,6 +632,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         if (s && !signal.aborted) {
           timeline.observe(s);
           journey.observe(s);
+          planning.observeTravel(s);
           // A life or dimension transition invalidates every possible reply.
           // Stop waiting for the old world, but join the stream before issuing
           // another request. Ordinary progress still admits useful appends.
@@ -775,9 +776,12 @@ export function composeMacroStrategist(options: StrategistOptions,
         await logEvent("plan_discarded", { ...request, category: "descent_in_progress" });
         return;
       }
-      // Only a landing prefetch may add idle permissions. All regular
-      // revisions, including an explicit clear, retain replacement semantics.
-      const appendIdle = preparingTail && !!idleGrant;
+      // When explicitly offered, a single idle option can follow the
+      // partial-only alternative without clearing it or changing controls.
+      // Other lists and explicit clears keep replacement semantics.
+      const arrivalIdle = !!buffer.arrivalSlot && !parsed.replaceQueue && !parsed.tasks.length
+        && parsed.fieldWork?.length === 1 && !!idleGrant;
+      const appendIdle = arrivalIdle || preparingTail && !!idleGrant;
       const appendOnly = appendIdle || !!partial || !parsed.replaceQueue && parsed.tasks.length > 0 && parsed.fieldWork === null;
       const keepOnly = !parsed.goalComplete && !parsed.tasks.length && !idleGrant && !partial;
       // Bind only to the physical search in the original snapshot. A pause
@@ -788,18 +792,24 @@ export function composeMacroStrategist(options: StrategistOptions,
         return;
       }
       const hadFallback = !!st.fieldWork?.some(rule => rule.when === "if_partial");
-      if (current.appliedPlan?.planId !== st.appliedPlan?.planId || unseenWork(st, current, appendOnly)
-          || (keepOnly && !itinerary(current).some(t => t.id === ongoing?.id))) {
+      const conflict = current.appliedPlan?.planId !== st.appliedPlan?.planId ? "decision_changed"
+        : unseenWork(st, current, appendOnly) ? "unseen_work"
+        : keepOnly && !itinerary(current).some(t => t.id === ongoing?.id) ? "retained_work_ended" : undefined;
+      if (conflict) {
         reconsiderFallback ||= hadFallback;
         planning.reset();
-        await logEvent("plan_discarded", { ...request, category: "work_changed" });
+        await logEvent("plan_discarded", {
+          ...request, category: "work_changed", reason: conflict, currentTick: current.tick,
+          latencyMs: Math.round(performance.now() - startedMs), taskCount: parsed.tasks.length,
+          replaceQueue: parsed.replaceQueue, fieldModes: parsed.fieldWork?.map(rule => rule.when) ?? null,
+        });
         return;
       }
       const planId = randomUUID();
 
       // Replenishment cannot set the actor's current combat, excavation
       // or descent preferences. The new orders retain their own safe mode.
-      const controls = preparingTail || partial ? {} : {
+      const controls = preparingTail || partial || arrivalIdle ? {} : {
         excavationMode: parsed.excavationMode, combatStance: parsed.combatStance,
         descentMethod: parsed.descentMethod, waitStyle: parsed.waitStyle,
       };

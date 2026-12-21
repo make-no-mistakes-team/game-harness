@@ -31,7 +31,10 @@ interface Snapshot {
   recentReceipts?: { id: string; outcome: string }[];
   inventory: Record<string, number>;
   tools?: { stable: boolean };
+  tick?: number;
+  x?: number;
   y?: number;
+  z?: number;
   resourceExpedition?: Expedition;
   combat?: { foodCount?: number; rawMeat?: number };
   environment?: { oreDeposits?: Record<string, { sites?: { access: string }[] }> };
@@ -127,12 +130,26 @@ export interface WorkBuffer {
   depositId?: string;
   discovery?: { id: string; ore: string };
   handoff?: { id: string; reason: "partial" | "arrival" | "collection" };
+  arrivalSlot?: boolean;
   deferRefill?: boolean;
   routeRisk?: { id: string; reason: "probe" | "retreat" };
 }
 
 function approachDistance(trip: Expedition, leadSec: number) {
   return trip.terrain === "underground" ? leadSec : 4 * leadSec;
+}
+
+function remaining(snapshot: Snapshot, work: Order) {
+  const { x, y, z, resourceExpedition: trip } = snapshot;
+  if (work.kind === "navigate" && work.pos && x !== undefined && y !== undefined && z !== undefined) {
+    const [tx, ty, tz] = work.pos;
+    if (tx === undefined || ty === undefined || tz === undefined) return;
+    const radius = work.count > 0 ? Math.max(1.5, work.count) : 2.5;
+    return Math.hypot(Math.floor(x) - tx, Math.floor(y) - ty, Math.floor(z) - tz) - radius;
+  }
+  if (work.kind === "explore" && work.target.startsWith("seek:") && trip && trip.phase !== "paused"
+      && work.count > 0 && trip.targetBlocks === work.count && trip.netBlocks !== undefined)
+    return work.count - trip.netBlocks;
 }
 
 function routeRisk(work: Order, trip: Expedition, y: number | undefined, leadSec: number): WorkBuffer["routeRisk"] {
@@ -152,7 +169,7 @@ function routeRisk(work: Order, trip: Expedition, y: number | undefined, leadSec
 
 // A dependent chain can collapse on a short result. Even on success, a
 // final recipe or inspection at the foot of the stairs can take just ticks.
-function approachingEnd(snapshot: Snapshot, orders: Order[], leadSec: number): WorkBuffer["handoff"] {
+function approachingEnd(snapshot: Snapshot, orders: Order[], leadSec: number, arriving: boolean): WorkBuffer["handoff"] {
   const work = snapshot.activeTask;
   if (!work || work !== orders[0]) return;
   const { id, kind, count } = work;
@@ -163,10 +180,7 @@ function approachingEnd(snapshot: Snapshot, orders: Order[], leadSec: number): W
   // displacement nor a full pack authorizes the host to settle an order.
   if (kind === "dig_down" && snapshot.y !== undefined && snapshot.y <= count + Math.ceil(leadSec / 4))
     return { id, reason: "arrival" };
-  const trip = snapshot.resourceExpedition;
-  if (kind === "explore" && work.target.startsWith("seek:") && trip && trip.phase !== "paused"
-      && count > 0 && trip.targetBlocks === count && trip.netBlocks && count - trip.netBlocks <= approachDistance(trip, leadSec))
-    return { id, reason: "arrival" };
+  if (arriving) return { id, reason: "arrival" };
   if (!snapshot.tools?.stable || count < 1 || kind === "craft" || kind === "smelt") return;
   const held = carried(work, snapshot);
   if (held !== undefined && held * 2 >= count && count - held <= Math.ceil(leadSec / 2))
@@ -177,6 +191,7 @@ function approachingEnd(snapshot: Snapshot, orders: Order[], leadSec: number): W
  * preference-only reply can be much faster than preparing the next orders. */
 export class PlanningWindow {
   private samples: number[] = [];
+  private distances: { id: string; tick: number; left: number }[] = [];
   private askedTail?: string;
   private askedDeposit?: string;
   private askedDiscovery?: string;
@@ -188,7 +203,23 @@ export class PlanningWindow {
     if (this.samples.length > 8) this.samples.shift();
   }
 
+  // Measure progress toward this order, not path length. A walked
+  // gallery can close considerably faster than a tunnel on the same Y.
+  observeTravel(snapshot: Snapshot) {
+    const { activeTask: work, tick } = snapshot;
+    const left = work ? remaining(snapshot, work) : undefined;
+    if (!work || left === undefined || tick === undefined) {
+      this.distances = [];
+      return;
+    }
+    const last = this.distances.at(-1);
+    if (last && (last.id !== work.id || tick < last.tick || tick - last.tick > 60)) this.distances = [];
+    if (this.distances.at(-1)?.tick !== tick) this.distances.push({ id: work.id, tick, left });
+    while (this.distances.length && tick - this.distances[0]!.tick > 80) this.distances.shift();
+  }
+
   inspect(snapshot: Snapshot): WorkBuffer {
+    this.observeTravel(snapshot);
     const samples = [...this.samples].sort((a, b) => a - b);
     const p80 = samples[Math.ceil(samples.length * .8) - 1] ?? 15_000;
     const leadSec = Math.min(30, Math.max(5, Math.ceil(p80 / 1000) + 1));
@@ -226,19 +257,35 @@ export class PlanningWindow {
     // A contingency cannot fire after an ordinary distance receipt. Ask
     // once on approach, while there is still time to supply the next leg.
     const onlyPartial = guarded && !independent && !idleOptions && !depositId;
-    const handoff = (state === "uncovered" || onlyPartial) && !detour && snapshot.activeTask?.id !== this.askedHandoff
-      ? approachingEnd(snapshot, orders, leadSec) : undefined;
     const active = snapshot.activeTask;
-    const trip = state === "uncovered" && active && active === orders[0] && active.kind === "explore"
+    const trip = active && active === orders[0] && active.kind === "explore"
       && active.target.startsWith("seek:") && snapshot.resourceExpedition?.targetBlocks === active.count
       ? snapshot.resourceExpedition : undefined;
+    const first = this.distances[0];
+    const last = this.distances.at(-1);
+    const speed = first && last && last.tick - first.tick >= 30
+      ? Math.max(1, Math.min(6, 20 * (first.left - last.left) / (last.tick - first.tick))) : undefined;
+    const left = active && active === orders[0] ? remaining(snapshot, active) : undefined;
+    // At the start of a short open survey there may be no pace sample
+    // yet. Give the first decision enough lead even on walking terrain.
+    const walking = trip?.terrain !== "underground" || (trip.cutsWithoutView === 0
+      && !active?.target.startsWith("seek:underground:") && (trip.targetBlocks ?? 0) <= 4 * leadSec);
+    const pace = speed ?? (walking ? 4 : 1);
+    // At most a couple of strides remain. Let the receipt give the next
+    // decision a fresh basis instead of serializing it behind a stale keep.
+    const lastStride = left !== undefined && left <= Math.max(1, pace * 1.5);
+    const arriving = left !== undefined && !lastStride && left <= Math.ceil(pace * leadSec);
+    const handoff = (state === "uncovered" || onlyPartial) && !detour && active?.id !== this.askedHandoff
+      ? approachingEnd(snapshot, orders, leadSec, arriving) : undefined;
     // Let a long, unobstructed journey develop before asking for a
     // follow-on. An early warning must not consume the arrival review.
-    const deferRefill = trip?.phase === "searching" && orders.length === 1
-      && (!trip.targetBlocks || trip.targetBlocks > 2 * approachDistance(trip, leadSec));
-    const risk = trip && active && !handoff && active.id !== this.askedRisk
+    const deferRefill = orders.length === 1 && (lastStride || active?.kind === "navigate" && left !== undefined
+      || trip && (trip.phase === "searching" || trip.phase === "detour" && (speed ?? 0) > 1)
+        && (!trip.targetBlocks || trip.targetBlocks > 2 * approachDistance(trip, leadSec)));
+    const risk = state === "uncovered" && trip && active && !handoff && !lastStride && active.id !== this.askedRisk
       ? routeRisk(active, trip, snapshot.y, leadSec) : undefined;
     return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery, handoff,
+      arrivalSlot: onlyPartial && handoff?.reason === "arrival" && (snapshot.fieldWork?.length ?? 0) < 3 ? true : undefined,
       deferRefill: deferRefill || undefined, routeRisk: risk,
       searchId: !guarded && (snapshot.fieldWork?.length ?? 0) < 3 ? search?.id : undefined };
   }
@@ -265,15 +312,23 @@ export class PlanningWindow {
     if (buffer.routeRisk) this.askedRisk = buffer.routeRisk.id;
   }
 
-  reset() { this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = this.askedRisk = undefined; }
+  reset() {
+    this.distances = [];
+    this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = this.askedRisk = undefined;
+  }
 }
 
 export function continuityPrompt(buffer: WorkBuffer) {
   if (buffer.discovery) {
     return `The final ${buffer.discovery.ore} search already has a nearby lead and may finish immediately. Decide what should follow it before an idle trip leaves the area. Check access, tools and any grants already in force. A sighting is not a pickup.`;
   }
-  if (buffer.state === "buffered" && buffer.handoff)
-    return "The search is approaching its end. The if_partial alternative cannot run after a normal arrival. Choose what should happen then. A new task supersedes that alternative, so append only work that also makes sense after a partial result. Do not equate distance with finding the target.";
+  if (buffer.state === "buffered" && buffer.handoff) {
+    const option = buffer.arrivalSlot
+      ? "To keep the fallback you may submit tasks=[], replaceQueue=false and just one new idle fieldWork rule for a different result. This adds it after existing permissions. It could also run later after the fallback, so choose work useful either way. "
+      : "";
+    return "The search is approaching its end. The if_partial alternative cannot run after a normal arrival. " + option +
+      "A new task supersedes that alternative. Keep the queue unchanged if the next choice needs fresh evidence.";
+  }
   if (buffer.state !== "empty" && buffer.state !== "uncovered") return "";
   if (buffer.routeRisk) {
     const warning = buffer.routeRisk.reason === "probe"
@@ -286,10 +341,10 @@ export function continuityPrompt(buffer: WorkBuffer) {
   const handoffs = {
     partial: "The current task may end with a partial result. Check which orders would still be possible with the supplies in hand.",
     collection: "Collection is nearing its target. Plan useful follow-on work from confirmed pickups without interrupting collection.",
-    arrival: "The player is approaching the destination. An inspection may finish immediately. Consider the leads already available.",
+    arrival: "The player may reach the destination before this decision arrives. A keep reply leaves no next order. Plan what follows a normal arrival using confirmed leads. Reaching a distance alone proves no discovery.",
   };
   const reason = buffer.handoff ? handoffs[buffer.handoff.reason] : buffer.state === "empty"
-    ? "No direct orders remain. Choose useful work now."
+    ? "No direct orders remain. Choose useful work now. When ordering a short trip or a nearby waypoint, include the next useful step in this plan if it is already clear. Otherwise wait for the observations from arrival."
     : "The remaining work has no clear independent follow-on. One failure can end a dependent chain.";
   const opportunity = buffer.depositId
     ? "The current deposit can finish the interrupted search. Consider a useful follow-on, including an idle smelt conditional on enough stock. Do not spend uncollected stock."

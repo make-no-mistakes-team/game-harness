@@ -65,6 +65,10 @@ async function scenario(name: string, initial: Data, reply: (save: (patch: Data)
   const readPlan = () => Bun.file(join(mailbox, "plan.json")).json();
   return {
     result: strategist.outcome, readPlan,
+    async discard() {
+      const log = await Bun.file(join(mailbox, "events.jsonl")).text();
+      return log.trim().split("\n").map(line => JSON.parse(line)).find(e => e.event === "plan_discarded");
+    },
     async advance(ms: number, patch: Data = {}) {
       const resume = await poll.promise;
       poll = Promise.withResolvers<() => void>();
@@ -89,6 +93,61 @@ try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
   const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
+  {
+    const seek = { ...route, kind: "explore", target: "seek:open gallery", count: 24 };
+    const backup = { ...fallback, target: "seek:other ledge", count: 32 };
+    const trip = (netBlocks: number, targetBlocks: number) => ({
+      phase: "searching", terrain: "underground", netBlocks, targetBlocks, cutsWithoutView: 0, biomeChanges: 0,
+    });
+    let turns = 0;
+    const run = await scenario("short-reserve", {
+      activeTask: seek, resourceExpedition: trip(3, 24),
+    }, async save => {
+      if (++turns === 1) {
+        now += 6818;
+        await save({ tick: 157, activeTask: inspect, recentReceipts: [
+          { ...seek, tick: 57, outcome: "partial", detail: "blocked passage" },
+        ] });
+        return { fieldWork: [backup] };
+      }
+      if (turns === 2) return {};
+      return append;
+    });
+    const branch = await run.readPlan();
+    assert.equal(branch.fieldWork[0].after, seek.id);
+    await run.ack();
+    const reserve = { ...backup, id: branch.planId + "-field-1", source: "field" };
+    await run.advance(1100, { activeTask: reserve, resourceExpedition: trip(4, 32) });
+    assert.equal(run.result().requests, 2, "consider the normal arrival while the newly activated route can cover it");
+    assert(prompt.includes("normal arrival"), "the first decision must see the short route's handoff");
+    await run.ack();
+    await run.advance(6750, { resourceExpedition: trip(24, 32) });
+    await run.advance(2800, { resourceExpedition: trip(31, 32) });
+    assert.equal(run.result().requests, 2, "an intentional wait leaves no reason to repeat the arrival request");
+    await run.advance(500, { activeTask: inspect, recentReceipts: [
+      { ...reserve, outcome: "completed", tick: 378, detail: "arrived" },
+    ] });
+    assert.equal(run.result().requests, 3, "the keep did not supply the next order");
+    assert((await run.readPlan()).tasks.length > 0);
+    await run.stop();
+  }
+  {
+    const target = { kind: "navigate", target: "ledge", count: 3, x: 6, y: 64, z: 0 };
+    let opening = true;
+    const run = await scenario("near-waypoint", { activeTask: inspect }, async () => {
+      if (!opening) return append;
+      opening = false;
+      now += 10_000;
+      return { tasks: [target] };
+    });
+    assert(prompt.includes("nearby waypoint"));
+    await run.ack();
+    await run.advance(3500, { activeTask: { ...target, id: "nav", source: "model", pos: [6, 64, 0] } });
+    assert.equal(run.result().requests, 1, "wait for the nearby destination instead of a speculative last-stride reply");
+    await run.advance(500, { activeTask: inspect, x: 4 });
+    assert.equal(run.result().requests, 2, "the arrival can request real orders immediately");
+    await run.stop();
+  }
   {
     const seek = { ...route, source: "field", kind: "explore", target: "seek:open gallery", count: 128 };
     const trip = (netBlocks: number, bestNetBlocks: number, biomeChanges: number) => ({
@@ -161,9 +220,11 @@ try {
     }
     await run.stop();
   }
-  for (const stage of ["inflight", "paused", "declined", "complete", "detour"]) {
+  for (const stage of ["inflight", "paused", "declined", "complete", "detour", "idle", "idle-inflight", "full"]) {
     const seek = { ...route, kind: "explore", target: "seek:underground:open gallery", count: 256 };
     const backup = { ...fallback, id: "reserve-2", after: seek.id, count: 512 };
+    const extra = { ...nearby, id: "reserve-3", kind: "mine_ore", target: "coal", count: 4 };
+    const supply = { ...idle, kind: "gather_food", target: "food" };
     const leg = { id: backup.id, kind: backup.kind, target: backup.target, count: backup.count, source: "field" };
     const hunt = { kind: "hunt_entity", target: "enderman", count: 1, x: null, y: null, z: null };
     const changed = {
@@ -173,7 +234,7 @@ try {
     };
     let turns = 0;
     const run = await scenario("arrival-" + stage, {
-      activeTask: seek, fieldWork: [nearby, backup],
+      activeTask: seek, fieldWork: stage === "full" ? [nearby, extra, backup] : [nearby, backup],
       resourceExpedition: { phase: "searching", terrain: "underground", netBlocks: 251, targetBlocks: 256 },
     }, async save => {
       if (turns++) {
@@ -181,19 +242,41 @@ try {
         return { replaceQueue: true, tasks: [hunt] };
       }
       assert(prompt.includes("if_partial alternative"));
+      if (stage === "full") {
+        assert(!prompt.includes("one new idle"), "do not offer an unavailable fourth slot");
+        return { fieldWork: null };
+      }
+      assert(prompt.includes("one new idle"));
       now += 6000;
       if (stage === "complete") await save({ tick: 140, activeTask: inspect, fieldWork: [],
         recentReceipts: [{ ...seek, tick: 90, outcome: "completed", detail: "arrived" }] });
       else if (stage === "detour") await save({ tick: 140, activeTask: field, queuedTasks: [seek], fieldWork: [backup] });
-      else if (stage !== "declined") await save(changed);
+      else if (stage !== "declined" && stage !== "idle") await save(changed);
+      if (stage.startsWith("idle")) return { fieldWork: [supply] };
       return { tasks: [hunt] };
     });
-    if (stage === "complete" || stage === "detour") {
+    if (stage === "full") {
+      const plan = await run.readPlan();
+      assert.equal(plan.appendIdle, false);
+      assert.equal(plan.fieldWork, null);
+    } else if (stage === "idle") {
+      const plan = await run.readPlan();
+      assert.equal(plan.appendIdle, true, "add after the branch without clearing it or copying nearby permissions");
+      assert.deepEqual(plan.fieldWork, [supply]);
+      assert.equal(plan.combatStance, undefined);
+      assert.equal(plan.replaceQueue, false);
+    } else if (stage === "complete" || stage === "detour") {
       assert.equal(run.result().plansPublished, 1, stage);
       assert.equal((await run.readPlan()).replaceQueue, false);
     } else {
       const declined = stage === "declined";
       assert.equal(run.result().plansPublished, declined ? 1 : 0, "avoid appending behind a new 512-block alternative");
+      if (!declined) {
+        const event = await run.discard();
+        assert.equal(event.reason, "unseen_work");
+        assert.equal(event.taskCount, stage === "idle-inflight" ? 0 : 1);
+        assert.deepEqual(event.fieldModes, stage === "idle-inflight" ? ["idle"] : null);
+      }
       const decision = declined ? { appliedPlan: { planId: (await run.readPlan()).planId, tick: 141, accepted: false } } : {};
       await run.advance(350, { ...changed, ...decision, tick: 147 });
       assert.equal(run.result().requests, 2, "reconsider the alternative on the next poll");
@@ -482,6 +565,13 @@ try {
       assert.deepEqual(plan.tasks, []);
       await run.advance(30_000);
       assert.equal(run.result().requests, 2, "pending admission still owns the mailbox");
+    } else {
+      const event = await run.discard();
+      assert.equal(event.reason, "retained_work_ended");
+      assert.equal(event.taskCount, 0);
+      assert.equal(event.currentTick, 507);
+      assert.equal(event.latencyMs, 9336);
+      assert.equal(event.rationale, undefined);
     }
     await run.stop();
   }

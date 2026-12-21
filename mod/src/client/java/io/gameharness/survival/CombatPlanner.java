@@ -656,7 +656,9 @@ final class CombatPlanner {
     static EscapeAssessment escapeStep(double px, int py, double pz, float yaw, List<ThreatInfo> threats,
                                        CellProbe probe, RetreatCourse course, boolean pinned) {
         var danger = pickPrimaryThreat(threats);
-        if (danger == null || danger.occluded() || danger.blastRisk() || danger.tridentRisk()) return null;
+        var source = course.tridentSource();
+        if (danger != null && danger.blastRisk()
+                || source == null && (danger == null || danger.occluded() || danger.tridentRisk())) return null;
         int x = (int) Math.floor(px), z = (int) Math.floor(pz);
         double best = Double.NEGATIVE_INFINITY, bestX = 0, bestZ = 0;
         for (int i = 0; i < 8; i++) {
@@ -669,7 +671,14 @@ final class CombatPlanner {
             int by = dryStep(probe, x, py, z, bx, bz);
             if (by == Integer.MIN_VALUE || by > py && !safeLaunch(probe, x, py, z, bx, bz,
                     (int) Math.floor(px + 2 * dx), (int) Math.floor(pz + 2 * dz))) continue;
+            // A flight establishes a direction, not the identity or range of the
+            // thrower. Allow a lateral step around a lip but no step into fire.
             double minGain = Double.POSITIVE_INFINITY;
+            if (source != null) {
+                double sx = source.x - px, sz = source.z - pz;
+                minGain = -(dx * sx + dz * sz) / Math.max(.01, Math.hypot(sx, sz));
+                if (minGain < -1e-6) continue;
+            }
             for (var t : threats) {
                 double gain = Math.hypot(px + dx - t.x(), pz + dz - t.z()) - Math.hypot(px - t.x(), pz - t.z());
                 minGain = Math.min(minGain, gain);
@@ -691,11 +700,21 @@ final class CombatPlanner {
     /** A single obstruction in an otherwise witnessed exit can be cleared
      * between volleys. Never cut the floor, or a wall toward the shooter. */
     static int exitObstruction(int x, int y, int z, int dx, int dz, ThreatInfo shooter, CellProbe probe) {
+        return exitObstruction(x, y, z, dx, dz, shooter.x(), shooter.z(), probe);
+    }
+
+    static int exitObstruction(int x, int y, int z, int dx, int dz, double sourceX, double sourceZ, CellProbe probe) {
         int bx = x + dx, bz = z + dz;
-        if ((shooter.x() - x - .5) * dx + (shooter.z() - z - .5) * dz > .5
-                || probe.probe(bx, y - 1, bz) != CellKind.SOLID
-                || dryTread(probe, bx + dx, y, bz + dz) == Integer.MIN_VALUE) return Integer.MIN_VALUE;
+        if ((sourceX - x - .5) * dx + (sourceZ - z - .5) * dz > .5) return Integer.MIN_VALUE;
         CellKind feet = probe.probe(bx, y, bz), head = probe.probe(bx, y + 1, bz);
+        // A two-block bank can become a step by removing its upper block.
+        // Retain the lower tread and require room for both takeoff and landing.
+        if (feet == CellKind.SOLID && head == CellKind.SOLID
+                && probe.probe(x, y + 2, z) == CellKind.PASSABLE
+                && probe.probe(bx, y + 2, bz) == CellKind.PASSABLE
+                && safeLaunch(probe, x, y, z, bx, bz, bx + dx, bz + dz)) return y + 1;
+        if (probe.probe(bx, y - 1, bz) != CellKind.SOLID
+                || dryTread(probe, bx + dx, y, bz + dz) == Integer.MIN_VALUE) return Integer.MIN_VALUE;
         if (feet == CellKind.SOLID && head == CellKind.PASSABLE) return y;
         if (feet == CellKind.PASSABLE && head == CellKind.SOLID) return y + 1;
         return Integer.MIN_VALUE;
@@ -804,6 +823,8 @@ final class CombatPlanner {
                 if (bx == x && bz == z) continue;
                 int nextY = dryStep(probe, x, y, z, bx, bz);
                 if (nextY == Integer.MIN_VALUE) break;
+                if (guarding && clear == 0 && nextY > y && !safeLaunch(probe, x, y, z, bx, bz,
+                        (int) Math.floor(px + 2 * dx), (int) Math.floor(pz + 2 * dz))) break;
                 for (ThreatInfo t : threats) {
                     double td = Math.hypot(sx - t.x(), sz - t.z());
                     double start = Math.hypot(px - t.x(), pz - t.z());

@@ -234,8 +234,16 @@ final class RetreatCourse {
         }
         shoreTick = tick;
         var danger = CombatPlanner.pickPrimaryThreat(threats);
-        double bearing = danger == null ? Math.atan2(dz, dx) : Math.atan2(pos.z - danger.z(), pos.x - danger.x());
+        double bearing = tridentSource != null ? Math.atan2(pos.z - tridentSource.z, pos.x - tridentSource.x)
+            : danger == null ? Math.atan2(dz, dx) : Math.atan2(pos.z - danger.z(), pos.x - danger.x());
         ShoreExit.Probe safe = p -> {
+            // A flight only establishes a bearing. Reject routes back into
+            // the volley without assuming the projectile owner's position.
+            if (tridentSource != null) {
+                double sx = tridentSource.x - pos.x, sz = tridentSource.z - pos.z;
+                if ((p.getX() + .5 - pos.x) * sx + (p.getZ() + .5 - pos.z) * sz > .75 * Math.hypot(sx, sz))
+                    return ShoreExit.Cell.BLOCKED;
+            }
             for (var t : threats) {
                 double range = Math.hypot(p.getX() + 0.5 - t.x(), p.getZ() + 0.5 - t.z());
                 if (range < (t.kind() == CombatPlanner.ThreatKind.CREEPER ? 5 : 3.5)

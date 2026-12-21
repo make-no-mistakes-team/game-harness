@@ -72,7 +72,7 @@ final class SurvivalReflexes {
     private int mealRetryTick;
     private int strafeSign = 1;
     private final CombatPursuit pursuit = new CombatPursuit();
-    private int coverStarted = -100;
+    private final RangedCover cover = new RangedCover();
     private boolean combatSwap;
     private Entity incomingShot;
     private int lastShieldDamage = -1;
@@ -126,7 +126,7 @@ final class SurvivalReflexes {
         mealLookTicks = 0;
         breathEscape.reset();
         pursuit.reset();
-        coverStarted = -100;
+        cover.reset();
         hurtLookTicks = 0;
         equipAutoCooldownTicks = 0;
         creeperRetreatTicks = 0;
@@ -1024,28 +1024,62 @@ final class SurvivalReflexes {
 
     private void executeTridentRetreat(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats,
                                         boolean shieldUsable, boolean incoming) {
-        if (lastEscape.trapped()) {
-            // Retry alternate footing after a blocked course without erasing the
-            // firing line. With a shield, only lower it just after a witnessed volley.
-            retreat.release(lastTickSeen);
-            if (!incoming && (!shieldUsable || retreat.betweenThrows(lastTickSeen))) {
-                var thrower = CombatPlanner.tridentThreat(threats);
-                if (thrower != null && placeCover(player, client.world, thrower)) return;
-            }
-            if (!shieldUsable) {
-                var source = retreat.tridentSource();
-                float yaw = (float) Math.toDegrees(Math.atan2(source.x - player.getX(), player.getZ() - source.z));
-                motor.lookAtAngles(yaw, 32, Motor.LookMode.COMBAT);
-            }
-        }
-        if (shieldUsable) raiseShield(player, retreat.tridentSource());
+        Vec3d source = retreat.tridentSource();
         if (!lastEscape.trapped()) {
+            if (shieldUsable) raiseShield(player, source);
             followRetreat(player, threats, incoming);
             moveAlongEscape(player, threats, shieldUsable);
-        } else if (player.isTouchingWater()) {
-            motor.requestJump();
+            activeStatus = shieldUsable ? "guarding against trident fire" : "leaving the trident firing line";
+            return;
         }
-        activeStatus = shieldUsable ? "guarding against trident fire" : "seeking cover from trident fire";
+        if (player.isTouchingWater() || retreat.seekingBank()) {
+            if (escapeToBank(player, threats, CombatPlanner.tridentThreat(threats), shieldUsable, incoming)) return;
+            if (player.isTouchingWater()) {
+                if (shieldUsable) raiseShield(player, source);
+                motor.requestJump();
+                activeStatus = "staying afloat under trident fire";
+                return;
+            }
+        }
+        if (!player.isOnGround()) {
+            if (shieldUsable) raiseShield(player, source);
+            steerLanding(player);
+            activeStatus = "landing under trident fire";
+            return;
+        }
+        // A one-step lateral escape can reveal the next landing even when
+        // there is no long course. Keep failed headings across volleys.
+        var step = CombatPlanner.escapeStep(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
+            threats, perception.combatFlowProbe(), retreat, true);
+        if (step != null) {
+            lastEscape = step;
+            if (shieldUsable) raiseShield(player, source);
+            followRetreat(player, threats, incoming);
+            moveAlongEscape(player, threats, shieldUsable);
+            activeStatus = "sidestepping trident fire";
+            return;
+        }
+        // A projectile bearing remains useful even after the thrower disappears.
+        // A ready shield may be lowered briefly only after a witnessed volley.
+        if ((!shieldUsable || !incoming && retreat.betweenThrows(lastTickSeen))
+                && improviseCover(player, source, shieldUsable)) {
+            retreat.pause(lastTickSeen);
+            return;
+        }
+        if (shieldUsable) raiseShield(player, source);
+        else motor.faceDirectionCoarse(source, 12);
+        activeStatus = shieldUsable ? "guarding against trident fire" : "watching the blocked firing line";
+    }
+
+    private boolean improviseCover(ClientPlayerEntity player, Vec3d source, boolean shieldUsable) {
+        if (placeCover(player, client.world, source, false, "trident fire")) return true;
+        if (shieldUsable) return false;
+        BlockPos feet = player.getBlockPos();
+        BlockPos wall = RangedCover.wall(feet, source);
+        if (isSolidWall(perception.getObserved(wall)) && isSolidWall(perception.getObserved(wall.up()))) return false;
+        if (clearFiringLaneExit(player, source.x, source.z)) return true;
+        return motor.findHotbarShelterBlock() >= 0 && clearObstruction(
+            RangedCover.recess(feet, source, perception.combatFlowProbe()));
     }
 
     private void executeFlee(
@@ -1127,6 +1161,15 @@ final class SurvivalReflexes {
                 activeStatus = "landing during retreat";
                 return;
             }
+            if (guard == null && incomingArrow && player.isOnGround() && !player.isTouchingWater()) {
+                var dodge = dodgeShot(player, null, threats);
+                if (dodge != null) {
+                    motor.clearAim();
+                    takeCombatStep(player, dodge, false);
+                    activeStatus = "dodging a shot at a blocked exit";
+                    return;
+                }
+            }
             boolean lost = primary == null || primary.occluded();
             if (lost && guard == null && retreat.inspectFloor()) {
                 float bearing = (float) Math.toDegrees(Math.atan2(-retreat.dirX(), retreat.dirZ()));
@@ -1163,8 +1206,8 @@ final class SurvivalReflexes {
                 moveAlongEscape(player, threats, guard != null);
                 activeStatus = "sidestepping a blocked retreat";
             } else if (guard == null) {
-                if (pinned && opening && shooter != null && shooter.dist() > 5
-                        && clearFiringLaneExit(player, shooter)) return;
+                if (shooter != null && shooter.dist() > 5 && (pinned && opening || !shieldUsable && player.getHealth() <= 6)
+                        && clearFiringLaneExit(player, shooter.x(), shooter.z())) return;
                 float yaw = retreat.steering() ? retreat.travelYaw(lastTickSeen, player.getYaw(), false) : player.getYaw();
                 motor.lookAtAngles(yaw, 28, Motor.LookMode.NORMAL);
                 activeStatus = "checking for a way out";
@@ -1176,22 +1219,28 @@ final class SurvivalReflexes {
         activeStatus = "retreating from hostile";
     }
 
-    private boolean clearFiringLaneExit(ClientPlayerEntity player, CombatPlanner.ThreatInfo shooter) {
+    private boolean clearFiringLaneExit(ClientPlayerEntity player, double sourceX, double sourceZ) {
         var feet = player.getBlockPos();
         var probe = perception.combatFlowProbe();
         for (var side : CARDINALS) {
             int y = CombatPlanner.exitObstruction(feet.getX(), feet.getY(), feet.getZ(),
-                side.getOffsetX(), side.getOffsetZ(), shooter, probe);
+                side.getOffsetX(), side.getOffsetZ(), sourceX, sourceZ, probe);
             if (y == Integer.MIN_VALUE) continue;
-            BlockPos cut = feet.offset(side).withY(y);
-            var state = perception.getObserved(cut);
-            if (!Pathfinder.travelObstacle(state, player) || Pathfinder.protectedBlock(state)
-                    || !isSafeTunnelBlock(client.world, cut) || motor.findAimPoint(cut) == null) continue;
-            motor.mineBlock(cut, false, false);
-            activeStatus = "clearing a side exit between shots";
-            return true;
+            if (clearObstruction(feet.offset(side).withY(y))) return true;
         }
         return false;
+    }
+
+    private boolean clearObstruction(BlockPos cut) {
+        if (cut == null) return false;
+        var state = perception.getObserved(cut);
+        if (state == null || !Pathfinder.travelObstacle(state, client.player) || Pathfinder.protectedBlock(state)
+                || Pathfinder.protectedBlock(perception.getObserved(cut.up()))
+                || client.world.getBlockState(cut.up()).getBlock() instanceof net.minecraft.block.FallingBlock
+                || !isSafeTunnelBlock(client.world, cut) || motor.findAimPoint(cut) == null) return false;
+        motor.mineBlock(cut, false, false);
+        activeStatus = "clearing a side exit under fire";
+        return true;
     }
 
     private boolean escapeToBank(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats,
@@ -1200,10 +1249,12 @@ final class SurvivalReflexes {
         var step = retreat.bankStep(player.getPos(), player.isTouchingWater(), player.isOnGround(), lastTickSeen,
             threats, p -> TaskRunner.terrainCell(perception.getObserved(p)));
         if (step == null || step.target() == null && !player.isTouchingWater()) return false;
-        boolean guard = shieldUsable && !canLowerGuard(player, threats);
-        if (guard) executeShieldHold(player, primary, threats, incomingArrow);
+        Vec3d incomingLine = retreat.tridentSource();
+        boolean guard = shieldUsable && (incomingLine != null || !canLowerGuard(player, threats));
+        if (guard && incomingLine != null) raiseShield(player, incomingLine);
+        else if (guard) executeShieldHold(player, primary, threats, incomingArrow);
         if (step.target() == null) {
-            if (primary != null && !primary.occluded() && !incomingArrow) {
+            if (incomingLine == null && primary != null && !primary.occluded() && !incomingArrow) {
                 var target = perception.findVisibleHostileById(primary.entityId());
                 if (target != null && Motor.distanceToBox(player.getEyePos(), target.getBoundingBox()) <= 2.95) {
                     executeMeleeFight(player, primary, target, threats, shieldUsable);
@@ -1316,48 +1367,46 @@ final class SurvivalReflexes {
 
     /** A short wall, not a full shelter. A bad placement face cannot consume the entire encounter. */
     private boolean placeCover(ClientPlayerEntity player, ClientWorld world, CombatPlanner.ThreatInfo danger) {
+        if (!danger.blastRisk() && danger.dist() < 3.2) return false;
+        return placeCover(player, world, new Vec3d(danger.x(), danger.y() + 1.4, danger.z()),
+            danger.blastRisk(), danger.kind().wireName());
+    }
+
+    private boolean placeCover(ClientPlayerEntity player, ClientWorld world, Vec3d source, boolean blast, String label) {
         int slot = motor.findHotbarShelterBlock();
-        boolean blast = danger.blastRisk();
-        if (slot < 0 || !player.isOnGround() || player.isTouchingWater() || (!blast && danger.dist() < 3.2)) return false;
-        if (!blast) {
-            if (lastTickSeen - coverStarted >= 100) coverStarted = lastTickSeen;
-            if (lastTickSeen - coverStarted >= 24) return false;
-        }
+        if (slot < 0 || !player.isOnGround() || player.isTouchingWater()) return false;
         BlockPos feet = player.getBlockPos();
-        double dx = danger.x() - (feet.getX() + 0.5), dz = danger.z() - (feet.getZ() + 0.5);
-        Direction dir = Math.abs(dx) >= Math.abs(dz)
-            ? (dx >= 0 ? Direction.EAST : Direction.WEST)
-            : (dz >= 0 ? Direction.SOUTH : Direction.NORTH);
-        BlockPos wall = feet.offset(dir);
-        int height = blast ? 1 : danger.y() > feet.getY() + 1 ? 3 : 2;
-        for (int i = 0; i < height; i++) {
-            BlockPos pos = wall.up(i);
-            if (isSolidWall(perception.getObserved(pos))) continue;
-            Box cell = new Box(pos);
-            if (!blast && player.getBoundingBox().intersects(cell)
-                    && Perception.isSolidSupport(perception.getObserved(feet.down()))) {
-                motor.moveToward(Vec3d.ofBottomCenter(feet), false, false, true, false);
-                activeStatus = "making room for cover";
-                return true;
-            }
-            for (LivingEntity mob : perception.visibleHostiles()) {
-                if (mob.getBoundingBox().intersects(cell)) return false;
-            }
-            if (motor.findPlacementHit(pos) == null) {
-                // On an exposed rim the near face may have no floor. Start
-                // one lower against the side of the player's observed tread.
-                if (blast || i != 0 || !Pathfinder.dry(perception.getObserved(pos.down()))
-                        || motor.findPlacementHit(pos.down()) == null) return false;
-                pos = pos.down();
-            }
-            if (motor.placeBlockAt(pos, slot)) {
-                shelterBlocksPlaced++;
-                perception.recordObserved(pos, world.getBlockState(pos), false);
-            }
-            activeStatus = "placing cover against " + danger.kind().wireName();
+        BlockPos wall = RangedCover.wall(feet, source);
+        int height = source.y > feet.getY() + 2.4 ? 3 : 2;
+        BlockPos pos = blast ? wall : RangedCover.next(wall, height,
+            p -> isSolidWall(perception.getObserved(p)),
+            p -> {
+                var state = perception.getObserved(p);
+                if (state == null || !state.isReplaceable() || Perception.isHazardBlock(state)) return false;
+                for (LivingEntity mob : perception.visibleHostiles()) {
+                    if (mob.getBoundingBox().intersects(new Box(p))) return false;
+                }
+                return player.getBoundingBox().intersects(new Box(p)) || motor.findPlacementHit(p) != null;
+            }, p -> Pathfinder.dry(perception.getObserved(p)));
+        if (pos == null || !blast && !cover.allow(pos, lastTickSeen)) return false;
+        if (!blast && player.getBoundingBox().intersects(new Box(pos))
+                && Perception.isSolidSupport(perception.getObserved(feet.down()))) {
+            motor.moveToward(Vec3d.ofBottomCenter(feet), false, false, true, false);
+            activeStatus = "making room for cover";
             return true;
         }
-        return false;
+        if (blast) {
+            if (isSolidWall(perception.getObserved(pos)) || motor.findPlacementHit(pos) == null) return false;
+            for (LivingEntity mob : perception.visibleHostiles()) {
+                if (mob.getBoundingBox().intersects(new Box(pos))) return false;
+            }
+        }
+        if (motor.placeBlockAt(pos, slot)) {
+            shelterBlocksPlaced++;
+            perception.recordObserved(pos, world.getBlockState(pos), false);
+        }
+        activeStatus = "placing cover against " + label;
+        return true;
     }
 
     /** Stay on the escape course until there is room for a whole bite or a witnessed wall. */

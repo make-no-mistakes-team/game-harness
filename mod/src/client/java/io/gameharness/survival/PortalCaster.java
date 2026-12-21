@@ -240,7 +240,8 @@ final class PortalCaster {
     private int filledAt;
     private BlockPos padTarget;
     private int blockedAimTicks;
-    private BlockPos pendingPour;
+    private Stage afterPour;
+    private final PortalHandoff handoff = new PortalHandoff();
     private BlockPos pendingPlacement;
     private Item pendingMaterial;
     private int materialBefore;
@@ -306,7 +307,9 @@ final class PortalCaster {
         rechecking = false;
         unresolved = null;
         pendingMaterial = null;
-        pendingPlacement = pendingPour = reclaimedWater = null;
+        pendingPlacement = reclaimedWater = null;
+        afterPour = null;
+        handoff.clear();
         exchange = null;
         failedApproaches.clear();
         paidSupports.clear();
@@ -343,13 +346,14 @@ final class PortalCaster {
             ? work.dock() : null;
     }
 
-    private int finishChangedAt = -1;
-
-    boolean finishingSince(int basisTick) {
-        return isActive() && finishChangedAt > basisTick && latchedFrameBlocks == 10;
+    boolean finishingSince(int basisTick, int tick) {
+        return isActive() && handoff.requiresFreshDecision(basisTick, tick, latchedFrameBlocks,
+            pendingMaterial == Items.OBSIDIAN || exchange != null && exchange.use() == Use.POUR_LAVA);
     }
 
-    boolean canPause() { return !isActive() || exchange == null && pendingMaterial == null && !hasActiveWater(); }
+    // A placed, contained water source stays on the suspended worksite.
+    // A superseded order cannot keep scooping and spending the next bucket.
+    boolean canPause() { return !isActive() || exchange == null && pendingMaterial == null; }
     boolean enteringBuiltPortal() { return stage == Stage.ENTER_PORTAL && latchedIgnited && latchedFrameBlocks == 10; }
     boolean protects(BlockPos cell) {
         return invested() && (paidSupports.contains(cell) || plannedFrame.contains(cell)
@@ -437,7 +441,7 @@ final class PortalCaster {
             return;
         }
         frameRequested = frame;
-        finishChangedAt = -1;
+        handoff.clear();
         rechecking = false;
         unresolved = null;
         suspended = null;
@@ -449,7 +453,8 @@ final class PortalCaster {
         castSurvey = frameSurvey = null;
         setStage(Stage.SCAN_SITE);
         totalTicks = scanTicks = bucketCooldownTicks = frameIndex = 0;
-        activeWaterPos = pendingPour = pendingPlacement = preparationTarget = reclaimedWater = null;
+        activeWaterPos = pendingPlacement = preparationTarget = reclaimedWater = null;
+        afterPour = null;
         exchange = null;
         pendingMaterial = null;
         surveyedRims.clear();
@@ -798,7 +803,7 @@ final class PortalCaster {
     }
 
     /** Count only intact, witnessed payments at this site. Freeze the last result across transfer. */
-    void tickTelemetry(ClientWorld world) {
+    void tickTelemetry(ClientWorld world, int tick) {
         if (world == null || site == null || !committed || client.player == null
                 || !net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())
                 || work.dock().getSquaredDistance(client.player.getBlockPos()) > 8 * 8) return;
@@ -811,6 +816,7 @@ final class PortalCaster {
         latchedFrameBlocks = intact;
         latchedIgnited = intact == 10 && site.interiorCells().stream()
             .allMatch(p -> world.getBlockState(p).isOf(Blocks.NETHER_PORTAL));
+        handoff.observe(tick, intact, latchedIgnited);
     }
 
     /** Rejoin the paid build only after visiting its pad and checking the recorded work. */
@@ -822,7 +828,7 @@ final class PortalCaster {
             navigateDryAroundPool(player, world, work.dock());
             return RunStatus.RUNNING;
         }
-        tickTelemetry(world);
+        tickTelemetry(world, currentTick);
         if (latchedFrameBlocks != (frameRequested ? placedFrame.size() : castFrameBlocks()))
             return fail("paid frame has changed, inspect the damaged site");
         if (activeWaterPos != null && !isStillWater(world, activeWaterPos))
@@ -851,9 +857,6 @@ final class PortalCaster {
         totalTicks++;
         stageTicks++;
 
-        if (totalTicks > 6000 || stageTicks > 420 && stage != Stage.CLEAR_BANK) {
-            return fail("no progress while " + statusText);
-        }
         if (gui.isBusy()) {
             gui.tick();
             statusText = "equipping portal gear";
@@ -875,10 +878,15 @@ final class PortalCaster {
                 pendingPlacement = null;
             }
             pendingMaterial = null;
+            tickTelemetry(world, currentTick);
+            return RunStatus.RUNNING;
+        }
+        if (totalTicks > 6000 || stageTicks > 420 && stage != Stage.CLEAR_BANK) {
+            return fail("no progress while " + statusText);
         }
         if (rechecking) return resume(player, world);
 
-        tickTelemetry(world);
+        tickTelemetry(world, currentTick);
 
         RunStatus res = switch (stage) {
             case IDLE, SCAN_SITE -> tickScanSite(player, world);
@@ -1086,7 +1094,6 @@ final class PortalCaster {
 
     private void setStage(Stage next) {
         stage = next;
-        if (next == Stage.DRAIN_INTERIOR || next == Stage.ENTER_PORTAL) finishChangedAt = currentTick;
         if (next == Stage.DRAIN_INTERIOR) {
             aperture = List.of();
             lastDrainChange = 0;
@@ -1109,7 +1116,7 @@ final class PortalCaster {
     private PortalSurvey survey(ClientPlayerEntity player, boolean frame, PortalSurvey.Stock stock) {
         CellProbe probe = observedProbe();
         if (work != null && frameRequested == frame) {
-            var progress = new PortalSurvey.Progress(placedFrame.size(), observedPouredCells.size() + (pendingPour == null ? 0 : 1),
+            var progress = new PortalSurvey.Progress(placedFrame.size(), observedPouredCells.size(),
                 paidSupports.size(), activeWaterPos != null, latchedIgnited,
                 (suspended == null ? stage : suspended).ordinal() < Stage.WATERFALL_SUPPORTS.ordinal());
             var supply = PortalSupply.from(work, probe, perception.observedLava(), skippedLavaCells, failedApproaches);
@@ -1681,7 +1688,7 @@ final class PortalCaster {
         if (world.getBlockState(targetPos).isOf(Blocks.OBSIDIAN)) {
             if (passiveFoot) {
                 observedPassiveCells.add(targetPos);
-                tickTelemetry(world);
+                tickTelemetry(world, currentTick);
             }
             setStage(nextStage);
             return RunStatus.RUNNING;
@@ -1823,12 +1830,7 @@ final class PortalCaster {
                                        BlockPos standPos, BlockPos climbStep, BlockPos climbTower,
                                        boolean rimPeek, Stage nextStage, String label) {
         if (world.getBlockState(targetCell).isOf(Blocks.OBSIDIAN)) {
-            if (!targetCell.equals(pendingPour)) return fail("obsidian formed before a verified pour at " + targetCell.toShortString());
-            pendingPour = null;
-            observedPouredCells.add(targetCell);
-            tickTelemetry(world);
-            setStage(nextStage);
-            return RunStatus.RUNNING;
+            return fail("obsidian formed before a verified pour at " + targetCell.toShortString());
         }
 
         if (activeWaterPos == null || !isStillWater(world, activeWaterPos)) {
@@ -1871,6 +1873,7 @@ final class PortalCaster {
             if (stageTicks - filledAt > 100) return fail("no cooling water for " + label);
         } else if (aim != null && (climbTower == null && climbStep == null || player.getBlockY() >= standPos.getY())) {
             tryPlaceBucket(player, world, lavaSlot, targetCell, aim, Use.POUR_LAVA);
+            if (exchange != null && exchange.use() == Use.POUR_LAVA) afterPour = nextStage;
         } else if (stage == Stage.CAST_WATERFALL) {
             if (padTarget == null) padTarget = standPos;
             else if (stageTicks - filledAt > 100) return fail("no pouring face from either side of the platform");
@@ -2028,6 +2031,7 @@ final class PortalCaster {
         }
         motor.requestSneak();
         if (motor.placeBlockAgainst(aim.support(), aim.face(), aim.point(), flintSlot)) {
+            handoff.attemptedIgnition(currentTick);
             bucketCooldownTicks = 5;
         }
         return RunStatus.RUNNING;
@@ -2227,7 +2231,12 @@ final class PortalCaster {
                 perception.recordObserved(p, actual, false);
                 switch (exchange.use()) {
                     case PLACE_WATER -> activeWaterPos = p;
-                    case POUR_LAVA -> pendingPour = p;
+                    case POUR_LAVA -> {
+                        if (afterPour == null || !plannedFrame.contains(p)) return fail("unexpected lava receipt");
+                        observedPouredCells.add(p);
+                        tickTelemetry(world, currentTick);
+                        setStage(afterPour);
+                    }
                     case TAKE_WATER -> {
                         activeWaterPos = null;
                         reclaimedWater = p;
@@ -2243,6 +2252,7 @@ final class PortalCaster {
             }
         }
         exchange = null;
+        afterPour = null;
         unresolved = null;
         castSurvey = frameSurvey = null;
         return RunStatus.RUNNING;

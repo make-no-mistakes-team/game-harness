@@ -256,7 +256,7 @@ public final class AgentClient implements ClientModInitializer {
         perception.tick((int) tick);
         if (deathMemory != null) deathMemory.observeAlive(player, client.world, perception, (int) tick);
         descent.tickTelemetry(player, client.world, (int) tick);
-        if (portal != null) portal.tickTelemetry(client.world);
+        if (portal != null) portal.tickTelemetry(client.world, (int) tick);
         int skyLight = client.world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos());
         boolean rockRoof = TaskRunner.hasRockRoofAbove(client.world, player.getBlockPos());
         caves.recordPlayerPosition(player.getBlockPos(), skyLight, rockRoof, (int) tick);

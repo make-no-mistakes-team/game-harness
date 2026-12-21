@@ -635,8 +635,8 @@ final class TaskRunner {
         // replacement based on an unfinished frame has not seen this change.
         // A fresh revision may still choose to postpone the crossing.
         if (replaceQueue && current != null && current.kind() == TaskKind.CAST_PORTAL
-                && tasks != null && !tasks.isEmpty() && portal != null && portal.finishingSince(basisTick)) {
-            return OrderLedger.decline(tasks, "portal finished or ignited since observation, reassess").admission();
+                && tasks != null && !tasks.isEmpty() && portal != null && portal.finishingSince(basisTick, currentTick)) {
+            return OrderLedger.decline(tasks, "portal finishing or igniting, reassess current site").admission();
         }
         Task previous = queue.isEmpty() ? current : queue.getLast();
         var change = orders.admit(active, changingPlan, queue, tasks == null ? List.of() : tasks, replaceQueue,
@@ -913,6 +913,12 @@ final class TaskRunner {
             gui.acknowledgeDone();
         }
         yieldToPlan(currentTick);
+        if (changingPlan && active != null && active.kind() == TaskKind.CAST_PORTAL) {
+            // Only reconcile the already-issued use. A jump or other reason
+            // to defer the handoff does not authorize another payment.
+            if (!portal.canPause()) tickCastPortal(player, world, currentTick);
+            return;
+        }
         if (client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?> && !gui.canCloseScreen()) {
             gui.recoverWorkspace(protectedStock());
             statusText = "restoring inventory workspace";
@@ -1203,7 +1209,8 @@ final class TaskRunner {
             // A dry, uninterrupted obsidian cut alone costs about 188 ticks with diamond.
             maxTicks += 200 * Math.min(64, Math.max(1, active.count()));
         }
-        if (!committedOreWork() && effectiveActiveTicks(activeTicks, climbTicksSpent) > maxTicks) {
+        if (!committedOreWork() && (portal == null || portal.canPause())
+                && effectiveActiveTicks(activeTicks, climbTicksSpent) > maxTicks) {
             if (descent != null && descent.isActivelyDescending()) descent.clearActive();
             if (portal != null && portal.isActive()) portal.clearActive();
             if (oreTask()) finishOreAttempt(player, "mining time limit", currentTick);

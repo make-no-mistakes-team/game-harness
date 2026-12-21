@@ -43,6 +43,74 @@ final class AgentGuiPointerTest {
     }
 
     @Test
+    void ordinaryTransfersApproachQuicklyThenCorrectAndConfirmInsideTheSlot() {
+        for (int hz : new int[]{30, 60, 120}) {
+            var pointer = new AgentGuiPointer(new SplittableRandom(782));
+            int[] duration = new int[320], inSlot = new int[duration.length], nearby = new int[duration.length];
+            double[] radius = new double[duration.length];
+            int reversals = 0;
+            long frame = 1_000_000_000L / hz;
+            for (int i = 0; i < duration.length; i++) {
+                pointer.planTransfer(0, -108, 0, -8, -8, 2, 2, i % 2 == 0 ? 18 : -18, 0);
+                long time = 0, lastOutside = 0;
+                double furthest = pointer.x;
+                boolean corrected = false;
+                while (!pointer.ready() && time < 800_000_000L) {
+                    pointer.advance(time += frame);
+                    pointer.observe(time, pointer.x, pointer.y);
+                    if (Math.max(Math.abs(pointer.x), Math.abs(pointer.y)) > 8) lastOutside = time;
+                    if (pointer.x < furthest - 1) corrected = true;
+                    furthest = Math.max(furthest, pointer.x);
+                }
+                assertTrue(pointer.ready() && pointer.inside(pointer.x, pointer.y));
+                assertTrue(pointer.settled, "A pass through a slot is not the final press");
+                if (corrected) reversals++;
+                duration[i] = (int) (time / 1_000_000L);
+                inSlot[i] = (int) ((time - lastOutside - frame) / 1_000_000L);
+                radius[i] = Math.hypot(pointer.x, pointer.y);
+
+                pointer.planTransfer(0, 0, 18, -8, -8, 2, 2, 0, 0);
+                time = 0;
+                while (!pointer.ready() && time < 800_000_000L) pointer.advance(time += frame);
+                assertTrue(pointer.ready());
+                nearby[i] = (int) (time / 1_000_000L);
+            }
+            Arrays.sort(duration);
+            Arrays.sort(inSlot);
+            Arrays.sort(radius);
+            Arrays.sort(nearby);
+            int mid = duration.length / 2;
+            assertTrue(radius[mid] > 3 && radius[mid] < 5.5, "Use the slot interior beyond its center");
+            assertTrue(reversals > duration.length / 4 && reversals < duration.length * .85);
+            assertTrue(inSlot[mid] > 85 && inSlot[mid] < 275, "Allow time to confirm a landing");
+            assertTrue(duration[mid] > 360 && duration[mid] < 610);
+            assertTrue(nearby[mid] + 120 < duration[mid], "An adjacent cell should need less time");
+        }
+    }
+
+    @Test
+    void interruptedConfirmationCannotMoveOrCommitAndAnInPlaceTapDoesNotWander() {
+        var pointer = new AgentGuiPointer(new SplittableRandom(23));
+        pointer.planTransfer(0, 8, 8, 54, 18, 2, 2, 62, 26);
+        long now = 0;
+        while (!pointer.settled && now < 800_000_000L) pointer.advance(now += 5_000_000L);
+        assertTrue(pointer.settled);
+        assertFalse(pointer.ready());
+        double x = pointer.x, y = pointer.y;
+        pointer.interrupt();
+        pointer.advance(now + 2_000_000_000L);
+        assertFalse(pointer.ready());
+        assertFalse(pointer.matches(54, 18, 16, 16, 2, 2));
+        assertEquals(x, pointer.x);
+        assertEquals(y, pointer.y);
+        pointer.planTransfer(now, x, y, 54, 18, 2, 2, 8, 8);
+        assertTrue(pointer.ready());
+        assertEquals(x, pointer.x);
+        assertEquals(y, pointer.y);
+        assertFalse(pointer.matches(54, 18, 16, 16, 3, 3));
+    }
+
+    @Test
     void repeatedTapsNeedNoMotionAndAResizedSlotNeedsANewApproach() {
         var pointer = new AgentGuiPointer(new SplittableRandom(3));
         pointer.plan(0, 3, 10, 0, 0, 16, 16, 2, 2, false, 0, 0, 8, 8);

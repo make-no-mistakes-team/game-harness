@@ -197,6 +197,30 @@ final class CraftGesturesTest {
     }
 
     @Test
+    void equalLengthCraftDragsTakeMoreTimeToTurnThanToSweepAStraightRow() {
+        var grid = new CraftingScreenHandler(1, new PlayerInventory(null)).getInputSlots();
+        Slot[] row = {grid.get(0), grid.get(1), grid.get(2)};
+        Slot[] elbow = {grid.get(0), grid.get(1), grid.get(4)};
+        long rowTime = 0, turnTime = 0;
+        for (int seed = 0; seed < 100; seed++) {
+            rowTime += dragTime(row, seed);
+            turnTime += dragTime(elbow, seed);
+        }
+        assertTrue(turnTime > 1.35 * rowTime, "Allow time to change direction without stopping on every cell");
+    }
+
+    private static long dragTime(Slot[] slots, int seed) {
+        var stroke = new AgentGuiPointer.Stroke(0, slots, 8, 8, 0, 0, 0, 0, new SplittableRandom(seed));
+        long now = 0;
+        while (!stroke.finished() && now < 1_000_000_000L) {
+            now += 10_000_000L;
+            while (stroke.sample(now)) { /* include all intermediate hit tests */ }
+        }
+        assertTrue(stroke.finished());
+        return now;
+    }
+
+    @Test
     void boundedSkippedFrameSamplesTraverseAllEightCellsInOrderWithoutClippingTheCenter() {
         var pack = new PlayerInventory(null);
         var table = new CraftingScreenHandler(1, pack);

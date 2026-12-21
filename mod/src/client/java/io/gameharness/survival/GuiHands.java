@@ -1242,9 +1242,14 @@ final class GuiHands {
         double nextY = acc.agent$y() + toward.y + 8.0;
 
         if (!sameGeometry) {
-            pointer.plan(now, client.mouse.getX() / scaleX, client.mouse.getY() / scaleY, slotLeft, slotTop, 16.0, 16.0, scaleX, scaleY,
-                activeAction.kind() == ClickKind.THROW_STACK || activeAction.kind() == ClickKind.SWAP,
-                pointer.vx * 0.35, pointer.vy * 0.35, nextX, nextY);
+            double x = client.mouse.getX() / scaleX, y = client.mouse.getY() / scaleY;
+            boolean precise = activeAction.kind() == ClickKind.THROW_STACK || activeAction.kind() == ClickKind.SWAP;
+            if (precise || waterRescue || swap != null || recoveryScreen != null) {
+                pointer.plan(now, x, y, slotLeft, slotTop, 16, 16, scaleX, scaleY,
+                    precise, pointer.vx * .35, pointer.vy * .35, nextX, nextY);
+            } else {
+                pointer.planTransfer(now, x, y, slotLeft, slotTop, scaleX, scaleY, nextX, nextY);
+            }
         }
         GuiAction action = activeAction;
         pointer.advance(now);
@@ -1312,22 +1317,15 @@ final class GuiHands {
                     actions.addFirst(stowing);
                 } else stowing = null;
             }
-            // Organic varied human inter-click rhythm (including occasional tiny visual-check micro-beats!)
-            boolean rapidPlace = activeAction.kind() == ClickKind.RIGHT && next != null && next.kind() == ClickKind.RIGHT;
-            boolean takingResult = activeAction.kind() == ClickKind.SHIFT_RESULT;
-            long pauseNs;
-            if (pacingRng.nextInt(100) < 12) {
-                pauseNs = randMs(185, 265); // occasional natural glance/check pause
-            } else if (rapidPlace) {
-                pauseNs = randMs(48, 118);
-            } else if (takingResult) {
-                pauseNs = randMs(92, 185);
-            } else if (activeAction.kind() == ClickKind.THROW_STACK) {
-                pauseNs = randMs(110, 165);
+            // The transfer already includes confirmation at the destination.
+            // Start the next reach promptly. A second tap has no travel time.
+            if (activeAction.kind() == ClickKind.THROW_STACK) {
+                waitUntilNs = now + randMs(110, 165);
+            } else if (next != null && swap == null && recoveryScreen == null) {
+                waitUntilNs = now + (next.slot() == action.slot() ? randMs(116, 188) : randMs(0, 30));
             } else {
-                pauseNs = randMs(70, 168);
+                waitUntilNs = now + (action.kind() == ClickKind.SHIFT_RESULT ? randMs(92, 185) : randMs(70, 168));
             }
-            waitUntilNs = now + pauseNs;
             activeAction = null;
         }
     }

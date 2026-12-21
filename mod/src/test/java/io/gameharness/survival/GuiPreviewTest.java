@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import io.gameharness.survival.mixin.AgentHandledScreenAccess;
 import java.util.ArrayDeque;
+import java.util.SplittableRandom;
 import net.minecraft.Bootstrap;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.gui.DrawContext;
@@ -85,6 +86,42 @@ final class GuiPreviewTest {
         table.mouseReleased(x, y, 1);
         assertEquals(0, table.clicks);
         assertEquals(8, handler.getCursorStack().getCount());
+    }
+
+    @Test
+    void offCenterPressAndSkippedDragFramesHitOnlyTheRequestedVanillaSlots() {
+        var pack = new PlayerInventory(null);
+        var handler = new CraftingScreenHandler(1, pack);
+        var input = (AgentHandledScreenAccess) new Table(handler, pack);
+        var grid = handler.getInputSlots();
+        var held = new ItemStack(Items.COBBLESTONE, 8);
+        handler.setCursorStack(held);
+        for (int seed = 0; seed < 96; seed++) {
+            Slot[] path = {grid.get(0), grid.get(1), grid.get(seed % 2 == 0 ? 2 : 4)};
+            var action = new GuiHands.GuiAction(path, held.copy(), 0, held.getCount());
+            var pointer = new AgentGuiPointer(new SplittableRandom(seed));
+            pointer.planTransfer(0, 144, 146, path[0].x, path[0].y, 2, 2, path[1].x + 8, path[1].y + 8);
+            long now = 0;
+            while (!pointer.ready() && now < 800_000_000L) pointer.advance(now += 17_000_000L);
+            assertTrue(pointer.ready());
+            assertSame(path[0], input.agent$slotAt(pointer.x, pointer.y));
+
+            input.agent$setCursorDragging(true);
+            var stroke = pointer.stroke(now, path);
+            int visited = 0;
+            while (!stroke.finished() && now < 3_000_000_000L) {
+                now += visited == 1 ? 180_000_000L : 17_000_000L;
+                while (stroke.sample(now)) {
+                    var hit = input.agent$slotAt(stroke.x, stroke.y);
+                    if (input.agent$cursorDragSlots().add(hit)) assertSame(path[visited++], hit);
+                    assertSame(path[visited - 1], hit);
+                }
+            }
+            assertTrue(stroke.finished());
+            assertTrue(action.canReleaseDrag(handler, input, stroke.x, stroke.y));
+            GuiHands.cancelPreview(input);
+            assertFalse(action.canReleaseDrag(handler, input, stroke.x, stroke.y));
+        }
     }
 
     @Test

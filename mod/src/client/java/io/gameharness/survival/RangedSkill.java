@@ -341,6 +341,7 @@ final class RangedSkill {
     }
 
     private static boolean eligible(Entity entity, ClientPlayerEntity player) {
+        if (entity instanceof EndermanEntity enderman && !enderman.isAngry()) return false;
         return (entity instanceof MobEntity || entity instanceof EndCrystalEntity) && entity.isAlive()
             && !entity.isInvisibleTo(player) && !entity.isSpectator();
     }

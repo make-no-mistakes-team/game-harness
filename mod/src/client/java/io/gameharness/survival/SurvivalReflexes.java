@@ -16,6 +16,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.entity.passive.PolarBearEntity;
 import net.minecraft.entity.vehicle.AbstractBoatEntity;
 import net.minecraft.inventory.Inventory;
@@ -62,6 +63,7 @@ final class SurvivalReflexes {
     private int mealLookTicks;
     private float mealLookYaw;
     final FoodRecovery foodRecovery = new FoodRecovery();
+    EndermanHunt enderman;
     private int hurtLookTicks;
     private float hurtLookYaw;
     private int equipAutoCooldownTicks;
@@ -130,6 +132,7 @@ final class SurvivalReflexes {
     }
 
     void resetForLife() {
+        enderman = null;
         flood.reset();
         breach.reset();
         boatEscape.reset();
@@ -498,6 +501,10 @@ final class SurvivalReflexes {
             }
             return true;
         }
+
+        if (enderman != null && primary != null && contacts.size() == 1 && !fleeLatched
+                && !blast && !incomingArrow && volley == null && retreat.tridentSource() == null && !combatSwap
+                && holdEndermanCover(player, primary, currentTick)) return true;
 
         if (hasNearbyThreat && !blast && !incomingArrow && retreat.tridentSource() == null && !combatSwap
                 && canContinueAttack(player, order, contacts, currentTick, fleeLatched)) {
@@ -893,6 +900,31 @@ final class SurvivalReflexes {
     private boolean canLowerGuard(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats) {
         return !perception.hasIncomingArrow() && (pursuit.opening(lastTickSeen)
             || CombatPlanner.firingThreat(threats) == null || !Motor.isShieldReady(player));
+    }
+
+    /** The normal melee step can walk right out from under a low roof.
+     * Hold only against the one attacker we challenged, while the roof works. */
+    private boolean holdEndermanCover(ClientPlayerEntity player, CombatPlanner.ThreatInfo target, int tick) {
+        if (combatStance == CombatPlanner.CombatStance.FLEE || combatStance == CombatPlanner.CombatStance.SHELTER
+                || player.getHealth() <= 8 || tick - perception.lastAttackTick() <= 8 || player.isOnFire()
+                || player.isTouchingWater() || !player.isOnGround() || player.hasVehicle() || player.isUsingItem()
+                || client.currentScreen != null || gui.isBusy() || !EndermanHunt.centered(player.getPos())
+                || !enderman.guard(target.entityId(), tick, target.occluded(),
+                    EndermanHunt.stance(player.getBlockPos(), perception::getObserved, p -> false))) return false;
+        if (target.occluded()) {
+            activeStatus = "watching for the enderman under cover";
+            return true;
+        }
+        if (!(perception.findVisibleHostileById(target.entityId()) instanceof EndermanEntity mob)) return false;
+        double reach = Motor.distanceToBox(player.getEyePos(), mob.getBoundingBox());
+        pursuit.observe(mob.getId(), tick, reach, mob.getHealth(), true);
+        if (pursuit.stalled(mob.getId(), tick, true)) return false;
+        lastAction = CombatPlanner.TacticalAction.FIGHT;
+        if (reach <= 3 && player.canInteractWithEntityIn(mob.getBoundingBox(), 0)) {
+            enderman.strike(player, mob, perception, motor);
+        } else EndermanHunt.faceBody(motor, mob);
+        activeStatus = "fighting enderman from low cover";
+        return true;
     }
 
     private boolean canContinueAttack(ClientPlayerEntity player, TaskRunner.Task order,

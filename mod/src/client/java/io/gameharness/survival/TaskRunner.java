@@ -22,6 +22,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.entity.passive.AnimalEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -384,6 +385,7 @@ final class TaskRunner {
         lastAutoTriageTick = -240;
         pickupRouteId = -1;
         loot = null;
+        reflexes.enderman = null;
         lootLeads.clear();
         pursuitGoal = null;
         orders.clear();
@@ -495,6 +497,7 @@ final class TaskRunner {
         // A pickup can release the next order. Give that order its own
         // baseline before the same tick's defensive movement.
         if (reconcileLoot(combatOrder(), tick)) reconcileLoot(combatOrder(), tick);
+        reflexes.enderman = !changingPlan && loot != null && loot.owner == combatOrder() ? loot.enderman : null;
         return combatOrder();
     }
 
@@ -7969,7 +7972,8 @@ final class TaskRunner {
         }
         if (changingPlan || settleLoot(active, item -> GuiHands.countItem(player, item), currentTick)) return;
         LivingEntity quarry = observeQuarry(player, currentTick);
-        if (loot.item() != null && pursueLoot(player, world, currentTick)) return;
+        boolean fighting = quarry instanceof EndermanEntity enderman && enderman.isAngry();
+        if (!fighting && loot.item() != null && pursueLoot(player, world, currentTick)) return;
         if (loot.item() != null && !canPickUp(player, loot.item().getDefaultStack())) {
             finishActive("partial", loot.report() + ", no room for more", currentTick);
             return;
@@ -7978,7 +7982,13 @@ final class TaskRunner {
         if (quarry == null) {
             route.clear();
             pursuitGoal = null;
+            if (loot.enderman != null && finishEndermanPanel(player, currentTick)) return;
             if (lookAfterDefense(player, currentTick)) return;
+            if (loot.enderman != null && loot.enderman.waiting(currentTick) && pursuit.tracking()) {
+                motor.lookAtPoint(pursuit.lastSeen().add(0, .6, 0), Motor.LookMode.NORMAL);
+                statusText = "watching for the enderman to return";
+                return;
+            }
             if (pursuit.committed(currentTick) && !loot.interruptedQuarry(currentTick)) {
                 motor.lookAtPoint(pursuit.lastSeen().add(0, .35, 0), Motor.LookMode.NORMAL);
                 statusText = "checking last " + target + " sighting for drops";
@@ -8009,7 +8019,9 @@ final class TaskRunner {
             finishActive("partial", loot.report() + ", no progress against " + target, currentTick);
             return;
         }
-        if (reach <= 3.0 && player.canInteractWithEntityIn(quarry.getBoundingBox(), 0)) {
+        if (quarry instanceof EndermanEntity enderman) {
+            if (tickEnderman(player, enderman, reach, currentTick)) return;
+        } else if (reach <= 3.0 && player.canInteractWithEntityIn(quarry.getBoundingBox(), 0)) {
             route.clear();
             pursuitGoal = null;
             pursuit.contact(currentTick);
@@ -8031,11 +8043,105 @@ final class TaskRunner {
         statusText = "approaching " + target;
     }
 
+    /** Return false only for an ordinary dry approach to a visible, calm mob. */
+    private boolean tickEnderman(ClientPlayerEntity player, EndermanEntity mob, double reach, int tick) {
+        BlockPos feet = player.getBlockPos();
+        if (loot.enderman == null || player.hasVehicle() || reflexes.flood.near(feet)
+                || reflexes.combatStance() == CombatPlanner.CombatStance.FLEE
+                || reflexes.combatStance() == CombatPlanner.CombatStance.SHELTER
+                || perception.activeThreats(player).stream().anyMatch(t -> t.entityId() != mob.getId()
+                    && (t.dist() < 10 || t.kind().isRanged() || t.blastRisk() || t.tridentRisk()))) {
+            finishActive("partial", loot.report() + ", unsafe to challenge enderman", tick);
+            return true;
+        }
+        if (!player.isOnGround() && route.hasPlan() && !mob.isAngry() && !player.isUsingItem()) return false;
+        if (!player.isOnGround() || player.isUsingItem()) {
+            statusText = "waiting for steady footing";
+            return true;
+        }
+        var gear = EndermanHunt.gear(player.getInventory(), player.getHealth(), player.getHungerManager().getFoodLevel(),
+            player.getArmor(), player.getOffHandStack(), Motor.isShieldReady(player));
+        var stance = endermanStance(feet);
+        var supply = EndermanHunt.supply(player.getInventory());
+        boolean melee = reach <= 3 && player.canInteractWithEntityIn(mob.getBoundingBox(), 0);
+        if (!mob.isAngry() && !melee && gear.ready() && !stance.roof()) {
+            var roof = EndermanHunt.nearby(feet, perception::getObserved);
+            if (roof != null && !reflexes.flood.near(roof) && !behindRetreat(feet, roof)
+                    && !perception.isNearKnownLava(roof.getX(), roof.getY(), roof.getZ())) {
+                route.clear();
+                pursuitGoal = null;
+                motor.moveToward(Vec3d.ofBottomCenter(roof), false, false, false, false);
+                statusText = "stepping under low cover";
+                return true;
+            }
+        }
+        var action = loot.enderman.choose(tick, gear, stance, supply.count(), EndermanHunt.centered(player.getPos()),
+            melee, player.distanceTo(mob), EndermanHunt.canDraw(player, mob, perception), mob.isAngry());
+        if (action == EndermanHunt.Act.APPROACH) return false;
+        route.clear();
+        pursuitGoal = null;
+        switch (action) {
+            case CENTER -> {
+                motor.moveToward(Vec3d.ofBottomCenter(feet), false, false, false, false);
+                statusText = "stepping into position for enderman";
+            }
+            case PATCH -> extendEndermanCover(stance, supply, tick);
+            case LOOK -> {
+                motor.selectBestWeapon();
+                motor.lookAtPoint(mob.getEyePos(), Motor.LookMode.FINE);
+                statusText = "drawing the enderman in";
+            }
+            case HOLD -> {
+                motor.selectBestWeapon();
+                EndermanHunt.faceBody(motor, mob);
+                statusText = "waiting for enderman to close";
+            }
+            case HIT -> {
+                loot.pursuit.contact(tick);
+                loot.enderman.strike(player, mob, perception, motor);
+                statusText = "striking enderman";
+            }
+            case STOP -> finishActive("partial", loot.report() + ", need a safe low roof or stronger gear for enderman", tick);
+        }
+        return true;
+    }
+
+    private EndermanHunt.Stance endermanStance(BlockPos feet) {
+        return EndermanHunt.stance(feet, perception::getObserved, cap -> {
+            if (portal.protects(cap) || camp.owns(cap) || reflexes.flood.protects(cap)) return false;
+            var hit = motor.findPlacementHit(cap);
+            var support = hit == null ? null : perception.getObserved(hit.support());
+            return support != null && !support.hasBlockEntity() && !SurvivalReflexes.isInteractiveBlockForUse(support);
+        });
+    }
+
+    private boolean finishEndermanPanel(ClientPlayerEntity player, int tick) {
+        if (!loot.enderman.working(tick) || !player.isOnGround() || !EndermanHunt.centered(player.getPos())
+                || reflexes.combatStance() == CombatPlanner.CombatStance.FLEE
+                || reflexes.combatStance() == CombatPlanner.CombatStance.SHELTER
+                || player.isOnFire() || player.isTouchingWater() || player.isInLava() || player.hasVehicle()
+                || player.isUsingItem() || player.getHealth() < 14 || reflexes.flood.near(player.getBlockPos())
+                || perception.hasIncomingArrow() || !perception.activeThreats(player).isEmpty()) return false;
+        var stance = endermanStance(player.getBlockPos());
+        var supply = EndermanHunt.supply(player.getInventory());
+        if (!loot.enderman.finishPanel(tick, stance, supply.count())) return false;
+        extendEndermanCover(stance, supply, tick);
+        return true;
+    }
+
+    private void extendEndermanCover(EndermanHunt.Stance stance, EndermanHunt.Supply supply, int tick) {
+        statusText = "extending low cover for enderman";
+        if (supply.slot() >= 0) motor.placeBlockAt(stance.panel(), supply.slot());
+        else if (!gui.startHotbarSwap(EndermanHunt::disposable))
+            finishActive("partial", loot.report() + ", no ready blocks for low cover", tick);
+    }
+
     /** Keep one sighted target through short gaps and safety interruptions.
      * A remembered position can guide a look, never an attack. */
     private LivingEntity observeQuarry(ClientPlayerEntity player, int tick) {
         var pursuit = loot.pursuit;
-        if (pursuit.tracking() && !pursuit.committed(tick) && !loot.checkingQuarry(tick)) {
+        if (pursuit.tracking() && !pursuit.committed(tick) && !loot.checkingQuarry(tick)
+                && !(loot.enderman != null && loot.enderman.waiting(tick))) {
             pursuit.retire(tick);
             pursuitGoal = null;
         }
@@ -8046,6 +8152,11 @@ final class TaskRunner {
                     || !pursuit.accepts(seen.getId(), tick)
                     || !species.equals(Registries.ENTITY_TYPE.getId(seen.getType()).getPath())) continue;
             loot.seeQuarry(seen.getId(), seen.getPos(), tick);
+            if (loot.enderman != null && seen instanceof EndermanEntity enderman) {
+                loot.enderman.sight(enderman.getId(), enderman.isAngry(), tick);
+                if (enderman.isAngry() && player.canInteractWithEntityIn(enderman.getBoundingBox(), 0))
+                    pursuit.contact(tick);
+            }
             pursuit.observeHealth(seen.getHealth(), tick);
             return seen;
         }

@@ -1610,7 +1610,8 @@ final class Motor {
                 Entity hit = ehr.getEntity();
                 if (hit == target) {
                     hitEntity = target;
-                } else if (urgentHostile && hit instanceof net.minecraft.entity.mob.HostileEntity hostile && hostile.isAlive()) {
+                } else if (urgentHostile && hit instanceof net.minecraft.entity.mob.HostileEntity hostile && hostile.isAlive()
+                        && perception.findVisibleHostileById(hostile.getId()) == hostile) {
                     // In multi-mob fights, never freeze waiting for a mob standing behind another hostile!
                     boolean avoidSwellingCreeper = hostile instanceof net.minecraft.entity.mob.CreeperEntity c
                         && c.getFuseSpeed() > 0;
@@ -1619,7 +1620,8 @@ final class Motor {
                     }
                 }
             }
-            boolean pointBlankHostile = hitEntity == null && urgentHostile && boxDist <= 1.45 && currentAimErrorDeg() < 12.0;
+            boolean pointBlankHostile = !(ch instanceof EntityHitResult) && urgentHostile
+                && boxDist <= 1.45 && currentAimErrorDeg() < 12.0;
             if (pointBlankHostile) {
                 hitEntity = target;
             }
@@ -1640,6 +1642,9 @@ final class Motor {
     static Vec3d entityAimPoint(Entity target) {
         Box box = target.getBoundingBox();
         Vec3d center = box.getCenter();
+        // Keep swings clear of a low roof and below the Enderman's gaze.
+        if (target instanceof net.minecraft.entity.mob.EndermanEntity)
+            return center.subtract(0, target.getHeight() * .16, 0);
         if (target.getHeight() < 1.15f) {
             return center;
         }

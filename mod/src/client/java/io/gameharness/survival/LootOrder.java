@@ -50,6 +50,7 @@ final class LootOrder {
 
     final Task owner;
     final HuntPursuit pursuit = new HuntPursuit();
+    final EndermanHunt enderman;
     private final boolean any;
     private Item item;
     private int before, gained;
@@ -76,6 +77,7 @@ final class LootOrder {
 
     LootOrder(Task task, ToIntFunction<Item> count, int tick) {
         owner = task;
+        enderman = EndermanHunt.ordered(task) ? new EndermanHunt() : null;
         item = task.kind() == TaskKind.COLLECT_DROPS
             ? TaskRunner.requestedDrop(task) : material(FoodRecovery.target(task));
         any = task.kind() == TaskKind.COLLECT_DROPS && item == null;

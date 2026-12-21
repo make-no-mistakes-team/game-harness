@@ -641,6 +641,15 @@ export function composeMacroStrategist(options: StrategistOptions,
     }, POLL_MS);
     const parts: string[] = [];
     if (options.objective) parts.push(`Objective: ${options.objective}`);
+    if (st.dimension === "minecraft:the_nether") {
+      parts.push("Nether travel: there is no daylight surface, working water bucket or safe bed. Preserve a way back to an observed gate. " +
+        "Use explore seek:<purpose> to survey open ground and flanks, with short probes through rock. Optional x,y,z give a bearing AND preferred elevation. " +
+        "Use seek:underground:<purpose> only for deliberate longer tunneling at your chosen height. " +
+        "environment.outlook.sightLines gives recent horizontal sight distances by direction, not walkability. " +
+        "A long tunnel with many cutsWithoutView and little open ground is poor visual coverage. Consider a different height or viewpoint. " +
+        "Use travelLeads for observed masonry, portal and spawner positions. A sound is a bearing, not a confirmed target. " +
+        "Weigh useful discoveries against the cost of continuing the current route. Check the actual inventory after every fight.");
+    }
     const continuity = continuityPrompt(buffer);
     if (continuity) parts.push(continuity);
     if (preparingTail) parts.push("A local descent is in progress. Preserve its controls. Leave replaceQueue=false. " +

@@ -41,6 +41,10 @@ final class SeekProgress {
     }
 
     boolean admit(Task task, Vec3d pos, boolean underground) {
+        return admit(task, pos, underground, false);
+    }
+
+    boolean admit(Task task, Vec3d pos, boolean underground, boolean ceiling) {
         if (ResourceExpedition.directed(task)) {
             if (owner == task) {
                 // A side trip may end beneath a roof or out in daylight.
@@ -53,7 +57,7 @@ final class SeekProgress {
             }
             scout.reset();
             surface = journey;
-            caveSearch = cave.admit(task, pos, underground);
+            caveSearch = cave.admit(task, pos, underground, ceiling);
             return !caveSearch && surface.request(task, pos);
         }
         cave.pause();

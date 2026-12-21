@@ -5223,6 +5223,7 @@ final class TaskRunner {
     SurfaceSurvey.Snapshot surfaceSurvey() { return survey.snapshot(); }
     SurfaceCourse.Snapshot surfaceCourse() { return course.snapshot(crossing.active()); }
     boolean undergroundJourney() { return caveJourney.active(); }
+    int tunnelCuts() { return caveJourney.blindCuts(); }
     ResourceExpedition.Snapshot resourceExpedition() {
         if (caveJourney.active()) return caveJourney.snapshot();
         return expedition.snapshot(resourceSearch(), course);
@@ -5343,7 +5344,8 @@ final class TaskRunner {
             expeditionDimension = dimension;
         }
         boolean underground = isUndergroundOrRoofed(player, world);
-        boolean changed = seeks.admit(task, player.getPos(), underground && !belowSurfaceRim(player));
+        boolean changed = seeks.admit(task, player.getPos(), underground && !belowSurfaceRim(player),
+            world.getRegistryKey() == World.NETHER);
         expedition = seeks.surface();
         boolean caveLeg = caveJourney.active();
         overlandWaypoint = (task.kind() == TaskKind.NAVIGATE || waterSearch.overland(task))
@@ -6756,8 +6758,14 @@ final class TaskRunner {
     private void tickCaveJourney(ClientPlayerEntity player, ClientWorld world, int tick) {
         if (tickCaveDescent(player, world, tick)) return;
         BlockPos feet = player.getBlockPos();
+        double heading = Math.toRadians(player.getYaw() + 90);
+        boolean nether = world.getRegistryKey() == World.NETHER;
+        if (nether) {
+            caveJourney.observeView(perception.outlook.openHere(feet), motor.lastBrokenTick() == tick, tick);
+            if (caveJourney.surveying()) heading = perception.outlook.course(heading);
+        }
         caveJourney.observe(player.getPos(), world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown"),
-            Math.toRadians(player.getYaw() + 90), tick);
+            heading, tick);
         if (caveJourney.reached() && player.isOnGround() && !route.isMidPillar() && !route.isMidBridge()) {
             finishActive("completed", "underground search covered " + caveJourney.netBlocks() + " net blocks", tick);
             return;
@@ -6765,7 +6773,7 @@ final class TaskRunner {
         if (!caveJourney.hasLeg()) {
             if (player.isOnGround() && !player.isTouchingWater() && !motor.isMining()
                     && !route.isMidPillar() && !route.isMidBridge()) {
-                var glimpse = caveJourney.glance(feet, caves.lava.bearing(perception, feet, tick), tick);
+                var glimpse = nether ? null : caveJourney.glance(feet, caves.lava.bearing(perception, feet, tick), tick);
                 if (glimpse != null) {
                     var aim = Vec3d.ofCenter(glimpse);
                     motor.lookAtPoint(aim, Motor.LookMode.SCAN);
@@ -6782,7 +6790,11 @@ final class TaskRunner {
                 pos -> LavaSearch.safeColumn(perception, pos) && !behindRetreat(feet, pos),
                 !caveJourney.exhausted() && hasAnyPickaxe(player) && !reflexes.flood.near(feet), perception);
             if (!caveJourney.hasLeg()) {
-                finishActive("partial", "no safe underground passage along this bearing", tick);
+                String reason = caveJourney.needsBearing(feet)
+                    ? "no opening after " + caveJourney.blindCuts() + " cuts near y=" + feet.getY()
+                        + ", reconsider elevation, route or directed excavation"
+                    : "no safe underground passage along this bearing";
+                finishActive("partial", reason, tick);
                 return;
             }
             route.clear();

@@ -25,8 +25,12 @@ final class OutlookTest {
         sky.ray(-75, 6, 40);
         sky.finish(feet);
         assertTrue(sky.width(0) >= 39);
+        assertEquals(0, sky.course(Math.PI), .001);
+        assertTrue(sky.openHere(feet));
         sky.begin(feet.east(15), 60, 0);
         assertEquals(-1, sky.width(0));
+        assertFalse(sky.openHere(feet.east(15)));
+        assertEquals(Math.PI, sky.course(Math.PI), .001);
         assertEquals(15, sky.summary(feet.east(15)).get("blocksFromView").getAsInt());
         sky.ray(0, 2, 1);
         sky.ray(15, 2, 1);

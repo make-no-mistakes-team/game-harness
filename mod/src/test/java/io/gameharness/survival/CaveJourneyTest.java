@@ -16,6 +16,65 @@ final class CaveJourneyTest {
         return new TaskRunner.Task("trip", TaskRunner.TaskKind.EXPLORE, "seek:" + label, 160, direction, true, "model");
     }
 
+    @Test void daylightIsNotAnExitInACeilingDimension() {
+        var progress = new SeekProgress();
+        var survey = seek("surface:open terrain", FEET.east(60));
+        progress.admit(survey, START, false, true);
+        assertTrue(progress.cave.surveying());
+        var gallery = FEET.east(17).up(8);
+        var narrow = FEET.east(8);
+        var openings = List.of(narrow, gallery).stream()
+            .map(p -> new Perception.CaveSight(p, -42, 0, false, 1)).toList();
+        progress.cave.observe(START, "crimson_forest", Math.PI, 1);
+        progress.cave.plan(FEET, openings, p -> p, p -> true, true);
+        assertEquals(gallery, progress.cave.target());
+        assertFalse(progress.cave.excavating());
+        progress.cave.reject();
+        progress.cave.plan(FEET, openings, p -> p, p -> true, true);
+        assertEquals(narrow, progress.cave.target());
+        progress.reset();
+        progress.admit(survey, START, true, false);
+        assertFalse(progress.cave.active());
+    }
+
+    @Test void aTunnelWithoutAViewCannotConsumeAnEntireSurvey() {
+        var task = seek("find a view", FEET.east(160));
+        assertTrue(trip.admit(task, START, false, true));
+        trip.observe(START, "nether_wastes", Math.PI, 1);
+        trip.plan(FEET, List.of(), p -> p, p -> true, true);
+        for (int tick = 2; tick < 42; tick++) {
+            trip.observeView(false, true, tick);
+            trip.observeView(false, true, tick);
+        }
+        trip.arrive();
+        assertEquals(40, trip.blindCuts());
+        assertTrue(trip.needsBearing(FEET));
+        trip.pause();
+        trip.admit(task, START, false, true);
+        trip.plan(FEET, List.of(), p -> p, p -> true, true);
+        assertFalse(trip.hasLeg());
+        var tread = FEET.east(9);
+        trip.plan(FEET, List.of(new Perception.CaveSight(tread, -48, 0, false, 44)), p -> p, p -> true, true);
+        assertEquals(tread, trip.target(), "keep a newly witnessed way out");
+        trip.observeView(true, false, 45);
+        assertEquals(0, trip.blindCuts());
+        assertFalse(trip.needsBearing(FEET));
+    }
+
+    @Test void aDeliberateUndergroundLegMayContinueWhileItsCutsArePaying() {
+        var task = seek("underground:cross rock", FEET.east(90).up(16));
+        assertTrue(trip.admit(task, START, true, true));
+        trip.observe(START, "nether_wastes", Math.PI, 1);
+        trip.plan(FEET, List.of(), p -> p, p -> true, true);
+        assertTrue(trip.target().getY() > FEET.getY());
+        for (int tick = 2; tick < 140; tick++) trip.observeView(false, true, tick);
+        trip.arrive();
+        var now = FEET.east(64).up(16);
+        trip.plan(now, List.of(), p -> p, p -> true, true);
+        assertTrue(trip.hasLeg());
+        assertFalse(trip.needsBearing(now));
+    }
+
     @Test void undergroundIntentFollowsAReachableGalleryRatherThanAnExitOrHazard() {
         assertTrue(trip.admit(seek("new mineral veins", FEET.east(100).down(2)), START, true));
         trip.observe(START, "dripstone_caves", Math.PI, 1);

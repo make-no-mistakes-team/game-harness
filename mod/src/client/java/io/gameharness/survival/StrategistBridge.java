@@ -303,6 +303,8 @@ final class StrategistBridge {
             JsonObject search = new JsonObject();
             search.addProperty("phase", expedition.phase());
             search.addProperty("terrain", runner.undergroundJourney() ? "underground" : "surface");
+            if (runner.undergroundJourney() && world.getRegistryKey() == net.minecraft.world.World.NETHER)
+                search.addProperty("cutsWithoutView", runner.tunnelCuts());
             search.addProperty("need", expedition.need());
             search.addProperty("bearingDegrees", expedition.bearingDegrees());
             search.addProperty("netBlocks", expedition.netBlocks());

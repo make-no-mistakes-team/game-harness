@@ -53,6 +53,27 @@ final class Outlook {
         return Math.max(Math.min(a, b), Math.min(d, Math.max(a, b)));
     }
 
+    double course(double fallback) {
+        double best = 0, chosen = fallback;
+        for (int i = 0; i < 8; i++) {
+            double bearing = Math.PI * i / 4;
+            int reach = width(i);
+            if (reach < 6) continue;
+            double score = Math.min(24, reach) + 4 * Math.cos(bearing - fallback)
+                + Math.min(12, Math.max(0, width((i + 1) & 7)))
+                + Math.min(12, Math.max(0, width((i + 7) & 7)));
+            if (score > best) {
+                best = score;
+                chosen = bearing;
+            }
+        }
+        return chosen;
+    }
+
+    boolean openHere(BlockPos feet) {
+        return lastOpening != null && feet.getSquaredDistance(lastOpening) <= 9;
+    }
+
     void finish(BlockPos feet) {
         for (int i = 0; i < 8; i++) {
             if (width(i) >= 16) {

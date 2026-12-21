@@ -13,7 +13,8 @@ final class CaveJourney {
     private final ResourceExpedition distance = new ResourceExpedition();
     private String purpose;
     private int level, failures;
-    private boolean active, excavating;
+    private boolean active, excavating, survey;
+    private int blindCuts, countedAt;
     private final List<BlockPos> rejected = new ArrayList<>();
     private BlockPos target, listened, glance;
     private int glanceUntil, stalled, legTicks, lastCuts;
@@ -21,6 +22,8 @@ final class CaveJourney {
 
     void reset() {
         pause();
+        blindCuts = countedAt = 0;
+        survey = false;
         purpose = null;
         failures = 0;
         rejected.clear();
@@ -35,13 +38,17 @@ final class CaveJourney {
     }
 
     boolean admit(TaskRunner.Task task, Vec3d from, boolean inCave) {
+        return admit(task, from, inCave, false);
+    }
+
+    boolean admit(TaskRunner.Task task, Vec3d from, boolean inCave, boolean ceiling) {
         if (!ResourceExpedition.directed(task)) {
             pause();
             return false;
         }
         String label = task.target();
-        if (label.startsWith("seek:surface:") || !inCave && !label.startsWith("seek:underground:")
-                && !label.equals(purpose)) {
+        if (!ceiling && (label.startsWith("seek:surface:") || !inCave && !label.startsWith("seek:underground:")
+                && !label.equals(purpose))) {
             pause();
             return false;
         }
@@ -53,12 +60,14 @@ final class CaveJourney {
             level = BlockPos.ofFloored(from).getY();
         }
         if (distance.request(task, from) || task.pos() != null && level != task.pos().getY()) {
+            blindCuts = 0;
             target = null;
             failures = 0;
             rejected.clear();
             listened = glance = null;
         }
         if (task.pos() != null) level = task.pos().getY();
+        survey = ceiling && !label.startsWith("seek:underground:");
         active = true;
         return true;
     }
@@ -69,6 +78,23 @@ final class CaveJourney {
     }
 
     boolean active() { return active; }
+    boolean surveying() { return active && survey; }
+    int blindCuts() { return blindCuts; }
+
+    void observeView(boolean open, boolean cut, int tick) {
+        if (!active) return;
+        if (open) blindCuts = 0;
+        else if (cut && excavating && countedAt != tick) {
+            countedAt = tick;
+            blindCuts++;
+        }
+    }
+
+    boolean needsBearing(BlockPos feet) {
+        // A tunnel to a new elevation may have to cross a long stretch
+        // of rock. Count only the horizontal probe against the view limit.
+        return surveying() && blindCuts >= 40 && Math.abs(feet.getY() - level) <= 4;
+    }
     int level() { return level; }
     int netBlocks() { return distance.netBlocks(); }
     boolean reached() { return distance.reached(); }
@@ -142,14 +168,15 @@ final class CaveJourney {
         for (var sight : sights) {
             BlockPos pos = sight.pos();
             double range = feet.getSquaredDistance(pos);
-            if (range > 24 * 24 || range < 9 || sight.skyLight() > 11) continue;
+            if (range > (survey ? 32 * 32 : 24 * 24) || range < 9 || sight.skyLight() > 11) continue;
             double x = pos.getX() - feet.getX(), z = pos.getZ() - feet.getZ();
             double gain = x * dx + z * dz;
             if (gain < 2) continue;
             BlockPos stand = tread.apply(pos);
             if (stand == null || !usable(stand, safe) || !alongCourse(feet, stand)
-                    || Math.abs(stand.getY() - level) > Math.max(4, Math.abs(feet.getY() - level))) continue;
-            double score = gain - .6 * Math.abs(x * dz - z * dx) - 1.5 * Math.abs((double) stand.getY() - level);
+                    || Math.abs(stand.getY() - level) > Math.max(survey ? 12 : 4, Math.abs(feet.getY() - level))) continue;
+            double score = gain - .6 * Math.abs(x * dz - z * dx)
+                - (survey ? .35 : 1.5) * Math.abs((double) stand.getY() - level);
             if (score > best) {
                 target = stand;
                 best = score;
@@ -177,7 +204,7 @@ final class CaveJourney {
                 }
             }
         }
-        if (target != null || !canMine || exhausted()) return;
+        if (target != null || !canMine || exhausted() || needsBearing(feet)) return;
         int dy = Integer.compare(level, feet.getY()) * (int) Math.min(4L, Math.abs((long) level - feet.getY()));
         for (int attempt = 0; attempt < 3; attempt++) {
             double angle = heading + (attempt == 0 ? 0 : attempt == 1 ? Math.PI / 3 : -Math.PI / 3);

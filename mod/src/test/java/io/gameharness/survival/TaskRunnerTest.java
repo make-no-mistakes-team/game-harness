@@ -35,6 +35,22 @@ final class TaskRunnerTest {
         assertEquals(2400, TaskRunner.maxTaskTicks(TaskRunner.TaskKind.GATHER_WOOD, false));
     }
 
+    @Test void onlyTheLastPartOfModelFieldWorkOffersAHandoff() {
+        var wood = new TaskRunner.Task("logs", TaskRunner.TaskKind.GATHER_WOOD, "logs", 4, null, true, "model");
+        assertTrue(TaskRunner.handoffDue(wood, 2160, false, false));
+        assertFalse(TaskRunner.handoffDue(wood, TaskRunner.effectiveActiveTicks(2500, 900), false, false));
+        var scout = new TaskRunner.Task("trip", TaskRunner.TaskKind.EXPLORE, "seek:a passage", 60, null, true, "model");
+        assertTrue(TaskRunner.handoffDue(scout, 1600, false, false));
+        assertFalse(TaskRunner.handoffDue(scout, 1600, false, true));
+        var cut = new TaskRunner.Task("cut", TaskRunner.TaskKind.GATHER_BLOCK, "obsidian", 4, null, true, "model");
+        assertFalse(TaskRunner.handoffDue(cut, 2400, false, false));
+        assertTrue(TaskRunner.handoffDue(cut, 2960, false, false));
+        var meal = new TaskRunner.Task("food", TaskRunner.TaskKind.SMELT, "porkchop", 2, null, true, "model");
+        assertFalse(TaskRunner.handoffDue(meal, 2350, false, false));
+        var local = new TaskRunner.Task("logs", TaskRunner.TaskKind.GATHER_WOOD, "logs", 4, null, true, "local");
+        assertFalse(TaskRunner.handoffDue(local, 2350, false, false));
+    }
+
     @Test
     void onlyALocalLongDescentCanConsiderAnOptionalSupplyStop() {
         var departure = new PassageLighting.Departure();
@@ -192,6 +208,10 @@ final class TaskRunnerTest {
         assertEquals("lava", Perception.classifyAudioCue("block.lava.ambient"));
         assertEquals("water", Perception.classifyAudioCue("block.water.ambient"));
         assertEquals("food_animal", Perception.classifyAudioCue("entity.cow.ambient"));
+        assertEquals("blaze", Perception.classifyAudioCue("entity.blaze.ambient"));
+        assertEquals("enderman", Perception.classifyAudioCue("entity.enderman.ambient"));
+        assertEquals("ghast", Perception.classifyAudioCue("entity.ghast.ambient"));
+        assertNull(Perception.classifyAudioCue("entity.enderman.teleport"));
         assertNull(Perception.classifyAudioCue("block.stone.step"));
         assertEquals("E", Perception.quantizeCompass8(10.0, 0.0));
         assertEquals("S", Perception.quantizeCompass8(0.0, 10.0));

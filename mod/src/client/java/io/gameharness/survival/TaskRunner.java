@@ -1407,12 +1407,7 @@ final class TaskRunner {
             finishActive("partial", "local lead did not pay within the authorized search", currentTick);
             return;
         }
-        int maxTicks = maxTaskTicks(active.kind(), perception.isDiagnosticRevealOres());
-        if (active.kind() == TaskKind.GATHER_BLOCK && active.target() != null
-                && "obsidian".equals(VanillaRecipeCatalog.stripNamespace(active.target()))) {
-            // A dry, uninterrupted obsidian cut alone costs about 188 ticks with diamond.
-            maxTicks += 200 * Math.min(64, Math.max(1, active.count()));
-        }
+        int maxTicks = taskLimit(active, perception.isDiagnosticRevealOres());
         if (!committedOreWork() && (portal == null || portal.canPause())
                 && effectiveActiveTicks(activeTicks, climbTicksSpent) > maxTicks) {
             if (descent != null && descent.isActivelyDescending()) descent.clearActive();
@@ -4940,6 +4935,39 @@ final class TaskRunner {
         return Math.max(0, activeTicks - Math.max(0, climbTicksSpent));
     }
 
+    static int taskLimit(Task task, boolean diagnostic) {
+        int limit = maxTaskTicks(task.kind(), diagnostic);
+        // A dry obsidian cut alone costs about 188 ticks with diamond.
+        if (task.kind() == TaskKind.GATHER_BLOCK && task.target() != null
+                && "obsidian".equals(VanillaRecipeCatalog.stripNamespace(task.target())))
+            limit += 200 * Math.clamp(task.count(), 1, 64);
+        return limit;
+    }
+
+    // The host can prepare the next order during a final approach. This
+    // describes the current physical task, never the length of the game.
+    boolean handoffDue() {
+        return !changingPlan && handoffDue(active, effectiveActiveTicks(activeTicks, climbTicksSpent),
+            perception.isDiagnosticRevealOres(), caveJourney.active());
+    }
+
+    static boolean handoffDue(Task work, int elapsed, boolean diagnostic, boolean caveTrip) {
+        if (work == null || !"model".equals(work.source())) return false;
+        int limit = taskLimit(work, diagnostic);
+        switch (work.kind()) {
+            case EXPLORE -> { if (!caveTrip) limit = scoutLimit(work); }
+            case GATHER_WOOD, GATHER_FOOD, GATHER_FLINT, GATHER_BLOCK, MINE_STONE,
+                 MINE_ORE, EXPLORE_CAVE, NAVIGATE, DIG_DOWN, FILL_WATER, HUNT_ENTITY -> { }
+            default -> { return false; }
+        }
+        return limit > 240 && elapsed >= limit - 240;
+    }
+
+    private static int scoutLimit(Task task) {
+        if (ResourceExpedition.directed(task) || TaskPolicy.lavaSurvey(task)) return 1800;
+        return task.count() > 0 ? Math.max(200, Math.min(90, task.count()) * 20) : 300;
+    }
+
     static int maxTaskTicks(TaskKind kind, boolean diagnosticRevealOres) {
         if (kind == TaskKind.RECOVER_ITEMS) return DeathMemory.DESPAWN_TICKS;
         if (kind == TaskKind.EXPLORE_CAVE && !diagnosticRevealOres) return 10800;
@@ -6791,8 +6819,7 @@ final class TaskRunner {
         boolean journey = ResourceExpedition.directed(active);
         boolean surfaceScout = journey || "surface".equalsIgnoreCase(active.target()) || SurfaceSurvey.lava(active.target());
         // Sustained searches spend a stall budget; only a local scout is timed.
-        int maxExploreTicks = journey || TaskPolicy.lavaSurvey(active) ? 1800
-            : active.count() > 0 ? Math.max(200, Math.min(90, active.count()) * 20) : 300;
+        int maxExploreTicks = scoutLimit(active);
         int elapsed = effectiveActiveTicks(activeTicks, climbTicksSpent);
         if (isUndergroundOrRoofed(player, world)) {
             if (elapsed > Math.max(650, maxExploreTicks)) {

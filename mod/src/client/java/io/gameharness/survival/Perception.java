@@ -340,7 +340,7 @@ final class Perception {
             double dz = sound.getZ() - player.getZ();
             double dist = Math.hypot(dx, dz);
             if (dist < 1.5 || dist > 48.0) return;
-            if ("water".equals(category) || "lava".equals(category)) {
+            if (!"food_animal".equals(category)) {
                 dist = Math.hypot(dist, sound.getY() - player.getEyeY());
                 if (dist > range) return;
             }
@@ -364,7 +364,9 @@ final class Perception {
         if (soundPath == null) return null;
         if (soundPath.contains("lava.pop") || soundPath.contains("lava.ambient")) return "lava";
         if (soundPath.contains("water.ambient")) return "water";
-        if (soundPath.contains("blaze.ambient") || soundPath.contains("ghast.ambient")) return "nether_mob";
+        if (soundPath.equals("entity.blaze.ambient") || soundPath.equals("entity.blaze.shoot")) return "blaze";
+        if (soundPath.equals("entity.enderman.ambient") || soundPath.equals("entity.enderman.scream")) return "enderman";
+        if (soundPath.equals("entity.ghast.ambient")) return "ghast";
         if (soundPath.contains("cow.ambient") || soundPath.contains("sheep.ambient")
                 || soundPath.contains("pig.ambient") || soundPath.contains("chicken.ambient")) {
             return "food_animal";

@@ -63,3 +63,18 @@ test("a previous life or visit cannot throttle the next journey", () => {
     expect(review.assess()).toBeUndefined();
   }
 });
+
+test("an encounter can recur in another area or visit, but repeated calls nearby are one finding", () => {
+  const review = new JourneyReview();
+  const heard = { ...route(0, 0), environment: { audioCues: [{ kind: "enderman", dir: "E", proximity: "close" }] } };
+  review.observe(heard);
+  const first = review.discoveries(heard);
+  expect(first).toHaveLength(1);
+  expect(review.discoveries(heard)).toEqual(first);
+  review.reportedDiscoveries(first);
+  expect(review.discoveries({ ...heard, x: 5, tick: 20 * 90 })).toHaveLength(0);
+  expect(review.discoveries({ ...heard, x: 75, tick: 20 * 90 })).toHaveLength(1);
+  const next = { ...heard, visit: 2, tick: 120 };
+  review.observe(next);
+  expect(review.discoveries(next)).toHaveLength(1);
+});

@@ -211,7 +211,9 @@ final class StrategistBridge {
         // Active & queued tasks
         TaskRunner.Task active = runner.activeTask();
         if (active != null) {
-            root.add("activeTask", taskJson(active, runner));
+            JsonObject current = taskJson(active, runner);
+            if (runner.handoffDue()) current.addProperty("endingSoon", true);
+            root.add("activeTask", current);
         }
         JsonArray q = new JsonArray();
         for (TaskRunner.Task t : runner.queuedTasks()) q.add(taskJson(t, runner));

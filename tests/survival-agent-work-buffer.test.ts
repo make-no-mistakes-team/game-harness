@@ -25,6 +25,59 @@ test("a full dependent tail needs one early review, without polling again on eac
   expect(window.schedule(next).replenish).toBe(true);
 });
 
+test("prepare a short dependent craft while the stone still comes in and leave long or independent work alone", () => {
+  const window = new PlanningWindow();
+  window.recordOrders(8500);
+  const stone = { ...cut, kind: "mine_stone", count: 11 };
+  const state = { activeTask: stone, queuedTasks: [craft], tools: { stable: true }, inventory: {} };
+  window.requested(window.inspect({ ...state, queuedTasks: [craft, cook] }));
+  const near = { ...state, inventory: { cobblestone: 4, cobbled_deepslate: 4 } };
+  expect(window.schedule(window.inspect({ ...near, queuedTasks: [craft, cook] })).replenish).toBeFalse();
+  expect(window.schedule(window.inspect({ ...near, activeTask: { ...stone, endingSoon: true },
+    queuedTasks: [{ ...craft, prerequisite: undefined }] })).replenish).toBeFalse();
+  window.requested(window.inspect(state));
+  const handoff = window.inspect(near);
+  expect(window.schedule(handoff).replenish).toBeTrue();
+  expect(continuityPrompt(handoff)).toContain("confirmed pickups");
+  window.requested(handoff);
+  expect(window.schedule(window.inspect({ ...near, inventory: { cobblestone: 11 } })).replenish).toBeFalse();
+});
+
+test("skip an unbounded or paused search and a local detour when estimating the final approach", () => {
+  const window = new PlanningWindow();
+  const seek = { ...cut, kind: "explore", target: "seek:open ground", count: 120 };
+  const trip = { phase: "searching", terrain: "surface", targetBlocks: 120, netBlocks: 90 };
+  const state = { activeTask: seek, queuedTasks: [], resourceExpedition: trip, inventory: {} };
+  window.requested(window.inspect({ ...state, resourceExpedition: { ...trip, netBlocks: 20 } }));
+  expect(window.schedule(window.inspect({ ...state, resourceExpedition: { ...trip, phase: "paused" } })).replenish).toBeFalse();
+  expect(window.schedule(window.inspect({ ...state, activeTask: { ...seek, count: 0 },
+    resourceExpedition: { ...trip, targetBlocks: 0 } })).replenish).toBeFalse();
+  expect(window.schedule(window.inspect({ ...state, activeTask: { ...inspect, endingSoon: true },
+    queuedTasks: [seek] })).replenish).toBeFalse();
+  expect(window.schedule(window.inspect(state)).replenish).toBeTrue();
+});
+
+test("a partial-only branch cannot cover successful arrival after real travel", () => {
+  const window = new PlanningWindow();
+  window.recordOrders(6300);
+  const seek = { ...cut, kind: "explore", target: "seek:open ground", count: 256 };
+  const state = { activeTask: seek, queuedTasks: [], inventory: {},
+    resourceExpedition: { phase: "searching", terrain: "underground", netBlocks: 251, targetBlocks: 256 },
+    fieldWork: [{ kind: "explore" as const, target: "seek:alternative", count: 16,
+      when: "if_partial" as const, after: seek.id }] };
+  const early = window.inspect({ ...state, resourceExpedition: { ...state.resourceExpedition, netBlocks: 100 } });
+  expect(window.schedule(early).replenish).toBeFalse();
+  const end = window.inspect(state);
+  expect(window.schedule(end).replenish).toBeTrue();
+  expect(continuityPrompt(end)).toContain("approaching");
+  window.requested(end);
+  expect(window.schedule(window.inspect(state)).replenish).toBeFalse();
+  window.reset();
+  const covered = window.inspect({ ...state, fieldWork: [...state.fieldWork,
+    { kind: "gather_wood" as const, target: "logs", count: 6, when: "idle" as const }] });
+  expect(window.schedule(covered).replenish).toBeFalse();
+});
+
 test("independent follow-ons, field orders and interrupted model work survive a local detour", () => {
   const window = new PlanningWindow();
   const standby = { ...cut, id: "reserve", source: "field", kind: "gather_wood", target: "logs" };

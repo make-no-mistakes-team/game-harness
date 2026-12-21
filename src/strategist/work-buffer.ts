@@ -9,6 +9,14 @@ export interface Order {
   prerequisite?: string;
   pos?: readonly number[];
   knownEmpty?: boolean;
+  endingSoon?: boolean;
+}
+
+export interface Expedition {
+  phase: string;
+  terrain?: string;
+  netBlocks?: number;
+  targetBlocks?: number;
 }
 
 interface Snapshot {
@@ -19,6 +27,9 @@ interface Snapshot {
   activeFurnace?: { remainingSec: number };
   recentReceipts?: { id: string; outcome: string }[];
   inventory: Record<string, number>;
+  tools?: { stable: boolean };
+  y?: number;
+  resourceExpedition?: Expedition;
   combat?: { foodCount?: number; rawMeat?: number };
   environment?: { oreDeposits?: Record<string, { sites?: { access: string }[] }> };
 }
@@ -50,6 +61,26 @@ function covered(target: Target, earlier: Order[]) {
   return key !== undefined && earlier.some(t => stockKey(t) === key && t.count >= target.count);
 }
 
+function carried(work: Target, state: Snapshot) {
+  const key = stockKey(work);
+  const count = (id: string) => state.inventory[id] ?? 0;
+  switch (key) {
+    case "stone": return count("cobblestone") + count("cobbled_deepslate") + count("blackstone");
+    case "gather_food": return (state.combat?.foodCount ?? 0) + (state.combat?.rawMeat ?? 0);
+    case "gather_wood": return Object.keys(state.inventory).reduce((n, k) =>
+      n + (/_log$|_wood$|_stem$|_hyphae$/.test(k) ? count(k) : 0), 0);
+    case "gather_flint": return count("flint");
+    case "fill_water": return count("water_bucket");
+    default: return key ? count(key.slice(key.indexOf(":") + 1)) : undefined;
+  }
+}
+
+function outstanding(work: Target, state: Snapshot) {
+  if (work.kind === "fill_water") return !state.inventory.water_bucket && !!state.inventory.bucket;
+  const held = carried(work, state);
+  return held === undefined || held < work.count;
+}
+
 // Estimate the time a queued order can cover, never remove it. Material
 // already in the pack might still be spent before its check runs.
 function addsWork(order: Order, earlier: Order[], state: Snapshot) {
@@ -59,15 +90,7 @@ function addsWork(order: Order, earlier: Order[], state: Snapshot) {
       && (!order.pos || !other.pos || order.pos.every((n, i) => n === other.pos?.[i])));
   }
   if (covered(order, earlier)) return false;
-  const key = stockKey(order);
-  if (!key || order.count < 1) return true;
-  const id = key.includes(":") ? key.slice(key.indexOf(":") + 1) : key;
-  switch (id) {
-    case "gather_wood": case "gather_flint": case "gather_food": case "fill_water": case "stone":
-      return reserve({ when: "idle", kind: id === "stone" ? "mine_stone" : id, target: order.target,
-        count: order.count }, state, []);
-    default: return (state.inventory[id] ?? 0) < order.count;
-  }
+  return order.count < 1 || outstanding(order, state);
 }
 
 function container(order: Order) {
@@ -88,18 +111,7 @@ function reserve(rule: FieldRule, state: Snapshot, orders: Order[]) {
   if (rule.when !== "idle" || rule.kind === "cast_portal" || rule.kind === "smelt") return false;
   if (covered(rule, orders) || orders.some(t => t.kind === rule.kind && t.target === rule.target && t.count === rule.count))
     return false;
-  const inv = state.inventory;
-  const count = (id: string) => inv[id] ?? 0;
-  switch (rule.kind) {
-    case "fill_water": return count("water_bucket") === 0 && count("bucket") > 0;
-    case "mine_stone": return count("cobblestone") + count("cobbled_deepslate") + count("blackstone") < rule.count;
-    case "gather_food": return (state.combat?.foodCount ?? 0) + (state.combat?.rawMeat ?? 0) < rule.count;
-    case "gather_wood": return Object.keys(inv).reduce((n, k) =>
-      n + (/_log$|_wood$|_stem$|_hyphae$/.test(k) ? count(k) : 0), 0) < rule.count;
-    case "mine_ore": return count(rule.target === "iron" ? "raw_iron" : rule.target) < rule.count;
-    case "gather_flint": return count("flint") < rule.count;
-    default: return true;
-  }
+  return outstanding(rule, state);
 }
 
 export interface WorkBuffer {
@@ -111,6 +123,31 @@ export interface WorkBuffer {
   searchId?: string;
   depositId?: string;
   discovery?: { id: string; ore: string };
+  handoff?: { id: string; reason: "partial" | "arrival" | "collection" };
+}
+
+// A dependent chain can collapse on a short result. Even on success, a
+// final recipe or inspection at the foot of the stairs can take just ticks.
+function approachingEnd(snapshot: Snapshot, orders: Order[], leadSec: number): WorkBuffer["handoff"] {
+  const work = snapshot.activeTask;
+  if (!work || work !== orders[0]) return;
+  const { id, kind, count } = work;
+  if (work.endingSoon) return { id, reason: "partial" };
+  if (orders.slice(1).some(order => order.kind !== "craft"
+      && !(kind === "dig_down" && order.kind === "explore_cave" && order.count === count))) return;
+  // Rough lead distances for a cut staircase and overland travel. Neither
+  // displacement nor a full pack authorizes the host to settle an order.
+  if (kind === "dig_down" && snapshot.y !== undefined && snapshot.y <= count + Math.ceil(leadSec / 4))
+    return { id, reason: "arrival" };
+  const trip = snapshot.resourceExpedition;
+  const approach = trip?.terrain === "underground" ? leadSec : 4 * leadSec;
+  if (kind === "explore" && work.target.startsWith("seek:") && trip && trip.phase !== "paused"
+      && count > 0 && trip.targetBlocks === count && trip.netBlocks && count - trip.netBlocks <= approach)
+    return { id, reason: "arrival" };
+  if (!snapshot.tools?.stable || count < 1 || kind === "craft" || kind === "smelt") return;
+  const held = carried(work, snapshot);
+  if (held !== undefined && held * 2 >= count && count - held <= Math.ceil(leadSec / 2))
+    return { id, reason: "collection" };
 }
 
 /** One per model session. Learn from actual order replies, since a short
@@ -120,6 +157,7 @@ export class PlanningWindow {
   private askedTail?: string;
   private askedDeposit?: string;
   private askedDiscovery?: string;
+  private askedHandoff?: string;
 
   recordOrders(elapsedMs: number) {
     this.samples.push(elapsedMs);
@@ -161,7 +199,12 @@ export class PlanningWindow {
     const guarded = !!search && snapshot.fieldWork?.some(rule => rule.when === "if_partial" && rule.after === search.id);
     const state = cooking ? "cooking" : !orders.length ? "empty"
       : independent || idleOptions || (guarded && !depositId) ? "buffered" : "uncovered";
-    return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery,
+    // A contingency cannot fire after an ordinary distance receipt. Ask
+    // once on approach, while there is still time to supply the next leg.
+    const onlyPartial = guarded && !independent && !idleOptions && !depositId;
+    const handoff = (state === "uncovered" || onlyPartial) && !detour && snapshot.activeTask?.id !== this.askedHandoff
+      ? approachingEnd(snapshot, orders, leadSec) : undefined;
+    return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery, handoff,
       searchId: !guarded && (snapshot.fieldWork?.length ?? 0) < 3 ? search?.id : undefined };
   }
 
@@ -169,7 +212,7 @@ export class PlanningWindow {
   // exposed tail, even as the head changes or a local prerequisite runs.
   schedule(buffer: WorkBuffer) {
     if (buffer.state === "cooking" || buffer.state === "buffered") this.askedTail = undefined;
-    const replenish = !!buffer.discovery || buffer.state === "uncovered" && (buffer.tailId !== this.askedTail
+    const replenish = !!buffer.discovery || !!buffer.handoff || buffer.state === "uncovered" && (buffer.tailId !== this.askedTail
       || !!buffer.depositId && buffer.depositId !== this.askedDeposit);
     return {
       replenish,
@@ -182,17 +225,25 @@ export class PlanningWindow {
     this.askedTail = buffer.state === "uncovered" ? buffer.tailId : undefined;
     if (buffer.depositId) this.askedDeposit = buffer.depositId;
     if (buffer.discovery) this.askedDiscovery = buffer.discovery.id;
+    if (buffer.handoff) this.askedHandoff = buffer.handoff.id;
   }
 
-  reset() { this.askedTail = this.askedDeposit = this.askedDiscovery = undefined; }
+  reset() { this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = undefined; }
 }
 
 export function continuityPrompt(buffer: WorkBuffer) {
   if (buffer.discovery) {
     return `The final ${buffer.discovery.ore} search already has a nearby lead and may finish immediately. Decide what should follow it before an idle trip leaves the area. Check access, tools and any grants already in force. A sighting is not a pickup.`;
   }
+  if (buffer.state === "buffered" && buffer.handoff)
+    return "The search is approaching its end. The if_partial alternative cannot run after a normal arrival. Choose what should happen then. A new task supersedes that alternative, so append only work that also makes sense after a partial result. Do not equate distance with finding the target.";
   if (buffer.state !== "empty" && buffer.state !== "uncovered") return "";
-  const reason = buffer.state === "empty"
+  const handoffs = {
+    partial: "The current task may end with a partial result. Check which orders would still be possible with the supplies in hand.",
+    collection: "Collection is nearing its target. Plan useful follow-on work from confirmed pickups without interrupting collection.",
+    arrival: "The player is approaching the destination. An inspection may finish immediately. Consider the leads already available.",
+  };
+  const reason = buffer.handoff ? handoffs[buffer.handoff.reason] : buffer.state === "empty"
     ? "No direct orders remain. Choose useful work now."
     : "The remaining work has no clear independent follow-on. One failure can end a dependent chain.";
   const opportunity = buffer.depositId

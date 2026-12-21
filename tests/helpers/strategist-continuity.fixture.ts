@@ -14,15 +14,17 @@ const model = { provider: "fixture", modelId: "continuity" };
 const signal = new AbortController().signal;
 type Data = Record<string, unknown>;
 let answer: () => Promise<Data | null>;
+let prompt = "";
 mock.module("../../src/auth/manager.ts", () => ({
   AuthManager: { create: async () => ({
     snapshot: () => ({ status: "ready", authenticated: true, provider: model.provider,
       models: [{ id: model.modelId, provider: model.provider }] }),
     createInferenceSession: () => ({
       signal, model, getApiKey: () => "", sessionId: "test",
-      streamFn: () => ({
+      streamFn: (_model: unknown, context: { messages: { content: string }[] }) => ({
         async *[Symbol.asyncIterator]() {},
         result: async () => {
+          prompt = context.messages[0]!.content;
           const args = await answer();
           if (!args) return { stopReason: "error", errorStatus: 429, content: [] };
           return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
@@ -87,6 +89,144 @@ try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
   const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
+  {
+    const activeTask = { ...route, kind: "explore", target: "seek:underground:passage", count: 256 };
+    const trip = (netBlocks: number) => ({ phase: "searching", terrain: "underground", biomeChanges: 0,
+      netBlocks, targetBlocks: 256 });
+    const tools = { stable: true, pickaxes: 2, pickUses: 145, woodPlanks: 5 };
+    const run = await scenario("expedition", {
+      activeTask, resourceExpedition: trip(0), tools, environment: { onSurface: false },
+    }, async () => ({}));
+    await run.ack();
+    for (let x = 15; x <= 165; x += 15) await run.advance(20_000, { x, resourceExpedition: trip(x) });
+    assert.equal(run.result().requests, 1, "long uncovered travel does not need repeated orders");
+    const fortress = (dist: number, x: number) => ({ nearest: [{ kind: "nether_fortress_clue", x, y: 64, z: 0, dist }] });
+    await run.advance(1000, { travelLeads: fortress(96, 261) });
+    assert.equal(run.result().requests, 1, "a distant remembered landmark is not a new local opportunity");
+    await run.advance(1000, { travelLeads: fortress(42, 207) });
+    assert.equal(run.result().requests, 2, "reconsider when a local clue appears");
+    await run.ack();
+    await run.advance(60_000, { travelLeads: fortress(40, 205) });
+    assert.equal(run.result().requests, 2, "the next brick is not another fortress");
+    const sound = (dir: string) => ({ onSurface: false, audioCues: [{ kind: "blaze", proximity: "medium", dir }] });
+    await run.advance(1000, { environment: sound("W") });
+    assert.equal(run.result().requests, 3, "new sound from nearby terrain");
+    await run.ack();
+    await run.advance(5000, { environment: {} });
+    await run.advance(5000, { environment: sound("SW") });
+    assert.equal(run.result().requests, 3, "a change of bearing after a pause is the same encounter");
+    await run.advance(1000, { targets: [{ target: "blaze", distance: 23 }] });
+    assert.equal(run.result().requests, 4, "a sighting is stronger evidence than a sound");
+    await run.ack();
+    await run.advance(6000, { targets: [] });
+    await run.advance(6000, { targets: [{ target: "blaze", distance: 18 }] });
+    assert.equal(run.result().requests, 4, "briefly losing sight does not justify another plan");
+    await run.advance(1000, { targets: [{ target: "enderman", distance: 16 }] });
+    assert.equal(run.result().requests, 5);
+    await run.ack();
+    await run.advance(9000, { tools: { ...tools, pickaxes: 1, pickUses: 25, stable: false } });
+    assert.equal(run.result().requests, 5, "a tool on the cursor is not a loss");
+    await run.advance(1000, { tools: { ...tools, pickaxes: 1, pickUses: 25 } });
+    assert.equal(run.result().requests, 6, "loss of the better pick during travel merits review");
+    await run.ack();
+    await run.advance(20_000, { resourceExpedition: trip(216) });
+    assert.equal(run.result().requests, 6, "forty blocks of tunneling is not a short walk");
+    await run.advance(35_000, { resourceExpedition: trip(242) });
+    assert.equal(run.result().requests, 7, "seek follow-up work before the final stretch");
+    await run.ack();
+    await run.advance(60_000, { resourceExpedition: trip(248) });
+    assert.equal(run.result().requests, 7);
+    await run.stop();
+  }
+  {
+    const dig = { ...cut, kind: "dig_down", target: "staircase", count: 32 };
+    const run = await scenario("staircase", {
+      activeTask: dig, queuedTasks: [{ ...route, count: dig.count, prerequisite: dig.id }],
+    }, async () => ({}));
+    await run.ack();
+    for (const y of [59, 52, 48, 41, 38]) await run.advance(25_000, { y });
+    assert.equal(run.result().requests, 1, "an advancing staircase needs no repeated confirmation");
+    await run.advance(10_000, { y: 34 });
+    assert.equal(run.result().requests, 2, "the only follow-on is a search that can settle on arrival");
+    await run.ack();
+    await run.advance(40_000, { y: 33 });
+    assert.equal(run.result().requests, 2, "the last steps are one handoff");
+    await run.advance(1000, { environment: { oreDeposits: { iron: { sites: [{ access: "here" }] } } } });
+    assert.equal(run.result().requests, 3, "new discovery is independent of the arrival review");
+    await run.stop();
+  }
+  {
+    const wood = { ...cut, kind: "gather_wood", target: "logs" };
+    const stone = { ...cut, id: "pick", kind: "craft", target: "stone_pickaxe", count: 1, prerequisite: wood.id };
+    let turns = 0;
+    const run = await scenario("partial-risk", { activeTask: wood, queuedTasks: [stone, { ...route, prerequisite: stone.id }],
+      environment: { onSurface: false }, y: 46 }, async save => {
+      if (++turns === 1) return {};
+      if (turns === 2) return null;
+      now += 7000;
+      await save({ tick: 2000, y: 51 });
+      return { tasks: [{ kind: "explore", target: "seek:surface:timber", count: 64, x: null, y: null, z: null }] };
+    });
+    await run.ack();
+    for (let second = 1; second <= 89; second++)
+      await run.advance(1000, { y: 46 + Math.floor(second / 21) });
+    assert.equal(run.result().requests, 1);
+    await run.advance(1000, { activeTask: { ...wood, endingSoon: true } });
+    assert.equal(run.result().providerErrors, 1, "a partial result could invalidate the chain despite the climb");
+    await run.advance(3500);
+    assert.equal(run.result().plansPublished, 2, "a failed response cannot consume the handoff");
+    assert(!prompt.includes("endingSoon"), "actor scheduling information is private to the host");
+    const plan = await run.readPlan();
+    assert.equal(plan.replaceQueue, false);
+    assert.equal(plan.tasks[0].target, "seek:surface:timber");
+    await run.ack();
+    await run.advance(5000);
+    assert.equal(run.result().requests, 3, "do not ask twice about the same approaching end");
+    await run.stop();
+  }
+  {
+    const mine = { ...route, id: "collect", kind: "mine_ore", count: 3 };
+    const tools = { stable: true, pickUses: 42, pickaxes: 1, woodPlanks: 12 };
+    let turns = 0;
+    const run = await scenario("last-pickups", { activeTask: mine, tools }, async save => {
+      if (!turns++) return {};
+      now += 7000;
+      await save({ tick: 400, inventory: { raw_iron: 5 } });
+      return append;
+    });
+    await run.ack();
+    await run.advance(9000, { inventory: { raw_iron: 1 } });
+    assert.equal(run.result().requests, 1, "an early pickup alone does not reopen the plan");
+    await run.advance(1000, { inventory: { raw_iron: 2 }, tools: { ...tools, stable: false } });
+    assert.equal(run.result().requests, 1, "wait for stable inventory");
+    await run.advance(1000, { tools });
+    assert.equal(run.result().plansPublished, 2, "order replies can overlap collection of the last drops");
+    assert.equal((await run.readPlan()).basisTick, 240);
+    await run.ack();
+    await run.advance(5000, { inventory: { raw_iron: 6 } });
+    assert.equal(run.result().requests, 2, "extra pickups do not reopen the same handoff");
+    await run.stop();
+  }
+  {
+    const run = await scenario("signals", {
+      activeTask: { ...route, kind: "explore", target: "seek:woods", count: 200 },
+      tools: { stable: true, pickUses: 42, pickaxes: 1, woodPlanks: 12 },
+      environment: { audioCues: [{ kind: "lava", proximity: "close" }] },
+      resourceExpedition: { phase: "searching", biomeChanges: 0 },
+      portal: { lavaLead: { available: true } },
+    }, async () => ({}));
+    await run.ack();
+    await run.advance(10_000, { environment: {} });
+    assert.equal(run.result().requests, 1, "a sound fading does not create a new bank");
+    await run.advance(90_000);
+    assert.equal(run.result().requests, 1, "unchanged travel alone cannot reopen the queue");
+    await run.advance(500, { portal: { casting: { ready: true } } });
+    assert.equal(run.result().requests, 2, "a funded site merits a fresh decision");
+    await run.ack();
+    await run.advance(10_000, { environment: { audioCues: [{ kind: "lava", proximity: "close" }] } });
+    assert.equal(run.result().requests, 3, "a new sound after real silence still matters");
+    await run.stop();
+  }
   for (const reason of ["stall", "portal", "ore", "ended", "reversal", "threat"]) {
     const wood = { ...cut, kind: "gather_wood", target: "logs" };
     const stone = { ...cut, id: "pick", kind: "craft", target: "stone_pickaxe", count: 1, prerequisite: "cut" };

@@ -7,9 +7,9 @@ import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
 import { displayThought } from "./thought-text.ts";
 import { ExpeditionExperience } from "./experience.ts";
-import { JourneyReview } from "./journey-review.ts";
+import { JourneyReview, type TravelSightings } from "./journey-review.ts";
 import { fieldWorkParameter, parseFieldWork, type FieldRule } from "./field-work.ts";
-import { continuityPrompt, itinerary, PlanningWindow, type Order, type WorkBuffer } from "./work-buffer.ts";
+import { continuityPrompt, itinerary, PlanningWindow, type Expedition, type Order, type WorkBuffer } from "./work-buffer.ts";
 import { PlanTimeline, unseenWork, type OrderDisposition } from "./plan-timeline.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
@@ -164,7 +164,7 @@ export interface StrategistOptions {
   readonly assertDisplay: () => void;
 }
 
-interface LiveState {
+interface LiveState extends TravelSightings {
   v: number;
   run: string;
   life: number;
@@ -195,7 +195,7 @@ interface LiveState {
     lavaLead?: { available: boolean; method: string };
   };
   surfaceSurvey?: { phase: string; course: string; loops: number; bankFailures: number; newTerrainRecently: boolean };
-  resourceExpedition?: { phase: string; biomeChanges: number };
+  resourceExpedition?: Expedition & { biomeChanges: number };
   combat?: {
     stance: string;
     action: string;
@@ -504,7 +504,9 @@ export function composeMacroStrategist(options: StrategistOptions,
   let memoryNotes = "";
   const experience = new ExpeditionExperience();
   let experiencePath = options.experiencePath;
-  let previousSignal = "";
+  const reportedSignals = new Set<string>();
+  let climbingOrder: string | undefined;
+  let observedPicks = 0;
   let invalidOrder = "";
   const recentDecisions: string[] = [];
   let loopTask: Promise<void> | undefined;
@@ -895,7 +897,9 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastTriggerKey = "";
           lastHandledFailedReceiptKey = "";
           lastHandledStallSeq = lastHandledMacroLoopSeq = 0;
-          previousSignal = "";
+          reportedSignals.clear();
+          climbingOrder = undefined;
+          observedPicks = 0;
           visibleHostilesReported = false;
           lastHostileRequestAt = 0;
           mealReported = false;
@@ -906,6 +910,9 @@ export function composeMacroStrategist(options: StrategistOptions,
         const now = Date.now();
         const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");
         const buffer = planning.inspect(st);
+        // The actor's scheduling flag belongs to the host. Neither model
+        // needs it to decide which work is worthwhile.
+        if (st.activeTask) delete st.activeTask.endingSoon;
         const schedule = planning.schedule(buffer);
         const needsMeal = Boolean(st.combat?.needsMeal);
         if (!needsMeal) mealReported = false;
@@ -944,6 +951,9 @@ export function composeMacroStrategist(options: StrategistOptions,
         // jammed inventory. Notify on onset, not once per tick or sound event.
         const cues = st.environment?.audioCues;
         const lava = Array.isArray(cues) && cues.some(cue => cue?.kind === "lava" && cue.proximity === "close");
+        if (st.tools?.stable) observedPicks = Math.max(observedPicks, st.tools.pickaxes);
+        const lostPick = st.tools?.stable && st.tools.pickaxes < observedPicks && st.tools.pickUses < 32
+          && st.environment?.onSurface === false;
         const lowTool = st.tools?.stable && (st.activeTask?.kind === "dig_down" || st.activeTask?.kind === "explore_cave")
           && st.tools.pickUses < 32 && (st.inventory.stick ?? 0) < 2 && st.tools.woodPlanks < 2;
         const pressure = st.tools?.stable && st.inventorySpace?.freeSlots === 0;
@@ -956,28 +966,42 @@ export function composeMacroStrategist(options: StrategistOptions,
         const price = st.portal?.casting?.ready || st.portal?.frame?.ready ? "funded"
           : st.portal?.casting?.validSite ? "site" : st.portal?.casting?.canPrepare ? "opening"
           : st.portal?.lavaLead?.available ? "bank" : "";
-        const signalKey = [lava && "lava", lowTool && "tool", pressure && "inventory", unlit && "unlit",
+        const survey = st.surfaceSurvey;
+        const signals = [lava && "lava", lowTool && "tool", lostPick && "lostPick", pressure && "inventory", unlit && "unlit",
           !st.portal?.active && price,
           traveling && trip.phase === "blocked" && "blocked", traveling && trip.biomeChanges > 0 && `biome:${st.environment?.biome}`,
-        ].filter(Boolean).join("/");
-        if (st.tools?.stable && !signalKey) previousSignal = "";
-        const newSignal = Boolean(st.tools?.stable && signalKey && signalKey !== previousSignal);
+          survey?.phase === "surveying" && (survey.loops || survey.bankFailures) && `survey:${survey.loops}:${survey.bankFailures}`,
+        ].filter((s): s is string => !!s);
+        // Clear resolved signals independently. A disappearing sound
+        // doesn't make an already reported lava bank a new discovery.
+        if (st.tools?.stable) for (const s of reportedSignals) {
+          // A brief pickup pauses a trip without reopening the same route.
+          if (s === "blocked" && trip?.phase === "paused") continue;
+          if (!signals.includes(s)) reportedSignals.delete(s);
+        }
+        const newSignal = st.tools?.stable && signals.some(s => !reportedSignals.has(s));
+        const discoveries = journey.discoveries(st);
         const travel = journey.due(st.tick) ? journey.assess(st) : undefined;
         const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
         const fast = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
-          || onLocalIdle || newSignal && price === "funded");
+          || onLocalIdle || !!buffer.handoff || discoveries.length > 0 || newSignal && price === "funded");
         const cooldownMs = fast ? MIN_COOLDOWN_MS
           : criticalCombat ? 16_000 : freshFailure || newSignal || travel || invalidOrder ? 8_000
           : schedule.cooldownMs;
-        const prefetch = midDescent && !urgent && schedule.replenish;
-        // Only defer the routine timer. Keep the first request for a
-        // fragile tail and recheck all real discoveries and interruptions.
-        const longClimb = buffer.orders >= 3 && journey.climbing(st);
+        // A temporary empty slot during a recipe can make a quota or
+        // reserve look uncovered. Don't price routine work on that view.
+        const replenish = schedule.replenish && (st.tools?.stable !== false || !!buffer.discovery || !!buffer.handoff
+          || !!buffer.depositId || requests === 0);
+        const prefetch = midDescent && !urgent && replenish;
+        // An unchanged queue or continuing journey alone is not a reason
+        // to poll. Retain the review if a verified climb stops or reverses.
+        const climbing = trip?.terrain !== "underground" && journey.climbing(st);
+        if (climbing || climbingOrder !== st.activeTask?.id) climbingOrder = climbing ? st.activeTask?.id : undefined;
+        const ascentStopped = !climbing && !!climbingOrder;
         const eligible = (!midDescent || urgent || prefetch)
           && (requests === 0 || onLocalIdle || newSignal || travel || !!invalidOrder || freshFailure || freshHostileOnset
-              || schedule.replenish || (urgent && key !== lastTriggerKey)
-              || ((!longClimb && (buffer.state === "uncovered" || traveling) || st.surfaceSurvey?.phase === "surveying"
-                    || !!st.stallAlert?.active || !!st.macroLoopAlert?.active)
+              || replenish || discoveries.length > 0 || (urgent && key !== lastTriggerKey)
+              || ((ascentStopped || !!st.stallAlert?.active || !!st.macroLoopAlert?.active)
                 && now - lastRequestAt >= schedule.reviewMs));
 
         const waitMs = Math.max(lastRequestAt + cooldownMs, retryAt,
@@ -999,7 +1023,12 @@ export function composeMacroStrategist(options: StrategistOptions,
             if (travel) journey.reported(st);
             lastTriggerKey = key;
             mealReported = needsMeal;
-            if (st.tools?.stable) previousSignal = signalKey;
+            if (st.tools?.stable) {
+              observedPicks = st.tools.pickaxes;
+              for (const s of signals) reportedSignals.add(s);
+            }
+            journey.reportedDiscoveries(discoveries);
+            if (ascentStopped) climbingOrder = undefined;
             if (lastFailedKey) lastHandledFailedReceiptKey = lastFailedKey;
             if (freshStall && st.stallAlert) lastHandledStallSeq = st.stallAlert.seq;
             if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;

@@ -3,7 +3,13 @@
  * replies. Replacing an order doesn't change the ground already covered.
  * No locations or elapsed counters persist outside this life and visit.
  */
-interface TrailSample {
+type Position = { x: number; y: number; z: number };
+export interface TravelSightings {
+  travelLeads?: { nearest: (Position & { kind: string; dist: number })[] };
+  targets?: { target: string; distance: number }[];
+}
+type Finding = Position & { kind: string; visible: boolean; tick: number };
+interface TrailSample extends TravelSightings {
   life: number;
   visit?: number;
   tick: number;
@@ -61,12 +67,14 @@ export class JourneyReview {
   private trail: Point[] = [];
   private reportedAt = -Infinity;
   private ascent?: { id: string; high: number; gainedAt: number };
+  private sightings: Finding[] = [];
 
   observe(state: TrailSample) {
     const scope = JSON.stringify([state.life, state.visit, state.dimension]);
     if (this.scope !== scope) {
       this.scope = scope;
       this.trail = [];
+      this.sightings = [];
       this.ascent = undefined;
       this.reportedAt = -Infinity;
     }
@@ -99,6 +107,31 @@ export class JourneyReview {
   climbing(state: TrailSample) {
     return !!this.ascent && state.activeTask?.id === this.ascent.id && state.environment?.onSurface === false
       && !state.environment.logInReach && state.tick - this.ascent.gainedAt <= 20 * 35;
+  }
+
+  // Only report a local landmark once per area, even as the nearest
+  // brick changes. Mobile encounters use the observer's location. A
+  // bearing is not a target and a later sighting can change the plan.
+  discoveries(state: TrailSample): Finding[] {
+    const { x, y, z, tick } = state;
+    const found: Finding[] = [];
+    for (const point of state.travelLeads?.nearest ?? []) {
+      if (point.dist <= 56 && ["nether_fortress_clue", "stronghold_clue", "spawner", "end_portal_frame"].includes(point.kind))
+        found.push({ kind: point.kind, x: point.x, y: point.y, z: point.z, visible: true, tick });
+    }
+    const cues = state.environment?.audioCues;
+    for (const kind of ["blaze", "enderman"]) {
+      const visible = !!state.targets?.some(t => t.target === kind && t.distance <= 56);
+      if (visible || Array.isArray(cues) && cues.some(cue => cue?.kind === kind))
+        found.push({ kind, x, y, z, visible, tick });
+    }
+    return found.filter(p => !this.sightings.some(old => old.kind === p.kind && (old.visible || !p.visible)
+      && (tick - old.tick < 20 * 45 || Math.hypot(p.x - old.x, p.y - old.y, p.z - old.z) <= 56)));
+  }
+
+  reportedDiscoveries(findings: Finding[]) {
+    this.sightings.push(...findings);
+    if (this.sightings.length > 24) this.sightings.splice(0, this.sightings.length - 24);
   }
 
   assess(current?: TrailSample) {

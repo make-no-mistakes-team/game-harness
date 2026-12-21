@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { writeFile, type FileHandle } from "node:fs/promises";
+import { readFile, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { macCapture } from "../agent/mac-capture.ts";
 
@@ -33,7 +33,20 @@ async function stopGroup(child: ChildProcess | undefined, graceful: string | nul
 
 type DiagnosticRun = {
   runDir: string;
-  metrics: { passed: boolean; reason: string };
+  metrics: {
+    passed: boolean;
+    reason: string;
+    modelPlansPublished: number;
+    modelPlansApplied: number;
+    modelPlanTasks: string[];
+    modelPlanStances?: string[];
+    modelDescentMethods?: string[];
+  };
+  strategist?: {
+    stop(): Promise<void>;
+    outcome(): { plansPublished: number; plansApplied: number };
+  };
+  evaluate?: () => { passed: boolean; reason: string };
   clientProc?: ChildProcess;
   recorderProc?: ChildProcess;
   serverProc?: ChildProcess;
@@ -41,6 +54,32 @@ type DiagnosticRun = {
   serverLogFd: FileHandle;
   ffmpegLogFd: FileHandle;
 };
+
+async function drainStrategist({ strategist, metrics, runDir }: DiagnosticRun) {
+  if (!strategist) return;
+  try {
+    await strategist.stop();
+  } finally {
+    // stop() reconciles the last applied plan before draining credentials and
+    // preview writes. Preserve the reconciled counts even if a later step fails.
+    const out = strategist.outcome();
+    metrics.modelPlansPublished = out.plansPublished;
+    metrics.modelPlansApplied = out.plansApplied;
+    const events = await readFile(path.join(runDir, "strategist/events.jsonl"), "utf8").catch(() => "");
+    for (const line of events.split("\n")) {
+      if (!line) continue;
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event?.event !== "plan_published") continue;
+      if (typeof event.combatStance === "string") metrics.modelPlanStances?.push(event.combatStance);
+      if (typeof event.descentMethod === "string") metrics.modelDescentMethods?.push(event.descentMethod);
+      if (Array.isArray(event.tasks)) for (const task of event.tasks) {
+        if (typeof task?.kind === "string")
+          metrics.modelPlanTasks.push(metrics.modelDescentMethods ? `${task.kind}:${task.target ?? ""}` : task.kind);
+      }
+    }
+  }
+}
 
 /** Always attempt the world save, even when releasing video resources fails. */
 export async function finishDiagnostic(run: DiagnosticRun) {
@@ -55,12 +94,26 @@ export async function finishDiagnostic(run: DiagnosticRun) {
     await attempt(() => stopGroup(recorderProc, capture ? null : "q", 3500));
     if (capture) await attempt(() => capture.close());
   };
-  await Promise.all([stopRecorder(), attempt(() => stopGroup(serverProc, "stop\n", 45_000))]);
+  const [strategyOK] = await Promise.all([
+    drainStrategist(run).then(() => true, () => false),
+    stopRecorder(),
+    attempt(() => stopGroup(serverProc, "stop\n", 45_000)),
+  ]);
   await Promise.all([attempt(() => run.serverLogFd.close()), attempt(() => run.ffmpegLogFd.close())]);
-  if (failed || metrics.passed && (serverProc?.exitCode !== 0 || recorderProc?.exitCode !== 0 ||
-      !clientProc || !exited(clientProc))) {
-    metrics.passed = false;
-    metrics.reason = "Diagnostic shutdown or recording incomplete";
+
+  // A worker that failed during startup or observation already has a reason.
+  // Never score its partial observations or overwrite that first failure.
+  if (run.evaluate || metrics.passed) {
+    if (!strategyOK) {
+      metrics.passed = false;
+      metrics.reason = "Diagnostic strategist did not drain cleanly";
+    } else if (failed || serverProc?.exitCode !== 0 || recorderProc?.exitCode !== 0 || !clientProc || !exited(clientProc)) {
+      metrics.passed = false;
+      metrics.reason = "Diagnostic shutdown or recording incomplete";
+    } else if (run.evaluate) {
+      try { Object.assign(metrics, run.evaluate()); }
+      catch { metrics.passed = false; metrics.reason = "Diagnostic evaluation failed"; }
+    }
   }
   await writeFile(path.join(run.runDir, "result.json"), JSON.stringify(metrics, null, 2) + "\n", { mode: 0o600 });
 }

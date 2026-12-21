@@ -22,7 +22,8 @@ import net.minecraft.registry.Registries;
  *  - 1-second periodic heartbeats (pos, yaw/pitch, vitals, held item, nearby resource/entity counts)
  *  - Explicit discrete decision events (exploration heading changes & reasons, GUI craft session steps,
  *    opportunistic food grabs, cave break-ins, target picks/blacklists, task receipts)
- * Makes post-run root-cause analysis from any video timestamp exact to the single tick.
+ * Keys sampled after the motor commits are requests for the next input tick.
+ * Pose, velocity and contact refer to the current tick.
  */
 final class BehaviorTracer {
     private static final long MAX_BYTES = 32L * 1024L * 1024L; // 32 MB hard cap
@@ -44,6 +45,8 @@ final class BehaviorTracer {
     private long lastHeartbeatTick = -20;
     private int lastSlot = -1;
     private boolean lastSprintKey, lastSprinting, lastSneakKey, lastSneaking;
+    private int lastWalk;
+    private boolean lastWet, lastContact, lastGround;
 
     BehaviorTracer(Path runDirectory, long startWallMs) {
         this.file = runDirectory.resolve("behavior-trace.jsonl");
@@ -91,7 +94,14 @@ final class BehaviorTracer {
         int slot = player.getInventory().selectedSlot;
         boolean sprintKey = client != null && client.options.sprintKey.isPressed();
         boolean sneakKey = client != null && client.options.sneakKey.isPressed();
+        int walk = client == null ? 0
+            : (client.options.forwardKey.isPressed() ? 1 : 0) | (client.options.backKey.isPressed() ? 2 : 0)
+            | (client.options.leftKey.isPressed() ? 4 : 0) | (client.options.rightKey.isPressed() ? 8 : 0)
+            | (client.options.jumpKey.isPressed() ? 16 : 0);
+        boolean atSite = !"idle".equals(portalStage) && !"none".equals(portalStage);
+        boolean contact = player.horizontalCollision, wet = player.isTouchingWater(), ground = player.isOnGround();
         boolean changed = slot != lastSlot || !Objects.equals(taskKey, lastTaskKey)
+            || atSite && (walk != lastWalk || contact != lastContact || wet != lastWet || ground != lastGround)
             || sprintKey != lastSprintKey || player.isSprinting() != lastSprinting
             || sneakKey != lastSneakKey || player.isSneaking() != lastSneaking
             || !Objects.equals(status, lastStatus)
@@ -106,6 +116,10 @@ final class BehaviorTracer {
         lastTaskKey = taskKey;
         lastSlot = slot;
         lastSprintKey = sprintKey;
+        lastWalk = walk;
+        lastGround = ground;
+        lastWet = wet;
+        lastContact = contact;
         lastSprinting = player.isSprinting();
         lastSneakKey = sneakKey;
         lastSneaking = player.isSneaking();
@@ -132,6 +146,12 @@ final class BehaviorTracer {
         obj.addProperty("sprinting", lastSprinting);
         obj.addProperty("sneakKey", lastSneakKey);
         obj.addProperty("sneaking", lastSneaking);
+        obj.addProperty("forward", (walk & 1) - ((walk >> 1) & 1));
+        obj.addProperty("right", ((walk >> 3) & 1) - ((walk >> 2) & 1));
+        obj.addProperty("jumpKey", (walk & 16) != 0);
+        obj.addProperty("ground", ground);
+        obj.addProperty("wet", wet);
+        obj.addProperty("collision", contact);
         obj.addProperty("eyeHeight", Math.round(player.getEyeHeight(player.getPose()) * 1_000.0) / 1_000.0);
         obj.addProperty("air", player.getAir());
         obj.addProperty("armor", player.getArmor());
@@ -141,8 +161,14 @@ final class BehaviorTracer {
         if (!reflex.isEmpty()) obj.addProperty("reflex", reflex);
         obj.addProperty("screen", screen);
         obj.addProperty("caveMode", caveMode);
-        if (!"idle".equals(portalStage) && !"none".equals(portalStage)) {
+        if (atSite) {
             obj.addProperty("portalStage", portalStage);
+            JsonArray velocity = new JsonArray();
+            var v = player.getVelocity();
+            velocity.add(Math.round(v.x * 1000) / 1000.);
+            velocity.add(Math.round(v.y * 1000) / 1000.);
+            velocity.add(Math.round(v.z * 1000) / 1000.);
+            obj.add("velocity", velocity);
         }
         if (perception != null) {
             obj.addProperty("logs", perception.observedLogs().size());

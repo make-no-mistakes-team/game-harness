@@ -176,7 +176,7 @@ final class TaskRunner {
     private int workstationOpenStuckTicks;
     private int branchDirIndex;
     private BlockPos branchWaypoint;
-    private int branchLegSegments;
+    private final BranchMine branch = new BranchMine();
     private int descentLateralTicks;
     private int surfaceClimbDetourTicks;
     private BlockPos surfaceClimbDetourTarget;
@@ -409,7 +409,7 @@ final class TaskRunner {
         workstationRecoverTicks = 0;
         workstationOpenStuckTicks = 0;
         branchWaypoint = null;
-        branchLegSegments = 0;
+        branch.reset();
         descentLateralTicks = 0;
         route.clear();
         gui.abort();
@@ -1308,7 +1308,6 @@ final class TaskRunner {
             activeTargetBlock = null;
             workstationOpenStuckTicks = 0;
             branchWaypoint = null;
-            branchLegSegments = 0;
             if (!reflexes.flood.near(player.getBlockPos())) descentLateralTicks = 0;
             climbTicksSpent = 0;
             travelProgress.begin(player.getBlockPos(), active != null && active.kind() == TaskKind.NAVIGATE ? active.pos() : null, currentTick);
@@ -5966,41 +5965,53 @@ final class TaskRunner {
                 branchWaypoint = null;
                 route.clear();
             }
-        } else {
-            if (descentLateralTicks > 0) descentLateralTicks--;
-            // Cardinal 1x2 branch-mining gallery (2x faster & half the pickaxe wear of diagonal tunnels!)
+        } else if (descentLateralTicks > 0) {
+            descentLateralTicks--;
             if (branchWaypoint == null || feet.getSquaredDistance(branchWaypoint) <= 2.5 * 2.5
                     || Math.abs(branchWaypoint.getY() - feet.getY()) > 4) {
-                if (branchWaypoint != null && descentLateralTicks <= 0 && ++branchLegSegments >= 4) {
-                    // Every ~64m, jog sideways 4 blocks and reverse direction (classic parallel strip mine!)
-                    branchDirIndex = (branchDirIndex + 1) & 3;
-                    branchLegSegments = 0;
-                    branchWaypoint = feet.offset(BRANCH_DIRECTIONS[branchDirIndex], 4);
-                    branchDirIndex = (branchDirIndex + 1) & 3;
-                } else {
-                    Direction direction = descentLateralTicks > 0 ? BRANCH_DIRECTIONS[branchDirIndex]
-                        : CaveExplorer.branchDirection(caves.lava.bearing(perception, player.getBlockPos(), currentTick), BRANCH_DIRECTIONS[branchDirIndex]);
-                    int desiredY = branchWaypointY(feet.getY(), targetY, descentLateralTicks > 0, false);
-                    int length = descentLateralTicks > 0 ? 6 : 16;
-                    branchWaypoint = feet.add(direction.getOffsetX() * length, desiredY - feet.getY(), direction.getOffsetZ() * length);
-                }
+                branchWaypoint = feet.offset(BRANCH_DIRECTIONS[branchDirIndex], 6).up();
                 route.clear();
             }
             RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.near(branchWaypoint, 2.2), opts, currentTick);
-            statusText = descentLateralTicks > 0
-                ? "routing around hazard for " + oreLabel
-                : "branch mining at y=" + feet.getY() + " for " + oreLabel;
-            if (st == RouteExecutor.Status.STUCK) {
-                // Turn 90 degrees cleanly around lava lake / cave wall / fluid pocket!
-                branchDirIndex = (branchDirIndex + 1) & 3;
-                branchLegSegments = 0;
-                branchWaypoint = null;
-                route.clear();
-            } else if (st == RouteExecutor.Status.COMPLETE) {
+            statusText = "routing around hazard for " + oreLabel;
+            if (st == RouteExecutor.Status.STUCK) branchDirIndex = (branchDirIndex + 1) & 3;
+            if (st != RouteExecutor.Status.RUNNING) {
                 branchWaypoint = null;
                 route.clear();
             }
+        } else {
+            advanceGallery(player, feet, oreLabel, targetY, opts, currentTick);
         }
+    }
+
+    private void advanceGallery(ClientPlayerEntity player, BlockPos feet, String oreLabel, int targetY,
+                                Pathfinder.Options opts, int tick) {
+        if (!player.isOnGround() || route.isMidPillar() || route.isMidBridge()) {
+            if (route.hasPlan()) route.tick(tick, true);
+            return;
+        }
+        var old = branch.current();
+        Direction fallback = CaveExplorer.branchDirection(Math.toRadians(player.getYaw() + 90), BRANCH_DIRECTIONS[branchDirIndex]);
+        var bearing = caves == null ? null : caves.lava.bearing(perception, feet, tick);
+        var leg = branch.next(perception, feet, targetY, CaveExplorer.branchDirection(bearing, fallback),
+            route.blocksBrokenCount(), tick);
+        if (leg == null) {
+            route.clear();
+            branchWaypoint = null;
+            finishOreAttempt(player, "no fresh safe mining face at this level", tick);
+            return;
+        }
+        if (leg != old || !leg.end().equals(branchWaypoint)) {
+            route.clear();
+            branchWaypoint = leg.end();
+            replanCooldown = 0;
+            if (tracer != null) tracer.event("gallery", "from", feet.toShortString(),
+                "target", branchWaypoint.toShortString(), "cuts", route.blocksBrokenCount());
+        }
+        var result = navigateToward(player, leg, opts, tick);
+        statusText = "branch mining at y=" + feet.getY() + " for " + oreLabel;
+        if (result == RouteExecutor.Status.STUCK) branch.failed(tick);
+        if (result != RouteExecutor.Status.RUNNING) route.clear();
     }
 
     private void tickGatherFlint(ClientPlayerEntity player, ClientWorld world, int currentTick) {

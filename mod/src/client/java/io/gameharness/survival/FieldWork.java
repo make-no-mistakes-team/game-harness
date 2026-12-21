@@ -166,7 +166,8 @@ final class FieldWork {
     // A regular revision can carry over an unspent alternative. It cannot
     // copy it back from an observation taken before the actor used it.
     boolean spentSince(Rule rule, int basis) {
-        return used.stream().anyMatch(u -> u.tick() >= basis && u.rule().sameResult(rule));
+        // State for the basis tick is published after its dispatch.
+        return used.stream().anyMatch(u -> u.tick() > basis && u.rule().sameResult(rule));
     }
 
     private boolean overlaps(Rule rule, int basis) {

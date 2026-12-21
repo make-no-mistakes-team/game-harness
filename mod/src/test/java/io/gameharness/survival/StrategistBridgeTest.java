@@ -98,7 +98,9 @@ class StrategistBridgeTest {
             assertTrue(actor.queuedTasks().isEmpty());
             assertEquals("old-field-2", fields.summary().get(0).getAsJsonObject().get("id").getAsString());
         }
-        var fresh = StrategistBridge.parsePlan(decision.replace("\"basisTick\":40", "\"basisTick\":55"), "current");
+        // The client publishes the state after dispatch. The first state
+        // that shows the permission spent is tick 50 itself.
+        var fresh = StrategistBridge.parsePlan(decision.replace("\"basisTick\":40", "\"basisTick\":50"), "current");
         assertTrue(fresh.admit(actor, 2, "minecraft:overworld", 4, 61).accepted());
         assertEquals(1, actor.queuedTasks().size());
         assertEquals("landing-field-1", fields.choose(true, true, BlockPos.ORIGIN, 62, t -> false, t -> t).id());

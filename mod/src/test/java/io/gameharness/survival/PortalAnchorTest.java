@@ -511,6 +511,25 @@ final class PortalAnchorTest {
         assertEquals(7, portal.frameBlocks());
     }
 
+    @Test void reissuingAPausedFrameDuringPickRepairKeepsItsOriginalSite() throws ReflectiveOperationException {
+        mixed(9);
+        publish(10);
+        portal.clearActive();
+        assertTrue(runner.applyModelPlan(List.of(finish), true, true, null, 10, 70, Set.of()).accepted());
+        var active = TaskRunner.class.getDeclaredField("active");
+        active.setAccessible(true);
+        var pick = new Task("pick", TaskKind.CRAFT, "stone_pickaxe", 1, null, true, "local");
+        active.set(runner, pick);
+        var again = new Task("alias", TaskKind.CAST_PORTAL, "frame", 1, null, true, "model");
+        assertTrue(runner.applyModelPlan(List.of(again), true, true, null, 75, 80, Set.of(finish.id())).accepted());
+        assertSame(pick, runner.combatOrder());
+        assertSame(finish, runner.queuedTasks().getFirst());
+        assertTrue(portal.beginOrder(finish));
+        portal.start(feet, true, stock(3, 1));
+        assertEquals(mold.site(), portal.site());
+        assertEquals(Stage.RECOVER_FRAME_WATER, portal.stage());
+    }
+
     @Test void aQueuedReturnKeepsTheOriginalSiteEvenAfterQuoteHistoryRotates() {
         mixed(9);
         publish(10);

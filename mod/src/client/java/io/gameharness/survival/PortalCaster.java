@@ -447,6 +447,10 @@ final class PortalCaster {
      * bind newly admitted physical jobs. An alias cannot move an old job. */
     void bindQueuedFrames(List<TaskRunner.Task> offered, Collection<TaskRunner.Task> queue, int basisTick) {
         queuedFrames.keySet().removeIf(t -> queue.stream().noneMatch(job -> job == t));
+        // A retained order may now be behind a repair. Keep its original
+        // quote before replacingWith hands the foreground to the repair.
+        if (handOrder != null && queue.stream().anyMatch(job -> job == handOrder))
+            queuedFrames.put(handOrder, handSite);
         var cast = projects.quoted(basisTick);
         if (cast == null) return;
         for (var t : offered) {

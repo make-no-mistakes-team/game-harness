@@ -3,6 +3,8 @@ package io.gameharness.survival;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.EntityPose;
@@ -17,6 +19,22 @@ record HeldMining(int tick, ClientWorld world, ClientPlayerEntity player, BlockP
                   Vec3d stance, EntityPose pose, boolean grounded, Support floor, int slot,
                   ItemStack hand, Purpose purpose, BooleanSupplier guard) {
     enum Purpose { ORDINARY, ROUTE, UNBURY, CONTAINED }
+
+    // A speculative stone cut can reveal ore after the path was priced.
+    // Never let an unsuitable tool turn that discovery into an empty block.
+    static boolean needsHarvest(BlockState state) {
+        return state.isIn(BlockTags.DIAMOND_ORES) || state.isIn(BlockTags.EMERALD_ORES)
+            || state.isIn(BlockTags.GOLD_ORES) || state.isIn(BlockTags.IRON_ORES)
+            || state.isIn(BlockTags.REDSTONE_ORES) || state.isIn(BlockTags.COPPER_ORES)
+            || state.isIn(BlockTags.LAPIS_ORES) || state.isIn(BlockTags.COAL_ORES)
+            || state.isOf(Blocks.NETHER_QUARTZ_ORE) || state.isOf(Blocks.ANCIENT_DEBRIS)
+            || state.isOf(Blocks.OBSIDIAN) || state.isOf(Blocks.CRYING_OBSIDIAN);
+    }
+
+    static boolean permits(BlockState state, ItemStack tool, Purpose purpose, BlockPos feet, BlockPos contact) {
+        return !needsHarvest(state) || tool.isSuitableFor(state)
+            || purpose == Purpose.UNBURY && (contact.equals(feet) || contact.equals(feet.up()));
+    }
 
     record Support(BlockPos pos, BlockState state) {
         static Support under(ClientWorld world, ClientPlayerEntity player) {
@@ -47,7 +65,8 @@ record HeldMining(int tick, ClientWorld world, ClientPlayerEntity player, BlockP
                   int selected, ItemStack tool) {
         return hits(crosshair, eye, reach) && hits(fresh, eye, reach)
             && stance.equals(position) && pose == currentPose && grounded == onGround && floor.equals(support)
-            && slot == selected && ItemStack.areEqual(hand, tool);
+            && slot == selected && ItemStack.areEqual(hand, tool)
+            && permits(block, tool, purpose, BlockPos.ofFloored(position), target);
     }
 
     boolean safeCut(LavaBreach.Sight sight, boolean ultrawarm, boolean wet, boolean burning) {

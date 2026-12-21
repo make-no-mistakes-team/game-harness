@@ -1078,7 +1078,8 @@ final class Motor {
         var inv = player.getInventory();
         int slot = miningSlot(inv.selectedSlot, contact.isAir(), !contact.getFluidState().isEmpty(),
             contact.getHardness(world, hitPos), i -> toolScore(inv.getStack(i), contact));
-        if (slot < 0) return false;
+        if (slot < 0 || !HeldMining.permits(contact, inv.getStack(slot), purpose, player.getBlockPos(), hitPos))
+            return false;
         if (slot != inv.selectedSlot) inv.selectedSlot = slot;
         // Let an acquired face hold the swing. A missed ray on the next
         // tick acquires it again; a leaf on the way is not the final target.

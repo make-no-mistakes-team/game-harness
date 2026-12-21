@@ -203,6 +203,7 @@ final class RouteExecutor {
                     && perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ()));
                 if (Perception.isHazardBlock(st) || Perception.isUnbreakable(st)
                         || Pathfinder.protectedBlock(st) || Pathfinder.protectedBlock(above)
+                        || HeldMining.needsHarvest(st) && !Pathfinder.hasSuitableHotbarTool(player, st)
                         || (step.kind() != Pathfinder.MoveKind.DIG_DOWN && supportsPlayer(player.getBoundingBox(), bp))
                         || (plan.observedTravel() && (above.getBlock() instanceof FallingBlock
                             || !Pathfinder.travelObstacle(st, player) || !st.equals(perception.getObserved(bp))))

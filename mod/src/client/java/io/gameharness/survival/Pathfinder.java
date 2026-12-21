@@ -826,7 +826,7 @@ final class Pathfinder {
         // Hard rock / sandstone / terracotta / ore: require a suitable pickaxe unless escaping trapped underground bare-handed!
         double hardness = Math.max(0.2, st.getHardness(null, BlockPos.ORIGIN));
         if (st.isToolRequired() && !hasSuitableHotbarTool(player, st)) {
-            if (!opts.allowBareHandedRock || hardness > 3.5) return -1.0;
+            if (!opts.allowBareHandedRock || hardness > 3.5 || HeldMining.needsHarvest(st)) return -1.0;
             return 110.0 + gravelPenalty;
         }
         double speed = bestHotbarSpeed(player, st);
@@ -850,7 +850,7 @@ final class Pathfinder {
         return speed <= 1.0 ? 80.0 : (45.0 / speed);
     }
 
-    private static boolean hasSuitableHotbarTool(ClientPlayerEntity player, BlockState state) {
+    static boolean hasSuitableHotbarTool(ClientPlayerEntity player, BlockState state) {
         if (player == null) return false;
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getStack(i).isSuitableFor(state)) return true;

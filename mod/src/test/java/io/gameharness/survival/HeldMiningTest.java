@@ -41,6 +41,32 @@ final class HeldMiningTest {
         return cut.ready(hit(cursor), hit(ray), eye, Motor.REACH, stance, EntityPose.STANDING, true, floor, 2, pick);
     }
 
+    @Test void aPreviouslyUnseenValuableFaceCannotConsumeTheWrongPickEvenDuringTravel() {
+        var weak = new ItemStack(Items.STONE_PICKAXE);
+        for (var block : java.util.List.of(Blocks.DIAMOND_ORE, Blocks.DEEPSLATE_DIAMOND_ORE, Blocks.DEEPSLATE_EMERALD_ORE,
+                Blocks.REDSTONE_ORE, Blocks.DEEPSLATE_REDSTONE_ORE, Blocks.GOLD_ORE)) {
+            var ore = block.getDefaultState();
+            assertFalse(weak.isSuitableFor(ore));
+            for (var purpose : HeldMining.Purpose.values()) {
+                var attack = new HeldMining(21, null, null, mask, ore, stance, EntityPose.STANDING, true,
+                    floor, 2, weak, purpose, () -> true);
+                key.beginTick(21);
+                key.request(attack);
+                assertFalse(key.consume(true, cut -> cut.ready(hit(mask), hit(mask), eye, Motor.REACH,
+                    stance, EntityPose.STANDING, true, floor, 2, weak)));
+                assertFalse(key.confirm(21, null, null, mask, ore));
+                assertTrue(HeldMining.permits(ore, pick, purpose, feet, mask));
+            }
+        }
+        assertTrue(HeldMining.permits(Blocks.DEEPSLATE_DIAMOND_ORE.getDefaultState(), weak,
+            HeldMining.Purpose.UNBURY, feet, feet.up()));
+        assertTrue(HeldMining.permits(Blocks.IRON_ORE.getDefaultState(), weak, HeldMining.Purpose.ROUTE, feet, mask));
+        assertFalse(HeldMining.permits(Blocks.IRON_ORE.getDefaultState(), new ItemStack(Items.WOODEN_PICKAXE),
+            HeldMining.Purpose.ROUTE, feet, mask));
+        assertTrue(HeldMining.permits(stone, ItemStack.EMPTY, HeldMining.Purpose.ROUTE, feet, mask));
+        assertFalse(HeldMining.permits(Blocks.OBSIDIAN.getDefaultState(), pick, HeldMining.Purpose.ORDINARY, feet, mask));
+    }
+
     @Test void maskCannotPassAnAttackOrCreditToTheBlockBehindIt() {
         key.request(decision(10, mask));
         assertFalse(key.consume(true, cut -> ready(cut, behind, behind)));

@@ -31,6 +31,27 @@ final class ObsidianCutTest {
         sight.recordObserved(CUT.down(), Blocks.LAVA.getDefaultState(), false);
     }
 
+    @Test void recoverOnlyTheSourcePouredForThisSheetAfterChoosingAnAdjacentCut() {
+        assertTrue(ObsidianCut.sameCover(CUT, CUT.up().west(), true));
+        assertFalse(ObsidianCut.sameCover(CUT, CUT.up().west(), false));
+        assertFalse(ObsidianCut.sameCover(CUT, CUT.up().west(3), true));
+        assertFalse(ObsidianCut.sameCover(CUT, CUT.up(2), true));
+        assertFalse(ObsidianCut.sameCover(CUT, null, true));
+    }
+
+    @Test void liftTheCoolingWaterBeforeWadingOnlyAfterSeeingASealedFloor() {
+        sheet();
+        sight.recordObserved(CUT, Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 8), false);
+        assertFalse(ObsidianCut.sealedCut(sight, CUT, sight::getObserved));
+        sight.recordObserved(CUT.down(), Blocks.OBSIDIAN.getDefaultState(), false);
+        assertTrue(ObsidianCut.sealedCut(sight, CUT, sight::getObserved));
+        for (var p : java.util.List.of(CUT.east(), CUT.north(), CUT.west(), CUT.south(), CUT.down()))
+            assertFalse(ObsidianCut.sealedCut(sight, CUT, cell -> p.equals(cell)
+                ? Blocks.LAVA.getDefaultState() : sight.getObserved(cell)));
+        sight.recordObserved(CUT.east(), Blocks.AIR.getDefaultState(), false);
+        assertFalse(ObsidianCut.sealedCut(sight, CUT, sight::getObserved));
+    }
+
     @Test void approachAcrossTheSheetNeedsLivingSupportAndAnIndependentDryReturn() {
         sheet();
         var ledge = CUT.west(3).up();

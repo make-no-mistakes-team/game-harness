@@ -139,6 +139,25 @@ final class ObsidianCut {
             && !Pathfinder.isAdjacentToOpenLavaDrop(sight, step.getX(), step.getY(), step.getZ());
     }
 
+    /** Lift our own water before entering the sheet when a visible floor
+     * and walls now seal the hole. A covered lava cell is still unproven. */
+    static boolean sealedCut(Perception sight, BlockPos cut, Function<BlockPos, BlockState> live) {
+        if (!Perception.isSolidSupport(sight.getObserved(cut.down())) || !unchanged(sight, live, cut.down()))
+            return false;
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            BlockPos wall = cut.offset(side);
+            if (!Perception.isSolidSupport(sight.getObserved(wall)) || !unchanged(sight, live, wall)) return false;
+        }
+        return true;
+    }
+
+    // The nearest payable cut can change after the pour. Recognize the
+    // same work sheet when the cut is next to its source.
+    static boolean sameCover(BlockPos cut, BlockPos source, boolean owned) {
+        return owned && source != null && cut.getY() + 1 == source.getY()
+            && cut.up().getManhattanDistance(source) <= 2;
+    }
+
     static boolean wetStance(Perception sight, BlockPos cut, BlockPos feet, Predicate<BlockPos> clear) {
         return feet.getY() == cut.getY() + 1 && feet.getManhattanDistance(cut.up()) == 1
             && shallow(sight.getObserved(feet)) && shallow(sight.getObserved(cut.up()))

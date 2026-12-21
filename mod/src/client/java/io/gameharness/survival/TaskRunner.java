@@ -277,6 +277,7 @@ final class TaskRunner {
     private int useItemAttemptTicks;
     private ItemUse pendingUse;
     private BlockPos pouredWater;
+    private Task miningWaterOwner;
     private final ObsidianCut obsidianCut = new ObsidianCut();
     private BlockPos openedFurnace;
     private Item furnacePickup;
@@ -407,6 +408,7 @@ final class TaskRunner {
         useItemAttemptTicks = 0;
         pendingUse = null;
         pouredWater = openedFurnace = null;
+        miningWaterOwner = null;
         furnacePickup = null;
         lastHeadingBadFlipTick = -100;
         headingBadFlipStreak = 0;
@@ -6777,11 +6779,19 @@ final class TaskRunner {
         for (var drop : perception.visibleDrops()) {
             if (drop.isAlive()) obsidianCut.observe(drop.getStack().getItem(), drop.getId(), drop.getPos());
         }
-        // Let the water run into the new opening before reclaiming the source. Never scoop a natural flow.
-        if (collected && cut.up().equals(pouredWater) && obsidianCut.age(tick) < 70 && GuiHands.countItem(player, Items.BUCKET) > 0) {
+        // Watch the floor from the dry rim before going after the item. On
+        // a sealed cut removing our own water prevents it fighting the pickup.
+        if (ObsidianCut.sameCover(cut, pouredWater, active == miningWaterOwner) && obsidianCut.age(tick) < 70
+                && GuiHands.countItem(player, Items.BUCKET) > 0) {
             statusText = "letting the water cool the opening";
-            if (obsidianCut.age(tick) < 10) return;
-            var contact = waterContact(player, world, player.getEyePos(), pouredWater);
+            if (obsidianCut.age(tick) < 10) {
+                var floor = Vec3d.ofBottomCenter(cut).add(0, -.05, 0);
+                motor.lookAtPoint(floor, Motor.LookMode.FINE);
+                perception.inspectChannelPoint(floor);
+                return;
+            }
+            var contact = collected || ObsidianCut.sealedCut(perception, cut, world::getBlockState)
+                ? waterContact(player, world, player.getEyePos(), pouredWater) : null;
             if (contact != null) {
                 if (!ensureToolInHotbar(player, stack -> stack.isOf(Items.BUCKET))) return;
                 motor.lookAtPoint(contact.point(), Motor.LookMode.FINE);
@@ -7523,11 +7533,17 @@ final class TaskRunner {
                 use.item() == Items.LAVA_BUCKET ? Blocks.LAVA : Blocks.WATER);
             if (confirmed) {
                 perception.recordObserved(use.cell(), world.getBlockState(use.cell()), false);
-                if (use.item() == Items.WATER_BUCKET) pouredWater = use.cell();
+                if (use.item() == Items.WATER_BUCKET) {
+                    pouredWater = use.cell();
+                    miningWaterOwner = obsidianTask() ? active : null;
+                }
             }
         }
         if (confirmed) {
-            if (use.item() == Items.BUCKET && use.cell().equals(pouredWater)) pouredWater = null;
+            if (use.item() == Items.BUCKET && use.cell().equals(pouredWater)) {
+                pouredWater = null;
+                miningWaterOwner = null;
+            }
             if (active.kind() == TaskKind.GATHER_BLOCK) {
                 pendingUse = null;
                 return;
@@ -9752,6 +9768,10 @@ final class TaskRunner {
                 || client.currentScreen != null || smeltLoaded || reflexes.flood.near(player.getBlockPos())) return false;
         if (crossing.active() && continueCrossing(player, tick)) return true;
         if (player.hasVehicle()) return false;
+        // A shallow work sheet has its own verified footing and retreat.
+        // Keep the crossing controller available on actual loss of either.
+        if (obsidianTask() && !shoreExit.active() && obsidianCut.committed(tick)
+                && canWade(player, world, obsidianCut.block())) return false;
         if (tickChannelSwim(player, tick)) return true;
         if (shoreExit.active() && (!shoreExit.inChannel() || crossingRequest != null
                 || shoreExit.stalledTicks() > 0)) return leaveWater(player, tick);

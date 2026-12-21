@@ -49,6 +49,7 @@ final class BehaviorTracer {
     private int lastSlot = -1;
     private boolean lastSprintKey, lastSprinting, lastSneakKey, lastSneaking;
     private int lastWalk;
+    private String lastPace;
     private boolean lastWet, lastContact, lastGround;
 
     BehaviorTracer(Path runDirectory, long startWallMs) {
@@ -78,6 +79,7 @@ final class BehaviorTracer {
         CaveExplorer caves,
         PortalCaster portal,
         FootingGuard.Action guard,
+        String pace,
         long tick
     ) {
         if (writer == null || capped || player == null) return;
@@ -116,12 +118,15 @@ final class BehaviorTracer {
             || !Objects.equals(portalStage, lastPortalStage);
         boolean heartbeat = (tick - lastHeartbeatTick) >= 20;
 
-        if (!changed && !heartbeat) return;
+        boolean stride = !Objects.equals(pace, lastPace) || walk != lastWalk || contact != lastContact
+            || wet != lastWet || ground != lastGround || guard != lastGuard;
+        if (!changed && !heartbeat && !stride) return;
 
         lastTaskKey = taskKey;
         lastSlot = slot;
         lastSprintKey = sprintKey;
         lastWalk = walk;
+        lastPace = pace;
         lastGuard = guard;
         lastGround = ground;
         lastWet = wet;
@@ -136,7 +141,19 @@ final class BehaviorTracer {
         lastPortalStage = portalStage;
         if (heartbeat) lastHeartbeatTick = tick;
 
-        JsonObject obj = base(changed ? "transition" : "heartbeat", tick);
+        JsonObject obj = base(changed ? "transition" : heartbeat ? "heartbeat" : "stride", tick);
+        if (pace != null) obj.addProperty("pace", pace);
+        if (!changed && !heartbeat) {
+            // Preserve key edges and the effective cost of stopping at a
+            // local waypoint without duplicating a full state on every turn.
+            obj.addProperty("keys", walk);
+            obj.addProperty("ground", ground);
+            if (contact) obj.addProperty("collision", true);
+            if (wet) obj.addProperty("wet", true);
+            if (guard != null && guard != FootingGuard.Action.FREE) obj.addProperty("footing", guard.name());
+            writeLine(obj, false);
+            return;
+        }
         JsonArray pos = new JsonArray();
         pos.add(Math.round(player.getX() * 10.0) / 10.0);
         pos.add(Math.round(player.getY() * 10.0) / 10.0);

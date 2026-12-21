@@ -339,7 +339,7 @@ public final class AgentClient implements ClientModInitializer {
         // 6. Publish pause-timeline evidence & structured behavior trace
         samplePauseTimeline(player, reflexActive);
         if (tracer != null) {
-            tracer.sample(client, player, perception, tasks, reflexes, caves, portal, motor.lastGuard(), tick);
+            tracer.sample(client, player, perception, tasks, reflexes, caves, portal, motor.lastGuard(), motor.pace(), tick);
         }
 
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!

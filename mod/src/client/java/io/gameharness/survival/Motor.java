@@ -110,6 +110,8 @@ final class Motor {
     private boolean wantSprint;
     private boolean shortApproach;
     private boolean routeRunway;
+    private String pace;
+    String pace() { return pace; }
     private boolean wantSneak;
     private BlockPos landing;
     private boolean committedLaunch;
@@ -228,6 +230,7 @@ final class Motor {
         mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
         focused = shortApproach = routeRunway = working = walkingWorkPad = releaseForStep = false;
+        pace = null;
         lastGuard = null;
         attackedId = -1;
         cuts.beginTick(currentTick);
@@ -342,6 +345,7 @@ final class Motor {
             if (!wet && player.isOnGround() && wantSprint && !player.isSprinting()
                     && (shortApproach && !routeRunway || wantJump || !clearRunway(perception, player.getPos(), dx, dz))) {
                 wantSprint = false;
+                if (pace != null) pace = "launch_blocked";
             }
         } else if (committedLaunch) {
             footing.reset();
@@ -353,9 +357,11 @@ final class Motor {
             // Swimming and a verified running jump have their own timing.
             gait.reset();
         } else {
-            wantSprint = gait.sprint(wantSprint && wantForward && (player.isOnGround() || player.isSprinting()),
+            boolean candidate = wantSprint && wantForward && (player.isOnGround() || player.isSprinting());
+            wantSprint = gait.sprint(candidate,
                 player.isSprinting(), player.horizontalCollision || attackCooldownTicks > 0
                     || player.isUsingItem() || wantUse || mining.owned(), routeRunway);
+            if (pace != null && candidate) pace = wantSprint ? "sprint" : "arming";
         }
         // Releasing only the sprint key leaves vanilla sprinting until forward is
         // released. Brake for one input tick before a slow move or a normal leap.
@@ -727,6 +733,7 @@ final class Motor {
         // The steering point can be close on a long route. Keep the
         // actual key-direction and live footing checks in guardMovement.
         routeRunway = runway && wantSprint;
+        pace = !runway ? "walk" : routeRunway ? "runway" : "turn";
     }
 
     void moveToward(Vec3d target, boolean sprint, boolean jump, boolean sneak, boolean steerLook) {

@@ -89,6 +89,52 @@ try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
   const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
+  for (const stage of ["inflight", "paused", "declined", "complete", "detour"]) {
+    const seek = { ...route, kind: "explore", target: "seek:underground:open gallery", count: 256 };
+    const backup = { ...fallback, id: "reserve-2", after: seek.id, count: 512 };
+    const leg = { id: backup.id, kind: backup.kind, target: backup.target, count: backup.count, source: "field" };
+    const hunt = { kind: "hunt_entity", target: "enderman", count: 1, x: null, y: null, z: null };
+    const changed = {
+      tick: 140, fieldWork: [], activeTask: stage === "paused" ? field : leg,
+      queuedTasks: stage === "paused" ? [leg] : [],
+      recentReceipts: [{ ...seek, tick: 90, outcome: "partial", detail: "route ended" }],
+    };
+    let turns = 0;
+    const run = await scenario("arrival-" + stage, {
+      activeTask: seek, fieldWork: [nearby, backup],
+      resourceExpedition: { phase: "searching", terrain: "underground", netBlocks: 251, targetBlocks: 256 },
+    }, async save => {
+      if (turns++) {
+        assert(prompt.includes(leg.target), "fresh decision sees the active alternative");
+        return { replaceQueue: true, tasks: [hunt] };
+      }
+      assert(prompt.includes("if_partial alternative"));
+      now += 6000;
+      if (stage === "complete") await save({ tick: 140, activeTask: inspect, fieldWork: [],
+        recentReceipts: [{ ...seek, tick: 90, outcome: "completed", detail: "arrived" }] });
+      else if (stage === "detour") await save({ tick: 140, activeTask: field, queuedTasks: [seek], fieldWork: [backup] });
+      else if (stage !== "declined") await save(changed);
+      return { tasks: [hunt] };
+    });
+    if (stage === "complete" || stage === "detour") {
+      assert.equal(run.result().plansPublished, 1, stage);
+      assert.equal((await run.readPlan()).replaceQueue, false);
+    } else {
+      const declined = stage === "declined";
+      assert.equal(run.result().plansPublished, declined ? 1 : 0, "avoid appending behind a new 512-block alternative");
+      const decision = declined ? { appliedPlan: { planId: (await run.readPlan()).planId, tick: 141, accepted: false } } : {};
+      await run.advance(350, { ...changed, ...decision, tick: 147 });
+      assert.equal(run.result().requests, 2, "reconsider the alternative on the next poll");
+      const fresh = await run.readPlan();
+      assert.equal(fresh.basisTick, 147);
+      assert(fresh.basisWorkIds.includes(leg.id));
+      assert.equal(fresh.replaceQueue, true, "only the fresh model decision may redirect");
+      await run.ack();
+      await run.advance(3500);
+      assert.equal(run.result().requests, 2);
+    }
+    await run.stop();
+  }
   {
     const activeTask = { ...route, kind: "explore", target: "seek:underground:passage", count: 256 };
     const trip = (netBlocks: number) => ({ phase: "searching", terrain: "underground", biomeChanges: 0,
@@ -121,21 +167,24 @@ try {
     await run.advance(6000, { targets: [] });
     await run.advance(6000, { targets: [{ target: "blaze", distance: 18 }] });
     assert.equal(run.result().requests, 4, "briefly losing sight does not justify another plan");
-    await run.advance(1000, { targets: [{ target: "enderman", distance: 16 }] });
+    await run.advance(1000, { targets: [{ target: "enderman", distance: 38 }] });
     assert.equal(run.result().requests, 5);
     await run.ack();
+    await run.advance(8000, { targets: [{ target: "enderman", distance: 10 }] });
+    assert.equal(run.result().requests, 6, "a target entering pursuit range matters during a long journey");
+    await run.ack();
     await run.advance(9000, { tools: { ...tools, pickaxes: 1, pickUses: 25, stable: false } });
-    assert.equal(run.result().requests, 5, "a tool on the cursor is not a loss");
+    assert.equal(run.result().requests, 6, "a tool on the cursor is not a loss");
     await run.advance(1000, { tools: { ...tools, pickaxes: 1, pickUses: 25 } });
-    assert.equal(run.result().requests, 6, "loss of the better pick during travel merits review");
+    assert.equal(run.result().requests, 7, "loss of the better pick during travel merits review");
     await run.ack();
     await run.advance(20_000, { resourceExpedition: trip(216) });
-    assert.equal(run.result().requests, 6, "forty blocks of tunneling is not a short walk");
+    assert.equal(run.result().requests, 7, "forty blocks of tunneling is not a short walk");
     await run.advance(35_000, { resourceExpedition: trip(242) });
-    assert.equal(run.result().requests, 7, "seek follow-up work before the final stretch");
+    assert.equal(run.result().requests, 8, "seek follow-up work before the final stretch");
     await run.ack();
     await run.advance(60_000, { resourceExpedition: trip(248) });
-    assert.equal(run.result().requests, 7);
+    assert.equal(run.result().requests, 8);
     await run.stop();
   }
   {

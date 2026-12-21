@@ -78,3 +78,51 @@ test("an encounter can recur in another area or visit, but repeated calls nearby
   review.observe(next);
   expect(review.discoveries(next)).toHaveLength(1);
 });
+
+for (const target of ["blaze", "enderman"]) test(`${target} entering pursuit range and a later reacquisition each earn one review`, () => {
+  const review = new JourneyReview();
+  function report(second: number, distance?: number) {
+    const state = { ...route(second, 20, "explore", "seek:passage"),
+      targets: distance === undefined ? [] : [{ target, distance }] };
+    review.observe(state);
+    const found = review.discoveries(state);
+    review.reportedDiscoveries(found);
+    return found.length;
+  }
+  expect(report(0, 40)).toBe(1);
+  expect(report(8, 29)).toBe(0);
+  expect(report(10, 10)).toBe(1);
+  expect(report(13, 30)).toBe(0);
+  expect(report(15, 24)).toBe(0);
+  expect(report(19)).toBe(0);
+  expect(report(23, 8)).toBe(0);
+  expect(report(95, 10)).toBe(0);
+  expect(report(100)).toBe(0);
+  expect(report(101, 9)).toBe(0);
+  expect(report(105)).toBe(0);
+  expect(report(150, 15)).toBe(1);
+  expect(report(160, 9)).toBe(0);
+});
+
+test("a fresh distant fortress clue gets an arrival review without polling along the wall", () => {
+  const review = new JourneyReview();
+  function report(second: number, x: number, dist: number, ageTicks: number) {
+    const state = { ...route(second, x - dist), environment: { sightRangeBlocks: 120 },
+      travelLeads: { nearest: [{ kind: "nether_fortress_clue", x, y: 73, z: 0, dist, ageTicks }] } };
+    review.observe(state);
+    const found = review.discoveries(state);
+    review.reportedDiscoveries(found);
+    return found.length;
+  }
+  expect(report(0, 140, 140, 0)).toBe(0);
+  expect(report(8, 140, 100, 800)).toBe(0);
+  expect(report(10, 140, 96, 7)).toBe(1);
+  expect(report(15, 139, 75, 4)).toBe(0);
+  expect(report(20, 138, 53, 12)).toBe(1);
+  for (let i = 1; i <= 20; i++) expect(report(20 + 4 * i, 138 + i * 6, 24, 6)).toBe(0);
+  expect(report(101, 260, 57, 7)).toBe(0);
+  expect(report(102, 260, 48, 7)).toBe(0);
+  expect(report(106, 321, 99, 14)).toBe(1);
+  expect(report(118, 321, 45, 50)).toBe(1);
+  expect(report(125, 320, 39, 20)).toBe(0);
+});

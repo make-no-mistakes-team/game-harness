@@ -12,7 +12,7 @@ interface Snapshot {
   visit?: number;
   appliedPlan?: { planId: string; accepted?: boolean; reason?: string; dispositions?: OrderDisposition[] };
   modelOrders?: OrderDisposition[];
-  fieldWork?: { id?: string }[];
+  fieldWork?: { id?: string; when?: string }[];
   activeTask?: Work | null;
   queuedTasks: Work[];
   recentReceipts: { id: string; outcome: string }[];
@@ -30,8 +30,10 @@ function clean(label: string) {
 export function unseenWork(basis: Snapshot, current: Snapshot, appendOnly = false) {
   if (basis.life !== current.life || basis.dimension !== current.dimension || basis.visit !== current.visit) return true;
   if (current.modelOrders?.some(order => !basis.modelOrders?.some(t => t.id === order.id))) return true;
+  // A nearby detour resumes the same route. A partial-only alternative
+  // starts a different one, so even an append needs a fresh decision.
   const known = (w: Work) => w.id === basis.activeTask?.id || basis.queuedTasks.some(t => t.id === w.id)
-    || (appendOnly && w.source === "field" && basis.fieldWork?.some(t => t.id === w.id));
+    || (appendOnly && w.source === "field" && basis.fieldWork?.some(t => t.id === w.id && t.when !== "if_partial"));
   const unseen = (w: Work) => (w.source === "model" || w.source === "field") && !known(w);
   return Boolean(current.activeTask && unseen(current.activeTask)) || current.queuedTasks.some(unseen);
 }

@@ -5,10 +5,10 @@
  */
 type Position = { x: number; y: number; z: number };
 export interface TravelSightings {
-  travelLeads?: { nearest: (Position & { kind: string; dist: number })[] };
+  travelLeads?: { nearest: (Position & { kind: string; dist: number; ageTicks?: number })[] };
   targets?: { target: string; distance: number }[];
 }
-type Finding = Position & { kind: string; visible: boolean; tick: number };
+type Finding = Position & { kind: string; visible: boolean; near: boolean; tick: number };
 interface TrailSample extends TravelSightings {
   life: number;
   visit?: number;
@@ -36,6 +36,8 @@ interface TrailSample extends TravelSightings {
 }
 
 const travel = new Set(["explore", "explore_cave", "navigate", "gather_food", "gather_wood", "descend_drop"]);
+const quarry = ["blaze", "enderman"];
+const distance = (a: Position, b: Position) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 function sample(s: TrailSample) {
   const { tick, x, y, z, health, food, activeTask: task, environment, combat, tools, portal, inventory } = s;
   const stable = tools?.stable;
@@ -68,6 +70,8 @@ export class JourneyReview {
   private reportedAt = -Infinity;
   private ascent?: { id: string; high: number; gainedAt: number };
   private sightings: Finding[] = [];
+  private wall?: { anchor: Position; last: Position };
+  private missingSince = new Map<string, number>();
 
   observe(state: TrailSample) {
     const scope = JSON.stringify([state.life, state.visit, state.dimension]);
@@ -75,10 +79,23 @@ export class JourneyReview {
       this.scope = scope;
       this.trail = [];
       this.sightings = [];
+      this.wall = undefined;
+      this.missingSince.clear();
       this.ascent = undefined;
       this.reportedAt = -Infinity;
     }
     const last = this.trail.at(-1);
+    // Measure a real break in visibility, including during inference.
+    // A long continuous sighting or a brief occlusion is one encounter.
+    if (state.targets) for (const kind of quarry) {
+      const missing = this.missingSince.get(kind);
+      if (!state.targets.some(t => t.target === kind && t.distance <= 56)) {
+        if (missing === undefined) this.missingSince.set(kind, state.tick);
+      } else if (missing !== undefined) {
+        if (state.tick - missing >= 20 * 20) this.sightings = this.sightings.filter(p => p.kind !== kind);
+        this.missingSince.delete(kind);
+      }
+    }
     // Outer polling and the in-flight sampler may deliver the same frame.
     if (last && state.tick - last.tick < 15) return;
     if (last && state.tick - last.tick > 100) {
@@ -109,24 +126,38 @@ export class JourneyReview {
       && !state.environment.logInReach && state.tick - this.ascent.gainedAt <= 20 * 35;
   }
 
-  // Only report a local landmark once per area, even as the nearest
-  // brick changes. Mobile encounters use the observer's location. A
-  // bearing is not a target and a later sighting can change the plan.
+  // Distinguish a recent long sightline from a remembered local landmark.
+  // Keep the first brick as the anchor as successive neighbors come into
+  // view, but allow a different cluster to trigger a review immediately.
   discoveries(state: TrailSample): Finding[] {
     const { x, y, z, tick } = state;
     const found: Finding[] = [];
     for (const point of state.travelLeads?.nearest ?? []) {
-      if (point.dist <= 56 && ["nether_fortress_clue", "stronghold_clue", "spawner", "end_portal_frame"].includes(point.kind))
-        found.push({ kind: point.kind, x: point.x, y: point.y, z: point.z, visible: true, tick });
+      const near = point.dist <= 56;
+      if (point.kind === "nether_fortress_clue") {
+        if (!near && !(point.dist <= Number(state.environment?.sightRangeBlocks)
+            && point.ageTicks !== undefined && point.ageTicks >= 0 && point.ageTicks <= 20 * 5)) continue;
+        if (!this.wall || distance(this.wall.last, point) > 16) this.wall = { anchor: point, last: point };
+        else this.wall.last = point;
+        const { x, y, z } = this.wall.anchor;
+        found.push({ kind: point.kind, x, y, z, visible: true, near, tick });
+      } else if (near && ["stronghold_clue", "spawner", "end_portal_frame"].includes(point.kind)) {
+        found.push({ kind: point.kind, x: point.x, y: point.y, z: point.z, visible: true, near, tick });
+      }
     }
     const cues = state.environment?.audioCues;
-    for (const kind of ["blaze", "enderman"]) {
+    for (const kind of quarry) {
       const visible = !!state.targets?.some(t => t.target === kind && t.distance <= 56);
+      // Match the player's local pursuit radius. The live actor still
+      // checks visibility, safety and the approach before closing.
+      const near = !!state.targets?.some(t => t.target === kind && t.distance <= 28);
       if (visible || Array.isArray(cues) && cues.some(cue => cue?.kind === kind))
-        found.push({ kind, x, y, z, visible, tick });
+        found.push({ kind, x, y, z, visible, near, tick });
     }
-    return found.filter(p => !this.sightings.some(old => old.kind === p.kind && (old.visible || !p.visible)
-      && (tick - old.tick < 20 * 45 || Math.hypot(p.x - old.x, p.y - old.y, p.z - old.z) <= 56)));
+    return found.filter(p => !this.sightings.some(old => old.kind === p.kind
+      && (old.visible || !p.visible) && (old.near || !p.near)
+      && (p.kind === "nether_fortress_clue" ? distance(p, old) <= 32
+        : tick - old.tick < 20 * 45 || distance(p, old) <= 56)));
   }
 
   reportedDiscoveries(findings: Finding[]) {

@@ -477,7 +477,8 @@ export function composeMacroStrategist(options: StrategistOptions,
   let plansApplied = 0;
   let seenApplied = "";
   let seenDecision = "";
-  let pendingNotes: { memory: string; summary: string } | undefined;
+  let pendingNotes: { memory: string; summary: string; hadFallback: boolean } | undefined;
+  let reconsiderFallback = false;
   let providerErrors = 0;
   let lastPlanId = "";
   let lastTriggerKey = "";
@@ -533,6 +534,8 @@ export function composeMacroStrategist(options: StrategistOptions,
     const notes = pendingNotes;
     pendingNotes = undefined;
     if (applied.accepted === false) {
+      // The alternative can also start between publication and admission.
+      reconsiderFallback = !!notes?.hadFallback;
       invalidOrder = "The player declined your revision. Check appliedPlan.reason and live orders before replanning.";
       await logEvent("plan_declined", applied);
       return;
@@ -766,8 +769,10 @@ export function composeMacroStrategist(options: StrategistOptions,
         await logEvent("plan_discarded", { ...request, category: "search_changed" });
         return;
       }
+      const hadFallback = !!st.fieldWork?.some(rule => rule.when === "if_partial");
       if (current.appliedPlan?.planId !== st.appliedPlan?.planId || unseenWork(st, current, appendOnly)
           || (keepOnly && !itinerary(current).some(t => t.id === ongoing?.id))) {
+        reconsiderFallback ||= hadFallback;
         planning.reset();
         await logEvent("plan_discarded", { ...request, category: "work_changed" });
         return;
@@ -818,7 +823,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       lastPlanId = planId;
       plansPublished++;
       const taskSummary = parsed.tasks.map(t => `${t.kind}(${t.target}x${t.count}${t.x !== null ? `@${t.x},${t.y},${t.z}` : ""})`).join(" -> ") || "continue current work";
-      pendingNotes = { memory: parsed.memoryNotes,
+      pendingNotes = { memory: parsed.memoryNotes, hadFallback,
         summary: `t=${st.tick} life=${st.life} [${parsed.combatStance}]: ${taskSummary} | ${parsed.rationale}` };
       await logEvent("plan_published", {
         elapsedMs: options.elapsedMs?.(), planId,
@@ -894,6 +899,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastDimension = st.dimension;
           lastVisit = st.visit;
           planning.reset();
+          reconsiderFallback = false;
           lastTriggerKey = "";
           lastHandledFailedReceiptKey = "";
           lastHandledStallSeq = lastHandledMacroLoopSeq = 0;
@@ -984,7 +990,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         const travel = journey.due(st.tick) ? journey.assess(st) : undefined;
         const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
         const fast = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
-          || onLocalIdle || !!buffer.handoff || discoveries.length > 0 || newSignal && price === "funded");
+          || onLocalIdle || reconsiderFallback || !!buffer.handoff || discoveries.length > 0 || newSignal && price === "funded");
         const cooldownMs = fast ? MIN_COOLDOWN_MS
           : criticalCombat ? 16_000 : freshFailure || newSignal || travel || invalidOrder ? 8_000
           : schedule.cooldownMs;
@@ -1000,7 +1006,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         const ascentStopped = !climbing && !!climbingOrder;
         const eligible = (!midDescent || urgent || prefetch)
           && (requests === 0 || onLocalIdle || newSignal || travel || !!invalidOrder || freshFailure || freshHostileOnset
-              || replenish || discoveries.length > 0 || (urgent && key !== lastTriggerKey)
+              || replenish || reconsiderFallback || discoveries.length > 0 || (urgent && key !== lastTriggerKey)
               || ((ascentStopped || !!st.stallAlert?.active || !!st.macroLoopAlert?.active)
                 && now - lastRequestAt >= schedule.reviewMs));
 
@@ -1019,6 +1025,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           // A transport failure or discarded answer did not address the trigger.
           // Keep the normal cooldown and provider backoff on every attempt.
           if (plansPublished !== before) {
+            reconsiderFallback = false;
             visibleHostilesReported = visibleHostiles > 0;
             if (travel) journey.reported(st);
             lastTriggerKey = key;

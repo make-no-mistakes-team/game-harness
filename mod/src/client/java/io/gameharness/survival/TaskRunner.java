@@ -931,6 +931,7 @@ final class TaskRunner {
                 isUndergroundOrRoofed(player, client.world));
         }
         observePrey(player, tick);
+        if (motor.lastBrokenTick() == tick) branch.cut(route.currentPlan(), motor.lastBrokenBlock());
         // A break can settle while reflexes own the controls. Keep the receipt without steering back.
         if (obsidianCut.block() != null) {
             obsidianCut.confirm(motor.lastBrokenBlock(), motor.lastBrokenTick());
@@ -2451,7 +2452,7 @@ final class TaskRunner {
         if (requested != null && activeTargetBlock == null && active.kind() == TaskKind.MINE_ORE
                 && !perception.isDiagnosticRevealOres() && !miningFace.mined(kind, requested)) {
             requested = minePursuit.chooseSite(requested, feet, observedOre(kind),
-                p -> witnessedOre(kind, p) && safeMineLocation(p, false) && !oreThreatened(feet, p));
+                p -> witnessedOre(kind, p) && availableOre(feet, p));
         }
         BlockPos intent = activeTargetBlock != null ? activeTargetBlock : requested;
         if (intent != null && oreThreatened(feet, intent)) {
@@ -5995,8 +5996,7 @@ final class TaskRunner {
         var old = branch.current();
         Direction fallback = CaveExplorer.branchDirection(Math.toRadians(player.getYaw() + 90), BRANCH_DIRECTIONS[branchDirIndex]);
         var bearing = caves == null ? null : caves.lava.bearing(perception, feet, tick);
-        var leg = branch.next(perception, feet, targetY, CaveExplorer.branchDirection(bearing, fallback),
-            route.blocksBrokenCount(), tick);
+        var leg = branch.next(perception, feet, targetY, CaveExplorer.branchDirection(bearing, fallback), tick);
         if (leg == null) {
             route.clear();
             branchWaypoint = null;
@@ -6011,6 +6011,7 @@ final class TaskRunner {
                 "target", branchWaypoint.toShortString(), "cuts", route.blocksBrokenCount());
         }
         var result = navigateToward(player, leg, opts, tick);
+        branch.following(route.currentPlan());
         statusText = "branch mining at y=" + feet.getY() + " for " + oreLabel;
         if (result == RouteExecutor.Status.STUCK) branch.failed(tick);
         if (result != RouteExecutor.Status.RUNNING) route.clear();

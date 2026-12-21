@@ -15,8 +15,10 @@ final class BranchMine {
     private BlockPos origin;
     private Leg current;
     private Direction heading;
-    private int level, last, startedWith, dryWalks, lastAdvance, steps;
+    private int level, last, dryWalks, lastAdvance, steps;
     private double nearest;
+    private Pathfinder.Plan advancing;
+    private boolean opened;
 
     record Leg(BlockPos from, Direction heading, BlockPos end) implements Pathfinder.Goal {
         int along(int x, int z) {
@@ -44,10 +46,12 @@ final class BranchMine {
         }
 
         @Override public boolean allowsStep(Pathfinder.Step step) {
-            // Keep the paid exit intact. A one-column offset is enough to
-            // sidestep a pillar. A wider detour needs another face.
-            return contains(step.to()) && step.toPlace().isEmpty()
-                && step.kind() != Pathfinder.MoveKind.SWIM && step.kind() != Pathfinder.MoveKind.DIG_DOWN
+            // The work is opening this strip, not reaching a remote point.
+            // Rejoin after displacement, but don't leave it to run along a
+            // parallel passage. Natural drops need a separate inspection.
+            return contains(step.to()) && step.toPlace().isEmpty() && across(step.to()) == 0
+                && step.kind() != Pathfinder.MoveKind.SWIM && step.kind() != Pathfinder.MoveKind.DROP
+                && step.kind() != Pathfinder.MoveKind.DIG_DOWN
                 && along(step.to().getX(), step.to().getZ()) >= along(step.from().getX(), step.from().getZ());
         }
     }
@@ -56,6 +60,7 @@ final class BranchMine {
         origin = null;
         current = null;
         heading = null;
+        advancing = null;
         failures.clear();
         dryWalks = 0;
     }
@@ -70,9 +75,23 @@ final class BranchMine {
 
     Leg current() { return current; }
 
+    void following(Pathfinder.Plan plan) { advancing = plan; }
+
+    void cut(Pathfinder.Plan route, BlockPos broken) {
+        if (opened || broken == null || route == null || route != advancing || current == null) return;
+        for (var step : route.steps()) {
+            if (step.toBreak().contains(broken) && current.allowsStep(step)) {
+                opened = true;
+                break;
+            }
+        }
+    }
+
+    int emptyLegs() { return dryWalks; }
+
     /** Called only for a blind ore search that already owns movement.
      * A replan, a meal or a replacement pick doesn't buy a fresh trial. */
-    Leg next(Perception sight, BlockPos feet, int y, Direction preferred, int cuts, int tick) {
+    Leg next(Perception sight, BlockPos feet, int y, Direction preferred, int tick) {
         if (origin == null || tick - last > 2400 || Math.abs(level - y) > 3
                 || feet.getSquaredDistance(origin) > 96 * 96) {
             reset();
@@ -84,7 +103,7 @@ final class BranchMine {
         if (current != null) {
             double distance = feet.getSquaredDistance(current.end());
             if (distance == 0) {
-                if (cuts > startedWith) {
+                if (opened) {
                     heading = current.heading();
                     dryWalks = 0;
                 } else dryWalks++;
@@ -124,7 +143,8 @@ final class BranchMine {
         }
         if (current != null) {
             nearest = feet.getSquaredDistance(current.end());
-            startedWith = cuts;
+            advancing = null;
+            opened = false;
             lastAdvance = steps;
         }
         return current;

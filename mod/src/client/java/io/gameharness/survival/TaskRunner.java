@@ -1251,10 +1251,7 @@ final class TaskRunner {
                 && !portal.isCommitted() && !player.isUsingItem() && player.isOnGround() && !player.isTouchingWater()
                 && client.currentScreen == null && pendingUse == null && furnacePickup == null) {
             meal = foodRecoveryTask(player, world, currentTick);
-            if (meal != null && active != null) {
-                if (!changingPlan && "model".equals(active.source())) queue.addFirst(active);
-                finishActive("replaced", "pausing for food and recovery", currentTick);
-            }
+            if (meal != null && active != null) pauseForMeal(currentTick);
         }
         Task sideTrip = null;
         if (meal == null && FieldWork.travel(active) && fieldWork.pending() && currentTick % 5 == 0
@@ -4342,6 +4339,13 @@ final class TaskRunner {
         activeTargetBlock = null;
         route.clear();
         return false;
+    }
+
+    void pauseForMeal(int tick) {
+        // Keep the issued trip, including its original range and time
+        // limits. Reissuing the permission could fund a second detour.
+        if (!changingPlan && ("model".equals(active.source()) || "field".equals(active.source()))) queue.addFirst(active);
+        finishActive("replaced", "pausing for food and recovery", tick);
     }
 
     private boolean foodRecoveryCommitted() {

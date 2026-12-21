@@ -125,6 +125,29 @@ final class SearchReserveTest {
         assertFalse(fields.pending());
     }
 
+    @Test void anEmergencyMealPreservesTheSameAuthorizedTripAndItsLimit() throws ReflectiveOperationException {
+        var actor = actor();
+        var guard = actor.fieldWork;
+        var iron = new FieldWork.Rule(NEARBY, MINE_ORE, "iron", 5);
+        guard.accept("near", false, List.of(iron));
+        assertTrue(actor.applyModelPlan(List.of(search), false, true, null, 10, 20).accepted());
+        var deposit = guard.choose(false, true, BlockPos.ORIGIN, 40, t -> false, t -> t);
+        guard.interrupted(search, deposit);
+        var current = TaskRunner.class.getDeclaredField("active");
+        current.setAccessible(true);
+        current.set(actor, deposit);
+        actor.pauseForMeal(50);
+        assertEquals("interrupted", actor.recentReceipts().getLast().outcome());
+        assertEquals(List.of(deposit, search), actor.queuedTasks());
+        assertSame(deposit, actor.queuedTasks().getFirst());
+        assertFalse(guard.pending());
+        assertFalse(guard.beyondReach(deposit, BlockPos.ORIGIN, 639));
+        assertTrue(guard.beyondReach(deposit, BlockPos.ORIGIN, 640));
+        assertTrue(guard.beyondReach(deposit, BlockPos.ORIGIN.east(25), 90));
+        guard.finish(deposit, "completed");
+        assertTrue(guard.filledSearch(search));
+    }
+
     @Test void aNewSightingCanInterruptTheFallbackWithoutRearmingIt() {
         start();
         fields.accept("near", false, List.of(new FieldWork.Rule(NEARBY, MINE_ORE, "iron", 5)));

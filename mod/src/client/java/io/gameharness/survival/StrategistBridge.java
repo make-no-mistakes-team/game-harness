@@ -65,6 +65,10 @@ final class StrategistBridge {
             if (refusal.isEmpty() && appendIdle && !actor.fieldWork.canAppendIdle(fieldWork, basisTick)) {
                 refusal = "landing alternatives overlap existing work or exceed the three-rule limit";
             }
+            if (refusal.isEmpty() && !appendIdle && fieldWork != null
+                    && fieldWork.stream().anyMatch(rule -> actor.fieldWork.spentSince(rule, basisTick))) {
+                refusal = "field work already used since the observation, reassess current stock";
+            }
             if (refusal.isEmpty() && fieldWork != null && !fieldWork.isEmpty()
                     && fieldWork.getFirst().when() == FieldWork.When.IF_PARTIAL) {
                 if (actor.reserveSearch(planId, fieldWork.getFirst(), basisTick))

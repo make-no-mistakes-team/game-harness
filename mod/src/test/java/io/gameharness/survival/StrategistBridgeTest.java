@@ -77,6 +77,34 @@ class StrategistBridgeTest {
         assertFalse(fields.pending(), "a late copy cannot rearm a consumed option");
     }
 
+    @Test void aDelayedOrdinaryListCannotSpendAConsumedGrantTwice() {
+        var actor = actor();
+        var fields = actor.fieldWork;
+        var iron = new FieldWork.Rule(FieldWork.When.NEARBY, TaskRunner.TaskKind.MINE_ORE, "iron", 3);
+        var flint = new FieldWork.Rule(FieldWork.When.NEARBY, TaskRunner.TaskKind.GATHER_FLINT, "flint", 1);
+        fields.accept("old", true, List.of(iron, flint));
+        var issued = fields.choose(false, true, BlockPos.ORIGIN, 50, task -> false, task -> task);
+        fields.finish(issued, "completed");
+        String decision = LANDING.replace("\"appendIdle\":true", "\"appendIdle\":false")
+            .replace("gather_food", "mine_ore").replace("\"food\"", "\"iron\"").replace("\"count\":5", "\"count\":3")
+            .replace("\"tasks\":[]", """
+                "tasks":[{"kind":"craft","target":"stick","count":4,"x":null,"y":null,"z":null,"dependsOnPrevious":false}]
+                """);
+        for (boolean replacing : List.of(false, true)) {
+            var stale = StrategistBridge.parsePlan(decision.replace("\"replaceQueue\":false",
+                "\"replaceQueue\":" + replacing), "current");
+            assertEquals("", stale.invalid());
+            assertFalse(stale.admit(actor, 2, "minecraft:overworld", 4, 60).accepted());
+            assertTrue(actor.queuedTasks().isEmpty());
+            assertEquals("old-field-2", fields.summary().get(0).getAsJsonObject().get("id").getAsString());
+        }
+        var fresh = StrategistBridge.parsePlan(decision.replace("\"basisTick\":40", "\"basisTick\":55"), "current");
+        assertTrue(fresh.admit(actor, 2, "minecraft:overworld", 4, 61).accepted());
+        assertEquals(1, actor.queuedTasks().size());
+        assertEquals("landing-field-1", fields.choose(true, true, BlockPos.ORIGIN, 62, t -> false, t -> t).id());
+        assertFalse(fields.pending());
+    }
+
     @Test void landingFailureIsAtomicAndOrdinaryClearAndReplacementStillWork() {
         var actor = actor();
         var fields = actor.fieldWork;

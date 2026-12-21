@@ -82,6 +82,8 @@ final class PortalCaster {
     interface CellProbe {
         boolean isStillLava(BlockPos pos);
         boolean isSolid(BlockPos pos);
+        default BlockState observed(BlockPos pos) { return null; }
+        default boolean isGuideSupport(BlockPos pos) { return isSolid(pos); }
         boolean isPassableAir(BlockPos pos);
         default boolean isWalkableSpace(BlockPos pos) { return isPassableAir(pos); }
         default boolean isClearableDryBlock(BlockPos pos) { return false; }
@@ -236,6 +238,7 @@ final class PortalCaster {
     private final PortalHandoff handoff = new PortalHandoff();
     private BlockPos pendingPlacement;
     private Item pendingMaterial;
+    private final PortalGuide.Placement placement = new PortalGuide.Placement();
     private int materialBefore;
     private boolean rechecking;
     private String unresolved;
@@ -553,7 +556,8 @@ final class PortalCaster {
         BlockPos feet = player.getBlockPos();
         int lavaCount = perception.observedLava().size();
         if (cached != null && cached.world == world && cached.feet.equals(feet) && cached.stock.equals(stock)
-                && cached.stage == stage && cached.lavaCount == lavaCount && player.age - cached.age < 8) {
+                && cached.stage == stage && cached.lavaCount == lavaCount
+                && player.age - cached.age < (cached.survey.quote().inProgress() ? 1 : 8)) {
             return cached.survey.quote();
         }
         var result = survey(player, frame, stock);
@@ -968,6 +972,12 @@ final class PortalCaster {
             }
 
             @Override
+            public BlockState observed(BlockPos pos) { return perception.getObserved(pos); }
+
+            @Override
+            public boolean isGuideSupport(BlockPos pos) { return ShoreWaterfall.solid(observed(pos), pos); }
+
+            @Override
             public boolean isPassableAir(BlockPos pos) {
                 BlockState st = perception.getObserved(pos);
                 return st != null && (st.isAir() || st.isReplaceable() && st.getFluidState().isEmpty()
@@ -1115,8 +1125,13 @@ final class PortalCaster {
         if (pendingMaterial != null) {
             motor.requestSneak();
             BlockState placed = world.getBlockState(pendingPlacement);
-            if (BlockRepair.confirmed(pendingMaterial, placed)
-                    && (pendingMaterial != Items.OBSIDIAN || GuiHands.countItem(player, pendingMaterial) == materialBefore - 1)) {
+            boolean guideBlock = stage == Stage.WATERFALL_SUPPORTS || stage == Stage.FEED_WATERFALL;
+            int now = GuiHands.countItem(player, pendingMaterial);
+            boolean confirmed = guideBlock
+                ? placement.confirmed(currentTick, pendingPlacement, pendingMaterial, placed, materialBefore, now)
+                : BlockRepair.confirmed(pendingMaterial, placed) && (pendingMaterial != Items.OBSIDIAN || now == materialBefore - 1);
+            if (confirmed) {
+                if (guideBlock) bucketCooldownTicks = Math.min(bucketCooldownTicks, 2);
                 perception.recordObserved(pendingPlacement, placed, false);
                 committed = true;
                 if (pendingMaterial == Items.OBSIDIAN) placedFrame.add(pendingPlacement);
@@ -1127,6 +1142,7 @@ final class PortalCaster {
                 pendingPlacement = null;
             }
             pendingMaterial = null;
+            castSurvey = frameSurvey = null;
             tickTelemetry(world, currentTick);
             return RunStatus.RUNNING;
         }
@@ -1246,18 +1262,32 @@ final class PortalCaster {
             "casting threshold at " + selectedPour.toShortString());
     }
 
+    /** A correction can arrive even after the placement appeared stable.
+     * Keep the paid frame and reclaim the source before repairing a wet guide. */
+    boolean recheckGuide(BlockPos feet, Function<BlockPos, BlockState> blocks) {
+        if (work.dock().getSquaredDistance(feet) > 8 * 8) return false;
+        var missing = PortalGuide.missing(new ShoreWaterfall(site), stage, blocks);
+        if (missing == null) return false;
+        openings.release();
+        setStage(activeWaterPos == null ? Stage.WATERFALL_SUPPORTS : Stage.RECOVER_WATERFALL);
+        statusText = "rechecking guide support at " + missing.toShortString();
+        return true;
+    }
+
     private RunStatus tickWaterfall(ClientPlayerEntity player, ClientWorld world, ShoreWaterfall fall) {
         var feet = player.getBlockPos();
+        if (recheckGuide(feet, world::getBlockState)) return RunStatus.RUNNING;
         if (stage == Stage.WATERFALL_SUPPORTS) {
+            if (activeWaterPos != null) return fail("recover the active water before guide repair");
             // Deep or irregular sites can contain temporary shore pits. Refill
             // them before placing either end of the water guide.
             for (var lip : List.of(site.waterFoot0(), site.waterFoot1())) {
-                if (!isSolidBackstop(world, lip))
+                if (!ShoreWaterfall.solid(world.getBlockState(lip), lip))
                     return tickPlaceCobble(player, world, lip, lip.offset(site.shore()).up(), null, null, true,
                         Stage.WATERFALL_SUPPORTS, "restoring dry footing for the water guide");
             }
             for (BlockPos p : fall.supports()) {
-                if (fall.arm().equals(p) || isSolidBackstop(world, p)) continue;
+                if (fall.arm().equals(p) || ShoreWaterfall.solid(world.getBlockState(p), p)) continue;
                 var stand = work.dock();
                 boolean raised = guide.needsStep(fall, p, motor.findPlacementHit(p) != null, stageTicks);
                 if (guide.expired(stageTicks)) return placementBlocked(player, p, "no verified guide placement");
@@ -1362,7 +1392,7 @@ final class PortalCaster {
             route.clear();
         }
         if (stage == Stage.FEED_WATERFALL) {
-            if (!isSolidBackstop(world, fall.arm())) {
+            if (!ShoreWaterfall.solid(world.getBlockState(fall.arm()), fall.arm())) {
                 guide.needsStep(fall, fall.arm(), motor.findPlacementHit(fall.arm()) != null, stageTicks);
                 if (guide.expired(stageTicks)) return placementBlocked(player, fall.arm(), "no verified corner support");
                 var other = guide.alternative(stageTicks, feet, observedProbe(), p -> fall.canStand(p, world::getBlockState));
@@ -1374,7 +1404,7 @@ final class PortalCaster {
         }
         if (stage == Stage.RECOVER_WATERFALL) {
             return tickReclaimWater(player, world, fall.source(), fall.alternate(), null, null,
-                Stage.DRAIN_INTERIOR, "reclaiming the waterfall");
+                PortalGuide.afterWater(fall, observedPouredCells), "reclaiming the waterfall");
         }
         if (observedPouredCells.containsAll(fall.upper())) {
             setStage(Stage.RECOVER_WATERFALL);
@@ -1479,14 +1509,16 @@ final class PortalCaster {
     }
 
     private PortalSurvey framePrice(PortalWorksite plan, Set<BlockPos> paid, CellProbe probe,
-                                   PortalSurvey.Stock stock, PortalSurvey.Progress progress, String obstacle) {
+                                   PortalSurvey.Stock stock, PortalSurvey.Progress progress, String obstacle,
+                                   Stage phase) {
         obstacle = placementObstacle(plan, client.player.getBlockPos(), obstacle);
         int cost = CarriedFrame.remaining(plan, probe, paid);
         if (cost < 0 && obstacle == null) obstacle = "no reachable support arrangement for the remaining frame";
         var priced = new PortalWorksite(plan.site(), Method.FRAME, plan.clear(), plan.fill(),
             Math.max(0, cost), plan.dockOverride());
         var left = new PortalSurvey.Progress(paid.size(), 0, 0, progress.wet(), progress.lit(), false);
-        return PortalSurvey.price(priced, stock, PortalSupply.EMPTY, lastScanReport, left, obstacle);
+        return PortalSurvey.price(priced, stock, PortalSupply.EMPTY, lastScanReport, left, obstacle,
+            0, probe, phase, paid);
     }
 
     private PortalSurvey survey(ClientPlayerEntity player, boolean frame, PortalSurvey.Stock stock) {
@@ -1498,16 +1530,16 @@ final class PortalCaster {
             var supply = PortalSupply.from(work, probe, perception.observedLava(), skippedLavaCells, failedApproaches);
             String obstacle = work.dock().getSquaredDistance(player.getBlockPos()) > 24 * 24
                 ? "return to the paid portal worksite" : unresolved;
-            if (frame) return framePrice(work, placedFrame, probe, stock, progress, obstacle);
+            if (frame) return framePrice(work, placedFrame, probe, stock, progress, obstacle, stage);
             return PortalSurvey.price(work, stock, supply, lastScanReport, progress,
-                placementObstacle(work, player.getBlockPos(), obstacle));
+                placementObstacle(work, player.getBlockPos(), obstacle), 0, probe, stage, observedPouredCells);
         }
         PortalSurvey paid = null;
         if (frame && !frameRequested && isActive() && invested() && latchedFrameBlocks > 0) {
             var alternative = snapshot().handFinish();
             if (alternative != null) {
                 return framePrice(alternative.work(), alternative.placed(), probe, stock, alternative.progress(),
-                    alternative.obstacle(player.getBlockPos()));
+                    alternative.obstacle(player.getBlockPos()), alternative.stage());
             }
         }
         if (!isActive() && hasWork(frame)) {
@@ -1515,11 +1547,12 @@ final class PortalCaster {
             for (var candidate : projects.options(frame, feet)) {
                 var price = frame
                     ? framePrice(candidate.work(), candidate.placed(), probe, stock,
-                        candidate.progress(), candidate.obstacle(feet))
+                        candidate.progress(), candidate.obstacle(feet), candidate.stage())
                     : PortalSurvey.price(candidate.work(), stock,
                         PortalSupply.from(candidate.work(), probe, perception.observedLava(),
                             candidate.spent(), Set.of()), lastScanReport,
-                        candidate.progress(), placementObstacle(candidate.work(), feet, candidate.obstacle(feet)));
+                        candidate.progress(), placementObstacle(candidate.work(), feet, candidate.obstacle(feet)),
+                        0, probe, candidate.stage(), candidate.poured());
                 if (price.quote().ready()) return price;
                 if (paid == null) paid = price;
                 if (!candidate.near(feet)) break;
@@ -1919,6 +1952,9 @@ final class PortalCaster {
                 return rejectBank("bank needs " + minimum + " remaining supports", null);
             setStage(simple ? Stage.PLACE_DIVIDER : Stage.MINE_FOOT0_PIT);
         } else {
+            var stock = PortalSurvey.Stock.carried(player);
+            var cost = PortalMaterials.remaining(pad, probe, Stage.PREPARE_DRY, Set.of(), stock, PortalSurvey.Progress.NEW);
+            if (cost.toolProblem() != null) return fail(cost.toolProblem());
             if (moldCast) {
                 var supply = currentSupply();
                 int need = 10 - GuiHands.countItem(player, Items.LAVA_BUCKET);
@@ -2011,11 +2047,12 @@ final class PortalCaster {
         if (bucketCooldownTicks > 0 || !dryFooting(client.player, client.world)) return;
         Motor.PlacementHit hit = motor.findPlacementHit(target);
         if (hit == null) return;
+        placement.reset();
         pendingMaterial = client.player.getInventory().getStack(slot).getItem();
         pendingPlacement = target;
         materialBefore = GuiHands.countItem(client.player, pendingMaterial);
         if (BlockRepair.place(client.player, motor, hit, slot)) {
-            bucketCooldownTicks = 5;
+            bucketCooldownTicks = stage == Stage.WATERFALL_SUPPORTS || stage == Stage.FEED_WATERFALL ? 10 : 5;
         } else {
             pendingMaterial = null;
             pendingPlacement = null;
@@ -2157,12 +2194,12 @@ final class PortalCaster {
                                       boolean rimPeek, Stage nextStage, String label) {
         statusText = label;
         BlockState existing = world.getBlockState(targetPos);
-        if (Perception.isSolidSupport(existing)) {
+        boolean guideCell = stage == Stage.WATERFALL_SUPPORTS || stage == Stage.FEED_WATERFALL;
+        if (guideCell ? ShoreWaterfall.solid(existing, targetPos) : Perception.isSolidSupport(existing)) {
             setStage(nextStage);
             return RunStatus.RUNNING;
         }
-        if ((stage == Stage.WATERFALL_SUPPORTS || stage == Stage.FEED_WATERFALL)
-                && (!existing.isAir() || clearance.workingAt(targetPos))) {
+        if (guideCell && (!existing.isAir() || clearance.workingAt(targetPos))) {
             var action = clearPlacement(player, world, targetPos);
             if (action != null) return action;
         }

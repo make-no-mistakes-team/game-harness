@@ -117,7 +117,7 @@ record ShoreWaterfall(ShoreSite site) {
         return best;
     }
 
-    private static boolean solid(BlockState state, BlockPos p) {
+    static boolean solid(BlockState state, BlockPos p) {
         return state != null && state.getFluidState().isEmpty() && !Perception.isHazardBlock(state)
             && !(state.getBlock() instanceof FallingBlock) && state.isFullCube(EmptyBlockView.INSTANCE, p);
     }

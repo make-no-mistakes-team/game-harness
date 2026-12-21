@@ -176,15 +176,15 @@ final class PortalOpening {
             var supply = PortalSupply.from(work, probe, local, spent, failed);
             if (supply.missing(10 - stock.lava(), false) != 0) continue;
             var quote = PortalSurvey.price(work, stock, supply, report, PortalSurvey.Progress.NEW, null,
-                reachable.get(work.dock()).distance());
+                reachable.get(work.dock()).distance(), probe, PortalCaster.Stage.SCAN_SITE, Set.of());
             if (option.inspect().isEmpty()) return quote;
-            if (opening != null || !quote.quote().ready() || stock.pickUses() < work.clear().size() + 4) continue;
+            if (opening != null || !quote.quote().ready()) continue;
             var step = next(probe, reachable, work.clear(), true);
             if (step == null) step = next(probe, reachable, option.inspect(), false);
             if (step != null) opening = offer(work, step, report, work.supports(), supply.total(), 0, origin,
                 "inspect the covered floor of a possible dry mold");
         }
-        if (opening != null || stock.pickUses() < 5 || stock.water() == 0 || !stock.igniter()
+        if (opening != null || stock.pickUses() < 7 || stock.water() == 0 || !stock.igniter()
                 || stock.supports() < ShoreWaterfall.GUIDE_BLOCKS)
             return opening;
         return rim(probe, reachable, local, report, failed, 10 - stock.lava());

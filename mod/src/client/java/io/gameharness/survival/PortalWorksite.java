@@ -143,7 +143,7 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                 for (int y = height; y >= 1; y--) {
                     BlockPos p = floor.up(y);
                     if (probe.isPassableAir(p) || probe.unknown(p)) continue;
-                    if (probe.isSolid(p) && !(y == 1 && probe.unknown(floor)) && supports.remove(p)) continue;
+                    if (probe.isGuideSupport(p) && !(y == 1 && probe.unknown(floor)) && supports.remove(p)) continue;
                     if (!probe.isClearableDryBlock(p) || clear.size() >= 24) return null;
                     clear.add(p);
                 }

@@ -4,6 +4,7 @@ import io.gameharness.survival.PortalCaster.CellProbe;
 import io.gameharness.survival.PortalCaster.Quote;
 import io.gameharness.survival.PortalCaster.ScanReport;
 import io.gameharness.survival.PortalCaster.ShoreSite;
+import io.gameharness.survival.PortalCaster.Stage;
 import io.gameharness.survival.PortalWorksite.Method;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
@@ -23,12 +25,19 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         this(work, quote, report, cost, null);
     }
 
-    record Stock(int supports, int obsidian, int lava, int water, int empty, boolean igniter, int pickUses) {
-        static Stock carried(ClientPlayerEntity player) {
-            var inv = player.getInventory();
+    record Stock(int supports, int obsidian, int lava, int water, int empty, boolean igniter, int pickUses,
+                 List<PortalMaterials.Pick> picks) {
+        Stock(int supports, int obsidian, int lava, int water, int empty, boolean igniter, int pickUses) {
+            this(supports, obsidian, lava, water, empty, igniter, pickUses, List.of());
+        }
+
+        static Stock carried(ClientPlayerEntity player) { return carried(player.getInventory()); }
+
+        static Stock carried(Inventory inv) {
+            var picks = new ArrayList<PortalMaterials.Pick>();
             int supports = 0, obsidian = 0, lava = 0, water = 0, empty = 0, uses = 0;
             boolean igniter = false;
-            for (int i = 0; i < 36; i++) {
+            for (int i = 0; i < Math.min(36, inv.size()); i++) {
                 var stack = inv.getStack(i);
                 if (stack.isEmpty()) continue;
                 if (stack.isOf(Items.OBSIDIAN)) obsidian += stack.getCount();
@@ -36,10 +45,13 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
                 else if (stack.isOf(Items.WATER_BUCKET)) water++;
                 else if (stack.isOf(Items.BUCKET)) empty += stack.getCount();
                 else if (stack.isOf(Items.FLINT_AND_STEEL)) igniter = true;
-                else if (TaskRunner.pickaxeTier(stack.getItem()) > 0) uses += stack.getMaxDamage() - stack.getDamage();
-                else if (Motor.isNonFlammableScaffoldItem(stack.getItem())) supports += stack.getCount();
+                else if (TaskRunner.pickaxeTier(stack.getItem()) > 0) {
+                    int remaining = stack.getMaxDamage() - stack.getDamage();
+                    uses += remaining;
+                    picks.add(new PortalMaterials.Pick(stack.getItem(), remaining));
+                } else if (Motor.isNonFlammableScaffoldItem(stack.getItem())) supports += stack.getCount();
             }
-            return new Stock(supports, obsidian, lava, water, empty, igniter, uses);
+            return new Stock(supports, obsidian, lava, water, empty, igniter, uses, List.copyOf(picks));
         }
     }
 
@@ -65,14 +77,28 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
 
     static PortalSurvey price(PortalWorksite work, Stock stock, PortalSupply supply, ScanReport report,
                               Progress progress, String obstacle) {
-        return price(work, stock, supply, report, progress, obstacle, 0);
+        int cuts = progress == Progress.NEW ? switch (work.method()) {
+            case SHORE -> 8;
+            case MOLD -> 6 + work.clear().size();
+            case FRAME -> 2 + work.clear().size();
+        } : progress.needsCuts() ? 1 : 0;
+        var problem = stock.pickUses() < cuts ? "need a pickaxe with at least " + cuts + " uses" : null;
+        return price(work, stock, supply, report, progress, obstacle, 0,
+            new PortalMaterials.Demand(Math.max(0, work.supports() - progress.supports()), cuts, problem));
     }
 
     static PortalSurvey price(PortalWorksite work, Stock stock, PortalSupply supply, ScanReport report,
-                                      Progress progress, String obstacle, int steps) {
+                              Progress progress, String obstacle, int steps, CellProbe probe, Stage stage,
+                              Set<BlockPos> paid) {
+        return price(work, stock, supply, report, progress, obstacle, steps,
+            PortalMaterials.remaining(work, probe, stage, paid, stock, progress));
+    }
+
+    private static PortalSurvey price(PortalWorksite work, Stock stock, PortalSupply supply, ScanReport report,
+                                      Progress progress, String obstacle, int steps, PortalMaterials.Demand demand) {
         boolean frame = work.method() == Method.FRAME;
         boolean shore = work.method() == Method.SHORE;
-        int supports = Math.max(0, work.supports() - progress.supports());
+        int supports = demand.supports();
         int missingSupports = Math.max(0, supports - stock.supports());
         int missingObsidian = frame ? Math.max(0, 10 - progress.placed() - stock.obsidian()) : 0;
         int pours = frame ? 0 : (shore ? 8 : 10) - progress.poured();
@@ -81,8 +107,7 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         int missingSources = supply.missing(carries, shore);
         boolean needWater = pours > 0 && !progress.wet() && stock.water() == 0;
         boolean needIgniter = !progress.lit() && !stock.igniter();
-        int cuts = progress == Progress.NEW ? (shore ? 8 : 4 + work.clear().size()) : progress.needsCuts() ? 1 : 0;
-        boolean needPick = !frame && stock.pickUses() < cuts;
+        boolean needPick = demand.toolProblem() != null;
         List<String> reasons = new ArrayList<>();
         if (obstacle != null) reasons.add(obstacle);
         if (missingSources > 0) reasons.add("need " + missingSources + (shore && supply.fromPlatform().size() < Math.min(carries, 6)
@@ -93,7 +118,7 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         if (progress.wet() && stock.empty() == 0 && (frame || stock.lava() == 0))
             reasons.add("need empty bucket to recover water");
         if (needIgniter) reasons.add("need flint and steel");
-        if (needPick) reasons.add("need a pickaxe with at least " + cuts + " uses");
+        if (needPick) reasons.add(demand.toolProblem());
         boolean valid = obstacle == null && missingSources == 0;
         String reason = reasons.isEmpty() ? "funded, verify live stance and aim" : String.join(", ", reasons);
         Quote quote = new Quote(valid, reasons.isEmpty(), progress != Progress.NEW,
@@ -161,7 +186,8 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
                 var approach = reachable.get(plan.dock());
                 if (approach == null || !tested.add(plan.site()) || !separate.test(plan)) continue;
                 PortalSupply supply = PortalSupply.from(plan, probe, local, spent, failed);
-                var priced = price(plan, stock, supply, report, Progress.NEW, null, approach.distance());
+                var priced = price(plan, stock, supply, report, Progress.NEW, null,
+                    approach.distance(), probe, Stage.SCAN_SITE, Set.of());
                 if (priced.betterThan(best)) best = priced;
                 if (priced.quote.ready() && plan.method() == Method.SHORE
                         && plan.supports() <= ShoreWaterfall.GUIDE_BLOCKS + 1) return priced;
@@ -184,7 +210,8 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
                 var approach = reachable.get(plan.dock());
                 if (approach == null || !tested.add(plan.site()) || !separate.test(plan)) continue;
                 PortalSupply supply = PortalSupply.from(plan, probe, local, spent, failed);
-                var priced = price(plan, stock, supply, report, Progress.NEW, null, approach.distance());
+                var priced = price(plan, stock, supply, report, Progress.NEW, null,
+                    approach.distance(), probe, Stage.SCAN_SITE, Set.of());
                 if (priced.betterThan(best)) best = priced;
                 if (best.quote.ready()) return best;
                 break;

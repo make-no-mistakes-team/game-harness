@@ -87,6 +87,30 @@ try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
   const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
+  {
+    const stone = { ...cut, id: "pick", kind: "craft", target: "stone_pickaxe", count: 1, prerequisite: "cut" };
+    const tools = { stable: true, pickUses: 42, pickaxes: 1, woodPlanks: 12 };
+    const terrain = { onSurface: false, skyLight: 13 };
+    const lead = (access: string) => ({ ...terrain, oreDeposits: { iron: { pickUses: 0, sites: [{ access }] } } });
+    const run = await scenario("early-deposit", {
+      tools, environment: { onSurface: true, skyLight: 15 },
+      queuedTasks: [stone, { ...route, prerequisite: stone.id }],
+      fieldWork: [{ id: "food", when: "idle", kind: "gather_food", target: "food", count: 4 }],
+    }, async () => ({}));
+    await run.ack();
+    await run.advance(9_000, { environment: terrain });
+    assert.equal(run.result().requests, 1, "daylight under leaves is not a dark mine");
+    await run.advance(2_000, { environment: lead("unknown") });
+    assert.equal(run.result().requests, 1, "an uncertain route is not an immediate discovery");
+    await run.advance(1_000, { environment: lead("walk") });
+    assert.equal(run.result().requests, 2, "plan for the deposit while the stone pick is still pending");
+    await run.ack();
+    await run.advance(10_000, { environment: lead("here") });
+    assert.equal(run.result().requests, 2, "changes in the sighted face do not create a second search");
+    await run.advance(1_000, { environment: { ...terrain, skyLight: 1 } });
+    assert.equal(run.result().requests, 3, "a genuinely unlit passage still merits review");
+    await run.stop();
+  }
   for (const result of ["live", "partial", "completed", "interrupted", "stale", "other", "life", "visit",
       "replaced", "detour", "superseded"]) {
     const run = await scenario("conditional-" + result, { activeTask: route, fieldWork: [nearby] }, async save => {

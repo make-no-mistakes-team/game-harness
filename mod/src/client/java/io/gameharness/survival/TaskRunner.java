@@ -5048,7 +5048,8 @@ final class TaskRunner {
     }
 
     private boolean resourceSearch() {
-        return !caveJourney.active() && ResourceExpedition.supports(active) && activeTargetBlock == null && treeApproach.target == null
+        return !caveJourney.active() && ResourceExpedition.supports(active) && harvestPickup == null
+            && activeTargetBlock == null && treeApproach.target == null
             && (escapeHeading == null || lastTick - escapedAt >= 300) && !hunt.committed(lastTick);
     }
     boolean circlingOnSurface(int tick) { return course.loopDetected(tick); }

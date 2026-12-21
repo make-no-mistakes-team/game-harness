@@ -20,6 +20,7 @@ interface Snapshot {
   recentReceipts?: { id: string; outcome: string }[];
   inventory: Record<string, number>;
   combat?: { foodCount?: number; rawMeat?: number };
+  environment?: { oreDeposits?: Record<string, { sites?: { access: string }[] }> };
 }
 
 // Treat alternative verbs for the same inventory total as one objective.
@@ -109,6 +110,7 @@ export interface WorkBuffer {
   tailId?: string;
   searchId?: string;
   depositId?: string;
+  discovery?: { id: string; ore: string };
 }
 
 /** One per model session. Learn from actual order replies, since a short
@@ -117,6 +119,7 @@ export class PlanningWindow {
   private samples: number[] = [];
   private askedTail?: string;
   private askedDeposit?: string;
+  private askedDiscovery?: string;
 
   recordOrders(elapsedMs: number) {
     this.samples.push(elapsedMs);
@@ -146,10 +149,19 @@ export class PlanningWindow {
     // A reserve for a partial result would not run on this successful path.
     const depositId = detour && search?.kind === "explore_cave" && orders[0]?.kind === "mine_ore"
       && orders[0].target === search.target ? orders[0].id : undefined;
+    // An earlier cut can expose the very ore the final order is to
+    // locate, even before its pick is made. That search may now finish
+    // in one tick. Give the strategist the lead before an unrelated
+    // fallback can take the player away. Only the player prices a cut.
+    const sites = tail?.source === "model" && tail.kind === "explore_cave"
+      ? snapshot.environment?.oreDeposits?.[tail.target]?.sites : undefined;
+    const discovery = !cooking && !depositId && tail && tail.id !== this.askedDiscovery
+      && Array.isArray(sites) && sites.some(site => site?.access === "here" || site?.access === "walk")
+      ? { id: tail.id, ore: tail.target } : undefined;
     const guarded = !!search && snapshot.fieldWork?.some(rule => rule.when === "if_partial" && rule.after === search.id);
     const state = cooking ? "cooking" : !orders.length ? "empty"
       : independent || idleOptions || (guarded && !depositId) ? "buffered" : "uncovered";
-    return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId,
+    return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery,
       searchId: !guarded && (snapshot.fieldWork?.length ?? 0) < 3 ? search?.id : undefined };
   }
 
@@ -157,11 +169,11 @@ export class PlanningWindow {
   // exposed tail, even as the head changes or a local prerequisite runs.
   schedule(buffer: WorkBuffer) {
     if (buffer.state === "cooking" || buffer.state === "buffered") this.askedTail = undefined;
-    const replenish = buffer.state === "uncovered" && (buffer.tailId !== this.askedTail
+    const replenish = !!buffer.discovery || buffer.state === "uncovered" && (buffer.tailId !== this.askedTail
       || !!buffer.depositId && buffer.depositId !== this.askedDeposit);
     return {
       replenish,
-      cooldownMs: replenish ? Math.max(8_000, 20_000 - buffer.leadSec * 1000) : 18_000,
+      cooldownMs: buffer.discovery ? 8_000 : replenish ? Math.max(8_000, 20_000 - buffer.leadSec * 1000) : 18_000,
       reviewMs: Math.max(20_000, 2_000 * buffer.leadSec),
     };
   }
@@ -169,12 +181,16 @@ export class PlanningWindow {
   requested(buffer: WorkBuffer) {
     this.askedTail = buffer.state === "uncovered" ? buffer.tailId : undefined;
     if (buffer.depositId) this.askedDeposit = buffer.depositId;
+    if (buffer.discovery) this.askedDiscovery = buffer.discovery.id;
   }
 
-  reset() { this.askedTail = this.askedDeposit = undefined; }
+  reset() { this.askedTail = this.askedDeposit = this.askedDiscovery = undefined; }
 }
 
 export function continuityPrompt(buffer: WorkBuffer) {
+  if (buffer.discovery) {
+    return `The final ${buffer.discovery.ore} search already has a nearby lead and may finish immediately. Decide what should follow it before an idle trip leaves the area. Check access, tools and any grants already in force. A sighting is not a pickup.`;
+  }
   if (buffer.state !== "empty" && buffer.state !== "uncovered") return "";
   const reason = buffer.state === "empty"
     ? "No direct orders remain. Choose useful work now."

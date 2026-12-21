@@ -23,6 +23,29 @@ final class HarvestPickupTest {
 
     @BeforeAll static void bootstrap() { VanillaTags.load(); }
 
+    @Test void collectingALogDoesNotReportABlockedExpedition() throws ReflectiveOperationException {
+        var wood = new TaskRunner.Task("trees", TaskRunner.TaskKind.GATHER_WOOD, "logs", 8, null, true, "model");
+        var gui = new GuiHands(null);
+        var actor = new TaskRunner(null, null, null, new Pathfinder(), new RouteExecutor(null, null, null),
+            gui, new SurvivalReflexes(null, null, null, gui, null), null, null, null, "custom");
+        var active = TaskRunner.class.getDeclaredField("active");
+        var trip = TaskRunner.class.getDeclaredField("expedition");
+        var pickup = TaskRunner.class.getDeclaredField("harvestPickup");
+        active.setAccessible(true);
+        trip.setAccessible(true);
+        pickup.setAccessible(true);
+        active.set(actor, wood);
+        var search = (ResourceExpedition) trip.get(actor);
+        search.request(wood, START);
+        search.observe(START, "forest");
+        assertEquals("blocked", actor.resourceExpedition().phase());
+        pickup.set(actor, new HarvestPickup(wood, PLANT, Items.BIRCH_LOG, 3, 80, true));
+        assertEquals("paused", actor.resourceExpedition().phase());
+        pickup.set(actor, null);
+        search.choose(0);
+        assertEquals("searching", actor.resourceExpedition().phase());
+    }
+
     private static Box body(Vec3d at) { return Box.of(at.add(0, .9, 0), .6, 1.8, .6); }
 
     private static HarvestPickup berries() {

@@ -113,8 +113,10 @@ final class TaskPolicy {
         };
     }
 
-    /** A portable furnace can supply light without sending a deep dig back for coal.
-     * Leave wood for sticks and a return trip, including planks spent on the fire. */
+    static final int RETURN_PLANKS = 8;
+
+    /** Baseline for a portable charcoal stop. PassageLighting also checks
+     * the packed tools, actual loads and outstanding orders. */
     static int lightingBatch(Task work, int logs, int planks, int sticks) {
         if (work == null) return 0;
         if (work.kind() != TaskKind.DIG_DOWN && work.kind() != TaskKind.EXPLORE_CAVE) {
@@ -123,7 +125,7 @@ final class TaskPolicy {
             var ore = TaskRunner.gatherOreKind(VanillaRecipeCatalog.stripNamespace(work.target()));
             if (ore == null || ore == Perception.OreKind.COAL) return 0;
         }
-        int reserve = 8 + (sticks >= 4 ? 0 : 2);
+        int reserve = RETURN_PLANKS + (sticks >= 4 ? 0 : 2);
         for (int batch = 2; batch >= 1; batch--) {
             int fuelPlanks = Math.ceilDiv(2 * batch, 3);
             if (logs >= batch && 4 * (logs - batch) + planks >= reserve + fuelPlanks) return batch;

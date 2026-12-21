@@ -2,11 +2,13 @@ package io.gameharness.survival;
 
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
+import java.util.function.ToIntFunction;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.math.BlockPos;
 
 /** Recheck the actual torch cell after a click. A held item gives no light. */
@@ -26,13 +28,104 @@ final class PassageLighting {
                 || work.kind() == TaskKind.EXPLORE && !"inspect".equals(work.target())) && dark(sky, block);
     }
 
-    static int availableFuel(int carried, Iterable<Task> queued) {
-        int free = carried;
-        for (Task next : queued) {
-            if (next.kind() == TaskKind.SMELT) free -= Math.ceilDiv(Math.max(1, next.count()), 8);
-            if (free <= 0) return 0;
+    /** Reprice at each boundary. No credit for the contents of a closed
+     * furnace, a future pickup, or tools and offhand stacks as fuel. */
+    static final class Supply {
+        private static final FurnaceBatch COLD = new FurnaceBatch(0, 0, 0, 0, 0, 200);
+        private int logs, planks, sticks, coal;
+        private int logStacks, plankStacks;
+        private boolean furnace, table, pick;
+
+        Supply(Inventory pack, ToIntFunction<ItemStack> burn) {
+            for (int i = 0; i < Math.min(36, pack.size()); i++) {
+                var stack = pack.getStack(i);
+                if (stack.isEmpty()) continue;
+                int count = stack.getCount();
+                if (stack.isOf(Items.FURNACE)) furnace = true;
+                else if (stack.isOf(Items.CRAFTING_TABLE)) table = true;
+                else if (TaskRunner.pickaxeTier(stack.getItem()) >= 2) pick = true;
+                else if (stack.isOf(Items.STICK)) sticks += count;
+                else if (stack.isOf(Items.COAL) || stack.isOf(Items.CHARCOAL)) coal += count;
+                else if (stack.isIn(ItemTags.LOGS) && burn.applyAsInt(stack) >= FurnaceBatch.PLANK_TICKS) {
+                    logs += count;
+                    logStacks++;
+                } else if (stack.isIn(ItemTags.PLANKS) && burn.applyAsInt(stack) >= FurnaceBatch.PLANK_TICKS) {
+                    planks += count;
+                    plankStacks++;
+                }
+            }
         }
-        return free;
+
+        int charcoal(Task work, int feetY, Iterable<Task> queued) {
+            if (!furnace || coal != 0) return 0;
+            int max = TaskPolicy.lightingBatch(work, logs, planks, sticks);
+            if (max == 0) return 0;
+            // Four torches cover about sixteen stair treads. On a longer
+            // dig with tools and table packed, price both batches together.
+            boolean longDig = table && pick && work.kind() == TaskKind.DIG_DOWN
+                && (long) feetY - (work.pos() == null ? work.count() : work.pos().getY()) > 16;
+            // Only relax the return reserve for one compatible load with
+            // the fuel already cut. Keep three planks beyond pick handles.
+            if (longDig && logStacks == 1 && plankStacks == 1 && logs >= 2 && planks >= 2
+                    && funded(2, 2, 3, queued)) return 2;
+            for (int n = max; n > 0; n--) {
+                if (funded(n, n, TaskPolicy.RETURN_PLANKS, queued)) return n;
+            }
+            return 0;
+        }
+
+        int torches(int carried, Iterable<Task> queued) {
+            int max = batches(carried, coal, sticks, planks, logs);
+            for (int n = max; n > 0; n--) {
+                if (funded(n, 0, 0, queued)) return n;
+            }
+            return 0;
+        }
+
+        private boolean funded(int batches, int charcoal, int reserve, Iterable<Task> queued) {
+            // One or two logs need respectively one or two planks in a cold
+            // furnace. prepareSmeltFuel can turn a separate log into four.
+            int wood = (logs - charcoal) * 4 + planks - charcoal;
+            int handles = batches + 2; // Keep a replacement pick feasible.
+            int fuel = coal + charcoal - batches;
+            // If the fire leaves no planks, the fuel helper cuts another
+            // log before cooking. Only promise a compatible stack once.
+            int stack = planks == charcoal && logStacks == 1 && logs > charcoal ? 4
+                : plankStacks == 1 ? Math.max(0, planks - charcoal) : 0;
+            for (Task next : queued) {
+                int count = Math.max(1, next.count());
+                if (next.kind() == TaskKind.CRAFT) {
+                    var recipe = TaskRunner.parseRecipe(next.target());
+                    // The dynamic catalog and boats choose specific species
+                    // or ingredients. A wood total cannot authorize that spend.
+                    if (recipe == null || recipe == GuiHands.RecipeId.TORCH || recipe == GuiHands.RecipeId.BOAT)
+                        return false;
+                    int times = Math.ceilDiv(count, recipe.batch);
+                    handles += TaskPolicy.ingredientCount(recipe.rows, 's') * times;
+                    int cost = recipe == GuiHands.RecipeId.PLANKS ? count : TaskPolicy.ingredientCount(recipe.rows, 'p') * times;
+                    wood -= cost;
+                    stack = Math.max(0, stack - cost);
+                    if (recipe.needsTable && !table) reserve = Math.max(reserve, 4);
+                }
+                if (next.kind() != TaskKind.SMELT) continue;
+                String item = FoodRecovery.target(next);
+                if (item.equals("charcoal") || TrunkAccess.exact(item)) return false;
+                int units = Math.min(fuel, Math.ceilDiv(count, 8));
+                fuel -= units;
+                int missing = count - units * 8;
+                if (missing <= 0) continue;
+                // A fresh stack of four planks can supply six cooks. Never
+                // pool half-cooks across separate loads or wood species.
+                var load = COLD.plan(missing, missing, stack, FurnaceBatch.PLANK_TICKS);
+                int cost = load != null && load.input() == missing && !TaskRunner.isMeatSmeltTarget(item)
+                    ? load.fuel() : missing;
+                stack = Math.max(0, stack - cost);
+                wood -= cost;
+                reserve = Math.max(reserve, TaskPolicy.RETURN_PLANKS);
+            }
+            int sticksNeeded = Math.max(0, handles - sticks);
+            return wood >= reserve + 2 * Math.ceilDiv(sticksNeeded, 4);
+        }
     }
 
     BlockPos pending() { return issued; }

@@ -1524,7 +1524,7 @@ final class TaskRunner {
         return localTask(TaskKind.MINE_ORE, "iron", raw, iron);
     }
 
-    private boolean prepareLighting(ClientPlayerEntity player, int tick) {
+    private boolean prepareLighting(ClientPlayerEntity player, int tick, PassageLighting.Supply supply) {
         if (tick < nextLightingStop || activeTicks < 40 || !unfinishedSmelts.isEmpty() || motor.isMining()
                 || oreTask() && (activeTargetBlock != null || minePursuit.site(active.pos()) != null)
                 || player.getHealth() <= 12 || player.getHungerManager().getFoodLevel() <= 12
@@ -1532,11 +1532,8 @@ final class TaskRunner {
                 || reflexes.flood.near(player.getBlockPos())) return false;
         // Stock and threats need not be rescanned every dark tick.
         nextLightingStop = tick + 20;
-        int batch = TaskPolicy.lightingBatch(active, GuiHands.countLogs(player), GuiHands.countPlanks(player),
-            GuiHands.countItem(player, Items.STICK));
-        if (PassageLighting.availableFuel(batch, queue) <= 0) return false;
-        if (GuiHands.countItem(player, Items.FURNACE) == 0
-                || isLocalTaskOnCooldown(TaskKind.SMELT, "charcoal", tick)
+        int batch = supply.charcoal(active, player.getBlockY(), queue);
+        if (batch == 0 || isLocalTaskOnCooldown(TaskKind.SMELT, "charcoal", tick)
                 || !perception.activeThreats(player).isEmpty()
                 || perception.isNearKnownLava(player.getBlockX(), player.getBlockY(), player.getBlockZ())) return false;
         if (InventoryTriage.freeSlots(player) < InventoryTriage.WORKSPACE_SLOTS) return startWorkspaceClear(player, tick);
@@ -1595,12 +1592,9 @@ final class TaskRunner {
             if (tick - lastAutoTorchTick < 60 || torches > 2 || torches > 0 && !PassageLighting.tunnel(active)) return false;
             if (oreTask() && requestedOreKind() == Perception.OreKind.COAL) return false;
         }
-        int fuel = GuiHands.countItem(player, Items.COAL) + GuiHands.countItem(player, Items.CHARCOAL);
-        if (!autoTorchSessionActive && fuel == 0 && !fieldWork.limited(active) && prepareLighting(player, tick)) return true;
-        // Keep enough fuel for a queued cook. Do not turn the last handle
-        // into light or assume the entire ingredient chain needs four slots.
-        int batches = PassageLighting.batches(torches, PassageLighting.availableFuel(fuel, queue), GuiHands.countItem(player, Items.STICK),
-            GuiHands.countPlanks(player), GuiHands.countLogs(player));
+        var supply = new PassageLighting.Supply(player.getInventory(), world.getFuelRegistry()::getFuelTicks);
+        if (!autoTorchSessionActive && !fieldWork.limited(active) && prepareLighting(player, tick, supply)) return true;
+        int batches = supply.torches(torches, queue);
         int free = InventoryTriage.freeSlots(player);
         if (batches < 1 || !torchWorkspace.available(free)) {
             if (autoTorchSessionActive) gui.closeOpenScreen();

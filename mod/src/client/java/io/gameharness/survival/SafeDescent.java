@@ -3,6 +3,7 @@ package io.gameharness.survival;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.Function;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
@@ -13,6 +14,7 @@ import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.vehicle.AbstractBoatEntity;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.item.BoatItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -213,6 +215,7 @@ final class SafeDescent {
     // Cliff stair state
     private Direction stairHeading;
     private BlockPos stairNextStep;
+    private boolean triedStairTool;
     private int stairStepTicks;
     private int stairStepsCarved;
     private final java.util.Set<BlockPos> blockedStairs = new java.util.HashSet<>();
@@ -1605,6 +1608,7 @@ final class SafeDescent {
 
     private void initCliffStair(ClientPlayerEntity player, ClientWorld world, Overlook ov) {
         stairBestY = player.getBlockY();
+        triedStairTool = false;
         stairLevelTicks = 0;
         blockedStairs.clear();
         stairNextStep = null;
@@ -1629,6 +1633,7 @@ final class SafeDescent {
 
         if (player.isOnGround() && feet.getY() < stairBestY) {
             stairBestY = feet.getY();
+            triedStairTool = false;
             stairLevelTicks = 0;
             blockedStairs.clear();
         } else if (++stairLevelTicks > 320) {
@@ -1669,11 +1674,28 @@ final class SafeDescent {
             }
         }
 
-        // Choose next descending step along/inside the cliff wall!
+        // A pick can break partway through the column, or a previously
+        // covered face can change. A missing tool does not retire the ground.
+        var stairs = new StairView(world::getBlockState, perception, player.getInventory());
+        if (stairNextStep != null && stairs.missingTool(feet, stairNextStep) != null) stairNextStep = null;
         if (stairNextStep == null) {
-            stairNextStep = pickNextCliffStairStep(player, world);
+            var choice = stairs.choose(feet, stairHeading, blockedStairs,
+                activeOverlook == null ? null : activeOverlook.dropCol(), targetFloorY);
+            stairNextStep = choice.step();
+            stairHeading = choice.heading();
             stairStepTicks = 0;
             if (stairNextStep == null) {
+                if (choice.missing() != null) {
+                    if (player.isOnGround() && stairs.canStage(choice, triedStairTool)
+                            && gui.startHotbarSwap(stack -> stack.isSuitableFor(choice.missing()))) {
+                        triedStairTool = true;
+                        statusText = "equipping a suitable pick for the stair";
+                        return RunStatus.RUNNING;
+                    }
+                    refusedHazard = "stair_requires_suitable_hotbar_tool";
+                    clearActive();
+                    return RunStatus.REFUSED;
+                }
                 clearActive();
                 return RunStatus.FAILED;
             }
@@ -1698,9 +1720,9 @@ final class SafeDescent {
             return RunStatus.RUNNING;
         }
 
-        // 1. Break the 3-high staircase pocket at stairNextStep top-to-bottom: (y+2 -> y+1 -> y)
-        // Note: stairNextStep.getY() == feet.getY() - 1 (or same Y if stepping into cliff entry!)
-        int topY = Math.max(feet.getY() + 1, stairNextStep.getY() + 2);
+        // Clear only the planned column, top to bottom. A level turn needs
+        // two cells of clearance, a descending stair three.
+        int topY = StairView.topY(feet, stairNextStep);
         for (int by = topY; by >= stairNextStep.getY(); by--) {
             BlockPos bp = new BlockPos(stairNextStep.getX(), by, stairNextStep.getZ());
             BlockState st = world.getBlockState(bp);
@@ -1794,36 +1816,6 @@ final class SafeDescent {
         return null;
     }
 
-    private BlockPos pickNextCliffStairStep(ClientPlayerEntity player, ClientWorld world) {
-        BlockPos feet = player.getBlockPos();
-        // Try headings in preference order: current stairHeading, clockwise, counter-clockwise, opposite (switchback!)
-        Direction[] order = {
-            stairHeading,
-            stairHeading.rotateYClockwise(),
-            stairHeading.rotateYCounterclockwise(),
-            stairHeading.getOpposite()
-        };
-
-        // First: if we are still right next to the open abyss on our first step and a solid cliff wall is adjacent,
-        // carve 1-2 blocks INTO the cliff wall (same Y or -1 Y) to get sheltered cover first!
-        for (Direction dir : order) {
-            BlockPos cand = feet.offset(dir).down();
-            if (!blockedStairs.contains(cand) && isValidStairCandidate(world, feet, cand)) {
-                stairHeading = dir;
-                return cand;
-            }
-        }
-        // Fallback: allow a same-Y horizontal step into solid cliff rock to start a fresh switchback column
-        for (Direction dir : order) {
-            BlockPos cand = feet.offset(dir);
-            if (!blockedStairs.contains(cand) && isValidFlatStepIntoWall(world, cand)) {
-                stairHeading = dir;
-                return cand;
-            }
-        }
-        return null;
-    }
-
     static boolean canPrepareStep(BlockPos step, BlockState face, Function<BlockPos, BlockState> observed) {
         // Rock may continue under this cut. Do not query through it or assume
         // the same thing about open air. The exposed floor is checked before walking.
@@ -1831,36 +1823,68 @@ final class SafeDescent {
         return floor == null ? Perception.isSolidSupport(face) : stairLanding(step, floor, observed) != null;
     }
 
-    private boolean isValidStairCandidate(ClientWorld world, BlockPos feet, BlockPos cand) {
-        if (!canPrepareStep(cand, world.getBlockState(cand), perception::getObserved)) return false;
+    record StairChoice(BlockPos step, Direction heading, BlockState missing) {}
 
-        // Check that blocks to break are diggable (not bedrock/lava/water)
-        for (int by = feet.getY() + 1; by >= cand.getY(); by--) {
-            BlockPos bp = new BlockPos(cand.getX(), by, cand.getZ());
-            BlockState st = world.getBlockState(bp);
-            if (Perception.isUnbreakable(st) || Perception.isHazardBlock(st) || !st.getFluidState().isEmpty()) {
-                return false;
-            }
-            if (perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ())) return false;
+    record StairView(Function<BlockPos, BlockState> local, Perception sight, Inventory gear) {
+        static int topY(BlockPos feet, BlockPos step) {
+            return Math.max(feet.getY(), step.getY()) + 1;
         }
-        // Prefer staying sheltered (avoid stepping directly into the sheer drop column if wall is available)
-        if (activeOverlook != null && cand.getX() == activeOverlook.dropCol().getX()
-                && cand.getZ() == activeOverlook.dropCol().getZ()
-                && cand.getY() > targetFloorY + 2) {
+
+        boolean canStage(StairChoice choice, boolean attempted) {
+            return !attempted && choice.missing() != null && inPack(choice.missing());
+        }
+
+        private boolean inPack(BlockState state) {
+            for (int i = 9; i < Math.min(gear.size(), 36); i++) {
+                if (gear.getStack(i).isSuitableFor(state)) return true;
+            }
             return false;
         }
-        return true;
-    }
 
-    private boolean isValidFlatStepIntoWall(ClientWorld world, BlockPos cand) {
-        BlockState floor = world.getBlockState(cand.down());
-        if (!Perception.isSolidSupport(floor)) return false;
-        if (perception.isNearKnownLava(cand.getX(), cand.getY(), cand.getZ())) return false;
-        for (int dy = 0; dy <= 1; dy++) {
-            BlockState st = world.getBlockState(cand.up(dy));
-            if (Perception.isUnbreakable(st) || Perception.isHazardBlock(st) || !st.getFluidState().isEmpty()) return false;
+        BlockState missingTool(BlockPos feet, BlockPos step) {
+            for (int y = topY(feet, step); y >= step.getY(); y--) {
+                BlockPos pos = step.withY(y);
+                BlockState state = local.apply(pos);
+                if (!HeldMining.needsHarvest(state)) continue;
+                boolean ready = false;
+                for (int i = 0; i < 9 && !ready; i++) {
+                    ready = HeldMining.permits(state, gear.getStack(i), HeldMining.Purpose.ORDINARY, feet, pos);
+                }
+                if (!ready) return state;
+            }
+            return null;
         }
-        return true;
+
+        private boolean safe(BlockPos feet, BlockPos step) {
+            if (step.getY() < feet.getY()) {
+                if (!canPrepareStep(step, local.apply(step), sight::getObserved)) return false;
+            } else if (!Perception.isSolidSupport(local.apply(step.down()))) return false;
+            for (int y = topY(feet, step); y >= step.getY(); y--) {
+                var pos = step.withY(y);
+                var state = local.apply(pos);
+                if (Perception.isUnbreakable(state) || Perception.isHazardBlock(state) || !state.getFluidState().isEmpty()
+                        || sight.isNearKnownLava(pos.getX(), y, pos.getZ())) return false;
+            }
+            return true;
+        }
+
+        StairChoice choose(BlockPos feet, Direction heading, Set<BlockPos> blocked, BlockPos drop, int targetY) {
+            Direction[] order = {heading, heading.rotateYClockwise(), heading.rotateYCounterclockwise(), heading.getOpposite()};
+            BlockState missing = null;
+            // Exhaust descending routes before considering a level switchback.
+            for (int depth = 1; depth >= 0; depth--) {
+                for (Direction dir : order) {
+                    BlockPos step = feet.offset(dir).down(depth);
+                    if (blocked.contains(step) || depth > 0 && drop != null && step.getX() == drop.getX()
+                            && step.getZ() == drop.getZ() && step.getY() > targetY + 2) continue;
+                    if (!safe(feet, step)) continue;
+                    var needed = missingTool(feet, step);
+                    if (needed == null) return new StairChoice(step, dir, null);
+                    if (missing == null || !inPack(missing) && inPack(needed)) missing = needed;
+                }
+            }
+            return new StairChoice(null, heading, missing);
+        }
     }
 
     private BlockPos findSafeFloorExit(ClientPlayerEntity player, ClientWorld world, int floorY) {

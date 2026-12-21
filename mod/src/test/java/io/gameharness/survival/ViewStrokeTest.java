@@ -7,6 +7,32 @@ import java.util.SplittableRandom;
 import org.junit.jupiter.api.Test;
 
 final class ViewStrokeTest {
+    @Test void followingACrossingTargetDoesNotKeepRestartingOrCarryItPastAReversal() {
+        var rng = new SplittableRandom(817);
+        for (int frames : new int[]{1, 2, 3, 6, 12}) {
+            double lag = 0;
+            for (int trial = 0; trial < 80; trial++) {
+                var motion = new CameraMotion();
+                float yaw = 140, pitch = 0;
+                motion.observe(net.minecraft.util.math.Vec3d.ZERO, yaw);
+                for (int tick = 0; tick < 45; tick++) {
+                    float dest = tick < 20 ? net.minecraft.util.math.MathHelper.wrapDegrees(148 + 8 * tick) : 173;
+                    motion.aim(yaw, pitch, dest, 2, Motor.LookMode.FINE, false, tick, rng.nextLong());
+                    for (int f = 0; f < frames; f++) {
+                        motion.step(motion.yawError(yaw, dest), 2 - pitch, .05 / frames);
+                        assertTrue(Math.hypot(motion.yawStep, motion.pitchStep) <= Math.min(24, 1550 * .05 / frames) + 1e-6);
+                        yaw += (float) motion.yawStep;
+                        pitch += (float) motion.pitchStep;
+                    }
+                    if (tick >= 5 && tick < 20) lag += Math.abs(motion.yawError(yaw, dest));
+                }
+                assertEquals(0, motion.yawError(yaw, 173), .05);
+                assertEquals(2, pitch, .05);
+            }
+            assertTrue(lag / (80 * 15) < 14, "keep up through the angle seam at " + frames * 20 + " Hz");
+        }
+    }
+
     private record Trace(double duration, double peak, double peakAt, double bow, double ratio) {}
 
     private Trace gesture(double dy, double dp, double hz, Motor.LookMode mode, long sample) {

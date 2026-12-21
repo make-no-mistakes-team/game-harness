@@ -131,9 +131,13 @@ final class CameraMotion {
              boolean travel, boolean working, int tick, long sample) {
         boolean reset = !active || this.mode != mode || this.travel != travel || this.working != working;
         this.working = working;
-        double change = Motor.angleDist(targetYaw, targetPitch, this.targetYaw, this.targetPitch);
-        if (reset || change > 4 || (atRest || stroke.ended()) && change > 0) {
-            begin(yawError(yaw, targetYaw), targetPitch - pitch, mode, sample, travel);
+        double dy = yawError(yaw, targetYaw);
+        double dp = targetPitch - pitch;
+        double shift = MathHelper.wrapDegrees(targetYaw - this.targetYaw);
+        double lift = targetPitch - this.targetPitch;
+        if (reset || (shift != 0 || lift != 0) && (atRest
+                || !stroke.retarget(dy, dp, shift, lift, tick - aimTick == 1))) {
+            begin(dy, dp, mode, sample, travel);
         }
         this.targetYaw = targetYaw;
         this.targetPitch = targetPitch;

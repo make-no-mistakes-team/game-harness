@@ -1,102 +1,156 @@
 package io.gameharness.survival;
 
-/**
- * One world-view transfer. Shape and tempo are sampled once per gesture.
- * Short corrections use a broad pulse. A large turn puts more of its travel
- * near the peak, often followed by a smaller adjustment to the same face.
- */
+/** A transfer in yaw/pitch space. A moving or interrupted target is resolved from live error. */
 final class ViewStroke {
-    private double duration, mainWidth, mainWeight, skew, tail, bend, bendSkew, entry;
+    private double duration, center, power, pivot, share, bend, skew, entry;
     private double normalYaw, normalPitch;
     private double elapsed, completed, offset;
     private double maxTurn, maxRate;
+    private double pendingYaw, pendingPitch, remaining;
 
     private static double unit(long bits, int shift) {
-        return ((bits >>> shift) & 255) / 255.0;
+        return (((bits >>> shift) & 255) + .5) / 256;
+    }
+
+    // Centered logistic variate, scaled to the fitted 10th and 90th percentiles.
+    private static double deviation(long bits, int shift) {
+        double u = unit(bits, shift);
+        return Math.clamp(.583 * Math.log(u / (1 - u)), -2.2, 2.2);
     }
 
     void begin(double yaw, double pitch, double yawRate, double pitchRate, Motor.LookMode mode,
                boolean travel, boolean working, long sample) {
         elapsed = completed = offset = 0;
-        double span = Math.hypot(yaw, pitch);
-        double length = Math.max(.001, span);
-        double reach = Math.clamp((span - 10) / 85, 0, 1);
-        double effort = unit(sample, 8);
-        // Fitted central times in seconds. Preserve more of the observed
-        // spread for deliberate inspections than for hazardous movements.
-        double median = span < 16 ? .04 + .031 * Math.sqrt(span)
-            : .149 + .00093 * span + .00055 * Math.max(0, span - 90);
-        double tempo = effort < .5 ? 1 + (.5 - effort) * (.86 + .38 * reach)
-            : 1 - (effort - .5) * .54;
-        double scale = switch (mode) {
-            case COMBAT -> .76 + .25 * (tempo - 1);
-            case SCAN -> 1.16 * tempo;
-            case FINE -> 1.04 * tempo;
-            case NORMAL -> travel ? 1 + .68 * (tempo - 1) : tempo;
-        };
-        boolean deliberate = working && mode != Motor.LookMode.COMBAT;
-        if (deliberate) {
-            // A sequence of fetch, face, place and inspect is visually denser
-            // than one free turn. Leave room to see the next contact form.
-            double transfer = .155 + span * .00285;
-            double weight = Math.clamp(span / 24, 0, 1);
-            duration = (median * (1 - weight) + transfer * weight) * (1 + .59 * (tempo - 1));
+        pendingYaw = pendingPitch = remaining = 0;
+        double span = Math.max(.001, Math.hypot(yaw, pitch));
+        normalYaw = -pitch / span;
+        normalPitch = yaw / span;
+        boolean urgent = mode == Motor.LookMode.COMBAT;
+        boolean deliberate = working && !urgent;
+        maxTurn = deliberate ? 16 : urgent ? 36 : 24;
+        maxRate = deliberate ? 640 : urgent ? 1850 : 1550;
+        double pace = -deviation(sample, 8);
+        if (urgent || span < 3) {
+            // No fit for emergency responses or corrections near the mouse resolution.
+            double base = span < 16 ? .04 + .031 * Math.sqrt(span)
+                : .149 + .00093 * span + .00055 * Math.max(0, span - 90);
+            duration = urgent ? .76 * base * (1 + .05 * pace) : base * (1 + .16 * pace);
+            center = .5;
+            power = urgent ? 1.95 : 1.45;
+            pivot = share = bend = skew = 0;
         } else {
-            duration = Math.clamp(median * scale, .04, .57);
+            // Rotate each byte by half its range. Zero-filled samples select central values.
+            transfer(span, normalYaw * normalYaw, deliberate || mode == Motor.LookMode.FINE,
+                travel, pace, sample ^ 0x8080808080808080L);
+            // Keep deliberate placement sequences legible and avoid inventing a sideways
+            // component on an axis-aligned precision ray.
+            if (deliberate) {
+                double floor = (.155 + .00285 * span) * Math.min(1, span / 24) * (1 + .11 * pace);
+                duration = Math.min(.80, Math.max(duration, floor));
+            } else {
+                duration = Math.clamp(duration, .055, .60);
+            }
+            if (mode == Motor.LookMode.FINE && Math.min(Math.abs(yaw), Math.abs(pitch)) < 1) bend = 0;
+            // Limit the horizontal excursion when looking nearly straight up or down.
+            if (Math.abs(yaw) < 1) bend = Math.clamp(bend, -4.5, 4.5);
         }
-        maxTurn = deliberate ? 16 : mode == Motor.LookMode.COMBAT ? 36 : 24;
-        maxRate = deliberate ? 640 : mode == Motor.LookMode.COMBAT ? 1850 : 1550;
-        mainWidth = Math.clamp(.99 - .31 * reach + .12 * (effort - .5)
-            + .12 * (unit(sample, 40) - .5), .56, 1);
-        mainWeight = .61 + .15 * reach + .18 * (unit(sample, 48) - .5);
-        if (deliberate) mainWidth = Math.min(1, mainWidth + .11);
-        skew = .035 + .105 * reach + .76 * (unit(sample, 32) - .5);
-        tail = mode == Motor.LookMode.COMBAT || travel || span < 15 || (sample & 6) != 0
-            ? 0 : .018 + .048 * unit(sample, 16);
-
-        // Project previous speed onto the new bearing. Reversals and
-        // perpendicular turns cannot drag the hand through the new target.
-        double carry = (yawRate * yaw + pitchRate * pitch) / (length * length);
+        // Carry only approach velocity. Reversals and perpendicular handoffs start cleanly.
+        double carry = (yawRate * yaw + pitchRate * pitch) / (span * span);
         entry = Math.clamp(carry * duration, 0, 1.75);
-        normalYaw = -pitch / length;
-        normalPitch = yaw / length;
-        double width = .015 + .073 * unit(sample, 24);
-        if (mode == Motor.LookMode.FINE) width *= .8;
-        bend = Math.copySign(Math.min(7.5, width * span), (sample & 1) == 0 ? 1 : -1);
-        bendSkew = (unit(sample, 56) - .5) * 1.2;
-        if (mode == Motor.LookMode.COMBAT || span < 5
-                || mode == Motor.LookMode.FINE && Math.min(Math.abs(yaw), Math.abs(pitch)) < 1) bend = 0;
     }
 
-    boolean ended() { return completed >= 1; }
+    /** Aggregate regressions on directed world-view gestures. x is log span relative to 20 degrees. */
+    private void transfer(double span, double vertical, boolean action, boolean travel, double pace, long sample) {
+        double x = Math.log(Math.min(span, 180) / 20);
+        double large = Math.max(x, 0);
+        // A second speed peak is a continuation toward the same goal, never a new aim.
+        double odds = -2.602 - .081 * x + (action ? .741 + .651 * x : travel ? .501 + .253 * x : 0);
+        boolean split = unit(sample, 48) > 1 / (1 + Math.exp(odds));
+        double logTime = -1.891 + .288 * x - .121 * large + .065 * vertical
+            + (action ? .111 + .096 * x : travel ? .059 : 0)
+            + (split ? .653 + (action ? .023 : .089) * x : 0);
+        double slow = split ? .270 + .038 * x : .326 + .012 * x;
+        double fast = split ? .249 - .023 * x : .212 - .032 * x;
+        double residual = pace * (pace > 0 ? slow : fast);
+        duration = Math.exp(logTime + residual);
+        if (split) {
+            share = .08 + .84 * unit(sample, 0);
+            pivot = Math.clamp(.487 + .57 * (share - .5) + .08 * deviation(sample, 16), .21, .79);
+            center = .50 + .075 * deviation(sample, 56);
+            power = 1.56 + .25 * deviation(sample, 24);
+        } else {
+            share = pivot = 0;
+            center = .511 - .029 * large - .031 * vertical + (action ? .012 * x : 0)
+                + .089 * residual + (.061 + .14 * Math.max(residual, 0)) * deviation(sample, 56);
+            power = 1.741 + .251 * x - (.13 + .066 * x) * vertical - .155 * residual
+                + (.222 + .044 * x + .169 * Math.abs(residual) + .087 * residual) * deviation(sample, 24);
+        }
+        // Coarse travel aim enters its acceptance band before the sampled endpoint.
+        if (travel) {
+            duration *= 1.28;
+            center -= .13;
+            power *= 1.14;
+        }
+        center = Math.clamp(center, .25, .75);
+        power = Math.clamp(power, 1.15, 3.15);
+        double logBow = -3.187 - .239 * Math.min(x, 0) + vertical * (.283 + .242 * x)
+            - (action ? .162 : travel ? .088 : 0) + .918 * residual + (split ? .747 : 0)
+            + .76 * deviation(sample, 32);
+        bend = Math.copySign(Math.min(9, span * Math.min(.18, Math.exp(logBow))), (sample & 1) == 0 ? 1 : -1);
+        skew = (unit(sample, 40) - .5) * 2.4;
+    }
 
-    private static double ease(double t) { return t * t * (3 - 2 * t); }
+    boolean ended() { return completed >= 1 && remaining == 0; }
+
+    // Spread only the target's drift over the next tick. A late update must not
+    // deliver the whole new error in the final frame of the previous gesture.
+    boolean retarget(double yaw, double pitch, double dy, double dp, boolean nextTick) {
+        double shift = Math.hypot(dy, dp);
+        double alignment = normalPitch * yaw - normalYaw * pitch;
+        if (completed >= 1 || shift > 14 || alignment <= 0) return false;
+        if (completed > 0 && nextTick && alignment > .90 * Math.hypot(yaw, pitch)
+                && normalPitch * dy - normalYaw * dp > .65 * shift) {
+            pendingYaw += dy;
+            pendingPitch += dp;
+            remaining = .05;
+            return true;
+        }
+        return shift <= 4 && remaining == 0;
+    }
+
+    // The odds of completed travel rise as a power of elapsed time odds.
+    private double pulse(double t, double mid) {
+        if (t <= 0) return 0;
+        if (t >= 1) return 1;
+        double p = 1 / (1 + Math.pow((1 - t) * mid / (t * (1 - mid)), power));
+        // Preserve the measured peak after averaging across the render interval.
+        double w = 4 * p * (1 - p);
+        return p + .16 * (p - .5) * w * w;
+    }
 
     private double progress(double t) {
-        if (t >= 1) return 1;
-        double u = t + skew * t * (1 - t);
-        double v = Math.clamp(.5 + (u - .5) / mainWidth, 0, 1);
-        double fast = v * v * v * (10 + v * (6 * v - 15));
-        double base = ease(u);
-        double primary = base + mainWeight * (fast - base);
-        // A fraction of the transfer can finish nearer the end. Exact
-        // contact checks remain the caller's responsibility throughout.
-        double result = primary + tail * (ease(Math.clamp((t - .68) / .32, 0, 1)) - primary);
-        return result + entry * t * Math.pow(1 - t, 4) * (1 - result);
+        double p = pivot == 0 ? pulse(t, center)
+            : t < pivot ? share * pulse(t / pivot, center - .02)
+            : share + (1 - share) * pulse((t - pivot) / (1 - pivot), 1.02 - center);
+        return p + (1 - p) * entry * (1 - Math.pow(1 - t, 6)) / 6;
     }
 
-    /**
-     * Integrate the elapsed interval, using the current angular error so a
-     * moving target or clamped pitch does not accumulate open-loop drift.
-     * At low render rates stretch the pulse instead of skipping its peak.
-     */
+    /** Propagate the elapsed interval and stretch it if the actual frame budget is smaller. */
     void advance(CameraMotion motion, double yaw, double pitch, double dt) {
+        if (remaining > 0) {
+            double left = Math.max(0, 1 - dt / remaining);
+            pendingYaw *= left;
+            pendingPitch *= left;
+            remaining = Math.max(0, remaining - dt);
+            yaw -= pendingYaw;
+            pitch -= pendingPitch;
+        }
         double at = Math.min(1, (elapsed + dt) / duration);
         double limit = Math.min(maxTurn, maxRate * dt);
         for (int attempt = 0; ; attempt++) {
             double next = Math.clamp(progress(at), completed, 1);
-            double fraction = (next - completed) / Math.max(1e-10, 1 - completed);
-            double deflection = 4 * bend * next * (1 - next) * (1 + bendSkew * (.5 - next));
+            double fraction = next == 1 ? 1 : (next - completed) / (1 - completed);
+            double deflection = 4 * bend * next * (1 - next) * (1 + skew * (.5 - next));
             double cross = deflection - (1 - fraction) * offset;
             double dy = fraction * yaw + normalYaw * cross;
             double dp = fraction * pitch + normalPitch * cross;
@@ -110,8 +164,6 @@ final class ViewStroke {
                 return;
             }
             if (attempt == 5) {
-                // A changing target can add error just as a gesture ends.
-                // Bound this frame, then replan from its achieved endpoint.
                 motion.yawStep = dy * limit / step;
                 motion.pitchStep = dp * limit / step;
                 completed = 1;

@@ -206,6 +206,7 @@ final class TaskRunner {
     private HuntPursuit hunt = new HuntPursuit();
     private Identifier preyDimension;
     private final FoodRecovery foodRecovery;
+    private HarvestPickup harvestPickup;
     private BlockPos pursuitRoute;
     private BlockPos ledgeExit;
     private BlockPos ledgeCut;
@@ -1063,6 +1064,7 @@ final class TaskRunner {
         //    Also collect drops while a furnace is actively smelting with >5s left (so drops from smelt chores never pile up!).
         if (active != null && !smeltCooking(currentTick)) activeTicks++;
         if (continueMiningFace(player, world, currentTick)) return;
+        if (harvestPickup != null && followHarvest(player, currentTick)) return;
         if (active != null && active.kind() == TaskKind.GATHER_FLINT && collectFlint(player, currentTick)) return;
         boolean allowDropPickup = !changingPlan && !recoveringWorkstation && !committedOreWork()
             && (active != null || queue.isEmpty() || queue.peekFirst().kind() != TaskKind.COLLECT_DROPS)
@@ -3846,6 +3848,8 @@ final class TaskRunner {
     private boolean edibleDrop(ClientPlayerEntity player, ItemEntity item) {
         ItemStack stack = item.getStack();
         BlockPos p = item.getBlockPos();
+        var refusal = refusedPockets.get(item.getId());
+        if (refusal != null && refusal.holds(player.getBlockPos(), lastTick)) return false;
         if (!safeQuarry(player, p) || !HuntPursuit.Mode.FORAGE.affordable(false, false,
                 player.distanceTo(item), item.getY() - player.getY(), player.getHealth())) return false;
         if (active != null && active.kind() == TaskKind.HUNT_ENTITY) {
@@ -3856,20 +3860,82 @@ final class TaskRunner {
             && !gui.discarded.near(stack.getItem(), p, player.age);
     }
 
+    private boolean followHarvest(ClientPlayerEntity player, int tick) {
+        var pickup = harvestPickup;
+        if (!pickup.confirmed(motor.lastBrokenBlock(), motor.lastBrokenTick(), motor.lastBrokenState())) {
+            harvestPickup = null;
+            return false;
+        }
+        boolean safe = !changingPlan && active == pickup.owner && safeForFood(player, tick)
+            && !player.isTouchingWater() && !player.isUsingItem() && player.hurtTime == 0
+            && client.currentScreen == null && !route.isMidPillar() && !route.isMidBridge()
+            && !descent.isActivelyDescending() && safeQuarry(player, pickup.plant);
+        var prior = BlockPos.ofFloored(pickup.aim());
+        if (safe) {
+            for (var item : perception.visibleDrops()) {
+                if (!item.isAlive() || ignoredDrops.contains(item.getId())
+                        || gui.discarded.near(item.getStack().getItem(), item.getBlockPos(), player.age)) continue;
+                if (pickup.observe(item.getStack().getItem(), item.getId(), item.getPos(), item.getBoundingBox(), tick)) break;
+            }
+        }
+        var aim = pickup.aim();
+        var feet = player.getBlockPos();
+        var result = pickup.update(active, GuiHands.countItem(player, pickup.item), player.getPos(),
+            player.getBoundingBox(), tick, safe && safeQuarry(player, BlockPos.ofFloored(aim)));
+        if (result != HarvestPickup.Result.GAINED && !canPickUp(player, pickup.item.getDefaultStack()))
+            result = HarvestPickup.Result.RELEASE;
+        if (result == HarvestPickup.Result.RELEASE || result == HarvestPickup.Result.EXPIRED
+                || result == HarvestPickup.Result.GAINED) {
+            if (tracer != null) tracer.event("harvest_pickup", "item", Registries.ITEM.getId(pickup.item).getPath(),
+                "result", result.name(), "gained", pickup.gained(), "ticks", tick - pickup.started);
+            if (result == HarvestPickup.Result.EXPIRED && pickup.id() >= 0) ignoreLowPickup(pickup.id(), feet, tick);
+            harvestPickup = null;
+            if (!route.isMidPillar() && !route.isMidBridge()) route.clear();
+            return false;
+        }
+        if (!prior.equals(BlockPos.ofFloored(aim))) route.clear();
+        if (result == HarvestPickup.Result.WAIT) {
+            route.clear();
+            motor.requestSneak();
+            statusText = "checking harvested food pickup";
+            return true;
+        }
+        var goal = pickup.contact(player.getPos(), player.getBoundingBox(),
+            p -> dryMiningRim(p) && safeQuarry(player, p) && !behindRetreat(feet, p));
+        if (player.isOnGround() && goal.isSatisfied(feet.getX(), feet.getY(), feet.getZ())) {
+            route.clear();
+            motor.moveToward(pickup.contactPoint(feet), false, false, true, false);
+        } else {
+            var status = navigateToward(player, goal, HarvestPickup.WALK, tick);
+            if (status == RouteExecutor.Status.RUNNING && route.hasPlan()) {
+                statusText = "approaching harvested food";
+                return true;
+            }
+            if (status == RouteExecutor.Status.STUCK) {
+                pickup.routeFailed();
+                route.clear();
+            }
+        }
+        motor.lookAtPoint(aim.add(0, .15, 0), Motor.LookMode.NORMAL);
+        perception.inspectChannelPoint(aim);
+        statusText = "checking footing near harvested food";
+        return true;
+    }
+
     /** Extend the ordinary nearby pickup to visible food farther away, including drops beside thorns. */
     private boolean gatherFoodDrop(ClientPlayerEntity player, int tick) {
         for (ItemEntity item : perception.visibleDrops()) {
             if (ignoredDrops.contains(item.getId()) || !edibleDrop(player, item)) continue;
             BlockPos p = item.getBlockPos();
             BlockState state = perception.getObserved(p);
-            if (state != null && state.isOf(Blocks.SWEET_BERRY_BUSH)) {
-                BlockPos edge = null;
-                for (Direction side : Direction.Type.HORIZONTAL) {
-                    BlockPos next = p.offset(side);
-                    if (dryMiningRim(next) && (edge == null || next.getSquaredDistance(player.getBlockPos()) < edge.getSquaredDistance(player.getBlockPos()))) edge = next;
+            boolean thorns = state != null && state.isOf(Blocks.SWEET_BERRY_BUSH);
+            if (thorns) {
+                if (player.squaredDistanceTo(item) <= 36) {
+                    Item drop = item.getStack().getItem();
+                    harvestPickup = new HarvestPickup(active, p, drop, GuiHands.countItem(player, drop), tick, false);
+                    route.clear();
+                    return followHarvest(player, tick);
                 }
-                if (edge == null) continue;
-                p = edge;
             } else if (!dryMiningRim(p)) continue;
             if (!foodRecovery.pursueDrop(item.getId(), tick)) {
                 ignoredDrops.add(item.getId());
@@ -3880,7 +3946,7 @@ final class TaskRunner {
                 route.clear();
                 activeTargetBlock = p;
             }
-            var st = navigateToward(player, Pathfinder.Goal.near(p, .5),
+            var st = navigateToward(player, Pathfinder.Goal.near(p, thorns ? 3 : .5),
                 Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f), tick);
             if (st == RouteExecutor.Status.STUCK) {
                 ignoredDrops.add(item.getId());
@@ -3917,8 +3983,14 @@ final class TaskRunner {
             if (passBy || canAimAt(player, pos)) {
                 BlockState seen = world.getBlockState(pos);
                 if (seen.isOf(plant.getBlock()) && Perception.ripeForage(seen)) {
+                    Item produce = HarvestPickup.produce(seen);
+                    if (produce == null || !canPickUp(player, produce.getDefaultStack())) return false;
+                    int carried = GuiHands.countItem(player, produce);
                     if (seen.isOf(Blocks.SWEET_BERRY_BUSH) || seen.isOf(Blocks.CAVE_VINES) || seen.isOf(Blocks.CAVE_VINES_PLANT)) {
                         if (motor.interactBlock(pos)) {
+                            harvestPickup = new HarvestPickup(active, pos, produce, carried, tick, false);
+                            route.clear();
+                            if (pos.equals(activeTargetBlock)) activeTargetBlock = null;
                             blacklistedTargets.add(pos);
                             if (passBy && tracer != null) tracer.event("opportunistic_resource", "kind", "berries", "pos", pos.toShortString());
                         }
@@ -3926,6 +3998,8 @@ final class TaskRunner {
                         return true;
                     }
                     if (safeMineSite(player, pos)) {
+                        harvestPickup = new HarvestPickup(active, pos, produce, carried, tick, true);
+                        route.clear();
                         motor.mineBlock(pos, false);
                         statusText = "harvesting ripe produce";
                         return true;
@@ -6237,6 +6311,7 @@ final class TaskRunner {
     }
 
     private void resetDropCollection() {
+        harvestPickup = null;
         lowPickup = null;
         leafPickup = null;
         dropChaseEntityId = -1;

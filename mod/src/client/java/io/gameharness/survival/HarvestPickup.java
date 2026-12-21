@@ -1,0 +1,126 @@
+package io.gameharness.survival;
+
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.Predicate;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.item.Item;
+import net.minecraft.item.Items;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+
+/** A ripe plant is an anchor for a brief pickup attempt, not a meal in the pack. */
+final class HarvestPickup {
+    enum Result { APPROACH, WAIT, GAINED, EXPIRED, RELEASE }
+
+    static final Pathfinder.Options WALK = new Pathfinder.Options(false, true, false,
+        false, false, true, 1, 0);
+
+    final TaskRunner.Task owner;
+    final BlockPos plant;
+    final Item item;
+    final int started;
+    private final Set<BlockPos> tried = new HashSet<>();
+    private int previous, gained, seenAt, id = -1, waiting, failures;
+    private boolean needsBreak;
+    private Vec3d aim;
+    private Box stack;
+
+    HarvestPickup(TaskRunner.Task owner, BlockPos plant, Item item, int count, int tick, boolean needsBreak) {
+        this.owner = owner;
+        this.plant = plant.toImmutable();
+        this.item = item;
+        this.needsBreak = needsBreak;
+        previous = count;
+        started = seenAt = tick;
+        aim = Vec3d.ofBottomCenter(plant);
+        stack = Box.of(aim.add(0, .125, 0), .25, .25, .25);
+    }
+
+    static Item produce(BlockState plant) {
+        if (plant.isOf(Blocks.SWEET_BERRY_BUSH)) return Items.SWEET_BERRIES;
+        if (plant.isOf(Blocks.CAVE_VINES) || plant.isOf(Blocks.CAVE_VINES_PLANT)) return Items.GLOW_BERRIES;
+        if (plant.isOf(Blocks.CARROTS)) return Items.CARROT;
+        if (plant.isOf(Blocks.POTATOES)) return Items.POTATO;
+        if (plant.isOf(Blocks.BEETROOTS)) return Items.BEETROOT;
+        return plant.isOf(Blocks.MELON) ? Items.MELON_SLICE : null;
+    }
+
+    boolean confirmed(BlockPos broken, int tick, BlockState state) {
+        if (!needsBreak) return true;
+        if (tick != started + 1 || !plant.equals(broken) || state == null || produce(state) != item) return false;
+        needsBreak = false;
+        return true;
+    }
+
+    // Keep a snapshot, never an entity handle. A stack merge can change the
+    // visible ID but cannot renew the overall pursuit.
+    boolean observe(Item what, int entity, Vec3d at, Box box, int tick) {
+        if (what != item || at.squaredDistanceTo(Vec3d.ofCenter(plant)) > 9
+                || id >= 0 && id != entity && tick - seenAt <= 4) return false;
+        id = entity;
+        aim = at;
+        stack = box;
+        seenAt = tick;
+        return true;
+    }
+
+    Vec3d aim() { return aim; }
+    int gained() { return gained; }
+    int id() { return id; }
+    void routeFailed() { failures++; }
+
+    Result update(TaskRunner.Task work, int count, Vec3d position, Box body, int tick, boolean safe) {
+        if (!safe || work != owner || needsBreak) return Result.RELEASE;
+        if (tick - started > 72 || position.squaredDistanceTo(Vec3d.ofCenter(plant)) > 49) return Result.EXPIRED;
+        int increase = count - previous;
+        previous = count;
+        if (increase > 0 && position.squaredDistanceTo(aim) <= 6.25) {
+            gained = increase;
+            return Result.GAINED;
+        }
+        if (tick - seenAt > 32 || failures >= 4) return Result.EXPIRED;
+        BlockPos feet = BlockPos.ofFloored(position);
+        if (!tried.contains(feet) && LeafPickup.touching(body, stack)) {
+            if (++waiting <= 14) return Result.WAIT;
+            tried.add(feet);
+            if (tried.size() >= 2) return Result.EXPIRED;
+        }
+        waiting = 0;
+        return Result.APPROACH;
+    }
+
+    Vec3d contactPoint(BlockPos feet) {
+        var center = Vec3d.ofBottomCenter(feet);
+        return center.add(Math.clamp(aim.x - center.x, -.14, .14), 0, Math.clamp(aim.z - center.z, -.14, .14));
+    }
+
+    // Search all supported collection cells. The plant itself can be a
+    // thorn bush, and the geometrically nearest side may be unreachable.
+    Pathfinder.Goal contact(Vec3d position, Box body, Predicate<BlockPos> safe) {
+        var from = BlockPos.ofFloored(position);
+        double distance = Vec3d.ofBottomCenter(from).squaredDistanceTo(aim);
+        return new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                var feet = new BlockPos(x, y, z);
+                return !tried.contains(feet) && safe.test(feet)
+                    && LeafPickup.touching(body.offset(contactPoint(feet).subtract(position)), stack);
+            }
+
+            public boolean allowsStep(Pathfinder.Step step) {
+                return step.to().getSquaredDistance(plant) <= 49 && step.to().getY() >= from.getY() - 1
+                    && safe.test(step.to());
+            }
+
+            public boolean acceptsPartial(int x, int y, int z) {
+                return aim.squaredDistanceTo(x + .5, y, z + .5) < distance;
+            }
+
+            public double heuristic(int x, int y, int z) {
+                return Pathfinder.ticksEstimate(x, y, z, plant.getX(), plant.getY(), plant.getZ());
+            }
+        };
+    }
+}

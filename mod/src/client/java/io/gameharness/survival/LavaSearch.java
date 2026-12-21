@@ -56,6 +56,7 @@ final class LavaSearch {
     static final int BUDGET = 560;
     private List<Trial> history = List.of();
     private final LinkedHashSet<BlockPos> walked = new LinkedHashSet<>();
+    final BankWindow window = new BankWindow();
     private int started, lastTick;
     private int epoch = -1;
     private Candidate selected;
@@ -71,6 +72,7 @@ final class LavaSearch {
         if (epoch == sight.searchEpoch() && history == sight.lavaTrials()) return;
         history = sight.lavaTrials();
         walked.clear();
+        window.clear();
         selected = null;
         approach = null;
         witnessedWalk = null;
@@ -102,6 +104,9 @@ final class LavaSearch {
 
     Opportunity opportunity(Perception sight, BlockPos feet, int tick, boolean underground) {
         sync(sight);
+        if (underground && window.find(sight, feet) != null)
+            return new Opportunity(feet, "bank", "check the rock above a covered source", true,
+                120, 0, bestClusterSize(sight, feet, 4), 0);
         if (valid(sight, feet, tick)) return selected.describe(alternatives);
         var trials = history;
         if (selected != null) {

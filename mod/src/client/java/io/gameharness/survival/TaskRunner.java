@@ -5283,6 +5283,45 @@ final class TaskRunner {
         return true;
     }
 
+    private boolean inspectCoveredBank(ClientPlayerEntity player, ClientWorld world, int tick) {
+        if (caves == null || world.getRegistryKey() != World.OVERWORLD || changingPlan
+                || !canMineNow(player) || player.isOnFire() || player.isUsingItem() || player.hasVehicle()
+                || route.isMidBridge() || route.isMidPillar() || committedOreWork()
+                || player.getHealth() <= 10 || perception.hasIncomingArrow()
+                || !perception.activeThreats(player).isEmpty() || reflexes.flood.near(player.getBlockPos())) return false;
+        var window = caves.lava.window;
+        var view = window.next(perception, player.getBlockPos(), tick);
+        if (view == null) return false;
+        var live = LavaBreach.sight(client, perception);
+        var cut = view.cut(perception::getObserved);
+        if (!view.safe(live) || cut != null && (!hasPocketTool(player, perception.getObserved(cut))
+                || portal.protects(cut) || camp.owns(cut) || !canAimAt(player, cut))) {
+            window.reject();
+            return false;
+        }
+        route.clear();
+        branchWaypoint = null;
+        if (cut == null) {
+            var look = Vec3d.ofCenter(view.source()).add(0, .35, 0);
+            motor.lookAtPoint(look, Motor.LookMode.SCAN);
+            if (player.getRotationVec(1).dotProduct(look.subtract(player.getEyePos()).normalize()) >= .88) {
+                perception.inspectLavaRim(view.source(), window.phase());
+                window.looked();
+            }
+            statusText = "looking through the opening above lava";
+            return true;
+        }
+        statusText = "uncovering the edge of a lava bank";
+        Task owner = active;
+        motor.minePassage(cut, () -> client.world == world && client.player == player && active == owner
+            && !changingPlan && !fieldWork.beyondReach(owner, player.getBlockPos(), lastTick)
+            && window.owns(view) && canMineNow(player) && player.getBlockPos().equals(view.feet())
+            && view.safe(LavaBreach.sight(client, perception)) && cut.equals(view.cut(live))
+            && !portal.protects(cut) && !camp.owns(cut) && !reflexes.flood.near(view.feet())
+            && (!world.getBlockState(cut).isToolRequired() || player.getMainHandStack().isSuitableFor(world.getBlockState(cut))));
+        return true;
+    }
+
     private boolean surveyLavaRim(ClientPlayerEntity player, int tick, boolean underground) {
         if (caves == null || player.isTouchingWater() || player.isInLava() || descentLateralTicks > 0) return false;
         BlockPos feet = player.getBlockPos();
@@ -5367,6 +5406,7 @@ final class TaskRunner {
                 finishActive("completed", "spotted lava pool for portal casting", currentTick);
                 return;
             }
+            if (inspectCoveredBank(player, world, currentTick)) return;
             if (surveyLavaRim(player, currentTick, isUndergroundOrRoofed(player, world))) return;
             if (modelControlled && ("local".equals(active.source()) || fieldWork.limited(active))) {
                 finishActive("partial", "local lava lead ended without a witnessed casting site", currentTick);

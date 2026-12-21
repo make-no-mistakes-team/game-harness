@@ -61,28 +61,58 @@ final class LedgeExit {
         return null;
     }
 
+    /** A boundary crossing counts once. Keep the local trail through
+     * reversals so walking four blocks back cannot buy another attempt. */
+    static final class Trail {
+        private final Set<BlockPos> visited = new HashSet<>();
+        private BlockPos origin, advance;
+        private int lowest;
+
+        void clear() {
+            origin = advance = null;
+            visited.clear();
+        }
+
+        boolean visited(BlockPos p) { return visited.contains(p); }
+
+        boolean moved(BlockPos feet) {
+            if (origin != null && feet.getSquaredDistance(origin) >= 16 * 16) clear();
+            if (origin == null) {
+                origin = feet.toImmutable();
+                lowest = feet.getY();
+            }
+            if (!visited.add(feet.toImmutable())) return false;
+            if (advance != null && feet.getY() >= lowest && feet.getSquaredDistance(advance) < 16) return false;
+            advance = feet.toImmutable();
+            lowest = Math.min(lowest, feet.getY());
+            return true;
+        }
+    }
+
     /** Count work on the same small shelf, independently of target
      * selection and route churn. A new lower footing buys a fresh survey. */
     static final class Search {
-        private BlockPos origin, looking;
+        private final Trail trail = new Trail();
+        private BlockPos looking;
         private int lastTick, effort, looks, started;
         private final Set<BlockPos> checked = new HashSet<>();
-        private final Set<BlockPos> visited = new HashSet<>();
 
         void clear() {
-            origin = looking = null;
+            trail.clear();
+            resetLook();
+        }
+
+        private void resetLook() {
+            looking = null;
             checked.clear();
-            visited.clear();
             effort = looks = 0;
         }
 
-        boolean visited(BlockPos feet) { return visited.contains(feet); }
+        boolean visited(BlockPos feet) { return trail.visited(feet); }
 
         boolean confined(BlockPos feet, int tick) {
-            if (origin != null && (tick - lastTick > 160 || feet.getY() < origin.getY()
-                    || feet.getSquaredDistance(origin) >= 16)) clear();
-            if (origin == null) origin = feet.toImmutable();
-            visited.add(feet.toImmutable());
+            if (tick - lastTick > 160) clear();
+            if (trail.moved(feet)) resetLook();
             if (tick != lastTick) effort++;
             lastTick = tick;
             return effort >= 28;

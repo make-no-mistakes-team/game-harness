@@ -10647,6 +10647,18 @@ final class TaskRunner {
             || !StairApproach.ready(sight, feet) && LedgeExit.hasLip(feet, probe);
     }
 
+    static StairApproach.Action stairAction(StairApproach search, Perception sight, BlockPos feet,
+                                             boolean grounded, float yaw, int tick,
+                                             java.util.function.Predicate<BlockPos> accept,
+                                             java.util.function.Predicate<BlockPos> descend) {
+        // Firm footing may still be a rejected stair entrance. Let the
+        // same acceptance check choose both when to dig and when to leave.
+        var action = search.next(sight, feet, grounded, yaw, tick, accept);
+        if (grounded && action != StairApproach.Action.DIG && descend.test(search.target()))
+            return StairApproach.Action.DESCEND;
+        return action;
+    }
+
     private boolean approachStair(ClientPlayerEntity player, ClientWorld world, String purpose, int threshold, int tick) {
         BlockPos feet = player.getBlockPos();
         boolean surface = openSurface(player, world);
@@ -10659,12 +10671,11 @@ final class TaskRunner {
         if ((player.isTouchingWater() || shoreExit.active()) && leaveWater(player, tick)) return true;
         if (!stairApproach.active() && (!player.isOnGround() || !seekStairSite(perception, feet,
                 progressMonitor == null || progressMonitor.permitsStair(feet, threshold, tick), this::ledgeCell))) return false;
-        if (!StairApproach.ready(perception, feet)
-                && tryLowerTread(player, world, stairApproach.target(), tick)) return true;
         var previous = stairApproach.target();
-        var action = stairApproach.next(perception, feet, player.isOnGround() && !player.isTouchingWater(),
+        var action = stairAction(stairApproach, perception, feet, player.isOnGround() && !player.isTouchingWater(),
             player.getYaw(), tick, at -> (progressMonitor == null || progressMonitor.permitsStair(at, threshold, tick))
-                && !oreThreatened(feet, at));
+                && !oreThreatened(feet, at), target -> tryLowerTread(player, world, target, tick));
+        if (action == StairApproach.Action.DESCEND) return true;
         if (tracer != null && (!java.util.Objects.equals(previous, stairApproach.target())
                 || action == StairApproach.Action.BLOCKED)) {
             tracer.event("stair_site", "action", action.name(), "from", feet.toShortString(),
@@ -11072,13 +11083,15 @@ final class TaskRunner {
     /** A distant destination can be correct even if the current partial
      * path only returns to the same shelf. Keep complete routes and let
      * ordinary travel establish progress before considering a side exit. */
-    static LedgePlan lowerTread(LedgeExit.Search search, BlockPos tread, double heading, float health,
+    static LedgePlan lowerTread(LedgeExit.Search search, BlockPos tread, BlockPos destination, double fallback, float health,
                                 int tick, Pathfinder.Plan path, LedgeExit.Probe probe,
                                 java.util.function.Predicate<BlockPos> canCut,
                                 java.util.function.Predicate<BlockPos> unseen) {
         var keep = new LedgePlan(LedgeAction.KEEP_ROUTE, null);
         if (!search.confined(tread, tick) || path != null && path.complete()
                 || !LedgeExit.hasLip(tread, probe)) return keep;
+        double heading = destination == null ? fallback
+            : Math.atan2(destination.getZ() - tread.getZ(), destination.getX() - tread.getX());
         var plan = lowerPlan(tread, heading, health, true, probe, canCut, search::visited);
         if (plan.action() != LedgeAction.INSPECT) return plan;
         BlockPos edge = search.inspection(tread, heading, probe, unseen);
@@ -11094,9 +11107,7 @@ final class TaskRunner {
                 || !perception.activeThreats(player).isEmpty() || escapeHeading != null && tick - escapedAt < 100) return false;
         BlockPos tread = ledgeTread(player);
         if (tread == null) return false;
-        double heading = destination == null ? exploreHeadingRad
-            : Math.atan2(destination.getZ() - tread.getZ(), destination.getX() - tread.getX());
-        var plan = lowerTread(shelfSearch, tread, heading, player.getHealth(), tick,
+        var plan = lowerTread(shelfSearch, tread, destination, exploreHeadingRad, player.getHealth(), tick,
             route.hasPlan() ? route.currentPlan() : null,
             p -> tick < blockedLedgeUntil && p.equals(blockedLedgeFloor) ? LedgeExit.Cell.BLOCKED : ledgeCell(p),
             p -> canCutStep(player, p), p -> perception.getObserved(p) == null);

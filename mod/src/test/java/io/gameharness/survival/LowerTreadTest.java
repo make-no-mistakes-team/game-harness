@@ -39,7 +39,7 @@ class LowerTreadTest {
     private LedgeExit.Cell probe(BlockPos p) { return LedgeExit.cell(sight.getObserved(p)); }
 
     private TaskRunner.LedgePlan choose(BlockPos feet, int tick, Pathfinder.Plan route, Predicate<BlockPos> cut) {
-        return TaskRunner.lowerTread(search, feet, 0, 20, tick, route, this::probe, cut,
+        return TaskRunner.lowerTread(search, feet, null, 0, 20, tick, route, this::probe, cut,
             p -> sight.getObserved(p) == null);
     }
 
@@ -189,5 +189,73 @@ class LowerTreadTest {
             assertTrue(Math.abs(stairs.turn() - 132) < 150);
             yaw = stairs.turn();
         }
+    }
+
+    @Test void firmButRefusedStairMustConsiderAVisibleDropAndRecheckAtTheNewTread() {
+        var stairs = new StairApproach();
+        var progress = new ProgressMonitor();
+        var lower = TOP.south().down(3);
+        tread(TOP, Blocks.STONE, true);
+        tread(TOP.east(), Blocks.STONE, true);
+        column(TOP.south(), 3);
+        tread(lower, Blocks.DIRT, false);
+        tread(lower.south(), Blocks.DIRT, false);
+        assertNull(sight.getObserved(TOP.down(2)));
+        assertNull(sight.getObserved(TOP.east().down(2)));
+        assertTrue(StairApproach.ready(sight, TOP));
+        assertFalse(TaskRunner.seekStairSite(sight, TOP, true, this::probe));
+        progress.observeDepth(TOP, 16, true, 1);
+        progress.descentBlocked(true);
+        assertFalse(progress.permitsStair(TOP, 16, 2));
+        assertTrue(TaskRunner.seekStairSite(sight, TOP, progress.permitsStair(TOP, 16, 2), this::probe));
+        assertFalse(new Pathfinder().search(sight, null, TOP, Pathfinder.Goal.near(lower, 0), TerrainPassage.WALK).complete());
+        for (int tick = 2; tick <= 60; tick++) {
+            int now = tick;
+            var action = TaskRunner.stairAction(stairs, sight, TOP, true, 90, now,
+                p -> progress.permitsStair(p, 16, now), target -> {
+                    var plan = TaskRunner.lowerTread(search, TOP, target, Math.PI, 20, now, null,
+                        this::probe, p -> false, p -> sight.getObserved(p) == null);
+                    if (plan.action() == KEEP_ROUTE) return false;
+                    assertEquals(lower, target);
+                    assertEquals(new TaskRunner.LedgePlan(STEP, lower), plan);
+                    return true;
+                });
+            assertNotEquals(StairApproach.Action.DIG, action);
+            if (action == StairApproach.Action.DESCEND) {
+                assertTrue(LedgeExit.valid(TOP, lower, 20, this::probe));
+                assertEquals(StairApproach.Action.DIG, TaskRunner.stairAction(stairs, sight, lower, true, 0,
+                    now + 10, p -> progress.permitsStair(p, 16, now + 10), p -> fail("already at a permitted site")));
+                return;
+            }
+        }
+        fail("the rejected tread prevented a legal drop");
+    }
+
+    @Test void repeatedBoundaryCrossingsAreNotNewTravelTowardTheRecoverySite() {
+        BlockPos site = TOP.east(215).down(9);
+        var order = new TaskRunner.Task("return", TaskRunner.TaskKind.RECOVER_ITEMS, "last_death", 1, site, true, "model");
+        var journey = new DeathMemory.ReturnJourney();
+        for (int i = 0; i <= 4; i++) tread(TOP.east(i), Blocks.STONE, true);
+        var lower = TOP.south().down(3);
+        column(TOP.south(), 3);
+        tread(lower, Blocks.DIRT, false);
+        var route = new Pathfinder().search(sight, null, TOP, Pathfinder.Goal.near(site, 3),
+            Pathfinder.Options.travel(0, false));
+        assertFalse(route.complete());
+        for (int tick = 1; tick <= 120; tick++) {
+            int leg = tick % 40;
+            var feet = TOP.east(Math.min(leg, 40 - leg) / 5);
+            double distance = Math.sqrt(feet.getSquaredDistance(site));
+            assertTrue(distance > DeathMemory.SCATTER_RADIUS);
+            assertEquals(DeathMemory.ReturnJourney.Result.CONTINUE, journey.observe(order, null, distance, tick, tick));
+            var plan = TaskRunner.lowerTread(search, feet, order.pos(), Math.PI, 20, tick, route, this::probe,
+                p -> false, p -> sight.getObserved(p) == null);
+            if (plan.action() != STEP) continue;
+            assertTrue(tick > 40);
+            assertEquals(lower, plan.target());
+            assertTrue(LedgeExit.valid(feet, lower, 20, this::probe));
+            return;
+        }
+        fail("returning to the same four-block boundary kept renewing the search");
     }
 }

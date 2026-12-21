@@ -13,9 +13,10 @@ import net.minecraft.util.math.MathHelper;
 /** Find new surface footing for an authorized excavation. A walking
  * surface over water is not necessarily a place to cut stairs. */
 final class StairApproach {
-    enum Action { DIG, LOOK, APPROACH, SCOUT, BLOCKED }
+    enum Action { DIG, LOOK, APPROACH, SCOUT, BLOCKED, DESCEND }
     private final List<BlockPos> rejected = new ArrayList<>();
-    private BlockPos origin, target, attemptFrom;
+    private final LedgeExit.Trail trail = new LedgeExit.Trail();
+    private BlockPos origin, target;
     private int localFailures;
     private int spent, last, check, progress, looks, sinceLook, refusedAt = -1;
     private float turn, initialYaw;
@@ -31,7 +32,8 @@ final class StairApproach {
     void follow(Pathfinder.Plan plan) { path = plan; }
 
     void clear() {
-        origin = target = attemptFrom = null;
+        origin = target = null;
+        trail.clear();
         localFailures = 0;
         path = null;
         rejected.clear();
@@ -148,11 +150,7 @@ final class StairApproach {
             origin = feet.toImmutable();
             turn = initialYaw = yaw;
         }
-        if (attemptFrom == null || grounded && (feet.getY() < attemptFrom.getY()
-                || feet.getSquaredDistance(attemptFrom) >= 16)) {
-            attemptFrom = feet.toImmutable();
-            localFailures = 0;
-        }
+        if (grounded && trail.moved(feet)) localFailures = 0;
         spent++;
         if (target != null) {
             double now = feet.getSquaredDistance(target);

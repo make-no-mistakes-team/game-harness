@@ -298,6 +298,7 @@ final class TaskRunner {
     private int portalRetryAfterTick;
     private int safeDescentCooldownUntilTick;
     private final Map<String, Integer> localTaskFailureCooldownUntil = new HashMap<>();
+    private final OreDeposits.Retries localOreMisses = new OreDeposits.Retries();
     private static final int LOCAL_TASK_FAILURE_COOLDOWN_TICKS = 200;
     private static final int PORTAL_RETRY_COOLDOWN_TICKS = 1200;
     private static final int MIN_PORTAL_LAVA_SOURCES = 10;
@@ -445,6 +446,7 @@ final class TaskRunner {
         exploredSurfaceSectors.clear();
         exploredSurfaceRegions.clear();
         localTaskFailureCooldownUntil.clear();
+        localOreMisses.clear();
         exploreClimbCooldownUntilTick = 0;
         safeDescentCooldownUntilTick = 0;
         lastExploredSectorKey = Long.MIN_VALUE;
@@ -2364,7 +2366,21 @@ final class TaskRunner {
     }
 
     boolean availableOre(BlockPos feet, BlockPos pos) {
-        return safeMineLocation(pos, false) && !oreThreatened(feet, pos);
+        return safeMineLocation(pos, false) && !oreThreatened(feet, pos) && !repeatOreMiss(feet, pos);
+    }
+
+    private boolean repeatOreMiss(BlockPos feet, BlockPos pos) {
+        var owner = active == null ? queue.peekFirst() : active;
+        if (!modelControlled && localOreMisses.repeated(pos, lastTick, miss -> miss.holds(perception, feet,
+                bestPickaxeTier(client.player), scaffoldCount(client.player)))) return true;
+        return fieldWork.repeatsMiss(owner, pos, miss -> miss.holds(perception, feet,
+            bestPickaxeTier(client.player), scaffoldCount(client.player)));
+    }
+
+    private List<OreDeposits.Refusal> refusedOre() {
+        var player = client == null ? null : client.player;
+        return player == null ? List.of() : OreDeposits.Refusal.after(perception, minePursuit,
+            active.pos(), activeTargetBlock, player.getBlockPos(), bestPickaxeTier(player), scaffoldCount(player));
     }
 
     private BlockPos remainingOre(MiningFace.Kind kind, BlockPos requested, BlockPos feet) {
@@ -2974,9 +2990,10 @@ final class TaskRunner {
         for (BlockPos pos : observedOre(kind)) {
             if (pos.getSquaredDistance(player.getBlockPos()) > 8 * 8 || sameVein && !miningFace.connected(pos)
                     || furnace != null && pos.getSquaredDistance(furnace) > 9.5 * 9.5) continue;
-            if (oreThreatened(player.getBlockPos(), pos) || !witnessedOre(kind, pos)) continue;
+            if (!witnessedOre(kind, pos) || !availableOre(player.getBlockPos(), pos)) continue;
             double score = mineScore(player, pos, false);
-            if (score >= bestScore || !atOreStance(player, pos) || !safeMineSite(player, pos) || !canAimAt(player, pos)) continue;
+            if (score >= bestScore || !atOreStance(player, pos) || MiningFace.supports(player.getBoundingBox(), pos)
+                    || !canAimAt(player, pos)) continue;
             if (miningKind(world.getBlockState(pos)) != kind) continue;
             bestScore = score;
             best = pos;
@@ -3013,7 +3030,7 @@ final class TaskRunner {
             double best = Double.POSITIVE_INFINITY;
             Vec3d eye = player.getEyePos();
             for (BlockPos ore : observedOre(miningFace.vein())) {
-                if (!miningFace.connected(ore) || !safeMineSite(player, ore) || oreThreatened(feet, ore)
+                if (!miningFace.connected(ore) || !availableOre(feet, ore) || MiningFace.supports(player.getBoundingBox(), ore)
                         || !witnessedOre(miningFace.vein(), ore) || atOreStance(player, ore)) continue;
                 Vec3d center = Vec3d.ofCenter(ore);
                 double distance = eye.squaredDistanceTo(center);
@@ -3351,7 +3368,8 @@ final class TaskRunner {
             miningFace.abandonTarget();
             return false;
         }
-        if (target != null && miningFace.targetKind().ore() && oreThreatened(player.getBlockPos(), target)) {
+        if (target != null && miningFace.targetKind().ore()
+                && (oreThreatened(player.getBlockPos(), target) || repeatOreMiss(player.getBlockPos(), target))) {
             miningFace.abandonTarget();
             route.clear();
             return false;
@@ -8670,9 +8688,8 @@ final class TaskRunner {
                         return localTask(TaskKind.CRAFT, "furnace", 1, null);
                     }
                     if (GuiHands.countFuelUnits(player) < ironNeeded) {
-                        if (coal == 0 && !perception.nearestOreTargets(Perception.OreKind.COAL, player.getBlockPos(), 1, blacklistedTargets).isEmpty()) {
-                            return localTask(TaskKind.MINE_ORE, "coal", 4, null);
-                        }
+                        Task fuel = coal == 0 ? localCoal(player, false) : null;
+                        if (fuel != null) return fuel;
                         return localTask(TaskKind.GATHER_WOOD, "logs", 3, null);
                     }
                     return localTask(TaskKind.SMELT, "raw_iron", ironNeeded, null);
@@ -8720,19 +8737,16 @@ final class TaskRunner {
                     return localTask(TaskKind.CRAFT, "furnace", 1, null);
                 }
                 if (GuiHands.countFuelUnits(player) < 3) {
-                    if (coal == 0 && !perception.nearestOreTargets(Perception.OreKind.COAL, player.getBlockPos(), 1, blacklistedTargets).isEmpty()) {
-                        return localTask(TaskKind.MINE_ORE, "coal", 4, null);
-                    }
+                    Task fuel = coal == 0 ? localCoal(player, false) : null;
+                    if (fuel != null) return fuel;
                     return localTask(TaskKind.GATHER_WOOD, "logs", 3, null);
                 }
                 return localTask(TaskKind.SMELT, "raw_iron", 3, null);
             }
             // Grab a bit of coal first if very close, then mine iron ore!
             if (coal < 3 && torches < 4) {
-                List<BlockPos> nearCoal = perception.nearestOreTargets(Perception.OreKind.COAL, player.getBlockPos(), 1, blacklistedTargets);
-                if (!nearCoal.isEmpty() && nearCoal.get(0).getSquaredDistance(player.getBlockPos()) < 22 * 22) {
-                    return localTask(TaskKind.MINE_ORE, "coal", 4, nearCoal.get(0));
-                }
+                Task fuel = localCoal(player, true);
+                if (fuel != null) return fuel;
             }
             return localTask(TaskKind.MINE_ORE, "iron", 3 - ironIngots, null);
         }
@@ -8783,6 +8797,19 @@ final class TaskRunner {
     private boolean isLocalTaskOnCooldown(TaskKind kind, String target, int tick) {
         Integer until = localTaskFailureCooldownUntil.get(localCooldownKey(kind, target));
         return until != null && tick < until;
+    }
+
+    private Task localCoal(ClientPlayerEntity player, boolean close) {
+        var deposits = new OreDeposits(perception, player.getPos(), canMineNow(player), reflexes.flood::protects);
+        return localCoal(deposits, player.getInventory(), close,
+            p -> !MiningFace.supports(player.getBoundingBox(), p) && availableOre(player.getBlockPos(), p));
+    }
+
+    Task localCoal(OreDeposits deposits, net.minecraft.inventory.Inventory pack, boolean close,
+                   java.util.function.Predicate<BlockPos> available) {
+        if (OreDeposits.suitableUses(Perception.OreKind.COAL, pack) == 0) return null;
+        var site = deposits.fuel(close, blacklistedTargets, available);
+        return site == null ? null : localTask(TaskKind.MINE_ORE, "coal", 4, site);
     }
 
     private Task localTask(TaskKind kind, String target, int count, BlockPos pos) {
@@ -11682,7 +11709,9 @@ final class TaskRunner {
             var physical = orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);
             if (physical != null) {
                 outcome = physical.outcome();
-                fieldWork.finish(active, outcome);
+                // The ledger distinguishes a terminal miss from an interrupted
+                // repair. Snapshot the failed approach before endMiningTask.
+                fieldWork.finish(active, outcome, this::refusedOre);
             }
             fieldWork.reconcile(orders);
             if (!observing && tracer != null) {
@@ -11695,7 +11724,10 @@ final class TaskRunner {
                 result.addProperty("detail", detail);
                 tracer.event("task_finish", result);
             }
-            if (!observing && !"completed".equals(outcome) && !"replaced".equals(outcome) && "local".equals(active.source())) {
+            if (!observing && !"completed".equals(outcome) && !"replaced".equals(outcome)
+                    && !"interrupted".equals(outcome) && "local".equals(active.source())) {
+                if (!modelControlled && active.kind() == TaskKind.MINE_ORE)
+                    localOreMisses.remember(refusedOre(), tick + LOCAL_TASK_FAILURE_COOLDOWN_TICKS);
                 localTaskFailureCooldownUntil.put(
                     localCooldownKey(active.kind(), active.target()),
                     tick + LOCAL_TASK_FAILURE_COOLDOWN_TICKS);

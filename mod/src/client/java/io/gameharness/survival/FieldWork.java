@@ -6,10 +6,12 @@ import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import net.minecraft.util.math.BlockPos;
 
 /**
@@ -68,6 +70,8 @@ final class FieldWork {
     private String waitingSearch;
     private int spotted;
     private Task interruptedSearch, deposit, filled;
+    private Task missedSearch;
+    private final LinkedHashMap<BlockPos, OreDeposits.Refusal> misses = new LinkedHashMap<>();
     private Rule branch;
     private boolean ready;
     private int revised = -1;
@@ -80,6 +84,8 @@ final class FieldWork {
         used.clear();
         excursion = waitingSearch = null;
         interruptedSearch = deposit = filled = null;
+        missedSearch = null;
+        misses.clear();
         from = null;
         arrival = false;
     }
@@ -174,13 +180,36 @@ final class FieldWork {
     // A landmark may first come into view on the last step. Recheck the
     // granted nearby options once before spending on the onward itinerary.
     void finish(Task work, String result) {
+        finish(work, result, List::of);
+    }
+
+    void finish(Task work, String result, Supplier<List<OreDeposits.Refusal>> rejected) {
         if ("interrupted".equals(result)) return;
+        if (work == missedSearch) {
+            missedSearch = null;
+            misses.clear();
+        }
         if (deposit != null && deposit.id().equals(work.id())) {
             if ("completed".equals(result)) filled = interruptedSearch;
+            else if (!"replaced".equals(result)) {
+                if (missedSearch != interruptedSearch) misses.clear();
+                missedSearch = interruptedSearch;
+                for (var miss : rejected.get()) misses.putLast(miss.site(), miss);
+                while (misses.size() > 16) misses.pollFirstEntry();
+            }
             interruptedSearch = deposit = null;
         }
         arrival = "completed".equals(result) && "model".equals(work.source()) && travel(work)
             && remaining.stream().anyMatch(option -> option.rule().when() == When.NEARBY);
+    }
+
+    OreDeposits.Refusal refusal(Task search, BlockPos site) {
+        return search != null && search == missedSearch ? misses.get(site) : null;
+    }
+
+    boolean repeatsMiss(Task search, BlockPos site, Predicate<OreDeposits.Refusal> unchanged) {
+        var miss = refusal(search, site);
+        return miss != null && unchanged.test(miss);
     }
 
     /** A vein can come into view between the five-tick opportunity checks,

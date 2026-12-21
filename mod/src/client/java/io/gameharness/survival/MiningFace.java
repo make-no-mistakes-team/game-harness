@@ -59,6 +59,7 @@ final class MiningFace {
         // or approach from another ledge. Keep the failed face out of this attempt.
         void decline(BlockPos pos) { declined.add(pos.toImmutable()); }
         boolean declined(BlockPos pos) { return declined.contains(pos); }
+        List<BlockPos> declinedFaces() { return List.copyOf(declined); }
 
         boolean canSearchElsewhere(BlockPos requested) {
             return requested == null && destination == null;

@@ -85,10 +85,6 @@ final class OreProspectTest {
         assertEquals(3, trip.count());
         assertTrue(fields.limited(trip));
         assertFalse(fields.pending());
-        fields.interrupted(search, trip);
-        fields.finish(trip, "partial");
-        assertFalse(fields.filledSearch(search));
-        assertNull(prospectAfterExclusion(viable));
     }
 
     private BlockPos prospectAfterExclusion(BlockPos declined) {

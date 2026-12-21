@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,16 +42,77 @@ final class OreDeposits {
 
     private record Site(BlockPos pos, int steps, int seen) {}
 
+    /** Player only can propose the same coordinates on the very next
+     * tick, even when a different deposit is still available. */
+    static final class Retries {
+        private record Recent(Refusal refusal, int until) {}
+        private final java.util.LinkedHashMap<BlockPos, Recent> recent = new java.util.LinkedHashMap<>();
+
+        void clear() { recent.clear(); }
+
+        void remember(List<Refusal> declines, int until) {
+            for (var miss : declines) recent.putLast(miss.site(), new Recent(miss, until));
+            while (recent.size() > 16) recent.pollFirstEntry();
+        }
+
+        boolean repeated(BlockPos site, int tick, Predicate<Refusal> unchanged) {
+            var old = recent.get(site);
+            return old != null && tick < old.until() && unchanged.test(old.refusal());
+        }
+    }
+
+    // Keep an approach refusal separate from the resource index. Seeing
+    // the same wall again does not open it. A better kit, a newly opened
+    // face or a different working stance can justify a new approach.
+    record Refusal(BlockPos site, BlockPos from, BlockState material, int openings, int pickTier, int blocks) {
+        private static int openings(Perception sight, BlockPos site) {
+            int sides = 0;
+            for (var side : Direction.values())
+                if (Pathfinder.dry(sight.remembered(site.offset(side)))) sides |= 1 << side.ordinal();
+            return sides;
+        }
+
+        static List<Refusal> after(Perception sight, MiningFace.Pursuit pursuit, BlockPos requested,
+                                   BlockPos target, BlockPos feet, int tier, int blocks) {
+            var sites = new LinkedHashSet<BlockPos>();
+            if (target != null) sites.add(target);
+            if (pursuit.site(requested) != null) sites.add(pursuit.site(requested));
+            sites.addAll(pursuit.declinedFaces());
+            return sites.stream().limit(16).map(p -> new Refusal(p, feet.toImmutable(),
+                sight.remembered(p), openings(sight, p), tier, blocks)).toList();
+        }
+
+        boolean holds(Perception sight, BlockPos feet, int tier, int scaffolds) {
+            if (material != sight.remembered(site) || tier > pickTier || scaffolds > blocks
+                    || (openings(sight, site) & ~openings) != 0) return false;
+            return feet.equals(from) || !Pathfinder.dry(sight.remembered(feet))
+                || !Pathfinder.dry(sight.remembered(feet.up()))
+                || !Perception.isSolidSupport(sight.remembered(feet.down()))
+                || sight.isNearKnownLava(feet.getX(), feet.getY(), feet.getZ())
+                || Pathfinder.isAdjacentToOpenLavaDrop(sight, feet.getX(), feet.getY(), feet.getZ())
+                || !MiningFace.pickupReach(site, sight, feet.getX(), feet.getY(), feet.getZ());
+        }
+    }
+
     // Discovery only needs a witnessed face. An authorized nearby trip
     // compares actual candidates, preferring a known approach if there is
     // a choice. A sparse map is not evidence that a site is inaccessible.
     BlockPos prospect(Perception.OreKind kind, boolean nearby, Set<BlockPos> skip, Predicate<BlockPos> available) {
-        double radius = nearby ? 16 : Perception.MAX_ORE_TARGET_DIST;
+        return prospect(kind, nearby ? 16 : Perception.MAX_ORE_TARGET_DIST, nearby, skip, available);
+    }
+
+    BlockPos fuel(boolean close, Set<BlockPos> skip, Predicate<BlockPos> available) {
+        return prospect(Perception.OreKind.COAL, close ? 22 : Perception.MAX_ORE_TARGET_DIST, true, skip,
+            p -> (!close || feet.getSquaredDistance(p) < 22 * 22) && available.test(p));
+    }
+
+    private BlockPos prospect(Perception.OreKind kind, double radius, boolean compareWalks, Set<BlockPos> skip,
+                              Predicate<BlockPos> available) {
         BlockPos best = null;
         int steps = -1;
         for (var p : sight.nearestOreTargets(kind, feet, SAMPLE, skip, radius)) {
             if ((!sight.isDiagnosticRevealOres() && !exposed(kind, p)) || !available.test(p)) continue;
-            if (!nearby || sight.isDiagnosticRevealOres()) return p;
+            if (!compareWalks || sight.isDiagnosticRevealOres()) return p;
             if (best == null) {
                 best = p;
                 continue;

@@ -5921,6 +5921,7 @@ final class TaskRunner {
     private boolean mayOpenPocket(ClientPlayerEntity player, ClientWorld world, BlockPos pocket, BlockPos wall) {
         return player == client.player && world == client.world && pickupRim(player, pocket)
             && wall.equals(PickupPassage.blocker(perception, player.getBlockPos(), pocket))
+            && PickupPassage.exit(perception, pocket, p -> clearSheetStep(world, p))
             && !portal.protects(wall) && isSafePassageBlocker(player, world, wall)
             && hasPocketTool(player, perception.getObserved(wall))
             && PickupPassage.stable(perception, world::getBlockState, wall)

@@ -31,9 +31,8 @@ final class PickupPassage {
         return false;
     }
 
-    // One ordinary stone/soil block between the player and a short drop. An
-    // opening can reveal the side stair, so require the stair before stepping
-    // or breaking the ore, but not before clearing the obstructing face.
+    // Locate one ordinary stone or soil block between the player and a
+    // short drop. The caller must verify an exit before authorizing a cut.
     static BlockPos blocker(Perception sight, BlockPos feet, BlockPos pocket) {
         if (!adjacent(feet, pocket) || !Pathfinder.dry(sight.getObserved(pocket.up()))
                 || sight.isNearKnownLava(pocket.getX(), pocket.getY(), pocket.getZ())) return null;

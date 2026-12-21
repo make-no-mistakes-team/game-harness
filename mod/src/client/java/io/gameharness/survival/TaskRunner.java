@@ -340,6 +340,7 @@ final class TaskRunner {
         if (active != null) {
             boolean crossing = expectedTransfer(active, from, to, portal != null && portal.enteringBuiltPortal(),
                 activeTargetBlock != null);
+            if (crossing && active.kind() == TaskKind.CAST_PORTAL) portal.freezeEntry();
             finishActive(crossing ? "completed" : "replaced", crossing
                 ? "entered " + to.getValue() : "unexpected transfer to " + to.getValue(), tick);
         }
@@ -5913,6 +5914,10 @@ final class TaskRunner {
                 return;
             }
             var price = portal.quote(player, world, frame);
+            if (price.inProgress() && !price.ready()) {
+                finishActive("blocked", price.reason(), currentTick);
+                return;
+            }
             // A paid attempt rechecks its actual footprint at the dock. Requiring
             // a new kit here would strand the material already placed.
             if (!price.inProgress() && !PortalOptions.startable(price)) {
@@ -5926,6 +5931,10 @@ final class TaskRunner {
                 // inspection. The caster re-prices before it spends anything.
             }
             portal.start(player, world, frame);
+            if (!portal.isActive()) {
+                finishActive("blocked", portal.statusText(), currentTick);
+                return;
+            }
         }
         PortalCaster.RunStatus st = portal.tick(player, world, currentTick);
         statusText = portal.statusText();
@@ -7634,11 +7643,12 @@ final class TaskRunner {
         BlockPos at;
         switch (task.kind()) {
             case CAST_PORTAL -> {
-                if (tick < portalRetryAfterTick || portal.isActive() || portalOptions.choose(task.target()) == null)
+                if (portal.isActive() || portalOptions.choose(task.target()) == null)
                     return null;
                 var price = PortalOptions.observe(player, client.world, perception, portal, caves.lava, tick,
                     isUndergroundOrRoofed(player, client.world));
                 String method = price.choose(task.target());
+                if (tick < portalRetryAfterTick && !"frame".equals(method)) return null;
                 return method == null ? null : new Task(task.id(), task.kind(), method, 1, null, task.safeMode(), task.source());
             }
             case EXPLORE_CAVE -> {

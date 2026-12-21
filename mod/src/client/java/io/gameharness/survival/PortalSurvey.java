@@ -18,7 +18,11 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
 /** Compare the cost of finishing a specific build with reachable stock. No live world reads. */
-record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cost) {
+record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cost, PortalOpening.Step opening) {
+    PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cost) {
+        this(work, quote, report, cost, null);
+    }
+
     record Stock(int supports, int obsidian, int lava, int water, int empty, boolean igniter, int pickUses) {
         static Stock carried(ClientPlayerEntity player) {
             var inv = player.getInventory();
@@ -53,7 +57,7 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         return price(work, stock, supply, report, progress, obstacle, 0);
     }
 
-    private static PortalSurvey price(PortalWorksite work, Stock stock, PortalSupply supply, ScanReport report,
+    static PortalSurvey price(PortalWorksite work, Stock stock, PortalSupply supply, ScanReport report,
                                       Progress progress, String obstacle, int steps) {
         boolean frame = work.method() == Method.FRAME;
         boolean shore = work.method() == Method.SHORE;
@@ -66,7 +70,7 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         int missingSources = supply.missing(carries, shore);
         boolean needWater = pours > 0 && !progress.wet() && stock.water() == 0;
         boolean needIgniter = !progress.lit() && !stock.igniter();
-        int cuts = progress == Progress.NEW ? (shore ? 8 : 4) : progress.needsCuts() ? 1 : 0;
+        int cuts = progress == Progress.NEW ? (shore ? 8 : 4 + work.clear().size()) : progress.needsCuts() ? 1 : 0;
         boolean needPick = !frame && stock.pickUses() < cuts;
         List<String> reasons = new ArrayList<>();
         if (obstacle != null) reasons.add(obstacle);
@@ -75,7 +79,8 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         if (missingSupports > 0) reasons.add("need " + missingSupports + " more nonflammable supports");
         if (missingObsidian > 0) reasons.add("need " + missingObsidian + " more obsidian");
         if (needWater) reasons.add("need water bucket");
-        if (progress.wet() && stock.empty() + stock.lava() == 0) reasons.add("need empty bucket to recover water");
+        if (progress.wet() && stock.empty() == 0 && (frame || stock.lava() == 0))
+            reasons.add("need empty bucket to recover water");
         if (needIgniter) reasons.add("need flint and steel");
         if (needPick) reasons.add("need a pickaxe with at least " + cuts + " uses");
         boolean valid = obstacle == null && missingSources == 0;
@@ -110,6 +115,13 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
                              boolean frame, Set<ShoreSite> rejected, Set<BlockPos> blocked,
                              Set<BlockPos> spent, Set<PortalSupply.Approach> failed,
                              java.util.function.Predicate<PortalWorksite> separate) {
+        return find(probe, lava, feet, stock, frame, rejected, blocked, spent, failed, separate, new PortalOpening());
+    }
+
+    static PortalSurvey find(CellProbe probe, Collection<BlockPos> lava, BlockPos feet, Stock stock,
+                             boolean frame, Set<ShoreSite> rejected, Set<BlockPos> blocked,
+                             Set<BlockPos> spent, Set<PortalSupply.Approach> failed,
+                             java.util.function.Predicate<PortalWorksite> separate, PortalOpening openings) {
         var local = new ArrayList<BlockPos>();
         if (!frame) for (BlockPos p : lava) if (p.getSquaredDistance(feet) <= 30 * 30) local.add(p);
         var shores = new ArrayList<PortalWorksite>();
@@ -166,6 +178,11 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
                 break;
             }
             if (++tried == 6) break;
+        }
+        if (!frame && !best.quote.validSite()) {
+            var alternative = openings.near(feet).find(probe, local, reachable, stock, report,
+                rejected, blocked, spent, failed, separate);
+            if (alternative != null) return alternative;
         }
         return best;
     }

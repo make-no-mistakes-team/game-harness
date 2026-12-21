@@ -140,18 +140,36 @@ final class ShoreWaterfallTest {
             var targets = new HashSet<>(site.pouredCells());
             targets.remove(site.a1().down());
             targets.remove(site.a2().down());
+            assertEquals(targets, new HashSet<>(fall.upper()));
+            var left = site.a0().up();
+            var right = site.a3().up();
+            var splash = Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 4);
+            assertFalse(boundary.canPour(left, fall.source()));
+            assertFalse(boundary.canPour(right, fall.source()));
+            cells.put(left.offset(site.along()), splash);
+            cells.put(right.offset(site.backAlong()), splash);
+            assertEquals(left, fall.select(placed, null, this::read, p -> p.equals(left) ? 0 : 1));
+            assertEquals(right, fall.select(placed, null, this::read, p -> p.equals(right) ? 0 : 1));
+            assertEquals(left, fall.select(placed, left, this::read, p -> p.equals(right) ? 0 : 1));
+            assertEquals(right, fall.select(placed, left, this::read,
+                p -> p.equals(right) ? 0 : Double.POSITIVE_INFINITY));
+            set(left.offset(site.along()), Blocks.AIR);
+            assertEquals(right, fall.select(placed, left, this::read, p -> p.equals(right) ? 0 : 1));
             while (placed.size() < targets.size()) {
-                BlockPos p = fall.next(placed);
+                for (BlockPos cell : targets) {
+                    if (placed.contains(cell) || cell.getManhattanDistance(fall.source()) == 1) continue;
+                    var coolant = cell.offset(cell.getY() == 3 ? site.shore()
+                        : cell.down(cell.getY()).equals(site.a0()) ? site.along() : site.backAlong());
+                    cells.put(coolant, splash);
+                }
+                BlockPos p = fall.select(placed, null, this::read, cell -> cell.getSquaredDistance(fall.pad()));
                 assertNotNull(p);
                 assertTrue(targets.contains(p));
                 assertTrue(read(fall.contact(p)).blocksMovement());
                 assertEquals(1, p.getManhattanDistance(fall.contact(p)));
                 if (p.getManhattanDistance(fall.source()) != 1) {
-                    assertFalse(boundary.canPour(p, fall.source()));
                     var coolant = p.offset(p.getY() == 3 ? site.shore()
                         : p.down(p.getY()).equals(site.a0()) ? site.along() : site.backAlong());
-                    assertTrue(read(coolant).isAir());
-                    cells.put(coolant, Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 4));
                     assertTrue(boundary.canPour(p, fall.source()));
                     set(coolant, Blocks.AIR);
                 } else assertTrue(boundary.canPour(p, fall.source()));
@@ -159,7 +177,7 @@ final class ShoreWaterfallTest {
                 assertTrue(placed.add(p));
             }
             assertEquals(targets, placed);
-            assertNull(fall.next(placed));
+            assertNull(fall.select(placed, null, this::read, p -> 0));
             assertTrue(fall.canStand(fall.pad(), this::read));
             set(fall.pad().down(), Blocks.MAGMA_BLOCK);
             assertFalse(fall.canStand(fall.pad(), this::read));

@@ -17,8 +17,17 @@ import net.minecraft.util.math.Direction;
 
 /** A surveyed work pad, independent of the shape, height and contiguity of the lava. */
 record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<BlockPos> fill,
-                      int supports) {
+                      int supports, BlockPos dockOverride) {
     enum Method { SHORE, MOLD, FRAME }
+
+    PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<BlockPos> fill, int supports) {
+        this(site, method, clear, fill, supports, null);
+    }
+
+    /** Keep the paid plane and return point. Casting curbs and drains are no longer fill obligations. */
+    PortalWorksite asFrame() {
+        return method == Method.FRAME ? this : new PortalWorksite(site, Method.FRAME, List.of(), List.of(), 0, dock());
+    }
 
     static boolean nearBank(ShoreSite site, BlockPos feet) {
         BlockPos pad = site.a1().offset(site.shore(), 2).up();
@@ -94,6 +103,7 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
     }
 
     BlockPos dock() {
+        if (dockOverride != null) return dockOverride;
         if (method == Method.MOLD) return new ShoreWaterfall(site).pad();
         BlockPos stand = site.a2().offset(site.shore(), 2);
         return method == Method.SHORE ? stand.up() : stand;
@@ -101,8 +111,7 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
 
     /** Cut a recessed basin in a dry pad. The water curtain is on the far
      * side, so the two front treads stay connected to the supply route. */
-    private static PortalWorksite basin(CellProbe probe, ShoreSite proposed) {
-        ShoreSite s = new ShoreSite(proposed.foot0().down(), proposed.along(), proposed.shore());
+    static PortalWorksite basin(CellProbe probe, ShoreSite s, List<BlockPos> inspect) {
         ShoreWaterfall fall = new ShoreWaterfall(s);
         var supports = new HashSet<>(fall.supports());
         List<BlockPos> clear = new ArrayList<>();
@@ -111,7 +120,11 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
             BlockPos base = s.a0().offset(s.along(), x);
             for (int row = -1; row <= 2; row++) {
                 BlockPos floor = base.offset(s.shore(), row);
-                if (row == 0) {
+                if (inspect != null && probe.unknown(floor)) {
+                    // The next view can reveal ground or a void. Never bill an
+                    // unknown cell as foundation or include it in a walking route.
+                    inspect.add(floor);
+                } else if (row == 0) {
                     // Material must be mineable, with another full layer
                     // underneath. Check the hidden part again before each cut.
                     if (!probe.isSolid(floor) || !probe.isClearableDryBlock(floor)
@@ -129,7 +142,7 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                 for (int y = height; y >= 1; y--) {
                     BlockPos p = floor.up(y);
                     if (probe.isPassableAir(p) || probe.unknown(p)) continue;
-                    if (probe.isSolid(p) && supports.remove(p)) continue;
+                    if (probe.isSolid(p) && !(y == 1 && probe.unknown(floor)) && supports.remove(p)) continue;
                     if (!probe.isClearableDryBlock(p) || clear.size() >= 24) return null;
                     clear.add(p);
                 }
@@ -142,10 +155,12 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
     }
 
     static PortalWorksite dry(CellProbe probe, ShoreSite s, Method method) {
-        if (method == Method.MOLD) return basin(probe, s);
+        if (method == Method.MOLD)
+            return basin(probe, new ShoreSite(s.foot0().down(), s.along(), s.shore()), null);
         List<BlockPos> fill = new ArrayList<>();
         List<BlockPos> clear = new ArrayList<>();
-        int supports = 4;
+        var access = CarriedFrame.access(s, probe, Set.of(), false);
+        if (access == null) return null;
         for (int x = 0; x < 4; x++) {
             BlockPos base = s.a0().offset(s.along(), x);
             for (int row = 2; row >= 0; row--) {
@@ -154,27 +169,23 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                     if (!probe.isClearableDryBlock(floor) || !probe.isSolid(floor)
                             || !probe.isSubsurfaceFloorOrLava(floor.down()) || probe.isStillLava(floor.down())) return null;
                 } else if (probe.unknown(floor) && probe.isClearableDryBlock(floor.up())
-                        && !floor.up().equals(s.dryStep()) && !floor.up().equals(s.dryTower().down())) {
+                        && !access.keep().contains(floor.up())) {
                     fill.add(floor);
                 } else if (!probe.isSolid(floor)) {
                     if (!probe.isPassableAir(floor) || !probe.isSolid(floor.down()) || fill.size() >= 4) return null;
                     fill.add(floor);
                 }
-                int height = row == 2 && x == 1 ? 5 : 4;
+                int height = access.keep().contains(floor.up(2)) ? 5 : 4;
                 for (int y = height; y > 0; y--) {
                     BlockPos p = floor.up(y);
                     if (probe.isPassableAir(p) || probe.unknown(p)) continue;
-                    if (probe.isSolid(p) && (p.equals(s.dryStep()) || p.equals(s.dryTower().down())
-                            || p.equals(s.dryTower()) || p.equals(s.s9()))) {
-                        supports--;
-                        continue;
-                    }
+                    if (probe.isSolid(p) && access.keep().contains(p)) continue;
                     if (!probe.isClearableDryBlock(p) || clear.size() >= 16) return null;
                     clear.add(p);
                 }
             }
         }
-        return new PortalWorksite(s, method, List.copyOf(clear), List.copyOf(fill), supports + fill.size());
+        return new PortalWorksite(s, method, List.copyOf(clear), List.copyOf(fill), access.cost() + fill.size());
     }
 
     record Walk(BlockPos from, int distance) {}

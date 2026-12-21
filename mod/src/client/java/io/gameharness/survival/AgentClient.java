@@ -434,6 +434,18 @@ public final class AgentClient implements ClientModInitializer {
                     pouredArr.add(c);
                 }
                 obj.add("cast_poured_cells", pouredArr);
+                var manual = portal.castPlacedCells();
+                if (!manual.isEmpty()) {
+                    JsonArray cells = new JsonArray();
+                    for (var position : manual) {
+                        JsonArray xyz = new JsonArray(3);
+                        xyz.add(position.getX());
+                        xyz.add(position.getY());
+                        xyz.add(position.getZ());
+                        cells.add(xyz);
+                    }
+                    obj.add("cast_placed_cells", cells);
+                }
             }
         }
         if (alive) {

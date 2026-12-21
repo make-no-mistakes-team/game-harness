@@ -112,16 +112,8 @@ final class PortalWorksiteTest {
         var plan = PortalWorksite.findDry(bank, FEET, Method.FRAME, 4, Set.of());
         assertNotNull(plan);
         var site = plan.site();
-        var placed = new HashSet<BlockPos>();
-        for (BlockPos p : site.frameBuildOrder()) {
-            boolean anchor = bank.isSolid(p.down()) || placed.contains(p.down());
-            for (Direction d : Direction.Type.HORIZONTAL) anchor |= placed.contains(p.offset(d));
-            assertTrue(anchor, "unsupported placement: " + p);
-            assertFalse(site.interiorCells().contains(p));
-            assertTrue(placed.add(p));
-        }
-        assertTrue(placed.containsAll(site.allFrameCells()));
-        assertEquals(4, placed.size() - site.allFrameCells().size());
+        assertEquals(10, new HashSet<>(site.allFrameCells()).size());
+        assertEquals(4, CarriedFrame.remaining(plan, bank, Set.of()));
         assertNotEquals(site, PortalWorksite.findDry(bank, FEET, Method.FRAME, 4, Set.of(site)).site());
         assertNull(PortalWorksite.findDry(bank, FEET, Method.MOLD, 6, Set.of()));
     }

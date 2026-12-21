@@ -67,6 +67,7 @@ final class Motor {
     private boolean focused;
     private boolean working;
     private final WorkStance workStance = new WorkStance();
+    private boolean walkingWorkPad;
     private boolean releaseForStep;
     private int tick;
     private long aimRevision;
@@ -203,6 +204,7 @@ final class Motor {
     void resetForLife() {
         cuts.reset();
         footing.reset();
+        workStance.reset();
         gait.reset();
         motion.reset();
         glanceHoldUntilTick = -1;
@@ -220,7 +222,7 @@ final class Motor {
         tick = currentTick;
         mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
-        focused = shortApproach = working = releaseForStep = false;
+        focused = shortApproach = working = walkingWorkPad = releaseForStep = false;
         cuts.beginTick(currentTick);
         wantForward = false;
         wantBack = false;
@@ -254,9 +256,7 @@ final class Motor {
         var opts = client.options;
         var player = client.player;
         if (player != null && !player.hasVehicle() && !player.isInLava()) guardMovement(player);
-        wantSneak = workStance.hold(tick, wantSneak, working && player != null && player.isOnGround()
-            && !player.isTouchingWater() && !player.isInLava() && !player.hasVehicle()
-            && !committedLaunch && !wantJump && landing == null && !releaseForStep);
+        else workStance.reset();
         if (wantSneak) wantSprint = false;
         boolean safeJump = wantJump && (player == null || player.isTouchingWater() || hasJumpHeadroom(player));
         opts.forwardKey.setPressed(wantForward);
@@ -293,6 +293,9 @@ final class Motor {
 
     private void guardMovement(ClientPlayerEntity player) {
         boolean wet = player.isTouchingWater();
+        boolean atWork = working && player.isOnGround() && !wet && !committedLaunch
+            && !wantJump && landing == null && !releaseForStep;
+        if (!atWork) workStance.reset();
         if (!committedLaunch && (wet || player.isOnGround() || !footing.recovering(player.getPos()))) {
             double forward = wantForward ? 1 : wantBack ? -1 : 0;
             double right = wantRight ? 1 : wantLeft ? -1 : 0;
@@ -302,6 +305,9 @@ final class Motor {
             double dx = (-forward * sin - right * cos) * length;
             double dz = (forward * cos - right * sin) * length;
             Vec3d v = player.getVelocity();
+            // Only a dry work walk may relax a route's general proximity
+            // warning. The actual stride vetoes below always take precedence.
+            if (atWork) wantSneak = workStance.hold(footing, player.getPos(), v, dx, dz, wantSneak, walkingWorkPad);
             switch (footing.check(player.getPos(), v, dx, dz, wet, wantJump, landing, player.isOnGround(), player.getHealth())) {
                 case FREE -> {}
                 case WALK -> wantSprint = false;
@@ -424,21 +430,55 @@ final class Motor {
     }
 
     void deliberateWork() { working = true; }
-    void holdWorkingHeight() { workStance.renew(tick); }
-    void releaseForStep() { releaseForStep = true; }
+    void walkOnWorkPad() { walkingWorkPad = true; }
+    void releaseForStep() {
+        releaseForStep = true;
+        if (walkingWorkPad) wantSneak = false;
+    }
 
-    /** A standing ray can disappear at crouched eye height. Stay crouched
-     * while shifting to a better angle instead of sampling both poses in a loop. */
+    /** A bucket must see the same pose that will be held through the use.
+     * The caller separately checks the live ray and consecutive eye samples. */
+    boolean workPoseReady() {
+        var player = client.player;
+        if (player == null || !working || !player.isOnGround() || player.isTouchingWater()
+                || player.isInLava() || player.hasVehicle() || wantJump || landing != null || committedLaunch
+                || wantForward || wantBack || wantLeft || wantRight || releaseForStep) return false;
+        boolean brace = workStance.stationary(footing, player.getPos(), player.getVelocity(), wantSneak);
+        return player.isSneaking() == brace;
+    }
+
+    /** A placement or controlled cut requests its own pose. Keep the extra
+     * clearance at a lip, but recheck it even if the player hasn't moved. */
     static final class WorkStance {
-        private int lastBrace = -10;
-        void reset() { lastBrace = -10; }
-        void renew(int tick) {
-            if (tick >= lastBrace && tick - lastBrace <= 5) lastBrace = tick;
+        private boolean braced;
+        private double lastDx, lastDz;
+
+        void reset() {
+            lastDx = lastDz = 0;
+            braced = false;
         }
-        boolean hold(int tick, boolean requested, boolean bracing) {
-            if (!bracing) lastBrace = -10;
-            else if (requested) lastBrace = tick;
-            return requested || bracing && tick - lastBrace >= 0 && tick - lastBrace <= 5;
+
+        boolean stationary(FootingGuard footing, Vec3d pos, Vec3d velocity, boolean requested) {
+            return requested || footing.workEdge(pos, velocity, 0, 0, braced);
+        }
+
+        boolean hold(FootingGuard footing, Vec3d pos, Vec3d velocity, double dx, double dz,
+                     boolean requested, boolean walkingPad) {
+            if (walkingPad) {
+                // A tiny yaw correction can switch the actual keys between
+                // parallel and diagonal. Recheck both neighboring bearings
+                // before releasing. A stop, reversal or new floor wins now.
+                double alignment = dx * lastDx + dz * lastDz;
+                braced = footing.workEdge(pos, velocity, dx, dz, braced)
+                    || braced && alignment > .5 && (dx != lastDx || dz != lastDz)
+                        && footing.workEdge(pos, velocity, lastDx, lastDz, true);
+                lastDx = dx;
+                lastDz = dz;
+            } else {
+                lastDx = lastDz = 0;
+                braced = dx == 0 && dz == 0 ? stationary(footing, pos, velocity, requested) : requested;
+            }
+            return braced;
         }
     }
 
@@ -740,7 +780,10 @@ final class Motor {
     }
 
     void requestJump() { wantJump = true; }
-    void requestSneak() { wantSneak = true; }
+    void requestSneak() {
+        wantSneak = true;
+        walkingWorkPad = false;
+    }
     void requestHoldUse() {
         // Buckets are one-shot, ray-checked interactions, never continuous shield/food gestures.
         wantUse = client.player != null && !(client.player.getMainHandStack().getItem() instanceof BucketItem);

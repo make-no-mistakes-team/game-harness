@@ -36,7 +36,9 @@ record PortalOptions(int tick, Quote casting, Quote frame, LavaSearch.Opportunit
         boolean frameOk = !"shore".equals(permission) && startable(frame);
         if (castOk && casting.inProgress()) return "shore";
         if (frameOk) return "frame";
-        return castOk ? "shore" : null;
+        // A funded opening may need a look or a cut to verify a floor.
+        // Only a casting grant can authorize it. A ready site goes first.
+        return castOk || !"frame".equals(permission) && casting != null && casting.canPrepare() ? "shore" : null;
     }
 
     void describe(JsonObject out) {
@@ -72,6 +74,7 @@ record PortalOptions(int tick, Quote casting, Quote frame, LavaSearch.Opportunit
         JsonObject obj = new JsonObject();
         obj.addProperty("method", q.method());
         obj.addProperty("ready", q.ready());
+        obj.addProperty("canPrepare", q.canPrepare());
         obj.addProperty("validSite", q.validSite());
         obj.addProperty("inProgress", q.inProgress());
         obj.addProperty("reason", q.reason());

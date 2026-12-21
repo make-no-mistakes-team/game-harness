@@ -21,7 +21,7 @@ final class PortalProjectsTest {
     private static PortalProjects.Saved paid(PortalWorksite work) {
         boolean frame = work.method() == Method.FRAME;
         var paid = Set.of(work.site().a1().down());
-        return new PortalProjects.Saved(work, frame ? Stage.PLACE_FRAME : Stage.POUR_BOTTOM2, 1, Set.of(),
+        return new PortalProjects.Saved(work, frame ? Stage.PLACE_FRAME : Stage.CAST_BASE, Set.of(),
             frame ? paid : Set.of(), Set.of(), frame ? Set.of() : paid, Set.of(),
             frame ? null : work.site().waterTrench(), null, null, 1, false);
     }
@@ -64,10 +64,10 @@ final class PortalProjectsTest {
         var frame = paid(bank(Method.FRAME, 0, 62));
         var second = bank(Method.FRAME, 78, 62);
         assertThrows(IllegalArgumentException.class, () -> new PortalProjects.Saved(second, Stage.PLACE_FRAME,
-            1, Set.of(), frame.placed(), Set.of(), Set.of(), Set.of(), null, null, null, 1, false));
+            Set.of(), frame.placed(), Set.of(), Set.of(), Set.of(), null, null, null, 1, false));
         var mutating = new HashSet<>(frame.placed());
         var first = new PortalProjects.Saved(frame.work(), Stage.PLACE_FRAME,
-            1, Set.of(), mutating, Set.of(), Set.of(), Set.of(), null, null, null, 1, false);
+            Set.of(), mutating, Set.of(), Set.of(), Set.of(), null, null, null, 1, false);
         mutating.clear();
         assertEquals(1, first.paid());
         var projects = new PortalProjects();
@@ -78,14 +78,48 @@ final class PortalProjectsTest {
         assertFalse(projects.has(true));
     }
 
+    @Test void aLostSupplyCanBeFinishedByHandOnlyAtTheActualPaidSite() {
+        var jobs = new PortalProjects();
+        for (Method method : List.of(Method.MOLD, Method.SHORE)) {
+            var work = bank(method, 16, 65);
+            var site = work.site();
+            var cast = new HashSet<>(site.allFrameCells());
+            cast.removeAll(Set.of(site.a1().up(3), site.a2().up(3), site.a0().up(2)));
+            var passive = method == Method.MOLD ? Set.<BlockPos>of() : Set.copyOf(site.passiveCells());
+            var poured = new HashSet<>(cast);
+            poured.removeAll(passive);
+            var water = new ShoreWaterfall(site).source();
+            var original = new PortalProjects.Saved(work, Stage.CAST_WATERFALL, Set.of(), Set.of(),
+                passive, poured, Set.of(), water, null, null, 7, false);
+            jobs.save(original);
+            assertTrue(jobs.canFinishByHand());
+            var converted = jobs.options(true, work.dock()).getFirst();
+            assertEquals(7, converted.paid());
+            assertEquals(cast, converted.placed());
+            assertEquals(work.dock(), converted.work().dock());
+            assertEquals(site, converted.work().site());
+            assertEquals(Stage.RECOVER_FRAME_WATER, converted.stage());
+            assertEquals(water, converted.water());
+            assertEquals(original, jobs.candidates(false, work.dock()).getFirst());
+            for (int stock = 0; stock <= 3; stock++) {
+                var price = PortalSurvey.price(converted.work(), new PortalSurvey.Stock(32, stock, 0, 0, 1, true, 30),
+                    PortalSupply.EMPTY, PortalCaster.ScanReport.EMPTY, converted.progress(), null);
+                assertEquals(3 - stock, price.quote().missingObsidian());
+                assertEquals(stock == 3, price.quote().ready());
+            }
+            assertNull(new PortalProjects.Saved(work, Stage.CAST_WATERFALL, Set.of(), Set.of(),
+                passive, poured, Set.of(), water, null, null, 6, false).handFinish());
+            assertEquals(original, jobs.take(site));
+        }
+    }
+
     @Test void lostWaterCanOnlyReturnToARevalidatedPlacementAtTheRightStep() {
         var site = bank(Method.MOLD, -10, -12).site();
         var upper = new ShoreWaterfall(site).source();
-        assertEquals(Stage.WATER_TRENCH, PortalProjects.restoreWater(site, Stage.POUR_BOTTOM1, site.waterTrench()));
-        assertEquals(Stage.WATER_TRENCH, PortalProjects.restoreWater(site, Stage.POUR_BOTTOM2, site.waterTrench()));
+        assertEquals(Stage.WATER_TRENCH, PortalProjects.restoreWater(site, Stage.CAST_BASE, site.waterTrench()));
         assertEquals(Stage.FEED_WATERFALL, PortalProjects.restoreWater(site, Stage.CAST_WATERFALL, upper));
         assertNull(PortalProjects.restoreWater(site, Stage.CAST_WATERFALL, site.waterTrench()));
-        assertNull(PortalProjects.restoreWater(site, Stage.POUR_BOTTOM1, upper));
+        assertNull(PortalProjects.restoreWater(site, Stage.CAST_BASE, upper));
         assertNull(PortalProjects.restoreWater(site, Stage.ENTER_PORTAL, upper));
     }
 }

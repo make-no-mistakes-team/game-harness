@@ -58,7 +58,8 @@ Available composable skills:
 - dig_down: excavate a staircase down to target Y (count=targetY). Compare the cost with reachable natural caves. An entrance you cannot reach or an exhausted pocket is not a useful alternative.
 - descend_drop: safely descend an observed high drop/ravine/cavern overlook. target="auto"|"water_pour"|"water_clutch"|"boat_drop"|"cliff_stair"|"edge_blocks"|"avoid", count=targetFloorY (or 0).
 - explore_cave: explore cave/ravine passages near the requested depth (count=targetY) looking for ores or underground lava lakes. target="iron"|"diamond"|"coal"|"lava".
-- cast_portal: build, ignite and enter a portal. target="shore" for a bank or dry mold, "frame" for carried obsidian. count=1. Read portal.casting and portal.frame for the actual remaining price at a site. Resume paid work with the same method. hasKit is a rough inventory check. A generic block count cannot guarantee a funded site. portal.lavaLead is a possible viewpoint, never an unseen source. With a good lead, choose whether to investigate before leaving it.
+- cast_portal: build, ignite and enter a portal. target="shore" for a bank or dry mold, "frame" for carried obsidian. count=1. Compare portal.casting and portal.frame at their anchors. A ready quote prices the remaining work. canPrepare permits a short inspection or cut before committing. hasKit alone says nothing about the site.
+  Protect paid work. A lost stance calls for a better approach to the same anchor. If lava runs short, compare another trip with finishing by hand. At an inProgress frame, needObsidian counts only the shortage. With a diamond pick you can gather safe obsidian outside the frame, return and choose "frame" to finish it. Check bucket and support needs before switching. portal.lavaLead and distant lava_sighting are investigation leads. Their actual yield is unknown.
 - explore: choose "seek:<purpose>" for a sustained journey toward new terrain for ANY reason, e.g. "seek:sheltered campsite" or "seek:open grassland". Decide when, why, which way and how far. Prefer an expedition to circling familiar ground when new terrain would help. Count is desired NET displacement in blocks from this search's origin (0 = open-ended). A point x,y,z sets a heading, not a known location; nulls let local terrain guide the initial bearing or preserve the current one. Keep the same purpose label to extend, shorten or redirect with replaceQueue. Passing the point does not reverse travel. Choose a new label to start from here.
   Check resourceExpedition (need, bearingDegrees: 0 east/90 south/-1 blocked, netBlocks, bestNetBlocks, targetBlocks, biomeChanges, reason), environment.biome and sightings. A distance is not proof of finding anything. Change tasks as soon as the opportunity appears, or redirect for evidence of a dead end. Allow detours and don't turn back just because spawn is far away. Never assume a distant biome or resource is known.
   A search started in a cave stays underground. Use "seek:surface:<purpose>" to come out first, or "seek:underground:<purpose>" to stay below ground and follow passages at the supplied Y. A short approach failure is not proof that the whole deposit is inaccessible. Prefer a new stance, bank or support sequence to abandoning a workable site. Count mined materials only after pickup.
@@ -189,7 +190,7 @@ interface LiveState {
   spatial?: Record<string, unknown>;
   caves?: Record<string, unknown>;
   portal?: Record<string, unknown> & {
-    casting?: { ready: boolean; validSite: boolean; inProgress: boolean };
+    casting?: { ready: boolean; validSite: boolean; inProgress: boolean; canPrepare?: boolean };
     frame?: { ready: boolean; validSite: boolean; inProgress: boolean };
     lavaLead?: { available: boolean; method: string };
   };
@@ -895,7 +896,8 @@ export function composeMacroStrategist(options: StrategistOptions,
         const trip = st.resourceExpedition;
         const traveling = !!trip && trip.phase !== "paused" && trip.phase !== "distance_reached";
         const price = st.portal?.casting?.ready || st.portal?.frame?.ready ? "funded"
-          : st.portal?.casting?.validSite ? "site" : st.portal?.lavaLead?.available ? "bank" : "";
+          : st.portal?.casting?.validSite ? "site" : st.portal?.casting?.canPrepare ? "opening"
+          : st.portal?.lavaLead?.available ? "bank" : "";
         const signalKey = [lava && "lava", lowTool && "tool", pressure && "inventory", unlit && "unlit",
           !st.portal?.active && price,
           traveling && trip.phase === "blocked" && "blocked", traveling && trip.biomeChanges > 0 && `biome:${st.environment?.biome}`,

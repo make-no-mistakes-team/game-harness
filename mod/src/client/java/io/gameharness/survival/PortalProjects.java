@@ -20,7 +20,7 @@ final class PortalProjects {
      * skill, after its containment, inventory and live face checks. */
     static Stage restoreWater(ShoreSite site, Stage next, BlockPos missing) {
         return switch (next) {
-            case MINE_TRENCH, WATER_TRENCH, POUR_BOTTOM1, POUR_BOTTOM2 ->
+            case MINE_TRENCH, WATER_TRENCH, CAST_BASE ->
                 site.waterTrench().equals(missing) ? Stage.WATER_TRENCH : null;
             case FEED_WATERFALL, CAST_WATERFALL -> new ShoreWaterfall(site).source().equals(missing)
                 ? Stage.FEED_WATERFALL : null;
@@ -28,7 +28,7 @@ final class PortalProjects {
         };
     }
 
-    record Saved(PortalWorksite work, Stage stage, int nextPlacement, Set<BlockPos> supports,
+    record Saved(PortalWorksite work, Stage stage, Set<BlockPos> supports,
                  Set<BlockPos> placed, Set<BlockPos> passive, Set<BlockPos> poured,
                  Set<BlockPos> spent, BlockPos water, BlockPos reclaimed, String obstruction,
                  int intact, boolean lit) {
@@ -40,7 +40,10 @@ final class PortalProjects {
             spent = Set.copyOf(spent);
             if (stage == Stage.IDLE || stage == Stage.SCAN_SITE) throw new IllegalArgumentException("missing portal step");
             boolean frame = work.method() == Method.FRAME;
-            if (frame && (!passive.isEmpty() || !poured.isEmpty()) || !frame && !placed.isEmpty()
+            boolean converted = frame && work.dockOverride() != null;
+            if (frame && !converted && (!passive.isEmpty() || !poured.isEmpty()) || !frame && !placed.isEmpty()
+                    || converted && (passive.isEmpty() && poured.isEmpty()
+                        || !placed.containsAll(passive) || !placed.containsAll(poured))
                     || work.method() == Method.MOLD && !passive.isEmpty()
                     || !work.site().allFrameCells().containsAll(placed)
                     || !work.site().allFrameCells().containsAll(poured)
@@ -49,7 +52,18 @@ final class PortalProjects {
         }
 
         boolean frame() { return work.method() == Method.FRAME; }
-        int paid() { return placed.size() + passive.size() + poured.size(); }
+        int paid() { return frame() ? placed.size() : passive.size() + poured.size(); }
+
+        /** A projection for the strategist. Keep the casting job unchanged until
+         * a funded, explicit hand-placement order selects the very same site. */
+        Saved handFinish() {
+            if (frame() || paid() == 0 || paid() >= 10 || lit || intact != paid()
+                    || obstruction != null || work.method() == Method.SHORE && passive.isEmpty()) return null;
+            Set<BlockPos> receipts = new LinkedHashSet<>(passive);
+            receipts.addAll(poured);
+            return new Saved(work.asFrame(), water == null ? Stage.PLACE_FRAME : Stage.RECOVER_FRAME_WATER,
+                supports, receipts, passive, poured, spent, water, reclaimed, null, intact, false);
+        }
         boolean near(BlockPos feet) { return work.dock().getSquaredDistance(feet) <= 24 * 24; }
 
         boolean protects(BlockPos cell) {
@@ -78,6 +92,20 @@ final class PortalProjects {
     boolean has(boolean frame) {
         for (Saved project : saved.values()) if (project.frame() == frame) return true;
         return false;
+    }
+
+    boolean canFinishByHand() {
+        return saved.values().stream().anyMatch(p -> p.handFinish() != null);
+    }
+
+    List<Saved> options(boolean frame, BlockPos feet) {
+        var choices = candidates(frame, feet);
+        if (frame) for (Saved p : saved.values()) {
+            Saved converted = p.handFinish();
+            if (converted != null) choices.add(converted);
+        }
+        choices.sort(Comparator.comparingDouble(p -> p.work().dock().getSquaredDistance(feet)));
+        return choices;
     }
 
     boolean hasWaterNear(BlockPos feet) {

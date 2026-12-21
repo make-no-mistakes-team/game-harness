@@ -6,6 +6,7 @@ import net.minecraft.block.Blocks;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.EmptyBlockView;
 
 /** Last check on the actual keys and residual motion, independent of who owns this tick. */
 final class FootingGuard {
@@ -115,6 +116,42 @@ final class FootingGuard {
 
     private boolean guardedSide(BlockPos side) {
         return Perception.isSolidSupport(seen.apply(side)) || Perception.isSolidSupport(seen.apply(side.down()));
+    }
+
+    /** A dry work step needs support under the whole boot sweep. A normal
+     * walk adds about .1 before ground drag, so include its stopping distance
+     * and the current coast. Stay inside the immediate body neighborhood. */
+    boolean workEdge(Vec3d pos, Vec3d velocity, double dx, double dz, boolean braced) {
+        double x = (velocity.x + dx * .1) * 2.25;
+        double z = (velocity.z + dz * .1) * 2.25;
+        double scale = Math.max(1, Math.max(Math.abs(x), Math.abs(z)) / .55);
+        x /= scale;
+        z /= scale;
+        // Half-width .30 plus a little room to stop. Require another .08 of
+        // clearance to release, so a small correction cannot flap the key.
+        double margin = braced ? .43 : .35;
+        BlockPos feet = BlockPos.ofFloored(pos);
+        for (int bx = (int) Math.floor(pos.x + Math.min(0, x) - margin);
+                bx <= (int) Math.floor(pos.x + Math.max(0, x) + margin); bx++) {
+            for (int bz = (int) Math.floor(pos.z + Math.min(0, z) - margin);
+                    bz <= (int) Math.floor(pos.z + Math.max(0, z) + margin); bz++) {
+                if (!protectedColumn(new BlockPos(bx, feet.getY(), bz))) return true;
+            }
+        }
+        // A single exposed side still permits a parallel walk. A narrow
+        // causeway or isolated work post needs the ledge clamp even at rest.
+        return !protectedColumn(feet.west()) && !protectedColumn(feet.east())
+            || !protectedColumn(feet.north()) && !protectedColumn(feet.south());
+    }
+
+    private boolean protectedColumn(BlockPos feet) {
+        BlockState body = local.apply(feet);
+        if (Perception.isSolidSupport(body) && body.isFullCube(EmptyBlockView.INSTANCE, feet)) return true;
+        if (!Pathfinder.dry(body) || !Pathfinder.dry(local.apply(feet.up()))) return false;
+        BlockPos floor = feet.down();
+        BlockState support = local.apply(floor);
+        return Perception.isSolidSupport(support) && support.getBlock().getSlipperiness() <= .6f
+            && support.isFullCube(EmptyBlockView.INSTANCE, floor);
     }
 
     boolean lavaInStride(Vec3d pos, Vec3d velocity, double dx, double dz) {

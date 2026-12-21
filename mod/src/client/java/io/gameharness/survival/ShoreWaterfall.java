@@ -63,15 +63,32 @@ record ShoreWaterfall(ShoreSite site) {
         boolean expired(int tick) { return cell != null && tick - started >= 120; }
     }
 
-    /** The corner supplies the first horizontal face. Raise the opposite pillar last. */
-    List<BlockPos> pours() {
-        return List.of(site.a3().up(), site.a3().up(2), site.a2().up(3), site.a1().up(3),
-            site.a0().up(), site.a0().up(2));
+    List<BlockPos> upper() {
+        return site.allFrameCells().stream().filter(p -> p.getY() > site.a0().getY()).toList();
     }
 
-    BlockPos next(Set<BlockPos> poured) {
-        for (BlockPos p : pours()) if (!poured.contains(p)) return p;
-        return null;
+    /**
+     * Choose among supported, cooled, uncovered faces. Prefer a short turn at
+     * the present stance. Keep an acquired ray until it becomes invalid, even
+     * if the camera sweeps closer to another candidate while turning.
+     */
+    BlockPos select(Set<BlockPos> poured, BlockPos current, Function<BlockPos, BlockState> read,
+                    java.util.function.ToDoubleFunction<BlockPos> cost) {
+        BlockPos best = null;
+        double lowest = Double.POSITIVE_INFINITY;
+        for (BlockPos p : upper()) {
+            if (poured.contains(p) || !cools(p, read)) continue;
+            var state = read.apply(p);
+            if (!state.isAir() && !state.isOf(Blocks.WATER)) continue;
+            double score = cost.applyAsDouble(p);
+            if (!Double.isFinite(score)) continue;
+            if (p.equals(current)) return p;
+            if (score < lowest) {
+                best = p;
+                lowest = score;
+            }
+        }
+        return best;
     }
 
     BlockPos contact(BlockPos cell) {
@@ -154,12 +171,16 @@ record ShoreWaterfall(ShoreSite site) {
 
     /** Check actual flowing coolant against the requested cell immediately before use. */
     boolean cools(BlockPos target, Function<BlockPos, BlockState> read) {
-        if (!pours().contains(target) || !formed(read) || !solid(read.apply(contact(target)), contact(target))) return false;
+        if (!upper().contains(target) || !formed(read)) return false;
         var source = read.apply(source());
         if (!source.isOf(Blocks.WATER) || !source.getFluidState().isStill()) return false;
+        boolean anchor = false, coolant = false;
         for (Direction side : Direction.values()) {
-            if (side != Direction.DOWN && read.apply(target.offset(side)).isOf(Blocks.WATER)) return true;
+            var neighbor = target.offset(side);
+            var state = read.apply(neighbor);
+            if (solid(state, neighbor)) anchor = true;
+            if (side != Direction.DOWN && state.isOf(Blocks.WATER)) coolant = true;
         }
-        return false;
+        return anchor && coolant;
     }
 }

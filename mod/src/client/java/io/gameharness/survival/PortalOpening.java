@@ -20,7 +20,25 @@ import net.minecraft.util.math.Vec3d;
 /** Investigate a dry recess from a connected tread. An unanswered question
  * about a covered floor is never a placement, supply or walking permission. */
 final class PortalOpening {
-    record Step(BlockPos stand, BlockPos target, boolean cut) {}
+    record Step(BlockPos stand, BlockPos target, boolean cut) {
+        Vec3d aim(int view) {
+            if (!cut) return floorView(stand, target, view);
+            var center = Vec3d.ofCenter(target);
+            return view == 0 ? center : center.add(0, view == 1 ? .24 : -.24, 0);
+        }
+
+        boolean crossed(BlockPos removed) {
+            if (target.equals(removed)) return true;
+            var box = new net.minecraft.util.math.Box(removed);
+            var eye = Vec3d.ofBottomCenter(stand).add(0, 1.27, 0);
+            for (int i = 0; i < VIEWS; i++) {
+                if (box.raycast(eye, aim(i)).isPresent()) return true;
+            }
+            return false;
+        }
+    }
+
+    private static final int VIEWS = 3;
     private record Option(PortalWorksite work, List<BlockPos> inspect, int score) {}
 
     private final Set<Step> retired = new HashSet<>();
@@ -29,6 +47,9 @@ final class PortalOpening {
     private Step active;
     private int since;
     private int completed;
+    private int advancedAt;
+    private int views;
+    private float damage;
 
     Step active() { return active; }
 
@@ -46,13 +67,46 @@ final class PortalOpening {
         anchor = step.stand();
         active = step;
         since = tick;
+        views = 0;
+        advancedAt = -1;
+        damage = 0;
+    }
+
+    // Walking to the view and cracking a block can both take time. Neither
+    // earns another full dig timeout for looking repeatedly at the same spot.
+    boolean stalled(int tick, float progress) {
+        if (advancedAt < 0 || progress > damage) {
+            advancedAt = tick;
+            damage = progress;
+        }
+        return tick - advancedAt >= 24;
+    }
+
+    int views() { return views; }
+    boolean inspected() { return views >= VIEWS; }
+    void sample() { views++; }
+
+    boolean available(Step step) {
+        if (retired.contains(step)) return false;
+        int misses = 0;
+        for (var tried : retired) {
+            if (tried.target().equals(step.target()) && tried.cut() == step.cut() && ++misses >= 2) return false;
+        }
+        return true;
     }
 
     void finish(boolean changed) {
-        if (changed) completed++;
-        else retired.add(active);
+        if (changed) {
+            completed++;
+            if (active.cut()) {
+                // Removing a blocker reopens the specific angles that crossed it.
+                retired.removeIf(s -> s.crossed(active.target()));
+            }
+        } else retired.add(active);
         active = null;
     }
+
+    void release() { active = null; }
 
     void reset() {
         retired.clear();
@@ -146,7 +200,7 @@ final class PortalOpening {
                     // Never lower the current tread or the way we came in.
                     var lower = rim.down();
                     var step = new Step(stand, lower, true);
-                    if (rim.equals(entry.getValue().from()) || retired.contains(step)
+                    if (rim.equals(entry.getValue().from()) || !available(step)
                             || !probe.isClearableDryBlock(lower)
                             || !probe.isSolid(lower.down()) && !probe.unknown(lower.down())) continue;
                     int score = -entry.getValue().distance();
@@ -166,7 +220,7 @@ final class PortalOpening {
                 for (var p : List.of(rim.up(), rim)) {
                     var step = new Step(stand, p, true);
                     if (!probe.isPassableAir(p) && probe.isClearableDryBlock(p)
-                            && !walks.containsKey(p.up()) && !retired.contains(step)) {
+                            && !walks.containsKey(p.up()) && available(step)) {
                         value = score;
                         best = step;
                         break;
@@ -191,14 +245,17 @@ final class PortalOpening {
             if (cut && (!probe.isClearableDryBlock(target) || walks.containsKey(target.up()))) continue;
             for (var entry : walks.entrySet()) {
                 var stand = entry.getKey();
-                if (cut && target.getY() < stand.getY() || stand.down().equals(target)) continue;
+                if (cut && (target.getY() < stand.getY() || target.equals(stand) || target.equals(stand.up()))
+                        || stand.down().equals(target)) continue;
                 Vec3d eye = Vec3d.ofBottomCenter(stand).add(0, 1.27, 0);
-                Vec3d aim = cut ? Vec3d.ofCenter(target) : floorView(stand, target);
+                var step = new Step(stand, target, cut);
+                Vec3d aim = step.aim(0);
                 double distance = eye.squaredDistanceTo(aim);
                 double cost = distance + 3 * entry.getValue().distance();
                 if (distance > 4 * 4 || cost >= lowest) continue;
-                var step = new Step(stand, target, cut);
-                if (retired.contains(step) || !line(probe, eye, aim, target)) continue;
+                if (!available(step)) continue;
+                if (!line(probe, eye, aim, target) && !line(probe, eye, step.aim(1), target)
+                        && !line(probe, eye, step.aim(2), target)) continue;
                 best = step;
                 lowest = cost;
             }
@@ -209,16 +266,21 @@ final class PortalOpening {
     /** Looking at the center of the buried cube can catch the player's
      * own supporting lip. Use the exposed far half of its upper face. */
     static Vec3d floorView(BlockPos stand, BlockPos floor) {
+        return floorView(stand, floor, 0);
+    }
+
+    static Vec3d floorView(BlockPos stand, BlockPos floor, int view) {
         Vec3d top = Vec3d.ofBottomCenter(floor.up()).add(0, -.02, 0);
         Vec3d across = top.subtract(Vec3d.ofBottomCenter(stand)).multiply(1, 0, 1).normalize();
-        return top.add(across.multiply(.24));
+        double offset = view == 0 ? 0 : view == 1 ? .23 : -.23;
+        return top.add(across.multiply(.24)).add(across.z * offset, 0, -across.x * offset);
     }
 
     private static boolean line(CellProbe probe, Vec3d eye, Vec3d aim, BlockPos target) {
         for (int n = 1; n < 16; n++) {
             BlockPos p = BlockPos.ofFloored(eye.lerp(aim, n / 16.0));
             if (p.equals(target)) break;
-            if (probe.isSolid(p) || probe.isStillLava(p)) return false;
+            if (!probe.unknown(p) && !probe.isPassableAir(p)) return false;
         }
         return true;
     }

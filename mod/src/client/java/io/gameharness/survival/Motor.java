@@ -892,12 +892,30 @@ final class Motor {
             }
         }
 
+        // The six cube faces miss inset outlines such as torches. Use the
+        // witnessed shape only, and still require an unobstructed live hit.
+        if (bestPoint == null && perception != null) {
+            bestPoint = outlineAim(pos, eye, perception.getObserved(pos),
+                point -> rayHitsBlock(world, player, eye, point, pos));
+        }
         if (bestPoint != null) {
             cachedAimBlock = pos.toImmutable();
             cachedAimFace = bestFace;
             cachedAimPoint = bestPoint;
         }
         return bestPoint;
+    }
+
+    static Vec3d outlineAim(BlockPos pos, Vec3d eye, BlockState seen,
+                            java.util.function.Predicate<Vec3d> firstHit) {
+        if (seen == null || seen.isAir() || !seen.getFluidState().isEmpty()) return null;
+        var shape = seen.getOutlineShape(net.minecraft.world.EmptyBlockView.INSTANCE, pos);
+        if (shape.isEmpty() || shape == net.minecraft.util.shape.VoxelShapes.fullCube()) return null;
+        for (Box box : shape.getBoundingBoxes()) {
+            Vec3d point = box.getCenter().add(Vec3d.of(pos));
+            if (eye.squaredDistanceTo(point) <= REACH_SQ && firstHit.test(point)) return point;
+        }
+        return null;
     }
 
     /** Find a visible face point on a support block to place a new block at `placePos`. */

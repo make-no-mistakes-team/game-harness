@@ -208,10 +208,10 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
             for (Direction d : Direction.Type.HORIZONTAL) {
                 BlockPos next = p.offset(d);
                 if (probe.isSolid(next)) {
-                    if (!probe.isPassableAir(p.up(2))) continue;
+                    if (!probe.isWalkableSpace(p.up(2))) continue;
                     next = next.up();
-                } else if (probe.isPassableAir(next.down())) {
-                    if (!probe.isPassableAir(next.up())) continue;
+                } else if (probe.isWalkableSpace(next.down())) {
+                    if (!probe.isWalkableSpace(next.up())) continue;
                     next = next.down();
                 }
                 if (!steps.containsKey(next) && !reserved.contains(next) && !reserved.contains(next.down())
@@ -319,7 +319,7 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
     }
 
     private static boolean standing(CellProbe probe, BlockPos feet) {
-        return probe.isSolid(feet.down()) && probe.isPassableAir(feet) && probe.isPassableAir(feet.up());
+        return probe.isSolid(feet.down()) && probe.isWalkableSpace(feet) && probe.isWalkableSpace(feet.up());
     }
 
     boolean suppliesPour(BlockPos source) {

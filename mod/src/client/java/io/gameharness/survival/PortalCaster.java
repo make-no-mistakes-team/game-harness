@@ -81,6 +81,7 @@ final class PortalCaster {
         boolean isStillLava(BlockPos pos);
         boolean isSolid(BlockPos pos);
         boolean isPassableAir(BlockPos pos);
+        default boolean isWalkableSpace(BlockPos pos) { return isPassableAir(pos); }
         default boolean isClearableDryBlock(BlockPos pos) { return false; }
         default boolean unknown(BlockPos pos) { return false; }
         default boolean isSubsurfaceFloorOrLava(BlockPos pos) { return isSolid(pos) || isStillLava(pos); }
@@ -631,6 +632,7 @@ final class PortalCaster {
 
     void clearActive() {
         if (!isActive()) return;
+        openings.release();
         if (invested()) {
             projects.save(snapshot());
         } else {
@@ -940,6 +942,12 @@ final class PortalCaster {
                 BlockState st = perception.getObserved(pos);
                 return st != null && (st.isAir() || st.isReplaceable() && st.getFluidState().isEmpty()
                     && !Perception.isHazardBlock(st));
+            }
+
+            @Override
+            public boolean isWalkableSpace(BlockPos pos) {
+                var st = perception.getObserved(pos);
+                return isPassableAir(pos) || st != null && (st.isOf(Blocks.TORCH) || st.isOf(Blocks.WALL_TORCH));
             }
 
             @Override
@@ -1521,42 +1529,40 @@ final class PortalCaster {
         var feet = player.getBlockPos();
         boolean changed = step.cut() ? probe.isPassableAir(p) : !probe.unknown(p);
         boolean lowering = step.cut() && p.getY() < step.stand().getY();
-        if (lowering && changed && probe.unknown(p.down()) && !openings.expired(currentTick)) {
-            statusText = "checking the exposed lip for a dry tread";
-            motor.requestSneak();
-            Vec3d floor = PortalOpening.floorView(step.stand(), p.down());
-            motor.lookAtPoint(floor, Motor.LookMode.SCAN);
-            perception.inspectChannelPoint(floor);
-            return RunStatus.RUNNING;
-        }
-        if (changed || openings.expired(currentTick) || projects.protects(p)
-                || step.cut() && !probe.isClearableDryBlock(p)) {
-            openings.finish(changed);
-            scanTicks = 0;
-            setStage(preparing);
-            return RunStatus.RUNNING;
+        boolean exposed = lowering && changed && probe.unknown(p.down());
+        if (changed && !exposed || openings.expired(currentTick) || projects.protects(p)
+                || !changed && step.cut() && !probe.isClearableDryBlock(p)) {
+            return finishOpening(changed);
         }
         if (!feet.equals(step.stand())) {
             statusText = "approaching the dry side of the bank";
             if (!route.hasPlan() && player.isOnGround()) {
                 var walks = PortalWorksite.walks(probe, feet, 12);
-                if (!walks.containsKey(step.stand())) {
-                    openings.finish(false);
-                    scanTicks = 0;
-                    return RunStatus.RUNNING;
-                }
+                if (!walks.containsKey(step.stand())) return finishOpening(false);
                 route.setPlan(PortalWorksite.path(walks, step.stand()));
             }
-            if (route.hasPlan() && route.tick(currentTick, false) != RouteExecutor.Status.RUNNING) route.clear();
+            if (route.hasPlan()) {
+                var result = route.tick(currentTick, false);
+                if (result == RouteExecutor.Status.INVALIDATED || result == RouteExecutor.Status.STUCK)
+                    return finishOpening(false);
+                if (result != RouteExecutor.Status.RUNNING) route.clear();
+            }
             return RunStatus.RUNNING;
         }
         route.clear();
         motor.requestSneak();
-        Vec3d point = step.cut() ? Vec3d.ofCenter(p) : PortalOpening.floorView(step.stand(), p);
-        if (!step.cut() || motor.findAimPoint(p) == null) {
-            statusText = "inspecting a possible dry portal pad";
-            motor.lookAtPoint(point, Motor.LookMode.SCAN);
-            perception.inspectChannelPoint(point);
+        if (openings.stalled(currentTick, motor.breakingProgress(p))) return finishOpening(changed);
+        if (exposed || !step.cut() || motor.findAimPoint(p) == null) {
+            if (openings.inspected()) return finishOpening(changed);
+            var target = exposed ? p.down() : p;
+            boolean cut = step.cut() && !exposed;
+            var point = exposed ? PortalOpening.floorView(feet, target, openings.views()) : step.aim(openings.views());
+            statusText = (cut ? "checking cut angle at " : "checking dry floor at ") + target.toShortString();
+            motor.lookAtPoint(point, Motor.LookMode.FINE);
+            if (player.getRotationVec(1).dotProduct(point.subtract(player.getEyePos()).normalize()) > .94) {
+                perception.inspectChannelPoint(point);
+                openings.sample();
+            }
             return RunStatus.RUNNING;
         }
         if (!dryFooting(player, world) || !player.isSneaking()) return RunStatus.RUNNING;
@@ -1566,9 +1572,7 @@ final class PortalCaster {
         }
         if (!safeCut(world, p) || underfoot(player, p) || !escape(player, world, p)
                 || lowering && !isSolidBackstop(world, p.down())) {
-            openings.finish(false);
-            scanTicks = 0;
-            return RunStatus.RUNNING;
+            return finishOpening(false);
         }
         if (world.getBlockState(p).isToolRequired()) {
             boolean equipped = false;
@@ -1581,6 +1585,13 @@ final class PortalCaster {
             && dryFooting(player, world) && !underfoot(player, p) && safeCut(world, p)
             && (!lowering || isSolidBackstop(world, p.down()))
             && !projects.protects(p) && escape(player, world, p));
+        return RunStatus.RUNNING;
+    }
+
+    private RunStatus finishOpening(boolean changed) {
+        openings.finish(changed);
+        scanTicks = 0;
+        setStage(stage);
         return RunStatus.RUNNING;
     }
 
@@ -1653,21 +1664,29 @@ final class PortalCaster {
         if (moldCast && openings.active() != null) return tickOpening(player, world);
         // Revealing the wall of a recess may expose more rock or a missing
         // floor. Recompute the footprint before paying for the basin.
-        var pad = moldCast ? PortalWorksite.basin(probe, site, null) : work;
+        // The cap may just have been cut. Inspect the newly exposed floor
+        // before rejecting it or treating the old fill estimate as permission.
+        var covered = new ArrayList<BlockPos>();
+        var pad = moldCast ? PortalWorksite.basin(probe, site, covered) : work;
         if (pad == null) return rejectBank("lost dry floor while opening the mold", null);
         BlockPos occluded = null;
         for (BlockPos p : pad.clear()) {
             if (probe.unknown(p) || probe.isPassableAir(p)) continue;
             if (!probe.isClearableDryBlock(p)) return rejectBank("unsafe bank obstruction at " + p.toShortString(), null);
-            if (underfoot(player, p) || motor.findAimPoint(p) == null) {
+            var direct = new PortalOpening.Step(player.getBlockPos(), p, true);
+            if (underfoot(player, p) || motor.findAimPoint(p) == null || moldCast && !openings.available(direct)) {
                 if (occluded == null) occluded = p;
                 continue;
+            }
+            if (moldCast) {
+                openings.begin(direct, currentTick);
+                return tickOpening(player, world);
             }
             return prepareCell(player, world, p, false);
         }
         List<BlockPos> patches = new ArrayList<>();
         BlockPos inspect = null;
-        for (BlockPos p : work.fill()) {
+        for (BlockPos p : pad.fill()) {
             if (probe.isSolid(p)) continue;
             // A covered pocket is inaccessible until the pit or drain is opened.
             if (work.method() == Method.SHORE && p.getY() < site.a0().getY() && probe.isSolid(p.up())) continue;
@@ -1694,9 +1713,10 @@ final class PortalCaster {
             BlockRepair repair = BlockRepair.choose(probe, player.getBlockPos(), patches);
             if (repair != null) return prepareCell(player, world, repair.target(), true);
         }
-        if (moldCast && occluded != null) {
+        if (moldCast && (occluded != null || !covered.isEmpty())) {
             var walks = PortalWorksite.walks(probe, player.getBlockPos(), 5);
             var step = openings.next(probe, walks, pad.clear(), true);
+            if (step == null) step = openings.next(probe, walks, covered, false);
             if (step == null) return rejectBank("no dry view of the remaining mold clearance", null);
             openings.begin(step, currentTick);
             return tickOpening(player, world);

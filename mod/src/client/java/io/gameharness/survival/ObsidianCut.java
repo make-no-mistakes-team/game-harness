@@ -277,6 +277,7 @@ final class ObsidianCut {
     private record Rejection(BlockPos target, BlockPos from, Protection cover, int tick) {}
     private final ArrayDeque<Rejection> rejected = new ArrayDeque<>();
     private int broken = -1;
+    private int reclaimed = -1;
     private int entity = -1;
     private Vec3d sighting;
 
@@ -308,17 +309,38 @@ final class ObsidianCut {
     BlockPos block() { return block; }
     Item item() { return item; }
     boolean pending() { return broken >= 0; }
-    boolean committed(int tick) { return pending() && tick - broken <= 90; }
+    boolean committed(int tick) {
+        // A confirmed scoop can leave flowing water between the ledge
+        // and a moving stack. Allow one short runoff interval per cut.
+        return pending() && tick - broken <= (reclaimed < 0 ? 90 : 130);
+    }
+
+    void reclaimed(int tick) {
+        if (pending() && tick >= broken && reclaimed < 0) reclaimed = tick;
+    }
+
+    boolean draining(int tick, BlockState step) {
+        return reclaimed >= 0 && tick - reclaimed < 40 && step != null && step.isOf(Blocks.WATER);
+    }
     boolean collected(int count) { return count > before; }
     int age(int tick) { return tick - broken; }
 
     void observe(Item drop, int id, Vec3d position) {
-        if (drop != item || entity != -1 && entity != id || position.squaredDistanceTo(aim()) > 9) return;
+        if (!pending() || drop != item || entity != -1 && entity != id) return;
+        // Establish identity at the break. Water can carry the very same
+        // stack past that radius while the player climbs onto a dry shelf.
+        int reach = entity == -1 ? 3 : 10;
+        if (position.squaredDistanceTo(Vec3d.ofCenter(block)) > reach * reach) return;
         entity = id;
         sighting = position;
     }
 
     Vec3d aim() { return sighting == null ? Vec3d.ofCenter(block) : sighting; }
+
+    boolean stillInCut() {
+        return sighting == null || BlockPos.ofFloored(sighting).equals(block)
+            || BlockPos.ofFloored(sighting).equals(block.down());
+    }
 
     /** A retreat can outlast the pickup window. A replacement order alone doesn't make the same outlet safe. */
     void endTask(int inventory, int tick) {
@@ -346,6 +368,6 @@ final class ObsidianCut {
         block = null;
         item = null;
         sighting = null;
-        entity = broken = -1;
+        entity = broken = reclaimed = -1;
     }
 }

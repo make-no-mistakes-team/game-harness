@@ -288,6 +288,45 @@ final class ObsidianCutTest {
         assertFalse(work.pending());
     }
 
+    @Test void trackAnIdentifiedDropAcrossAWaterEscapeWithoutFollowingADifferentStack() {
+        var cut = new ObsidianCut();
+        cut.begin(CUT, Items.OBSIDIAN, 0, 5);
+        cut.confirm(CUT, 10);
+        assertTrue(cut.stillInCut());
+        var rim = Vec3d.ofCenter(CUT.up());
+        var shore = rim.add(7, 0, 0);
+        cut.observe(Items.OBSIDIAN, 7, shore);
+        assertEquals(Vec3d.ofCenter(CUT), cut.aim(), "an unrelated item on shore cannot establish the claim");
+        cut.observe(Items.OBSIDIAN, 9, rim);
+        cut.observe(Items.OBSIDIAN, 9, shore);
+        assertEquals(shore, cut.aim(), "the same item can drift past the original contact radius");
+        assertFalse(cut.stillInCut(), "do not open the original pocket for a floating drop");
+        cut.observe(Items.OBSIDIAN, 7, shore.add(1, 0, 0));
+        cut.observe(Items.OBSIDIAN, 9, shore.add(9, 0, 0));
+        assertEquals(shore, cut.aim());
+        assertFalse(cut.collected(0));
+        assertTrue(cut.collected(1));
+        assertFalse(cut.committed(200));
+    }
+
+    @Test void onlyAConfirmedWaterPickupAllowsOneBoundedRunoffPeriod() {
+        var cut = new ObsidianCut();
+        cut.begin(CUT, Items.OBSIDIAN, 0, 10);
+        cut.confirm(CUT, 15);
+        var flow = Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 4);
+        assertFalse(cut.draining(20, flow));
+        assertFalse(cut.committed(106));
+        cut.reclaimed(25);
+        assertTrue(cut.draining(30, flow));
+        assertFalse(cut.draining(31, Blocks.AIR.getDefaultState()));
+        cut.reclaimed(60);
+        assertFalse(cut.draining(66, flow));
+        assertTrue(cut.committed(106));
+        assertFalse(cut.committed(146));
+        cut.clear();
+        assertFalse(cut.draining(35, flow));
+    }
+
     @Test void retreatPreservesAnUnpaidCutButALatePickupOrANewLifeCanReleaseIt() {
         var work = new ObsidianCut();
         work.begin(CUT, Items.OBSIDIAN, 3, 10);

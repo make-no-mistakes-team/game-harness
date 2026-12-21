@@ -921,7 +921,12 @@ final class TaskRunner {
         }
         observePrey(player, tick);
         // A break can settle while reflexes own the controls. Keep the receipt without steering back.
-        if (obsidianCut.block() != null) obsidianCut.confirm(motor.lastBrokenBlock(), motor.lastBrokenTick());
+        if (obsidianCut.block() != null) {
+            obsidianCut.confirm(motor.lastBrokenBlock(), motor.lastBrokenTick());
+            // Shore exit and safety can own several successive ticks while
+            // a drop is swept away. Refresh its sighting without steering.
+            if (obsidianCut.committed(tick)) observeCutDrop();
+        }
         if (!safetyActive) observeSurfaceSurvey(player, tick);
         else expedition.pause();
         boolean tendingWater = portal != null && portal.tendingWater(tick);
@@ -7095,6 +7100,17 @@ final class TaskRunner {
         return false;
     }
 
+    private void observeCutDrop() {
+        for (var drop : perception.visibleDrops()) {
+            if (!drop.isAlive()) continue;
+            Vec3d prior = obsidianCut.aim();
+            obsidianCut.observe(drop.getStack().getItem(), drop.getId(), drop.getPos());
+            if (tracer != null && !BlockPos.ofFloored(prior).equals(BlockPos.ofFloored(obsidianCut.aim())))
+                tracer.event("cut_drop", "pos", BlockPos.ofFloored(obsidianCut.aim()).toShortString(),
+                    "from", obsidianCut.block().toShortString());
+        }
+    }
+
     private void recoverObsidian(ClientPlayerEntity player, ClientWorld world, int tick) {
         BlockPos cut = obsidianCut.block();
         int have = GuiHands.countItem(player, obsidianCut.item());
@@ -7113,9 +7129,7 @@ final class TaskRunner {
             checkItemUse(player, world, "bucket", tick);
             return;
         }
-        for (var drop : perception.visibleDrops()) {
-            if (drop.isAlive()) obsidianCut.observe(drop.getStack().getItem(), drop.getId(), drop.getPos());
-        }
+        observeCutDrop();
         // Watch the floor from the dry rim before going after the item. On
         // a sealed cut removing our own water prevents it fighting the pickup.
         if (ObsidianCut.sameCover(cut, pouredWater, active == miningWaterOwner) && obsidianCut.age(tick) < 70
@@ -7152,10 +7166,10 @@ final class TaskRunner {
         }
         Vec3d aim = obsidianCut.aim();
         BlockPos landing = BlockPos.ofFloored(aim).equals(cut.down()) ? cut.down() : cut;
-        if (obsidianCut.age(tick) >= 3 && pickupRim(player, landing)) {
+        if (obsidianCut.stillInCut() && obsidianCut.age(tick) >= 3 && pickupRim(player, landing)) {
             inspectPocket(landing);
             if (openPocket(player, world, landing, () -> obsidianCut.pending() && cut.equals(obsidianCut.block())
-                    && !obsidianCut.collected(GuiHands.countItem(player, obsidianCut.item())))) return;
+                    && obsidianCut.stillInCut() && !obsidianCut.collected(GuiHands.countItem(player, obsidianCut.item())))) return;
         }
         // Aiming at the item from directly above can turn the camera through
         // half a revolution during the last metre of the fall.
@@ -7172,6 +7186,14 @@ final class TaskRunner {
             return;
         }
         BlockPos next = ObsidianCut.pickupStep(perception, feet, aim);
+        if (!player.isTouchingWater() && player.isOnGround()
+                && obsidianCut.draining(tick, perception.getObserved(next))) {
+            // Moving onto an active sheet triggers the swimming controller.
+            // Track the drop from the dry ledge until this tread has drained.
+            statusText = "watching the drop as the water recedes";
+            perception.inspectChannelPoint(Vec3d.ofCenter(next));
+            return;
+        }
         if (next.equals(feet) && player.isOnGround() && dryMiningRim(feet)) {
             Vec3d center = Vec3d.ofBottomCenter(feet);
             Vec3d edge = center.add(Math.clamp(aim.x - center.x, -.2, .2), 0, Math.clamp(aim.z - center.z, -.2, .2));
@@ -7936,6 +7958,7 @@ final class TaskRunner {
         }
         if (confirmed) {
             if (use.item() == Items.BUCKET && use.cell().equals(pouredWater)) {
+                if (active == miningWaterOwner) obsidianCut.reclaimed(tick);
                 pouredWater = null;
                 miningWaterOwner = null;
             }

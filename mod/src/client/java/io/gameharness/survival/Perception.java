@@ -626,6 +626,8 @@ final class Perception {
                     castSingleSightRay(world, player, eye, ry, rp, vantageRange);
                 }
             }
+            if (survey) outlook.horizon(player.getBlockPos(), yaw, pitch,
+                (azimuth, elevation) -> castSingleSightRay(world, player, eye, azimuth, elevation, vantageRange));
         }
     }
 

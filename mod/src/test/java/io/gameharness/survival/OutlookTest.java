@@ -12,6 +12,33 @@ final class OutlookTest {
     private final BlockPos feet = BlockPos.ORIGIN;
     private final Outlook sky = new Outlook();
 
+    @Test void aStillViewCanSampleALowDistantWallBetweenTheWideFansRows() {
+        var rays = new java.util.ArrayList<float[]>();
+        sky.begin(feet, 0, 170);
+        sky.horizon(feet, 170, 6, (yaw, pitch) -> fail("no view inside a shaft"));
+        for (int tick = 1; tick <= 16; tick++) {
+            sky.begin(feet, tick, 170);
+            sky.ray(165, 6, 62);
+            sky.ray(180, 6, 60);
+            sky.finish(feet);
+            int before = rays.size();
+            sky.horizon(feet, 170, 6, (yaw, pitch) -> {
+                assertTrue(Math.abs(yaw - 170) <= 47 && Math.abs(pitch - 6) <= 31);
+                rays.add(new float[]{yaw, pitch});
+            });
+            assertTrue(rays.size() - before <= 32);
+        }
+        // A face subtending 3 by 1.6 degrees at an unknown bearing.
+        // With the old four phases these rows were never sampled at all.
+        for (int x = -44; x <= 44; x++) for (int y = -10; y <= 10; y++) {
+            int yaw = 170 + x, pitch = y;
+            assertTrue(rays.stream().anyMatch(a -> Math.abs(a[0] - yaw) <= 1.5 && Math.abs(a[1] - pitch) <= .8));
+        }
+        sky.horizon(feet, 0, 35, (yaw, pitch) -> assertTrue(pitch >= 4));
+        sky.horizon(feet, 0, -68, (yaw, pitch) -> fail("out of view"));
+        sky.horizon(feet.east(4), 170, 6, (yaw, pitch) -> fail("old viewpoint"));
+    }
+
     @Test void sightLinesDistinguishANarrowTunnelFromAnOpeningAndAgeWithTheObserver() {
         sky.begin(feet, 1, -90);
         for (int i = 0; i < 10; i++) sky.ray(-90, i, 60);

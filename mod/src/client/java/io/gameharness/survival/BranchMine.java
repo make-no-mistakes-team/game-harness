@@ -123,18 +123,24 @@ final class BranchMine {
         double best = Double.NEGATIVE_INFINITY;
         for (var dir : Direction.Type.HORIZONTAL) {
             if (failures.stream().anyMatch(f -> f.direction() == dir && f.from().getSquaredDistance(feet) <= 16)) continue;
-            int open = 0, length = 0;
+            int open = 0, length = 0, beside = 0;
             for (int i = 1; i <= RANGE; ++i) {
                 var cell = feet.offset(dir, i).withY(feet.getY() + Math.clamp(target - feet.getY(), -i, i));
                 if (!LavaSearch.safeColumn(sight, cell) || blocked(sight, cell) || blocked(sight, cell.up())) break;
                 if (Pathfinder.dry(sight.getObserved(cell)) && Pathfinder.dry(sight.getObserved(cell.up()))) open++;
+                if (LavaSurvey.tread(sight, cell.offset(dir.rotateYClockwise()))
+                        || LavaSurvey.tread(sight, cell.offset(dir.rotateYCounterclockwise()))) beside++;
                 length++;
             }
             if (length <= open || length < Math.abs(target - feet.getY()) || dryWalks >= 2 && open > 1) continue;
             var end = feet.offset(dir, length).withY(target);
             // Prefer a fresh run of rock, particularly near the return
             // route. A useful cue can break ties, never reopen a dry loop.
-            double score = length - open * 2 + (dir == preferred ? 1 : 0) + (dir == heading ? 2 : 0)
+            // A parallel cut one block from a known tunnel merely widens
+            // its wall. Crossings are useful; long stretches duplicate the
+            // previous view and listening area. Still allow the sole way on.
+            double score = length - open * 2 - Math.max(0, beside - 2)
+                + (dir == preferred ? 1 : 0) + (dir == heading ? 2 : 0)
                 - Math.max(0, Math.sqrt(origin.getSquaredDistance(end)) - 40) * .45;
             if (score > best) {
                 best = score;

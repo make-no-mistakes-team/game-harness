@@ -44,6 +44,25 @@ final class BranchMineTest {
         assertEquals(leg.end(), plan.bestNode());
     }
 
+    @Test void anOldGalleryOneBlockToTheSideIsPoorCoverageWhenFreshRockIsAvailable() {
+        gallery(END, 20);
+        var face = END.south();
+        gallery(face, 1);
+        var leg = new BranchMine().next(sight, face, 24, Direction.WEST, 1);
+        assertNotNull(leg);
+        assertNotEquals(Direction.WEST, leg.heading());
+        var plan = paths.search(sight, null, face, leg, options);
+        assertTrue(plan.complete());
+        assertFalse(plan.steps().getFirst().toBreak().isEmpty());
+        // The penalty isn't an exclusion if it's the last viable passage.
+        sight.recordObserved(face.south(2), Blocks.LAVA.getDefaultState(), false);
+        sight.recordObserved(face.east(2), Blocks.WATER.getDefaultState(), false);
+        sight.recordObserved(face.north(2), Blocks.WATER.getDefaultState(), false);
+        var only = new BranchMine().next(sight, face, 24, Direction.WEST, 1);
+        assertNotNull(only);
+        assertEquals(Direction.WEST, only.heading());
+    }
+
     @Test void aConnectedEmptyPassageOneCellOverIsNotAFreshFace() {
         gallery(END, 20);
         gallery(END.south(), 1);

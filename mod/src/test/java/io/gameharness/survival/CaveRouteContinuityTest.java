@@ -145,6 +145,30 @@ final class CaveRouteContinuityTest {
     }
 
     @Test
+    void aLookBackAtTheLevelMineDoesNotReverseTheCurrentProbeWithoutAnotherOpening() {
+        var cave = new CaveExplorer();
+        var sight = new Perception(null, false);
+        var origin = new BlockPos(-17, -54, 37);
+        cave.finishCaveIntoDeepMine(origin, 60);
+        var ahead = cave.probeWaypoint("lava", -54, origin, 0, Direction.EAST, sight);
+        assertTrue(ahead.getX() > origin.getX());
+        var behind = origin.west(6);
+        for (int i = -1; i < 10; i++) {
+            var tread = origin.west(i);
+            sight.recordObserved(tread.down(), Blocks.DEEPSLATE.getDefaultState(), false);
+            sight.recordObserved(tread, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(tread.up(), Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(tread.up(2), Blocks.DEEPSLATE.getDefaultState(), false);
+        }
+        var lead = new Perception.CaveSight(behind, -54, 0, false, 150);
+        assertNull(cave.breakthrough(List.of(lead), sight, origin.east(), 90, -54, 151));
+        sight.recordObserved(behind.north(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(behind.north().up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(behind.north().down(), Blocks.STONE.getDefaultState(), false);
+        assertEquals(behind, cave.breakthrough(List.of(lead), sight, origin.east(), 90, -54, 152));
+    }
+
+    @Test
     void aDescendingSearchSkipsOldStairwellShelvesWithoutErasingTheNextPocket() {
         var cave = new CaveExplorer();
         var sight = new Perception(null, false);

@@ -958,6 +958,24 @@ final class CaveExplorer {
         return chooseTread(sights, perception, feet, yaw, targetY, null, null, tick);
     }
 
+    // Looking back to throw away rubble can put our own two-high gallery
+    // in the cave index. Leave an ongoing probe for a real opening, not
+    // another glimpse down its level approach.
+    private boolean plainReturn(Perception sight, BlockPos feet, BlockPos stand) {
+        if (probing == null || probing.waypoint == null || stand.getY() != feet.getY()) return false;
+        var heading = probing.heading;
+        int dx = stand.getX() - feet.getX(), dz = stand.getZ() - feet.getZ();
+        int behind = -dx * heading.getOffsetX() - dz * heading.getOffsetZ();
+        if (behind < 3 || Math.abs(dx) + Math.abs(dz) != behind) return false;
+        for (int i = 1; i <= behind; i++) {
+            var p = feet.offset(heading, -i);
+            if (Pathfinder.dry(sight.getObserved(p.up(2)))
+                    || LavaSurvey.tread(sight, p.offset(heading.rotateYClockwise()))
+                    || LavaSurvey.tread(sight, p.offset(heading.rotateYCounterclockwise()))) return false;
+        }
+        return true;
+    }
+
     private BlockPos chooseTread(Collection<Perception.CaveSight> sights, Perception perception, BlockPos playerFeet,
                                  float playerYawDeg, int targetOreY, Double audioBearingRad, BlockPos caveLightPos,
                                  int diggingTick) {
@@ -974,6 +992,7 @@ final class CaveExplorer {
             BlockPos stand = observedTread(perception, pos);
             if (stand == null) continue;
             if (diggingTick >= 0 || brokenInFromDigging) {
+                if (!s.ravineLike() && diggingTick >= 0 && plainReturn(perception, playerFeet, stand)) continue;
                 if (exhaustedPocket != null && s.tick() <= lastCaveExhaustedTick
                         && stand.getSquaredDistance(exhaustedPocket) < 6 * 6) continue;
                 int gap = Math.abs(playerFeet.getY() - targetOreY);

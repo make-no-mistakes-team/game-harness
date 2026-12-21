@@ -104,6 +104,28 @@ for (const target of ["blaze", "enderman"]) test(`${target} entering pursuit ran
   expect(report(160, 9)).toBe(0);
 });
 
+test("calm sightings and equipped bartering get one review each without a ranged or sound target", () => {
+  const review = new JourneyReview();
+  function report(second: number, distance?: number, equipped = false) {
+    const state = { ...route(second, 30, "explore", "seek:passage"), dimension: "minecraft:the_nether",
+      environment: { calmEnderman: distance === undefined ? undefined : { distance, x: 25, y: 62, z: 0 },
+        nearbyPiglins: [{ equippedToTrade: equipped, distance: 7 }] }, targets: [] };
+    review.observe(state);
+    const found = review.discoveries(state);
+    review.reportedDiscoveries(found);
+    return found.map(f => f.kind);
+  }
+  expect(report(0)).toEqual([]);
+  expect(report(1, 45)).toEqual(["enderman"]);
+  expect(report(12, 10)).toEqual(["enderman"]);
+  expect(report(14, 8, true)).toEqual(["barter"]);
+  expect(report(51, 10, true)).toEqual([]);
+  expect(report(52)).toEqual([]);
+  expect(report(55, 9, true)).toEqual([]);
+  expect(report(60)).toEqual([]);
+  expect(report(82, 10, true)).toEqual(["barter", "enderman"]);
+});
+
 test("a new span above a known support can change the approach without polling each brick", () => {
   const review = new JourneyReview();
   function report(t: number, y: number, age = 1) {

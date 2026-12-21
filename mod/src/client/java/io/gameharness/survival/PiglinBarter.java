@@ -171,6 +171,9 @@ final class PiglinBarter {
             item.addProperty("z", mob.getBlockZ());
             item.addProperty("distance", Math.round(mob.distanceTo(player)));
             item.addProperty("reachable", player.canInteractWithEntityIn(mob.getBoundingBox(), 0));
+            item.addProperty("equippedToTrade", player.getInventory().count(Items.GOLD_INGOT) > 0
+                && InventoryTriage.freeSlots(player) > 0 && (PiglinBrain.isWearingPiglinSafeArmor(player)
+                    || ArmorKit.bestSwap(player.getInventory(), ArmorKit.Purpose.BARTER) != null));
             result.add(item);
             if (result.size() >= 3) break;
         }

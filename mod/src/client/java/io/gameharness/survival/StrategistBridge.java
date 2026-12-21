@@ -267,6 +267,8 @@ final class StrategistBridge {
         env.addProperty("observedForage", perception.observedForage().size());
         env.addProperty("visibleHostiles", perception.visibleHostiles().size());
         env.addProperty("visibleFoodAnimals", perception.visibleFoodAnimals().size());
+        var enderman = EndermanHunt.calmSighting(player, perception);
+        if (enderman != null) env.add("calmEnderman", enderman);
         env.add("nearbyPiglins", PiglinBarter.nearby(player, perception));
         env.addProperty("visibleDrops", perception.visibleDrops().size());
         JsonArray nearbyDrops = new JsonArray();

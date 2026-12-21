@@ -40,6 +40,18 @@ interface TrailSample extends TravelSightings {
 
 const travel = new Set(["explore", "explore_cave", "navigate", "gather_food", "gather_wood", "descend_drop"]);
 const quarry = ["blaze", "enderman"];
+function sighted(state: TrailSample, kind: string, radius: number) {
+  if (state.targets?.some(t => t.target === kind && t.distance <= radius)) return true;
+  const calm = state.environment?.calmEnderman;
+  return kind === "enderman" && !!calm && typeof calm === "object" && "distance" in calm
+    && typeof calm.distance === "number" && calm.distance >= 0 && calm.distance <= radius;
+}
+
+function trader(state: TrailSample) {
+  const nearby = state.environment?.nearbyPiglins;
+  return state.dimension === "minecraft:the_nether" && Array.isArray(nearby)
+    && nearby.some(piglin => piglin?.equippedToTrade === true && piglin.distance <= 12);
+}
 const distance = (a: Position, b: Position) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 function sample(s: TrailSample) {
   const { tick, x, y, z, health, food, activeTask: task, environment, combat, tools, portal, inventory } = s;
@@ -90,9 +102,9 @@ export class JourneyReview {
     const last = this.trail.at(-1);
     // Measure a real break in visibility, including during inference.
     // A long continuous sighting or a brief occlusion is one encounter.
-    if (state.targets) for (const kind of quarry) {
+    if (state.targets) for (const kind of [...quarry, "barter"]) {
       const missing = this.missingSince.get(kind);
-      if (!state.targets.some(t => t.target === kind && t.distance <= 56)) {
+      if (!(kind === "barter" ? trader(state) : sighted(state, kind, 56))) {
         if (missing === undefined) this.missingSince.set(kind, state.tick);
       } else if (missing !== undefined) {
         if (state.tick - missing >= 20 * 20) this.sightings = this.sightings.filter(p => p.kind !== kind);
@@ -161,11 +173,13 @@ export class JourneyReview {
       }
     }
     const cues = state.environment?.audioCues;
+    if (trader(state) && state.activeTask?.kind !== "barter")
+      found.push({ kind: "barter", x, y, z, visible: true, near: true, tick });
     for (const kind of quarry) {
-      const visible = !!state.targets?.some(t => t.target === kind && t.distance <= 56);
+      const visible = sighted(state, kind, 56);
       // Match the player's local pursuit radius. The live actor still
       // checks visibility, safety and the approach before closing.
-      const near = !!state.targets?.some(t => t.target === kind && t.distance <= 28);
+      const near = sighted(state, kind, 28);
       if (visible || Array.isArray(cues) && cues.some(cue => cue?.kind === kind))
         found.push({ kind, x, y, z, visible, near, tick });
     }

@@ -1,5 +1,6 @@
 package io.gameharness.survival;
 
+import com.google.gson.JsonObject;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
@@ -33,6 +34,27 @@ final class EndermanHunt {
     static boolean ordered(TaskRunner.Task task) {
         return task != null && task.kind() == TaskRunner.TaskKind.HUNT_ENTITY
             && "model".equals(task.source()) && FoodRecovery.target(task).equals("enderman");
+    }
+
+    // A calm sighting can inform the strategist without granting the
+    // ranged skill, or an unrelated combat reflex, an attack target.
+    static JsonObject calmSighting(ClientPlayerEntity player, Perception sight) {
+        EndermanEntity nearest = null;
+        double best = 56 * 56;
+        for (var living : sight.visibleLiving()) {
+            if (!(living instanceof EndermanEntity mob) || !mob.isAlive() || mob.isAngry()) continue;
+            double distance = player.squaredDistanceTo(mob);
+            if (distance > best) continue;
+            nearest = mob;
+            best = distance;
+        }
+        if (nearest == null) return null;
+        var spot = new JsonObject();
+        spot.addProperty("x", nearest.getBlockX());
+        spot.addProperty("y", nearest.getBlockY());
+        spot.addProperty("z", nearest.getBlockZ());
+        spot.addProperty("distance", Math.ceil(Math.sqrt(best)));
+        return spot;
     }
 
     void sight(int entity, boolean angry, int tick) {

@@ -116,7 +116,13 @@ final class TaskPolicy {
     /** A portable furnace can supply light without sending a deep dig back for coal.
      * Leave wood for sticks and a return trip, including planks spent on the fire. */
     static int lightingBatch(Task work, int logs, int planks, int sticks) {
-        if (work == null || work.kind() != TaskKind.DIG_DOWN && work.kind() != TaskKind.EXPLORE_CAVE) return 0;
+        if (work == null) return 0;
+        if (work.kind() != TaskKind.DIG_DOWN && work.kind() != TaskKind.EXPLORE_CAVE) {
+            if (work.pos() != null || work.target() == null
+                    || work.kind() != TaskKind.MINE_ORE && work.kind() != TaskKind.GATHER_BLOCK) return 0;
+            var ore = TaskRunner.gatherOreKind(VanillaRecipeCatalog.stripNamespace(work.target()));
+            if (ore == null || ore == Perception.OreKind.COAL) return 0;
+        }
         int reserve = 8 + (sticks >= 4 ? 0 : 2);
         for (int batch = 2; batch >= 1; batch--) {
             int fuelPlanks = Math.ceilDiv(2 * batch, 3);

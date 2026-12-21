@@ -1520,6 +1520,7 @@ final class TaskRunner {
 
     private boolean prepareLighting(ClientPlayerEntity player, int tick) {
         if (tick < nextLightingStop || activeTicks < 40 || !unfinishedSmelts.isEmpty() || motor.isMining()
+                || oreTask() && (activeTargetBlock != null || minePursuit.site(active.pos()) != null)
                 || player.getHealth() <= 12 || player.getHungerManager().getFoodLevel() <= 12
                 || descent.isActivelyDescending() || portal.isActive() || perception.hasIncomingArrow()
                 || reflexes.flood.near(player.getBlockPos())) return false;
@@ -1527,7 +1528,8 @@ final class TaskRunner {
         nextLightingStop = tick + 20;
         int batch = TaskPolicy.lightingBatch(active, GuiHands.countLogs(player), GuiHands.countPlanks(player),
             GuiHands.countItem(player, Items.STICK));
-        if (batch == 0 || GuiHands.countItem(player, Items.FURNACE) == 0
+        if (PassageLighting.availableFuel(batch, queue) <= 0) return false;
+        if (GuiHands.countItem(player, Items.FURNACE) == 0
                 || isLocalTaskOnCooldown(TaskKind.SMELT, "charcoal", tick)
                 || !perception.activeThreats(player).isEmpty()
                 || perception.isNearKnownLava(player.getBlockX(), player.getBlockY(), player.getBlockZ())) return false;

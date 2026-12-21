@@ -25,6 +25,7 @@ import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
@@ -76,6 +77,8 @@ final class SurvivalReflexes {
     private int strafeSign = 1;
     private final CombatPursuit pursuit = new CombatPursuit();
     private final RangedCover cover = new RangedCover();
+    private final ShieldRetreat breakout = new ShieldRetreat();
+    private boolean underPressure;
     private final MeleeStandoff standoff = new MeleeStandoff();
     private boolean exposedArcher;
     private boolean combatSwap;
@@ -134,6 +137,8 @@ final class SurvivalReflexes {
         breathEscape.reset();
         pursuit.reset();
         cover.reset();
+        breakout.reset();
+        underPressure = false;
         standoff.reset();
         exposedArcher = false;
         hurtLookTicks = 0;
@@ -390,7 +395,7 @@ final class SurvivalReflexes {
         lastTickSeen = currentTick;
         pursuit.expire(currentTick);
         var remembered = perception.activeThreats(player);
-        exposedArcher = exposedArcher(player.getBlockPos(), remembered, perception.combatFlowProbe());
+        exposedArcher = exposedArcher(player.getBlockPos(), remembered, coverProbe());
         List<CombatPlanner.ThreatInfo> threats = filterReachableThreats(remembered, currentTick);
         boolean incomingArrow = perception.hasIncomingArrow();
         incomingShot = incomingArrow ? firstImpact(player) : null;
@@ -399,9 +404,10 @@ final class SurvivalReflexes {
             && player.getBlockY() >= 55;
         boolean recentlyHurt = currentTick - perception.lastAttackTick() <= 60;
         var contacts = combatContacts(threats, player.getBlockX(), player.getBlockY(), player.getBlockZ(),
-            openOutdoors, recentlyHurt, player.getHealth(), perception.combatFlowProbe());
+            openOutdoors, recentlyHurt, player.getHealth(), coverProbe());
         var primary = pursuit.focus(contacts, currentTick);
         pursuit.watchFire(currentTick, player.getPos(), contacts, incomingArrow ? firingLine() : null);
+        underPressure = breakout.pressured(currentTick, player.getPos(), contacts, incomingArrow);
         retreat.watchPressure(currentTick, player.getPos(), contacts,
             incomingArrow || currentTick == perception.lastAttackTick());
         boolean blast = primary != null && primary.blastRisk();
@@ -586,7 +592,7 @@ final class SurvivalReflexes {
         boolean underFire = exposedArcher || perception.hasIncomingArrow() || retreat.tridentSource() != null
             || lastTickSeen - perception.lastAttackTick() <= 6;
         return threats.isEmpty() ? !underFire : CombatPlanner.canFinishBite(player.getX(), player.getBlockY(),
-            player.getZ(), threats, perception.combatFlowProbe(), remaining, underFire);
+            player.getZ(), threats, coverProbe(), remaining, underFire);
     }
 
     private boolean tickEating(ClientPlayerEntity player, ClientWorld world, boolean recoveringFromFire) {
@@ -1065,7 +1071,7 @@ final class SurvivalReflexes {
                 executeFlee(player, threats, hasShield && shieldReady, incomingArrow);
             }
             case SHIELD_HOLD -> {
-                if (fleeLatched || primary == null) {
+                if (fleeLatched || underPressure || primary == null) {
                     executeFlee(player, threats, true, incomingArrow);
                 } else if (!escapeToBank(player, threats, primary, true, incomingArrow)) {
                     executeShieldHold(player, primary, threats, incomingArrow);
@@ -1239,6 +1245,8 @@ final class SurvivalReflexes {
             }
         }
         Vec3d guard = shieldUsable && !blast && !opening ? retreat.guardSource(lastTickSeen) : null;
+        if (guard != null && underPressure && shooter != null && !blast && retreat.tridentSource() == null
+                && shieldBreakout(player, threats, shooter, guard, incomingArrow)) return;
         if (guard != null && !lastEscape.trapped()) {
             raiseShield(player, guard);
             followRetreat(player, threats, incomingArrow);
@@ -1337,6 +1345,93 @@ final class SurvivalReflexes {
         activeStatus = "retreating from hostile";
     }
 
+    /** A nominally open bearing is not enough if the pack is closing faster
+     * than we backpedal. Pick a verified escape before considering a swing. */
+    private boolean shieldBreakout(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats,
+                                   CombatPlanner.ThreatInfo shooter, Vec3d guard, boolean incoming) {
+        if (!player.isOnGround() || player.isTouchingWater() || player.hasVehicle()
+                || player.isUsingItem() && !player.getActiveItem().isOf(Items.SHIELD)) return false;
+        var lane = breakout.choose(player.getPos(), player.getYaw(), threats, perception.combatFlowProbe(),
+            p -> isSolidWall(perception.getObserved(p)), retreat);
+        boolean lull = ShieldRetreat.lull(perception.activeThreats(player), incoming, t -> {
+            var mob = perception.findVisibleHostileById(t.entityId());
+            if (mob == null || !mob.isHolding(Items.BOW)) return -1;
+            return !mob.isUsingItem() ? 0 : mob.getActiveItem().isOf(Items.BOW) ? mob.getItemUseTime() : -1;
+        });
+        if (!lull) breakout.rearm();
+        if (lull && client.crosshairTarget instanceof EntityHitResult hit
+                && hit.getEntity() instanceof LivingEntity target && target.getId() == shooter.entityId()
+                && shooter.kind() == CombatPlanner.ThreatKind.SKELETON && target.isAlive()
+                && client.interactionManager != null && !target.isBlocking()
+                && ShieldRetreat.finishingHit(lane, Motor.distanceToBox(player.getEyePos(), target.getBoundingBox()),
+                    player.getAttackCooldownProgress(.5f),
+                    player.getAttributeValue(net.minecraft.entity.attribute.EntityAttributes.ATTACK_DAMAGE),
+                    target.getHealth() + target.getAbsorptionAmount(), target.getArmor(), true)
+                && breakout.release(lastTickSeen, true)) {
+            if (player.isUsingItem()) RangedSkill.interruptUse(player, client.interactionManager);
+            breakout.rearm();
+            if (motor.attackEntity(target, .99f, false)) {
+                activeStatus = "striking a close archer blocking retreat";
+                return true;
+            }
+        }
+        if (!incoming && (lane == null || lane.depth() <= 1)
+                && shieldWall(player, threats, shooter, guard, lull)) return true;
+        if (lane == null) return false;
+
+        var step = lane.input();
+        boolean run = breakout.release(lastTickSeen, lull && lane.depth() >= 2 && !step.jump());
+        if (run) {
+            if (player.isUsingItem() && client.interactionManager != null)
+                RangedSkill.interruptUse(player, client.interactionManager);
+            // Keep the firing arc in view, so a fresh shot can reclaim the guard.
+            motor.faceDirectionCoarse(guard, 12);
+        } else raiseShield(player, guard);
+        lastEscape = new CombatPlanner.EscapeAssessment(step.dx(), step.dz(), lane.score(), 1, false);
+        followRetreat(player, threats, incoming);
+        retreat.expectLanding(player.getPos(), step, lastTickSeen);
+        // Shield walking is already slow. The motor still checks actual edges,
+        // missing support and knockback before allowing this step.
+        motor.moveRelativeToYaw(step.dx(), step.dz(), run && lane.depth() >= 3, step.jump());
+        activeStatus = lane.screened() > 0 ? "moving behind cover from archers"
+            : run ? "escaping between volleys" : "opening distance under shield";
+        return true;
+    }
+
+    private boolean shieldWall(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats,
+                               CombatPlanner.ThreatInfo shooter, Vec3d guard, boolean lull) {
+        int slot = motor.findHotbarNonFlammableScaffold();
+        if (slot < 0 || nearestThreatDist(threats) < 3.2 || client.interactionManager == null) return false;
+        BlockPos wall = RangedCover.wall(player.getBlockPos(), new Vec3d(shooter.x(), shooter.y(), shooter.z()));
+        Vec3d toWall = Vec3d.ofCenter(wall).subtract(player.getPos());
+        Vec3d line = guard.subtract(player.getPos());
+        if (line.x * toWall.x + line.z * toWall.z < .55 * line.horizontalLength() * toWall.horizontalLength()) return false;
+        // A head panel can block the next arrow even above a missing sill.
+        for (BlockPos target : List.of(wall.up(), wall)) {
+            var space = perception.getObserved(target);
+            if (space == null || !space.isReplaceable() || !Pathfinder.dry(space)) continue;
+            var hit = motor.findPlacementHit(target);
+            if (hit == null || Pathfinder.protectedBlock(perception.getObserved(hit.support()))) continue;
+            if (!cover.allow(wall, lastTickSeen)) return false;
+            if (!lull || Motor.readyPlacement(client.crosshairTarget, hit.support(), hit.face(), 0, false) == null) {
+                if (!player.isBlocking()) return false;
+                motor.requestHoldUse();
+                motor.lookAtPoint(hit.point(), Motor.LookMode.FINE);
+                activeStatus = "lining up cover behind the shield";
+                return true;
+            }
+            if (!breakout.release(lastTickSeen, true)) return false;
+            if (player.isUsingItem()) RangedSkill.interruptUse(player, client.interactionManager);
+            breakout.rearm();
+            if (!motor.placeBlockAgainst(hit.support(), hit.face(), hit.point(), slot)) return false;
+            shelterBlocksPlaced++;
+            perception.recordObserved(target, client.world.getBlockState(target), false);
+            activeStatus = "placing cover between volleys";
+            return true;
+        }
+        return false;
+    }
+
     private boolean resolveStandoff(ClientPlayerEntity player, CombatPlanner.ThreatInfo primary) {
         var feet = player.getBlockPos();
         boolean wet = player.isTouchingWater();
@@ -1368,7 +1463,7 @@ final class SurvivalReflexes {
         var action = standoff.next(lastTickSeen, player.getPos(), primary, probe, slot >= 0);
         if (action == null) {
             if (slot < 0 || shelterCooldownTicks > 0
-                    || !MeleeStandoff.canSeal(feet, probe, player.getInventory().getStack(slot).getCount())) return false;
+                    || !MeleeStandoff.canSeal(feet, coverProbe(), player.getInventory().getStack(slot).getCount())) return false;
             beginShelter(player, client.world, perception.activeThreats(player));
             if (!inShelter()) return false;
             activeStatus = "fortifying a blocked retreat";
@@ -1850,7 +1945,7 @@ final class SurvivalReflexes {
             perception.hasIncomingArrow() || lastTickSeen - perception.lastAttackTick() <= 12) && canBurrowDown(world, feet);
 
         CombatPlanner.ShelterMode mode = CombatPlanner.chooseShelterMode(
-            feet.getX(), feet.getY(), feet.getZ(), blocks, hasDig, floorDiggable, perception.combatFlowProbe()
+            feet.getX(), feet.getY(), feet.getZ(), blocks, hasDig, floorDiggable, coverProbe()
         );
         if (mode == CombatPlanner.ShelterMode.NONE) {
             return false;
@@ -2045,7 +2140,7 @@ final class SurvivalReflexes {
             }
 
             // Skip wall cells hanging over air/ravine with no adjacent placement face so we seal supported walls first!
-            if (motor.findPlacementHit(target) == null) {
+            if (!world.getBlockState(target).isReplaceable() || motor.findPlacementHit(target) == null) {
                 unplaceableWalls++;
                 continue;
             }
@@ -2093,6 +2188,11 @@ final class SurvivalReflexes {
         // Phase 2: Spider-proof & arrow-proof ROOF at feet.up(2)!
         BlockPos roof = feet.up(2);
         if (!isSolidWall(world.getBlockState(roof))) {
+            if (!world.getBlockState(roof).isReplaceable()) {
+                abortShelter(100);
+                activeStatus = "leaving an incomplete shelter roof";
+                return false;
+            }
             if (motor.findPlacementHit(roof) != null) {
                 if (motor.placeBlockAt(roof, blockSlot)) {
                     shelterRequest.placed(roof);
@@ -2106,7 +2206,7 @@ final class SurvivalReflexes {
             for (Direction d : dirs) {
                 BlockPos wallTop = feet.up(1).offset(d);
                 BlockPos supportCap = feet.up(2).offset(d);
-                if (isSolidWall(world.getBlockState(wallTop)) && !isSolidWall(world.getBlockState(supportCap))) {
+                if (isSolidWall(world.getBlockState(wallTop)) && world.getBlockState(supportCap).isReplaceable()) {
                     motor.requestJump();
                     Vec3d aim = Vec3d.ofCenter(wallTop).add(0, 0.48, 0);
                     motor.lookAtPoint(aim, Motor.LookMode.FINE);
@@ -2151,7 +2251,7 @@ final class SurvivalReflexes {
         }
 
         // Check if we already have solid surrounding walls AND a side support for roof at feet.up(2)!
-        boolean wallsClosed = allCardinalWallsSolid(world, feet, 0) && allCardinalWallsSolid(world, feet, 1);
+        boolean wallsClosed = allCardinalWallsSolid(world::getBlockState, feet, 0) && allCardinalWallsSolid(world::getBlockState, feet, 1);
         boolean canCapNow = wallsClosed && motor.findPlacementHit(feet.up(2)) != null;
 
         // A two-deep trench on level ground has sky over its first horizontal cut.
@@ -2162,7 +2262,7 @@ final class SurvivalReflexes {
         if (depth >= 3 || (canCapNow && (!needDeeperCover || !canBurrowDown(world, feet)))) {
             BlockPos roof = feet.up(2);
             if (!isSolidWall(world.getBlockState(roof))) {
-                if (motor.placeBlockAt(roof, blockSlot)) {
+                if (world.getBlockState(roof).isReplaceable() && motor.placeBlockAt(roof, blockSlot)) {
                     shelterRequest.placed(roof);
                     shelterBlocksPlaced++;
                     shelterBlockedTicks = 0;
@@ -2365,7 +2465,7 @@ final class SurvivalReflexes {
 
     private static CombatPlanner.CellKind tunnelCover(ClientWorld world, BlockPos pos) {
         BlockState state = world.getBlockState(pos);
-        if (isSolidWall(state) && state.isFullCube(world, pos)) return CombatPlanner.CellKind.SOLID;
+        if (isSolidWall(state)) return CombatPlanner.CellKind.SOLID;
         if (state.getFluidState().isEmpty() && !Perception.isHazardBlock(state)
                 && (state.isAir() || state.isReplaceable())) return CombatPlanner.CellKind.PASSABLE;
         return CombatPlanner.CellKind.HAZARD;
@@ -2683,13 +2783,26 @@ final class SurvivalReflexes {
         return st.getHardness(world, under) <= 5.0f;
     }
 
-    private static boolean isSolidWall(BlockState st) {
-        return st != null && Perception.isSolidSupport(st);
+    static boolean isSolidWall(BlockState st) {
+        return Perception.isSolidSupport(st)
+            && st.isFullCube(net.minecraft.world.EmptyBlockView.INSTANCE, BlockPos.ORIGIN);
     }
 
-    private static boolean allCardinalWallsSolid(ClientWorld world, BlockPos feet, int dy) {
+    /** Walking support can be a slab or stair. Only use full collision
+     * cubes to break an archer's line or establish a sealed shelter. */
+    private CombatPlanner.CellProbe coverProbe() {
+        var terrain = perception.combatFlowProbe();
+        return (x, y, z) -> {
+            var cell = terrain.probe(x, y, z);
+            if (cell == CombatPlanner.CellKind.SOLID && !isSolidWall(perception.getObserved(x, y, z)))
+                return CombatPlanner.CellKind.UNKNOWN;
+            return cell;
+        };
+    }
+
+    private static boolean allCardinalWallsSolid(Function<BlockPos, BlockState> blocks, BlockPos feet, int dy) {
         for (Direction d : CARDINALS) {
-            if (!isSolidWall(world.getBlockState(feet.up(dy).offset(d)))) return false;
+            if (!isSolidWall(blocks.apply(feet.up(dy).offset(d)))) return false;
         }
         return true;
     }
@@ -2699,10 +2812,12 @@ final class SurvivalReflexes {
     }
 
     static boolean isShelterSealed(ClientWorld world, BlockPos feet) {
-        return isSolidWall(world.getBlockState(feet.down()))
-            && allCardinalWallsSolid(world, feet, 0)
-            && allCardinalWallsSolid(world, feet, 1)
-            && isShelterRoofed(world, feet);
+        return sealedAt(feet, world::getBlockState);
+    }
+
+    static boolean sealedAt(BlockPos feet, Function<BlockPos, BlockState> blocks) {
+        return isSolidWall(blocks.apply(feet.down())) && isSolidWall(blocks.apply(feet.up(2)))
+            && allCardinalWallsSolid(blocks, feet, 0) && allCardinalWallsSolid(blocks, feet, 1);
     }
 
     // ===================== ENVIRONMENT / STEP SAFETY HELPERS =====================

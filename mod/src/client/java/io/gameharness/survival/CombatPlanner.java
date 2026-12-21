@@ -722,7 +722,7 @@ final class CombatPlanner {
 
     /** A combat hop can carry a player beyond its first landing, especially
      * after knockback. A wall is a backstop, an unknown column is not. */
-    private static boolean safeLaunch(CellProbe probe, int x, int y, int z, int bx, int bz, int ex, int ez) {
+    static boolean safeLaunch(CellProbe probe, int x, int y, int z, int bx, int bz, int ex, int ez) {
         if (bx == ex && bz == ez) {
             ex += bx - x;
             ez += bz - z;

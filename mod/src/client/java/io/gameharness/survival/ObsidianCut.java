@@ -338,6 +338,8 @@ final class ObsidianCut {
     private Box stack;
     private int seenAt;
     private boolean drifted;
+    private BlockPos rim, lower;
+    private int stepped;
 
     void reject(BlockPos target, BlockPos feet, Protection cover, int tick) {
         if (target == null) return;
@@ -412,7 +414,24 @@ final class ObsidianCut {
                          Predicate<BlockPos> clear, Predicate<BlockPos> current) {
         if (!drifted || !ashore || !committed(tick) || collected(inventory)
                 || stack == null || tick - seenAt > 20) return null;
-        return dryPickupStep(sight, position, body, sighting, stack, block, clear, current);
+        var feet = BlockPos.ofFloored(position);
+        if (lower != null && feet.equals(lower.up()) && tick - stepped <= 20
+                && RouteExecutor.supportsPlayer(body, rim.down())) {
+            // The center crossed the edge before the trailing foot. Reprice
+            // the complete pickup from the last real stance. Only continue
+            // that same descent if the shelf, exit and drop still match.
+            var start = Vec3d.ofBottomCenter(rim);
+            var next = dryPickupStep(sight, start, body.offset(start.subtract(position)), sighting, stack,
+                block, clear, current);
+            return lower.equals(next) ? lower : null;
+        }
+        var next = dryPickupStep(sight, position, body, sighting, stack, block, clear, current);
+        if (next != null && next.getY() == feet.getY() - 1) {
+            rim = feet;
+            lower = next;
+            stepped = tick;
+        } else rim = lower = null;
+        return next;
     }
 
     boolean stillInCut() {
@@ -444,6 +463,7 @@ final class ObsidianCut {
 
     void clear() {
         block = null;
+        rim = lower = null;
         item = null;
         sighting = null;
         drifted = false;

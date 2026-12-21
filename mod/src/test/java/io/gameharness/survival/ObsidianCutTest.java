@@ -454,6 +454,35 @@ final class ObsidianCutTest {
         assertEquals(Vec3d.ofBottomCenter(corner.south().down()), ObsidianCut.walkPoint(center, corner.south().down()));
     }
 
+    @Test void completeTheWitnessedStepWhileTheTrailingFootIsStillOnTheLedge() {
+        for (var dir : Direction.Type.HORIZONTAL) {
+            var work = new ObsidianCut();
+            work.begin(CUT, Items.OBSIDIAN, 2, 1);
+            work.confirm(CUT, 2);
+            work.reclaimed(3);
+            var rim = CUT.offset(dir.rotateYClockwise()).up(2);
+            var step = rim.offset(dir).down();
+            var drop = step.offset(dir.rotateYCounterclockwise(), 3);
+            tread(rim, false);
+            for (int i = 0; i <= 3; i++) tread(step.offset(dir.rotateYCounterclockwise(), i), false);
+            sight.recordObserved(step.up(2), Blocks.AIR.getDefaultState(), false);
+            see(work, Items.OBSIDIAN, 7, Vec3d.ofCenter(CUT.up()), 4);
+            see(work, Items.OBSIDIAN, 7, Vec3d.ofBottomCenter(drop), 5);
+            assertEquals(step, follow(work, rim, 6, 2, true, null));
+            var edge = Vec3d.ofBottomCenter(rim).add(.68 * dir.getOffsetX(), 0, .68 * dir.getOffsetZ());
+            var body = Box.of(edge.add(0, .9, 0), .6, 1.8, .6);
+            assertEquals(step.up(), BlockPos.ofFloored(edge));
+            assertEquals(step, work.followDrift(sight, edge, body, 9, 2, true, p -> true, p -> true));
+            assertNull(work.followDrift(sight, edge, body, 10, 2, true, p -> !step.equals(p), p -> true));
+            assertNull(work.followDrift(sight, edge, body, 11, 2, true, p -> !rim.equals(p), p -> true));
+            assertNull(work.followDrift(sight, edge, body, 12, 2, true, p -> true, p -> !step.up(2).equals(p)));
+            assertNull(work.followDrift(sight, edge, body, 13, 2, false, p -> true, p -> true));
+            assertNull(work.followDrift(sight, edge, body, 14, 3, true, p -> true, p -> true));
+            assertNull(work.followDrift(sight, edge, body, 40, 2, true, p -> true, p -> true));
+            sight.resetForLife();
+        }
+    }
+
     @Test void neverUseTheOldOpeningOrLoseTheDryExitForADriftingStack() {
         var work = new ObsidianCut();
         work.begin(CUT, Items.OBSIDIAN, 0, 1);

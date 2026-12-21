@@ -7393,7 +7393,7 @@ final class TaskRunner {
             return;
         }
         var point = ObsidianCut.walkPoint(player.getPos(), next);
-        if (point.y < feet.getY()) motor.moveToLanding(next, false);
+        if (point.y < feet.getY() || feet.equals(next.up())) motor.moveToLanding(next, false);
         else motor.moveToward(point, false, false, false, false);
     }
 

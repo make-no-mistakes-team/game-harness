@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import java.util.ArrayDeque;
 import java.util.HashSet;
+import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
@@ -313,6 +314,9 @@ final class ObsidianCut {
                             || !canDescendToCut(sight, here.at(), next.down(),
                                 immediate ? clear : p -> true, immediate ? current : p -> true)) continue;
                     next = next.down();
+                    if (PortalWorksite.exposedDrop(sight, here.at(), next)
+                            && !RouteExecutor.dryTerrace(drop(here.at(), next), sight::getObserved, sight::getObserved))
+                        continue;
                 }
                 // Price later steps from perception alone. Live checks can veto
                 // only the step we're about to take and its way back out.
@@ -338,8 +342,7 @@ final class ObsidianCut {
     private Box stack;
     private int seenAt;
     private boolean drifted;
-    private BlockPos rim, lower;
-    private int stepped;
+    private Pathfinder.Plan descent;
 
     void reject(BlockPos target, BlockPos feet, Protection cover, int tick) {
         if (target == null) return;
@@ -410,27 +413,41 @@ final class ObsidianCut {
 
     boolean touching(Box body) { return stack != null && LeafPickup.touching(body, stack); }
 
+    private static Pathfinder.Step drop(BlockPos rim, BlockPos lower) {
+        return new Pathfinder.Step(rim, lower, Pathfinder.MoveKind.DROP, List.of(), List.of(), 9);
+    }
+
+    Pathfinder.Plan descent() { return descent; }
+
+    BlockPos heldRim(Box body) {
+        if (descent == null) return null;
+        var rim = descent.steps().getFirst().from();
+        return RouteExecutor.supportsPlayer(body, rim.down()) ? rim : null;
+    }
+
     BlockPos followDrift(Perception sight, Vec3d position, Box body, int tick, int inventory, boolean ashore,
                          Predicate<BlockPos> clear, Predicate<BlockPos> current) {
         if (!drifted || !ashore || !committed(tick) || collected(inventory)
                 || stack == null || tick - seenAt > 20) return null;
         var feet = BlockPos.ofFloored(position);
-        if (lower != null && feet.equals(lower.up()) && tick - stepped <= 20
-                && RouteExecutor.supportsPlayer(body, rim.down())) {
-            // The center crossed the edge before the trailing foot. Reprice
-            // the complete pickup from the last real stance. Only continue
-            // that same descent if the shelf, exit and drop still match.
+        if (descent != null && feet.equals(descent.bestNode().up())) {
+            // The heel may still be supported after turning or reacquiring
+            // this stack. The fresh sighting and the original pickup budget
+            // decide whether to reprice the walk from the real support.
+            var rim = heldRim(body);
+            if (rim == null) return null;
             var start = Vec3d.ofBottomCenter(rim);
             var next = dryPickupStep(sight, start, body.offset(start.subtract(position)), sighting, stack,
                 block, clear, current);
-            return lower.equals(next) ? lower : null;
+            return descent.bestNode().equals(next) ? next : null;
         }
         var next = dryPickupStep(sight, position, body, sighting, stack, block, clear, current);
         if (next != null && next.getY() == feet.getY() - 1) {
-            rim = feet;
-            lower = next;
-            stepped = tick;
-        } else rim = lower = null;
+            // Rechecking a step must not restart its executor timeout.
+            if (descent == null || !next.equals(descent.bestNode()) || !feet.equals(heldRim(body))) {
+                descent = new Pathfinder.Plan(List.of(drop(feet, next)), true, next, true);
+            }
+        } else descent = null;
         return next;
     }
 
@@ -463,7 +480,7 @@ final class ObsidianCut {
 
     void clear() {
         block = null;
-        rim = lower = null;
+        descent = null;
         item = null;
         sighting = null;
         drifted = false;

@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import java.util.ArrayDeque;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 /** Physical approach failures belong to the local terrain, not to a route or model goal. */
@@ -11,6 +12,9 @@ final class RouteMemory {
     private Vec3d local, area;
     private int localTicks, areaTicks;
     private int lastTick = -1;
+    private Pathfinder.Step turn;
+    private float turnError;
+    private int turnTicks;
 
     void reset() {
         failures.clear();
@@ -20,28 +24,53 @@ final class RouteMemory {
 
     void worked() {
         local = area = null;
-        localTicks = areaTicks = 0;
+        localTicks = areaTicks = turnTicks = 0;
+        turn = null;
     }
 
     /** Sample once per active travel tick. Aiming, changing waypoints and airborne bobbing aren't progress. */
     boolean stalled(Vec3d pos, boolean grounded, int tick) {
+        return stalled(pos, grounded, tick, null, 0);
+    }
+
+    boolean stalled(Vec3d pos, boolean grounded, int tick, Pathfinder.Step alignment, float yaw) {
         if (tick == lastTick) return false;
         expire(tick);
         if (tick - lastTick > 60) worked();
         lastTick = tick;
         if (RouteExecutor.hasMadeRealRouteProgress(local, pos, grounded, false)) {
             local = pos;
-            localTicks = 0;
+            localTicks = turnTicks = 0;
+            turn = null;
         }
         if (area == null || outsideArea(area, pos, grounded)) {
             area = pos;
             areaTicks = 0;
         }
+        // A guarded release must wait for the real camera turn. Charge
+        // motion toward one fixed bearing separately, at most once per
+        // local budget. Unchanged yaw and repeated replans still time out.
+        if (alignment != null) {
+            float error = Math.abs(MathHelper.wrapDegrees(yaw - RouteExecutor.landingYaw(alignment)));
+            if (turn == null) {
+                turn = alignment;
+                turnError = error;
+            } else if (alignment.equals(turn)) {
+                if (turnError > 4 && turnError - error >= .25f && turnTicks < 24) turnTicks++;
+                // A changed view may require a new turn, but it does not
+                // replenish the remaining allowance at this stance.
+                turnError = error;
+            }
+        }
         localTicks++;
         areaTicks++;
-        if (localTicks < 32 && areaTicks < 90) return false;
+        if (localTicks < 32 + turnTicks && areaTicks < 90) return false;
         worked();
         return true;
+    }
+
+    int alignmentTicks(Pathfinder.Step step) {
+        return step.equals(turn) ? turnTicks : 0;
     }
 
     private static boolean outsideArea(Vec3d from, Vec3d to, boolean grounded) {

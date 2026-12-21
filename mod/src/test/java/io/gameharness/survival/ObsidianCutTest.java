@@ -483,6 +483,29 @@ final class ObsidianCutTest {
         }
     }
 
+    @Test void reobservingTheSameStackAfterAnInterruptionCanResumeTheWitnessedStep() {
+        var work = new ObsidianCut();
+        work.begin(CUT, Items.OBSIDIAN, 2, 1);
+        work.confirm(CUT, 2);
+        work.reclaimed(3);
+        var rim = CUT.west().up(2);
+        var landing = rim.south().down();
+        var drop = landing.east(3);
+        tread(rim, false);
+        for (int i = 0; i <= 3; i++) tread(landing.east(i), false);
+        sight.recordObserved(landing.up(2), Blocks.AIR.getDefaultState(), false);
+        see(work, Items.OBSIDIAN, 7, Vec3d.ofCenter(CUT.up()), 4);
+        see(work, Items.OBSIDIAN, 7, Vec3d.ofBottomCenter(drop), 5);
+        assertEquals(landing, follow(work, rim, 6, 2, true, null));
+        var edge = Vec3d.ofBottomCenter(rim).add(0, 0, .7);
+        var body = Box.of(edge.add(0, .9, 0), .6, 1.8, .6);
+        assertNull(work.followDrift(sight, edge, body, 26, 2, true, p -> true, p -> true));
+        see(work, Items.OBSIDIAN, 9, Vec3d.ofBottomCenter(drop), 27);
+        assertNull(work.followDrift(sight, edge, body, 27, 2, true, p -> true, p -> true));
+        see(work, Items.OBSIDIAN, 7, Vec3d.ofBottomCenter(drop), 28);
+        assertEquals(landing, work.followDrift(sight, edge, body, 28, 2, true, p -> true, p -> true));
+    }
+
     @Test void neverUseTheOldOpeningOrLoseTheDryExitForADriftingStack() {
         var work = new ObsidianCut();
         work.begin(CUT, Items.OBSIDIAN, 0, 1);

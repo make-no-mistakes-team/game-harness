@@ -33,7 +33,7 @@ final class RouteExecutor {
     private Pathfinder.Plan plan;
     private List<PolarBearSafety.Family> plannedFamilies = List.of();
     private int stepIndex;
-    private int ticksOnStep;
+    private int ticksOnStep, turnAllowance;
     private final RouteMemory memory = new RouteMemory();
     private BlockPos pendingCut;
     private int pendingTick = -1;
@@ -94,7 +94,7 @@ final class RouteExecutor {
         plannedFamilies = perception == null ? List.of() : perception.bears.families();
         bridgeHit = null;
         this.stepIndex = 0;
-        this.ticksOnStep = 0;
+        ticksOnStep = turnAllowance = 0;
     }
 
     // Give the planner one chance to skirt newly witnessed danger. The
@@ -113,7 +113,7 @@ final class RouteExecutor {
         bestCutProgress = 0;
         this.plan = null;
         this.stepIndex = 0;
-        this.ticksOnStep = 0;
+        ticksOnStep = turnAllowance = 0;
     }
 
     boolean hasPlan() {
@@ -192,10 +192,16 @@ final class RouteExecutor {
         }
 
         Pathfinder.Step step = plan.steps().get(stepIndex);
+        boolean exposed = step.kind() == Pathfinder.MoveKind.DROP
+            && PortalWorksite.exposedDrop(perception, step.from(), step.to());
+        boolean align = liningUp(step, exposed || step.kind() == Pathfinder.MoveKind.DROP
+            && nearLavaEdge(player.getBlockPos()), player.isOnGround(), player.isTouchingWater(), player.getY());
+        if (align) motor.requestSneak();
         // A bridge lean is deliberately stationary while the camera turns onto
         // the support face. Its bounded placement timeout owns this step.
         if (!cutting && step.kind() != Pathfinder.MoveKind.BRIDGE
-                && memory.stalled(player.getPos(), player.isOnGround(), currentTick)) {
+                && memory.stalled(player.getPos(), player.isOnGround(), currentTick,
+                    align ? step : null, player.getYaw())) {
             return failedApproach(step, currentTick);
         }
         if (!cutting && player.isOnGround() && !player.isTouchingWater()
@@ -207,11 +213,10 @@ final class RouteExecutor {
             clear();
             return Status.INVALIDATED;
         }
-        ticksOnStep++;
         int stepTimeout = (!step.toPlace().isEmpty() && step.toBreak().isEmpty()) ? 55
             : (step.toBreak().isEmpty() ? (player.isTouchingWater() ? 75 : 42)
                 : (TaskRunner.hasAnyPickaxe(player) ? 180 : (240 * step.toBreak().size() + 120)));
-        if (ticksOnStep > stepTimeout) {
+        if (stepTimedOut(step, stepTimeout)) {
             return failedApproach(step, currentTick);
         }
 
@@ -433,9 +438,7 @@ final class RouteExecutor {
 
         // A drop can own the next turn. Letting both the preview and the
         // alignment write a camera goal restarts the same stroke every tick.
-        boolean nearLavaDrop = nearLavaEdge(step.to()) || nearLavaEdge(player.getBlockPos())
-            || step.kind() == Pathfinder.MoveKind.DROP && cornerFlow(perception, step.from(), step.to());
-        boolean align = liningUp(step, nearLavaDrop, player.isOnGround(), player.isTouchingWater(), player.getY());
+        boolean nearLavaDrop = exposed || nearLavaEdge(step.to()) || nearLavaEdge(player.getBlockPos());
         if (!align && workView != null) motor.keepWorkInView(workView);
         boolean steerLook = !align && !lookAhead(player, step);
 
@@ -444,9 +447,7 @@ final class RouteExecutor {
         if (!player.isOnGround() && !player.isTouchingWater()
                 && (isAscent(step) || step.kind() == Pathfinder.MoveKind.DROP
                     || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
-            Vec3d v = player.getVelocity();
-            Vec3d target = Vec3d.ofBottomCenter(step.to()).add(-3 * v.x, 0, -3 * v.z);
-            motor.moveToward(target, false, false, false, false);
+            motor.moveToward(flightTarget(step, player.getVelocity()), false, false, false, false);
             return Status.RUNNING;
         }
 
@@ -473,17 +474,16 @@ final class RouteExecutor {
         }
 
         if (align) {
-            // Sneak clamps even a one-block descent. Line up without leaving
-            // the lip; release only for a witnessed, still-clear broad terrace.
-            int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
-            float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-            motor.lookAtAngles(yaw, 28, Motor.LookMode.NORMAL);
-            if (terraceAligned(step, player.getPos(), player.getVelocity(), player.getYaw())
-                    && dryTerrace(step, perception::getObserved, world::getBlockState)) {
-                motor.releaseForStep();
-                motor.moveRelativeToYaw(dx, dz, false, false);
-            } else if (!onApproach(step, player.getPos())) {
+            // Keep the guard and its residual-motion checks. Only the
+            // witnessed, aligned forward stride may leave the rim.
+            motor.lookAtAngles(landingYaw(step), 28, Motor.LookMode.NORMAL);
+            var input = landingInput(step, player.getPos(), player.getBoundingBox(), player.getVelocity(),
+                player.getYaw(), perception::getObserved, world::getBlockState);
+            if (input == LandingInput.CENTER) {
                 motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, true, false);
+            } else if (input == LandingInput.ADVANCE) {
+                motor.releaseForStep();
+                motor.moveToward(landingStride(step, player.getPos()), false, false, false, false);
             }
             return Status.RUNNING;
         }
@@ -556,6 +556,13 @@ final class RouteExecutor {
         return new Vec3d(eye.x - .18 * dx, step.from().getY() - .45, eye.z - .18 * dz);
     }
 
+    // Keep earned turn time through the short flight. RouteMemory
+    // starts measuring a new stance before the landing is complete.
+    boolean stepTimedOut(Pathfinder.Step step, int limit) {
+        turnAllowance = Math.max(turnAllowance, memory.alignmentTicks(step));
+        return ++ticksOnStep > limit + turnAllowance;
+    }
+
     private Status failedApproach(Pathfinder.Step step, int tick) {
         boolean repeated = memory.block(step, tick);
         clear();
@@ -599,10 +606,37 @@ final class RouteExecutor {
             && Math.abs(x * dz - z * dx) <= .12;
     }
 
+    static Vec3d flightTarget(Pathfinder.Step step, Vec3d velocity) {
+        return Vec3d.ofBottomCenter(step.to()).add(-3 * velocity.x, 0, -3 * velocity.z);
+    }
+
+    // Follow the step axis. Aiming the movement at the landing center
+    // from just above it can turn a small lateral error into a strafe.
+    static Vec3d landingStride(Pathfinder.Step step, Vec3d pos) {
+        return pos.add(step.to().getX() - step.from().getX(), 0, step.to().getZ() - step.from().getZ());
+    }
+
+    enum LandingInput { HOLD, CENTER, ADVANCE }
+
+    static float landingYaw(Pathfinder.Step step) {
+        return (float) Math.toDegrees(Math.atan2(step.from().getX() - step.to().getX(),
+            step.to().getZ() - step.from().getZ()));
+    }
+
+    static LandingInput landingInput(Pathfinder.Step step, Vec3d pos, Box body, Vec3d velocity, float yaw,
+                                     Function<BlockPos, BlockState> seen, Function<BlockPos, BlockState> live) {
+        if (!supportsPlayer(body, step.from().down()) || !dryTread(step.from(), seen)
+                || !dryTread(step.from(), live)) return LandingInput.HOLD;
+        if (!onApproach(step, pos)) return LandingInput.CENTER;
+        if (!terraceAligned(step, pos, velocity, yaw) || !dryTerrace(step, seen, live))
+            return LandingInput.HOLD;
+        return LandingInput.ADVANCE;
+    }
+
     static boolean terraceAligned(Pathfinder.Step step, Vec3d pos, Vec3d velocity, float yaw) {
         int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
         return onApproach(step, pos) && Math.abs(velocity.x * dz - velocity.z * dx) <= .02
-            && Math.abs(MathHelper.wrapDegrees(yaw - Math.toDegrees(Math.atan2(-dx, dz)))) <= 4;
+            && Math.abs(MathHelper.wrapDegrees(yaw - landingYaw(step))) <= 4;
     }
 
     static boolean dryTerrace(Pathfinder.Step step, Function<BlockPos, BlockState> seen,
@@ -720,7 +754,7 @@ final class RouteExecutor {
                 }
                 if (!s.toPlace().isEmpty()) memory.worked();
                 stepIndex = i + 1;
-                ticksOnStep = 0;
+                ticksOnStep = turnAllowance = 0;
                 return;
             }
         }

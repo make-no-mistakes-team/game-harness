@@ -7538,9 +7538,24 @@ final class TaskRunner {
         }
     }
 
+    static boolean stageDriftLanding(RouteExecutor route, Pathfinder.Plan drop, int tick) {
+        route.memory().expire(tick);
+        if (route.memory().blocks(drop.steps().getFirst())) return false;
+        if (route.currentPlan() != drop) route.setPlan(drop);
+        return true;
+    }
+
     private void followDriftingDrop(ClientPlayerEntity player, ClientWorld world, int tick, int have) {
-        if (shoreExit.active() || !player.isOnGround() || player.hasVehicle()) return;
+        if (shoreExit.active() || player.hasVehicle()) return;
         var feet = player.getBlockPos();
+        var prior = obsidianCut.descent();
+        if (!player.isOnGround()) {
+            // Once airborne only the landing owns steering. Do not look
+            // back to the moving item before the feet are supported.
+            if (!player.isTouchingWater() && prior != null && route.currentPlan() == prior)
+                route.tick(tick, false);
+            return;
+        }
         if (player.isTouchingWater()) {
             // Only the checked retreat may steer on a wet sheet.
             var exit = ObsidianCut.sheetStep(perception, feet, obsidianCut.block(), true, p -> clearSheetStep(world, p));
@@ -7549,11 +7564,32 @@ final class TaskRunner {
             return;
         }
         var aim = obsidianCut.aim();
-        if (player.getPos().subtract(aim).horizontalLengthSquared() >= .65 * .65)
-            motor.lookAtPoint(aim, Motor.LookMode.NORMAL);
+        var held = obsidianCut.heldRim(player.getBoundingBox());
         var next = obsidianCut.followDrift(perception, player.getPos(), player.getBoundingBox(), tick, have,
             canMineNow(player), p -> clearSheetStep(world, p),
             p -> ObsidianCut.unchanged(perception, world::getBlockState, p));
+        var drop = obsidianCut.descent();
+        if (prior != null && prior != drop && route.currentPlan() == prior) route.clear();
+        if (next != null && drop != null) {
+            // Use the ordinary live landing checks, turn and guarded keys.
+            // A second camera goal toward the item can cancel this turn.
+            if (stageDriftLanding(route, drop, tick)) {
+                statusText = "stepping down toward the drifting stack";
+                if (route.tick(tick, false) == RouteExecutor.Status.RUNNING) return;
+            }
+            next = null;
+        }
+        if (next == null && (drop != null || held != null)) {
+            // No current pickup authorization. Brace on the actual support
+            // and recover the rim when the intended landing is no longer safe.
+            motor.requestSneak();
+            var rim = held != null ? held : obsidianCut.heldRim(player.getBoundingBox());
+            if (rim != null && !feet.equals(rim) && ObsidianCut.landing(perception, rim)
+                    && Pathfinder.dry(perception.getObserved(rim)) && clearSheetStep(world, rim))
+                motor.moveToward(Vec3d.ofBottomCenter(rim), false, false, true, false);
+        }
+        if (player.getPos().subtract(aim).horizontalLengthSquared() >= .65 * .65)
+            motor.lookAtPoint(aim, Motor.LookMode.NORMAL);
         if (next == null) {
             statusText = "checking for a dry way to the drop";
             perception.inspectChannelPoint(aim.add(0, -.2, 0));
@@ -7567,8 +7603,7 @@ final class TaskRunner {
             return;
         }
         var point = ObsidianCut.walkPoint(player.getPos(), next);
-        if (point.y < feet.getY() || feet.equals(next.up())) motor.moveToLanding(next, false);
-        else motor.moveToward(point, false, false, false, false);
+        motor.moveToward(point, false, false, false, false);
     }
 
     static Perception.OreKind gatherOreKind(String target) {

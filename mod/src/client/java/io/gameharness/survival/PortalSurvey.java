@@ -103,6 +103,13 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
     static PortalSurvey find(CellProbe probe, Collection<BlockPos> lava, BlockPos feet, Stock stock,
                              boolean frame, Set<ShoreSite> rejected, Set<BlockPos> blocked,
                              Set<BlockPos> spent, Set<PortalSupply.Approach> failed) {
+        return find(probe, lava, feet, stock, frame, rejected, blocked, spent, failed, plan -> true);
+    }
+
+    static PortalSurvey find(CellProbe probe, Collection<BlockPos> lava, BlockPos feet, Stock stock,
+                             boolean frame, Set<ShoreSite> rejected, Set<BlockPos> blocked,
+                             Set<BlockPos> spent, Set<PortalSupply.Approach> failed,
+                             java.util.function.Predicate<PortalWorksite> separate) {
         var local = new ArrayList<BlockPos>();
         if (!frame) for (BlockPos p : lava) if (p.getSquaredDistance(feet) <= 30 * 30) local.add(p);
         var shores = new ArrayList<PortalWorksite>();
@@ -129,7 +136,7 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
             int count = 0;
             for (PortalWorksite plan : candidates) {
                 var approach = reachable.get(plan.dock());
-                if (approach == null || !tested.add(plan.site())) continue;
+                if (approach == null || !tested.add(plan.site()) || !separate.test(plan)) continue;
                 PortalSupply supply = PortalSupply.from(plan, probe, local, spent, failed);
                 var priced = price(plan, stock, supply, report, Progress.NEW, null, approach.distance());
                 if (priced.betterThan(best)) best = priced;
@@ -151,7 +158,7 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
             var plans = PortalWorksite.dryCandidates(probe, stand, dryMethod, tested, blocked);
             for (var plan : plans) {
                 var approach = reachable.get(plan.dock());
-                if (approach == null || !tested.add(plan.site())) continue;
+                if (approach == null || !tested.add(plan.site()) || !separate.test(plan)) continue;
                 PortalSupply supply = PortalSupply.from(plan, probe, local, spent, failed);
                 var priced = price(plan, stock, supply, report, Progress.NEW, null, approach.distance());
                 if (priced.betterThan(best)) best = priced;

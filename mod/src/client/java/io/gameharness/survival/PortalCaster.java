@@ -280,7 +280,7 @@ final class PortalCaster {
 
     private CachedSurvey castSurvey;
     private CachedSurvey frameSurvey;
-    private Stage suspended;
+    private final PortalProjects projects = new PortalProjects();
     private final Set<PortalSupply.Approach> failedApproaches = new HashSet<>();
     private final Set<BlockPos> paidSupports = new HashSet<>();
     private final Set<BlockPos> placedFrame = new HashSet<>();
@@ -303,7 +303,7 @@ final class PortalCaster {
         work = null;
         plannedFrame = frameOrder = List.of();
         committed = false;
-        suspended = null;
+        projects.clear();
         rechecking = false;
         unresolved = null;
         pendingMaterial = null;
@@ -337,12 +337,12 @@ final class PortalCaster {
         return isActive() && (activeWaterPos != null || exchange != null && exchange.use() == Use.PLACE_WATER);
     }
 
-    boolean reservesBucket() {
-        return invested() && (activeWaterPos != null || exchange != null);
+    boolean reservesBucket(BlockPos feet) {
+        return isActive() && (activeWaterPos != null || exchange != null) || projects.hasWaterNear(feet);
     }
 
     BlockPos nearbyWorksite(BlockPos feet) {
-        return suspended != null && invested() && feet.getSquaredDistance(work.dock()) <= 24 * 24
+        return !isActive() && invested() && feet.getSquaredDistance(work.dock()) <= 24 * 24
             ? work.dock() : null;
     }
 
@@ -356,11 +356,11 @@ final class PortalCaster {
     boolean canPause() { return !isActive() || exchange == null && pendingMaterial == null; }
     boolean enteringBuiltPortal() { return stage == Stage.ENTER_PORTAL && latchedIgnited && latchedFrameBlocks == 10; }
     boolean protects(BlockPos cell) {
-        return invested() && (paidSupports.contains(cell) || plannedFrame.contains(cell)
+        return projects.protects(cell) || invested() && (paidSupports.contains(cell) || plannedFrame.contains(cell)
             || work.fill().contains(cell) || cell.equals(activeWaterPos));
     }
     boolean hasWork(boolean frame) {
-        return frame == frameRequested && work != null && (isActive() || suspended != null);
+        return frame == frameRequested && work != null && isActive() || projects.has(frame);
     }
     String castMethod() { return moldCast ? "mold" : "shore"; }
     Stage stage() { return stage; }
@@ -432,24 +432,26 @@ final class PortalCaster {
 
     void start(ClientPlayerEntity player, ClientWorld world, boolean frame) {
         if (isActive()) return;
-        if (suspended != null && frame == frameRequested && work != null) {
-            setStage(suspended);
-            suspended = null;
-            totalTicks = 0;
-            rechecking = true;
-            statusText = "rechecking paid portal work";
-            return;
+        if (projects.has(frame)) {
+            var price = survey(player, frame, PortalSurvey.Stock.carried(player));
+            if (price.quote().inProgress()) {
+                var resume = projects.take(price.work().site());
+                if (resume != null) {
+                    restore(resume);
+                    return;
+                }
+            }
         }
         frameRequested = frame;
         handoff.clear();
         rechecking = false;
         unresolved = null;
-        suspended = null;
         work = null;
         site = null;
         committed = false;
         paidSupports.clear();
         placedFrame.clear();
+        failedApproaches.clear();
         castSurvey = frameSurvey = null;
         setStage(Stage.SCAN_SITE);
         totalTicks = scanTicks = bucketCooldownTicks = frameIndex = 0;
@@ -466,11 +468,51 @@ final class PortalCaster {
         statusText = frame ? "surveying a dry frame site" : "scanning lava pool shore";
     }
 
+    private void restore(PortalProjects.Saved paid) {
+        work = paid.work();
+        site = work.site();
+        frameRequested = paid.frame();
+        moldCast = work.method() == Method.MOLD;
+        usedShoreCast = !frameRequested;
+        plannedFrame = site.allFrameCells();
+        frameIndex = paid.nextPlacement();
+        frameOrder = frameRequested ? site.frameBuildOrder() : List.of();
+        paidSupports.clear();
+        paidSupports.addAll(paid.supports());
+        placedFrame.clear();
+        placedFrame.addAll(paid.placed());
+        observedPassiveCells.clear();
+        observedPassiveCells.addAll(paid.passive());
+        observedPouredCells.clear();
+        observedPouredCells.addAll(paid.poured());
+        skippedLavaCells.clear();
+        skippedLavaCells.addAll(paid.spent());
+        failedApproaches.clear();
+        activeWaterPos = paid.water();
+        reclaimedWater = paid.reclaimed();
+        latchedFrameBlocks = paid.intact();
+        latchedIgnited = paid.lit();
+        handoff.clear();
+        unresolved = paid.obstruction();
+        exchange = null;
+        pendingMaterial = null;
+        afterPour = null;
+        pendingPlacement = null;
+        totalTicks = bucketCooldownTicks = 0;
+        committed = rechecking = true;
+        setStage(paid.stage());
+        statusText = "rechecking paid portal work";
+    }
+
     void clearActive() {
-        if (isActive() && invested()) {
-            // End control, retain intent and paid cells until the next grant for this method.
-            suspended = stage;
-        } else if (suspended == null) {
+        if (!isActive()) return;
+        if (invested()) {
+            var obstacle = unresolved != null ? unresolved
+                : pendingMaterial != null || exchange != null ? "unresolved site payment" : null;
+            projects.save(new PortalProjects.Saved(work, stage, frameIndex, paidSupports, placedFrame,
+                observedPassiveCells, observedPouredCells, skippedLavaCells, activeWaterPos, reclaimedWater,
+                obstacle, latchedFrameBlocks, latchedIgnited));
+        } else {
             committed = false;
             site = null;
             work = null;
@@ -831,8 +873,16 @@ final class PortalCaster {
         tickTelemetry(world, currentTick);
         if (latchedFrameBlocks != (frameRequested ? placedFrame.size() : castFrameBlocks()))
             return fail("paid frame has changed, inspect the damaged site");
-        if (activeWaterPos != null && !isStillWater(world, activeWaterPos))
-            return fail("the paid water source has disappeared");
+        if (activeWaterPos != null && !isStillWater(world, activeWaterPos)) {
+            var repair = PortalProjects.restoreWater(site, stage, activeWaterPos);
+            if (repair == null || !world.getBlockState(activeWaterPos).isAir()
+                    || !containment(world).canWater(repair, activeWaterPos)) {
+                unresolved = "missing coolant, recheck containment before resuming";
+                return fail(unresolved);
+            }
+            activeWaterPos = null;
+            setStage(repair);
+        }
         var quote = survey(player, frameRequested, PortalSurvey.Stock.carried(player)).quote();
         if (!quote.ready()) return fail(quote.reason());
         rechecking = false;
@@ -955,7 +1005,8 @@ final class PortalCaster {
             case MINE_TRENCH -> tickMineTrench(player, world);
             case WATER_TRENCH -> tickPlaceWater(player, world, site.waterTrench(), site.a1().offset(site.inward()), site.shore(),
                 workStand(site.a1(), 1), null, null,
-                needsTrenchFloorMine(world) ? Stage.MINE_TRENCH : Stage.POUR_BOTTOM1, "pouring enclosed trench water");
+                observedPouredCells.contains(site.a1().down()) ? Stage.POUR_BOTTOM2
+                    : needsTrenchFloorMine(world) ? Stage.MINE_TRENCH : Stage.POUR_BOTTOM1, "pouring enclosed trench water");
             case POUR_BOTTOM1 -> tickPourLavaCell(player, world, site.a1().down(), site.a1().down().offset(site.inward()), site.shore(),
                 workStand(site.a2(), 1), null, null, true, Stage.POUR_BOTTOM2, "casting bottom threshold #1");
             case POUR_BOTTOM2 -> tickPourLavaCell(player, world, site.a2().down(), site.a2().down().offset(site.inward()), site.shore(),
@@ -1115,16 +1166,27 @@ final class PortalCaster {
 
     private PortalSurvey survey(ClientPlayerEntity player, boolean frame, PortalSurvey.Stock stock) {
         CellProbe probe = observedProbe();
-        if (work != null && frameRequested == frame) {
+        if (isActive() && work != null && frameRequested == frame) {
             var progress = new PortalSurvey.Progress(placedFrame.size(), observedPouredCells.size(),
                 paidSupports.size(), activeWaterPos != null, latchedIgnited,
-                (suspended == null ? stage : suspended).ordinal() < Stage.WATERFALL_SUPPORTS.ordinal());
+                stage.ordinal() < Stage.WATERFALL_SUPPORTS.ordinal());
             var supply = PortalSupply.from(work, probe, perception.observedLava(), skippedLavaCells, failedApproaches);
             String obstacle = work.dock().getSquaredDistance(player.getBlockPos()) > 24 * 24
                 ? "return to the paid portal worksite" : unresolved;
-            if (suspended != null && latchedFrameBlocks != (frame ? placedFrame.size() : castFrameBlocks()))
-                obstacle = "inspect damaged paid frame";
             return PortalSurvey.price(work, stock, supply, lastScanReport, progress, obstacle);
+        }
+        PortalSurvey paid = null;
+        if (!isActive() && projects.has(frame)) {
+            var feet = player.getBlockPos();
+            for (var candidate : projects.candidates(frame, feet)) {
+                var supply = PortalSupply.from(candidate.work(), probe, perception.observedLava(),
+                    candidate.spent(), Set.of());
+                var price = PortalSurvey.price(candidate.work(), stock, supply, lastScanReport,
+                    candidate.progress(), candidate.obstacle(feet));
+                if (price.quote().ready()) return price;
+                if (paid == null) paid = price;
+                if (!candidate.near(feet)) break;
+            }
         }
         // A timeout does not repair a curb. Reconsider site-level access only from
         // another approach, and require a changed support even for overlapping pads.
@@ -1134,14 +1196,14 @@ final class PortalCaster {
         }
         blockedSupports.removeIf(probe::isSolid);
         var result = PortalSurvey.find(probe, perception.observedLava(), player.getBlockPos(), stock, frame,
-            rejectedSites, blockedSupports, skippedLavaCells, failedApproaches);
+            rejectedSites, blockedSupports, skippedLavaCells, failedApproaches, projects::separate);
         if (!frame) {
             ScanReport r = result.report();
             lastScanReport = new ScanReport(r.observedLavaTotal(), r.stillLavaCount(), r.candidatesChecked(),
                 r.rejectedFloor(), r.rejectedFeet(), r.rejectedCeiling(), r.rejectedBank(),
                 r.rejectedNearbyLava(), r.rejectedPrepLimit(), result.quote().validSite());
         }
-        return result;
+        return PortalProjects.choose(paid, result, player.getBlockPos());
     }
 
     private RunStatus tickScanSite(ClientPlayerEntity player, ClientWorld world) {

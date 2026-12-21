@@ -4107,7 +4107,7 @@ final class TaskRunner {
     }
 
     private int passByBuckets(ClientPlayerEntity player, int tick) {
-        if (waterFillCooldownTicks > 0 || pouredWater != null || portal != null && portal.reservesBucket()
+        if (waterFillCooldownTicks > 0 || pouredWater != null || portal != null && portal.reservesBucket(player.getBlockPos())
                 || perception.observedWater().isEmpty()
                 || !player.isOnGround() || player.isTouchingWater() || player.isInLava() || player.isOnFire()
                 || player.getHealth() < 13 || player.getHungerManager().getFoodLevel() <= 10

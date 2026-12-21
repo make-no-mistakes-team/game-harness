@@ -151,3 +151,42 @@ test("a hard-linked tree or invalid Anvil table is not a recoverable vanilla sav
     await expect(admit()).rejects.toThrow("vanilla region sector table");
   });
 });
+
+test.each(["linux", "mac-frame-pipe", "legacy-mac"])("%s startup needs one ordered instance of each event", async backend => {
+  await fixture(async ({ root, admit }) => {
+    const file = join(root, "declaration.json");
+    const declared = JSON.parse(await readFile(file, "utf8"));
+    if (backend !== "linux") {
+      declared.recording.cursor = false;
+      declared.pauseDiagnostics = { clock: "darwin-uptime-raw" };
+      if (backend === "mac-frame-pipe") declared.recording.backend = backend;
+      await writeFile(file, JSON.stringify(declared));
+    }
+    const tail = backend === "legacy-mac" ? ["client_started", "recorder_started"] :
+      ["recorder_started", "client_started", ...(backend === "mac-frame-pipe" ? ["first_frame"] : [])];
+    const events = ["declared", "world_copied", "server_started", "server_ready", ...tail, "agent_ready"];
+    const save = (names: string[], offset = 51) => writeFile(join(root, "history.jsonl"), names.map((event, index) =>
+      JSON.stringify({ event, at: iso(Date.parse(declared.startedAt) + 10 * index), elapsedMs: 10 * index,
+        ...(event === "world_copied" ? { parentRun: parent } : {}),
+        ...(event === "first_frame" ? { videoOffsetMs: offset } : {}),
+        ...(event === "agent_ready" ? { tick: 1 } : {}) })).join("\n") + "\n");
+    await save(events);
+    expect((await admit()).provenance.sourceRun).toBe(run);
+    for (const name of [...tail, "agent_ready"]) {
+      await save(events.filter(e => e !== name));
+      await expect(admit()).rejects.toThrow();
+      await save(events.flatMap(e => e === name ? [e, e] : [e]));
+      await expect(admit()).rejects.toThrow();
+    }
+    const swapped = [...events];
+    [swapped[4], swapped[5]] = [events[5]!, events[4]!];
+    await save(swapped);
+    await expect(admit()).rejects.toThrow("ordered native startup");
+    if (backend === "mac-frame-pipe") {
+      for (const offset of [1, 200]) {
+        await save(events, offset);
+        await expect(admit()).rejects.toThrow("first-frame time");
+      }
+    }
+  });
+});

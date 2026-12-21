@@ -273,7 +273,9 @@ export class RunHistory {
       await rows(dir, "history.jsonl", row => {
         const at = number(row.elapsedMs) ?? (typeof row.at === "string" ? number(Date.parse(row.at) - start) : null);
         if (at === null) return;
-        if (row.event === "recorder_started" && videoOffsetMs === null) videoOffsetMs = at;
+        if (declaration?.recording?.backend === "mac-frame-pipe") {
+          if (row.event === "first_frame" && videoOffsetMs === null) videoOffsetMs = number(row.videoOffsetMs, at);
+        } else if (row.event === "recorder_started" && videoOffsetMs === null) videoOffsetMs = at;
         if (outcome?.progress?.tick === row.tick) finalProgressAt = at;
         if (row.progress && typeof row.progress === "object") timeline.push(replayPoint(row.progress, at, item.won === true));
       });

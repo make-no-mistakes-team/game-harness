@@ -409,3 +409,19 @@ for (const environment of [false, true]) {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 }
+
+test("Mac replay aligns to the first captured frame, never encoder startup or the observation time", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mac-offset-"));
+  try {
+    const dir = await fixture(root);
+    await writeFile(join(dir, "declaration.json"), JSON.stringify({
+      ...declaration, recording: { ...declaration.recording, backend: "mac-frame-pipe" },
+    }));
+    const history = new RunHistory(root);
+    const file = join(dir, "history.jsonl");
+    await writeFile(file, '{"event":"recorder_started","elapsedMs":500}\n{"event":"client_started","elapsedMs":900}\n');
+    expect((await history.replay(run)).videoOffsetMs).toBeNull();
+    await appendFile(file, '{"event":"first_frame","elapsedMs":3000,"videoOffsetMs":1650}\n');
+    expect((await history.replay(run)).videoOffsetMs).toBe(1650);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

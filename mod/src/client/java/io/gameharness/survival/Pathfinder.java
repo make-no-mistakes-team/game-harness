@@ -121,6 +121,7 @@ final class Pathfinder {
     interface Goal {
         boolean isSatisfied(int x, int y, int z);
         double heuristic(int x, int y, int z);
+        default boolean allowsStep(Step step) { return true; }
         default boolean acceptsPartial(int x, int y, int z) { return true; }
         default boolean workPocket(int x, int y, int z) { return false; }
 
@@ -303,6 +304,7 @@ final class Pathfinder {
             generateNeighbors(perception, player, cur, goal, opts, neighbors);
 
             for (Step step : neighbors) {
+                if (!goal.allowsStep(step)) continue;
                 if (flood != null && flood.blocks(step)) continue;
                 if (memory != null && memory.blocks(step)) continue;
                 int cuts = cur.cuts + step.toBreak().size();

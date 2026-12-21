@@ -40,6 +40,7 @@ final class MiningFace {
             false, false, true, 0, 0, 0, 0, false, Pathfinder.Construction.PASSAGE);
         private BlockPos destination;
         private BlockPos deposit;
+        private BlockPos alternate;
         private BlockPos lastView;
         private boolean seekingView;
         private double closest;
@@ -61,6 +62,31 @@ final class MiningFace {
 
         boolean canSearchElsewhere(BlockPos requested) {
             return requested == null && destination == null;
+        }
+
+        BlockPos site(BlockPos requested) { return alternate == null ? requested : alternate; }
+
+        // A mine_ore coordinate prioritizes one exposed deposit. Near the
+        // range boundary even one step up can end the approach. At dispatch
+        // consider a closer exposure of the same material along that route.
+        BlockPos chooseSite(BlockPos requested, BlockPos feet, Iterable<BlockPos> observed,
+                            Predicate<BlockPos> eligible) {
+            if (requested == null || destination != null || alternate != null) return site(requested);
+            double radius = Perception.MAX_ORE_TARGET_DIST;
+            double distance = feet.getSquaredDistance(requested);
+            if (distance < (radius - 1) * (radius - 1) || distance > radius * radius
+                    || !eligible.test(requested)) return requested;
+            double best = (radius - 3) * (radius - 3);
+            for (BlockPos candidate : observed) {
+                double closer = feet.getSquaredDistance(candidate);
+                // Keep the new exposure in the same part of the cave. A
+                // closer ore behind us is a different expedition.
+                if (closer >= best || candidate.getSquaredDistance(requested) > distance / 4
+                        || !eligible.test(candidate)) continue;
+                best = closer;
+                alternate = candidate.toImmutable();
+            }
+            return site(requested);
         }
 
         void focus(BlockPos goal, BlockPos feet) {
@@ -134,6 +160,11 @@ final class MiningFace {
             // A tall wall can be right beside us. Distance in 3D used to keep a full
             // pillar or stair route disabled until we were already most of the way up.
             boolean local = horizontal <= 64 && Math.abs(rise) <= 16;
+            if (!landmark && rise <= -4 && horizontal <= rise * rise && sight.getObserved(target) != null
+                    && !sight.isDiagnosticRevealOres()) {
+                return new Approach(lowerTread(from, target, sight, safe),
+                    Pathfinder.Options.mining(0, false, true), true);
+            }
             if (attempts == 3) {
                 // Change the sight line once, on existing level ground. Then retry the
                 // actual face from that side; never keep circling to collect viewpoints.
@@ -154,7 +185,7 @@ final class MiningFace {
 
         private Pathfinder.Goal sideView(BlockPos from, BlockPos target, Predicate<BlockPos> safe) {
             int dx = target.getX() - from.getX(), dz = target.getZ() - from.getZ();
-            return new Pathfinder.Goal() {
+            return new DepositGoal(target) {
                 @Override public boolean isSatisfied(int x, int y, int z) {
                     int sx = x - from.getX(), sz = z - from.getZ();
                     if (y != from.getY() || Math.abs(sx) + Math.abs(sz) != 1) return false;
@@ -175,11 +206,55 @@ final class MiningFace {
             return dx * dx + dy * dy + dz * dz < closest;
         }
 
+        // Checking only the endpoint allows a partial route to climb outside
+        // local pursuit before turning down toward the ore.
+        private abstract static class DepositGoal implements Pathfinder.Goal {
+            private final BlockPos target;
+            DepositGoal(BlockPos target) { this.target = target; }
+            @Override public boolean allowsStep(Pathfinder.Step step) {
+                return Perception.isOreWithinRange(step.to(), target, Perception.MAX_ORE_TARGET_DIST);
+            }
+        }
+
+        // Seek a nearby lower ledge. An individual stair can use the normal
+        // rock hypothesis; its landing and each cut still need live validation.
+        private Pathfinder.Goal lowerTread(BlockPos from, BlockPos target, Perception sight,
+                                           Predicate<BlockPos> safe) {
+            double horizontal = Math.hypot(target.getX() - from.getX(), target.getZ() - from.getZ());
+            return new DepositGoal(target) {
+                @Override public boolean allowsStep(Pathfinder.Step step) {
+                    BlockPos to = step.to();
+                    if (!super.allowsStep(step) || to.getSquaredDistance(from) > 25
+                            || !safe.test(to) || Pathfinder.isAdjacentToOpenLavaDrop(sight, to.getX(), to.getY(), to.getZ())) return false;
+                    return switch (step.kind()) {
+                        case WALK, DIAGONAL -> true;
+                        case DROP -> Pathfinder.dry(sight.getObserved(to));
+                        // Allow room to turn a stair over the deposit without
+                        // extending it sideways just to gain depth.
+                        case STAIR_DOWN -> to.getSquaredDistance(target) < from.getSquaredDistance(target)
+                            && Math.hypot(to.getX() - target.getX(), to.getZ() - target.getZ()) <= Math.max(3, horizontal);
+                        default -> false;
+                    };
+                }
+
+                @Override public boolean isSatisfied(int x, int y, int z) {
+                    return y < from.getY() && advances(target, x, y, z)
+                        && target.getSquaredDistance(x, y, z) < from.getSquaredDistance(target);
+                }
+
+                @Override public boolean acceptsPartial(int x, int y, int z) { return false; }
+
+                @Override public double heuristic(int x, int y, int z) {
+                    return 4.5 * Math.hypot(x - target.getX(), z - target.getZ());
+                }
+            };
+        }
+
         Pathfinder.Goal nearerBank(BlockPos from, BlockPos target, Predicate<BlockPos> safe) {
             // A short supported notch can expose the next tread even when a three-block
             // crossing is not yet visible. Never route back to a previously tried lip.
             double radius = Math.max(0, Math.sqrt(from.getSquaredDistance(target)) - (attempts >= 2 ? 0 : 3));
-            return new Pathfinder.Goal() {
+            return new DepositGoal(target) {
                 @Override public boolean isSatisfied(int x, int y, int z) {
                     int dx = x - target.getX(), dy = y - target.getY(), dz = z - target.getZ();
                     return dx * dx + dy * dy + dz * dz <= radius * radius && advances(target, x, y, z)
@@ -198,7 +273,11 @@ final class MiningFace {
 
         private Pathfinder.Goal oreGoal(BlockPos ore, Perception sight, Predicate<BlockPos> safe, boolean landmark) {
             var viewpoint = landmark ? Pathfinder.Goal.interactReach(ore, 3.4) : null;
-            return new Pathfinder.Goal() {
+            return new DepositGoal(ore) {
+                @Override public boolean allowsStep(Pathfinder.Step step) {
+                    return sight.isDiagnosticRevealOres() || super.allowsStep(step);
+                }
+
                 @Override public boolean isSatisfied(int x, int y, int z) {
                     if (viewpoint != null) return viewpoint.isSatisfied(x, y, z) && safe.test(new BlockPos(x, y, z));
                     if (!pickupReach(ore, sight, x, y, z)) return false;
@@ -254,7 +333,7 @@ final class MiningFace {
         boolean inspect() { return ++looking <= 24; }
 
         void reset() {
-            destination = deposit = null;
+            destination = deposit = alternate = null;
             blocked.clear();
             declined.clear();
             deferredChores.clear();

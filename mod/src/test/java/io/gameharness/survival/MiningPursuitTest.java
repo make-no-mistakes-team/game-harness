@@ -58,6 +58,100 @@ final class MiningPursuitTest {
     }
 
     @Test
+    void aRangeEdgeOrderKeepsOneCloserExposureThroughTheFirstUphillBump() {
+        var pursuit = new MiningFace.Pursuit();
+        var lip = BlockPos.ORIGIN;
+        var deep = lip.add(8, -63, -4);
+        var nearer = lip.add(12, -47, 5);
+        var obstructed = lip.add(9, -42, 4);
+        var unrelated = lip.west(8);
+        assertTrue(Perception.isOreWithinRange(lip, deep, Perception.MAX_ORE_TARGET_DIST));
+        assertFalse(Perception.isOreWithinRange(lip.up(), deep, Perception.MAX_ORE_TARGET_DIST));
+        var observed = java.util.List.of(deep, nearer, obstructed, unrelated);
+        assertEquals(nearer, pursuit.chooseSite(deep, lip, observed, p -> !p.equals(obstructed)));
+        pursuit.advance(nearer, lip, 0, 1);
+        assertEquals(nearer, pursuit.chooseSite(deep, lip.up(2), observed, p -> true));
+        assertTrue(Perception.isOreWithinRange(lip.up(2), pursuit.site(deep), Perception.MAX_ORE_TARGET_DIST));
+        pursuit.cutOre(nearer);
+        assertEquals(nearer, pursuit.site(deep));
+        pursuit.reset();
+        assertEquals(deep, pursuit.site(deep));
+        assertEquals(deep, pursuit.chooseSite(deep, lip.down(5), observed, p -> true));
+        assertEquals(deep, pursuit.chooseSite(deep, lip, observed, p -> p.equals(deep) || p.equals(unrelated)));
+        assertEquals(deep, pursuit.chooseSite(deep, lip, observed, p -> p.equals(nearer)));
+        assertEquals(deep, pursuit.chooseSite(deep, lip.up(3), observed, p -> true));
+    }
+
+    @Test
+    void aDeepWitnessedDepositLeadsDownAnObservedTreadWithoutAClimbOrShaft() {
+        var sight = new Perception(null, false);
+        var lip = BlockPos.ORIGIN;
+        var deep = lip.add(8, -63, -4);
+        var nearer = lip.add(12, -47, 5);
+        var lower = lip.east().down();
+        var upper = lip.west().up();
+        for (var p : java.util.List.of(deep, nearer)) sight.recordObserved(p, Blocks.IRON_ORE.getDefaultState(), false);
+        for (var p : java.util.List.of(lip, upper, lower)) {
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+            for (int i = 0; i <= 2; i++) sight.recordObserved(p.up(i), Blocks.AIR.getDefaultState(), false);
+        }
+        for (var ore : java.util.List.of(deep, nearer)) {
+            var pursuit = new MiningFace.Pursuit();
+            pursuit.advance(ore, lip, 0, 1);
+            var route = approach(pursuit, sight, lip, ore, 8, false);
+            assertTrue(route.complete());
+            assertEquals(lower, route.bestNode());
+            assertEquals(1, route.steps().size());
+            assertEquals(Pathfinder.MoveKind.DROP, route.steps().getFirst().kind());
+            assertTrue(route.steps().getFirst().toBreak().isEmpty());
+        }
+        var pursuit = new MiningFace.Pursuit();
+        pursuit.advance(deep, lip, 0, 1);
+        sight.recordObserved(lower, Blocks.DIRT.getDefaultState(), false);
+        var stair = approach(pursuit, sight, lip, deep, 8, false);
+        assertTrue(stair.complete());
+        assertEquals(java.util.List.of(lower), stair.steps().getFirst().toBreak());
+        assertEquals(Pathfinder.MoveKind.STAIR_DOWN, stair.steps().getFirst().kind());
+        sight.recordObserved(lower.down(), Blocks.LAVA.getDefaultState(), false);
+        assertTrue(approach(pursuit, sight, lip, deep, 8, false).isEmpty());
+        sight.recordObserved(lower.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(lower, Blocks.WATER.getDefaultState(), false);
+        assertTrue(approach(pursuit, sight, lip, deep, 8, false).isEmpty());
+    }
+
+    @Test
+    void anUnconfirmedHintCannotAuthorizeAStairAndAWitnessCannotJustifyCuttingAwayFromIt() {
+        var sight = new Perception(null, false);
+        var pursuit = new MiningFace.Pursuit();
+        var lip = BlockPos.ORIGIN;
+        var deep = lip.add(9, -38, 0);
+        pursuit.advance(deep, lip, 0, 1);
+        assertFalse(pursuit.approach(lip, deep, sight, p -> true, 0, true, false).options().allowHypotheses());
+        assertFalse(pursuit.approach(lip, deep, sight, p -> true, 0, false, false).options().allowHypotheses());
+        sight.recordObserved(deep, Blocks.IRON_ORE.getDefaultState(), false);
+        var goal = pursuit.approach(lip, deep, sight, p -> true, 0, false, false).goal();
+        var away = lip.west().down();
+        var toward = lip.east().down();
+        assertFalse(goal.allowsStep(new Pathfinder.Step(lip, away, Pathfinder.MoveKind.STAIR_DOWN,
+            java.util.List.of(away), java.util.List.of(), 10)));
+        assertTrue(goal.allowsStep(new Pathfinder.Step(lip, toward, Pathfinder.MoveKind.STAIR_DOWN,
+            java.util.List.of(toward), java.util.List.of(), 10)));
+    }
+
+    @Test
+    void ordinaryOrePursuitAllowsASafeTraverseButNotAnOutOfRangeIntermediateStep() {
+        var sight = new Perception(null, false);
+        var lip = BlockPos.ORIGIN;
+        var target = lip.add(63, 0, 8);
+        var goal = new MiningFace.Pursuit().oreStance(target, sight, p -> true);
+        var path = java.util.List.<BlockPos>of();
+        assertTrue(goal.allowsStep(new Pathfinder.Step(lip, lip.north(), Pathfinder.MoveKind.WALK, path, path, 4)));
+        assertFalse(goal.allowsStep(new Pathfinder.Step(lip, lip.west(), Pathfinder.MoveKind.WALK, path, path, 4)));
+        assertTrue(Pathfinder.Goal.near(target, 1).allowsStep(
+            new Pathfinder.Step(lip, lip.west(), Pathfinder.MoveKind.WALK, path, path, 4)));
+    }
+
+    @Test
     void aTallAdjacentShelfCanBeRevisitedWithStockAfterTheFirstApproachFailed() {
         var sight = new Perception(null, false);
         var pursuit = new MiningFace.Pursuit();

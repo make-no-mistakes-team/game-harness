@@ -2046,6 +2046,8 @@ final class TaskRunner {
             return;
         }
         String total = "carrying " + have + " of " + miningQuota() + " " + Registries.ITEM.getId(drop).getPath();
+        BlockPos site = minePursuit.site(active.pos());
+        if (site != null && !site.equals(active.pos())) total += ", nearer target " + site.toShortString();
         finishActive(outcome, outcome.equals("completed") ? total : reason + "; " + total, tick);
     }
 
@@ -2073,7 +2075,12 @@ final class TaskRunner {
             return;
         }
         BlockPos feet = player.getBlockPos();
-        BlockPos requested = active.pos();
+        BlockPos requested = minePursuit.site(active.pos());
+        if (requested != null && activeTargetBlock == null && active.kind() == TaskKind.MINE_ORE
+                && !perception.isDiagnosticRevealOres() && !miningFace.mined(kind, requested)) {
+            requested = minePursuit.chooseSite(requested, feet, observedOre(kind),
+                p -> witnessedOre(kind, p) && safeMineLocation(p, false) && !oreThreatened(feet, p));
+        }
         BlockPos intent = activeTargetBlock != null ? activeTargetBlock : requested;
         if (intent != null && oreThreatened(feet, intent)) {
             miningFace.abandonTarget();
@@ -2165,7 +2172,7 @@ final class TaskRunner {
             }
             return;
         }
-        if (!minePursuit.canSearchElsewhere(active.pos())) {
+        if (!minePursuit.canSearchElsewhere(requested)) {
             inspectMineSite(player, world, currentTick);
             return;
         }
@@ -2246,7 +2253,7 @@ final class TaskRunner {
 
     /** A position can be a landmark, not proof of a mineable block. Look there once, without wandering away. */
     private void inspectMineSite(ClientPlayerEntity player, ClientWorld world, int tick) {
-        BlockPos site = active.pos();
+        BlockPos site = minePursuit.site(active.pos());
         if (site == null || blacklistedTargets.contains(site) || reflexes.flood.protects(site)
                 || oreTask() && !safeMineLocation(site, false)) {
             String reason = "no further exposed " + active.target() + " observed at the mining site";
@@ -2271,7 +2278,7 @@ final class TaskRunner {
     }
 
     private boolean tryAnotherOreFace(BlockPos feet, BlockPos retired) {
-        BlockPos site = active.pos() != null ? active.pos() : retired;
+        BlockPos site = minePursuit.site(active.pos() != null ? active.pos() : retired);
         BlockPos other = remainingOre(miningKind(requestedOreKind()), site, feet);
         if (other == null) return false;
         activeTargetBlock = other;
@@ -2301,7 +2308,8 @@ final class TaskRunner {
             int missing = landmark ? 0 : Math.max(0, target.getY() - feet.getY() - 1 - blocks);
             if (!route.hasPlan() && player.isOnGround() && (blocks < 4 || missing > 0)
                     && stagePassageBlocks(player, tick, missing)) return;
-            var approach = minePursuit.approach(feet, target, perception, this::safeOreStep, blocks,
+            var approach = minePursuit.approach(feet, target, perception,
+                p -> safeOreStep(p) && !oreThreatened(feet, p), blocks,
                 landmark, shoreExit.recentWater(tick) != null);
             stance = approach.goal();
             opts = approach.options();
@@ -2931,9 +2939,10 @@ final class TaskRunner {
         MiningFace.Kind vein = miningFace.vein();
         if (oreTask()) {
             MiningFace.Kind requested = miningKind(requestedOreKind());
-            boolean sameSeam = vein == requested && (active.pos() == null || miningFace.connected(active.pos()));
+            BlockPos site = minePursuit.site(active.pos());
+            boolean sameSeam = vein == requested && (site == null || miningFace.connected(site));
             if (!sameSeam && (target == null || miningFace.targetKind() != requested
-                    || active.pos() != null && target.getSquaredDistance(active.pos()) > 3)) {
+                    || site != null && target.getSquaredDistance(site) > 3)) {
                 return recoverOrFinishOre(player, currentTick);
             }
         }

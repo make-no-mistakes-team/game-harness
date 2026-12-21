@@ -13,7 +13,9 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.FluidBlock;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -30,6 +32,21 @@ final class ShoreWaterfallTest {
 
     private static ShoreSite orientation(Direction lake) {
         return new ShoreSite(BlockPos.ORIGIN, lake.rotateYCounterclockwise(), lake);
+    }
+
+    @Test void sourceRemainsReachableFromEitherCooledTreadAfterTheLintelSets() {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            var site = orientation(side);
+            var fall = new ShoreWaterfall(site);
+            var aim = fall.reclaimAim();
+            for (var pad : List.of(fall.pad(), fall.alternate())) {
+                var eye = Vec3d.ofBottomCenter(pad).add(0, 1.27, 0);
+                assertTrue(eye.distanceTo(aim) < 4.35);
+                assertTrue(new Box(fall.source()).raycast(eye, aim).isPresent());
+                for (var block : site.allFrameCells()) assertTrue(new Box(block).raycast(eye, aim).isEmpty());
+                assertTrue(new Box(site.a2().up(3)).raycast(eye, Vec3d.ofCenter(fall.source())).isPresent());
+            }
+        }
     }
 
     @Test void onlyAnEnclosedBasinCanUseLavaAsTheDestinationOfTheFirstWater() {
@@ -79,9 +96,12 @@ final class ShoreWaterfallTest {
                 assertTrue(attached);
                 set(p, Blocks.COBBLESTONE);
             }
-            assertEquals(6, fall.supports().size());
+            assertEquals(7, fall.supports().size());
             var boundary = new PortalContainment(site, false, this::read);
             assertTrue(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));
+            set(fall.rearCurb(), Blocks.AIR);
+            assertFalse(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));
+            set(fall.rearCurb(), Blocks.COBBLESTONE);
             assertFalse(boundary.canWater(Stage.FEED_WATERFALL, site.a3().up(3)));
             set(fall.channel().offset(site.shore()), Blocks.DIRT);
             assertFalse(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));

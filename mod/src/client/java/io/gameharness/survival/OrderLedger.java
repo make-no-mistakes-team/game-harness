@@ -55,7 +55,7 @@ final class OrderLedger {
         lostThrough = -1;
     }
 
-    private static Change decline(List<Task> tasks, String reason) {
+    static Change decline(List<Task> tasks, String reason) {
         var decisions = tasks.stream().map(t -> new Disposition(t.id(), "declined", "", reason)).toList();
         return new Change(new Admission(false, reason, decisions), false, null, null);
     }

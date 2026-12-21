@@ -26,12 +26,15 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
     }
 
     static PortalWorksite shore(CellProbe probe, ShoreSite site) {
-        int supports = 9;
+        var fall = new ShoreWaterfall(site);
+        boolean shallow = probe.isStillLava(site.a1()) && probe.isStillLava(site.a2())
+            && !probe.isStillLava(site.a1().down()) && !probe.isStillLava(site.a2().down());
+        int supports = fall.supports().size() + (shallow ? 1 : 4);
         List<BlockPos> fill = site.bankFillCells();
         for (BlockPos p : fill) if (!probe.isSolid(p) && !probe.unknown(p)) supports++;
         for (BlockPos base : List.of(site.a1(), site.a2())) {
             if (!probe.isSolid(base.down()) && !probe.unknown(base.down())) supports++;
-            if (probe.isSolid(base)) supports--;
+            if (!shallow && probe.isSolid(base)) supports--;
         }
         return new PortalWorksite(site, Method.SHORE, site.bankClearCells(), fill, supports);
     }

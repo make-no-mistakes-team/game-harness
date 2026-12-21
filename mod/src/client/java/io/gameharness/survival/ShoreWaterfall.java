@@ -9,6 +9,7 @@ import net.minecraft.block.Blocks;
 import net.minecraft.block.FallingBlock;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.EmptyBlockView;
 
 /**
@@ -20,15 +21,21 @@ record ShoreWaterfall(ShoreSite site) {
     BlockPos plug() { return site.a2(); }
     BlockPos tower() { return site.a3().offset(site.shore()); }
     BlockPos step() { return site.a1().offset(site.shore()).up(); }
+    // On flat terrain a rear stream can reach side pools. Continue the
+    // low curb behind its inner end, leaving the adjacent channel open.
+    BlockPos rearCurb() { return step().offset(site.shore()); }
     BlockPos arm() { return site.a3().up(3); }
     BlockPos channel() { return site.a2().offset(site.shore()).up(); }
     BlockPos source() { return channel().up(2); }
+    // The full lintel hides the top of the source. Aim past its front
+    // bottom edge so the live bucket ray enters the source from below.
+    Vec3d reclaimAim() { return Vec3d.ofBottomCenter(source()).add(0, .08, 0); }
     BlockPos pad() { return site.a2().offset(site.inward()).up(); }
     BlockPos alternate() { return site.a1().offset(site.inward()).up(); }
 
     List<BlockPos> supports() {
         return List.of(site.a0().offset(site.shore()).up(), step(),
-            tower().up(), tower().up(2), tower().up(3), arm());
+            tower().up(), tower().up(2), tower().up(3), rearCurb(), arm());
     }
 
     /** The corner supplies the first horizontal face. Raise the opposite pillar last. */

@@ -237,6 +237,7 @@ final class PortalCaster {
     private PortalSupply.Approach approach;
     private boolean checkedSupply;
     private boolean returning;
+    private int filledAt;
     private BlockPos padTarget;
     private int blockedAimTicks;
     private BlockPos pendingPour;
@@ -333,6 +334,21 @@ final class PortalCaster {
         return isActive() && (activeWaterPos != null || exchange != null && exchange.use() == Use.PLACE_WATER);
     }
 
+    boolean reservesBucket() {
+        return invested() && (activeWaterPos != null || exchange != null);
+    }
+
+    BlockPos nearbyWorksite(BlockPos feet) {
+        return suspended != null && invested() && feet.getSquaredDistance(work.dock()) <= 24 * 24
+            ? work.dock() : null;
+    }
+
+    private int finishChangedAt = -1;
+
+    boolean finishingSince(int basisTick) {
+        return isActive() && finishChangedAt > basisTick && latchedFrameBlocks == 10;
+    }
+
     boolean canPause() { return !isActive() || exchange == null && pendingMaterial == null && !hasActiveWater(); }
     boolean enteringBuiltPortal() { return stage == Stage.ENTER_PORTAL && latchedIgnited && latchedFrameBlocks == 10; }
     boolean protects(BlockPos cell) {
@@ -366,7 +382,7 @@ final class PortalCaster {
         boolean hasBucket = GuiHands.countItem(player, Items.WATER_BUCKET) > 0;
         boolean hasFlint = GuiHands.countItem(player, Items.FLINT_AND_STEEL) > 0;
         boolean hasPick = TaskRunner.bestPickaxeTier(player) >= 1;
-        boolean hasBlocks = countSupportBlocks(player) >= 6;
+        boolean hasBlocks = countSupportBlocks(player) >= 7;
         return hasBucket && hasFlint && hasPick && hasBlocks;
     }
 
@@ -421,6 +437,7 @@ final class PortalCaster {
             return;
         }
         frameRequested = frame;
+        finishChangedAt = -1;
         rechecking = false;
         unresolved = null;
         suspended = null;
@@ -1003,9 +1020,12 @@ final class PortalCaster {
             }
             setStage(Stage.FEED_WATERFALL);
         }
-        boolean fetching = moldCast && stage == Stage.CAST_WATERFALL && (approach != null || returning);
+        // A distant pickup can consume the whole allowance for rejoining the pad.
+        // Start that allowance on confirmed bucket exchange. Footsteps and aim
+        // changes never reset it, and the overall stage limit still applies.
+        boolean fetching = moldCast && stage == Stage.CAST_WATERFALL && approach != null;
         if (!fetching && !fall.canStand(feet, world::getBlockState)) {
-            if (stageTicks > 100) return fail("lost the cooled platform");
+            if (stageTicks - filledAt > 100) return fail("lost the cooled platform");
             statusText = "returning to the cooled platform";
             navigateDryAroundPool(player, world, fall.pad());
             return RunStatus.RUNNING;
@@ -1066,6 +1086,7 @@ final class PortalCaster {
 
     private void setStage(Stage next) {
         stage = next;
+        if (next == Stage.DRAIN_INTERIOR || next == Stage.ENTER_PORTAL) finishChangedAt = currentTick;
         if (next == Stage.DRAIN_INTERIOR) {
             aperture = List.of();
             lastDrainChange = 0;
@@ -1077,6 +1098,7 @@ final class PortalCaster {
         activeRouteDest = null;
         lavaScoopStuckTicks = blockedAimTicks = 0;
         returning = false;
+        filledAt = 0;
         padTarget = null;
         preparationTarget = null;
         route.clear();
@@ -1340,6 +1362,10 @@ final class PortalCaster {
             }
             boolean simple = probe.isStillLava(site.a1()) && probe.isStillLava(site.a2())
                 && new ShoreWaterfall(site).containedBase(world::getBlockState);
+            int minimum = new ShoreWaterfall(site).supports().size() + (simple ? 1 : 2
+                + (probe.isSolid(site.a1()) ? 0 : 1) + (probe.isSolid(site.a2()) ? 0 : 1));
+            if (PortalSurvey.Stock.carried(player).supports() < minimum)
+                return rejectBank("bank needs " + minimum + " remaining supports", null);
             setStage(simple ? Stage.PLACE_DIVIDER : Stage.MINE_FOOT0_PIT);
         } else setStage(Stage.PREPARE_DRY);
         return RunStatus.RUNNING;
@@ -1815,7 +1841,7 @@ final class PortalCaster {
         }
 
         if (returning) {
-            if ((moldCast || stage != Stage.CAST_WATERFALL) && !player.getBlockPos().equals(work.dock())
+            if (stage != Stage.CAST_WATERFALL && !player.getBlockPos().equals(work.dock())
                     && !(dryFooting(player, world) && findAnyBucketPlaceAim(player, world, targetCell) != null)) {
                 statusText = "carrying lava back to the mold";
                 navigateDryAroundPool(player, world, work.dock());
@@ -1841,12 +1867,12 @@ final class PortalCaster {
         if (!containment(world).canPour(targetCell, activeWaterPos)) {
             motor.requestSneak();
             motor.lookAtPoint(Vec3d.ofCenter(targetCell), Motor.LookMode.FINE);
-            if (stageTicks > 100) return fail("no cooling water for " + label);
+            if (stageTicks - filledAt > 100) return fail("no cooling water for " + label);
         } else if (aim != null && (climbTower == null && climbStep == null || player.getBlockY() >= standPos.getY())) {
             tryPlaceBucket(player, world, lavaSlot, targetCell, aim, Use.POUR_LAVA);
         } else if (stage == Stage.CAST_WATERFALL) {
             if (padTarget == null) padTarget = standPos;
-            else if (stageTicks > 100) return fail("no pouring face from either side of the platform");
+            else if (stageTicks - filledAt > 100) return fail("no pouring face from either side of the platform");
             motor.moveToward(Vec3d.ofBottomCenter(padTarget), false, false, true, false);
         } else {
             positionForAction(player, world, standPos, climbStep, climbTower, rimPeek);
@@ -2037,6 +2063,12 @@ final class PortalCaster {
         return moveToDryGroundSpot(player, world, standPos, !rimPeek, rimPeek);
     }
 
+    static boolean needsLaunchStep(int feetY, int stepY, double launchDistance, double topDistance) {
+        // The threshold trench is horizontally close but two blocks below
+        // the curb. A normal jump cannot clear it from there.
+        return feetY < stepY || launchDistance > .72 && topDistance > 1.25;
+    }
+
     private boolean climbOneStepBlock(ClientPlayerEntity player, ClientWorld world, BlockPos stepBlock) {
         BlockPos topFeet = stepBlock.up();
         Vec3d safeTop = shoreBiasedPoint(topFeet);
@@ -2060,7 +2092,7 @@ final class PortalCaster {
             motor.moveToward(safeTop, false, false, true, false);
             return false;
         }
-        if (launchDist > 0.72 && Math.hypot(player.getX() - safeTop.x, player.getZ() - safeTop.z) > 1.25) {
+        if (needsLaunchStep(player.getBlockY(), stepBlock.getY(), launchDist, horiz)) {
             navigateDryAroundPool(player, world, launch);
             return false;
         }
@@ -2198,6 +2230,7 @@ final class PortalCaster {
                     case TAKE_LAVA -> {
                         skippedLavaCells.add(p);
                         returning = true;
+                        filledAt = stageTicks;
                         approach = null;
                         route.clear();
                     }
@@ -2278,6 +2311,14 @@ final class PortalCaster {
     private Vec3d findLiquidAimPoint(ClientPlayerEntity player, ClientWorld world, BlockPos sourcePos, boolean water) {
         if (water ? !isStillWater(world, sourcePos) : !isStillLava(world, sourcePos)) return null;
         Vec3d eye = player.getEyePos();
+        if (water && stage == Stage.RECOVER_WATERFALL && site != null) {
+            Vec3d low = new ShoreWaterfall(site).reclaimAim();
+            if (eye.squaredDistanceTo(low) <= 4.35 * 4.35) {
+                var hit = world.raycast(new RaycastContext(
+                    eye, low, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.SOURCE_ONLY, player));
+                if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(sourcePos)) return low;
+            }
+        }
         double[] ys = water ? new double[] { 0.88, 0.72, 0.55, 0.35 } : new double[] { 0.86, 0.70, 0.52 };
         double[][] xzs = { { 0.5, 0.5 }, { 0.32, 0.5 }, { 0.68, 0.5 }, { 0.5, 0.32 }, { 0.5, 0.68 } };
         for (double dy : ys) {

@@ -12,6 +12,14 @@ import org.junit.jupiter.api.Test;
 final class PortalCasterTest {
 
     @Test
+    void aRecessedThresholdIsTooLowForTheFinalCurbJump() {
+        assertTrue(PortalCaster.needsLaunchStep(63, 64, 1.8, .91));
+        assertTrue(PortalCaster.needsLaunchStep(63, 64, .1, .7));
+        assertTrue(PortalCaster.needsLaunchStep(64, 64, 2, 1.6));
+        assertFalse(PortalCaster.needsLaunchStep(64, 64, .2, 1));
+    }
+
+    @Test
     void resumesSecondPlugBeforeMiningWhenOnlyFirstBackstopIsNaturalRock() {
         assertEquals(PortalCaster.Stage.PLACE_S2, PortalCaster.backstopResumeStage(true, false, true));
         assertEquals(PortalCaster.Stage.MINE_S2, PortalCaster.backstopResumeStage(true, false, false));
@@ -31,7 +39,7 @@ final class PortalCasterTest {
             assertEquals(2, passive.size());
             assertEquals(8, poured.size());
             var support = new ShoreWaterfall(site);
-            assertEquals(7, support.supports().size() + 1, "six guide blocks and one base divider");
+            assertEquals(8, support.supports().size() + 1, "seven guide blocks and one base divider");
 
             // Verify exact verify.ts hasCompleteShoreCast invariant!
             BlockPos p0 = passive.get(0);

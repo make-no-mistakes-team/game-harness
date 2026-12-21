@@ -629,6 +629,13 @@ final class TaskRunner {
     OrderLedger.Admission applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode,
             SafeDescent.Method descentMethod, int basisTick, int currentTick, Set<String> seenIds) {
         Task current = changingPlan ? null : active;
+        // The order ID survives completion of the frame and ignition. A
+        // replacement based on an unfinished frame has not seen this change.
+        // A fresh revision may still choose to postpone the crossing.
+        if (replaceQueue && current != null && current.kind() == TaskKind.CAST_PORTAL
+                && tasks != null && !tasks.isEmpty() && portal != null && portal.finishingSince(basisTick)) {
+            return OrderLedger.decline(tasks, "portal finished or ignited since observation, reassess").admission();
+        }
         Task previous = queue.isEmpty() ? current : queue.getLast();
         var change = orders.admit(active, changingPlan, queue, tasks == null ? List.of() : tasks, replaceQueue,
             seenIds, basisTick, currentTick, this::satisfiedNow, this::recordReceipt);
@@ -1270,6 +1277,10 @@ final class TaskRunner {
         }
 
         if (active.kind() == TaskKind.EXPLORE && "local".equals(active.source()) && "inspect".equals(active.target())) {
+            if (active.pos() != null) {
+                inspectWorksite(player, currentTick);
+                return;
+            }
             if (activeTicks == 0) {
                 activeTargetBlock = caves.selectBestCaveFrontier(perception, player.getBlockPos(), player.getYaw(),
                     player.getBlockY(), null, perception.nearestCaveLight(player.getBlockPos(), 24, null), currentTick);
@@ -4086,7 +4097,8 @@ final class TaskRunner {
     }
 
     private int passByBuckets(ClientPlayerEntity player, int tick) {
-        if (waterFillCooldownTicks > 0 || pouredWater != null || perception.observedWater().isEmpty()
+        if (waterFillCooldownTicks > 0 || pouredWater != null || portal != null && portal.reservesBucket()
+                || perception.observedWater().isEmpty()
                 || !player.isOnGround() || player.isTouchingWater() || player.isInLava() || player.isOnFire()
                 || player.getHealth() < 13 || player.getHungerManager().getFoodLevel() <= 10
                 || client.currentScreen != null || gui.isBusy() || player.isUsingItem() || motor.isMining()
@@ -7383,6 +7395,30 @@ final class TaskRunner {
         return new Task(task.id(), task.kind(), task.target(), task.count(), at, task.safeMode(), task.source());
     }
 
+    private void inspectWorksite(ClientPlayerEntity player, int tick) {
+        BlockPos pad = active.pos();
+        if (activeTicks >= 80 || portal == null || !pad.equals(portal.nearbyWorksite(player.getBlockPos()))) {
+            finishActive("partial", "checked the paid worksite", tick);
+            return;
+        }
+        // Re-establish a view without paying for another attempt. Only the
+        // model can authorize further construction or travel to another site.
+        if (player.getBlockPos().getSquaredDistance(pad) > 4 && activeTicks < 60) {
+            statusText = "returning to view the unfinished worksite";
+            navigateToward(player, Pathfinder.Goal.near(pad, 1.5),
+                new Pathfinder.Options(false, false, false, false, false, true, 1, 0), tick);
+        } else {
+            statusText = "checking the unfinished worksite";
+            route.clear();
+            var site = portal.site();
+            if (site != null) {
+                BlockPos p = site.a2().up();
+                motor.lookAtPoint(Vec3d.ofCenter(p), Motor.LookMode.SCAN);
+                perception.inspectChannelPoint(Vec3d.ofCenter(p));
+            }
+        }
+    }
+
     /** Unassigned time permits local observation and recovery. Only player-only play chooses a new goal here. */
     private Task planNextLocalTask(ClientPlayerEntity player) {
         // In model-driven runs, Java NEVER injects hardcoded goal recipes or material counts.
@@ -7391,6 +7427,8 @@ final class TaskRunner {
             if (client.world != null && findNearbyValuableDrop(player, 8.0) != null) {
                 return localTask(TaskKind.COLLECT_DROPS, "drops", 1, null);
             }
+            BlockPos unfinished = portal == null ? null : portal.nearbyWorksite(player.getBlockPos());
+            if (unfinished != null) return localTask(TaskKind.EXPLORE, "inspect", 1, unfinished);
             if (client.world != null && isUndergroundOrRoofed(player, client.world)) {
                 // A nearby sound is useful evidence, not an instruction to abandon this site.
                 return localTask(TaskKind.EXPLORE, "inspect", 1, null);

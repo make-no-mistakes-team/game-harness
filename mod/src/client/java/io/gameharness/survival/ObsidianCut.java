@@ -10,6 +10,7 @@ import net.minecraft.block.FluidBlock;
 import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
@@ -271,6 +272,57 @@ final class ObsidianCut {
         return best;
     }
 
+    static Vec3d contactPoint(BlockPos feet, Vec3d aim) {
+        var center = Vec3d.ofBottomCenter(feet);
+        return center.add(Math.clamp(aim.x - center.x, -.2, .2), 0, Math.clamp(aim.z - center.z, -.2, .2));
+    }
+
+    // At a turn the player can straddle the previous cell while the
+    // center has crossed into this one. Clear the corner before strafing.
+    static Vec3d walkPoint(Vec3d position, BlockPos next) {
+        var feet = BlockPos.ofFloored(position);
+        var center = Vec3d.ofBottomCenter(feet);
+        if (next.getX() == feet.getX() && Math.abs(position.x - center.x) > .16
+                || next.getZ() == feet.getZ() && Math.abs(position.z - center.z) > .16) return center;
+        return Vec3d.ofBottomCenter(next);
+    }
+
+    // A current can carry loot behind a gap. Require a complete walk to
+    // pickup range, then use only its first tread and recheck next tick.
+    // The dry return is the same walk in reverse, including any low step.
+    static BlockPos dryPickupStep(Perception sight, Vec3d position, Box body, Vec3d aim, Box stack,
+                                  BlockPos opening, Predicate<BlockPos> clear, Predicate<BlockPos> current) {
+        var feet = BlockPos.ofFloored(position);
+        if (!Pathfinder.dry(sight.getObserved(feet)) || !landing(sight, feet) || !clear.test(feet)) return null;
+        if (LeafPickup.touching(body, stack)) return feet;
+        var queue = new ArrayDeque<Step>();
+        var visited = new HashSet<BlockPos>();
+        queue.add(new Step(feet, feet, 0));
+        visited.add(feet);
+        while (!queue.isEmpty()) {
+            var here = queue.removeFirst();
+            var point = contactPoint(here.at(), aim);
+            if (LeafPickup.touching(body.offset(point.subtract(position)), stack)) return here.first();
+            if (here.distance() >= 12) continue;
+            boolean immediate = here.distance() == 0;
+            for (var side : Direction.Type.HORIZONTAL) {
+                var next = here.at().offset(side);
+                if (next.withY(opening.getY()).equals(opening) || !Pathfinder.dry(sight.getObserved(next))) continue;
+                if (!Perception.isSolidSupport(sight.getObserved(next.down()))) {
+                    if (here.at().getY() != feet.getY()
+                            || !canDescendToCut(sight, here.at(), next.down(),
+                                immediate ? clear : p -> true, immediate ? current : p -> true)) continue;
+                    next = next.down();
+                }
+                // Price later steps from perception alone. Live checks can veto
+                // only the step we're about to take and its way back out.
+                if (!visited.add(next) || !landing(sight, next) || immediate && !clear.test(next)) continue;
+                queue.add(new Step(next, immediate ? next : here.first(), here.distance() + 1));
+            }
+        }
+        return null;
+    }
+
     private BlockPos block;
     private Item item;
     private int before;
@@ -283,6 +335,9 @@ final class ObsidianCut {
     private int reclaimed = -1;
     private int entity = -1;
     private Vec3d sighting;
+    private Box stack;
+    private int seenAt;
+    private boolean drifted;
 
     void reject(BlockPos target, BlockPos feet, Protection cover, int tick) {
         if (target == null) return;
@@ -306,7 +361,7 @@ final class ObsidianCut {
     }
 
     void confirm(BlockPos pos, int tick) {
-        if (block != null && tick >= swing && block.equals(pos)) broken = tick;
+        if (!pending() && block != null && tick >= swing && block.equals(pos)) broken = tick;
     }
 
     BlockPos block() { return block; }
@@ -319,7 +374,7 @@ final class ObsidianCut {
     }
 
     void reclaimed(int tick) {
-        if (pending() && tick >= broken && reclaimed < 0) reclaimed = tick;
+        if (committed(tick) && tick >= broken && reclaimed < 0) reclaimed = tick;
     }
 
     boolean draining(int tick, BlockState step) {
@@ -328,21 +383,41 @@ final class ObsidianCut {
     boolean collected(int count) { return count > before; }
     int age(int tick) { return tick - broken; }
 
-    void observe(Item drop, int id, Vec3d position) {
-        if (!pending() || drop != item || entity != -1 && entity != id) return;
+    void observe(Item drop, int id, Vec3d position, Box bounds, int tick) {
+        if (!committed(tick) || tick < broken || drop != item || entity != -1 && entity != id) return;
         // Establish identity at the break. Water can carry the very same
         // stack past that radius while the player climbs onto a dry shelf.
         int reach = entity == -1 ? 3 : 10;
-        if (position.squaredDistanceTo(Vec3d.ofCenter(block)) > reach * reach) return;
+        if (position.squaredDistanceTo(Vec3d.ofCenter(block)) > reach * reach) {
+            if (entity == id) {
+                drifted = true;
+                stack = null;
+            }
+            return;
+        }
         entity = id;
         sighting = position;
+        stack = bounds;
+        seenAt = tick;
+        drifted |= !BlockPos.ofFloored(position).withY(block.getY()).equals(block);
     }
 
     Vec3d aim() { return sighting == null ? Vec3d.ofCenter(block) : sighting; }
 
+    boolean drifted() { return drifted; }
+
+    boolean touching(Box body) { return stack != null && LeafPickup.touching(body, stack); }
+
+    BlockPos followDrift(Perception sight, Vec3d position, Box body, int tick, int inventory, boolean ashore,
+                         Predicate<BlockPos> clear, Predicate<BlockPos> current) {
+        if (!drifted || !ashore || !committed(tick) || collected(inventory)
+                || stack == null || tick - seenAt > 20) return null;
+        return dryPickupStep(sight, position, body, sighting, stack, block, clear, current);
+    }
+
     boolean stillInCut() {
-        return sighting == null || BlockPos.ofFloored(sighting).equals(block)
-            || BlockPos.ofFloored(sighting).equals(block.down());
+        return !drifted && (sighting == null || BlockPos.ofFloored(sighting).equals(block)
+            || BlockPos.ofFloored(sighting).equals(block.down()));
     }
 
     /** A retreat can outlast the pickup window. A replacement order alone doesn't make the same outlet safe. */
@@ -371,6 +446,8 @@ final class ObsidianCut {
         block = null;
         item = null;
         sighting = null;
+        drifted = false;
+        stack = null;
         entity = broken = reclaimed = -1;
     }
 }

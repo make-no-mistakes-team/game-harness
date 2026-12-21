@@ -5,8 +5,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import net.minecraft.block.Blocks;
 import net.minecraft.block.FluidBlock;
+import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.BeforeAll;
@@ -17,6 +19,10 @@ final class ObsidianCutTest {
     private final Perception sight = new Perception(null, false);
 
     @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    private static void see(ObsidianCut work, Item drop, int id, Vec3d at, int tick) {
+        work.observe(drop, id, at, Box.of(at.add(0, .125, 0), .25, .25, .25), tick);
+    }
 
     private void tread(BlockPos feet, boolean wet) {
         sight.recordObserved(feet.down(), Blocks.OBSIDIAN.getDefaultState(), false);
@@ -292,10 +298,10 @@ final class ObsidianCutTest {
         assertTrue(work.pending());
         assertTrue(work.committed(32));
         assertFalse(work.collected(2));
-        work.observe(Items.CRYING_OBSIDIAN, 9, Vec3d.ofCenter(CUT.up()));
+        see(work, Items.CRYING_OBSIDIAN, 9, Vec3d.ofCenter(CUT.up()), 32);
         assertEquals(Vec3d.ofCenter(CUT), work.aim());
         var drift = Vec3d.ofCenter(CUT.east().up());
-        work.observe(Items.OBSIDIAN, 7, drift);
+        see(work, Items.OBSIDIAN, 7, drift, 32);
         assertEquals(drift, work.aim());
         assertFalse(work.committed(200));
         assertFalse(work.collected(2));
@@ -311,14 +317,14 @@ final class ObsidianCutTest {
         assertTrue(cut.stillInCut());
         var rim = Vec3d.ofCenter(CUT.up());
         var shore = rim.add(7, 0, 0);
-        cut.observe(Items.OBSIDIAN, 7, shore);
+        see(cut, Items.OBSIDIAN, 7, shore, 11);
         assertEquals(Vec3d.ofCenter(CUT), cut.aim(), "an unrelated item on shore cannot establish the claim");
-        cut.observe(Items.OBSIDIAN, 9, rim);
-        cut.observe(Items.OBSIDIAN, 9, shore);
+        see(cut, Items.OBSIDIAN, 9, rim, 12);
+        see(cut, Items.OBSIDIAN, 9, shore, 22);
         assertEquals(shore, cut.aim(), "the same item can drift past the original contact radius");
         assertFalse(cut.stillInCut(), "do not open the original pocket for a floating drop");
-        cut.observe(Items.OBSIDIAN, 7, shore.add(1, 0, 0));
-        cut.observe(Items.OBSIDIAN, 9, shore.add(9, 0, 0));
+        see(cut, Items.OBSIDIAN, 7, shore.add(1, 0, 0), 23);
+        see(cut, Items.OBSIDIAN, 9, shore.add(9, 0, 0), 24);
         assertEquals(shore, cut.aim());
         assertFalse(cut.collected(0));
         assertTrue(cut.collected(1));
@@ -341,6 +347,134 @@ final class ObsidianCutTest {
         assertFalse(cut.committed(146));
         cut.clear();
         assertFalse(cut.draining(35, flow));
+    }
+
+    private BlockPos follow(ObsidianCut cut, BlockPos feet, int tick, int have,
+                            boolean ashore, BlockPos changed) {
+        var pos = Vec3d.ofBottomCenter(feet);
+        var body = Box.of(pos.add(0, .9, 0), .6, 1.8, .6);
+        java.util.function.Predicate<BlockPos> current = p -> ObsidianCut.unchanged(sight,
+            q -> q.equals(changed) ? Blocks.LAVA.getDefaultState() : sight.getObserved(q), p);
+        return cut.followDrift(sight, pos, body, tick, have, ashore,
+            p -> current.test(p) && current.test(p.down()) && current.test(p.up()), current);
+    }
+
+    @Test void aDropSweptEightBlocksDuringShoreEscapeCanBePaidAfterASidewaysDetour() {
+        var work = new ObsidianCut();
+        work.begin(CUT, Items.OBSIDIAN, 2, 5);
+        work.confirm(CUT, 10);
+        var rim = CUT.west().up();
+        tread(rim, false);
+        var lip = rim.north(2);
+        var waterline = lip.north().down();
+        ShoreExit.Probe beach = p -> p.getY() > CUT.getY() ? ShoreExit.Cell.OPEN
+            : p.getZ() >= lip.getZ() ? ShoreExit.Cell.SOLID : ShoreExit.Cell.WATER;
+        var escape = new ShoreExit();
+        var wet = Vec3d.ofCenter(waterline);
+        assertEquals(lip, escape.tick(wet, true, false, 11, Math.PI / 2, beach).target());
+        var floating = Vec3d.ofCenter(CUT.up());
+        for (int i = 0; i <= 8; i++) {
+            see(work, Items.OBSIDIAN, 8, floating.add(i, 0, 0), 11 + i);
+            assertTrue(escape.active());
+            assertNull(follow(work, rim, 11 + i, 2, !escape.active(), null));
+        }
+        escape.tick(Vec3d.ofBottomCenter(lip), false, true, 20, 0, beach);
+        escape.tick(Vec3d.ofBottomCenter(lip.south()), false, true, 21, 0, beach);
+        escape.tick(Vec3d.ofBottomCenter(rim), false, true, 22, 0, beach);
+        assertFalse(escape.active());
+        assertFalse(work.stillInCut());
+        work.reclaimed(23);
+        var drop = Vec3d.ofBottomCenter(CUT.east(8).up());
+        var gap = rim.south().east(3);
+        for (int i = 0; i <= 8; i++) tread(rim.south().east(i), i == 3);
+        sight.recordObserved(CUT, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(CUT.up(), Blocks.WATER.getDefaultState(), false);
+        for (int tick = 24; tick <= 65; tick++) {
+            see(work, Items.OBSIDIAN, 8, drop, tick);
+            see(work, Items.OBSIDIAN, 9, floating, tick);
+            assertNull(follow(work, rim, tick, 2, true, null), "elapsed time does not dry a channel");
+            assertEquals(drop, work.aim());
+        }
+        sight.recordObserved(gap, Blocks.AIR.getDefaultState(), false);
+        assertEquals(rim, ObsidianCut.pickupStep(sight, rim, drop), "a strictly closer step stalls here");
+        var here = rim;
+        for (int i = 0; i <= 8; i++) {
+            int tick = 66 + 5 * i;
+            see(work, Items.OBSIDIAN, 8, drop, tick);
+            var next = follow(work, here, tick, 2, true, null);
+            assertEquals(rim.south().east(i), next);
+            assertTrue(Pathfinder.dry(sight.getObserved(next)));
+            assertFalse(work.collected(2));
+            here = next;
+        }
+        assertEquals(here, follow(work, here, 110, 2, true, null));
+        assertTrue(work.collected(3));
+        assertNull(follow(work, here, 111, 3, true, null));
+        work.endTask(3, 112);
+        assertFalse(work.missedNearby(CUT, Items.OBSIDIAN, 3, 113));
+    }
+
+    @Test void aChangedTreadOrOldSightingStopsTheWalkAndCannotResetTheDeadline() {
+        var work = new ObsidianCut();
+        work.begin(CUT, Items.CRYING_OBSIDIAN, 0, 1);
+        work.confirm(CUT, 2);
+        var rim = CUT.north().up();
+        for (int i = 0; i < 6; i++) tread(rim.east(i), false);
+        see(work, Items.CRYING_OBSIDIAN, 7, Vec3d.ofCenter(CUT.up()), 3);
+        var drop = Vec3d.ofBottomCenter(rim.east(5));
+        see(work, Items.CRYING_OBSIDIAN, 7, drop, 10);
+        assertEquals(rim.east(), follow(work, rim, 11, 0, true, null));
+        var first = rim.east();
+        assertNull(follow(work, first, 12, 0, true, first.east().down()));
+        assertNull(follow(work, first, 13, 0, true, first.east().up()));
+        sight.recordObserved(first.east().north(), Blocks.LAVA.getDefaultState(), false);
+        assertNull(follow(work, first, 14, 0, true, null));
+        sight.recordObserved(first.east().north(), Blocks.STONE.getDefaultState(), false);
+        assertEquals(first.east(), follow(work, first, 15, 0, true, null));
+        see(work, Items.OBSIDIAN, 7, drop, 30);
+        see(work, Items.CRYING_OBSIDIAN, 8, drop, 31);
+        assertNull(follow(work, first, 32, 0, true, null));
+        for (int tick = 33; tick < 105; tick++) {
+            work.confirm(CUT, tick);
+            if (tick == 93) work.reclaimed(tick);
+            see(work, Items.CRYING_OBSIDIAN, 7, drop, tick);
+            if (tick <= 92) assertEquals(first.east(), follow(work, first, tick, 0, true, null));
+            else assertNull(follow(work, first, tick, 0, true, null));
+        }
+        work.endTask(0, 106);
+        assertTrue(work.missedNearby(CUT, Items.CRYING_OBSIDIAN, 0, 107));
+    }
+
+    @Test void finishTheSideStepBeforeTurningAcrossTheFlow() {
+        var corner = CUT.east().north().up();
+        var center = Vec3d.ofBottomCenter(corner);
+        assertEquals(center, ObsidianCut.walkPoint(center.add(0, 0, .45), corner.east()));
+        assertEquals(center, ObsidianCut.walkPoint(center.add(.42, 0, 0), corner.south().down()));
+        assertEquals(Vec3d.ofBottomCenter(corner.east()), ObsidianCut.walkPoint(center.add(0, 0, .08), corner.east()));
+        assertEquals(Vec3d.ofBottomCenter(corner.south().down()), ObsidianCut.walkPoint(center, corner.south().down()));
+    }
+
+    @Test void neverUseTheOldOpeningOrLoseTheDryExitForADriftingStack() {
+        var work = new ObsidianCut();
+        work.begin(CUT, Items.OBSIDIAN, 0, 1);
+        work.confirm(CUT, 2);
+        var rim = CUT.west().up();
+        tread(rim, false);
+        tread(CUT.up(), false);
+        for (int x = 1; x <= 4; x++) tread(CUT.east(x).up(), false);
+        see(work, Items.OBSIDIAN, 7, Vec3d.ofCenter(CUT.up()), 3);
+        see(work, Items.OBSIDIAN, 7, Vec3d.ofCenter(CUT.east(4).up()), 4);
+        assertNull(follow(work, rim, 5, 0, true, null), "stale solid support at the cut cannot authorize a crossing");
+        var side = rim.south().down();
+        for (int x = 0; x <= 5; x++) tread(side.east(x), false);
+        assertNull(follow(work, rim, 6, 0, true, null));
+        sight.recordObserved(side.up(2), Blocks.AIR.getDefaultState(), false);
+        assertEquals(side, follow(work, rim, 7, 0, true, null));
+        assertNull(follow(work, rim, 8, 0, true, side.up(2)));
+        assertNull(follow(work, rim, 9, 0, true, rim.down()));
+        see(work, Items.OBSIDIAN, 7, Vec3d.ofCenter(CUT.east(12).up()), 10);
+        assertNull(follow(work, rim, 11, 0, true, null));
+        assertFalse(work.stillInCut());
     }
 
     @Test void retreatPreservesAnUnpaidCutButALatePickupOrANewLifeCanReleaseIt() {

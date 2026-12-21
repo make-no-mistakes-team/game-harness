@@ -926,7 +926,7 @@ final class TaskRunner {
             obsidianCut.confirm(motor.lastBrokenBlock(), motor.lastBrokenTick());
             // Shore exit and safety can own several successive ticks while
             // a drop is swept away. Refresh its sighting without steering.
-            if (obsidianCut.committed(tick)) observeCutDrop();
+            if (obsidianCut.committed(tick)) observeCutDrop(tick);
         }
         if (!safetyActive) observeSurfaceSurvey(player, tick);
         else expedition.pause();
@@ -7116,11 +7116,11 @@ final class TaskRunner {
         return false;
     }
 
-    private void observeCutDrop() {
+    private void observeCutDrop(int tick) {
         for (var drop : perception.visibleDrops()) {
             if (!drop.isAlive()) continue;
             Vec3d prior = obsidianCut.aim();
-            obsidianCut.observe(drop.getStack().getItem(), drop.getId(), drop.getPos());
+            obsidianCut.observe(drop.getStack().getItem(), drop.getId(), drop.getPos(), drop.getBoundingBox(), tick);
             if (tracer != null && !BlockPos.ofFloored(prior).equals(BlockPos.ofFloored(obsidianCut.aim())))
                 tracer.event("cut_drop", "pos", BlockPos.ofFloored(obsidianCut.aim()).toShortString(),
                     "from", obsidianCut.block().toShortString());
@@ -7145,7 +7145,12 @@ final class TaskRunner {
             checkItemUse(player, world, "bucket", tick);
             return;
         }
-        observeCutDrop();
+        observeCutDrop(tick);
+        if (changingPlan && obsidianCut.drifted() && player.isOnGround() && !player.isTouchingWater()) {
+            finishActive(collected && have >= active.count() ? "completed" : "replaced",
+                "releasing the bank after the water retreat", tick);
+            return;
+        }
         // Watch the floor from the dry rim before going after the item. On
         // a sealed cut removing our own water prevents it fighting the pickup.
         if (ObsidianCut.sameCover(cut, pouredWater, active == miningWaterOwner) && obsidianCut.age(tick) < 70
@@ -7181,6 +7186,10 @@ final class TaskRunner {
             return;
         }
         Vec3d aim = obsidianCut.aim();
+        if (obsidianCut.drifted()) {
+            followDriftingDrop(player, world, tick, have);
+            return;
+        }
         BlockPos landing = BlockPos.ofFloored(aim).equals(cut.down()) ? cut.down() : cut;
         if (obsidianCut.stillInCut() && obsidianCut.age(tick) >= 3 && pickupRim(player, landing)) {
             inspectPocket(landing);
@@ -7212,8 +7221,7 @@ final class TaskRunner {
             return;
         }
         if (next.equals(feet) && player.isOnGround() && dryMiningRim(feet)) {
-            Vec3d center = Vec3d.ofBottomCenter(feet);
-            Vec3d edge = center.add(Math.clamp(aim.x - center.x, -.2, .2), 0, Math.clamp(aim.z - center.z, -.2, .2));
+            Vec3d edge = ObsidianCut.contactPoint(feet, aim);
             if (edge.squaredDistanceTo(player.getPos()) > .025) motor.moveToward(edge, false, false, true, false);
             return;
         }
@@ -7226,6 +7234,39 @@ final class TaskRunner {
         } else if (player.isTouchingWater() && ObsidianCut.landing(perception, feet)) {
             moveOnSheet(player, feet);
         }
+    }
+
+    private void followDriftingDrop(ClientPlayerEntity player, ClientWorld world, int tick, int have) {
+        if (shoreExit.active() || !player.isOnGround() || player.hasVehicle()) return;
+        var feet = player.getBlockPos();
+        if (player.isTouchingWater()) {
+            // Only the checked retreat may steer on a wet sheet.
+            var exit = ObsidianCut.sheetStep(perception, feet, obsidianCut.block(), true, p -> clearSheetStep(world, p));
+            if (exit != null) moveOnSheet(player, exit);
+            statusText = "returning to the dry bank";
+            return;
+        }
+        var aim = obsidianCut.aim();
+        if (player.getPos().subtract(aim).horizontalLengthSquared() >= .65 * .65)
+            motor.lookAtPoint(aim, Motor.LookMode.NORMAL);
+        var next = obsidianCut.followDrift(perception, player.getPos(), player.getBoundingBox(), tick, have,
+            canMineNow(player), p -> clearSheetStep(world, p),
+            p -> ObsidianCut.unchanged(perception, world::getBlockState, p));
+        if (next == null) {
+            statusText = "checking for a dry way to the drop";
+            perception.inspectChannelPoint(aim.add(0, -.2, 0));
+            return;
+        }
+        statusText = "collecting " + active.target() + " from the bank";
+        if (next.equals(feet)) {
+            if (obsidianCut.touching(player.getBoundingBox())) return;
+            var point = ObsidianCut.contactPoint(feet, aim);
+            motor.moveToward(point, false, false, true, false);
+            return;
+        }
+        var point = ObsidianCut.walkPoint(player.getPos(), next);
+        if (point.y < feet.getY()) motor.moveToLanding(next, false);
+        else motor.moveToward(point, false, false, false, false);
     }
 
     static Perception.OreKind gatherOreKind(String target) {

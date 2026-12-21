@@ -1378,8 +1378,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const settled = await Promise.allSettled([
         clientDrain, serverDrainTask, clientDrain.finally(async () => {
           if (!capture) return drain(recorder, "q\n");
-          await capture.finish();
-          if (recorder && !await waitClosed(recorder, 5_000)) await drain(recorder);
+          try { await capture.finish(); }
+          finally {
+            if (recorder && !await waitClosed(recorder, 5_000)) await drain(recorder);
+          }
         }), meter, strategyDrain,
         Promise.resolve(stopWatch).finally(() => stopChannel?.close()),
         operatorStop && record("operator_stop_accepted", {

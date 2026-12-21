@@ -17,6 +17,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
+import { finishDiagnostic } from "./shutdown.ts";
 import { macCapture, macRecorderArgs } from "../agent/mac-capture.ts";
 import { macOS } from "../agent/platform.ts";
 import { JAVA, MinecraftClient } from "../minecraft/client.ts";
@@ -556,24 +557,6 @@ function sendServerCommand(server: ChildProcess, cmd: string) {
   }
 }
 
-async function stopProcessGroup(child: ChildProcess | undefined, gracefulCmd?: string, graceMs = 4000) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  if (gracefulCmd && child.stdin?.writable) {
-    child.stdin.write(gracefulCmd);
-    const done = await Promise.race([closed.then(() => true), delay(graceMs).then(() => false)]);
-    if (done) return;
-  }
-  const pid = child.pid;
-  if (pid) {
-    try { process.kill(-pid, "SIGTERM"); } catch {}
-    const done = await Promise.race([closed.then(() => true), delay(3000).then(() => false)]);
-    if (done) return;
-    try { process.kill(-pid, "SIGKILL"); } catch {}
-  }
-  await Promise.race([closed, delay(1500)]);
-}
-
 async function readProgress(file: string): Promise<ProgressSnapshot | null> {
   try {
     return JSON.parse(await readFile(file, "utf8")) as ProgressSnapshot;
@@ -953,21 +936,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     metrics.durationSec = Math.round((Date.now() - startedAtMs) / 100) / 10;
   } finally {
     ac.abort();
-    await stopProcessGroup(clientProc, undefined, 2500);
-    if (capture) {
-      await capture.close();
-      for (let i = 0; i < 70 && recorderProc?.exitCode === null; i++) await delay(50);
-    }
-    await stopProcessGroup(recorderProc, capture ? undefined : "q", 3500);
-    await stopProcessGroup(serverProc, "stop\n", 45_000);
-    await serverLogFd.close().catch(() => {});
-    await ffmpegLogFd.close().catch(() => {});
-    if (metrics.passed && (serverProc?.exitCode !== 0 || recorderProc?.exitCode !== 0
-        || !clientProc || clientProc.exitCode === null && clientProc.signalCode === null)) {
-      metrics.passed = false;
-      metrics.reason = "Diagnostic shutdown or recording incomplete";
-    }
-    await writeFile(path.join(runDir, "result.json"), JSON.stringify(metrics, null, 2) + "\n", { mode: 0o600 });
+    await finishDiagnostic({ runDir, metrics, clientProc, recorderProc, serverProc, capture, serverLogFd, ffmpegLogFd });
   }
 
   console.log(JSON.stringify(metrics));

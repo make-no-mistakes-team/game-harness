@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { constants, lstatSync } from "node:fs";
-import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { captureDirectory, listenOnCaptureSocket } from "./capture-directory.ts";
+import { open, readFile, writeFile, type FileHandle } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import path from "node:path";
 import type { Readable } from "node:stream";
@@ -14,8 +15,8 @@ export function macRecorderArgs(framePipe: string, video: string, preview = true
   return [
     "-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin", "-filter_threads", "2",
     "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", "1280x720",
-    "-framerate", "30", "-use_wallclock_as_timestamps", "1", "-i", framePipe,
-    "-an", "-vf", "vflip,fps=30", "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-tune", "zerolatency",
+    "-framerate", "30", "-i", framePipe,
+    "-an", "-vf", "vflip", "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-tune", "zerolatency",
     "-crf", "23", "-maxrate", "3500k", "-bufsize", "3500k", "-pix_fmt", "yuv420p", "-g", "60",
     "-movflags", "+frag_keyframe+empty_moov+default_base_moof", video,
     ...(preview ? ["-an", "-vf", "vflip,fps=15,scale=960:540", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-threads", "2",
@@ -24,7 +25,8 @@ export function macRecorderArgs(framePipe: string, video: string, preview = true
 }
 
 export async function macCapture() {
-  const dir = await mkdtemp("/tmp/gameharness-frames-");
+  const directory = await captureDirectory();
+  const { dir } = directory;
   const framePipe = path.join(dir, "rgba");
   const authority = path.join(dir, "owner");
   const viewers = new Set<Socket>();
@@ -34,31 +36,32 @@ export async function macCapture() {
     socket.on("error", () => socket.destroy());
     socket.on("close", () => viewers.delete(socket));
   });
-  let keeper;
+  let keeper: FileHandle | undefined;
+  const finish = async () => { await keeper?.close(); };
+  const close = async () => {
+    for (const viewer of viewers) viewer.destroy();
+    if (server.listening) server.close();
+    try { await finish(); }
+    finally { await directory.close(); }
+  };
   try {
     await writeFile(authority, randomUUID(), { flag: "wx", mode: 0o600 });
-    const owner = lstatSync(authority);
+    directory.remember("owner");
+    await writeFile(path.join(dir, "start"), "", { flag: "wx", mode: 0o600 });
+    directory.remember("start");
     const parent = process.ppid;
-    const stillOwned = () => {
-      try {
-        const check = lstatSync(authority);
-        return parent === process.ppid && check.dev === owner.dev && check.ino === owner.ino &&
-          check.uid === process.getuid?.() && check.isFile() && !(check.mode & 0o077);
-      } catch { return false; }
-    };
+    const stillOwned = () => parent === process.ppid && directory.owned();
     if (Bun.spawnSync(["/usr/bin/mkfifo", "-m", "600", framePipe]).exitCode !== 0)
       throw new Error("Cannot create the private Minecraft recording pipe.");
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(previewSocket(authority), resolve);
-    });
+    directory.remember("rgba");
+    await listenOnCaptureSocket(server, directory);
     // Avoid blocking FFmpeg's open before Java starts. Closing this last
     // writer after the client exits also delivers EOF if launch failed.
     keeper = await open(framePipe, constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-    const finish = () => keeper!.close();
     return {
       display: macDisplay, authority, framePipe, stillOwned, finish,
       async startTime() {
+        if (!stillOwned()) throw new Error("Lost ownership of the capture directory.");
         const stamp = await readFile(path.join(dir, "start"), "utf8");
         if (!/^\d{1,20}$/.test(stamp)) throw new Error("Missing frame timestamp");
         return BigInt(stamp);
@@ -87,17 +90,10 @@ export async function macCapture() {
           }
         });
       },
-      async close() {
-        for (const viewer of viewers) viewer.destroy();
-        server.close();
-        await finish();
-        await rm(dir, { recursive: true, force: true });
-      },
+      close,
     };
   } catch (error) {
-    server.close();
-    await keeper?.close();
-    await rm(dir, { recursive: true, force: true });
+    await close();
     throw error;
   }
 }

@@ -8,6 +8,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import org.lwjgl.opengl.GL11;
 
 /** Only the dedicated macOS client exports frames. Never read a desktop surface. */
@@ -34,18 +35,25 @@ public final class MacCapture {
     private void write() {
         Path pipe = Path.of(PIPE);
         try (FileChannel output = FileChannel.open(pipe, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
-            boolean first = true;
+            ByteBuffer frame = ready.take();
+            RecordingClock clock = new RecordingClock(System::nanoTime);
+            Files.writeString(pipe.resolveSibling("start"), Long.toString(clock.start),
+                    StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
             while (true) {
-                ByteBuffer frame = ready.take();
-                if (first) {
-                    Files.writeString(pipe.resolveSibling("start"), Long.toString(System.nanoTime()),
-                            StandardOpenOption.CREATE_NEW);
-                    first = false;
+                long delay;
+                while ((delay = clock.untilNext()) > 0) TimeUnit.NANOSECONDS.sleep(delay);
+                // Reuse the last frame for a missed sample. Wall time, including
+                // laptop sleep, never controls how many packets are written.
+                ByteBuffer newer = ready.poll();
+                if (newer != null) {
+                    free.add(frame.clear());
+                    frame = newer;
                 }
+                frame.rewind();
                 while (frame.hasRemaining()) output.write(frame);
-                free.add(frame.clear());
+                clock.written();
             }
-        } catch (IOException | InterruptedException ex) {
+        } catch (IOException | InterruptedException | IllegalStateException ex) {
             failed = true;
         }
     }
@@ -62,8 +70,7 @@ public final class MacCapture {
         long now = System.nanoTime();
         if (now < next) return;
         next = Math.max(next + PERIOD_NS, now + PERIOD_NS / 2);
-        // Keep the render thread independent of encoder speed. FFmpeg uses
-        // arrival timestamps to preserve elapsed time across skipped samples.
+        // Never block the render thread on the encoder.
         ByteBuffer frame = free.poll();
         if (frame == null) return;
         int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);

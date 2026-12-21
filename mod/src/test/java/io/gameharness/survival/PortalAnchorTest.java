@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import net.minecraft.block.Blocks;
+import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
@@ -490,6 +491,24 @@ final class PortalAnchorTest {
         portal.start(feet, true, stock(3, 1));
         assertEquals(mold.site(), portal.site());
         assertEquals(Stage.RECOVER_FRAME_WATER, portal.stage());
+    }
+
+    @Test void aTemporarySupportCannotSettleOrReleaseTheHandOnPredictionAlone() {
+        bank();
+        restore(dry, 7);
+        var target = dry.site().a0().down();
+        var stone = Blocks.COBBLESTONE.getDefaultState();
+        portal.sentSupport(target, Items.COBBLESTONE, 8);
+        assertFalse(portal.settleSupport(101, stone, 8));
+        assertFalse(portal.canPause());
+        assertFalse(portal.settleSupport(102, Blocks.AIR.getDefaultState(), 8));
+        assertFalse(portal.settleSupport(103, stone, 7));
+        assertFalse(portal.settleSupport(104, stone, 7));
+        assertTrue(portal.settleSupport(105, stone, 7));
+        assertTrue(portal.canPause());
+        assertTrue(portal.protects(target));
+        assertEquals(stone, sight.getObserved(target));
+        assertEquals(7, portal.frameBlocks());
     }
 
     @Test void aQueuedReturnKeepsTheOriginalSiteEvenAfterQuoteHistoryRotates() {

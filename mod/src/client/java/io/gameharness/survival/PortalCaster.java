@@ -1287,7 +1287,6 @@ final class PortalCaster {
         if (pendingMaterial != null) {
             if (stage != Stage.PLACE_FRAME || player.isSneaking()) motor.requestSneak();
             BlockState placed = world.getBlockState(pendingPlacement);
-            boolean guideBlock = stage == Stage.WATERFALL_SUPPORTS || stage == Stage.FEED_WATERFALL;
             int now = GuiHands.countItem(player, pendingMaterial);
             if (handUse != null) {
                 var result = settleHandUse(currentTick, placed, now,
@@ -1295,22 +1294,7 @@ final class PortalCaster {
                 if (result == RunStatus.RUNNING && handUse == null) tickTelemetry(world, currentTick);
                 return result;
             }
-            boolean confirmed = guideBlock
-                ? placement.confirmed(currentTick, pendingPlacement, pendingMaterial, placed, materialBefore, now)
-                : BlockRepair.confirmed(pendingMaterial, placed);
-            if (confirmed) {
-                if (guideBlock) bucketCooldownTicks = Math.min(bucketCooldownTicks, 2);
-                perception.recordObserved(pendingPlacement, placed, false);
-                committed = true;
-                placed(pendingPlacement, false);
-            } else if (bucketCooldownTicks > 0) {
-                return RunStatus.RUNNING;
-            } else {
-                pendingPlacement = null;
-            }
-            pendingMaterial = null;
-            castSurvey = frameSurvey = null;
-            tickTelemetry(world, currentTick);
+            if (settleSupport(currentTick, placed, now)) tickTelemetry(world, currentTick);
             return RunStatus.RUNNING;
         }
         if (correctedPlacement != null)
@@ -2307,11 +2291,30 @@ final class PortalCaster {
             sentHandUse(new PortalFrameUse(target, slot, before, held, currentTick));
             return;
         }
+        sentSupport(target, material, before);
+    }
+
+    void sentSupport(BlockPos target, Item material, int before) {
         placement.reset();
         pendingMaterial = material;
         pendingPlacement = target;
         materialBefore = before;
         bucketCooldownTicks = stage == Stage.WATERFALL_SUPPORTS || stage == Stage.FEED_WATERFALL ? 10 : 5;
+    }
+
+    boolean settleSupport(int tick, BlockState placed, int now) {
+        // The pad, frame scaffold and water guide can all be predicted
+        // by the client before the server has consumed the material.
+        if (placement.confirmed(tick, pendingPlacement, pendingMaterial, placed, materialBefore, now)) {
+            bucketCooldownTicks = Math.min(bucketCooldownTicks, 2);
+            perception.recordObserved(pendingPlacement, placed, false);
+            committed = true;
+            placed(pendingPlacement, false);
+        } else if (bucketCooldownTicks > 0) return false;
+        pendingPlacement = null;
+        pendingMaterial = null;
+        castSurvey = frameSurvey = null;
+        return true;
     }
 
     void sentHandUse(PortalFrameUse use) {

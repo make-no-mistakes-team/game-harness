@@ -64,6 +64,7 @@ final class TaskRunner {
         RECOVER_ITEMS,
         SLEEP,
         CAMP,
+        BARTER,
         ENGAGE,
         EYE
     }
@@ -72,7 +73,7 @@ final class TaskRunner {
         String id,
         TaskKind kind,
         String target,     // recipe name, ore kind ("coal"|"iron"|"diamond"), smelt input ("raw_iron"|"raw_meat")
-        int count,         // target total inventory count (or blocks/distance)
+        int count,         // target total inventory count, blocks/distance, or maximum ingots for BARTER
         BlockPos pos,      // optional explicit target coordinate
         boolean safeMode,  // safe staircase vs fast
         String source,      // "model" queue, "field" conditional model work or "local" execution
@@ -99,6 +100,7 @@ final class TaskRunner {
     private final Camp camp;
     final EyeSearch eyes;
     final RangedSkill ranged;
+    private PiglinBarter barter;
     private FurnaceBatch.FirstLoad firstLoad = new FurnaceBatch.FirstLoad();
     private int nextEquipTick;
     private boolean equippingArmor;
@@ -368,6 +370,7 @@ final class TaskRunner {
         reflexes.cancelShelterRequest();
         eyes.resetForLife();
         ranged.reset();
+        barter = null;
         route.memory().reset();
         stairApproach.clear();
         travelWatch.reset();
@@ -713,6 +716,7 @@ final class TaskRunner {
     private boolean mustFinishAction(int tick) {
         return finishingLanding() || gui.isBusy() || pendingDropSlots != null || pendingUse != null || furnacePickup != null || chestVisit != null
             || ledgeCut != null && tick < ledgeCutUntil
+            || barter != null && barter.committed()
             || eyes.committed() || camp.committed() || smeltCommitted() || passageCommitted() || route.isMidPillar() || route.isMidBridge()
             || crossing.active() || course.swimming() || descent.isActivelyDescending() || !portal.canPause()
             || miningFace.working(tick) || committedOreWork() || foodRecoveryCommitted()
@@ -991,6 +995,7 @@ final class TaskRunner {
                 isUndergroundOrRoofed(player, client.world));
         }
         observePrey(player, tick);
+        if (safetyActive && barter != null) barter.interrupt(player);
         if (safetyActive && !changingPlan && loot != null && loot.owner == combatOrder()) {
             // The reflex can do the whole fight before the first task tick.
             loot.defense(tick);
@@ -1021,7 +1026,8 @@ final class TaskRunner {
         else expedition.pause();
         boolean tendingWater = portal != null && portal.tendingWater(tick);
         if (progressMonitor != null) progressMonitor.observeWork(active,
-            safetyActive || tendingWater || gui.isBusy() || smeltCooking(tick) || packing != null || player.isSleeping()
+            safetyActive || tendingWater || gui.isBusy() || smeltCooking(tick) || barter != null && barter.committed()
+                || packing != null || player.isSleeping()
                 || player.isUsingItem() || descent.isActivelyDescending() || shoreExit.active(),
             motor.breakingProgress(), motor.lastBrokenTick(), tick);
         // Sample actual travel only. Mining a wall or circling a workstation is
@@ -1173,7 +1179,7 @@ final class TaskRunner {
             return;
         }
         boolean handlingItem = packing != null || active != null && switch (active.kind()) {
-            case USE_ITEM, FILL_WATER, INTERACT_BLOCK, CLEAR_BLOCK, CLEAR_INVENTORY, COLLECT_DROPS, ENGAGE, EYE -> true;
+            case USE_ITEM, FILL_WATER, INTERACT_BLOCK, CLEAR_BLOCK, CLEAR_INVENTORY, COLLECT_DROPS, BARTER, ENGAGE, EYE -> true;
             default -> false;
         };
         if (!handlingItem && currentTick >= nextEquipTick && client.currentScreen == null && !motor.isMining()
@@ -1478,6 +1484,15 @@ final class TaskRunner {
                 exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad + Math.PI * 0.72, true);
                 exploreFallbackUntilTick = currentTick + 90;
             }
+        }
+
+        if (active.kind() == TaskKind.BARTER) {
+            if (barter == null) barter = new PiglinBarter(client, motor, perception, gui, active, this::dryApproach);
+            String result = barter.tick(player, currentTick, safeForFood(player, currentTick), changingPlan,
+                maxTicks - activeTicks);
+            statusText = barter.status();
+            if (result != null) finishActive(result, statusText, currentTick);
+            return;
         }
 
         if (active.kind() == TaskKind.EYE || active.kind() == TaskKind.ENGAGE) {
@@ -4494,6 +4509,10 @@ final class TaskRunner {
     }
 
     void pauseForMeal(int tick) {
+        if (barter != null && barter.spent()) {
+            finishActive("partial", "stopped bartering for food and recovery", tick);
+            return;
+        }
         // Keep the issued trip, including its original range and time
         // limits. Reissuing the permission could fund a second detour.
         if (!changingPlan && ("model".equals(active.source()) || "field".equals(active.source()))) queue.addFirst(active);
@@ -12484,6 +12503,10 @@ final class TaskRunner {
             obsidianCut.endTask(have, tick);
         }
         if (active != null && active.kind() == TaskKind.GATHER_FOOD) detail = foodRecovery.report(active, detail);
+        if (barter != null) {
+            detail = barter.report(detail);
+            barter = null;
+        }
         if (loot != null && active == loot.owner && !queue.contains(active)) loot = null;
         pendingDropSlots = null;
         pendingPocket = null;

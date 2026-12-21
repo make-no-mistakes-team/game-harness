@@ -265,6 +265,7 @@ final class StrategistBridge {
         env.addProperty("observedForage", perception.observedForage().size());
         env.addProperty("visibleHostiles", perception.visibleHostiles().size());
         env.addProperty("visibleFoodAnimals", perception.visibleFoodAnimals().size());
+        env.add("nearbyPiglins", PiglinBarter.nearby(player, perception));
         env.addProperty("visibleDrops", perception.visibleDrops().size());
         JsonArray nearbyDrops = new JsonArray();
         for (var drop : perception.visibleDrops()) {
@@ -726,6 +727,9 @@ final class StrategistBridge {
             BlockPos pos = noPos ? null : new BlockPos(integer(to,"x"), integer(to,"y"), integer(to,"z"));
             int idx = tasks.size();
             if (kind == TaskRunner.TaskKind.CLEAR_BLOCK && (pos == null || integer(to, "count") != 1))
+                throw new IllegalArgumentException();
+            if (kind == TaskRunner.TaskKind.BARTER && (!"piglin".equals(str(to, "target"))
+                    || integer(to, "count") < 1 || integer(to, "count") > 64))
                 throw new IllegalArgumentException();
             boolean depends = flag(to, "dependsOnPrevious");
             if (depends && idx == 0) throw new IllegalArgumentException();

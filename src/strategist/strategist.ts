@@ -70,6 +70,7 @@ Available composable skills:
   "surface" is a timed scout, "explore" a local look. "lava" surveys for castable lava using its own net land target (0 = open-ended) and optional heading. When actually collecting logs, gather_wood can sustain its own search with an optional heading.
 - navigate: travel to a known x,y,z landmark, near or distant, within count blocks. Nearby permissions apply en route and on arrival, before queued follow-up work. Use seek for a bearing into unknown terrain. If onward crafting or relocation depends on what you find, authorize relevant nearby work and wait for evidence before ordering that expense. Queued work is unconditional even when described as a fallback.
 - collect_drops: target an exact dropped item id and count newly acquired units, or use drops for any one nearby valuable pickup. Check environment.nearbyDrops, reach and inventory first. A visible stack may be inaccessible.
+- barter: offer gold to one nearby calm adult piglin. target="piglin", count=maximum ingots to offer (1–64). Check environment.nearbyPiglins, carry gold armor to wear, allow space for returns, and check inventory again before any further spending. Optional x,y,z select a recent sighting. No particular return is guaranteed. Gathering nether_gold_ore counts nuggets. Consider nearby piglins before mining gold.
 - build_shelter: last-resort emergency shelter for a real threat when cornered. target="emergency", count=seconds. Check spatial.onFire and spatial.lastDamageCause. A burn, fall or drowning is not a hidden attacker.
 
 Combat stance options (combatStance):
@@ -93,7 +94,7 @@ const TASK_KINDS = [
   "gather_wood", "mine_stone", "mine_ore", "craft", "smelt",
   "gather_food", "gather_flint", "fill_water", "clear_inventory",
   "dig_down", "descend_drop", "explore_cave", "cast_portal", "explore", "navigate", "collect_drops", "build_shelter",
-  "gather_block", "clear_block", "hunt_entity", "place_block", "interact_block", "use_item", "recover_items",
+  "gather_block", "clear_block", "hunt_entity", "barter", "place_block", "interact_block", "use_item", "recover_items",
   "sleep", "camp", "engage", "eye",
 ] as const;
 
@@ -315,6 +316,8 @@ function parsePlanArgs(raw: string, hasWork: boolean, custom: boolean): ParsedPl
         return `Task ${tasks.length + 1}: use a lowercase item, block or entity id.`;
       if (!Number.isSafeInteger(t.count) || Math.abs(t.count) > 2_147_483_647)
         return `Task ${tasks.length + 1}: count must be an integer.`;
+      if (t.kind === "barter" && (t.target !== "piglin" || t.count < 1 || t.count > 64))
+        return `Task ${tasks.length + 1}: barter needs piglin and a maximum of 1–64 gold ingots.`;
       if (t.kind === "explore" && t.target.startsWith("seek:") &&
           (!t.target.replace(/^seek:(?:surface:|underground:)?/, "").trim() || t.target.length > 85 || t.count < 0 || t.count > 60_000_000))
         return `Task ${tasks.length + 1}: use seek:<short purpose> and a nonnegative net distance (0 for open-ended).`;

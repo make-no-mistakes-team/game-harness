@@ -19,6 +19,8 @@ import net.minecraft.item.equipment.ArmorMaterial;
 import net.minecraft.item.equipment.ArmorMaterials;
 import net.minecraft.item.equipment.EquipmentType;
 import net.minecraft.registry.Registries;
+import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.world.World;
 
 /** Chooses upgrades from the player's own gear; only GuiHands moves stacks. */
 final class ArmorKit {
@@ -34,6 +36,7 @@ final class ArmorKit {
     };
 
     record Swap(int sourceIndex, int armorIndex) {}
+    enum Purpose { UPGRADE, NETHER_UPGRADE, BARTER }
     record Plan(String nextCraft, String nextIron, int ironReserve, int ironTarget, int ironNeeded) {}
 
     private ArmorKit() {}
@@ -42,24 +45,45 @@ final class ArmorKit {
         if (player.isCreative() || player.isSpectator() || player.hurtTime > 0 || player.hasVehicle()
                 || player.isOnFire() || player.isInLava() || player.currentScreenHandler != player.playerScreenHandler
                 || !player.playerScreenHandler.getCursorStack().isEmpty()) return false;
-        Swap swap = bestSwap(player.getInventory());
+        Swap swap = bestSwap(player);
         return swap != null && gui.startEquipArmor(swap.sourceIndex(), swap.armorIndex());
     }
 
     static Swap bestSwap(Inventory inv) {
+        return bestSwap(inv, Purpose.UPGRADE);
+    }
+
+    static Swap bestSwap(ClientPlayerEntity player) {
+        return bestSwap(player.getInventory(), player.getWorld().getRegistryKey() == World.NETHER
+            ? Purpose.NETHER_UPGRADE : Purpose.UPGRADE);
+    }
+
+    // Ordinary upgrades in the Nether must leave at least one piece of
+    // protection in place. Only a barter order authorizes a downgrade.
+    static Swap bestSwap(Inventory inv, Purpose purpose) {
+        boolean barter = purpose == Purpose.BARTER;
+        int protection = 0;
+        if (purpose != Purpose.UPGRADE) {
+            for (Piece piece : PIECES) {
+                if (inv.getStack(piece.index()).isIn(ItemTags.PIGLIN_SAFE_ARMOR)) protection++;
+            }
+        }
+        if (barter && protection > 0) return null;
         Swap best = null;
-        double bestGain = -1, bestLife = 0;
+        double bestGain = Double.NEGATIVE_INFINITY, bestLife = 0;
         for (int i = 0; i < PlayerInventory.MAIN_SIZE; i++) {
             ItemStack candidate = inv.getStack(i);
             EquipmentSlot slot = wearableSlot(candidate);
             if (slot == null) continue;
             int dest = slot.getOffsetEntitySlotId(PlayerInventory.MAIN_SIZE);
             ItemStack worn = inv.getStack(dest);
+            if ((barter || protection == 1 && worn.isIn(ItemTags.PIGLIN_SAFE_ARMOR))
+                    && !candidate.isIn(ItemTags.PIGLIN_SAFE_ARMOR)) continue;
             double gain = rating(candidate, slot) - wornRating(worn, slot);
             double life = remaining(candidate);
-            if (gain < 0 || (!worn.isEmpty() && life <= 0.1)) continue;
+            if (!Double.isFinite(gain) || !barter && (gain < 0 || !worn.isEmpty() && life <= 0.1)) continue;
             // No shuffling two equivalent pieces unless the worn one is about to break.
-            if (gain == 0 && (remaining(worn) > 0.1 || life < 0.5)) continue;
+            if (!barter && gain == 0 && (remaining(worn) > 0.1 || life < 0.5)) continue;
             if (gain > bestGain || (gain == bestGain && life > bestLife)) {
                 best = new Swap(i, dest);
                 bestGain = gain;
@@ -192,7 +216,7 @@ final class ArmorKit {
         }
         armor.add("worn", worn);
         armor.addProperty("protection", player.getArmor());
-        Swap swap = bestSwap(inv);
+        Swap swap = bestSwap(player);
         String upgrade = swap != null ? Registries.ITEM.getId(inv.getStack(swap.sourceIndex()).getItem()).getPath()
             : plan.nextCraft() != null ? plan.nextCraft() : plan.nextIron();
         armor.addProperty("nextUpgrade", upgrade);

@@ -1090,7 +1090,7 @@ final class GuiHands {
                         finish();
                         return;
                     }
-                    var best = ArmorKit.bestSwap(player.getInventory());
+                    var best = ArmorKit.bestSwap(player);
                     swap = best == null ? null : armorSwap(handler, best.sourceIndex(), best.armorIndex());
                     if (swap == null) {
                         fail("armor_upgrade_unavailable");

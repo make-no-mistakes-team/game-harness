@@ -94,7 +94,7 @@ final class OrderLedger {
 
     private static boolean individual(Task task) {
         return switch (task.kind()) {
-            case EYE, USE_ITEM, INTERACT_BLOCK, PLACE_BLOCK, CLEAR_BLOCK, CAMP, ENGAGE,
+            case EYE, USE_ITEM, INTERACT_BLOCK, PLACE_BLOCK, CLEAR_BLOCK, CAMP, ENGAGE, BARTER,
                  HUNT_ENTITY, COLLECT_DROPS, BUILD_SHELTER -> true;
             default -> false;
         };
@@ -112,7 +112,8 @@ final class OrderLedger {
     private static boolean sameAction(Task a, Task b) {
         return a.kind() == b.kind()
             && VanillaRecipeCatalog.stripNamespace(a.target()).equalsIgnoreCase(VanillaRecipeCatalog.stripNamespace(b.target()))
-            && (Objects.equals(a.pos(), b.pos()) || a.kind() == TaskKind.EYE && "locate".equals(a.target()));
+            && (Objects.equals(a.pos(), b.pos()) || a.kind() == TaskKind.BARTER
+                || a.kind() == TaskKind.EYE && "locate".equals(a.target()));
     }
 
     // Only the adjacent job can absorb a quota. Another job may consume its
@@ -216,6 +217,12 @@ final class OrderLedger {
             if (reason == null && individual(task)) {
                 if (prior != null || basis < lostThrough) {
                     reason = "review prior action before repeating";
+                } else if (task.kind() == TaskKind.BARTER && (pending.stream().anyMatch(t -> t.kind() == TaskKind.BARTER)
+                        || live.stream().anyMatch(t -> t.kind() == TaskKind.BARTER)
+                            && !(replace && prefix && resumeIndex(live, task) >= 0))) {
+                    // A revised sighting, interrupted order or queued retry must
+                    // never open another budget before seeing the first result.
+                    reason = "review existing barter before offering more gold";
                 } else if (owner != null && sameAction(owner, task) && !continuingAction) {
                     // A replacement may retain the active order and explicitly
                     // authorize another ordinal. Appending a possible retry is ambiguous.

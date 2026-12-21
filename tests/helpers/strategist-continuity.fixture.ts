@@ -89,6 +89,20 @@ try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
   const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
+  for (const [target, count, allowed] of [["piglin", 1, true], ["piglin", 64, true],
+    ["piglin", 0, false], ["piglin", 65, false], ["piglin_brute", 1, false]] as const) {
+    const offer = { kind: "barter", target, count, x: 1, y: 58, z: 3 };
+    const run = await scenario("gold-" + target + count, { dimension: "minecraft:the_nether", activeTask: null,
+      inventory: { gold_ingot: 4 }, environment: { nearbyPiglins: [{ x: 1, y: 58, z: 3, distance: 4 }] } },
+      async () => ({ tasks: [offer] }));
+    assert.equal(run.result().plansPublished, Number(allowed));
+    if (allowed) {
+      const task = (await run.readPlan()).tasks[0];
+      assert.equal(task.kind, "barter");
+      assert.equal(task.count, count);
+    }
+    await run.stop();
+  }
   for (const stage of ["inflight", "paused", "declined", "complete", "detour"]) {
     const seek = { ...route, kind: "explore", target: "seek:underground:open gallery", count: 256 };
     const backup = { ...fallback, id: "reserve-2", after: seek.id, count: 512 };

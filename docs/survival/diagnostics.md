@@ -91,10 +91,11 @@ model ID. These workers supply their own objectives. The other cases ignore
 window after setup, not the total process lifetime. Descent enforces a
 ten-second minimum.
 
-The batch launcher gives each worker a separate Xvfb display, loopback
-port, client directory and 30 fps recording. **Never invoke `--single`
+The batch launcher gives each worker a separate loopback port, client
+directory and 30 fps recording. Each worker has its own hidden framebuffer
+on macOS or Xvfb display on Linux. **Never invoke `--single`
 on your desktop.** It's a worker entry point that takes `--run-dir` and
-trusts the inherited display.
+trusts the inherited display on Linux.
 
 By default, private batches go under `local/survival-agent/` in
 `combat-diagnostics/` or `descent-diagnostics/`. `COMBAT_DIAG_OUT_DIR` and

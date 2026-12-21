@@ -12,9 +12,9 @@ hashes in [`bun.lock`](../../bun.lock) when updating the SDK.
 | `@oh-my-pi/pi-utils` | Cancellation, environment flags and controls for SDK logging |
 
 `pi-agent-core` also depends on `snapcompact`, a TypeScript package.
-`pi-natives` loads platform-specific bindings. On the [supported Linux x64
-host](../setup.md), keep `@oh-my-pi/pi-natives-linux-x64` available even
-though the lockfile lists platform packages as optional.
+`pi-natives` loads platform-specific bindings. Install dependencies on the
+[host](../setup.md) where you run GameHarness. Keep the matching native
+package even though the lockfile lists platform packages as optional.
 
 ## Reuse boundaries
 

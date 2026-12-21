@@ -13,9 +13,9 @@ to trace an actual attempt.
 
 [The CLI runner](../../src/agent/run.ts) owns the attempt. The desktop starts
 the same runner through [its manager](../../src/server/survival-agent.ts).
-Each launch uses a private Xvfb display, a managed vanilla 1.21.4 server,
-a Fabric client and an FFmpeg recorder. The server owns the world. The
-player lives in the client. The recorder captures the private display.
+Each launch uses a managed vanilla 1.21.4 server, a Fabric client and an
+FFmpeg recorder. The server owns the world. The player lives in the client.
+The recorder reads the [isolated game output](security.md#local-transport-and-desktop-shell).
 
 - **World:** a fresh save or a copy of an [eligible parent](../survival/recovery.md).
   A checkpoint can outlive the recording it came from.

@@ -37,29 +37,40 @@ test("each arena slot reaches dependency setup without official account lookup",
 });
 
 // A real stored ZIP entry exercises the shipped-manifest reader and staging path.
-function actorJar(manifest: unknown): Buffer {
-  const name = Buffer.from("fabric.mod.json"), payload = Buffer.from(JSON.stringify(manifest));
-  const crc = Bun.hash.crc32(payload) >>> 0;
-  const local = Buffer.alloc(30), central = Buffer.alloc(46), end = Buffer.alloc(22);
-  local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt16LE(20, 4);
-  local.writeUInt32LE(crc, 14);
-  local.writeUInt32LE(payload.length, 18);
-  local.writeUInt32LE(payload.length, 22);
-  local.writeUInt16LE(name.length, 26);
-  central.writeUInt32LE(0x02014b50, 0);
-  central.writeUInt16LE(20, 4);
-  central.writeUInt16LE(20, 6);
-  central.writeUInt32LE(crc, 16);
-  central.writeUInt32LE(payload.length, 20);
-  central.writeUInt32LE(payload.length, 24);
-  central.writeUInt16LE(name.length, 28);
+function actorJar(manifest: unknown, arena?: unknown): Buffer {
+  const sources: [string, unknown][] = [["fabric.mod.json", manifest]];
+  if (arena !== undefined) sources.push(["gameharness-dragon.json", arena]);
+  const entries: Buffer[] = [], headers: Buffer[] = [];
+  let offset = 0;
+  for (const [file, value] of sources) {
+    const name = Buffer.from(file), payload = Buffer.from(JSON.stringify(value));
+    const crc = Bun.hash.crc32(payload) >>> 0;
+    const local = Buffer.alloc(30), central = Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(payload.length, 18);
+    local.writeUInt32LE(payload.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(payload.length, 20);
+    central.writeUInt32LE(payload.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    entries.push(local, name, payload);
+    headers.push(central, name);
+    offset += local.length + name.length + payload.length;
+  }
+  const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length + name.length, 12);
-  end.writeUInt32LE(local.length + name.length + payload.length, 16);
-  return Buffer.concat([local, name, payload, central, name, end]);
+  end.writeUInt16LE(sources.length, 8);
+  end.writeUInt16LE(sources.length, 10);
+  end.writeUInt32LE(Buffer.concat(headers).length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...entries, ...headers, end]);
 }
 
 test("End trials reject a compatible ordinary actor that lacks the arena contract", async () => {
@@ -80,13 +91,14 @@ test("End trials reject a compatible ordinary actor that lacks the arena contrac
     expect(await requireModelActorWire(installed)).toBe(oldHash);
     await expect(requireDragonArenaActor(installed, oldHash)).rejects.toThrow(DRAGON_ACTOR_REBUILD);
 
-    for (const version of [0, "1", manifest.custom["gameharness:dragon_arena_wire"] + 1]) {
-      await writeFile(source, actorJar({ ...ordinary, custom: { ...ordinary.custom, "gameharness:dragon_arena_wire": version } }));
+    const { default: arena } = await import("../mod/src/main/resources/gameharness-dragon.json");
+    for (const version of [0, "1", arena.version + 1]) {
+      await writeFile(source, actorJar(ordinary, { version }));
       const hash = await requireModelActorWire(source);
       await expect(requireDragonArenaActor(source, hash)).rejects.toThrow(DRAGON_ACTOR_REBUILD);
     }
 
-    await writeFile(source, actorJar(manifest));
+    await writeFile(source, actorJar(manifest, arena));
     const current = new MinecraftClient(root, { dataDir: join(root, "arena-client") });
     const hash = await current.stageAgentArtifact(source, true);
     const copied = join(current.directory, "mods/survival-agent.jar");

@@ -81,6 +81,12 @@ final class StrategistBridge {
 
     private volatile String decided = "";
     private JsonObject decision;
+    private DragonFight fight;
+
+    void attachArena(DragonFight controller) {
+        if (!"ender_dragon".equals(goal)) throw new IllegalStateException("Expected an arena objective");
+        fight = controller;
+    }
     private volatile boolean closed;
 
     static StrategistBridge open(Path runDir, String goal) {
@@ -109,14 +115,6 @@ final class StrategistBridge {
                       TaskRunner runner, SurvivalReflexes reflexes, SafeDescent descent, CaveExplorer caves,
                       PortalCaster portal, DeathMemory deathMemory, ProgressMonitor progressMonitor,
                       CampaignProof campaign, int life, int visit, long tick) {
-        publishState(player, world, perception, runner, reflexes, descent, caves, portal, deathMemory,
-                progressMonitor, campaign, life, visit, tick, null);
-    }
-
-    void publishState(ClientPlayerEntity player, ClientWorld world, Perception perception,
-                      TaskRunner runner, SurvivalReflexes reflexes, SafeDescent descent, CaveExplorer caves,
-                      PortalCaster portal, DeathMemory deathMemory, ProgressMonitor progressMonitor,
-                      CampaignProof campaign, int life, int visit, long tick, DragonFight fight) {
         if (closed || player == null || world == null) return;
         JsonObject root = new JsonObject();
         root.addProperty("v", 2);
@@ -567,7 +565,7 @@ final class StrategistBridge {
             deathMemory.addDeathState(root, feet, world.getRegistryKey().getValue().toString(),
                 (int) tick, TaskRunner.hasAnyPickaxe(player));
         }
-        if (progressMonitor != null) {
+        if (progressMonitor != null && fight == null) {
             root.add("stallAlert", progressMonitor.toAlertJson());
             root.add("macroLoopAlert", progressMonitor.toMacroLoopJson());
         }

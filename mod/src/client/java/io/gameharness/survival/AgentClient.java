@@ -237,12 +237,12 @@ public final class AgentClient implements ClientModInitializer {
             appendEvent("dimension_changed", dimension.getValue().toString());
         }
 
+        // 2. Check goal victory!
         if ("ender_dragon".equals(goal) && strategist != null) {
             tickArena(client, player);
             return;
         }
 
-        // 2. Check goal victory!
         boolean arriving = arrival.active(tick);
         if (!arriving && hasAchievedGoal(player)) {
             // A transfer can end the attempt before the next periodic state.
@@ -357,6 +357,7 @@ public final class AgentClient implements ClientModInitializer {
         if (fight == null) {
             dragonSight = new DragonSight();
             fight = new DragonFight(client, motor, dragonSight, perception, descent, gui);
+            strategist.attachArena(fight);
             appendEvent("arena_ready", "Entered the End");
         }
         descent.tickTelemetry(player, client.world, (int) tick);
@@ -372,9 +373,7 @@ public final class AgentClient implements ClientModInitializer {
         fight.tick((int) tick);
         motor.applyKeys();
         if (tracer != null) tracer.sampleArena(player, fight, dragonSight, tick);
-        if (plan != null || tick % 10 == 0)
-            strategist.publishState(player, client.world, perception, tasks, reflexes, descent, caves, portal,
-                deathMemory, null, campaign, life, visit, tick, fight);
+        if (plan != null || tick % 10 == 0) publishStrategy(client);
         if (tick % 5 == 0) publishProgress(client, fight.status(), false, "playing");
     }
 

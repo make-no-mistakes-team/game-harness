@@ -9,6 +9,68 @@ import net.minecraft.util.math.BlockPos;
 /** One physical obstruction survives changes of destination, order and plan.
  * Only actual failed travel counts. Moving away starts verification, never an instant reset. */
 final class RouteRecovery {
+    /** A staircase can be stuck while every local step and every cut succeeds.
+     * Keep the deepest supported tread through detours and changes of order. */
+    static final class Descent {
+        private BlockPos deepest;
+        private int target, ticks, failures, last = -1;
+        private boolean bypass, refused;
+        private Pathfinder.Plan plan;
+
+        void observe(BlockPos feet, int threshold, boolean grounded, int tick) {
+            if (tick == last) return;
+            if (deepest != null && (tick - last > 2400 || feet.getSquaredDistance(deepest) > 24 * 24)) clear();
+            last = tick;
+            target = threshold;
+            if (grounded && (deepest == null || feet.getY() < deepest.getY())) {
+                clear();
+                deepest = feet.toImmutable();
+            }
+            if (!descending()) return;
+            ticks++;
+            if (ticks >= 360) bypass = true;
+            if (ticks >= 900) refused = true;
+        }
+
+        private void clear() {
+            deepest = null;
+            ticks = failures = 0;
+            bypass = refused = false;
+            plan = null;
+        }
+
+        void failed(boolean noRoute) {
+            if (!descending()) return;
+            failures++;
+            bypass = true;
+            plan = null;
+            if (noRoute || failures >= 4) refused = true;
+        }
+
+        private boolean descending() { return deepest != null && target < deepest.getY(); }
+        boolean bypass() { return descending() && bypass; }
+        boolean refused() { return descending() && refused; }
+        boolean recent(int tick) { return bypass() && tick - last <= (refused ? 80 : 1); }
+        boolean alert() { return bypass() && (refused || failures >= 2 || ticks >= 360); }
+        int elapsed() { return ticks; }
+        BlockPos tip() { return deepest; }
+        int lowerGoal() { return Math.max(target, deepest.getY() - 2); }
+        void follow(Pathfinder.Plan selected) { plan = selected; }
+        boolean owns(Pathfinder.Plan current) { return current != null && current == plan; }
+
+        JsonObject json() {
+            JsonObject info = new JsonObject();
+            info.addProperty("deepestTread", deepest.toShortString());
+            info.addProperty("targetY", target);
+            info.addProperty("failedApproaches", failures);
+            info.addProperty("ticksWithoutLowerTread", ticks);
+            info.addProperty("nextAction", refused
+                ? "No safe lower route here. Try a different entrance or leave this patch."
+                : "Testing a different staircase. Confirm a lower grounded tread before returning to this area.");
+            return info;
+        }
+    }
+
     private static final int WINDOW = 1200;
     private static final int VERIFY = 120;
     private final Deque<Integer> failures = new ArrayDeque<>();

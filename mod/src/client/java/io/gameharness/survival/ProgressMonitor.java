@@ -89,6 +89,8 @@ final class ProgressMonitor {
     private final Deque<Integer> tier1EscapeTicks = new ArrayDeque<>();
 
     private RouteRecovery recovery = new RouteRecovery();
+    private RouteRecovery.Descent depth = new RouteRecovery.Descent();
+    private int currentTick;
     private int recoveryInventory = Integer.MIN_VALUE;
     private boolean cutSinceSample;
     private int lastSampleTick = -100;
@@ -115,6 +117,7 @@ final class ProgressMonitor {
 
     void resetForLife() {
         recovery = new RouteRecovery();
+        depth = new RouteRecovery.Descent();
         recoveryInventory = Integer.MIN_VALUE;
         cutSinceSample = false;
         samples.clear();
@@ -140,6 +143,20 @@ final class ProgressMonitor {
         latestMacro = new MacroLoopSnapshot(false, lastMacroAlertSequence, 0, 0, 0, "", 0, "none");
     }
 
+    RouteRecovery.Descent observeDepth(BlockPos feet, int threshold, boolean grounded, int tick) {
+        currentTick = tick;
+        boolean alert = depth.alert(), refused = depth.refused();
+        depth.observe(feet, threshold, grounded, tick);
+        if (!alert && depth.alert() || !refused && depth.refused()) lastAlertSequence++;
+        return depth;
+    }
+
+    void descentBlocked(boolean noRoute) {
+        boolean alert = depth.alert(), refused = depth.refused();
+        depth.failed(noRoute);
+        if (!alert && depth.alert() || !refused && depth.refused()) lastAlertSequence++;
+    }
+
     void recordFailedApproach(BlockPos feet, TaskRunner.TaskKind kind, int tick) {
         int revision = recovery.revision();
         recovery.failure(feet, kind, tick);
@@ -159,7 +176,7 @@ final class ProgressMonitor {
     }
 
     boolean needsEscape() {
-        return !trapped.active() && recovery.localRetry();
+        return !trapped.active() && !depth.recent(currentTick) && recovery.localRetry();
     }
 
     boolean visitedDuringStall(BlockPos tread) {
@@ -269,7 +286,7 @@ final class ProgressMonitor {
     }
 
     boolean localEscapeDue(TaskRunner.Task task) {
-        return task != null && task == foreground && !trapped.active()
+        return task != null && task == foreground && !trapped.active() && !depth.recent(currentTick)
             && (recovery.active() ? recovery.localRetry() : latest.localEscapeDue());
     }
 
@@ -282,6 +299,10 @@ final class ProgressMonitor {
 
     StallSnapshot latest() {
         if (trapped.active()) return trapped;
+        if (depth.recent(currentTick) && depth.alert()) {
+            return new StallSnapshot(true, false, depth.elapsed() / 20, latest.bboxSpan(), latest.ySpan(),
+                false, depth.refused() ? "no_safe_lower_route" : "descent_stalled", depth.tip(), tier1EscapeTicks.size());
+        }
         if (!recovery.active()) return latest;
         return new StallSnapshot(true, recovery.localRetry(), recovery.duration(), latest.bboxSpan(),
             latest.ySpan(), latest.loopDetected(), recovery.diagnosis(), recovery.anchor(), tier1EscapeTicks.size());
@@ -318,6 +339,7 @@ final class ProgressMonitor {
         int currentTick
     ) {
         if (player == null || world == null) return;
+        this.currentTick = currentTick;
         if (currentTick - lastSampleTick < 20) return;
         lastSampleTick = currentTick;
 
@@ -667,6 +689,7 @@ final class ProgressMonitor {
         o.addProperty("ySpan", latest.ySpan());
         o.addProperty("tier1EscapesRecent", latest.tier1EscapesRecent());
         o.addProperty("avoidZones", avoidZones.size());
+        if (depth.recent(currentTick)) o.add("descent", depth.json());
         if (recovery.tracked()) o.add("recovery", recovery.json());
         if (latest.active()) {
             JsonArray trail = new JsonArray();

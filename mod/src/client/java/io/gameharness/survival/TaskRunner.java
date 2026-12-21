@@ -5099,6 +5099,74 @@ final class TaskRunner {
         return Math.max(feetY - 3, Math.min(feetY + 3, targetY));
     }
 
+    /** Permit a dry lateral approach, including a short climb over a pocket,
+     * only as part of a plan to get below the failed tread. */
+    static Pathfinder.Goal bypassStair(BlockPos tip, int lowerY, Perception sight) {
+        return new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) { return y <= lowerY; }
+            public double heuristic(int x, int y, int z) { return Math.max(0, y - lowerY) * 42.0; }
+            public boolean acceptsPartial(int x, int y, int z) { return false; }
+            public boolean allowsStep(Pathfinder.Step step) {
+                BlockPos to = step.to();
+                if (to.getY() > tip.getY() + 3 || to.getSquaredDistance(tip) > 16 * 16
+                        || step.kind() == Pathfinder.MoveKind.SWIM || step.kind() == Pathfinder.MoveKind.DIG_DOWN
+                        || !step.toPlace().isEmpty()) return false;
+                // Do not turn a detour back into the same wet stair mouth.
+                if (to.getSquaredDistance(tip) <= 4 && to.getSquaredDistance(tip) < step.from().getSquaredDistance(tip))
+                    return false;
+                if (!LavaSearch.safeColumn(sight, to)) return false;
+                for (BlockPos cut : step.toBreak()) {
+                    if (sight.isNearKnownFluidAboveOrSide(cut.getX(), cut.getY(), cut.getZ())) return false;
+                }
+                return true;
+            }
+        };
+    }
+
+    static Pathfinder.Options bypassOptions(boolean healthy) {
+        return new Pathfinder.Options(true, true, false, true, false, true, healthy ? 3 : 2, 0);
+    }
+
+    private void bypassBlockedStair(ClientPlayerEntity player, RouteRecovery.Descent watch, int tick) {
+        // A depth timeout may arrive mid-cut. Settle that one input before
+        // replacing its route. The route executor still bounds the step.
+        if (route.isMidPillar() || route.isMidBridge() || route.hasPlan() && motor.breakingProgress() > 0
+                && (watch.refused() || !watch.owns(route.currentPlan()))) {
+            route.tick(tick, true);
+            return;
+        }
+        if (watch.refused()) {
+            if (!player.isOnGround()) return;
+            route.clear();
+            finishActive("partial", "no safe route below y=" + watch.tip().getY()
+                + " from this stair, try a different entrance", tick);
+            return;
+        }
+        if (!route.hasPlan() || !watch.owns(route.currentPlan())) {
+            if (!player.isOnGround()) return;
+            travelProgress.forgetDescent();
+            route.clearStairHint();
+            route.clear();
+            branchWaypoint = null;
+            var goal = bypassStair(watch.tip(), watch.lowerGoal(), perception);
+            var plan = pathfinder.search(perception, player, player.getBlockPos(), goal,
+                bypassOptions(player.getHealth() > 10));
+            if (plan.isEmpty() || !plan.complete()) {
+                progressMonitor.descentBlocked(true);
+                statusText = "no dry stair past the obstruction";
+                return;
+            }
+            route.setPlan(plan);
+            watch.follow(plan);
+        }
+        statusText = "taking a different stair below y=" + watch.tip().getY();
+        var result = route.tick(tick, true);
+        if (result != RouteExecutor.Status.RUNNING) {
+            route.clear();
+            if (result != RouteExecutor.Status.COMPLETE) progressMonitor.descentBlocked(false);
+        }
+    }
+
     private void tickDescentAndBranchMine(ClientPlayerEntity player, ClientWorld world,
                                           String oreLabel, int targetY, int currentTick) {
         // Never start digging down from water or a flooded surface shoreline!
@@ -5135,6 +5203,14 @@ final class TaskRunner {
         BlockPos feet = player.getBlockPos();
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f,
             digging ? active.safeMode() : safeExcavationMode);
+        RouteRecovery.Descent depth = progressMonitor == null ? null
+            : progressMonitor.observeDepth(feet, descentThreshold, player.isOnGround(), currentTick);
+        // Flood escape has its own live safety checks. Resume the requested depth
+        // only after it has moved clear of the actual breach.
+        if (depth != null && depth.bypass() && descentLateralTicks <= 0 && feet.getY() > descentThreshold) {
+            bypassBlockedStair(player, depth, currentTick);
+            return;
+        }
         if (exploring && descentLateralTicks <= 0 && feet.getY() >= targetY - 4
                 && (feet.getY() <= targetY || branchWaypoint != null && feet.getY() <= targetY + 2)) {
             BlockPos probe = caves == null ? null : caves.probeWaypoint(oreLabel, targetY, feet,
@@ -5182,11 +5258,13 @@ final class TaskRunner {
             statusText = (digging ? "digging staircase to y=" + targetY : "descending to y=" + targetY + " for " + oreLabel)
                 + (bearing == null ? "" : " toward lava sounds");
             if (st == RouteExecutor.Status.STUCK) {
-                // Hit lava/water aquifer or unbreakable barrier while descending: step laterally above the hazard before continuing down!
-                branchDirIndex = (branchDirIndex + 1) & 3;
-                descentLateralTicks = 160;
+                // A blocked face is not a useful resume point after a sideways move.
+                travelProgress.forgetDescent();
+                route.clearStairHint();
                 branchWaypoint = null;
                 route.clear();
+                if (depth != null) progressMonitor.descentBlocked(false);
+                else descentLateralTicks = 160;
             }
         } else if (player.getBlockY() < targetY - 4 && descentLateralTicks <= 0) {
             RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.climbToY(targetY), opts, currentTick);

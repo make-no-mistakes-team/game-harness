@@ -200,6 +200,12 @@ final class TravelProgress {
         return returning;
     }
 
+    // Reflexes can carry us across the next bend. Keep the destination
+    // and remaining flight, but price a fresh leg from the new footing.
+    boolean displacedReturn(Pathfinder.Plan plan, BlockPos feet) {
+        return returning != null && returning.owns(plan) && lastFeet != null && !feet.equals(lastFeet);
+    }
+
     Pathfinder.Plan descentRoute(Pathfinder paths, Perception sight, ClientPlayerEntity player,
                                  BlockPos feet, BlockPos target, double range, int tick) {
         stairPlan = null;

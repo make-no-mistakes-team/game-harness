@@ -872,7 +872,7 @@ final class TaskRunner {
             }
             case NAVIGATE -> {
                 double radius = Math.max(1.5, task.count() > 0 ? task.count() : 2.5);
-                yield task.pos() != null && player.getBlockPos().getSquaredDistance(task.pos()) <= radius * radius;
+                yield task.pos() != null && perception.walkingFeet(player).getSquaredDistance(task.pos()) <= radius * radius;
             }
             default -> false;
         };
@@ -986,6 +986,10 @@ final class TaskRunner {
     }
 
     void observeTravel(ClientPlayerEntity player, boolean safetyActive, int tick) {
+        if (safetyActive && player.isOnGround() && !route.isMidPillar() && !route.isMidBridge()
+                && !motor.isMining() && travelProgress.displacedReturn(route.currentPlan(), travelFeet(player))) {
+            route.clear();
+        }
         if (!safetyActive && player.isOnGround() && tick % 5 == 0 && pouredWater == null
                 && !player.isTouchingWater() && !player.isInLava() && !player.hasVehicle()
                 && !descent.isActivelyDescending() && !portal.isActive())
@@ -1367,7 +1371,7 @@ final class TaskRunner {
             branchWaypoint = null;
             if (!reflexes.flood.near(player.getBlockPos())) descentLateralTicks = 0;
             climbTicksSpent = 0;
-            activeTicks = seeks.begin(active, travelProgress, player.getBlockPos(), currentTick);
+            activeTicks = seeks.begin(active, travelProgress, travelFeet(player), currentTick);
             if (!reflexes.flood.near(player.getBlockPos())) {
                 surfaceClimbDetourTicks = 0;
                 surfaceClimbDetourTarget = null;
@@ -1393,7 +1397,7 @@ final class TaskRunner {
             || active.kind() == TaskKind.HUNT_ENTITY) && !caveJourney.active() && isUndergroundOrRoofed(player, world);
         if (climbing && motor.lastBrokenTick() == currentTick && motor.lastBrokenState() != null
                 && motor.lastBrokenState().isToolRequired() && !hasAnyPickaxe(player)) travelProgress.bareHandedCut();
-        climbTicksSpent = travelProgress.observe(player.getBlockPos(), player.isOnGround(), currentTick, activeTicks, climbing);
+        climbTicksSpent = travelProgress.observe(travelFeet(player), player.isOnGround(), currentTick, activeTicks, climbing);
         if (active.kind() == TaskKind.GATHER_FOOD)
             climbTicksSpent = Math.max(climbTicksSpent, foodRecovery.ascent.travelCredit(active, activeTicks));
         if (caves != null && player.isOnGround()) caves.lava.recordTread(perception, player.getBlockPos());
@@ -1420,7 +1424,7 @@ final class TaskRunner {
             if (descent != null && descent.isActivelyDescending()) descent.clearActive();
             if (portal != null && portal.isActive()) portal.clearActive();
             if (oreTask()) finishOreAttempt(player, "mining time limit", currentTick);
-            else if ((active.kind() == TaskKind.NAVIGATE || climbing) && travelProgress.advanced(player.getBlockPos()))
+            else if ((active.kind() == TaskKind.NAVIGATE || climbing) && travelProgress.advanced(travelFeet(player)))
                 finishActive("partial", "made progress but did not reach destination", currentTick);
             else finishActive("timeout", "task exceeded time limit", currentTick);
             return;
@@ -5471,7 +5475,7 @@ final class TaskRunner {
         }
         BlockPos dest = active.pos();
         double range = active.count() > 0 ? Math.max(1.5, active.count()) : 2.5;
-        if (player.getBlockPos().getSquaredDistance(dest) <= range * range && !route.isMidPillar() && !route.isMidBridge()) {
+        if (travelFeet(player).getSquaredDistance(dest) <= range * range && !route.isMidPillar() && !route.isMidBridge()) {
             finishActive("completed", "arrived at surface destination", tick);
             return true;
         }
@@ -6783,7 +6787,7 @@ final class TaskRunner {
 
     private void tickCaveJourney(ClientPlayerEntity player, ClientWorld world, int tick) {
         if (tickCaveDescent(player, world, tick)) return;
-        BlockPos feet = player.getBlockPos();
+        BlockPos feet = travelFeet(player);
         double heading = Math.toRadians(player.getYaw() + 90);
         boolean nether = world.getRegistryKey() == World.NETHER;
         if (nether) {
@@ -6928,13 +6932,18 @@ final class TaskRunner {
 
     private final WaypointTools waypointTools = new WaypointTools();
 
+    private BlockPos travelFeet(ClientPlayerEntity player) {
+        return active != null && (active.kind() == TaskKind.NAVIGATE || caveJourney.active())
+            ? perception.walkingFeet(player) : player.getBlockPos();
+    }
+
     private void tickNavigate(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (active.pos() == null) {
             finishActive("failed", "missing destination", currentTick);
             return;
         }
         double range = Math.max(1.5, active.count() > 0 ? active.count() : 2.5);
-        BlockPos feet = player.getBlockPos(), dest = active.pos();
+        BlockPos feet = travelFeet(player), dest = active.pos();
         if (feet.getSquaredDistance(dest) <= range * range && !route.isMidPillar() && !route.isMidBridge()) {
             finishActive("completed", "arrived at destination", currentTick);
             return;
@@ -7068,7 +7077,7 @@ final class TaskRunner {
     }
 
     private boolean recoverWaypoint(ClientPlayerEntity player, double range, int tick, boolean exhausted) {
-        BlockPos feet = player.getBlockPos();
+        BlockPos feet = travelFeet(player);
         if (!travelProgress.repairing(route.currentPlan())) {
             if (!player.isOnGround() || player.isTouchingWater() || player.hasVehicle() || route.isMidPillar()
                     || route.isMidBridge() || motor.isMining() || passage.target() != null
@@ -9574,7 +9583,7 @@ final class TaskRunner {
             if (!travelProgress.retracing(route.currentPlan())) return false;
         } else {
             if (!player.isOnGround() || player.isTouchingWater() || replanCooldown > 0) return false;
-            BlockPos feet = player.getBlockPos();
+            BlockPos feet = travelFeet(player);
             var plan = destination != null && destination.getY() < feet.getY()
                 ? travelProgress.descentRoute(pathfinder, perception, player, feet, destination, range, tick)
                 : travelProgress.stairRoute(pathfinder, perception, player, feet, destination, tick);
@@ -9735,12 +9744,13 @@ final class TaskRunner {
             Pathfinder.Options effectiveOpts = opts.allowTerrainDigging() && opts.preferStairDx() == 0 && opts.preferStairDz() == 0
                 ? opts.withStairHint(route.stairHintDx(currentTick), route.stairHintDz(currentTick))
                 : opts;
-            Pathfinder.Plan plan = pathfinder.search(perception, player, player.getBlockPos(), navGoal, effectiveOpts);
+            var feet = travelFeet(player);
+            Pathfinder.Plan plan = pathfinder.search(perception, player, feet, navGoal, effectiveOpts);
             if (plan.isEmpty()) {
                 if (plan.complete()) return RouteExecutor.Status.COMPLETE;
                 if (tools != null && effectiveOpts.allowHypotheses() && !effectiveOpts.allowBareHandedRock()
                         && !Pathfinder.hasSuitableHotbarTool(player, Blocks.STONE.getDefaultState())) {
-                    var probe = pathfinder.search(perception, player, player.getBlockPos(), navGoal,
+                    var probe = pathfinder.search(perception, player, feet, navGoal,
                         effectiveOpts.withBareHandedEscape());
                     tools.inspectFirstCut(probe, perception, player.getInventory());
                     if (tools.missing() != null) return RouteExecutor.Status.RUNNING;

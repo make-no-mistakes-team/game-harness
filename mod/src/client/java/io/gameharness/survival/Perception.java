@@ -74,6 +74,7 @@ import net.minecraft.util.math.ChunkPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.EmptyBlockView;
 import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.WorldChunk;
@@ -522,7 +523,7 @@ final class Perception {
         // 2. Observe blocks physically touching/immediately surrounding the player
         observePhysicalNeighborhood(world, player, transferred);
         if (player.isOnGround() && !player.hasVehicle() && !player.isTouchingWater() && !player.isInLava())
-            recordTread(player.getBlockPos());
+            recordTread(walkingFeet(player));
 
         // 3. Cast frustum/optical sight rays from player eye
         castSightFan(world, player);
@@ -1403,6 +1404,23 @@ final class Perception {
         return b == Blocks.DIRT || b == Blocks.COARSE_DIRT || b == Blocks.CLAY || b == Blocks.SANDSTONE;
     }
 
+    // On soul sand, mud and other low floors getBlockPos() can be the
+    // support itself. Paths and walked landings both use the dry cell above it.
+    BlockPos walkingFeet(ClientPlayerEntity player) {
+        return walkingFeet(player.getBlockPos(), player.getY(), player.isOnGround()
+            && !player.hasVehicle() && !player.isTouchingWater() && !player.isInLava());
+    }
+
+    BlockPos walkingFeet(BlockPos feet, double height, boolean grounded) {
+        if (!grounded || height <= feet.getY()) return feet;
+        var support = getObserved(feet);
+        if (!isSolidSupport(support)) return feet;
+        double top = support.getCollisionShape(EmptyBlockView.INSTANCE, feet).getMax(Direction.Axis.Y);
+        if (top < .5 || top >= 1 || Math.abs(height - (feet.getY() + top)) > 1e-5) return feet;
+        var stand = feet.up();
+        return LavaSurvey.tread(this, stand) ? stand : feet;
+    }
+
     void recordTread(BlockPos feet) {
         if (LavaSurvey.tread(this, feet)) terrain.stairs.record(feet);
     }
@@ -1540,14 +1558,15 @@ final class Perception {
         world.getBiome(feet).getKey().ifPresent(k -> out.addProperty("biome", k.getValue().getPath()));
 
         // Immediate cardinal + vertical terrain status (strictly from observed blocks)
+        BlockPos stand = walkingFeet(player);
         JsonObject dirs = new JsonObject();
         Direction[] card = {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST};
         String[] labels = {"N", "E", "S", "W"};
         for (int i = 0; i < 4; i++) {
-            dirs.addProperty(labels[i], summarizeDirection(feet, card[i]));
+            dirs.addProperty(labels[i], summarizeDirection(stand, card[i]));
         }
-        BlockState above2 = getObserved(feet.up(2));
-        BlockState above3 = getObserved(feet.up(3));
+        BlockState above2 = getObserved(stand.up(2));
+        BlockState above3 = getObserved(stand.up(3));
         String upSummary = "open";
         if (above2 != null && !above2.getFluidState().isEmpty() || above3 != null && !above3.getFluidState().isEmpty()) {
             upSummary = "overhead_fluid";
@@ -1555,7 +1574,7 @@ final class Perception {
             upSummary = "solid_" + Registries.BLOCK.getId(above2.getBlock()).getPath();
         }
         dirs.addProperty("up", upSummary);
-        BlockState below = getObserved(feet.down());
+        BlockState below = getObserved(stand.down());
         dirs.addProperty("down", below == null ? "unseen" : Registries.BLOCK.getId(below.getBlock()).getPath());
         out.add("directions", dirs);
 
@@ -1573,7 +1592,7 @@ final class Perception {
         return out;
     }
 
-    private String summarizeDirection(BlockPos feet, Direction d) {
+    String summarizeDirection(BlockPos feet, Direction d) {
         BlockPos p1 = feet.offset(d);
         BlockState sFeet = getObserved(p1);
         BlockState sHead = getObserved(p1.up());
@@ -1588,6 +1607,7 @@ final class Perception {
             }
             return "wall";
         }
+        if (sFloor != null && sFloor.getFluidState().isIn(FluidTags.LAVA)) return "lava_drop";
         if (sFloor != null && isPassable(sFloor)) {
             BlockState sFloor2 = getObserved(p1.down(2));
             if (sFloor2 != null && sFloor2.getFluidState().isIn(FluidTags.LAVA)) return "lava_drop";

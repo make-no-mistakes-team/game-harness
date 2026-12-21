@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 
 /** Per-dimension memories of dry landings. An old sequence suggests where to
  * rejoin; it is never handed to the executor as a movement plan. */
@@ -214,6 +215,10 @@ final class WalkedStairs {
                 // pay for a partial excavation or infer a new flight.
                 var repair = paths.search(sight, player, feet, goal,
                     Pathfinder.Options.travel(Math.min(1, blocks), false));
+                if (!repair.complete() && here != WINDOW && here == best && blocks >= 2 && edits <= 2) {
+                    var climb = reverseDrop(paths, sight, player, feet, goal);
+                    if (climb != null) repair = climb;
+                }
                 int price = repair.steps().stream().mapToInt(s -> s.toBreak().size() + s.toPlace().size()).sum();
                 if (repair.complete() && repair.steps().size() <= 32 && edits + price <= 4) route = repair;
             }
@@ -226,6 +231,31 @@ final class WalkedStairs {
             active = new Pathfinder.Plan(List.copyOf(steps), true, steps.getLast().to(), true);
             legs++;
             return active;
+        }
+
+        // A three-block drop was walkable on the way out. Only pay for the
+        // reverse when both placements and the step off onto the old lip fit.
+        private Pathfinder.Plan reverseDrop(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                                            BlockPos feet, Pathfinder.Goal onward) {
+            if (!LavaSearch.safeColumn(sight, feet)) return null;
+            for (var side : Direction.Type.HORIZONTAL) {
+                var lip = feet.up(3).offset(side);
+                if (remaining.getOrDefault(lip, WINDOW) != best - 1
+                        || !LavaSurvey.tread(sight, lip) || !LavaSearch.safeColumn(sight, lip)) continue;
+                for (int h = 4; h >= 2; --h) {
+                    if (sight.getObserved(feet.up(h)) == null) {
+                        focus = feet.up(h);
+                        return null;
+                    }
+                }
+                var rise = paths.search(sight, player, feet, Pathfinder.Goal.near(lip, 0), Pathfinder.Options.passage(2));
+                var steps = rise.steps();
+                if (rise.complete() && steps.size() == 3 && steps.getFirst().kind() == Pathfinder.MoveKind.PILLAR
+                        && steps.get(1).kind() == Pathfinder.MoveKind.PILLAR
+                        && steps.getLast().kind() == Pathfinder.MoveKind.STEP_UP
+                        && steps.stream().allMatch(s -> s.toBreak().isEmpty() && onward.allowsStep(s))) return rise;
+            }
+            return null;
         }
 
         private boolean usefulPrefix(BlockPos feet, BlockPos end) {

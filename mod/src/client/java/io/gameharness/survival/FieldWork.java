@@ -49,8 +49,17 @@ final class FieldWork {
     private BlockPos from;
     private int began;
     private boolean arrival;
+    private String waitingSearch;
+    private int spotted;
+    private Task interruptedSearch, deposit, filled;
 
-    void clear() { remaining.clear(); excursion = null; from = null; arrival = false; }
+    void clear() {
+        remaining.clear();
+        excursion = waitingSearch = null;
+        interruptedSearch = deposit = filled = null;
+        from = null;
+        arrival = false;
+    }
     boolean pending() { return !remaining.isEmpty(); }
 
     /** A null revision keeps the existing alternatives unless replacing the plan. */
@@ -77,8 +86,38 @@ final class FieldWork {
     // A landmark may first come into view on the last step. Recheck the
     // granted nearby options once before spending on the onward itinerary.
     void finish(Task work, String result) {
+        if (deposit != null && deposit.id().equals(work.id())) {
+            if ("completed".equals(result)) filled = interruptedSearch;
+            interruptedSearch = deposit = null;
+        }
         arrival = "completed".equals(result) && "model".equals(work.source()) && travel(work)
             && remaining.stream().anyMatch(option -> option.rule().when() == When.NEARBY);
+    }
+
+    /** A vein can come into view between the five-tick opportunity checks,
+     * even mid-step. Keep the search live briefly for the authorized pickup. */
+    boolean handoffPending(Task search, int tick) {
+        if (!"model".equals(search.source()) || search.kind() != TaskKind.EXPLORE_CAVE
+                || remaining.stream().noneMatch(o -> o.rule().when() == When.NEARBY
+                    && o.rule().kind() == TaskKind.MINE_ORE && o.rule().target().equals(search.target()))) return false;
+        if (!search.id().equals(waitingSearch)) {
+            waitingSearch = search.id();
+            spotted = tick;
+        }
+        return tick - spotted < 10;
+    }
+
+    void interrupted(Task search, Task trip) {
+        if (search.kind() != TaskKind.EXPLORE_CAVE || trip.kind() != TaskKind.MINE_ORE
+                || !search.target().equals(trip.target()) || !"model".equals(search.source())) return;
+        interruptedSearch = search;
+        deposit = trip;
+    }
+
+    boolean filledSearch(Task search) {
+        if (filled == null || !filled.id().equals(search.id())) return false;
+        filled = null;
+        return true;
     }
 
     boolean takeArrival() {

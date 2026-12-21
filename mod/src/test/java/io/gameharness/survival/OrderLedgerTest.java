@@ -50,6 +50,28 @@ class OrderLedgerTest {
         return receipts.reversed().stream().filter(r -> task.id().equals(r.id())).findFirst().orElseThrow().outcome();
     }
 
+    @Test void lateOrdersForAnExhaustedVeinDoNotDislodgeTheResumedSearch() {
+        var search = job("cave", EXPLORE_CAVE, "iron", 16);
+        start(search);
+        queue.addFirst(search);
+        finish("replaced");
+        assertEquals("interrupted", outcome(search));
+        var face = new BlockPos(3, 35, 7);
+        active = new Task("field", MINE_ORE, "iron", 12, face, true, "field");
+        finish("partial");
+        active = queue.removeFirst();
+        assertSame(search, active);
+        var mine = new Task("mine", MINE_ORE, "iron", 12, face, true, "model");
+        var smelt = new Task("smelt", SMELT, "iron_ingot", 12, null, true, "model", mine.id());
+        var bucket = after("bucket", CRAFT, "bucket", smelt);
+        send(false, 100, mine, smelt, bucket);
+        for (Task task : List.of(mine, smelt, bucket)) assertEquals("blocked", outcome(task));
+        assertSame(search, active);
+        assertTrue(queue.isEmpty());
+        finish("completed");
+        assertEquals("completed", outcome(search));
+    }
+
     @Test void runnerRefusesUnseenVictimsBeforeChangingPreferencesAndResetsAllBindings() {
         var gui = new GuiHands(null);
         var reflexes = new SurvivalReflexes(null, null, null, gui, null);

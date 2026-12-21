@@ -18,6 +18,30 @@ class FieldWorkTest {
     private final Rule ore = new Rule(NEARBY, MINE_ORE, "iron", 5);
     private final Rule scout = new Rule(IDLE, EXPLORE_CAVE, "lava", -54);
 
+    @Test void seeingOreBetweenTravelChecksPreservesAStandaloneSearchAcrossAShortVein() {
+        var search = new Task("cave", EXPLORE_CAVE, "iron", 16, null, true, "model");
+        var other = new Task("other", EXPLORE_CAVE, "coal", 16, null, true, "model");
+        assertFalse(fields.handoffPending(search, 1));
+        fields.accept("a", true, List.of(ore));
+        assertFalse(fields.handoffPending(other, 2));
+        assertTrue(fields.handoffPending(search, 7));
+        assertTrue(fields.handoffPending(search, 14));
+        assertFalse(fields.handoffPending(search, 17));
+        var partial = fields.choose(false, true, BlockPos.ORIGIN, 15, t -> false, t -> t);
+        fields.interrupted(search, partial);
+        fields.finish(search, "replaced");
+        fields.finish(partial, "partial");
+        assertFalse(fields.filledSearch(search));
+        assertFalse(fields.handoffPending(search, 20));
+        fields.accept("b", false, List.of(ore));
+        var full = fields.choose(false, true, BlockPos.ORIGIN, 50, t -> false, t -> t);
+        fields.interrupted(search, full);
+        fields.finish(full, "completed");
+        assertFalse(fields.filledSearch(other));
+        assertTrue(fields.filledSearch(search));
+        assertFalse(fields.filledSearch(search));
+    }
+
     @Test void checkAJustFundedLandmarkBeforeStartingTheNextCraft() {
         var permission = new Rule(NEARBY, CAST_PORTAL, "shore", 1);
         var trip = new Task("travel", NAVIGATE, "landmark", 6, BlockPos.ORIGIN, true, "model");

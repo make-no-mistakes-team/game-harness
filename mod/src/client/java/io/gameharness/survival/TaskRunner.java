@@ -1189,6 +1189,7 @@ final class TaskRunner {
                 && !hunt.committed(currentTick) && !smeltCooking(currentTick)) {
             sideTrip = fieldTask(player, currentTick, FieldWork.unassigned(active, queue.isEmpty()));
             if (sideTrip != null) {
+                fieldWork.interrupted(active, sideTrip);
                 if (!"local".equals(active.source())) queue.addFirst(active);
                 finishActive("replaced", "taking authorized " + sideTrip.kind().name().toLowerCase()
                     + " opportunity", currentTick);
@@ -4854,6 +4855,10 @@ final class TaskRunner {
 
     private void tickExploreCave(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (tickCaveDescent(player, world, currentTick)) return;
+        if (fieldWork.filledSearch(active)) {
+            finishActive("completed", "collected the authorized " + active.target() + " stock", currentTick);
+            return;
+        }
         if (!ensureMiningPickaxeOrCraft(player, currentTick)) {
             return;
         }
@@ -4886,8 +4891,11 @@ final class TaskRunner {
             case IRON -> 16;
             case DIAMOND -> -54;
         };
-        // If we already spotted visible target ore while exploring, finish cleanly so mine_ore grabs it!
         if (!perception.nearestOreTargets(oreKind, player.getBlockPos(), 1, blacklistedTargets).isEmpty()) {
+            if (queue.isEmpty() && fieldWork.handoffPending(active, currentTick)) {
+                statusText = "checking footing for the visible " + active.target() + " deposit";
+                return;
+            }
             finishActive("completed", "spotted visible " + active.target() + " ore in cave", currentTick);
             return;
         }

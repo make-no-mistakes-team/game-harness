@@ -108,6 +108,7 @@ final class SurfaceCourse {
         loopStart = samples;
     }
 
+    final ChannelSwim channel = new ChannelSwim();
     private BlockPos takeoff, landing;
     private double across;
     private int waterY;
@@ -120,6 +121,7 @@ final class SurfaceCourse {
         Arrays.fill(trees, null);
         Arrays.fill(trail, null);
         pursuit = takeoff = landing = null;
+        channel.reset();
         leg = null;
         legStart = lastStride = null;
         repairs = 0;
@@ -139,7 +141,7 @@ final class SurfaceCourse {
     Snapshot snapshot() { return snapshot(false); }
 
     Snapshot snapshot(boolean boating) {
-        String phase = boating || landing != null ? "crossing" : impasse ? "blocked" : committed() ? "detour"
+        String phase = boating || swimming() ? "crossing" : impasse ? "blocked" : committed() ? "detour"
             : selecting() ? "seeking_exit" : "travel";
         return new Snapshot(phase, committed() ? Math.floorMod((int) Math.round(Math.toDegrees(bearing)), 360) : -1,
             (int) net, (int) path, loops, bankFailures, attempts, reason);
@@ -407,7 +409,7 @@ final class SurfaceCourse {
     }
 
     void enteredWater(Vec3d pos, int tick) {
-        if (pursuit != null && tick - pursuitTick <= 5 && landing == null) retireTree(pursuit, tick);
+        if (pursuit != null && tick - pursuitTick <= 5 && !swimming()) retireTree(pursuit, tick);
         pursuit = null;
     }
 
@@ -432,11 +434,15 @@ final class SurfaceCourse {
         return true;
     }
 
-    boolean preparingSwim() { return swimming() && swimDistance == Double.POSITIVE_INFINITY; }
+    boolean preparingSwim() { return landing != null && swimDistance == Double.POSITIVE_INFINITY; }
 
     /** A witnessed, breathable channel ending at a low bank with a second dry tread. */
     boolean startSwim(BlockPos feet, double heading, int tick, ShoreExit.Probe probe) {
-        if (tick < swimRetry || landing != null) return false;
+        return startSwim(feet, heading, tick, probe, null);
+    }
+
+    boolean startSwim(BlockPos feet, double heading, int tick, ShoreExit.Probe probe, BlockPos destination) {
+        if (tick < swimRetry || landing != null || channel.active()) return false;
         Vec3d origin = Vec3d.ofBottomCenter(feet);
         // Search outwards from the requested bearing, never behind a quarry or back
         // toward pursuers, even when the land planner is selecting a fresh detour.
@@ -445,6 +451,7 @@ final class SurfaceCourse {
             if (!allowsWater(origin, rad, tick)) continue;
             BlockPos bank = crossing(feet, rad, probe);
             if (bank == null || revisits(bank, tick) && ShoreExit.dry(feet, probe)) continue;
+            if (destination != null && !ChannelSwim.usefulStop(feet, destination, bank, probe)) continue;
             double actual = Math.atan2(bank.getZ() - feet.getZ(), bank.getX() - feet.getX());
             if (Math.cos(actual - heading) < 0.70 || !allowsWater(origin, actual, tick)
                     || !ShoreExit.continuation(bank, actual, probe)
@@ -483,13 +490,16 @@ final class SurfaceCourse {
         return null;
     }
 
-    BlockPos swimBank() { return landing; }
-    double swimBearing() { return across; }
-    int swimLevel() { return waterY; }
+    BlockPos swimBank() { return channel.committed() ? channel.bank() : landing; }
+    double swimBearing() { return channel.committed() ? channel.bearing() : across; }
+    int swimLevel() { return channel.committed() ? channel.level() : waterY; }
 
-    boolean swimming() { return landing != null; }
+    boolean swimming() { return landing != null || channel.committed(); }
+
+    boolean canInspectChannel(int tick) { return !swimming() && tick >= swimRetry && !channel.active(); }
 
     void stopSwim(int tick) {
+        channel.end(tick);
         landing = takeoff = null;
         swimRetry = tick + 180;
     }

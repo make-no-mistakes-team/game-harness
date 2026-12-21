@@ -611,7 +611,17 @@ final class Perception {
         inspectChannelPoint(tread.add(0, 1, 0));
     }
 
+    /** A distant waterline may be visible beyond the dense near-field air fan.
+     * Only the particular point reached by this in-view ray may add air. */
+    void inspectWaterline(Vec3d target) {
+        inspectPoint(target, Math.min(72, renderSightRange()), true);
+    }
+
     private void inspectPoint(Vec3d target, double limit) {
+        inspectPoint(target, limit, false);
+    }
+
+    private void inspectPoint(Vec3d target, double limit, boolean verifyAir) {
         ClientPlayerEntity player = client.player;
         if (player == null || client.world == null) return;
         Vec3d eye = player.getEyePos();
@@ -621,7 +631,12 @@ final class Perception {
         float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90;
         float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z)));
         if (Math.abs(MathHelper.wrapDegrees(yaw - player.getYaw())) > 47 || Math.abs(pitch - player.getPitch()) > 31) return;
-        castSingleSightRay(client.world, player, eye, yaw, pitch, Math.min(limit, distance + 1));
+        double clear = castSingleSightRay(client.world, player, eye, yaw, pitch, Math.min(limit, distance + 1));
+        if (verifyAir && clear > distance + .01) {
+            BlockPos p = BlockPos.ofFloored(target);
+            BlockState cell = client.world.getBlockState(p);
+            if (cell.isAir()) recordSight(player, p, cell);
+        }
     }
 
     // A long ray can witness the empty space needed for a bridge, never the
@@ -643,7 +658,7 @@ final class Perception {
         }
     }
 
-    private void castSingleSightRay(ClientWorld world, ClientPlayerEntity player, Vec3d eye, float yawDeg, float pitchDeg, double range) {
+    private double castSingleSightRay(ClientWorld world, ClientPlayerEntity player, Vec3d eye, float yawDeg, float pitchDeg, double range) {
         Vec3d dir = Vec3d.fromPolar(pitchDeg, yawDeg);
         Vec3d end = eye.add(dir.multiply(range));
 
@@ -687,8 +702,10 @@ final class Perception {
                     recordSight(player, op, world.getBlockState(op));
                 }
             }
+            return eye.distanceTo(solidHit.getPos());
         } else {
             observeRaySpace(world, eye, dir, range);
+            return range;
         }
     }
 

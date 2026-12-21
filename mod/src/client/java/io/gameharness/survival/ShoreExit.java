@@ -222,7 +222,7 @@ final class ShoreExit {
         return probe.at(feet.down()) == Cell.SOLID && probe.at(feet) == Cell.OPEN && probe.at(feet.up()) == Cell.OPEN;
     }
 
-    private static BlockPos tread(BlockPos from, Direction dir, Probe probe) {
+    static BlockPos tread(BlockPos from, Direction dir, Probe probe) {
         BlockPos next = from.offset(dir);
         if (dry(next, probe)) return next;
         if (dry(next.up(), probe) && probe.at(from.up(2)) == Cell.OPEN) return next.up();

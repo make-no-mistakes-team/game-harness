@@ -46,6 +46,7 @@ final class PortalOpening {
     private ShoreSite preferred;
     private BlockPos anchor;
     private Step active;
+    private Step lastCut;
     private int since;
     private int completed;
     private int advancedAt;
@@ -119,6 +120,7 @@ final class PortalOpening {
         if (changed) {
             completed++;
             if (active.cut()) {
+                lastCut = active;
                 blockedWalks.clear();
                 // Removing a blocker reopens the specific angles that crossed it.
                 retired.removeIf(s -> s.crossed(active.target()));
@@ -134,6 +136,7 @@ final class PortalOpening {
         blockedWalks.clear();
         preferred = null;
         anchor = null;
+        lastCut = null;
         active = null;
         completed = 0;
     }
@@ -267,6 +270,22 @@ final class PortalOpening {
         return next(probe, walks, targets, cut, false);
     }
 
+    // At one stance, a small distance advantage shouldn't send the pick
+    // back and forth across a narrow passage. This discount is less than
+    // the cost of a single step and never makes a retired contact eligible.
+    private double followThrough(Step next, Vec3d eye) {
+        if (lastCut == null || !next.cut() || !lastCut.stand().equals(next.stand())) return 0;
+        return 1 + lastCut.aim(0).subtract(eye).normalize().dotProduct(next.aim(0).subtract(eye).normalize());
+    }
+
+    static List<BlockPos> nearGaze(List<BlockPos> cuts, Vec3d eye, Vec3d gaze) {
+        if (cuts.size() < 2) return cuts;
+        return cuts.stream().sorted(Comparator.comparingDouble(p -> {
+            var delta = Vec3d.ofCenter(p).subtract(eye);
+            return .06 * delta.lengthSquared() - gaze.dotProduct(delta.normalize());
+        })).toList();
+    }
+
     /** The named occupant has already passed the empty collision shape check. */
     Step nonSupportingContact(CellProbe probe, Map<BlockPos, Walk> walks, BlockPos target) {
         return next(probe, walks, List.of(target), true, true);
@@ -288,7 +307,8 @@ final class PortalOpening {
                 var step = new Step(stand, target, cut);
                 Vec3d aim = step.aim(0);
                 double distance = eye.squaredDistanceTo(aim);
-                double cost = distance + 3 * entry.getValue().distance();
+                int walk = entry.getValue().distance();
+                double cost = distance + 3 * walk - (walk == 0 ? followThrough(step, eye) : 0);
                 if (distance > 4 * 4 || cost >= lowest) continue;
                 if (!available(step)) continue;
                 if (!line(probe, eye, aim, target) && !line(probe, eye, step.aim(1), target)

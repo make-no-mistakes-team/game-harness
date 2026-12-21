@@ -11,6 +11,8 @@ import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class PortalOpeningTest {
+    @org.junit.jupiter.api.BeforeAll static void bootstrap() { VanillaTags.load(); }
+
     private static final BlockPos FEET = new BlockPos(0, -53, 0);
     private static final PortalSurvey.Stock STOCK = new PortalSurvey.Stock(24, 0, 0, 1, 0, true, 80);
 
@@ -153,6 +155,31 @@ final class PortalOpeningTest {
         assertEquals("frame", new PortalOptions(80, q, frame, null, 0).choose("either"));
     }
 
+    @Test void openingBothSidesOfAGalleryDoesNotDemandAHalfTurnForEachBlock() {
+        for (var side : new Direction[]{Direction.EAST, Direction.WEST}) {
+            var tunnel = new Tunnel(false);
+            var feet = FEET.offset(side, 3);
+            var first = feet.north();
+            var second = feet.south();
+            var targets = new java.util.ArrayList<>(java.util.List.of(first.up(), second.up(), first, second));
+            int switches = 0;
+            BlockPos previous = null;
+            while (!targets.isEmpty()) {
+                var walks = PortalWorksite.walks(tunnel, feet, 4);
+                var next = tunnel.search.next(tunnel, walks, targets, true);
+                assertNotNull(next);
+                assertEquals(feet, next.stand(), "all four cuts are in reach");
+                if (previous != null && previous.getZ() != next.target().getZ()) switches++;
+                tunnel.search.begin(next, 10);
+                previous = next.target();
+                targets.remove(previous);
+                tunnel.air.add(previous);
+                tunnel.search.finish(true);
+            }
+            assertEquals(1, switches);
+        }
+    }
+
     @Test void lowNarrowGalleryOpensAnObservedPadAndPreservesTheLoadedReturn() {
         var tunnel = new Tunnel();
         var feet = FEET;
@@ -168,6 +195,37 @@ final class PortalOpeningTest {
         var supply = PortalSupply.from(offer.work(), tunnel, tunnel.lava, Set.of(), Set.of());
         assertTrue(supply.total() >= 10);
         for (var angle : supply.sources().values()) assertTrue(supply.returnPaths().containsKey(angle.stand()));
+    }
+
+    @Test void aLostContactDoesNotWinEvenIfItRequiresNoTurn() {
+        var tunnel = new Tunnel(false);
+        var here = FEET.east(3);
+        var same = here.north();
+        var opposite = here.south();
+        var last = new PortalOpening.Step(here, same.up(), true);
+        tunnel.search.begin(last, 5);
+        tunnel.air.add(last.target());
+        tunnel.search.finish(true);
+        var walks = PortalWorksite.walks(tunnel, here, 0);
+        var pair = java.util.List.of(opposite.up(), same);
+        assertEquals(same, tunnel.search.next(tunnel, walks, pair, true).target());
+        tunnel.search.begin(new PortalOpening.Step(here, same, true), 50);
+        tunnel.search.finish(false);
+        assertEquals(opposite.up(), tunnel.search.next(tunnel, walks, pair, true).target());
+        tunnel.unsafe.add(opposite.up());
+        assertNull(tunnel.search.next(tunnel, walks, pair, true));
+    }
+
+    @Test void afterSelectingThePadTheNextContactUsesTheCurrentView() {
+        var left = FEET.west();
+        var right = FEET.east();
+        var eye = Vec3d.ofBottomCenter(FEET).add(0, 1.27, 0);
+        var targets = java.util.List.of(left.up(), right, left, right.up());
+        var east = PortalOpening.nearGaze(targets, eye, new Vec3d(1, 0, 0));
+        assertEquals(Set.of(right.up(), right), Set.copyOf(east.subList(0, 2)));
+        var west = PortalOpening.nearGaze(targets, eye, new Vec3d(-1, 0, 0));
+        assertEquals(Set.of(left.up(), left), Set.copyOf(west.subList(0, 2)));
+        assertEquals(Set.copyOf(targets), Set.copyOf(west));
     }
 
     @Test void aLostReturnDoesNotTurnTwoDisconnectedSmallPatchesIntoAReadyMold() {

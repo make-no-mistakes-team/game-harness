@@ -2085,7 +2085,8 @@ final class PortalCaster {
         var pad = moldCast ? PortalWorksite.basin(probe, site, covered) : work;
         if (pad == null) return rejectBank("lost dry floor while opening the mold", null);
         BlockPos occluded = null;
-        for (BlockPos p : pad.clear()) {
+        var cuts = moldCast ? PortalOpening.nearGaze(pad.clear(), player.getEyePos(), player.getRotationVec(1)) : pad.clear();
+        for (BlockPos p : cuts) {
             if (probe.unknown(p) || probe.isPassableAir(p)) continue;
             if (!probe.isClearableDryBlock(p)) return rejectBank("unsafe bank obstruction at " + p.toShortString(), null);
             var direct = new PortalOpening.Step(player.getBlockPos(), p, true);

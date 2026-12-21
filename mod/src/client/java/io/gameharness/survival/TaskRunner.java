@@ -1231,7 +1231,7 @@ final class TaskRunner {
                 // work, pickups, the queue and authorized field work first.
                 if (active == null && modelControlled) return;
             }
-            if (active != null) active = TaskPolicy.localWaterOrder(active, player.getX(), player.getZ());
+            if (active != null) active = waterSearch.admit(active, perception, travelProgress, player.getPos());
             if (active != null) active = fundNearbyCraft(active, player, world, currentTick);
             if (active != null) active = admitSurfaceTask(active, player, world, currentTick);
             if (active != null) active = prepareWorkstation(active, player, world, currentTick);
@@ -5874,14 +5874,28 @@ final class TaskRunner {
             scoopWater(direct, buckets, currentTick, true);
             return;
         }
-        if (activeTicks > (fit ? 440 : 55)) {
+        if (waterSearch.expired(fit, activeTicks, climbTicksSpent)) {
             if (activeTargetBlock != null && waterSearch.frontier() == null) waterSearch.reject(activeTargetBlock, currentTick);
             finishActive("partial", "no safe bucket contact on this approach", currentTick);
             return;
         }
         waterFillAimStableTicks = 0;
-        BlockPos target = stop ? waterSearch.stopSource(perception, feet, active.pos(), currentTick)
-            : waterSearch.choose(feet, pouredWater, active.pos(), perception.observedWater(), perception::getObserved, fit, currentTick);
+        var current = route.hasPlan() ? route.currentPlan() : null;
+        boolean retracing = travelProgress.retracing(current);
+        var approach = waterSearch.destination(active, perception, travelProgress, pathfinder, player,
+            feet, pouredWater, fit, currentTick, current, pos -> behindRetreat(feet, pos));
+        if (approach.stairs() != null) {
+            if (current != approach.stairs()) {
+                route.clear();
+                activeTargetBlock = null;
+                waterSearch.finishInspection();
+                route.setPlan(approach.stairs());
+            }
+            followStairs(player, active.pos(), 0, currentTick);
+            return;
+        }
+        if (retracing) route.clear();
+        BlockPos target = approach.target();
         if (behindRetreat(feet, target)) {
             finishActive("partial", "water bank leads back toward pursuers", currentTick);
             return;

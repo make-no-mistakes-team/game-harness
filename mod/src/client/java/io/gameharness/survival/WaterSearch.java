@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -21,6 +22,7 @@ final class WaterSearch {
     enum Scoop { SWAP, AIM, FAILED }
     enum Scout { LOOK, WALK, SURFACE, DEFER }
     record Contact(BlockPos cell, Vec3d point) {}
+    record Approach(BlockPos target, Pathfinder.Plan stairs) {}
 
     // A diagonal sliver past a stair lip may be the only part of the source in a use ray.
     private static final double[][] OFFSETS = {{.5, .85, .5}, {.1, .85, .5}, {.9, .85, .5},
@@ -54,6 +56,7 @@ final class WaterSearch {
     private Perception.WaterSound inspected;
     private int nextSurvey;
     private int searchEpoch;
+    private boolean tookStairs;
 
     static boolean source(BlockState state) {
         return state != null && state.isOf(Blocks.WATER) && state.getFluidState().isStill();
@@ -108,6 +111,85 @@ final class WaterSearch {
         return choose(feet, poured, waypoint, water, observed, fit, tick, null);
     }
 
+    private boolean requestedSource(TaskRunner.Task task, Perception sight, BlockPos feet) {
+        BlockPos p = task.pos();
+        return task.kind() == TaskRunner.TaskKind.FILL_WATER && "model".equals(task.source())
+            && !stop.detour(task) && p != null && p.getY() >= feet.getY() + 4
+            && sight.observedWater().contains(p) && source(sight.getObserved(p))
+            && !sight.isNearKnownLava(p.getX(), p.getY(), p.getZ());
+    }
+
+    TaskRunner.Task admit(TaskRunner.Task task, Perception sight, TravelProgress travel, Vec3d from) {
+        var local = TaskPolicy.localWaterOrder(task, from.x, from.z);
+        if (local == task) return task;
+        var feet = BlockPos.ofFloored(from);
+        return requestedSource(task, sight, feet) && travel.waterLanding(sight, feet, task.pos()) != null
+            ? task : local;
+    }
+
+    boolean expired(boolean fit, int ticks, int progress) {
+        int credit = fit && tookStairs ? Math.min(1200, progress) : 0;
+        return TaskRunner.effectiveActiveTicks(ticks, credit) > (fit ? 440 : 55);
+    }
+
+    // The bucket ray was checked first. Nearby usable water wins even partway
+    // up the flight. A named source alone never authorizes a blind climb.
+    Approach destination(TaskRunner.Task task, Perception sight, TravelProgress travel, Pathfinder paths,
+                         ClientPlayerEntity player, BlockPos feet, BlockPos poured, boolean fit, int tick,
+                         Pathfinder.Plan current, Predicate<BlockPos> avoid) {
+        if (stop.detour(task)) return new Approach(stopSource(sight, feet, task.pos(), tick), null);
+        BlockPos local = choose(feet, poured, task.pos(), sight.observedWater(), sight::getObserved, fit, tick,
+            p -> !sight.isNearKnownLava(p.getX(), p.getY(), p.getZ()) && !avoid.test(p));
+        BlockPos source = task.pos();
+        if (!fit || !requestedSource(task, sight, feet) || avoid.test(source) || blocked(source, sight::getObserved)
+                || local != null && (local.getY() <= feet.getY() + 3 || !tookStairs && !source.equals(local)))
+            return new Approach(local, null);
+
+        // A knockback or intervening action can move the player off the old
+        // flight. Replan from actual footing instead of steering at a stale step.
+        var route = travel.retracing(current) && current.steps().stream().anyMatch(step ->
+            step.from().getSquaredDistance(feet) <= 2 || step.to().getSquaredDistance(feet) <= 2)
+            ? current : null;
+        if (route == null) {
+            BlockPos landing = travel.waterLanding(sight, feet, source);
+            if (landing != null && !avoid.test(landing))
+                route = travel.waterStairs(paths, sight, player, feet, landing, tick, TaskRunner.scaffoldCount(player));
+        }
+        if (route == null) return new Approach(local, null);
+        if (!safeStairs(sight, route, avoid)) {
+            travel.blockStairs(tick);
+            return new Approach(null, null);
+        }
+        tookStairs = true;
+        // Don't lock the local bank choice to the distant waypoint as soon
+        // as it enters the radius. The next steps may reveal nearer water.
+        sourceTarget = null;
+        return new Approach(source, route);
+    }
+
+    static boolean safeStairs(Perception sight, Pathfinder.Plan route, Predicate<BlockPos> avoid) {
+        if (!route.observedTravel() || route.isEmpty() || route.steps().size() > 32) return false;
+        for (var step : route.steps()) {
+            var p = step.to();
+            if (avoid.test(p) || Pathfinder.isAdjacentToOpenLavaDrop(sight, p.getX(), p.getY(), p.getZ())
+                    || sight.isNearKnownLava(p.getX(), p.getY(), p.getZ())) return false;
+            for (var cell : step.toBreak()) {
+                if (sight.isNearKnownFluidAboveOrSide(cell.getX(), cell.getY(), cell.getZ())) return false;
+            }
+            var floor = sight.getObserved(p.down());
+            if (!Perception.isSolidSupport(floor)) {
+                if (!step.toPlace().contains(p.down()) || !Pathfinder.dry(floor) || !floor.isReplaceable()
+                        || !Perception.isSolidSupport(sight.getObserved(p.down(2)))) return false;
+            } else if (!LavaSearch.safeColumn(sight, p)) return false;
+            for (var cell : List.of(p, p.up())) {
+                var seen = sight.getObserved(cell);
+                if (!Pathfinder.dry(seen) && (seen == null || !step.toBreak().contains(cell)
+                        || !seen.getFluidState().isEmpty() || Perception.isHazardBlock(seen))) return false;
+            }
+        }
+        return true;
+    }
+
     boolean canStop(Perception sight, BlockPos feet, BlockPos waypoint, int tick) {
         if (tick < nextStopProbe) return false;
         if (stopSource(sight, feet, waypoint, tick) != null) return true;
@@ -154,7 +236,7 @@ final class WaterSearch {
         return best;
     }
 
-    private static boolean inRange(BlockPos feet, BlockPos pos, boolean fit) {
+    static boolean inRange(BlockPos feet, BlockPos pos, boolean fit) {
         int dx = pos.getX() - feet.getX(), dz = pos.getZ() - feet.getZ();
         int radius = fit ? 24 : 6;
         int rise = pos.getY() - feet.getY();
@@ -511,6 +593,7 @@ final class WaterSearch {
     }
 
     void endTask() {
+        tookStairs = false;
         bankTarget = inspecting = passByBank = null;
         stepUntil = -40;
         failedLeads = 0;

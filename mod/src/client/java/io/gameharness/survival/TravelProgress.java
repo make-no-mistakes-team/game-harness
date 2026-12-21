@@ -176,8 +176,34 @@ final class TravelProgress {
         return stairPlan;
     }
 
+    // A refill may use a stair only if the walked trail actually reached a
+    // level where the ordinary bank search could take over near this water.
+    BlockPos waterLanding(Perception sight, BlockPos feet, BlockPos source) {
+        BlockPos best = null;
+        for (int i = trail.size() - 1; i >= Math.max(0, trail.size() - 97); i--) {
+            BlockPos p = trail.get(i);
+            if (p.getY() < feet.getY() - 3) break;
+            if (p.getY() < feet.getY() + 4 || Math.abs(p.getY() - source.getY()) > 3
+                    || !WaterSearch.inRange(p, source, true) || !LavaSurvey.tread(sight, p)
+                    || !LavaSearch.safeColumn(sight, p)) continue;
+            if (best == null || p.getSquaredDistance(source) < best.getSquaredDistance(source)) best = p;
+        }
+        return best;
+    }
+
     Pathfinder.Plan stairRoute(Pathfinder paths, Perception sight, ClientPlayerEntity player,
                                BlockPos feet, BlockPos target, int tick) {
+        return stairRoute(paths, sight, player, feet, target, tick, null);
+    }
+
+    Pathfinder.Plan waterStairs(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                                BlockPos feet, BlockPos landing, int tick, int equipped) {
+        return stairRoute(paths, sight, player, feet, landing, tick,
+            Pathfinder.Options.travel(Math.min(1, equipped), false));
+    }
+
+    private Pathfinder.Plan stairRoute(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                                       BlockPos feet, BlockPos target, int tick, Pathfinder.Options repair) {
         stairPlan = null;
         if (tick < retryStairsAt || trail.isEmpty() || !feet.equals(trail.getLast())
                 || target != null && target.getY() - feet.getY() < 4) return null;
@@ -196,7 +222,14 @@ final class TravelProgress {
                         || higher.getSquaredDistance(target) < trail.get(leg).getSquaredDistance(target))) leg = j;
             }
             BlockPos next = trail.get(leg);
-            var plan = paths.search(sight, player, feet, Pathfinder.Goal.near(next, 0), RETRACE);
+            var goal = Pathfinder.Goal.near(next, 0);
+            var plan = paths.search(sight, player, feet, goal, RETRACE);
+            // A mining pocket can remove the bottom step. Use only a complete
+            // repair to the same walked landing, never an inferred route upward.
+            if (repair != null && !plan.complete()) {
+                var repaired = paths.search(sight, player, feet, goal, repair);
+                if (repaired.complete()) plan = repaired;
+            }
             // Far treads may have aged out of sight memory. Walk a known prefix
             // and let the next look refresh it, never infer a missing stair.
             if (!plan.isEmpty() && (plan.complete() || trail.lastIndexOf(plan.bestNode()) >= 0

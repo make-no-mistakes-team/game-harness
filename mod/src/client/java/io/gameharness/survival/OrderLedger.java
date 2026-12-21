@@ -21,7 +21,11 @@ import java.util.function.Predicate;
  */
 final class OrderLedger {
     record Disposition(String id, String status, String workId, String reason) {}
-    record Admission(boolean accepted, String reason, List<Disposition> dispositions) {}
+    record Admission(boolean accepted, String reason, List<Disposition> dispositions) {
+        boolean addsOrders() {
+            return dispositions.stream().anyMatch(d -> "waiting".equals(d.status) || "retained".equals(d.status));
+        }
+    }
     record Change(Admission admission, boolean replacing, Task retained, Task refill) {}
     private record Slot(Task request, String workId) {}
     private record Finished(Task task, TaskReceipt receipt) {}
@@ -36,6 +40,7 @@ final class OrderLedger {
     // There is at most one foreground owner. Retirement removes its logical
     // slots immediately, but the skill may still observe a pending effect.
     private Task settling;
+    private Finished partialSearch;
     private int lostThrough = -1;
 
     List<Disposition> liveOrders() {
@@ -48,12 +53,37 @@ final class OrderLedger {
     }
 
     void clear() {
+        partialSearch = null;
         slots.clear();
         paused.clear();
         recent.clear();
         settling = null;
         lostThrough = -1;
     }
+
+    // Only the last physical search may carry a conditional follow-on.
+    // A logical alias, an unstarted child behind a prerequisite and a
+    // superseded action settling late are not evidence of this outcome.
+    Task finalSearch(String id) {
+        Task work = null;
+        for (Slot slot : slots) {
+            if (!slot.workId.equals(id)) return null;
+            if (slot.request.id().equals(id)) work = slot.request;
+        }
+        return isSearch(work) ? work : null;
+    }
+
+    private static boolean isSearch(Task work) {
+        return work != null && (work.kind() == TaskKind.EXPLORE || work.kind() == TaskKind.EXPLORE_CAVE);
+    }
+
+    Task partialSince(String id, int basis) {
+        return partialSearch != null && partialSearch.receipt.id().equals(id)
+            && partialSearch.receipt.tick() > Math.max(basis, lostThrough)
+            ? partialSearch.task : null;
+    }
+
+    void forgetPartial() { partialSearch = null; }
 
     static Change decline(List<Task> tasks, String reason) {
         var decisions = tasks.stream().map(t -> new Disposition(t.id(), "declined", "", reason)).toList();
@@ -265,6 +295,7 @@ final class OrderLedger {
 
         queue.clear();
         queue.addAll(jobs);
+        if (!pending.isEmpty()) partialSearch = null;
         if (replacing && active != null && model(active) && head == null) settling = active;
         slots = next;
         paused.removeIf(id -> slots.stream().noneMatch(s -> s.workId.equals(id)));
@@ -277,17 +308,19 @@ final class OrderLedger {
             task.target(), outcome, detail, tick);
     }
 
-    void finish(Task work, Deque<Task> queue, String outcome, String detail, int tick,
+    /** Return the physical result so detours and their parents see the same interruption. */
+    TaskReceipt finish(Task work, Deque<Task> queue, String outcome, String detail, int tick,
                 Predicate<Task> satisfied, Consumer<TaskReceipt> receipt) {
         // An unassigned look is neither an execution attempt nor evidence for
         // a delayed survey order. Do not evict paid receipts with idle ticks.
-        if (FieldWork.observation(work)) return;
+        if (FieldWork.observation(work)) return null;
         boolean retired = work.equals(settling);
-        if (model(work) && !retired && slots.stream().noneMatch(s -> s.workId.equals(work.id()))) return;
+        if (model(work) && !retired && slots.stream().noneMatch(s -> s.workId.equals(work.id()))) return null;
         if (queue.stream().anyMatch(t -> t.id().equals(work.id()))) {
             if (model(work)) paused.add(work.id());
-            receipt.accept(result(work, "interrupted", detail, tick));
-            return;
+            TaskReceipt pause = result(work, "interrupted", detail, tick);
+            receipt.accept(pause);
+            return pause;
         }
         paused.remove(work.id());
         TaskReceipt physical = result(work, outcome, retired ? "settled after retirement, " + detail : detail, tick);
@@ -298,15 +331,17 @@ final class OrderLedger {
         if (retired) {
             settling = null;
             if (!"replaced".equals(outcome)) receipt.accept(physical);
-            return;
+            return physical;
         }
         if (!model(work)) {
+            if ("field".equals(work.source())) partialSearch = null;
             receipt.accept(physical);
-            return;
+            return physical;
         }
         // Every explicit edge goes to an earlier ordinal. One forward scan also
         // covers children of aliases when the physical job has a different id.
         var failed = new HashSet<String>();
+        partialSearch = null;
         for (var it = slots.iterator(); it.hasNext();) {
             Slot slot = it.next();
             Task request = slot.request;
@@ -322,11 +357,16 @@ final class OrderLedger {
                 verdict = "completed";
                 why = "confirmed smaller quota from " + work.id();
             }
-            receipt.accept(result(request, verdict, why, tick));
+            TaskReceipt settled = result(request, verdict, why, tick);
+            receipt.accept(settled);
+            if (work.id().equals(request.id()) && isSearch(work) && "partial".equals(verdict))
+                partialSearch = new Finished(work, settled);
             switch (verdict) {
                 case "failed", "blocked", "refused", "timeout" -> failed.add(request.id());
             }
         }
         if (!failed.isEmpty()) queue.removeIf(t -> failed.contains(t.id()));
+        if (!slots.isEmpty()) partialSearch = null;
+        return physical;
     }
 }

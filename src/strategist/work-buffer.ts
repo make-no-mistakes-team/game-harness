@@ -15,7 +15,7 @@ interface Snapshot {
   activeTask?: Order | null;
   queuedTasks: Order[];
   modelOrders?: { workId: string }[];
-  fieldWork?: FieldRule[];
+  fieldWork?: (FieldRule & { after?: string })[];
   activeFurnace?: { remainingSec: number };
   recentReceipts?: { id: string; outcome: string }[];
   inventory: Record<string, number>;
@@ -106,6 +106,8 @@ export interface WorkBuffer {
   orders: number;
   idleOptions: number;
   tailId?: string;
+  searchId?: string;
+  depositId?: string;
 }
 
 /** One per model session. Learn from actual order replies, since a short
@@ -113,6 +115,7 @@ export interface WorkBuffer {
 export class PlanningWindow {
   private samples: number[] = [];
   private askedTail?: string;
+  private askedDeposit?: string;
 
   recordOrders(elapsedMs: number) {
     this.samples.push(elapsedMs);
@@ -128,21 +131,33 @@ export class PlanningWindow {
     // A field detour borrows the foreground from a route. The resumed
     // route remains the head of the itinerary, not an extra follow-on.
     const route = orders[1];
-    const detour = orders[0]?.source === "field" && route?.source === "model"
+    const detour = orders[0]?.source === "field" && (route?.source === "model"
+      || route?.source === "field" && route.kind === "explore" && route.target.startsWith("seek:"))
       && (["explore", "explore_cave", "dig_down", "navigate"].includes(route.kind)
         || snapshot.recentReceipts?.some(r => r.id === route.id && r.outcome === "interrupted"));
     const independent = orders.some((order, i) => i >= (detour ? 2 : 1)
       && !order.prerequisite && addsWork(order, orders.slice(0, i), snapshot));
     const cooking = snapshot.activeTask?.kind === "smelt" && (snapshot.activeFurnace?.remainingSec ?? 0) > leadSec;
-    const state = cooking ? "cooking" : !orders.length ? "empty" : independent || idleOptions ? "buffered" : "uncovered";
-    return { state, leadSec, orders: orders.length, idleOptions, tailId: orders.at(-1)?.id };
+    const tail = orders.at(-1);
+    const search = tail?.source === "model" && (tail.kind === "explore" || tail.kind === "explore_cave")
+      && orders.length === (detour ? 2 : 1) ? tail : undefined;
+    // Collecting a matching deposit can settle the paused search on the next tick.
+    // A reserve for a partial result would not run on this successful path.
+    const depositId = detour && search?.kind === "explore_cave" && orders[0]?.kind === "mine_ore"
+      && orders[0].target === search.target ? orders[0].id : undefined;
+    const guarded = !!search && snapshot.fieldWork?.some(rule => rule.when === "if_partial" && rule.after === search.id);
+    const state = cooking ? "cooking" : !orders.length ? "empty"
+      : independent || idleOptions || (guarded && !depositId) ? "buffered" : "uncovered";
+    return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId,
+      searchId: !guarded && (snapshot.fieldWork?.length ?? 0) < 3 ? search?.id : undefined };
   }
 
   // A dependent chain can disappear at a single failure. Ask once per
   // exposed tail, even as the head changes or a local prerequisite runs.
   schedule(buffer: WorkBuffer) {
     if (buffer.state === "cooking" || buffer.state === "buffered") this.askedTail = undefined;
-    const replenish = buffer.state === "uncovered" && buffer.tailId !== this.askedTail;
+    const replenish = buffer.state === "uncovered" && (buffer.tailId !== this.askedTail
+      || !!buffer.depositId && buffer.depositId !== this.askedDeposit);
     return {
       replenish,
       cooldownMs: replenish ? Math.max(8_000, 20_000 - buffer.leadSec * 1000) : 18_000,
@@ -152,9 +167,10 @@ export class PlanningWindow {
 
   requested(buffer: WorkBuffer) {
     this.askedTail = buffer.state === "uncovered" ? buffer.tailId : undefined;
+    if (buffer.depositId) this.askedDeposit = buffer.depositId;
   }
 
-  reset() { this.askedTail = undefined; }
+  reset() { this.askedTail = this.askedDeposit = undefined; }
 }
 
 export function continuityPrompt(buffer: WorkBuffer) {
@@ -162,5 +178,8 @@ export function continuityPrompt(buffer: WorkBuffer) {
   const reason = buffer.state === "empty"
     ? "No direct orders remain. Choose useful work now."
     : "The remaining work has no clear independent follow-on. One failure can end a dependent chain.";
-  return `${reason} Plan for roughly ${buffer.leadSec}s of reply delay. When useful, append an independent next result with replaceQueue=false or authorize an idle fieldWork alternative that will still be needed if this work ends early. Nearby rules need a matching lead. Avoid duplicate spending or busywork. Wait for fresh evidence when no safe next step is known.`;
+  const opportunity = buffer.depositId
+    ? "The current deposit can finish the interrupted search. Consider what work will be useful after collection. Do not spend uncollected stock."
+    : buffer.searchId ? "If the search succeeds you may want to reassess. If it runs out of leads, you can separately authorize one bounded search elsewhere with if_partial." : "";
+  return `${reason} ${opportunity} When useful, append an independent next result with replaceQueue=false or authorize an idle fieldWork alternative that will still be needed if this work ends early. Nearby rules need a matching lead. Avoid duplicate spending or busywork. Wait for fresh evidence when no safe next step is known.`;
 }

@@ -98,6 +98,8 @@ test("resuming the interrupted route after an authorized detour still needs a fo
   const state = { activeTask: field, queuedTasks: [trip], inventory: {} };
   expect(window.inspect(state).state).toBe("uncovered");
   expect(window.inspect({ ...state, queuedTasks: [{ ...trip, kind: "navigate" }] }).state).toBe("uncovered");
+  expect(window.inspect({ ...state,
+    queuedTasks: [{ ...trip, kind: "explore", target: "seek:another pass", source: "field" }] }).state).toBe("uncovered");
   expect(window.inspect({ ...state, queuedTasks: [trip, { ...craft, prerequisite: undefined }] }).state).toBe("buffered");
 });
 
@@ -120,6 +122,27 @@ test("already-held supplies and the same chest twice are poor insurance against 
   const returning = { ...state, activeTask: { ...cut, kind: "descend_drop" } };
   expect(window.inspect({ ...returning, queuedTasks: [{ ...loot, knownEmpty: true }] }).state).toBe("uncovered");
   expect(window.inspect({ ...returning, queuedTasks: [loot] }).state).toBe("buffered");
+});
+
+test("a matching physical deposit can settle the last search even with a partial-only reserve", () => {
+  const window = new PlanningWindow();
+  const search = { ...cut, id: "cave", kind: "explore_cave", target: "iron", count: 16 };
+  const state = { activeTask: search, queuedTasks: [], inventory: {} };
+  const first = window.inspect(state);
+  expect(first.searchId).toBe("cave");
+  expect(continuityPrompt(first)).toContain("if_partial");
+  expect(continuityPrompt(first)).not.toContain("seconds");
+  window.requested(first);
+  const fieldWork = [{ when: "if_partial", kind: "explore", target: "seek:other gallery", count: 48, after: "cave" }] as const;
+  expect(window.inspect({ ...state, fieldWork: [...fieldWork] }).state).toBe("buffered");
+  const deposit = { ...search, source: "field", id: "mine", kind: "mine_ore", count: 8 };
+  const mining = window.inspect({ ...state, activeTask: deposit, queuedTasks: [search], fieldWork: [...fieldWork] });
+  expect(window.schedule(mining).replenish).toBe(true);
+  expect(continuityPrompt(mining)).toContain("uncollected stock");
+  window.requested(mining);
+  expect(window.schedule(mining).replenish).toBe(false);
+  expect(window.inspect({ ...state, queuedTasks: [craft] }).searchId).toBeUndefined();
+  expect(window.inspect({ ...state, activeTask: { ...search, source: "field" } }).searchId).toBeUndefined();
 });
 
 test("production loop handles delayed permissions, detours, protected waits and failed reviews", async () => {

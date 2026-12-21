@@ -62,10 +62,17 @@ final class StrategistBridge {
             if (refusal.isEmpty() && appendIdle && !actor.fieldWork.canAppendIdle(fieldWork, basisTick)) {
                 refusal = "landing alternatives overlap existing work or exceed the three-rule limit";
             }
+            if (refusal.isEmpty() && fieldWork != null && !fieldWork.isEmpty()
+                    && fieldWork.getFirst().when() == FieldWork.When.IF_PARTIAL) {
+                if (actor.reserveSearch(planId, fieldWork.getFirst(), basisTick))
+                    return new OrderLedger.Admission(true, "", List.of());
+                refusal = "search has changed, already has a fallback, or no permission slot remains";
+            }
             if (refusal.isEmpty()) {
                 var result = actor.applyModelPlan(tasks, replaceQueue, safeExcavation, descentMethod,
                     basisTick, tick, basisWorkIds);
                 if (result.accepted()) {
+                    if (replaceQueue || fieldWork != null || result.addsOrders()) actor.fieldWork.revisedAt(tick);
                     if (appendIdle) actor.fieldWork.append(planId, fieldWork);
                     else actor.fieldWork.accept(planId, replaceQueue, fieldWork);
                 }
@@ -698,15 +705,20 @@ final class StrategistBridge {
             var rules = new ArrayList<FieldWork.Rule>();
             for (var entry : obj.getAsJsonArray("fieldWork")) {
                 var item = entry.getAsJsonObject();
+                if (item.has("after") && !item.getAsJsonPrimitive("after").isString()) throw new IllegalArgumentException();
                 var rule = new FieldWork.Rule(FieldWork.When.valueOf(str(item, "when").toUpperCase(Locale.ROOT)),
                     TaskRunner.TaskKind.valueOf(str(item, "kind").toUpperCase(Locale.ROOT)),
-                    str(item, "target"), integer(item, "count"));
+                    str(item, "target"), integer(item, "count"), item.has("after") ? str(item, "after") : null);
                 if (goalComplete || rules.size() == 3 || rules.contains(rule)) throw new IllegalArgumentException();
                 rules.add(rule);
             }
             field = List.copyOf(rules);
         }
         boolean appendIdle = obj.has("appendIdle") && flag(obj, "appendIdle");
+        if (field != null && field.stream().anyMatch(rule -> rule.when() == FieldWork.When.IF_PARTIAL)
+                && (field.size() != 1 || !seen.contains(field.getFirst().after()) || replace || !tasks.isEmpty()
+                    || appendIdle || safeMode != null || !combatStance.isEmpty() || descentMethod != null
+                    || !str(obj, "waitStyle").isEmpty())) throw new IllegalArgumentException();
         if (appendIdle && (replace || goalComplete || safeMode != null || !combatStance.isEmpty()
                 || descentMethod != null || !str(obj, "waitStyle").isEmpty() || field == null || field.isEmpty()
                 || field.stream().anyMatch(rule -> rule.when() != FieldWork.When.IDLE))) throw new IllegalArgumentException();

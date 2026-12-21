@@ -18,9 +18,11 @@ import net.minecraft.util.math.BlockPos;
  * drains. Both use the normal hands, safety checks and result reporting.
  */
 final class FieldWork {
-    enum When { NEARBY, IDLE }
+    enum When { NEARBY, IDLE, IF_PARTIAL }
 
-    record Rule(When when, TaskKind kind, String target, int count) {
+    record Rule(When when, TaskKind kind, String target, int count, String after) {
+        Rule(When when, TaskKind kind, String target, int count) { this(when, kind, target, count, null); }
+
         boolean sameResult(Rule other) {
             return kind == other.kind && target.equals(other.target) && count == other.count;
         }
@@ -44,6 +46,10 @@ final class FieldWork {
                 case CAST_PORTAL -> count == 1 && List.of("shore", "frame", "either").contains(target);
                 default -> false;
             };
+            if (when == When.IF_PARTIAL) {
+                valid = kind == TaskKind.EXPLORE && after != null && !after.isBlank() && count > 0 && count <= 512
+                    && target.startsWith("seek:") && !target.replaceFirst("^seek:(surface:|underground:)?", "").isBlank();
+            } else if (after != null) valid = false;
             if (!valid) throw new IllegalArgumentException("invalid field instruction");
         }
     }
@@ -60,9 +66,15 @@ final class FieldWork {
     private String waitingSearch;
     private int spotted;
     private Task interruptedSearch, deposit, filled;
+    private Rule branch;
+    private boolean ready;
+    private int revised = -1;
 
     void clear() {
         remaining.clear();
+        branch = null;
+        ready = false;
+        revised = -1;
         used.clear();
         excursion = waitingSearch = null;
         interruptedSearch = deposit = filled = null;
@@ -71,12 +83,46 @@ final class FieldWork {
     }
     boolean pending() { return !remaining.isEmpty(); }
 
+    // An older request may cross a terminal receipt, never an explicit clear
+    // or a new decision about which work to keep.
+    void revisedAt(int tick) { revised = tick; }
+
     /** A null revision keeps the existing alternatives unless replacing the plan. */
     void accept(String id, boolean replace, List<Rule> rules) {
         if (rules == null && !replace) return;
+        cancelBranch();
         arrival = false;
         remaining.clear();
         if (rules != null) append(id, rules);
+    }
+
+    /** A single conditional addition never replaces existing permissions. */
+    boolean reserve(String plan, Rule rule, int basis, OrderLedger orders) {
+        if (basis < revised || branch != null || rule.when() != When.IF_PARTIAL
+                || remaining.size() >= 3 || overlaps(rule, basis)) return false;
+        Task search = orders.finalSearch(rule.after());
+        if (search == null) search = orders.partialSince(rule.after(), basis);
+        if (search == null || rule.target().equals(search.target())) return false;
+        branch = rule;
+        append(plan, List.of(rule));
+        reconcile(orders);
+        return true;
+    }
+
+    void reconcile(OrderLedger orders) {
+        if (branch == null || ready || orders.finalSearch(branch.after()) != null) return;
+        if (orders.partialSince(branch.after(), -1) == null) {
+            cancelBranch();
+            return;
+        }
+        orders.forgetPartial();
+        ready = true;
+    }
+
+    void cancelBranch() {
+        if (branch != null) remaining.removeIf(o -> o.rule() == branch);
+        branch = null;
+        ready = false;
     }
 
     // Validate before admitting any accompanying tasks. Never reconstruct
@@ -84,10 +130,14 @@ final class FieldWork {
     boolean canAppendIdle(List<Rule> rules, int basis) {
         if (rules == null || rules.isEmpty() || remaining.size() + rules.size() > 3) return false;
         for (Rule rule : rules) {
-            if (rule.when() != When.IDLE || remaining.stream().anyMatch(o -> o.rule().sameResult(rule))
-                    || used.stream().anyMatch(u -> u.tick() >= basis && u.rule().sameResult(rule))) return false;
+            if (rule.when() != When.IDLE || overlaps(rule, basis)) return false;
         }
         return true;
+    }
+
+    private boolean overlaps(Rule rule, int basis) {
+        return remaining.stream().anyMatch(o -> o.rule().sameResult(rule))
+            || used.stream().anyMatch(u -> u.tick() >= basis && u.rule().sameResult(rule));
     }
 
     void append(String id, List<Rule> rules) {
@@ -102,7 +152,10 @@ final class FieldWork {
     }
 
     static boolean travel(Task work) {
-        if (work == null || "field".equals(work.source())) return false;
+        if (work == null) return false;
+        // A directed reserve can encounter another authorized lead. A
+        // short nearby detour cannot recursively start a second one.
+        if ("field".equals(work.source())) return ResourceExpedition.directed(work);
         return switch (work.kind()) {
             case EXPLORE, EXPLORE_CAVE, DIG_DOWN -> true;
             case NAVIGATE -> "model".equals(work.source());
@@ -113,6 +166,7 @@ final class FieldWork {
     // A landmark may first come into view on the last step. Recheck the
     // granted nearby options once before spending on the onward itinerary.
     void finish(Task work, String result) {
+        if ("interrupted".equals(result)) return;
         if (deposit != null && deposit.id().equals(work.id())) {
             if ("completed".equals(result)) filled = interruptedSearch;
             interruptedSearch = deposit = null;
@@ -168,11 +222,12 @@ final class FieldWork {
         for (var it = remaining.iterator(); it.hasNext();) {
             Option option = it.next();
             Rule rule = option.rule();
-            if (!idle && rule.when() == When.IDLE) continue;
+            if (!idle && rule.when() != When.NEARBY || rule.when() == When.IF_PARTIAL && !ready) continue;
             Task request = new Task(option.id(), rule.kind(), rule.target(), rule.count(), null, safeMode, "field");
             if (satisfied.test(request)) {
                 consumed(rule, tick);
                 it.remove();
+                if (rule == branch) cancelBranch();
                 continue;
             }
             Task chosen = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL
@@ -180,6 +235,7 @@ final class FieldWork {
             if (chosen == null) continue;
             consumed(rule, tick);
             it.remove();
+            if (ready) cancelBranch();
             if (rule.when() == When.NEARBY && rule.kind() != TaskKind.CAST_PORTAL) {
                 excursion = chosen.id();
                 from = feet.toImmutable();
@@ -206,6 +262,7 @@ final class FieldWork {
             entry.addProperty("kind", rule.kind().name().toLowerCase(Locale.ROOT));
             entry.addProperty("target", rule.target());
             entry.addProperty("count", rule.count());
+            if (rule.after() != null) entry.addProperty("after", rule.after());
             list.add(entry);
         }
         return list;

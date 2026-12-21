@@ -34,6 +34,7 @@ Set dependsOnPrevious=true only if this step needs the preceding order in this s
 You may also authorize fieldWork. Up to three one-shot alternatives apply in order during this visit. A nearby rule interrupts only a free travel or excavation step and resumes the itinerary after the detour. An idle rule starts only after the queue ends. Set null to leave permissions alone on append, [] to clear. A replacement clears omitted permissions. Choose these yourself to act on discoveries or continue purposeful work while you think. An active field order has source "field". Check fieldWork to see what remains.
 - nearby requires a local lead or a funded site. Choose mine_ore (iron, coal, diamond), gather_wood (logs), mine_stone (stone), gather_flint (flint), fill_water (water), explore_cave (lava, inspect a local sound or bank) or cast_portal (shore, frame, either). A cast permission authorizes construction, ignition and entry. A survey alone never does.
 - idle also allows gather_food (food), explore (surface, lava, seek:<purpose>) and explore_cave (iron, coal, diamond, lava). Use total stock 1–64, count 1 for water or portal, target Y for cave, or 0–512 for explore.
+- if_partial adds one alternative when only one model search (explore or explore_cave) remains. With replaceQueue=false and tasks=[], send just this rule, kind=explore, a different seek:<purpose> and a bounded distance of 1–512. The player keeps existing permissions. It can start the alternative only after this exact search reports partial and no work remains. Success, interruption and replacement do not trigger it. Choose it only when useful.
 
 Available composable skills:
 - gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
@@ -213,7 +214,7 @@ interface LiveState {
     threats: { kind: string; dist: number; occluded: boolean; swelling?: boolean; drawing?: boolean }[];
   };
   modelOrders?: OrderDisposition[];
-  fieldWork?: (FieldRule & { id?: string })[];
+  fieldWork?: (FieldRule & { id?: string; after?: string })[];
   appliedPlan?: { planId: string; tick: number; accepted?: boolean; reason?: string; dispositions?: OrderDisposition[] };
   descent?: {
     nearbyDrop: boolean;
@@ -297,6 +298,8 @@ function parsePlanArgs(raw: string, hasWork: boolean, custom: boolean): ParsedPl
     if (typeof fieldWork === "string") return fieldWork;
     if (goalComplete && fieldWork?.length) return "Clear fieldWork when reporting completion.";
     if (!Array.isArray(o.tasks)) return "Provide tasks as an array.";
+    if (fieldWork?.[0]?.when === "if_partial" && (o.replaceQueue || o.tasks.length))
+      return "An if_partial alternative needs replaceQueue=false and tasks=[].";
     if (o.tasks.length > 5) return "Submit at most five tasks. Keep later steps in memoryNotes.";
     if (goalComplete && (o.tasks.length || !o.rationale.trim())) return "Report what you observed and submit no further tasks.";
     if (!goalComplete && !o.tasks.length && (o.replaceQueue || !hasWork))
@@ -739,6 +742,8 @@ export function composeMacroStrategist(options: StrategistOptions,
         await logEvent("plan_discarded", { ...request, category: current ? "context_changed" : "missing_state" });
         return;
       }
+      const partial = parsed.fieldWork?.[0]?.when === "if_partial" ? parsed.fieldWork[0] : undefined;
+      const fieldWork = partial ? [{ ...partial, after: buffer.searchId }] : parsed.fieldWork;
       const idleGrant = parsed.fieldWork?.some(rule => rule.when === "idle");
       if (preparingTail && (parsed.replaceQueue || parsed.goalComplete
           || parsed.fieldWork?.some(rule => rule.when !== "idle"))) {
@@ -748,8 +753,15 @@ export function composeMacroStrategist(options: StrategistOptions,
       // Only a landing prefetch may add idle permissions. All regular
       // revisions, including an explicit clear, retain replacement semantics.
       const appendIdle = preparingTail && !!idleGrant;
-      const appendOnly = appendIdle || !parsed.replaceQueue && parsed.tasks.length > 0 && parsed.fieldWork === null;
-      const keepOnly = !parsed.goalComplete && !parsed.tasks.length && !idleGrant;
+      const appendOnly = appendIdle || !!partial || !parsed.replaceQueue && parsed.tasks.length > 0 && parsed.fieldWork === null;
+      const keepOnly = !parsed.goalComplete && !parsed.tasks.length && !idleGrant && !partial;
+      // Bind only to the physical search in the original snapshot. A pause
+      // leaves it live. A terminal result must be visible under that exact id.
+      if (partial && (!buffer.searchId || !itinerary(current).some(t => t.id === buffer.searchId)
+          && !current.recentReceipts.some(r => r.id === buffer.searchId && r.tick > st.tick && r.outcome === "partial"))) {
+        await logEvent("plan_discarded", { ...request, category: "search_changed" });
+        return;
+      }
       if (current.appliedPlan?.planId !== st.appliedPlan?.planId || unseenWork(st, current, appendOnly)
           || (keepOnly && !itinerary(current).some(t => t.id === ongoing?.id))) {
         planning.reset();
@@ -760,7 +772,7 @@ export function composeMacroStrategist(options: StrategistOptions,
 
       // Replenishment cannot set the actor's current combat, excavation
       // or descent preferences. The new orders retain their own safe mode.
-      const controls = preparingTail ? {} : {
+      const controls = preparingTail || partial ? {} : {
         excavationMode: parsed.excavationMode, combatStance: parsed.combatStance,
         descentMethod: parsed.descentMethod, waitStyle: parsed.waitStyle,
       };
@@ -782,7 +794,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         ...controls,
         goalComplete: parsed.goalComplete,
         appendIdle,
-        fieldWork: parsed.fieldWork,
+        fieldWork,
         tasks: parsed.tasks,
       };
       const tmp = join(stratDir, `.plan-${planId}.tmp`);
@@ -813,7 +825,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         ...(thinking.trim() ? { summary: displayThought(thinking) } : {}),
         ...controls,
         appendIdle,
-        fieldWork: parsed.fieldWork,
+        fieldWork,
         tasks: parsed.tasks,
       });
     } catch {

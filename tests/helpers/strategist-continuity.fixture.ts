@@ -86,6 +86,68 @@ async function scenario(name: string, initial: Data, reply: (save: (patch: Data)
 try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
+  const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
+  for (const result of ["live", "partial", "completed", "interrupted", "stale", "other", "life", "visit",
+      "replaced", "detour", "superseded"]) {
+    const run = await scenario("conditional-" + result, { activeTask: route, fieldWork: [nearby] }, async save => {
+      now += 9336;
+      await save({ tick: 207, activeTask: result === "live" ? route : result === "detour" ? field : inspect,
+        queuedTasks: result === "detour" ? [route] : [],
+        appliedPlan: result === "superseded" ? { planId: "clear", tick: 185, accepted: true } : undefined,
+        life: result === "life" ? 2 : 1, visit: result === "visit" ? 2 : 1,
+        recentReceipts: result === "live" ? [] : [{ id: result === "other" ? "another" : route.id,
+          kind: route.kind, target: route.target, tick: result === "stale" ? 10 : 130,
+          outcome: result === "detour" ? "interrupted" : ["other", "life", "visit", "stale", "superseded"].includes(result)
+            ? "partial" : result, detail: "search update" }] });
+      return { tasks: [], fieldWork: [{ ...fallback, after: "invented" }] };
+    });
+    const accepted = result === "partial" || result === "live" || result === "detour";
+    assert.equal(run.result().plansPublished, accepted ? 1 : 0, result);
+    if (accepted) {
+      const plan = await run.readPlan();
+      assert.deepEqual(plan.fieldWork, [{ ...fallback, after: route.id }], "host binds physical id");
+      assert.deepEqual(plan.tasks, []);
+      assert.equal(plan.combatStance, undefined);
+      assert.equal(plan.replaceQueue, false);
+      assert.equal(plan.appendIdle, false);
+    }
+    await run.stop();
+  }
+
+  // A pre-discovery keep did not cover the successful deposit. The vein can
+  // settle the paused search immediately, before the next periodic review.
+  for (const mode of ["success", "failure", "unrelated"]) {
+    let turns = 0;
+    const deposit = { id: "ore", source: "field", kind: "mine_ore", target: mode === "unrelated" ? "coal" : "iron", count: 8 };
+    const run = await scenario("deposit-" + mode, { activeTask: route }, async () => {
+      turns++;
+      if (turns === 1) return {};
+      if (turns === 2 && mode === "failure") return null;
+      return append;
+    });
+    await run.ack();
+    await run.advance(15_750, { activeTask: deposit, queuedTasks: [route], inventory: { raw_iron: 1 } });
+    if (mode === "unrelated") assert.equal(run.result().requests, 1);
+    else {
+      assert.equal(run.result().requests, 2);
+      if (mode === "failure") {
+        assert.equal(run.result().providerErrors, 1);
+        assert.equal(run.result().plansPublished, 1);
+        await run.advance(1000);
+        assert.equal(run.result().requests, 2);
+        await run.advance(9000);
+        assert.equal(run.result().requests, 3, "provider failure cannot consume the deposit observation");
+      }
+      assert.equal(run.result().plansPublished, 2);
+      const plan = await run.readPlan();
+      assert.equal(plan.replaceQueue, false);
+      assert.equal(plan.tasks[0].target, "furnace");
+      await run.ack();
+      await run.advance(10_000, { inventory: { raw_iron: 4 } });
+      assert.equal(run.result().plansPublished, 2, "each pickup is not a new discovery");
+    }
+    await run.stop();
+  }
   for (const grant of [true, false]) {
     let opening = true;
     const run = await scenario(grant ? "grant" : "stale-keep", { activeTask: inspect }, async save => {

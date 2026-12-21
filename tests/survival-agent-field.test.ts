@@ -27,3 +27,13 @@ test("a reply overtaken by a conditional start cannot replace the new action", (
   expect(unseenWork(current, { ...current, tick: 82 })).toBe(false);
   expect(unseenWork(snapshot, { ...current, activeTask: { id: "local-4", source: "local" } })).toBe(false);
 });
+
+test("only a single bounded search can be reserved for a partial result", () => {
+  const search: FieldRule = { when: "if_partial", kind: "explore", target: "seek:underground:another gallery", count: 48 };
+  expect(parseFieldWork([{ ...search, after: "invented" }])).toEqual([search]);
+  for (const invalid of [[{ ...search, count: 0 }], [{ ...search, count: 513 }],
+    [{ ...search, target: "seek:surface:" }], [{ ...search, kind: "cast_portal", target: "shore", count: 1 }],
+    [search, { ...search, when: "idle", target: "surface" }]]) {
+    expect(typeof parseFieldWork(invalid)).toBe("string");
+  }
+});

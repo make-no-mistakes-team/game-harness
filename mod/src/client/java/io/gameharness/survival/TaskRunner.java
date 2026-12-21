@@ -691,6 +691,12 @@ final class TaskRunner {
         finishActive("replaced", "released after committed action", tick);
     }
 
+    boolean reserveSearch(String plan, FieldWork.Rule rule, int basis) {
+        if (changingPlan || active != null && "field".equals(active.source())
+                && orders.finalSearch(rule.after()) == null) return false;
+        return fieldWork.reserve(plan, rule, basis, orders);
+    }
+
     OrderLedger.Admission applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode,
             SafeDescent.Method descentMethod, int basisTick, int currentTick) {
         return applyModelPlan(tasks, replaceQueue, safeMode, descentMethod, basisTick, currentTick, null);
@@ -710,6 +716,7 @@ final class TaskRunner {
         var change = orders.admit(active, changingPlan, queue, tasks == null ? List.of() : tasks, replaceQueue,
             seenIds, basisTick, currentTick, this::satisfiedNow, this::recordReceipt);
         if (!change.admission().accepted()) return change.admission();
+        if (change.admission().addsOrders()) fieldWork.cancelBranch();
 
         modelControlled = true;
         if (safeMode != null) safeExcavationMode = safeMode;
@@ -11499,12 +11506,21 @@ final class TaskRunner {
                 observation.endScout(client.player.getBlockPos());
             if (active.kind() == TaskKind.EYE) eyes.reset();
             if (active.kind() == TaskKind.ENGAGE) ranged.reset();
+            var physical = orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);
+            if (physical != null) {
+                outcome = physical.outcome();
+                fieldWork.finish(active, outcome);
+            }
+            fieldWork.reconcile(orders);
             if (!observing && tracer != null) {
-                tracer.event("task_finish",
-                    "kind", active.kind().name().toLowerCase(),
-                    "target", active.target(),
-                    "outcome", outcome,
-                    "detail", detail);
+                var result = new com.google.gson.JsonObject();
+                result.addProperty("id", active.id());
+                result.addProperty("source", active.source());
+                result.addProperty("kind", active.kind().name().toLowerCase(java.util.Locale.ROOT));
+                result.addProperty("target", active.target());
+                result.addProperty("outcome", outcome);
+                result.addProperty("detail", detail);
+                tracer.event("task_finish", result);
             }
             if (!observing && !"completed".equals(outcome) && !"replaced".equals(outcome) && "local".equals(active.source())) {
                 localTaskFailureCooldownUntil.put(
@@ -11516,8 +11532,6 @@ final class TaskRunner {
                     && InventoryTriage.freeSlots(client.player) < InventoryTriage.WORKSPACE_SLOTS) {
                 pickWorkspace.failed(InventoryTriage.freeSlots(client.player));
             }
-            fieldWork.finish(active, outcome);
-            orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);
         }
         if (active != null && active.kind() == TaskKind.SMELT) {
             if (smeltRecovery && unfinishedSmelts.containsKey(placedFurnacePos)) smeltRetryTick = tick + 1200;

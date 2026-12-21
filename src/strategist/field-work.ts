@@ -5,21 +5,21 @@ const kinds = [
 ] as const;
 
 export interface FieldRule {
-  when: "nearby" | "idle";
+  when: "nearby" | "idle" | "if_partial";
   kind: (typeof kinds)[number];
   target: string;
   count: number;
 }
 
 export const fieldWorkParameter = {
-  description: "Up to three one-shot alternatives in priority order. Null keeps them on append or clears on replacement. [] explicitly clears.",
+  description: "Up to three one-shot alternatives. Null keeps them on append or clears on replacement. [] clears. Submit if_partial alone to add one bounded search after a partial result.",
   anyOf: [{
     type: "array", maxItems: 3,
     items: {
       type: "object", additionalProperties: false,
       required: ["when", "kind", "target", "count"],
       properties: {
-        when: { type: "string", enum: ["nearby", "idle"] },
+        when: { type: "string", enum: ["nearby", "idle", "if_partial"] },
         kind: { type: "string", enum: [...kinds] },
         target: { type: "string" },
         count: { type: "integer" },
@@ -29,8 +29,10 @@ export const fieldWorkParameter = {
 };
 
 function validRule(r: FieldRule) {
-  if (!r || !["nearby", "idle"].includes(r.when) || !kinds.includes(r.kind)
+  if (!r || !["nearby", "idle", "if_partial"].includes(r.when) || !kinds.includes(r.kind)
       || typeof r.target !== "string" || r.target.length > 85 || !Number.isSafeInteger(r.count)) return false;
+  if (r.when === "if_partial") return r.kind === "explore" && r.count >= 1 && r.count <= 512
+    && r.target.startsWith("seek:") && !!r.target.replace(/^seek:(?:surface:|underground:)?/, "").trim();
   const stock = r.count >= 1 && r.count <= 64;
   switch (r.kind) {
     case "gather_wood": return stock && r.target === "logs";
@@ -52,7 +54,8 @@ export function parseFieldWork(value: unknown): FieldRule[] | null | string {
   if (!Array.isArray(value) || value.length > 3) return "Submit up to three fieldWork rules, or null.";
   const rules: FieldRule[] = [];
   for (const raw of value) {
-    if (!validRule(raw)) return "Use a listed fieldWork rule, target and count. Only idle allows food, long travel or cave ore searches.";
+    if (!validRule(raw)) return "Use a listed fieldWork rule, target and count. Use if_partial only for a bounded explore search.";
+    if (raw.when === "if_partial" && value.length !== 1) return "Submit if_partial alone, without repeating current permissions.";
     const { when, kind, target, count } = raw;
     if (rules.some(r => r.when === when && r.kind === kind && r.target === target && r.count === count))
       return "Remove duplicate fieldWork rules.";

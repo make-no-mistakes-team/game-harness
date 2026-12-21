@@ -30,8 +30,8 @@ export function unseenWork(basis: Snapshot, current: Snapshot) {
   if (basis.life !== current.life || basis.dimension !== current.dimension || basis.visit !== current.visit) return true;
   if (current.modelOrders?.some(order => !basis.modelOrders?.some(t => t.id === order.id))) return true;
   const known = (w: Work) => w.id === basis.activeTask?.id || basis.queuedTasks.some(t => t.id === w.id);
-  return (current.activeTask?.source === "model" && !known(current.activeTask)) ||
-    current.queuedTasks.some(t => t.source === "model" && !known(t));
+  const unseen = (w: Work) => (w.source === "model" || w.source === "field") && !known(w);
+  return Boolean(current.activeTask && unseen(current.activeTask)) || current.queuedTasks.some(unseen);
 }
 
 // A retained order follows a physical job while running. Only its own receipt

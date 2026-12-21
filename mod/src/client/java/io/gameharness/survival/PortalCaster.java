@@ -378,6 +378,9 @@ final class PortalCaster {
 
     boolean canPause() { return !isActive() || exchange == null && pendingMaterial == null && !hasActiveWater(); }
     boolean enteringBuiltPortal() { return stage == Stage.ENTER_PORTAL && latchedIgnited && latchedFrameBlocks == 10; }
+    boolean hasWork(boolean frame) {
+        return frame == frameRequested && work != null && (isActive() || suspended != null);
+    }
     String castMethod() { return moldCast ? "mold" : "shore"; }
     Stage stage() { return stage; }
     ShoreSite site() { return site; }

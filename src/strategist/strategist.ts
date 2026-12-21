@@ -7,6 +7,7 @@ import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
 import { displayThought } from "./thought-text.ts";
 import { ExpeditionExperience } from "./experience.ts";
+import { fieldWorkParameter, parseFieldWork, type FieldRule } from "./field-work.ts";
 import { PlanTimeline, unseenWork, type OrderDisposition } from "./plan-timeline.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
@@ -27,6 +28,10 @@ The local Java runtime handles real-time 3D A* pathfinding, smooth human-like mo
 You own strategy, budgets, routes and priorities. Read the goal, live observations, current work, receipts, stall alerts and your notes. Call submit_survival_plan exactly once. Submit 1–5 tasks when starting, appending or revising work. To keep an existing model order unchanged, send replaceQueue=false and tasks=[] with your current stance and notes. Never leave an idle player without a task.
 Invent the stages, subgoals and route. No preset ladder is required. Each order has a short public label and path (1–4 nested stage titles, broadest first). Reuse titles for related work, branch for side trips, and revise the remaining plan when conditions change. Labels describe intentions, not reasoning, secrets, or claims of success. Keep retained tasks out of the reply. A receipt records an attempt, not necessarily a success. Disregard older idle or failure receipts when the current active task is new and making progress. A missing input also invalidates dependent orders unless you can obtain it first.
 Set dependsOnPrevious=true only if this step needs the preceding order in this same submission. A hard failure cancels that dependent chain but leaves independent work queued. Partial results may still fund the next step. The first step always has dependsOnPrevious=false.
+
+You may also authorize fieldWork. Up to three one-shot alternatives apply in order during this visit. A nearby rule interrupts only a free travel or excavation step and resumes the itinerary after the detour. An idle rule starts only after the queue ends. Set null to leave permissions alone on append, [] to clear. A replacement clears omitted permissions. Choose these yourself to act on discoveries or continue purposeful work while you think. An active field order has source "field". Check fieldWork to see what remains.
+- nearby requires a local lead or a funded site. Choose mine_ore (iron, coal, diamond), gather_wood (logs), mine_stone (stone), gather_flint (flint), fill_water (water), explore_cave (lava, inspect a local sound or bank) or cast_portal (shore, frame, either). A cast permission authorizes construction, ignition and entry. A survey alone never does.
+- idle also allows gather_food (food), explore (surface, lava, seek:<purpose>) and explore_cave (iron, coal, diamond, lava). Use total stock 1–64, count 1 for water or portal, target Y for cave, or 0–512 for explore.
 
 Available composable skills:
 - gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
@@ -51,7 +56,7 @@ Available composable skills:
 - dig_down: excavate a staircase down to target Y (count=targetY). Compare the cost with reachable natural caves. An entrance you cannot reach or an exhausted pocket is not a useful alternative.
 - descend_drop: safely descend an observed high drop/ravine/cavern overlook. target="auto"|"water_pour"|"water_clutch"|"boat_drop"|"cliff_stair"|"edge_blocks"|"avoid", count=targetFloorY (or 0).
 - explore_cave: explore cave/ravine passages near the requested depth (count=targetY) looking for ores or underground lava lakes. target="iron"|"diamond"|"coal"|"lava".
-- cast_portal: build, ignite and enter a portal. Choose target="shore" with a confirmed site (portal.lavaPoolObserved) and casting kit: the player can prepare a bank or carry nearby lava to a dry mold. Or choose target="frame" with ten collected obsidian and flint and steel (portal.hasFrameKit); this requires neither a pool nor a bucket. count=1.
+- cast_portal: build, ignite and enter a portal. target="shore" for a bank or dry mold, "frame" for carried obsidian. count=1. Read portal.casting and portal.frame for the actual remaining price at a site. Resume paid work with the same method. hasKit is a rough inventory check. A generic block count cannot guarantee a funded site. portal.lavaLead is a possible viewpoint, never an unseen source. With a good lead, choose whether to investigate before leaving it.
 - explore: choose "seek:<purpose>" for a sustained journey toward new terrain for ANY reason, e.g. "seek:sheltered campsite" or "seek:open grassland". Decide when, why, which way and how far. Prefer an expedition to circling familiar ground when new terrain would help. Count is desired NET displacement in blocks from this search's origin (0 = open-ended). A point x,y,z sets a heading, not a known location; nulls let local terrain guide the initial bearing or preserve the current one. Keep the same purpose label to extend, shorten or redirect with replaceQueue. Passing the point does not reverse travel. Choose a new label to start from here.
   Check resourceExpedition (need, bearingDegrees: 0 east/90 south/-1 blocked, netBlocks, bestNetBlocks, targetBlocks, biomeChanges, reason), environment.biome and sightings. A distance is not proof of finding anything. Change tasks as soon as the opportunity appears, or redirect for evidence of a dead end. Allow detours and don't turn back just because spawn is far away. Never assume a distant biome or resource is known.
   A search started in a cave stays underground. Use "seek:surface:<purpose>" to come out first, or "seek:underground:<purpose>" to stay below ground and follow passages at the supplied Y. A short approach failure is not proof that the whole deposit is inaccessible. Prefer a new stance, bank or support sequence to abandoning a workable site. Count mined materials only after pickup.
@@ -108,7 +113,7 @@ const PLAN_TOOL: Tool = {
   parameters: {
     type: "object",
     additionalProperties: false,
-    required: ["rationale", "memoryNotes", "replaceQueue", "excavationMode", "combatStance", "descentMethod", "waitStyle", "goalComplete", "tasks"],
+    required: ["rationale", "memoryNotes", "replaceQueue", "excavationMode", "combatStance", "descentMethod", "waitStyle", "goalComplete", "tasks", "fieldWork"],
     properties: {
       rationale: { type: "string", description: "Concise 1-2 sentence explanation of this decision." },
       memoryNotes: { type: "string", description: "Persistent compact notebook carried to future turns: landmark coords (base/cave/lava/portal/death), current milestone, and failed approaches to avoid." },
@@ -118,6 +123,7 @@ const PLAN_TOOL: Tool = {
       descentMethod: { type: "string", enum: [...DESCENT_METHODS], description: "Preferred method for high drops/caverns (use 'auto' when no drop is active)." },
       waitStyle: { type: "string", enum: [...WAIT_STYLES], description: "Cosmetic preference for the next safe furnace wait. Usually auto; never delays progress." },
       goalComplete: { type: "boolean", description: "Set true ONLY for custom free-form goals once live state clearly proves completion; keep false for benchmark goals like nether_portal." },
+      fieldWork: fieldWorkParameter,
       tasks: {
         type: "array",
         description: "One to five new orders. Empty only to continue existing model work without replacing the queue.",
@@ -179,7 +185,11 @@ interface LiveState {
   nearbyFluids?: Record<string, unknown>;
   spatial?: Record<string, unknown>;
   caves?: Record<string, unknown>;
-  portal?: Record<string, unknown>;
+  portal?: Record<string, unknown> & {
+    casting?: { ready: boolean; validSite: boolean; inProgress: boolean };
+    frame?: { ready: boolean; validSite: boolean; inProgress: boolean };
+    lavaLead?: { available: boolean; method: string };
+  };
   surfaceSurvey?: { phase: string; course: string; loops: number; bankFailures: number; newTerrainRecently: boolean };
   resourceExpedition?: { phase: string; biomeChanges: number };
   combat?: {
@@ -200,6 +210,7 @@ interface LiveState {
     threats: { kind: string; dist: number; occluded: boolean; swelling?: boolean; drawing?: boolean }[];
   };
   modelOrders?: OrderDisposition[];
+  fieldWork?: FieldRule[];
   appliedPlan?: { planId: string; tick: number; accepted?: boolean; reason?: string; dispositions?: OrderDisposition[] };
   descent?: {
     nearbyDrop: boolean;
@@ -254,6 +265,7 @@ interface LiveState {
 }
 
 interface ParsedPlan {
+  fieldWork: FieldRule[] | null;
   rationale: string;
   memoryNotes: string;
   replaceQueue: boolean;
@@ -278,6 +290,9 @@ function parsePlanArgs(raw: string, hasWork: boolean, custom: boolean): ParsedPl
     const memoryNotes = typeof o.memoryNotes === "string" ? o.memoryNotes.slice(0, 600) : "";
     const goalComplete = typeof o.goalComplete === "boolean" ? o.goalComplete : false;
     if (goalComplete && !custom) return "Only custom objectives accept a completion report.";
+    const fieldWork = parseFieldWork(o.fieldWork);
+    if (typeof fieldWork === "string") return fieldWork;
+    if (goalComplete && fieldWork?.length) return "Clear fieldWork when reporting completion.";
     if (!Array.isArray(o.tasks)) return "Provide tasks as an array.";
     if (o.tasks.length > 5) return "Submit at most five tasks. Keep later steps in memoryNotes.";
     if (goalComplete && (o.tasks.length || !o.rationale.trim())) return "Report what you observed and submit no further tasks.";
@@ -314,6 +329,7 @@ function parsePlanArgs(raw: string, hasWork: boolean, custom: boolean): ParsedPl
     }
     return {
       rationale: o.rationale.slice(0, 400),
+      fieldWork,
       memoryNotes,
       replaceQueue: o.replaceQueue,
       excavationMode: o.excavationMode,
@@ -659,7 +675,8 @@ export function composeMacroStrategist(options: StrategistOptions,
           : JSON.stringify(calls[0].arguments ?? {});
         toolArgs = rawArgs;
       }
-      const ongoing = st.activeTask?.source === "model" ? st.activeTask : st.queuedTasks.find(t => t.source === "model");
+      const ongoing = st.activeTask && st.activeTask.source !== "local" ? st.activeTask
+        : st.queuedTasks.find(t => t.source !== "local");
       const parsed = toolArgs && msg.stopReason !== "error" && msg.stopReason !== "aborted"
         ? parsePlanArgs(toolArgs, !!ongoing, options.goal === "custom") : null;
       if (!parsed || typeof parsed === "string") {
@@ -716,6 +733,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         descentMethod: parsed.descentMethod,
         waitStyle: parsed.waitStyle,
         goalComplete: parsed.goalComplete,
+        fieldWork: parsed.fieldWork,
         tasks: parsed.tasks,
       };
       const tmp = join(stratDir, `.plan-${planId}.tmp`);
@@ -748,6 +766,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         combatStance: parsed.combatStance,
         descentMethod: parsed.descentMethod,
         waitStyle: parsed.waitStyle,
+        fieldWork: parsed.fieldWork,
         tasks: parsed.tasks,
       });
     } catch {
@@ -858,13 +877,17 @@ export function composeMacroStrategist(options: StrategistOptions,
         const unlit = st.environment?.onSurface === false && !st.inventory.torch && !st.inventory.coal && !st.inventory.charcoal;
         const trip = st.resourceExpedition;
         const traveling = !!trip && trip.phase !== "paused" && trip.phase !== "distance_reached";
+        const price = st.portal?.casting?.ready || st.portal?.frame?.ready ? "funded"
+          : st.portal?.casting?.validSite ? "site" : st.portal?.lavaLead?.available ? "bank" : "";
         const signalKey = [lava && "lava", lowTool && "tool", pressure && "inventory", unlit && "unlit",
+          !st.portal?.active && price,
           traveling && trip.phase === "blocked" && "blocked", traveling && trip.biomeChanges > 0 && `biome:${st.environment?.biome}`,
         ].filter(Boolean).join("/");
         if (st.tools?.stable && !signalKey) previousSignal = "";
         const newSignal = Boolean(st.tools?.stable && signalKey && signalKey !== previousSignal);
         const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
-        const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal || onLocalIdle)
+        const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
+          || onLocalIdle || newSignal && price === "funded")
           ? MIN_COOLDOWN_MS
           : (criticalCombat ? 16_000 : (freshFailure || newSignal || invalidOrder ? 8_000 : 18_000));
         const eligible = (!midDescent || urgent)

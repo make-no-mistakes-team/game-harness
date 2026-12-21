@@ -74,7 +74,7 @@ final class TaskRunner {
         int count,         // target total inventory count (or blocks/distance)
         BlockPos pos,      // optional explicit target coordinate
         boolean safeMode,  // safe staircase vs fast
-        String source,      // "model" or "local"
+        String source,      // "model" queue, "field" conditional model work or "local" execution
         String prerequisite
     ) {
         Task(String id, TaskKind kind, String target, int count, BlockPos pos, boolean safeMode, String source) {
@@ -108,6 +108,10 @@ final class TaskRunner {
     private final ArrayDeque<Task> queue = new ArrayDeque<>();
     private final ArrayDeque<TaskReceipt> recentReceipts = new ArrayDeque<>();
     private final OrderLedger orders = new OrderLedger();
+    final FieldWork fieldWork = new FieldWork();
+    private PortalOptions portalOptions = PortalOptions.EMPTY;
+
+    PortalOptions portalOptions() { return portalOptions; }
     private final Set<BlockPos> blacklistedTargets = new HashSet<>();
     private final Set<Integer> ignoredDrops = new HashSet<>();
     private final java.util.Map<Integer, Integer> dropChaseCounts = new java.util.HashMap<>();
@@ -354,6 +358,8 @@ final class TaskRunner {
         pickupRouteId = pursuitId = -1;
         pursuitGoal = null;
         orders.clear();
+        fieldWork.clear();
+        portalOptions = PortalOptions.EMPTY;
         queue.clear();
         active = null;
         activeTargetBlock = null;
@@ -826,6 +832,10 @@ final class TaskRunner {
     }
 
     void observeTravel(ClientPlayerEntity player, boolean safetyActive, int tick) {
+        if (modelControlled && !safetyActive && tick % 15 == 0 && inventorySettled()) {
+            portalOptions = PortalOptions.observe(player, client.world, perception, portal, caves.lava, tick,
+                isUndergroundOrRoofed(player, client.world));
+        }
         observePrey(player, tick);
         // A break can settle while reflexes own the controls. Keep the receipt without steering back.
         if (obsidianCut.block() != null) obsidianCut.confirm(motor.lastBrokenBlock(), motor.lastBrokenTick());
@@ -1104,10 +1114,22 @@ final class TaskRunner {
                 finishActive("replaced", "pausing for food and recovery", currentTick);
             }
         }
+        Task sideTrip = null;
+        if (meal == null && FieldWork.travel(active) && fieldWork.pending() && currentTick % 5 == 0
+                && !mustFinishAction(currentTick) && !motor.isMining() && !changingPlan
+                && !hunt.committed(currentTick) && !smeltCooking(currentTick)) {
+            sideTrip = fieldTask(player, currentTick, false);
+            if (sideTrip != null) {
+                if (!"local".equals(active.source())) queue.addFirst(active);
+                finishActive("replaced", "taking authorized " + sideTrip.kind().name().toLowerCase()
+                    + " opportunity", currentTick);
+            }
+        }
         if (active == null) {
-            active = meal != null ? meal : recoverSmeltTask(player, currentTick);
+            active = sideTrip != null ? sideTrip : meal != null ? meal : recoverSmeltTask(player, currentTick);
             if (active == null) active = nextCampChore(player, currentTick);
             if (active == null) active = queue.pollFirst();
+            if (active == null && fieldWork.pending()) active = fieldTask(player, currentTick, true);
             if (active == null) {
                 active = planNextLocalTask(player);
             }
@@ -1152,6 +1174,10 @@ final class TaskRunner {
         if (TaskPolicy.lavaSurvey(active))
             climbTicksSpent = Math.max(climbTicksSpent, survey.travelCredit(activeTicks));
 
+        if (fieldWork.beyondReach(active, player.getBlockPos(), currentTick) && !mustFinishAction(currentTick)) {
+            finishActive("partial", "local lead did not pay within the authorized search", currentTick);
+            return;
+        }
         int maxTicks = maxTaskTicks(active.kind(), perception.isDiagnosticRevealOres());
         if (active.kind() == TaskKind.GATHER_BLOCK && active.target() != null
                 && "obsidian".equals(VanillaRecipeCatalog.stripNamespace(active.target()))) {
@@ -4230,8 +4256,7 @@ final class TaskRunner {
         if (portal == null) return false;
         if (portal.isActive()) return true;
         if (lastTick < portalRetryAfterTick) return false;
-        return portal.hasObservedLavaPoolSite(player, client.world)
-            || hasNearbyLavaSources(player, MIN_PORTAL_LAVA_SOURCES);
+        return PortalOptions.startable(portal.quote(player, client.world, false));
     }
 
     // A replacement may be needed before the queued batch. Do the already requested
@@ -4391,16 +4416,8 @@ final class TaskRunner {
     }
 
     private boolean hasNearbyLavaSources(ClientPlayerEntity player, int minimum) {
-        if (perception.observedLava().size() < minimum) return false;
-        BlockPos feet = player.getBlockPos();
-        int sources = 0;
-        for (BlockPos p : perception.observedLava()) {
-            if (p.getSquaredDistance(feet) > 40 * 40) continue;
-            BlockState seen = perception.getObserved(p);
-            if (seen != null && seen.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.LAVA)
-                    && seen.getFluidState().isStill() && ++sources >= minimum) return true;
-        }
-        return false;
+        return perception.observedLava().size() >= minimum
+            && LavaSearch.bestClusterSize(perception, player.getBlockPos(), 40) >= minimum;
     }
 
     private double surfaceBearing(ClientPlayerEntity player) {
@@ -4658,7 +4675,7 @@ final class TaskRunner {
                 return;
             }
             if (surveyLavaRim(player, currentTick, isUndergroundOrRoofed(player, world))) return;
-            if (modelControlled && "local".equals(active.source())) {
+            if (modelControlled && ("local".equals(active.source()) || fieldWork.limited(active))) {
                 finishActive("partial", "local lava lead ended without a witnessed casting site", currentTick);
                 return;
             }
@@ -5508,21 +5525,22 @@ final class TaskRunner {
         }
         boolean frame = "frame".equalsIgnoreCase(active.target());
         if (!portal.isActive()) {
-            if (frame && !PortalCaster.hasFrameKit(player)) {
-                finishActive("failed", "need ten obsidian and flint and steel for a placed frame", currentTick);
+            if (world.getRegistryKey() != World.OVERWORLD) {
+                finishActive("blocked", "construction requires an Overworld site", currentTick);
                 return;
             }
-            if (!frame) {
-                if (!portal.hasObservedLavaPoolSite(player, world)
-                        && !hasNearbyLavaSources(player, MIN_PORTAL_LAVA_SOURCES)) {
-                    finishActive("partial", "no viable casting site: " + portal.lastScanReport().summary(), currentTick);
+            var price = portal.quote(player, world, frame);
+            // A paid attempt rechecks its actual footprint at the dock. Requiring
+            // a new kit here would strand the material already placed.
+            if (!price.inProgress() && !PortalOptions.startable(price)) {
+                if (!frame && price.needPick() && !ensureMiningPickaxeOrCraft(player, currentTick)) return;
+                if (price.validSite() || frame && !PortalCaster.hasFrameKit(player)
+                        || !frame && !hasNearbyLavaSources(player, MIN_PORTAL_LAVA_SOURCES)) {
+                    finishActive("blocked", price.reason(), currentTick);
                     return;
                 }
-                if (!ensureMiningPickaxeOrCraft(player, currentTick)) return;
-                if (!PortalCaster.hasCastingKit(player)) {
-                    finishActive("partial", "casting requires a water bucket, supports, pickaxe and igniter", currentTick);
-                    return;
-                }
+                // A plausible bank or ten carried blocks permit a short live
+                // inspection. The caster re-prices before it spends anything.
             }
             portal.start(player, world, frame);
         }
@@ -6892,12 +6910,68 @@ final class TaskRunner {
         return total;
     }
 
-    // ===================== SMART LOCAL CONTINUITY PLANNER =====================
+    private Task fieldTask(ClientPlayerEntity player, int tick, boolean idle) {
+        if (!modelControlled || !inventorySettled() || player.isUsingItem() || player.hasVehicle()
+                || !player.isOnGround() || player.isTouchingWater() || player.isInLava()
+                || player.getHealth() <= 10 || !perception.visibleHostiles().isEmpty()) return null;
+        Task next = fieldWork.choose(idle, safeExcavationMode, player.getBlockPos(), tick, this::satisfiedNow,
+            request -> resolveFieldTask(request, player, tick));
+        if (next != null && tracer != null) {
+            tracer.event("field_order", "id", next.id(), "kind", next.kind().name().toLowerCase(),
+                "target", next.target(), "count", next.count());
+        }
+        return next;
+    }
 
-    /**
-     * Produces the next logical survival task whenever the LLM queue is empty,
-     * guaranteeing ZERO idle pauses during model latency or model-free play!
-     */
+    private Task resolveFieldTask(Task task, ClientPlayerEntity player, int tick) {
+        if (isLocalTaskOnCooldown(task.kind(), task.target(), tick)) return null;
+        var feet = player.getBlockPos();
+        BlockPos at;
+        switch (task.kind()) {
+            case CAST_PORTAL -> {
+                if (tick < portalRetryAfterTick || portal.isActive() || portalOptions.choose(task.target()) == null)
+                    return null;
+                var price = PortalOptions.observe(player, client.world, perception, portal, caves.lava, tick,
+                    isUndergroundOrRoofed(player, client.world));
+                String method = price.choose(task.target());
+                return method == null ? null : new Task(task.id(), task.kind(), method, 1, null, task.safeMode(), task.source());
+            }
+            case EXPLORE_CAVE -> {
+                if (active != null && (TaskPolicy.lavaSurvey(active)
+                        || active.kind() == TaskKind.EXPLORE_CAVE && SurfaceSurvey.lava(active.target()))) return null;
+                var view = portalOptions.lead();
+                return view != null && view.available() && tick - portalOptions.tick() < 30
+                    && hasAnyPickaxe(player) ? task : null;
+            }
+            case MINE_ORE -> {
+                var kind = gatherOreKind(task.target());
+                if (kind == null || bestPickaxeTier(player) < miningKind(kind).requiredTier()) return null;
+                var targets = perception.nearestOreTargets(kind, feet, 4, blacklistedTargets);
+                at = targets.stream().filter(p -> p.getSquaredDistance(feet) <= 16 * 16
+                    && safeMineSite(player, p) && !oreThreatened(feet, p)).findFirst().orElse(null);
+            }
+            case FILL_WATER -> {
+                if (GuiHands.countItem(player, Items.BUCKET) == 0) return null;
+                at = perception.observedWater().stream().filter(p -> p.getSquaredDistance(feet) <= 12 * 12)
+                    .filter(p -> {
+                        var seen = perception.getObserved(p);
+                        return seen != null && seen.getFluidState().isStill()
+                            && seen.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.WATER);
+                    }).min(java.util.Comparator.comparingDouble(feet::getSquaredDistance)).orElse(null);
+            }
+            case GATHER_WOOD -> at = findImmediateReachableLog(player, client.world);
+            case GATHER_FLINT -> at = perception.nearestObserved(perception.observedGravel(), feet, 12, blacklistedTargets);
+            case MINE_STONE -> {
+                if (!hasAnyPickaxe(player)) return null;
+                at = perception.nearestObserved(perception.observedStone(), feet, 6, blacklistedTargets);
+            }
+            default -> { return null; }
+        }
+        if (at == null || behindRetreat(feet, at)) return null;
+        return new Task(task.id(), task.kind(), task.target(), task.count(), at, task.safeMode(), task.source());
+    }
+
+    /** Unassigned time permits local observation and recovery. Only player-only play chooses a new goal here. */
     private Task planNextLocalTask(ClientPlayerEntity player) {
         // In model-driven runs, Java NEVER injects hardcoded goal recipes or material counts.
         // A safe wait is preferable to acting on a goal the model never set.
@@ -6935,9 +7009,12 @@ final class TaskRunner {
             }
         }
 
+        if ("nether_portal".equals(goal) && portalLavaCandidate(player)) {
+            return localTask(TaskKind.CAST_PORTAL, "shore", 1, null);
+        }
         if (pickTier >= 2 && player.getHealth() >= 12 && player.getHungerManager().getFoodLevel() > 10
                 && !"stone_pickaxe".equals(goal) && !"iron_pickaxe".equals(goal)
-                && !("nether_portal".equals(goal) && portalLavaCandidate(player) && PortalCaster.hasCastingKit(player))) {
+                && (portal == null || !portal.isActive())) {
             String piece = ArmorKit.nextCraft(player);
             if (piece != null && (hasTable || logs * 4 + planks >= 4)
                     && !isLocalTaskOnCooldown(TaskKind.CRAFT, piece, lastTick)) {
@@ -6951,12 +7028,12 @@ final class TaskRunner {
             }
         }
 
-        // 0a. Nether portal goal shortcut: if carrying the complete shore-casting kit (water_bucket, flint_and_steel, pickaxe, >=9 blocks)
-        //     and a lava pool is observed (or portal cast is already underway), cast the shore portal immediately!
+        // Player-only search. Use the actual price of a known bank before moving on.
         if ("nether_portal".equals(goal) && portal != null && PortalCaster.hasCastingKit(player)
                 && (GuiHands.countItem(player, Items.WATER_BUCKET) > 0 || portal.isActive())) {
-            if (portalLavaCandidate(player)) {
-                return localTask(TaskKind.CAST_PORTAL, "shore", 1, null);
+            var price = portal.quote(player, client.world, false);
+            if (price.validSite() && price.missingSupports() > 0 && !isLocalTaskOnCooldown(TaskKind.MINE_STONE, "stone", lastTick)) {
+                return localTask(TaskKind.MINE_STONE, "stone", stone + price.missingSupports(), null);
             }
             // Before diving deep for a lava lake at y=-54, carry spare wood + torches + spare stone pickaxe so we never run dry underground!
             int woodReserve = logs * 4 + planks + sticks;
@@ -8818,7 +8895,7 @@ final class TaskRunner {
         return true;
     }
 
-    private BlockPos findImmediateReachableLog(ClientPlayerEntity player, ClientWorld world) {
+    BlockPos findImmediateReachableLog(ClientPlayerEntity player, ClientWorld world) {
         BlockPos feet = player.getBlockPos();
         BlockPos best = null;
         double score = Double.POSITIVE_INFINITY;

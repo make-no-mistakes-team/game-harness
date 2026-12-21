@@ -52,4 +52,25 @@ class StrategistBridgeTest {
             assertFalse(bad.admit(null, 2, "minecraft:overworld", 4, 50).accepted());
         }
     }
+
+    @Test void fieldAlternativesAreAtomicWithAdmissionAndExpireOnReset() {
+        var rule = """
+            "fieldWork":[{"when":"nearby","kind":"mine_ore","target":"iron","count":5}],
+            """;
+        String raw = PROPOSAL.replace("\"tasks\":", rule + "\"tasks\":");
+        var gui = new GuiHands(null);
+        var actor = new TaskRunner(null, null, null, new Pathfinder(), new RouteExecutor(null, null, null),
+            gui, new SurvivalReflexes(null, null, null, gui, null), null, null, null, "custom");
+        var decision = StrategistBridge.parsePlan(raw, "current");
+        assertFalse(decision.admit(actor, 2, "minecraft:overworld", 5, 41).accepted());
+        assertFalse(actor.fieldWork.pending());
+        assertFalse(StrategistBridge.parsePlan(raw.replace("nearby", "now"), "current")
+            .admit(actor, 2, "minecraft:overworld", 4, 41).accepted());
+        assertTrue(actor.queuedTasks().isEmpty());
+        assertTrue(decision.admit(actor, 2, "minecraft:overworld", 4, 41).accepted());
+        assertEquals(1, actor.fieldWork.summary().size());
+        actor.resetForLife();
+        assertFalse(actor.fieldWork.pending());
+        assertTrue(actor.recentReceipts().isEmpty());
+    }
 }

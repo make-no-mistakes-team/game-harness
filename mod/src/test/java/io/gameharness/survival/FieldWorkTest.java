@@ -1,0 +1,84 @@
+package io.gameharness.survival;
+
+import static io.gameharness.survival.FieldWork.When.*;
+import static io.gameharness.survival.TaskRunner.TaskKind.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+import io.gameharness.survival.FieldWork.Rule;
+import io.gameharness.survival.PortalCaster.Quote;
+import io.gameharness.survival.TaskRunner.Task;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.util.math.BlockPos;
+import org.junit.jupiter.api.Test;
+
+class FieldWorkTest {
+    private final FieldWork fields = new FieldWork();
+    private final Rule ore = new Rule(NEARBY, MINE_ORE, "iron", 5);
+    private final Rule scout = new Rule(IDLE, EXPLORE_CAVE, "lava", -54);
+
+    @Test void noIdleWorkWithoutAnOrderAndNoResurrectionAfterConsumption() {
+        assertNull(fields.choose(true, true, BlockPos.ORIGIN, 10, t -> false, t -> t));
+        fields.accept("a", true, List.of(ore, scout));
+        fields.accept("b", false, null);
+        assertNull(fields.choose(false, true, BlockPos.ORIGIN, 20, t -> false, t -> null));
+        var trip = fields.choose(false, true, BlockPos.ORIGIN, 25, t -> false, t -> t);
+        assertEquals(MINE_ORE, trip.kind());
+        assertEquals("a-field-1", trip.id());
+        assertTrue(fields.limited(trip));
+        assertFalse(FieldWork.travel(trip));
+        assertFalse(fields.beyondReach(trip, BlockPos.ORIGIN.south(9), 120));
+        assertTrue(fields.beyondReach(trip, BlockPos.ORIGIN.west(25), 120));
+        assertTrue(fields.beyondReach(trip, BlockPos.ORIGIN, 625));
+        assertNull(fields.choose(false, true, BlockPos.ORIGIN, 30, t -> false, t -> t));
+        var fallback = fields.choose(true, true, BlockPos.ORIGIN, 45, t -> false, t -> null);
+        assertEquals(EXPLORE_CAVE, fallback.kind());
+        assertFalse(fields.limited(fallback));
+        assertFalse(fields.pending());
+        fields.accept("c", false, List.of(ore));
+        assertNull(fields.choose(true, true, BlockPos.ORIGIN, 60, t -> true, t -> fail("already funded")));
+        assertFalse(fields.pending());
+    }
+
+    @Test void aDelayedReplacementCannotCancelAnUnseenExcursion() {
+        var ledger = new OrderLedger();
+        var queue = new ArrayDeque<Task>();
+        fields.accept("a", false, List.of(ore));
+        var trip = fields.choose(false, true, BlockPos.ORIGIN, 45, t -> false, t -> t);
+        var search = new Task("later", EXPLORE, "lava", 0, null, true, "model");
+        assertTrue(FieldWork.travel(search));
+        assertFalse(ledger.admit(trip, false, queue, List.of(search), true, Set.of(), 40, 50, t -> false,
+            receipt -> fail("unexpected receipt")).admission().accepted());
+        assertTrue(queue.isEmpty());
+        assertTrue(ledger.admit(trip, false, queue, List.of(search), true, Set.of(trip.id()), 50, 55,
+            t -> false, receipt -> {}).admission().accepted());
+        assertEquals(search, queue.peekFirst());
+        fields.accept("b", true, List.of(scout));
+        fields.accept("c", true, null);
+        assertFalse(fields.pending());
+        fields.accept("d", false, List.of(ore));
+        fields.accept("e", false, List.of());
+        assertFalse(fields.pending());
+        assertThrows(IllegalArgumentException.class, () -> new Rule(NEARBY, USE_ITEM, "water_bucket", 1));
+        assertThrows(IllegalArgumentException.class, () -> new Rule(NEARBY, EXPLORE_CAVE, "iron", -45));
+    }
+
+    @Test void decisionsUseTheRemainingPriceAndThePermittedMethod() {
+        var frontier = new Quote(true, false, false, "mold", "need 2 supports", 11, 2, 10, 0, 0,
+            false, false, false, BlockPos.ORIGIN, false);
+        var frame = new Quote(true, true, true, "frame", "resume paid site", 2, 0, 0, 0, 0,
+            false, false, false, BlockPos.ORIGIN, false);
+        var options = new PortalOptions(80, frontier, frame, null, 9);
+        assertNull(options.choose("shore"));
+        assertEquals("frame", options.choose("either"));
+        assertEquals("frame", options.choose("frame"));
+        var brief = new com.google.gson.JsonObject();
+        options.describe(brief);
+        assertTrue(brief.get("lavaPoolObserved").getAsBoolean());
+        assertFalse(brief.getAsJsonObject("casting").get("ready").getAsBoolean());
+        assertEquals(2, brief.getAsJsonObject("casting").get("needSupports").getAsInt());
+        assertTrue(brief.getAsJsonObject("frame").get("inProgress").getAsBoolean());
+        assertNull(PortalOptions.EMPTY.choose("either"));
+    }
+}

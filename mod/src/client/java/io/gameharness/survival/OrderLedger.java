@@ -166,7 +166,8 @@ final class OrderLedger {
         if (active != null) live.add(active);
         live.addAll(queue);
         // A newly authorized quota can still be using an older physical handle.
-        if (replace && seenIds != null && (live.stream().anyMatch(t -> model(t) && !seenIds.contains(t.id()))
+        if (replace && seenIds != null && (live.stream().anyMatch(t -> (model(t) || "field".equals(t.source()))
+                && !seenIds.contains(t.id()))
                 || slots.stream().anyMatch(s -> !seenIds.contains(s.request.id()))))
             return decline(requests, "replacement would remove unseen work");
         if (!validRequests(requests, live)) return decline(requests, "invalid order identity or prerequisite");

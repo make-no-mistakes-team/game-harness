@@ -46,6 +46,7 @@ final class StrategistBridge {
         String waitStyle,
         boolean goalComplete,
         List<TaskRunner.Task> tasks,
+        List<FieldWork.Rule> fieldWork,
         String invalid
     ) {
         boolean matches(int life, String dimension, int visit) {
@@ -57,8 +58,12 @@ final class StrategistBridge {
             if (refusal.isEmpty() && (!matches(life, dimension, visit) || basisTick < 0 || basisTick > tick)) {
                 refusal = "the observation no longer matches this visit";
             }
-            if (refusal.isEmpty()) return actor.applyModelPlan(tasks, replaceQueue, safeExcavation, descentMethod,
-                basisTick, tick, basisWorkIds);
+            if (refusal.isEmpty()) {
+                var result = actor.applyModelPlan(tasks, replaceQueue, safeExcavation, descentMethod,
+                    basisTick, tick, basisWorkIds);
+                if (result.accepted()) actor.fieldWork.accept(planId, replaceQueue, fieldWork);
+                return result;
+            }
             String reason = refusal;
             return new OrderLedger.Admission(false, reason, tasks.stream()
                 .map(task -> new OrderLedger.Disposition(task.id(), "declined", "", reason)).toList());
@@ -191,6 +196,7 @@ final class StrategistBridge {
         for (TaskRunner.Task t : runner.queuedTasks()) q.add(taskJson(t));
         root.add("queuedTasks", q);
         root.add("modelOrders", dispositions(runner.liveOrders()));
+        root.add("fieldWork", runner.fieldWork.summary());
 
         // Recent receipts
         JsonArray receipts = new JsonArray();
@@ -212,7 +218,18 @@ final class StrategistBridge {
         // Observed environment summary
         BlockPos feet = player.getBlockPos();
         JsonObject env = new JsonObject();
-        env.addProperty("visibleLogs", perception.observedLogs().size());
+        env.addProperty("rememberedLogs", perception.observedLogs().size());
+        BlockPos immediate = runner.findImmediateReachableLog(player, world);
+        env.addProperty("logInReach", immediate != null);
+        BlockPos timber = immediate != null ? immediate : perception.nearestObserved(perception.observedLogs(), feet, 96, null);
+        if (timber != null) {
+            JsonObject candidate = new JsonObject();
+            candidate.addProperty("x", timber.getX());
+            candidate.addProperty("y", timber.getY());
+            candidate.addProperty("z", timber.getZ());
+            candidate.addProperty("dist", Math.round(Math.sqrt(timber.getSquaredDistance(feet))));
+            env.add("logLead", candidate);
+        }
         env.addProperty("visibleStone", perception.observedStone().size());
         env.addProperty("visibleWater", perception.observedWater().size());
         env.addProperty("visibleLava", perception.observedLava().size());
@@ -449,7 +466,7 @@ final class StrategistBridge {
             pObj.addProperty("hasWaterBucket", GuiHands.countItem(player, net.minecraft.item.Items.WATER_BUCKET) > 0);
             pObj.addProperty("hasFlint", GuiHands.countItem(player, net.minecraft.item.Items.FLINT) > 0);
             pObj.addProperty("hasFlintAndSteel", GuiHands.countItem(player, net.minecraft.item.Items.FLINT_AND_STEEL) > 0);
-            pObj.addProperty("lavaPoolObserved", portal.hasObservedLavaPoolSite(player, world));
+            runner.portalOptions().describe(pObj);
             if (portal.lastScanReport() != null) {
                 pObj.addProperty("lastScan", portal.lastScanReport().summary());
             }
@@ -622,7 +639,7 @@ final class StrategistBridge {
             // An acknowledged rejection lets the producer correct an invalid
             // envelope. Never shift ordinals by dropping one task and using the rest.
             return new IncomingPlan(planId, -1, -1, "", -1, Set.of(), "", false, null, "",
-                null, "", false, List.of(), "invalid plan envelope or task");
+                null, "", false, List.of(), null, "invalid plan envelope or task");
         }
     }
 
@@ -664,9 +681,22 @@ final class StrategistBridge {
         }
         boolean goalComplete = flag(obj, "goalComplete");
         if (goalComplete && !tasks.isEmpty() || !goalComplete && replace && tasks.isEmpty()) throw new IllegalArgumentException();
+        List<FieldWork.Rule> field = null;
+        if (obj.has("fieldWork") && !obj.get("fieldWork").isJsonNull()) {
+            var rules = new ArrayList<FieldWork.Rule>();
+            for (var entry : obj.getAsJsonArray("fieldWork")) {
+                var item = entry.getAsJsonObject();
+                var rule = new FieldWork.Rule(FieldWork.When.valueOf(str(item, "when").toUpperCase(Locale.ROOT)),
+                    TaskRunner.TaskKind.valueOf(str(item, "kind").toUpperCase(Locale.ROOT)),
+                    str(item, "target"), integer(item, "count"));
+                if (goalComplete || rules.size() == 3 || rules.contains(rule)) throw new IllegalArgumentException();
+                rules.add(rule);
+            }
+            field = List.copyOf(rules);
+        }
         return new IncomingPlan(planId, integer(obj, "basisTick"), integer(obj, "basisLife"), str(obj, "basisDimension"),
             integer(obj, "basisVisit"), Set.copyOf(seen), rationale, replace, safeMode, combatStance, descentMethod,
-            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), "");
+            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, "");
     }
 
     private static int integer(JsonObject o, String key) {
@@ -711,6 +741,7 @@ final class StrategistBridge {
             o.addProperty("y", bp.getY());
             o.addProperty("z", bp.getZ());
             o.addProperty("dist", Math.round(Math.sqrt(bp.getSquaredDistance(from))));
+            o.addProperty("heightChange", bp.getY() - from.getY());
             arr.add(o);
         }
         return arr;

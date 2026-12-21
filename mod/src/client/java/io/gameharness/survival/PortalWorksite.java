@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
@@ -207,11 +208,14 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                 if (step.kind() != Pathfinder.MoveKind.DROP) return true;
                 BlockPos from = step.from(), to = step.to();
                 if (!Pathfinder.dry(sight.getObserved(to))) return false;
-                boolean exposed = Pathfinder.isAdjacentToOpenLavaDrop(sight, from.getX(), from.getY(), from.getZ())
-                    || Pathfinder.isAdjacentToOpenLavaDrop(sight, to.getX(), to.getY(), to.getZ());
-                return !exposed || RouteExecutor.dryTerrace(step, sight::getObserved, sight::getObserved);
+                return !exposedDrop(sight, from, to) || RouteExecutor.dryTerrace(step, sight::getObserved, sight::getObserved);
             }
         };
+    }
+
+    static boolean exposedDrop(Perception sight, BlockPos from, BlockPos to) {
+        return Pathfinder.isAdjacentToOpenLavaDrop(sight, from.getX(), from.getY(), from.getZ())
+            || Pathfinder.isAdjacentToOpenLavaDrop(sight, to.getX(), to.getY(), to.getZ());
     }
 
     /** Sneaking can leave the center over air while an edge of the body still
@@ -229,6 +233,11 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
     }
 
     static Map<BlockPos, Walk> walks(CellProbe probe, BlockPos feet, int limit, Set<BlockPos> reserved) {
+        return walks(probe, feet, limit, reserved, (from, to) -> true);
+    }
+
+    static Map<BlockPos, Walk> walks(CellProbe probe, BlockPos feet, int limit, Set<BlockPos> reserved,
+                                     BiPredicate<BlockPos, BlockPos> allowed) {
         if (!standing(probe, feet) || reserved.contains(feet)) return Map.of();
         Map<BlockPos, Walk> steps = new LinkedHashMap<>();
         List<BlockPos> open = new ArrayList<>();
@@ -248,7 +257,7 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                     next = next.down();
                 }
                 if (!steps.containsKey(next) && !reserved.contains(next) && !reserved.contains(next.down())
-                        && !reserved.contains(next.up()) && standing(probe, next)) {
+                        && !reserved.contains(next.up()) && standing(probe, next) && allowed.test(p, next)) {
                     steps.put(next, new Walk(p, distance));
                     open.add(next);
                 }
@@ -351,7 +360,7 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
         return sources;
     }
 
-    private static boolean standing(CellProbe probe, BlockPos feet) {
+    static boolean standing(CellProbe probe, BlockPos feet) {
         return probe.isSolid(feet.down()) && probe.isWalkableSpace(feet) && probe.isWalkableSpace(feet.up());
     }
 

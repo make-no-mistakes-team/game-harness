@@ -6,13 +6,20 @@ import io.gameharness.survival.PortalWorksite.Walk;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.List;
+import java.util.function.Function;
+import net.minecraft.block.BlockState;
 import net.minecraft.util.math.BlockPos;
 
 /** A source is worth one carry, however many ways there are to approach it. */
-record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sources, Set<BlockPos> fromPlatform) {
+record PortalSupply(Map<BlockPos, Walk> outward, Map<BlockPos, Walk> returnPaths,
+                    Map<BlockPos, Approach> sources, Set<BlockPos> fromPlatform) {
+    PortalSupply(Map<BlockPos, Walk> walks, Map<BlockPos, Approach> sources, Set<BlockPos> fromPlatform) {
+        this(walks, walks, sources, fromPlatform);
+    }
+
     record Approach(BlockPos source, BlockPos stand) {
         boolean accessible(CellProbe probe) {
             return probe.isStillLava(source) && probe.isSolid(stand.down())
@@ -61,12 +68,64 @@ record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sou
         return cells;
     }
 
+    /** The step onto a rim and the drop off it have different requirements.
+     * Search backwards from the dock so a longer way home can qualify too. */
+    private record Bank(CellProbe probe, Set<BlockPos> reserved) {
+        BlockState seen(BlockPos p) {
+            return reserved.contains(p) ? null : probe.observed(p);
+        }
+
+        boolean allows(BlockPos from, BlockPos to, Function<BlockPos, BlockState> live) {
+            if (from.getY() == to.getY()) return true;
+            boolean descent = from.getY() > to.getY();
+            var ceiling = (descent ? to : from).up(2);
+            if (reserved.contains(ceiling) || !probe.isWalkableSpace(ceiling)
+                    || live != null && !Pathfinder.dry(live.apply(ceiling))) return false;
+            if (!descent || !probe.exposedDrop(from, to)) return true;
+            var step = new Pathfinder.Step(from, to, Pathfinder.MoveKind.DROP, List.of(), List.of(), 7);
+            return RouteExecutor.dryTerrace(step, this::seen, live == null ? this::seen : live);
+        }
+
+        Map<BlockPos, Walk> paths(BlockPos dock, boolean returning) {
+            return PortalWorksite.walks(probe, dock, 20, reserved, (p, next) ->
+                returning ? allows(next, p, null) : allows(p, next, null));
+        }
+    }
+
+    static Map<BlockPos, Walk> returns(PortalWorksite work, CellProbe probe) {
+        return new Bank(probe, reserved(work)).paths(work.dock(), true);
+    }
+
+    boolean roundTrip(BlockPos feet) {
+        return outward.containsKey(feet) && returnPaths.containsKey(feet);
+    }
+
+    /** At the bucket click, live blocks can veto a witnessed way home,
+     * never supply a missing floor, an unseen lane or a new route. */
+    boolean canReturn(PortalWorksite work, BlockPos feet, CellProbe probe, Function<BlockPos, BlockState> live) {
+        if (!roundTrip(feet)) return false;
+        var bank = new Bank(probe, reserved(work));
+        Function<BlockPos, BlockState> checked = p -> bank.seen(p) == null ? null : live.apply(p);
+        for (BlockPos p = feet; ; ) {
+            if (!PortalWorksite.standing(probe, p)
+                    || !Perception.isSolidSupport(checked.apply(p.down())) || !Pathfinder.dry(checked.apply(p))
+                    || !Pathfinder.dry(checked.apply(p.up()))) return false;
+            var next = returnPaths.get(p).from();
+            if (next == null) return p.equals(work.dock());
+            if (!bank.allows(p, next, checked)) return false;
+            p = next;
+        }
+    }
+
     static PortalSupply from(PortalWorksite work, CellProbe probe, Collection<BlockPos> lava,
                              Set<BlockPos> spent, Set<Approach> failed) {
         if (work.method() == Method.FRAME || lava.isEmpty()) return EMPTY;
         Set<BlockPos> reserved = reserved(work);
-        var walks = PortalWorksite.walks(probe, work.dock(), 20, reserved);
+        var bank = new Bank(probe, reserved);
+        var dock = work.dock();
+        var walks = bank.paths(dock, false);
         if (walks.isEmpty() && work.method() != Method.SHORE) return EMPTY;
+        var back = walks.keySet().stream().allMatch(p -> p.getY() == dock.getY()) ? walks : bank.paths(dock, true);
         var local = new HashSet<BlockPos>();
         var fall = new ShoreWaterfall(work.site());
         var padSight = new HashSet<>(reserved);
@@ -95,8 +154,8 @@ record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sou
                         if (r2 == 0 || r2 > (dy == 1 ? 10 : dy == 2 ? 5 : 4)) continue;
                         BlockPos rim = source.add(x, dy, z);
                         Walk walk = walks.get(rim);
-                        if (walk == null) continue;
-                        int cost = 2 * walk.distance() + r2 + dy;
+                        if (walk == null || !back.containsKey(rim)) continue;
+                        int cost = walk.distance() + back.get(rim).distance() + r2 + dy;
                         if (cost >= bestCost) continue;
                         var approach = new Approach(source, rim);
                         if (failed.contains(approach) || !possibleRay(probe, reserved, approach)) continue;
@@ -107,7 +166,7 @@ record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sou
             }
             if (best != null) choices.put(source, best);
         }
-        return new PortalSupply(walks, choices, local);
+        return new PortalSupply(walks, back, choices, local);
     }
 
     /** Reject a known wall on the sightline. Air gaps still require an actual bucket ray at the rim. */
@@ -141,7 +200,8 @@ record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sou
     }
 
     int tripsCost(int needed) {
-        return sources.values().stream().mapToInt(a -> returnPaths.get(a.stand()).distance() * 2)
+        return sources.values().stream().mapToInt(a ->
+            outward.get(a.stand()).distance() + returnPaths.get(a.stand()).distance())
             .sorted().limit(Math.max(0, needed)).sum();
     }
 }

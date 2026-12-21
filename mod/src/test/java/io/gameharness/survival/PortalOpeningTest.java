@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.HashSet;
 import java.util.Set;
+import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -39,6 +40,46 @@ final class PortalOpeningTest {
             for (Direction side : Direction.values()) {
                 known.add(p.offset(side));
                 known.add(p.up().offset(side));
+            }
+        }
+
+        // The new lip is a one-wide descent beside a lava drop. Connect it
+        // to the gallery by a lower passage with a step away from the pool.
+        void lowerAccess(BlockPos lip) {
+            open(lip.north());
+            open(lip.north(2).up());
+            open(lip.north(2).up().west());
+            open(lip.north(2).up().east());
+            open(lip.north().up().west());
+            open(lip.north().up().east());
+            air.add(lip.north().up(2));
+        }
+
+        Perception terrain(Set<BlockPos> reserved) {
+            VanillaTags.load();
+            var sight = new Perception(null, false);
+            for (var p : known) {
+                if (reserved.contains(p) || unsafe.contains(p)) continue;
+                var block = lava.contains(p) ? Blocks.LAVA : air.contains(p) ? Blocks.AIR : Blocks.STONE;
+                sight.recordObserved(p, block.getDefaultState(), false);
+            }
+            return sight;
+        }
+
+        boolean reaches(Perception sight, BlockPos from, BlockPos to) {
+            return new Pathfinder().search(sight, null, from, PortalWorksite.dryApproach(sight, to),
+                new Pathfinder.Options(false, false, false, false, false, true, 1, 0)).complete();
+        }
+
+        void verifyTrips(PortalWorksite work) {
+            var sight = terrain(PortalSupply.reserved(work));
+            var probe = PortalCaster.observedProbe(sight);
+            var supply = PortalSupply.from(work, probe, lava, Set.of(), Set.of());
+            assertTrue(supply.sources().size() >= 10);
+            for (var rim : supply.sources().values()) {
+                assertTrue(reaches(sight, work.dock(), rim.stand()));
+                assertTrue(reaches(sight, rim.stand(), work.dock()));
+                assertTrue(supply.canReturn(work, rim.stand(), probe, sight::getObserved));
             }
         }
 
@@ -176,6 +217,11 @@ final class PortalOpeningTest {
         assertFalse(PortalWorksite.walks(tunnel, stand, 10).containsKey(lip));
         assertFalse(tunnel.offer(stand).quote().ready());
         tunnel.unsafe.clear();
+        assertFalse(tunnel.offer(stand).quote().ready());
+        assertFalse(tunnel.reaches(tunnel.terrain(Set.of()), stand, lip));
+        tunnel.lowerAccess(lip);
+        tunnel.lowerAccess(FEET.west(4).down());
+        assertTrue(tunnel.reaches(tunnel.terrain(Set.of()), stand, lip));
         var next = tunnel.offer(stand);
         for (int edits = 0; edits < 40 && !next.quote().ready(); edits++) {
             stand = tunnel.perform(stand, next);
@@ -183,6 +229,7 @@ final class PortalOpeningTest {
         }
         assertTrue(next.quote().ready(), next.quote().reason());
         assertTrue(next.quote().sources() >= 10);
+        tunnel.verifyTrips(next.work());
     }
 
     @Test void highFourByFourPoolNeedsMoreThanOneNewBucketAngle() {
@@ -196,6 +243,8 @@ final class PortalOpeningTest {
                 tunnel.known.add(source.up(height));
             }
         }
+        tunnel.lowerAccess(FEET.down());
+        tunnel.lowerAccess(FEET.west().down());
         var feet = FEET;
         var offer = tunnel.offer(feet);
         assertFalse(offer.quote().ready());
@@ -213,6 +262,7 @@ final class PortalOpeningTest {
         assertTrue(offer.quote().ready(), offer.quote().reason());
         assertEquals(16, tunnel.lava.size());
         assertTrue(offer.quote().sources() >= 10);
+        tunnel.verifyTrips(offer.work());
     }
 
     @Test void inspectionTargetsTheExposedFloorAndRetiresOnlyTheFailedAngle() {

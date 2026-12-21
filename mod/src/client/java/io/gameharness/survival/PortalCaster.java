@@ -83,6 +83,18 @@ final class PortalCaster {
         boolean isStillLava(BlockPos pos);
         boolean isSolid(BlockPos pos);
         default BlockState observed(BlockPos pos) { return null; }
+        default boolean exposedDrop(BlockPos from, BlockPos to) {
+            for (var feet : List.of(from, to)) {
+                for (var side : Direction.Type.HORIZONTAL) {
+                    var p = feet.offset(side);
+                    for (int i = 0; i <= 8; i++, p = p.down()) {
+                        if (isStillLava(p)) return true;
+                        if (!isWalkableSpace(p)) break;
+                    }
+                }
+            }
+            return false;
+        }
         default boolean isGuideSupport(BlockPos pos) { return isSolid(pos); }
         boolean isPassableAir(BlockPos pos);
         default boolean isWalkableSpace(BlockPos pos) { return isPassableAir(pos); }
@@ -985,6 +997,11 @@ final class PortalCaster {
             public BlockState observed(BlockPos pos) { return perception.getObserved(pos); }
 
             @Override
+            public boolean exposedDrop(BlockPos from, BlockPos to) {
+                return PortalWorksite.exposedDrop(perception, from, to);
+            }
+
+            @Override
             public boolean isGuideSupport(BlockPos pos) { return ShoreWaterfall.solid(observed(pos), pos); }
 
             @Override
@@ -1852,7 +1869,9 @@ final class PortalCaster {
         } else {
             motor.lookAtPoint(Vec3d.ofCenter(approach.source()), Motor.LookMode.FINE);
             if (motor.workPoseReady() && dryFooting(player, world)) {
-                if (canSeeLiquidSource(player, world, approach.source(), false)) {
+                if (!currentSupply().canReturn(work, player.getBlockPos(), observedProbe(), world::getBlockState)) {
+                    abandonAngle();
+                } else if (canSeeLiquidSource(player, world, approach.source(), false)) {
                     checkedSupply = true;
                     setStage(Stage.APPROACH_SITE);
                 } else if (++blockedAimTicks > 8) abandonAngle();
@@ -2606,15 +2625,19 @@ final class PortalCaster {
         }
 
         boolean platform = !moldCast && stage == Stage.CAST_WATERFALL;
+        PortalSupply rim = null;
         if (dryFooting(player, world) && (approach == null || !player.getBlockPos().equals(approach.stand()))) {
             // The chosen path is an estimate. A safe, paid stance with a
             // current bucket ray needs no walk out to a nominated rim cell.
-            var supply = platform ? null : currentSupply();
-            BlockPos direct = reachableSource(player, world, supply);
-            if (direct != null && (platform || supply.returnPaths().containsKey(player.getBlockPos()))) {
+            if (!platform) rim = currentSupply();
+            BlockPos direct = reachableSource(player, world, rim);
+            if (direct != null && (platform || rim.roundTrip(player.getBlockPos()))) {
                 route.clear();
                 approach = new PortalSupply.Approach(direct, player.getBlockPos());
                 blockedAimTicks = lavaScoopStuckTicks = 0;
+            } else if (rim != null && approach != null && !rim.roundTrip(approach.stand())) {
+                abandonAngle();
+                return RunStatus.RUNNING;
             }
         }
         if (platform && approach == null) {
@@ -2625,7 +2648,7 @@ final class PortalCaster {
         }
         if (approach == null) {
             if (!player.isOnGround()) return RunStatus.RUNNING;
-            var supply = currentSupply();
+            var supply = rim == null ? currentSupply() : rim;
             int needed = (moldCast ? 10 : 8) - observedPouredCells.size();
             int shortfall = supply.missing(needed, !moldCast);
             if (shortfall > 0) {
@@ -2991,7 +3014,7 @@ final class PortalCaster {
                     case TAKE_LAVA -> {
                         skippedLavaCells.add(p);
                         carry.filled(stageTicks, moldCast
-                            ? PortalWorksite.walks(observedProbe(), work.dock(), 20, PortalSupply.reserved(work))
+                            ? PortalSupply.returns(work, observedProbe())
                             : java.util.Map.of());
                         padTarget = null;
                         approach = null;
@@ -3023,7 +3046,8 @@ final class PortalCaster {
                 local = new ShoreWaterfall(site).canStand(player.getBlockPos(), world::getBlockState);
             } else {
                 var supply = currentSupply();
-                local = supply.returnPaths().containsKey(player.getBlockPos()) && supply.canSpendAtRim(target, !moldCast);
+                local = supply.canSpendAtRim(target, !moldCast)
+                    && supply.canReturn(work, player.getBlockPos(), observedProbe(), world::getBlockState);
             }
             if (!local || !work.suppliesPour(target) || !observedProbe().isStillLava(target)
                     || activeWaterPos == null || !isStillWater(world, activeWaterPos)) {

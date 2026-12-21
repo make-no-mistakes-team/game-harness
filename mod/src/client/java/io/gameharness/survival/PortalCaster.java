@@ -251,6 +251,7 @@ final class PortalCaster {
     private BlockPos activeWaterPos;
     private BlockPos activeRouteDest;
     private int lavaScoopStuckTicks;
+    private int dividerRetries;
     private final Set<BlockPos> skippedLavaCells = new HashSet<>();
     private String statusText = "";
 
@@ -1221,6 +1222,7 @@ final class PortalCaster {
 
     private void setStage(Stage next) {
         stage = next;
+        if (next == Stage.PLACE_DIVIDER) dividerRetries = 0;
         selectedPour = null;
         guide.clear();
         if (next == Stage.DRAIN_INTERIOR) {
@@ -2013,6 +2015,12 @@ final class PortalCaster {
                 tickTelemetry(world, currentTick);
             }
             setStage(nextStage);
+            return RunStatus.RUNNING;
+        }
+        if (stage == Stage.WAIT_FAR_FOOT && stageTicks >= 5 && dividerRetries < 3
+                && new ShoreWaterfall(site).canReopen(world::getBlockState)) {
+            dividerRetries++;
+            setStage(Stage.OPEN_DIVIDER);
             return RunStatus.RUNNING;
         }
         if (stageTicks > 55) return fail("obsidian did not form at " + targetPos.toShortString());

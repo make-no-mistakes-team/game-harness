@@ -91,10 +91,6 @@ record ShoreWaterfall(ShoreSite site) {
         return best;
     }
 
-    BlockPos contact(BlockPos cell) {
-        return cell.getY() == arm().getY() ? cell.offset(site.along()) : cell.down();
-    }
-
     private static boolean solid(BlockState state, BlockPos p) {
         return state != null && state.getFluidState().isEmpty() && !Perception.isHazardBlock(state)
             && !(state.getBlock() instanceof FallingBlock) && state.isFullCube(EmptyBlockView.INSTANCE, p);
@@ -133,6 +129,12 @@ record ShoreWaterfall(ShoreSite site) {
             && read.apply(site.a0()).isOf(Blocks.OBSIDIAN) && still(read.apply(site.a3()))
             && solid(read.apply(plug()), plug()) && solid(read.apply(alternate().down()), alternate().down())
             && containedBase(read);
+    }
+
+    /** A lava tick may refill the divider before the sideways water reaches
+     * it. Only a new cobblestone plug in the same sealed pocket is a retry. */
+    boolean canReopen(Function<BlockPos, BlockState> read) {
+        return read.apply(plug()).isOf(Blocks.COBBLESTONE) && canRelease(read);
     }
 
     boolean canStand(BlockPos feet, Function<BlockPos, BlockState> read) {

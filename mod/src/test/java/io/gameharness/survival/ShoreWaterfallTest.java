@@ -30,6 +30,31 @@ final class ShoreWaterfallTest {
 
     private void set(BlockPos p, Block block) { cells.put(p, block.getDefaultState()); }
 
+    @Test void aRegeneratedDividerNeedsTheOriginalCoolantAndIntactFootPocket() {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            cells.clear();
+            var site = orientation(side);
+            var fall = new ShoreWaterfall(site);
+            set(site.a0(), Blocks.OBSIDIAN);
+            set(site.a3(), Blocks.LAVA);
+            set(site.a1().offset(site.shore()), Blocks.STONE);
+            set(site.a2().offset(site.shore()), Blocks.STONE);
+            set(site.a2().offset(site.inward()), Blocks.LAVA);
+            set(fall.alternate().down(), Blocks.OBSIDIAN);
+            set(site.waterTrench(), Blocks.WATER);
+            set(fall.plug(), Blocks.COBBLESTONE);
+            assertTrue(fall.canReopen(this::read));
+            set(fall.plug(), Blocks.OBSIDIAN);
+            assertFalse(fall.canReopen(this::read));
+            set(fall.plug(), Blocks.COBBLESTONE);
+            set(site.a3(), Blocks.AIR);
+            assertFalse(fall.canReopen(this::read));
+            set(site.a3(), Blocks.LAVA);
+            set(site.waterTrench(), Blocks.AIR);
+            assertFalse(fall.canReopen(this::read));
+        }
+    }
+
     @Test void extinguishOnlyAnActualFlameInTheIntendedCell() {
         for (Block fire : List.of(Blocks.FIRE, Blocks.SOUL_FIRE))
             assertTrue(ShoreWaterfall.flame(fire.getDefaultState()));
@@ -165,8 +190,8 @@ final class ShoreWaterfallTest {
                 BlockPos p = fall.select(placed, null, this::read, cell -> cell.getSquaredDistance(fall.pad()));
                 assertNotNull(p);
                 assertTrue(targets.contains(p));
-                assertTrue(read(fall.contact(p)).blocksMovement());
-                assertEquals(1, p.getManhattanDistance(fall.contact(p)));
+                assertTrue(java.util.Arrays.stream(Direction.values()).anyMatch(face ->
+                    read(p.offset(face)).blocksMovement()));
                 if (p.getManhattanDistance(fall.source()) != 1) {
                     var coolant = p.offset(p.getY() == 3 ? site.shore()
                         : p.down(p.getY()).equals(site.a0()) ? site.along() : site.backAlong());

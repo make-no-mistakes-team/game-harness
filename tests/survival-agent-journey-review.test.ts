@@ -104,6 +104,24 @@ for (const target of ["blaze", "enderman"]) test(`${target} entering pursuit ran
   expect(report(160, 9)).toBe(0);
 });
 
+test("a new span above a known support can change the approach without polling each brick", () => {
+  const review = new JourneyReview();
+  function report(t: number, y: number, age = 1) {
+    const state = { ...route(t, 2), dimension: "minecraft:the_nether", y: 42, environment: { sightRangeBlocks: 184 },
+      travelLeads: { nearest: [{ kind: "nether_fortress_clue", x: 8, y: 41, z: 2, dist: 7, ageTicks: 1 }],
+        masonry: { highest: { x: 10, y, z: 3, ageTicks: age } } } };
+    review.observe(state);
+    const fresh = review.discoveries(state);
+    review.reportedDiscoveries(fresh);
+    return fresh.map(f => f.kind);
+  }
+  expect(report(1, 44)).toEqual(["nether_fortress_clue"]);
+  expect(report(12, 72, 500)).toEqual([]);
+  expect(report(15, 72)).toEqual(["upper_masonry"]);
+  expect(report(22, 73)).toEqual([]);
+  expect(report(68, 74)).toEqual([]);
+});
+
 test("a fresh distant fortress clue gets an arrival review without polling along the wall", () => {
   const review = new JourneyReview();
   function report(second: number, x: number, dist: number, ageTicks: number) {

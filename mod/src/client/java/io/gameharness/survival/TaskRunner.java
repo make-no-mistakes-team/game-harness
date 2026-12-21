@@ -1549,6 +1549,18 @@ final class TaskRunner {
             return;
         }
         if (foundLocalPortalWork(player, world, currentTick)) return;
+        if (world.getRegistryKey() == World.NETHER && (caveJourney.active() || active.kind() == TaskKind.NAVIGATE)
+                && !route.hasPlan() && !changingPlan && !handlingItem && !motor.isMining()
+                && !descent.isActivelyDescending() && player.isOnGround() && !player.isUsingItem()
+                && safeForFood(player, currentTick) && perception.visibleHostiles().isEmpty()
+                && perception.visibleLiving().stream().noneMatch(EndermanEntity.class::isInstance)) {
+            var wall = perception.inspectBricks(player, caveJourney.active() ? null : active.pos());
+            if (wall != null) {
+                motor.lookAtPoint(wall, Motor.LookMode.SCAN);
+                statusText = "looking up the brickwork for an upper level";
+                return;
+            }
+        }
         if (caveJourney.active()) {
             tickCaveJourney(player, world, currentTick);
             return;

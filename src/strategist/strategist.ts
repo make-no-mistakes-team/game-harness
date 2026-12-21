@@ -653,7 +653,10 @@ export function composeMacroStrategist(options: StrategistOptions,
         "Use seek:underground:<purpose> only for deliberate longer tunneling at your chosen height. " +
         "environment.outlook.sightLines gives recent horizontal sight distances by direction, not walkability. " +
         "A long tunnel with many cutsWithoutView and little open ground is poor visual coverage. Consider a different height or viewpoint. " +
-        "Use travelLeads for observed masonry, portal and spawner positions. A sound is a bearing, not a confirmed target. " +
+        "Use travelLeads for portal and spawner positions. The nearest Nether bricks may be a solid support extending into lava. " +
+        "travelLeads.masonry gives observed extremes within 48 horizontal blocks of the nearest brick. clearAbove is a brick with two clear cells overhead. " +
+        "Compare those heights with lastBlaze, a past sighting, not a current target. A sound is a bearing, not a confirmed target. " +
+        "For a known upper level, navigate to the high landmark with a small radius. Survey distance below it or a hole in a support is not access. " +
         "Weigh useful discoveries against the cost of continuing the current route. Check the actual inventory after every fight.");
     }
     const continuity = continuityPrompt(buffer);

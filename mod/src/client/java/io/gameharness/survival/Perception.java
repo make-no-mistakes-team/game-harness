@@ -202,6 +202,7 @@ final class Perception {
     private final Map<RegistryKey<World>, Terrain> dimensions = new HashMap<>();
     private RegistryKey<World> dimension;
     final Outlook outlook = new Outlook();
+    final MasonryView masonry = new MasonryView();
     private Terrain terrain = new Terrain();
     private final Map<Long, BlockState> combatFlowMemory = new HashMap<>(256);
     private final ArrayDeque<AudioCue> audioCues = new ArrayDeque<>();
@@ -452,6 +453,7 @@ final class Perception {
 
     synchronized void resetForLife() {
         outlook.reset();
+        masonry.reset();
         searchEpoch++;
         terrain.caveLights.clear();
         lavaTrials = new ArrayList<>();
@@ -884,6 +886,14 @@ final class Perception {
         }
 
         bears.finishScan();
+        if (dimension == World.NETHER) {
+            for (var living : visibleLiving) {
+                if (living instanceof BlazeEntity) {
+                    masonry.blaze(living.getBlockPos(), tick);
+                    break;
+                }
+            }
+        }
         // Update / prune short-term occluded hostile memory (never X-ray; expire if old or if last spot is clearly empty)
         var it = hostileMemory.entrySet().iterator();
         while (it.hasNext()) {
@@ -1638,9 +1648,28 @@ final class Perception {
         return travelLeadsFrom(feet, pos -> false);
     }
 
+    MasonryView.Profile brickProfile(BlockPos feet) {
+        return dimension == World.NETHER ? MasonryView.sample(feet, terrain.landmarks, this::remembered) : null;
+    }
+
+    Vec3d inspectBricks(ClientPlayerEntity player, BlockPos destination) {
+        var feet = walkingFeet(player);
+        var profile = brickProfile(feet);
+        boolean relevant = profile != null && (destination == null
+            || destination.getSquaredDistance(profile.near()) <= 16 * 16
+            || destination.getSquaredDistance(profile.highest()) <= 16 * 16);
+        boolean fresh = relevant && (witnessedSince(profile.near(), tick - 30)
+            || witnessedSince(profile.highest(), tick - 30));
+        return masonry.inspect(profile, feet, player.getYaw(), player.getPitch(), tick,
+            relevant && (fresh || masonry.inspecting()));
+    }
+
     JsonObject travelLeadsFrom(BlockPos feet, Predicate<BlockPos> reserved) {
         JsonObject out = new JsonObject();
         out.add("nearest", nearestLandmarks(feet, false, reserved));
+        var bricks = brickProfile(feet);
+        if (bricks != null) out.add("masonry", masonry.describe(bricks, tick,
+            p -> tick - terrain.memory.get(p.asLong()).tick()));
         var banks = terrain.banks.describe(this, feet, tick);
         if (!banks.isEmpty()) out.add("waterBanks", banks);
         return out;

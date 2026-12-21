@@ -5,7 +5,10 @@
  */
 type Position = { x: number; y: number; z: number };
 export interface TravelSightings {
-  travelLeads?: { nearest: (Position & { kind: string; dist: number; ageTicks?: number })[] };
+  travelLeads?: {
+    nearest: (Position & { kind: string; dist: number; ageTicks?: number })[];
+    masonry?: { highest: Position & { ageTicks: number }; clearAbove?: Position & { ageTicks: number } };
+  };
   targets?: { target: string; distance: number }[];
 }
 type Finding = Position & { kind: string; visible: boolean; near: boolean; tick: number };
@@ -132,6 +135,18 @@ export class JourneyReview {
   discoveries(state: TrailSample): Finding[] {
     const { x, y, z, tick } = state;
     const found: Finding[] = [];
+    // The high span can come into view after the player has already
+    // reported the bottom of its support. Don't let that suppress a look
+    // at a much better destination. A past Blaze is context only.
+    const masonry = state.travelLeads?.masonry;
+    if (masonry && state.dimension === "minecraft:the_nether") {
+      const { highest, clearAbove } = masonry;
+      const top = clearAbove && clearAbove.y >= highest.y - 5 ? clearAbove : highest;
+      if (top.y >= y + 8 && top.ageTicks >= 0 && top.ageTicks <= 100
+          && distance(state, top) <= Number(state.environment?.sightRangeBlocks)) {
+        found.push({ kind: "upper_masonry", x: top.x, y: top.y, z: top.z, visible: true, near: false, tick });
+      }
+    }
     for (const point of state.travelLeads?.nearest ?? []) {
       const near = point.dist <= 56;
       if (point.kind === "nether_fortress_clue") {

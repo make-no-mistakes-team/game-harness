@@ -258,4 +258,71 @@ class LowerTreadTest {
         }
         fail("returning to the same four-block boundary kept renewing the search");
     }
+
+    @Test void aStillPermittedSiteAndAnAirborneTickDoNotDispatchALowerStep() {
+        var stairs = new StairApproach();
+        tread(TOP, Blocks.STONE, true);
+        tread(TOP.east(), Blocks.STONE, true);
+        column(TOP.south(), 3);
+        tread(TOP.south().down(3), Blocks.DIRT, false);
+        assertEquals(StairApproach.Action.DIG, TaskRunner.stairAction(stairs, sight, TOP, true, 0, 1,
+            p -> true, p -> fail("the current stair is usable")));
+        assertNotEquals(StairApproach.Action.DIG, TaskRunner.stairAction(stairs, sight, TOP, false, 0, 2,
+            p -> false, p -> fail("not grounded")));
+    }
+
+    @Test void aRepeatedBoundaryCannotSpendTheStairBudgetOnMoreBlockedTargets() {
+        var stairs = new StairApproach();
+        for (int i = 0; i <= 4; i++) tread(TOP.east(i), Blocks.STONE, true);
+        for (int i = 1; i <= 10; i++) {
+            var site = TOP.north(i * 5).down(5);
+            tread(site, Blocks.DIRT, false);
+            tread(site.north(), Blocks.STONE, false);
+        }
+        for (int tick = 1; tick <= 240; tick++) {
+            int leg = tick % 40;
+            var feet = TOP.east(Math.min(leg, 40 - leg) / 5);
+            var action = TaskRunner.stairAction(stairs, sight, feet, true, 0, tick,
+                p -> p.getY() < TOP.getY(), p -> false);
+            if (action == StairApproach.Action.BLOCKED) return;
+        }
+        fail("pacing renewed the site budget");
+    }
+
+    @Test void aNewLongWalkPastTheOldBoundaryAndAConfirmedLandingResetTheSearch() {
+        for (int i = 0; i <= 36; i++) {
+            var p = TOP.south(i);
+            tread(p, Blocks.STONE, true);
+            column(p.east(), 3);
+            tread(p.east().down(3), Blocks.DIRT, false);
+        }
+        var site = TOP.south(210).down(9);
+        var route = new Pathfinder().search(sight, null, TOP, Pathfinder.Goal.near(site, 3),
+            Pathfinder.Options.travel(0, false));
+        assertFalse(route.complete());
+        for (int tick = 1; tick <= 175; tick++) {
+            var feet = TOP.south(tick / 5);
+            assertEquals(KEEP_ROUTE, TaskRunner.lowerTread(search, feet, site, Math.PI, 20, tick, route,
+                this::probe, p -> false, p -> false).action());
+        }
+        assertFalse(search.confined(TOP.south(35).east().down(3), 176));
+    }
+
+    @Test void aRealExitUsesTheRequestedHeadingButStillHonorsMissingSupportAndLowHealth() {
+        tread(TOP, Blocks.STONE, true);
+        for (var edge : List.of(TOP.south(), TOP.north())) {
+            column(edge, 3);
+            tread(edge.down(3), Blocks.DIRT, false);
+        }
+        for (int tick = 1; tick <= 30; tick++) choose(TOP, tick, null, p -> false);
+        var site = TOP.north(200);
+        assertEquals(TOP.north().down(3), TaskRunner.lowerTread(search, TOP, site, Math.PI / 2, 20, 31,
+            null, this::probe, p -> false, p -> false).target());
+        assertEquals(KEEP_ROUTE, TaskRunner.lowerTread(search, TOP, site, 0, 10, 32, null,
+            this::probe, p -> false, p -> false).action());
+        var plan = TaskRunner.lowerTread(search, TOP, site, 0, 20, 33, null,
+            p -> p.getY() <= TOP.getY() - 4 ? LedgeExit.Cell.BLOCKED : probe(p),
+            p -> false, p -> p.getY() <= TOP.getY() - 4);
+        assertEquals(INSPECT, plan.action());
+    }
 }

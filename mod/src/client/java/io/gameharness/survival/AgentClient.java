@@ -182,8 +182,9 @@ public final class AgentClient implements ClientModInitializer {
         if (player.isDead() || client.currentScreen instanceof DeathScreen) {
             pastime.cancel();
             motor.releaseKeys();
-            if (!wasDead) gui.revoke();
             if (!wasDead) {
+                gui.revoke();
+                reflexes.cancelShelterRequest();
                 wasDead = true;
                 deaths++;
                 if (deathMemory != null) {
@@ -302,12 +303,13 @@ public final class AgentClient implements ClientModInitializer {
         // 5. Run motor tick -> survival reflexes -> foreground tasks!
         motor.beginTick((int) tick);
         gui.beginTick();
-        boolean reflexActive = !player.isSleeping() && reflexes.tick((int) tick, tasks.combatOrder());
+        boolean reflexActive = !player.isSleeping() && reflexes.tick((int) tick, tasks.beforeReflexes((int) tick));
+        boolean settledShelter = tasks.settleShelter((int) tick);
         if (reflexActive) {
             tasks.ranged.interrupt();
         } else if (arriving) {
             tasks.arriving(arrival.tick(player, perception, motor));
-        } else {
+        } else if (!settledShelter) {
             tasks.tick((int) tick);
         }
         tasks.settleFurnaceJob(player, (int) tick);

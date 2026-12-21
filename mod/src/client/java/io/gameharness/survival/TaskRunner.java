@@ -123,7 +123,6 @@ final class TaskRunner {
     private int finishResourceUntil;
     private final TaskPolicy.Workspace torchWorkspace = new TaskPolicy.Workspace();
     private final TaskPolicy.Workspace pickWorkspace = new TaskPolicy.Workspace();
-    private boolean shelterRequested;
     private int pursuitId = -1;
     private BlockPos pursuitGoal;
     private int pickupRouteId = -1;
@@ -357,6 +356,7 @@ final class TaskRunner {
     }
 
     private void resetWork(boolean respawned) {
+        reflexes.cancelShelterRequest();
         eyes.resetForLife();
         ranged.reset();
         route.memory().reset();
@@ -467,7 +467,18 @@ final class TaskRunner {
     List<Task> queuedTasks() { return new ArrayList<>(queue); }
     List<OrderLedger.Disposition> liveOrders() { return orders.liveOrders(); }
     List<TaskReceipt> executionReceipts() { return orders.executionReceipts(); }
-    Task combatOrder() { return active != null ? active : queue.peekFirst(); }
+    /** Revisit a replacement delayed by an airborne tick even if combat
+     * still owns movement on landing. Keep all normal commitment checks. */
+    Task beforeReflexes(int tick) {
+        if (changingPlan && !queue.isEmpty() && queue.getFirst().kind() == TaskKind.BUILD_SHELTER)
+            yieldToPlan(tick);
+        return combatOrder();
+    }
+
+    Task combatOrder() {
+        if (changingPlan && active != null && active.kind() == TaskKind.BUILD_SHELTER) return null;
+        return active != null ? active : queue.peekFirst();
+    }
     List<TaskReceipt> recentReceipts() { return new ArrayList<>(recentReceipts); }
     int rockBrokenCount() { return rockBrokenCount; }
     int soilBlocksBroken() { return soilBlocksBroken; }
@@ -1236,7 +1247,6 @@ final class TaskRunner {
             if (active != null) active = admitSurfaceTask(active, player, world, currentTick);
             if (active != null) active = prepareWorkstation(active, player, world, currentTick);
             mergeQueuedSmelts();
-            shelterRequested = false;
             pursuitId = -1;
             pursuitGoal = null;
             activeTicks = 0;
@@ -1411,7 +1421,7 @@ final class TaskRunner {
             case EXPLORE -> tickExplore(player, world, currentTick);
             case NAVIGATE -> tickNavigate(player, world, currentTick);
             case COLLECT_DROPS -> tickCollectDrops(player, world, currentTick);
-            case BUILD_SHELTER -> tickBuildShelter(player, world, currentTick);
+            case BUILD_SHELTER -> tickBuildShelter(player, currentTick);
             case GATHER_BLOCK -> tickGatherBlock(player, world, currentTick);
             case CLEAR_BLOCK -> tickClearBlock(player, world, currentTick);
             case HUNT_ENTITY -> tickHuntEntity(player, world, currentTick);
@@ -6478,28 +6488,34 @@ final class TaskRunner {
         clearedThisTask = false;
     }
 
-    private void tickBuildShelter(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+    /** A safety action can run to its conclusion before foreground dispatch.
+     * Settle only its exact active order or the same still-authorized queue head. */
+    boolean settleShelter(int tick) {
+        Task work = combatOrder();
+        if (work == null || work.kind() != TaskKind.BUILD_SHELTER) return false;
+        var result = reflexes.shelterRequest.result(work);
+        if (result == null) return false;
+        if (active == null) active = queue.removeFirst();
+        statusText = result.detail();
+        finishActive(result.outcome(), result.detail(), tick);
+        return true;
+    }
+
+    private void tickBuildShelter(ClientPlayerEntity player, int currentTick) {
+        if (settleShelter(currentTick)) return;
+        if (!player.isOnGround() && !player.isTouchingWater()) {
+            statusText = "waiting for shelter footing";
+            return;
+        }
         if (Motor.countShelterBlocks(player) <= 0) {
             finishActive("failed", "no shelter blocks carried", currentTick);
-            return;
+        } else if (!reflexes.shelterWarranted(player)) {
+            finishActive("partial", "shelter no longer warranted here", currentTick);
+        } else {
+            // Admission belongs to the reflex, including on the first safe tick
+            // after a fall. Waiting for that check is not a construction receipt.
+            statusText = "checking shelter opportunity";
         }
-        if (!shelterRequested) {
-            if (!reflexes.shelterWarranted(player)) {
-                finishActive("partial", "shelter no longer needed", currentTick);
-                return;
-            }
-            int holdSec = active.count() > 0 ? Math.min(30, active.count()) : 10;
-            reflexes.requestManualShelter(holdSec * 20);
-            shelterRequested = true;
-            statusText = "starting emergency shelter";
-            return;
-        }
-        if (!reflexes.inShelter()) {
-            finishActive(reflexes.shelterEverSealed() ? "completed" : "partial",
-                reflexes.shelterEverSealed() ? "built and exited shelter" : "shelter build ended", currentTick);
-            return;
-        }
-        statusText = "building shelter";
     }
 
     // ===================== COMPOSABLE V3 SURVIVAL PRIMITIVES =====================
@@ -10965,6 +10981,7 @@ final class TaskRunner {
     }
 
     private void finishActive(String outcome, String detail, int tick) {
+        if (active != null && active.kind() == TaskKind.BUILD_SHELTER) reflexes.cancelShelterRequest();
         if (chestVisit != null) {
             gui.releaseLoot(chestVisit);
             chestVisit = null;

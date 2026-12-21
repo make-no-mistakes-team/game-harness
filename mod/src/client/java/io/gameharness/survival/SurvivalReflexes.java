@@ -97,6 +97,7 @@ final class SurvivalReflexes {
     private int shelterUnsealTicks;
     private int shelterCooldownTicks;
     private int manualShelterTicks;
+    final ShelterRequest shelterRequest = new ShelterRequest();
     private int shelterBlocksPlaced;
     private boolean shelterEverSealed;
     private boolean shelterEverRoofed;
@@ -156,7 +157,7 @@ final class SurvivalReflexes {
         shelterSealedTicks = 0;
         shelterUnsealTicks = 0;
         shelterCooldownTicks = 0;
-        manualShelterTicks = 0;
+        cancelShelterRequest();
         burrowPillarBase = null;
         burrowRoofWaitTicks = 0;
         shelterThreatDirX = 0.0;
@@ -220,12 +221,20 @@ final class SurvivalReflexes {
             player.getHungerManager().getFoodLevel(), GuiHands.countEdibleFood(player, true));
     }
 
-    void requestManualShelter(int holdTicks) {
-        if (shelterState != ShelterState.NONE) return;
-        var threats = filterReachableThreats(perception.activeThreats(client.player), lastTickSeen);
-        if (!shelterWarranted(client.player, threats)) return;
-        beginShelter(client.player, client.world, threats);
-        if (shelterState == ShelterState.BUILDING) manualShelterTicks = Math.max(80, holdTicks);
+    void cancelShelterRequest() {
+        shelterRequest.reset();
+        manualShelterTicks = 0;
+    }
+
+    private boolean tryRequestedShelter(ClientPlayerEntity player, ClientWorld world,
+                                        List<CombatPlanner.ThreatInfo> threats) {
+        if (!shelterRequest.waiting()) return false;
+        boolean safe = !player.hasVehicle() && !player.isUsingItem() && client.currentScreen == null
+            && !gui.isBusy() && lastTickSeen - perception.lastAttackTick() > 3
+            && shelterWarranted(player, threats) && canLowerGuard(player, threats)
+            && Motor.countShelterBlocks(player) > 0;
+        manualShelterTicks = shelterRequest.admit(player.isOnGround(), safe, () -> beginShelter(player, world, threats));
+        return manualShelterTicks > 0;
     }
 
     /**
@@ -234,6 +243,7 @@ final class SurvivalReflexes {
      */
     boolean tick(int currentTick, TaskRunner.Task order) {
         activeStatus = null;
+        if (shelterRequest.follow(order)) manualShelterTicks = 0;
         foregroundMeal = order != null && order.kind() == TaskRunner.TaskKind.USE_ITEM ? order : null;
         var player = client.player;
         var world = client.world;
@@ -274,6 +284,7 @@ final class SurvivalReflexes {
 
         // 1. Reactive water-bucket MLG fall clutch & reclaim (delegated to SafeDescent; skips active intentional descent / boat rides!)
         if (descent != null && descent.tickReactiveFallClutch(player, world, currentTick)) {
+            if (inShelter()) abortShelter(40);
             activeStatus = descent.statusText();
             return true;
         }
@@ -367,6 +378,7 @@ final class SurvivalReflexes {
 
         // A committed drop owns the body, even if a hostile appears mid-stream.
         if (committedDrop) {
+            if (inShelter()) abortShelter(40);
             if (!player.isSubmergedInWater() || player.getAir() >= 80) return false;
             descent.clearActive();
         }
@@ -424,9 +436,10 @@ final class SurvivalReflexes {
             if (tickShelter(player, world, currentTick, threats)) {
                 return true;
             }
-        } else if (combatStance == CombatPlanner.CombatStance.SHELTER && canLowerGuard(player, contacts)) {
-            beginShelter(player, world, threats);
-            if (shelterState != ShelterState.NONE && tickShelter(player, world, currentTick, threats)) return true;
+        } else if (tryRequestedShelter(player, world, threats)
+                || combatStance == CombatPlanner.CombatStance.SHELTER && canLowerGuard(player, contacts)
+                    && beginShelter(player, world, threats)) {
+            if (tickShelter(player, world, currentTick, threats)) return true;
         }
 
         // 4. Hostile mob combat, shielding, tactical retreat, or autonomous emergency shelter!
@@ -1802,7 +1815,13 @@ final class SurvivalReflexes {
 
     // ===================== EMERGENCY SHELTER / BURROW-IN =====================
 
+    private void leaveShelter(ClientPlayerEntity player, int cooldownTicks) {
+        shelterRequest.exited(player.getBlockPos(), player.isOnGround());
+        abortShelter(cooldownTicks);
+    }
+
     private void abortShelter(int cooldownTicks) {
+        shelterRequest.interrupted();
         shelterState = ShelterState.NONE;
         manualShelterTicks = 0;
         shelterBuildTicks = 0;
@@ -1819,11 +1838,11 @@ final class SurvivalReflexes {
         }
     }
 
-    private void beginShelter(ClientPlayerEntity player, ClientWorld world, List<CombatPlanner.ThreatInfo> threats) {
+    private boolean beginShelter(ClientPlayerEntity player, ClientWorld world, List<CombatPlanner.ThreatInfo> threats) {
         if (player == null || world == null || shelterCooldownTicks > 0 || !player.isOnGround()
                 || player.isTouchingWater() || player.isOnFire() || player.isInLava()
                 || retreat.tridentSource() != null || perception.hasIncomingArrow()
-                || CombatPlanner.shelterBreach(threats, false, lastTickSeen - perception.lastAttackTick() <= 3)) return;
+                || CombatPlanner.shelterBreach(threats, false, lastTickSeen - perception.lastAttackTick() <= 3)) return false;
         BlockPos feet = player.getBlockPos();
         int blocks = Motor.countShelterBlocks(player);
         boolean hasDig = Motor.hasDigTool(player);
@@ -1834,7 +1853,7 @@ final class SurvivalReflexes {
             feet.getX(), feet.getY(), feet.getZ(), blocks, hasDig, floorDiggable, perception.combatFlowProbe()
         );
         if (mode == CombatPlanner.ShelterMode.NONE) {
-            return;
+            return false;
         }
         retreat.release(lastTickSeen);
         manualShelterTicks = 0;
@@ -1856,6 +1875,7 @@ final class SurvivalReflexes {
         shelterThreatKnown = false;
         tunnelTargetSteps = 5;
         recordShelterThreatVector(player, threats);
+        return true;
     }
 
     private void recordShelterThreatVector(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats) {
@@ -1912,6 +1932,7 @@ final class SurvivalReflexes {
         }
 
         if (sealed) {
+            if (!exiting && player.isOnGround()) shelterRequest.sealed(feet);
             shelterEverSealed = true;
             if (isShelterRoofed(world, feet)) shelterEverRoofed = true;
             if (shelterState == ShelterState.BUILDING) {
@@ -1958,10 +1979,7 @@ final class SurvivalReflexes {
                 activeStatus = "grabbing shelter blocks";
                 return true;
             }
-            shelterState = ShelterState.NONE;
-            if (combatStance == CombatPlanner.CombatStance.SHELTER) {
-                combatStance = CombatPlanner.CombatStance.AUTO;
-            }
+            abortShelter(0);
             return false;
         }
 
@@ -2033,6 +2051,7 @@ final class SurvivalReflexes {
             }
 
             if (motor.placeBlockAt(target, blockSlot)) {
+                shelterRequest.placed(target);
                 shelterBlocksPlaced++;
                 shelterBlockedTicks = 0;
                 perception.recordObserved(target, world.getBlockState(target), false);
@@ -2076,6 +2095,7 @@ final class SurvivalReflexes {
         if (!isSolidWall(world.getBlockState(roof))) {
             if (motor.findPlacementHit(roof) != null) {
                 if (motor.placeBlockAt(roof, blockSlot)) {
+                    shelterRequest.placed(roof);
                     shelterBlocksPlaced++;
                     perception.recordObserved(roof, world.getBlockState(roof), false);
                 }
@@ -2143,6 +2163,7 @@ final class SurvivalReflexes {
             BlockPos roof = feet.up(2);
             if (!isSolidWall(world.getBlockState(roof))) {
                 if (motor.placeBlockAt(roof, blockSlot)) {
+                    shelterRequest.placed(roof);
                     shelterBlocksPlaced++;
                     shelterBlockedTicks = 0;
                     perception.recordObserved(roof, world.getBlockState(roof), false);
@@ -2271,7 +2292,7 @@ final class SurvivalReflexes {
         BlockPos feet = player.getBlockPos();
         int distance = Math.abs(feet.getX() - tunnelOrigin.getX()) + Math.abs(feet.getZ() - tunnelOrigin.getZ());
         if (feet.getY() >= shelterStartY && distance >= 3 && player.isOnGround()) {
-            abortShelter(40);
+            leaveShelter(player, 40);
             return false;
         }
         if (player.isTouchingWater() || feet.getY() < tunnelOrigin.getY()) {
@@ -2496,12 +2517,12 @@ final class SurvivalReflexes {
         shelterUnsealTicks++;
         BlockPos feet = player.getBlockPos();
         boolean escapedBox = shelterAnchor != null && feet.getY() >= shelterStartY && feet.getSquaredDistance(shelterAnchor) >= 3.5;
-        if (shelterUnsealTicks > 140 || escapedBox) {
-            burrowPillarBase = null;
-            shelterState = ShelterState.NONE;
-            if (combatStance == CombatPlanner.CombatStance.SHELTER) {
-                combatStance = CombatPlanner.CombatStance.AUTO;
-            }
+        if (escapedBox && player.isOnGround()) {
+            leaveShelter(player, 0);
+            return false;
+        }
+        if (shelterUnsealTicks > 140) {
+            abortShelter(0);
             return false;
         }
 
@@ -2513,10 +2534,7 @@ final class SurvivalReflexes {
                 if (placedSolid || landedHigher) {
                     burrowPillarBase = null;
                     if (feet.getY() >= shelterStartY && player.isOnGround()) {
-                        shelterState = ShelterState.NONE;
-                        if (combatStance == CombatPlanner.CombatStance.SHELTER) {
-                            combatStance = CombatPlanner.CombatStance.AUTO;
-                        }
+                        leaveShelter(player, 0);
                         return false;
                     }
                     activeStatus = "pillaring out of burrow";
@@ -2525,10 +2543,7 @@ final class SurvivalReflexes {
             }
             if (burrowPillarBase == null) {
                 if (feet.getY() >= shelterStartY) {
-                    shelterState = ShelterState.NONE;
-                    if (combatStance == CombatPlanner.CombatStance.SHELTER) {
-                        combatStance = CombatPlanner.CombatStance.AUTO;
-                    }
+                    leaveShelter(player, 0);
                     return false;
                 }
                 if (!player.isOnGround()) {

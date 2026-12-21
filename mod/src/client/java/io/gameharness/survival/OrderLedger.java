@@ -64,7 +64,8 @@ final class OrderLedger {
 
     private static boolean individual(Task task) {
         return switch (task.kind()) {
-            case EYE, USE_ITEM, INTERACT_BLOCK, PLACE_BLOCK, CLEAR_BLOCK, CAMP, ENGAGE, HUNT_ENTITY, COLLECT_DROPS -> true;
+            case EYE, USE_ITEM, INTERACT_BLOCK, PLACE_BLOCK, CLEAR_BLOCK, CAMP, ENGAGE,
+                 HUNT_ENTITY, COLLECT_DROPS, BUILD_SHELTER -> true;
             default -> false;
         };
     }

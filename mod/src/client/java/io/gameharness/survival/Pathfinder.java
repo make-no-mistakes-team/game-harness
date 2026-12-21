@@ -769,12 +769,16 @@ final class Pathfinder {
     }
 
     static boolean travelObstacle(BlockState state, ClientPlayerEntity player) {
+        return travelObstacle(state, hasSuitableHotbarTool(player, state));
+    }
+
+    static boolean travelObstacle(BlockState state, boolean equipped) {
         if (state.getBlock() instanceof LeavesBlock || state.isOf(Blocks.SNOW) || state.isOf(Blocks.SNOW_BLOCK)
                 || state.isOf(Blocks.DIRT) || state.isOf(Blocks.GRASS_BLOCK) || state.isIn(BlockTags.DIRT)
                 || state.isOf(Blocks.GRAVEL) || state.isOf(Blocks.SAND) || state.isOf(Blocks.CLAY)) return true;
         return (state.isIn(BlockTags.BASE_STONE_OVERWORLD) || state.isOf(Blocks.STONE)
                 || state.isOf(Blocks.SANDSTONE) || state.isOf(Blocks.COBBLESTONE))
-            && hasSuitableHotbarTool(player, state);
+            && equipped;
     }
 
     /**

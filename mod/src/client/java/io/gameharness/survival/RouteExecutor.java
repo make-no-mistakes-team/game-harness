@@ -61,6 +61,18 @@ final class RouteExecutor {
         equipPick = stage;
     }
 
+    // Test the witnessed material before opening inventory. Pricing a
+    // second stone after the first cut must allow a carried replacement.
+    enum CutTool { READY, STAGING, REFUSE }
+
+    static CutTool routeTool(BlockState block, boolean observedTravel, boolean equipped,
+                             boolean breaking, Predicate<BlockState> stage) {
+        if (observedTravel && !Pathfinder.travelObstacle(block, true)) return CutTool.REFUSE;
+        if (!breaking && WaypointTools.rock(block) && stage.test(block)) return CutTool.STAGING;
+        if (observedTravel && !Pathfinder.travelObstacle(block, equipped)) return CutTool.REFUSE;
+        return CutTool.READY;
+    }
+
     RouteMemory memory() { return memory; }
 
     private void updateCutProgress() {
@@ -322,14 +334,17 @@ final class RouteExecutor {
                         || Pathfinder.protectedBlock(st) || Pathfinder.protectedBlock(above)
                         || (step.kind() != Pathfinder.MoveKind.DIG_DOWN && supportsPlayer(player.getBoundingBox(), bp))
                         || (plan.observedTravel() && (above.getBlock() instanceof FallingBlock
-                            || !Pathfinder.travelObstacle(st, player) || !st.equals(perception.getObserved(bp))))
+                            || !st.equals(perception.getObserved(bp))))
                         || perception.isNearKnownLava(bp.getX(), bp.getY(), bp.getZ()) || waterUnsafe) {
                     perception.recordObserved(bp, st, false);
                     perception.recordObserved(bp.up(), above, false);
                     return failedApproach(step, currentTick);
                 }
                 // A step can outlive the tool that made its original price valid.
-                if (progress == 0 && WaypointTools.rock(st) && equipPick.test(st)) return Status.RUNNING;
+                var tool = routeTool(st, plan.observedTravel(), Pathfinder.hasSuitableHotbarTool(player, st),
+                    progress > 0, equipPick);
+                if (tool == CutTool.STAGING) return Status.RUNNING;
+                if (tool == CutTool.REFUSE) return failedApproach(step, currentTick);
                 if (tools != null && !tools.permits(st, player.getInventory())) return Status.RUNNING;
                 if (HeldMining.needsHarvest(st) && !Pathfinder.hasSuitableHotbarTool(player, st)) {
                     perception.recordObserved(bp, st, false);

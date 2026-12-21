@@ -48,6 +48,24 @@ final class WaypointToolsTest {
             "an emergency ascent with no pick keeps the hand escape");
     }
 
+    @Test void anObservedDoorwayCanFinishTheSecondStoneAfterAPickBreaks() {
+        var face = Blocks.STONE.getDefaultState();
+        pack.setStack(0, new ItemStack(Items.STONE_PICKAXE));
+        pack.setStack(9, new ItemStack(Items.STONE_PICKAXE));
+        java.util.function.Predicate<net.minecraft.block.BlockState> stage =
+            block -> tools.sparePick(pack, block) != null;
+        assertEquals(RouteExecutor.CutTool.READY, RouteExecutor.routeTool(face, true, true, true, stage));
+        pack.removeStack(0);
+        assertEquals(RouteExecutor.CutTool.STAGING, RouteExecutor.routeTool(face, true, false, false, stage));
+        pack.setStack(0, pack.removeStack(9));
+        assertEquals(RouteExecutor.CutTool.READY, RouteExecutor.routeTool(face, true, true, false, stage));
+        pack.clear();
+        assertEquals(RouteExecutor.CutTool.REFUSE, RouteExecutor.routeTool(face, true, false, false, stage));
+        assertEquals(RouteExecutor.CutTool.REFUSE,
+            RouteExecutor.routeTool(Blocks.OBSIDIAN.getDefaultState(), true, false, false,
+                block -> fail("no tool swap on an unauthorized obstruction")));
+    }
+
     @Test void aFieldJourneyEquipsTheRightTierAndKeepsTheNextBridgeFunded() {
         var journey = new Task("travel", TaskKind.EXPLORE, "seek:a viewpoint", 128, null, true, "field");
         tools.begin(journey, false);

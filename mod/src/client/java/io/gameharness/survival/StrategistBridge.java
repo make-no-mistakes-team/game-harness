@@ -318,6 +318,8 @@ final class StrategistBridge {
         env.addProperty("canSleepNow", world.getRegistryKey() == net.minecraft.world.World.OVERWORLD
             && BedRest.night(world.getTimeOfDay()) && !perception.isCombatFlowActive());
         env.addProperty("sightRangeBlocks", Math.round(perception.renderSightRange()));
+        if (world.getRegistryKey() == net.minecraft.world.World.NETHER)
+            env.add("outlook", perception.outlook.summary(feet));
         env.addProperty("observedCaveLights", perception.observedCaveLights().size());
         BlockPos nearLight = perception.nearestCaveLight(feet, 96.0, null);
         if (nearLight != null) {

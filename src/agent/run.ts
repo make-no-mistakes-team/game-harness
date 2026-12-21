@@ -7,7 +7,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { canSelectGoal, isCustomObjective, REASONING_LEVELS, SURVIVAL_AGENT_GOALS as GOALS,
   type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
-import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
+import { JAVA, MinecraftClient, privateJson, VIEW_CHUNKS } from "../minecraft/client.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
 import { macRecorderProblem } from "./recorder-tools.ts";
@@ -863,7 +863,7 @@ export function serverProperties(port: number, provisioned = false) {
   return [
         "server-ip=127.0.0.1", `server-port=${port}`, "online-mode=false",
         "enforce-secure-profile=false", "gamemode=survival", "difficulty=normal",
-        "hardcore=false", "level-name=world", "view-distance=6", "simulation-distance=6", "spawn-protection=0",
+        "hardcore=false", "level-name=world", `view-distance=${VIEW_CHUNKS}`, "simulation-distance=6", "spawn-protection=0",
         "max-players=1", "log-ips=false", "enable-rcon=false", "enable-query=false",
         ...(provisioned ? poolDiagnosticServerProperties : []), "",
   ].join("\n");

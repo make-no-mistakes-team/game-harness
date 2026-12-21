@@ -198,6 +198,7 @@ final class Perception {
 
     private final Map<RegistryKey<World>, Terrain> dimensions = new HashMap<>();
     private RegistryKey<World> dimension;
+    final Outlook outlook = new Outlook();
     private Terrain terrain = new Terrain();
     private final Map<Long, BlockState> combatFlowMemory = new HashMap<>(256);
     private final ArrayDeque<AudioCue> audioCues = new ArrayDeque<>();
@@ -447,6 +448,7 @@ final class Perception {
     boolean isDiagnosticRevealOres() { return diagnosticRevealOres; }
 
     synchronized void resetForLife() {
+        outlook.reset();
         searchEpoch++;
         terrain.caveLights.clear();
         lavaTrials = new ArrayList<>();
@@ -577,6 +579,8 @@ final class Perception {
         Vec3d eye = player.getEyePos();
         float yaw = player.getYaw();
         float pitch = player.getPitch();
+        boolean survey = dimension == World.NETHER;
+        if (survey) outlook.begin(player.getBlockPos(), tick, yaw);
 
         // Interleave slightly across 4 phases so full FOV is densely observed within 0.2s
         raySweepPhase = (raySweepPhase + 1) & 3;
@@ -588,9 +592,11 @@ final class Perception {
             float ry = yaw + yi * 9.5f + yawJitter;
             for (int pi = -3; pi <= 3; pi++) {
                 float rp = MathHelper.clamp(pitch + pi * 10.5f + pitchJitter, -88f, 88f);
-                castSingleSightRay(world, player, eye, ry, rp, SIGHT_RANGE);
+                double length = castSingleSightRay(world, player, eye, ry, rp, SIGHT_RANGE);
+                if (survey) outlook.ray(ry, rp, length);
             }
         }
+        if (survey) outlook.finish(player.getBlockPos());
         // Trace the near-horizontal band at finer pitch spacing. Far-bank footing,
         // the water surface and the two air cells above it are different observations.
         if (pitch >= -14 && pitch <= 26) {
@@ -729,7 +735,7 @@ final class Perception {
 
             // Honest cave mouth, ravine, and underground passage detection from visible rock + air faces!
             // Require genuine rock walls (or very dark sky<=5) so shaded dirt under dark oak trees is never mistaken for a cave!
-            if (isCaveWallBlock(hitState) && frontState.isAir() && frontState.getFluidState().isEmpty()) {
+            if (isCaveWallBlock(hitState, dimension) && frontState.isAir() && frontState.getFluidState().isEmpty()) {
                 int sky = world.getLightLevel(net.minecraft.world.LightType.SKY, front);
                 int blkLight = world.getLightLevel(net.minecraft.world.LightType.BLOCK, front);
                 recordCaveFace(hitState, front, player.getBlockPos(), eye, sky, blkLight, tick);
@@ -1386,9 +1392,14 @@ final class Perception {
             || b == Blocks.DIAMOND_ORE || b == Blocks.DEEPSLATE_DIAMOND_ORE;
     }
 
-    private static boolean isCaveWallBlock(BlockState st) {
+    static boolean isCaveWallBlock(BlockState st, RegistryKey<World> dimension) {
         if (isNaturalCaveRock(st)) return true;
         Block b = st.getBlock();
+        if (dimension == World.NETHER && (b == Blocks.NETHERRACK || b == Blocks.BASALT || b == Blocks.BLACKSTONE
+                || b == Blocks.SOUL_SOIL || b == Blocks.SOUL_SAND || b == Blocks.WARPED_NYLIUM
+                || b == Blocks.CRIMSON_NYLIUM || b == Blocks.NETHER_BRICKS || b == Blocks.NETHER_QUARTZ_ORE
+                || b == Blocks.NETHER_GOLD_ORE)) return true;
+        if (dimension == World.END && b == Blocks.END_STONE) return true;
         return b == Blocks.DIRT || b == Blocks.COARSE_DIRT || b == Blocks.CLAY || b == Blocks.SANDSTONE;
     }
 

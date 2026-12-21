@@ -1,0 +1,120 @@
+package io.gameharness.survival;
+
+import com.google.gson.JsonObject;
+import java.util.Arrays;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
+
+/** A short-lived record of the view from one stance. Long sight lines
+ * through a narrow shaft do not establish that a room opens ahead. */
+final class Outlook {
+    private static final String[] COMPASS = {"E", "SE", "S", "SW", "W", "NW", "N", "NE"};
+    private final int[] range = new int[24];
+    private final int[] seen = new int[24];
+    private BlockPos origin, lastOpening;
+    private int now, turned, settled, began, attempts;
+    private float baseYaw, aim;
+    private boolean turning;
+
+    void reset() {
+        origin = lastOpening = null;
+        turning = false;
+    }
+
+    void begin(BlockPos feet, int tick, float yaw) {
+        now = tick;
+        if (origin != null && origin.getSquaredDistance(feet) < 16) return;
+        Arrays.fill(range, 0);
+        Arrays.fill(seen, -1000);
+        origin = feet.toImmutable();
+        baseYaw = yaw;
+        attempts = 0;
+        turning = false;
+    }
+
+    void ray(float yaw, float pitch, double radius) {
+        if (Math.abs(pitch) > 22 || radius <= 0) return;
+        int cell = Math.floorMod(Math.round((yaw + 90) / 15), 24);
+        int blocks = (int) Math.floor(radius * Math.cos(Math.toRadians(pitch)));
+        // A single sliver will be discarded by the sector median below.
+        if (seen[cell] != now) range[cell] = 0;
+        range[cell] = Math.max(range[cell], blocks);
+        seen[cell] = now;
+    }
+
+    private int extent(int cell) {
+        int i = Math.floorMod(cell, 24);
+        return now - seen[i] <= 160 ? range[i] : -1;
+    }
+
+    int width(int sector) {
+        int c = 3 * sector;
+        int a = extent(c - 1), b = extent(c), d = extent(c + 1);
+        return Math.max(Math.min(a, b), Math.min(d, Math.max(a, b)));
+    }
+
+    void finish(BlockPos feet) {
+        for (int i = 0; i < 8; i++) {
+            if (width(i) >= 16) {
+                lastOpening = feet.toImmutable();
+                return;
+            }
+        }
+    }
+
+    JsonObject summary(BlockPos feet) {
+        var summary = new JsonObject();
+        var views = new JsonObject();
+        for (int i = 0; i < 8; i++) {
+            int width = width(i);
+            if (width >= 0) views.addProperty(COMPASS[i], width);
+        }
+        summary.add("sightLines", views);
+        if (lastOpening != null) {
+            summary.addProperty("lastOpenX", lastOpening.getX());
+            summary.addProperty("lastOpenY", lastOpening.getY());
+            summary.addProperty("lastOpenZ", lastOpening.getZ());
+            summary.addProperty("blocksFromView", (int) Math.sqrt(lastOpening.getSquaredDistance(feet)));
+        }
+        return summary;
+    }
+
+    /** Inspect missing sectors while safely stationary. A cooking timer or
+     * slow reply cannot authorize any walking or a recurring idle animation. */
+    Float survey(float yaw, float pitch, boolean free) {
+        if (origin == null || !free) {
+            turning = false;
+            return null;
+        }
+        if (turning) {
+            if (Math.abs(MathHelper.wrapDegrees(yaw - aim)) <= 9 && Math.abs(pitch - 6) <= 8) settled++;
+            if (settled < 4 && now - began < 22) return aim;
+            turning = false;
+            turned = now;
+        }
+        if (attempts >= 3 || attempts > 0 && now - turned < 6) return null;
+        int best = 0, missing = 0;
+        double score = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < 8; i++) {
+            if (width(i) >= 0) continue;
+            missing++;
+            float sector = i * 45 - 90;
+            float relative = MathHelper.wrapDegrees(sector - baseYaw);
+            double merit = -Math.abs(MathHelper.wrapDegrees(sector - yaw));
+            if (width((i + 1) & 7) < 0) merit += 35;
+            if (width((i + 7) & 7) < 0) merit += 35;
+            if (Math.abs(relative) > 150) merit -= 30;
+            if (merit > score) {
+                score = merit;
+                best = i;
+            }
+        }
+        if (missing == 0) return null;
+        attempts++;
+        began = now;
+        settled = 0;
+        turning = true;
+        aim = baseYaw + MathHelper.clamp(MathHelper.wrapDegrees(best * 45 - 90 - baseYaw), -148, 148);
+        return aim;
+    }
+}

@@ -318,6 +318,19 @@ public final class AgentClient implements ClientModInitializer {
         } else {
             pastime.cancel();
         }
+        if (client.world.getRegistryKey() == net.minecraft.world.World.NETHER && strategist != null) {
+            boolean waiting = tasks.confirmedSmeltWait((int) tick)
+                ? tasks.activeSmeltRemainingTicks((int) tick) > 40
+                : tasks.activeTask() == null && tasks.queuedTasks().isEmpty();
+            boolean free = waiting && !arriving && !reflexActive && !settledShelter && !gui.isBusy()
+                && client.currentScreen == null && player.isOnGround() && !player.isUsingItem()
+                && !player.isOnFire() && !player.isInLava() && !player.hasVehicle() && !motor.isMining()
+                && player.getVelocity().horizontalLengthSquared() < .001
+                && !perception.isCombatFlowActive() && perception.visibleHostiles().isEmpty()
+                && perception.visibleLiving().stream().noneMatch(net.minecraft.entity.mob.EndermanEntity.class::isInstance);
+            Float heading = perception.outlook.survey(player.getYaw(), player.getPitch(), free);
+            if (heading != null) motor.lookAtAngles(heading, 6, Motor.LookMode.SCAN);
+        }
         tasks.observeTravel(player, reflexActive, (int) tick);
         motor.applyKeys();
 

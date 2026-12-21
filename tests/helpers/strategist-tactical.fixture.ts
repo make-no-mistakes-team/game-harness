@@ -28,6 +28,7 @@ const model = { provider: "fixture", modelId: "advice" };
 const signal = new AbortController().signal;
 const prompts: string[] = [];
 let tacticalCalls = 0;
+let interrupted = false;
 const slow = Promise.withResolvers<Response>();
 const reply = () => Response.json({ answers: { combatStance: { choice: "flee", confidence: 0.9 }, shouldInterrupt: { noul: 1 } } });
 globalThis.fetch = (async () => ++tacticalCalls === 1 ? slow.promise : reply()) as unknown as typeof fetch;
@@ -37,10 +38,26 @@ mock.module("../../src/auth/manager.ts", () => ({
       models: [{ id: model.modelId, provider: model.provider }] }),
     createInferenceSession: () => ({
       signal, model, getApiKey: () => "", sessionId: "test",
-      streamFn: (_model: unknown, ctx: { messages: { content: string }[] }) => {
+      streamFn: (_model: unknown, ctx: { messages: { content: string }[] }, options: { signal: AbortSignal }) => {
         const call = prompts.push(ctx.messages[0]!.content);
         return {
-          async *[Symbol.asyncIterator]() {},
+          async *[Symbol.asyncIterator]() {
+            if (call !== 7) return;
+            // A new life starts while the provider still holds the old request.
+            state.life++;
+            state.visit++;
+            state.tick += 15;
+            await save();
+            await new Promise<void>((resolve, reject) => {
+              const timeout = setTimeout(() => reject(new Error("still waiting on the old life")), 1800);
+              options.signal.addEventListener("abort", () => {
+                interrupted = true;
+                clearTimeout(timeout);
+                resolve();
+              }, { once: true });
+            });
+            throw new Error("cancelled transport");
+          },
           result: async () => {
             if (call === 2 || call === 3) return { stopReason: "error", errorStatus: 429,
               errorMessage: "do not log this payload", content: [] };
@@ -127,6 +144,13 @@ try {
   await advance(8000);
   assert.equal(prompts.length, 6, "a short ore batch needs review even with more queued work");
   assert.equal(JSON.parse(await readFile(join(mailbox, "plan.json"), "utf8")).planId, plan.planId);
+  await advance(8000);
+  assert(interrupted, "cancel a superseded request while the stream is still pending");
+  assert.equal(strategist.outcome().providerErrors, 2);
+  assert.equal(strategist.outcome().plansPublished, 2);
+  await advance(3500);
+  assert.equal(prompts.length, 8, "skip transport backoff for cancelled work");
+  assert.equal(JSON.parse(await readFile(join(mailbox, "plan.json"), "utf8")).basisLife, 2);
   const closing = strategist.stop();
   (await poll.promise)();
   await closing;
@@ -145,8 +169,9 @@ try {
   assert.deepEqual(events.filter(row => row.event === "plan_applied").map(row => row.planId), [plan.planId]);
   assert.deepEqual(events.filter(row => row.event === "plan_declined").map(row => row.planId), [first.planId]);
   assert.equal(strategist.outcome().providerErrors, 2);
-  assert.equal(strategist.outcome().requests, 6);
-  assert.equal(strategist.providerTimeline().length, 6);
+  assert(events.some(row => row.event === "plan_discarded" && row.category === "context_changed" && row.request === 7));
+  assert.equal(strategist.outcome().requests, 8);
+  assert.equal(strategist.providerTimeline().length, 8);
   console.log("macro receipts reconciled");
 } finally {
   await rm(dir, { recursive: true, force: true });

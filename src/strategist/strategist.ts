@@ -603,6 +603,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       systemOne: hint?.evidence ?? { status: advisor ? "none" : "disabled" },
     };
     let terminalObserved = false;
+    let obsolete = false;
 
     // Keep application, cancellation and pickup receipts visible during a long
     // request. The next decision must still be serialized behind this one.
@@ -612,6 +613,15 @@ export function composeMacroStrategist(options: StrategistOptions,
         if (s && !signal.aborted) {
           timeline.observe(s);
           journey.observe(s);
+          // A life or dimension transition invalidates every possible reply.
+          // Stop waiting for the old world, but join the stream before issuing
+          // another request. Ordinary progress still admits useful appends.
+          if (!terminalObserved && !reqSignal.aborted && s.tick >= st.tick
+              && (s.life > st.life || (s.visit ?? 0) > (st.visit ?? 0)
+                  || s.dimension && st.dimension && s.dimension !== st.dimension)) {
+            obsolete = true;
+            reqAbort.abort();
+          }
         }
       })
         .finally(() => { sampling = undefined; });
@@ -796,6 +806,11 @@ export function composeMacroStrategist(options: StrategistOptions,
         spans.push({ startNs: startedNs, endNs: osMonotonicNs(), terminalObserved: false });
       }
       const cancelled = signal.aborted || session.signal.aborted;
+      if (obsolete && !cancelled) {
+        await logEvent("plan_discarded", { ...request, category: "context_changed",
+          latencyMs: Math.round(performance.now() - startedMs) });
+        return;
+      }
       if (!cancelled) providerErrors++;
       await logEvent(cancelled ? "plan_cancelled" : "provider_error", {
         ...request,

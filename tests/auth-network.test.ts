@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -65,11 +65,12 @@ test("OAuth initiation reaches the configured proxy before account sign-in", asy
   const address = proxy.address();
   if (!address || typeof address === "string")
     throw new Error("Proxy fixture did not bind");
+  const home = mkdtempSync(join(tmpdir(), "gameharness-device-auth-"));
   const network = authWorkerEnvironment({
     HTTPS_PROXY: `http://127.0.0.1:${address.port}`,
     OPENAI_API_KEY: "fixture-secret-must-not-be-inherited",
     NODE_OPTIONS: "--require=/nonexistent/ambient-preload.js",
-  });
+  }, home);
   expect(network).not.toHaveProperty("OPENAI_API_KEY");
   expect(network).not.toHaveProperty("NODE_OPTIONS");
   const worker = Bun.spawn(
@@ -79,7 +80,7 @@ test("OAuth initiation reaches the configured proxy before account sign-in", asy
       fileURLToPath(new URL("../src/auth/worker.ts", import.meta.url)),
       "device",
     ],
-    { env: network, stdin: "pipe", stdout: "ignore", stderr: "ignore" },
+    { env: network, cwd: home, stdin: "pipe", stdout: "ignore", stderr: "ignore" },
   );
   // A real Bun subprocess cannot share fake timers. This only bounds failure
   // cleanup; successful readiness awaits the proxy's actual CONNECT event.
@@ -96,9 +97,77 @@ test("OAuth initiation reaches the configured proxy before account sign-in", asy
     clearTimeout(deadline);
     worker.kill("SIGKILL");
     await worker.exited;
+    rmSync(home, { recursive: true, force: true });
     for (const socket of sockets) socket.destroy();
     const closed = Promise.withResolvers<void>();
     proxy.close(() => closed.resolve());
     await closed.promise;
   }
 }, 10000);
+
+test("OAuth helper gets an empty home without importing ambient configuration", () => {
+  const home = resolve("isolated-oauth-home");
+  const environment = authWorkerEnvironment({
+    HOME: "/ambient-home",
+    PI_CODING_AGENT_DIR: "/ambient-profile",
+    XDG_CONFIG_HOME: "/ambient-config",
+    OPENAI_API_KEY: "fixture-key",
+    BUN_OPTIONS: "--preload=/ambient-loader.ts",
+    HTTPS_PROXY: "http://127.0.0.1:8080",
+    NODE_EXTRA_CA_CERTS: "certificates/root.pem",
+    SSL_CERT_DIR: "certificates:/etc/ssl/certs",
+  }, home);
+  expect(environment).toEqual({
+    HOME: home, LANG: "C.UTF-8", NODE_ENV: "production",
+    HTTPS_PROXY: "http://127.0.0.1:8080",
+    NODE_EXTRA_CA_CERTS: resolve("certificates/root.pem"),
+    SSL_CERT_DIR: `${resolve("certificates")}:/etc/ssl/certs`,
+  });
+});
+
+test("real browser worker publishes authorization and removes its private home on cancellation", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "gameharness-browser-worker-"));
+  let auth: AuthManager | undefined;
+  const published = Promise.withResolvers<string>();
+  const deadline = setTimeout(() => published.reject(new Error("No authorization URL published")), 5000);
+  try {
+    auth = await AuthManager.create(directory, () => {
+      const state = auth?.snapshot();
+      if (state?.login?.url) published.resolve(state.login.url);
+      if (state?.error) published.reject(new Error(state.error));
+    });
+    const started = await auth.startLogin("browser");
+    await expect(auth.startLogin("device")).rejects.toThrow("A login is already active");
+    const homes = readdirSync(join(directory, "auth")).filter(name => name.startsWith("oauth-"));
+    expect(homes).toHaveLength(1);
+    const home = join(directory, "auth", homes[0]!);
+    expect(statSync(home).mode & 0o777).toBe(0o700);
+    const url = new URL(await published.promise);
+    expect(url.origin + url.pathname).toBe("https://auth.openai.com/oauth/authorize");
+    expect(auth.snapshot().authenticated).toBe(false);
+    await auth.cancelLogin(started.login!.id);
+    expect(existsSync(home)).toBe(false);
+    expect(auth.snapshot().status).toBe("signed_out");
+    expect(auth.snapshot().error).toBeNull();
+  } finally {
+    clearTimeout(deadline);
+    await auth?.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 10000);
+
+test("failed helper spawn releases the temporary home and permits another attempt", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "gameharness-spawn-failure-"));
+  const auth = await AuthManager.create(directory, () => {});
+  const intercepted = spyOn(Bun, "spawn").mockImplementation(() => { throw new Error("fixture spawn failure"); });
+  try {
+    for (const mode of ["browser", "device"] as const) {
+      await expect(auth.startLogin(mode)).rejects.toThrow("The OpenAI authorization helper could not start");
+      expect(readdirSync(join(directory, "auth")).some(name => name.startsWith("oauth-"))).toBe(false);
+    }
+  } finally {
+    intercepted.mockRestore();
+    await auth.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

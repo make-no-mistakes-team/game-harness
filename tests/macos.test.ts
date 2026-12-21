@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { once } from "node:events";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { macCapture, macRecorderArgs } from "../src/agent/mac-capture.ts";
 import { macOS, captureTools } from "../src/agent/platform.ts";
 import { clientLibraryAllowed } from "../src/minecraft/client.ts";
@@ -45,7 +46,7 @@ test.skipIf(!macOS)("one private frame pipe records H.264 and streams complete J
     source.publish(child.stdout);
     const response = live.open({ ...source, ffmpeg: tools.ffmpeg, live: source.stillOwned },
       AbortSignal.timeout(8000), Date.now() + 8000, {});
-    const first = response!.body!.getReader().read();
+    const first = firstPreview(response!.body!);
     const writer = await open(source.framePipe, "w");
     try {
       for (let i = 0; i < 24; i++) {
@@ -55,7 +56,11 @@ test.skipIf(!macOS)("one private frame pipe records H.264 and streams complete J
     } finally { await writer.close(); }
     await source.finish();
     expect((await closed)[0]).toBe(0);
-    expect(Buffer.from((await first).value!).toString("ascii", 0, 14)).toBe("--agentframe\r\n");
+    const jpeg = await first;
+    const decoded = Bun.spawnSync([tools.ffmpeg, "-v", "error", "-f", "mjpeg", "-i", "pipe:0",
+      "-frames:v", "1", "-f", "image2pipe", "-vcodec", "ppm", "pipe:1"], { stdin: jpeg });
+    expect(decoded.exitCode).toBe(0);
+    expect(decoded.stdout.toString("ascii", 0, 15)).toStartWith("P6\n960 540\n255\n");
     const probe = Bun.spawnSync(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height,r_frame_rate", "-of", "json", file]);
     expect(JSON.parse(probe.stdout.toString()).streams).toMatchObject([
       { codec_name: "h264", width: 1280, height: 720, r_frame_rate: "30/1" },
@@ -68,3 +73,91 @@ test.skipIf(!macOS)("one private frame pipe records H.264 and streams complete J
   }
   expect(source.stillOwned()).toBe(false);
 }, 15000);
+
+test.skipIf(!macOS)("closing a displaced capture preserves even a replacement preview socket pathname", async () => {
+  const capture = await macCapture();
+  const dir = dirname(capture.authority), moved = dir + "-moved";
+  await rename(dir, moved);
+  try {
+    await mkdir(dir, { mode: 0o700 });
+    for (const name of ["sentinel", "preview.sock", "rgba", "start", "owner"])
+      await writeFile(join(dir, name), "replacement");
+    expect(capture.stillOwned()).toBe(false);
+    await expect(capture.close()).rejects.toThrow("Preserving");
+    for (const name of ["sentinel", "preview.sock", "rgba", "start", "owner"])
+      expect(await readFile(join(dir, name), "utf8")).toBe("replacement");
+    await access(join(moved, "owner"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await rm(moved, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!macOS)("capture cleanup refuses unexpected contents and removes an intact private directory", async () => {
+  const capture = await macCapture();
+  const dir = dirname(capture.authority);
+  try {
+    await writeFile(join(dir, "unexpected"), "preserve");
+    await expect(capture.close()).rejects.toThrow("Preserving");
+    expect(await readFile(join(dir, "unexpected"), "utf8")).toBe("preserve");
+    await access(capture.authority);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+  const clean = await macCapture();
+  expect(clean.stillOwned()).toBe(true);
+  await clean.close();
+  await expect(access(dirname(clean.framePipe))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+async function firstPreview(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader();
+  let bytes: Buffer = Buffer.alloc(0);
+  try {
+    while (bytes.length <= 2_000_512) {
+      const part = await reader.read();
+      if (part.done) throw new Error("Truncated preview");
+      bytes = Buffer.concat([bytes, part.value]);
+      const end = bytes.indexOf("\r\n\r\n");
+      if (end < 0) continue;
+      const header = bytes.toString("ascii", 0, end);
+      expect(header.startsWith("--agentframe\r\n")).toBe(true);
+      expect(header).toMatch(/\r\nContent-Type:\s*image\/jpeg/i);
+      const size = Number(/\r\nContent-length:\s*(\d+)/i.exec(header)?.[1]);
+      if (!(size > 0 && size <= 2_000_000)) throw new Error("Invalid preview size");
+      if (bytes.length >= end + 4 + size) return bytes.subarray(end + 4, end + 4 + size);
+    }
+    throw new Error("Oversized preview");
+  } finally { await reader.cancel(); }
+}
+
+test("preview framing survives split boundaries and refuses a truncated payload", async () => {
+  const stream = (last: string) => new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const part of ["--age", "ntframe\r\nContent-Type: image/jpeg\r\nContent-len", "gth: 4\r\n\r", "\nab", last])
+        controller.enqueue(Buffer.from(part));
+      controller.close();
+    },
+  });
+  expect((await firstPreview(stream("cd\r\n--agentframe"))).toString()).toBe("abcd");
+  await expect(firstPreview(stream("c"))).rejects.toThrow("Truncated");
+});
+
+test.skipIf(!macOS)("setup failure never removes a replacement directory", async () => {
+  let dir = "";
+  const mocked = spyOn(Bun, "spawnSync").mockImplementation((args: any) => {
+    dir = dirname(args.at(-1));
+    renameSync(dir, dir + "-moved");
+    mkdirSync(dir, { mode: 0o700 });
+    writeFileSync(join(dir, "sentinel"), "unrelated");
+    throw new Error("setup failed");
+  });
+  try {
+    await expect(macCapture()).rejects.toThrow("Preserving");
+    expect(await readFile(join(dir, "sentinel"), "utf8")).toBe("unrelated");
+  } finally {
+    mocked.mockRestore();
+    if (dir.startsWith("/tmp/gameharness-frames-")) {
+      await rm(dir, { recursive: true, force: true });
+      await rm(dir + "-moved", { recursive: true, force: true });
+    }
+  }
+});

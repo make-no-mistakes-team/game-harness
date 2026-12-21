@@ -82,4 +82,36 @@ final class ViewStrokeTest {
         assertEquals(0, motion.yawStep);
         assertEquals(0, motion.pitchStep);
     }
+
+    @Test void worksiteStepsKeepTheTargetInViewWithoutLookingStraightThroughTheFloor() {
+        var eye = new net.minecraft.util.math.Vec3d(0, 1.6, 0);
+        var gaze = new net.minecraft.util.math.Vec3d(0, 0, 1);
+        assertFalse(Motor.previewNeeded(eye, gaze, eye.add(1, -.3, 2)));
+        assertFalse(Motor.previewNeeded(eye, gaze, eye.add(.1, -2, -.2)));
+        assertTrue(Motor.previewNeeded(eye, gaze, eye.add(2, -1, 0)));
+    }
+
+    @Test void atTheSameRenderCadenceConstructionSlowsTheTurnAndAnAttackTakesOverImmediately() {
+        for (double hz : new double[] {20, 30, 60, 120}) {
+            double dt = 1 / hz;
+            var motion = new CameraMotion();
+            double time = 0, yaw = 0, pitch = 0;
+            while (time < 1 && Math.hypot(90 - yaw, 10 - pitch) > .05) {
+                motion.aim((float) yaw, (float) pitch, 90, 10, Motor.LookMode.FINE, false, true, 1, 0x7676);
+                motion.step(90 - yaw, 10 - pitch, dt);
+                assertTrue(Math.hypot(motion.yawStep, motion.pitchStep) <= Math.min(16, 640 * dt) + 1e-8);
+                yaw += motion.yawStep;
+                pitch += motion.pitchStep;
+                time += dt;
+            }
+            assertTrue(time > .30 && time < .78);
+            motion.aim((float) yaw, (float) pitch, 0, 0, Motor.LookMode.COMBAT, false, true, 2, 0x7676);
+            for (int i = 0; i < .28 * hz; i++) {
+                motion.step(-yaw, -pitch, dt);
+                yaw += motion.yawStep;
+                pitch += motion.pitchStep;
+            }
+            assertEquals(0, Math.hypot(yaw, pitch), .1);
+        }
+    }
 }

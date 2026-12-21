@@ -9,13 +9,14 @@ final class ViewStroke {
     private double duration, mainWidth, mainWeight, skew, tail, bend, bendSkew, entry;
     private double normalYaw, normalPitch;
     private double elapsed, completed, offset;
+    private double maxTurn, maxRate;
 
     private static double unit(long bits, int shift) {
         return ((bits >>> shift) & 255) / 255.0;
     }
 
     void begin(double yaw, double pitch, double yawRate, double pitchRate, Motor.LookMode mode,
-               boolean travel, long sample) {
+               boolean travel, boolean working, long sample) {
         elapsed = completed = offset = 0;
         double span = Math.hypot(yaw, pitch);
         double length = Math.max(.001, span);
@@ -33,10 +34,22 @@ final class ViewStroke {
             case FINE -> 1.04 * tempo;
             case NORMAL -> travel ? 1 + .68 * (tempo - 1) : tempo;
         };
-        duration = Math.clamp(median * scale, .04, .57);
+        boolean deliberate = working && mode != Motor.LookMode.COMBAT;
+        if (deliberate) {
+            // A sequence of fetch, face, place and inspect is visually denser
+            // than one free turn. Leave room to see the next contact form.
+            double transfer = .155 + span * .00285;
+            double weight = Math.clamp(span / 24, 0, 1);
+            duration = (median * (1 - weight) + transfer * weight) * (1 + .59 * (tempo - 1));
+        } else {
+            duration = Math.clamp(median * scale, .04, .57);
+        }
+        maxTurn = deliberate ? 16 : mode == Motor.LookMode.COMBAT ? 36 : 24;
+        maxRate = deliberate ? 640 : mode == Motor.LookMode.COMBAT ? 1850 : 1550;
         mainWidth = Math.clamp(.99 - .31 * reach + .12 * (effort - .5)
             + .12 * (unit(sample, 40) - .5), .56, 1);
         mainWeight = .61 + .15 * reach + .18 * (unit(sample, 48) - .5);
+        if (deliberate) mainWidth = Math.min(1, mainWidth + .11);
         skew = .035 + .105 * reach + .76 * (unit(sample, 32) - .5);
         tail = mode == Motor.LookMode.COMBAT || travel || span < 15 || (sample & 6) != 0
             ? 0 : .018 + .048 * unit(sample, 16);
@@ -79,7 +92,7 @@ final class ViewStroke {
      */
     void advance(CameraMotion motion, double yaw, double pitch, double dt) {
         double at = Math.min(1, (elapsed + dt) / duration);
-        double limit = Math.min(36, 1850 * dt);
+        double limit = Math.min(maxTurn, maxRate * dt);
         for (int attempt = 0; ; attempt++) {
             double next = Math.clamp(progress(at), completed, 1);
             double fraction = (next - completed) / Math.max(1e-10, 1 - completed);

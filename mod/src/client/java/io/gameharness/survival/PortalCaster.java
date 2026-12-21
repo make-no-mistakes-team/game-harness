@@ -903,6 +903,7 @@ final class PortalCaster {
             clearActive();
             return RunStatus.COMPLETED;
         }
+        motor.deliberateWork();
         if (bucketCooldownTicks > 0) bucketCooldownTicks--;
         totalTicks++;
         stageTicks++;
@@ -2232,6 +2233,11 @@ final class PortalCaster {
     }
 
     private void navigateDryAroundPool(ClientPlayerEntity player, ClientWorld world, BlockPos dest) {
+        if (site != null && player.getBlockPos().getSquaredDistance(dest) <= 3.5 * 3.5) {
+            Vec3d view = approach != null ? Vec3d.ofCenter(approach.source())
+                : Vec3d.ofCenter(site.a1()).lerp(Vec3d.ofCenter(site.a2()), .5);
+            motor.keepWorkInView(view);
+        }
         if (!dest.equals(activeRouteDest)) {
             route.clear();
             activeRouteDest = dest.toImmutable();

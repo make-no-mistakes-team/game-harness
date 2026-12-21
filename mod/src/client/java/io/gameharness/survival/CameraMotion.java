@@ -28,6 +28,7 @@ final class CameraMotion {
     private double tolerance;
     private long gesture;
     private boolean atRest;
+    private boolean working;
 
     Motor.LookMode mode() { return mode; }
     boolean travel() { return travel; }
@@ -122,7 +123,13 @@ final class CameraMotion {
     // erase its braking phase. An action taking over a preview always does.
     void aim(float yaw, float pitch, float targetYaw, float targetPitch, Motor.LookMode mode,
              boolean travel, int tick, long sample) {
-        boolean reset = !active || this.mode != mode || this.travel != travel;
+        aim(yaw, pitch, targetYaw, targetPitch, mode, travel, false, tick, sample);
+    }
+
+    void aim(float yaw, float pitch, float targetYaw, float targetPitch, Motor.LookMode mode,
+             boolean travel, boolean working, int tick, long sample) {
+        boolean reset = !active || this.mode != mode || this.travel != travel || this.working != working;
+        this.working = working;
         double change = Motor.angleDist(targetYaw, targetPitch, this.targetYaw, this.targetPitch);
         if (reset || change > 4 || (atRest || stroke.ended()) && change > 0) {
             begin(yawError(yaw, targetYaw), targetPitch - pitch, mode, sample, travel);
@@ -145,7 +152,7 @@ final class CameraMotion {
         atRest = false;
         tolerance = travel ? .65 + (sample >>> 16 & 255) * .004
             : mode == Motor.LookMode.SCAN ? .35 : .045;
-        stroke.begin(dy, dp, yawRate, pitchRate, mode, travel, sample);
+        stroke.begin(dy, dp, yawRate, pitchRate, mode, travel, working, sample);
     }
 
     void step(double dy, double dp, double dt) {

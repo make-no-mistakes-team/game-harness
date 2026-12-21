@@ -65,6 +65,7 @@ final class Motor {
 
     // Smooth angular velocity state (deg/s) carried across frames and gestures
     private boolean focused;
+    private boolean working;
     private int tick;
     private long aimRevision;
     private final CameraMotion motion = new CameraMotion();
@@ -217,7 +218,7 @@ final class Motor {
         tick = currentTick;
         mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
-        focused = shortApproach = false;
+        focused = shortApproach = working = false;
         cuts.beginTick(currentTick);
         wantForward = false;
         wantBack = false;
@@ -405,6 +406,24 @@ final class Motor {
         motion.stop();
     }
 
+    void deliberateWork() { working = true; }
+
+    /** Short lateral steps can use the movement keys without looking away
+     * from the face. Keep the last bearing if the work remains in view. */
+    void keepWorkInView(Vec3d point) {
+        var player = client.player;
+        if (player == null || focused) return;
+        focused = true;
+        Vec3d eye = player.getEyePos();
+        if (previewNeeded(eye, player.getRotationVec(1), point)) aimPoint(point, LookMode.NORMAL, true);
+    }
+
+    static boolean previewNeeded(Vec3d eye, Vec3d forward, Vec3d point) {
+        var to = point.subtract(eye);
+        if (to.horizontalLengthSquared() < .75 * .75 || to.lengthSquared() > 5 * 5) return false;
+        return forward.dotProduct(to.normalize()) < .80;
+    }
+
     /** Set a smooth camera goal in degrees. */
     void lookAtAngles(float yaw, float pitch, LookMode mode) {
         if (mode == LookMode.SCAN) {
@@ -427,7 +446,7 @@ final class Motor {
         pitch = MathHelper.clamp(pitch, -89.5f, 89.5f);
         var player = client.player;
         if (player == null) return;
-        motion.aim(player.getYaw(), player.getPitch(), yaw, pitch, mode, travel, tick,
+        motion.aim(player.getYaw(), player.getPitch(), yaw, pitch, mode, travel, working, tick,
             mix(seed + ++gestureSeq * 0x9e3779b97f4a7c15L));
         aimRevision++;
     }

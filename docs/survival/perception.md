@@ -112,11 +112,12 @@ fences, walls and gates do not count as ordinary supporting steps.
 
 ## What survives respawn
 
-Respawn clears the active route, current entity lists, hostile estimates,
-combat geometry and sound cues. It **does not clear the block map**, resource
-indexes or cached cave sightings. `CaveExplorer` resets its search but keeps
-recorded staircases. Camp landmarks, last-seen supplies and death recovery
-records can also survive within the run.
+Respawn clears the active route, unfinished portal jobs, current entity lists,
+hostile estimates, combat geometry and sound cues. The block map, resource
+indexes and cached cave sightings survive. `CaveExplorer` resets its search.
+`WalkedStairs` keeps a limited set of routes in each dimension. To return to
+a waypoint the player can rejoin a staircase, checking each section again.
+Camp landmarks, last-seen supplies and death recovery records can also survive.
 `lastDeath` and `earlierUnresolvedDeaths` estimate outstanding losses
 from matching inventory gains near each site, not item provenance.
 
@@ -139,10 +140,15 @@ can cut a trunk. A distant `logLead` may need a new approach.
 `nearbyFluids` distinguishes still and flowing fluids. `environment.audioCues`
 reports up to six recent sounds by kind, compass direction, proximity and
 age. Ore targets and landmarks can include exact coordinates. `combat.threats`
-marks estimates as `occluded`. A `portal.lavaLead` suggests a viewpoint.
-`portal.casting` and `portal.frame` describe the site last assessed at
-`portal.assessedAt`, including supplies still needed. The player checks
-the site and the actual bucket ray again before acting.
+marks estimates as `occluded`.
+
+A `portal.lavaLead` suggests a viewpoint. The estimates in `portal.casting`
+and `portal.frame` name the worksite and supplies still needed as of
+`portal.assessedAt`. Landmark lists separate `reserved_obsidian` in a frame
+from exposed deposits the player could mine. `travelLeads.waterBanks` pairs
+observed sources with places the player has stood. A return trip still
+requires safe footing and a clear bucket ray.
+
 `combat.foodCount` counts ready meals, separate from `combat.rawMeat`.
 Emergency foods such as rotten flesh don't count as ready meals.
 `resourceExpedition` reports terrain, direction, displacement and changes

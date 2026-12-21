@@ -72,12 +72,20 @@ identity and quota, so four ingots may satisfy one order while another
 still needs two. When the model changes plans, the player can recover what
 it already put in the furnace. Starting another load needs permission.
 
-The model can also authorize up to three alternatives in `fieldWork` for
-the current visit. A nearby deposit can interrupt travel at a safe step.
-An idle order can start once the queue empties. Each permission covers
-one attempt. A replacement clears omitted permissions, while an append
-can leave them intact. Without advice, the player can inspect a nearby
-lead or eat. It never switches to the Player only progression planner.
+The [planning window](../../src/strategist/work-buffer.ts) estimates how
+soon the player may need another decision. It uses recent reply times and
+checks what the queue can still accomplish. Two orders for the same stock
+can both finish on one pickup. During a descent the host can ask for more
+work for the landing without changing the controls midair.
+
+The player can hold up to three one-shot permissions in `fieldWork` during
+a visit. A nearby deposit can interrupt travel at a safe step. An idle
+order can start once the queue empties. With `if_partial`, the host binds a
+bounded alternative to the last search's ID. Only a partial result on that
+search can activate it. Pausing to replace a pick preserves the search.
+A replacement plan clears omitted permissions. An append can preserve them.
+While waiting, the player can inspect a nearby lead or eat. The Player only
+planner stays off throughout a model attempt.
 
 ## Client ownership
 
@@ -92,12 +100,19 @@ contains the following starting points:
 | --- | --- |
 | Why could it see or remember that? | `Perception`, `AgentOpticalSight`, [observation limits](../survival/perception.md) |
 | Why did it start, interrupt or repeat a task? | `TaskRunner`, `OrderLedger`, `FieldWork`, `ProgressMonitor`, `RouteRecovery`, `BehaviorTracer` |
-| Why that path, landing or crossing? | `Pathfinder`, `RouteExecutor`, `TerrainPassage`, `LedgeExit`, `SurfaceCourse`, `BoatCrossing`, `ShoreExit` |
-| Why did the camera or movement change? | `Motor`, `FootingGuard`, `SafeDescent`, `SurvivalReflexes` |
+| Why that path, landing or crossing? | `Pathfinder`, `RouteExecutor`, `WalkedStairs`, `TerrainPassage`, `LedgeExit`, `SurfaceCourse`, `ChannelSwim`, `BoatCrossing`, `ShoreExit` |
+| Why did the camera or movement change? | `Motor`, `CameraMotion`, `ViewStroke`, `FootingGuard`, `SafeDescent`, `SurvivalReflexes` |
 | What directed a search or a cut? | `SurfaceSurvey`, `CaveExplorer`, `LavaSurvey`, `WaterSearch`, `MiningFace`, `HeldMining`, `OreRecovery` |
 | Why was an item used, kept or dropped? | `GuiHands`, `CraftCapacity`, `CraftGestures`, `InventoryTriage`, `FurnaceBatch`, `FurnacePastime` |
 | What happened during danger or recovery? | `CombatPlanner`, `CombatPursuit`, `RetreatCourse`, `FloodResponse`, `FoodRecovery`, `DeathMemory` |
-| How did it use a site? | `Camp`, `BedRest`, `PortalSurvey`, `PortalSupply`, `ShoreWaterfall`, `PortalCaster` |
+| How did it use a site? | `Camp`, `BedRest`, `PortalSurvey`, `PortalSupply`, `PortalProjects`, `ShoreWaterfall`, `CarriedFrame`, `PortalCaster` |
+
+When checking a movement in `behavior-trace.jsonl`, compare the keys with
+the next change in pose. A key records the motor's request for the next
+input tick. Position and velocity describe the player at the current tick.
+During construction, compare `portal_walk` with `portal_landing` and the
+next confirmed placement. A planned path alone cannot show where the
+player stood.
 
 ## What survives a transition
 

@@ -55,9 +55,9 @@ the action. User-observed defects stand even when a test passes.
 - Move continuously when the route is clear. Leave a canopy or ledge for a
   witnessed landing instead of oscillating between approach and descent.
   Don't call the model for every step.
-- Finish adjacent useful blocks and collect their drops. Don't spin between
-  unrelated faces or keep cutting stone just to stay busy. If a drop rests
-  on leaves, check where it will land before cutting its support.
+- Finish useful adjacent cuts and collect the drops. Don't spin between
+  unrelated faces or cut stone to stay busy. Load a funded furnace batch
+  before mining extra ore. Check where a drop will land before cutting its support.
 - Respond to danger without waiting for a model reply. Stop ordinary chores
   when the player needs cover, food, healing or breathable air.
 - Let genuine waits be quiet. A playful glance, crouch or change of view
@@ -180,13 +180,14 @@ A continuation copies an eligible save into a new attempt; it isn't a fresh star
 
 ### Portal construction
 
-`cast_portal:shore` can prepare a bank or carry lava to a dry mold. The
-bank forms two feet passively and needs eight pours. The dry mold needs
-ten. Recess the threshold and keep the upper waterfall behind the frame
-to protect the remaining lava. A bucket exchange needs both a changed
-inventory and the expected change at the target. Recheck paid work before
-resuming. `cast_portal:frame` uses ten carried obsidian blocks. All routes
-require ignition and entry.
+`cast_portal:shore` can cool two base blocks at a bank and pour the other
+eight, or carry lava to a dry mold for ten pours. Check the return path
+before filling the bucket. Keep the waterfall behind the frame to protect
+the pool. Confirm each exchange in the inventory and at the target.
+
+The model can switch to `cast_portal:frame`. A new frame takes ten carried
+obsidian blocks. For a partial cast, recheck the same frame and place only
+the missing blocks. Both methods include ignition and entry.
 
 ## Evidence boundary
 

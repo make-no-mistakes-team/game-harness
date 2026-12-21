@@ -8,9 +8,11 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.NetherPortalBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
@@ -293,7 +295,8 @@ final class PortalCaster {
     private final Set<PortalSupply.Approach> failedApproaches = new HashSet<>();
     private final Set<BlockPos> paidSupports = new HashSet<>();
     private final Set<BlockPos> placedFrame = new HashSet<>();
-    private List<BlockPos> enteredManual = List.of();
+    private PortalProjects.Saved contact;
+    private int contactTick;
     private boolean moldCast;
 
     PortalCaster(MinecraftClient client, Motor motor, Perception perception,
@@ -307,6 +310,11 @@ final class PortalCaster {
     }
 
     void resetForLife() {
+        contact = null;
+        latchedFrameBlocks = 0;
+        latchedIgnited = usedShoreCast = moldCast = frameRequested = false;
+        observedPassiveCells.clear();
+        observedPouredCells.clear();
         stage = Stage.IDLE;
         site = null;
         stageTicks = 0;
@@ -473,13 +481,25 @@ final class PortalCaster {
     int castLavaDeposits() { return observedPouredCells.size(); }
     int castFrameBlocks() { return castPassiveBlocks() + castLavaDeposits() + castPlacedCells().size(); }
 
-    /** The transfer clears live placement state before the arrival check publishes progress. */
-    void freezeEntry() {
-        if (enteringBuiltPortal()) enteredManual = List.copyOf(castPlacedCells());
+    /** A world-loading gap does not advance the actor tick. A further living
+     * Overworld tick always replaces this sample, even after leaving the site. */
+    ShoreSite entryAt(int transferTick) {
+        return contact != null && contactTick == transferTick - 1 ? contact.work().site() : null;
+    }
+
+    /** Preserve only the matching contact's payments. No terrain, work or water
+     * reservations travel with the player. */
+    void endVisit(ShoreSite entered) {
+        var paid = contact;
+        resetForLife();
+        if (paid != null && paid.work().site().equals(entered)) {
+            restorePayments(paid);
+            latchedFrameBlocks = paid.paid();
+            latchedIgnited = true;
+        }
     }
 
     List<BlockPos> castPlacedCells() {
-        if (!enteredManual.isEmpty()) return enteredManual;
         if (!frameRequested || !usedShoreCast) return List.of();
         return placedFrame.stream().filter(p -> !observedPassiveCells.contains(p)
             && !observedPouredCells.contains(p)).toList();
@@ -550,7 +570,6 @@ final class PortalCaster {
     void start(ClientPlayerEntity player, ClientWorld world, boolean frame) {
         if (isActive()) return;
         drainingUntil = 0;
-        enteredManual = List.of();
         if (hasWork(frame)) {
             var price = survey(player, frame, PortalSurvey.Stock.carried(player));
             if (price.quote().inProgress()) {
@@ -593,22 +612,26 @@ final class PortalCaster {
         statusText = frame ? "surveying a dry frame site" : "scanning lava pool shore";
     }
 
-    private void restore(PortalProjects.Saved paid) {
-        work = paid.work();
-        site = work.site();
+    private void restorePayments(PortalProjects.Saved paid) {
         frameRequested = paid.frame();
-        moldCast = work.method() == Method.MOLD || frameRequested && !paid.poured().isEmpty() && paid.passive().isEmpty();
+        moldCast = paid.work().method() == Method.MOLD || frameRequested && !paid.poured().isEmpty() && paid.passive().isEmpty();
         usedShoreCast = !frameRequested || !paid.poured().isEmpty() || !paid.passive().isEmpty();
-        plannedFrame = site.allFrameCells();
-        frameBuilder.clear();
-        paidSupports.clear();
-        paidSupports.addAll(paid.supports());
         placedFrame.clear();
         placedFrame.addAll(paid.placed());
         observedPassiveCells.clear();
         observedPassiveCells.addAll(paid.passive());
         observedPouredCells.clear();
         observedPouredCells.addAll(paid.poured());
+    }
+
+    void restore(PortalProjects.Saved paid) {
+        work = paid.work();
+        site = work.site();
+        restorePayments(paid);
+        plannedFrame = site.allFrameCells();
+        frameBuilder.clear();
+        paidSupports.clear();
+        paidSupports.addAll(paid.supports());
         skippedLavaCells.clear();
         skippedLavaCells.addAll(paid.spent());
         failedApproaches.clear();
@@ -980,21 +1003,59 @@ final class PortalCaster {
             && !st.isOf(Blocks.OBSIDIAN) && st.getHardness(null, BlockPos.ORIGIN) <= 5;
     }
 
-    /** Count only intact, witnessed payments at this site. Freeze the last result across transfer. */
     void tickTelemetry(ClientWorld world, int tick) {
-        if (world == null || site == null || !committed || client.player == null
-                || !net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())
-                || work.dock().getSquaredDistance(client.player.getBlockPos()) > 8 * 8) return;
-        int intact = 0;
-        for (BlockPos p : plannedFrame) {
-            boolean paid = frameRequested ? placedFrame.contains(p)
-                : observedPassiveCells.contains(p) || observedPouredCells.contains(p);
-            if (paid && world.getBlockState(p).isOf(Blocks.OBSIDIAN)) intact++;
+        if (world == null || !net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())
+                || client.player == null || !client.player.isAlive()) return;
+        observeOverworld(client.player.getBlockPos(), client.player.getBoundingBox(), world::getBlockState, tick);
+    }
+
+    /** A lit build is progress. To attribute the next transfer also require
+     * physical contact, independently of who currently owns movement. */
+    void observeOverworld(BlockPos feet, Box body, Function<BlockPos, BlockState> blocks, int tick) {
+        contact = null;
+        contactTick = tick;
+        if (site != null && committed && work.dock().getSquaredDistance(feet) <= 8 * 8) {
+            int intact = 0;
+            for (BlockPos p : plannedFrame) {
+                boolean paid = frameRequested ? placedFrame.contains(p)
+                    : observedPassiveCells.contains(p) || observedPouredCells.contains(p);
+                if (paid && blocks.apply(p).isOf(Blocks.OBSIDIAN)) intact++;
+            }
+            latchedFrameBlocks = intact;
+            latchedIgnited = intact == 10 && site.interiorCells().stream()
+                .allMatch(p -> field(blocks.apply(p), site));
+            handoff.observe(tick, intact, latchedIgnited);
+            if (isActive() && latchedIgnited && touches(site, body, blocks)) contact = snapshot();
         }
-        latchedFrameBlocks = intact;
-        latchedIgnited = intact == 10 && site.interiorCells().stream()
-            .allMatch(p -> world.getBlockState(p).isOf(Blocks.NETHER_PORTAL));
-        handoff.observe(tick, intact, latchedIgnited);
+        // A later order may have archived this project or started work elsewhere.
+        // Query only an already paid site at the player's body.
+        for (var paid : projects.suspended()) {
+            var gate = paid.work().site();
+            if (paid.paid() != 10 || !touches(gate, body, blocks)
+                    || !gate.allFrameCells().stream().allMatch(p -> blocks.apply(p).isOf(Blocks.OBSIDIAN))) continue;
+            if (contact != null) {
+                contact = null; // Ambiguous contact must not borrow either site's receipts.
+                return;
+            }
+            contact = paid;
+        }
+    }
+
+    private static boolean field(BlockState state, ShoreSite gate) {
+        return state.isOf(Blocks.NETHER_PORTAL) && state.get(NetherPortalBlock.AXIS) == gate.along().getAxis();
+    }
+
+    private static boolean touches(ShoreSite gate, Box body, Function<BlockPos, BlockState> blocks) {
+        var cells = gate.interiorCells();
+        if (cells.stream().noneMatch(p -> body.intersects(new Box(p)))) return false;
+        boolean touching = false;
+        for (var p : cells) {
+            var state = blocks.apply(p);
+            if (!field(state, gate)) return false;
+            var shape = state.getOutlineShape(net.minecraft.world.EmptyBlockView.INSTANCE, p);
+            if (!shape.isEmpty() && body.intersects(shape.getBoundingBox().offset(p))) touching = true;
+        }
+        return touching;
     }
 
     /** Rejoin the paid build only after visiting its pad and checking the recorded work. */

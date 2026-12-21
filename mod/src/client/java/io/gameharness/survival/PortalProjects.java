@@ -107,6 +107,7 @@ final class PortalProjects {
     void clear() { saved.clear(); }
     void save(Saved record) { saved.put(record.work().site(), record); }
     Saved at(ShoreSite site) { return saved.get(site); }
+    Iterable<Saved> suspended() { return saved.values(); }
     Saved take(ShoreSite site) { return saved.remove(site); }
 
     boolean has(boolean frame) {

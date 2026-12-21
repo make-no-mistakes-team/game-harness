@@ -375,6 +375,33 @@ public final class AgentClient implements ClientModInitializer {
         lastPitch = player.getPitch();
     }
 
+    static void addPortalProgress(JsonObject obj, PortalCaster portal, String goal) {
+        if (portal == null || !portal.usedShoreCast() && !"nether_portal".equals(goal) && !"beat_game".equals(goal)) return;
+        obj.addProperty("frame_blocks", portal.frameBlocks());
+        obj.addProperty("ignited", portal.ignited());
+        if (!portal.usedShoreCast()) return;
+        obj.addProperty("cast_method", portal.castMethod());
+        obj.addProperty("cast_frame_blocks", portal.castFrameBlocks());
+        obj.addProperty("cast_passive_blocks", portal.castPassiveBlocks());
+        obj.addProperty("cast_lava_deposits", portal.castLavaDeposits());
+        obj.add("cast_passive_cells", portalCells(portal.castPassiveCells()));
+        obj.add("cast_poured_cells", portalCells(portal.castPouredCells()));
+        var manual = portal.castPlacedCells();
+        if (!manual.isEmpty()) obj.add("cast_placed_cells", portalCells(manual));
+    }
+
+    private static JsonArray portalCells(java.util.List<net.minecraft.util.math.BlockPos> cells) {
+        JsonArray result = new JsonArray();
+        for (var p : cells) {
+            JsonArray xyz = new JsonArray(3);
+            xyz.add(p.getX());
+            xyz.add(p.getY());
+            xyz.add(p.getZ());
+            result.add(xyz);
+        }
+        return result;
+    }
+
     private void publishProgress(MinecraftClient client, String status, boolean complete, String lifePhase) {
         ClientPlayerEntity player = client.player;
         boolean alive = "playing".equals(lifePhase) && player != null && player.isAlive() && player.getHealth() > 0f;
@@ -410,46 +437,7 @@ public final class AgentClient implements ClientModInitializer {
             obj.addProperty("min_y", Math.round(descent.minY() * 100.0) / 100.0);
             obj.addProperty("max_y", Math.round(descent.maxY() * 100.0) / 100.0);
         }
-        if (portal != null && (portal.usedShoreCast() || "nether_portal".equals(goal) || "beat_game".equals(goal))) {
-            obj.addProperty("frame_blocks", portal.frameBlocks());
-            obj.addProperty("ignited", portal.ignited());
-            if (portal.usedShoreCast()) {
-                obj.addProperty("cast_method", portal.castMethod());
-                obj.addProperty("cast_frame_blocks", portal.castFrameBlocks());
-                obj.addProperty("cast_passive_blocks", portal.castPassiveBlocks());
-                obj.addProperty("cast_lava_deposits", portal.castLavaDeposits());
-                JsonArray passiveArr = new JsonArray();
-                for (net.minecraft.util.math.BlockPos p : portal.castPassiveCells()) {
-                    JsonArray c = new JsonArray(3);
-                    c.add(p.getX());
-                    c.add(p.getY());
-                    c.add(p.getZ());
-                    passiveArr.add(c);
-                }
-                obj.add("cast_passive_cells", passiveArr);
-                JsonArray pouredArr = new JsonArray();
-                for (net.minecraft.util.math.BlockPos p : portal.castPouredCells()) {
-                    JsonArray c = new JsonArray(3);
-                    c.add(p.getX());
-                    c.add(p.getY());
-                    c.add(p.getZ());
-                    pouredArr.add(c);
-                }
-                obj.add("cast_poured_cells", pouredArr);
-                var manual = portal.castPlacedCells();
-                if (!manual.isEmpty()) {
-                    JsonArray cells = new JsonArray();
-                    for (var position : manual) {
-                        JsonArray xyz = new JsonArray(3);
-                        xyz.add(position.getX());
-                        xyz.add(position.getY());
-                        xyz.add(position.getZ());
-                        cells.add(xyz);
-                    }
-                    obj.add("cast_placed_cells", cells);
-                }
-            }
-        }
+        addPortalProgress(obj, portal, goal);
         if (alive) {
             obj.addProperty("armor_points", player.getArmor());
             obj.addProperty("x", player.getX());

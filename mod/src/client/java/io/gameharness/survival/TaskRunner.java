@@ -341,22 +341,30 @@ final class TaskRunner {
 
     void dimensionChanged(int tick, RegistryKey<World> from, RegistryKey<World> to) {
         recentReceipts.clear();
+        var entry = portal != null && from == World.OVERWORLD && to == World.NETHER ? portal.entryAt(tick) : null;
         if (active != null) {
-            boolean crossing = expectedTransfer(active, from, to, portal != null && portal.enteringBuiltPortal(),
-                activeTargetBlock != null);
-            if (crossing && active.kind() == TaskKind.CAST_PORTAL) portal.freezeEntry();
+            var field = gate(active);
+            boolean matchingTarget = activeTargetBlock != null;
+            if (entry != null && field != null) {
+                matchingTarget = field == Blocks.NETHER_PORTAL && matchingTarget
+                    && entry.interiorCells().contains(activeTargetBlock);
+                if (!matchingTarget) entry = null;
+            }
+            if (entry != null && active.kind() == TaskKind.CAST_PORTAL && !entry.equals(portal.site())) entry = null;
+            boolean crossing = expectedTransfer(active, from, to,
+                entry != null && portal.enteringBuiltPortal(), matchingTarget);
             finishActive(crossing ? "completed" : "replaced", crossing
                 ? "entered " + to.getValue() : "unexpected transfer to " + to.getValue(), tick);
         }
-        resetWork(false);
+        resetWork(false, entry);
     }
 
     void resetForLife() {
         recentReceipts.clear();
-        resetWork(true);
+        resetWork(true, null);
     }
 
-    private void resetWork(boolean respawned) {
+    private void resetWork(boolean respawned, PortalCaster.ShoreSite entered) {
         reflexes.cancelShelterRequest();
         eyes.resetForLife();
         ranged.reset();
@@ -458,7 +466,7 @@ final class TaskRunner {
         portalRetryAfterTick = 0;
         if (descent != null) descent.resetForLife();
         if (caves != null) caves.resetForLife();
-        if (portal != null) portal.resetForLife();
+        if (portal != null) portal.endVisit(entered);
     }
 
     void setSafeExcavationMode(boolean safe) { this.safeExcavationMode = safe; }

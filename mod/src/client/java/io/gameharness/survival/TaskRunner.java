@@ -271,6 +271,7 @@ final class TaskRunner {
     private List<InventoryTriage.Discard> pendingDropSlots;
     private float pendingDropAimYaw;
     private float pendingTravelYaw;
+    private boolean pendingBulkTrim;
     private InventoryTriage.Pocket pendingPocket;
     private int pocketSide, pocketInspectTicks;
     private int pendingDropAimTicks;
@@ -1105,6 +1106,10 @@ final class TaskRunner {
         // The entity list can still be empty while joining or changing
         // dimensions. Don't spend approach or pickup attempts on that view.
         if (client.currentScreen instanceof net.minecraft.client.gui.screen.DownloadingTerrainScreen) return;
+        // A slot on the cursor is still carried. Compare balances only
+        // outside a menu so an ordinary stack move cannot appear as a gain.
+        if (client.currentScreen == null && !gui.isBusy())
+            gui.discarded.observe(player.getInventory(), player.getBlockPos(), player.age);
         if (!containers.visited().isEmpty())
             containers.observe(player.getBlockPos(), InventoryTriage.freeSlots(player), perception::getObserved);
         // Consume a visit before generic menu cleanup, new jobs or plan release.
@@ -12759,9 +12764,8 @@ final class TaskRunner {
         if (pendingDropSlots != null || tick - lastAutoTriageTick < 40 || !canTurnToDiscard(player)) return false;
         var drops = InventoryTriage.chooseSlotsToDiscard(player, protectedStock(), InventoryTriage.TARGET_SLOTS, gui.discarded);
         lastAutoTriageTick = tick;
-        if (opportunistic && !InventoryTriage.canTrim(InventoryTriage.freeSlots(player), drops.size(),
-                player.getPos(), travelYawForDrop(player), this::clearThrowHead)) return false;
-        if (!startTurnAwayDrop(player, drops)) return false;
+        if (opportunistic) drops = gui.discarded.automatic(player.getInventory(), drops, InventoryTriage.freeSlots(player));
+        if (!startTurnAwayDrop(player, drops, opportunistic)) return false;
         statusText = "making room for supplies and crafting";
         return true;
     }
@@ -12773,7 +12777,7 @@ final class TaskRunner {
         return Perception.isPassable(head) && head.getFluidState().isEmpty();
     }
 
-    private float travelYawForDrop(ClientPlayerEntity player) {
+    private float travelYawForDrop(ClientPlayerEntity player, boolean requireCourse) {
         Vec3d motion = player.getVelocity();
         if (motion.horizontalLengthSquared() > 0.0025) return (float) Math.toDegrees(Math.atan2(-motion.x, motion.z));
         BlockPos target = route.hasPlan() ? route.currentPlan().bestNode() : activeTargetBlock;
@@ -12784,7 +12788,7 @@ final class TaskRunner {
         if (survey.underway() || active != null && active.kind() == TaskKind.NAVIGATE) {
             return (float) Math.toDegrees(waterBearing(player)) - 90;
         }
-        return player.getYaw();
+        return requireCourse ? Float.NaN : player.getYaw();
     }
 
     private boolean canTurnToDiscard(ClientPlayerEntity player) {
@@ -12798,10 +12802,22 @@ final class TaskRunner {
     }
 
     private boolean startTurnAwayDrop(ClientPlayerEntity player, List<Integer> drops) {
+        return startTurnAwayDrop(player, drops, false);
+    }
+
+    private Pathfinder.Plan discardRoute() {
+        return route.hasPlan() ? route.currentPlan() : null;
+    }
+
+    private boolean startTurnAwayDrop(ClientPlayerEntity player, List<Integer> drops, boolean opportunistic) {
         if (drops.isEmpty() || !canTurnToDiscard(player)) return false;
         // Preserve the actual course before coasting stops. Pick a lane only
         // after settling; walking even half a block can invalidate a narrow throw.
-        pendingTravelYaw = travelYawForDrop(player);
+        int free = InventoryTriage.freeSlots(player);
+        pendingBulkTrim = opportunistic && InventoryTriage.bulkOnly(free, drops.size());
+        pendingTravelYaw = travelYawForDrop(player, pendingBulkTrim);
+        if (opportunistic && !InventoryTriage.canTrim(free, drops.size(), player.getPos(),
+                pendingTravelYaw, this::clearThrowHead, discardRoute())) return false;
         pendingDropSlots = new ArrayList<>(drops.size());
         for (int index : drops) {
             pendingDropSlots.add(new InventoryTriage.Discard(index, player.getInventory().getStack(index).copy()));
@@ -12829,7 +12845,7 @@ final class TaskRunner {
                     statusText = "turning away to discard clutter";
                     if (Math.abs(net.minecraft.util.math.MathHelper.wrapDegrees(pendingDropAimYaw - player.getYaw())) <= 2
                             && Math.abs(player.getPitch() + 7f) <= 3
-                            && InventoryTriage.clearThrowLane(player.getPos(), player.getYaw(), this::clearThrowHead)) {
+                            && clearDropLane(player.getPos(), player.getYaw())) {
                         var job = packing;
                         gui.startDropSlots(pendingDropSlots, () -> {
                             var stock = protectedStock();
@@ -12853,13 +12869,22 @@ final class TaskRunner {
         return false;
     }
 
+    private boolean clearDropLane(Vec3d feet, float yaw) {
+        return InventoryTriage.clearThrowLane(feet, yaw, this::clearThrowHead)
+            && (!pendingBulkTrim || InventoryTriage.awayFromPath(feet, yaw, discardRoute()));
+    }
+
     /** Prefer a clear lane. In a one-wide staircase inspect a side wall and,
      * only on actual sight and contact, hollow a short shelf above the tread. */
     private boolean prepareThrow(ClientPlayerEntity player) {
         Vec3d feet = player.getPos();
         if (!Float.isNaN(pendingDropAimYaw)) {
-            if (InventoryTriage.clearThrowLane(feet, pendingDropAimYaw, this::clearThrowHead)) return true;
+            if (clearDropLane(feet, pendingDropAimYaw)) return true;
             pendingDropAimYaw = Float.NaN;
+        }
+        if (pendingBulkTrim) {
+            pendingDropAimYaw = InventoryTriage.sideYaw(feet, pendingTravelYaw, this::clearThrowHead, discardRoute());
+            return !Float.isNaN(pendingDropAimYaw);
         }
         if (pendingPocket == null) {
             pendingDropAimYaw = InventoryTriage.throwYaw(feet, pendingTravelYaw, this::clearThrowHead);

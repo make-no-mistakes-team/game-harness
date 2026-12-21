@@ -210,6 +210,77 @@ final class DropRecoveryTest {
     }
 
     @Test
+    void aBatchPickedUpOnDepartureOrOnTheReturnTripDoesNotTriggerAnotherBulkClear() {
+        for (int crossing : new int[]{165, 4860}) {
+            var pack = new PlayerInventory(null);
+            var memory = new InventoryTriage.DiscardMemory();
+            var stock = new InventoryTriage.Stock("custom");
+            var gate = BlockPos.ORIGIN;
+            for (int i = 0; i < 32; i++) pack.setStack(i, new ItemStack(Items.DIAMOND));
+            pack.setStack(0, new ItemStack(Items.COBBLESTONE, 64));
+            pack.setStack(1, new ItemStack(Items.COBBLESTONE, 64));
+            for (int i = 9; i < 15; i++) {
+                pack.setStack(i, new ItemStack(i < 12 ? Items.COBBLED_DEEPSLATE : Items.COBBLESTONE, i == 14 ? 36 : 64));
+            }
+            var toDrop = InventoryTriage.plan(InventoryTriage.snapshotSlots(pack, item -> false), stock, false, 6);
+            assertEquals(6, toDrop.size());
+            var pile = new ArrayList<ItemStack>();
+            for (int index : toDrop) {
+                var stack = pack.removeStack(index);
+                pile.add(stack);
+                memory.record(stack, pack.count(stack.getItem()), gate, 60 + 10 * pile.size());
+            }
+            assertEquals(128, pack.count(Items.COBBLESTONE));
+            assertEquals(0, pack.count(Items.COBBLED_DEEPSLATE));
+            memory.observe(pack, gate.east(32), crossing - 1);
+            // Vanilla can fill different slots without a pickup order.
+            for (int i = 0; i < pile.size(); i++) pack.setStack(10 + i, pile.get(i));
+            pack.setStack(9, new ItemStack(Items.DIAMOND));
+            memory.observe(pack, gate.west(3), crossing);
+            var away = gate.south(32);
+            memory.observe(pack, away, crossing + 300);
+            var eligible = InventoryTriage.plan(InventoryTriage.snapshotSlots(pack,
+                item -> memory.protects(pack, item, away, crossing + 300)), stock, false, 6);
+            assertEquals(6, eligible.size(), "An explicit order can still request the space");
+            assertTrue(memory.automatic(pack, eligible, 4).isEmpty());
+            assertTrue(memory.automatic(pack, eligible, 6).isEmpty());
+            assertEquals(3, memory.automatic(pack, eligible, 3).size(), "Keep the workspace available");
+
+            pack.setStack(32, new ItemStack(Items.COBBLED_DEEPSLATE, 64));
+            pack.setStack(33, new ItemStack(Items.COBBLED_DEEPSLATE, 64));
+            memory.observe(pack, away, crossing + 350);
+            var fresh = memory.automatic(pack, eligible, 6);
+            assertEquals(2, fresh.size(), "Only newly mined surplus can fund the next optional cleanup");
+            assertTrue(fresh.stream().allMatch(index -> pack.getStack(index).isOf(Items.COBBLED_DEEPSLATE)));
+            memory.observe(pack, away, 6200);
+            assertEquals(eligible, memory.automatic(pack, eligible, 6));
+        }
+    }
+
+    @Test
+    void optionalBulkThrowsAvoidAReverseCorridorAndTheUpcomingBend() {
+        var feet = new Vec3d(.5, 64, .5);
+        var start = BlockPos.ofFloored(feet);
+        var steps = new ArrayList<Pathfinder.Step>();
+        var from = start;
+        for (int x = 0; x <= 4; x++) {
+            var to = start.south().west(x);
+            steps.add(new Pathfinder.Step(from, to, Pathfinder.MoveKind.WALK, List.of(), List.of(), 1));
+            from = to;
+        }
+        var route = new Pathfinder.Plan(steps, true, from, true);
+        assertFalse(InventoryTriage.canTrim(4, 6, feet, 0, p -> p.getX() == 0));
+        assertFalse(InventoryTriage.canTrim(6, 6, feet, Float.NaN, p -> true));
+        assertTrue(InventoryTriage.canTrim(3, 3, feet, 0, p -> p.getX() == 0));
+        assertEquals(180f, Math.abs(InventoryTriage.throwYaw(feet, 0, p -> p.getX() == 0)));
+        assertFalse(InventoryTriage.awayFromPath(feet, 90, route));
+        assertEquals(-90, InventoryTriage.sideYaw(feet, 0, p -> true, route));
+        assertFalse(InventoryTriage.canTrim(6, 6, feet, 0, p -> p.getX() <= 0, route));
+        assertTrue(Float.isNaN(InventoryTriage.sideYaw(feet, 0, p -> p.getX() <= 0, route)),
+            "A blocked side after coasting must cancel the optional throw");
+    }
+
+    @Test
     void sidePocketNeedsOnlyTwoWitnessedHeadCellsAndNeverCutsTheStairTread() {
         var feet = new Vec3d(0.5, -36, 0.5);
         var head = BlockPos.ofFloored(feet).up();

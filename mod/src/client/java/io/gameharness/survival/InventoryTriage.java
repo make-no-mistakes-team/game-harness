@@ -3,8 +3,10 @@ package io.gameharness.survival;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -59,9 +61,71 @@ final class InventoryTriage {
         private record Thrown(Item item, int amount, int remaining, BlockPos origin, int age) {}
         private final ArrayDeque<Thrown> throwsByAge = new ArrayDeque<>();
 
+        // A whole throw batch can come back in one walk over the pile. Track
+        // changes in carried totals even after the player changes slots.
+        private static final class Balance {
+            final Thrown latest;
+            int observed, keep;
+
+            Balance(Thrown latest) {
+                this.latest = latest;
+                observed = latest.remaining();
+            }
+        }
+
+        private final Map<Item, Balance> balances = new HashMap<>();
+
         void record(ItemStack stack, int remaining, BlockPos origin, int age) {
-            if (throwsByAge.size() >= 72) throwsByAge.removeFirst();
-            throwsByAge.addLast(new Thrown(stack.getItem(), stack.getCount(), remaining, origin.toImmutable(), age));
+            if (throwsByAge.size() >= 72) forgetFirst();
+            var thrown = new Thrown(stack.getItem(), stack.getCount(), remaining, origin.toImmutable(), age);
+            throwsByAge.addLast(thrown);
+            var balance = new Balance(thrown);
+            var prior = balances.put(thrown.item(), balance);
+            if (prior != null) balance.keep = Math.min(remaining, prior.keep);
+        }
+
+        private void forgetFirst() {
+            var first = throwsByAge.removeFirst();
+            if (balances.get(first.item()).latest == first) balances.remove(first.item());
+        }
+
+        void observe(PlayerInventory pack, BlockPos feet, int age) {
+            expire(age);
+            for (var entry : balances.entrySet()) {
+                var balance = entry.getValue();
+                int count = pack.count(entry.getKey());
+                if (count > balance.observed && near(entry.getKey(), feet, age)) {
+                    balance.keep = count;
+                } else {
+                    balance.keep = Math.min(balance.keep, count);
+                }
+                balance.observed = count;
+            }
+        }
+
+        // Only optional cleanup honors the balance seen after a local gain.
+        // Spending lowers it, and fresh loads elsewhere can fund new throws.
+        List<Integer> automatic(PlayerInventory pack, List<Integer> drops, int free) {
+            if (free < WORKSPACE_SLOTS) {
+                // Relieve real space pressure without emptying the whole pack
+                // down a passage the player may have to walk back through.
+                return drops.subList(0, Math.min(drops.size(), TARGET_SLOTS - free));
+            }
+            if (balances.isEmpty() || drops.isEmpty()) return drops;
+            Map<Item, Integer> available = new HashMap<>();
+            List<Integer> fresh = new ArrayList<>();
+            for (int index : drops) {
+                var stack = pack.getStack(index);
+                Item item = stack.getItem();
+                var balance = balances.get(item);
+                if (balance != null && balance.keep > 0) {
+                    int left = available.computeIfAbsent(item, i -> pack.count(i) - balance.keep);
+                    if (left < stack.getCount()) continue;
+                    available.put(item, left - stack.getCount());
+                }
+                fresh.add(index);
+            }
+            return fresh;
         }
 
         boolean recentlyCleared(int age) {
@@ -69,7 +133,7 @@ final class InventoryTriage {
         }
 
         private void expire(int age) {
-            while (!throwsByAge.isEmpty() && age - throwsByAge.getFirst().age() >= 6000) throwsByAge.removeFirst();
+            while (!throwsByAge.isEmpty() && age - throwsByAge.getFirst().age() >= 6000) forgetFirst();
         }
 
         boolean near(Item item, BlockPos pos, int age) {
@@ -96,7 +160,10 @@ final class InventoryTriage {
             return false;
         }
 
-        void clear() { throwsByAge.clear(); }
+        void clear() {
+            throwsByAge.clear();
+            balances.clear();
+        }
     }
 
     private static final Set<String> ALWAYS_KEEP = Set.of(
@@ -200,6 +267,36 @@ final class InventoryTriage {
         return Float.NaN;
     }
 
+    // With working room to spare, keep the pile to one side of the
+    // outbound and return path. Check bends as well as the current heading.
+    private static final int[] SIDE_OFFSETS = {90, -90, 105, -105};
+
+    static float sideYaw(Vec3d feet, float heading, Predicate<BlockPos> clear, Pathfinder.Plan path) {
+        if (!Float.isFinite(heading)) return Float.NaN;
+        for (int offset : SIDE_OFFSETS) {
+            float yaw = MathHelper.wrapDegrees(heading + offset);
+            if (clearThrowLane(feet, yaw, clear) && awayFromPath(feet, yaw, path)) return yaw;
+        }
+        return Float.NaN;
+    }
+
+    static boolean awayFromPath(Vec3d feet, float yaw, Pathfinder.Plan path) {
+        if (path == null) return true;
+        double angle = Math.toRadians(yaw);
+        double dx = -Math.sin(angle), dz = Math.cos(angle);
+        // From the end of the checked head-level lane through a short roll.
+        // Vanilla pickups expand the player's box along both horizontal axes.
+        double start = 2 / Math.max(Math.abs(dx), Math.abs(dz));
+        for (var step : path.steps()) {
+            var p = step.to();
+            if (Math.abs(p.getY() - feet.y) > 2) continue;
+            double x = p.getX() + .5 - feet.x, z = p.getZ() + .5 - feet.z;
+            double along = Math.clamp(x * dx + z * dz, start, 5);
+            if (Math.abs(x - dx * along) < 1.7 && Math.abs(z - dz * along) < 1.7) return false;
+        }
+        return true;
+    }
+
     /** A standing throw clears a waist-high ledge. Check the head-level corridor
      * past pickup range, including the item's width and lateral spread. */
     static boolean clearThrowLane(Vec3d feet, float yaw, Predicate<BlockPos> clearColumn) {
@@ -270,10 +367,17 @@ final class InventoryTriage {
         return free <= WORKSPACE_SLOTS || rubble >= RUBBLE_LIMIT;
     }
 
+    static boolean bulkOnly(int free, int stacks) {
+        return free > WORKSPACE_SLOTS || free == WORKSPACE_SLOTS && stacks > 1;
+    }
+
     static boolean canTrim(int free, int stacks, Vec3d feet, float travelYaw, Predicate<BlockPos> clear) {
-        // A bulk tidy can wait for an opening. Don't mine more rock just
-        // to discard a partial stack while there is plenty of workspace.
-        return free <= WORKSPACE_SLOTS || stacks >= 2 && !Float.isNaN(throwYaw(feet, travelYaw, clear));
+        return canTrim(free, stacks, feet, travelYaw, clear, null);
+    }
+
+    static boolean canTrim(int free, int stacks, Vec3d feet, float travelYaw, Predicate<BlockPos> clear,
+                           Pathfinder.Plan path) {
+        return !bulkOnly(free, stacks) || stacks >= 2 && !Float.isNaN(sideYaw(feet, travelYaw, clear, path));
     }
 
     /** A partial stack may accept a pickup without touching workspace. A

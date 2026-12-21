@@ -198,7 +198,6 @@ export class AuthManager {
     if (mode !== "browser" && mode !== "device")
       throw new Error("Choose browser or device login");
     if (this.#job) throw new Error("A login is already active");
-    this.#cancelDiscovery();
     // SDK imports resolve os.homedir() before the worker's error handler runs.
     // Numeric Linux users may have no passwd entry. An empty per-login home
     // also keeps the SDK's own dotenv loader away from the user's profiles.
@@ -236,6 +235,9 @@ export class AuthManager {
       committing: false,
       done: Promise.resolve(),
     };
+    // A failed home allocation or spawn must leave the selected account's
+    // in-flight discovery and its next refresh intact.
+    this.#cancelDiscovery();
     this.#job = job;
     this.#state.status = "authorizing";
     this.#state.error = null;

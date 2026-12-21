@@ -76,6 +76,8 @@ final class SurvivalReflexes {
     private int strafeSign = 1;
     private final CombatPursuit pursuit = new CombatPursuit();
     private final RangedCover cover = new RangedCover();
+    private final MeleeStandoff standoff = new MeleeStandoff();
+    private boolean exposedArcher;
     private boolean combatSwap;
     private Entity incomingShot;
     private int lastShieldDamage = -1;
@@ -131,6 +133,8 @@ final class SurvivalReflexes {
         breathEscape.reset();
         pursuit.reset();
         cover.reset();
+        standoff.reset();
+        exposedArcher = false;
         hurtLookTicks = 0;
         equipAutoCooldownTicks = 0;
         creeperRetreatTicks = 0;
@@ -373,7 +377,9 @@ final class SurvivalReflexes {
         // 3b. Active emergency shelter / burrow-in state machine (or explicit SHELTER stance!)
         lastTickSeen = currentTick;
         pursuit.expire(currentTick);
-        List<CombatPlanner.ThreatInfo> threats = filterReachableThreats(perception.activeThreats(player), currentTick);
+        var remembered = perception.activeThreats(player);
+        exposedArcher = exposedArcher(player.getBlockPos(), remembered, perception.combatFlowProbe());
+        List<CombatPlanner.ThreatInfo> threats = filterReachableThreats(remembered, currentTick);
         boolean incomingArrow = perception.hasIncomingArrow();
         incomingShot = incomingArrow ? firstImpact(player) : null;
         retreat.watchTrident(currentTick, CombatPlanner.tridentThreat(threats), perception.incomingTridentBearing());
@@ -552,9 +558,19 @@ final class SurvivalReflexes {
         return player.isUsingItem() && Motor.foodScore(player.getActiveItem(), true) > 0;
     }
 
+    // A shooter may age out of active steering before it is safe to stop for food.
+    // Use the ordinary, bounded threat memory only to veto a pause on an open line.
+    static boolean exposedArcher(BlockPos feet, List<CombatPlanner.ThreatInfo> threats, CombatPlanner.CellProbe probe) {
+        for (var t : threats) {
+            if (t.occluded() && t.kind().isRanged() && t.rangedDrawing() && t.dist() <= 18
+                    && !CombatPlanner.breaksSight(feet.getX(), feet.getY(), feet.getZ(), t, probe)) return true;
+        }
+        return false;
+    }
+
     private boolean safeMealWindow(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats, int remaining) {
         if (remaining >= 32 && !usingFood(player) && !player.isOnFire() && !retreat.quietForBite(lastTickSeen)) return false;
-        boolean underFire = perception.hasIncomingArrow() || retreat.tridentSource() != null
+        boolean underFire = exposedArcher || perception.hasIncomingArrow() || retreat.tridentSource() != null
             || lastTickSeen - perception.lastAttackTick() <= 6;
         return threats.isEmpty() ? !underFire : CombatPlanner.canFinishBite(player.getX(), player.getBlockY(),
             player.getZ(), threats, perception.combatFlowProbe(), remaining, underFire);
@@ -1273,6 +1289,8 @@ final class SurvivalReflexes {
                     return;
                 }
             }
+            if (guard == null && !incomingArrow && primary != null && !primary.kind().isRanged()
+                    && resolveStandoff(player, primary)) return;
             // A single tread may expose a route around the corner. Don't count it
             // as a clear runway or turn back across the same strip every tick.
             var step = CombatPlanner.escapeStep(player.getX(), player.getBlockY(), player.getZ(),
@@ -1298,6 +1316,58 @@ final class SurvivalReflexes {
         followRetreat(player, threats, incomingArrow);
         moveAlongEscape(player, threats, false);
         activeStatus = "retreating from hostile";
+    }
+
+    private boolean resolveStandoff(ClientPlayerEntity player, CombatPlanner.ThreatInfo primary) {
+        var feet = player.getBlockPos();
+        boolean grounded = player.isOnGround() && !player.isTouchingWater() && !player.isOnFire()
+            && !player.hasVehicle() && !player.isUsingItem() && client.currentScreen == null
+            && Perception.isSolidSupport(perception.getObserved(feet.down()));
+        if (!standoff.ready(lastTickSeen, player.getPos(), grounded,
+                exposedArcher || retreat.tridentSource() != null || lastTickSeen - perception.lastAttackTick() <= 60,
+                primary, perception.activeThreats(player))) return false;
+        var probe = perception.combatFlowProbe();
+        int slot = motor.findHotbarNonFlammableScaffold();
+        var action = standoff.next(lastTickSeen, player.getPos(), primary, probe, slot >= 0);
+        if (action == null) {
+            if (slot < 0 || shelterCooldownTicks > 0
+                    || !MeleeStandoff.canSeal(feet, probe, player.getInventory().getStack(slot).getCount())) return false;
+            beginShelter(player, client.world, perception.activeThreats(player));
+            if (!inShelter()) return false;
+            activeStatus = "fortifying a blocked retreat";
+            return true;
+        }
+        var target = action.target();
+        switch (action.kind()) {
+            case BARRIER -> {
+                // Hold sneak on a workstation anchor rather than opening a menu.
+                motor.requestSneak();
+                if (!player.isSneaking()) {
+                    activeStatus = "bracing to wall off a blocked approach";
+                    return true;
+                }
+                if (!placeCover(player, client.world, new Vec3d(primary.x(), primary.y() + 1.4, primary.z()),
+                        false, primary.kind().wireName(), slot)) {
+                    standoff.reject(action);
+                    return false;
+                }
+            }
+            case STEP -> {
+                motor.moveToward(Vec3d.ofBottomCenter(target), false, false, true, true);
+                activeStatus = "edging onto a clear side tread";
+            }
+            case CUT -> {
+                if (!clearObstruction(target)) {
+                    standoff.reject(action);
+                    return false;
+                }
+            }
+            case INSPECT -> {
+                motor.lookAtPoint(Vec3d.ofCenter(target), Motor.LookMode.NORMAL);
+                activeStatus = "checking the floor beyond the opening";
+            }
+        }
+        return true;
     }
 
     private boolean clearFiringLaneExit(ClientPlayerEntity player, double sourceX, double sourceZ) {
@@ -1454,7 +1524,10 @@ final class SurvivalReflexes {
     }
 
     private boolean placeCover(ClientPlayerEntity player, ClientWorld world, Vec3d source, boolean blast, String label) {
-        int slot = motor.findHotbarShelterBlock();
+        return placeCover(player, world, source, blast, label, motor.findHotbarShelterBlock());
+    }
+
+    private boolean placeCover(ClientPlayerEntity player, ClientWorld world, Vec3d source, boolean blast, String label, int slot) {
         if (slot < 0 || !player.isOnGround() || player.isTouchingWater()) return false;
         BlockPos feet = player.getBlockPos();
         BlockPos wall = RangedCover.wall(feet, source);

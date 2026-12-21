@@ -1031,7 +1031,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           ...(artifactCampaign ? { artifactCampaign } : {}),
           serverShutdown: SERVER_SHUTDOWN_LIMITS,
         },
-        recording: { file: "screen.mp4", size: SIZE, fps: 30, codec: "h264", cursor: !macOS, audio: false },
+        recording: { file: "screen.mp4", size: SIZE, fps: 30, codec: "h264", cursor: !macOS, audio: false,
+          ...(capture ? { backend: "mac-frame-pipe", startUptimeNs: runStartedNs.toString() } : {}) },
       });
       if (orphan) {
         // Do not publish a live run, start an advisor, or start Minecraft until
@@ -1175,7 +1176,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       } finally {
         await ffmpegErr.close();
       }
-      if (!capture) await record("recorder_started");
+      await record("recorder_started");
 
       stage = "client_startup";
       // Abort in-flight authentication and downloads if any dependency exits before the client joins.
@@ -1239,7 +1240,9 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
               recordingStartedNs = await capture.startTime();
               if (recordingStartedNs < runStartedNs || recordingStartedNs > osMonotonicNs())
                 throw new Stop("recorder_exit", "Invalid Minecraft recording time.");
-              await record("recorder_started", clock.stamp(recordingStartedNs));
+              // Keep history append times ordered. The first frame preceded this
+              // observation, so store its replay offset as a separate sample.
+              await record("first_frame", { videoOffsetMs: clock.stamp(recordingStartedNs).elapsedMs });
             }
             stage = "playing";
             goalChangedAt = now;

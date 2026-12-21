@@ -43,7 +43,9 @@ const declarationSchema = z.object({
     host: z.literal("127.0.0.1"), port: z.int().min(1).max(65535),
     auth: z.literal("host-verified-official-launcher"),
   }),
-  recording: z.object({ file: z.literal("screen.mp4") }),
+  recording: z.object({ file: z.literal("screen.mp4"), backend: z.literal("mac-frame-pipe").optional(),
+    cursor: z.boolean().optional() }),
+  pauseDiagnostics: z.object({ clock: z.string().optional() }).optional(),
   limits: z.object({ reserveBytes: z.int().nonnegative().optional() }),
   world: z.object({
     type: z.literal("vanilla"), mode: z.literal("survival"), difficulty: z.literal("normal"),
@@ -53,13 +55,18 @@ const declarationSchema = z.object({
 });
 const historySchema = z.object({
   at: isoTime, elapsedMs: z.int().nonnegative(), event: z.string(), tick: z.int().nonnegative().optional(),
+  videoOffsetMs: z.int().nonnegative().optional(),
   parentRun: z.string().optional(), crashAutosave: crashProvenance.optional(),
 });
 const orphanDeclaration = declarationSchema.extend({
   world: declarationSchema.shape.world.extend({ crashAutosave: autosaveProvenance.optional() }),
 });
 const orphanHistory = historySchema.extend({ crashAutosave: autosaveProvenance.optional() });
-const requiredHistory = ["declared", "server_started", "server_ready", "recorder_started", "client_started", "agent_ready"];
+const startup = ["declared", "server_started", "server_ready"];
+const linuxHistory = [...startup, "recorder_started", "client_started", "agent_ready"];
+const macHistory = [...startup, "recorder_started", "client_started", "first_frame", "agent_ready"];
+// Earlier Mac builds used recorder_started for first-frame time after client_started.
+const legacyMacHistory = [...startup, "client_started", "recorder_started", "agent_ready"];
 const closingEvents = new Set(["closed", "server_drained", "operator_stop_accepted", "work_program_goal"]);
 const regionFile = /^r\.-?\d+\.-?\d+\.mca$/;
 const profileName = /^[A-Za-z0-9_]{1,16}$/;
@@ -284,6 +291,10 @@ async function readAutosaveEvidence({
 
     const history = await text(path.join(root, "history.jsonl"), 4_000_000);
     if (!history.endsWith("\n")) reject("the native startup history has an incomplete record");
+    const requiredHistory = declared.recording.backend === "mac-frame-pipe" ? macHistory :
+      declared.recording.cursor === false && declared.pauseDiagnostics?.clock === "darwin-uptime-raw"
+        ? legacyMacHistory : linuxHistory;
+    let recorderMs = 0;
     let ordinal = 0, readyTick = 0, lastEvent = startedAtMs, lastElapsed = 0, copied = false;
     for (const line of history.slice(0, -1).split("\n")) {
       const row = (orphan ? orphanHistory : historySchema).parse(JSON.parse(line));
@@ -292,6 +303,10 @@ async function readAutosaveEvidence({
         reject("source history contains a closing claim or invalid activity time");
       lastEvent = at;
       lastElapsed = row.elapsedMs;
+      if (row.event === "recorder_started") recorderMs = row.elapsedMs;
+      if (row.event === "first_frame" && (requiredHistory !== macHistory || row.videoOffsetMs === undefined ||
+          row.videoOffsetMs < recorderMs || row.videoOffsetMs > row.elapsedMs))
+        reject("invalid first-frame time");
       const phase = requiredHistory.indexOf(row.event);
       if (phase !== -1) {
         if (phase !== ordinal++) reject("source does not show an ordered native startup");

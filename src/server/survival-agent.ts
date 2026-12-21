@@ -3,6 +3,7 @@ import { constants, readFileSync, readlinkSync } from "node:fs";
 import { access, mkdtemp, open, realpath, rm, stat, type FileHandle } from "node:fs/promises";
 import { macRecorderProblem } from "../agent/recorder-tools.ts";
 import { captureTools, macOS, minecraftHome, minecraftVersion, toolPath } from "../agent/platform.ts";
+import { osMonotonicNs } from "../agent/paths.ts";
 import { macDisplay } from "../agent/mac-capture.ts";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -72,6 +73,7 @@ type Attempt = SurvivalAgentStart & {
   thoughts: ThoughtLog | null;
   timeline: FileHandle | null;
   timelineStart: number | null;
+  startUptimeNs?: bigint;
   timelineLast: string | null;
   timelineFailed: boolean;
 };
@@ -517,6 +519,9 @@ export class SurvivalAgent {
         const start = typeof declaration?.startedAt === "string" ? Date.parse(declaration.startedAt) : NaN;
         if (!Number.isFinite(start)) return;
         attempt.timelineStart = start;
+        const recording = declaration?.recording as { startUptimeNs?: unknown } | undefined;
+        if (macOS && typeof recording?.startUptimeNs === "string" && /^\d{1,20}$/.test(recording.startUptimeNs))
+          attempt.startUptimeNs = BigInt(recording.startUptimeNs);
         attempt.timeline = await open(path.join(run, "gui-timeline.jsonl"),
           constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
       }
@@ -524,7 +529,8 @@ export class SurvivalAgent {
       const key = JSON.stringify(point);
       if (key === attempt.timelineLast) return;
       attempt.timelineLast = key;
-      point.atMs = Math.max(0, Date.now() - attempt.timelineStart);
+      point.atMs = Math.max(0, attempt.startUptimeNs === undefined ? Date.now() - attempt.timelineStart :
+        Number((osMonotonicNs() - attempt.startUptimeNs) / 1_000_000n));
       await attempt.timeline!.write(`${JSON.stringify(point)}\n`);
     } catch {
       // Disable optional replay telemetry without interrupting gameplay or

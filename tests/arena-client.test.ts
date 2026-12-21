@@ -17,23 +17,31 @@ test("arena slots have distinct stable vanilla offline identities", () => {
 
 test("arena launch rejects unintended goals and account modes before setup", async () => {
   const client = new MinecraftClient(process.cwd(), { sourceMinecraft: "/synthetic/never-read" });
-  for (const change of [{ goal: "diamond" }, { revealOresDiagnostic: true }, { port: 0 }, { dragonArena: -1 }, { dragonArena: 4 }]) {
+  for (const change of [{ goal: "diamond" }, { revealOresDiagnostic: true }, { port: 0 }, { arena: -1 }, { arena: 4 }]) {
     let setup = false;
-    await expect(client.launchAgent({ ...configuration, dragonArena: 0, ...change,
+    await expect(client.launchDragonAgent({ ...configuration, ...change,
       onSetup: () => { setup = true; },
-    }, new AbortController().signal)).rejects.toThrow();
+    }, "arena" in change ? change.arena! : 0, new AbortController().signal)).rejects.toThrow();
     expect(setup).toBe(false);
   }
 });
 
 test("each arena slot reaches dependency setup without official account lookup", async () => {
   const client = new MinecraftClient(process.cwd(), { sourceMinecraft: "/synthetic/never-read" });
-  for (const dragonArena of ["solo", 0, 1, 2, 3] as const) {
+  for (const arena of ["solo", 0, 1, 2, 3] as const) {
     const reached = new Error("reached local dependency setup");
-    await expect(client.launchAgent({ ...configuration, dragonArena,
+    await expect(client.launchDragonAgent({ ...configuration,
       onSetup: phase => { expect(phase).toBe("client_dependencies"); throw reached; },
-    }, new AbortController().signal)).rejects.toBe(reached);
+    }, arena, new AbortController().signal)).rejects.toBe(reached);
   }
+});
+
+test("ordinary launch still enters official session verification", async () => {
+  const client = new MinecraftClient(process.cwd(), { sourceMinecraft: "/synthetic/never-read" });
+  const reached = new Error("official verification entry");
+  await expect(client.launchAgent({ ...configuration, goal: "diamond", onSetup: phase => {
+    expect(phase).toBe("client_session_check"); throw reached;
+  } }, new AbortController().signal)).rejects.toBe(reached);
 });
 
 // A real stored ZIP entry exercises the shipped-manifest reader and staging path.

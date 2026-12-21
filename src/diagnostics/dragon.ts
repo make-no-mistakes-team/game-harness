@@ -201,9 +201,9 @@ try {
   if (!team) record();
   for (const m of members) {
     if (m.slot > 0) await delay(2400);
-    const launched = await m.launcher.launchAgent({ runtimeCache: cache, port, goal, evidenceDir: m.dir,
+    const launched = await m.launcher.launchDragonAgent({ runtimeCache: cache, port, goal, evidenceDir: m.dir,
       display: displays[m.slot]!, authority: auth,
-      dragonArena: team ? m.slot : "solo", stillOwned: () => !m.signal.aborted }, m.signal);
+      stillOwned: () => !m.signal.aborted }, team ? m.slot : "solo", m.signal);
     m.client = launched.child;
   }
   await waitFor(() => members.every(m => m.joined), team ? 150_000 : 90_000, "agent join");

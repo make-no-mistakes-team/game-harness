@@ -1,3 +1,4 @@
+import { ARENA_PLAYER, arenaPlayerName, offlineUuid } from "./arena-profile.ts";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -16,7 +17,6 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { DATA_DIR } from "../agent/paths.ts";
 import { z } from "zod";
-import { ARENA_PLAYER, arenaPlayerName, offlineUuid } from "./arena-profile.ts";
 import { javaProxyArguments } from "./java-network.ts";
 import { OfficialSessionUnavailableError } from "./launch-fault.ts";
 import { requireModelActorWire, ModelActorCompatibilityError } from "./mod-artifact.ts";
@@ -45,6 +45,34 @@ export interface ClientOptions {
   dataDir?: string;
   java?: string;
   sourceMinecraft?: string;
+}
+
+export interface AgentLaunchConfig {
+  runtimeCache: string;
+  port: number;
+  goal: string;
+  evidenceDir: string;
+  display: string;
+  authority: string;
+  stillOwned: () => boolean;
+  revealOresDiagnostic?: boolean;
+  onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
+  beforeConnect?: (profileName: string) => Promise<void>;
+}
+
+// Constructed inside the launcher after session admission. Credentials remain in memory.
+interface PreparedAgent {
+  profile: { name: string; id: string };
+  accessToken: string;
+  userType: "msa" | "legacy";
+  width: string;
+  height: string;
+  quickPlay: boolean;
+  options: string;
+  memory: string[];
+  native: string[];
+  stdio: ["pipe", "pipe", "pipe", ...number[]];
+  beforeConnect?: () => Promise<void>;
 }
 
 async function exists(file: string) {
@@ -356,23 +384,40 @@ export class MinecraftClient {
     accessToken: string,
     assetIndex: string,
     address: string,
-    assetsDir = path.join(this.source, "assets"),
-    arena?: "solo" | number,
+    assetsDir: string,
+    settings: Pick<PreparedAgent, "userType" | "width" | "height" | "quickPlay">,
   ) {
     return [
       "--username", profile.name,
       "--uuid", profile.id,
       "--accessToken", accessToken,
-      "--userType", arena === undefined ? "msa" : "legacy",
+      "--userType", settings.userType,
       "--version", "1.21.4",
       "--versionType", "release",
       "--gameDir", this.directory,
       "--assetsDir", assetsDir,
       "--assetIndex", assetIndex,
-      "--width", typeof arena === "number" ? "960" : "1280",
-      "--height", typeof arena === "number" ? "540" : "720",
-      "--quickPlayMultiplayer", address,
+      "--width", settings.width,
+      "--height", settings.height,
+      ...(settings.quickPlay ? ["--quickPlayMultiplayer", address] : []),
     ];
+  }
+
+  /** Prepared End diagnostics use isolated local identities on their own loopback server. */
+  async launchDragonAgent(config: AgentLaunchConfig, arena: "solo" | number, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (config.goal !== "ender_dragon" || config.revealOresDiagnostic || !Number.isInteger(config.port)
+        || config.port < 1 || config.port > 65535) throw new Error("Dragon diagnostics require a local arena.");
+    const name = arena === "solo" ? ARENA_PLAYER : arenaPlayerName(arena);
+    const prepared = this.prepareAgent(config, "0", { name, id: offlineUuid(name).replaceAll("-", "") });
+    prepared.userType = "legacy";
+    prepared.native = [];
+    prepared.memory = ["-Xms176M", "-Xmx896M", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=2"];
+    if (typeof arena === "number") {
+      prepared.width = "960"; prepared.height = "540";
+      prepared.options = CLIENT_OPTIONS.replace("maxFps:60", "maxFps:30") + "guiScale:2\n";
+    }
+    return this.launchPreparedAgent(config, prepared, signal);
   }
 
   /** Stage and hash the exact Minecraft Survival Agent JAR the fresh client will load. */
@@ -396,31 +441,23 @@ export class MinecraftClient {
   }
 
   /** Launch the standalone agent without the native bridge or its session file. */
-  async launchAgent(
-    config: {
-      runtimeCache: string;
-      port: number;
-      goal: string;
-      evidenceDir: string;
-      display: string;
-      authority: string;
-      stillOwned: () => boolean;
-      revealOresDiagnostic?: boolean;
-      dragonArena?: "solo" | number;
-      onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
-      beforeConnect?: (profileName: string) => Promise<void>;
-    },
-    signal: AbortSignal,
-  ) {
-    const arena = config.dragonArena;
-    if (arena !== undefined && (config.goal !== "ender_dragon" || config.revealOresDiagnostic
-        || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535))
-      throw new Error("Dragon diagnostics require a local arena.");
-    const name = arena === undefined ? undefined : arena === "solo" ? ARENA_PLAYER : arenaPlayerName(arena);
-    if (!name) config.onSetup?.("client_session_check");
-    const { accessToken, profile } = name
-      ? { accessToken: "0", profile: { name, id: offlineUuid(name).replaceAll("-", "") } }
-      : await this.verifyOfficialSession(signal);
+  async launchAgent(config: AgentLaunchConfig, signal: AbortSignal) {
+    config.onSetup?.("client_session_check");
+    const { accessToken, profile } = await this.verifyOfficialSession(signal);
+    return this.launchPreparedAgent(config, this.prepareAgent(config, accessToken, profile), signal);
+  }
+
+  private prepareAgent(config: AgentLaunchConfig, accessToken: string, profile: PreparedAgent["profile"]): PreparedAgent {
+    return {
+      profile, accessToken, userType: "msa", width: "1280", height: "720", quickPlay: true,
+      options: CLIENT_OPTIONS, memory: ["-Xms512M", "-Xmx2048M"],
+      native: [`-Dgh.agent.ownedSinglePlayerPort=${config.port}`], stdio: ["pipe", "pipe", "pipe"],
+      beforeConnect: config.beforeConnect ? () => config.beforeConnect!(profile.name) : undefined,
+    };
+  }
+
+  private async launchPreparedAgent(config: AgentLaunchConfig, prepared: PreparedAgent, signal: AbortSignal) {
+    const { accessToken, profile } = prepared;
     config.onSetup?.("client_dependencies");
     const tmp = path.join(this.directory, "tmp");
     await mkdir(tmp, { mode: 0o700 });
@@ -432,20 +469,19 @@ export class MinecraftClient {
     const assetsDir = await prepareAgentAssets(this.source, this.directory, assetIndex);
     await writeFile(
       path.join(this.directory, "options.txt"),
-      typeof arena === "number" ? CLIENT_OPTIONS.replace("maxFps:60", "maxFps:30") + "guiScale:2\n" : CLIENT_OPTIONS,
+      prepared.options,
       { mode: 0o600 },
     );
     config.onSetup?.("client_startup");
-    if (config.beforeConnect) {
+    if (prepared.beforeConnect) {
       signal.throwIfAborted();
-      await config.beforeConnect(profile.name);
+      await prepared.beforeConnect();
     }
     signal.throwIfAborted();
     if (!config.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
     const child = spawn(this.java, [
       ...javaProxyArguments(process.env),
-      ...(arena !== undefined ? ["-Xms176M", "-Xmx896M", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=2"]
-        : ["-Xms512M", "-Xmx2048M"]),
+      ...prepared.memory,
       "-XX:-CreateCoredumpOnCrash",
       "-Djava.awt.headless=true",
       `-Duser.home=${this.directory}`,
@@ -454,7 +490,7 @@ export class MinecraftClient {
       `-Dgh.agent.goal=${config.goal}`,
       ...(process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? ["-Dgh.agent.gui_slots=true"] : []),
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
-      ...(arena === undefined ? [`-Dgh.agent.ownedSinglePlayerPort=${config.port}`] : []),
+      ...prepared.native,
       "-cp",
       libraries.join(path.delimiter),
       path.join(this.projectRoot,
@@ -462,13 +498,13 @@ export class MinecraftClient {
     ], {
       cwd: this.directory,
       detached: true,
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: prepared.stdio,
       env: {
         PATH: "/usr/bin:/bin", HOME: this.directory, TMPDIR: tmp, LANG: "C.UTF-8",
         ALSOFT_DRIVERS: "null",
         DISPLAY: config.display, XAUTHORITY: config.authority,
       },
-    });
+    }) as ChildProcessWithoutNullStreams;
     const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
       (resolve) => child.once("close", (code, signal) => resolve({ code, signal })),
     );
@@ -486,7 +522,7 @@ export class MinecraftClient {
     };
     child.stdout.on("data", diagnose);
     child.stderr.on("data", diagnose);
-    const args = this.gameArguments(profile, accessToken, assetIndex, `127.0.0.1:${config.port}`, assetsDir, arena);
+    const args = this.gameArguments(profile, accessToken, assetIndex, `127.0.0.1:${config.port}`, assetsDir, prepared);
     child.stdin.end(JSON.stringify({ args }));
     return { child, closed, diagnostics };
   }

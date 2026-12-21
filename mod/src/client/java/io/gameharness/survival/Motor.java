@@ -66,6 +66,8 @@ final class Motor {
     // Smooth angular velocity state (deg/s) carried across frames and gestures
     private boolean focused;
     private boolean working;
+    private final WorkStance workStance = new WorkStance();
+    private boolean releaseForStep;
     private int tick;
     private long aimRevision;
     private final CameraMotion motion = new CameraMotion();
@@ -218,7 +220,7 @@ final class Motor {
         tick = currentTick;
         mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
-        focused = shortApproach = working = false;
+        focused = shortApproach = working = releaseForStep = false;
         cuts.beginTick(currentTick);
         wantForward = false;
         wantBack = false;
@@ -252,6 +254,10 @@ final class Motor {
         var opts = client.options;
         var player = client.player;
         if (player != null && !player.hasVehicle() && !player.isInLava()) guardMovement(player);
+        wantSneak = workStance.hold(tick, wantSneak, working && player != null && player.isOnGround()
+            && !player.isTouchingWater() && !player.isInLava() && !player.hasVehicle()
+            && !committedLaunch && !wantJump && landing == null && !releaseForStep);
+        if (wantSneak) wantSprint = false;
         boolean safeJump = wantJump && (player == null || player.isTouchingWater() || hasJumpHeadroom(player));
         opts.forwardKey.setPressed(wantForward);
         opts.backKey.setPressed(wantBack);
@@ -260,7 +266,7 @@ final class Motor {
         opts.jumpKey.setPressed(safeJump);
         AgentSprintAccess driver = player == null || player.hasVehicle() ? null : (AgentSprintAccess) player;
         sprintKey(sprintInput(driver, wantForward, wantSprint));
-        opts.sneakKey.setPressed(wantSneak);
+        sneakKey(wantSneak);
         opts.attackKey.setPressed(mining.owned());
         opts.useKey.setPressed(wantUse);
     }
@@ -270,6 +276,12 @@ final class Motor {
         // presses. Disarm only the alternative sprint gesture, never the stride.
         if (driver != null && forward && !sprint) driver.agent$setSprintTapTicks(0);
         return forward && sprint;
+    }
+
+    private void sneakKey(boolean down) {
+        var opts = client.options;
+        if (opts.sneakKey.isPressed() != down)
+            opts.sneakKey.setPressed(down || opts.getSneakToggled().getValue());
     }
 
     private void sprintKey(boolean down) {
@@ -394,7 +406,8 @@ final class Motor {
         opts.rightKey.setPressed(false);
         opts.jumpKey.setPressed(false);
         sprintKey(false);
-        opts.sneakKey.setPressed(false);
+        sneakKey(false);
+        workStance.reset();
         opts.attackKey.setPressed(false);
         opts.useKey.setPressed(false);
         wantForward = wantBack = wantLeft = wantRight = wantJump = wantSprint = wantSneak = wantUse = false;
@@ -407,6 +420,23 @@ final class Motor {
     }
 
     void deliberateWork() { working = true; }
+    void holdWorkingHeight() { workStance.renew(tick); }
+    void releaseForStep() { releaseForStep = true; }
+
+    /** A standing ray can disappear at crouched eye height. Stay crouched
+     * while shifting to a better angle instead of sampling both poses in a loop. */
+    static final class WorkStance {
+        private int lastBrace = -10;
+        void reset() { lastBrace = -10; }
+        void renew(int tick) {
+            if (tick >= lastBrace && tick - lastBrace <= 5) lastBrace = tick;
+        }
+        boolean hold(int tick, boolean requested, boolean bracing) {
+            if (!bracing) lastBrace = -10;
+            else if (requested) lastBrace = tick;
+            return requested || bracing && tick - lastBrace >= 0 && tick - lastBrace <= 5;
+        }
+    }
 
     /** Short lateral steps can use the movement keys without looking away
      * from the face. Keep the last bearing if the work remains in view. */

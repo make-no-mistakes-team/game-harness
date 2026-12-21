@@ -11,6 +11,29 @@ import org.junit.jupiter.api.Test;
 
 final class PortalCasterTest {
 
+    @Test void nearTheLipTheCrouchDoesNotDependOnWhichPoseCanSeeTheContact() {
+        var stance = new Motor.WorkStance();
+        assertFalse(stance.hold(61, false, true));
+        for (int tick = 62; tick <= 108; tick++) {
+            stance.renew(tick);
+            assertTrue(stance.hold(tick, tick % 2 == 0, true));
+        }
+        for (int tick = 109; tick <= 140; tick++) {
+            stance.renew(tick);
+            assertTrue(stance.hold(tick, tick % 7 == 0, true));
+        }
+        assertTrue(PortalCaster.workingAtLip(PortalCaster.Stage.PLACE_DIVIDER));
+        assertTrue(PortalCaster.workingAtLip(PortalCaster.Stage.POUR_BOTTOM2));
+        assertFalse(PortalCaster.workingAtLip(PortalCaster.Stage.CROSS_THRESHOLD));
+        assertFalse(stance.hold(141, false, false), "a deliberate departure releases the clamp");
+        stance.renew(142);
+        assertFalse(stance.hold(142, false, true));
+        assertTrue(stance.hold(143, true, true));
+        stance.reset();
+        assertFalse(stance.hold(144, false, true));
+        assertTrue(stance.hold(145, true, false), "the edge guard always wins");
+    }
+
     @Test
     void aRecessedThresholdIsTooLowForTheFinalCurbJump() {
         assertTrue(PortalCaster.needsLaunchStep(63, 64, 1.8, .91));

@@ -904,6 +904,8 @@ final class PortalCaster {
             return RunStatus.COMPLETED;
         }
         motor.deliberateWork();
+        if (site != null && !moldCast && workingAtLip(stage)
+                && player.getBlockPos().getSquaredDistance(site.a2().up()) <= 16) motor.holdWorkingHeight();
         if (bucketCooldownTicks > 0) bucketCooldownTicks--;
         totalTicks++;
         stageTicks++;
@@ -1808,7 +1810,6 @@ final class PortalCaster {
         boolean rimPeek = climbTower == null && climbStep == null && waterPos.getY() <= site.foot0().getY();
         positionForAction(player, world, effectiveStand, climbStep, climbTower, rimPeek);
         if (climbTower != null || climbStep != null || rimPeek) motor.requestSneak();
-        tryScoopLiquid(player, world, waterPos, true);
         if (stageTicks > 180) {
             return fail("water source out of reach: " + statusText);
         }
@@ -2233,11 +2234,6 @@ final class PortalCaster {
     }
 
     private void navigateDryAroundPool(ClientPlayerEntity player, ClientWorld world, BlockPos dest) {
-        if (site != null && player.getBlockPos().getSquaredDistance(dest) <= 3.5 * 3.5) {
-            Vec3d view = approach != null ? Vec3d.ofCenter(approach.source())
-                : Vec3d.ofCenter(site.a1()).lerp(Vec3d.ofCenter(site.a2()), .5);
-            motor.keepWorkInView(view);
-        }
         if (!dest.equals(activeRouteDest)) {
             route.clear();
             activeRouteDest = dest.toImmutable();
@@ -2256,6 +2252,11 @@ final class PortalCaster {
                 else motor.lookAtPoint(Vec3d.ofCenter(dest), Motor.LookMode.SCAN);
                 return;
             }
+        }
+        if (site != null && player.getBlockPos().getSquaredDistance(dest) <= 3.5 * 3.5) {
+            Vec3d view = approach != null ? Vec3d.ofCenter(approach.source())
+                : Vec3d.ofCenter(site.a1()).lerp(Vec3d.ofCenter(site.a2()), .5);
+            motor.keepWorkInView(view);
         }
         RouteExecutor.Status st = route.tick(currentTick, false);
         if (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
@@ -2500,6 +2501,14 @@ final class PortalCaster {
         if (site == null) return false;
         return (stage == Stage.PLACE_FRAME || stage == Stage.WATERFALL_SUPPORTS
             || stage == Stage.CROSS_THRESHOLD) && player.getBlockY() <= site.a0().getY() + 1;
+    }
+
+    static boolean workingAtLip(Stage phase) {
+        return switch (phase) {
+            case PLACE_DIVIDER, WET_BASE, WAIT_NEAR_FOOT, OPEN_DIVIDER, WAIT_FAR_FOOT,
+                MINE_TRENCH, WATER_TRENCH, POUR_BOTTOM1, POUR_BOTTOM2, RECLAIM_TRENCH -> true;
+            default -> false;
+        };
     }
 
     private static boolean isDirectlyAdjacentToLava(ClientWorld world, BlockPos feet) {

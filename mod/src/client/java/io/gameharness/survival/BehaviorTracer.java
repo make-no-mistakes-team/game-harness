@@ -43,7 +43,7 @@ final class BehaviorTracer {
     private String lastPortalStage = "";
     private long lastHeartbeatTick = -20;
     private int lastSlot = -1;
-    private boolean lastSprintKey, lastSprinting;
+    private boolean lastSprintKey, lastSprinting, lastSneakKey, lastSneaking;
 
     BehaviorTracer(Path runDirectory, long startWallMs) {
         this.file = runDirectory.resolve("behavior-trace.jsonl");
@@ -90,8 +90,10 @@ final class BehaviorTracer {
 
         int slot = player.getInventory().selectedSlot;
         boolean sprintKey = client != null && client.options.sprintKey.isPressed();
+        boolean sneakKey = client != null && client.options.sneakKey.isPressed();
         boolean changed = slot != lastSlot || !Objects.equals(taskKey, lastTaskKey)
             || sprintKey != lastSprintKey || player.isSprinting() != lastSprinting
+            || sneakKey != lastSneakKey || player.isSneaking() != lastSneaking
             || !Objects.equals(status, lastStatus)
             || !Objects.equals(reflex, lastReflex)
             || !Objects.equals(screen, lastScreen)
@@ -105,6 +107,8 @@ final class BehaviorTracer {
         lastSlot = slot;
         lastSprintKey = sprintKey;
         lastSprinting = player.isSprinting();
+        lastSneakKey = sneakKey;
+        lastSneaking = player.isSneaking();
         lastStatus = status;
         lastReflex = reflex;
         lastScreen = screen;
@@ -126,6 +130,9 @@ final class BehaviorTracer {
         obj.addProperty("slot", slot);
         obj.addProperty("sprintKey", sprintKey);
         obj.addProperty("sprinting", lastSprinting);
+        obj.addProperty("sneakKey", lastSneakKey);
+        obj.addProperty("sneaking", lastSneaking);
+        obj.addProperty("eyeHeight", Math.round(player.getEyeHeight(player.getPose()) * 1_000.0) / 1_000.0);
         obj.addProperty("air", player.getAir());
         obj.addProperty("armor", player.getArmor());
         obj.addProperty("held", held.isEmpty() ? "empty" : Registries.ITEM.getId(held.getItem()).getPath());

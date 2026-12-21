@@ -417,6 +417,7 @@ final class RouteExecutor {
             motor.lookAtAngles(yaw, 28, Motor.LookMode.NORMAL);
             if (terraceAligned(step, player.getPos(), player.getVelocity(), player.getYaw())
                     && dryTerrace(step, perception::getObserved, world::getBlockState)) {
+                motor.releaseForStep();
                 motor.moveRelativeToYaw(dx, dz, false, false);
             } else {
                 motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, true, false);

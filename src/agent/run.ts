@@ -11,7 +11,7 @@ import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
 import { macRecorderProblem } from "./recorder-tools.ts";
-import { macCapture } from "./mac-capture.ts";
+import { macCapture, macRecordingFps } from "./mac-capture.ts";
 import { macOS, toolPath } from "./platform.ts";
 import { openEntry } from "./directory.ts";
 import { AttemptClock } from "./attempt-clock.ts";
@@ -752,10 +752,26 @@ export function goalSignal(goal: Goal, progress: PlayingProgress) {
   return progress.won && retainsGoal(goal, progress) ? "won" : null;
 }
 
+type NativeRecording = {
+  firstFrameNs: bigint | undefined;
+  claimNs: bigint | undefined;
+  frames: number | null;
+};
+
+function recordingCoverage({ firstFrameNs, claimNs, frames }: NativeRecording) {
+  const offset = firstFrameNs !== undefined && claimNs !== undefined ? claimNs - firstFrameNs : null;
+  // Raw video has one packet per slot. Allow one frame of rounding at
+  // shutdown, but never accept missing timing or a missing final count.
+  const coversClaim = offset !== null && offset >= 0n && frames !== null && Number.isSafeInteger(frames) && frames > 0 &&
+    offset * BigInt(macRecordingFps) <= (BigInt(frames) + 1n) * 1_000_000_000n;
+  return { frames, fps: macRecordingFps, claimOffsetNs: offset?.toString() ?? null, coversClaim };
+}
+
 /** A failed final storage scan must still block a win, but cannot erase saved-world evidence. */
 export async function finalRunEvidence(dir: string, video: string, recorderCode: number | null | undefined,
-    verify: (() => ReturnType<typeof verifySurvival>) | null, measure = diskBytes) {
+    verify: (() => ReturnType<typeof verifySurvival>) | null, measure = diskBytes, recording?: NativeRecording) {
   const verification = verify ? await verify() : null;
+  const coverage = recording && recordingCoverage(recording);
   const recordingBytes = await stat(video).then(entry => entry.isFile() ? entry.size : null, () => null);
   let measuredBytes: number | null = null;
   let storageFailure: string | null = null;
@@ -766,8 +782,9 @@ export async function finalRunEvidence(dir: string, video: string, recorderCode:
   const rejection = storageFailure !== null ? new Stop("failed", storageFailure) :
     !verification?.verified ? new Stop("unverified", verification?.reason ?? "Missing verified goal evidence.") :
     !recordingBytes || recorderCode !== 0 ? new Stop("recorder_exit", "The verified goal has no completed screen recording.") :
+    coverage && !coverage.coversClaim ? new Stop("recorder_exit", "The recording does not cover the verified goal.") :
     null;
-  return { verification, recordingBytes, measuredBytes, storageFailure, rejection };
+  return { verification, recordingBytes, measuredBytes, storageFailure, rejection, coverage };
 }
 
 export function goalMilestones(goal: Goal, progress: PlayingProgress, highWater: Map<string, number>) {
@@ -975,6 +992,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     let client: Owned | undefined;
     let recorder: Owned | undefined;
     let recordingStartedNs: bigint | undefined;
+    let claimNs: bigint | undefined;
     let clientClosedNs: bigint | undefined;
     let runnerStopRequestedNs: bigint | undefined;
     let diagnostics: Set<string> | undefined;
@@ -1233,6 +1251,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         const problem = capture?.problem();
         if (problem) throw new Stop("recorder_exit", problem);
         const progress = await readProgress(progressFile);
+        const observedNs = capture && progress?.won ? osMonotonicNs() : undefined;
         const now = performance.now();
         const hasMoreLifeReceipts = await observeLife(progress, now);
         if (progress) {
@@ -1287,6 +1306,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           if (stop === "won") {
             if (goal === "beat_game") creditsAtMs = Date.now();
             claimProgress = progress;
+            claimNs = observedNs;
             goalClaim = { life: ledger.life!, tick: progress.tick, wall_ms: progress.wall_ms ?? null, deaths: ledger.deaths };
             throw new Stop("won", diagnostic === "pool" ? "The agent cast and lit a portal and entered the Nether."
               : goal === "beat_game" ? "The agent defeated the Ender Dragon and reached the credits."
@@ -1454,7 +1474,9 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         ? () => verifySurvival(statsDirectory, goal, claimProgress, diagnostic === "pool", beforeStats,
           endPlayerFile ? { endAttempt: { scope: claimScope, playerFile: endPlayerFile, firstEndTick,
             startedAtMs: Date.parse(startedAt), creditsAtMs } } : {})
-        : null);
+        : null, diskBytes, capture && goalClaim ? {
+          firstFrameNs: recordingStartedNs, claimNs, frames: capture.finalFrameCount(),
+        } : undefined);
       const { verification, recordingBytes, storageFailure } = evidence;
       measuredBytes = evidence.measuredBytes;
       if (storageFailure !== null) await record("final_storage_unreadable", { reason: storageFailure }).catch(() => {});
@@ -1476,12 +1498,13 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         ...(executionSlot ? { executionSlot } : {}),
         finishedAt: new Date().toISOString(), durationMs: clock.stamp().elapsedMs, timing: clock.summary(),
         finalStage: stage, measuredBytes, recordingBytes, progress: lastProgress,
+        ...(evidence.coverage ? { recordingCoverage: evidence.coverage } : {}),
         ...(operatorStop ? { operatorStop: { serverSaved: saveEvidence } } : {}),
         ...(pauseEvidence ? { pauseEvidence } : {}),
         ...(benchmark ? { benchmark: { ...benchmark, confirmed: benchmarkConfirmed }, strategy } : {}),
         lifecycle: { ...life, receiptFile: LIFE_RECEIPTS, evidenceReadable: lifeEvidenceReadable,
           savedDeaths: recordedDeaths && { ...recordedDeaths, agreesWithObserved: recordedDeaths.attempt === ledger.deaths },
-          goalClaim,
+          goalClaim: goalClaim && { ...goalClaim, monotonicNs: claimNs?.toString() },
           goalBearingLives: benchmarkConfirmed && goalClaim ? [goalClaim.life] : [],
         },
         verification: verification && { ...verification, scope: claimScope },

@@ -8,6 +8,7 @@ import { createServer, type Socket } from "node:net";
 import path from "node:path";
 import type { Readable } from "node:stream";
 
+export const macRecordingFps = 30;
 export const macDisplay = "minecraft-framebuffer";
 export const previewSocket = (authority: string) => path.join(path.dirname(authority), "preview.sock");
 
@@ -18,7 +19,7 @@ function macRecorderArgs(video: string, preview: boolean) {
     "-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin", "-filter_threads", "2",
     "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", "1280x720",
     "-stats_period", "0.25", "-progress", "pipe:3",
-    "-framerate", "30", "-i", "pipe:0",
+    "-framerate", String(macRecordingFps), "-i", "pipe:0",
     "-an", "-vf", "vflip", "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-tune", "zerolatency",
     "-crf", "23", "-maxrate", "3500k", "-bufsize", "3500k", "-pix_fmt", "yuv420p", "-g", "60",
     "-movflags", "+frag_keyframe+empty_moov+default_base_moof", video,
@@ -85,9 +86,11 @@ export async function macCapture() {
       return firstFrame;
     };
     let lastFrame = 0, lastProgress: bigint | null = null;
+    let finalFrames: number | null = null;
     return {
       display: macDisplay, authority, stillOwned, finish,
       frameDescriptors: [writer.fd, start.fd] as const,
+      finalFrameCount: () => finalFrames,
       startTime() {
         const first = startTime();
         if (first === null) throw new Error("Missing frame timestamp");
@@ -108,6 +111,7 @@ export async function macCapture() {
           cwd, env, detached: true, stdio: [reader.fd, preview ? "pipe" : "ignore", log, "pipe"],
         });
         let pending = "";
+        let reportFrames: number | null = null;
         const progress = child.stdio[3] as Readable | null;
         if (!progress) return child; // The owner handles spawn errors and premature exits.
         progress.on("error", () => { /* Missing updates are handled by problem(). */ });
@@ -115,8 +119,17 @@ export async function macCapture() {
           const lines = (pending + chunk.toString("ascii")).split("\n");
           pending = lines.pop()!.slice(-80);
           for (const line of lines) {
-            const frame = Number(/^frame=(\d+)$/.exec(line)?.[1]);
-            if (Number.isSafeInteger(frame) && frame > lastFrame) {
+            // Only the final report proves the encoded length. The previous
+            // watchdog sample may predate a catch-up during recorder drain.
+            if (line.startsWith("progress=")) {
+              if (line === "progress=end" && reportFrames === lastFrame) finalFrames = reportFrames;
+              reportFrames = null;
+              continue;
+            }
+            const frame = Number(/^frame=\s*(\d+)$/.exec(line)?.[1]);
+            if (!Number.isSafeInteger(frame)) continue;
+            reportFrames = frame;
+            if (frame > lastFrame) {
               lastFrame = frame;
               lastProgress = osMonotonicNs();
             }

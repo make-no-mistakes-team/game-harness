@@ -20,7 +20,7 @@ async function until<T>(probe: () => Promise<T | undefined>) {
 // Use an isolated copy of the real desktop manager and runner. Substitute
 // only the external Minecraft endpoints and installation prerequisites.
 // No game, account, network access or real world is involved.
-for (const scenario of ["backend death", "capture displacement", "extra file on win", "stalled recorder"] as const)
+for (const scenario of ["backend death", "capture displacement", "extra file on win", "stalled recorder", "stall at win", "recovered before win"] as const)
 test.skipIf(process.platform !== "darwin")(`Mac supervision after agent_ready: ${scenario} leaves the other lane alive`, async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "desktop-owner-"));
   const project = join(import.meta.dir, "..");
@@ -61,7 +61,8 @@ test.skipIf(process.platform !== "darwin")(`Mac supervision after agent_ready: $
       import { osMonotonicNs } from "./src/agent/paths.ts";
       const [dir, goal] = process.argv.slice(2);
       const output = await open("/dev/fd/3", constants.O_WRONLY);
-      writeSync(4, String(osMonotonicNs()));
+      const start = osMonotonicNs();
+      writeSync(4, String(start));
       const frame = Buffer.alloc(1280*720*4);
       await output.writeFile(frame);
       const report = async (tick, won) => {
@@ -79,8 +80,10 @@ test.skipIf(process.platform !== "darwin")(`Mac supervision after agent_ready: $
           await output.close();
           process.exit(0);
         }
+        // Match the native writer's uptime grid, including catch-up after a brief pause.
+        const remaining = start + BigInt(i + 1) * 1_000_000_000n / 30n - osMonotonicNs();
+        if (remaining > 0) await Bun.sleep(Number(remaining) / 1e6);
         await output.writeFile(frame);
-        await Bun.sleep(33);
       }
       process.exit(2);
     `);
@@ -93,7 +96,7 @@ test.skipIf(process.platform !== "darwin")(`Mac supervision after agent_ready: $
         return { child, closed, diagnostics: new Set() };
       };
     `, { flag: "a" });
-    if (scenario === "stalled recorder") {
+    if (scenario === "stalled recorder" || scenario === "stall at win" || scenario === "recovered before win") {
       await writeFile(join(root, "src/agent/mac-capture.ts"), `
         // Keep the encoder alive with the input open but stop consuming bytes.
         const original = macCapture;
@@ -104,10 +107,14 @@ test.skipIf(process.platform !== "darwin")(`Mac supervision after agent_ready: $
             const child = launch(...args);
             const dir = args[2];
             const check = setInterval(async () => {
-              if (await Bun.file(path.join(dir, "runner-stop-" + path.basename(dir))).exists()) {
+              if (await Bun.file(path.join(dir, "runner-stop-" + path.basename(dir))).exists() ||
+                  await Bun.file(path.join(dir, "resume")).exists()) {
                 child.kill("SIGCONT");
                 clearInterval(check);
-              } else if (await Bun.file(path.join(dir, "stall")).exists()) child.kill("SIGSTOP");
+              } else if (await Bun.file(path.join(dir, "stall")).exists()) {
+                child.kill("SIGSTOP");
+                await Bun.write(path.join(dir, "paused"), "");
+              }
             }, 50);
             child.once("close", () => clearInterval(check));
             return child;
@@ -161,6 +168,15 @@ test.skipIf(process.platform !== "darwin")(`Mac supervision after agent_ready: $
       await writeFile(join(primary, "win"), "");
     } else {
       await writeFile(join(primary, "stall"), "");
+      if (scenario !== "stalled recorder") {
+        await until(async () => existsSync(join(primary, "paused")) || undefined);
+        await Bun.sleep(800);
+        if (scenario === "recovered before win") {
+          await writeFile(join(primary, "resume"), "");
+          await Bun.sleep(800);
+        }
+        await writeFile(join(primary, "win"), "");
+      }
     }
     const outcome = await until(async () => {
       const file = join(primary, "outcome.json");
@@ -173,11 +189,20 @@ test.skipIf(process.platform !== "darwin")(`Mac supervision after agent_ready: $
         const file = join(root, "desktop-result");
         if (existsSync(file)) return JSON.parse(await readFile(file, "utf8"));
       });
-      if (scenario === "extra file on win") {
+      if (scenario === "extra file on win" || scenario === "recovered before win") {
         expect(outcome.status).toBe("won");
+        expect(outcome.recordingCoverage.coversClaim).toBe(true);
         // The end card requires a zero runner exit as well as a verified outcome.
         expect(result).toMatchObject({ phase: "ended", result: "won", won: true });
         expect((await new RunHistory(root).replay(basename(primary))).run).toMatchObject({ result: "won", won: true });
+      } else if (scenario === "stall at win") {
+        expect(outcome.status).toBe("recorder_exit");
+        expect(outcome.verification.verified).toBe(true);
+        expect(outcome.benchmark.confirmed).toBe(false);
+        expect(outcome.recordingCoverage.coversClaim).toBe(false);
+        expect(outcome.recordingBytes).toBeGreaterThan(0);
+        expect(result).toMatchObject({ phase: "ended", result: "recorder_exit", won: false });
+        expect((await new RunHistory(root).replay(basename(primary))).run.result).toBe("recorder_exit");
       } else {
         expect(result).toMatchObject({ phase: "ended", result: "recorder_exit", won: false });
         expect(outcome.reason).toContain(scenario === "capture displacement" ? "lost ownership" : "stopped advancing");

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { spyOn } from "bun:test";
+import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AuthStorage } from "@oh-my-pi/pi-ai/auth-storage";
@@ -12,6 +13,8 @@ import type { InferenceSessionConsumer } from "../../src/auth/session.ts";
 const provider = "openai-codex";
 const modelId = "gpt-6.1-sol";
 const scenario = process.argv[2];
+const failedLogin = scenario === "login-home" || scenario === "login-spawn";
+const automatic = scenario === "catalog" || failedLogin;
 const root = await mkdtemp(join(tmpdir(), "gameharness-auth-session-"));
 const database = join(root, "auth/gameharness.sqlite");
 const token = (revision: number, accountId = "owned-account") =>
@@ -55,6 +58,10 @@ try {
   };
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
+    if (failedLogin && ++catalogRequests === 2) {
+      catalogEntered.resolve();
+      await catalogReleased.promise;
+    }
     if (scenario === "catalog") {
       catalogRequests++;
       const url = new URL(request.url);
@@ -107,7 +114,7 @@ try {
     }
     throw new Error("Offline auth fixture refuses this network operation");
   }, { preconnect: originalFetch.preconnect });
-  if (scenario === "catalog") {
+  if (automatic) {
     // Capture only the long catalog wakeups in this isolated child. Drive
     // them explicitly, never sleep or accelerate OAuth/transport deadlines.
     globalThis.setTimeout = ((callback: () => void, delay: number, ...args: unknown[]) => {
@@ -122,9 +129,9 @@ try {
   manager = await AuthManager.create(root, () => {
     if (manager && manager.snapshot().status !== "discovering") changed.resolve();
   }, {
-    singleInferenceDispatch: true, reasoning: "low", autoRefreshModels: scenario === "catalog",
+    singleInferenceDispatch: true, reasoning: "low", autoRefreshModels: automatic,
   });
-  if (scenario !== "catalog") await manager.refreshModels();
+  if (!automatic) await manager.refreshModels();
   else if (manager.snapshot().status === "discovering") await changed.promise;
   assert.equal(manager.snapshot().status, "ready");
   assert.ok(storage);
@@ -136,7 +143,33 @@ try {
   keys.setRuntime(provider, "offline-ambient-sentinel");
   const actualResolver = keys.resolver.bind(keys);
 
-  if (scenario === "catalog") {
+  if (failedLogin) {
+    keys.removeRuntime(provider);
+    const refresh = manager.refreshModels();
+    await catalogEntered.promise;
+    assert.equal(manager.snapshot().status, "discovering");
+    if (scenario === "login-home") {
+      await rename(join(root, "auth"), join(root, "moved"));
+      try { await assert.rejects(manager.startLogin("browser")); }
+      finally { await rename(join(root, "moved"), join(root, "auth")); }
+    } else {
+      const spawn = spyOn(Bun, "spawn").mockImplementation(() => { throw new Error("test"); });
+      try { await assert.rejects(manager.startLogin("device")); }
+      finally { spawn.mockRestore(); }
+    }
+    catalogReleased.resolve();
+    await refresh;
+    assert.equal(manager.snapshot().status, "ready");
+    assert.equal(manager.snapshot().authenticated, true);
+    assert.equal(manager.snapshot().login, null);
+    assert.equal(manager.snapshot().models[0]?.id, modelId);
+    assert.equal(nextRefresh?.delay, 300_000);
+    changed = Promise.withResolvers<void>();
+    nextRefresh!.fire();
+    await changed.promise;
+    assert.equal(catalogRequests, 3);
+    assert.equal(manager.snapshot().status, "ready");
+  } else if (scenario === "catalog") {
     keys.removeRuntime(provider);
     const active = manager.createInferenceSession({ modelId, consumer: inertConsumer });
     const refresh = async () => {

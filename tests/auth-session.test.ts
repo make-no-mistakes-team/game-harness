@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 // Keep dependency mutation and ambient-credential sentinels in a fresh process.
 // These are generic auth/lifecycle regressions, not cognition or gameplay proof.
 for (const scenario of [
-  "provenance", "close", "logout", "models", "refresh", "agent", "row", "catalog",
+  "provenance", "close", "logout", "models", "refresh", "agent", "row", "catalog", "login-home", "login-spawn",
 ] as const) {
   test(`selected-account inference session: ${scenario}`, async () => {
     const child = Bun.spawn([

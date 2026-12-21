@@ -106,8 +106,15 @@ final class UphillRoute {
             for (var cut : step.toBreak()) {
                 var cell = sight.getObserved(cut);
                 var above = sight.getObserved(cut.up());
-                if (cell == null || HeldMining.needsHarvest(cell) || cell.getBlock() instanceof FallingBlock
-                        || above != null && above.getBlock() instanceof FallingBlock) return false;
+                if (above != null && above.getBlock() instanceof FallingBlock) return false;
+                if (cell == null) {
+                    // A low floor leaves the top row outside the body samples.
+                    // Only price that clearance at a witnessed adjacent wall.
+                    // The executor still checks the real face before each cut.
+                    if (!step.from().equals(from) || cut.getY() != from.getY() + 2
+                            || !Perception.isSolidSupport(sight.getObserved(to)) || Pathfinder.protectedBlock(above)
+                            || sight.isNearKnownFluidAboveOrSide(cut.getX(), cut.getY(), cut.getZ())) return false;
+                } else if (HeldMining.needsHarvest(cell) || cell.getBlock() instanceof FallingBlock) return false;
             }
             return true;
         }

@@ -54,9 +54,11 @@ final class UphillRouteTest {
 
     @Test void anApproachBeyondTheLocalClimbCanStillReachTheFarSideOfAHill() {
         for (int x = 0; x <= 10; ++x) tread(base.east(x));
-        for (int i = 1; i <= 12; ++i) tread(base.east(10).south(i).up(i));
-        var target = base.east(10).south(12).up(12);
-        assertNull(uphill.plan(paths, sight, null, base, 52, 10, 12, true, p -> true));
+        for (int i = 1; i <= 8; ++i) tread(base.east(10).south(i).up(i));
+        for (int i = 1; i <= 8; ++i) tread(base.east(10 - i).south(8).up(8 + i));
+        var target = base.east(2).south(8).up(16);
+        assertTrue(UphillRoute.highLandmark(base, target, 1));
+        assertNull(uphill.plan(paths, sight, null, base, target.getY(), 2, 8, true, p -> true));
         var walk = paths.search(sight, null, base, Pathfinder.Goal.near(target, 1),
             Pathfinder.Options.mining(0, true, true));
         assertTrue(walk.complete());
@@ -182,6 +184,22 @@ final class UphillRouteTest {
         assertEquals(Blocks.NETHER_BRICKS.getDefaultState(), uphill.missingPick());
         seen(stand.north(), Blocks.LAVA);
         assertNull(climb(base, 68, true));
+        assertNull(uphill.missingPick());
+    }
+
+    @Test void aLowFloorCanHideOnlyTheTopOfAnAdjacentWitnessedWall() {
+        seen(base.down(), Blocks.SOUL_SAND);
+        seen(base, Blocks.AIR);
+        seen(base.up(), Blocks.AIR);
+        var lip = base.east().up();
+        seen(lip.down(), Blocks.NETHER_BRICKS);
+        assertNull(climb(base, 70, true));
+        assertNull(uphill.missingPick(), "a support alone cannot justify cutting into unknown space");
+        seen(lip, Blocks.NETHER_BRICKS);
+        assertNull(climb(base, 70, true), "no equipped tool");
+        assertEquals(Blocks.NETHER_BRICKS.getDefaultState(), uphill.missingPick());
+        seen(lip.up(), Blocks.LAVA);
+        assertNull(climb(base, 70, true));
         assertNull(uphill.missingPick());
     }
 

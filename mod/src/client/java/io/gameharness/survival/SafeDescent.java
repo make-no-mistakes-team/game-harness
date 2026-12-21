@@ -21,6 +21,7 @@ import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
@@ -204,7 +205,10 @@ final class SafeDescent {
     private int boatLandedTicks;
     private int boatBreakHits;
     private int boatHitCooldown;
-    private BlockPos boatPlaceSupport;
+    private Vec3d boatContact;
+    private Item boatItem;
+    private int boatsBefore;
+    private boolean abortBoat;
 
     // Cliff stair state
     private Direction stairHeading;
@@ -682,7 +686,10 @@ final class SafeDescent {
         boatLandedTicks = 0;
         boatBreakHits = 0;
         boatHitCooldown = 0;
-        boatPlaceSupport = null;
+        boatContact = null;
+        boatItem = null;
+        boatsBefore = 0;
+        abortBoat = false;
         stairHeading = null;
         stairNextStep = null;
         stairStepTicks = 0;
@@ -711,7 +718,8 @@ final class SafeDescent {
 
         // Generous timeout for carving staircases/shelves, tighter for fast drops
         int maxAllowed = (activeMethod == Method.CLIFF_STAIR || activeMethod == Method.EDGE_BLOCKS) ? 2600 : 900;
-        if (totalTicks > maxAllowed) {
+        if (totalTicks > maxAllowed && phase != Phase.BOAT_DISMOUNT) {
+            if (isInBoatDrop() && player.hasVehicle()) return refuseBoat("boat_drop_timeout");
             clearActive();
             return RunStatus.FAILED;
         }
@@ -725,10 +733,11 @@ final class SafeDescent {
 
         // Between blocks vanilla briefly reports no breaking progress. Use the
         // actual cut receipt, not a held attack or a more generous travel timeout.
-        if (phase != Phase.PEEKING && phase != Phase.SHORT_DROP
+        if (phase != Phase.PEEKING && phase != Phase.SHORT_DROP && phase != Phase.BOAT_DISMOUNT
                 && phase != Phase.POUR_WAIT_STREAM && phase != Phase.POUR_RECLAIM) {
             BlockPos cut = motor.lastBrokenTick() == currentTick ? motor.lastBrokenBlock() : null;
             if (progress.stalled(player.getPos(), motor.isMining(), stairNextStep, cut)) {
+                if (isInBoatDrop() && player.hasVehicle()) return refuseBoat("boat_drop_stalled");
                 clearActive();
                 return RunStatus.FAILED;
             }
@@ -1353,50 +1362,35 @@ final class SafeDescent {
 
     // ===================== METHOD 3: BOAT DROP DESCENT =====================
 
+    private boolean clearBoatLane(ClientWorld world) {
+        return BoatDrop.clear(activeOverlook,
+            pos -> ShortDrop.checked(pos, perception::getObserved, world::getBlockState));
+    }
+
+    private RunStatus refuseBoat(String reason) {
+        refusedHazard = reason;
+        if (client.player != null && client.player.getVehicle() instanceof AbstractBoatEntity boat
+                && boat.getId() == placedBoatEntityId) {
+            motor.steerBoat(false, false, false, false);
+            abortBoat = true;
+            setPhase(Phase.BOAT_DISMOUNT);
+            return RunStatus.RUNNING;
+        }
+        clearActive();
+        return RunStatus.REFUSED;
+    }
+
     private RunStatus tickBoatPrep(ClientPlayerEntity player, ClientWorld world) {
         statusText = "preparing boat drop";
+        if (!clearBoatLane(world) || player.hasVehicle()) return refuseBoat("unsafe_boat_lane");
         if (!ensureItemInHotbar(player, SafeDescent::isBoatStack)) {
-            if (countBoats(player) <= 0) {
-                clearActive();
-                return RunStatus.FAILED;
-            }
+            if (countBoats(player) <= 0) return refuseBoat("missing_boat");
             return RunStatus.RUNNING;
         }
-        if (activeOverlook == null) {
-            clearActive();
-            return RunStatus.FAILED;
-        }
-        // Final lava double-check!
-        if (isLandingLavaObserved(activeOverlook.dropCol(), activeOverlook.landingY())) {
-            refusedHazard = "lava_landing";
-            activeMethod = Method.AVOID;
-            lastExecutedMethod = Method.AVOID.wireName();
-            setPhase(Phase.AVOID_RETREAT);
-            return RunStatus.RUNNING;
-        }
-
-        // Stand ~2-3 blocks back from the lip so there is clear space to place the boat in front of us on solid deck!
-        Direction back = activeOverlook.dropDir().getOpposite();
-        BlockPos deck1 = activeOverlook.takeoffPos().offset(back);
-        BlockPos deck2 = deck1.offset(back);
-        BlockPos deck3 = deck2.offset(back);
-        BlockPos standTargetBlock;
-        if (Perception.isSolidSupport(world.getBlockState(deck3.down())) && Perception.isSolidSupport(world.getBlockState(deck1.down()))) {
-            standTargetBlock = deck3;
-            boatPlaceSupport = deck1.down();
-        } else if (Perception.isSolidSupport(world.getBlockState(deck2.down()))) {
-            standTargetBlock = deck2;
-            boatPlaceSupport = activeOverlook.takeoffPos().down();
-        } else {
-            standTargetBlock = Perception.isSolidSupport(world.getBlockState(deck1.down())) ? deck1 : activeOverlook.takeoffPos();
-            boatPlaceSupport = activeOverlook.takeoffPos().down();
-        }
-
-        Vec3d standPos = Vec3d.ofBottomCenter(standTargetBlock);
-        double dist = Math.hypot(player.getX() - standPos.x, player.getZ() - standPos.z);
-        motor.lookAtPoint(Vec3d.ofCenter(boatPlaceSupport).add(0, 0.5, 0), Motor.LookMode.FINE);
-        if (dist > 0.6 && phaseTicks < 60) {
-            motor.moveToward(standPos, false, false, true, false);
+        motor.lookAtPoint(Vec3d.ofBottomCenter(activeOverlook.takeoffPos()), Motor.LookMode.FINE);
+        if (!BoatDrop.aligned(activeOverlook, player.getPos(), player.isOnGround())) {
+            if (phaseTicks >= 60) return refuseBoat("boat_stance_unreachable");
+            motor.moveToward(Vec3d.ofBottomCenter(BoatDrop.stance(activeOverlook)), false, false, true, false);
             return RunStatus.RUNNING;
         }
         setPhase(Phase.BOAT_PLACE);
@@ -1405,93 +1399,62 @@ final class SafeDescent {
 
     private RunStatus tickBoatPlace(ClientPlayerEntity player, ClientWorld world) {
         statusText = "placing boat near ledge";
-        // Check if a boat already exists nearby!
-        AbstractBoatEntity existing = findNearestBoat(player, world, 5.0);
-        if (existing != null) {
-            placedBoatEntityId = existing.getId();
-            setPhase(Phase.BOAT_MOUNT);
+        int slot = motor.findHotbarBoat();
+        if (phaseTicks > 45 || slot < 0 || player.hasVehicle() || client.currentScreen != null || player.isUsingItem()
+                || !BoatDrop.aligned(activeOverlook, player.getPos(), player.isOnGround()))
+            return refuseBoat("unconfirmed_boat_launch");
+        motor.lookAtPoint(Vec3d.ofBottomCenter(activeOverlook.takeoffPos()), Motor.LookMode.FINE);
+        if (player.isSneaking() || client.interactionManager == null || client.crosshairTarget instanceof EntityHitResult)
             return RunStatus.RUNNING;
-        }
-
-        int boatSlot = motor.findHotbarBoat();
-        if (boatSlot < 0) {
-            clearActive();
-            return RunStatus.FAILED;
-        }
-        player.getInventory().selectedSlot = boatSlot;
-
-        Vec3d placeAim = new Vec3d(boatPlaceSupport.getX() + 0.5, boatPlaceSupport.getY() + 1.0, boatPlaceSupport.getZ() + 0.5);
-        motor.lookAtPoint(placeAim, Motor.LookMode.FINE);
-
-        // If standing too close to placement block, back up slightly so boat bounding box fits!
-        double horizDist = Math.hypot(player.getX() - placeAim.x, player.getZ() - placeAim.z);
-        if (horizDist < 1.15 && phaseTicks < 30) {
-            Direction back = activeOverlook.dropDir().getOpposite();
-            motor.moveRelativeToYaw(back.getOffsetX(), back.getOffsetZ(), false, false);
-            motor.requestSneak();
-            return RunStatus.RUNNING;
-        }
-
-        BlockHitResult ray = raycastPlayerLook(player, world, 4.5, RaycastContext.FluidHandling.ANY);
-        if (ray.getType() == HitResult.Type.BLOCK
-                && ray.getBlockPos().equals(boatPlaceSupport)
-                && ray.getSide() == Direction.UP
-                && client.interactionManager != null
-                && phaseTicks % 4 == 0) {
-            var res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
-            if (res.isAccepted()) {
-                player.swingHand(Hand.MAIN_HAND);
-            }
-        }
-        if (phaseTicks > 80) {
-            clearActive();
-            return RunStatus.FAILED;
-        }
+        var hit = raycastPlayerLook(player, world, player.getBlockInteractionRange(), RaycastContext.FluidHandling.ANY);
+        if (!BoatDrop.launch(activeOverlook, player.getPos(), player.isOnGround(), player.getYaw(), hit,
+                p -> ShortDrop.checked(p, perception::getObserved, world::getBlockState))
+                || !world.isSpaceEmpty(BoatCrossing.hull(hit.getPos()))) return RunStatus.RUNNING;
+        player.getInventory().selectedSlot = slot;
+        boatItem = player.getMainHandStack().getItem();
+        boatsBefore = countBoats(player);
+        if (!client.interactionManager.interactItem(player, Hand.MAIN_HAND).isAccepted())
+            return refuseBoat("boat_use_rejected");
+        player.swingHand(Hand.MAIN_HAND);
+        boatContact = hit.getPos();
+        setPhase(Phase.BOAT_MOUNT);
         return RunStatus.RUNNING;
     }
 
     private RunStatus tickBoatMount(ClientPlayerEntity player, ClientWorld world) {
         statusText = "mounting boat";
-        if (player.hasVehicle() && player.getVehicle() instanceof AbstractBoatEntity) {
+        if (player.hasVehicle()) {
+            if (player.getVehicle().getId() != placedBoatEntityId) return refuseBoat("wrong_vehicle");
             setPhase(Phase.BOAT_STEER_OFF);
             return RunStatus.RUNNING;
         }
-        AbstractBoatEntity boat = getTrackedBoat(player, world);
-        if (boat == null) {
-            if (motor.findHotbarBoat() >= 0) {
-                setPhase(Phase.BOAT_PLACE);
-                return RunStatus.RUNNING;
-            }
-            clearActive();
-            return RunStatus.FAILED;
-        }
+        if (phaseTicks > 45 || !clearBoatLane(world)
+                || !BoatDrop.aligned(activeOverlook, player.getPos(), player.isOnGround()))
+            return refuseBoat("unsafe_boat_mount");
 
-        Vec3d boatCenter = boat.getBoundingBox().getCenter();
-        motor.lookAtPoint(boatCenter, Motor.LookMode.FINE);
-        double dist = player.getEyePos().distanceTo(boatCenter);
-        if (dist > 3.2) {
-            motor.moveToward(boat.getPos(), false, false, true, false);
-            return RunStatus.RUNNING;
-        }
-        if (motor.currentAimErrorDeg() < 16.0 && client.interactionManager != null && phaseTicks % 4 == 0) {
-            var res = client.interactionManager.interactEntity(player, boat, Hand.MAIN_HAND);
-            if (res.isAccepted()) {
-                player.swingHand(Hand.MAIN_HAND);
-            }
-        }
-        if (phaseTicks > 70) {
-            clearActive();
-            return RunStatus.FAILED;
-        }
+        // A predicted item use is not proof of a launch. Wait for one inventory
+        // debit and the matching new hull. Never board a convenient nearby boat.
+        motor.lookAtPoint(BoatCrossing.boardingPoint(player.getEyePos(), boatContact), Motor.LookMode.FINE);
+        if (!(client.crosshairTarget instanceof EntityHitResult hit) || !(hit.getEntity() instanceof AbstractBoatEntity boat)
+                || !boat.isAlive() || boat.hasPassengers() || player.isSneaking() || player.isUsingItem()
+                || client.currentScreen != null || !player.canInteractWithEntity(boat, 0)
+                || client.interactionManager == null || phaseTicks % 3 != 1) return RunStatus.RUNNING;
+        if (placedBoatEntityId < 0 && BoatCrossing.newHull(boatContact, boat.getPos(), boat.age,
+                phaseTicks, boatsBefore, countBoats(player)) && boat.getPickBlockStack().isOf(boatItem))
+            placedBoatEntityId = boat.getId();
+        if (boat.getId() == placedBoatEntityId && boat.getPos().squaredDistanceTo(boatContact) < .09
+                && client.interactionManager.interactEntity(player, boat, Hand.MAIN_HAND).isAccepted())
+            player.swingHand(Hand.MAIN_HAND);
         return RunStatus.RUNNING;
     }
 
     private RunStatus tickBoatSteerOff(ClientPlayerEntity player, ClientWorld world) {
         statusText = "steering boat off ledge";
         if (!player.hasVehicle() || !(player.getVehicle() instanceof AbstractBoatEntity boat)) {
-            setPhase(Phase.BOAT_MOUNT);
-            return RunStatus.RUNNING;
+            return refuseBoat("lost_boat");
         }
+        if (boat.getId() != placedBoatEntityId || !BoatDrop.onCourse(activeOverlook, boat.getPos()) || !clearBoatLane(world))
+            return refuseBoat("boat_lane_changed");
 
         // Steer the boat nose toward the drop column (remember: boats turn with LEFT/RIGHT keys, row with FORWARD!)
         double targetX = activeOverlook.dropCol().getX() + 0.5 + activeOverlook.dropDir().getOffsetX() * 2.0;
@@ -1503,7 +1466,7 @@ final class SafeDescent {
 
         boolean turnRight = yawDiff > 8.0f;
         boolean turnLeft = yawDiff < -8.0f;
-        boolean rowFwd = Math.abs(yawDiff) < 42.0f;
+        boolean rowFwd = Math.abs(yawDiff) < 12.0f;
         motor.steerBoat(rowFwd, false, turnLeft, turnRight);
 
         // Player camera smoothly looks over the drop toward the cavern floor!
@@ -1515,8 +1478,7 @@ final class SafeDescent {
             boatLandedTicks = 0;
             setPhase(Phase.BOAT_FALL);
         } else if (phaseTicks > 180) {
-            clearActive();
-            return RunStatus.FAILED;
+            return refuseBoat("boat_launch_stalled");
         }
         return RunStatus.RUNNING;
     }
@@ -1525,7 +1487,7 @@ final class SafeDescent {
         statusText = "dropping to cavern floor in boat";
         if (!player.hasVehicle() || !(player.getVehicle() instanceof AbstractBoatEntity boat)) {
             // Dismounted early or landed
-            if (player.getY() <= startY - 4.0) {
+            if (!player.hasVehicle() && BoatDrop.landed(startY, player.getY(), player.isOnGround() || player.isTouchingWater())) {
                 boatDroppedEver = true;
                 setPhase(Phase.BOAT_BREAK);
                 return RunStatus.RUNNING;
@@ -1533,6 +1495,8 @@ final class SafeDescent {
             clearActive();
             return RunStatus.FAILED;
         }
+
+        if (boat.getId() != placedBoatEntityId) return refuseBoat("wrong_vehicle");
 
         // Look gently ahead/down toward landing
         Vec3d floorLook = new Vec3d(
@@ -1543,11 +1507,11 @@ final class SafeDescent {
         motor.lookAtPoint(floorLook, Motor.LookMode.NORMAL);
 
         // Slight forward nudge right after clearing lip so boat doesn't catch on the cliff edge
-        if (boat.getY() > startY - 3.5) {
+        if (boat.getY() > startY - 3.5 && BoatDrop.onCourse(activeOverlook, boat.getPos())) {
             motor.steerBoat(true, false, false, false);
         }
 
-        if ((boat.isOnGround() || boat.isTouchingWater()) && boat.getY() <= startY - 4.0) {
+        if (BoatDrop.landed(startY, boat.getY(), boat.isOnGround() || boat.isTouchingWater())) {
             boatLandedTicks++;
             if (boatLandedTicks >= 6) {
                 boatDroppedEver = true;
@@ -1557,17 +1521,21 @@ final class SafeDescent {
             boatLandedTicks = 0;
         }
 
-        if (phaseTicks > 240) {
-            setPhase(Phase.BOAT_DISMOUNT);
-        }
+        if (phaseTicks > 240) return refuseBoat("boat_landing_unconfirmed");
         return RunStatus.RUNNING;
     }
 
     private RunStatus tickBoatDismount(ClientPlayerEntity player, ClientWorld world) {
         statusText = "dismounting boat";
         if (player.hasVehicle()) {
-            motor.requestSneak();
+            if (!(player.getVehicle() instanceof AbstractBoatEntity boat) || boat.getId() != placedBoatEntityId)
+                return refuseBoat("wrong_vehicle");
+            if (BoatEscape.supported(boat, perception)) motor.requestSneak();
             return RunStatus.RUNNING;
+        }
+        if (abortBoat) {
+            clearActive();
+            return RunStatus.REFUSED;
         }
         boatBreakHits = 0;
         boatHitCooldown = 0;
@@ -1577,14 +1545,14 @@ final class SafeDescent {
 
     private RunStatus tickBoatBreak(ClientPlayerEntity player, ClientWorld world) {
         statusText = "breaking boat to recover";
-        if (countBoats(player) > 0 && findNearestBoat(player, world, 6.0) == null) {
+        if (countBoats(player) >= boatsBefore && getTrackedBoat(world) == null) {
             boatReclaimedEver = true;
             descentCompletedEver = true;
             clearActive();
             return RunStatus.COMPLETED;
         }
 
-        AbstractBoatEntity boat = getTrackedBoat(player, world);
+        AbstractBoatEntity boat = getTrackedBoat(world);
         if (boat == null || !boat.isAlive()) {
             setPhase(Phase.BOAT_COLLECT);
             return RunStatus.RUNNING;
@@ -1615,7 +1583,7 @@ final class SafeDescent {
 
     private RunStatus tickBoatCollect(ClientPlayerEntity player, ClientWorld world) {
         statusText = "collecting recovered boat";
-        if (countBoats(player) > 0) {
+        if (countBoats(player) >= boatsBefore && getTrackedBoat(world) == null) {
             boatReclaimedEver = true;
             descentCompletedEver = true;
             clearActive();
@@ -2468,7 +2436,7 @@ final class SafeDescent {
             ov.cliffWallDir() != null,
             ov.hasSteppedShelf(),
             waterBuckets > 0,
-            countBoats(player) > 0,
+            countBoats(player) > 0 && BoatDrop.clear(ov, perception::getObserved),
             canCraftBoat(player),
             hasAnyPickaxe(player),
             TaskRunner.scaffoldCount(player),
@@ -2517,29 +2485,12 @@ final class SafeDescent {
         return null;
     }
 
-    private AbstractBoatEntity getTrackedBoat(ClientPlayerEntity player, ClientWorld world) {
+    private AbstractBoatEntity getTrackedBoat(ClientWorld world) {
         if (placedBoatEntityId >= 0) {
             Entity e = world.getEntityById(placedBoatEntityId);
             if (e instanceof AbstractBoatEntity b && b.isAlive()) return b;
         }
-        AbstractBoatEntity nearest = findNearestBoat(player, world, 7.0);
-        if (nearest != null) placedBoatEntityId = nearest.getId();
-        return nearest;
-    }
-
-    private AbstractBoatEntity findNearestBoat(ClientPlayerEntity player, ClientWorld world, double radius) {
-        AbstractBoatEntity best = null;
-        double bestSq = radius * radius;
-        for (Entity e : world.getEntities()) {
-            if (e instanceof AbstractBoatEntity b && b.isAlive()) {
-                double sq = b.squaredDistanceTo(player);
-                if (sq < bestSq) {
-                    bestSq = sq;
-                    best = b;
-                }
-            }
-        }
-        return best;
+        return null;
     }
 
     private ItemEntity findNearbyBoatDrop(ClientPlayerEntity player, ClientWorld world, double radius) {

@@ -160,7 +160,7 @@ final class Motor {
         var player = client.player;
         var world = client.world;
         if (player != cut.player() || world != cut.world() || player.getWorld() != world || !player.isAlive()
-                || player.isRemoved() || player.isSleeping() || player.isUsingItem()
+                || player.isRemoved() || player.isSleeping() || player.isUsingItem() || player.hasVehicle()
                 || client.interactionManager == null || client.interactionManager.getCurrentGameMode() != GameMode.SURVIVAL
                 || client.currentScreen != null || client.getOverlay() != null || !client.isWindowFocused()
                 || player.isInLava()
@@ -1044,7 +1044,7 @@ final class Motor {
                               Pathfinder.Step step, HeldMining.Purpose purpose, BooleanSupplier guard) {
         var player = client.player;
         var world = client.world;
-        if (player == null || world == null) return false;
+        if (player == null || world == null || player.hasVehicle()) return false;
         BlockState state = world.getBlockState(pos);
         if (state.isAir() || !state.getFluidState().isEmpty()) {
             cachedAimBlock = null;

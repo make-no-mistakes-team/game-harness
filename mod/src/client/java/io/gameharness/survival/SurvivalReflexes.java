@@ -16,6 +16,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.vehicle.AbstractBoatEntity;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.CrossbowItem;
 import net.minecraft.item.ItemStack;
@@ -51,6 +52,7 @@ final class SurvivalReflexes {
     private final GuiHands gui;
     private final SafeDescent descent;
     private final LavaBreach breach = new LavaBreach();
+    private final BoatEscape boatEscape = new BoatEscape();
 
     private String activeStatus;
     private boolean recoverySwap;
@@ -120,6 +122,7 @@ final class SurvivalReflexes {
     void resetForLife() {
         flood.reset();
         breach.reset();
+        boatEscape.reset();
         activeStatus = null;
         combatStance = CombatPlanner.CombatStance.AUTO;
         recoverySwap = false;
@@ -282,7 +285,34 @@ final class SurvivalReflexes {
             player.getY(),
             feetPos.getY()
         );
-        if (insideWall || feetEmbedded) {
+        if (player.getVehicle() instanceof AbstractBoatEntity boat) {
+            boolean suffocating = insideWall || feetEmbedded
+                || "in_wall".equals(perception.lastDamageCause()) && currentTick - perception.lastHurtTick() < 10;
+            var top = new Vec3d(boat.getX(), boat.getBoundingBox().maxY, boat.getZ());
+            var escape = boatEscape.decide(currentTick, boat.getId(), suffocating,
+                BoatEscape.supported(boat, perception), top, boat.getWidth(), player.getWidth(),
+                player.getYaw(), boat.getYaw(), LavaBreach.sight(client, perception));
+            if (escape.action() != BoatEscape.Action.NONE) {
+                if (descent != null && descent.isInBoatDrop()) descent.clearActive();
+                abortShelter(60);
+                escapeMenu();
+                motor.steerBoat(false, false, false, false);
+                switch (escape.action()) {
+                    case FACE -> {
+                        motor.lookAtAngles(escape.yaw(), 5, Motor.LookMode.COMBAT);
+                        activeStatus = "facing a clear boat exit";
+                    }
+                    case DISMOUNT -> {
+                        motor.clearAim();
+                        motor.requestSneak();
+                        activeStatus = "dismounting a trapped boat";
+                    }
+                    default -> activeStatus = "waiting for boat contact before dismounting";
+                }
+                return true;
+            }
+        } else boatEscape.reset();
+        if (!player.hasVehicle() && (insideWall || feetEmbedded)) {
             if (committedDrop) descent.clearActive();
             abortShelter(60);
             escapeMenu();

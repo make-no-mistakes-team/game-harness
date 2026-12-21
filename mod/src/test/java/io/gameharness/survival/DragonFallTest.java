@@ -43,7 +43,7 @@ final class DragonFallTest {
     void recoveryCannotBecomeAnUnlimitedTripOrHoldTheControlsForever() {
         var reclaim = new DragonFall.Reclaim();
         reclaim.start(0);
-        assertFalse(reclaim.eligible(1, false, true, false, 10));
+        assertFalse(reclaim.eligible(1, false, true, false, 17));
         assertFalse(reclaim.pending());
         reclaim.start(0);
         assertFalse(reclaim.eligible(601, false, true, true, 2));
@@ -51,6 +51,18 @@ final class DragonFallTest {
         reclaim.start(0);
         for (int tick = 0; tick < 160; tick++) reclaim.eligible(tick, false, true, false, 2);
         assertFalse(reclaim.eligible(160, false, true, false, 2));
+        assertFalse(reclaim.pending());
+    }
+
+    @Test void fightingDownstreamDoesNotForgetTheSourceBeforeThePlayerCanWalkBack() {
+        var reclaim = new DragonFall.Reclaim();
+        reclaim.start(0);
+        for (int tick = 0; tick < 420; tick++)
+            assertFalse(reclaim.eligible(tick, false, true, true, 15));
+        assertTrue(reclaim.pending());
+        for (int tick = 420; tick < 423; tick++) assertFalse(reclaim.eligible(tick, false, true, false, 14));
+        assertTrue(reclaim.eligible(423, false, true, false, 14));
+        assertFalse(reclaim.eligible(424, true, true, false, 2));
         assertFalse(reclaim.pending());
     }
 

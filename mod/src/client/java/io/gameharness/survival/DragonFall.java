@@ -6,9 +6,11 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.FluidTags;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
+import net.minecraft.world.RaycastContext;
 
 /** Starts the shared fall controller early enough to turn after a dragon launch. */
 final class DragonFall {
@@ -25,6 +27,10 @@ final class DragonFall {
     private int previousWaterSlot = -1, placedAt;
     private BlockPos waterSource;
     private final Reclaim reclaim = new Reclaim();
+    private final Pathfinder pathfinder = new Pathfinder();
+    private final RouteExecutor route;
+    private int replan, lastReturn;
+    private boolean revisited;
     private String status = "fall protection ready";
 
     DragonFall(MinecraftClient client, Motor motor, SafeDescent descent, DragonBow bow,
@@ -35,6 +41,7 @@ final class DragonFall {
         this.bow = bow;
         this.perception = perception;
         this.sight = sight;
+        route = new RouteExecutor(client, motor, perception);
     }
 
     /** A click can miss or its inventory update can be delayed. Danger pauses local recovery. */
@@ -45,7 +52,7 @@ final class DragonFall {
         boolean pending() { return started >= 0; }
         boolean eligible(int tick, boolean filled, boolean settledNow, boolean danger, double distance) {
             if (!pending()) return false;
-            if (filled || tick < started || tick - started > 600 || safeTicks >= 160 || distance > 9) {
+            if (filled || tick < started || tick - started > 600 || safeTicks >= 160 || distance > 16) {
                 clear();
                 return false;
             }
@@ -83,6 +90,7 @@ final class DragonFall {
             waterSlot = -1;
             previousWaterSlot = -1;
             waterSource = null;
+            route.clear();
             reclaim.clear();
         }
         if (player == null || client.world == null || !player.isAlive()
@@ -98,6 +106,8 @@ final class DragonFall {
             usedBucket = touchedWater = false;
             placedAt = tick;
             waterSource = null;
+            revisited = false;
+            route.clear();
             reclaim.start(tick);
         }
         previousWaterSlot = carriedWater;
@@ -184,7 +194,24 @@ final class DragonFall {
     }
 
     private boolean reclaimWater(ClientPlayerEntity player, int tick, boolean unsafe) {
-        if (!reclaim.pending() || descent.ownsDescentMovement()) return false;
+        if (descent.ownsDescentMovement()) return false;
+        if (!reclaim.pending()) {
+            // A fight or a current can carry us away. Permit one more scoop if the actual
+            // source comes back into view within reach, never another blind trip to it.
+            if (unsafe || revisited || waterSource == null || motor.findHotbarItem(Items.BUCKET) < 0
+                    || motor.findHotbarItem(Items.WATER_BUCKET) >= 0) return false;
+            Vec3d eye = player.getEyePos(), aim = Vec3d.ofCenter(waterSource);
+            if (eye.distanceTo(aim) > player.getBlockInteractionRange() - .2
+                    || player.getRotationVec(1).dotProduct(aim.subtract(eye).normalize()) < .15) return false;
+            var hit = client.world.raycast(new RaycastContext(eye, aim, RaycastContext.ShapeType.COLLIDER,
+                    RaycastContext.FluidHandling.SOURCE_ONLY, player));
+            if (hit.getType() != HitResult.Type.BLOCK || !waterSource.equals(hit.getBlockPos())) return false;
+            var state = client.world.getBlockState(waterSource);
+            if (!state.getFluidState().isIn(FluidTags.WATER) || !state.getFluidState().isStill()) return false;
+            perception.recordObserved(waterSource, state, false);
+            revisited = true;
+            reclaim.start(tick);
+        }
         if (waterSource == null) {
             // A source which has never been observed cannot become a navigation destination.
             if (tick - placedAt > 80) reclaim.clear();
@@ -201,18 +228,35 @@ final class DragonFall {
             reclaim.clear();
             return false;
         }
-        if (BreathAvoidance.blocked(player.getPos(), source, sight.hazards())) return false;
         if (descent.isActivelyDescending()) return false;
-        bow.reset();
-        if (player.isUsingItem()) return false;
-        player.getInventory().selectedSlot = empty;
-        motor.lookAtPoint(source, Motor.LookMode.FINE);
+        if (player.isUsingItem() || client.currentScreen != null) return false;
         if (player.getEyePos().distanceTo(source) < player.getBlockInteractionRange() - .2) {
+            route.clear();
+            bow.reset();
+            player.getInventory().selectedSlot = empty;
+            motor.lookAtPoint(source, Motor.LookMode.FINE);
             if (reclaim.canScoop(tick) && motor.useBucket(empty, waterSource)) reclaim.clicked(tick);
             status = "refilling the bucket from the witnessed landing water";
             return true;
         }
-        // Return only along immediately supported footing. Never climb or cross an unseen drop for water.
+        // A current can leave the player several terraces below the source. Use the same
+        // observed, non-building approach as drop recovery and recheck it after combat.
+        if (lastReturn != tick - 1) route.clear();
+        lastReturn = tick;
+        if (!route.hasPlan() && tick >= replan) {
+            var plan = pathfinder.search(perception, player, player.getBlockPos(),
+                    Pathfinder.Goal.near(waterSource, 2), HarvestPickup.WALK);
+            if (DragonRecovery.safeApproach(plan, sight.hazards())) route.setPlan(plan);
+            replan = tick + 12;
+        }
+        if (route.hasPlan() && !DragonRecovery.safeApproach(route.currentPlan(), sight.hazards())) route.clear();
+        if (route.hasPlan()) {
+            bow.reset();
+            if (route.tick(tick, false) != RouteExecutor.Status.RUNNING) route.clear();
+            status = "returning uphill to the landing water";
+            return true;
+        }
+        if (BreathAvoidance.blocked(player.getPos(), source, sight.hazards())) return false;
         Vec3d delta = source.subtract(player.getPos());
         if (Math.abs(delta.y) > 2 || delta.horizontalLengthSquared() < .01) return false;
         Vec3d direction = new Vec3d(delta.x, 0, delta.z).normalize();
@@ -222,6 +266,8 @@ final class DragonFall {
                 || !Perception.isPassable(world.getBlockState(next))
                 || !Perception.isPassable(world.getBlockState(next.up()))
                 || sight.unsafe(Vec3d.ofBottomCenter(next))) return false;
+        bow.reset();
+        motor.lookAtPoint(source, Motor.LookMode.NORMAL);
         motor.moveRelativeToYaw(direction.x, direction.z, false, false);
         status = "returning a few steps to reclaim landing water";
         return true;

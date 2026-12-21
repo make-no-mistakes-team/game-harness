@@ -1196,7 +1196,8 @@ final class TaskRunner {
                 var item = nearbyValuable.getStack().getItem();
                 harvestPickup = new HarvestPickup(active, nearbyValuable.getBlockPos(), item,
                     GuiHands.countItem(player, item), currentTick, false);
-                harvestPickup.observe(item, nearbyValuable.getId(), nearbyValuable.getPos(), nearbyValuable.getBoundingBox(), currentTick);
+                harvestPickup.observe(item, nearbyValuable.getId(), nearbyValuable.getPos(),
+                    nearbyValuable.getBoundingBox(), currentTick, nearbyValuable.isOnGround());
                 pickupRouteId = -1;
                 route.clear();
                 replanCooldown = 0;
@@ -1970,6 +1971,17 @@ final class TaskRunner {
         if (treeApproach.closing(route.currentPlan()) && walkToTrunk(log, currentTick)) return;
         if (settled && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(log)) <= (Motor.REACH + .87) * (Motor.REACH + .87)) {
             boolean direct = canAimAt(player, log);
+            if (!direct && !motor.isMining()) {
+                var under = TrunkAccess.underTrunk(feet, log, this::checkedTread);
+                if (under != null && !behindRetreat(feet, under) && safeQuarry(player, under)
+                        && treeApproach.shift()) {
+                    route.clear();
+                    motor.moveToward(Vec3d.ofBottomCenter(under), false, false, false, false);
+                    motor.lookAtPoint(Vec3d.ofCenter(log), Motor.LookMode.NORMAL);
+                    statusText = "stepping under the trunk";
+                    return;
+                }
+            }
             BlockPos cut = direct ? log : findSafeOccludingBlock(player, world, log, true);
             if (direct && !world.getBlockState(log).isIn(BlockTags.LOGS)) {
                 blacklistedTargets.add(log);
@@ -1978,12 +1990,20 @@ final class TaskRunner {
                 route.clear();
                 return;
             }
-            if (direct || cut != null && isSafePassageBlocker(player, world, cut)) {
-                if (direct && !motor.isMining() && !TrunkAccess.beside(feet, log)
-                        && closeOnTrunk(player, log, currentTick)) return;
+            if (direct || cut != null && canCutLeaf(player, cut)) {
+                if (direct && !TrunkAccess.beside(feet, log)) {
+                    closeOnTrunk(player, log, currentTick);
+                    return;
+                }
+                if (!direct && !treeApproach.clearScreen(cut, motor.breakingProgress(cut),
+                        client.crosshairTarget instanceof net.minecraft.util.hit.BlockHitResult hit
+                            && hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK && cut.equals(hit.getBlockPos()))) {
+                    retireTree(log, false, currentTick);
+                    return;
+                }
                 if (direct) expedition.foundWood(log);
                 if (route.hasPlan()) route.clear();
-                motor.mineBlock(cut, false, false);
+                motor.mineForHarvest(cut);
                 if (direct) {
                     var item = world.getBlockState(log).getBlock().asItem();
                     harvestPickup = new HarvestPickup(active, log, item, GuiHands.countItem(player, item), currentTick, true);
@@ -1998,11 +2018,11 @@ final class TaskRunner {
         approachTree(player, world, log, false, underground, currentTick);
     }
 
-    private boolean closeOnTrunk(ClientPlayerEntity player, BlockPos log, int tick) {
+    private void closeOnTrunk(ClientPlayerEntity player, BlockPos log, int tick) {
         var feet = player.getBlockPos();
         if (!treeApproach.advance(log, feet)) {
             retireTree(log, false, tick, true);
-            return true;
+            return;
         }
         var goal = TrunkAccess.besideTrunk(feet, log, p ->
             dryMiningRim(p) && safeQuarry(player, p) && !behindRetreat(feet, p));
@@ -2010,11 +2030,10 @@ final class TaskRunner {
         if (walk.complete() && !walk.isEmpty() && walk.steps().size() <= 6) {
             treeApproach.close = walk;
             route.setPlan(walk);
-            return walkToTrunk(log, tick);
+            walkToTrunk(log, tick);
+            return;
         }
-        // Check the approach before dropping material down an unseen shaft.
-        // A short level reach can still bring the first log within pickup range.
-        if (feet.getY() <= log.getY() + 1 && feet.withY(log.getY()).getSquaredDistance(log) <= 4) return false;
+        // Even a two-block swing can drop the log across an unwalkable gap.
         route.clear();
         if (++treeApproach.inspections > 5) {
             retireTree(log, false, tick, true);
@@ -2025,7 +2044,6 @@ final class TaskRunner {
             perception.inspectChannelPoint(view);
             statusText = "checking footing near the trunk";
         }
-        return true;
     }
 
     private boolean walkToTrunk(BlockPos log, int tick) {
@@ -2049,6 +2067,27 @@ final class TaskRunner {
         private Pathfinder.Plan ascent;
         private Pathfinder.Plan close;
         private int inspections;
+        private int shifts, screens, stalledHits;
+        private BlockPos leaf;
+        private float damage;
+
+        boolean shift() { return ++shifts <= 12; }
+
+        // A modest opening is worthwhile. Repeated contact without increased
+        // damage is a failed cut, even if the crosshair never moved.
+        boolean clearScreen(BlockPos cut, float progress, boolean onFace) {
+            if (!cut.equals(leaf)) {
+                if (++screens > 2) return false;
+                leaf = cut.toImmutable();
+                damage = 0;
+                stalledHits = 0;
+            }
+            if (progress > damage) {
+                damage = progress;
+                stalledHits = 0;
+            } else if (onFace) stalledHits++;
+            return stalledHits <= 12;
+        }
 
         boolean closing(Pathfinder.Plan leg) { return close != null && leg == close; }
 
@@ -2065,6 +2104,8 @@ final class TaskRunner {
             ascent = null;
             close = null;
             inspections = 0;
+            leaf = null;
+            shifts = screens = stalledHits = 0;
             stance.reset();
             building = false;
         }
@@ -2152,6 +2193,7 @@ final class TaskRunner {
 
     /** Prefer the trunk base. Building a few steps is worthwhile for a nearby exposed upper trunk. */
     static boolean isSelectableTreeLog(double horizDist, int dy, boolean lowerTrunk, int scaffolds) {
+        if (dy == 5 && horizDist <= Math.sqrt(2) && !lowerTrunk) return true;
         if (horizDist <= 3.5 && dy > 4) return !lowerTrunk && dy <= 4 + Math.min(scaffolds, 3);
         return horizDist <= 4.0 || !lowerTrunk;
     }
@@ -4202,7 +4244,8 @@ final class TaskRunner {
                         || gui.discarded.near(item.getStack().getItem(), item.getBlockPos(), player.age)) continue;
                 var refusal = refusedPockets.get(item.getId());
                 if (pickup.timber && refusal != null && refusal.holds(player.getBlockPos(), tick)) continue;
-                if (pickup.observe(item.getStack().getItem(), item.getId(), item.getPos(), item.getBoundingBox(), tick)) {
+                if (pickup.observe(item.getStack().getItem(), item.getId(), item.getPos(), item.getBoundingBox(),
+                        tick, item.isOnGround())) {
                     seen = item;
                     break;
                 }
@@ -4235,10 +4278,11 @@ final class TaskRunner {
             if (leafPickup != null || canLower) {
                 if (tickLeafPickup(player, client.world, raised && !canLower ? null : seen, tick)) return true;
             }
-            if (pickup.id() < 0 || raised || seen != null && !seen.isOnGround() && aim.y > player.getY() + 2) {
+            Vec3d view = raised ? aim : pickup.watchFall(tick, player.getY());
+            if (view != null) {
                 route.clear();
-                motor.lookAtPoint(aim, Motor.LookMode.NORMAL);
-                perception.inspectChannelPoint(aim);
+                motor.lookAtPoint(view, Motor.LookMode.NORMAL);
+                perception.inspectChannelPoint(view);
                 statusText = "watching for the log to land";
                 return true;
             }
@@ -12065,7 +12109,7 @@ final class TaskRunner {
                     leafPickup = null;
                     return raised;
                 }
-                motor.mineBlock(pickup.leaf, false, false);
+                motor.mineForHarvest(pickup.leaf);
                 statusText = "clearing leaves under " + pickup.item.getName().getString();
             }
             case WALK -> {

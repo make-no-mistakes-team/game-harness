@@ -18,7 +18,7 @@ import net.minecraft.util.math.Vec3d;
 record HeldMining(int tick, ClientWorld world, ClientPlayerEntity player, BlockPos target, BlockState block,
                   Vec3d stance, EntityPose pose, boolean grounded, Support floor, int slot,
                   ItemStack hand, Purpose purpose, BooleanSupplier guard) {
-    enum Purpose { ORDINARY, ROUTE, UNBURY, CONTAINED }
+    enum Purpose { ORDINARY, ROUTE, UNBURY, CONTAINED, HARVEST }
 
     // A speculative stone cut can reveal ore after the path was priced.
     // Never let an unsuitable tool turn that discovery into an empty block.

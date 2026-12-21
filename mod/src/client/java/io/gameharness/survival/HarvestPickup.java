@@ -27,7 +27,7 @@ final class HarvestPickup {
     final int started;
     private final Set<BlockPos> tried = new HashSet<>();
     private int previous, gained, seenAt, id = -1, waiting, failures;
-    private boolean needsBreak;
+    private boolean needsBreak, landed;
     private Vec3d aim;
     private Box stack;
 
@@ -77,11 +77,16 @@ final class HarvestPickup {
     // Keep a snapshot, never an entity handle. A stack merge can change the
     // visible ID but cannot renew the overall pursuit.
     boolean observe(Item what, int entity, Vec3d at, Box box, int tick) {
+        return observe(what, entity, at, box, tick, true);
+    }
+
+    boolean observe(Item what, int entity, Vec3d at, Box box, int tick, boolean onGround) {
         if (what != item || !nearSource(at)
                 || id >= 0 && id != entity && tick - seenAt <= 4) return false;
         id = entity;
         aim = at;
         stack = box;
+        landed = onGround;
         seenAt = tick;
         return true;
     }
@@ -96,16 +101,28 @@ final class HarvestPickup {
             && LedgeExit.dryLeaf(sight.getObserved(BlockPos.ofFloored(aim).down()));
     }
 
+    // Keep an airborne sighting out of the walking goal. A log passing under
+    // the camera can leave the sight cone before entering pickup range.
+    Vec3d watchFall(int tick, double feetY) {
+        if (landed) return null;
+        double lower = Math.min(Math.max(0, aim.y - feetY), .35 * (tick - seenAt));
+        return aim.subtract(0, lower, 0);
+    }
+
     Result update(TaskRunner.Task work, int count, Vec3d position, Box body, int tick, boolean safe) {
         if (!safe || work != owner || needsBreak) return Result.RELEASE;
         if (tick - started > 72 || position.squaredDistanceTo(Vec3d.ofCenter(plant)) > 49) return Result.EXPIRED;
         int increase = count - previous;
         previous = count;
-        if (increase > 0 && position.squaredDistanceTo(aim) <= 6.25) {
+        boolean underFall = timber && !landed && aim.y > position.y
+            && position.subtract(aim).horizontalLengthSquared() <= 6.25;
+        if (increase > 0 && (position.squaredDistanceTo(aim) <= 6.25 || underFall)) {
             gained = increase;
             return Result.GAINED;
         }
-        if (timber && id < 0 && tick - started > 12) return Result.EXPIRED;
+        // A drop from the crown can take longer than the ordinary pickup
+        // delay. Only wait the extra fall time while still below the cut.
+        if (timber && id < 0 && tick - started > (underFall ? 22 : 12)) return Result.EXPIRED;
         if (tick - seenAt > 32 || failures >= 4) return Result.EXPIRED;
         BlockPos feet = BlockPos.ofFloored(position);
         if (!tried.contains(feet) && LeafPickup.touching(body, stack)) {

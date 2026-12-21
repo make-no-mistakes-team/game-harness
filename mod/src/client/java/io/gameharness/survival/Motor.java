@@ -1088,6 +1088,10 @@ final class Motor {
         mineBlock(pos, false, false, null, HeldMining.Purpose.ORDINARY, guard);
     }
 
+    void mineForHarvest(BlockPos pos) {
+        mineBlock(pos, false, false, null, HeldMining.Purpose.HARVEST, () -> true);
+    }
+
     /** The guard must verify live containment and retreat for this exact cut without acting. */
     void mineGuarded(BlockPos pos, BooleanSupplier guard) {
         mineBlock(pos, false, false, null, HeldMining.Purpose.CONTAINED, guard);
@@ -1162,7 +1166,7 @@ final class Motor {
         boolean continuing = previous != null && previous.matches(tick - 1, world, player, hitPos, contact)
             && previous.slot() == inv.selectedSlot
             && ItemStack.areItemsAndComponentsEqual(previous.hand(), player.getMainHandStack());
-        int slot = miningSlot(inv, inv.selectedSlot, contact, contact.getHardness(world, hitPos), continuing);
+        int slot = miningSlot(inv, inv.selectedSlot, contact, contact.getHardness(world, hitPos), continuing, purpose);
         if (slot < 0 || !HeldMining.permits(contact, inv.getStack(slot), purpose, player.getBlockPos(), hitPos))
             return false;
         if (slot != inv.selectedSlot) inv.selectedSlot = slot;
@@ -1769,6 +1773,11 @@ final class Motor {
     // The old rendered hit can briefly point at freshly broken air. It is replaceable,
     // but isn't a mask to attack. Real zero-hardness masks cost no tool durability.
     static int miningSlot(Inventory inv, int selected, BlockState contact, float hardness, boolean continuing) {
+        return miningSlot(inv, selected, contact, hardness, continuing, HeldMining.Purpose.ORDINARY);
+    }
+
+    static int miningSlot(Inventory inv, int selected, BlockState contact, float hardness, boolean continuing,
+                          HeldMining.Purpose purpose) {
         if (contact.isAir() || !contact.getFluidState().isEmpty() || hardness < 0) return -1;
         if (hardness == 0) return selected;
         var held = inv.getStack(selected);
@@ -1787,6 +1796,13 @@ final class Motor {
                 bestScore = candidate;
                 best = i;
             }
+        }
+        // Save the weapon during routine harvests. Keep shears and hoes,
+        // and keep the faster hand for route clearing or getting unstuck.
+        if (purpose == HeldMining.Purpose.HARVEST && contact.getBlock() instanceof LeavesBlock
+                && inv.getStack(best).getItem() instanceof SwordItem) {
+            if (!held.isDamageable()) return selected;
+            for (int i = 0; i < 9; i++) if (!inv.getStack(i).isDamageable()) return i;
         }
         return best;
     }

@@ -52,6 +52,33 @@ final class TimberPickupTest {
         assertTrue(TrunkAccess.beside(BASE.east(), BASE.up(4)));
     }
 
+    @Test void aReachableUpperFaceDoesNotRequireJumpingUpOrLeavingTheBase() {
+        var feet = BASE.east().north();
+        assertTrue(TrunkAccess.beside(feet, BASE.up(5)));
+        assertTrue(TaskRunner.isSelectableTreeLog(Math.sqrt(2), 5, false, 0));
+        assertFalse(TaskRunner.isSelectableTreeLog(Math.sqrt(2), 5, true, 0));
+        assertFalse(TrunkAccess.beside(feet, BASE.up(6)));
+        var high = BASE.up(5);
+        var access = new TrunkAccess();
+        assertEquals(high, access.nearby(List.of(high, feet.west(4)), feet, null, high.down(), 5, false,
+            p -> true, p -> true, p -> true));
+    }
+
+    @Test void aLowerCutOnACanopyFirstNeedsASideTreadWithinPickupHeight() {
+        var high = BASE.east().up();
+        tread(high);
+        sight.recordObserved(BASE, Blocks.BIRCH_LOG.getDefaultState(), false);
+        for (int i = 1; i < 4; i++) sight.recordObserved(BASE.up(i), Blocks.AIR.getDefaultState(), false);
+        assertFalse(TrunkAccess.beside(high, BASE));
+        assertFalse(close(high).complete(), "a downward swing could lose this log in an unseen shaft");
+        tread(BASE.east().south());
+        var walk = close(high);
+        assertTrue(walk.complete());
+        assertEquals(BASE.east().south(), walk.bestNode());
+        assertEquals(Pathfinder.MoveKind.DROP, walk.steps().getFirst().kind());
+        assertTrue(walk.steps().getFirst().toBreak().isEmpty());
+    }
+
     @Test void aCliffOrWaterGapIsNotACollectionRoute() {
         var feet = BASE.east(2).up(2);
         tread(feet);
@@ -63,6 +90,17 @@ final class TimberPickupTest {
         assertTrue(close(feet).complete());
         sight.recordObserved(stair, Blocks.WATER.getDefaultState(), false);
         assertFalse(close(feet).complete());
+    }
+
+    @Test void aShortLevelSwingAcrossWaterStillNeedsAnApproach() {
+        var feet = BASE.east(2);
+        tread(feet);
+        sight.recordObserved(BASE, Blocks.OAK_LOG.getDefaultState(), false);
+        sight.recordObserved(BASE.east().down(), Blocks.WATER.getDefaultState(), false);
+        assertFalse(TrunkAccess.beside(feet, BASE));
+        assertFalse(close(feet).complete());
+        tread(BASE.east());
+        assertTrue(close(feet).complete());
     }
 
     @Test void finishTheAdjacentTrunkEvenWhenOnlyADistantRayIsClear() {
@@ -104,6 +142,47 @@ final class TimberPickupTest {
         assertEquals(0, pickup.gained());
         assertEquals(GAINED, pickup.update(WOOD, 2, side, body(side), 116, true));
         assertEquals(1, pickup.gained());
+    }
+
+    @Test void anInventoryGainUnderAFallingLogEndsTheChaseDespiteAHighLastSighting() {
+        var from = Vec3d.ofBottomCenter(BASE.east().north());
+        var high = Vec3d.ofBottomCenter(BASE.up(4));
+        var pickup = new HarvestPickup(WOOD, BASE.up(4), Items.OAK_LOG, 3, 10, true);
+        assertTrue(pickup.confirmed(BASE.up(4), 11, Blocks.OAK_LOG.getDefaultState()));
+        assertTrue(pickup.observe(Items.OAK_LOG, 5, high, stack(high), 13, false));
+        assertTrue(pickup.watchFall(16, 0).y < high.y);
+        var far = from.add(3, 0, 0);
+        assertEquals(APPROACH, pickup.update(WOOD, 4, far, body(far), 14, true));
+        assertEquals(APPROACH, pickup.update(WOOD, 4, from, body(from), 16, true));
+        assertEquals(GAINED, pickup.update(WOOD, 5, from, body(from), 22, true));
+        assertEquals(1, pickup.gained());
+    }
+
+    @Test void watchTheFallInsteadOfClimbingAndResumeMovementOnAWitnessedLanding() {
+        var pickup = new HarvestPickup(WOOD, BASE.up(5), Items.BIRCH_LOG, 0, 100, true);
+        assertTrue(pickup.confirmed(BASE.up(5), 101, Blocks.BIRCH_LOG.getDefaultState()));
+        var feet = Vec3d.ofBottomCenter(BASE.east());
+        var above = Vec3d.ofBottomCenter(BASE.up(2));
+        assertEquals(APPROACH, pickup.update(WOOD, 0, feet, body(feet), 114, true));
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 7, above, stack(above), 114, false));
+        assertNotNull(pickup.watchFall(114, feet.y));
+        assertNotNull(pickup.watchFall(116, feet.y), "brief loss cannot authorize a jump to the last sighting");
+        var lost = Vec3d.ofBottomCenter(BASE.down());
+        assertFalse(pickup.observe(Items.BIRCH_LOG, 7, lost, stack(lost), 117, true),
+            "a long fall out of the pickup area must not authorize descent");
+        var below = Vec3d.ofBottomCenter(BASE.west());
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 7, below, stack(below), 118, true));
+        assertNull(pickup.watchFall(118, feet.y));
+        assertNull(pickup.watchFall(119, feet.y));
+        assertEquals(APPROACH, pickup.update(WOOD, 0, feet, body(feet), 119, true));
+        tread(BASE.east());
+        tread(BASE);
+        var step = new Pathfinder().search(sight, null, BASE.east(), pickup.contact(feet, body(feet), this::safe),
+            HarvestPickup.WALK);
+        assertTrue(step.complete());
+        assertEquals(BASE, step.bestNode());
+        assertEquals(Pathfinder.MoveKind.WALK, step.steps().getFirst().kind());
+        assertEquals(EXPIRED, pickup.update(WOOD, 0, feet, body(feet), 173, true));
     }
 
     @Test void aLowWitnessCanUseTwoTreadsButCannotTakeTheStraightDrop() {

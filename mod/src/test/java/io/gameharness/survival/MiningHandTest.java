@@ -67,6 +67,22 @@ final class MiningHandTest {
         assertEquals(2, choose(7, Blocks.DIRT, false));
     }
 
+    @Test void routineLeafCutsSaveTheSwordWithoutSlowingAnEscapeOrRestartingAHit() {
+        var leaves = Blocks.OAK_LEAVES.getDefaultState();
+        float hardness = leaves.getHardness(null, BlockPos.ORIGIN);
+        pack.setStack(2, new ItemStack(Items.STONE_SWORD));
+        pack.setStack(6, new ItemStack(Items.COBBLED_DEEPSLATE));
+        assertEquals(2, Motor.miningSlot(pack, 6, leaves, hardness, false, HeldMining.Purpose.UNBURY));
+        assertEquals(2, Motor.miningSlot(pack, 6, leaves, hardness, false, HeldMining.Purpose.ROUTE));
+        assertEquals(6, Motor.miningSlot(pack, 6, leaves, hardness, false, HeldMining.Purpose.HARVEST));
+        assertEquals(2, Motor.miningSlot(pack, 2, leaves, hardness, true, HeldMining.Purpose.HARVEST));
+        assertTrue(pack.getStack(Motor.miningSlot(pack, 2, leaves, hardness, false, HeldMining.Purpose.HARVEST)).isEmpty());
+        pack.setStack(7, new ItemStack(Items.STONE_HOE));
+        assertEquals(7, Motor.miningSlot(pack, 6, leaves, hardness, false, HeldMining.Purpose.HARVEST));
+        pack.setStack(8, new ItemStack(Items.SHEARS));
+        assertEquals(8, Motor.miningSlot(pack, 6, leaves, hardness, false, HeldMining.Purpose.HARVEST));
+    }
+
     @Test void wearingAWeaponAndHoldingAnItemThatDoesNotWearAreDifferentTies() {
         pack.setStack(4, new ItemStack(Items.WOODEN_SWORD));
         pack.setStack(5, new ItemStack(Items.BOW));

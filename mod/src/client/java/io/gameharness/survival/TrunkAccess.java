@@ -43,9 +43,22 @@ final class TrunkAccess {
     }
 
     static boolean beside(BlockPos feet, BlockPos log) {
+        // A log resting one block below the feet is outside the pickup box.
+        // Conversely a fifth block overhead can be taken from its bottom face.
         return Math.abs(feet.getX() - log.getX()) <= 1 && Math.abs(feet.getZ() - log.getZ()) <= 1
-            && feet.getY() <= log.getY() + 1 && feet.getY() >= log.getY() - 4
-            && !feet.down().equals(log);
+            && feet.getY() <= log.getY() && feet.getY() >= log.getY() - 5;
+    }
+
+    // When the side is screened, a cleared trunk often provides a straight
+    // view of the next cut. Use only a level step with known headroom.
+    static BlockPos underTrunk(BlockPos feet, BlockPos log, LedgeExit.Probe probe) {
+        BlockPos at = log.withY(feet.getY());
+        if (!beside(feet, log) || at.equals(feet) || log.getY() < feet.getY() + 2
+                || !LedgeExit.levelPath(feet, at, probe)) return null;
+        for (int y = at.getY() + 2; y < log.getY(); y++) {
+            if (probe.at(at.withY(y)) != LedgeExit.Cell.OPEN) return null;
+        }
+        return at;
     }
 
     // A clear swing from a canopy or the far side of a gap needn't have a
@@ -81,6 +94,11 @@ final class TrunkAccess {
             if (direct && !f.direct) continue;
             if (!local(log, feet)) return false;
             if (!local(f.log, f.feet)) continue;
+            // Walking away can expose the same screen from a different angle.
+            // Revisit it only with a clearer ray or a closer collection stance.
+            if ((!direct || feet.getY() > log.getY())
+                    && (feet.getSquaredDistance(log) >= f.feet.getSquaredDistance(log)
+                        || feet.withY(f.feet.getY()).getSquaredDistance(log) > f.feet.getSquaredDistance(log))) return false;
             if (f.feet.getSquaredDistance(feet) <= 1 || ++tried >= 3) return false;
         }
         return true;

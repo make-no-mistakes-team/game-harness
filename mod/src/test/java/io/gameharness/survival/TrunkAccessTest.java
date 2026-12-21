@@ -70,6 +70,23 @@ final class TrunkAccessTest {
             p -> true, p -> false, p -> false));
     }
 
+    @Test void walkingAwayDoesNotRenewAScreenedTrunkOverTheNextTree() {
+        var top = LOG.up(5);
+        var other = LOG.east(6).up(2);
+        var failed = LOG.east(2).north().up();
+        timber.failed(top, failed, false, 10);
+        for (var feet : List.of(LOG.east(4).up(2), LOG.east(4).south(3).up(2))) {
+            assertFalse(timber.permits(top, feet, false, 32));
+            assertEquals(other, timber.nearby(List.of(top, other), feet, null, top.down(), 32, false,
+                p -> true, p -> false, p -> true));
+            assertTrue(timber.permits(top, feet, true, 32), "a new clear ray is useful");
+        }
+        assertTrue(timber.permits(top, LOG.south().up(), false, 40), "the base is now accessible");
+        assertFalse(timber.permits(top, LOG.east(3).up(2), false, 40),
+            "moving uphill away from the trunk should not buy another swing at the screen");
+        assertTrue(timber.permits(top, failed, false, 610));
+    }
+
     @Test void aBlockedFaceCanChangeStanceWithoutFallingBackToAnotherForest() {
         var sight = new Perception(null, false);
         var feet = LOG.south(2);
@@ -88,6 +105,36 @@ final class TrunkAccessTest {
         assertEquals(feet.east(), approach.bestNode());
         assertTrue(stance.anotherStance(feet.east()));
         assertFalse(stance.anotherStance(feet.west()));
+    }
+
+    @Test void anOpenTrunkCanBeReachedFromTheSideButNeverAcrossAMissingCorner() {
+        var feet = LOG.south().east();
+        var top = LOG.up(5);
+        LedgeExit.Probe opening = p -> p.getY() == -1 ? LedgeExit.Cell.GROUND : LedgeExit.Cell.OPEN;
+        assertEquals(LOG, TrunkAccess.underTrunk(feet, top, opening));
+        for (var missing : List.of(LOG.east().down(), LOG.south().up(), LOG.down(), LOG.up(3))) {
+            assertNull(TrunkAccess.underTrunk(feet, top, p ->
+                p.equals(missing) ? LedgeExit.Cell.BLOCKED : opening.at(p)));
+        }
+        assertNull(TrunkAccess.underTrunk(feet, top, p ->
+            p.equals(LOG.up(3)) ? LedgeExit.Cell.LEAF : opening.at(p)));
+        assertNull(TrunkAccess.underTrunk(LOG, top, opening), "already underneath");
+        assertNull(TrunkAccess.underTrunk(feet, LOG.up(), opening), "insufficient headroom");
+    }
+
+    @Test void aScreenMustOpenWithinTheCurrentApproachAndMereContactCannotRenewIt() {
+        var attempt = new TaskRunner.TreeApproach();
+        for (int i = 0; i < 10; i++) assertTrue(attempt.clearScreen(LOG.east(), 0, false));
+        for (int i = 1; i < 7; i++) assertTrue(attempt.clearScreen(LOG.east(), i / 6f, true));
+        assertTrue(attempt.clearScreen(LOG.east().up(), .1f, true));
+        boolean failed = false;
+        for (int i = 0; i < 20; i++) {
+            if (!attempt.clearScreen(LOG.east().up(), .1f, true)) { failed = true; break; }
+        }
+        assertTrue(failed);
+        assertFalse(attempt.clearScreen(LOG.east().up(2), 0, true));
+        attempt.clear();
+        assertTrue(attempt.clearScreen(LOG.east().up(2), 0, true));
     }
 
     @Test void coordinatesConstrainAggregateWoodAndExactSpeciesStayDistinct() {

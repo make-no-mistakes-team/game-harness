@@ -208,4 +208,46 @@ final class ShoreWaterfallTest {
             assertFalse(fall.canStand(fall.pad(), this::read));
         }
     }
+
+    @Test void aRestoredLightOnThePaidAlternateTreadNeedsANewWitnessAndIntactSupport() {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            cells.clear();
+            var site = orientation(side);
+            var fall = new ShoreWaterfall(site);
+            for (var p : List.of(site.a0(), site.a3(), site.a1().down(), site.a2().down(),
+                    fall.pad().down(), fall.alternate().down())) set(p, Blocks.OBSIDIAN);
+            for (int i = 0; i < 4; i++) set(site.foot0().offset(site.along(), i).offset(site.shore()), Blocks.STONE);
+            set(fall.channel().offset(site.shore()).down(), Blocks.STONE);
+            for (var p : fall.supports()) set(p, Blocks.COBBLESTONE);
+            var obstruction = fall.alternate();
+            var opening = new PortalOpening();
+            opening.begin(new PortalOpening.Step(fall.pad(), obstruction, true), 1);
+            opening.removingLight();
+            assertTrue(opening.awaitingLight());
+            assertFalse(opening.cleared(4, true));
+            assertFalse(opening.cleared(5, true));
+            set(obstruction, Blocks.TORCH);
+            assertFalse(opening.cleared(6, false));
+            assertFalse(fall.openChannel(this::read));
+            assertEquals(obstruction, fall.blockedTread(this::read));
+            assertFalse(fall.canClearLight(obstruction, Blocks.AIR.getDefaultState(), this::read));
+            assertFalse(fall.canClearLight(obstruction, null, this::read));
+            assertTrue(fall.canClearLight(obstruction, read(obstruction), this::read));
+            assertFalse(fall.canClearLight(fall.pad(), read(obstruction), this::read));
+            set(obstruction.down(), Blocks.AIR);
+            assertFalse(fall.canClearLight(obstruction, read(obstruction), this::read));
+            set(obstruction.down(), Blocks.OBSIDIAN);
+            for (var bad : List.of(Blocks.LAVA, Blocks.WATER, Blocks.CHEST, Blocks.STONE, Blocks.OBSIDIAN)) {
+                set(obstruction, bad);
+                assertFalse(fall.canClearLight(obstruction, read(obstruction), this::read));
+            }
+            set(obstruction, Blocks.AIR);
+            assertFalse(opening.cleared(7, true));
+            assertFalse(opening.cleared(9, true), "a gap in observations breaks confirmation");
+            assertFalse(opening.cleared(10, true));
+            assertTrue(opening.cleared(11, true));
+            assertTrue(fall.openChannel(this::read));
+            assertTrue(fall.ready(this::read));
+        }
+    }
 }

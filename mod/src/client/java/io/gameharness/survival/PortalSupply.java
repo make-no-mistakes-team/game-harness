@@ -13,7 +13,12 @@ import net.minecraft.util.math.BlockPos;
 
 /** A source is worth one carry, however many ways there are to approach it. */
 record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sources, Set<BlockPos> fromPlatform) {
-    record Approach(BlockPos source, BlockPos stand) {}
+    record Approach(BlockPos source, BlockPos stand) {
+        boolean accessible(CellProbe probe) {
+            return probe.isStillLava(source) && probe.isSolid(stand.down())
+                && probe.isWalkableSpace(stand) && probe.isWalkableSpace(stand.up());
+        }
+    }
 
     static final PortalSupply EMPTY = new PortalSupply(Map.of(), Map.of(), Set.of());
 
@@ -119,8 +124,11 @@ record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sou
         return true;
     }
 
-    Approach limiting(int needed) {
-        if (sources.isEmpty() || sources.size() != needed) return null;
+    Approach limiting(int needed) { return limiting(needed, null); }
+
+    Approach limiting(int needed, BlockPos recheckSource) {
+        if (sources.isEmpty() || total() != needed) return null;
+        if (recheckSource != null && sources.containsKey(recheckSource)) return sources.get(recheckSource);
         return sources.values().stream().max(java.util.Comparator.comparingDouble(a ->
             a.source().getSquaredDistance(a.stand()) * 4 + returnPaths.get(a.stand()).distance())).orElse(null);
     }

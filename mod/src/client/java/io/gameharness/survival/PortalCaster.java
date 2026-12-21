@@ -228,6 +228,7 @@ final class PortalCaster {
     private final PortalCarry carry = new PortalCarry();
     private BlockPos padTarget;
     private int blockedAimTicks;
+    private BlockPos recheckSource;
     private Stage afterPour;
     private final PortalHandoff handoff = new PortalHandoff();
     private BlockPos pendingPlacement;
@@ -1220,6 +1221,31 @@ final class PortalCaster {
             setStage(Stage.CROSS_THRESHOLD);
             return RunStatus.RUNNING;
         }
+        if (checkingPaidPad() && activeWaterPos == null) {
+            if (openings.active() != null) return tickOpening(player, world);
+            var blocked = fall.blockedTread(world::getBlockState);
+            if (blocked != null) {
+                if (stageTicks > 100) return fail("working platform still obstructed at " + blocked.toShortString());
+                var seen = perception.getObserved(blocked);
+                if (!fall.canClearLight(blocked, seen, world::getBlockState)) {
+                    if (++blockedAimTicks > 24) return fail("no current view of the obstructed platform");
+                    statusText = "rechecking clearance on the cooled platform";
+                    motor.lookAtPoint(Vec3d.ofCenter(blocked), Motor.LookMode.FINE);
+                    perception.inspectChannelPoint(Vec3d.ofCenter(blocked));
+                    return RunStatus.RUNNING;
+                }
+                blockedAimTicks = 0;
+                var direct = new PortalOpening.Step(feet, blocked, true);
+                if (!openings.available(direct) || underfoot(player, blocked) || motor.findAimPoint(blocked) == null) {
+                    var probe = observedProbe();
+                    var walks = PortalWorksite.walks(probe, feet, 5, Set.of(fall.pad(), fall.alternate()));
+                    direct = openings.next(probe, walks, List.of(blocked), true);
+                }
+                if (direct == null) return fail("no safe contact with the light on the working platform");
+                openings.begin(direct, currentTick);
+                return tickOpening(player, world);
+            }
+        }
         if (stage == Stage.CROSS_THRESHOLD) {
             statusText = "checking the cooled working platform";
             if (!fall.openChannel(world::getBlockState)) {
@@ -1324,6 +1350,7 @@ final class PortalCaster {
         stage = next;
         if (next == Stage.PLACE_DIVIDER) dividerRetries = 0;
         selectedPour = null;
+        recheckSource = null;
         guide.clear();
         if (next == Stage.DRAIN_INTERIOR) {
             aperture = List.of();
@@ -1521,6 +1548,15 @@ final class PortalCaster {
         return RunStatus.RUNNING;
     }
 
+    private boolean checkingPaidPad() {
+        return stage == Stage.CROSS_THRESHOLD || stage == Stage.FEED_WATERFALL;
+    }
+
+    private boolean permittedOpening(BlockPos p, ClientWorld world) {
+        return !checkingPaidPad() || activeWaterPos == null && new ShoreWaterfall(site)
+            .canClearLight(p, perception.getObserved(p), world::getBlockState);
+    }
+
     private RunStatus tickOpening(ClientPlayerEntity player, ClientWorld world) {
         var step = openings.active();
         Stage preparing = stage;
@@ -1530,21 +1566,32 @@ final class PortalCaster {
         boolean changed = step.cut() ? probe.isPassableAir(p) : !probe.unknown(p);
         boolean lowering = step.cut() && p.getY() < step.stand().getY();
         boolean exposed = lowering && changed && probe.unknown(p.down());
+        if (openings.awaitingLight()) {
+            boolean empty = world.getBlockState(p).isAir();
+            boolean confirmed = openings.cleared(currentTick, changed && empty);
+            if ((changed || empty) && !confirmed) {
+                if (openings.expired(currentTick) || openings.stalled(currentTick, 0)) return finishOpening(false);
+                motor.requestSneak();
+                statusText = "confirming torch clearance at " + p.toShortString();
+                perception.inspectChannelPoint(Vec3d.ofCenter(p));
+                return RunStatus.RUNNING;
+            }
+        }
         if (changed && !exposed || openings.expired(currentTick) || projects.protects(p)
-                || !changed && step.cut() && !probe.isClearableDryBlock(p)) {
+                || !changed && step.cut() && (!probe.isClearableDryBlock(p) || !permittedOpening(p, world))) {
             return finishOpening(changed);
         }
         if (!feet.equals(step.stand())) {
             statusText = "approaching the dry side of the bank";
             if (!route.hasPlan() && player.isOnGround()) {
                 var walks = PortalWorksite.walks(probe, feet, 12);
-                if (!walks.containsKey(step.stand())) return finishOpening(false);
+                if (!walks.containsKey(step.stand())) return failedOpeningWalk();
                 route.setPlan(PortalWorksite.path(walks, step.stand()));
             }
             if (route.hasPlan()) {
                 var result = route.tick(currentTick, false);
                 if (result == RouteExecutor.Status.INVALIDATED || result == RouteExecutor.Status.STUCK)
-                    return finishOpening(false);
+                    return failedOpeningWalk();
                 if (result != RouteExecutor.Status.RUNNING) route.clear();
             }
             return RunStatus.RUNNING;
@@ -1580,18 +1627,30 @@ final class PortalCaster {
             if (!equipped && gui.startHotbarSwap(stack -> TaskRunner.pickaxeTier(stack.getItem()) > 0))
                 return RunStatus.RUNNING;
         }
+        if (ShoreWaterfall.light(perception.getObserved(p))) openings.removingLight();
         statusText = "opening dry access at " + p.toShortString();
         motor.minePassage(p, () -> stage == preparing && openings.active() == step
             && dryFooting(player, world) && !underfoot(player, p) && safeCut(world, p)
             && (!lowering || isSolidBackstop(world, p.down()))
-            && !projects.protects(p) && escape(player, world, p));
+            && !projects.protects(p) && permittedOpening(p, world) && escape(player, world, p));
         return RunStatus.RUNNING;
     }
 
+    private RunStatus failedOpeningWalk() {
+        openings.walkFailed();
+        return endOpening();
+    }
+
     private RunStatus finishOpening(boolean changed) {
+        if (!changed && !client.player.getBlockPos().equals(openings.active().stand())) return failedOpeningWalk();
         openings.finish(changed);
+        return endOpening();
+    }
+
+    private RunStatus endOpening() {
         scanTicks = 0;
-        setStage(stage);
+        if (checkingPaidPad()) route.clear();
+        else setStage(stage);
         return RunStatus.RUNNING;
     }
 
@@ -1629,15 +1688,18 @@ final class PortalCaster {
             var supply = currentSupply();
             int needed = (moldCast ? 10 : 8) - GuiHands.countItem(player, Items.LAVA_BUCKET);
             if (supply.missing(needed, !moldCast) > 0) return fail("insufficient usable lava after checking the rim");
-            approach = supply.limiting(needed);
+            approach = supply.limiting(needed, recheckSource);
+            recheckSource = null;
             if (approach == null) {
                 checkedSupply = true;
                 setStage(Stage.APPROACH_SITE);
                 return RunStatus.RUNNING;
             }
         }
-        if (!player.getBlockPos().equals(approach.stand())) {
-            navigateDryAroundPool(player, world, approach.stand());
+        if (!approach.accessible(observedProbe())) {
+            abandonAngle();
+        } else if (!player.getBlockPos().equals(approach.stand())) {
+            if (!navigateDryAroundPool(player, world, approach.stand())) abandonAngle();
         } else {
             motor.lookAtPoint(Vec3d.ofCenter(approach.source()), Motor.LookMode.FINE);
             if (motor.workPoseReady() && dryFooting(player, world)) {
@@ -1651,7 +1713,10 @@ final class PortalCaster {
     }
 
     private void abandonAngle() {
+        if (stage == Stage.CHECK_SUPPLY) recheckSource = approach.source();
         failedApproaches.add(approach);
+        activeRouteDest = null;
+        previousAim = null;
         castSurvey = null;
         approach = null;
         lavaScoopStuckTicks = blockedAimTicks = 0;
@@ -2367,7 +2432,8 @@ final class PortalCaster {
         if (++lavaScoopStuckTicks > 190 || !observedProbe().isStillLava(source)) {
             abandonAngle();
         } else if (!player.getBlockPos().equals(approach.stand())) {
-            navigateDryAroundPool(player, world, approach.stand());
+            if (!approach.accessible(observedProbe()) || !navigateDryAroundPool(player, world, approach.stand()))
+                abandonAngle();
         } else if (canSeeLiquidSource(player, world, source, false)) {
             tryScoopLiquid(player, world, source, false);
         } else {
@@ -2610,13 +2676,14 @@ final class PortalCaster {
         return false;
     }
 
-    private void navigateDryAroundPool(ClientPlayerEntity player, ClientWorld world, BlockPos dest) {
+    /** False means the nominated stance needs a different approach now. */
+    private boolean navigateDryAroundPool(ClientPlayerEntity player, ClientWorld world, BlockPos dest) {
         if (!dest.equals(activeRouteDest)) {
             route.clear();
             activeRouteDest = dest.toImmutable();
         } else if (!route.hasPlan() && currentTick % 8 != 0 && !player.getBlockPos().equals(dest)) {
             motor.lookAtPoint(Vec3d.ofCenter(dest), Motor.LookMode.SCAN);
-            return;
+            return true;
         }
         // A missing route is not permission to walk straight off a ledge toward a waypoint.
         if (!route.hasPlan()) {
@@ -2629,7 +2696,7 @@ final class PortalCaster {
                     motor.walkOnWorkPad();
                     motor.moveToward(shoreBiasedPoint(dest), false, false, true, false);
                 } else motor.lookAtPoint(Vec3d.ofCenter(dest), Motor.LookMode.SCAN);
-                return;
+                return player.getBlockPos().equals(dest) || !player.isOnGround();
             }
         }
         if (site != null && player.getBlockPos().getSquaredDistance(dest) <= 3.5 * 3.5) {
@@ -2643,6 +2710,7 @@ final class PortalCaster {
             route.clear();
             activeRouteDest = null;
         }
+        return st != RouteExecutor.Status.STUCK && st != RouteExecutor.Status.INVALIDATED;
     }
 
     private Vec3d shoreBiasedPoint(BlockPos feetPos) {

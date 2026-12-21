@@ -92,7 +92,8 @@ final class PortalOpeningContactTest {
         assertTrue(opening.available(alternate));
         opening.begin(alternate, 150);
         opening.finish(false);
-        assertFalse(opening.available(new PortalOpening.Step(TORCH.north(), floor, false)));
+        assertTrue(opening.available(new PortalOpening.Step(TORCH.north(), floor, false)),
+            "two misses do not test a different face");
         opening.begin(new PortalOpening.Step(stand, TORCH, true), 160);
         opening.finish(true);
         assertTrue(opening.available(view), "an actual cut across the old ray permits another look");
@@ -141,5 +142,42 @@ final class PortalOpeningContactTest {
         assertNotNull(PortalWorksite.basin(probe, SITE, null));
         sight.recordObserved(floor, Blocks.LAVA.getDefaultState(), false);
         assertNull(PortalWorksite.basin(probe, SITE, new java.util.ArrayList<>()));
+    }
+
+    @Test void invalidatedWalksLeaveTheThirdTorchContactAvailable() {
+        var sight = new Perception(null, false);
+        var probe = PortalCaster.observedProbe(sight);
+        sight.recordObserved(TORCH, Blocks.TORCH.getDefaultState(), false);
+        sight.recordObserved(TORCH.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(TORCH.up(), Blocks.AIR.getDefaultState(), false);
+        var search = new PortalOpening();
+        for (var side : Direction.Type.HORIZONTAL) {
+            var p = TORCH.offset(side);
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+        }
+        var from = TORCH.south();
+        var walks = PortalWorksite.walks(probe, from, 4);
+        var original = new PortalOpening.Step(from, TORCH, true);
+        search.begin(original, 1);
+        search.finish(false);
+        var failed = new java.util.HashSet<BlockPos>();
+        for (int tick = 2; tick <= 3; tick++) {
+            var step = search.next(probe, walks, List.of(TORCH), true);
+            assertNotNull(step);
+            assertTrue(failed.add(step.stand()));
+            search.begin(step, tick);
+            search.walkFailed();
+            assertTrue(search.available(step), "no ray was attempted during a failed walk");
+        }
+        var third = search.next(probe, walks, List.of(TORCH), true);
+        assertNotNull(third);
+        assertFalse(failed.contains(third.stand()));
+        assertNotEquals(from, third.stand());
+        var eye = Vec3d.ofBottomCenter(third.stand()).add(0, 1.27, 0);
+        var shape = sight.getObserved(TORCH).getOutlineShape(EmptyBlockView.INSTANCE, TORCH);
+        assertNotNull(Motor.outlineAim(TORCH, eye, sight.getObserved(TORCH),
+            p -> shape.raycast(eye, p, TORCH) != null));
     }
 }

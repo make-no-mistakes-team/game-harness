@@ -277,4 +277,28 @@ final class PortalWorksiteTest {
         assertEquals(1, PortalSurvey.price(work, stock(11), supply, PortalCaster.ScanReport.EMPTY,
             PortalSurvey.Progress.NEW, null).quote().missingSources());
     }
+
+    @Test void blockedNominatedRimKeepsTheTenthSourceViaAnotherTread() {
+        Bank bank = new Bank();
+        var mold = PortalWorksite.dry(bank, PAD, Method.MOLD);
+        for (int z = -4; z <= 5; z++) bank.lava.add(FEET.add(5, -1, z));
+        var supply = PortalSupply.from(mold, bank, bank.lava, Set.of(), Set.of());
+        assertEquals(10, supply.total());
+        var selected = supply.limiting(10);
+        assertNotNull(selected);
+        assertTrue(selected.accessible(bank));
+        bank.rock.add(selected.stand().up());
+        assertFalse(selected.accessible(bank));
+        var revised = PortalSupply.from(mold, bank, bank.lava, Set.of(), Set.of(selected));
+        assertEquals(0, revised.missing(10, false));
+        var replacement = revised.limiting(10, selected.source());
+        assertNotNull(replacement);
+        assertEquals(selected.source(), replacement.source());
+        assertNotEquals(selected.stand(), replacement.stand());
+        assertTrue(replacement.accessible(bank));
+        assertTrue(revised.returnPaths().containsKey(replacement.stand()));
+        bank.lava.remove(selected.source());
+        assertFalse(replacement.accessible(bank));
+        assertEquals(1, PortalSupply.from(mold, bank, bank.lava, Set.of(), Set.of(selected)).missing(10, false));
+    }
 }

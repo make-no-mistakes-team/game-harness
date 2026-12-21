@@ -42,6 +42,7 @@ final class PortalOpening {
     private record Option(PortalWorksite work, List<BlockPos> inspect, int score) {}
 
     private final Set<Step> retired = new HashSet<>();
+    private final Set<BlockPos> blockedWalks = new HashSet<>();
     private ShoreSite preferred;
     private BlockPos anchor;
     private Step active;
@@ -50,6 +51,8 @@ final class PortalOpening {
     private int advancedAt;
     private int views;
     private float damage;
+    private int clearSamples, lastClear;
+    private boolean removingLight;
 
     Step active() { return active; }
 
@@ -70,6 +73,19 @@ final class PortalOpening {
         views = 0;
         advancedAt = -1;
         damage = 0;
+        clearSamples = 0;
+        removingLight = false;
+    }
+
+    void removingLight() { removingLight = true; }
+    boolean awaitingLight() { return removingLight; }
+
+    /** A predicted torch break can be rolled back. Require consecutive
+     * local checks and leave the site intact if the light reappears. */
+    boolean cleared(int tick, boolean empty) {
+        clearSamples = !empty ? 0 : lastClear + 1 == tick ? clearSamples + 1 : 1;
+        lastClear = tick;
+        return clearSamples >= 3;
     }
 
     // Walking to the view and cracking a block can both take time. Neither
@@ -86,19 +102,24 @@ final class PortalOpening {
     boolean inspected() { return views >= VIEWS; }
     void sample() { views++; }
 
-    boolean available(Step step) {
-        if (retired.contains(step)) return false;
-        int misses = 0;
-        for (var tried : retired) {
-            if (tried.target().equals(step.target()) && tried.cut() == step.cut() && ++misses >= 2) return false;
-        }
-        return true;
+    boolean available(Step step) { return !retired.contains(step); }
+
+    /** Don't repeat a blocked walk. A different approach or a later arrival
+     * may still have the exact contact that the failed walk never tested. */
+    void walkFailed() {
+        blockedWalks.add(active.stand());
+        active = null;
+    }
+
+    private boolean canApproach(Map.Entry<BlockPos, Walk> entry) {
+        return entry.getValue().distance() == 0 || !blockedWalks.contains(entry.getKey());
     }
 
     void finish(boolean changed) {
         if (changed) {
             completed++;
             if (active.cut()) {
+                blockedWalks.clear();
                 // Removing a blocker reopens the specific angles that crossed it.
                 retired.removeIf(s -> s.crossed(active.target()));
             }
@@ -110,6 +131,7 @@ final class PortalOpening {
 
     void reset() {
         retired.clear();
+        blockedWalks.clear();
         preferred = null;
         anchor = null;
         active = null;
@@ -192,6 +214,7 @@ final class PortalOpening {
         Step best = null;
         int value = 0;
         for (var entry : walks.entrySet()) {
+            if (!canApproach(entry)) continue;
             var stand = entry.getKey();
             for (Direction side : Direction.Type.HORIZONTAL) {
                 var rim = stand.offset(side);
@@ -244,6 +267,7 @@ final class PortalOpening {
         for (var target : targets) {
             if (cut && (!probe.isClearableDryBlock(target) || walks.containsKey(target.up()))) continue;
             for (var entry : walks.entrySet()) {
+                if (!canApproach(entry)) continue;
                 var stand = entry.getKey();
                 if (cut && (target.getY() < stand.getY() || target.equals(stand) || target.equals(stand.up()))
                         || stand.down().equals(target)) continue;

@@ -162,8 +162,36 @@ record ShoreWaterfall(ShoreSite site) {
         return openChannel(read);
     }
 
+    static boolean light(BlockState state) {
+        return state != null && (state.isOf(Blocks.TORCH) || state.isOf(Blocks.WALL_TORCH));
+    }
+
+    /** Local clearance veto. The obstruction must be observed separately
+     * before it can become a mining target. Never open the guide itself. */
+    BlockPos blockedTread(Function<BlockPos, BlockState> read) {
+        if (!baseAndTower(read) || !emptyChannel(read)) return null;
+        BlockPos blocked = null;
+        for (var feet : List.of(pad(), alternate())) {
+            if (!solid(read.apply(feet.down()), feet.down())) return null;
+            for (var p : List.of(feet, feet.up())) {
+                var state = read.apply(p);
+                if (state.isAir()) continue;
+                if (!light(state)) return null;
+                blocked = p;
+            }
+        }
+        return blocked;
+    }
+
+    boolean canClearLight(BlockPos target, BlockState seen, Function<BlockPos, BlockState> read) {
+        return light(seen) && target.equals(blockedTread(read)) && read.apply(target) == seen;
+    }
+
     boolean openChannel(Function<BlockPos, BlockState> read) {
-        if (!baseAndTower(read) || !canStand(pad(), read) || !canStand(alternate(), read)) return false;
+        return baseAndTower(read) && canStand(pad(), read) && canStand(alternate(), read) && emptyChannel(read);
+    }
+
+    private boolean emptyChannel(Function<BlockPos, BlockState> read) {
         for (BlockPos p : List.of(channel(), channel().offset(site.shore()), channel().up(), source())) {
             if (!read.apply(p).isAir()) return false;
         }

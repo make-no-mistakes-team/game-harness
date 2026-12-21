@@ -6,6 +6,9 @@ import net.minecraft.util.math.Vec3d;
 /** One escape across successive observations, even where two clouds overlap. */
 final class BreathAvoidance {
     private static final double EXIT_MARGIN = 1.25;
+    // Keep an extra jump of clearance for walking decisions. A jump on a step
+    // can put the feet above the danger band for longer than CLEAR_TICKS.
+    private static final double WALKING_BAND = 2 + 1.5;
     private static final int CLEAR_TICKS = 5;
     private Vec3d exit;
     private int clearTicks;
@@ -20,7 +23,7 @@ final class BreathAvoidance {
     static double clearance(Vec3d point, Iterable<DragonSight.Breath> clouds) {
         double nearest = Double.POSITIVE_INFINITY;
         for (var cloud : clouds) {
-            if (Math.abs(point.y - cloud.center().y) <= 2)
+            if (Math.abs(point.y - cloud.center().y) <= WALKING_BAND)
                 nearest = Math.min(nearest, ArenaSearch.horizontal(point, cloud.center()) - cloud.radius());
         }
         return nearest;
@@ -29,7 +32,8 @@ final class BreathAvoidance {
     // Leave room to brake before a normal movement order would re-enter the cloud.
     static boolean blocked(Vec3d here, Vec3d target, Iterable<DragonSight.Breath> clouds) {
         Vec3d stride = ArenaSearch.bearing(here, target).multiply(Math.min(1.1, ArenaSearch.horizontal(here, target)));
-        return clearance(here.add(stride), clouds) <= 0;
+        double next = clearance(here.add(stride), clouds);
+        return next <= 0 && next <= clearance(here, clouds);
     }
 
     static boolean guardAfterDefense(Vec3d here, Vec3d head, Iterable<DragonSight.Breath> clouds, int sinceDefense) {

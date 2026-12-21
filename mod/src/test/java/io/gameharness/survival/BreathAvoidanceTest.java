@@ -9,6 +9,22 @@ final class BreathAvoidanceTest {
     private static final Vec3d CENTER = new Vec3d(0, 62, 0);
     private static final List<DragonSight.Breath> CLOUD = List.of(new DragonSight.Breath(CENTER, 6.5));
 
+    @Test void aJumpOnTheCloudRimDoesNotReleaseTheRetreatBackToTheOriginalOrder() {
+        var escape = new BreathAvoidance();
+        Vec3d step = CENTER.add(5.8, 1.7, 0);
+        Vec3d exit = escape.update(step, 0, CENTER, CLOUD, false, d -> true);
+        assertNotNull(exit);
+        for (int tick = 0; tick < 12; tick++) {
+            Vec3d up = step.add(.1, 1.22, 0);
+            assertSame(exit, escape.update(up, 0, null, CLOUD, false, d -> true));
+            assertTrue(BreathAvoidance.blocked(up, CENTER, CLOUD));
+            assertFalse(BreathAvoidance.blocked(up, up.add(.25, 0, 0), CLOUD));
+        }
+        assertSame(exit, escape.update(step, 0, CENTER, CLOUD, false, d -> true));
+        for (int i = 0; i < 5; i++) escape.update(exit, 0, null, CLOUD, false, d -> true);
+        assertFalse(escape.active());
+    }
+
     @Test void crossingTheBoundaryDoesNotRestartMeleeEveryOtherTick() {
         var escape = new BreathAvoidance();
         Vec3d exit = escape.update(CENTER.add(6.4, 0, 0), 90, CENTER, CLOUD, false, d -> true);

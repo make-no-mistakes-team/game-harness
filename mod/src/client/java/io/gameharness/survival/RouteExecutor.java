@@ -524,7 +524,20 @@ final class RouteExecutor {
     private static boolean dryLane(BlockPos to, int dx, int dz, Function<BlockPos, BlockState> seen,
                                    Function<BlockPos, BlockState> live) {
         BlockPos beyond = to.add(dx, 0, dz);
-        return dryTread(to, seen) && dryTread(beyond, seen) && dryTread(to, live) && dryTread(beyond, live);
+        return dryTread(to, seen) && protectedEnd(beyond, seen)
+            && dryTread(to, live) && protectedEnd(beyond, live);
+    }
+
+    // At the bottom of a one-block trough a full riser arrests the walk.
+    // Check at head height too, including a stream over a solid block.
+    private static boolean protectedEnd(BlockPos feet, Function<BlockPos, BlockState> block) {
+        if (dryTread(feet, block)) return true;
+        var face = block.apply(feet);
+        var above = block.apply(feet.up());
+        return Perception.isSolidSupport(face) && !(face.getBlock() instanceof FallingBlock)
+            && face.getFluidState().isEmpty() && face.isFullCube(net.minecraft.world.EmptyBlockView.INSTANCE, feet)
+            && above != null && above.getFluidState().isEmpty() && !Perception.isHazardBlock(above)
+            && (Pathfinder.dry(above) || Perception.isSolidSupport(above));
     }
 
     private static boolean dryTread(BlockPos feet, Function<BlockPos, BlockState> block) {

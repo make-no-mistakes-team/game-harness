@@ -169,6 +169,31 @@ final class TravelGazeTest {
         assertFalse(RouteExecutor.dryTerrace(drop, map::get, map::get), "one-wide ledge");
     }
 
+    @Test void aSingleStepHollowWithAnIntactFarWallCanBeEnteredFromEverySide() {
+        VanillaTags.load();
+        for (var dir : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
+            var drop = step(BlockPos.ORIGIN, BlockPos.ORIGIN.offset(dir).down(), DROP);
+            var b = drop.to();
+            var map = new HashMap<BlockPos, BlockState>();
+            for (var lane : List.of(b, b.offset(dir.rotateYClockwise()))) {
+                map.put(lane.down(), Blocks.OBSIDIAN.getDefaultState());
+                map.put(lane, Blocks.AIR.getDefaultState());
+                map.put(lane.up(), Blocks.AIR.getDefaultState());
+                map.put(lane.offset(dir), Blocks.STONE.getDefaultState());
+                map.put(lane.offset(dir).up(), lane.equals(b) ? Blocks.AIR.getDefaultState() : Blocks.COBBLESTONE.getDefaultState());
+            }
+            assertTrue(RouteExecutor.dryTerrace(drop, map::get, map::get));
+            var changed = new HashMap<>(map);
+            changed.put(b.offset(dir), Blocks.AIR.getDefaultState());
+            assertFalse(RouteExecutor.dryTerrace(drop, map::get, changed::get));
+            changed.put(b.offset(dir), Blocks.STONE.getDefaultState());
+            changed.put(b.offset(dir).up(), Blocks.LAVA.getDefaultState());
+            assertFalse(RouteExecutor.dryTerrace(drop, map::get, changed::get));
+            map.remove(b);
+            assertFalse(RouteExecutor.dryTerrace(drop, map::get, map::get));
+        }
+    }
+
     private static Pathfinder.Step step(BlockPos from, BlockPos to, Pathfinder.MoveKind kind) {
         return new Pathfinder.Step(from, to, kind, List.of(), List.of(), 6);
     }

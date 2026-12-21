@@ -4,9 +4,13 @@ import static io.gameharness.survival.CombatPlanner.*;
 import static io.gameharness.survival.CombatPlanner.CellKind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.function.Predicate;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.SlabBlock;
+import net.minecraft.block.enums.SlabType;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.BeforeAll;
@@ -112,6 +116,45 @@ final class ShieldRetreatTest {
                 assertFalse(SurvivalReflexes.sealedAt(feet, p -> gap.equals(p) ? block.getDefaultState() : stone));
             }
         }
+    }
+
+    @Test void aRoofedCornerMustNotCloseItsOnlyExitOnATopSlab() {
+        var feet = BlockPos.ofFloored(HERE);
+        var slab = Blocks.STONE_SLAB.getDefaultState().with(SlabBlock.TYPE, SlabType.TOP);
+        assertTrue(Perception.isSolidSupport(slab), "the tread is walkable");
+        assertFalse(SurvivalReflexes.isSolidWall(slab));
+        var stone = Blocks.STONE.getDefaultState();
+        var air = Blocks.AIR.getDefaultState();
+        var corner = new HashMap<BlockPos, BlockState>();
+        corner.put(feet.down(), slab);
+        corner.put(feet.south(), air);
+        corner.put(feet.south().up(), air);
+        CellProbe observed = (x, y, z) -> {
+            var block = corner.getOrDefault(new BlockPos(x, y, z), stone);
+            return SurvivalReflexes.isSolidWall(block) ? SOLID : block.isAir() ? PASSABLE : UNKNOWN;
+        };
+        for (boolean diggable : List.of(false, true)) {
+            assertEquals(ShelterMode.NONE, chooseShelterMode(0, feet.getY(), 0, 12, true, diggable, observed));
+        }
+        assertFalse(SurvivalReflexes.canBuildBoxAt(feet, p -> corner.getOrDefault(p, stone)));
+
+        corner.put(feet.down(), stone);
+        assertEquals(ShelterMode.BOX_OR_CORNER, chooseShelterMode(0, feet.getY(), 0, 2, false, false, observed));
+        assertTrue(SurvivalReflexes.canBuildBoxAt(feet, p -> corner.getOrDefault(p, stone)));
+        for (var changed : List.of(feet.down(), feet.up(2), feet.east(), feet.west().up())) {
+            corner.put(changed, slab);
+            assertFalse(SurvivalReflexes.canBuildBoxAt(feet, p -> corner.getOrDefault(p, stone)),
+                "a changed wall, cap or floor must stop closure before the exit is lost");
+            assertEquals(ShelterMode.NONE, chooseShelterMode(0, feet.getY(), 0, 12, false, false, observed));
+            if (!changed.equals(feet.down())) {
+                assertEquals(ShelterMode.BURROW_DOWN, chooseShelterMode(0, feet.getY(), 0, 12, true, true, observed),
+                    "a separately verified burrow is still available on full ground");
+            }
+            corner.put(changed, stone);
+        }
+        corner.put(feet.south(), stone);
+        corner.put(feet.south().up(), stone);
+        assertTrue(SurvivalReflexes.sealedAt(feet, p -> corner.getOrDefault(p, stone)));
     }
 
     @Test void aLostTreadOrRepeatedKnockbackRequiresARealAlternative() {

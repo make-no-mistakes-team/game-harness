@@ -2092,6 +2092,14 @@ final class SurvivalReflexes {
             feet = shelterAnchor;
         }
 
+        // The builder can re-anchor after knockback or inherit a burrow.
+        // Recheck the whole enclosure before closing any remaining doorway.
+        if (!canBuildBoxAt(feet, world::getBlockState)) {
+            abortShelter(100);
+            activeStatus = "leaving an unsealable shelter site";
+            return false;
+        }
+
         // Center cleanly over shelterAnchor so player bounding box never overlaps adjacent wall cells!
         double cx = feet.getX() + 0.5;
         double cz = feet.getZ() + 0.5;
@@ -2248,6 +2256,18 @@ final class SurvivalReflexes {
         if (Math.hypot(offX, offZ) > 0.16) {
             motor.moveRelativeToYaw(offX, offZ, false, false);
             motor.requestSneak();
+        }
+
+        // A falling player can briefly occupy the intended depth before
+        // landing. Never cap that column over a changed or partial floor.
+        if (!player.isOnGround()) {
+            activeStatus = "settling on the burrow floor";
+            return true;
+        }
+        if (!isSolidWall(world.getBlockState(feet.down()))) {
+            abortShelter(100);
+            activeStatus = "leaving an unsupported burrow open";
+            return false;
         }
 
         // Check if we already have solid surrounding walls AND a side support for roof at feet.up(2)!
@@ -2765,7 +2785,7 @@ final class SurvivalReflexes {
     private boolean canBurrowDown(ClientWorld world, BlockPos feet) {
         BlockPos under = feet.down();
         BlockState st = world.getBlockState(under);
-        if (!Perception.isSolidSupport(st) || Perception.isUnbreakable(st) || Perception.isHazardBlock(st)) {
+        if (!isSolidWall(st) || Perception.isUnbreakable(st)) {
             return false;
         }
         // Never burrow through tree canopies (leaves) or 1-block-thick bridges/ledges with air underneath!
@@ -2773,7 +2793,7 @@ final class SurvivalReflexes {
             return false;
         }
         BlockState under2 = world.getBlockState(feet.down(2));
-        if (!Perception.isSolidSupport(under2) || under2.isIn(net.minecraft.registry.tag.BlockTags.LEAVES)) {
+        if (!isSolidWall(under2) || under2.isIn(net.minecraft.registry.tag.BlockTags.LEAVES)) {
             return false;
         }
         if (perception.isNearKnownLava(under.getX(), under.getY(), under.getZ())
@@ -2798,6 +2818,19 @@ final class SurvivalReflexes {
                 return CombatPlanner.CellKind.UNKNOWN;
             return cell;
         };
+    }
+
+    static boolean canBuildBoxAt(BlockPos feet, Function<BlockPos, BlockState> blocks) {
+        if (!isSolidWall(blocks.apply(feet.down())) || !canEnclose(blocks.apply(feet.up(2)))) return false;
+        for (Direction side : CARDINALS) {
+            BlockPos wall = feet.offset(side);
+            if (!canEnclose(blocks.apply(wall)) || !canEnclose(blocks.apply(wall.up()))) return false;
+        }
+        return true;
+    }
+
+    private static boolean canEnclose(BlockState state) {
+        return isSolidWall(state) || Pathfinder.dry(state) && state.isReplaceable();
     }
 
     private static boolean allCardinalWallsSolid(Function<BlockPos, BlockState> blocks, BlockPos feet, int dy) {

@@ -1127,17 +1127,25 @@ final class CombatPlanner {
         boolean floorDiggable,
         CellProbe probe
     ) {
-        if (scaffoldBlocks <= 0) return ShelterMode.NONE;
+        // A box cannot repair the ground beneath the player. A partial
+        // obstacle in a wall or roof is not an empty placement slot either.
+        if (scaffoldBlocks <= 0 || probe.probe(px, py - 1, pz) != CellKind.SOLID) return ShelterMode.NONE;
 
         int openWallSlots = 0;
         boolean hasRoofSupport = false;
         int[][] cardinals = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         for (int[] c : cardinals) {
-            if (probe.probe(px + c[0], py, pz + c[1]) != CellKind.SOLID) openWallSlots++;
-            if (probe.probe(px + c[0], py + 1, pz + c[1]) != CellKind.SOLID) openWallSlots++;
+            for (int dy = 0; dy <= 1; dy++) {
+                CellKind cell = probe.probe(px + c[0], py + dy, pz + c[1]);
+                if (cell == CellKind.PASSABLE) openWallSlots++;
+                else if (cell != CellKind.SOLID) return floorDiggable ? ShelterMode.BURROW_DOWN : ShelterMode.NONE;
+            }
             if (probe.probe(px + c[0], py + 2, pz + c[1]) == CellKind.SOLID) hasRoofSupport = true;
         }
-        int roofBlocks = probe.probe(px, py + 2, pz) == CellKind.SOLID ? 0 : (hasRoofSupport ? 1 : 2);
+        CellKind roof = probe.probe(px, py + 2, pz);
+        if (roof != CellKind.SOLID && roof != CellKind.PASSABLE)
+            return floorDiggable ? ShelterMode.BURROW_DOWN : ShelterMode.NONE;
+        int roofBlocks = roof == CellKind.SOLID ? 0 : (hasRoofSupport ? 1 : 2);
         int blocksNeededForBox = openWallSlots + roofBlocks;
 
         // Only seal a surface box first when natural walls already cover most sides (<= 4 blocks needed)!

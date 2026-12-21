@@ -8,6 +8,31 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class TowerAccessTest {
+    @Test void voluntaryExitsKeepWaterAndEnoughBlocksForTheNextClimb() {
+        assertTrue(TowerEscape.canSpareColumn(29, 42, true, true, 40));
+        assertFalse(TowerEscape.canSpareColumn(29, 41, true, true, 40));
+        assertFalse(TowerEscape.canSpareColumn(29, 42, false, true, 40));
+        assertTrue(TowerEscape.canSpareColumn(15, 96, false, true, 40));
+        assertFalse(TowerEscape.canSpareColumn(29, 96, true, false, 40));
+        assertFalse(TowerEscape.canSpareColumn(29, 96, true, true, 30));
+        assertFalse(TowerEscape.canSpareColumn(4, 96, true, true, 40));
+    }
+
+    @Test void voluntaryDropRequiresTheAdjacentColumnClearAllTheWayDownToTheIsland() {
+        BlockPos top = new BlockPos(-7, 85, 6);
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            BlockPos feet = top.offset(side).down(24);
+            assertTrue(TowerEscape.clearDrop(top, side, feet, 60, List.of()));
+            assertFalse(TowerEscape.clearDrop(top, side, feet.offset(side), 60, List.of()));
+            assertFalse(TowerEscape.clearDrop(top, side, feet.up(8), 60, List.of()));
+            assertFalse(TowerEscape.clearDrop(top, side, feet.down(20), 60, List.of()));
+            for (int height : new int[]{0, 10, 23}) {
+                var cloud = new DragonSight.Breath(Vec3d.ofCenter(feet.up(height)), 3);
+                assertFalse(TowerEscape.clearDrop(top, side, feet, 60, List.of(cloud)));
+            }
+        }
+    }
+
     @Test void landingOnAnElevatedFragmentDoesNotReturnControlToOrdinaryTravel() {
         assertEquals(TowerAccess.Phase.LANDING, TowerAccess.afterFall(1, false, false));
         assertEquals(TowerAccess.Phase.DESCEND, TowerAccess.afterFall(14, true, true));

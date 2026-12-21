@@ -38,6 +38,7 @@ final class TowerAccess {
     private BlockPos base, next, bar, cutting;
     private int tick, started, changed, nextTry, nextLook, shotId = -1, released, opened, built;
     private int climbs, gained, highest, barsBroken, elevatedShots, confirmed, descents;
+    private int waterExits, inspectUntil;
     private String status = "off the tower";
 
     TowerAccess(MinecraftClient client, Motor motor, Perception perception, DragonSight sight,
@@ -69,6 +70,7 @@ final class TowerAccess {
         state.addProperty("shots", elevatedShots);
         state.addProperty("cleared", confirmed);
         state.addProperty("descents", descents);
+        state.addProperty("waterExits", waterExits);
         state.addProperty("meleeCrystal", melee);
         if (site != null) {
             state.addProperty("targetX", site.pillar.x);
@@ -149,6 +151,7 @@ final class TowerAccess {
         }
         base = next = bar = cutting = null;
         opened = built = 0;
+        inspectUntil = 0;
         surveyed = false;
         shotId = -1;
         placed.clear();
@@ -203,6 +206,7 @@ final class TowerAccess {
             return;
         }
         if (phase == Phase.LANDING) return;
+        if (escape.stepping() && !client.player.isOnGround()) waterExits++;
         tick = now;
         route.clear();
         escape.reset();
@@ -236,6 +240,7 @@ final class TowerAccess {
                 return;
             }
             if (nextPhase == Phase.IDLE) {
+                if (built > 0) descents++;
                 end("landed below the tower", 70);
                 return;
             }
@@ -510,6 +515,21 @@ final class TowerAccess {
     private void descend() {
         status = "recovering scaffold on the way down";
         var player = client.player;
+        if (escape.stepping()) {
+            if (!player.isOnGround()) {
+                fallStarted(tick);
+                status = "dropping beside the scaffold with water ready";
+                return;
+            }
+            // On the last grounded tick the heels can already be past the edge.
+            // Do not reverse into the column or start mining while gravity takes over.
+            if (tick < inspectUntil && !placed.isEmpty()
+                    && ArenaSearch.horizontal(player.getPos(), Vec3d.ofBottomCenter(placed.peek().up())) > .80) {
+                motor.commitLaunch();
+                status = "stepping off for a water landing";
+                return;
+            }
+        }
         if (!placed.isEmpty() && placed.peek().equals(motor.lastBrokenBlock()) && motor.lastBrokenTick() >= changed
                 && client.world.getBlockState(placed.peek()).isAir()) {
             placed.pop();
@@ -525,8 +545,29 @@ final class TowerAccess {
             end("back on solid ground", opened > 0 ? 240 : surveyed ? 3000 : 500);
             return;
         }
-        BlockPos floor = player.getBlockPos().down();
         var world = client.world;
+        BlockPos top = placed.peek().up();
+        if (top.getY() == player.getBlockY() && world.getBlockState(top.down()).isOf(Blocks.COBBLESTONE)
+                && ArenaSearch.horizontal(player.getPos(), Vec3d.ofBottomCenter(top)) <= .86
+                && TowerEscape.canSpareColumn(top.getY() - base.getY(), player.getInventory().count(Items.COBBLESTONE),
+                    opened > 0 || shotId >= 0 || !uncleared(site.pillar),
+                    motor.findHotbarItem(Items.WATER_BUCKET) >= 0, sight.range())) {
+            if (inspectUntil == 0) inspectUntil = tick + 48;
+            Direction side = facing(site.pillar, Vec3d.ofBottomCenter(top));
+            if (tick < inspectUntil && escape.stepDown(top, side, base.getY())) {
+                status = escape.stepping() ? "stepping off for a water landing" : "checking the drop beside the scaffold";
+                return;
+            }
+        }
+        // The player's heels can still be on the column with the crosshair over air.
+        if (inspectUntil != 0 && top.getY() == player.getBlockY()) {
+            escape.reset();
+            if (ArenaSearch.horizontal(player.getPos(), Vec3d.ofBottomCenter(top)) > .16) {
+                motor.moveToward(Vec3d.ofBottomCenter(top), false, false, true, false);
+                return;
+            }
+        }
+        BlockPos floor = player.getBlockPos().down();
         // Keep the last safe block underfoot while observed breath covers the next landing.
         if (!sight.unsafe(player.getPos()) && sight.unsafe(Vec3d.ofBottomCenter(floor))) {
             changed = tick;

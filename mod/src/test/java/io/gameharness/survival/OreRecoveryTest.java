@@ -221,6 +221,105 @@ final class OreRecoveryTest {
     }
 
     @Test
+    void narrowTrenchCanAdvanceOntoTheClearedTreadBeforeTheLowerFloorIsVisible() {
+        var drops = new OreRecovery();
+        var feet = BlockPos.ORIGIN;
+        var tread = feet.south();
+        var cut = tread.south().east().down();
+        var aim = Vec3d.ofBottomCenter(cut);
+        var sight = new Perception(null, false);
+        var path = new Pathfinder();
+        for (var p : List.of(feet, tread)) {
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        drops.confirm(STONE, cut, 24);
+        assertTrue(drops.observe(Items.COBBLESTONE, 8, aim, 30));
+        assertTrue(drops.pursue(feet, 0, 30));
+        var contact = drops.contact(aim, p -> true);
+        assertTrue(path.search(sight, null, feet, contact, OreRecovery.QUARRY_WALK).isEmpty());
+        var view = drops.quarryView(feet, aim, p -> true);
+        var plan = path.search(sight, null, feet, view, OreRecovery.QUARRY_WALK);
+        assertTrue(plan.complete());
+        assertEquals(tread, plan.bestNode());
+        assertEquals(1, plan.steps().size());
+        assertTrue(plan.steps().getFirst().toBreak().isEmpty());
+        assertTrue(drops.pursue(tread, 0, 35));
+        assertFalse(drops.quarryView(tread, aim, p -> true).isSatisfied(0, 0, 0));
+        assertEquals(cut, drops.first().pos());
+        var pack = new SimpleInventory(41);
+        drops.reconcile(pack, Vec3d.ofBottomCenter(tread), 37);
+        assertEquals(1, drops.pending(STONE));
+        var next = tread.east().down();
+        sight.recordObserved(next.down(), Blocks.STONE.getDefaultState(), false);
+        for (int i = 0; i <= 2; i++) sight.recordObserved(next.up(i), Blocks.AIR.getDefaultState(), false);
+        var walk = path.search(sight, null, tread, contact, OreRecovery.QUARRY_WALK);
+        assertTrue(walk.complete());
+        assertEquals(next, walk.bestNode());
+        pack.setStack(0, new ItemStack(Items.COBBLESTONE));
+        drops.reconcile(pack, Vec3d.ofBottomCenter(next), 46);
+        assertNull(drops.first());
+    }
+
+    @Test
+    void trenchInspectionCannotDigBuildOrCommitToAnUnsafeOrUnseenStep() {
+        var feet = BlockPos.ORIGIN;
+        var next = feet.west();
+        var cut = feet.west(2).north().down();
+        var drops = new OreRecovery();
+        drops.confirm(STONE, cut, 0);
+        drops.pursue(feet, 0, 5);
+        var sight = new Perception(null, false);
+        sight.recordObserved(feet.down(), Blocks.DIRT.getDefaultState(), false);
+        for (var p : List.of(feet, next)) {
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        var path = new Pathfinder();
+        var aim = Vec3d.ofBottomCenter(cut);
+        var goal = drops.quarryView(feet, aim, p -> true);
+        assertTrue(path.search(sight, null, feet, goal, OreRecovery.QUARRY_WALK).isEmpty());
+        for (var hazard : List.of(Blocks.MAGMA_BLOCK, Blocks.LAVA, Blocks.WATER)) {
+            sight.recordObserved(next.down(), hazard.getDefaultState(), false);
+            assertTrue(path.search(sight, null, feet, goal, OreRecovery.QUARRY_WALK).isEmpty());
+        }
+        sight.recordObserved(next.down(), Blocks.STONE.getDefaultState(), false);
+        assertTrue(path.search(sight, null, feet, drops.quarryView(feet, aim, p -> false), OreRecovery.QUARRY_WALK).isEmpty());
+        sight.recordObserved(next.up(), Blocks.DIRT.getDefaultState(), false);
+        assertTrue(path.search(sight, null, feet, goal, OreRecovery.QUARRY_WALK).isEmpty());
+    }
+
+    @Test
+    void aSingleInaccessibleCutCanUseOneDifferentWallWithoutForgivingFurtherMisses() {
+        var feet = BlockPos.ORIGIN;
+        var hole = feet.east().down();
+        var wall = feet.west().up();
+        var drops = new OreRecovery();
+        var pack = new SimpleInventory(41);
+        drops.confirm(STONE, hole, 0);
+        for (int i = 1; i < 80; i++) drops.pursue(feet, 0, i);
+        assertTrue(drops.blockedQuarry());
+        assertNull(drops.sideCut(feet, hole.up()::equals));
+        assertNull(drops.sideCut(feet, p -> false));
+        assertEquals(wall, drops.sideCut(feet, wall::equals));
+        assertEquals(wall, drops.sideCut(feet, p -> true));
+        drops.armQuarry(STONE, wall, pack, 100);
+        assertFalse(drops.confirmQuarry(STONE, wall.down(), 101));
+        assertEquals(hole, drops.first().pos());
+        assertTrue(drops.confirmQuarry(STONE, wall, 101));
+        assertEquals(wall, drops.first().pos());
+        assertFalse(drops.batchStone(0, 14));
+        for (int i = 102; i < 180; i++) drops.pursue(feet, 0, i);
+        assertTrue(drops.blockedQuarry());
+        assertNull(drops.sideCut(feet, p -> true));
+        pack.setStack(0, new ItemStack(Items.COBBLESTONE));
+        drops.reconcile(pack, Vec3d.ofBottomCenter(feet), 185);
+        assertNull(drops.first());
+        assertFalse(drops.blockedQuarry());
+    }
+
+    @Test
     void firstExposedStoneCanBeTheLastStairTreadInsteadOfAnUncollectableCut() {
         var sight = new Perception(null, false);
         var feet = BlockPos.ORIGIN;

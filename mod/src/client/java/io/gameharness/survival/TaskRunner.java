@@ -2871,12 +2871,34 @@ final class TaskRunner {
         return recoverMiningDrop(player, tick, oreRecovery);
     }
 
+    private boolean tryQuarryWall(ClientPlayerEntity player, BlockPos feet, BlockPos failed) {
+        if (changingPlan || !stoneTask() || !canMineNow(player) || !dryMiningRim(feet)
+                || !safeOreStep(feet) || oreThreatened(feet, failed)) return false;
+        var world = client.world;
+        BlockPos wall = quarry.sideCut(feet, p -> {
+            if (Math.abs(p.getX() - feet.getX()) + Math.abs(p.getZ() - feet.getZ()) != 1
+                    || p.getY() < feet.getY() || p.getY() > feet.getY() + 1
+                    || !isObservedStone(p) || portal.protects(p) || oreThreatened(feet, p)
+                    || !isSafePassageBlocker(player, world, p)) return false;
+            BlockPos floor = p.down();
+            if (p.getY() > feet.getY() && Pathfinder.dry(perception.getObserved(floor))) floor = floor.down();
+            return Perception.isSolidSupport(perception.getObserved(floor))
+                && quarry.roomForQuarryCut(player.getInventory(), miningKind(perception.getObserved(p)));
+        });
+        if (wall == null) return false;
+        activeTargetBlock = wall;
+        BlockState state = world.getBlockState(wall);
+        strikeMineCut(player, wall, miningKind(state), wall, state, "mining a reachable side of the quarry");
+        return true;
+    }
+
     private boolean recoverMiningDrop(ClientPlayerEntity player, int tick, OreRecovery drops) {
         OreRecovery.Cut cut = drops.first();
         if (cut == null) return false;
         BlockPos feet = player.getBlockPos();
         boolean stone = drops == quarry;
         if (stone && drops.blockedQuarry()) {
+            if (tryQuarryWall(player, feet, cut.pos())) return true;
             stopQuarry(player, "stone pickup approaches exhausted", tick);
             return true;
         }
@@ -2944,6 +2966,16 @@ final class TaskRunner {
             if (result == RouteExecutor.Status.RUNNING && route.hasPlan()) return true;
             if (result == RouteExecutor.Status.STUCK) {
                 route.clear();
+                if (stone && player.isOnGround()) {
+                    var view = quarry.quarryView(feet, aim,
+                        p -> safeOreStep(p) && dryMiningRim(p) && !oreThreatened(feet, p));
+                    var closer = pathfinder.search(perception, player, feet, view, OreRecovery.QUARRY_WALK);
+                    if (closer.complete() && !closer.isEmpty()) {
+                        route.setPlan(closer);
+                        statusText = "stepping closer to the stone drop";
+                        return true;
+                    }
+                }
                 // A broken pick does not prevent walking over a drop. Replace it only for blocked access.
                 if (!changingPlan && valuable && !access && active != null && active.kind() != TaskKind.SMELT
                         && canCraftStonePickaxeNow(player) && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", tick)) {
@@ -2955,6 +2987,7 @@ final class TaskRunner {
                 if (cut != drops.first()) stopOreStep();
             }
         }
+        if (stone && aim.y < player.getY()) perception.inspectChannelPoint(Vec3d.ofCenter(landing.down()));
         motor.lookAtPoint(aim.add(0, .15, 0), Motor.LookMode.NORMAL);
         return true;
     }

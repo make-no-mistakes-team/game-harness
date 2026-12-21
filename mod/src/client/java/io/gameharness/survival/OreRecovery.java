@@ -8,6 +8,7 @@ import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
 /** A cut is a reason to look for loot, not proof of a pickup. Keep this independent of tool and task lifetimes. */
@@ -52,6 +53,8 @@ final class OreRecovery {
     private MiningFace.Kind armedKind;
     private int armedTick;
     private boolean collecting, blockedQuarry, paidStone;
+    private int unpaidCuts;
+    private BlockPos retryWall;
     private BlockPos missedPocket;
     private int missedTick;
 
@@ -95,7 +98,16 @@ final class OreRecovery {
     boolean confirmQuarry(MiningFace.Kind kind, BlockPos pos, int tick) {
         if (armed == null || tick != armedTick + 1 || !armed.equals(pos) || kind != armedKind) return false;
         armed = null;
+        boolean side = blockedQuarry && pos.equals(retryWall);
+        if (side) {
+            // Only a completed alternative cut retires the failed approach.
+            // Keep the old pocket excluded and settle this one immediately.
+            missedPocket = first().pos;
+            missedTick = tick;
+            abandonFirst();
+        }
         confirm(kind, pos, tick);
+        if (side) collecting = true;
         return true;
     }
 
@@ -105,6 +117,45 @@ final class OreRecovery {
     }
 
     boolean blockedQuarry() { return blockedQuarry; }
+
+    // One isolated miss does not exhaust a whole wall. Hold one adjacent
+    // alternative through the swing. A second unpaid cut ends this attempt.
+    BlockPos sideCut(BlockPos feet, Predicate<BlockPos> eligible) {
+        if (!blockedQuarry || unpaidCuts != 1 || feet.getSquaredDistance(first().pos) > 9) return null;
+        if (retryWall != null) return eligible.test(retryWall) ? retryWall : null;
+        for (int height = 1; height >= 0; height--) {
+            for (var side : Direction.Type.HORIZONTAL) {
+                var cell = feet.offset(side).up(height);
+                if (cell.getX() == first().pos.getX() && cell.getZ() == first().pos.getZ()) continue;
+                if (eligible.test(cell)) return retryWall = cell;
+            }
+        }
+        return null;
+    }
+
+    // Contact can require an unseen floor one level below us. Close one
+    // verified step first and look down again, without claiming the drop.
+    Pathfinder.Goal quarryView(BlockPos from, Vec3d aim, Predicate<BlockPos> safe) {
+        BlockPos cut = first().pos;
+        double best = Math.min(closest, from.getSquaredDistance(cut));
+        double distance = Vec3d.ofBottomCenter(from).squaredDistanceTo(aim);
+        return new Pathfinder.Goal() {
+            @Override public boolean isSatisfied(int x, int y, int z) {
+                var step = new BlockPos(x, y, z);
+                return step.getSquaredDistance(cut) < best && Vec3d.ofBottomCenter(step).squaredDistanceTo(aim) < distance
+                    && !blocked.contains(step) && safe.test(step);
+            }
+
+            @Override public boolean allowsStep(Pathfinder.Step step) {
+                return step.from().equals(from) && step.to().getY() <= from.getY()
+                    && step.toBreak().isEmpty() && step.toPlace().isEmpty();
+            }
+
+            @Override public double heuristic(int x, int y, int z) {
+                return Pathfinder.ticksEstimate(x, y, z, cut.getX(), cut.getY(), cut.getZ());
+            }
+        };
+    }
 
     boolean missedNearby(BlockPos candidate, int tick) {
         return missedPocket != null && tick - missedTick < 600 && candidate.getSquaredDistance(missedPocket) <= 3;
@@ -136,6 +187,7 @@ final class OreRecovery {
 
     void confirm(MiningFace.Kind kind, BlockPos pos, int tick) {
         if (unpaid.size() == 16) remove(0);
+        if (kind.stone()) unpaidCuts++;
         due[kind.ordinal()]++;
         unpaid.add(new Cut(kind, pos, tick));
     }
@@ -174,7 +226,11 @@ final class OreRecovery {
                 if (id >= 0) {
                     for (Cut cut : unpaid) if (cut.seenId == id) cut.sighting = null;
                 }
-                if (kind.stone()) paidStone = true;
+                if (kind.stone()) {
+                    paidStone = true;
+                    unpaidCuts = 0;
+                    retryWall = null;
+                }
                 remove(nearest);
             }
         }
@@ -307,6 +363,8 @@ final class OreRecovery {
 
     void clear() {
         unpaid.clear();
+        unpaidCuts = 0;
+        retryWall = null;
         paidStone = collecting = blockedQuarry = false;
         missedPocket = null;
         armed = null;

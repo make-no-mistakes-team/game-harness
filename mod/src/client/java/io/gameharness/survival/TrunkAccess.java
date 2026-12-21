@@ -42,6 +42,32 @@ final class TrunkAccess {
         return a.getX() == b.getX() && a.getZ() == b.getZ() && Math.abs(a.getY() - b.getY()) <= 8;
     }
 
+    static boolean beside(BlockPos feet, BlockPos log) {
+        return Math.abs(feet.getX() - log.getX()) <= 1 && Math.abs(feet.getZ() - log.getZ()) <= 1
+            && feet.getY() <= log.getY() + 1 && feet.getY() >= log.getY() - 4
+            && !feet.down().equals(log);
+    }
+
+    // A clear swing from a canopy or the far side of a gap needn't have a
+    // collection route. Prefer an observed side tread before starting the cut.
+    static Pathfinder.Goal besideTrunk(BlockPos from, BlockPos log, Predicate<BlockPos> safe) {
+        return new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                var p = new BlockPos(x, y, z);
+                return beside(p, log) && safe.test(p);
+            }
+
+            public boolean allowsStep(Pathfinder.Step step) {
+                var p = step.to();
+                return p.getSquaredDistance(from) <= 36 && !p.down().equals(log) && safe.test(p);
+            }
+
+            public double heuristic(int x, int y, int z) {
+                return Math.max(0, Math.hypot(x - log.getX(), z - log.getZ()) - 1) * 4.5;
+            }
+        };
+    }
+
     void opened(BlockPos log) {
         failures.removeIf(f -> sameTrunk(f.log, log));
     }
@@ -66,20 +92,25 @@ final class TrunkAccess {
                     boolean directOnly, Predicate<BlockPos> safe, Predicate<BlockPos> ray,
                     Predicate<BlockPos> approachable) {
         BlockPos best = null;
-        boolean bestDirect = false;
+        int bestRank = -1;
         double score = Double.POSITIVE_INFINITY;
         for (BlockPos log : logs) {
             if (!local(log, feet) || !atSite(log, site) || !safe.test(log)) continue;
+            boolean same = last != null && sameTrunk(log, last);
             double cost = TaskRunner.scoreLogTarget(Math.sqrt(feet.getSquaredDistance(log)),
-                log.getY() - feet.getY(), 0, last != null && sameTrunk(log, last));
-            if (bestDirect && cost >= score) continue;
+                log.getY() - feet.getY(), 0, same);
+            boolean beside = beside(feet, log);
+            if (!beside && (bestRank > 1 || bestRank == 1 && cost >= score)) continue;
             boolean direct = ray.test(log);
-            if (!direct && (directOnly || bestDirect || !approachable.test(log))) continue;
+            if (!direct && (directOnly || !approachable.test(log))) continue;
             if (!permits(log, feet, direct, tick)) continue;
-            if (direct && !bestDirect || cost < score) {
+            // Finish a trunk at hand through a screen of leaves before
+            // pivoting to a distant ray. An adjacent clear face still wins.
+            int rank = direct ? (beside ? 3 : 1) : same && beside ? 2 : 0;
+            if (rank > bestRank || rank == bestRank && cost < score) {
                 best = log;
                 score = cost;
-                bestDirect = direct;
+                bestRank = rank;
             }
         }
         return best;

@@ -1118,7 +1118,16 @@ final class TaskRunner {
             ItemEntity nearbyValuable = findNearbyValuableDrop(player, 6.0);
             if (tickLowPickup(player, world, nearbyValuable, currentTick)) return;
             if (tickLeafPickup(player, world, nearbyValuable, currentTick)) return;
-            if (nearbyValuable != null) {
+            if (nearbyValuable != null && woodTask() && nearbyValuable.getStack().isIn(ItemTags.LOGS)) {
+                var item = nearbyValuable.getStack().getItem();
+                harvestPickup = new HarvestPickup(active, nearbyValuable.getBlockPos(), item,
+                    GuiHands.countItem(player, item), currentTick, false);
+                harvestPickup.observe(item, nearbyValuable.getId(), nearbyValuable.getPos(), nearbyValuable.getBoundingBox(), currentTick);
+                pickupRouteId = -1;
+                route.clear();
+                replanCooldown = 0;
+                if (followHarvest(player, currentTick)) return;
+            } else if (nearbyValuable != null) {
                 int eid = nearbyValuable.getId();
                 if (pickupRouteId != eid) {
                     route.clear();
@@ -1753,17 +1762,30 @@ final class TaskRunner {
     private boolean woodTask() { return woodTask(active); }
     private BlockPos requestedGrove() { return requestedGrove(active); }
 
+    private boolean haveWood(ClientPlayerEntity player, int logs) {
+        int target = Math.max(1, active.count());
+        return logs >= target || active.kind() == TaskKind.GATHER_WOOD && active.source().equals("local")
+            && logs + GuiHands.countPlanks(player) / 4 >= target;
+    }
+
+    private void choppedLog(BlockPos log) {
+        lastChoppedLogPos = log;
+        trunkAccess.opened(log);
+        blacklistedTargets.add(log);
+        activeTargetBlock = null;
+        treeApproach.clear();
+        noMineProgressTicks = replanCooldown = 0;
+        route.clear();
+    }
+
     private void tickGatherWood(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (route.isMidPillar()) {
             route.tick(currentTick, true);
             return;
         }
-        int targetLogs = Math.max(1, active.count());
         int haveLogs = GuiHands.countLogs(player);
         int planks = GuiHands.countPlanks(player);
-        int haveWoodEquiv = haveLogs + planks / 4;
-        if (haveLogs >= targetLogs || (active.kind() == TaskKind.GATHER_WOOD && active.source().equals("local")
-                && haveWoodEquiv >= targetLogs)) {
+        if (haveWood(player, haveLogs)) {
             expedition.reset();
             finishActive("completed", "gathered " + haveLogs + " logs", currentTick);
             return;
@@ -1785,11 +1807,8 @@ final class TaskRunner {
         BlockPos site = requestedGrove();
         BlockPos previous = activeTargetBlock;
         // The break receipt arrives before the next task tick. A vanished log is not a failed route.
-        if (previous != null && previous.equals(motor.lastBrokenBlock())) {
-            lastChoppedLogPos = previous;
-            trunkAccess.opened(previous);
-            blacklistedTargets.add(previous);
-            activeTargetBlock = null;
+        if (previous != null && previous.equals(motor.lastBrokenBlock()) && motor.lastBrokenTick() == currentTick) {
+            choppedLog(previous);
         } else if (previous != null && (!perception.observedLogs().contains(previous)
                 || !TrunkAccess.atSite(previous, site) || !safeMineSite(player, previous) || behindRetreat(feet, previous)
                 || !TrunkAccess.local(previous, feet) && course.avoidTree(previous, player.getPos(), currentTick))) {
@@ -1801,6 +1820,7 @@ final class TaskRunner {
         // A trunk in hand beats a distant destination. Never switch between reachable faces mid-cut.
         boolean settled = player.isOnGround() && !player.isTouchingWater() && !player.isInLava();
         if (settled && !course.swimming() && (activeTargetBlock == null || currentTick % 6 == 0 && !motor.isMining()
+                && !treeApproach.closing(route.currentPlan()) && !TrunkAccess.beside(feet, activeTargetBlock)
                 && !canAimAt(player, activeTargetBlock))) {
             boolean directOnly = treeApproach.ascending(route.currentPlan())
                 || activeTargetBlock != null && TrunkAccess.local(activeTargetBlock, feet);
@@ -1895,6 +1915,7 @@ final class TaskRunner {
         }
 
         BlockPos log = activeTargetBlock;
+        if (treeApproach.closing(route.currentPlan()) && walkToTrunk(log, currentTick)) return;
         if (settled && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(log)) <= (Motor.REACH + .87) * (Motor.REACH + .87)) {
             boolean direct = canAimAt(player, log);
             BlockPos cut = direct ? log : findSafeOccludingBlock(player, world, log, true);
@@ -1906,9 +1927,15 @@ final class TaskRunner {
                 return;
             }
             if (direct || cut != null && isSafePassageBlocker(player, world, cut)) {
+                if (direct && !motor.isMining() && !TrunkAccess.beside(feet, log)
+                        && closeOnTrunk(player, log, currentTick)) return;
                 if (direct) expedition.foundWood(log);
                 if (route.hasPlan()) route.clear();
                 motor.mineBlock(cut, false, false);
+                if (direct) {
+                    var item = world.getBlockState(log).getBlock().asItem();
+                    harvestPickup = new HarvestPickup(active, log, item, GuiHands.countItem(player, item), currentTick, true);
+                }
                 statusText = direct ? "chopping wood" : "clearing view to trunk";
                 if (motor.breakingProgress(cut) > 0.01f) noMineProgressTicks = 0;
                 else if (++noMineProgressTicks > 45) retireTree(log, false, currentTick, direct);
@@ -1919,6 +1946,47 @@ final class TaskRunner {
         approachTree(player, world, log, false, underground, currentTick);
     }
 
+    private boolean closeOnTrunk(ClientPlayerEntity player, BlockPos log, int tick) {
+        var feet = player.getBlockPos();
+        if (!treeApproach.advance(log, feet)) {
+            retireTree(log, false, tick, true);
+            return true;
+        }
+        var goal = TrunkAccess.besideTrunk(feet, log, p ->
+            dryMiningRim(p) && safeQuarry(player, p) && !behindRetreat(feet, p));
+        var walk = pathfinder.search(perception, player, feet, goal, HarvestPickup.WALK);
+        if (walk.complete() && !walk.isEmpty() && walk.steps().size() <= 6) {
+            treeApproach.close = walk;
+            route.setPlan(walk);
+            return walkToTrunk(log, tick);
+        }
+        // Check the approach before dropping material down an unseen shaft.
+        // A short level reach can still bring the first log within pickup range.
+        if (feet.getY() <= log.getY() + 1 && feet.withY(log.getY()).getSquaredDistance(log) <= 4) return false;
+        route.clear();
+        if (++treeApproach.inspections > 5) {
+            retireTree(log, false, tick, true);
+        } else {
+            var base = Vec3d.ofCenter(log.withY(Math.min(feet.getY(), log.getY()) - 1));
+            var view = base.lerp(Vec3d.ofCenter(feet.down()), .1 * treeApproach.inspections);
+            motor.lookAtPoint(view, Motor.LookMode.NORMAL);
+            perception.inspectChannelPoint(view);
+            statusText = "checking footing near the trunk";
+        }
+        return true;
+    }
+
+    private boolean walkToTrunk(BlockPos log, int tick) {
+        var result = route.tick(tick, false);
+        statusText = "walking up to the trunk";
+        if (result == RouteExecutor.Status.RUNNING) return true;
+        route.clear();
+        treeApproach.close = null;
+        if (result == RouteExecutor.Status.COMPLETE) return false;
+        retireTree(log, false, tick, true);
+        return true;
+    }
+
     /** One destination owns both the walk and the construction fallback, even across a leaf/soil edge. */
     static final class TreeApproach {
         private final MiningFace.Pursuit stance = new MiningFace.Pursuit();
@@ -1927,6 +1995,10 @@ final class TaskRunner {
         private int stalled;
         private boolean building;
         private Pathfinder.Plan ascent;
+        private Pathfinder.Plan close;
+        private int inspections;
+
+        boolean closing(Pathfinder.Plan leg) { return close != null && leg == close; }
 
         void climbing(Pathfinder.Plan leg) { ascent = leg; }
 
@@ -1939,6 +2011,8 @@ final class TaskRunner {
         void clear() {
             target = null;
             ascent = null;
+            close = null;
+            inspections = 0;
             stance.reset();
             building = false;
         }
@@ -3964,20 +4038,31 @@ final class TaskRunner {
 
     private boolean followHarvest(ClientPlayerEntity player, int tick) {
         var pickup = harvestPickup;
+        boolean cut = pickup.waitingForBreak();
         if (!pickup.confirmed(motor.lastBrokenBlock(), motor.lastBrokenTick(), motor.lastBrokenState())) {
             harvestPickup = null;
             return false;
         }
+        if (cut && pickup.timber && active == pickup.owner && pickup.plant.equals(activeTargetBlock)) {
+            choppedLog(pickup.plant);
+        }
         boolean safe = !changingPlan && active == pickup.owner && safeForFood(player, tick)
             && !player.isTouchingWater() && !player.isUsingItem() && player.hurtTime == 0
             && client.currentScreen == null && !route.isMidPillar() && !route.isMidBridge()
+            && (!pickup.timber || HarvestPickup.canCollectTimber(player.getHealth(), player.getHungerManager().getFoodLevel()))
             && !descent.isActivelyDescending() && safeQuarry(player, pickup.plant);
         var prior = BlockPos.ofFloored(pickup.aim());
+        ItemEntity seen = null;
         if (safe) {
             for (var item : perception.visibleDrops()) {
                 if (!item.isAlive() || ignoredDrops.contains(item.getId())
                         || gui.discarded.near(item.getStack().getItem(), item.getBlockPos(), player.age)) continue;
-                if (pickup.observe(item.getStack().getItem(), item.getId(), item.getPos(), item.getBoundingBox(), tick)) break;
+                var refusal = refusedPockets.get(item.getId());
+                if (pickup.timber && refusal != null && refusal.holds(player.getBlockPos(), tick)) continue;
+                if (pickup.observe(item.getStack().getItem(), item.getId(), item.getPos(), item.getBoundingBox(), tick)) {
+                    seen = item;
+                    break;
+                }
             }
         }
         var aim = pickup.aim();
@@ -3986,20 +4071,39 @@ final class TaskRunner {
             player.getBoundingBox(), tick, safe && safeQuarry(player, BlockPos.ofFloored(aim)));
         if (result != HarvestPickup.Result.GAINED && !canPickUp(player, pickup.item.getDefaultStack()))
             result = HarvestPickup.Result.RELEASE;
+        boolean raised = pickup.aboveLeaves(perception, player.getY());
+        boolean canLower = raised && seen != null && canLowerDrop(player, seen);
+        if (raised && !canLower && seen != null && seen.isOnGround() && tick - pickup.started > 8
+                && result == HarvestPickup.Result.APPROACH) result = HarvestPickup.Result.EXPIRED;
         if (result == HarvestPickup.Result.RELEASE || result == HarvestPickup.Result.EXPIRED
                 || result == HarvestPickup.Result.GAINED) {
             if (tracer != null) tracer.event("harvest_pickup", "item", Registries.ITEM.getId(pickup.item).getPath(),
                 "result", result.name(), "gained", pickup.gained(), "ticks", tick - pickup.started);
             if (result == HarvestPickup.Result.EXPIRED && pickup.id() >= 0) ignoreLowPickup(pickup.id(), feet, tick);
+            if (pickup.timber) leafPickup = null;
             harvestPickup = null;
             if (!route.isMidPillar() && !route.isMidBridge()) route.clear();
             return false;
         }
         if (!prior.equals(BlockPos.ofFloored(aim))) route.clear();
+        if (pickup.timber) {
+            // A raised stack can justify exactly the same checked support cut
+            // as any other leaf pickup. Don't route onto the crown to fetch it.
+            if (leafPickup != null || canLower) {
+                if (tickLeafPickup(player, client.world, raised && !canLower ? null : seen, tick)) return true;
+            }
+            if (pickup.id() < 0 || raised || seen != null && !seen.isOnGround() && aim.y > player.getY() + 2) {
+                route.clear();
+                motor.lookAtPoint(aim, Motor.LookMode.NORMAL);
+                perception.inspectChannelPoint(aim);
+                statusText = "watching for the log to land";
+                return true;
+            }
+        }
         if (result == HarvestPickup.Result.WAIT) {
             route.clear();
             motor.requestSneak();
-            statusText = "checking harvested food pickup";
+            statusText = pickup.timber ? "checking log pickup" : "checking harvested food pickup";
             return true;
         }
         var goal = pickup.contact(player.getPos(), player.getBoundingBox(),
@@ -4010,7 +4114,7 @@ final class TaskRunner {
         } else {
             var status = navigateToward(player, goal, HarvestPickup.WALK, tick);
             if (status == RouteExecutor.Status.RUNNING && route.hasPlan()) {
-                statusText = "approaching harvested food";
+                statusText = pickup.timber ? "collecting a dropped log" : "approaching harvested food";
                 return true;
             }
             if (status == RouteExecutor.Status.STUCK) {
@@ -4020,7 +4124,7 @@ final class TaskRunner {
         }
         motor.lookAtPoint(aim.add(0, .15, 0), Motor.LookMode.NORMAL);
         perception.inspectChannelPoint(aim);
-        statusText = "checking footing near harvested food";
+        statusText = pickup.timber ? "checking footing near the log" : "checking footing near harvested food";
         return true;
     }
 
@@ -11011,6 +11115,13 @@ final class TaskRunner {
             BlockPos dropPos = item.getBlockPos();
             Item it = item.getStack().getItem();
             boolean high = isHighValueDrop(it);
+            boolean timber = woodTask() && item.getStack().isIn(ItemTags.LOGS);
+            if (timber && (!TrunkAccess.atSite(dropPos, requestedGrove()) || !safeForFood(player, lastTick)
+                    || !HarvestPickup.canCollectTimber(player.getHealth(), player.getHungerManager().getFoodLevel())
+                    || player.isTouchingWater() || player.isUsingItem() || player.hurtTime > 0
+                    || !safeQuarry(player, dropPos) || course.swimming()
+                    || ledgeExit != null || motor.isMining() && leafPickup == null
+                    || haveWood(player, GuiHands.countLogs(player)))) continue;
             if (gui.discarded.near(it, dropPos, player.age)) continue;
             if (OreRecovery.isOreDrop(it) && (oreThreatened(player.getBlockPos(), dropPos) || !safeOreStep(dropPos))) continue;
             boolean food = Motor.foodScore(item.getStack(), true) > 0;
@@ -11022,7 +11133,7 @@ final class TaskRunner {
             if (!low && dy < -1.4 && !PickupPassage.exit(perception, dropPos, p -> clearSheetStep(client.world, p))) continue;
             if (!raised && !low && !dryPassage(dropPos)
                     || (food || low || it == Items.OBSIDIAN) && perception.isNearKnownLava(dropPos.getX(), dropPos.getY(), dropPos.getZ())) continue;
-            boolean requested = it == match || active != null && active.kind() == TaskKind.GATHER_BLOCK && active.target() != null
+            boolean requested = timber || it == match || active != null && active.kind() == TaskKind.GATHER_BLOCK && active.target() != null
                 && !isStoneRequest(active.target())
                 && Registries.ITEM.getId(it).getPath().equals(VanillaRecipeCatalog.stripNamespace(active.target()));
             if ((raised || !requested) && InventoryTriage.isJunkItem(it)) continue;
@@ -11042,7 +11153,7 @@ final class TaskRunner {
             // Don't spend the last workspace on incidental wool or snacks.
             boolean incidental = !high && !requested && !supply && !meal && !item.getStack().isIn(ItemTags.LOGS);
             if (!valuable || !InventoryTriage.canAccept(player.getInventory(), item.getStack(), incidental)) continue;
-            double score = dSq - (meal ? 150.0 : high ? 100.0 : 0.0) - (wantGravel && it == Items.FLINT ? 100.0 : 0.0)
+            double score = dSq - (meal ? 150.0 : high ? 100.0 : timber ? 40.0 : 0.0) - (wantGravel && it == Items.FLINT ? 100.0 : 0.0)
                 - (low ? 3.0 : 0);
             if (score < bestScore && (!raised || canLowerDrop(player, item))) {
                 bestScore = score;

@@ -7,11 +7,13 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.item.Item;
 import net.minecraft.item.Items;
+import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
-/** A ripe plant is an anchor for a brief pickup attempt, not a meal in the pack. */
+/** A witnessed harvest anchors a brief pickup attempt. Only inventory can settle it. */
 final class HarvestPickup {
     enum Result { APPROACH, WAIT, GAINED, EXPIRED, RELEASE }
 
@@ -21,6 +23,7 @@ final class HarvestPickup {
     final TaskRunner.Task owner;
     final BlockPos plant;
     final Item item;
+    final boolean timber;
     final int started;
     private final Set<BlockPos> tried = new HashSet<>();
     private int previous, gained, seenAt, id = -1, waiting, failures;
@@ -32,6 +35,7 @@ final class HarvestPickup {
         this.owner = owner;
         this.plant = plant.toImmutable();
         this.item = item;
+        timber = item.getDefaultStack().isIn(ItemTags.LOGS);
         this.needsBreak = needsBreak;
         previous = count;
         started = seenAt = tick;
@@ -40,6 +44,7 @@ final class HarvestPickup {
     }
 
     static Item produce(BlockState plant) {
+        if (plant.isIn(BlockTags.LOGS)) return plant.getBlock().asItem();
         if (plant.isOf(Blocks.SWEET_BERRY_BUSH)) return Items.SWEET_BERRIES;
         if (plant.isOf(Blocks.CAVE_VINES) || plant.isOf(Blocks.CAVE_VINES_PLANT)) return Items.GLOW_BERRIES;
         if (plant.isOf(Blocks.CARROTS)) return Items.CARROT;
@@ -55,10 +60,24 @@ final class HarvestPickup {
         return true;
     }
 
+    boolean waitingForBreak() { return needsBreak; }
+
+    static boolean canCollectTimber(float health, int food) {
+        return health > 8 && !FoodRecovery.needed(health, food);
+    }
+
+    private boolean nearSource(Vec3d at) {
+        var offset = at.subtract(Vec3d.ofCenter(plant));
+        // An upper trunk's drop can fall several blocks. Watching a fall
+        // doesn't authorize following it off the edge.
+        return timber ? offset.horizontalLengthSquared() <= 4 && offset.y >= -6 && offset.y <= 1.5
+            : offset.lengthSquared() <= 9;
+    }
+
     // Keep a snapshot, never an entity handle. A stack merge can change the
     // visible ID but cannot renew the overall pursuit.
     boolean observe(Item what, int entity, Vec3d at, Box box, int tick) {
-        if (what != item || at.squaredDistanceTo(Vec3d.ofCenter(plant)) > 9
+        if (what != item || !nearSource(at)
                 || id >= 0 && id != entity && tick - seenAt <= 4) return false;
         id = entity;
         aim = at;
@@ -72,6 +91,11 @@ final class HarvestPickup {
     int id() { return id; }
     void routeFailed() { failures++; }
 
+    boolean aboveLeaves(Perception sight, double feetY) {
+        return timber && id >= 0 && aim.y - feetY > .5
+            && LedgeExit.dryLeaf(sight.getObserved(BlockPos.ofFloored(aim).down()));
+    }
+
     Result update(TaskRunner.Task work, int count, Vec3d position, Box body, int tick, boolean safe) {
         if (!safe || work != owner || needsBreak) return Result.RELEASE;
         if (tick - started > 72 || position.squaredDistanceTo(Vec3d.ofCenter(plant)) > 49) return Result.EXPIRED;
@@ -81,6 +105,7 @@ final class HarvestPickup {
             gained = increase;
             return Result.GAINED;
         }
+        if (timber && id < 0 && tick - started > 12) return Result.EXPIRED;
         if (tick - seenAt > 32 || failures >= 4) return Result.EXPIRED;
         BlockPos feet = BlockPos.ofFloored(position);
         if (!tried.contains(feet) && LeafPickup.touching(body, stack)) {
@@ -110,7 +135,8 @@ final class HarvestPickup {
             }
 
             public boolean allowsStep(Pathfinder.Step step) {
-                return step.to().getSquaredDistance(plant) <= 49 && step.to().getY() >= from.getY() - 1
+                return step.to().getSquaredDistance(plant) <= 49
+                    && step.to().getY() >= from.getY() - (timber ? 3 : 1)
                     && safe.test(step.to());
             }
 

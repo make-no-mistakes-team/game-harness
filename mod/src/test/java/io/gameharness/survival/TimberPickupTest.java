@@ -1,0 +1,156 @@
+package io.gameharness.survival;
+
+import static io.gameharness.survival.HarvestPickup.Result.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.List;
+import net.minecraft.block.Blocks;
+import net.minecraft.item.Items;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+final class TimberPickupTest {
+    private static final TaskRunner.Task WOOD = new TaskRunner.Task("timber", TaskRunner.TaskKind.GATHER_WOOD,
+        "logs", 8, null, true, "model");
+    private static final BlockPos BASE = BlockPos.ORIGIN;
+    private final Perception sight = new Perception(null, false);
+
+    @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    private static Box body(Vec3d at) { return Box.of(at.add(0, .9, 0), .6, 1.8, .6); }
+    private static Box stack(Vec3d at) { return Box.of(at.add(0, .125, 0), .25, .25, .25); }
+
+    private void tread(BlockPos p) {
+        sight.recordObserved(p.down(), Blocks.GRASS_BLOCK.getDefaultState(), false);
+        for (int i = 0; i <= 2; i++) sight.recordObserved(p.up(i), Blocks.AIR.getDefaultState(), false);
+    }
+
+    private boolean safe(BlockPos p) {
+        return Perception.isSolidSupport(sight.getObserved(p.down())) && Pathfinder.dry(sight.getObserved(p))
+            && Pathfinder.dry(sight.getObserved(p.up()));
+    }
+
+    private Pathfinder.Plan close(BlockPos feet) {
+        var goal = TrunkAccess.besideTrunk(feet, BASE, this::safe);
+        return new Pathfinder().search(sight, null, feet, goal, HarvestPickup.WALK);
+    }
+
+    @Test void approachTheSideBeforeCommittingToAReachableDistantCut() {
+        var from = BASE.east(4);
+        for (int i = 1; i <= 4; i++) tread(BASE.east(i));
+        sight.recordObserved(BASE, Blocks.BIRCH_LOG.getDefaultState(), false);
+        var walk = close(from);
+        assertTrue(walk.complete());
+        assertEquals(BASE.east(), walk.bestNode());
+        assertTrue(walk.steps().stream().allMatch(s -> s.toBreak().isEmpty() && s.toPlace().isEmpty()));
+        assertTrue(TrunkAccess.beside(BASE.east(), BASE));
+        assertFalse(TrunkAccess.beside(BASE.up(), BASE));
+        assertFalse(TrunkAccess.beside(BASE.east().up(2), BASE));
+        assertTrue(TrunkAccess.beside(BASE.east(), BASE.up(4)));
+    }
+
+    @Test void aCliffOrWaterGapIsNotACollectionRoute() {
+        var feet = BASE.east(2).up(2);
+        tread(feet);
+        tread(BASE.east());
+        assertFalse(close(feet).complete());
+        var stair = BASE.east(2).south().up();
+        tread(stair);
+        tread(BASE.east().south());
+        assertTrue(close(feet).complete());
+        sight.recordObserved(stair, Blocks.WATER.getDefaultState(), false);
+        assertFalse(close(feet).complete());
+    }
+
+    @Test void finishTheAdjacentTrunkEvenWhenOnlyADistantRayIsClear() {
+        var access = new TrunkAccess();
+        var next = BASE.up(2);
+        var feet = BASE.east();
+        var far = feet.east(4);
+        var logs = List.of(far, next);
+        assertEquals(next, access.nearby(logs, feet, null, BASE.up(), 1, false,
+            p -> true, far::equals, p -> true));
+        assertEquals(far, access.nearby(logs, feet, null, BASE.up(), 1, true,
+            p -> true, far::equals, p -> true));
+        access.failed(next, feet, false, 2);
+        assertEquals(far, access.nearby(logs, feet, null, BASE.up(), 3, false,
+            p -> true, far::equals, p -> true));
+    }
+
+    @Test void aFallingUpperLogMayVanishBrieflyButOnlyNearbyInventoryGainSettlesIt() {
+        var cut = BASE.up(4);
+        var birch = Blocks.BIRCH_LOG.getDefaultState();
+        var pickup = new HarvestPickup(WOOD, cut, HarvestPickup.produce(birch), 1, 100, true);
+        assertTrue(pickup.timber);
+        assertTrue(pickup.waitingForBreak());
+        assertFalse(pickup.confirmed(cut, 101, Blocks.OAK_LOG.getDefaultState()));
+        assertFalse(pickup.confirmed(cut.down(), 101, birch));
+        assertTrue(pickup.confirmed(cut, 101, birch));
+        assertFalse(pickup.waitingForBreak());
+        var landing = Vec3d.ofBottomCenter(BASE);
+        var side = landing.add(1, 0, 0);
+        for (int age = 1; age <= 5; age++) {
+            assertEquals(APPROACH, pickup.update(WOOD, 1, side, body(side), 100 + age, true));
+        }
+        assertFalse(pickup.observe(Items.OAK_LOG, 2, landing, stack(landing), 106));
+        assertFalse(pickup.observe(Items.BIRCH_LOG, 3, landing.add(3, 0, 0), stack(landing), 106));
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 4, landing, stack(landing), 107));
+        for (int tick = 107; tick <= 115; tick++) {
+            assertEquals(WAIT, pickup.update(WOOD, 1, side, body(side), tick, true));
+        }
+        assertEquals(0, pickup.gained());
+        assertEquals(GAINED, pickup.update(WOOD, 2, side, body(side), 116, true));
+        assertEquals(1, pickup.gained());
+    }
+
+    @Test void aLowWitnessCanUseTwoTreadsButCannotTakeTheStraightDrop() {
+        var drop = Vec3d.ofBottomCenter(BASE);
+        var feet = BASE.east(3).up(2);
+        var at = Vec3d.ofBottomCenter(feet);
+        var pickup = new HarvestPickup(WOOD, BASE, Items.BIRCH_LOG, 0, 20, false);
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 2, drop, stack(drop), 20));
+        tread(feet);
+        tread(BASE.east());
+        var goal = pickup.contact(at, body(at), this::safe);
+        var paths = new Pathfinder();
+        assertFalse(paths.search(sight, null, feet, goal, HarvestPickup.WALK).complete());
+        tread(BASE.east(2).up());
+        var walk = paths.search(sight, null, feet, goal, HarvestPickup.WALK);
+        assertTrue(walk.complete());
+        assertEquals(BASE.east(), walk.bestNode());
+        assertTrue(walk.steps().stream().allMatch(s -> s.from().getY() - s.to().getY() <= 1));
+        assertEquals(APPROACH, pickup.update(WOOD, 0, at, body(at), 29, true));
+        assertEquals(EXPIRED, pickup.update(WOOD, 0, at, body(at), 53, true));
+    }
+
+    @Test void losingSightOfALogOnLeavesDoesNotAuthorizeAClimb() {
+        var pickup = new HarvestPickup(WOOD, BASE.up(2), Items.BIRCH_LOG, 0, 20, false);
+        var drop = Vec3d.ofBottomCenter(BASE.up(2));
+        var at = Vec3d.ofBottomCenter(BASE.east(3));
+        sight.recordObserved(BASE.up(), Blocks.BIRCH_LEAVES.getDefaultState(), false);
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 2, drop, stack(drop), 20));
+        assertEquals(APPROACH, pickup.update(WOOD, 0, at, body(at), 27, true));
+        assertTrue(pickup.aboveLeaves(sight, at.y));
+        var landed = Vec3d.ofBottomCenter(BASE);
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 2, landed, stack(landed), 29));
+        assertFalse(pickup.aboveLeaves(sight, at.y));
+    }
+
+    @Test void anUnseenCutCannotHoldAnOrderAndReplacementOrHungerYieldAtOnce() {
+        var at = Vec3d.ofBottomCenter(BASE.east());
+        var pickup = new HarvestPickup(WOOD, BASE, Items.BIRCH_LOG, 0, 15, true);
+        assertTrue(pickup.confirmed(BASE, 16, Blocks.BIRCH_LOG.getDefaultState()));
+        assertTrue(HarvestPickup.canCollectTimber(20, 20));
+        assertFalse(HarvestPickup.canCollectTimber(20, 11));
+        assertFalse(HarvestPickup.canCollectTimber(12, 17));
+        assertFalse(HarvestPickup.canCollectTimber(5, 20));
+        assertEquals(RELEASE, pickup.update(WOOD, 0, at, body(at), 16, false));
+        var escape = new TaskRunner.Task("escape", TaskRunner.TaskKind.NAVIGATE, "safe", 1, BASE, true, "model");
+        assertEquals(RELEASE, pickup.update(escape, 0, at, body(at), 17, true));
+        assertEquals(EXPIRED, pickup.update(WOOD, 0, at, body(at), 28, true));
+        assertEquals(0, pickup.gained());
+    }
+}

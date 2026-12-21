@@ -63,7 +63,7 @@ Available composable skills:
   A search started in a cave stays underground. Use "seek:surface:<purpose>" to come out first, or "seek:underground:<purpose>" to stay below ground and follow passages at the supplied Y. A short approach failure is not proof that the whole deposit is inaccessible. Prefer a new stance, bank or support sequence to abandoning a workable site. Count mined materials only after pickup.
   "surface" is a timed scout, "explore" a local look. "lava" surveys for castable lava using its own net land target (0 = open-ended) and optional heading. When actually collecting logs, gather_wood can sustain its own search with an optional heading.
 - navigate: travel to a known x,y,z landmark, near or distant, within count blocks. Use seek for a direction into unknown terrain instead of inventing an exact destination.
-- collect_drops: pick up nearby dropped items.
+- collect_drops: target an exact dropped item id and count newly acquired units, or use drops for any one nearby valuable pickup.
 - build_shelter: last-resort emergency shelter for a real threat when cornered. target="emergency", count=seconds. Check spatial.onFire and spatial.lastDamageCause. A burn, fall or drowning is not a hidden attacker.
 
 Combat stance options (combatStance):

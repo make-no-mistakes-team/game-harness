@@ -255,6 +255,7 @@ final class TaskRunner {
     private int dropChaseTicks;
     private Item collectingItem;
     private int collectingBefore;
+    private PickupPassage.Sighting lowPickup;
     private boolean clearedThisTask;
     private int rockBrokenCount;
     private int soilBlocksBroken;
@@ -886,6 +887,9 @@ final class TaskRunner {
         lastTick = currentTick;
         if (replanCooldown > 0) replanCooldown--;
         route.memory().expire(currentTick);
+        // The entity list can still be empty while joining or changing
+        // dimensions. Don't spend approach or pickup attempts on that view.
+        if (client.currentScreen instanceof net.minecraft.client.gui.screen.DownloadingTerrainScreen) return;
 
         // 0. If GUI hands are currently active (crafting/furnace/hotbar swap/inventory triage), let GUI finish smoothly!
         if (gui.isBusy()) {
@@ -1011,6 +1015,7 @@ final class TaskRunner {
                     || (smeltLoaded && !smeltCollecting && client.currentScreen == null && currentTick < smeltReadyTick - 100))));
         if (allowDropPickup) {
             ItemEntity nearbyValuable = findNearbyValuableDrop(player, 6.0);
+            if (tickLowPickup(player, world, nearbyValuable, currentTick)) return;
             if (tickLeafPickup(player, world, nearbyValuable, currentTick)) return;
             if (nearbyValuable != null) {
                 int eid = nearbyValuable.getId();
@@ -5880,30 +5885,133 @@ final class TaskRunner {
                 + "; " + Math.ceil(distance * 10) / 10 + " blocks away, requested radius " + range, tick);
     }
 
+    private boolean pickupRim(ClientPlayerEntity player, BlockPos pocket) {
+        BlockPos feet = player.getBlockPos();
+        return PickupPassage.adjacent(feet, pocket) && canMineNow(player) && dryMiningRim(feet)
+            && !player.hasVehicle() && !player.isUsingItem() && client.currentScreen == null
+            && !player.isOnFire() && player.getHealth() >= 12 && player.hurtTime == 0
+            && !reflexes.flood.protects(pocket) && !oreThreatened(feet, pocket)
+            && !perception.isNearKnownLava(pocket.getX(), pocket.getY(), pocket.getZ());
+    }
+
+    private void inspectPocket(BlockPos pocket) {
+        perception.inspectChannelPoint(Vec3d.ofCenter(pocket.down()));
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            var step = pocket.offset(side);
+            perception.inspectChannelPoint(Vec3d.ofCenter(step));
+            perception.inspectChannelPoint(Vec3d.ofCenter(step.up()));
+        }
+    }
+
+    private boolean mayOpenPocket(ClientPlayerEntity player, ClientWorld world, BlockPos pocket, BlockPos wall) {
+        return player == client.player && world == client.world && pickupRim(player, pocket)
+            && wall.equals(PickupPassage.blocker(perception, player.getBlockPos(), pocket))
+            && !portal.protects(wall) && isSafePassageBlocker(player, world, wall)
+            && hasPocketTool(player, perception.getObserved(wall))
+            && PickupPassage.stable(perception, world::getBlockState, wall)
+            && ObsidianCut.unchanged(perception, world::getBlockState, pocket.up());
+    }
+
+    private boolean openPocket(ClientPlayerEntity player, ClientWorld world, BlockPos pocket) {
+        BlockPos wall = PickupPassage.blocker(perception, player.getBlockPos(), pocket);
+        if (wall == null || !mayOpenPocket(player, world, pocket, wall)) return false;
+        route.clear();
+        statusText = "clearing pickup headroom at " + wall.toShortString();
+        motor.minePassage(wall, () -> mayOpenPocket(player, world, pocket, wall));
+        return true;
+    }
+
+    private boolean tickLowPickup(ClientPlayerEntity player, ClientWorld world, ItemEntity candidate, int tick) {
+        var feet = player.getBlockPos();
+        if (candidate != null && isHighValueDrop(candidate.getStack().getItem())
+                && PickupPassage.adjacent(feet, candidate.getBlockPos())) {
+            var it = candidate.getStack().getItem();
+            lowPickup = new PickupPassage.Sighting(candidate.getId(), it, candidate.getBlockPos(),
+                GuiHands.countItem(player, it), tick);
+        }
+        var drop = lowPickup;
+        if (drop == null) return false;
+        if (ignoredDrops.contains(drop.id()) || !drop.valid(tick, feet, GuiHands.countItem(player, drop.item()))
+                || !pickupRim(player, drop.at()) || candidate != null && candidate.getId() == drop.id()
+                    && !candidate.getBlockPos().equals(drop.at())) {
+            lowPickup = null;
+            return false;
+        }
+        int attempts = dropChaseCounts.merge(drop.id(), 1, Integer::sum);
+        if (attempts > 64) {
+            lowPickup = null;
+            ignoredDrops.add(drop.id());
+            route.clear();
+            return true;
+        }
+        var pocket = drop.at();
+        inspectPocket(pocket);
+        if (openPocket(player, world, pocket)) return true;
+        statusText = "checking footing below " + Registries.ITEM.getId(drop.item()).getPath();
+        motor.lookAtPoint(Vec3d.ofCenter(pocket), Motor.LookMode.NORMAL);
+        if (ObsidianCut.canDescendToCut(perception, feet, pocket, p -> clearSheetStep(world, p),
+                p -> ObsidianCut.unchanged(perception, world::getBlockState, p))) {
+            route.clear();
+            motor.moveToLanding(pocket, false);
+            statusText = "stepping down to collect " + Registries.ITEM.getId(drop.item()).getPath();
+            return true;
+        }
+        if (attempts < 9) return true;
+        // A missing stair, a dangerous cap or a changed floor calls for a different route.
+        lowPickup = null;
+        return false;
+    }
+
+    static Item requestedDrop(Task task) {
+        if (task == null || task.kind() != TaskKind.COLLECT_DROPS || task.target() == null) return null;
+        String request = VanillaRecipeCatalog.stripNamespace(task.target());
+        if (request.isEmpty() || request.equals("drops") || request.equals("any")) return null;
+        Identifier id = Identifier.tryParse(request);
+        return id == null ? Items.AIR : Registries.ITEM.get(id);
+    }
+
     private void tickCollectDrops(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        Item requested = requestedDrop(active);
+        if (requested == Items.AIR) {
+            finishActive("blocked", "unknown dropped item " + active.target(), currentTick);
+            return;
+        }
+        if (requested != null && collectingItem == null) {
+            collectingItem = requested;
+            collectingBefore = GuiHands.countItem(player, collectingItem);
+        }
         if (collectingItem != null) {
             int gained = GuiHands.countItem(player, collectingItem) - collectingBefore;
-            if (gained > 0) {
+            if (gained >= (requested == null ? 1 : Math.max(1, active.count()))) {
                 finishActive("completed", "gained " + gained + " " + Registries.ITEM.getId(collectingItem).getPath(), currentTick);
                 return;
             }
         }
         ItemEntity drop = findNearbyValuableDrop(player, 8);
-        if (activeTicks <= 180 && tickLeafPickup(player, world, drop, currentTick)) return;
+        if (drop != null && collectingItem == null) {
+            collectingItem = drop.getStack().getItem();
+            collectingBefore = GuiHands.countItem(player, collectingItem);
+        }
+        if (activeTicks <= 180 && (tickLowPickup(player, world, drop, currentTick)
+                || tickLeafPickup(player, world, drop, currentTick))) return;
         if (drop == null || activeTicks > 180) {
-            if (collectingItem != null && activeTicks <= 180 && ++dropChaseTicks <= 5) {
+            if (collectingItem != null && activeTicks <= 180 && ++dropChaseTicks <= (dropChaseEntityId < 0 ? 20 : 5)) {
                 statusText = "checking pickup";
                 return;
             }
-            finishActive("partial", "no eligible pickup confirmed", currentTick);
+            int gained = collectingItem == null ? 0 : GuiHands.countItem(player, collectingItem) - collectingBefore;
+            finishActive("partial", gained > 0 ? "gained " + gained + " " + active.target() + ", no more in reach"
+                : "no eligible pickup confirmed", currentTick);
             return;
         }
         dropChaseTicks = 0;
         if (dropChaseEntityId != drop.getId()) {
             route.clear();
             dropChaseEntityId = drop.getId();
-            collectingItem = drop.getStack().getItem();
-            collectingBefore = GuiHands.countItem(player, collectingItem);
+            if (collectingItem != drop.getStack().getItem()) {
+                collectingItem = drop.getStack().getItem();
+                collectingBefore = GuiHands.countItem(player, collectingItem);
+            }
         }
         int attempts = dropChaseCounts.merge(drop.getId(), 1, Integer::sum);
         if (attempts > 80) {
@@ -5920,6 +6028,7 @@ final class TaskRunner {
     }
 
     private void resetDropCollection() {
+        lowPickup = null;
         leafPickup = null;
         dropChaseEntityId = -1;
         dropChaseTicks = 0;
@@ -6234,6 +6343,10 @@ final class TaskRunner {
         }
         boolean pour = cover == ObsidianCut.Protection.POUR;
         BlockPos feet = player.getBlockPos();
+        if (cover == ObsidianCut.Protection.CUT_READY && pickupRim(player, pos) && canAimAt(player, pos)) {
+            inspectPocket(pos);
+            if (openPocket(player, world, pos)) return false;
+        }
         boolean dry = canMineNow(player) && ObsidianCut.stance(perception, pos, feet, pour, false);
         boolean wet = !dry && canWade(player, world, pos)
             && ObsidianCut.wetStance(perception, pos, feet, p -> clearSheetStep(world, p));
@@ -6322,6 +6435,10 @@ final class TaskRunner {
             return;
         }
         Vec3d aim = obsidianCut.aim();
+        if (obsidianCut.age(tick) >= 3 && pickupRim(player, cut)) {
+            inspectPocket(cut);
+            if (openPocket(player, world, cut)) return;
+        }
         motor.lookAtPoint(aim, Motor.LookMode.NORMAL);
         perception.inspectChannelPoint(Vec3d.ofCenter(cut.down()));
         statusText = "retrieving " + active.target() + " from the cut";
@@ -9885,7 +10002,7 @@ final class TaskRunner {
             Item item = candidate.getStack().getItem();
             int before = GuiHands.countItem(player, item);
             leafPickup = new LeafPickup(candidate.getId(), item, candidate.getBlockPos().down(), before, tick);
-            if (active != null && active.kind() == TaskKind.COLLECT_DROPS) {
+            if (active != null && active.kind() == TaskKind.COLLECT_DROPS && collectingItem != item) {
                 collectingItem = item;
                 collectingBefore = before;
             }
@@ -9962,7 +10079,9 @@ final class TaskRunner {
         boolean lockedFace = active != null && activeTargetBlock != null
             && (active.kind() == TaskKind.MINE_ORE || active.kind() == TaskKind.GATHER_BLOCK);
         boolean wantGravel = active != null && active.kind() == TaskKind.GATHER_FLINT;
+        Item match = requestedDrop(active);
         for (ItemEntity item : perception.visibleDrops()) {
+            if (match != null && !item.getStack().isOf(match)) continue;
             if (ignoredDrops.contains(item.getId())) continue;
             double dSq = item.squaredDistanceTo(player);
             if (dSq > rSq) continue;
@@ -9977,9 +10096,10 @@ final class TaskRunner {
             if (OreRecovery.isOreDrop(it) && (oreThreatened(player.getBlockPos(), dropPos) || !safeOreStep(dropPos))) continue;
             boolean food = Motor.foodScore(item.getStack(), true) > 0;
             if (food && (behindRetreat(player.getBlockPos(), dropPos) || !safeForFood(player, lastTick))) continue;
-            if (!raised && !dryPassage(dropPos)
-                    || (food || it == Items.OBSIDIAN) && perception.isNearKnownLava(dropPos.getX(), dropPos.getY(), dropPos.getZ())) continue;
-            boolean requested = active != null && active.kind() == TaskKind.GATHER_BLOCK && active.target() != null
+            boolean low = high && PickupPassage.adjacent(player.getBlockPos(), dropPos);
+            if (!raised && !low && !dryPassage(dropPos)
+                    || (food || low || it == Items.OBSIDIAN) && perception.isNearKnownLava(dropPos.getX(), dropPos.getY(), dropPos.getZ())) continue;
+            boolean requested = it == match || active != null && active.kind() == TaskKind.GATHER_BLOCK && active.target() != null
                 && !isStoneRequest(active.target())
                 && Registries.ITEM.getId(it).getPath().equals(VanillaRecipeCatalog.stripNamespace(active.target()));
             if ((raised || !requested) && InventoryTriage.isJunkItem(it)) continue;
@@ -9999,7 +10119,8 @@ final class TaskRunner {
             // Don't spend the last workspace on incidental wool or snacks.
             boolean incidental = !high && !requested && !supply && !meal && !item.getStack().isIn(ItemTags.LOGS);
             if (!valuable || !InventoryTriage.canAccept(player.getInventory(), item.getStack(), incidental)) continue;
-            double score = dSq - (meal ? 150.0 : high ? 100.0 : 0.0) - (wantGravel && it == Items.FLINT ? 100.0 : 0.0);
+            double score = dSq - (meal ? 150.0 : high ? 100.0 : 0.0) - (wantGravel && it == Items.FLINT ? 100.0 : 0.0)
+                - (low ? 3.0 : 0);
             if (score < bestScore && (!raised || canLowerDrop(player, item))) {
                 bestScore = score;
                 best = item;

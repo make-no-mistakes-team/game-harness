@@ -110,6 +110,8 @@ final class ObsidianCut {
                 && !Perception.isHazardBlock(floor) && Perception.isSolidSupport(sight.getObserved(feet.down(2))))) return false;
         if (rise < 1 && sight.isNearKnownFluidAboveOrSide(cut.getX(), cut.getY(), cut.getZ())) return false;
         if (rise < 2 && Math.abs(dx) <= 1 && Math.abs(dz) <= 1) return true;
+        if (!pouring && steps == 1 && rise == 2 && PickupPassage.open(sight, cut)
+                && PickupPassage.exit(sight, cut, p -> true)) return true;
         // From a raised tread the player must be able to step down beside the opening. The
         // cut itself cannot be that step: its new floor is unknown until after the break.
         for (Direction side : Direction.Type.HORIZONTAL) {
@@ -183,11 +185,7 @@ final class ObsidianCut {
         for (int dy = 2; dy <= 3; dy++) {
             if (!Pathfinder.dry(sight.getObserved(cut.up(dy))) || !unchanged.test(cut.up(dy))) return false;
         }
-        for (var side : Direction.Type.HORIZONTAL) {
-            var stair = cut.offset(side).up();
-            if (landing(sight, stair) && Pathfinder.dry(sight.getObserved(stair)) && clear.test(stair)) return true;
-        }
-        return false;
+        return PickupPassage.exit(sight, cut, clear);
     }
 
     private BlockPos survey;

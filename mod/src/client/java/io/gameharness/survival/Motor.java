@@ -906,6 +906,10 @@ final class Motor {
         return mineBlock(pos, allowClearMask, allowDigObstructor, null, HeldMining.Purpose.ORDINARY, () -> true);
     }
 
+    void minePassage(BlockPos pos, BooleanSupplier guard) {
+        mineBlock(pos, false, false, null, HeldMining.Purpose.ORDINARY, guard);
+    }
+
     /** The guard must verify live containment and retreat for this exact cut without acting. */
     void mineGuarded(BlockPos pos, BooleanSupplier guard) {
         mineBlock(pos, false, false, null, HeldMining.Purpose.CONTAINED, guard);

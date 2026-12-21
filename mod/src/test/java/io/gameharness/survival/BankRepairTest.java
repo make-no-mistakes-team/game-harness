@@ -116,6 +116,11 @@ final class BankRepairTest {
             bank.solid.add(new BlockPos(x, -2, z));
         }
         assertNull(PortalWorksite.findDry(bank, START, PortalWorksite.Method.MOLD, 11, Set.of()));
+        // The two-deep depression cannot drain through the bottom of a floating pad.
+        assertNull(PortalWorksite.nextMold(bank, bank.lava, START, 11, Set.of(), Set.of(), Set.of()));
+        for (int x = 4; x <= 9; x++) for (int z = -2; z <= 3; z++) {
+            for (int y = -3; y < 0; y++) bank.solid.add(new BlockPos(x, y, z));
+        }
         var path = PortalWorksite.nextMold(bank, bank.lava, START, 11, Set.of(), Set.of(), Set.of());
         assertNotNull(path);
         assertTrue(path.bestNode().getX() >= 4);

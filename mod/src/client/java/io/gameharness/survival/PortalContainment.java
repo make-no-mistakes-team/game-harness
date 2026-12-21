@@ -34,9 +34,19 @@ record PortalContainment(ShoreSite site, boolean mold, Function<BlockPos, BlockS
         for (BlockPos base : List.of(site.a1(), site.a2())) {
             BlockPos back = base.offset(site.inward());
             BlockPos lip = base.offset(site.shore());
-            if (!solid(mold ? lip.down() : lip) || !solid(back) && !(formingBack && source(back, false))) return false;
+            if (!solid(lip) || !solid(back) && !(formingBack && source(back, false))) return false;
         }
-        return mold || solid(site.a0()) && solid(site.a3());
+        return solid(site.a0()) && solid(site.a3());
+    }
+
+    private boolean moldPocket(BlockPos end, BlockPos water) {
+        if (!mold || !site.waterTrench().equals(water) || !source(water, true)
+                || !solid(end.down()) || !solid(end.offset(site.inward())) || !solid(end.offset(site.shore()))) return false;
+        if (!read.apply(site.a1().down()).isOf(Blocks.OBSIDIAN)
+                || !read.apply(site.a2().down()).isOf(Blocks.OBSIDIAN)) return false;
+        boolean first = end.equals(site.a0());
+        return solid(end.offset(first ? site.backAlong() : site.along()))
+            && read.apply(first ? site.a1() : site.a2()).isOf(Blocks.WATER);
     }
 
     private boolean threshold() {
@@ -58,6 +68,8 @@ record PortalContainment(ShoreSite site, boolean mold, Function<BlockPos, BlockS
         if (above.getBlock() instanceof FallingBlock) return false;
         if (stage == Stage.OPEN_DIVIDER && p.equals(site.a2()))
             return site.waterTrench().equals(activeWater) && new ShoreWaterfall(site).canRelease(read);
+        if (stage == Stage.OPEN_MOLD_LEFT && p.equals(site.a0()) || stage == Stage.OPEN_MOLD_RIGHT && p.equals(site.a3()))
+            return moldPocket(p, activeWater) && above.isAir();
         if (stage == Stage.MINE_TRENCH && (p.equals(site.a1().down()) || p.equals(site.a2().down()))) {
             if (!site.waterTrench().equals(activeWater) || !source(activeWater, true) || !threshold()) return false;
             BlockPos other = p.equals(site.a1().down()) ? site.a2() : site.a1();
@@ -71,13 +83,6 @@ record PortalContainment(ShoreSite site, boolean mold, Function<BlockPos, BlockS
             case MINE_FOOT1_PIT -> p.equals(site.waterFoot1()) && footPocket(p);
             case MINE_S1, MINE_S2, MINE_TRENCH -> (p.equals(site.a1()) || p.equals(site.a2()))
                 && solid(p.down()) && basin(stage != Stage.MINE_TRENCH);
-            case MINE_DRAIN1, MINE_DRAIN2 -> {
-                boolean dry = true;
-                for (Direction side : Direction.Type.HORIZONTAL) {
-                    if (!read.apply(p.offset(side)).getFluidState().isEmpty()) dry = false;
-                }
-                yield dry;
-            }
             default -> false;
         };
     }
@@ -89,24 +94,21 @@ record PortalContainment(ShoreSite site, boolean mold, Function<BlockPos, BlockS
             case WATER_FOOT0, WATER_FOOT1 -> solid(p.down()) && footPocket(p);
             case WATER_BACK1, WATER_BACK2 -> solid(p.down()) && source(p.offset(site.inward()), false) && basin(true);
             case WATER_TRENCH -> threshold();
-            case WATER_MOLD_LEFT, WATER_MOLD_RIGHT -> solid(p.down()) && solid(p.offset(site.inward()))
-                && solid(p.offset(site.shore()).down(2));
-            default -> solid(site.a1().down()) && solid(site.a2().down())
-                && solid(site.a1().offset(site.inward())) && solid(site.a2().offset(site.inward()));
+            default -> false;
         };
     }
 
     boolean canPour(BlockPos target, BlockPos water) {
         if (water == null || !source(water, true)) return false;
-        if (!mold && water.equals(new ShoreWaterfall(site).source()))
+        if (water.equals(new ShoreWaterfall(site).source()))
             return new ShoreWaterfall(site).cools(target, read);
+        if (target.equals(site.a0()) || target.equals(site.a3())) return moldPocket(target, water);
         if (target.equals(site.a1().down()) || target.equals(site.a2().down())) {
             if (!water.equals(site.waterTrench()) || !threshold()) return false;
             return read.apply(target.up()).isOf(Blocks.WATER)
                 || read.apply(target.offset(target.equals(site.a1().down()) ? site.along() : site.backAlong()))
                     .isOf(Blocks.WATER);
         }
-        return target.getManhattanDistance(water) == 1
-            && (solid(target.down()) || target.getY() == site.a0().getY() + 3);
+        return false;
     }
 }

@@ -82,7 +82,7 @@ final class ShoreWaterfallTest {
             assertEquals(6, fall.supports().size());
             var boundary = new PortalContainment(site, false, this::read);
             assertTrue(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));
-            assertFalse(boundary.canWater(Stage.FEED_WATERFALL, site.waterLintel2()));
+            assertFalse(boundary.canWater(Stage.FEED_WATERFALL, site.a3().up(3)));
             set(fall.channel().offset(site.shore()), Blocks.DIRT);
             assertFalse(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));
             set(fall.channel().offset(site.shore()), Blocks.AIR);

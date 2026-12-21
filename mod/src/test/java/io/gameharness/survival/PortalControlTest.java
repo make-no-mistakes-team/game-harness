@@ -100,20 +100,30 @@ final class PortalControlTest {
 
     @Test void dryMoldStartsWithoutPassiveFeetAndUsesTheSameVerifiedThreshold() {
         var boundary = containment(true);
-        cells.put(SITE.a0(), Blocks.AIR);
-        cells.put(SITE.a3(), Blocks.AIR);
+        cells.put(SITE.a1(), Blocks.AIR);
+        cells.put(SITE.a2(), Blocks.AIR);
         cells.put(SITE.a1().offset(SITE.shore()), Blocks.AIR);
-        cells.put(SITE.a2().offset(SITE.shore()), Blocks.AIR);
         cells.put(SITE.a1().down(), Blocks.AIR);
         cells.put(SITE.a2().down(), Blocks.AIR);
+        assertFalse(boundary.canWater(Stage.WATER_TRENCH, SITE.a1()));
+        cells.remove(SITE.a1().offset(SITE.shore()));
         assertTrue(boundary.canWater(Stage.WATER_TRENCH, SITE.a1()));
-        assertFalse(containment(false).canWater(Stage.WATER_TRENCH, SITE.a1()));
         cells.put(SITE.a1(), Blocks.WATER);
         assertTrue(boundary.canPour(SITE.a1().down(), SITE.a1()));
         cells.put(SITE.a1().down(), Blocks.OBSIDIAN);
         cells.put(SITE.a2().down(), Blocks.OBSIDIAN);
+        assertFalse(boundary.canCut(Stage.OPEN_MOLD_LEFT, SITE.a0(), SITE.a1()), "overhead still sealed");
+        cells.put(SITE.a0().up(), Blocks.AIR);
+        cells.put(SITE.a3().up(), Blocks.AIR);
+        assertTrue(boundary.canCut(Stage.OPEN_MOLD_LEFT, SITE.a0(), SITE.a1()));
+        assertFalse(boundary.canCut(Stage.OPEN_MOLD_RIGHT, SITE.a3(), SITE.a1()));
+        cells.put(SITE.a0(), Blocks.AIR);
         assertTrue(boundary.canPour(SITE.a0(), SITE.a1()));
         assertFalse(boundary.canPour(SITE.a3(), SITE.a1()));
+        cells.put(SITE.a2(), Blocks.WATER);
+        assertTrue(boundary.canCut(Stage.OPEN_MOLD_RIGHT, SITE.a3(), SITE.a1()));
+        cells.put(SITE.a3().offset(SITE.along()), Blocks.LAVA);
+        assertFalse(boundary.canCut(Stage.OPEN_MOLD_RIGHT, SITE.a3(), SITE.a1()));
     }
 
     @Test void arrivingOnTheCorrectTreadStillRequiresBothBootsClearOfTheDrain() {

@@ -25,17 +25,15 @@ record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sou
         cells.addAll(site.interiorCells());
         for (BlockPos base : List.of(site.a0(), site.a1(), site.a2(), site.a3())) {
             cells.add(base.offset(site.shore()));
-            if (work.method() == Method.SHORE) cells.add(base.offset(site.shore()).up());
+            cells.add(base.offset(site.shore()).up());
         }
-        for (var base : List.of(site.a1(), site.a2())) {
-            cells.add(base.offset(site.inward()));
-            cells.add(base.offset(site.inward()).up());
+        if (work.method() == Method.SHORE) {
+            for (var base : List.of(site.a1(), site.a2())) {
+                cells.add(base.offset(site.inward()));
+                cells.add(base.offset(site.inward()).up());
+            }
         }
-        cells.add(site.s7());
-        if (work.method() == Method.MOLD) {
-            cells.add(site.dryStep());
-            cells.add(site.dryTower().down());
-        }
+        cells.addAll(new ShoreWaterfall(site).supports());
         return cells;
     }
 

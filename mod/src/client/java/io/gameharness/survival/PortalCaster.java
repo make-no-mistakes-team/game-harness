@@ -42,8 +42,7 @@ final class PortalCaster {
         CLEAR_BANK,
         PREPARE_DRY,
         PLACE_FRAME,
-        WATER_MOLD_LEFT, POUR_MOLD_LEFT, RECLAIM_MOLD_LEFT,
-        WATER_MOLD_RIGHT, POUR_MOLD_RIGHT, RECLAIM_MOLD_RIGHT,
+        OPEN_MOLD_LEFT, POUR_MOLD_LEFT, OPEN_MOLD_RIGHT, POUR_MOLD_RIGHT,
         // A shallow edge uses one divider to form both feet and the pool-side pad.
         PLACE_DIVIDER, WET_BASE, WAIT_NEAR_FOOT, OPEN_DIVIDER, WAIT_FAR_FOOT,
         // Irregular banks can require two independent pockets.
@@ -72,36 +71,7 @@ final class PortalCaster {
         POUR_BOTTOM2,
         RECLAIM_TRENCH,
         WATERFALL_SUPPORTS, CROSS_THRESHOLD, FEED_WATERFALL, CAST_WATERFALL, RECOVER_WATERFALL,
-        // Separate dry mold. Its supply can be on a different bank.
-        MINE_DRAIN1,
-        MINE_DRAIN2,
-        PLACE_S3,
-        WATER_LEFT1,
-        POUR_LEFT1,
-        RECLAIM_LEFT1,
-        PLACE_S4,
-        WATER_LEFT2,
-        POUR_LEFT2,
-        RECLAIM_LEFT2,
-        PLACE_S5,
-        WATER_RIGHT1,
-        POUR_RIGHT1,
-        RECLAIM_RIGHT1,
-        PLACE_S6,
-        WATER_RIGHT2,
-        POUR_RIGHT2,
-        RECLAIM_RIGHT2,
-        // Stage 4: 1-high shore step (#7), back column top (#8), corner (#9) + lintel pours #1 & #2
-        PLACE_S7,
-        PLACE_S8,
-        PLACE_S9,
-        WATER_LINTEL1,
-        POUR_LINTEL1,
-        RECLAIM_LINTEL1,
-        WATER_LINTEL2,
-        POUR_LINTEL2,
-        RECLAIM_LINTEL2,
-        // Stage 5: wait for interior water to drain, ignite with flint & steel, step into Nether!
+        // Finish only after the field has drained and the frame is intact.
         DRAIN_INTERIOR,
         IGNITE,
         ENTER_PORTAL
@@ -176,30 +146,15 @@ final class PortalCaster {
         // Mold, curb and temporary support locations.
         BlockPos s1() { return a1(); }
         BlockPos s2() { return a2(); }
-        BlockPos s3() { return a1().offset(inward).up(1); }
-        BlockPos s4() { return a1().offset(inward).up(2); }
-        BlockPos s5() { return a2().offset(inward).up(1); }
-        BlockPos s6() { return a2().offset(inward).up(2); }
-        BlockPos s7() { return a1().offset(shore(), 2).up(1); }
-        BlockPos s8() { return a2().offset(inward).up(3); }
+        // The carried-obsidian method needs a temporary corner.
         BlockPos s9() { return a0().up(3); }
 
-        List<BlockPos> allSupportCells() {
-            return List.of(s1(), s2(), s3(), s4(), s5(), s6(), s7(), s8(), s9());
-        }
-
-        // Water source cells for enclosed pockets and separate dry molds.
+        // Water source cells used to prepare an irregular bank.
         BlockPos waterFoot0() { return a0().offset(shore()); }
         BlockPos waterFoot1() { return a3().offset(shore()); }
         BlockPos waterBack1() { return a1(); }
         BlockPos waterBack2() { return a2(); }
         BlockPos waterTrench() { return a1(); }
-        BlockPos waterLeft1() { return a1().up(1); }
-        BlockPos waterLeft2() { return a1().up(2); }
-        BlockPos waterRight1() { return a2().up(1); }
-        BlockPos waterRight2() { return a2().up(2); }
-        BlockPos waterLintel1() { return a2().up(3); }
-        BlockPos waterLintel2() { return a3().up(3); }
 
         boolean isFrameOrInterior(BlockPos pos) {
             int y = pos.getY() - foot0.getY();
@@ -915,18 +870,14 @@ final class PortalCaster {
             case CLEAR_BANK -> tickClearBank(player, world);
             case PREPARE_DRY -> tickPrepareDry(player, world);
             case PLACE_FRAME -> tickPlaceFrame(player, world);
-            case WATER_MOLD_LEFT -> tickPlaceWater(player, world, site.a1(), site.a1().offset(site.inward()), site.shore(),
-                site.a1().offset(site.shore(), 2), null, null, Stage.POUR_MOLD_LEFT, "wetting left mold");
+            case OPEN_MOLD_LEFT -> tickMineSingleBlock(player, world, site.a0(), workStand(site.a1(), 1),
+                Stage.POUR_MOLD_LEFT, "opening left foot pocket");
             case POUR_MOLD_LEFT -> tickPourLavaCell(player, world, site.a0(), site.a0().down(), Direction.UP,
-                site.a0().offset(site.shore(), 2), null, null, false, Stage.RECLAIM_MOLD_LEFT, "casting left foot");
-            case RECLAIM_MOLD_LEFT -> tickReclaimWater(player, world, site.a1(), site.a1().offset(site.shore(), 2),
-                null, null, Stage.WATER_MOLD_RIGHT, "reclaiming left mold water");
-            case WATER_MOLD_RIGHT -> tickPlaceWater(player, world, site.a2(), site.a2().offset(site.inward()), site.shore(),
-                site.a2().offset(site.shore(), 2), null, null, Stage.POUR_MOLD_RIGHT, "wetting right mold");
+                workStand(site.a1(), 1), null, null, false, Stage.OPEN_MOLD_RIGHT, "casting left foot");
+            case OPEN_MOLD_RIGHT -> tickMineSingleBlock(player, world, site.a3(), workStand(site.a2(), 1),
+                Stage.POUR_MOLD_RIGHT, "opening right foot pocket");
             case POUR_MOLD_RIGHT -> tickPourLavaCell(player, world, site.a3(), site.a3().down(), Direction.UP,
-                site.a3().offset(site.shore(), 2), null, null, false, Stage.RECLAIM_MOLD_RIGHT, "casting right foot");
-            case RECLAIM_MOLD_RIGHT -> tickReclaimWater(player, world, site.a2(), site.a2().offset(site.shore(), 2),
-                null, null, Stage.PLACE_S3, "reclaiming right mold water");
+                workStand(site.a2(), 1), null, null, false, Stage.RECLAIM_TRENCH, "casting right foot");
 
             case PLACE_DIVIDER -> tickPlaceCobble(player, world, site.a2(), workStand(site.a2(), 1),
                 null, null, true, Stage.WET_BASE, "placing a temporary divider");
@@ -983,60 +934,14 @@ final class PortalCaster {
             case POUR_BOTTOM1 -> tickPourLavaCell(player, world, site.a1().down(), site.a1().down().offset(site.inward()), site.shore(),
                 workStand(site.a2(), 1), null, null, true, Stage.POUR_BOTTOM2, "casting bottom threshold #1");
             case POUR_BOTTOM2 -> tickPourLavaCell(player, world, site.a2().down(), site.a2().down().offset(site.inward()), site.shore(),
-                workStand(site.a2(), 1), null, null, true, Stage.RECLAIM_TRENCH, "casting bottom threshold #2");
+                workStand(site.a2(), 1), null, null, true, moldCast ? Stage.OPEN_MOLD_LEFT : Stage.RECLAIM_TRENCH, "casting bottom threshold #2");
             case RECLAIM_TRENCH -> tickReclaimWater(player, world, site.waterTrench(), workStand(site.a1(), 1), null, null,
-                moldCast ? Stage.MINE_DRAIN1 : Stage.WATERFALL_SUPPORTS, "reclaiming trench water");
+                Stage.WATERFALL_SUPPORTS, "reclaiming trench water");
 
             case WATERFALL_SUPPORTS, CROSS_THRESHOLD, FEED_WATERFALL, CAST_WATERFALL, RECOVER_WATERFALL ->
                 tickWaterfall(player, world, new ShoreWaterfall(site));
 
-            // The dry mold has no in-pool working platform.
-            case MINE_DRAIN1 -> tickMineSingleBlock(player, world, workStand(site.a1(), 1).down(), moldCast ? work.dock() : workStand(site.a1(), 2), Stage.MINE_DRAIN2, "digging drain gutter #1");
-            case MINE_DRAIN2 -> tickMineSingleBlock(player, world, workStand(site.a2(), 1).down(), workStand(site.a2(), 2), moldCast ? Stage.WATER_MOLD_LEFT : Stage.PLACE_S3, "digging drain gutter #2");
-            case PLACE_S3 -> tickPlaceCobble(player, world, site.s3(), workStand(site.a1(), 2), null, null, false, Stage.WATER_LEFT1, "placing left waterfall backstop #1");
-            case WATER_LEFT1 -> tickPlaceWater(player, world, site.waterLeft1(), site.s3(), site.shore(),
-                workStand(site.a1(), 2), null, null, Stage.POUR_LEFT1, "pouring left pillar water #1");
-            case POUR_LEFT1 -> tickPourLavaCell(player, world, site.a0().up(1), site.a0(), Direction.UP,
-                workStand(site.a0(), 2), null, null, false, Stage.RECLAIM_LEFT1, "casting left pillar #1");
-            case RECLAIM_LEFT1 -> tickReclaimWater(player, world, site.waterLeft1(), workStand(site.a1(), 2), null, null, Stage.PLACE_S4, "reclaiming left pillar water #1");
-            case PLACE_S4 -> tickPlaceCobble(player, world, site.s4(), workStand(site.a1(), 2), moldCast ? step() : null, null, false, Stage.WATER_LEFT2, "placing left waterfall backstop #2");
-            case WATER_LEFT2 -> tickPlaceWater(player, world, site.waterLeft2(), site.s4(), site.shore(),
-                workStand(site.a1(), 2), null, null, Stage.POUR_LEFT2, "pouring left pillar water #2");
-            case POUR_LEFT2 -> tickPourLavaCell(player, world, site.a0().up(2), site.a0().up(1), Direction.UP,
-                workStand(site.a0(), 2), moldCast ? step() : null, null, false, Stage.RECLAIM_LEFT2, "casting left pillar #2");
-            case RECLAIM_LEFT2 -> tickReclaimWater(player, world, site.waterLeft2(), workStand(site.a1(), 2), null, null, Stage.PLACE_S5, "reclaiming left pillar water #2");
 
-            // Stage 3b: cast right pillar layer-by-layer (y=64 then y=65) so ZERO water crosses a3!
-            case PLACE_S5 -> tickPlaceCobble(player, world, site.s5(), workStand(site.a2(), 2), null, null, false, Stage.WATER_RIGHT1, "placing right waterfall backstop #1");
-            case WATER_RIGHT1 -> tickPlaceWater(player, world, site.waterRight1(), site.s5(), site.shore(),
-                workStand(site.a2(), 2), null, null, Stage.POUR_RIGHT1, "pouring right pillar water #1");
-            case POUR_RIGHT1 -> tickPourLavaCell(player, world, site.a3().up(1), site.a3(), Direction.UP,
-                workStand(site.a3(), 2), null, null, false, Stage.RECLAIM_RIGHT1, "casting right pillar #1");
-            case RECLAIM_RIGHT1 -> tickReclaimWater(player, world, site.waterRight1(), workStand(site.a2(), 2), null, null, Stage.PLACE_S6, "reclaiming right pillar water #1");
-            case PLACE_S6 -> tickPlaceCobble(player, world, site.s6(), workStand(site.a2(), 2), moldCast ? step() : null, null, false, Stage.WATER_RIGHT2, "placing right waterfall backstop #2");
-            case WATER_RIGHT2 -> tickPlaceWater(player, world, site.waterRight2(), site.s6(), site.shore(),
-                workStand(site.a2(), 2), null, null, Stage.POUR_RIGHT2, "pouring right pillar water #2");
-            case POUR_RIGHT2 -> tickPourLavaCell(player, world, site.a3().up(2), site.a3().up(1), Direction.UP,
-                workStand(site.a3(), 2), moldCast ? step() : null, null, false, Stage.RECLAIM_RIGHT2, "casting right pillar #2");
-            case RECLAIM_RIGHT2 -> tickReclaimWater(player, world, site.waterRight2(), workStand(site.a2(), 2), null, null, Stage.PLACE_S7, "reclaiming right pillar water #2");
-
-            // A recessed shore already gives one block of elevation; dry molds need a second step.
-            case PLACE_S7 -> moldCast ? buildDryStair(player, world)
-                : tickPlaceCobble(player, world, step(), workStand(site.a2(), 2), null, null, false, Stage.PLACE_S8, "placing shore step-up block");
-            case PLACE_S8 -> tickPlaceCobble(player, world, site.s8(), site.s7().up(), upperStep(), upperTower(), false, Stage.PLACE_S9, "placing lintel waterfall backstop");
-            case PLACE_S9 -> tickPlaceCobble(player, world, site.s9(), site.s7().up(), upperStep(), upperTower(), false, Stage.WATER_LINTEL1, "placing upper corner support");
-            case WATER_LINTEL1 -> tickPlaceWater(player, world, site.waterLintel1(), site.s8(), site.shore(),
-                site.s7().up(), upperStep(), upperTower(), Stage.POUR_LINTEL1, "pouring drained lintel waterfall #1");
-            case POUR_LINTEL1 -> tickPourLavaCell(player, world, site.a1().up(3), site.s9(), site.along(),
-                workStand(site.a2(), 2), null, null, false, Stage.RECLAIM_LINTEL1, "casting top lintel #1");
-            case RECLAIM_LINTEL1 -> tickReclaimWater(player, world, site.waterLintel1(), workStand(site.a2(), 2), upperStep(), upperTower(), Stage.WATER_LINTEL2, "reclaiming lintel water #1");
-            case WATER_LINTEL2 -> tickPlaceWater(player, world, site.waterLintel2(), site.a3().up(2), Direction.UP,
-                site.s7().up(), upperStep(), upperTower(), Stage.POUR_LINTEL2, "pouring final lintel water");
-            case POUR_LINTEL2 -> tickPourLavaCell(player, world, site.a2().up(3), site.a1().up(3), site.along(),
-                workStand(site.a3(), 2), null, null, false, Stage.RECLAIM_LINTEL2, "casting top lintel #2");
-            case RECLAIM_LINTEL2 -> tickReclaimWater(player, world, site.waterLintel2(), workStand(site.a3(), 2), upperStep(), upperTower(), Stage.DRAIN_INTERIOR, "reclaiming final water");
-
-            // Stage 5: drain, ignite, enter Nether!
             case DRAIN_INTERIOR -> tickDrainInterior(player, world);
             case IGNITE -> tickIgnite(player, world);
             case ENTER_PORTAL -> tickEnterPortal(player, world);
@@ -1098,7 +1003,8 @@ final class PortalCaster {
             }
             setStage(Stage.FEED_WATERFALL);
         }
-        if (!fall.canStand(feet, world::getBlockState)) {
+        boolean fetching = moldCast && stage == Stage.CAST_WATERFALL && (approach != null || returning);
+        if (!fetching && !fall.canStand(feet, world::getBlockState)) {
             if (stageTicks > 100) return fail("lost the cooled platform");
             statusText = "returning to the cooled platform";
             navigateDryAroundPool(player, world, fall.pad());
@@ -1137,6 +1043,7 @@ final class PortalCaster {
     }
 
     private BlockPos workStand(BlockPos base, int depth) {
+        if (moldCast) return base.offset(site.inward(), depth).up();
         BlockPos pad = base.offset(site.shore(), depth);
         return work.method() == Method.SHORE ? pad.up() : pad;
     }
@@ -1145,15 +1052,6 @@ final class PortalCaster {
         return workStand(site.a1(), 2);
     }
 
-    private BlockPos upperStep() { return moldCast ? site.dryStep() : step(); }
-    private BlockPos upperTower() { return moldCast ? site.dryTower() : null; }
-
-    private RunStatus buildDryStair(ClientPlayerEntity player, ClientWorld world) {
-        if (!isSolidBackstop(world, site.dryStep())) return prepareCell(player, world, site.dryStep(), true);
-        if (!isSolidBackstop(world, site.dryTower())) return prepareCell(player, world, site.dryTower(), true);
-        setStage(Stage.PLACE_S8);
-        return RunStatus.RUNNING;
-    }
 
     /**
      * Pure resume decision for the stage-2 backstop sequence. Interior cell a2 must be plugged with
@@ -1191,7 +1089,7 @@ final class PortalCaster {
         if (work != null && frameRequested == frame) {
             var progress = new PortalSurvey.Progress(placedFrame.size(), observedPouredCells.size() + (pendingPour == null ? 0 : 1),
                 paidSupports.size(), activeWaterPos != null, latchedIgnited,
-                (suspended == null ? stage : suspended).ordinal() <= Stage.MINE_DRAIN2.ordinal());
+                (suspended == null ? stage : suspended).ordinal() < Stage.WATERFALL_SUPPORTS.ordinal());
             var supply = PortalSupply.from(work, probe, perception.observedLava(), skippedLavaCells, failedApproaches);
             String obstacle = work.dock().getSquaredDistance(player.getBlockPos()) > 24 * 24
                 ? "return to the paid portal worksite" : unresolved;
@@ -1532,6 +1430,14 @@ final class PortalCaster {
     }
 
     private RunStatus tickPrepareDry(ClientPlayerEntity player, ClientWorld world) {
+        if (moldCast) {
+            // Start the channel below boot level. A surface water source
+            // escapes across a flat work area and can consume the supply.
+            if (!new ShoreWaterfall(site).containedBase(world::getBlockState))
+                return fail("incomplete dry basin floor at " + site.a1().toShortString());
+            setStage(Stage.MINE_TRENCH);
+            return RunStatus.RUNNING;
+        }
         for (BlockPos base : List.of(site.a1(), site.a2())) {
             BlockPos threshold = base.down();
             if (!world.getBlockState(threshold).isAir()) return prepareCell(player, world, threshold, false);
@@ -1539,17 +1445,8 @@ final class PortalCaster {
                 return fail("exposed unsafe threshold floor at " + threshold.toShortString());
             }
         }
-        if (frameRequested) {
-            frameOrder = site.frameBuildOrder();
-            setStage(Stage.PLACE_FRAME);
-        } else {
-            for (BlockPos base : List.of(site.a1(), site.a2())) {
-                BlockPos back = base.offset(site.inward());
-                if (!isSolidBackstop(world, back)) return prepareCell(player, world, back, true);
-            }
-            if (!isSolidBackstop(world, step())) return prepareCell(player, world, step(), true);
-            setStage(Stage.WATER_TRENCH);
-        }
+        frameOrder = site.frameBuildOrder();
+        setStage(Stage.PLACE_FRAME);
         return RunStatus.RUNNING;
     }
 
@@ -1684,7 +1581,7 @@ final class PortalCaster {
         }
         BlockState st = world.getBlockState(targetPos);
         if (st.isAir() || !st.getFluidState().isEmpty()) {
-            if ((foot || stage == Stage.MINE_DRAIN1 || stage == Stage.MINE_DRAIN2)
+            if (foot
                     && !Perception.isSolidSupport(world.getBlockState(targetPos.down()))) {
                 BlockPos bottom = targetPos.down();
                 if (work.method() == Method.SHORE && (world.getBlockState(bottom).isAir() || isStillLava(world, bottom))) {
@@ -1725,11 +1622,7 @@ final class PortalCaster {
     private RunStatus controlledCut(ClientPlayerEntity player, ClientWorld world, BlockPos p) {
         motor.requestSneak();
         if (!player.isSneaking() || !dryFooting(player, world)) return RunStatus.RUNNING;
-        if ((stage == Stage.MINE_DRAIN1 || stage == Stage.MINE_DRAIN2) && stageTicks < 24
-                && world.getBlockState(p.offset(site.inward())).isOf(Blocks.WATER)) {
-            statusText = "waiting for trench water to recede";
-            return RunStatus.RUNNING;
-        }
+
         if (!containment(world).canCut(stage, p, activeWaterPos) || !escape(player, world, p))
             return fail("lost containment or retreat at " + p.toShortString());
         Stage requested = stage;
@@ -1843,9 +1736,7 @@ final class PortalCaster {
         for (BlockPos p : new BlockPos[] { site.a1(), site.a2() }) {
             BlockState st = world.getBlockState(p);
             if (!st.isAir() && st.getFluidState().isEmpty() && !st.isOf(Blocks.OBSIDIAN)) {
-                BlockPos dryStand = p.equals(site.a1())
-                    ? site.a1().offset(site.shore()).up()
-                    : site.a2().offset(site.shore()).up();
+                BlockPos dryStand = workStand(p, 1);
                 Vec3d aim = motor.findAimPoint(p);
                 if (!canCut(st)) return fail("blocked threshold basin");
                 if (aim == null || underfoot(player, p)) {
@@ -1885,9 +1776,7 @@ final class PortalCaster {
         }
 
         // Stand safely sneaking at the dry stone lip directly opposite nextMine so we look cleanly down into the trench!
-        BlockPos dryStand = nextMine.equals(site.a1().down())
-            ? site.a1().offset(site.shore()).up()
-            : site.a2().offset(site.shore()).up();
+        BlockPos dryStand = workStand(nextMine.up(), 1);
         Vec3d aim = motor.findAimPoint(nextMine);
         if (!canCut(world.getBlockState(nextMine))) return fail("cannot open threshold trench");
         if (aim == null || underfoot(player, nextMine)) {
@@ -1926,7 +1815,7 @@ final class PortalCaster {
         }
 
         if (returning) {
-            if (stage != Stage.CAST_WATERFALL && !player.getBlockPos().equals(work.dock())
+            if ((moldCast || stage != Stage.CAST_WATERFALL) && !player.getBlockPos().equals(work.dock())
                     && !(dryFooting(player, world) && findAnyBucketPlaceAim(player, world, targetCell) != null)) {
                 statusText = "carrying lava back to the mold";
                 navigateDryAroundPool(player, world, work.dock());
@@ -1974,7 +1863,7 @@ final class PortalCaster {
             return fail("need an empty bucket to fetch lava: " + statusText);
         }
 
-        boolean platform = stage == Stage.CAST_WATERFALL;
+        boolean platform = !moldCast && stage == Stage.CAST_WATERFALL;
         if (dryFooting(player, world) && (approach == null || !player.getBlockPos().equals(approach.stand()))) {
             // The chosen path is an estimate. A safe, paid stance with a
             // current bucket ray needs no walk out to a nominated rim cell.
@@ -2041,7 +1930,7 @@ final class PortalCaster {
     private RunStatus tickDrainInterior(ClientPlayerEntity player, ClientWorld world) {
         statusText = "waiting for portal interior to drain";
         // Walk calmly to dry shore in front of the open a2 portal lane while water finishes draining
-        BlockPos stand = !moldCast && !frameRequested
+        BlockPos stand = !frameRequested
                 && new ShoreWaterfall(site).canStand(player.getBlockPos(), world::getBlockState)
             ? player.getBlockPos() : workStand(site.a2(), 2);
         if (!player.getBlockPos().equals(stand)) {
@@ -2333,7 +2222,7 @@ final class PortalCaster {
         previousAim = sample;
         if (!stable) return false;
         if (use == Use.TAKE_LAVA) {
-            boolean local = stage == Stage.CAST_WATERFALL
+            boolean local = !moldCast && stage == Stage.CAST_WATERFALL
                 ? new ShoreWaterfall(site).canStand(player.getBlockPos(), world::getBlockState)
                 : currentSupply().returnPaths().containsKey(player.getBlockPos());
             if (!local || !work.suppliesPour(target) || !observedProbe().isStillLava(target)
@@ -2481,11 +2370,8 @@ final class PortalCaster {
 
     private boolean isJumpingOntoStep(ClientPlayerEntity player) {
         if (site == null) return false;
-        boolean needStep = stage == Stage.PLACE_S8 || stage == Stage.PLACE_S9
-            || stage == Stage.WATER_LINTEL1 || stage == Stage.WATER_LINTEL2
-            || stage == Stage.RECLAIM_LINTEL1 || stage == Stage.RECLAIM_LINTEL2;
-        return (needStep || stage == Stage.PLACE_FRAME || stage == Stage.WATERFALL_SUPPORTS
-            || stage == Stage.CROSS_THRESHOLD) && player.getBlockY() <= site.s7().getY();
+        return (stage == Stage.PLACE_FRAME || stage == Stage.WATERFALL_SUPPORTS
+            || stage == Stage.CROSS_THRESHOLD) && player.getBlockY() <= site.a0().getY() + 1;
     }
 
     private static boolean isDirectlyAdjacentToLava(ClientWorld world, BlockPos feet) {

@@ -70,7 +70,7 @@ final class PortalWorksiteTest {
 
     @Test void levelingPaysForNotchesButDoesNotAuthorizeAnUnsupportedPlatformOrUnsafeCut() {
         Bank bank = new Bank();
-        BlockPos notch = PAD.a0().down();
+        BlockPos notch = PAD.a0().down().offset(PAD.inward());
         BlockPos raised = PAD.a1().up(2);
         bank.gaps.add(notch);
         bank.rock.add(raised);
@@ -78,7 +78,7 @@ final class PortalWorksiteTest {
         assertNotNull(site);
         assertTrue(site.clear().contains(raised));
         assertTrue(site.fill().contains(notch));
-        assertEquals(12, site.supports());
+        assertEquals(7, site.supports());
         bank.gaps.add(notch.down());
         assertNull(PortalWorksite.dry(bank, PAD, Method.MOLD));
         bank.gaps.clear();
@@ -123,7 +123,7 @@ final class PortalWorksiteTest {
         assertTrue(placed.containsAll(site.allFrameCells()));
         assertEquals(4, placed.size() - site.allFrameCells().size());
         assertNotEquals(site, PortalWorksite.findDry(bank, FEET, Method.FRAME, 4, Set.of(site)).site());
-        assertNull(PortalWorksite.findDry(bank, FEET, Method.MOLD, 10, Set.of()));
+        assertNull(PortalWorksite.findDry(bank, FEET, Method.MOLD, 5, Set.of()));
     }
 
     private static PortalSurvey.Stock stock(int supports) {
@@ -141,22 +141,22 @@ final class PortalWorksiteTest {
             bank.lava.add(FEET.add(-5, -1, z));
             bank.lava.add(FEET.add(6, -1, z));
         }
-        var shortfall = survey(bank, 9, false);
+        var shortfall = survey(bank, 4, false);
         assertEquals("mold", shortfall.quote().method());
         assertTrue(shortfall.quote().validSite(), shortfall.quote().reason());
         assertFalse(shortfall.quote().ready());
         assertEquals(2, shortfall.quote().missingSupports());
-        var funded = survey(bank, 11, false);
+        var funded = survey(bank, 6, false);
         assertTrue(funded.quote().ready());
         assertEquals(shortfall.work(), funded.work());
         var frame = survey(bank, 0, true);
         assertEquals(4, frame.quote().missingSupports());
         assertFalse(frame.quote().ready());
         assertTrue(survey(bank, 4, true).quote().ready());
-        bank.gaps.add(PAD.a0().down());
+        bank.gaps.add(PAD.a0().down().offset(PAD.inward()));
         var notch = PortalWorksite.dry(bank, PAD, Method.MOLD);
         var supply = PortalSupply.from(notch, bank, bank.lava, Set.of(), Set.of());
-        assertEquals(1, PortalSurvey.price(notch, stock(11), supply, frame.report(),
+        assertEquals(1, PortalSurvey.price(notch, stock(6), supply, frame.report(),
             PortalSurvey.Progress.NEW, null).quote().missingSupports());
     }
 

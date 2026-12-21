@@ -7,6 +7,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,9 +80,8 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
             for (int depth = 1; depth <= 3; depth++) {
                 for (int x = -3; x <= 0; x++) {
                     ShoreSite site = new ShoreSite(feet.offset(inward, depth).offset(along, x), along, inward);
-                    if (rejected.contains(site)) continue;
                     PortalWorksite plan = dry(probe, site, method);
-                    if (plan != null && plan.canPrepare(probe, blocked)) candidates.add(plan);
+                    if (plan != null && !rejected.contains(plan.site()) && plan.canPrepare(probe, blocked)) candidates.add(plan);
                 }
             }
         }
@@ -91,48 +91,79 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
     }
 
     BlockPos dock() {
+        if (method == Method.MOLD) return new ShoreWaterfall(site).pad();
         BlockPos stand = site.a2().offset(site.shore(), 2);
         return method == Method.SHORE ? stand.up() : stand;
     }
 
-    static PortalWorksite dry(CellProbe probe, ShoreSite s, Method method) {
-        boolean mold = method == Method.MOLD;
-        List<BlockPos> fill = new ArrayList<>();
+    /** Cut a recessed basin in a dry pad. The water curtain is on the far
+     * side, so the two front treads stay connected to the supply route. */
+    private static PortalWorksite basin(CellProbe probe, ShoreSite proposed) {
+        ShoreSite s = new ShoreSite(proposed.foot0().down(), proposed.along(), proposed.shore());
+        ShoreWaterfall fall = new ShoreWaterfall(s);
+        var supports = new HashSet<>(fall.supports());
         List<BlockPos> clear = new ArrayList<>();
-        // Three stair blocks and an upper corner, plus two backing columns for the waterfall.
-        int supports = mold ? 11 : 4;
-        int notches = 0;
+        List<BlockPos> fill = new ArrayList<>();
         for (int x = 0; x < 4; x++) {
             BlockPos base = s.a0().offset(s.along(), x);
-            boolean center = x == 1 || x == 2;
-            for (int row = 2; row >= (mold && center ? -1 : 0); row--) {
+            for (int row = -1; row <= 2; row++) {
+                BlockPos floor = base.offset(s.shore(), row);
+                if (row == 0) {
+                    // Material must be mineable, with another full layer
+                    // underneath. Check the hidden part again before each cut.
+                    if (!probe.isSolid(floor) || !probe.isClearableDryBlock(floor)
+                            || probe.isStillLava(floor.down()) || !probe.isSubsurfaceFloorOrLava(floor.down())) return null;
+                    if ((x == 1 || x == 2) && (probe.isStillLava(floor.down(2))
+                            || !probe.isSubsurfaceFloorOrLava(floor.down(2)))) return null;
+                } else if (!probe.isSolid(floor)) {
+                    if (probe.unknown(floor) && probe.isClearableDryBlock(floor.up())) {
+                        fill.add(floor);
+                    } else if (probe.isPassableAir(floor) && probe.isSolid(floor.down()) && fill.size() < 4) {
+                        fill.add(floor);
+                    } else return null;
+                }
+                int height = row == 0 || row == 1 ? 3 : 2;
+                for (int y = height; y >= 1; y--) {
+                    BlockPos p = floor.up(y);
+                    if (probe.isPassableAir(p) || probe.unknown(p)) continue;
+                    if (probe.isSolid(p) && supports.remove(p)) continue;
+                    if (!probe.isClearableDryBlock(p) || clear.size() >= 24) return null;
+                    clear.add(p);
+                }
+            }
+        }
+        for (var flank : List.of(s.a0().offset(s.backAlong()), s.a3().offset(s.along()))) {
+            if (!probe.isSolid(flank) && !probe.unknown(flank)) return null;
+        }
+        return new PortalWorksite(s, Method.MOLD, List.copyOf(clear), List.copyOf(fill), supports.size() + fill.size());
+    }
+
+    static PortalWorksite dry(CellProbe probe, ShoreSite s, Method method) {
+        if (method == Method.MOLD) return basin(probe, s);
+        List<BlockPos> fill = new ArrayList<>();
+        List<BlockPos> clear = new ArrayList<>();
+        int supports = 4;
+        for (int x = 0; x < 4; x++) {
+            BlockPos base = s.a0().offset(s.along(), x);
+            for (int row = 2; row >= 0; row--) {
                 BlockPos floor = base.offset(s.shore(), row).down();
-                boolean cut = center && (row == 0 || mold && row == 1);
-                if (cut) {
-                    // A witnessed, mineable cap is not proof of a floor underneath it.
-                    // Inspect the exposed bottom before introducing water or lava.
+                if (row == 0 && (x == 1 || x == 2)) {
                     if (!probe.isClearableDryBlock(floor) || !probe.isSolid(floor)
                             || !probe.isSubsurfaceFloorOrLava(floor.down()) || probe.isStillLava(floor.down())) return null;
-                } else if (row >= 0 && probe.unknown(floor) && probe.isClearableDryBlock(floor.up())
+                } else if (probe.unknown(floor) && probe.isClearableDryBlock(floor.up())
                         && !floor.up().equals(s.dryStep()) && !floor.up().equals(s.dryTower().down())) {
-                    // Clearing the dry cap will expose this floor. Verify it before using the pad.
                     fill.add(floor);
                 } else if (!probe.isSolid(floor)) {
-                    // Only patch witnessed shallow notches. Never bridge a void or lava with a work pad.
-                    if (!probe.isPassableAir(floor) || !probe.isSolid(floor.down()) || ++notches > 4) return null;
+                    if (!probe.isPassableAir(floor) || !probe.isSolid(floor.down()) || fill.size() >= 4) return null;
                     fill.add(floor);
                 }
                 int height = row == 2 && x == 1 ? 5 : 4;
-                for (int y = height - 1; y >= 0; y--) {
-                    BlockPos p = floor.up(y + 1);
+                for (int y = height; y > 0; y--) {
+                    BlockPos p = floor.up(y);
                     if (probe.isPassableAir(p) || probe.unknown(p)) continue;
                     if (probe.isSolid(p) && (p.equals(s.dryStep()) || p.equals(s.dryTower().down())
                             || p.equals(s.dryTower()) || p.equals(s.s9()))) {
                         supports--;
-                        continue;
-                    }
-                    if (row < 0 && probe.isSolid(p)) {
-                        if (y < 3 || x == 2) supports--;
                         continue;
                     }
                     if (!probe.isClearableDryBlock(p) || clear.size() >= 16) return null;
@@ -140,7 +171,7 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
                 }
             }
         }
-        return new PortalWorksite(s, method, List.copyOf(clear), List.copyOf(fill), supports + notches);
+        return new PortalWorksite(s, method, List.copyOf(clear), List.copyOf(fill), supports + fill.size());
     }
 
     record Walk(BlockPos from, int distance) {}

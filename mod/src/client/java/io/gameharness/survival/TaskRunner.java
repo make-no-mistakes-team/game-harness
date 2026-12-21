@@ -4266,7 +4266,11 @@ final class TaskRunner {
         if (portal == null) return false;
         if (portal.isActive()) return true;
         if (lastTick < portalRetryAfterTick) return false;
-        return PortalOptions.startable(portal.quote(player, client.world, false));
+        var price = portal.quote(player, client.world, false);
+        return PortalOptions.startable(price)
+            || !price.validSite() && PortalCaster.hasCastingKit(player)
+                && hasNearbyLavaSources(player, MIN_PORTAL_LAVA_SOURCES)
+                && !isLocalTaskOnCooldown(TaskKind.CAST_PORTAL, "shore", lastTick);
     }
 
     // A replacement may be needed before the queued batch. Do the already requested
@@ -7323,6 +7327,13 @@ final class TaskRunner {
             var price = portal.quote(player, client.world, false);
             if (price.validSite() && price.missingSupports() > 0 && !isLocalTaskOnCooldown(TaskKind.MINE_STONE, "stone", lastTick)) {
                 return localTask(TaskKind.MINE_STONE, "stone", stone + price.missingSupports(), null);
+            }
+            // A partial view of several banks merits a look before planning
+            // supplies for a whole new expedition. Only a quote can start work.
+            if (!price.validSite() && lastTick >= portalRetryAfterTick
+                    && hasNearbyLavaSources(player, 4)
+                    && !isLocalTaskOnCooldown(TaskKind.EXPLORE_CAVE, "lava", lastTick)) {
+                return localTask(TaskKind.EXPLORE_CAVE, "lava", player.getBlockY(), null);
             }
             // Before diving deep for a lava lake at y=-54, carry spare wood + torches + spare stone pickaxe so we never run dry underground!
             int woodReserve = logs * 4 + planks + sticks;

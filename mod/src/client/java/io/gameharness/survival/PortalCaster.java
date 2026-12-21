@@ -360,13 +360,13 @@ final class PortalCaster {
             && GuiHands.countItem(player, Items.FLINT_AND_STEEL) > 0;
     }
 
-    /** True if the player carries the core shore-casting kit (bucket w/ water, flint & steel, pickaxe, >= 9 cobble/blocks). */
+    /** General readiness for a survey. The actual worksite price governs spending. */
     static boolean hasCastingKit(ClientPlayerEntity player) {
         if (player == null) return false;
         boolean hasBucket = GuiHands.countItem(player, Items.WATER_BUCKET) > 0;
         boolean hasFlint = GuiHands.countItem(player, Items.FLINT_AND_STEEL) > 0;
         boolean hasPick = TaskRunner.bestPickaxeTier(player) >= 1;
-        boolean hasBlocks = countSupportBlocks(player) >= 9;
+        boolean hasBlocks = countSupportBlocks(player) >= 6;
         return hasBucket && hasFlint && hasPick && hasBlocks;
     }
 

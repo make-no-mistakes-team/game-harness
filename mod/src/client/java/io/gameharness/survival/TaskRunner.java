@@ -189,8 +189,9 @@ final class TaskRunner {
     private boolean surfaceMacroHeadingSet;
     private SurfaceSurvey survey = new SurfaceSurvey();
     private final SurfaceCourse course = new SurfaceCourse();
-    private final ResourceExpedition expedition = new ResourceExpedition();
-    private final CaveJourney caveJourney = new CaveJourney();
+    private final SeekProgress seeks = new SeekProgress();
+    private ResourceExpedition expedition = seeks.surface();
+    private final CaveJourney caveJourney = seeks.cave;
     private Identifier expeditionDimension;
     private final TerrainPassage passage = new TerrainPassage();
     private Pathfinder.Plan passagePlan;
@@ -730,7 +731,10 @@ final class TaskRunner {
         modelControlled = true;
         if (safeMode != null) safeExcavationMode = safeMode;
         if (descent != null && descentMethod != null) descent.setPreferredMethod(descentMethod);
-        if (change.replacing()) waterSearch.stop.clear();
+        if (change.replacing()) {
+            waterSearch.stop.clear();
+            seeks.replaced(change.retained(), queue);
+        }
         if (change.refill() != null) waterSearch.stop.appended(previous, change.refill());
 
         Task retained = change.retained();
@@ -1282,13 +1286,12 @@ final class TaskRunner {
             mergeQueuedSmelts();
             pursuitId = -1;
             pursuitGoal = null;
-            activeTicks = 0;
             activeTargetBlock = null;
             workstationOpenStuckTicks = 0;
             branchWaypoint = null;
             if (!reflexes.flood.near(player.getBlockPos())) descentLateralTicks = 0;
             climbTicksSpent = 0;
-            travelProgress.begin(player.getBlockPos(), active != null && active.kind() == TaskKind.NAVIGATE ? active.pos() : null, currentTick);
+            activeTicks = seeks.begin(active, travelProgress, player.getBlockPos(), currentTick);
             if (!reflexes.flood.near(player.getBlockPos())) {
                 surfaceClimbDetourTicks = 0;
                 surfaceClimbDetourTarget = null;
@@ -5055,8 +5058,8 @@ final class TaskRunner {
         flintClaim = null;
         lastGravelCut = -100;
         course.reset();
-        expedition.reset();
-        caveJourney.reset();
+        seeks.reset();
+        expedition = seeks.surface();
         expeditionDimension = null;
         passage.reset();
         passagePlan = null;
@@ -5144,15 +5147,16 @@ final class TaskRunner {
         if (!surfaceMacroHeadingSet && !ResourceExpedition.supports(task)) exploreHeadingRad = Math.toRadians(player.getYaw() + 90);
         Identifier dimension = world.getRegistryKey().getValue();
         if (!dimension.equals(expeditionDimension)) {
-            expedition.reset();
-            caveJourney.reset();
+            seeks.reset();
             course.reset();
             passage.reset();
             survey = new SurfaceSurvey();
             expeditionDimension = dimension;
         }
         boolean underground = isUndergroundOrRoofed(player, world);
-        boolean caveLeg = caveJourney.admit(task, player.getPos(), underground && !belowSurfaceRim(player));
+        boolean changed = seeks.admit(task, player.getPos(), underground && !belowSurfaceRim(player));
+        expedition = seeks.surface();
+        boolean caveLeg = caveJourney.active();
         overlandWaypoint = (task.kind() == TaskKind.NAVIGATE || waterSearch.overland(task))
             && SurfaceSurvey.overland(player.getBlockPos(), task.pos()) && !underground;
         boolean fresh = !caveLeg && terrainTask() && course.beginLeg(task, player.getPos(), tick);
@@ -5164,15 +5168,10 @@ final class TaskRunner {
             surfaceMacroHeadingSet = false;
             exploreHeadingRad = Math.toRadians(player.getYaw() + 90);
         }
-        if (caveLeg || !ResourceExpedition.supports(task)) {
-            expedition.pause();
-        } else {
-            boolean changed = expedition.request(task, player.getPos());
-            if (changed) shoreExit.cancelSurvey();
-            if ((changed || fresh) && resourceSearch() && expedition.hasBearing()) {
-                course.orient(expedition.bearing());
-                exploreHeadingRad = course.bearingOr(expedition.bearing());
-            }
+        if (changed) shoreExit.cancelSurvey();
+        if ((changed || fresh) && resourceSearch() && expedition.hasBearing()) {
+            course.orient(expedition.bearing());
+            exploreHeadingRad = course.bearingOr(expedition.bearing());
         }
         exploreClimbingOut = false;
         if (task.kind() == TaskKind.HUNT_ENTITY) {
@@ -12138,7 +12137,6 @@ final class TaskRunner {
             int have = client.player == null ? 0 : GuiHands.countItem(client.player, obsidianCut.item());
             obsidianCut.endTask(have, tick);
         }
-        caveJourney.pause();
         if (active != null && active.kind() == TaskKind.GATHER_FOOD) detail = foodRecovery.report(active, detail);
         pendingDropSlots = null;
         pendingPocket = null;
@@ -12160,6 +12158,7 @@ final class TaskRunner {
             if (active.kind() == TaskKind.EYE) eyes.reset();
             if (active.kind() == TaskKind.ENGAGE) ranged.reset();
             var physical = orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);
+            seeks.finish(active, physical, travelProgress, activeTicks);
             if (physical != null) {
                 outcome = physical.outcome();
                 // The ledger distinguishes a terminal miss from an interrupted

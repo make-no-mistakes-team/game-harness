@@ -1,0 +1,82 @@
+package io.gameharness.survival;
+
+import io.gameharness.survival.TaskRunner.Task;
+import io.gameharness.survival.TaskRunner.TaskKind;
+import io.gameharness.survival.TaskRunner.TaskReceipt;
+import java.util.Deque;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+
+/** A detour can run its own resource search while the queued journey keeps
+ * its original course, displacement and active travel budget. */
+final class SeekProgress {
+    final CaveJourney cave = new CaveJourney();
+    private final ResourceExpedition journey = new ResourceExpedition();
+    private final ResourceExpedition scout = new ResourceExpedition();
+    private ResourceExpedition surface = scout;
+    private Task owner;
+    private boolean caveSearch;
+    private TravelProgress.Budget paused;
+
+    ResourceExpedition surface() { return surface; }
+
+    void reset() {
+        cave.reset();
+        journey.reset();
+        scout.reset();
+        surface = scout;
+        owner = null;
+        paused = null;
+    }
+
+    // replaceQueue can revise the same model journey. An appended task
+    // or a new field grant with a matching label is a separate search.
+    void replaced(Task retained, Deque<Task> queue) {
+        if (owner == null || owner == retained || queue.stream().anyMatch(t -> t == owner)) return;
+        Task next = queue.peekFirst();
+        boolean revision = retained == null && "model".equals(owner.source()) && ResourceExpedition.directed(next)
+            && "model".equals(next.source()) && next.target().equals(owner.target());
+        owner = revision ? next : null;
+        paused = null;
+    }
+
+    boolean admit(Task task, Vec3d pos, boolean underground) {
+        if (ResourceExpedition.directed(task)) {
+            if (owner == task) {
+                // A side trip may end beneath a roof or out in daylight.
+                underground = caveSearch;
+            } else {
+                cave.reset();
+                journey.reset();
+                paused = null;
+                owner = task;
+            }
+            scout.reset();
+            surface = journey;
+            caveSearch = cave.admit(task, pos, underground);
+            return !caveSearch && surface.request(task, pos);
+        }
+        cave.pause();
+        if (paused == null && "model".equals(task.source())) owner = null;
+        surface = scout;
+        if (ResourceExpedition.supports(task)) return surface.request(task, pos);
+        surface.pause();
+        return false;
+    }
+
+    int begin(Task task, TravelProgress travel, BlockPos feet, int tick) {
+        travel.begin(feet, task != null && task.kind() == TaskKind.NAVIGATE ? task.pos() : null, tick);
+        if (paused == null || task != owner) return 0;
+        var budget = paused;
+        paused = null;
+        return travel.resume(budget, feet);
+    }
+
+    void finish(Task work, TaskReceipt result, TravelProgress travel, int activeTicks) {
+        cave.pause();
+        if (ResourceExpedition.directed(work)) journey.pause();
+        if (work != owner) return;
+        if (result != null && "interrupted".equals(result.outcome())) paused = travel.budget(activeTicks);
+        else if (!"model".equals(work.source())) owner = null;
+    }
+}

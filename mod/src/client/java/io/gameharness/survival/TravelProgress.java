@@ -68,6 +68,26 @@ final class TravelProgress {
         if (tick - lastTravel > 600) clearTreads();
     }
 
+    // Restoring a search must not restore a stale route or erase a newly
+    // walked stair. Carry just the clocks and their physical high-water marks.
+    record Budget(int ticks, int journeyBest, int journeyCredit, int startY, int highestY,
+                  int credited, int lastCreditAt) {}
+
+    Budget budget(int activeTicks) {
+        return new Budget(activeTicks, journeyBest, journeyCredit, startY, highestY, credited, lastCreditAt);
+    }
+
+    int resume(Budget budget, BlockPos feet) {
+        journeyBest = budget.journeyBest();
+        journeyCredit = budget.journeyCredit();
+        startY = budget.startY();
+        // An uphill detour is not a new rise earned by this search.
+        highestY = startY == Integer.MIN_VALUE ? startY : Math.max(feet.getY(), budget.highestY());
+        credited = budget.credited();
+        lastCreditAt = budget.lastCreditAt();
+        return budget.ticks();
+    }
+
     // Keep a loop-erased path, not just the two ends of the last excavation:
     // an ore spur or a switchback can take us away from the exit before turning uphill.
     private void remember(BlockPos feet) {

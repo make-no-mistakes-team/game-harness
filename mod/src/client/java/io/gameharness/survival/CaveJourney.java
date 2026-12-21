@@ -13,7 +13,7 @@ final class CaveJourney {
     private final ResourceExpedition distance = new ResourceExpedition();
     private String purpose;
     private int level, walkMisses, cutMisses;
-    private boolean active, excavating, survey;
+    private boolean active, excavating, survey, higherCourse;
     private int blindCuts, countedAt;
     private final List<BlockPos> rejected = new ArrayList<>();
     private BlockPos target, listened, glance;
@@ -23,7 +23,7 @@ final class CaveJourney {
     void reset() {
         pause();
         blindCuts = countedAt = 0;
-        survey = false;
+        survey = higherCourse = false;
         purpose = null;
         walkMisses = cutMisses = 0;
         rejected.clear();
@@ -59,7 +59,9 @@ final class CaveJourney {
             purpose = label;
             level = BlockPos.ofFloored(from).getY();
         }
-        if (distance.request(task, from) || task.pos() != null && level != task.pos().getY()) {
+        boolean redirect = distance.request(task, from);
+        if (redirect || task.pos() != null && level != task.pos().getY()) {
+            higherCourse = task.pos() != null && task.pos().getY() - from.y >= 5;
             blindCuts = 0;
             target = null;
             walkMisses = cutMisses = 0;
@@ -101,7 +103,7 @@ final class CaveJourney {
     // The Y on a survey is a preference, but walking past a high
     // structure below its deck should not exhaust the search by default.
     boolean wantsRise(BlockPos feet, TaskRunner.Task task) {
-        return surveying() && task.pos() != null && !hasLeg()
+        return surveying() && higherCourse && task.pos() != null && !hasLeg()
             && level - feet.getY() >= 5 && distance.hasBearing();
     }
     int netBlocks() { return distance.netBlocks(); }
@@ -109,6 +111,21 @@ final class CaveJourney {
     boolean reached() { return distance.reached(); }
     boolean hasLeg() { return target != null; }
     BlockPos target() { return target; }
+
+    private int horizon(BlockPos feet, Perception sight, double east, double south) {
+        // A brief rise beside a longer level lane is a poor reason to
+        // stop and replan on the hillside. Give both the same finish line.
+        for (int d = 11; d >= 8; d--) {
+            for (int offset = -2; offset <= 2; offset++) {
+                var ahead = feet.add((int) Math.round(east * d - south * offset), 0,
+                    (int) Math.round(south * d + east * offset));
+                for (int y = -1; y <= 1; y++) {
+                    if (LavaSurvey.tread(sight, ahead.up(y))) return d - 1;
+                }
+            }
+        }
+        return 6;
+    }
 
     Pathfinder.Goal goal(BlockPos feet, Perception sight, Predicate<BlockPos> safe) {
         var exact = Pathfinder.Goal.near(target, 1.8);
@@ -118,6 +135,7 @@ final class CaveJourney {
         // along the requested bearing in the same pass as the preferred one.
         double east = Math.cos(distance.bearing()), south = Math.sin(distance.bearing());
         int height = Math.abs(feet.getY() - level);
+        int reach = excavating ? 0 : horizon(feet, sight, east, south);
         return new Pathfinder.Goal() {
             double forward(int x, int z) {
                 return (x - feet.getX()) * east + (z - feet.getZ()) * south;
@@ -128,19 +146,19 @@ final class CaveJourney {
             }
 
             public boolean isSatisfied(int x, int y, int z) {
-                if (exact.isSatisfied(x, y, z)) return true;
+                if (excavating) return exact.isSatisfied(x, y, z);
                 double gain = forward(x, z);
-                if (excavating || gain < 6 || across(x, z) > gain + 1
+                if (gain < reach && !(reach == 6 && gain >= 3 && exact.isSatisfied(x, y, z))
+                        || across(x, z) > gain + 1
                         || Math.abs(y - level) > Math.max(12, height)) return false;
                 var landing = new BlockPos(x, y, z);
                 return LavaSurvey.tread(sight, landing) && usable(landing, safe);
             }
 
             public double heuristic(int x, int y, int z) {
-                double cost = exact.heuristic(x, y, z);
-                if (excavating) return cost;
-                return Math.min(cost, 4.5 * Math.max(0, 6 - forward(x, z)) + 1.5 * across(x, z)
-                    + 2 * Math.max(0, Math.abs(y - level) - height));
+                if (excavating) return exact.heuristic(x, y, z);
+                return 4.5 * Math.max(0, reach - forward(x, z)) + 1.5 * across(x, z)
+                    + (higherCourse ? 3 : 1) * Math.max(0, Math.abs(y - level) - height);
             }
 
             public boolean acceptsPartial(int x, int y, int z) {
@@ -154,6 +172,8 @@ final class CaveJourney {
 
             public boolean allowsStep(Pathfinder.Step step) {
                 var p = step.to();
+                if (higherCourse && !excavating && walkMisses == 0 && feet.getY() < level
+                        && p.getY() < feet.getY() - 1) return false;
                 return forward(p.getX(), p.getZ()) >= -3 && across(p.getX(), p.getZ()) <= 14;
             }
         };
@@ -236,7 +256,7 @@ final class CaveJourney {
             BlockPos stand = tread.apply(pos);
             if (stand == null || !usable(stand, safe) || !alongCourse(feet, stand)
                     || Math.abs(stand.getY() - level) > Math.max(survey ? 12 : 4, Math.abs(feet.getY() - level))) continue;
-            boolean climbing = survey && level - feet.getY() >= 5;
+            boolean climbing = survey && higherCourse && level - feet.getY() >= 5;
             double score = gain - .6 * Math.abs(x * dz - z * dx)
                 - (survey && !climbing ? .35 : 1.5) * Math.abs((double) stand.getY() - level);
             if (score > best) {

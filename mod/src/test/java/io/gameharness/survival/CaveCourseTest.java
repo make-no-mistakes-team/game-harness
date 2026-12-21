@@ -84,6 +84,42 @@ final class CaveCourseTest {
         assertTrue(climb.bestNode().getY() > START.getY());
     }
 
+    @Test void keepTheClearLowerShelfUnderABriefRiseButUseTheRiseWhenTheFloorIsMissing() {
+        for (int i = 0; i <= 13; i++) tread(START.east(i));
+        for (int i = 0; i <= 9; i++) {
+            int height = Math.min(2, Math.min(i, 9 - i));
+            tread(START.east(i).south().up(height));
+        }
+        var ledge = START.south().east(3).up(2);
+        plan(ledge, false);
+        var clear = route(START);
+        assertTrue(clear.complete());
+        assertTrue(clear.steps().stream().allMatch(s -> s.kind() == Pathfinder.MoveKind.WALK),
+            "a temporary shelf on one side of a clear path is not a useful hill to climb");
+        assertTrue(clear.bestNode().getX() >= START.getX() + 8, "give the sprint room to continue");
+        sight.recordObserved(START.east(4).down(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(START.east(4).down(2), Blocks.LAVA.getDefaultState(), false);
+        var blocked = route(START);
+        assertTrue(blocked.complete());
+        assertTrue(blocked.steps().stream().anyMatch(s -> s.kind() == Pathfinder.MoveKind.STEP_UP));
+        assertTrue(blocked.steps().stream().noneMatch(s -> s.to().equals(START.east(4))));
+    }
+
+    @Test void aDipOnANearLevelBearingCannotLaunchAnUnrelatedClimb() {
+        var east = new TaskRunner.Task("valley", TaskRunner.TaskKind.EXPLORE,
+            "seek:eastern flank", 80, START.east(96).up(3), true, "model");
+        trip.admit(east, Vec3d.ofBottomCenter(START), true, true);
+        trip.observe(Vec3d.ofBottomCenter(START), "crimson_forest", 0, 0);
+        assertFalse(trip.wantsRise(START.down(3), east));
+        trip.pause();
+        trip.admit(east, Vec3d.ofBottomCenter(START.down(3)), true, true);
+        assertFalse(trip.wantsRise(START.down(3), east), "same trip after an interruption");
+        var high = new TaskRunner.Task("rise", TaskRunner.TaskKind.EXPLORE,
+            "seek:eastern flank", 80, START.east(96).up(10), true, "model");
+        trip.admit(high, Vec3d.ofBottomCenter(START.down(3)), true, true);
+        assertTrue(trip.wantsRise(START.down(3), high));
+    }
+
     @Test void aRequestedHighViewPrefersTheRiseAndKeepsItsOriginalDirection() {
         var target = START.east(20).up(27);
         var order = new TaskRunner.Task("rise", TaskRunner.TaskKind.EXPLORE,

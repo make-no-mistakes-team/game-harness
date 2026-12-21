@@ -96,6 +96,14 @@ final class CaveJourney {
         return surveying() && blindCuts >= 40 && Math.abs(feet.getY() - level) <= 4;
     }
     int level() { return level; }
+    double heading() { return distance.bearing(); }
+
+    // The Y on a survey is a preference, but walking past a high
+    // structure below its deck should not exhaust the search by default.
+    boolean wantsRise(BlockPos feet, TaskRunner.Task task) {
+        return surveying() && task.pos() != null && !hasLeg()
+            && level - feet.getY() >= 5 && distance.hasBearing();
+    }
     int netBlocks() { return distance.netBlocks(); }
     boolean reached() { return distance.reached(); }
     boolean hasLeg() { return target != null; }
@@ -227,8 +235,9 @@ final class CaveJourney {
             BlockPos stand = tread.apply(pos);
             if (stand == null || !usable(stand, safe) || !alongCourse(feet, stand)
                     || Math.abs(stand.getY() - level) > Math.max(survey ? 12 : 4, Math.abs(feet.getY() - level))) continue;
+            boolean climbing = survey && level - feet.getY() >= 5;
             double score = gain - .6 * Math.abs(x * dz - z * dx)
-                - (survey ? .35 : 1.5) * Math.abs((double) stand.getY() - level);
+                - (survey && !climbing ? .35 : 1.5) * Math.abs((double) stand.getY() - level);
             if (score > best) {
                 target = stand;
                 best = score;

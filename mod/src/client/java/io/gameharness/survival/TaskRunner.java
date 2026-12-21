@@ -879,7 +879,7 @@ final class TaskRunner {
             }
             case NAVIGATE -> {
                 double radius = Math.max(1.5, task.count() > 0 ? task.count() : 2.5);
-                yield task.pos() != null && perception.walkingFeet(player).getSquaredDistance(task.pos()) <= radius * radius;
+                yield atWaypoint(player, task.pos(), radius);
             }
             default -> false;
         };
@@ -994,7 +994,8 @@ final class TaskRunner {
 
     void observeTravel(ClientPlayerEntity player, boolean safetyActive, int tick) {
         if (safetyActive && player.isOnGround() && !route.isMidPillar() && !route.isMidBridge()
-                && !motor.isMining() && travelProgress.displacedReturn(route.currentPlan(), travelFeet(player))) {
+                && !motor.isMining() && (uphill.owns(route.currentPlan())
+                    || travelProgress.displacedReturn(route.currentPlan(), travelFeet(player)))) {
             route.clear();
         }
         if (!safetyActive && player.isOnGround() && tick % 5 == 0 && pouredWater == null
@@ -5516,7 +5517,7 @@ final class TaskRunner {
         }
         BlockPos dest = active.pos();
         double range = active.count() > 0 ? Math.max(1.5, active.count()) : 2.5;
-        if (travelFeet(player).getSquaredDistance(dest) <= range * range && !route.isMidPillar() && !route.isMidBridge()) {
+        if (atWaypoint(player, dest, range)) {
             finishActive("completed", "arrived at surface destination", tick);
             return true;
         }
@@ -6841,6 +6842,11 @@ final class TaskRunner {
             finishActive("completed", "underground search covered " + caveJourney.netBlocks() + " net blocks", tick);
             return;
         }
+        if (uphill.owns(route.currentPlan()) || !route.hasPlan() && caveJourney.wantsRise(feet, active)) {
+            double bearing = caveJourney.heading();
+            if (climbToward(player, caveJourney.level(), Math.cos(bearing), Math.sin(bearing),
+                    tick, hasAnyPickaxe(player))) return;
+        }
         if (!caveJourney.hasLeg()) {
             if (player.isOnGround() && !player.isTouchingWater() && !motor.isMining()
                     && !route.isMidPillar() && !route.isMidBridge()) {
@@ -6983,10 +6989,64 @@ final class TaskRunner {
     }
 
     private final WaypointTools waypointTools = new WaypointTools();
+    private final UphillRoute uphill = new UphillRoute();
 
     private BlockPos travelFeet(ClientPlayerEntity player) {
         return active != null && (active.kind() == TaskKind.NAVIGATE || caveJourney.active())
             ? perception.walkingFeet(player) : player.getBlockPos();
+    }
+
+    private boolean atWaypoint(ClientPlayerEntity player, BlockPos dest, double range) {
+        var mount = player.getVehicle();
+        boolean supported = player.isOnGround() || player.isTouchingWater()
+            || mount != null && (mount.isOnGround() || mount.isTouchingWater());
+        return atWaypoint(route, perception.walkingFeet(player), dest, range, supported);
+    }
+
+    // Test the same landed position at plan admission and at completion.
+    // The apex of a jump can briefly put the feet inside the requested sphere.
+    static boolean atWaypoint(RouteExecutor route, BlockPos feet, BlockPos dest, double range, boolean supported) {
+        return supported && dest != null && !route.isMidPillar() && !route.isMidBridge()
+            && feet.getSquaredDistance(dest) <= range * range;
+    }
+
+    // Both waypoint travel and a directed climb can use the same leg.
+    // Reaching its landing never completes the order.
+    private boolean climbToward(ClientPlayerEntity player, int targetY, double dx, double dz, int tick, boolean allowCuts) {
+        if (route.hasPlan() && !uphill.owns(route.currentPlan())) return false;
+        var feet = travelFeet(player);
+        WaypointTools tools = active.kind() == TaskKind.NAVIGATE ? waypointTools : null;
+        if (tools != null) tools.begin(active, false);
+        if (!route.hasPlan()) {
+            if (!player.isOnGround() || player.isTouchingWater() || player.isInLava() || player.hasVehicle()) return false;
+            var plan = uphill.plan(pathfinder, perception, player, feet, targetY, dx, dz,
+                allowCuts && !reflexes.flood.near(feet), p -> !behindRetreat(feet, p));
+            if (plan == null) {
+                var face = uphill.missingPick();
+                if (face == null) return false;
+                if (stageTravelPick(face)) {
+                    statusText = "equipping the pickaxe for the climb";
+                    return true;
+                }
+                if (tools == null || tools.permits(face, player.getInventory())) return false;
+                recoverWaypointTool(player, tick);
+                return true;
+            }
+            route.setPlan(plan);
+            if (tracer != null) tracer.event("uphill_leg", "from", feet.toShortString(),
+                "target", plan.bestNode().toShortString(), "level", targetY, "cut", !plan.observedTravel());
+        }
+        statusText = "climbing toward y=" + targetY + " via " + route.currentPlan().bestNode().toShortString();
+        var result = route.tick(tick, true, tools);
+        if (tools != null && tools.missing() != null) {
+            recoverWaypointTool(player, tick);
+            return true;
+        }
+        if (result != RouteExecutor.Status.RUNNING) {
+            route.clear();
+            replanCooldown = 0;
+        }
+        return true;
     }
 
     private void tickNavigate(ClientPlayerEntity player, ClientWorld world, int currentTick) {
@@ -6996,12 +7056,16 @@ final class TaskRunner {
         }
         double range = Math.max(1.5, active.count() > 0 ? active.count() : 2.5);
         BlockPos feet = travelFeet(player), dest = active.pos();
-        if (feet.getSquaredDistance(dest) <= range * range && !route.isMidPillar() && !route.isMidBridge()) {
+        if (atWaypoint(player, dest, range)) {
             finishActive("completed", "arrived at destination", currentTick);
             return;
         }
         if (recoverWaypoint(player, range, currentTick, false)) return;
         if (!overlandWaypoint && rejoinWalkedStairs(player, feet, dest, range, currentTick)) return;
+        boolean climb = active.kind() == TaskKind.NAVIGATE && UphillRoute.highLandmark(feet, dest, range)
+            && !player.isTouchingWater() && !player.isInLava() && !player.hasVehicle()
+            && (hasAnyPickaxe(player) || !WaypointTools.emergencyAscent(feet, dest,
+                isUndergroundOrRoofed(player, world), player.getHealth(), player.getHungerManager().getFoodLevel()));
         boolean ledge = atLedge(player);
         if (ledgeExit != null && !player.isOnGround()) {
             motor.moveToward(Vec3d.ofBottomCenter(ledgeExit), false, false, false, true);
@@ -7018,7 +7082,7 @@ final class TaskRunner {
             }
             if (travelProgress.scanning(currentTick)) {
                 float yaw = (float) Math.toDegrees(bearing) - 90 + travelProgress.scanOffset();
-                motor.lookAtAngles(yaw, ledge || dest.getY() < feet.getY() ? 48 : 25, Motor.LookMode.SCAN);
+                motor.lookAtAngles(yaw, climb ? -20 : ledge || dest.getY() < feet.getY() ? 48 : 25, Motor.LookMode.SCAN);
                 return;
             }
         }
@@ -7027,7 +7091,17 @@ final class TaskRunner {
         if ((travelProgress.retracing(route.currentPlan()) || !overlandWaypoint && dest.getY() < feet.getY()
                 || !surface && dest.getY() > feet.getY() && isUndergroundOrRoofed(player, world))
                 && followStairs(player, dest, range, currentTick)) return;
-        int blocks = scaffoldCount(player);
+        if (uphill.owns(route.currentPlan()) || climb && !route.hasPlan()) {
+            if (!route.hasPlan() && !player.isOnGround()) {
+                statusText = "settling before climbing";
+                return;
+            }
+            if (climbToward(player, dest.getY(), dest.getX() - feet.getX(), dest.getZ() - feet.getZ(),
+                    currentTick, !surface)) return;
+        }
+        // A bank can start beyond the local climb. Keep ordinary detours,
+        // but do not spend a stack pillaring into air to chase an altitude.
+        int blocks = climb && !surface ? 0 : scaffoldCount(player);
         boolean healthy = player.getHealth() > 10;
         Pathfinder.Options opts = surface ? Pathfinder.Options.travel(blocks, healthy)
             : Pathfinder.Options.mining(blocks, healthy, safeExcavationMode);

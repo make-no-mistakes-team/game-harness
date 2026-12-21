@@ -83,4 +83,26 @@ final class CaveCourseTest {
         assertTrue(climb.complete());
         assertTrue(climb.bestNode().getY() > START.getY());
     }
+
+    @Test void aRequestedHighViewPrefersTheRiseAndKeepsItsOriginalDirection() {
+        var target = START.east(20).up(27);
+        var order = new TaskRunner.Task("rise", TaskRunner.TaskKind.EXPLORE,
+            "seek:upper level", 48, target, true, "model");
+        assertTrue(trip.admit(order, Vec3d.ofBottomCenter(START), true, true));
+        trip.observe(Vec3d.ofBottomCenter(START), "nether_wastes", Math.PI, 1);
+        assertTrue(trip.wantsRise(START, order));
+        assertFalse(trip.wantsRise(START.up(24), order));
+        assertEquals(0, trip.heading(), .0001);
+        var far = new Perception.CaveSight(START.east(14), 0, 0, false, 1);
+        var high = new Perception.CaveSight(START.east(8).up(6), 0, 0, false, 1);
+        trip.plan(START, List.of(high, far), p -> p, p -> true, true);
+        assertEquals(high.pos(), trip.target());
+        assertFalse(trip.wantsRise(START, order), "do not steal controls from a committed leg");
+        trip.reset();
+        var free = new TaskRunner.Task("free", TaskRunner.TaskKind.EXPLORE,
+            "seek:cave", 48, null, true, "model");
+        trip.admit(free, Vec3d.ofBottomCenter(START), true, true);
+        trip.observe(Vec3d.ofBottomCenter(START.down(12)), "nether_wastes", 0, 10);
+        assertFalse(trip.wantsRise(START.down(12), free), "a drop on a free survey is not an ascent order");
+    }
 }

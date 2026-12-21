@@ -2,7 +2,9 @@ package io.gameharness.survival;
 
 import static io.gameharness.survival.ShoreExit.Cell.*;
 import static org.junit.jupiter.api.Assertions.*;
+import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
@@ -171,5 +173,124 @@ final class ShoreExitTest {
         assertNull(climb.cut());
         assertEquals(LIP, climb.target());
         assertTrue(climb.jump());
+    }
+
+    @Test void theTrailingShoulderMustClearTheOldRoofBeforeTurningTowardTheBank() {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            var exit = new ShoreExit();
+            BlockPos open = WATERLINE.offset(side);
+            Direction turn = side.rotateYClockwise();
+            BlockPos bank = open.offset(turn).up();
+            ShoreExit.Probe pocket = p -> {
+                if (p.equals(WATERLINE) || p.equals(open)) return WATER;
+                if (p.equals(WATERLINE.up(2))) return SOLID;
+                if (p.equals(WATERLINE.up()) || p.equals(open.up()) || p.equals(open.up(2))) return OPEN;
+                for (int d = 0; d < 3; d++) {
+                    BlockPos tread = bank.offset(turn, d);
+                    if (p.equals(tread.down())) return SOLID;
+                    if (p.equals(tread) || p.equals(tread.up())) return OPEN;
+                }
+                return BLOCKED;
+            };
+            Vec3d center = Vec3d.ofCenter(WATERLINE);
+            double bearing = Math.atan2(side.getOffsetZ(), side.getOffsetX());
+            for (int tick = 1; tick <= 15; tick++) {
+                double d = tick == 1 ? 0 : .49 + tick % 3 * .11;
+                var pos = center.add(d * side.getOffsetX(), 0, d * side.getOffsetZ());
+                var step = exit.tick(pos, true, false, tick, bearing, pocket);
+                assertEquals(open, step.target());
+                assertFalse(step.jump());
+            }
+            var climb = exit.tick(Vec3d.ofCenter(open), true, false, 16, bearing, pocket);
+            assertEquals(bank, climb.target());
+            assertTrue(climb.jump());
+            for (int d = 0; d < 3; d++) exit.tick(Vec3d.ofBottomCenter(bank.offset(turn, d)),
+                false, true, 17 + d, bearing, pocket);
+            assertFalse(exit.active());
+        }
+    }
+
+    @Test void aCraftWaitingForLandGetsItsOwnAlertAndASideSwimWithoutAbandoningTheOrder() {
+        ShoreExit exit = new ShoreExit();
+        var monitor = new ProgressMonitor();
+        var order = new TaskRunner.Task("supplies", TaskRunner.TaskKind.CRAFT, "torch", 8, null, true, "model");
+        var pos = Vec3d.ofCenter(WATERLINE);
+        ShoreExit.Probe sealed = p -> p.equals(WATERLINE) ? WATER : p.equals(WATERLINE.up())
+            || p.equals(WATERLINE.up(2)) ? OPEN : BLOCKED;
+        for (int tick = 1; tick <= 60; tick++) {
+            var step = exit.tick(pos.add(0, .1 * (tick % 2), 0), true, false, tick, 0, sealed);
+            assertNull(step.target());
+            monitor.observeShore(exit, WATERLINE, tick);
+            monitor.observeWork(order, true, 0, -1, tick);
+            assertEquals(tick == 60, monitor.latest().active());
+            assertFalse(monitor.localEscapeDue(order));
+        }
+        assertEquals("shore_exit_stalled", monitor.latest().diagnosis());
+        var lane = WATERLINE.east(3);
+        var bank = lane.north().up();
+        ShoreExit.Probe bend = p -> {
+            if (p.getZ() == WATERLINE.getZ() && p.getX() >= WATERLINE.getX() && p.getX() <= lane.getX())
+                return p.getY() == WATERLINE.getY() ? WATER : OPEN;
+            if (p.getX() == lane.getX() && p.getZ() < lane.getZ()) return p.getY() < bank.getY() ? SOLID : OPEN;
+            return BLOCKED;
+        };
+        assertEquals(lane, exit.tick(pos, true, false, 61, 0, bend).target());
+        assertEquals(bank, exit.tick(Vec3d.ofCenter(lane), true, false, 82, 0, bend).target());
+        for (int n = 0; n < 3; n++) exit.tick(Vec3d.ofBottomCenter(bank.north(n)), false, true, 83 + n, 0, bend);
+        monitor.observeShore(exit, bank.north(2), 85);
+        assertFalse(monitor.latest().active());
+        assertFalse(exit.active());
+    }
+
+    @Test void increasingCracksBuyTimeButNoExitEventuallyReportsABlockedWaterline() {
+        var exit = new ShoreExit();
+        var pos = Vec3d.ofCenter(WATERLINE);
+        ShoreExit.Probe wall = p -> p.getZ() >= LIP.getZ() ? SOLID : BLOCKED;
+        for (int tick = 1; tick <= 160; tick++) {
+            var cut = exit.tick(pos, true, false, tick, Math.PI / 2, wall).cut();
+            assertEquals(LIP.up(), cut);
+            exit.cutting(cut, tick, tick / 180f);
+            assertEquals(0, exit.stalledTicks());
+        }
+        for (int tick = 161; tick <= 360; tick++) {
+            var step = exit.tick(pos, true, false, tick, Math.PI / 2, p -> BLOCKED);
+            assertNull(step.target());
+            assertNull(step.cut());
+        }
+        assertTrue(exit.blocked());
+    }
+
+    @Test void wetCutsRequireAStableLipAndNoFluidFallingBlockOrProtectedWorkstation() {
+        VanillaTags.load();
+        var air = Blocks.AIR.getDefaultState();
+        var stone = Blocks.STONE.getDefaultState();
+        var water = Blocks.WATER.getDefaultState();
+        java.util.function.Function<BlockPos, net.minecraft.block.BlockState> scene = p ->
+            p.equals(WATERLINE) ? water : p.equals(LIP.down()) || p.equals(LIP) ? stone : air;
+        var safe = new LavaBreach.Sight(WATERLINE, scene, scene);
+        assertTrue(TaskRunner.shoreCutSafe(WATERLINE, LIP, LIP, safe));
+        assertFalse(TaskRunner.shoreCutSafe(WATERLINE, LIP.down(), LIP, safe));
+        assertFalse(TaskRunner.shoreCutSafe(WATERLINE, LIP.east(), LIP, safe));
+        for (var block : new net.minecraft.block.Block[]{Blocks.WATER, Blocks.LAVA, Blocks.GRAVEL,
+                Blocks.POINTED_DRIPSTONE, Blocks.FURNACE}) {
+            var change = new LavaBreach.Sight(WATERLINE, scene, p -> p.equals(LIP.up())
+                ? block.getDefaultState() : scene.apply(p));
+            assertFalse(TaskRunner.shoreCutSafe(WATERLINE, LIP, LIP, change));
+        }
+        var eroded = new LavaBreach.Sight(WATERLINE, scene, p -> p.equals(LIP.down()) ? air : scene.apply(p));
+        assertFalse(TaskRunner.shoreCutSafe(WATERLINE, LIP, LIP, eroded));
+    }
+
+    @Test void onlyAnActuallySuppliedAndSettledRecipeCanFinishDuringShoreTravel() {
+        var order = new TaskRunner.Task("job", TaskRunner.TaskKind.CRAFT, "stick", 12, null, true, "model");
+        var done = GuiHands.State.DONE;
+        assertTrue(TaskRunner.shoreCraftReady(order, done, true, task -> 12 >= task.count()));
+        assertFalse(TaskRunner.shoreCraftReady(order, done, true, task -> 8 >= task.count()));
+        assertFalse(TaskRunner.shoreCraftReady(order, done, false, task -> true));
+        assertFalse(TaskRunner.shoreCraftReady(order, GuiHands.State.WORKING, true, task -> true));
+        assertFalse(TaskRunner.shoreCraftReady(order, GuiHands.State.FAILED, true, task -> true));
+        var journey = new TaskRunner.Task("journey", TaskRunner.TaskKind.NAVIGATE, "camp", 2,
+            LIP, true, "model");
+        assertFalse(TaskRunner.shoreCraftReady(journey, done, true, task -> true));
     }
 }

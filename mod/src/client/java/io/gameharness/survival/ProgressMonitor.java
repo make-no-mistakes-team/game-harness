@@ -113,6 +113,8 @@ final class ProgressMonitor {
     private BlockPos breathAnchor;
     private int breathSince;
     private StallSnapshot trapped = QUIET;
+    private StallSnapshot shore = QUIET;
+    private int shoreTick = -100;
     private MacroLoopSnapshot latestMacro = new MacroLoopSnapshot(false, 0, 0, 0, 0, "", 0, "none");
 
     void resetForLife() {
@@ -139,7 +141,8 @@ final class ProgressMonitor {
         lastLocalEscapeTick = -1000;
         latest = QUIET;
         breathAnchor = null;
-        trapped = QUIET;
+        trapped = shore = QUIET;
+        shoreTick = -100;
         latestMacro = new MacroLoopSnapshot(false, lastMacroAlertSequence, 0, 0, 0, "", 0, "none");
     }
 
@@ -297,8 +300,24 @@ final class ProgressMonitor {
         latestMacro = new MacroLoopSnapshot(false, lastMacroAlertSequence, 0, 0, 0, "", 0, "none");
     }
 
+    /** Shore steering precedes foreground dispatch. Its clock belongs to the
+     * crossing, including when a recipe or a pickup is waiting for dry land. */
+    void observeShore(ShoreExit exit, BlockPos feet, int tick) {
+        currentTick = shoreTick = tick;
+        int elapsed = exit.stalledTicks();
+        if (elapsed == 0) {
+            shore = QUIET;
+            return;
+        }
+        String diagnosis = elapsed >= 180 ? "shore_exit_unconfirmed" : "shore_exit_stalled";
+        if (!diagnosis.equals(shore.diagnosis())) lastAlertSequence++;
+        shore = new StallSnapshot(true, false, elapsed / 20, 0, 0, false, diagnosis,
+            feet.toImmutable(), tier1EscapeTicks.size());
+    }
+
     StallSnapshot latest() {
         if (trapped.active()) return trapped;
+        if (shore.active() && currentTick - shoreTick <= 1) return shore;
         if (depth.recent(currentTick) && depth.alert()) {
             return new StallSnapshot(true, false, depth.elapsed() / 20, latest.bboxSpan(), latest.ySpan(),
                 false, depth.refused() ? "no_safe_lower_route" : "descent_stalled", depth.tip(), tier1EscapeTicks.size());

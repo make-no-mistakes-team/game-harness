@@ -2,6 +2,8 @@ package io.gameharness.survival;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -38,6 +40,36 @@ final class ShoreExit {
     private BlockPos plannedBank;
     private double crossingHeading;
     private boolean arrived;
+    private static final int REPAIR_AT = 60;
+    private Vec3d effortOrigin;
+    private int effort, lastEffortTick, lastCrack = -100;
+    private boolean repairing, changedStance;
+    private final Set<BlockPos> tried = new HashSet<>();
+
+    int stalledTicks() { return repairing && dryTicks < 3 ? effort : 0; }
+    boolean blocked() { return stalledTicks() >= 180 && target == null; }
+    BlockPos waterline() { return lastWater; }
+
+    private void resetEffort(Vec3d pos) {
+        effortOrigin = pos;
+        effort = 0;
+        repairing = changedStance = false;
+        tried.clear();
+    }
+
+    private void watch(Vec3d pos, int tick) {
+        if (effortOrigin == null || Math.hypot(pos.x - effortOrigin.x, pos.z - effortOrigin.z) >= 2.5)
+            resetEffort(pos);
+        if (tick != lastEffortTick && tick - lastCrack > 2) effort++;
+        lastEffortTick = tick;
+        // A new task, a new steering target and the two sides of a cell seam
+        // all share this clock. Don't break a productive swing.
+        if (effort >= REPAIR_AT && !repairing && tick - lastCrack > 2
+                && (!carving || tick - progressTick >= 20)) {
+            repairing = true;
+            if (target != null) reject(tick);
+        }
+    }
 
     boolean active() { return lastWater != null; }
     boolean inChannel() { return swimming; }
@@ -143,6 +175,7 @@ final class ShoreExit {
     /** A planned crossing hands off the lip and runout, never a new search for the nearest shore. */
     void land(BlockPos bank, double bearing, int tick) {
         plannedBank = bank;
+        resetEffort(null);
         entry = null;
         crossingHeading = bearing;
         arrived = false;
@@ -159,7 +192,10 @@ final class ShoreExit {
     }
 
     void reject(int tick) {
-        if (target != null) failed.put(target, tick + 140);
+        if (target != null) {
+            failed.put(target, tick + 140);
+            if (repairing) tried.add(target);
+        }
         target = null;
         carving = swimming = false;
     }
@@ -174,7 +210,7 @@ final class ShoreExit {
         }
         if (progress > bestCut) {
             bestCut = progress;
-            progressTick = tick;
+            lastCrack = progressTick = tick;
         }
     }
 
@@ -250,7 +286,7 @@ final class ShoreExit {
                     if (probe.at(next.offset(dir.getOpposite()).up(2)) != Cell.OPEN) break;
                     next = next.up();
                 }
-                if (dry(next, probe) && failed.getOrDefault(next, 0) <= tick) {
+                if (dry(next, probe) && !tried.contains(next) && failed.getOrDefault(next, 0) <= tick) {
                     double score = projection(dir, bearing) * 4 - d;
                     if (tread(next, dir, probe) != null) score += 4;
                     if (score > best) {
@@ -304,9 +340,59 @@ final class ShoreExit {
         return false;
     }
 
+    /** Crossing the block boundary is too early to turn toward a higher
+     * bank. The trailing shoulder can still be pinned under the old ceiling. */
+    static boolean clearedSeam(Vec3d pos, BlockPos from, BlockPos end) {
+        int dx = Integer.signum(end.getX() - from.getX()), dz = Integer.signum(end.getZ() - from.getZ());
+        return (pos.x - end.getX() - .5) * dx + (pos.z - end.getZ() - .5) * dz >= -.15;
+    }
+
+    static boolean overheadClear(Vec3d pos, BlockPos water, Probe probe) {
+        for (int x = (int) Math.floor(pos.x - .3); x < pos.x + .3; x++) {
+            for (int z = (int) Math.floor(pos.z - .3); z < pos.z + .3; z++) {
+                if (probe.at(new BlockPos(x, water.getY() + 2, z)) != Cell.OPEN) return false;
+            }
+        }
+        return true;
+    }
+
+    /** Move to a different takeoff, including a previously crossed cell if
+     * necessary. A blocked bank must not repeatedly recapture this lane. */
+    private BlockPos lateral(BlockPos water, int tick, Probe probe) {
+        double best = Double.NEGATIVE_INFINITY;
+        BlockPos result = null;
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            for (int n = 1; n <= 4; n++) {
+                BlockPos lane = water.offset(side, n);
+                if (!breathable(lane, probe)) break;
+                if (tried.contains(lane)) continue;
+                double away = Math.hypot(lane.getX() + .5 - effortOrigin.x, lane.getZ() + .5 - effortOrigin.z);
+                double score = away + Math.abs(Math.sin(heading) * side.getOffsetX()
+                    - Math.cos(heading) * side.getOffsetZ());
+                if (findBank(lane, tick, heading, probe) != null) score += 5;
+                if (score > best) {
+                    result = lane;
+                    best = score;
+                }
+            }
+        }
+        return result;
+    }
+
     private void seek(BlockPos water, int tick, Probe probe) {
         failed.values().removeIf(until -> until <= tick);
+        if (repairing && !changedStance && tried.size() < 5) {
+            BlockPos alternate = lateral(water, tick, probe);
+            if (alternate != null) {
+                tried.add(alternate);
+                swimFrom = water;
+                swimming = true;
+                aim(water, alternate, tick);
+                return;
+            }
+        }
         BlockPos bank = findBank(water, tick, heading, probe);
+        changedStance = false;
         if (bank != null) {
             aim(water, bank, tick);
             return;
@@ -322,7 +408,7 @@ final class ShoreExit {
             for (int distance = 1; distance <= 4; distance++) {
                 BlockPos lane = distance == 1 ? p : water.offset(dir, distance);
                 if (!breathable(lane, probe) || failed.containsKey(lane)) break;
-                if (visited(lane)) continue;
+                if (visited(lane) || tried.contains(lane)) continue;
                 double gain = score + distance * .1;
                 if (gain > best) {
                     channel = lane;
@@ -331,17 +417,18 @@ final class ShoreExit {
             }
             if (probe.at(p) == Cell.SOLID && probe.at(p.up()) == Cell.SOLID
                     && (probe.at(p.up(2)) == Cell.OPEN || probe.at(p.up(2)) == Cell.SOLID)
-                    && !failed.containsKey(p.up()) && score > bestWall) {
+                    && !tried.contains(p.up()) && !failed.containsKey(p.up()) && score > bestWall) {
                 wall = p.up();
                 bestWall = score;
             }
         }
         // Try a channel along the bank first; if boxed in, carve head then feet above the waterline.
-        if (wall != null && (channel == null || best < -0.5 || stepsAlongWall >= 3 || failed.size() >= 2)) {
+        if (wall != null && (repairing || channel == null || best < -0.5 || stepsAlongWall >= 3 || failed.size() >= 2)) {
             carving = true;
             aim(water, wall, tick);
         } else if (channel != null) {
             stepsAlongWall++;
+            if (repairing) tried.add(channel);
             swimFrom = water;
             swimming = true;
             aim(water, channel, tick);
@@ -353,6 +440,7 @@ final class ShoreExit {
         if (!active()) {
             if (!wet) return null;
             arrived = false;
+            resetEffort(pos);
             plannedBank = null;
             glanceUntil = 0;
             entry = feet;
@@ -368,6 +456,7 @@ final class ShoreExit {
                 channelTrail[visits++ % channelTrail.length] = lastWater;
             }
             lastWater = surface(feet, probe);
+            watch(pos, tick);
         }
         if (!wet && grounded) {
             dryTicks++;
@@ -378,6 +467,7 @@ final class ShoreExit {
             if (dryTicks >= 3 && (horizontal(feet, lastWater) >= 3 || !dry(feet, probe)) || dryTicks >= 24) {
                 inlandUntil = tick + 100;
                 lastWater = target = null;
+                resetEffort(null);
                 carving = swimming = false;
                 return null;
             }
@@ -400,10 +490,10 @@ final class ShoreExit {
                 bestDistance = distance;
                 progressTick = tick;
             }
-            if (swimming && (target.getX() - feet.getX()) * (target.getX() - swimFrom.getX())
-                    + (target.getZ() - feet.getZ()) * (target.getZ() - swimFrom.getZ()) <= 0) {
+            if (swimming && clearedSeam(pos, swimFrom, target)) {
                 if (!wet) channelTrail[visits++ % channelTrail.length] = lastWater;
                 swimming = false;
+                changedStance = true;
                 target = null;
             } else if (tick - progressTick >= (carving ? 110 : 24)
                     || swimming && !breathable(target, probe)
@@ -423,6 +513,11 @@ final class ShoreExit {
             if (head == Cell.SOLID) return new Step(target, true, target.up());
             if (foot == Cell.SOLID) return new Step(target, true, target);
             carving = false;
+        }
+        if (wet && !overheadClear(pos, lastWater, probe)) {
+            if (swimming && probe.at(lastWater.up()) == Cell.OPEN) return new Step(target, false, null);
+            if (target.getY() > lastWater.getY() && breathable(lastWater, probe))
+                return new Step(lastWater, false, null);
         }
         return new Step(target, wet || !grounded || target.getY() > feet.getY(), null);
     }

@@ -844,7 +844,8 @@ final class TaskRunner {
         else expedition.pause();
         if (progressMonitor != null) progressMonitor.observeWork(active,
             safetyActive || gui.isBusy() || smeltCooking(tick) || recoveringWorkstation || player.isSleeping()
-                || player.isUsingItem() || descent.isActivelyDescending(), motor.breakingProgress(), motor.lastBrokenTick(), tick);
+                || player.isUsingItem() || descent.isActivelyDescending() || shoreExit.active(),
+            motor.breakingProgress(), motor.lastBrokenTick(), tick);
         // Sample actual travel only. Mining a wall or circling a workstation is
         // not an expedition; crossing the edge of a ravine still is.
         if (!safetyActive && terrainTask() && !caveJourney.active() && client.currentScreen == null && !player.isSleeping()
@@ -853,6 +854,7 @@ final class TaskRunner {
             course.tick(player.getPos(), tick);
         }
         boolean travelling = !safetyActive && active != null && !gui.isBusy() && client.currentScreen == null
+            && !shoreExit.active()
             && !hunt.committed(tick) && !smeltCooking(tick)
             && !committedOreWork() && passage.target() == null && !course.swimming() && !crossing.active()
             && !player.isUsingItem() && !player.isSleeping() && !player.hasVehicle()
@@ -9080,7 +9082,8 @@ final class TaskRunner {
         if (crossing.active() && continueCrossing(player, tick)) return true;
         if (player.hasVehicle()) return false;
         if (tickChannelSwim(player, tick)) return true;
-        if (shoreExit.active() && (!shoreExit.inChannel() || crossingRequest != null)) return leaveWater(player, tick);
+        if (shoreExit.active() && (!shoreExit.inChannel() || crossingRequest != null
+                || shoreExit.stalledTicks() > 0)) return leaveWater(player, tick);
         if (isBoatUse(active != null ? active : queue.peekFirst()) && !player.isSubmergedInWater()) {
             if (player.isTouchingWater()) motor.requestJump();
             return false;
@@ -9128,7 +9131,54 @@ final class TaskRunner {
         return active != null && active.kind() == TaskKind.EXPLORE ? surfaceBearing(player) : course.bearingOr(exploreHeadingRad);
     }
 
+    private ShoreExit.Cell checkedShore(BlockPos p) {
+        BlockState seen = perception.getObserved(p);
+        if (seen == null || !seen.equals(client.world.getBlockState(p))
+                || perception.isNearKnownLava(p.getX(), p.getY(), p.getZ())
+                || seen.isOf(Blocks.POINTED_DRIPSTONE) || seen.isOf(Blocks.SLIME_BLOCK)
+                || seen.isOf(Blocks.NETHER_PORTAL) || seen.isOf(Blocks.END_PORTAL)) return ShoreExit.Cell.BLOCKED;
+        return terrainCell(seen);
+    }
+
+    static boolean shoreCutSafe(BlockPos water, BlockPos cut, BlockPos bank, LavaBreach.Sight sight) {
+        if (water == null || bank == null || bank.getY() != water.getY() + 1
+                || bank.down().getSquaredDistance(water) != 1
+                || !cut.equals(bank) && !cut.equals(bank.up())) return false;
+        BlockState wall = sight.apply(cut), cap = sight.apply(cut.up());
+        return terrainCell(sight.apply(water)) == ShoreExit.Cell.WATER
+            && LedgeExit.cell(sight.apply(bank.down())) == LedgeExit.Cell.GROUND
+            && LedgeExit.cell(wall) == LedgeExit.Cell.GROUND
+            && !Pathfinder.protectedBlock(wall) && !Perception.isUnbreakable(wall)
+            && cap != null && !Pathfinder.protectedBlock(cap) && !Perception.isHazardBlock(cap)
+            && !cap.isOf(Blocks.POINTED_DRIPSTONE)
+            && !(cap.getBlock() instanceof net.minecraft.block.FallingBlock)
+            && !LavaBreach.exposes(sight.feet(), cut, bank.down(), sight, true, false);
+    }
+
+    private boolean canOpenBank(ClientPlayerEntity player, BlockPos cut, BlockPos bank) {
+        if (client.player != player || client.world != player.getWorld() || player.isSubmergedInWater()
+                || player.getAir() < 240 || player.isInLava() || player.isOnFire() || player.isUsingItem()
+                || player.hasVehicle() || perception.hasIncomingArrow() || !perception.activeThreats(player).isEmpty()
+                || !safeMineSite(player, cut)) return false;
+        BlockState wall = perception.getObserved(cut);
+        return wall != null && wall == client.world.getBlockState(cut) && hasPocketTool(player, wall)
+            && shoreCutSafe(shoreExit.waterline(), cut, bank, LavaBreach.sight(client, perception));
+    }
+
+    static boolean shoreCraftReady(Task task, GuiHands.State guiState, boolean workspaceSettled,
+                                    java.util.function.Predicate<Task> supplied) {
+        return task != null && task.kind() == TaskKind.CRAFT && guiState == GuiHands.State.DONE
+            && workspaceSettled && supplied.test(task);
+    }
+
     private boolean leaveWater(ClientPlayerEntity player, int tick) {
+        // A completed inventory recipe may have closed its menu on the very
+        // tick water took over movement. Preserve the normal order receipt.
+        if (shoreCraftReady(active, gui.state(), placedTablePos == null && !autoTorchSessionActive
+                && client.currentScreen == null && player.currentScreenHandler == player.playerScreenHandler
+                && player.currentScreenHandler.getCursorStack().isEmpty(), this::satisfiedNow)) {
+            finishCraft(client.world, tick, "completed", "carrying requested " + active.target());
+        }
         if (!shoreExit.active()) {
             // Unplanned wet contact disproves the incoming approach. Record that edge
             // before clearing the plan so a fresh search cannot immediately replay it.
@@ -9148,7 +9198,8 @@ final class TaskRunner {
             sideStepUntil = 0;
         }
         ShoreExit.Step step = shoreExit.tick(player.getPos(), player.isTouchingWater(), player.isOnGround(),
-            tick, waterBearing(player), this::shoreCell);
+            tick, waterBearing(player), this::checkedShore);
+        if (progressMonitor != null) progressMonitor.observeShore(shoreExit, player.getBlockPos(), tick);
         if (step == null) {
             exploreHeadingRad = shoreExit.heading();
             exploreProgressAnchor = exploreLastPos = player.getPos();
@@ -9168,29 +9219,35 @@ final class TaskRunner {
         }
         if (step.cut() != null) {
             BlockPos cut = step.cut();
-            BlockState wall = perception.getObserved(cut);
-            if (!safeMineSite(player, cut) || wall == null || wall.hasBlockEntity() || Perception.isUnbreakable(wall)
-                    || wall.isToolRequired() && !hasAnyPickaxe(player) || motor.findAimPoint(cut) == null) {
+            if (!canOpenBank(player, cut, step.target()) || motor.findAimPoint(cut) == null) {
                 shoreExit.reject(tick);
                 motor.requestJump();
+                statusText = "bank step unsafe or out of reach";
                 return true;
             }
             shoreExit.cutting(cut, tick, motor.breakingProgress(cut));
-            motor.mineBlock(cut, true, false);
+            motor.mineGuarded(cut, () -> canOpenBank(player, cut, step.target()));
             if (player.isSubmergedInWater() || !player.isOnGround()) motor.requestJump();
             statusText = "cutting a step above the waterline";
             return true;
         }
         if (step.target() == null) {
-            motor.lookAroundHumanized((float) Math.toDegrees(shoreExit.heading()) - 90, 24, 55, 10, tick, Motor.LookMode.SCAN);
+            if (!shoreExit.blocked()) motor.lookAroundHumanized((float) Math.toDegrees(shoreExit.heading()) - 90,
+                24, 55, 10, tick, Motor.LookMode.SCAN);
         } else {
             // Correct the body toward the tread without turning the camera
             // back toward its centre as a jump carries us over the lip.
             motor.lookAtAngles((float) Math.toDegrees(shoreExit.steering()) - 90, 10, Motor.LookMode.NORMAL);
-            motor.moveToward(Vec3d.ofBottomCenter(step.target()), false, step.jump(), false, false);
+            if (!step.jump() && player.isTouchingWater() && !player.isSubmergedInWater()) {
+                // Reach the open column before jumping. A normal swim request
+                // would automatically push the head back into the low ceiling.
+                motor.moveRelativeToYaw(step.target().getX() + .5 - player.getX(),
+                    step.target().getZ() + .5 - player.getZ(), false, false);
+            } else motor.moveToward(Vec3d.ofBottomCenter(step.target()), false, step.jump(), false, false);
         }
         if (step.jump()) motor.requestJump();
-        statusText = step.target() == null ? "looking for a clear bank"
+        statusText = shoreExit.blocked() ? "no verified exit from this waterline"
+            : step.target() == null ? "looking for a clear bank"
             : shoreCell(step.target()) == ShoreExit.Cell.WATER ? "swimming along the bank" : "climbing out of water";
         return true;
     }

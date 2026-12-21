@@ -160,8 +160,12 @@ final class MiningFace {
             // A tall wall can be right beside us. Distance in 3D used to keep a full
             // pillar or stair route disabled until we were already most of the way up.
             boolean local = horizontal <= 64 && Math.abs(rise) <= 16;
-            if (!landmark && rise <= -4 && horizontal <= rise * rise && sight.getObserved(target) != null
-                    && !sight.isDiagnosticRevealOres()) {
+            // After a failed walk, a single downward tread toward an oblique
+            // face is useful even if it cannot close the normal three-block
+            // detour budget. Keep later retries for a bank or a new sight line.
+            boolean lowerRepair = attempts == 1 && horizontal <= 4 * rise * rise;
+            if (!landmark && rise <= -4 && (horizontal <= rise * rise || lowerRepair)
+                    && sight.getObserved(target) != null && !sight.isDiagnosticRevealOres()) {
                 return new Approach(lowerTread(from, target, sight, safe),
                     Pathfinder.Options.mining(0, false, true), true);
             }

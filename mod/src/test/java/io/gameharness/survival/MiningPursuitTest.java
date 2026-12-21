@@ -547,4 +547,81 @@ final class MiningPursuitTest {
         assertNull(TaskRunner.gatherOreKind("copper_ore"));
         assertNull(TaskRunner.gatherOreKind("obsidian"));
     }
+
+    private static Perception wallAt(BlockPos feet) {
+        var sight = new Perception(null, false);
+        sight.recordObserved(feet.down(), Blocks.STONE.getDefaultState(), false);
+        for (int h = 0; h <= 3; h++) {
+            sight.recordObserved(feet.up(h), Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(feet.east().up(h), Blocks.DIRT.getDefaultState(), false);
+        }
+        sight.recordObserved(feet.east().down(), Blocks.DIRT.getDefaultState(), false);
+        return sight;
+    }
+
+    @Test void aLowerOreRetryCannotUseAPillarToBypassTheUnwitnessedDoorway() {
+        var feet = new BlockPos(-9, 90, 11);
+        for (boolean landmark : new boolean[]{true, false}) {
+            var sight = wallAt(feet);
+            var ore = feet.east(8).south(8).down(8);
+            if (!landmark) sight.recordObserved(ore, Blocks.COAL_ORE.getDefaultState(), false);
+            var pursuit = new MiningFace.Pursuit();
+            pursuit.advance(ore, feet, 0, 1);
+            pursuit.retry(2);
+            pursuit.retry(15);
+            var plan = approach(pursuit, sight, feet, ore, 16, landmark);
+            assertTrue(plan.isEmpty(), "no known onward landing or lower support: " + plan.steps());
+
+            var beyond = feet.east(2);
+            sight.recordObserved(beyond.down(), Blocks.STONE.getDefaultState(), false);
+            sight.recordObserved(beyond, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(beyond.up(), Blocks.AIR.getDefaultState(), false);
+            var doorway = approach(pursuit, sight, feet, ore, 16, landmark);
+            assertTrue(doorway.complete());
+            assertEquals(1, doorway.steps().size());
+            assertEquals(Pathfinder.MoveKind.DIG_WALK, doorway.steps().getFirst().kind());
+            assertTrue(doorway.steps().getFirst().toPlace().isEmpty());
+            assertEquals(2, doorway.steps().getFirst().toBreak().size());
+        }
+    }
+
+    @Test void aLowerExposedDepositCanStillUseAnActualSupportedDownwardStair() {
+        var feet = new BlockPos(2, 20, -3);
+        var sight = wallAt(feet);
+        var ore = feet.east(8).north(8).down(8);
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        sight.recordObserved(feet.east().down(2), Blocks.STONE.getDefaultState(), false);
+        var pursuit = new MiningFace.Pursuit();
+        pursuit.advance(ore, feet, 0, 1);
+        pursuit.retry(2);
+        pursuit.retry(15);
+        var plan = approach(pursuit, sight, feet, ore, 16, false);
+        assertTrue(plan.complete(), plan.toString());
+        assertEquals(feet.east().down(), plan.bestNode());
+        assertEquals(Pathfinder.MoveKind.STAIR_DOWN, plan.steps().getFirst().kind());
+        assertTrue(plan.steps().getFirst().toPlace().isEmpty());
+    }
+
+    @Test void theFirstRepairOfAnObliqueApproachCanTakeOneSafeStepTowardAConfirmedFace() {
+        var feet = new BlockPos(4, 17, -10);
+        var ore = feet.east(8).north(8).down(8);
+        var sight = wallAt(feet);
+        var lower = feet.east().down();
+        var pursuit = new MiningFace.Pursuit();
+        pursuit.advance(ore, feet, 0, 1);
+        pursuit.retry(2);
+        sight.recordObserved(lower.down(), Blocks.STONE.getDefaultState(), false);
+        assertFalse(pursuit.approach(feet, ore, sight, p -> true, 6, false, false).options().allowHypotheses());
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        assertFalse(pursuit.approach(feet, ore, sight, p -> true, 6, true, false).options().allowHypotheses());
+        var first = new MiningFace.Pursuit();
+        first.advance(ore, feet, 0, 1);
+        first.retry(2);
+        var repair = approach(first, sight, feet, ore, 6, false);
+        assertTrue(repair.complete(), repair.toString());
+        assertEquals(lower, repair.bestNode());
+        assertEquals(Pathfinder.MoveKind.STAIR_DOWN, repair.steps().getFirst().kind());
+        sight.recordObserved(lower.down(), Blocks.WATER.getDefaultState(), false);
+        assertTrue(approach(first, sight, feet, ore, 6, false).isEmpty());
+    }
 }

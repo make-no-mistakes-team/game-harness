@@ -1258,7 +1258,7 @@ final class PortalCaster {
         }
         if (exchange != null) return settleExchange(player, world);
         if (pendingMaterial != null) {
-            motor.requestSneak();
+            if (stage != Stage.PLACE_FRAME || player.isSneaking()) motor.requestSneak();
             BlockState placed = world.getBlockState(pendingPlacement);
             boolean guideBlock = stage == Stage.WATERFALL_SUPPORTS || stage == Stage.FEED_WATERFALL;
             int now = GuiHands.countItem(player, pendingMaterial);
@@ -2259,15 +2259,19 @@ final class PortalCaster {
 
     private void place(BlockPos target, int slot) {
         if (bucketCooldownTicks > 0 || !dryFooting(client.player, client.world)) return;
-        Motor.PlacementHit hit = motor.findPlacementHit(target);
-        if (hit == null) return;
         var stack = client.player.getInventory().getStack(slot);
         var material = stack.getItem();
         int before = GuiHands.countItem(client.player, material);
         int held = stack.getCount();
         boolean manual = material == Items.OBSIDIAN;
         if (manual != (frameRequested && stage == Stage.PLACE_FRAME && plannedFrame.contains(target))) return;
-        if (!BlockRepair.place(client.player, motor, hit, slot)) return;
+        if (stage == Stage.PLACE_FRAME) {
+            var placement = motor.workHit(target);
+            if (placement == null || !motor.placeWork(placement, slot)) return;
+        } else {
+            var hit = motor.findPlacementHit(target);
+            if (hit == null || !BlockRepair.place(client.player, motor, hit, slot)) return;
+        }
         if (manual) {
             sentHandUse(new PortalFrameUse(target, slot, before, held, currentTick));
             return;
@@ -2388,8 +2392,8 @@ final class PortalCaster {
         if (access.cost() > PortalSurvey.Stock.carried(player).supports()) return fail("resupply the missing frame supports");
         var goal = frameBuilder.choose(probe, site, placedFrame, access, player.getBlockPos(),
             player.getBoundingBox(), player.getEyePos(), player.getRotationVec(1), currentTick, p -> {
-                var hit = motor.findPlacementHit(p);
-                return hit == null ? null : hit.point();
+                var hit = motor.workHit(p);
+                return hit == null ? null : hit.contact().point();
             });
         if (goal == null) {
             if (stageTicks > 60) return fail("no reachable face or dry approach to the remaining frame");
@@ -2402,7 +2406,7 @@ final class PortalCaster {
         BlockPos target = goal.target();
         boolean support = !plannedFrame.contains(target);
         if (projects.protects(target)) return fail("another paid site needs " + target.toShortString());
-        if (player.getBoundingBox().intersects(new Box(target)) || motor.findPlacementHit(target) == null) {
+        if (player.getBoundingBox().intersects(new Box(target)) || motor.workHit(target) == null) {
             statusText = "finding a dry angle for " + target.toShortString();
             navigateDryAroundPool(player, world, goal.stand());
             return RunStatus.RUNNING;
@@ -2415,7 +2419,6 @@ final class PortalCaster {
         int slot = support ? ensureCobbleHotbar(player) : ensureItemInHotbar(player, Items.OBSIDIAN);
         if (slot < 0) return gui.isBusy() ? RunStatus.RUNNING : fail("missing material for " + statusText);
         route.clear();
-        motor.requestSneak();
         place(target, slot);
         return RunStatus.RUNNING;
     }

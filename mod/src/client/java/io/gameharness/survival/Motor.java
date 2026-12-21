@@ -937,15 +937,63 @@ final class Motor {
     /** Find a visible face point on a support block to place a new block at `placePos`. */
     record PlacementHit(BlockPos support, Direction face, Vec3d point) {}
 
+    /** Choose the ray from the pose that will be held through a click.
+     * A standing-only ray over a lip is not a usable crouched contact. */
+    record WorkHit(PlacementHit contact, boolean crouch) {
+        static WorkHit choose(boolean brace, java.util.function.Function<Boolean, PlacementHit> ray,
+                              java.util.function.Predicate<BlockPos> needsSneak) {
+            if (!brace) {
+                var upright = ray.apply(false);
+                if (upright != null && !needsSneak.test(upright.support())) return new WorkHit(upright, false);
+            }
+            var low = ray.apply(true);
+            return low == null ? null : new WorkHit(low, true);
+        }
+    }
+
+    WorkHit workHit(BlockPos target) {
+        var player = client.player;
+        var world = client.world;
+        if (player == null || world == null) return null;
+        boolean brace = workStance.stationary(footing, player.getPos(), player.getVelocity(), wantSneak);
+        return WorkHit.choose(brace, low -> {
+            var pose = low ? net.minecraft.entity.EntityPose.CROUCHING : net.minecraft.entity.EntityPose.STANDING;
+            if (player.getPose() == pose) return findPlacementHit(target);
+            if (!low && !world.isSpaceEmpty(player, player.getDimensions(pose).getBoxAt(player.getPos()))) return null;
+            var eye = player.getPos().add(0, player.getEyeHeight(pose), 0);
+            return findPlacementHit(target, false, eye);
+        }, p -> {
+            var state = world.getBlockState(p);
+            return state.hasBlockEntity() || SurvivalReflexes.isInteractiveBlockForUse(state)
+                || !state.isFullCube(world, p);
+        });
+    }
+
+    boolean placeWork(WorkHit placement, int slot) {
+        var player = client.player;
+        var hit = placement.contact();
+        if (placement.crouch()) requestSneak();
+        var pose = placement.crouch() ? net.minecraft.entity.EntityPose.CROUCHING : net.minecraft.entity.EntityPose.STANDING;
+        if (player == null || player.getPose() != pose || !workPoseReady()) {
+            lookAtPoint(hit.point(), LookMode.FINE);
+            return false;
+        }
+        return placeBlockAgainst(hit.support(), hit.face(), hit.point(), slot);
+    }
+
     PlacementHit findPlacementHit(BlockPos placePos) {
         return findPlacementHit(placePos, false);
     }
 
     PlacementHit findPlacementHit(BlockPos placePos, boolean nonSolid) {
         var player = client.player;
+        return player == null ? null : findPlacementHit(placePos, nonSolid, player.getEyePos());
+    }
+
+    private PlacementHit findPlacementHit(BlockPos placePos, boolean nonSolid, Vec3d eye) {
+        var player = client.player;
         var world = client.world;
         if (player == null || world == null) return null;
-        Vec3d eye = player.getEyePos();
 
         // Check if player body overlaps placePos (non-solid blocks like torches CAN be placed at player feet!)
         if (!nonSolid) {

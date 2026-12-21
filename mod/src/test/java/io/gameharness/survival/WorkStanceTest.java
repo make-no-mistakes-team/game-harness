@@ -97,6 +97,34 @@ final class WorkStanceTest {
         assertFalse(stance.hold(shore, CENTER, Vec3d.ZERO, 0, 0, false, false));
     }
 
+    @Test void aStandingOnlyLintelDoesNotAlternateTravelAndCrouchingEachTick() {
+        var support = new BlockPos(-3, 66, 1);
+        var hit = new Motor.PlacementHit(support, net.minecraft.util.math.Direction.EAST,
+            Vec3d.ofCenter(support).add(.5, 0, 0));
+        var start = CENTER.add(0, 0, -3);
+        boolean crouching = false;
+        int changes = 0;
+        for (int tick = 0; tick < 85; ++tick) {
+            boolean brace = stance.stationary(shore, start, Vec3d.ZERO, false);
+            var contact = Motor.WorkHit.choose(brace, low -> low ? null : hit, p -> false);
+            assertNotNull(contact);
+            boolean hold = stance.hold(shore, start, Vec3d.ZERO, 0, 0, contact.crouch(), false);
+            if (hold != crouching) changes++;
+            crouching = hold;
+        }
+        assertEquals(0, changes);
+        assertFalse(crouching);
+        assertNull(Motor.WorkHit.choose(true, low -> low ? null : hit, p -> false),
+            "an exposed edge needs a different angle");
+        assertNull(Motor.WorkHit.choose(false, low -> low ? null : hit, p -> true),
+            "standing contact on a furnace is not a placement");
+        var hidden = Motor.WorkHit.choose(false, low -> low ? hit : null, p -> false);
+        assertNotNull(hidden);
+        assertTrue(hidden.crouch());
+        var low = Motor.WorkHit.choose(false, down -> hit, p -> true);
+        assertTrue(low.crouch());
+    }
+
     @Test void coolingAndFinishingAnInteractionReleaseThePoseEvenWithoutDisplacement() {
         var lip = CENTER.add(0, 0, .26);
         assertTrue(stance.hold(shore, lip, Vec3d.ZERO, 0, 0, false, false));

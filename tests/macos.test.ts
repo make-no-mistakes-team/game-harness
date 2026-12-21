@@ -6,6 +6,8 @@ import { access, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "n
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { macCapture } from "../src/agent/mac-capture.ts";
+import { osMonotonicNs } from "../src/agent/paths.ts";
+import { finalRunEvidence } from "../src/agent/run.ts";
 import { macOS, captureTools } from "../src/agent/platform.ts";
 import { clientLibraryAllowed } from "../src/minecraft/client.ts";
 import { lockMacDesktop } from "../src/server/desktop-lock.ts";
@@ -161,7 +163,7 @@ test.skipIf(!macOS)("setup failure never removes a replacement directory", async
   }
 });
 
-for (const scenario of ["displaced paths", "short encoder pause"] as const) {
+for (const scenario of ["displaced paths", "short encoder pause", "stall through shutdown", "ordinary claim"] as const) {
   test.skipIf(!macOS)(`native frame writer handles ${scenario}`, async () => {
     const dir = await mkdtemp(join(tmpdir(), "writer-probe-"));
     const packageDir = join(import.meta.dir, "../mod/src/client/java/io/gameharness/survival");
@@ -180,6 +182,7 @@ for (const scenario of ["displaced paths", "short encoder pause"] as const) {
       });
       const written = once(writer, "close");
       await once(writer.stdout!, "data");
+      const stalled = scenario === "stall through shutdown";
       if (scenario === "displaced paths") {
         await rename(original, moved);
         displaced = true;
@@ -188,7 +191,7 @@ for (const scenario of ["displaced paths", "short encoder pause"] as const) {
         writer.stdin!.write("1");
         await Bun.sleep(500);
         expect(source.stillOwned()).toBe(false);
-      } else {
+      } else if (scenario === "short encoder pause") {
         encoder.kill("SIGSTOP");
         writer.stdin!.write("1");
         await Bun.sleep(400);
@@ -196,12 +199,33 @@ for (const scenario of ["displaced paths", "short encoder pause"] as const) {
         // Advancing counts must keep the recorder healthy past the watchdog interval.
         await Bun.sleep(2600);
         expect(source.problem()).toBeNull();
+      } else {
+        writer.stdin!.write("1");
+        await Bun.sleep(500);
+        if (stalled) encoder.kill("SIGSTOP");
+        await Bun.sleep(900);
+        expect(source.problem()).toBeNull();
       }
+      const claimNs = osMonotonicNs();
       writer.stdin!.end();
       expect((await written)[0]).toBe(0);
-      expect(source.startTime()).toBeGreaterThan(0n);
+      const firstFrameNs = source.startTime();
+      expect(firstFrameNs).toBeGreaterThan(0n);
       await source.finish();
+      if (stalled) encoder.kill("SIGCONT");
       expect((await closed)[0]).toBe(0);
+      const frames = source.finalFrameCount();
+      const probe = Bun.spawnSync(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+        "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", video]);
+      expect(probe.exitCode).toBe(0);
+      expect(frames).toBeGreaterThan(0);
+      expect(frames).toBe(Number(probe.stdout.toString().trim()));
+      const evidence = await finalRunEvidence(dir, video, 0, async () => ({
+        verified: true, reason: "fixture save", mined: 0, crafted: 1, pickedUp: 0,
+      }), undefined, { firstFrameNs, claimNs, frames });
+      expect(evidence.verification?.verified).toBe(true);
+      if (stalled) expect(evidence.rejection?.status).toBe("recorder_exit");
+      else expect(evidence.rejection).toBeNull();
       if (displaced) {
         for (const name of ["start", "rgba"]) expect(await readFile(join(original, name), "utf8")).toBe("unchanged");
       }

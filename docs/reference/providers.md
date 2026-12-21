@@ -16,6 +16,13 @@ state-checked callback on `localhost:1455`, or device login without a local
 callback. The [login protocol](../../src/auth/protocol.ts) limits sign-in
 links to the expected HTTPS endpoints on `auth.openai.com`. The worker sends
 the grant to its parent over a private pipe. Do not capture its output.
+Each login gets an empty private home and working directory, removed after
+the worker exits. This lets SDK initialization work for users without a
+system home entry and prevents its dotenv loader from reading personal profiles.
+
+Browser login requires the browser and backend to share `localhost:1455`.
+For a remote backend, use device login. Forwarding the application's port
+alone does not forward the browser callback.
 
 [`AuthManager`](../../src/auth/manager.ts) stores grants in
 `auth/gameharness.sqlite` under the application data directory. It sets the

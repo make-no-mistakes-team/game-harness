@@ -1,6 +1,6 @@
-import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open } from "node:fs/promises";
-import { join } from "node:path";
+import { constants, mkdtempSync } from "node:fs";
+import { chmod, lstat, mkdir, open, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import {
@@ -42,6 +42,7 @@ type LoginJob = {
   id: string;
   mode: "browser" | "device";
   child: Subprocess<"pipe", "pipe", "ignore">;
+  home: string;
   cancelled: boolean;
   committing: boolean;
   done: Promise<void>;
@@ -198,26 +199,39 @@ export class AuthManager {
       throw new Error("Choose browser or device login");
     if (this.#job) throw new Error("A login is already active");
     this.#cancelDiscovery();
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "--no-env-file",
-        fileURLToPath(new URL("./worker.ts", import.meta.url)),
-        mode,
-      ],
-      {
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "ignore",
-        // Preserve the trusted network route, but never ambient provider keys,
-        // home paths, dotenv settings, logging configuration or preload flags.
-        env: authWorkerEnvironment(process.env),
-      },
-    );
+    // SDK imports resolve os.homedir() before the worker's error handler runs.
+    // Numeric Linux users may have no passwd entry. An empty per-login home
+    // also keeps the SDK's own dotenv loader away from the user's profiles.
+    // Allocate synchronously so another startLogin cannot interleave admission.
+    const home = mkdtempSync(join(resolve(this.#directory), "oauth-"));
+    let child: LoginJob["child"];
+    try {
+      child = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          fileURLToPath(new URL("./worker.ts", import.meta.url)),
+          mode,
+        ],
+        {
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "ignore",
+          cwd: home,
+          // Preserve the trusted network route, but never ambient provider keys,
+          // home paths, dotenv settings, logging configuration or preload flags.
+          env: authWorkerEnvironment(process.env, home),
+        },
+      );
+    } catch {
+      await rm(home, { recursive: true, force: true });
+      throw new Error("The OpenAI authorization helper could not start. Try again.");
+    }
     const job: LoginJob = {
       id: crypto.randomUUID(),
       mode,
       child,
+      home,
       cancelled: false,
       committing: false,
       done: Promise.resolve(),
@@ -630,6 +644,7 @@ export class AuthManager {
       clearTimeout(timeout);
       job.child.kill("SIGKILL");
       await job.child.exited;
+      await rm(job.home, { recursive: true, force: true }).catch(() => {});
       grant = null;
       if (this.#job === job) {
         this.#job = null;

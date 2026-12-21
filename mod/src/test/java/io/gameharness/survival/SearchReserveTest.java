@@ -239,6 +239,16 @@ final class SearchReserveTest {
         assertNotNull(alternative);
         assertEquals("reserve-field-1", alternative.id());
         assertFalse(actor.fieldWork.pending());
+        active.set(actor, alternative);
+        String hunt = alias.replace("explore_cave", "hunt_entity").replace("iron", "blaze")
+            .replace("alias", "follow");
+        var old = StrategistBridge.parsePlan(hunt, "current").admit(actor, 2, "minecraft:overworld", 4, 102);
+        assertFalse(old.accepted());
+        assertTrue(actor.queuedTasks().isEmpty());
+        var fresh = StrategistBridge.parsePlan(hunt.replace("65", "101").replace("follow", "fresh"), "current")
+            .admit(actor, 2, "minecraft:overworld", 4, 103);
+        assertTrue(fresh.accepted());
+        assertEquals(HUNT_ENTITY, actor.queuedTasks().getFirst().kind());
     }
 
     @Test void explicitClearRetiresAConditionalPlanEvenWhileItsSearchIsStillLive() {

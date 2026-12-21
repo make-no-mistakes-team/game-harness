@@ -75,12 +75,14 @@ final class FieldWork {
     private Rule branch;
     private boolean ready;
     private int revised = -1;
+    private int branchStarted = -1;
 
     void clear() {
         remaining.clear();
         branch = null;
         ready = false;
         revised = -1;
+        branchStarted = -1;
         used.clear();
         excursion = waitingSearch = null;
         interruptedSearch = deposit = filled = null;
@@ -90,6 +92,8 @@ final class FieldWork {
         arrival = false;
     }
     boolean pending() { return !remaining.isEmpty(); }
+
+    boolean switchedSince(int basisTick) { return branchStarted > basisTick; }
 
     void protectSmelts(InventoryTriage.Stock stock) {
         for (var option : remaining) {
@@ -290,6 +294,7 @@ final class FieldWork {
             Task chosen = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL || rule.kind() == TaskKind.SMELT
                 ? resolve.apply(request) : request;
             if (chosen == null) continue;
+            if (rule.when() == When.IF_PARTIAL) branchStarted = tick;
             consumed(rule, tick);
             it.remove();
             if (ready) cancelBranch();

@@ -62,6 +62,9 @@ final class StrategistBridge {
             if (refusal.isEmpty() && (!matches(life, dimension, visit) || basisTick < 0 || basisTick > tick)) {
                 refusal = "the observation no longer matches this visit";
             }
+            if (refusal.isEmpty() && !replaceQueue && !tasks.isEmpty() && actor.fieldWork.switchedSince(basisTick)) {
+                refusal = "a fallback journey started, reassess before appending work";
+            }
             if (refusal.isEmpty() && appendIdle && !actor.fieldWork.canAppendIdle(fieldWork, basisTick)) {
                 refusal = "landing alternatives overlap existing work or exceed the three-rule limit";
             }

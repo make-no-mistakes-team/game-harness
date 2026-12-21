@@ -2088,8 +2088,11 @@ final class PortalCaster {
             setStage(Stage.DRAIN_INTERIOR);
             return RunStatus.RUNNING;
         }
-        if (!dryFooting(player, world)) {
-            if (route.hasPlan()) route.tick(currentTick, false);
+        if (route.overLanding(player.getBlockPos()) || !dryFooting(player, world)) {
+            if (route.hasPlan()) {
+                if (activeRouteDest != null) navigateDryAroundPool(player, world, activeRouteDest);
+                else route.tick(currentTick, false);
+            }
             return RunStatus.RUNNING;
         }
         if (frameBuilder.changed(placedFrame.size() + paidSupports.size())) setStage(Stage.PLACE_FRAME);
@@ -2889,6 +2892,13 @@ final class PortalCaster {
         }
         // A missing route is not permission to walk straight off a ledge toward a waypoint.
         if (!route.hasPlan()) {
+            var supported = player.isOnGround() && !player.isTouchingWater()
+                ? PortalWorksite.surveyTread(observedProbe(), player.getBlockPos(),
+                    player.supportingBlockPos.orElse(null), player.getBoundingBox()) : null;
+            if (supported != null && isSolidBackstop(world, supported.down())) {
+                motor.moveToward(Vec3d.ofBottomCenter(supported), false, false, true, false);
+                return true;
+            }
             Pathfinder.Options opts = new Pathfinder.Options(false, false, false, false, false, true, 1, 0);
             Pathfinder.Plan plan = pathfinder.search(perception, player, player.getBlockPos(),
                 PortalWorksite.dryApproach(perception, dest), opts);

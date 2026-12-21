@@ -60,6 +60,22 @@ final class PortalWorksiteTest {
         }
     }
 
+    @Test void aGlimpseFromAnOverhangDoesNotCompleteTheStepDown() {
+        var executor = new RouteExecutor(null, null, null);
+        var lower = FEET.down().south();
+        var next = lower.south().up();
+        var steps = java.util.List.of(
+            new Pathfinder.Step(FEET, lower, Pathfinder.MoveKind.DROP, java.util.List.of(), java.util.List.of(), 8),
+            new Pathfinder.Step(lower, next, Pathfinder.MoveKind.STEP_UP, java.util.List.of(), java.util.List.of(), 7));
+        executor.setPlan(new Pathfinder.Plan(steps, true, next, false));
+        assertFalse(executor.overLanding(FEET));
+        assertTrue(executor.overLanding(lower.up()));
+        assertFalse(executor.overLanding(lower));
+        assertFalse(executor.overLanding(next));
+        executor.clear();
+        assertFalse(executor.overLanding(lower.up()));
+    }
+
     @Test void newConstructionAllowsLocalWalksWithoutForgettingARejectedEdge() {
         var executor = new RouteExecutor(null, null, null);
         var caster = new PortalCaster(null, null, null, null, executor, null);

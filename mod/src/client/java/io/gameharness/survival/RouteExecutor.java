@@ -119,6 +119,16 @@ final class RouteExecutor {
 
     Pathfinder.Plan currentPlan() { return plan; }
 
+    /** A face can flash into reach as the center crosses a lip, before
+     * vanilla releases the trailing foot. Preserve the intended landing. */
+    boolean overLanding(BlockPos feet) {
+        if (!hasPlan()) return false;
+        var step = plan.steps().get(stepIndex);
+        var to = step.to();
+        return step.kind() == Pathfinder.MoveKind.DROP && feet.getY() > to.getY()
+            && feet.getX() == to.getX() && feet.getZ() == to.getZ();
+    }
+
     boolean lightPassage(int tick) {
         var player = client.player;
         var world = client.world;

@@ -1321,6 +1321,12 @@ final class TaskRunner {
             return;
         }
 
+        // Settle the interrupted search before choosing new chores or
+        // re-acquiring the same deposit as a pass-by opportunity.
+        if (active.kind() == TaskKind.EXPLORE_CAVE && !descent.isActivelyDescending() && fieldWork.filledSearch(active)) {
+            finishActive("completed", "collected the authorized " + active.target() + " stock", currentTick);
+            return;
+        }
         if (active.kind() == TaskKind.GATHER_FOOD) observeFoodGathering(player);
         boolean climbing = (isSurfaceSeekingTask(active.kind()) || active.kind() == TaskKind.EXPLORE
             || active.kind() == TaskKind.HUNT_ENTITY) && !caveJourney.active() && isUndergroundOrRoofed(player, world);
@@ -2394,6 +2400,7 @@ final class TaskRunner {
             statusText = "waiting for " + drop.getName().getString() + " pickup";
             return;
         }
+        if ("completed".equals(outcome)) miningFace.fulfilled(kind);
         String total = "carrying " + have + " of " + miningQuota() + " " + Registries.ITEM.getId(drop).getPath();
         BlockPos site = minePursuit.site(active.pos());
         if (site != null && !site.equals(active.pos())) total += ", nearer target " + site.toShortString();
@@ -3053,7 +3060,11 @@ final class TaskRunner {
     }
 
     private Perception.OreKind requestedOreKind() {
-        String target = active.target() == null ? "" : active.target().trim().toLowerCase(java.util.Locale.ROOT);
+        return requestedOreKind(active);
+    }
+
+    private static Perception.OreKind requestedOreKind(Task work) {
+        String target = work.target() == null ? "" : work.target().trim().toLowerCase(java.util.Locale.ROOT);
         return gatherOreKind(VanillaRecipeCatalog.stripNamespace(target));
     }
 
@@ -3238,6 +3249,26 @@ final class TaskRunner {
         }
     }
 
+    // A queued job must reach dispatch, even if it's another order for
+    // this deposit. Its own quota and location will be checked there.
+    static boolean yieldVein(MiningFace face, Task active, Task queued, boolean changing,
+                             int carried, int pending) {
+        if (face.vein() == null || face.target() != null && !face.targetKind().ore()) return false;
+        boolean waiting = queued != null && !FieldWork.observation(queued);
+        if (active == null || FieldWork.observation(active)) return waiting;
+        if (changing) return true;
+        if (active.kind() == TaskKind.MINE_ORE || active.kind() == TaskKind.GATHER_BLOCK) {
+            var requested = requestedOreKind(active);
+            if (requested == null) return face.paidQuota();
+            if (miningKind(requested) != face.vein()) return false;
+            // Loose drops justify pausing to collect. Only the inventory
+            // check in finishOreAttempt can pay the order.
+            return (waiting || face.paidQuota()) && carried + pending >= Math.max(1, active.count());
+        }
+        return face.paidQuota() && active.kind() != TaskKind.SMELT
+            && (face.target() == null || face.paidFace(face.targetKind(), face.target()));
+    }
+
     /** Reconcile the previous vanilla attack before either a drop chase or target revalidation can erase it. */
     private boolean continueMiningFace(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         BlockPos broken = motor.lastBrokenBlock();
@@ -3339,6 +3370,11 @@ final class TaskRunner {
                 && bestPickaxeTier(player) < miningFace.targetKind().requiredTier()) {
             return recoverOrFinishOre(player, currentTick);
         }
+        boolean handoff = vein != null && yieldVein(miningFace, active, queue.peekFirst(), changingPlan,
+            GuiHands.countItem(player, OreRecovery.drop(vein)), oreRecovery.pending(vein));
+        if (handoff && miningFace.releaseForHandoff(motor.breakingProgress(miningFace.cut()))) {
+            return recoverOrFinishOre(player, currentTick);
+        }
         if (target != null && (miningFace.targetKind().ore() || stone && carried < miningQuota() || smelting)) {
             BlockPos cut = miningFace.cut();
             if (cut != null && !cut.equals(target) && safeMineSite(player, target)
@@ -3353,7 +3389,7 @@ final class TaskRunner {
             }
             miningFace.abandonTarget();
         }
-        if (vein != null && canFinishVein(player, vein)) {
+        if (!handoff && vein != null && canFinishVein(player, vein)) {
             BlockPos ore = reachableOre(player, world, vein, true, smelting ? placedFurnacePos : null);
             if (ore != null) {
                 workMineFace(player, world, ore, "finishing exposed ore vein");
@@ -4488,7 +4524,7 @@ final class TaskRunner {
                 && (descent == null || !descent.isActivelyDescending()) && InventoryTriage.freeSlots(player) >= 2
                 && player.isOnGround() && !motor.isMining()) {
             BlockPos ore = findArmReachOpportunisticOre(player, world, bestPickaxeTier(player));
-            if (ore != null) {
+            if (ore != null && !miningFace.paidFace(miningKind(world.getBlockState(ore)), ore)) {
                 if (tracer != null) tracer.event("opportunistic_resource", "kind", "ore",
                     "block", Registries.BLOCK.getId(world.getBlockState(ore).getBlock()).getPath(),
                     "pos", ore.toShortString());
@@ -5240,10 +5276,6 @@ final class TaskRunner {
 
     private void tickExploreCave(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (tickCaveDescent(player, world, currentTick)) return;
-        if (fieldWork.filledSearch(active)) {
-            finishActive("completed", "collected the authorized " + active.target() + " stock", currentTick);
-            return;
-        }
         if (!ensureMiningPickaxeOrCraft(player, currentTick)) {
             return;
         }

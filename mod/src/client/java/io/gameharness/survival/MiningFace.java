@@ -405,6 +405,7 @@ final class MiningFace {
     private Kind lastKind;
     private int lastTick;
     private Kind vein;
+    private boolean paidQuota;
     private final List<BlockPos> veinCuts = new ArrayList<>();
     private int veinStart;
     private int toolGraceUntil;
@@ -416,6 +417,26 @@ final class MiningFace {
     BlockPos cut() { return cut; }
     BlockPos last() { return last; }
     Kind vein() { return vein; }
+    boolean paidQuota() { return paidQuota; }
+
+    // Keep the deposit for a later order. Finishing the current order
+    // withdraws its permission to detour from the next job.
+    void fulfilled(Kind kind) {
+        if (vein == kind) paidQuota = true;
+    }
+
+    // A step down can break contact before working()'s grace expires.
+    // Only current damage at this exact cut warrants finishing a swing.
+    boolean releaseForHandoff(float liveProgress) {
+        if (cut != null && liveProgress > 0) return false;
+        approach = null;
+        abandonTarget();
+        return true;
+    }
+
+    boolean paidFace(Kind kind, BlockPos pos) {
+        return paidQuota && vein == kind && connected(pos);
+    }
 
     // A front/headroom cut is not the objective. Retain the objective while opening the passage.
     boolean request(BlockPos goal, Kind kind, BlockPos block, Kind material, int tick, float progress) {
@@ -450,6 +471,7 @@ final class MiningFace {
             inspectionStart = -1;
             if (cutKind != vein || !connected(cut)) {
                 veinCuts.clear();
+                paidQuota = false;
                 veinStart = tick;
                 vein = cutKind;
             }
@@ -562,6 +584,7 @@ final class MiningFace {
 
     private void endVein() {
         veinCuts.clear();
+        paidQuota = false;
         approach = null;
         vein = null;
         toolGraceUntil = 0;

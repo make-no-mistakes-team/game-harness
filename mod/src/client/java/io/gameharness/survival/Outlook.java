@@ -8,6 +8,16 @@ import net.minecraft.util.math.MathHelper;
 /** A short-lived record of the view from one stance. Long sight lines
  * through a narrow shaft do not establish that a room opens ahead. */
 final class Outlook {
+    static boolean safeToLook(java.util.List<CombatPlanner.ThreatInfo> threats, boolean incoming) {
+        if (incoming) return false;
+        for (var t : threats) {
+            if (t.occluded() || t.rangedDrawing() || t.dist() <= 24
+                    || t.kind().isRanged() && t.dist() <= 32
+                    || t.kind() == CombatPlanner.ThreatKind.BLAZE && t.dist() <= BlazeVolley.RANGE) return false;
+        }
+        return true;
+    }
+
     @FunctionalInterface interface Sample { void ray(float yaw, float pitch); }
 
     // Cover a long, low silhouette between the ordinary fan's pitch

@@ -1499,6 +1499,11 @@ final class Perception {
     }
 
     boolean isCombatFlowActive() { return tick <= combatFlowUntilTick; }
+
+    boolean canSurvey(ClientPlayerEntity player) {
+        return !isCombatFlowActive() && Outlook.safeToLook(activeThreats(player), hasIncomingArrow())
+            && visibleLiving.stream().noneMatch(EndermanEntity.class::isInstance);
+    }
     int lastHurtTick() { return damage.lastHurtTick; }
     int lastAttackTick() { return damage.lastAttackTick; }
     String lastDamageCause() { return damage.cause; }

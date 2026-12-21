@@ -326,8 +326,7 @@ public final class AgentClient implements ClientModInitializer {
                 && client.currentScreen == null && player.isOnGround() && !player.isUsingItem()
                 && !player.isOnFire() && !player.isInLava() && !player.hasVehicle() && !motor.isMining()
                 && player.getVelocity().horizontalLengthSquared() < .001
-                && !perception.isCombatFlowActive() && perception.visibleHostiles().isEmpty()
-                && perception.visibleLiving().stream().noneMatch(net.minecraft.entity.mob.EndermanEntity.class::isInstance);
+                && perception.canSurvey(player);
             var wall = free ? perception.inspectBricks(player, null) : null;
             if (wall != null) motor.lookAtPoint(wall, Motor.LookMode.SCAN);
             Float heading = perception.outlook.survey(player.getYaw(), player.getPitch(), free && wall == null);

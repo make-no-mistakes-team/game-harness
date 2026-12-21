@@ -12,6 +12,17 @@ final class OutlookTest {
     private final BlockPos feet = BlockPos.ORIGIN;
     private final Outlook sky = new Outlook();
 
+    @Test void aDistantIdleArcherDoesNotFreezeTheViewAtTheGate() {
+        var skeleton = CombatPlanner.ThreatKind.SKELETON;
+        var far = new CombatPlanner.ThreatInfo(1, skeleton, 46, 64, 0, 0, 0, 0, 46, 0, false, false, false, 0);
+        var near = new CombatPlanner.ThreatInfo(1, skeleton, 19, 64, 0, 0, 0, 0, 19, 0, false, false, false, 0);
+        var draw = new CombatPlanner.ThreatInfo(1, skeleton, 46, 64, 0, 0, 0, 0, 46, 0, false, true, false, 0);
+        assertTrue(Outlook.safeToLook(java.util.List.of(far), false));
+        assertFalse(Outlook.safeToLook(java.util.List.of(far, near), false));
+        assertFalse(Outlook.safeToLook(java.util.List.of(draw), false));
+        assertFalse(Outlook.safeToLook(java.util.List.of(far), true));
+    }
+
     @Test void aStillViewCanSampleALowDistantWallBetweenTheWideFansRows() {
         var rays = new java.util.ArrayList<float[]>();
         sky.begin(feet, 0, 170);

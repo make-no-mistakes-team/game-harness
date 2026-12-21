@@ -1555,8 +1555,7 @@ final class TaskRunner {
         if (world.getRegistryKey() == World.NETHER && (caveJourney.active() || active.kind() == TaskKind.NAVIGATE)
                 && !route.hasPlan() && !changingPlan && !handlingItem && !motor.isMining()
                 && !descent.isActivelyDescending() && player.isOnGround() && !player.isUsingItem()
-                && safeForFood(player, currentTick) && perception.visibleHostiles().isEmpty()
-                && perception.visibleLiving().stream().noneMatch(EndermanEntity.class::isInstance)) {
+                && safeForFood(player, currentTick) && perception.canSurvey(player)) {
             var wall = perception.inspectBricks(player, caveJourney.active() ? null : active.pos());
             if (wall != null) {
                 motor.lookAtPoint(wall, Motor.LookMode.SCAN);

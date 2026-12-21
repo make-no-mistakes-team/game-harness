@@ -500,7 +500,9 @@ final class RouteExecutor {
         // alignment write a camera goal restarts the same stroke every tick.
         boolean nearLavaDrop = exposed || nearLavaEdge(step.to()) || nearLavaEdge(player.getBlockPos());
         if (!align && workView != null) motor.keepWorkInView(workView);
-        boolean steerLook = !align && !lookAhead(player, step);
+        boolean cliff = Pathfinder.besideCliff(perception, step.to())
+            || Pathfinder.besideCliff(perception, player.getBlockPos());
+        boolean steerLook = !align && !lookAhead(player, step, nearLavaDrop || cliff);
 
         // Stay with the landing until contact. Continuing to press forward until the
         // center is underfoot carries a jumping player off a one-block-wide tread.
@@ -522,8 +524,6 @@ final class RouteExecutor {
         boolean needJump = shouldJump(player, step);
         boolean nextIsBridge = plan != null && stepIndex + 1 < plan.steps().size()
             && plan.steps().get(stepIndex + 1).kind() == Pathfinder.MoveKind.BRIDGE;
-        boolean cliff = Pathfinder.besideCliff(perception, step.to())
-            || Pathfinder.besideCliff(perception, player.getBlockPos());
         boolean canSprint = !nextIsBridge && !nearLavaDrop && !cliff && canSprintSegment(player, stepIndex);
         boolean sneak = step.kind() == Pathfinder.MoveKind.BRIDGE
             || nextIsBridge
@@ -565,7 +565,7 @@ final class RouteExecutor {
         return motor.routeAim.pillar(player.getEyePos(), place.down(), player.getYaw());
     }
 
-    private boolean lookAhead(ClientPlayerEntity player, Pathfinder.Step step) {
+    private boolean lookAhead(ClientPlayerEntity player, Pathfinder.Step step, boolean exposed) {
         List<Pathfinder.Step> steps = plan.steps();
         Vec3d point = workPreview(steps, stepIndex, player.getEyePos(), player.getYaw(), bridgeHit, motor.routeAim);
         if (point != null) {
@@ -577,7 +577,17 @@ final class RouteExecutor {
             if (step.kind() != Pathfinder.MoveKind.BRIDGE && step.kind() != Pathfinder.MoveKind.PILLAR) return false;
             if (++idx == steps.size() || !passage(steps.get(idx))) return true;
         }
-        motor.lookAlongTravel(travelYaw(steps, idx, player.getPos()), travelPitch(steps, idx), Double.POSITIVE_INFINITY);
+        var first = steps.get(idx);
+        if (exposed || idx != stepIndex || step.from().getY() - step.to().getY() > 1) {
+            // Read the immediate footing. A guarded landing has its own
+            // alignment above and a construction preview has first refusal.
+            float pitch = Math.max(12, travelPitch(steps, idx));
+            motor.lookAlongEdge(travelYaw(first, player.getPos()), pitch);
+        } else {
+            double distance = idx + 1 < steps.size() ? Double.POSITIVE_INFINITY
+                : Math.sqrt(player.getPos().subtract(Vec3d.ofBottomCenter(first.to())).horizontalLengthSquared());
+            motor.lookAlongTravel(travelYaw(steps, idx, player.getPos()), travelPitch(steps, idx), distance);
+        }
         return true;
     }
 
@@ -737,33 +747,39 @@ final class RouteExecutor {
             || step.kind() == Pathfinder.MoveKind.STAIR_DOWN || step.kind() == Pathfinder.MoveKind.DROP;
     }
 
+    // View the corridor across several strides. A one-block step is a
+    // small change of vantage even when its immediate grade is 45 degrees.
     static float travelPitch(List<Pathfinder.Step> steps, int idx) {
         Pathfinder.Step first = steps.get(idx);
+        int drop = first.from().getY() - first.to().getY();
+        if (drop > 1) return Math.min(42, 18 + 5 * drop);
         int dx = first.to().getX() - first.from().getX(), dz = first.to().getZ() - first.from().getZ();
-        double rise = 0, distance = 0, weight = 1;
-        for (int i = idx; i < Math.min(idx + 3, steps.size()); i++) {
+        double rise = 0, weight = 1;
+        for (int i = idx; i < Math.min(idx + 5, steps.size()); i++) {
             Pathfinder.Step step = steps.get(i);
             int sx = step.to().getX() - step.from().getX(), sz = step.to().getZ() - step.from().getZ();
-            if (!passage(step) || sx * dx + sz * dz <= 0) break;
+            if (!passage(step) || sx * dx + sz * dz < 0 || !step.toPlace().isEmpty()) break;
             rise += weight * (step.to().getY() - step.from().getY());
-            distance += weight * Math.hypot(sx, sz);
-            weight *= .65;
+            weight *= .81;
         }
-        return (float) MathHelper.clamp(7 - .52 * Math.toDegrees(Math.atan2(rise, distance)), -28, 44);
+        return Motor.gradePitch(rise);
     }
 
     static float travelYaw(List<Pathfinder.Step> steps, int idx, Vec3d pos) {
         Pathfinder.Step step = steps.get(idx);
         float yaw = travelYaw(step, pos);
-        if (idx + 1 == steps.size()) return yaw;
-        Pathfinder.Step next = steps.get(idx + 1);
-        if (!passage(next)) return yaw;
         int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
-        int nx = next.to().getX() - next.from().getX(), nz = next.to().getZ() - next.from().getZ();
-        int forward = dx * nx + dz * nz;
-        if (forward < 0) return yaw;
-        // Stay inside the forward-only key cone while approaching the bend.
-        return yaw + (float) (.17 * Math.toDegrees(Math.atan2(dx * nz - dz * nx, forward)));
+        double along = dx * dx + dz * dz, across = 0, weight = .85;
+        for (int i = idx + 1; i < Math.min(idx + 5, steps.size()); i++) {
+            var next = steps.get(i);
+            int nx = next.to().getX() - next.from().getX(), nz = next.to().getZ() - next.from().getZ();
+            int forward = dx * nx + dz * nz;
+            if (forward < 0 || !passage(next) || !next.toBreak().isEmpty() || !next.toPlace().isEmpty()) break;
+            along += weight * forward;
+            across += weight * (dx * nz - dz * nx);
+            weight *= .85;
+        }
+        return yaw + (float) Math.clamp(Math.toDegrees(Math.atan2(across, along)), -45, 45);
     }
 
     static float travelYaw(Pathfinder.Step step, Vec3d pos) {

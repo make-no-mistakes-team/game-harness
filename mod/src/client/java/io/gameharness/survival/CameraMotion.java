@@ -51,8 +51,19 @@ final class CameraMotion {
     // frame, tick or grid crossing. Small foot corrections don't move the gaze.
     void focusTravel(Vec3d pos, float yaw, float bearing, float pitch, double distance, int tick, long sample) {
         double turn = Math.abs(MathHelper.wrapDegrees(bearing - courseYaw));
-        if (fixation == null || pos.squaredDistanceTo(fixation) >= span * span
-                || turn > 24 || Math.abs(pitch - coursePitch) > 14) {
+        var path = fixation == null ? Vec3d.ZERO : pos.subtract(fixation);
+        boolean advanced = fixation != null && path.horizontalLengthSquared() >= span * span;
+        if (fixation == null || advanced || turn > 58 || pitch > 25 && coursePitch < 17) {
+            // On a short plan the next key can point straight across the
+            // route. Keep looking along the ground actually traversed while
+            // that step still fits a forward or diagonal stride.
+            if (advanced) {
+                float traveled = (float) Math.toDegrees(Math.atan2(-path.x, path.z));
+                float correction = MathHelper.wrapDegrees(bearing - traveled);
+                if (Math.abs(correction) < 70) bearing = traveled + .27f * correction;
+            } else if (fixation == null && Math.abs(MathHelper.wrapDegrees(bearing - yaw)) <= 48) {
+                bearing = yaw + .20f * MathHelper.wrapDegrees(bearing - yaw);
+            }
             fixation = pos;
             span = 2.4 + (sample & 255) * .012;
             side = (float) (((sample >>> 8 & 255) - 127.5) * .033);
@@ -60,8 +71,7 @@ final class CameraMotion {
             courseYaw = bearing;
             coursePitch = pitch;
         }
-        if (Math.abs(MathHelper.wrapDegrees(bearing - courseYaw)) > 2.5) courseYaw = bearing;
-        if (Math.abs(pitch - coursePitch) > 3) coursePitch = pitch;
+        if (pitch >= 25 || Math.abs(pitch - coursePitch) > 15) coursePitch = pitch;
         travelYaw = travelYaw(yaw, courseYaw + side, distance, tick);
         travelPitch = coursePitch + elevation;
     }

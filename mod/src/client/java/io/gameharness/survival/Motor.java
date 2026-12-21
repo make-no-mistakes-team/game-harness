@@ -521,9 +521,19 @@ final class Motor {
 
     void lookAlongTravel(float yaw, float pitch, double distance) {
         var player = client.player;
-        if (focused || player == null) return;
+        if (focused || player == null || distance < .85) return;
         motion.focusTravel(player.getPos(), player.getYaw(), yaw, pitch, distance, tick, mix(seed ^ tick));
         setAim(motion.travelYaw, motion.travelPitch, LookMode.NORMAL, true);
+    }
+
+    void lookAlongEdge(float yaw, float pitch) {
+        if (focused || client.player == null) return;
+        setAim(motion.travelYaw(client.player.getYaw(), yaw, Double.POSITIVE_INFINITY, tick),
+            pitch, LookMode.NORMAL, true);
+    }
+
+    static float gradePitch(double rise) {
+        return (float) (7.5 - (rise > 0 ? 5.2 : 6.6) * Math.clamp(rise, -3, 3));
     }
 
     private void setAim(float yaw, float pitch, LookMode mode, boolean travel) {
@@ -722,7 +732,7 @@ final class Motor {
         float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         if (steerLook && horiz >= .85) {
             double dy = target.y - player.getY();
-            float desiredPitch = (float) MathHelper.clamp(-Math.toDegrees(Math.atan2(dy, Math.max(1.5, horiz))) * 0.55 + 6.0, -35.0, 42.0);
+            float desiredPitch = gradePitch(dy * Math.min(1, 4 / horiz));
             lookAlongTravel(desiredYaw, desiredPitch, horiz);
         }
 

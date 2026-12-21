@@ -1288,6 +1288,10 @@ final class PortalCaster {
         if (recheckGuide(feet, world::getBlockState)) return RunStatus.RUNNING;
         if (stage == Stage.WATERFALL_SUPPORTS) {
             if (activeWaterPos != null) return fail("recover the active water before guide repair");
+            if (route.overLanding(feet) && activeRouteDest != null) {
+                navigateDryAroundPool(player, world, activeRouteDest);
+                return RunStatus.RUNNING;
+            }
             // Deep or irregular sites can contain temporary shore pits. Refill
             // them before placing either end of the water guide.
             for (var lip : List.of(site.waterFoot0(), site.waterFoot1())) {
@@ -1295,8 +1299,15 @@ final class PortalCaster {
                     return tickPlaceCobble(player, world, lip, lip.offset(site.shore()).up(), null, null, true,
                         Stage.WATERFALL_SUPPORTS, "restoring dry footing for the water guide");
             }
-            for (BlockPos p : fall.supports()) {
-                if (fall.arm().equals(p) || ShoreWaterfall.solid(world.getBlockState(p), p)) continue;
+            var eye = player.getEyePos();
+            var look = player.getRotationVec(1);
+            var p = fall.nextSupport(guide, world::getBlockState, target -> {
+                var hit = motor.findPlacementHit(target);
+                var delta = (hit == null ? Vec3d.ofCenter(target) : hit.point()).subtract(eye);
+                return (hit == null ? 24 : 0) + delta.length() - 3 * look.dotProduct(delta.normalize())
+                    + (player.getBoundingBox().intersects(new Box(target)) ? 36 : 0);
+            });
+            if (p != null) {
                 var stand = work.dock();
                 boolean raised = guide.needsStep(fall, p, motor.findPlacementHit(p) != null, stageTicks);
                 if (guide.expired(stageTicks)) return placementBlocked(player, p, "no verified guide placement");

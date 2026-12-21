@@ -88,6 +88,36 @@ final class ShoreWaterfallTest {
         }
     }
 
+    @Test void buildFromTheVisibleEndAndHoldTheWorkingAngleUntilContactChanges() {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            cells.clear();
+            var fall = new ShoreWaterfall(orientation(side));
+            var approach = new ShoreWaterfall.Approach();
+            var towerBase = fall.tower().up();
+            var step = fall.step();
+            assertEquals(step, fall.nextSupport(approach, this::read, p -> p.equals(step) ? 1 : 50));
+            assertEquals(towerBase, fall.nextSupport(approach, this::read, p -> p.equals(towerBase) ? 0 : 25));
+            approach.needsStep(fall, step, true, 10);
+            assertEquals(step, fall.nextSupport(approach, this::read, p -> p.equals(towerBase) ? 0 : 25));
+            set(step, Blocks.TUFF);
+            assertEquals(towerBase, fall.nextSupport(approach, this::read, p -> p.equals(towerBase) ? 0 : 25));
+            var pending = new HashSet<>(fall.supports());
+            pending.remove(step);
+            pending.remove(fall.arm());
+            for (int tick = 20; !pending.isEmpty(); tick++) {
+                var next = fall.nextSupport(approach, this::read, p -> -p.getY());
+                assertNotNull(next);
+                assertTrue(pending.remove(next));
+                if (next.equals(fall.rearCurb())) assertFalse(pending.contains(fall.tower().up(3)));
+                if (next.equals(fall.baffle())) assertFalse(pending.contains(fall.rearCurb().up()));
+                if (next.getY() > 1 && !next.equals(fall.baffle())) assertFalse(pending.contains(next.down()));
+                approach.needsStep(fall, next, true, tick);
+                set(next, Blocks.COBBLESTONE);
+            }
+            assertNull(fall.nextSupport(approach, this::read, p -> 0));
+        }
+    }
+
     @Test void sourceRemainsReachableFromEitherCooledTreadAfterTheLintelSets() {
         for (Direction side : Direction.Type.HORIZONTAL) {
             var site = orientation(side);

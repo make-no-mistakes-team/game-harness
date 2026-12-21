@@ -41,6 +41,32 @@ record ShoreWaterfall(ShoreSite site) {
             tower().up(), tower().up(2), tower().up(3), rearCurb(), rearCurb().up(), baffle(), arm());
     }
 
+    /** A support can be natural. Build only the missing part, choosing
+     * among exposed faces from the present stance. Leave room to climb
+     * until the high corner is in place and keep the opening clear. */
+    BlockPos nextSupport(Approach work, Function<BlockPos, BlockState> read,
+                         java.util.function.ToDoubleFunction<BlockPos> cost) {
+        BlockPos best = null;
+        double lowest = Double.POSITIVE_INFINITY;
+        for (var p : supports()) {
+            if (p.equals(arm()) || solid(read.apply(p), p)) continue;
+            if (p.equals(tower().up(2)) && !solid(read.apply(tower().up()), tower().up())) continue;
+            if (p.equals(tower().up(3)) && (!solid(read.apply(p.down()), p.down())
+                    || !solid(read.apply(step()), step()))) continue;
+            if (p.equals(rearCurb()) && (!solid(read.apply(tower().up(3)), tower().up(3))
+                    || !solid(read.apply(step()), step()))) continue;
+            if (p.equals(rearCurb().up()) && !solid(read.apply(rearCurb()), rearCurb())) continue;
+            if (p.equals(baffle()) && !solid(read.apply(rearCurb().up()), rearCurb().up())) continue;
+            if (p.equals(work.cell)) return p;
+            double score = cost.applyAsDouble(p);
+            if (best == null || score < lowest) {
+                best = p;
+                lowest = score;
+            }
+        }
+        return best;
+    }
+
     /**
      * The low curb screens the floor behind it. A natural upper backstop
      * can skip the climb that would normally expose that face. Finish the
@@ -52,10 +78,12 @@ record ShoreWaterfall(ShoreSite site) {
         private int started;
         private boolean triedAlternate;
         private BlockPos alternate;
+        private int outOfSight = -1;
 
         void clear() {
             cell = alternate = null;
             triedAlternate = false;
+            outOfSight = -1;
         }
 
         boolean needsStep(ShoreWaterfall fall, BlockPos target, boolean visible, int tick) {
@@ -66,6 +94,8 @@ record ShoreWaterfall(ShoreSite site) {
                 raised = target.equals(fall.tower().up(3));
             }
             if (!visible && target.equals(fall.rearCurb())) raised = true;
+            if (visible) outOfSight = -1;
+            else if (outOfSight < 0) outOfSight = tick;
             return raised;
         }
 
@@ -73,13 +103,16 @@ record ShoreWaterfall(ShoreSite site) {
          * after the original ray fails to produce a confirmed placement. */
         BlockPos alternative(int tick, BlockPos feet, PortalCaster.CellProbe probe,
                              java.util.function.Predicate<BlockPos> allowed) {
-            if (cell == null || tick - started < 48 || triedAlternate) return alternate;
-            triedAlternate = true;
+            if (cell == null || triedAlternate) return alternate;
+            // A hidden face at a settled stance needs another view. Give
+            // a reachable face time to settle and a climb time to land.
+            if (tick - started < 48 && (raised || outOfSight < 0 || tick - outOfSight < 6)) return null;
             for (var stand : PortalWorksite.walks(probe, feet, 5).keySet()) {
                 if (stand.equals(feet) || stand.equals(cell) || stand.up().equals(cell) || !allowed.test(stand)) continue;
                 Vec3d eye = Vec3d.ofBottomCenter(stand).add(0, 1.27, 0);
                 if (CarriedFrame.face(probe, eye, cell) != null) {
                     alternate = stand;
+                    triedAlternate = true;
                     break;
                 }
             }

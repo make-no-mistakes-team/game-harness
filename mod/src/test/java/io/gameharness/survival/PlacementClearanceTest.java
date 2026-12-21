@@ -118,6 +118,31 @@ final class PlacementClearanceTest {
         assertFalse(PlacementClearance.outsideBody(target, target.north(), body.offset(0, -.2, 0)));
     }
 
+    @Test void anOccludedFaceGetsAPromptAlternativeAndAnAirborneSampleCannotSpendIt() {
+        var fall = new ShoreWaterfall(new PortalCaster.ShoreSite(BlockPos.ORIGIN, Direction.EAST, Direction.SOUTH));
+        var target = fall.baffle();
+        var sight = new Perception(null, false);
+        var probe = PortalCaster.observedProbe(sight);
+        for (int x = -1; x <= 3; x++) for (int z = -4; z <= -2; z++) {
+            var p = new BlockPos(x, 0, z);
+            sight.recordObserved(p, Blocks.STONE.getDefaultState(), false);
+            for (int y = 1; y <= 4; y++) sight.recordObserved(p.up(y), Blocks.AIR.getDefaultState(), false);
+        }
+        sight.recordObserved(fall.rearCurb(), Blocks.COBBLESTONE.getDefaultState(), false);
+        sight.recordObserved(fall.rearCurb().up(), Blocks.COBBLESTONE.getDefaultState(), false);
+        var from = fall.rearCurb().west();
+        var reachable = from.east(2).north();
+        var contact = new ShoreWaterfall.Approach();
+        contact.needsStep(fall, target, false, 1);
+        assertNull(contact.alternative(2, from, probe, p -> true));
+        assertEquals(reachable, contact.alternative(9, from, probe, reachable::equals));
+        contact.clear();
+        contact.needsStep(fall, target, false, 1);
+        assertNull(contact.alternative(49, from.up(), probe, p -> true));
+        assertEquals(reachable, contact.alternative(50, from, probe, reachable::equals));
+        assertTrue(contact.expired(121));
+    }
+
     @Test void aLostContactTriesOneConnectedAlternativeAndKeepsTheOriginalDeadline() {
         var fall = new ShoreWaterfall(new PortalCaster.ShoreSite(BlockPos.ORIGIN, Direction.EAST, Direction.SOUTH));
         var target = fall.rearCurb();

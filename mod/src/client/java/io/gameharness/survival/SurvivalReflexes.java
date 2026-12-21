@@ -79,6 +79,7 @@ final class SurvivalReflexes {
     private TaskRunner.Task foregroundMeal;
     private int strafeSign = 1;
     private final CombatPursuit pursuit = new CombatPursuit();
+    private final MeleeGuard meleeGuard = new MeleeGuard();
     private final RangedSkill huntBow;
     private boolean usingHuntBow;
     private final RangedCover cover = new RangedCover();
@@ -143,6 +144,7 @@ final class SurvivalReflexes {
         mealLookTicks = 0;
         breathEscape.reset();
         pursuit.reset();
+        meleeGuard.clear();
         huntBow.reset();
         usingHuntBow = false;
         cover.reset();
@@ -274,6 +276,7 @@ final class SurvivalReflexes {
 
         flood.advance(currentTick);
         boolean committedDrop = descent != null && descent.ownsDescentMovement();
+        int blocksBefore = shieldBlocks;
         trackVitalsAndShield(player);
         if (creeperRetreatTicks > 0) creeperRetreatTicks--;
         if (shelterCooldownTicks > 0) shelterCooldownTicks--;
@@ -427,6 +430,8 @@ final class SurvivalReflexes {
         var contacts = combatContacts(threats, player.getBlockX(), player.getBlockY(), player.getBlockZ(),
             openOutdoors, recentlyHurt, player.getHealth(), coverProbe(), BlazeVolley.hunting(order));
         var primary = pursuit.focus(contacts, currentTick);
+        meleeGuard.observe(currentTick, primary, contacts, incomingArrow,
+            shieldBlocks > blocksBefore || perception.lastAttackTick() == currentTick);
         pursuit.watchFire(currentTick, player.getPos(), contacts, incomingArrow ? firingLine() : null,
             perception.incomingFireballBearing());
         underPressure = breakout.pressured(currentTick, player.getPos(), contacts, incomingArrow);
@@ -1393,6 +1398,30 @@ final class SurvivalReflexes {
         var shooter = CombatPlanner.firingThreat(threats);
         boolean opening = pursuit.opening(lastTickSeen) || !incomingArrow && allReloading(threats);
         boolean pinned = pursuit.pinned(lastTickSeen);
+        if (shieldUsable && !incomingArrow && shooter == null && !blast && retreat.tridentSource() == null
+                && !lastEscape.trapped() && meleeGuard.underAttack(lastTickSeen, primary)) {
+            // A close pursuer can overtake a walking retreat. A single
+            // counter after contact may create room. Never advance for it.
+            boolean counter = false;
+            if (meleeGuard.canAnswer(lastTickSeen, primary) && player.isOnGround()
+                    && client.crosshairTarget instanceof EntityHitResult hit
+                    && hit.getEntity() instanceof LivingEntity mob && mob.getId() == primary.entityId()
+                    && mob.isAlive() && !mob.isBlocking() && client.interactionManager != null
+                    && player.getAttackCooldownProgress(.5f) >= .9f
+                    && Motor.distanceToBox(player.getEyePos(), mob.getBoundingBox()) <= 2.95
+                    && !sweepRisk(player, mob)) {
+                if (player.isUsingItem()) RangedSkill.interruptUse(player, client.interactionManager);
+                motor.selectBestWeapon();
+                counter = motor.attackEntity(mob, .9f, false);
+                if (counter) meleeGuard.answered();
+            }
+            Vec3d source = new Vec3d(primary.x(), primary.y() + 1.1, primary.z());
+            if (!counter) raiseShield(player, source);
+            followRetreat(player, threats, false);
+            moveAlongEscape(player, threats, true);
+            activeStatus = counter ? "knocking back a close pursuer" : "covering a melee retreat";
+            return;
+        }
         if (!blast && shieldUsable && !opening) {
             Vec3d flight = null;
             if (incomingArrow) {
@@ -2068,13 +2097,17 @@ final class SurvivalReflexes {
         boolean recentlyHurt = (lastTickSeen - perception.lastAttackTick()) <= 25;
 
         boolean incomingArrow = perception.hasIncomingArrow();
-        boolean readyToStrike = cooldown >= minSwingCooldown && boxDist <= 2.95 && (!avoidSweep || singleTarget >= 0);
+        boolean closing = MeleeGuard.approaching(primary);
+        boolean aligned = client.crosshairTarget instanceof EntityHitResult hit && hit.getEntity() == target;
+        boolean readyToStrike = cooldown >= minSwingCooldown && boxDist <= 2.95 && (!avoidSweep || singleTarget >= 0)
+            && (!closing || !shieldUsable || aligned || boxDist <= 1.45);
         boolean wantBlockNow = shieldUsable && CombatPlanner.guardMelee(incomingArrow, aboutToFire,
             shooter && !pursuit.opening(lastTickSeen), readyToStrike,
-            closeThreats >= 2 || isBaby || nearestMeleeDist < 3.6 || recentlyHurt);
+            closeThreats >= 2 || closing || isBaby || nearestMeleeDist < 3.6 || recentlyHurt);
         if (wantBlockNow) {
             raiseShield(player, RetreatCourse.shieldAim(player.getPos(), primary, threats,
                 incomingArrow ? firingLine() : null));
+            if (closing && !incomingArrow && !shooter && !aligned) motor.aimAtEntity(target, true);
             if (singleTarget >= 0) player.getInventory().selectedSlot = singleTarget;
         } else if (avoidSweep && singleTarget < 0) {
             motor.aimAtEntity(target, true);

@@ -222,6 +222,7 @@ final class RouteExecutor {
                 boolean waterUnsafe = !above.getFluidState().isEmpty() || (!player.isTouchingWater()
                     && perception.isNearKnownFluidAboveOrSide(bp.getX(), bp.getY(), bp.getZ()));
                 if (Perception.isHazardBlock(st) || Perception.isUnbreakable(st)
+                        || Pathfinder.risksMelt(st, player.isTouchingWater())
                         || fallingRisk(player.getHealth(), player.getBlockPos(), bp, above)
                         || Pathfinder.protectedBlock(st) || Pathfinder.protectedBlock(above)
                         || (step.kind() != Pathfinder.MoveKind.DIG_DOWN && supportsPlayer(player.getBoundingBox(), bp))
@@ -251,6 +252,7 @@ final class RouteExecutor {
                 int index = stepIndex;
                 motor.mineRouteBlock(bp, step, () -> plan == owner && stepIndex == index
                     && bp.equals(pendingCut) && validateStepSafety(world, step)
+                    && !Pathfinder.risksMelt(world.getBlockState(bp), player.isTouchingWater())
                     && !fallingRisk(player.getHealth(), player.getBlockPos(), bp, world.getBlockState(bp.up())));
                 return Status.RUNNING;
             }

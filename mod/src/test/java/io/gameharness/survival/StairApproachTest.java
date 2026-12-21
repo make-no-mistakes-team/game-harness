@@ -27,6 +27,36 @@ final class StairApproachTest {
         return search.next(sight, feet, true, 0, tick, p -> progress.permitsStair(p, 16, tick));
     }
 
+    @Test void routeCanWalkTheSheetButMayNotOpenItIntoWaterFromTheBank() {
+        var sea = ORIGIN.east();
+        tread(ORIGIN, Blocks.GRASS_BLOCK);
+        tread(sea, Blocks.ICE);
+        sight.recordObserved(sea.down(2), Blocks.STONE.getDefaultState(), false);
+        var finder = new Pathfinder();
+        var descend = CaveExplorer.stairGoal(ORIGIN, 62, null);
+        var travel = Pathfinder.Options.mining(0, true, true);
+        assertTrue(finder.search(sight, null, ORIGIN, Pathfinder.Goal.near(sea, 0), travel).complete());
+        var first = finder.search(sight, null, ORIGIN, descend, travel);
+        assertTrue(first.steps().stream().noneMatch(step -> step.toBreak().contains(sea.down())),
+            () -> "route aimed through meltable ice: " + first);
+        var inland = ORIGIN.west();
+        tread(inland, Blocks.DIRT);
+        sight.recordObserved(inland.down(2), Blocks.DIRT.getDefaultState(), false);
+        var plan = finder.search(sight, null, ORIGIN, descend, travel);
+        assertTrue(plan.complete());
+        assertEquals(inland.down(), plan.bestNode());
+        assertTrue(Pathfinder.risksMelt(Blocks.FROSTED_ICE.getDefaultState(), false));
+        assertFalse(Pathfinder.risksMelt(Blocks.PACKED_ICE.getDefaultState(), false));
+        assertFalse(Pathfinder.risksMelt(Blocks.ICE.getDefaultState(), true));
+    }
+
+    @Test void descendingThroughRequestedDepthIsNotALanding() {
+        assertFalse(TaskRunner.depthReached(63, 62, true, false));
+        assertFalse(TaskRunner.depthReached(62, 62, false, false));
+        assertFalse(TaskRunner.depthReached(61, 62, true, true));
+        assertTrue(TaskRunner.depthReached(60, 62, true, false));
+    }
+
     @Test void followTheWalkedBankBeforeConsideringATreeOrAnotherIceSheet() {
         var bank = ORIGIN.west(17);
         tread(bank.west(), Blocks.GRASS_BLOCK);

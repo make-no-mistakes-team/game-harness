@@ -4884,9 +4884,15 @@ final class TaskRunner {
 
     private void tickDigDown(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         int targetY = active.pos() != null ? active.pos().getY() : active.count();
-        if (player.getBlockY() <= targetY) {
-            if (descent != null && descent.isActivelyDescending()) descent.clearActive();
+        if (tickCaveDescent(player, world, currentTick)) return;
+        if (depthReached(player.getBlockY(), targetY, player.isOnGround() && dryPassage(player.getBlockPos()),
+                player.isTouchingWater() || player.isInLava())) {
             finishActive("completed", "reached y=" + player.getBlockY(), currentTick);
+            return;
+        }
+        if (player.getBlockY() <= targetY && !player.isTouchingWater()) {
+            if (player.isOnGround()) finishActive("partial", "landed without a dry working ledge", currentTick);
+            else statusText = "waiting for a landing below y=" + targetY;
             return;
         }
         if (!ensureMiningPickaxeOrCraft(player, currentTick)) {
@@ -4900,16 +4906,6 @@ final class TaskRunner {
                 return;
             }
         }
-        // If already executing a SafeDescent maneuver into an encountered giant cavern/drop, let it finish!
-        if (descent != null && descent.isActivelyDescending()) {
-            SafeDescent.RunStatus ds = descent.tickActiveDescent(player, world, currentTick);
-            statusText = descent.statusText();
-            if (ds == SafeDescent.RunStatus.COMPLETED || ds == SafeDescent.RunStatus.REFUSED || ds == SafeDescent.RunStatus.FAILED) {
-                safeDescentCooldownUntilTick = currentTick + (ds == SafeDescent.RunStatus.COMPLETED ? 80 : 300);
-                route.clear();
-            }
-            return;
-        }
         if (activeTicks > 10 && !travelProgress.retracing(route.currentPlan())
                 && tryStartCaveSafeDescent(player, world, targetY)) return;
         // A dig order is for a depth. Use safe natural drops and directional evidence
@@ -4919,6 +4915,10 @@ final class TaskRunner {
             caveLightTarget = null;
         }
         tickDescentAndBranchMine(player, world, active.target(), targetY, currentTick);
+    }
+
+    static boolean depthReached(int y, int requested, boolean supported, boolean inFluid) {
+        return y <= requested && supported && !inFluid;
     }
 
     private void tickDescendDrop(ClientPlayerEntity player, ClientWorld world, int currentTick) {

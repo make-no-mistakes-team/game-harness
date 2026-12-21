@@ -783,6 +783,12 @@ final class Pathfinder {
      *  - -1.0 if forbidden (unbreakable, hazard, adjacent lava/fluid, or unobserved without hypotheses)
      *  - >0.0 estimated break ticks + terrain penalty if diggable
      */
+    // A dry cut relies on the opened cell staying clear. Ordinary ice over
+    // rock or water can instead place a source. Leave swimming exits open.
+    static boolean risksMelt(BlockState state, boolean swimming) {
+        return !swimming && state != null && state.getBlock() instanceof net.minecraft.block.IceBlock;
+    }
+
     private double cellDigCost(Perception p, ClientPlayerEntity player, int x, int y, int z, Options opts) {
         BlockState st = p.getObserved(x, y, z);
         if (st == null) {
@@ -802,6 +808,7 @@ final class Pathfinder {
         if (p.isNearKnownLava(x, y, z)) return -1.0;
         // Avoid opening water pockets from the side or above unless already in water trying to dig out!
         boolean alreadyInWater = player != null && player.isTouchingWater();
+        if (risksMelt(st, alreadyInWater)) return -1.0;
         if (!alreadyInWater && p.isNearKnownFluidAboveOrSide(x, y, z)) return -1.0;
         if (alreadyInWater) {
             BlockState aboveWater = p.getObserved(x, y + 1, z);

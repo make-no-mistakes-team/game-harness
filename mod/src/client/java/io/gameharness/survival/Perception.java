@@ -185,7 +185,7 @@ final class Perception {
         final Set<BlockPos> tables = new HashSet<>();
         final Set<BlockPos> furnaces = new HashSet<>();
         final Set<BlockPos> torches = new HashSet<>();
-        final Map<Long, BlockPos> caveLights = new HashMap<>(128);
+        final Map<Long, CaveLight> caveLights = new HashMap<>(128);
         final Map<Long, CaveSight> caveSights = new HashMap<>(256);
 
         // Diagnostic targets are separate from observations, but dimension-local too.
@@ -407,15 +407,26 @@ final class Perception {
         return heard == null ? null : heard.cue().bearingRad();
     }
 
-    Collection<BlockPos> observedCaveLights() {
+    record CaveLight(BlockPos pos, BlockPos witness, int level, int tick) {
+        boolean recent(int now) { return now - tick <= 240; }
+    }
+
+    Collection<CaveLight> observedCaveLights() {
         return terrain.caveLights.values();
+    }
+
+    boolean stillLit(BlockPos pos, int now) {
+        var sample = terrain.caveLights.get(lightBucket(pos));
+        return sample != null && sample.recent(now) && Pathfinder.dry(remembered(pos));
     }
 
     BlockPos nearestCaveLight(BlockPos from, double maxDist, Set<BlockPos> skip) {
         if (from == null || terrain.caveLights.isEmpty()) return null;
         double bestSq = maxDist * maxDist;
         BlockPos best = null;
-        for (BlockPos p : terrain.caveLights.values()) {
+        for (var sample : terrain.caveLights.values()) {
+            BlockPos p = sample.pos();
+            if (!sample.recent(tick)) continue;
             if (skip != null && skip.contains(p)) continue;
             double sq = p.getSquaredDistance(from);
             if (sq < bestSq && sq >= 4.0 * 4.0) {
@@ -435,6 +446,7 @@ final class Perception {
 
     synchronized void resetForLife() {
         searchEpoch++;
+        terrain.caveLights.clear();
         lavaTrials = new ArrayList<>();
         terrain.surfaceLava.interrupt();
         terrain.banks.leaveVisit(tick);
@@ -718,18 +730,7 @@ final class Perception {
             if (isCaveWallBlock(hitState) && frontState.isAir() && frontState.getFluidState().isEmpty()) {
                 int sky = world.getLightLevel(net.minecraft.world.LightType.SKY, front);
                 int blkLight = world.getLightLevel(net.minecraft.world.LightType.BLOCK, front);
-                boolean naturalRock = isNaturalCaveRock(hitState);
-                boolean ravineDrop = naturalRock
-                    && front.getY() <= player.getBlockY() - 5
-                    && front.getY() <= 60;
-                if ((naturalRock && sky <= 10) || sky <= 5 || ravineDrop) {
-                    recordCaveSight(front, sky, ravineDrop);
-                }
-                // Distant natural light glow inside a dark cave (e.g. lava lake glow or mineshaft down a cavern corridor!)
-                if (sky <= 4 && blkLight >= 7 && eye.squaredDistanceTo(Vec3d.ofCenter(front)) >= 6.0 * 6.0
-                        && !isNearKnownTorch(front, 8.0)) {
-                    recordCaveLight(front);
-                }
+                recordCaveFace(hitState, front, player.getBlockPos(), eye, sky, blkLight, tick);
             }
             observeRaySpace(world, eye, dir, eye.distanceTo(solidHit.getPos()));
 
@@ -1173,6 +1174,15 @@ final class Perception {
             }
             updateIndex(terrain.frames, imm, !combatFlow && b == Blocks.END_PORTAL_FRAME);
             updateIndex(terrain.torches, imm, b == Blocks.TORCH || b == Blocks.WALL_TORCH);
+            // Rays in the same scan may encounter the source after the
+            // illuminated wall. Retire that evidence even if it later goes out.
+            if (!terrain.caveLights.isEmpty() && !combatFlow) {
+                if (b == Blocks.TORCH || b == Blocks.WALL_TORCH)
+                    terrain.caveLights.values().removeIf(g -> imm.getSquaredDistance(g.pos()) <= 8 * 8);
+                else if (state.getLuminance() > 0 && state.isIn(BlockTags.REDSTONE_ORES))
+                    terrain.caveLights.values().removeIf(g -> state.getLuminance() >= g.level() + imm.getManhattanDistance(g.pos()));
+                if (!state.isAir()) forgetGlow(imm);
+            }
             // A bounded sample of possible land, including shores without trees.
             // A sighting supplies a bearing, never proof of a walk or a safe cut.
             if (imm.getY() >= 59 && !combatFlow && StairApproach.terrain(state)) {
@@ -1294,8 +1304,8 @@ final class Perception {
         terrain.forage.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
         terrain.caveSights.entrySet().removeIf(e ->
             e.getValue().pos().getSquaredDistance(p) > 128 * 128 || (tick - e.getValue().tick()) > 3600);
-        terrain.caveLights.entrySet().removeIf(e ->
-            e.getValue().getSquaredDistance(p) > 128 * 128 || isNearKnownTorch(e.getValue(), 8.0));
+        terrain.caveLights.values().removeIf(g ->
+            !g.recent(tick) || g.pos().getSquaredDistance(p) > 128 * 128 || isNearKnownTorch(g.pos(), 8.0));
     }
 
     private boolean isNearKnownTorch(BlockPos pos, double radius) {
@@ -1306,15 +1316,51 @@ final class Perception {
         return false;
     }
 
-    private void recordCaveLight(BlockPos front) {
-        long bucket = BlockPos.asLong(front.getX() >> 2, front.getY() >> 2, front.getZ() >> 2);
-        if (terrain.caveLights.size() >= 128 && !terrain.caveLights.containsKey(bucket)) {
-            return;
-        }
-        terrain.caveLights.put(bucket, front.toImmutable());
+    private static long lightBucket(BlockPos pos) {
+        return BlockPos.asLong(pos.getX() >> 2, pos.getY() >> 2, pos.getZ() >> 2);
     }
 
-    private void recordCaveSight(BlockPos front, int skyLight, boolean ravineLike) {
+    private void forgetGlow(BlockPos pos) {
+        long key = lightBucket(pos);
+        var previous = terrain.caveLights.get(key);
+        if (previous != null && previous.pos().equals(pos)) terrain.caveLights.remove(key);
+    }
+
+    // Lit redstone emits nine. Only remembered ore within two faces can
+    // account for a level-seven sample. Never query unobserved neighbors.
+    private boolean litOre(BlockPos front, int level) {
+        if (level >= 9) return false;
+        for (BlockPos p : BlockPos.iterateOutwards(front, 2, 2, 2)) {
+            int distance = p.getManhattanDistance(front);
+            if (distance + level > 9) break;
+            BlockState seen = remembered(p);
+            if (seen != null && seen.getLuminance() >= distance + level && seen.isIn(BlockTags.REDSTONE_ORES))
+                return true;
+        }
+        return false;
+    }
+
+    void recordCaveFace(BlockState wall, BlockPos front, BlockPos feet, Vec3d eye, int sky, int level, int now) {
+        boolean natural = isNaturalCaveRock(wall);
+        boolean ravineDrop = natural && front.getY() <= feet.getY() - 5 && front.getY() <= 60;
+        if (natural && sky <= 10 || sky <= 5 || ravineDrop)
+            recordCaveSight(front, sky, ravineDrop, now);
+        if (sky > 4 || level < 7 || isNearKnownTorch(front, 8) || litOre(front, level)) {
+            if (!terrain.caveLights.isEmpty()) forgetGlow(front);
+            return;
+        }
+        if (eye.squaredDistanceTo(Vec3d.ofCenter(front)) < 6 * 6) return;
+        long bucket = lightBucket(front);
+        CaveLight prior = terrain.caveLights.get(bucket);
+        if (terrain.caveLights.size() >= 128 && prior == null) return;
+        // Repeated looks from farther away refresh the sighting, but do
+        // not make the same light a discovery from the more distant stance.
+        BlockPos witness = prior != null && prior.recent(now)
+            && prior.witness().getSquaredDistance(front) <= feet.getSquaredDistance(front) ? prior.witness() : feet;
+        terrain.caveLights.put(bucket, new CaveLight(front.toImmutable(), witness.toImmutable(), level, now));
+    }
+
+    private void recordCaveSight(BlockPos front, int skyLight, boolean ravineLike, int now) {
         // Quantize to 2x2x2 cells so cave memory stays compact & fast while keeping crisp geometry
         long bucket = BlockPos.asLong(front.getX() >> 1, front.getY() >> 1, front.getZ() >> 1);
         CaveSight prev = terrain.caveSights.get(bucket);
@@ -1322,7 +1368,7 @@ final class Perception {
         boolean ravine = ravineLike || (prev != null && prev.ravineLike());
         int bestSky = prev == null ? skyLight : Math.min(prev.skyLight(), skyLight);
         if (terrain.caveSights.size() < 900 || prev != null) {
-            terrain.caveSights.put(bucket, new CaveSight(front.toImmutable(), floorY, bestSky, ravine, tick));
+            terrain.caveSights.put(bucket, new CaveSight(front.toImmutable(), floorY, bestSky, ravine, now));
         }
     }
 

@@ -5651,7 +5651,8 @@ final class TaskRunner {
 
                 // Prioritize investigating visible distant cave light glows (often underground lava pools!)
                 Double lavaAudioRad = caves.lava.bearing(perception, player.getBlockPos(), currentTick);
-                if (caveLightTarget != null && LavaSearch.explainedGlow(perception, caveLightTarget)) {
+                if (caveLightTarget != null && (!perception.stillLit(caveLightTarget, currentTick)
+                        || LavaSearch.explainedGlow(perception, caveLightTarget))) {
                     caveLightTarget = null;
                     route.clear();
                 }
@@ -5666,7 +5667,7 @@ final class TaskRunner {
                         caves.beginGlance(player.getYaw(), 10);
                     }
                 }
-                BlockPos visibleGlow = unexplainedGlow(feet);
+                BlockPos visibleGlow = caves.nearbyGlow(perception, feet, blacklistedTargets, currentTick);
                 if (caveLightTarget == null && visibleGlow != null && caves.activeFrontier() == null) {
                     caveLightTarget = visibleGlow.toImmutable();
                     caveLightTargetTicks = 0;
@@ -5816,25 +5817,8 @@ final class TaskRunner {
                 if (!travelProgress.retracing(route.currentPlan()) && !caves.searchStalled()
                         && (currentTick % 8 == 0 || !route.hasPlan() || atDepth && branchWaypoint == null)) {
                     if (tryStartCaveSafeDescent(player, world, targetY)) return;
-                    BlockPos glow = caves.readyForLead(feet, currentTick)
-                        ? unexplainedGlow(feet) : null;
-                    BlockPos passage = glow == null ? caves.breakthrough(perception.observedCaveSights(), perception,
-                        feet, player.getYaw(), targetY, currentTick) : null;
-                    BlockPos lead = glow != null ? glow : passage;
-                    if (lead != null) {
-                        var approach = pathfinder.search(perception, player, feet, Pathfinder.Goal.near(lead, glow != null ? 3.5 : 2.2),
-                            Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f));
-                        if (CaveExplorer.opensPassage(approach, feet, lead, targetY)) {
-                            caves.beginExploringCave(feet, currentTick, true);
-                            caves.setActiveFrontier(passage);
-                            caveLightTarget = glow;
-                            caveLightTargetTicks = 0;
-                            route.setPlan(approach);
-                            statusText = glow != null ? "spotted cave light; exploring cavern" : "broke into cave; exploring passages";
-                            return;
-                        }
-                        caves.markFrontierUnreachable(lead);
-                    }
+                    if (tryBranchLead(player, feet, player.getYaw(), targetY, currentTick,
+                            Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f))) return;
                     if (!insideCave && caves.readyForLead(feet, currentTick)) {
                         CaveExplorer.Entrance ent = caves.pickBestSurfaceEntrance(feet);
                         if (ent != null && ent.pos.getSquaredDistance(feet) <= 44 * 44 && ent.minSeenY < feet.getY() - 2) {
@@ -5850,13 +5834,28 @@ final class TaskRunner {
         }
     }
 
-    private BlockPos unexplainedGlow(BlockPos feet) {
-        var lights = perception.observedCaveLights();
-        var nearest = caves.nearbyGlow(lights, feet, blacklistedTargets);
-        if (nearest == null || !LavaSearch.explainedGlow(perception, nearest)) return nearest;
-        var other = lights.stream().filter(p -> feet.getSquaredDistance(p) <= 28 * 28
-            && !LavaSearch.explainedGlow(perception, p)).toList();
-        return caves.nearbyGlow(other, feet, blacklistedTargets);
+    boolean tryBranchLead(ClientPlayerEntity player, BlockPos feet, float yaw, int targetY, int currentTick,
+                          Pathfinder.Options options) {
+        BlockPos glow = caves.readyForLead(feet, currentTick)
+            ? caves.nearbyGlow(perception, feet, blacklistedTargets, currentTick) : null;
+        BlockPos passage = glow == null ? caves.breakthrough(perception.observedCaveSights(), perception,
+            feet, yaw, targetY, currentTick) : null;
+        BlockPos lead = glow != null ? glow : passage;
+        if (lead != null) {
+            var approach = pathfinder.search(perception, player, feet, Pathfinder.Goal.near(lead, glow != null ? 3.5 : 2.2),
+                options);
+            if (CaveExplorer.opensPassage(approach, feet, lead, targetY)) {
+                caves.beginExploringCave(feet, currentTick, true);
+                caves.setActiveFrontier(passage);
+                caveLightTarget = glow;
+                caveLightTargetTicks = 0;
+                route.setPlan(approach);
+                statusText = glow != null ? "spotted cave light; exploring cavern" : "broke into cave; exploring passages";
+                return true;
+            }
+            caves.markFrontierUnreachable(lead);
+        }
+        return false;
     }
 
     private static final Direction[] BRANCH_DIRECTIONS = {Direction.EAST, Direction.SOUTH, Direction.WEST, Direction.NORTH};

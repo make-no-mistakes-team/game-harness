@@ -601,12 +601,21 @@ final class CaveExplorer {
         return probe.waypoint;
     }
 
-    BlockPos nearbyGlow(Collection<BlockPos> lights, BlockPos feet, Set<BlockPos> skip) {
+    BlockPos nearbyGlow(Perception sight, BlockPos feet, Set<BlockPos> skip, int tick) {
         BlockPos best = null;
         double bestSq = 28 * 28;
-        for (BlockPos light : lights) {
+        for (var sample : sight.observedCaveLights()) {
+            BlockPos light = sample.pos();
             double sq = feet.getSquaredDistance(light);
             if (sq <= 4.5 * 4.5 || sq > bestSq || skip.contains(light) || isVisitedOrUnreachable(light)) continue;
+            if (!sample.recent(tick) || sq > sample.witness().getSquaredDistance(light)
+                    || !Pathfinder.dry(sight.remembered(light)) || LavaSearch.explainedGlow(sight, light)) continue;
+            // A ray may see the air above a tread. Apply the same gallery
+            // check as an ordinary breakthrough when that tread is known.
+            if (light.getY() == feet.getY() || light.getY() == feet.getY() + 1) {
+                var stand = light.withY(feet.getY());
+                if (plainReturn(sight, feet, stand, true)) continue;
+            }
             best = light;
             bestSq = sq;
         }
@@ -961,15 +970,27 @@ final class CaveExplorer {
     // Looking back to throw away rubble can put our own two-high gallery
     // in the cave index. Leave an ongoing probe for a real opening, not
     // another glimpse down its level approach.
-    private boolean plainReturn(Perception sight, BlockPos feet, BlockPos stand) {
-        if (probing == null || probing.waypoint == null || stand.getY() != feet.getY()) return false;
-        var heading = probing.heading;
+    private boolean plainReturn(Perception sight, BlockPos feet, BlockPos stand, boolean light) {
+        if (stand.getY() != feet.getY()) return false;
         int dx = stand.getX() - feet.getX(), dz = stand.getZ() - feet.getZ();
-        int behind = -dx * heading.getOffsetX() - dz * heading.getOffsetZ();
-        if (behind < 3 || Math.abs(dx) + Math.abs(dz) != behind) return false;
+        int behind = Math.abs(dx) + Math.abs(dz);
+        if (behind < 3 || dx != 0 && dz != 0) return false;
+        Direction heading = dx == 0 ? (dz < 0 ? Direction.SOUTH : Direction.NORTH)
+            : dx < 0 ? Direction.EAST : Direction.WEST;
+        boolean probingAhead = probing != null && probing.waypoint != null && probing.heading == heading;
+        // A probe can finish before the next dispatch. Only call this a
+        // return if the old pocket lies on the actual walk back to the sight.
+        if (!probingAhead && (exhaustedPocket == null || feet.equals(exhaustedPocket)
+                || feet.getManhattanDistance(exhaustedPocket) + stand.getManhattanDistance(exhaustedPocket) != behind))
+            return false;
         for (int i = 1; i <= behind; i++) {
             var p = feet.offset(heading, -i);
-            if (Pathfinder.dry(sight.getObserved(p.up(2)))
+            var roof = sight.getObserved(p.up(2));
+            // A fresh unknown glow deserves a look. Suppress it only for
+            // a confirmed two-high passage, never on a guess about the roof.
+            if ((light || !probingAhead) && (!LavaSurvey.tread(sight, p) || !Perception.isSolidSupport(roof)))
+                return false;
+            if (Pathfinder.dry(roof)
                     || LavaSurvey.tread(sight, p.offset(heading.rotateYClockwise()))
                     || LavaSurvey.tread(sight, p.offset(heading.rotateYCounterclockwise()))) return false;
         }
@@ -992,7 +1013,7 @@ final class CaveExplorer {
             BlockPos stand = observedTread(perception, pos);
             if (stand == null) continue;
             if (diggingTick >= 0 || brokenInFromDigging) {
-                if (!s.ravineLike() && diggingTick >= 0 && plainReturn(perception, playerFeet, stand)) continue;
+                if (!s.ravineLike() && diggingTick >= 0 && plainReturn(perception, playerFeet, stand, false)) continue;
                 if (exhaustedPocket != null && s.tick() <= lastCaveExhaustedTick
                         && stand.getSquaredDistance(exhaustedPocket) < 6 * 6) continue;
                 int gap = Math.abs(playerFeet.getY() - targetOreY);

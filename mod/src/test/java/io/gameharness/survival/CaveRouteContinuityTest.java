@@ -121,8 +121,13 @@ final class CaveRouteContinuityTest {
         var retired = feet.north(6);
         var fresh = feet.south(12);
         cave.markFrontierUnreachable(retired);
-        assertEquals(fresh, cave.nearbyGlow(List.of(retired, fresh), feet, Set.of()));
-        assertNull(cave.nearbyGlow(List.of(retired, fresh, feet.east(40)), feet, Set.of(fresh)));
+        var sight = new Perception(null, false);
+        for (var point : List.of(retired, fresh, feet.east(40))) {
+            sight.recordObserved(point, Blocks.AIR.getDefaultState(), false);
+            sight.recordCaveFace(Blocks.STONE.getDefaultState(), point, feet, feet.toCenterPos(), 0, 9, 120);
+        }
+        assertEquals(fresh, cave.nearbyGlow(sight, feet, Set.of(), 120));
+        assertNull(cave.nearbyGlow(sight, feet, Set.of(fresh), 120));
     }
 
     @Test

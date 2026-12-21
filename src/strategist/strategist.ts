@@ -7,6 +7,7 @@ import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
 import { displayThought } from "./thought-text.ts";
 import { ExpeditionExperience } from "./experience.ts";
+import { JourneyReview } from "./journey-review.ts";
 import { fieldWorkParameter, parseFieldWork, type FieldRule } from "./field-work.ts";
 import { continuityPrompt, itinerary, PlanningWindow, type Order, type WorkBuffer } from "./work-buffer.ts";
 import { PlanTimeline, unseenWork, type OrderDisposition } from "./plan-timeline.ts";
@@ -75,21 +76,15 @@ Combat stance options (combatStance):
 - "flee": disengage and sprint away along open terrain.
 - "shelter": last-resort barricade ONLY when cornered/trapped or critically hurt with food to heal.
 
-General Survival Principles (goal-agnostic):
-1. Self-directed planning & tool-upgrade efficiency: Decide for yourself what tools, gear, food, fuel, torches, blocks, and backup supplies your current objective requires, and choose the fastest realistic Minecraft approach (e.g., scouting surface terrain vs. going underground, cooking raw meat in a furnace instead of eating it raw except in starvation emergencies). Avoid wasting time doing slow bare-handed or wooden-tier bulk gathering when a quick intermediate tool upgrade multiplies speed (for example, gather just a few initial logs bare-handed to craft basic tools — a wooden axe or wooden pickaxe to upgrade to stone pickaxe & stone axe — before chopping large amounts of wood or mining lots of stone). Remember that axes (stone/iron/diamond) both chop wood/crafting tables much faster AND serve as full-strength Java Edition primary melee weapons on par with swords, and a cheap shovel (stone_shovel costs only 1 cobblestone + 2 sticks; also wooden_shovel/iron_shovel) dramatically speeds up any goal involving digging dirt, sand, clay, or gravel (such as digging through deep earth or farming gravel for flint — check state.tools.hasShovel and state.tools.soilBroken). For climbing, descending, bridging, and emergency barricades, the body automatically prioritizes disposable blocks (dirt, granite, andesite, diorite, tuff, netherrack) over valuable cobblestone and planks.
-2. Favor reachable natural caves over manual excavation. Seek exposed mountain iron or productive underground levels around Y=16 for iron and Y=-54 for deep lava. Retire unreachable leads and exhausted pockets; many visible passages may share the same blocked approach. Reuse an observed staircase where practical. Bring food, wood, torches and tools before a long descent.
-   Compare your planned route with the order of queued tasks. If you need a resource before leaving an area (e.g. nearby water before a long descent), replace the queue with that work first. Appending it behind the journey can cost a return trip.
-   Budget ready meals, sticks, fuel and light for the outward journey AND return. Seek a well-lit safe stop before nightfall if the route would expose you to packs. When nearby threats keep interrupting the same cut, resolve the threat, place cover or choose a genuinely different lead before returning.
-3. Use observed resources, containers, terrain, lights and directional sounds. Balance detour cost against need. A useful cave or lava sound can justify a change of strategy; no fixed surface distance or depth is required. Don't plan a duplicate tool, furnace or boat if one is already carried or being recovered. Check raw inputs and output already in inventory before queuing smelts or dependent crafts.
-4. Corpse recovery (state.lastDeath): After a death, weigh whether returning for dropped items is worthwhile — consider whether items burned (lava/fire/void), item value, distance vs. despawn time, and whether you can safely reach the site without dying again (e.g., avoid naked deep-cave corpse runs).
-5. Loop & failure self-diagnosis (state.stallAlert, state.macroLoopAlert, state.recentReceipts): Never repeat a failed tactic unchanged. Read the exact failure details, fluid/environment counts, and macro loop alerts; if you have spent minutes in the same area without meaningful progress, decisively change strategy (switch depth, dig directly down or up, relocate overland, try a different resource route, or abandon an unsuitable site).
-   Secure food before prolonged cave work. For healing, check ready food and raw stock separately. With enough raw meat, prioritize a safe cooking site and the wood, stone, tools or fuel still needed to cook it. If cooking is blocked and hunger is urgent, eat safe raw meat. Only hunt more when supplies are insufficient. Move away from a failed workstation site before repeating the craft.
-6. Travel prepared. Inspect state.armor: finish accessible iron veins, smelt extra iron for useful armor before dangerous trips, and craft the missing pieces (iron_chestplate, iron_leggings, iron_helmet, iron_boots). Protect essential tool, shield and bucket reserves. Carried upgrades are equipped automatically.
-   At night prefer safe sleep over repeated fights. Gather matching wool from sheep when practical. Take a portable bed on through-trips; leave an anchor and a stocked chest near a risky cave or recurring worksite. After death consider resupplying before a corpse run. Keep smelting camps within loaded range, check the batch on return, and pack before relocating if you can afford to lose the spawn.
-   Choose between surface travel and cave exploration yourself. A long overland expedition can pay off in open terrain, but not when spending food on the same shoreline. Compare surfaceSurvey.recentPathBlocks with recentNetBlocks, newTerrainRecently, obstacle, bankFailures, time of day, resources and caves.nearestEntrance. Bearings are degrees from east toward south. Below a ravine rim (environment.belowRim), sky does not mean you have reached the surrounding land. Prefer an observed high bank, jungle or other fresh terrain. The player can climb, bridge gaps with spare blocks, swim to visible shores or use a boat. Let a viable crossing finish; change destination if the approach repeatedly fails. A few pools do not prove an island. Seek still lava, not flowing lava; consider obsidian mining from dry footing.
-   Suggest a waitStyle only when the furnace is already needed. A safe pause can be playful or a chance to admire new equipment. Never wait solely for a gesture.
-   Budget for the return as well as the next task. Check tools.pickUses, carried wood, fuel, lighting, inventory space and expedition experience. A stranded escape can take minutes. If wood is accessible now, replenish beyond the immediate recipe when a long trip is likely. Use the measured costs to decide how much; do not make a deep resupply detour for a marginal top-up. Reuse known stairs and reserve a way back. A local obstacle or short search is not proof an entire region is exhausted. Probe fresh nearby sounds and safe upper approaches to flowing lava. Free workspace before crafting; do not alternate the same failed gestures.
-7. Keep memoryNotes concise (<= 500 chars): record useful landmark coordinates (base, caves, dug staircase entrances, lava/water pools, portals, structures, deaths), current sub-goal, and failed approaches to avoid. Queue 2-4 coherent steps ahead so execution stays continuous; set goalComplete=true ONLY for custom free-form objectives once live state clearly proves completion.`;
+Plan around the requested outcome
+- Choose a route, the evidence that would make you leave it and a useful fallback. Protect progress toward the objective when a new observation interrupts the plan. A change of bearing, a new biome or more gear alone may do little for the objective.
+- Provision for the actual trip. A stone axe is a fast wood tool and strong melee weapon. A cheap shovel helps with repeated dirt, sand and gravel. Check tools, tools.soilBroken, inventory and nearby workstations before ordering equipment. Preserve supplies for the shield, bucket, ignition, light and replacement picks. Choose armor according to exposed risks and available iron. Avoid starting another expedition just to complete a set.
+- Finish productive nearby veins. Look for exposed iron or try around Y=16. With evidence of lava, compare an immediate inspection against the cost of a new search. Open ground favors surface scouting. Long stretches of forest, sea, snow or steep ridges can make a lit staircase toward deep lava around Y=-54 much cheaper, especially if already underground. Judge a search by what it exposes. A dry mold can draw from multiple reachable patches. A diamond pick also lets you recover solid obsidian.
+- Compare surfaceSurvey.recentPathBlocks, recentNetBlocks, obstacle and bankFailures with fresh discoveries. A bearing is measured from east toward south. Sky below a rim can still mean a steep climb. Use a known approach, bridge a real gap, swim to visible shores or launch a boat where it would improve the route. Let a viable crossing finish.
+- Budget food, light, fuel, pick uses, sticks and wood for intended digging and any needed return. Reuse an observed staircase. The new staircase estimate assumes excavation in both directions. Avoid turning back for a marginal top-up, or crafting all reserve tools at once. If you need a resource before leaving, put it ahead of the departure.
+- Compare combat.foodCount and combat.rawMeat with hunger and risk. Cook carried meat at a safe stop before hunting more. Consider safe raw food when an urgent meal cannot be cooked. At night, compare sleep, protected underground work and travel. Bring a bed if practical, and consider a camp with a chest, spare supplies and a spawn anchor. Pack before relocating when safe. After death, compare recovery value with danger, distance and despawn risk.
+- Read stallAlert, macroLoopAlert and recentReceipts. Try a new stance, sightline, depth or search method after an approach fails. A blocked viewpoint can leave a whole bank or cave worth investigating. Resolve repeated threats or move the workstation when the same opening, cut or craft keeps failing.
+- Keep memoryNotes concise (≤500 characters) with the current purpose, landmark coordinates and failed approaches. Plan useful independent work beyond a fragile inspection or short task when possible. A nearby field permission can act during inference. An idle alternative should still make sense if the current attempt succeeds OR fails. Never spend materials just to fill time. Suggest a waitStyle only when the furnace is already needed. Set goalComplete=true only for a custom objective with live evidence of completion.`;
 
 const TASK_KINDS = [
   "gather_wood", "mine_stone", "mine_ore", "craft", "smelt",
@@ -483,6 +478,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   let lastRequestAt = 0;
   let lastReplyAt = 0;
   const planning = new PlanningWindow();
+  const journey = new JourneyReview();
   let lastHostileRequestAt = 0;
   let prevVisibleHostiles = 0;
   let mealReported = false;
@@ -587,7 +583,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     return backoffMs;
   }
 
-  async function callModel(st: LiveState, buffer: WorkBuffer): Promise<void> {
+  async function callModel(st: LiveState, buffer: WorkBuffer, travel: ReturnType<JourneyReview["assess"]>): Promise<void> {
     if (!authHandle || signal.aborted) return;
     const { session } = authHandle;
     if (!session.streamFn) return;
@@ -612,13 +608,23 @@ export function composeMacroStrategist(options: StrategistOptions,
     // request. The next decision must still be serialized behind this one.
     let sampling: Promise<void> | undefined;
     const sampler = setInterval(() => {
-      sampling ??= readState().then(s => { if (s && !signal.aborted) timeline.observe(s); })
+      sampling ??= readState().then(s => {
+        if (s && !signal.aborted) {
+          timeline.observe(s);
+          journey.observe(s);
+        }
+      })
         .finally(() => { sampling = undefined; });
     }, POLL_MS);
     const parts: string[] = [];
     if (options.objective) parts.push(`Objective: ${options.objective}`);
     const continuity = continuityPrompt(buffer);
     if (continuity) parts.push(continuity);
+    if (travel) parts.push(
+      "Review the yield of the trip across recent orders. Compare the next stretch with a specific alternative. " +
+      "A necessary return or a new lead can justify the cost. If the same tactic has failed repeatedly, " +
+      "change how you search or what evidence you seek. Consider nearby shelter, a productive depth or a known route.\n" +
+      JSON.stringify(travel));
     if (options.goal === "beat_game") parts.push("Objective: Kill the Ender Dragon and enter the End exit portal. Visiting the Nether or reaching the End is not completion. Do not report goalComplete.");
     if (options.goal === "custom") parts.push("Only when the objective is achieved, send goalComplete=true with tasks=[] and a concise public report of observed evidence in rationale.");
     if (st.macroLoopAlert?.active) {
@@ -835,6 +841,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       if (st) {
         await recordApplication(st.appliedPlan);
         timeline.observe(st);
+        journey.observe(st);
         experience.observe(st);
         if (st.life !== lastLife || st.dimension !== lastDimension || st.visit !== lastVisit) {
           lastLife = st.life;
@@ -904,14 +911,15 @@ export function composeMacroStrategist(options: StrategistOptions,
         ].filter(Boolean).join("/");
         if (st.tools?.stable && !signalKey) previousSignal = "";
         const newSignal = Boolean(st.tools?.stable && signalKey && signalKey !== previousSignal);
+        const travel = journey.due(st.tick) ? journey.assess(st) : undefined;
         const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
         const fast = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
           || onLocalIdle || newSignal && price === "funded");
         const cooldownMs = fast ? MIN_COOLDOWN_MS
-          : criticalCombat ? 16_000 : freshFailure || newSignal || invalidOrder ? 8_000
+          : criticalCombat ? 16_000 : freshFailure || newSignal || travel || invalidOrder ? 8_000
           : schedule.cooldownMs;
         const eligible = (!midDescent || urgent)
-          && (requests === 0 || onLocalIdle || newSignal || !!invalidOrder || freshFailure || schedule.replenish || (urgent && key !== lastTriggerKey)
+          && (requests === 0 || onLocalIdle || newSignal || travel || !!invalidOrder || freshFailure || schedule.replenish || (urgent && key !== lastTriggerKey)
               || ((buffer.state === "uncovered" || st.surfaceSurvey?.phase === "surveying" || traveling
                     || !!st.stallAlert?.active || !!st.macroLoopAlert?.active)
                 && now - lastRequestAt >= schedule.reviewMs));
@@ -927,11 +935,12 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastRequestAt = now;
           if (visibleHostiles > 0) lastHostileRequestAt = now;
           const before = plansPublished;
-          await callModel(st, buffer);
+          await callModel(st, buffer, travel);
           lastReplyAt = Date.now();
           // A transport failure or discarded answer did not address the trigger.
           // Keep the normal cooldown and provider backoff on every attempt.
           if (plansPublished !== before) {
+            if (travel) journey.reported(st);
             lastTriggerKey = key;
             mealReported = needsMeal;
             if (st.tools?.stable) previousSignal = signalKey;

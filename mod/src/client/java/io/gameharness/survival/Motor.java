@@ -109,6 +109,7 @@ final class Motor {
     private boolean wantJump;
     private boolean wantSprint;
     private boolean shortApproach;
+    private boolean routeRunway;
     private boolean wantSneak;
     private BlockPos landing;
     private boolean committedLaunch;
@@ -226,7 +227,7 @@ final class Motor {
         tick = currentTick;
         mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
-        focused = shortApproach = working = walkingWorkPad = releaseForStep = false;
+        focused = shortApproach = routeRunway = working = walkingWorkPad = releaseForStep = false;
         lastGuard = null;
         attackedId = -1;
         cuts.beginTick(currentTick);
@@ -339,7 +340,7 @@ final class Motor {
                 }
             }
             if (!wet && player.isOnGround() && wantSprint && !player.isSprinting()
-                    && (shortApproach || wantJump || !clearRunway(perception, player.getPos(), dx, dz))) {
+                    && (shortApproach && !routeRunway || wantJump || !clearRunway(perception, player.getPos(), dx, dz))) {
                 wantSprint = false;
             }
         } else if (committedLaunch) {
@@ -354,7 +355,7 @@ final class Motor {
         } else {
             wantSprint = gait.sprint(wantSprint && wantForward && (player.isOnGround() || player.isSprinting()),
                 player.isSprinting(), player.horizontalCollision || attackCooldownTicks > 0
-                    || player.isUsingItem() || wantUse || mining.owned());
+                    || player.isUsingItem() || wantUse || mining.owned(), routeRunway);
         }
         // Releasing only the sprint key leaves vanilla sprinting until forward is
         // released. Brake for one input tick before a slow move or a normal leap.
@@ -366,7 +367,7 @@ final class Motor {
     // Test the actual key-bearing, not just the intended destination. Only
     // launch a sprint across known, level ground; normal walking still explores.
     static boolean clearRunway(Perception perception, Vec3d pos, double dx, double dz) {
-        int y = MathHelper.floor(pos.y);
+        int y = perception.walkingFeet(BlockPos.ofFloored(pos), pos.y, true).getY();
         for (int d = 1; d <= 3; d++) {
             int x = MathHelper.floor(pos.x + dx * d);
             int z = MathHelper.floor(pos.z + dz * d);
@@ -395,13 +396,20 @@ final class Motor {
         private int runningTicks;
 
         boolean sprint(boolean requested, boolean sprinting, boolean interrupted) {
+            return sprint(requested, sprinting, interrupted, false);
+        }
+
+        boolean sprint(boolean requested, boolean sprinting, boolean interrupted, boolean runway) {
             if (interrupted || pressed && (!sprinting || !requested) || !pressed && sprinting) {
                 // A failed launch or short burst is evidence that this lane
                 // isn't open. Don't retry on each landing or weapon cooldown.
                 restartDelay = runningTicks < 8 ? 24 : 12;
             } else if (restartDelay > 0) restartDelay--;
             clearTicks = requested && !interrupted && !sprinting ? Math.min(8, clearTicks + 1) : 0;
-            pressed = requested && !interrupted && restartDelay == 0 && (pressed && sprinting || clearTicks >= 8);
+            // A priced route has already verified the next four treads.
+            // Wait for a stable key bearing, not another two blocks of walking.
+            pressed = requested && !interrupted && restartDelay == 0
+                && (pressed && sprinting || clearTicks >= (runway ? 3 : 8));
             runningTicks = pressed ? Math.min(8, runningTicks + 1) : 0;
             return pressed;
         }
@@ -714,7 +722,15 @@ final class Motor {
      * Continuous 360-degree movement toward a world XZ target.
      * Supports arbitrary bearings using smooth forward/back/strafe keys (never restricted to 90-deg turns).
      */
+    void followRoute(Vec3d target, boolean runway, boolean jump, boolean sneak, boolean steerLook) {
+        moveToward(target, runway, jump, sneak, steerLook);
+        // The steering point can be close on a long route. Keep the
+        // actual key-direction and live footing checks in guardMovement.
+        routeRunway = runway && wantSprint;
+    }
+
     void moveToward(Vec3d target, boolean sprint, boolean jump, boolean sneak, boolean steerLook) {
+        routeRunway = false;
         var player = client.player;
         if (player == null || target == null) return;
         landing = null;
@@ -778,6 +794,7 @@ final class Motor {
 
     /** Strafe/retreat away from a point while keeping camera on a separate target (great for combat!). */
     void moveRelativeToYaw(double worldDx, double worldDz, boolean sprint, boolean jump) {
+        routeRunway = false;
         var player = client.player;
         if (player == null) return;
         double len = Math.hypot(worldDx, worldDz);

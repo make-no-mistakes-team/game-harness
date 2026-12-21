@@ -587,7 +587,7 @@ final class RouteExecutor {
                 && (step.kind() == Pathfinder.MoveKind.DROP || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
             motor.moveToLanding(step.to(), false);
         } else {
-            motor.moveToward(steerTarget, canSprint, needJump, sneak && !player.isTouchingWater(), steerLook);
+            motor.followRoute(steerTarget, canSprint, needJump, sneak && !player.isTouchingWater(), steerLook);
         }
         return Status.RUNNING;
     }
@@ -1032,11 +1032,18 @@ final class RouteExecutor {
             Pathfinder.Step step = steps.get(i);
             if (!flat(step) && !(running && isAscent(step))
                     || !step.toBreak().isEmpty() || !step.toPlace().isEmpty()) return false;
+            int dx = step.to().getX() - step.from().getX();
+            int dz = step.to().getZ() - step.from().getZ();
+            // A shallow bearing often alternates diagonal and straight
+            // steps. Reject a right angle, zigzag or reversal anywhere in it.
+            for (int j = idx; j < i; j++) {
+                var prior = steps.get(j);
+                if (dx * (prior.to().getX() - prior.from().getX())
+                        + dz * (prior.to().getZ() - prior.from().getZ()) <= 0) return false;
+            }
             if (i > idx) {
                 Pathfinder.Step prev = steps.get(i - 1);
-                if (needsCenter(prev, step)) return false;
-                if (!running && (prev.to().getX() - prev.from().getX() != step.to().getX() - step.from().getX()
-                        || prev.to().getZ() - prev.from().getZ() != step.to().getZ() - step.from().getZ())) return false;
+                if (!prev.to().equals(step.from()) || needsCenter(prev, step)) return false;
             }
         }
         return true;

@@ -125,6 +125,47 @@ final class TravelGazeTest {
         assertFalse(Motor.sprintInput(driver, false, true), "no sprint while braking");
     }
 
+    @Test void broadDiagonalBendsAreNotTheEndOfAContinuousRun() {
+        var a = BlockPos.ORIGIN;
+        var along = List.of(step(a, a.east(), WALK), step(a.east(), a.east(2).north(), DIAGONAL),
+            step(a.east(2).north(), a.east(3).north(), WALK),
+            step(a.east(3).north(), a.east(4).north(2), DIAGONAL));
+        assertTrue(RouteExecutor.sprintRunway(along, 0, false));
+        var turn = List.of(along.getFirst(), along.get(1),
+            step(a.east(2).north(), a.east(2).north(2), WALK),
+            step(a.east(2).north(2), a.east(2).north(3), WALK));
+        assertFalse(RouteExecutor.sprintRunway(turn, 0, false), "a right angle needs a fresh approach");
+    }
+
+    @Test void startOnARealShortRouteAndKeepTheBrakeForTheEnd() {
+        VanillaTags.load();
+        var sight = new Perception(null, false);
+        var from = BlockPos.ORIGIN;
+        var steps = new java.util.ArrayList<Pathfinder.Step>();
+        for (int x = 0; x <= 6; x++) {
+            var p = from.east(x);
+            if (x != 0) steps.add(step(p.west(), p, WALK));
+            for (int z = -1; z <= 1; z++) {
+                sight.recordObserved(p.south(z).down(), Blocks.SOUL_SAND.getDefaultState(), false);
+                sight.recordObserved(p.south(z), Blocks.AIR.getDefaultState(), false);
+                sight.recordObserved(p.south(z).up(), Blocks.AIR.getDefaultState(), false);
+            }
+        }
+        var gait = new Motor.SprintCadence();
+        boolean running = false;
+        for (int tick = 0; tick < 25; tick++) {
+            int idx = tick / 5;
+            var pos = new Vec3d(.5 + tick * .2, -.125, .5);
+            boolean open = RouteExecutor.sprintRunway(steps, idx, running);
+            boolean permitted = open && (running || Motor.clearRunway(sight, pos, 1, 0));
+            running = gait.sprint(permitted, running, false, open);
+            if (tick >= 2) assertTrue(running, "hold along solid ground at " + tick);
+        }
+        assertFalse(gait.sprint(RouteExecutor.sprintRunway(steps, 5, true), true, false, false));
+        sight.recordObserved(from.east(3).down(), Blocks.LAVA.getDefaultState(), false);
+        assertFalse(Motor.clearRunway(sight, new Vec3d(.5, -.125, .5), 1, 0));
+    }
+
     @Test
     void aSprintCannotStartInMidairAboveARollingSeriesOfLedges() {
         VanillaTags.load();

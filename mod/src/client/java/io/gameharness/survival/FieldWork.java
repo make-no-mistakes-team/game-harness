@@ -91,6 +91,13 @@ final class FieldWork {
     }
     boolean pending() { return !remaining.isEmpty(); }
 
+    void protectSmelts(InventoryTriage.Stock stock) {
+        for (var option : remaining) {
+            Rule rule = option.rule();
+            if (rule.when() == When.IDLE && rule.kind() == TaskKind.SMELT) stock.reserveSmelt(rule.target());
+        }
+    }
+
     boolean waitingBatch(Predicate<Rule> funded) {
         for (var option : remaining)
             if (option.rule().kind() == TaskKind.SMELT && funded.test(option.rule())) return true;

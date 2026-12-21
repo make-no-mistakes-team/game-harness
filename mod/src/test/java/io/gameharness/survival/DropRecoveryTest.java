@@ -20,6 +20,59 @@ final class DropRecoveryTest {
         VanillaTags.load();
     }
 
+    @Test void newSmeltOrdersProtectTheirVanillaInputsAtPreviewAndAtClick() {
+        var pack = new PlayerInventory(null);
+        var screen = GenericContainerScreenHandler.createGeneric9x3(1, pack);
+        var slot = screen.slots.stream().filter(s -> s.inventory == pack && s.getIndex() == 21).findFirst().orElseThrow();
+        pack.setStack(0, new ItemStack(Items.COBBLESTONE, 64));
+        pack.setStack(1, new ItemStack(Items.COBBLESTONE, 64));
+        for (var item : List.of(Items.RAW_COPPER, Items.SAND, Items.RED_SAND)) {
+            pack.setStack(21, new ItemStack(item, 3));
+            var before = new InventoryTriage.Stock("custom");
+            var plan = new InventoryTriage.Discard(21, pack.getStack(21).copy());
+            var click = plan.beforePreview(pack, before).action(slot);
+            assertTrue(click.ready(screen));
+            var after = new InventoryTriage.Stock("custom");
+            String target = item == Items.RAW_COPPER ? "minecraft:copper_ingot" : "glass";
+            after.reserve(new TaskRunner.Task("new", TaskRunner.TaskKind.SMELT, target, 3, null, true, "model"));
+            assertTrue(click.ready(screen), "The gesture remains physically possible");
+            assertNull(plan.beforePreview(pack, after));
+            assertFalse(InventoryTriage.stillDisposable(pack, after, 21));
+        }
+    }
+
+    @Test void anIdleSmeltOnlyReservesMaterialsWhileThePermissionRemains() {
+        var pack = new PlayerInventory(null);
+        pack.setStack(22, new ItemStack(Items.RAW_COPPER, 3));
+        var options = new FieldWork();
+        options.accept("top", false, List.of(new FieldWork.Rule(FieldWork.When.IDLE, TaskRunner.TaskKind.SMELT, "raw_copper", 3)));
+        var before = new InventoryTriage.Stock("custom");
+        options.protectSmelts(before);
+        assertFalse(InventoryTriage.stillDisposable(pack, before, 22));
+        options.accept("clear", false, List.of());
+        var after = new InventoryTriage.Stock("custom");
+        options.protectSmelts(after);
+        assertTrue(InventoryTriage.stillDisposable(pack, after, 22));
+    }
+
+    @Test void aPickupThatUsesTheLastSlotCancelsTheOutstandingWorkspaceThrow() {
+        var pack = new PlayerInventory(null);
+        for (int i = 0; i < 36; i++) pack.setStack(i, new ItemStack(Items.DIAMOND, 64));
+        pack.setStack(10, new ItemStack(Items.BONE));
+        var job = new WorkstationRecovery(BlockPos.ORIGIN, Items.FURNACE, 0);
+        assertEquals(WorkstationRecovery.Step.MAKE_ROOM,
+            job.next(Blocks.AIR.getDefaultState(), pack, false, 0));
+        var plan = new InventoryTriage.Discard(10, pack.getStack(10).copy());
+        var stock = new InventoryTriage.Stock("custom");
+        assertTrue(job.needsRoom(pack));
+        assertNotNull(plan.beforePreview(pack, stock));
+        pack.setStack(12, new ItemStack(Items.FURNACE, 64));
+        assertFalse(job.needsRoom(pack));
+        stock.keepAll();
+        assertNull(plan.beforePreview(pack, stock));
+        assertFalse(InventoryTriage.stillDisposable(pack, stock, 10));
+    }
+
     @Test
     void anExplicitThrowBudgetLimitsSurplusWithoutSacrificingSupplies() {
         var slots = new ArrayList<InventoryTriage.SlotInfo>();

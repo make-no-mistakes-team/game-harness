@@ -201,6 +201,46 @@ final class GuiHands {
                 && contains(slot, expectedCursor, slotCount + placed);
         }
 
+        // A revoked load cannot park its cursor in the furnace. One vanilla
+        // exchange can secure the load when the displaced stack will fit
+        // entirely in another pack stack on close. Never stage a second one.
+        static GuiAction returnViaMerge(ScreenHandler handler, PlayerInventory pack, InventoryTriage.Stock stock,
+                                        GuiAction cancelled) {
+            ItemStack held = handler.getCursorStack();
+            if (cancelled == null || !live(handler, cancelled.slot()) || cancelled.cursorCount() == 0
+                    || !matches(held, cancelled.expectedCursor(), cancelled.cursorCount())
+                    || held.contains(DataComponentTypes.BUNDLE_CONTENTS)
+                    || CraftCapacity.canClose(handler, pack)) return null;
+            for (Slot slot : handler.slots) {
+                if (slot.inventory != pack || !slot.hasStack() || slot.getIndex() < 0
+                        || slot.getIndex() >= PlayerInventory.MAIN_SIZE) continue;
+                var other = slot.getStack();
+                if (other.getCount() >= other.getMaxCount() || ItemStack.areItemsAndComponentsEqual(other, held)) continue;
+                var action = new GuiAction(slot, ClickKind.LEFT, other.copy(), held.copy());
+                if (action.canReturnViaMerge(handler, pack, stock)) return action;
+            }
+            return null;
+        }
+
+        boolean canReturnViaMerge(ScreenHandler handler, PlayerInventory pack, InventoryTriage.Stock stock) {
+            if (slot.inventory != pack || !ready(handler) || !slot.canTakeItems(pack.player)
+                    || slot.getMaxItemCount(expectedCursor) < cursorCount || CraftCapacity.canClose(handler, pack)
+                    || !InventoryTriage.stillDisposable(pack, stock, slot.getIndex())) return false;
+            for (Slot target : handler.slots) {
+                if (target == slot || target.inventory != pack || target.getIndex() < 0
+                        || target.getIndex() >= PlayerInventory.MAIN_SIZE || !target.isEnabled()) continue;
+                if (ItemStack.areItemsAndComponentsEqual(target.getStack(), expectedSlot)
+                        && target.canInsert(expectedSlot)
+                        && target.getMaxItemCount(expectedSlot) - target.getStack().getCount() >= slotCount) return true;
+            }
+            return false;
+        }
+
+        boolean exchanged(ScreenHandler handler) {
+            return live(handler, slot) && matches(slot.getStack(), expectedCursor, cursorCount)
+                && matches(handler.getCursorStack(), expectedSlot, slotCount);
+        }
+
         boolean thrown(ScreenHandler handler) {
             return kind == ClickKind.THROW_STACK && live(handler, slot) && !slot.hasStack()
                 && handler.getCursorStack().isEmpty();
@@ -321,6 +361,7 @@ final class GuiHands {
     private int resyncs;
     private boolean clearingGrid;
     private GuiAction stowing;
+    private GuiAction loadReturn;
     private GuiAction pendingThrow;
     private int throwsConfirmed;
     private FurnaceScreenHandler furnaceHandler;
@@ -505,6 +546,7 @@ final class GuiHands {
         resyncs = 0;
         clearingGrid = false;
         stowing = null;
+        loadReturn = null;
         pendingThrow = null;
         throwsConfirmed = 0;
         activeEquipOffhandJob = false;
@@ -563,14 +605,23 @@ final class GuiHands {
 
     /** Stop future input/fuel clicks, including a preview between ticks.
      * Leave an unsafe cursor to the ordinary guarded workspace recovery. */
-    boolean revokeFurnaceSpend() {
+    boolean revokeFurnaceSpend(Supplier<InventoryTriage.Stock> stock) {
         if (!isBusy() || recoveryScreen != null) return false;
         var handoff = furnaceHandoff(furnaceHandler == null ? 0 : furnaceCount, pendingRecipe,
             owner.currentScreenHandler, owner.getInventory());
         if (handoff == FurnaceHandoff.KEEP) return false;
         authorized = false;
         if (handoff == FurnaceHandoff.CLOSE && ownsMenu()) closeOpenScreen();
+        var exchange = handoff == FurnaceHandoff.RECOVER && furnaceHandler != null && ownsMenu()
+                && furnaceHandler == owner.currentScreenHandler
+            ? GuiAction.returnViaMerge(furnaceHandler, owner.getInventory(), stock.get(),
+                activeAction == null ? actions.peekFirst() : activeAction) : null;
         revoke();
+        if (exchange != null) {
+            recoverWorkspace(stock);
+            loadReturn = exchange;
+            actions.add(exchange);
+        }
         return true;
     }
 
@@ -1208,7 +1259,9 @@ final class GuiHands {
                 fail("inventory_pointer_changed");
                 return;
             }
-            if (!activeAction.ready(handler) || (swap != null && activeAction.slot() == swap.source()
+            if (!activeAction.ready(handler) || (action == loadReturn
+                    && !action.canReturnViaMerge(handler, client.player.getInventory(), discardStock.get()))
+                    || (swap != null && activeAction.slot() == swap.source()
                     && activeAction.cursorCount() == 0 && !swap.ready(handler))) {
                 resync(screen);
                 return;
@@ -1244,6 +1297,10 @@ final class GuiHands {
             }
             executeClick(screen, activeAction, pointer.x, pointer.y);
             if (state != State.WORKING || action != activeAction) return;
+            if (action == loadReturn && !action.exchanged(handler)) {
+                fail("cursor_exchange_unconfirmed");
+                return;
+            }
             if (activeAction == stowing) {
                 if (!stowing.stowed(handler)) {
                     fail("cursor_return_unconfirmed");

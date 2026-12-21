@@ -730,7 +730,7 @@ final class TaskRunner {
         Task retained = change.retained();
         if (portal != null && (change.replacing() || firstOrder && !queue.isEmpty()))
             portal.replacingWith(retained != null ? retained : queue.peekFirst(), basisTick);
-        if (revokeSmeltSpend(current, change) && gui.revokeFurnaceSpend()) {
+        if (revokeSmeltSpend(current, change) && gui.revokeFurnaceSpend(this::protectedStock)) {
             // A split deposit may have committed only some clicks. Keep
             // the claim and inspect it again before any revised load.
             smeltOpenTick = -1;
@@ -1587,6 +1587,7 @@ final class TaskRunner {
         if (client.player != null) stock.recovery(client.player.getHealth(), client.player.getHungerManager().getFoodLevel());
         stock.reserve(active);
         for (Task task : queue) stock.reserve(task);
+        fieldWork.protectSmelts(stock);
         return stock;
     }
 
@@ -8929,8 +8930,22 @@ final class TaskRunner {
                 statusText = "preparing pickaxe for furnace";
                 return true;
             }
+            case MAKE_ROOM -> {
+                // Packing suppresses background triage. Ask for just the one
+                // actual vacancy, with the usual safe turn and live click guard.
+                if (canTurnToDiscard(player) && !route.isMidPillar() && !route.isMidBridge()
+                        && !perception.hasIncomingArrow()) {
+                    var slots = InventoryTriage.chooseSlotsToDiscard(player, protectedStock(), 1, gui.discarded);
+                    if (!slots.isEmpty() && startTurnAwayDrop(player, List.of(slots.getFirst()))) {
+                        statusText = "making room for workstation";
+                        return true;
+                    }
+                }
+                // Recheck the block and inventory before releasing the site.
+                return true;
+            }
             case STRIKE -> {
-                motor.minePassage(site, () -> packing == job && job.permits(block, player.getMainHandStack()));
+                motor.minePassage(site, () -> packing == job && job.permits(block, player.getMainHandStack(), player.getInventory()));
                 statusText = "picking up workstation";
                 return true;
             }
@@ -8950,7 +8965,12 @@ final class TaskRunner {
                         statusText = "clearing view to workstation";
                         return true;
                     }
-                    if (job.blockedApproach(result)) {
+                    var after = job.approachResult(result);
+                    if (after == WorkstationRecovery.Step.CONFIRM) {
+                        statusText = "checking workstation break";
+                        return true;
+                    }
+                    if (after == WorkstationRecovery.Step.STALLED) {
                         releaseWorkstation("no approach");
                         return true;
                     }
@@ -8958,7 +8978,7 @@ final class TaskRunner {
                 statusText = "approaching workstation to recover";
                 return true;
             }
-            case CHANGED, STALLED, NO_TOOL -> {
+            case CHANGED, STALLED, NO_TOOL, FULL -> {
                 releaseWorkstation(step.name());
                 return false;
             }
@@ -8987,7 +9007,10 @@ final class TaskRunner {
         PickupClaim.Result result = claim.observe(claimTick, GuiHands.countItem(player, item), visible == null ? null : at,
             player.getPos().squaredDistanceTo(spot) < .75 * .75);
         if (result == PickupClaim.Result.COLLECTED || result == PickupClaim.Result.EXPIRED) {
-            if (result == PickupClaim.Result.EXPIRED && visible != null) ignoredDrops.add(visible.getId());
+            // A full pack does not make an item unreachable. Check the
+            // witnessed stack too, since its components may prevent a merge.
+            if (result == PickupClaim.Result.EXPIRED && visible != null && canPickUp(player, visible.getStack()))
+                ignoredDrops.add(visible.getId());
             if (tracer != null) tracer.event("pickup_claim", "item", Registries.ITEM.getId(item).getPath(),
                 "result", result.name(), "pos", at.toShortString());
             route.clear();
@@ -12071,6 +12094,11 @@ final class TaskRunner {
 
     private boolean tickPendingDrop(ClientPlayerEntity player, int tick) {
         if (pendingDropSlots == null) return false;
+        if (packing != null && !packing.needsRoom(player.getInventory())) {
+            pendingDropSlots = null;
+            pendingPocket = null;
+            return false;
+        }
         if (safeToDiscard(player) && ++pendingDropAimTicks <= 120) {
             if (!player.isOnGround() || player.getVelocity().horizontalLengthSquared() > 0.0004 || player.isSneaking()) {
                 statusText = "steadying before discarding clutter";
@@ -12082,7 +12110,12 @@ final class TaskRunner {
                     if (Math.abs(net.minecraft.util.math.MathHelper.wrapDegrees(pendingDropAimYaw - player.getYaw())) <= 2
                             && Math.abs(player.getPitch() + 7f) <= 3
                             && InventoryTriage.clearThrowLane(player.getPos(), player.getYaw(), this::clearThrowHead)) {
-                        gui.startDropSlots(pendingDropSlots, this::protectedStock);
+                        var job = packing;
+                        gui.startDropSlots(pendingDropSlots, () -> {
+                            var stock = protectedStock();
+                            if (job != null && (packing != job || !job.needsRoom(player.getInventory()))) stock.keepAll();
+                            return stock;
+                        });
                         pendingDropSlots = null;
                         lastAutoTriageTick = tick;
                         gui.tick();

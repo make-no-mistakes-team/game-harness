@@ -258,6 +258,14 @@ final class VanillaRecipeCatalog {
         return null;
     }
 
+    Set<String> smeltInputsFor(String outputId) {
+        Set<String> inputs = new HashSet<>();
+        for (SmeltingRecipe recipe : smeltingRecipes) {
+            if (recipe.outputId().equals(outputId)) inputs.addAll(recipe.acceptedInputs());
+        }
+        return inputs;
+    }
+
     static String pickAvailableItem(Set<String> allowed, Map<String, Integer> invCounts) {
         if (allowed == null || invCounts == null) return null;
         String best = null;

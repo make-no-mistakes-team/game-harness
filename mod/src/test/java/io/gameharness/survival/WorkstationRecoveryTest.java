@@ -28,7 +28,7 @@ final class WorkstationRecoveryTest {
         assertTrue(table.fresh());
         int hand = Motor.miningSlot(pack, 2, block, block.getHardness(null, site), false);
         assertEquals(2, hand);
-        assertTrue(table.permits(block, pack.getStack(hand)));
+        assertTrue(table.permits(block, pack.getStack(hand), pack));
         float delta = pack.getStack(hand).getMiningSpeedMultiplier(block) / block.getHardness(null, site) / 30;
         // Survival movement may take over for an arbitrary number of game
         // ticks. The next vanilla sample is a fresh cut at zero damage.
@@ -58,9 +58,65 @@ final class WorkstationRecoveryTest {
     }
 
     @Test void aBlockedCornerDoesNotKeepRequestingTheSameCompletedApproach() {
-        assertTrue(furnace.blockedApproach(RouteExecutor.Status.STUCK));
-        for (int i = 0; i < 5; i++) assertFalse(table.blockedApproach(RouteExecutor.Status.COMPLETE));
-        assertTrue(table.blockedApproach(RouteExecutor.Status.COMPLETE));
+        assertEquals(STALLED, furnace.approachResult(RouteExecutor.Status.STUCK));
+        for (int i = 0; i < 5; i++) assertEquals(APPROACH, table.approachResult(RouteExecutor.Status.COMPLETE));
+        assertEquals(STALLED, table.approachResult(RouteExecutor.Status.COMPLETE));
+    }
+
+    @Test void aDisplacedFurnaceSwingStillClaimsTheFollowingWaterborneDrop() {
+        var block = Blocks.FURNACE.getDefaultState();
+        pack.setStack(2, new ItemStack(Items.STONE_PICKAXE));
+        assertEquals(STRIKE, furnace.next(block, pack, true, .98f));
+        assertEquals(APPROACH, furnace.next(block, pack, false, 0));
+        assertEquals(CONFIRM, furnace.approachResult(RouteExecutor.Status.STUCK));
+        assertEquals(COLLECT, furnace.next(Blocks.WATER.getDefaultState(), pack, false, 0));
+        var drop = site.east(2);
+        assertEquals(PickupClaim.Result.APPROACH, furnace.claim().observe(furnace.pickupTicks(), 0, drop, false));
+        assertEquals(drop, furnace.claim().target());
+        assertEquals(COLLECT, furnace.next(Blocks.WATER.getDefaultState(), pack, false, 0));
+        assertEquals(COLLECTED, furnace.claim().observe(furnace.pickupTicks(), 1, null, true));
+    }
+
+    @Test void aFailedApproachAfterASwingOnlyWaitsForSettlement() {
+        var block = Blocks.CRAFTING_TABLE.getDefaultState();
+        assertEquals(STRIKE, table.next(block, pack, true, .85f));
+        assertEquals(APPROACH, table.next(block, pack, false, 0));
+        assertEquals(CONFIRM, table.approachResult(RouteExecutor.Status.STUCK));
+        assertEquals(CONFIRM, table.next(block, pack, true, .85f));
+        assertEquals(CONFIRM, table.next(block, pack, false, 0));
+        assertEquals(STALLED, table.next(block, pack, true, .95f));
+    }
+
+    @Test void capacityIsRequiredAtTheSwingAndCanBeReclaimedOnceAfterTheBreak() {
+        var block = Blocks.FURNACE.getDefaultState();
+        for (int i = 0; i < 36; i++) pack.setStack(i, new ItemStack(Items.STONE, 64));
+        pack.setStack(1, new ItemStack(Items.STONE_PICKAXE));
+        assertEquals(MAKE_ROOM, furnace.next(block, pack, true, 0));
+        pack.removeStack(10);
+        assertEquals(STRIKE, furnace.next(block, pack, true, 0));
+        assertTrue(furnace.permits(block, pack.getStack(1), pack));
+        pack.setStack(10, new ItemStack(Items.COBBLESTONE));
+        assertFalse(furnace.permits(block, pack.getStack(1), pack));
+        assertEquals(MAKE_ROOM, furnace.next(Blocks.AIR.getDefaultState(), pack, false, 0));
+        var claim = furnace.claim();
+        pack.setStack(10, new ItemStack(Items.FURNACE));
+        assertEquals(COLLECT, furnace.next(Blocks.AIR.getDefaultState(), pack, false, 0));
+        assertSame(claim, furnace.claim());
+        assertEquals(COLLECTED, claim.observe(furnace.pickupTicks(), pack.count(Items.FURNACE), null, true));
+    }
+
+    @Test void noSafeClearDoesNotTriggerMoreThrowsOrExpireAVisibleClaim() {
+        for (int i = 0; i < 36; i++) pack.setStack(i, new ItemStack(Items.DIAMOND, 64));
+        var block = Blocks.CRAFTING_TABLE.getDefaultState();
+        assertEquals(MAKE_ROOM, table.next(block, pack, true, 0));
+        assertEquals(FULL, table.next(block, pack, true, 0));
+        var other = new WorkstationRecovery(site, Items.CRAFTING_TABLE, 1);
+        pack.setStack(23, new ItemStack(Items.CRAFTING_TABLE));
+        assertEquals(STRIKE, other.next(block, pack, true, .9f), "One matching slot is sufficient");
+        pack.setStack(23, new ItemStack(Items.DIAMOND));
+        assertEquals(MAKE_ROOM, other.next(Blocks.WATER.getDefaultState(), pack, false, 0));
+        assertEquals(FULL, other.next(Blocks.WATER.getDefaultState(), pack, false, 0));
+        assertEquals(1, other.pickupTicks());
     }
 
     @Test void aMatchingPickupBeforeTheBreakCannotSettleIt() {
@@ -109,8 +165,8 @@ final class WorkstationRecoveryTest {
         pack.setStack(6, pack.removeStack(12));
         int hand = Motor.miningSlot(pack, 2, block, block.getHardness(null, site), false);
         assertEquals(6, hand);
-        assertFalse(furnace.permits(block, pack.getStack(2)));
-        assertTrue(furnace.permits(block, pack.getStack(hand)));
+        assertFalse(furnace.permits(block, pack.getStack(2), pack));
+        assertTrue(furnace.permits(block, pack.getStack(hand), pack));
         assertEquals(STRIKE, furnace.next(block, pack, true, 0));
         pack.removeStack(6); // The last pick can break on the same tick.
         assertEquals(CONFIRM, furnace.next(block, pack, true, 0));

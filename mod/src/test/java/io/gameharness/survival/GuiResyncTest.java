@@ -4,13 +4,12 @@ import io.gameharness.survival.GuiHands.GuiAction;
 import io.gameharness.survival.GuiHands.InventorySwap;
 import io.gameharness.survival.GuiHands.RecipeId;
 import java.util.ArrayDeque;
-import net.minecraft.Bootstrap;
-import net.minecraft.SharedConstants;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.screen.CraftingScreenHandler;
+import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.text.Text;
 import org.junit.jupiter.api.BeforeAll;
@@ -21,8 +20,54 @@ import static org.junit.jupiter.api.Assertions.*;
 final class GuiResyncTest {
     @BeforeAll
     static void bootstrapItems() {
-        SharedConstants.createGameVersion();
-        Bootstrap.initialize();
+        VanillaTags.load();
+    }
+
+    @Test void aRevokedLoadCanUseASinglePackExchangeOnlyWhenTheOtherStackFitsOnClose() {
+        var pack = new PlayerInventory(null);
+        for (int i = 0; i < 36; i++) pack.setStack(i, new ItemStack(Items.DIAMOND, 64));
+        // Vanilla player slots with foreign container slots ahead of them.
+        // No client world is needed for this portion of a furnace recovery.
+        var screen = GenericContainerScreenHandler.createGeneric9x3(2, pack);
+        var stock = new InventoryTriage.Stock("custom");
+        screen.setCursorStack(new ItemStack(Items.RAW_IRON, 4));
+        var cancelled = new GuiAction(screen.getSlot(0), GuiHands.ClickKind.RIGHT, ItemStack.EMPTY, screen.getCursorStack().copy());
+        screen.getSlot(0).setStack(new ItemStack(Items.RAW_COPPER, 12));
+        pack.setStack(10, new ItemStack(Items.RAW_COPPER, 2));
+        pack.setStack(40, new ItemStack(Items.RAW_COPPER));
+        assertEquals(GuiHands.FurnaceHandoff.RECOVER, GuiHands.furnaceHandoff(4, null, screen, pack));
+        assertNull(GuiAction.returnViaMerge(screen, pack, stock, cancelled), "Never use menu slots or the offhand");
+        pack.setStack(23, new ItemStack(Items.RAW_COPPER, 62));
+        assertNull(GuiAction.returnViaMerge(screen, pack, stock, null));
+        screen.getCursorStack().increment(1);
+        assertNull(GuiAction.returnViaMerge(screen, pack, stock, cancelled));
+        screen.getCursorStack().decrement(1);
+        var exchange = GuiAction.returnViaMerge(screen, pack, stock, cancelled);
+        assertNotNull(exchange);
+        assertEquals(GuiHands.ClickKind.LEFT, exchange.kind());
+        assertSame(pack, exchange.slot().inventory);
+        assertTrue(exchange.canReturnViaMerge(screen, pack, stock));
+        assertFalse(exchange.canReturnViaMerge(GenericContainerScreenHandler.createGeneric9x3(2, pack), pack, stock));
+        pack.getStack(23).increment(1);
+        assertTrue(exchange.ready(screen));
+        assertFalse(exchange.canReturnViaMerge(screen, pack, stock), "The spare merge room vanished");
+        pack.getStack(23).decrement(1);
+        pack.getStack(23).set(DataComponentTypes.CUSTOM_NAME, Text.literal("other"));
+        assertFalse(exchange.canReturnViaMerge(screen, pack, stock));
+        pack.getStack(23).remove(DataComponentTypes.CUSTOM_NAME);
+        var reserved = new InventoryTriage.Stock("custom");
+        reserved.reserve(new TaskRunner.Task("new", TaskRunner.TaskKind.SMELT, "copper_ingot", 3, null, true, "model"));
+        assertFalse(exchange.canReturnViaMerge(screen, pack, reserved));
+        assertNull(GuiAction.returnViaMerge(screen, pack, reserved, cancelled));
+        assertTrue(exchange.canReturnViaMerge(screen, pack, stock));
+        var displaced = exchange.slot().getStack();
+        exchange.slot().setStack(screen.getCursorStack());
+        assertFalse(exchange.exchanged(screen), "The cursor change also needs confirmation");
+        screen.setCursorStack(displaced);
+        assertTrue(exchange.exchanged(screen));
+        assertTrue(CraftCapacity.canClose(screen, pack));
+        assertEquals(4, pack.count(Items.RAW_IRON));
+        assertEquals(12, screen.getSlot(0).getStack().getCount());
     }
 
     @Test

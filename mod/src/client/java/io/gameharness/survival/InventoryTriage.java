@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ArmorItem;
 import net.minecraft.item.AxeItem;
 import net.minecraft.item.Item;
@@ -137,6 +138,7 @@ final class InventoryTriage {
 
     static final class Stock {
         private final Set<String> keep = new HashSet<>();
+        private boolean keepAll;
         private int stone = STONE_RESERVE;
         private int saferMeals = 1;
 
@@ -144,15 +146,28 @@ final class InventoryTriage {
             if (goal != null) keep.add(VanillaRecipeCatalog.stripNamespace(goal));
         }
 
+        void keepAll() { keepAll = true; }
+
         void recovery(float health, int hunger) {
             // A single safer serving can leave an injured player below the
             // regeneration threshold. Keep one backup stack until resupplied.
             saferMeals = FoodRecovery.needed(health, hunger) ? 2 : 1;
         }
 
+        void reserveSmelt(String target) {
+            keep.add(target);
+            // A request can name an input or a desired output. The furnace
+            // can select another compatible stack between successive loads.
+            var recipes = VanillaRecipeCatalog.get();
+            keep.addAll(recipes.smeltInputsFor(target));
+            String output = recipes.smeltOutputFor(target);
+            if (output != null) keep.add(output);
+        }
+
         void reserve(TaskRunner.Task task) {
             if (task == null) return;
             String target = FoodRecovery.target(task);
+            if (task.kind() == TaskRunner.TaskKind.SMELT) reserveSmelt(target);
             if (task.kind() == TaskRunner.TaskKind.USE_ITEM || task.kind() == TaskRunner.TaskKind.COLLECT_DROPS) {
                 keep.add(target);
                 return;
@@ -263,9 +278,9 @@ final class InventoryTriage {
 
     /** A partial stack may accept a pickup without touching workspace. A
      * matching almost-full stack alone doesn't guarantee the whole drop fits. */
-    static boolean canAccept(PlayerInventory inventory, ItemStack drop, boolean preserveWorkspace) {
+    static boolean canAccept(Inventory inventory, ItemStack drop, boolean preserveWorkspace) {
         int free = 0, remaining = drop.getCount();
-        for (int i = 0; i < 36; i++) {
+        for (int i = 0; i < Math.min(PlayerInventory.MAIN_SIZE, inventory.size()); i++) {
             ItemStack slot = inventory.getStack(i);
             if (slot.isEmpty()) {
                 if (!preserveWorkspace || ++free > WORKSPACE_SLOTS) return true;
@@ -358,7 +373,7 @@ final class InventoryTriage {
 
     private static List<Integer> selectDiscardIndices(List<SlotInfo> slots, Stock stock, boolean hasFlintOrIgniter,
                                                        int need, boolean trimRubble) {
-        if (slots.isEmpty() || !trimRubble && need <= 0) return List.of();
+        if (stock.keepAll || slots.isEmpty() || !trimRubble && need <= 0) return List.of();
 
         SlotInfo primary = null, secondary = null, hotbar = null, gravel = null, emergency = null;
         int stone = 0, saferMeals = 0;

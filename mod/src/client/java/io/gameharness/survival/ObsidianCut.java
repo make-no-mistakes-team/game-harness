@@ -1,6 +1,12 @@
 package io.gameharness.survival;
 
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.FluidBlock;
 import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
@@ -11,21 +17,39 @@ import net.minecraft.util.math.Vec3d;
 final class ObsidianCut {
     enum Protection { CUT_READY, POUR, INSPECT, UNSAFE }
 
+    private static boolean shallow(BlockState state) {
+        return state != null && state.isOf(Blocks.WATER) && state.get(FluidBlock.LEVEL) < 8;
+    }
+
+    // A previous cut can now be a water-filled basin. Require an actual
+    // floor and closed outer sides; flowing water alone says nothing about either.
+    private static boolean sealedPocket(Function<BlockPos, BlockState> seen, BlockPos cut, BlockPos cell) {
+        if (!shallow(seen.apply(cell)) || !Perception.isSolidSupport(seen.apply(cell.down()))) return false;
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            BlockPos neighbor = cell.offset(side);
+            if (!neighbor.equals(cut) && !Perception.isSolidSupport(seen.apply(neighbor))) return false;
+        }
+        return true;
+    }
+
     static Protection protection(Perception sight, BlockPos cut) {
         var above = sight.getObserved(cut.up());
         var below = sight.getObserved(cut.down());
         if (Perception.isHazardBlock(above)) return Protection.UNSAFE;
-        boolean wet = above != null && above.isOf(Blocks.WATER);
+        boolean wet = shallow(above);
+        if (above != null && above.isOf(Blocks.WATER) && !wet) return Protection.UNSAFE;
         boolean lava = below != null ? below.isOf(Blocks.LAVA) : !wet && sight.nearestObserved(sight.observedLava(), cut, 6, null) != null;
-        boolean inspect = false;
+        boolean inspect = false, pocket = false;
         for (Direction side : Direction.Type.HORIZONTAL) {
             var rim = sight.getObserved(cut.offset(side));
             if (Perception.isHazardBlock(rim)) return Protection.UNSAFE;
-            // A stream over obsidian can still sweep drops through a hole at the edge.
-            // Require a witnessed lip on all four sides before relying on water cover.
             if (lava || wet) {
                 if (rim == null) inspect = true;
-                else if (!Perception.isSolidSupport(rim)) return Protection.UNSAFE;
+                else if (!Perception.isSolidSupport(rim)) {
+                    if (!wet || pocket || !Perception.isSolidSupport(below)
+                            || !sealedPocket(sight::getObserved, cut, cut.offset(side))) return Protection.UNSAFE;
+                    pocket = true;
+                }
             }
         }
         if (inspect) return Protection.INSPECT;
@@ -51,10 +75,26 @@ final class ObsidianCut {
     static boolean distant(BlockPos feet, BlockPos cut) { return feet.getSquaredDistance(cut) > 8 * 8; }
 
     static Pathfinder.Goal approach(Perception sight, MiningFace.Pursuit pursuit, BlockPos feet, BlockPos cut, boolean pouring) {
-        if (distant(feet, cut)) {
+        if (distant(feet, cut) || !pursuit.retrying() && feet.getSquaredDistance(cut) > 4 * 4) {
             return pursuit.nearerBank(feet, cut, p -> Pathfinder.dry(sight.getObserved(p)) && landing(sight, p));
         }
         return pursuit.stance(cut.up(), false, p -> stance(sight, cut, p, pouring, true));
+    }
+
+    static Pathfinder.Goal bounded(Pathfinder.Goal goal, BlockPos from, BlockPos cut, Predicate<BlockPos> protectedCell) {
+        double start = from.getSquaredDistance(cut);
+        double limit = Math.max(8, Math.sqrt(start) + 2);
+        return new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) { return goal.isSatisfied(x, y, z); }
+            public double heuristic(int x, int y, int z) { return goal.heuristic(x, y, z); }
+            public boolean acceptsPartial(int x, int y, int z) {
+                return cut.getSquaredDistance(x, y, z) < start && goal.acceptsPartial(x, y, z);
+            }
+            public boolean allowsStep(Pathfinder.Step step) {
+                return step.to().getSquaredDistance(cut) <= limit * limit && goal.allowsStep(step)
+                    && step.toBreak().stream().noneMatch(protectedCell) && step.toPlace().stream().noneMatch(protectedCell);
+            }
+        };
     }
 
     /** Require a short pickup lane as well as a dry mining stance. Pour from one level above the sheet. */
@@ -75,16 +115,110 @@ final class ObsidianCut {
         for (Direction side : Direction.Type.HORIZONTAL) {
             BlockPos step = feet.offset(side).down(rise == 2 ? 1 : 0);
             int x = Math.abs(step.getX() - cut.getX()), z = Math.abs(step.getZ() - cut.getZ());
-            if (x + z != 0 && x <= 1 && z <= 1 && landing(sight, step)) return true;
+            if (x + z != 0 && x <= 1 && z <= 1 && landing(sight, step)
+                    && (rise != 2 || Pathfinder.dry(sight.getObserved(step.up(2))))) return true;
         }
         return false;
     }
 
     static boolean landing(Perception sight, BlockPos step) {
         var body = sight.getObserved(step);
-        return (Pathfinder.dry(body) || body != null && body.isOf(Blocks.WATER))
+        return (Pathfinder.dry(body) || shallow(body))
             && Pathfinder.dry(sight.getObserved(step.up())) && Perception.isSolidSupport(sight.getObserved(step.down()))
+            && !sight.isNearKnownLava(step.getX(), step.getY(), step.getZ())
             && !Pathfinder.isAdjacentToOpenLavaDrop(sight, step.getX(), step.getY(), step.getZ());
+    }
+
+    static boolean wetStance(Perception sight, BlockPos cut, BlockPos feet, Predicate<BlockPos> clear) {
+        return feet.getY() == cut.getY() + 1 && feet.getManhattanDistance(cut.up()) == 1
+            && shallow(sight.getObserved(feet)) && shallow(sight.getObserved(cut.up()))
+            && protection(sight, cut) == Protection.CUT_READY && landing(sight, feet)
+            && sheetStep(sight, feet, cut, true, clear) != null;
+    }
+
+    private record Step(BlockPos at, BlockPos first, int distance) {}
+
+    // Only traverse a short, level shelf. The cut may be support now but it
+    // must not be part of the only way back to land after the break.
+    static BlockPos sheetStep(Perception sight, BlockPos feet, BlockPos cut, boolean leaving,
+                              Predicate<BlockPos> clear) {
+        if (!landing(sight, feet) || !clear.test(feet)) return null;
+        var seen = new HashSet<BlockPos>();
+        var queue = new ArrayDeque<Step>();
+        seen.add(feet);
+        queue.add(new Step(feet, null, 0));
+        while (!queue.isEmpty()) {
+            var here = queue.removeFirst();
+            if (here.distance() >= 3) continue;
+            for (Direction side : Direction.Type.HORIZONTAL) {
+                var next = here.at().offset(side);
+                if (!seen.add(next) || next.down().equals(cut)) continue;
+                if (leaving && Perception.isSolidSupport(sight.getObserved(next))
+                        && Pathfinder.dry(sight.getObserved(here.at().up(2)))
+                        && Pathfinder.dry(sight.getObserved(next.up())) && landing(sight, next.up()) && clear.test(next.up())) {
+                    return here.first() == null ? next.up() : here.first();
+                }
+                if (!landing(sight, next) || !clear.test(next)) continue;
+                var first = here.first() == null ? next : here.first();
+                boolean dry = Pathfinder.dry(sight.getObserved(next));
+                if (leaving ? dry : !dry && wetStance(sight, cut, next, clear)) return first;
+                queue.addLast(new Step(next, first, here.distance() + 1));
+            }
+        }
+        return null;
+    }
+
+    static boolean balanced(BlockPos feet, Vec3d pos, Vec3d velocity) {
+        double x = pos.x - feet.getX() - .5, z = pos.z - feet.getZ() - .5;
+        return Math.abs(x) <= .2 && Math.abs(z) <= .2 && velocity.horizontalLengthSquared() <= .0064
+            && Math.abs(x + velocity.x * 3) <= .24 && Math.abs(z + velocity.z * 3) <= .24;
+    }
+
+    // The broken cell cannot supply a planned tread. After the break a ray
+    // may reveal a dry floor and a one-step way back out on another side.
+    static boolean canDescendToCut(Perception sight, BlockPos feet, BlockPos cut,
+                                   Predicate<BlockPos> clear, Predicate<BlockPos> unchanged) {
+        if (feet.getY() != cut.getY() + 2 || feet.getManhattanDistance(cut.up(2)) != 1
+                || !landing(sight, cut) || !Pathfinder.dry(sight.getObserved(cut)) || !clear.test(cut)) return false;
+        for (int dy = 2; dy <= 3; dy++) {
+            if (!Pathfinder.dry(sight.getObserved(cut.up(dy))) || !unchanged.test(cut.up(dy))) return false;
+        }
+        for (var side : Direction.Type.HORIZONTAL) {
+            var stair = cut.offset(side).up();
+            if (landing(sight, stair) && Pathfinder.dry(sight.getObserved(stair)) && clear.test(stair)) return true;
+        }
+        return false;
+    }
+
+    private BlockPos survey;
+    private int surveyedAt;
+
+    boolean inspectSheet(BlockPos spot, int tick) {
+        if (survey == null || survey.getSquaredDistance(spot) > 9 || tick - surveyedAt > 600) {
+            survey = spot.toImmutable();
+            surveyedAt = tick;
+        }
+        return tick - surveyedAt < 24;
+    }
+
+    // Live reads can veto a witnessed stance or seal, never discover a new one.
+    static boolean unchanged(Perception sight, Function<BlockPos, BlockState> live, BlockPos p) {
+        var seen = sight.getObserved(p);
+        return seen != null && seen.equals(live.apply(p));
+    }
+
+    static boolean liveCover(Perception sight, Function<BlockPos, BlockState> live, BlockPos cut) {
+        if (protection(sight, cut) != Protection.CUT_READY || !unchanged(sight, live, cut)) return false;
+        if (sight.getObserved(cut.down()) != null && !unchanged(sight, live, cut.down())) return false;
+        if (sight.getObserved(cut.up()) != null && !unchanged(sight, live, cut.up())) return false;
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            BlockPos p = cut.offset(side);
+            if (sight.getObserved(p) == null) continue;
+            if (!unchanged(sight, live, p)) return false;
+            if (shallow(sight.getObserved(p)) && !sealedPocket(
+                    q -> unchanged(sight, live, q) ? sight.getObserved(q) : null, cut, p)) return false;
+        }
+        return true;
     }
 
     /** Walk one witnessed, breathable tread at a time; don't swim a direct line to a floating entity. */
@@ -112,9 +246,25 @@ final class ObsidianCut {
     private int swing;
     private record Miss(BlockPos pos, Item item, int before, int tick) {}
     private Miss miss;
+    private record Rejection(BlockPos target, BlockPos from, Protection cover, int tick) {}
+    private final ArrayDeque<Rejection> rejected = new ArrayDeque<>();
     private int broken = -1;
     private int entity = -1;
     private Vec3d sighting;
+
+    void reject(BlockPos target, BlockPos feet, Protection cover, int tick) {
+        if (target == null) return;
+        rejected.addLast(new Rejection(target.toImmutable(), feet.toImmutable(), cover, tick));
+        while (rejected.size() > 16) rejected.removeFirst();
+    }
+
+    boolean exhausted(BlockPos target, BlockPos feet, Protection cover, int tick) {
+        for (var failure : rejected) {
+            if (tick - failure.tick() < 600 && failure.cover() == cover
+                    && failure.target().getSquaredDistance(target) <= 3 && failure.from().getSquaredDistance(feet) <= 16) return true;
+        }
+        return false;
+    }
 
     void begin(BlockPos target, Item drop, int inventory, int tick) {
         block = target;
@@ -160,6 +310,8 @@ final class ObsidianCut {
     void reset() {
         clear();
         miss = null;
+        survey = null;
+        rejected.clear();
     }
 
     void clear() {

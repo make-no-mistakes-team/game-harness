@@ -872,6 +872,7 @@ final class TaskRunner {
         if (caves.activeFrontier() != null) caves.markFrontierUnreachable(caves.activeFrontier());
         if (response == ProgressMonitor.TravelWatch.Response.ABANDON) {
             if (progressMonitor != null) progressMonitor.recordFailedApproach(player.getBlockPos(), active.kind(), tick);
+            if (obsidianTask()) rejectObsidian(activeTargetBlock != null ? activeTargetBlock : active.pos(), player, tick);
             finishActive("partial", "no physical progress after a fresh approach", tick);
         }
     }
@@ -2255,6 +2256,8 @@ final class TaskRunner {
     }
 
     private boolean miningExit(ClientPlayerEntity player, ClientWorld world, int tick) {
+        if (player.isTouchingWater() && !shoreExit.active() && obsidianTask()
+                && canWade(player, world, activeTargetBlock)) return false;
         if (oreTask() && player.isTouchingWater() && !shoreExit.active() && route.hasPlan()) {
             // Remember the actual failed lip, not every ore visible across this pool.
             BlockPos wet = player.getBlockPos();
@@ -2430,7 +2433,7 @@ final class TaskRunner {
     }
 
     private boolean safeMineCut(BlockPos pos, boolean obsidian) {
-        if (reflexes.flood.protects(pos) || camp.owns(pos)
+        if (obsidian && portal.protects(pos) || reflexes.flood.protects(pos) || camp.owns(pos)
                 || pos.equals(placedTablePos) || pos.equals(placedFurnacePos)) return false;
         BlockPos above = pos.up();
         if (above.equals(placedTablePos) || above.equals(placedFurnacePos)) return false;
@@ -2924,7 +2927,7 @@ final class TaskRunner {
             stopOreStep();
             return false;
         }
-        if (!canMineNow(player)) {
+        if (!canMineNow(player) && !(obsidianTask() && canWade(player, world, activeTargetBlock))) {
             if (oreStep != null && !player.isOnGround() && !player.isTouchingWater() && !player.isInLava()
                     && player.getAir() >= 280) return recoverMiningDrop(player, currentTick, unpaidStone ? quarry : oreRecovery);
             stopOreStep();
@@ -3113,7 +3116,8 @@ final class TaskRunner {
 
     private void strikeMineCut(ClientPlayerEntity player, BlockPos target, MiningFace.Kind goal,
                                BlockPos cut, BlockState actual, String label) {
-        if (!canMineNow(player)) return;
+        boolean obsidian = obsidianTask() && (actual.isOf(Blocks.OBSIDIAN) || actual.isOf(Blocks.CRYING_OBSIDIAN));
+        if (!canMineNow(player) && !(obsidian && canWade(player, client.world, cut))) return;
         stopOreStep();
         MiningFace.Kind material = miningKind(actual);
         if (material.ore() && !atOreStance(player, cut)) return;
@@ -3145,7 +3149,11 @@ final class TaskRunner {
             quarry.armQuarry(material, cut, player.getInventory(), lastTick);
         }
         // Never swing at an arbitrary crosshair obstruction while turning toward the chosen face.
-        motor.mineBlock(cut, false, false);
+        if (obsidian) {
+            Task owner = active;
+            motor.mineGuarded(cut, () -> active == owner && cut.equals(activeTargetBlock)
+                && player.getMainHandStack().isSuitableFor(actual) && readyForObsidian(player, client.world, cut));
+        } else motor.mineBlock(cut, false, false);
         statusText = cut.equals(target) ? label : "clearing passage to mining face";
     }
 
@@ -5894,6 +5902,48 @@ final class TaskRunner {
         statusText = "clearing " + active.target() + " at " + at.toShortString();
     }
 
+    private boolean obsidianTask() {
+        if (active == null || active.kind() != TaskKind.GATHER_BLOCK || active.target() == null) return false;
+        String item = VanillaRecipeCatalog.stripNamespace(active.target());
+        return item.equals("obsidian") || item.equals("crying_obsidian");
+    }
+
+    private void rejectObsidian(BlockPos pos, ClientPlayerEntity player, int tick) {
+        if (pos == null) return;
+        obsidianCut.reject(pos, player.getBlockPos(), ObsidianCut.protection(perception, pos), tick);
+        minePursuit.decline(pos);
+        activeTargetBlock = null;
+        miningFace.abandonTarget();
+        route.clear();
+    }
+
+    private boolean clearSheetStep(ClientWorld world, BlockPos feet) {
+        return !reflexes.flood.protects(feet) && !oreThreatened(client.player.getBlockPos(), feet)
+            && ObsidianCut.unchanged(perception, world::getBlockState, feet)
+            && ObsidianCut.unchanged(perception, world::getBlockState, feet.down())
+            && ObsidianCut.unchanged(perception, world::getBlockState, feet.up());
+    }
+
+    private boolean canWade(ClientPlayerEntity player, ClientWorld world, BlockPos cut) {
+        var feet = player.getBlockPos();
+        return player.isOnGround() && player.isTouchingWater() && !player.isSubmergedInWater() && !player.isInLava()
+            && !player.isOnFire() && player.getAir() >= 280 && player.getHealth() >= 14 && player.hurtTime == 0
+            && !perception.hasIncomingArrow() && perception.visibleHostiles().isEmpty()
+            && ObsidianCut.landing(perception, feet) && clearSheetStep(world, feet)
+            && (Pathfinder.dry(perception.getObserved(feet))
+                || ObsidianCut.sheetStep(perception, feet, cut, true, p -> clearSheetStep(world, p)) != null);
+    }
+
+    private boolean readyForObsidian(ClientPlayerEntity player, ClientWorld world, BlockPos pos) {
+        var feet = player.getBlockPos();
+        if (portal.protects(pos) || reflexes.flood.protects(pos) || oreThreatened(feet, pos)
+                || MiningFace.supports(player.getBoundingBox(), pos) || !clearSheetStep(world, feet)
+                || !ObsidianCut.liveCover(perception, world::getBlockState, pos)) return false;
+        if (canMineNow(player)) return ObsidianCut.stance(perception, pos, feet, false, false);
+        return canWade(player, world, pos) && ObsidianCut.balanced(feet, player.getPos(), player.getVelocity())
+            && ObsidianCut.wetStance(perception, pos, feet, p -> clearSheetStep(world, p));
+    }
+
     private void tickGatherBlock(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         String target = active.target() == null ? "" : active.target().trim().toLowerCase();
         String cleanTarget = VanillaRecipeCatalog.stripNamespace(target);
@@ -5918,7 +5968,12 @@ final class TaskRunner {
             return;
         }
         if (obsidian && activeTargetBlock == null && active.pos() != null
-                && ObsidianCut.distant(player.getBlockPos(), active.pos())) {
+                && ObsidianCut.distant(player.getBlockPos(), active.pos()) && !portal.protects(active.pos())
+                && !blacklistedTargets.contains(active.pos()) && !minePursuit.declined(active.pos())
+                && !obsidianCut.exhausted(active.pos(), player.getBlockPos(),
+                    ObsidianCut.protection(perception, active.pos()), currentTick)
+                && (perception.getObserved(active.pos()) == null
+                    || matchesGatherTarget(perception.getObserved(active.pos()), cleanTarget))) {
             approachObsidian(player, active.pos(), false, currentTick);
             return;
         }
@@ -5946,12 +6001,17 @@ final class TaskRunner {
                     }
                     double score = candidate.getSquaredDistance(player.getBlockPos());
                     if (obsidian) {
+                        var cover = ObsidianCut.protection(perception, candidate);
+                        if (obsidianCut.exhausted(candidate, player.getBlockPos(), cover, currentTick)
+                                || oreThreatened(player.getBlockPos(), candidate)) continue;
                         if (candidate.equals(requested)) score -= 2;
                         if (obsidianCut.missedNearby(candidate, cleanTarget.equals("obsidian") ? Items.OBSIDIAN : Items.CRYING_OBSIDIAN,
                                 have, currentTick) && !candidate.up().equals(pouredWater)
                                 && !Perception.isSolidSupport(perception.getObserved(candidate.down()))) continue;
                         if (ObsidianCut.stance(perception, candidate, player.getBlockPos(), false, false)) score -= 12;
-                        if (ObsidianCut.protection(perception, candidate) == ObsidianCut.Protection.POUR) score += 8;
+                        if (cover == ObsidianCut.Protection.POUR) score += 8;
+                        if (cover == ObsidianCut.Protection.INSPECT) score += 5;
+                        if (ObsidianCut.wetStance(perception, candidate, player.getBlockPos(), p -> clearSheetStep(world, p))) score -= 8;
                     }
                     if (MiningFace.supports(player.getBoundingBox(), candidate)) score += 32;
                     if (miningFace.last() != null && candidate.getSquaredDistance(miningFace.last()) <= 3) score -= 6;
@@ -5961,7 +6021,28 @@ final class TaskRunner {
                     }
                 }
             }
+            if (obsidian && (activeTargetBlock == null || requested == null
+                    && ObsidianCut.distant(player.getBlockPos(), activeTargetBlock))) {
+                // A new pour takes time to spread. Give the observed shore one
+                // short inspection before leaving for an older, distant patch.
+                var spot = pouredWater != null && !ObsidianCut.distant(player.getBlockPos(), pouredWater)
+                    ? pouredWater.down() : requested;
+                if (spot != null && !ObsidianCut.distant(player.getBlockPos(), spot) && !portal.protects(spot)
+                        && player.isOnGround() && !oreThreatened(player.getBlockPos(), spot)
+                        && obsidianCut.inspectSheet(spot, currentTick)) {
+                    activeTargetBlock = null;
+                    motor.lookAtPoint(Vec3d.ofCenter(spot), Motor.LookMode.NORMAL);
+                    perception.inspectLavaRim(spot, currentTick % 12);
+                    statusText = "checking the cooled surface for " + cleanTarget;
+                    return;
+                }
+            }
             if (activeTargetBlock == null) {
+                if (obsidian && !minePursuit.canSearchElsewhere(requested)) {
+                    finishActive(have > 0 ? "partial" : "blocked", "no remaining protected approach to "
+                        + cleanTarget + ", carrying " + have, currentTick);
+                    return;
+                }
                 if (!minePursuit.canSearchElsewhere(requested)) inspectMineSite(player, world, currentTick);
                 else exploreForResources(player, world, currentTick, "searching for " + target);
                 return;
@@ -5995,58 +6076,107 @@ final class TaskRunner {
 
     private void approachObsidian(ClientPlayerEntity player, BlockPos target, boolean pouring, int tick) {
         BlockPos feet = player.getBlockPos();
+        ClientWorld world = client.world;
         double distance = feet.getSquaredDistance(target);
         boolean distant = ObsidianCut.distant(feet, target);
         if (distance > 64 * 64 || !minePursuit.advance(target, player.isOnGround() ? feet : null, route.blocksBrokenCount(), tick)) {
+            rejectObsidian(target, player, tick);
             finishActive("partial", "no safe approach to " + active.target() + "; still " + Math.round(Math.sqrt(distance)) + "m away", tick);
             return;
+        }
+        if (!pouring && !distant && feet.getY() == target.getY() + 1 && player.isOnGround()
+                && player.getHealth() >= 14 && player.hurtTime == 0 && !player.isOnFire()
+                && perception.visibleHostiles().isEmpty() && !perception.hasIncomingArrow()
+                && ObsidianCut.protection(perception, target) == ObsidianCut.Protection.CUT_READY) {
+            BlockPos step = ObsidianCut.sheetStep(perception, feet, target, false, p -> clearSheetStep(world, p));
+            if (step != null) {
+                route.clear();
+                motor.lookAtPoint(Vec3d.ofCenter(target), Motor.LookMode.NORMAL);
+                moveOnSheet(player, step);
+                statusText = "moving beside covered " + active.target();
+                return;
+            }
+        }
+        if (player.isTouchingWater() && !Pathfinder.dry(perception.getObserved(feet))) {
+            var exit = ObsidianCut.sheetStep(perception, feet, target, true, p -> clearSheetStep(world, p));
+            if (exit != null) {
+                route.clear();
+                moveOnSheet(player, exit);
+                statusText = "returning to the dry bank beside " + active.target();
+                return;
+            }
         }
         if (minePursuit.scanning(tick)) {
             lookForOrePassage(player, target, tick);
             return;
         }
         if (!route.hasPlan() && scaffoldCount(player) < 2 && stagePassageBlocks(player, tick)) return;
-        var goal = ObsidianCut.approach(perception, minePursuit, feet, target, pouring);
+        var goal = ObsidianCut.bounded(ObsidianCut.approach(perception, minePursuit, feet, target, pouring),
+            feet, target, portal::protects);
         var options = !distant ? Pathfinder.Options.access(Math.min(3, scaffoldCount(player)))
             : minePursuit.retrying() ? Pathfinder.Options.passage(scaffoldCount(player))
             : Pathfinder.Options.travel(scaffoldCount(player), false);
         var result = navigateToward(player, goal, options, tick);
-        statusText = "approaching a dry pickup ledge for " + active.target();
+        statusText = "approaching a pickup ledge for " + active.target();
         if (result == RouteExecutor.Status.COMPLETE) {
             route.clear();
             if (!distant && player.isOnGround() && goal.isSatisfied(feet.getX(), feet.getY(), feet.getZ())) {
                 if (MiningFace.supports(player.getBoundingBox(), target)) {
                     motor.moveToward(Vec3d.ofBottomCenter(feet), false, false, true, false);
-                } else if (!minePursuit.anotherStance(feet)) abandonMineTarget(target);
+                } else if (!minePursuit.anotherStance(feet)) rejectObsidian(target, player, tick);
             }
         } else if (result == RouteExecutor.Status.STUCK) {
             route.clear();
             if (minePursuit.retry(tick)) lookForOrePassage(player, target, tick);
-            else if (distant) finishActive("partial", "no safe route to the observed " + active.target()
-                + "; still " + Math.round(Math.sqrt(distance)) + "m away", tick);
-            else abandonMineTarget(target);
+            else {
+                rejectObsidian(target, player, tick);
+                if (distant) finishActive("partial", "no safe route to the observed " + active.target()
+                    + "; still " + Math.round(Math.sqrt(distance)) + "m away", tick);
+            }
         }
+    }
+
+    private void moveOnSheet(ClientPlayerEntity player, BlockPos step) {
+        var shift = Vec3d.ofBottomCenter(step).subtract(player.getPos()).subtract(player.getVelocity().multiply(2));
+        if (shift.horizontalLengthSquared() > .005)
+            motor.moveRelativeToYaw(shift.x, shift.z, false, step.getY() > player.getBlockY());
     }
 
     private boolean prepareObsidian(ClientPlayerEntity player, ClientWorld world, BlockPos pos, int tick) {
         var cover = ObsidianCut.protection(perception, pos);
+        if (portal.protects(pos) || cover == ObsidianCut.Protection.UNSAFE || oreThreatened(player.getBlockPos(), pos)) {
+            rejectObsidian(pos, player, tick);
+            return false;
+        }
         boolean pour = cover == ObsidianCut.Protection.POUR;
-        if (!canMineNow(player) || !ObsidianCut.stance(perception, pos, player.getBlockPos(), pour, false)
-                || MiningFace.supports(player.getBoundingBox(), pos) || !canAimAt(player, pos)) {
+        BlockPos feet = player.getBlockPos();
+        boolean dry = canMineNow(player) && ObsidianCut.stance(perception, pos, feet, pour, false);
+        boolean wet = !dry && canWade(player, world, pos)
+            && ObsidianCut.wetStance(perception, pos, feet, p -> clearSheetStep(world, p));
+        if (wet && !ObsidianCut.balanced(feet, player.getPos(), player.getVelocity())) {
+            moveOnSheet(player, feet);
+            statusText = "steadying beside covered " + active.target();
+            return false;
+        }
+        if (!dry && !wet || MiningFace.supports(player.getBoundingBox(), pos) || !canAimAt(player, pos)) {
             approachObsidian(player, pos, pour, tick);
             return false;
         }
         route.clear();
         if (cover == ObsidianCut.Protection.CUT_READY) {
-            var sheet = perception.getObserved(pos.up());
-            if (sheet == null || !sheet.isOf(Blocks.WATER) || world.getBlockState(pos.up()).isOf(Blocks.WATER)) return true;
+            if (readyForObsidian(player, world, pos)) {
+                if (wet) moveOnSheet(player, feet);
+                return true;
+            }
             // A receding sheet can expose the next cut between optical sweeps.
             cover = ObsidianCut.Protection.INSPECT;
         }
         if (cover == ObsidianCut.Protection.INSPECT) {
-            motor.lookAtPoint(Vec3d.ofCenter(ObsidianCut.inspectionCell(perception, pos)), Motor.LookMode.NORMAL);
+            Vec3d view = Vec3d.ofCenter(ObsidianCut.inspectionCell(perception, pos));
+            motor.lookAtPoint(view, Motor.LookMode.NORMAL);
+            perception.inspectChannelPoint(view);
             statusText = "checking water cover above " + active.target();
-            if (!minePursuit.inspect()) abandonMineTarget(pos);
+            if (!minePursuit.inspect()) rejectObsidian(pos, player, tick);
             return false;
         }
         if (GuiHands.countItem(player, Items.WATER_BUCKET) == 0 || world.getDimension().ultrawarm()) {
@@ -6055,7 +6185,7 @@ final class TaskRunner {
         }
         if (!ensureToolInHotbar(player, stack -> stack.isOf(Items.WATER_BUCKET))) return false;
         statusText = "covering the cut with water from a dry ledge";
-        if (!minePursuit.inspect()) abandonMineTarget(pos);
+        if (!minePursuit.inspect()) rejectObsidian(pos, player, tick);
         else pourBucket(player, world, Items.WATER_BUCKET, pos.up(), tick);
         return false;
     }
@@ -6067,7 +6197,7 @@ final class TaskRunner {
         if (player.isSubmergedInWater() || player.getAir() < 280 || player.isInLava() || player.isOnFire()
                 || player.hurtTime > 0 || player.getHealth() < 12 || perception.hasIncomingArrow()
                 || !perception.visibleHostiles().isEmpty() || reflexes.flood.protects(cut)
-                || player.isTouchingWater() && !ObsidianCut.landing(perception, player.getBlockPos())
+                || player.isTouchingWater() && !canWade(player, world, cut)
                 || !obsidianCut.committed(tick)) {
             finishActive(collected && have >= active.count() ? "completed" : "partial",
                 collected ? "collected " + have + " " + active.target() : "cut " + active.target()
@@ -6082,7 +6212,7 @@ final class TaskRunner {
             if (drop.isAlive()) obsidianCut.observe(drop.getStack().getItem(), drop.getId(), drop.getPos());
         }
         // Let the water run into the new opening before reclaiming the source. Never scoop a natural flow.
-        if (cut.up().equals(pouredWater) && obsidianCut.age(tick) < 30 && GuiHands.countItem(player, Items.BUCKET) > 0) {
+        if (collected && cut.up().equals(pouredWater) && obsidianCut.age(tick) < 70 && GuiHands.countItem(player, Items.BUCKET) > 0) {
             statusText = "letting the water cool the opening";
             if (obsidianCut.age(tick) < 10) return;
             var contact = waterContact(player, world, player.getEyePos(), pouredWater);
@@ -6109,9 +6239,16 @@ final class TaskRunner {
         }
         Vec3d aim = obsidianCut.aim();
         motor.lookAtPoint(aim, Motor.LookMode.NORMAL);
+        perception.inspectChannelPoint(Vec3d.ofCenter(cut.down()));
         statusText = "retrieving " + active.target() + " from the cut";
         if (obsidianCut.age(tick) < 5 || !player.isOnGround() && !player.isTouchingWater()) return;
         BlockPos feet = player.getBlockPos();
+        if (canMineNow(player) && aim.y < feet.getY() - 1 && BlockPos.ofFloored(aim).equals(cut)
+                && ObsidianCut.canDescendToCut(perception, feet, cut, p -> clearSheetStep(world, p),
+                    p -> ObsidianCut.unchanged(perception, world::getBlockState, p))) {
+            motor.moveToLanding(cut, false);
+            return;
+        }
         BlockPos next = ObsidianCut.pickupStep(perception, feet, aim);
         if (next.equals(feet) && player.isOnGround() && dryMiningRim(feet)) {
             Vec3d center = Vec3d.ofBottomCenter(feet);
@@ -6119,10 +6256,14 @@ final class TaskRunner {
             if (edge.squaredDistanceTo(player.getPos()) > .025) motor.moveToward(edge, false, false, true, false);
             return;
         }
-        if (!next.equals(feet) && !reflexes.flood.protects(next)
-                && Perception.isSolidSupport(world.getBlockState(next.down()))
-                && Perception.isPassable(world.getBlockState(next)) && Pathfinder.dry(world.getBlockState(next.up()))) {
-            motor.moveToward(Vec3d.ofBottomCenter(next), false, false, false, false);
+        if (!next.equals(feet) && !next.down().equals(cut) && clearSheetStep(world, next)
+                && (Pathfinder.dry(perception.getObserved(next))
+                    || ObsidianCut.sheetStep(perception, next, cut, true, p -> clearSheetStep(world, p)) != null)) {
+            if (player.isTouchingWater() || !Pathfinder.dry(perception.getObserved(next))) moveOnSheet(player, next);
+            else if (next.getY() < feet.getY()) motor.moveToLanding(next, false);
+            else motor.moveToward(Vec3d.ofBottomCenter(next), false, false, false, false);
+        } else if (player.isTouchingWater() && ObsidianCut.landing(perception, feet)) {
+            moveOnSheet(player, feet);
         }
     }
 

@@ -25,6 +25,131 @@ final class ObsidianCutTest {
         sight.recordObserved(feet.up(), Blocks.AIR.getDefaultState(), false);
     }
 
+    private void sheet() {
+        tread(CUT.up(), true);
+        for (var side : Direction.Type.HORIZONTAL) tread(CUT.offset(side).up(), true);
+        sight.recordObserved(CUT.down(), Blocks.LAVA.getDefaultState(), false);
+    }
+
+    @Test void approachAcrossTheSheetNeedsLivingSupportAndAnIndependentDryReturn() {
+        sheet();
+        var ledge = CUT.west(3).up();
+        var wet = CUT.west(2).up();
+        var feet = CUT.west().up();
+        assertFalse(ObsidianCut.wetStance(sight, CUT, feet, p -> true));
+        tread(ledge, false);
+        tread(wet, true);
+        assertEquals(wet, ObsidianCut.sheetStep(sight, ledge, CUT, false, p -> true));
+        assertEquals(feet, ObsidianCut.sheetStep(sight, wet, CUT, false, p -> true));
+        assertEquals(wet, ObsidianCut.sheetStep(sight, feet, CUT, true, p -> true));
+        assertTrue(ObsidianCut.wetStance(sight, CUT, feet, p -> true));
+        assertFalse(ObsidianCut.wetStance(sight, CUT, feet, p -> !p.equals(wet)));
+        assertFalse(ObsidianCut.wetStance(sight, CUT, CUT.up(), p -> true));
+        sight.recordObserved(wet.up(), Blocks.WATER.getDefaultState(), false);
+        assertFalse(ObsidianCut.wetStance(sight, CUT, feet, p -> true));
+        tread(wet, true);
+        sight.recordObserved(wet.down(), Blocks.LAVA.getDefaultState(), false);
+        assertNull(ObsidianCut.sheetStep(sight, ledge, CUT, false, p -> true));
+        assertFalse(ObsidianCut.wetStance(sight, CUT, feet, p -> true));
+    }
+
+    @Test void aRaisedBankCanOfferAnExitOnlyWithHeadroomAndARealLanding() {
+        sheet();
+        var feet = CUT.west().up();
+        var shelf = feet.west().up();
+        tread(shelf, false);
+        assertNull(ObsidianCut.sheetStep(sight, feet, CUT, true, p -> true));
+        sight.recordObserved(feet.up(2), Blocks.AIR.getDefaultState(), false);
+        assertEquals(shelf, ObsidianCut.sheetStep(sight, feet, CUT, true, p -> true));
+        assertNull(ObsidianCut.sheetStep(sight, feet, CUT, true, p -> !p.equals(shelf)));
+    }
+
+    @Test void aTwoHighPickupNeedsObservedClearanceOnApproachAndAnExitAfterTheCut() {
+        var feet = CUT.south().up(2);
+        var side = feet.west().down();
+        tread(feet, false);
+        tread(side, false);
+        tread(CUT.up(), false);
+        assertFalse(ObsidianCut.stance(sight, CUT, feet, false, false));
+        sight.recordObserved(side.up(2), Blocks.AIR.getDefaultState(), false);
+        assertTrue(ObsidianCut.stance(sight, CUT, feet, false, false));
+        assertEquals(side, ObsidianCut.pickupStep(sight, feet, Vec3d.ofCenter(CUT)));
+        sight.recordObserved(CUT, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(CUT.up(3), Blocks.AIR.getDefaultState(), false);
+        assertFalse(ObsidianCut.canDescendToCut(sight, feet, CUT, p -> true, p -> true));
+        sight.recordObserved(CUT.down(), Blocks.DEEPSLATE.getDefaultState(), false);
+        assertFalse(ObsidianCut.canDescendToCut(sight, feet, CUT, p -> true, p -> true));
+        var exit = CUT.west().up();
+        tread(exit, false);
+        assertTrue(ObsidianCut.canDescendToCut(sight, feet, CUT, p -> true, p -> true));
+        assertFalse(ObsidianCut.canDescendToCut(sight, feet, CUT, p -> !p.equals(exit), p -> true));
+        assertFalse(ObsidianCut.canDescendToCut(sight, feet, CUT, p -> true, p -> !p.equals(CUT.up(3))));
+        sight.recordObserved(CUT.down(), Blocks.LAVA.getDefaultState(), false);
+        assertFalse(ObsidianCut.canDescendToCut(sight, feet, CUT, p -> true, p -> true));
+    }
+
+    @Test void aLostSealFallingWaterOrProjectedDriftCancelsTheHold() {
+        sheet();
+        var feet = CUT.west().up();
+        tread(feet.west(), false);
+        assertTrue(ObsidianCut.liveCover(sight, sight::getObserved, CUT));
+        assertFalse(ObsidianCut.liveCover(sight,
+            p -> p.equals(CUT.up()) ? Blocks.AIR.getDefaultState() : sight.getObserved(p), CUT));
+        assertFalse(ObsidianCut.liveCover(sight,
+            p -> p.equals(CUT.east()) ? Blocks.LAVA.getDefaultState() : sight.getObserved(p), CUT));
+        var center = Vec3d.ofBottomCenter(feet);
+        assertTrue(ObsidianCut.balanced(feet, center, Vec3d.ZERO));
+        assertFalse(ObsidianCut.balanced(feet, center.add(.15, 0, 0), new Vec3d(.05, 0, 0)));
+        assertFalse(ObsidianCut.balanced(feet, center, new Vec3d(0, 0, .15)));
+        sight.recordObserved(feet, Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 8), false);
+        assertFalse(ObsidianCut.wetStance(sight, CUT, feet, p -> true));
+    }
+
+    @Test void aPreviousWaterFilledCutNeedsWitnessedFloorsAndClosedOuterWalls() {
+        sheet();
+        var hole = CUT.north();
+        sight.recordObserved(hole, Blocks.WATER.getDefaultState(), false);
+        assertEquals(UNSAFE, ObsidianCut.protection(sight, CUT));
+        sight.recordObserved(CUT.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(hole.down(), Blocks.OBSIDIAN.getDefaultState(), false);
+        assertEquals(UNSAFE, ObsidianCut.protection(sight, CUT));
+        for (var p : java.util.List.of(hole.west(), hole.east(), hole.north()))
+            sight.recordObserved(p, Blocks.STONE.getDefaultState(), false);
+        assertEquals(CUT_READY, ObsidianCut.protection(sight, CUT));
+        assertFalse(ObsidianCut.liveCover(sight,
+            p -> p.equals(hole.down()) ? Blocks.AIR.getDefaultState() : sight.getObserved(p), CUT));
+        sight.recordObserved(hole.north(), Blocks.WATER.getDefaultState(), false);
+        assertEquals(UNSAFE, ObsidianCut.protection(sight, CUT));
+    }
+
+    @Test void repeatedOrdersDoNotReopenTheSameFailedLedgeUntilTheApproachOrCoverChanges() {
+        var cut = new ObsidianCut();
+        var lip = CUT.south(7).up();
+        cut.reject(CUT, lip, POUR, 120);
+        cut.endTask(0, 121);
+        assertTrue(cut.exhausted(CUT, lip, POUR, 200));
+        assertTrue(cut.exhausted(CUT.west(), lip.east(), POUR, 300));
+        assertFalse(cut.exhausted(CUT, lip, CUT_READY, 300));
+        assertFalse(cut.exhausted(CUT, lip.west(5), POUR, 300));
+        cut.reset();
+        assertFalse(cut.exhausted(CUT, lip, POUR, 301));
+    }
+
+    @Test void approachAtSevenBlocksCanAdvanceToAnotherLedgeWithoutTouchingTheFrame() {
+        var from = CUT.south(7).up();
+        var frame = from.north().up();
+        for (int i = 0; i <= 4; i++) tread(from.north(i), false);
+        var goal = ObsidianCut.bounded(ObsidianCut.approach(sight, new MiningFace.Pursuit(), from, CUT, false),
+            from, CUT, frame::equals);
+        var path = new Pathfinder();
+        var plan = path.search(sight, null, from, goal, Pathfinder.Options.access(0));
+        assertTrue(plan.complete());
+        assertTrue(plan.bestNode().getSquaredDistance(CUT) < from.getSquaredDistance(CUT));
+        assertFalse(goal.acceptsPartial(from.getX(), from.getY(), from.getZ() + 1));
+        sight.recordObserved(frame, Blocks.DIRT.getDefaultState(), false);
+        assertTrue(path.search(sight, null, from, goal, Pathfinder.Options.access(0)).isEmpty());
+    }
+
     @Test void protectAnUnknownLakeFloorBeforeBreakingButNeverOpenASideInlet() {
         tread(CUT.up(), false);
         for (var side : Direction.Type.HORIZONTAL) tread(CUT.offset(side).up(), true);
@@ -72,6 +197,7 @@ final class ObsidianCutTest {
         var start = CUT.west(2).up();
         tread(CUT.up(), false);
         tread(CUT.west().up(), false);
+        sight.recordObserved(CUT.west().up(3), Blocks.AIR.getDefaultState(), false);
         tread(start, false);
         sight.recordObserved(start.up(2), Blocks.AIR.getDefaultState(), false);
         var goal = ObsidianCut.approach(sight, new MiningFace.Pursuit(), start, CUT, true);
@@ -94,6 +220,7 @@ final class ObsidianCutTest {
         assertFalse(ObsidianCut.stance(sight, CUT, contact, false, false));
         assertFalse(ObsidianCut.stance(sight, CUT, rim, true, false));
         sight.recordObserved(rim.up(2), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(contact.up(2), Blocks.AIR.getDefaultState(), false);
         assertTrue(ObsidianCut.stance(sight, CUT, rim.up(), true, true));
         assertFalse(ObsidianCut.stance(sight, CUT, rim.up(), true, false));
         assertFalse(ObsidianCut.stance(sight, CUT, CUT.up(), false, true));

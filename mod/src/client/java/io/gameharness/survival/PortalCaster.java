@@ -378,6 +378,10 @@ final class PortalCaster {
 
     boolean canPause() { return !isActive() || exchange == null && pendingMaterial == null && !hasActiveWater(); }
     boolean enteringBuiltPortal() { return stage == Stage.ENTER_PORTAL && latchedIgnited && latchedFrameBlocks == 10; }
+    boolean protects(BlockPos cell) {
+        return invested() && (paidSupports.contains(cell) || plannedFrame.contains(cell)
+            || work.fill().contains(cell) || cell.equals(activeWaterPos));
+    }
     boolean hasWork(boolean frame) {
         return frame == frameRequested && work != null && (isActive() || suspended != null);
     }

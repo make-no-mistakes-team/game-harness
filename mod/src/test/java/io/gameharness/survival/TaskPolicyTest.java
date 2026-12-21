@@ -9,6 +9,19 @@ import net.minecraft.util.math.BlockPos;
 import org.junit.jupiter.api.Test;
 
 class TaskPolicyTest {
+    @Test void clearanceIsAnObservedCellStateEvenIfTheInventoryAlreadyContainsTheMaterial() {
+        VanillaTags.load();
+        Task work = new Task("room", CLEAR_BLOCK, "deepslate", 1, new BlockPos(2, 67, 1), true, "model");
+        var empty = net.minecraft.block.Blocks.AIR.getDefaultState();
+        var rock = net.minecraft.block.Blocks.DEEPSLATE.getDefaultState();
+        var other = net.minecraft.block.Blocks.COBBLED_DEEPSLATE.getDefaultState();
+        assertEquals("checking", TaskPolicy.clearance(work, empty, false));
+        assertEquals("checking", TaskPolicy.clearance(work, null, false));
+        assertEquals("cut", TaskPolicy.clearance(work, rock, true));
+        assertEquals("blocked", TaskPolicy.clearance(work, other, true));
+        assertEquals("clear", TaskPolicy.clearance(work, empty, true));
+    }
+
     @Test void criticallyHurtPlayersNeedAFoodLeadBeforeStartingAnOptionalBatch() {
         Task fuel = new Task("fuel", SMELT, "charcoal", 2, null, true, "model");
         Task meal = new Task("meal", SMELT, "cooked_chicken", 2, null, true, "model");

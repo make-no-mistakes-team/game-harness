@@ -1257,6 +1257,11 @@ final class Perception {
         return getObserved(pos.getX(), pos.getY(), pos.getZ());
     }
 
+    boolean witnessedSince(BlockPos pos, int since) {
+        ObservedBlock observation = terrain.memory.get(pos.asLong());
+        return observation != null && !observation.combatFlow() && observation.tick() >= since;
+    }
+
     boolean isCombatFlowActive() { return tick <= combatFlowUntilTick; }
     int lastHurtTick() { return damage.lastHurtTick; }
     int lastAttackTick() { return damage.lastAttackTick; }

@@ -37,7 +37,8 @@ Available composable skills:
 - gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
 - mine_stone: mine stone/cobblestone (digging through soil if needed). target="stone", count=desired total cobblestone.
 - mine_ore: mine coal, iron or diamond. count=desired total RAW drops in inventory; carried ingots do not count. Supply x,y,z together to prioritize one witnessed deposit. A depleted or inaccessible target calls for a new approach, not the same coordinates.
-- gather_block: mine ANY observed block type in Overworld/Nether/End (e.g. "obsidian", "gold_ore", "ancient_debris", "netherrack", "soul_sand", "sand", "clay", "sugar_cane", "glowstone", "quartz"). Optional x,y,z.
+- gather_block: collect a total stock of an observed resource (e.g. obsidian, gold_ore, netherrack, sand). Optional x,y,z suggest a deposit. Existing stock can satisfy this immediately.
+- clear_block: open one specific, observed, reachable cell. Supply its exact current block id as target, count=1 and x,y,z. The player checks for air at that cell and refuses unsafe cuts. Use this for headroom or access.
 - craft: dynamically craft ANY vanilla Minecraft 1.21.4 item (automatically resolves intermediate planks/sticks/crafting_table and places/uses a crafting table for 3x3 recipes). target=vanilla item id, count=desired total count.
 - smelt: process an input or output item ("raw_iron", "iron_ingot", "mutton", "cooked_chicken", "sand", "charcoal"). count=desired total of that output. Account for fuel, stone for a missing furnace, and the time to finish. state.activeFurnace indicates confirmed cooking: materials there are not lost. Don't queue speculative recovery clicks or replace a working batch.
 - gather_food: look for edible drops, ripe forage, fish or food animals. target="food", count=desired food stock. Check combat.foodCount (ready meals), combat.rawMeat and environment.observedForage. Don't queue a particular cooked meat unless its raw input is available.
@@ -92,7 +93,7 @@ const TASK_KINDS = [
   "gather_wood", "mine_stone", "mine_ore", "craft", "smelt",
   "gather_food", "gather_flint", "fill_water", "clear_inventory",
   "dig_down", "descend_drop", "explore_cave", "cast_portal", "explore", "navigate", "collect_drops", "build_shelter",
-  "gather_block", "hunt_entity", "place_block", "interact_block", "use_item", "recover_items",
+  "gather_block", "clear_block", "hunt_entity", "place_block", "interact_block", "use_item", "recover_items",
   "sleep", "camp", "engage", "eye",
 ] as const;
 
@@ -302,7 +303,7 @@ function parsePlanArgs(raw: string, hasWork: boolean, custom: boolean): ParsedPl
     for (const t of o.tasks) {
       if (!t || !TASK_KINDS.includes(t.kind)) return `Task ${tasks.length + 1}: use a listed task kind.`;
       if (typeof t.target !== "string") return `Task ${tasks.length + 1}: target must be text.`;
-      if (["craft", "smelt", "use_item", "place_block", "interact_block", "gather_block", "engage", "hunt_entity"].includes(t.kind)
+      if (["craft", "smelt", "use_item", "place_block", "interact_block", "gather_block", "clear_block", "engage", "hunt_entity"].includes(t.kind)
           && !/^(?:minecraft:)?[a-z0-9_./-]{1,100}$/.test(t.target))
         return `Task ${tasks.length + 1}: use a lowercase item, block or entity id.`;
       if (!Number.isSafeInteger(t.count) || Math.abs(t.count) > 2_147_483_647)
@@ -316,6 +317,8 @@ function parsePlanArgs(raw: string, hasWork: boolean, custom: boolean): ParsedPl
       if (x === undefined || y === undefined || z === undefined ||
           (x === null) !== (y === null) || (y === null) !== (z === null) || (t.kind === "navigate" && x === null))
         return `Task ${tasks.length + 1}: specify x, y and z as three integers${t.kind === "navigate" ? "." : " or three nulls."}`;
+      if (t.kind === "clear_block" && (x === null || t.count !== 1))
+        return "Use clear_block for exactly one observed block with all three coordinates.";
       if (t.kind === "eye" && !["locate", "insert"].includes(t.target))
         return "Use eye with locate or insert.";
       const title = (s: unknown) => typeof s === "string" && s.trim().length > 0 && s.length <= 100;

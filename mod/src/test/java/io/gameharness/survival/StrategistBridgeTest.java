@@ -73,4 +73,12 @@ class StrategistBridgeTest {
         assertFalse(actor.fieldWork.pending());
         assertTrue(actor.recentReceipts().isEmpty());
     }
+
+    @Test void oneClearanceRequiresOnePositionAndAUnitCount() {
+        String clear = PROPOSAL.replace("mine_ore", "clear_block").replace("iron\"", "deepslate\"");
+        assertFalse(StrategistBridge.parsePlan(clear, "current").invalid().isEmpty());
+        clear = clear.replace("\"x\":null,\"y\":null,\"z\":null", "\"x\":2,\"y\":67,\"z\":1");
+        assertFalse(StrategistBridge.parsePlan(clear, "current").invalid().isEmpty());
+        assertTrue(StrategistBridge.parsePlan(clear.replace("\"count\":3", "\"count\":1"), "current").invalid().isEmpty());
+    }
 }

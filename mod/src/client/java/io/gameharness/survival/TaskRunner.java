@@ -56,6 +56,7 @@ final class TaskRunner {
         COLLECT_DROPS,
         BUILD_SHELTER,
         GATHER_BLOCK,
+        CLEAR_BLOCK,
         HUNT_ENTITY,
         PLACE_BLOCK,
         INTERACT_BLOCK,
@@ -943,7 +944,7 @@ final class TaskRunner {
             return;
         }
         boolean handlingItem = recoveringWorkstation || active != null && switch (active.kind()) {
-            case USE_ITEM, FILL_WATER, INTERACT_BLOCK, CLEAR_INVENTORY, COLLECT_DROPS, ENGAGE, EYE -> true;
+            case USE_ITEM, FILL_WATER, INTERACT_BLOCK, CLEAR_BLOCK, CLEAR_INVENTORY, COLLECT_DROPS, ENGAGE, EYE -> true;
             default -> false;
         };
         if (!handlingItem && currentTick >= nextEquipTick && client.currentScreen == null && !motor.isMining()
@@ -1296,6 +1297,7 @@ final class TaskRunner {
             case COLLECT_DROPS -> tickCollectDrops(player, world, currentTick);
             case BUILD_SHELTER -> tickBuildShelter(player, world, currentTick);
             case GATHER_BLOCK -> tickGatherBlock(player, world, currentTick);
+            case CLEAR_BLOCK -> tickClearBlock(player, world, currentTick);
             case HUNT_ENTITY -> tickHuntEntity(player, world, currentTick);
             case PLACE_BLOCK -> tickPlaceBlock(player, world, currentTick);
             case INTERACT_BLOCK -> tickInteractBlock(player, world, currentTick);
@@ -5860,6 +5862,38 @@ final class TaskRunner {
     // ===================== COMPOSABLE V3 SURVIVAL PRIMITIVES =====================
 
     /** Mine ANY observed block matching active.target() (obsidian, gold_ore, ancient_debris, netherrack, sand, etc.). */
+    /** A clearance order names one witnessed obstruction. Stock and adjacent
+     * drops cannot establish that the specified cell is actually open. */
+    private void tickClearBlock(ClientPlayerEntity player, ClientWorld world, int tick) {
+        BlockPos at = active.pos();
+        if (at == null || player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(at)) > 5.4 * 5.4) {
+            finishActive("blocked", "get within reach of the named obstruction", tick);
+            return;
+        }
+        String result = TaskPolicy.clearance(active, perception.getObserved(at),
+            perception.witnessedSince(at, tick - Math.min(20, activeTicks)));
+        if ("checking".equals(result) && activeTicks <= 30) {
+            motor.lookAtPoint(Vec3d.ofCenter(at), Motor.LookMode.FINE);
+            statusText = "checking clearance at " + at.toShortString();
+            return;
+        }
+        if ("clear".equals(result)) {
+            if (at.equals(motor.lastBrokenBlock()) && tick - motor.lastBrokenTick() < 4) {
+                statusText = "confirming the open cell";
+                return;
+            }
+            finishActive("completed", "observed air at " + at.toShortString(), tick);
+            return;
+        }
+        if (!"cut".equals(result) || !canMineNow(player) || !isSafePassageBlocker(player, world, at)
+                || portal.protects(at) || oreThreatened(player.getBlockPos(), at) || activeTicks > 120) {
+            finishActive("blocked", "cannot safely remove the named obstruction at " + at.toShortString(), tick);
+            return;
+        }
+        motor.mineBlock(at, false);
+        statusText = "clearing " + active.target() + " at " + at.toShortString();
+    }
+
     private void tickGatherBlock(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         String target = active.target() == null ? "" : active.target().trim().toLowerCase();
         String cleanTarget = VanillaRecipeCatalog.stripNamespace(target);

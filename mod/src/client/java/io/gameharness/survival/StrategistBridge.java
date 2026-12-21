@@ -674,6 +674,8 @@ final class StrategistBridge {
             if (noPos && kind == TaskRunner.TaskKind.NAVIGATE) throw new IllegalArgumentException();
             BlockPos pos = noPos ? null : new BlockPos(integer(to,"x"), integer(to,"y"), integer(to,"z"));
             int idx = tasks.size();
+            if (kind == TaskRunner.TaskKind.CLEAR_BLOCK && (pos == null || integer(to, "count") != 1))
+                throw new IllegalArgumentException();
             boolean depends = flag(to, "dependsOnPrevious");
             if (depends && idx == 0) throw new IllegalArgumentException();
             tasks.add(new TaskRunner.Task(planId + "-" + (idx + 1), kind, str(to, "target"), integer(to, "count"),

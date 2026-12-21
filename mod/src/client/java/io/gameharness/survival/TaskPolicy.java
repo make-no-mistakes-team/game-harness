@@ -4,10 +4,20 @@ import java.util.Deque;
 import java.util.Objects;
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
+import net.minecraft.block.BlockState;
+import net.minecraft.registry.Registries;
 
 /** Decisions at the boundary between delayed strategic advice and present conditions. */
 final class TaskPolicy {
     private TaskPolicy() {}
+
+    static String clearance(Task work, BlockState seen, boolean fresh) {
+        if (work.pos() == null || work.count() != 1) return "blocked";
+        if (seen == null || !fresh) return "checking";
+        if (seen.isAir()) return "clear";
+        return Registries.BLOCK.getId(seen.getBlock()).getPath()
+            .equals(VanillaRecipeCatalog.stripNamespace(work.target())) ? "cut" : "blocked";
+    }
 
     static boolean sameWork(Task current, Task proposed) {
         if (current.safeMode() != proposed.safeMode()) return false;

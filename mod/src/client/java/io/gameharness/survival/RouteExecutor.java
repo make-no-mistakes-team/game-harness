@@ -37,8 +37,7 @@ final class RouteExecutor {
     private BlockPos pendingCut;
     private int pendingTick = -1;
     private float bestCutProgress;
-    private int lastTorchTick = -200;
-    private int torchAimTicks;
+    final PassageLighting lighting = new PassageLighting();
     private int lastStairDx;
     private int lastStairDz;
     private int lastStairTick = -1000;
@@ -120,6 +119,24 @@ final class RouteExecutor {
 
     Pathfinder.Plan currentPlan() { return plan; }
 
+    boolean lightPassage(int tick) {
+        var player = client.player;
+        var world = client.world;
+        if (player == null || world == null) return false;
+        if (lighting.pending() != null) lighting.observe(world.getBlockState(lighting.pending()), tick);
+        if (!lighting.ready(tick) || !player.isOnGround() || player.isTouchingWater() || player.isOnFire()
+                || player.isInLava() || motor.isMining() || player.isUsingItem() || client.currentScreen != null
+                || perception.hasIncomingArrow() || !perception.visibleHostiles().isEmpty()) return false;
+        BlockPos feet = player.getBlockPos();
+        if (!PassageLighting.dark(world.getLightLevel(LightType.SKY, feet), world.getLightLevel(LightType.BLOCK, feet))
+                || !world.getBlockState(feet).isAir() || !Perception.isSolidSupport(world.getBlockState(feet.down()))
+                || Pathfinder.protectedBlock(world.getBlockState(feet.down()))) return false;
+        int slot = motor.findHotbarItem(Items.TORCH);
+        if (slot < 0) return false;
+        lighting.attempt(feet, tick, motor.placeBlockAt(feet, slot));
+        return true;
+    }
+
     Status tick(int currentTick, boolean allowTorches) {
         var player = client.player;
         var world = client.world;
@@ -172,6 +189,10 @@ final class RouteExecutor {
             return Status.RUNNING;
         }
 
+        // Light the next wall before starting a fresh cut. Keep the crosshair
+        // on a productive swing and keep construction cells clear.
+        if (allowTorches && step.toPlace().isEmpty() && lightPassage(currentTick)) return Status.RUNNING;
+
         // 2. Break any obstructing blocks in step.toBreak (in order!)
         for (BlockPos bp : step.toBreak()) {
             BlockState st = world.getBlockState(bp);
@@ -205,26 +226,6 @@ final class RouteExecutor {
                 return Status.RUNNING;
             }
         }
-
-        // Light a dark passage between cuts, never by interrupting a swing or a bridge.
-        if (allowTorches && currentTick - lastTorchTick >= 40 && player.isOnGround()
-                && step.toPlace().isEmpty() && !motor.isMining() && !player.isUsingItem()) {
-            BlockPos feet = player.getBlockPos();
-            if (world.getLightLevel(LightType.SKY, feet) == 0
-                    && world.getLightLevel(LightType.BLOCK, feet) <= 2
-                    && world.getBlockState(feet).isAir()
-                    && Perception.isSolidSupport(world.getBlockState(feet.down()))) {
-                int torchSlot = motor.findHotbarItem(Items.TORCH);
-                if (torchSlot >= 0) {
-                    if (motor.placeBlockAt(feet, torchSlot) || ++torchAimTicks >= 14) {
-                        lastTorchTick = currentTick;
-                        torchAimTicks = 0;
-                    }
-                    return Status.RUNNING;
-                }
-            }
-        }
-        torchAimTicks = 0;
 
         // The last hotbar block may already have been consumed by a successful placement.
         if (!step.toPlace().isEmpty()) {

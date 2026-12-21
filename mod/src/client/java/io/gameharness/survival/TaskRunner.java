@@ -354,6 +354,7 @@ final class TaskRunner {
         travelWatch.reset();
         changingPlan = false;
         torchWorkspace.clear();
+        route.lighting.reset();
         pickWorkspace.clear();
         lastAutoTorchTick = -300;
         nextLightingStop = 0;
@@ -1372,10 +1373,10 @@ final class TaskRunner {
         int batch = TaskPolicy.lightingBatch(active, GuiHands.countLogs(player), GuiHands.countPlanks(player),
             GuiHands.countItem(player, Items.STICK));
         if (batch == 0 || GuiHands.countItem(player, Items.FURNACE) == 0
-                || InventoryTriage.freeSlots(player) < InventoryTriage.WORKSPACE_SLOTS
                 || isLocalTaskOnCooldown(TaskKind.SMELT, "charcoal", tick)
                 || !perception.activeThreats(player).isEmpty()
                 || perception.isNearKnownLava(player.getBlockX(), player.getBlockY(), player.getBlockZ())) return false;
+        if (InventoryTriage.freeSlots(player) < InventoryTriage.WORKSPACE_SLOTS) return startWorkspaceClear(player, tick);
         nextLightingStop = tick + 1200;
         queue.addFirst(active);
         queue.addFirst(localTask(TaskKind.SMELT, "charcoal", batch, null));
@@ -1384,6 +1385,10 @@ final class TaskRunner {
     }
 
     private boolean tickAutoTorch(ClientPlayerEntity player, ClientWorld world, int tick, boolean busy) {
+        BlockPos placed = route.lighting.pending();
+        if (placed != null && route.lighting.observe(world.getBlockState(placed), tick) && tracer != null) {
+            tracer.event("torch_placed", "pos", placed.toShortString(), "remaining", GuiHands.countItem(player, Items.TORCH));
+        }
         if (autoTorchSessionActive) {
             if (gui.state() == GuiHands.State.FAILED) {
                 torchWorkspace.failed(InventoryTriage.freeSlots(player));
@@ -1393,44 +1398,66 @@ final class TaskRunner {
                 return true;
             }
             if (gui.state() == GuiHands.State.DONE) gui.acknowledgeDone();
-        } else if (busy || changingPlan || tick - lastAutoTorchTick < 120 || client.currentScreen != null
-                || gui.state() != GuiHands.State.IDLE || committedOreWork() || route.isMidPillar() || route.isMidBridge()
+            if (busy || changingPlan || !player.isOnGround() || player.isTouchingWater()
+                    || player.isOnFire() || player.isInLava() || perception.hasIncomingArrow()
+                    || !perception.visibleHostiles().isEmpty()) {
+                gui.closeOpenScreen();
+                autoTorchSessionActive = false;
+                return false;
+            }
+        } else if (busy || changingPlan || client.currentScreen != null || gui.isBusy() || gui.finishedFurnaceJob()
+                || gui.state() == GuiHands.State.FAILED || committedOreWork() || route.isMidPillar() || route.isMidBridge()
                 || TaskPolicy.recoveryRoute(active) && active.kind() != TaskKind.NAVIGATE
                 || TaskPolicy.recoveryRoute(queue.peekFirst()) && queue.peekFirst().kind() != TaskKind.NAVIGATE
-                || !player.isOnGround() || player.isTouchingWater() || !perception.visibleHostiles().isEmpty()
-                || world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()) != 0
-                || world.getLightLevel(net.minecraft.world.LightType.BLOCK, player.getBlockPos()) > 3) return false;
-        int fuel = GuiHands.countItem(player, Items.COAL) + GuiHands.countItem(player, Items.CHARCOAL);
+                || !player.isOnGround() || player.isTouchingWater() || player.isOnFire() || player.isInLava()
+                || player.isUsingItem() || motor.isMining() || miningFace.working(tick) || obsidianCut.pending()
+                || !perception.visibleHostiles().isEmpty() || perception.hasIncomingArrow()
+                || !PassageLighting.supplyWindow(active, world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()),
+                    world.getLightLevel(net.minecraft.world.LightType.BLOCK, player.getBlockPos()))) return false;
         int torches = GuiHands.countItem(player, Items.TORCH);
-        if (!busy && !changingPlan && !autoTorchSessionActive && fuel == 0 && torches == 0 && prepareLighting(player, tick))
-            return true;
-        if (busy || changingPlan || fuel == 0 || torches > 0) {
-            if (autoTorchSessionActive) gui.closeOpenScreen();
-            autoTorchSessionActive = false;
-            return false;
+        if (!autoTorchSessionActive) {
+            if (torches > 0 && PassageLighting.tunnel(active)) {
+                if (motor.findHotbarItem(Items.TORCH) < 0 && gui.startHotbarSwap(stack -> stack.isOf(Items.TORCH))) {
+                    statusText = "moving torches to hotbar";
+                    return true;
+                }
+                if (!route.hasPlan() && route.lightPassage(tick)) {
+                    statusText = "lighting the mining face";
+                    return true;
+                }
+                // Let the route place a carried torch before pausing to make more.
+                if (route.hasPlan() && world.getLightLevel(net.minecraft.world.LightType.BLOCK, player.getBlockPos()) <= 7)
+                    return false;
+            }
+            if (tick - lastAutoTorchTick < 60 || torches > 2 || torches > 0 && !PassageLighting.tunnel(active)) return false;
+            if (oreTask() && requestedOreKind() == Perception.OreKind.COAL) return false;
         }
+        int fuel = GuiHands.countItem(player, Items.COAL) + GuiHands.countItem(player, Items.CHARCOAL);
+        if (!autoTorchSessionActive && fuel == 0 && !fieldWork.limited(active) && prepareLighting(player, tick)) return true;
+        // Keep enough fuel for a queued cook. Do not turn the last handle
+        // into light or assume the entire ingredient chain needs four slots.
+        int batches = PassageLighting.batches(torches, PassageLighting.availableFuel(fuel, queue), GuiHands.countItem(player, Items.STICK),
+            GuiHands.countPlanks(player), GuiHands.countLogs(player));
         int free = InventoryTriage.freeSlots(player);
-        int sticks = GuiHands.countItem(player, Items.STICK);
-        int planks = GuiHands.countPlanks(player);
-        // Don't spend the last replacement handle for lighting on a deep trip.
-        int usable = sticks + (planks / 2 + GuiHands.countLogs(player) * 2) * 4 - 2;
-        int batches = Math.min(2, Math.min(usable, fuel));
-        if (batches < 1 || !torchWorkspace.available(free) || free < InventoryTriage.WORKSPACE_SLOTS) {
+        if (batches < 1 || !torchWorkspace.available(free)) {
             if (autoTorchSessionActive) gui.closeOpenScreen();
             autoTorchSessionActive = false;
             return false;
         }
-        if (GuiHands.craftBlocker(player, GuiHands.RecipeId.TORCH, batches, false) != null) {
+        var step = CraftCapacity.nextStep(player.getInventory(), player.currentScreenHandler,
+            GuiHands.RecipeId.TORCH, batches, false, false);
+        if (step.blocker() != null) {
             if (autoTorchSessionActive) gui.closeOpenScreen();
             autoTorchSessionActive = false;
             lastAutoTorchTick = tick;
+            if (CraftCapacity.FULL.equals(step.blocker())) {
+                torchWorkspace.failed(free);
+                return startWorkspaceClear(player, tick);
+            }
             return false;
         }
-        GuiHands.RecipeId recipe = sticks > 0 ? GuiHands.RecipeId.TORCH
-            : planks >= 2 ? GuiHands.RecipeId.STICK : GuiHands.RecipeId.PLANKS;
-        boolean intermediate = recipe != GuiHands.RecipeId.TORCH;
         lastAutoTorchTick = tick;
-        autoTorchSessionActive = gui.startCraft(recipe, intermediate ? 1 : Math.min(batches, sticks), intermediate);
+        autoTorchSessionActive = gui.startCraft(step.recipe(), step.executions(), step.recipe() != GuiHands.RecipeId.TORCH);
         if (!autoTorchSessionActive) return false;
         gui.tick();
         statusText = "crafting torches for dark tunnel";
@@ -2280,10 +2307,15 @@ final class TaskRunner {
     }
 
     private void queueStonePickAndResume(int tick) {
+        queueStonePickAndResume(tick, 0);
+    }
+
+    private void queueStonePickAndResume(int tick, int held) {
         if (changingPlan) return;
         if (queue.isEmpty() || !queue.peekFirst().id().equals(active.id())) queue.addFirst(active);
         craftBatch.interrupt(queue.peekFirst());
-        queue.addFirst(replacementPick(queue, tick, GuiHands.countStone(client.player)));
+        queue.addFirst(held > 0 ? localTask(TaskKind.CRAFT, "stone_pickaxe", held + 1, null)
+            : replacementPick(queue, tick, GuiHands.countStone(client.player)));
         finishActive("partial", "crafting replacement stone pickaxe", tick);
     }
 
@@ -4316,6 +4348,21 @@ final class TaskRunner {
 
     private boolean ensureMiningPickaxeOrCraft(ClientPlayerEntity player, int currentTick) {
         int tier = bestPickaxeTier(player);
+        if (tier >= 2 && active.kind() == TaskKind.DIG_DOWN && activeTicks >= 20 && !fieldWork.limited(active)
+                && route.hasPlan() && player.isOnGround() && !player.isTouchingWater() && !player.isOnFire()
+                && !motor.isMining() && !player.isUsingItem() && !route.isMidPillar() && !route.isMidBridge()
+                && !descent.isActivelyDescending() && !changingPlan && !reflexes.flood.near(player.getBlockPos())
+                && player.getHealth() > 12 && player.getHungerManager().getFoodLevel() > 12
+                && !perception.hasIncomingArrow() && perception.visibleHostiles().isEmpty()
+                && PassageLighting.needsSpare(active, player.getBlockY(), player.getInventory(), queue, GuiHands.countStone(player))
+                && route.currentPlan().steps().stream().anyMatch(step -> !step.toBreak().isEmpty())
+                && (GuiHands.countItem(player, Items.STICK) >= 4
+                    || GuiHands.countPlanks(player) + GuiHands.countLogs(player) * 4 >= 4)
+                && !perception.isNearKnownLava(player.getBlockX(), player.getBlockY(), player.getBlockZ())
+                && canCraftStonePickaxeNow(player)) {
+            queueStonePickAndResume(currentTick, GuiHands.countItem(player, Items.STONE_PICKAXE));
+            return false;
+        }
         boolean canCraftStonePick = tier < 2 && canCraftStonePickaxeNow(player);
         if (tier < 1 || (tier < 2 && player.getBlockY() <= 48 && canCraftStonePick)) {
             if (canCraftStonePick) {

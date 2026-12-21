@@ -9,6 +9,50 @@ const commands = {
     release();
     console.log("admitted");
   `,
+  trackedRelease: `
+    const lane = process.env.CASE;
+    const runner = Bun.spawn([process.execPath, "--no-env-file", "--eval", \`
+      import { spawn } from "node:child_process";
+      import { mkdir } from "node:fs/promises";
+      import { admitRun } from "./src/agent/storage.ts";
+      import { createWriterLease } from "./src/agent/writer-lease.ts";
+      const run = "local/survival-agent/runs/2026-11-23T14-05-01.000Z-diamond-Ab1Cd2";
+      await mkdir(run, { recursive: true, mode: 0o700 });
+      const lease = await createWriterLease(run, AbortSignal.timeout(3000));
+      await admitRun(Number(process.env.WRITER_BYTES ?? 7), process.env.CASE, undefined, undefined, lease.receipt);
+      const worker = spawn("/usr/bin/sleep", ["15"], { detached: true, stdio: ["ignore", "ignore", "ignore", lease.fd] });
+      await Bun.write(Bun.stdout, String(worker.pid));
+      process.kill(process.pid, "SIGKILL");
+    \`], { stdout: "pipe", stderr: "pipe" });
+    const [pidText, error, exit] = await Promise.all([new Response(runner.stdout).text(), new Response(runner.stderr).text(), runner.exited]);
+    const pid = Number(pidText);
+    if (!Number.isSafeInteger(pid) || pid < 1 || exit !== 137) throw new Error("Could not crash the lease owner: " + error);
+    const { Database } = await import("bun:sqlite");
+    const ledger = new Database("local/survival-pilot/admission.sqlite", { readonly: true });
+    const state = () => ledger.query("SELECT survival, diagnostic FROM reservations").get();
+    try {
+      const blocked = await admitRun(11, lane === "survival" ? "diagnostic" : "survival").then(release => {
+        release();
+        return "unexpectedly admitted";
+      }, error => error.message);
+      if (!blocked.includes("left an unreleased reservation") || state()[lane] !== (Number(process.env.WRITER_BYTES ?? 7) || 1)) throw new Error(blocked);
+    } finally { process.kill(pid, "SIGTERM"); }
+    try {
+      let release;
+      const wait = AbortSignal.timeout(2500);
+      while (!release) {
+        wait.throwIfAborted();
+        try { release = await admitRun(11, lane); }
+        catch (error) {
+          if (!error.message.includes("left an unreleased reservation")) throw error;
+          await Bun.sleep(25);
+        }
+      }
+      const admitted = state();
+      release();
+      console.log(JSON.stringify({ admitted, drained: state() }));
+    } finally { ledger.close(); }
+  `,
   crashAdmission: `
     const { Database } = await import("bun:sqlite");
     const { mkdirSync, statSync } = await import("node:fs");
@@ -284,6 +328,40 @@ const commands = {
       ledger.close();
     }
   `,
+  reclaimRace: `
+    const { Database } = await import("bun:sqlite");
+    const { mock } = await import("bun:test");
+    const original = await import("./src/agent/writer-lease.ts");
+    const entered = Promise.withResolvers(), releaseProbe = Promise.withResolvers();
+    let scans = 0;
+    mock.module("./src/agent/writer-lease.ts", () => ({ ...original, openDrainedWriters: async () => {
+      if (++scans === 1) { entered.resolve(); await releaseProbe.promise; }
+      return null;
+    } }));
+    const first = await admitRun(1); first();
+    const db = new Database("local/survival-pilot/admission.sqlite");
+    db.exec("UPDATE reservations SET survival=7");
+    db.exec("CREATE TABLE reservation_writers(lane TEXT PRIMARY KEY, run TEXT, identity TEXT, bytes INTEGER)");
+    db.query("INSERT INTO reservation_writers VALUES(?,?,?,?)").run("survival", "fixture", "fixture", 7);
+    const { reclaimDesktopReservations } = await import("./src/agent/reservation-writers.ts");
+    const probe = reclaimDesktopReservations(process.cwd());
+    await entered.promise;
+    try {
+      const error = await admitRun(11, "diagnostic").then(release => { release(); return null; }, error => error);
+      if (!error?.message.includes("left an unreleased reservation")) throw new Error("GUI probe changed slot admission");
+    } finally { releaseProbe.resolve(); await probe; db.close(); }
+    console.log("readiness probe did not impersonate a runner");
+  `,
+  cancelAdmission: `
+    const controller = new AbortController();
+    const reason = new Error("cancel admission");
+    const result = admitRun(1, "survival", undefined, undefined, undefined, controller.signal).then(() => null, error => error);
+    let pid;
+    while (!(pid = Number(await Bun.file(process.env.SCAN_PID).text().catch(() => "")))) await Bun.sleep(5);
+    controller.abort(reason);
+    if (await result !== reason || await Bun.file("/proc/" + pid + "/stat").exists()) throw new Error("Admission did not cancel its scanner");
+    console.log("admission canceled and drained");
+  `,
   measure: `console.log(await diskBytes("./runtime"));`,
   abort: `
     const controller = new AbortController();
@@ -309,14 +387,15 @@ const commands = {
   `,
 };
 
-async function withScanner(scenario: string, command: keyof typeof commands = "admission", campaign = false) {
+async function withScanner(scenario: string, command: keyof typeof commands = "admission", campaign = false, writerBytes = 7) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), "survival-admission-"));
   try {
     // Use the real entry point and ledger in a temporary checkout. Only the
     // external scanner's replies are scripted, so no timing race is required.
-    for (const directory of ["src/agent", "bin", "runtime", "reports", "governance", "data"])
+    for (const directory of ["src/agent", "src/minecraft", "bin", "runtime", "reports", "governance", "data"])
       mkdirSync(join(project, directory), { recursive: true });
-    for (const source of ["src/agent/storage.ts", "src/agent/storage-campaign.ts", "src/agent/paths.ts"])
+    for (const source of ["src/agent/storage.ts", "src/agent/storage-campaign.ts", "src/agent/paths.ts",
+        "src/agent/writer-lease.ts", "src/agent/reservation-writers.ts", "src/minecraft/session-lock.ts"])
       copyFileSync(join(import.meta.dir, "..", source), join(project, source));
     const scans = join(project, "scans");
     writeFileSync(scans, "");
@@ -383,7 +462,7 @@ esac
     `], {
       cwd: project, stdout: "pipe", stderr: "pipe",
       env: {
-        PATH: `${join(project, "bin")}:/usr/bin:/bin`, CASE: scenario, SCAN_LOG: scans, SCAN_PID: join(project, "scanner-pid"),
+        PATH: `${join(project, "bin")}:/usr/bin:/bin`, CASE: scenario, WRITER_BYTES: String(writerBytes), SCAN_LOG: scans, SCAN_PID: join(project, "scanner-pid"),
         GAMEHARNESS_EVALUATION_RUNTIME_ROOT: join(project, "runtime"),
         GAMEHARNESS_EVALUATION_REPORTS_ROOT: join(project, "reports"),
         GAMEHARNESS_EVALUATION_GOVERNANCE_ROOT: join(project, "governance"),
@@ -414,6 +493,17 @@ test("admission refuses repeated vanished entries after bounded full scans", asy
     code: 1, attempts: 3,
   });
 });
+
+for (const lane of ["survival", "diagnostic"] as const) for (const writerBytes of [0, 7]) {
+  test.skipIf(process.platform !== "linux")(`a crashed ${lane} runner requesting ${writerBytes} bytes stays charged until its writer closes`, async () => {
+    const result = await withScanner(lane, "trackedRelease", false, writerBytes);
+    expect(result).toMatchObject({ code: 0, stderr: "", attempts: 2 });
+    expect(JSON.parse(result.stdout)).toEqual({
+      admitted: { survival: 0, diagnostic: 0, [lane]: 11 },
+      drained: { survival: 0, diagnostic: 0 },
+    });
+  });
+}
 
 test("opt-in recovery replaces exactly the attributed unlocked reservation and releases only its own", async () => {
   const result = await withScanner("crash", "crashAdmission");
@@ -600,4 +690,17 @@ test("separate development processes preserve both charges until each owner drai
     remaining: { survival: 17, diagnostic: 0 },
     drained: { survival: 0, diagnostic: 0 },
   });
+});
+
+test.skipIf(process.platform !== "linux")("canceling admission joins its disk scanner before returning", async () => {
+  expect(await withScanner("blocked", "cancelAdmission")).toEqual({
+    stdout: "admission canceled and drained", stderr: "", code: 0, attempts: 1,
+  });
+});
+
+
+test.skipIf(process.platform !== "linux")("a concurrent writer probe cannot admit another slot while a stale reservation remains", async () => {
+  const result = await withScanner("reclaim-race", "reclaimRace");
+  expect(result).toMatchObject({ code: 0, stderr: "" });
+  expect(result.stdout).toBe("readiness probe did not impersonate a runner");
 });

@@ -97,6 +97,39 @@ class OrderLedgerTest {
         assertTrue(runner.liveOrders().isEmpty());
     }
 
+    @Test void aPlayerOverrideRetiresBothActiveAndIndependentPendingAliases() {
+        Task cut = job("cut", MINE_ORE, "iron", 3);
+        Task walk = job("walk", EXPLORE, "surface", 12);
+        start(cut);
+        send(false, 50, walk);
+        assertEquals(List.of(walk), List.copyOf(queue));
+        orders.retireForPlayer(active, queue, 201, receipts::add);
+        assertTrue(queue.isEmpty());
+        assertTrue(orders.liveOrders().isEmpty());
+        assertEquals(List.of("cut", "walk"), receipts.stream().map(TaskReceipt::id).toList());
+        assertTrue(receipts.stream().allMatch(r -> r.outcome().equals("replaced")));
+        orders.finish(active, queue, "completed", "paid cut settled", 202, satisfied, receipts::add);
+        assertEquals("cut", receipts.getLast().id());
+        assertEquals("completed", receipts.getLast().outcome());
+        assertTrue(orders.liveOrders().isEmpty());
+        active = null;
+        send(false, 203, job("resume", MINE_ORE, "coal", 4));
+        assertEquals(List.of("resume"), orders.liveOrders().stream().map(OrderLedger.Disposition::id).toList());
+    }
+
+    @Test void theRunnerDoesNotPublishPhantomOrdersAfterAChatAssignment() {
+        var gui = new GuiHands(null);
+        var reflexes = new SurvivalReflexes(null, null, null, gui, null);
+        var runner = new TaskRunner(null, null, null, new Pathfinder(), new RouteExecutor(null, null, null),
+            gui, reflexes, null, null, null, "custom");
+        assertTrue(runner.applyModelPlan(List.of(job("one", MINE_ORE, "iron", 3), job("two", EXPLORE, "surface", 12)),
+            false, true, null, 0, 10, Set.of()).accepted());
+        runner.setGoal("player_request", 20);
+        assertTrue(runner.queuedTasks().isEmpty());
+        assertTrue(runner.liveOrders().isEmpty());
+        assertEquals(2, runner.recentReceipts().size());
+    }
+
     @Test void delayedReplacementPreservesTheRepairAndItsPausedMiningBaseline() {
         Task cut = job("cut", MINE_ORE, "iron", 5);
         start(cut);

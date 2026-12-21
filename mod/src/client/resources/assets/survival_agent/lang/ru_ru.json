@@ -1,0 +1,17 @@
+{
+  "gameharness.chat.offline": "Чат с моделью выключен. Задача не добавлена.",
+  "gameharness.chat.unavailable": "Модель недоступна. Задача не добавлена.",
+  "gameharness.chat.quota": "Лимит модели исчерпан. Задача не добавлена. Проверь аккаунт в настройках.",
+  "gameharness.chat.rate_limit": "Сервис временно ограничил запросы. Задача не добавлена.",
+  "gameharness.chat.invalid": "Некорректный ответ модели. Задача не добавлена.",
+  "gameharness.chat.timeout": "Время ожидания ответа истекло. Задача не добавлена.",
+  "gameharness.chat.busy": "Очередь заполнена. Новая просьба отклонена.",
+  "gameharness.chat.changed": "Ситуация изменилась. Устаревший запрос отменён.",
+  "gameharness.chat.no_request": "У тебя нет активной просьбы для отмены.",
+  "gameharness.chat.searching": "Игрок вне поля зрения. Поиск продолжается.",
+  "gameharness.chat.blocked": "Путь перекрыт. Идёт поиск безопасного обхода.",
+  "gameharness.chat.unconfirmed": "Не удалось подтвердить передачу.",
+  "gameharness.chat.unreachable": "Не удалось добраться до игрока.",
+  "gameharness.chat.unsafe": "Нет безопасного подхода к цели. Охота остановлена.",
+  "gameharness.chat.failed": "Не удалось выполнить просьбу."
+}

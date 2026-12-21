@@ -1,0 +1,17 @@
+{
+  "gameharness.chat.offline": "Model chat is off. No task added.",
+  "gameharness.chat.unavailable": "Model unavailable. No task added.",
+  "gameharness.chat.quota": "Model usage limit reached. No task added. Check the account in Settings.",
+  "gameharness.chat.rate_limit": "Model requests are temporarily limited. No task added.",
+  "gameharness.chat.invalid": "Invalid model response. No task added.",
+  "gameharness.chat.timeout": "Message expired before a response arrived. No task added.",
+  "gameharness.chat.busy": "Queue full. New request declined.",
+  "gameharness.chat.changed": "The game context changed. Pending request discarded.",
+  "gameharness.chat.no_request": "You have no active request to cancel.",
+  "gameharness.chat.searching": "Player out of sight. Search in progress.",
+  "gameharness.chat.blocked": "Route blocked. Looking for a safe detour.",
+  "gameharness.chat.unconfirmed": "Could not confirm the transfer.",
+  "gameharness.chat.unreachable": "Could not reach the requesting player.",
+  "gameharness.chat.unsafe": "No safe approach to the target. Hunt stopped.",
+  "gameharness.chat.failed": "The requested task could not be completed."
+}

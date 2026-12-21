@@ -43,6 +43,10 @@ final class FoodRecovery {
 
     // A confirmed hot batch is a reason to wait briefly, never proof of a
     // meal in the pack. Bound the wait if access is lost during collection.
+    static boolean deferForTeammate(boolean social, float hp, int hunger) {
+        return social && hp > 16 && hunger > 6;
+    }
+
     void expectMeal(int checkTick) { mealExpectedUntil = checkTick + 40; }
     void endCooking() { mealExpectedUntil = 0; }
     boolean mealExpected(int tick) { return tick < mealExpectedUntil && mealExpectedUntil - tick <= 240; }

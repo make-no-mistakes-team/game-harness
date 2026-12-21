@@ -12,6 +12,13 @@ import java.nio.file.StandardOpenOption;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.event.client.player.ClientPlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.util.ActionResult;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.CreditsScreen;
 import net.minecraft.client.gui.screen.DeathScreen;
@@ -38,6 +45,10 @@ public final class AgentClient implements ClientModInitializer {
     private String goal;
     private boolean diagnosticRevealOres;
     private boolean allowRespawn;
+
+    private LocalLanJoin lanJoin;
+    private WorldChat chat;
+    private JoinedPlayerIdentity joinedPlayer;
 
     private Motor motor;
     private FurnacePastime pastime;
@@ -87,8 +98,33 @@ public final class AgentClient implements ClientModInitializer {
         runnerStopMarker = directory.resolve("runner-stop-" + directory.getFileName());
         diagnosticRevealOres = Boolean.parseBoolean(System.getProperty("gh.agent.reveal_ores", "false"));
         allowRespawn = Files.isRegularFile(directory.resolve("allow-vanilla-respawn"), LinkOption.NOFOLLOW_LINKS);
+        Integer port = Integer.getInteger("gh.agent.localLanPort");
+        if (port != null) lanJoin = new LocalLanJoin(port);
+        if (port != null || Boolean.getBoolean("gh.agent.playerChat")) {
+            joinedPlayer = new JoinedPlayerIdentity(directory);
+            ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+                try {
+                    joinedPlayer.beginConnection();
+                    joinedPlayer.observe(client.player == null ? null : client.player.getUuid());
+                } catch (IOException failure) {
+                    throw new IllegalStateException("Could not record the connected player identity", failure);
+                }
+            });
+        }
         startWallMs = System.currentTimeMillis();
         active = this;
+
+        if (Boolean.getBoolean("gh.agent.playerChat")) {
+            chat = new WorldChat();
+            ClientReceiveMessageEvents.CHAT.register(chat::receive);
+            AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
+                if (world.isClient() && player == MinecraftClient.getInstance().player
+                        && entity instanceof LivingEntity mob && !(entity instanceof PlayerEntity) && mob.isAlive())
+                    chat.attacked(mob, (int) tick);
+                return ActionResult.PASS;
+            });
+            ClientPlayerBlockBreakEvents.AFTER.register((world, player, pos, state) -> chat.mined(state));
+        }
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> shutdown("actor_exit"));
@@ -112,6 +148,12 @@ public final class AgentClient implements ClientModInitializer {
         } else if (a.motor != null) {
             a.motor.steerFrame();
         }
+    }
+
+    public static void playerLabel(net.minecraft.client.render.entity.state.PlayerEntityRenderState state) {
+        AgentClient a = active;
+        if (a == null || a.ended || a.chat == null) return;
+        a.chat.label(MinecraftClient.getInstance(), state, (int) a.tick);
     }
 
     private void initSubsystems(MinecraftClient client) {
@@ -161,6 +203,7 @@ public final class AgentClient implements ClientModInitializer {
         if (ended) return;
 
         if (pastime != null) pastime.beforeTick();
+        if (lanJoin != null && client.world == null) lanJoin.tick(client);
         boolean outsideSurvival = client.interactionManager != null
             && client.interactionManager.getCurrentGameMode() != GameMode.SURVIVAL;
         boolean endCredits = !outsideSurvival && campaign.observeScreen(client.currentScreen);
@@ -234,9 +277,26 @@ public final class AgentClient implements ClientModInitializer {
             appendEvent("dimension_changed", dimension.getValue().toString());
         }
 
+        PlayerTasks.Work override = null;
+        if (chat != null) {
+            var before = chat.overrideFor(goal);
+            chat.tick(player, 0, (int) tick, life, strategist, tasks.canReplaceTask((int) tick));
+            if (chat.stopping()) {
+                publishProgress(client, "finished player request", false, "playing");
+                shutdown("player_task_completed");
+                return;
+            }
+            override = chat.overrideFor(goal);
+            if (override != before) {
+                String next = override == null ? goal : override.request.objective();
+                tasks.setGoal(next, (int) tick);
+                appendEvent("player_task_changed", next);
+            }
+        }
+
         // 2. Check goal victory!
         boolean arriving = arrival.active(tick);
-        if (!arriving && hasAchievedGoal(player)) {
+        if (!arriving && (chat == null || chat.active() == null) && hasAchievedGoal(player)) {
             // A transfer can end the attempt before the next periodic state.
             if (strategist != null) publishStrategy(client);
             publishProgress(client, "goal reached: " + goal, true, "playing");
@@ -255,6 +315,7 @@ public final class AgentClient implements ClientModInitializer {
 
         // 3. Tick perception (sight rays + optical sight + combat flow + optional diagnostic ore scan)
         perception.tick((int) tick);
+        if (chat != null) chat.observe(player, perception, (int) tick);
         if (deathMemory != null) deathMemory.observeAlive(player, client.world, perception, (int) tick);
         descent.tickTelemetry(player, client.world, (int) tick);
         if (portal != null) portal.tickTelemetry(client.world, (int) tick);
@@ -269,10 +330,10 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         boolean decided = false;
-        if (strategist != null && !player.isSleeping() && !arriving) {
+        if (strategist != null && !player.isSleeping() && !arriving && override == null) {
             StrategistBridge.IncomingPlan plan = strategist.pollNewPlan();
             if (plan != null) {
-                var result = plan.admit(tasks, life, dimension.getValue().toString(), visit, (int) tick);
+                var result = plan.admit(tasks, life, dimension.getValue().toString(), visit, (int) tick, chat == null ? 0 : chat.revision());
                 strategist.acknowledge(plan.planId(), tick, result);
                 decided = true;
                 if (!result.accepted()) {
@@ -310,7 +371,7 @@ public final class AgentClient implements ClientModInitializer {
         } else if (arriving) {
             tasks.arriving(arrival.tick(player, perception, motor));
         } else if (!settledShelter) {
-            tasks.tick((int) tick);
+            tasks.tick((int) tick, override);
         }
         tasks.settleFurnaceJob(player, (int) tick);
         if (!reflexActive && tasks.confirmedSmeltWait((int) tick) && !gui.isBusy() && client.currentScreen == null) {
@@ -328,7 +389,7 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!
-        if (strategist != null && (decided || transferred || respawned || tick % 15 == 0 || tick <= 2))
+        if (strategist != null && (decided || transferred || respawned || chat != null && chat.needsPublication() || tick % 15 == 0 || tick <= 2))
             publishStrategy(client);
         long nowMs = System.currentTimeMillis();
         if (transferred || respawned || tick % 5 == 0 || nowMs - lastProgressWriteMs >= 250) {
@@ -340,7 +401,7 @@ public final class AgentClient implements ClientModInitializer {
 
     private void publishStrategy(MinecraftClient client) {
         strategist.publishState(client.player, client.world, perception, tasks, reflexes, descent, caves, portal,
-            deathMemory, progressMonitor, campaign, life, visit, tick);
+            deathMemory, progressMonitor, campaign, life, visit, tick, chat);
     }
 
     private boolean hasAchievedGoal(ClientPlayerEntity player) {
@@ -408,6 +469,11 @@ public final class AgentClient implements ClientModInitializer {
         JsonObject obj = new JsonObject();
         obj.addProperty("tick", Math.max(1L, tick));
         obj.addProperty("goal", goal);
+        if (joinedPlayer != null) {
+            try { joinedPlayer.observe(player == null ? null : player.getUuid()); }
+            catch (IOException failure) { throw new IllegalStateException("Could not record the connected player identity", failure); }
+        }
+        if (chat != null && chat.stopping()) obj.addProperty("playerTaskStop", true);
         obj.addProperty("status", status);
         campaign.addProgress(obj, goal, complete && alive);
         obj.addProperty("alive", alive);
@@ -541,6 +607,7 @@ public final class AgentClient implements ClientModInitializer {
     }
 
     private void shutdown(String reason) {
+        if (lanJoin != null) lanJoin.close();
         if (ended) return;
         ended = true;
         if (motor != null) motor.releaseKeys();

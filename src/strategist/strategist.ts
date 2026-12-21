@@ -7,6 +7,9 @@ import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
 import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/goals.ts";
 import { displayThought } from "./thought-text.ts";
 import { ExpeditionExperience } from "./experience.ts";
+import { privateJson } from "../minecraft/client.ts";
+import { CHAT_PROMPT, CHAT_TOOL, playerMessage, readChatAnswer, type PlayerMessage, type ChatAnswer } from "./player-chat.ts";
+import { SKILL_GUIDE, TASK_KINDS } from "./skills.ts";
 import { JourneyReview } from "./journey-review.ts";
 import { fieldWorkParameter, parseFieldWork, type FieldRule } from "./field-work.ts";
 import { continuityPrompt, itinerary, PlanningWindow, type Order, type WorkBuffer } from "./work-buffer.ts";
@@ -21,6 +24,15 @@ import {
 
 const REQUEST_TIMEOUT_MS = 40_000;
 const POLL_MS = 350;
+type ChatFailure = "unavailable" | "quota" | "rate_limit" | "timeout" | "invalid";
+
+// Keep provider details out of Minecraft chat and event logs. Respect a reported quota reset.
+export function providerDelay(error: { errorStatus?: number; errorClassificationMessage?: string; errorMessage?: string }) {
+  const quota = error.errorClassificationMessage === "usage_limit_reached";
+  const minutes = quota ? Number(error.errorMessage?.match(/try again in ~?([0-9]+) min/i)?.[1]) : 0;
+  const reason: ChatFailure = quota ? "quota" : error.errorStatus === 429 ? "rate_limit" : "unavailable";
+  return { reason, wait: Number.isSafeInteger(minutes) && minutes > 0 ? Math.min(minutes, 30 * 24 * 60) * 60_000 : 0 };
+}
 const MIN_COOLDOWN_MS = 3_500;
 const DISCOVERY_TIMEOUT_MS = 30_000;
 
@@ -35,39 +47,7 @@ You may also authorize fieldWork. Up to three one-shot alternatives apply in ord
 - nearby requires a local lead or a funded site. Choose mine_ore (iron, coal, diamond), gather_wood (logs), mine_stone (stone), gather_flint (flint), fill_water (water), explore_cave (lava, inspect a local sound or bank) or cast_portal (shore, frame, either). A cast permission authorizes construction, ignition and entry. A survey alone never does.
 - idle also allows gather_food (food), explore (surface, lava, seek:<purpose>) and explore_cave (iron, coal, diamond, lava). Use total stock 1–64, count 1 for water or portal, target Y for cave, or 0–512 for explore.
 
-Available composable skills:
-- gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
-- mine_stone: mine stone/cobblestone (digging through soil if needed). target="stone", count=desired total cobblestone.
-- mine_ore: mine coal, iron or diamond. count=desired total RAW drops in inventory; carried ingots do not count. Supply x,y,z together to prioritize one witnessed deposit. A depleted or inaccessible target calls for a new approach, not the same coordinates.
-- gather_block: collect a total stock of an observed resource (e.g. obsidian, gold_ore, netherrack, sand). Optional x,y,z suggest a deposit. Existing stock can satisfy this immediately.
-- clear_block: open one specific, observed, reachable cell. Supply its exact current block id as target, count=1 and x,y,z. The player checks for air at that cell and refuses unsafe cuts. Use this for headroom or access.
-- craft: dynamically craft ANY vanilla Minecraft 1.21.4 item (automatically resolves intermediate planks/sticks/crafting_table and places/uses a crafting table for 3x3 recipes). target=vanilla item id, count=desired total count.
-- smelt: process an input or output item ("raw_iron", "iron_ingot", "mutton", "cooked_chicken", "sand", "charcoal"). count=desired total of that output. Account for fuel, stone for a missing furnace, and the time to finish. state.activeFurnace indicates confirmed cooking: materials there are not lost. Don't queue speculative recovery clicks or replace a working batch.
-- gather_food: look for edible drops, ripe forage, fish or food animals. target="food", count=desired food stock. Check combat.foodCount (ready meals), combat.rawMeat and environment.observedForage. Don't queue a particular cooked meat unless its raw input is available.
-- hunt_entity: pursue a reachable animal or mob by type. count=desired kills/drops. Do not chase threats near lava, across drops or while hurt. Local reflexes handle defense. A hostile on a distant ledge does not require a hunt.
-- engage: attack one visible target type from state.targets using a bow or close melee. Use a clear angle and check arrows, height and blast exposure. Never assume a target disappeared because it died.
-- eye: target="locate" to throw and observe one Eye of Ender from a clear position, or "insert" for one observed empty frame. Check state.eyes. A bearing is not a destination; observations from different lateral positions improve an estimate. Use state.travelLeads and the current dimension for landmarks. Distances and coordinates do not carry across dimensions.
-- gather_flint: mine observed gravel (or re-place and re-mine carried gravel) until obtaining flint. target="flint", count=desired count.
-- fill_water: fill an empty bucket. Underground, follow a witnessed source, flow or water sound before spending time climbing out. Optional x,y,z for a known water lead. Check nearbyFluids, inventory and the next destination.
-- place_block: place a carried block (target=item id) at x,y,z (or nearby if null).
-- interact_block: approach and use an observed block or container (e.g. chest, barrel). For "nether_portal" or "end_portal" walk into a witnessed active field and wait for transfer. End the queue there: inspect the new dimension before making new orders. Optional x,y,z.
-- use_item: use a carried item (e.g. "ender_pearl", "water_bucket", "flint_and_steel"). Optional x,y,z.
-- recover_items: return to state.lastDeath (or x,y,z) and collect dropped items. target="last_death", count=1.
-- sleep: request sleep only when environment.canSleepNow and a safe Overworld site and bed are available. "portable" retrieves the bed after dawn (loses that spawn); "anchor" keeps it for respawn. Craft a matching color bed from three same-color wool and planks first.
-- camp: "establish" sets up a recovery stop on dry sheltered ground with a carried chest and spare supplies. "smelt" loads a camp furnace with raw iron (count=batch) and frees you to explore nearby. "return" revisits the camp to collect the batch; "resupply" also retrieves cached items; "pack" retrieves contents and dismantles your own equipment including bed (loses respawn). Use sleep:anchor there for a spawn. Check state.camp before moving or replacing a base.
-- clear_inventory: discard low-value clutter to free inventory slots. target="clutter", count=desired free slots.
-- dig_down: excavate a staircase down to target Y (count=targetY). Compare the cost with reachable natural caves. An entrance you cannot reach or an exhausted pocket is not a useful alternative.
-- descend_drop: safely descend an observed high drop/ravine/cavern overlook. target="auto"|"water_pour"|"water_clutch"|"boat_drop"|"cliff_stair"|"edge_blocks"|"avoid", count=targetFloorY (or 0).
-- explore_cave: explore cave/ravine passages near the requested depth (count=targetY) looking for ores or underground lava lakes. target="iron"|"diamond"|"coal"|"lava".
-- cast_portal: build, ignite and enter a portal. target="shore" for a bank or dry mold, "frame" for carried obsidian. count=1. Compare portal.casting and portal.frame at their anchors. A ready quote prices the remaining work. canPrepare permits a short inspection or cut before committing. hasKit alone says nothing about the site.
-  Protect paid work. A lost stance calls for a better approach to the same anchor. If lava runs short, compare another trip with finishing by hand. At an inProgress frame, needObsidian counts only the shortage. With a diamond pick you can gather safe obsidian outside the frame, return and choose "frame" to finish it. Check bucket and support needs before switching. portal.lavaLead and distant lava_sighting are investigation leads. Their actual yield is unknown.
-- explore: choose "seek:<purpose>" for a sustained journey toward new terrain for ANY reason, e.g. "seek:sheltered campsite" or "seek:open grassland". Decide when, why, which way and how far. Prefer an expedition to circling familiar ground when new terrain would help. Count is desired NET displacement in blocks from this search's origin (0 = open-ended). A point x,y,z sets a heading, not a known location; nulls let local terrain guide the initial bearing or preserve the current one. Keep the same purpose label to extend, shorten or redirect with replaceQueue. Passing the point does not reverse travel. Choose a new label to start from here.
-  Check resourceExpedition (need, bearingDegrees: 0 east/90 south/-1 blocked, netBlocks, bestNetBlocks, targetBlocks, biomeChanges, reason), environment.biome and sightings. A distance is not proof of finding anything. Change tasks as soon as the opportunity appears, or redirect for evidence of a dead end. Allow detours and don't turn back just because spawn is far away. Never assume a distant biome or resource is known.
-  A search started in a cave stays underground. Use "seek:surface:<purpose>" to come out first, or "seek:underground:<purpose>" to stay below ground and follow passages at the supplied Y. A short approach failure is not proof that the whole deposit is inaccessible. Prefer a new stance, bank or support sequence to abandoning a workable site. Count mined materials only after pickup.
-  "surface" is a timed scout, "explore" a local look. "lava" surveys for castable lava using its own net land target (0 = open-ended) and optional heading. When actually collecting logs, gather_wood can sustain its own search with an optional heading.
-- navigate: travel to a known x,y,z landmark, near or distant, within count blocks. Nearby permissions apply en route and on arrival, before queued follow-up work. Use seek for a bearing into unknown terrain. If onward crafting or relocation depends on what you find, authorize relevant nearby work and wait for evidence before ordering that expense. Queued work is unconditional even when described as a fallback.
-- collect_drops: target an exact dropped item id and count newly acquired units, or use drops for any one nearby valuable pickup.
-- build_shelter: last-resort emergency shelter for a real threat when cornered. target="emergency", count=seconds. Check spatial.onFire and spatial.lastDamageCause. A burn, fall or drowning is not a hidden attacker.
+${SKILL_GUIDE}
 
 Combat stance options (combatStance):
 - "auto": local reflexes dynamically choose calm outdoor avoidance, shield, kite, fight, flee, or last-resort shelter.
@@ -86,13 +66,7 @@ Plan around the requested outcome
 - Read stallAlert, macroLoopAlert and recentReceipts. Try a new stance, sightline, depth or search method after an approach fails. A blocked viewpoint can leave a whole bank or cave worth investigating. Resolve repeated threats or move the workstation when the same opening, cut or craft keeps failing.
 - Keep memoryNotes concise (≤500 characters) with the current purpose, landmark coordinates and failed approaches. Plan useful independent work beyond a fragile inspection or short task when possible. A nearby field permission can act during inference. An idle alternative should still make sense if the current attempt succeeds OR fails. Never spend materials just to fill time. Suggest a waitStyle only when the furnace is already needed. Set goalComplete=true only for a custom objective with live evidence of completion.`;
 
-const TASK_KINDS = [
-  "gather_wood", "mine_stone", "mine_ore", "craft", "smelt",
-  "gather_food", "gather_flint", "fill_water", "clear_inventory",
-  "dig_down", "descend_drop", "explore_cave", "cast_portal", "explore", "navigate", "collect_drops", "build_shelter",
-  "gather_block", "clear_block", "hunt_entity", "place_block", "interact_block", "use_item", "recover_items",
-  "sleep", "camp", "engage", "eye",
-] as const;
+
 
 const COMBAT_STANCES = ["auto", "aggressive", "defensive", "flee", "shelter"] as const;
 type CombatStance = (typeof COMBAT_STANCES)[number];
@@ -166,6 +140,10 @@ interface LiveState {
   visit?: number;
   tick: number;
   goal: string;
+  workRevision?: number;
+  playerChat?: unknown;
+  playerTask?: string;
+  playerTaskUsesBaseGoal?: boolean;
   health: number;
   food: number;
   x: number;
@@ -182,6 +160,7 @@ interface LiveState {
   tools?: { stable: boolean; pickUses: number; woodPlanks: number; pickaxes: number };
   inventorySpace?: { freeSlots: number; cluttered: boolean };
   nearbyFluids?: Record<string, unknown>;
+  camp?: Record<string, unknown>;
   spatial?: Record<string, unknown>;
   caves?: Record<string, unknown>;
   portal?: Record<string, unknown> & {
@@ -490,6 +469,10 @@ export function composeMacroStrategist(options: StrategistOptions,
   let lastLife: number | undefined;
   let lastDimension: string | undefined;
   let lastVisit: number | undefined;
+  let lastWorkRevision = 0;
+  let lastChatId = 0;
+  let pendingChatReply: Record<string, unknown> | undefined;
+  let chatFailure = "unavailable";
   const shutdown = new AbortController();
   const signal = AbortSignal.any([options.signal, shutdown.signal]);
   let advisor: ReturnType<typeof createSystemOneAdvisor> | undefined;
@@ -575,10 +558,11 @@ export function composeMacroStrategist(options: StrategistOptions,
     ]);
   }
 
-  function recordTransportFailure() {
+  function recordTransportFailure(status?: number, shared = false) {
     transportFailures++;
-    if (transportFailures === 1) return;
-    const backoffMs = Math.min(60_000, 8_000 * 2 ** Math.min(3, transportFailures - 2));
+    if (shared && status === 429) chatFailure = "rate_limit";
+    if (transportFailures === 1 && !(shared && status === 429)) return;
+    const backoffMs = Math.min(60_000, 8_000 * 2 ** Math.max(0, Math.min(3, transportFailures - 2)));
     retryAt = Date.now() + backoffMs;
     return backoffMs;
   }
@@ -619,7 +603,9 @@ export function composeMacroStrategist(options: StrategistOptions,
           // another request. Ordinary progress still admits useful appends.
           if (!terminalObserved && !reqSignal.aborted && s.tick >= st.tick
               && (s.life > st.life || (s.visit ?? 0) > (st.visit ?? 0)
-                  || s.dimension && st.dimension && s.dimension !== st.dimension)) {
+                  || s.dimension && st.dimension && s.dimension !== st.dimension
+                  || (s.workRevision ?? 0) !== (st.workRevision ?? 0)
+                  || (playerMessage.safeParse(s.playerChat).data?.id ?? 0) > lastChatId)) {
             obsolete = true;
             reqAbort.abort();
           }
@@ -657,7 +643,8 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (recentDecisions.length > 0) {
       parts.push(`Recent decisions (oldest -> newest):\n${recentDecisions.join("\n")}`);
     }
-    parts.push(`Live state:\n${JSON.stringify(st)}`);
+    const { playerChat: _playerMessage, ...gameState } = st;
+    parts.push(`Live state:\n${JSON.stringify(gameState)}`);
     const userText = parts.join("\n\n");
 
     const context: Context = {
@@ -722,7 +709,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         await logEvent("plan_invalid", {
           ...request, latencyMs: Math.round(performance.now() - startedMs), stopReason: msg.stopReason, category,
           correction: invalidOrder || undefined,
-          backoffMs: msg.stopReason === "error" ? recordTransportFailure() : undefined,
+          backoffMs: msg.stopReason === "error" ? recordTransportFailure(msg.errorStatus, st.workRevision !== undefined) : undefined,
           httpStatus: typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined,
         });
         return;
@@ -731,7 +718,8 @@ export function composeMacroStrategist(options: StrategistOptions,
       invalidOrder = "";
       if (parsed.tasks.length) planning.recordOrders(performance.now() - startedMs);
       const current = await readState();
-      if (!current || current.life !== st.life || current.dimension !== st.dimension || current.visit !== st.visit || current.tick < st.tick) {
+      if (!current || (current.workRevision ?? 0) !== (st.workRevision ?? 0)
+          || (playerMessage.safeParse(current.playerChat).data?.id ?? 0) > lastChatId || current.life !== st.life || current.dimension !== st.dimension || current.visit !== st.visit || current.tick < st.tick) {
         await logEvent("plan_discarded", { ...request, category: current ? "context_changed" : "missing_state" });
         return;
       }
@@ -771,6 +759,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           ...(st.activeTask ? [st.activeTask.id] : []), ...st.queuedTasks.map(t => t.id),
           ...(st.modelOrders ?? []).flatMap(t => [t.id, t.workId]),
         ].filter(Boolean))],
+        workRevision: st.workRevision ?? 0,
         rationale: parsed.rationale,
         memoryNotes: parsed.memoryNotes,
         replaceQueue: parsed.replaceQueue,
@@ -834,6 +823,126 @@ export function composeMacroStrategist(options: StrategistOptions,
     }
   }
 
+  function sameChat(st: LiveState, current: LiveState | null, message: PlayerMessage) {
+    const latest = playerMessage.safeParse(current?.playerChat).data;
+    return !!current && current.life === st.life && current.visit === st.visit && current.dimension === st.dimension
+      && (current.workRevision ?? 0) === (st.workRevision ?? 0) && latest?.id === message.id
+      && latest.text === message.text;
+  }
+
+  async function chatRequest(st: LiveState, message: PlayerMessage, timeoutMs = 18_000): Promise<ChatAnswer | "retry" | undefined> {
+    if (!authHandle || !authHandle.session.streamFn || signal.aborted || Date.now() < retryAt) return;
+    const { session } = authHandle;
+    options.assertDisplay();
+    const startedNs = osMonotonicNs();
+    const request = ++requests;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const requestSignal = AbortSignal.any([signal, session.signal, controller.signal]);
+    let terminal = false;
+    let obsolete = false;
+    let checking: Promise<void> | undefined;
+    const sampler = setInterval(() => {
+      checking ??= readState().then(current => {
+        if (!requestSignal.aborted && !sameChat(st, current, message)) {
+          obsolete = true;
+          controller.abort();
+        }
+      }).finally(() => { checking = undefined; });
+    }, POLL_MS);
+    const context: Context = {
+      systemPrompt: [CHAT_PROMPT],
+      messages: [{ role: "user", timestamp: Date.now(), content: JSON.stringify({
+        message: message.text, previousMessage: message.previousMessage, previousReply: message.previousReply,
+        goal: options.goal, playerTask: st.playerTask, ownsRequest: message.ownsRequest,
+        speakerContact: message.speakerContact, visibleCreatures: message.visibleCreatures,
+        activity: st.status, activeTask: st.activeTask, inventory: st.inventory, health: st.health, food: st.food,
+        combat: st.combat, position: [st.x, st.y, st.z], dimension: st.dimension,
+        environment: st.environment, tools: st.tools, nearbyFluids: st.nearbyFluids,
+        inventorySpace: st.inventorySpace, camp: st.camp, descent: st.descent, recentResults: st.recentReceipts.slice(-3),
+      }) }], tools: [CHAT_TOOL],
+    };
+    try {
+      const stream = await authHandle.track(Promise.resolve(session.streamFn!(session.model, context, {
+        apiKey: session.getApiKey(session.model), sessionId: session.sessionId, signal: requestSignal,
+        reasoning: session.thinkingLevel, hideThinkingSummary: true, toolChoice: "required", cacheRetention: "none",
+      })));
+      for await (const _event of stream) { /* Only the validated public answer is sent to chat. */ }
+      const result = await stream.result();
+      terminal = true;
+      if (requestSignal.aborted) throw requestSignal.reason;
+      if (result.stopReason === "error" || result.stopReason === "aborted") {
+        providerErrors++;
+        const status = result.errorStatus;
+        const throttled = status === 429;
+        const provider = providerDelay(result);
+        const backoffMs = recordTransportFailure(status, true);
+        chatFailure = provider.reason;
+        retryAt = Math.max(retryAt, provider.wait ? Date.now() + provider.wait : 0);
+        await logEvent("chat_reply_invalid", { request, id: message.id, httpStatus: status, backoffMs });
+        return !throttled && !backoffMs && (status == null || [408, 500, 502, 503, 504].includes(status)) ? "retry" : undefined;
+      }
+      transportFailures = retryAt = 0;
+      const calls = result.content.filter(b => b.type === "toolCall");
+      const answer = calls.length === 1 && calls[0]?.name === CHAT_TOOL.name
+        ? readChatAnswer(typeof calls[0].arguments === "string" ? calls[0].arguments : JSON.stringify(calls[0].arguments)) : undefined;
+      if (!answer) {
+        providerErrors++;
+        chatFailure = "invalid";
+        await logEvent("chat_reply_invalid", { request, id: message.id, category: "invalid_arguments" });
+      } else await logEvent("chat_decision", { request, id: message.id, action: answer.action, stepCount: answer.steps.length });
+      return answer;
+    } catch {
+      if (signal.aborted || session.signal.aborted) return;
+      if (obsolete) {
+        await logEvent("chat_discarded", { request, id: message.id, category: "context_changed" });
+        return;
+      }
+      providerErrors++;
+      chatFailure = controller.signal.aborted ? "timeout" : "unavailable";
+      const backoffMs = recordTransportFailure();
+      await logEvent("chat_provider_error", { request, id: message.id, category: chatFailure, backoffMs });
+      return !controller.signal.aborted && !backoffMs ? "retry" : undefined;
+    } finally {
+      clearTimeout(timeout);
+      clearInterval(sampler);
+      await checking;
+      spans.push({ startNs: startedNs, endNs: osMonotonicNs(), terminalObserved: terminal });
+    }
+  }
+
+  async function answerPlayer(st: LiveState, message: PlayerMessage) {
+    if (message.id < lastChatId) return;
+    if (message.id > lastChatId) {
+      lastChatId = message.id;
+      pendingChatReply = undefined;
+      await logEvent("chat_pending", { id: message.id });
+      if (Date.now() >= retryAt) chatFailure = "unavailable";
+      const deadline = performance.now() + 18_000;
+      let answer = await chatRequest(st, message);
+      if (answer === "retry" && !signal.aborted) {
+        await waitForPoll(signal).catch(() => {});
+        const fresh = await readState();
+        const remaining = deadline - performance.now();
+        if (fresh && sameChat(st, fresh, message) && remaining > 1000) {
+          await logEvent("chat_retry", { id: message.id });
+          answer = await chatRequest(fresh, message, remaining);
+        }
+      }
+      if (signal.aborted || !sameChat(st, await readState(), message)) return;
+      const response = answer === "retry" ? undefined : answer;
+      if (!response) await logEvent("chat_unavailable", { id: message.id, reason: chatFailure });
+      pendingChatReply = { ...(response ?? { action: "unavailable", reason: chatFailure }),
+        run: runId, id: message.id, goalRevision: 0, workRevision: st.workRevision ?? 0,
+        life: st.life, dimension: st.dimension };
+    }
+    if (!pendingChatReply) return;
+    try {
+      await privateJson(join(stratDir, "chat-reply.json"), pendingChatReply);
+      pendingChatReply = undefined;
+    } catch { /* Retry publication of the same decision while this turn remains pending. */ }
+  }
+
   async function admit() {
     try {
       const sys1Config = await resolveSystemOneConfig(options.authDirectory);
@@ -880,6 +989,21 @@ export function composeMacroStrategist(options: StrategistOptions,
           recentDecisions.length = 0;
         }
 
+        const message = playerMessage.safeParse(st.playerChat).data;
+        if (message) {
+          await answerPlayer(st, message);
+          await waitForPoll(signal).catch(() => {});
+          continue;
+        }
+        if (st.playerTask && st.playerTaskUsesBaseGoal !== true) {
+          await waitForPoll(signal).catch(() => {});
+          continue;
+        }
+        if ((st.workRevision ?? 0) !== lastWorkRevision) {
+          lastWorkRevision = st.workRevision ?? 0;
+          planning.reset();
+          lastTriggerKey = "";
+        }
         const key = computeTriggerKey(st);
         const now = Date.now();
         const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");

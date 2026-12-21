@@ -19,6 +19,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 final class FoodRecoveryTest {
+    @Test
+    void followingDoesNotDivertToSpeculativeForagingWhileHealthy() {
+        assertTrue(FoodRecovery.deferForTeammate(true, 20, 11));
+        assertFalse(FoodRecovery.deferForTeammate(false, 20, 11));
+        assertFalse(FoodRecovery.deferForTeammate(true, 16, 11));
+        assertFalse(FoodRecovery.deferForTeammate(true, 20, 6));
+    }
+
     @BeforeAll static void bootstrap() { VanillaTags.load(); }
 
     private static Task order(TaskKind kind, String target) {

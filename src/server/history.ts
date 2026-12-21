@@ -11,7 +11,7 @@ import { displayThought } from "../strategist/thought-text.ts";
 import { ThoughtLog } from "./thoughts.ts";
 
 type RecordValue = Record<string, any>;
-const statuses = new Set(["won", "died", "respawn_timeout", "startup_limit", "heartbeat_lost", "stalled", "goal_stalled", "interrupted", "server_exit", "client_exit", "recorder_exit", "unverified", "failed", "wall_limit", "storage_limit", "recording_limit"]);
+const statuses = new Set(["won", "goal_reported", "player_task_completed", "died", "respawn_timeout", "startup_limit", "heartbeat_lost", "stalled", "goal_stalled", "interrupted", "server_exit", "client_exit", "recorder_exit", "unverified", "failed", "wall_limit", "storage_limit", "recording_limit"]);
 export class HistoryFault extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -20,7 +20,7 @@ export const runNameValid = (run: string) => ordinaryRunBasename.test(run);
 export function machineResult(outcome: RecordValue | null): string {
   if (!outcome || !statuses.has(outcome.status)) return "unknown";
   if (outcome.status !== "won") return outcome.status;
-  if (outcome.goal === "custom" || outcome.verification?.verified !== true) return "unverified";
+  if (outcome.claimScope === "local-lan" || outcome.goal === "custom" || outcome.verification?.verified !== true) return "unverified";
   if (outcome.goal === "beat_game") {
     const { verification, progress } = outcome;
     if (outcome.world?.fresh !== true || outcome.claimScope !== "fresh-attempt" || outcome.benchmark?.practice ||
@@ -59,6 +59,17 @@ function ordinary(declared: RecordValue | null): declared is RecordValue {
     declared.campaignProof !== false && declared.claimScope !== "ore-assisted-diagnostic" && !declared.assistance &&
     typeof declared.startedAt === "string" && Number.isFinite(Date.parse(declared.startedAt));
 }
+function replayable(declared: RecordValue | null): declared is RecordValue {
+  return !!declared && declared.schemaVersion === 1 && SURVIVAL_AGENT_GOALS.includes(declared.goal) &&
+    declared.world?.type === "vanilla-lan" && declared.world.mode === "survival" && declared.claimScope === "local-lan" &&
+    declared.campaignProof === false && !declared.assistance && declared.connection?.host === "127.0.0.1" &&
+    ["local-lan-guest", "host-verified-official-launcher"].includes(declared.connection.auth) &&
+    Number.isInteger(declared.connection.port) && declared.connection.port > 0 && declared.connection.port <= 65535 &&
+    (declared.goal !== "custom" && declared.goal !== "beat_game" || declared.strategy?.strategy === "model") &&
+    (declared.goal !== "custom" || isCustomObjective(declared.strategy.task)) &&
+    typeof declared.startedAt === "string" && Number.isFinite(Date.parse(declared.startedAt)) || ordinary(declared);
+}
+
 export function replayPoint(progress: RecordValue, atMs: number, verified = false): SurvivalReplayPoint {
   // A native claim is provisional until the runner verifies the saved world.
   return { atMs, inventory: inventory(progress.inventory), slots: slots(progress.slots), health: number(progress.health, 20),
@@ -199,7 +210,7 @@ export class RunHistory {
     finally { await root?.close(); }
   }
   private async project(run: string, dir: FileHandle, declared: RecordValue | null, outcome: RecordValue | null): Promise<SurvivalRun | null> {
-    if (!ordinary(declared)) return null;
+    if (!replayable(declared)) return null;
     const finalized = outcome?.schemaVersion === 1 && outcome.goal === declared.goal && outcome.startedAt === declared.startedAt ? outcome : null;
     const result = declared.goal === "beat_game" && declared.world.fresh !== true && finalized?.status === "won"
       ? "unverified" : machineResult(finalized);
@@ -300,7 +311,7 @@ export class RunHistory {
     const dir = await this.directory(run);
     let file: FileHandle | undefined;
     try {
-      if (!ordinary(await record(dir, "declaration.json"))) throw missing();
+      if (!replayable(await record(dir, "declaration.json"))) throw missing();
       file = await regular(dir, "plan-events.jsonl").catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw missing();
         return undefined;
@@ -326,7 +337,7 @@ export class RunHistory {
     const dir = await this.directory(run);
     let file: FileHandle | undefined;
     try {
-      if (!ordinary(await record(dir, "declaration.json"))) throw missing();
+      if (!replayable(await record(dir, "declaration.json"))) throw missing();
       file = await regular(dir, "screen.mp4").catch(() => { throw missing(); });
       const size = (await file.stat()).size;
       if (!size) throw missing();

@@ -12,6 +12,8 @@
     "AgentMiningAccess",
     "AgentHeldMiningMixin",
     "AgentFurnaceSyncMixin",
+    "AgentItemPickupMixin",
+    "AgentPlayerLabelMixin",
     "AgentSpriteContentsAccess",
     "AgentMultipartModelAccess",
     "AgentTextureFilterAccess"

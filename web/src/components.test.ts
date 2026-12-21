@@ -27,3 +27,8 @@ test("history and replay durations retain meaningful short-run seconds", () => {
   expect(duration(98_000)).toBe("1m 38s");
   expect(duration((6 * 60 + 52) * 60_000)).toBe("6h 52m");
 });
+
+test("shared-world completion labels keep chat completion separate from verified goals", () => {
+  expect(resultLabel("goal_reported")).toBe("Goal reported");
+  expect(resultLabel("player_task_completed")).toBe("Request completed");
+});

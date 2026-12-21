@@ -55,6 +55,16 @@ final class OrderLedger {
         lostThrough = -1;
     }
 
+    /** A player request supersedes the old logical queue while paid work can still settle. */
+    void retireForPlayer(Task active, Deque<Task> queue, int tick, Consumer<TaskReceipt> receipt) {
+        for (Slot slot : slots)
+            receipt.accept(result(slot.request, "replaced", "player request took priority", tick));
+        slots.clear();
+        paused.clear();
+        queue.clear();
+        settling = active;
+    }
+
     static Change decline(List<Task> tasks, String reason) {
         var decisions = tasks.stream().map(t -> new Disposition(t.id(), "declined", "", reason)).toList();
         return new Change(new Admission(false, reason, decisions), false, null, null);

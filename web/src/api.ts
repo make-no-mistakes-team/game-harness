@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
-  type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThoughts } from "../../src/shared/goals.ts";
+  type LanExitDecision, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThoughts } from "../../src/shared/goals.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
 import type { SurvivalReadiness, SurvivalReplay, SurvivalRun } from "../../src/shared/gui.ts";
 import { modelPreferences } from "../../src/shared/model-preferences.ts";
@@ -145,13 +145,14 @@ export async function mutate(path: string, body: unknown = {}): Promise<void> {
 }
 
 const survivalAgentSnapshot: z.ZodType<SurvivalAgentSnapshot> = z.object({
-  phase: z.enum(["idle", "starting", "playing", "stopping", "ended"]),
+  phase: z.enum(["idle", "starting", "playing", "stopping", "handoff", "awaiting_host_choice", "hosting", "ended"]),
   goal: z.enum(SURVIVAL_AGENT_GOALS).nullable(),
   objective: z.string().max(500).optional(),
   strategy: z.enum(SURVIVAL_AGENT_STRATEGIES).nullable(),
   model: z.string().min(1).nullable(),
   reasoning: reasoning.optional(),
   strategyOutcome: z.enum(SURVIVAL_AGENT_STRATEGY_OUTCOMES).nullable(),
+  lan: z.boolean().optional(), lanNotice: z.string().optional(), worldPort: z.number().int().min(1).max(65535).optional(), hostChoice: z.string().optional(),
   status: z.string(), won: z.boolean().nullable(), run: nullableText,
   elapsedMs: z.number().nonnegative(), health: z.number().nullable(), food: z.number().nullable(),
   deaths: z.number().int().nonnegative().nullable(),
@@ -244,4 +245,11 @@ export async function fetchPlan(id: string, after: number, signal: AbortSignal) 
     if (last <= after) throw new Error("Plan cursor did not advance.");
     after = last;
   }
+}
+
+export async function answerLanHostChoice(decision: LanExitDecision) {
+  return survivalAgentResponse(await request("/v1/survival-agent/host-choice", decision));
+}
+export async function closeLanWorld(port: number) {
+  return survivalAgentResponse(await request("/v1/survival-agent/close-world", { port }));
 }

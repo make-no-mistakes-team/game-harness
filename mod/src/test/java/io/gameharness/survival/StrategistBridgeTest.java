@@ -36,6 +36,22 @@ class StrategistBridgeTest {
         assertFalse(actor.isSafeExcavationMode());
     }
 
+    @Test void aChatTaskInvalidatesPendingPlansWithoutLosingVisitAdmission() {
+        var baseline = StrategistBridge.parsePlan(PROPOSAL, "current");
+        assertEquals(0, baseline.workRevision());
+        assertFalse(baseline.admit(null, 2, "minecraft:overworld", 4, 41, 1).accepted());
+        var current = StrategistBridge.parsePlan(PROPOSAL.replace("\"basisLife\":2", "\"workRevision\":3,\"basisLife\":2"), "current");
+        assertEquals(3, current.workRevision());
+        assertFalse(current.admit(null, 2, "minecraft:overworld", 4, 41, 4).accepted());
+        assertFalse(current.admit(null, 2, "minecraft:overworld", 5, 41, 3).accepted());
+        var gui = new GuiHands(null);
+        var reflexes = new SurvivalReflexes(null, null, null, gui, null);
+        var actor = new TaskRunner(null, null, null, new Pathfinder(), new RouteExecutor(null, null, null),
+            gui, reflexes, null, null, null, "custom");
+        assertTrue(current.admit(actor, 2, "minecraft:overworld", 4, 41, 3).accepted());
+        assertEquals(2, actor.queuedTasks().size());
+    }
+
     @Test void noAcceptedPrefixFromAnotherVisitOrAMalformedTask() {
         assertNull(StrategistBridge.parsePlan(PROPOSAL, "other"));
         var plan = StrategistBridge.parsePlan(PROPOSAL, "current");

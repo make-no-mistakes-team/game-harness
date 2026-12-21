@@ -1,0 +1,362 @@
+package io.gameharness.survival;
+
+import java.util.ArrayDeque;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.world.ClientWorld;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+
+/** Local movement for an active social skill. No access to other players or server state. */
+final class TeammatePursuit {
+    /** Walking in circles is not progress. Pause the search after 12 s without closing the gap.
+     * A new sighting or changed destination can wake it before the next probe. */
+    static final class Progress {
+        private Vec3d goal;
+        private double best;
+        private int improved, pausedUntil, unseenSince = -1;
+        private boolean notified;
+        private boolean notice;
+
+        boolean rest(Vec3d feet, Vec3d target, boolean current, int tick) {
+            if (target == null) {
+                if (unseenSince < 0) unseenSince = tick;
+                if (tick - unseenSince < 240) return false;
+            } else {
+                double gap = feet.distanceTo(target);
+                if (goal == null || goal.squaredDistanceTo(target) >= 9 || current && unseenSince >= 0
+                        || gap <= best - 1) {
+                    goal = target;
+                    improved = tick;
+                    best = gap;
+                    pausedUntil = 0;
+                    notified = notice = false;
+                }
+                unseenSince = -1;
+                if (tick - improved < 240) return false;
+            }
+            if (!notified) notice = notified = true;
+            if (pausedUntil == 0) pausedUntil = tick + 140;
+            if (tick < pausedUntil) return true;
+            pausedUntil = 0;
+            improved = tick;
+            if (target == null) unseenSince = tick;
+            return false;
+        }
+
+        boolean takeNotice() {
+            boolean result = notice;
+            notice = false;
+            return result;
+        }
+    }
+
+    final TeammateSwim swim = new TeammateSwim();
+    private final Progress progress = new Progress();
+    private final ArrayDeque<BlockPos> visited = new ArrayDeque<>();
+    private BlockPos destination, anchor;
+    private int nextSearch, stalledSince, lastProgress, nextDescent;
+    private int scans;
+    private BlockPos rim;
+    private int inspectUntil;
+    private final java.util.Map<BlockPos, Integer> checked = new java.util.HashMap<>();
+    private static final int[] OFFSETS = {0, 40, -40, 85, 140, 180, 225, 275, 320, 360};
+    private float scanYaw;
+    private String status;
+    private boolean detour;
+
+    String status() { return status; }
+
+    static boolean reached(Vec3d feet, Vec3d target, boolean bodyVisible, boolean give) {
+        return bodyVisible && target != null && Math.abs(feet.y - target.y) <= 1.5
+            && feet.distanceTo(target) <= (give ? 2.45 : 3.0);
+    }
+
+    static boolean retarget(BlockPos previous, BlockPos current) {
+        return previous == null || Math.abs(previous.getY() - current.getY()) >= 2
+            || previous.getSquaredDistance(current) > 9;
+    }
+
+    static boolean relevantDrop(SafeDescent.Overlook edge, BlockPos feet, BlockPos target) {
+        if (edge == null || target.getY() > feet.getY() - 4 || !edge.floorObserved()
+                || edge.landingLava() || edge.landingHazard() || edge.landingHostiles() > 0
+                || edge.dropDepth() < 4 || edge.landingY() < target.getY() - 2
+                || edge.landingY() >= feet.getY() - 2 || edge.takeoffPos().getSquaredDistance(feet) > 9)
+            return false;
+        int dx = target.getX() - edge.takeoffPos().getX();
+        int dz = target.getZ() - edge.takeoffPos().getZ();
+        return dx * edge.dropDir().getOffsetX() + dz * edge.dropDir().getOffsetZ() > 0
+            && edge.dropCol().withY(edge.landingY()).getSquaredDistance(target) < feet.getSquaredDistance(target);
+    }
+
+    static Pathfinder.Options walking(float health) {
+        // Observed travel, without modifying terrain, jumping a gap or assuming a floor.
+        return new Pathfinder.Options(false, true, false, false, false, true, health > 10 ? 3 : 1, 0);
+    }
+
+    private void moved(BlockPos feet, int tick) {
+        if (anchor == null || !feet.equals(anchor)) {
+            anchor = feet;
+            lastProgress = tick;
+            visited.addLast(feet);
+            if (visited.size() > 32) visited.removeFirst();
+            scans = stalledSince = 0;
+        }
+    }
+
+    private void look(ClientPlayerEntity player, Motor motor, Vec3d point, int tick) {
+        if (stalledSince == 0) {
+            stalledSince = tick;
+            scanYaw = player.getYaw();
+            if (point != null) {
+                Vec3d delta = point.subtract(player.getEyePos());
+                if (delta.horizontalLengthSquared() > .1)
+                    scanYaw = (float) Math.toDegrees(Math.atan2(-delta.x, delta.z));
+            }
+        }
+        // Glance down the slope, then inspect alternating sides of the obstruction. Pause between sweeps.
+        boolean lower = point != null && point.y < player.getY() - 1;
+        int index = (tick - stalledSince) / 14;
+        if (index >= OFFSETS.length) {
+            motor.clearAim();
+            if (index >= OFFSETS.length + 6) stalledSince = 0;
+            return;
+        }
+        float pitch = lower ? (index == 0 ? 56 : 33) : (index % 2 == 0 ? 16 : 3);
+        if (point == null && index == 0) pitch = 68;
+        motor.lookAtAngles(scanYaw + OFFSETS[index], pitch, Motor.LookMode.SCAN);
+    }
+
+    /** A route toward a tag below the surface may have to start in the opposite direction. */
+    static Pathfinder.Plan lowerExit(Perception sight, Pathfinder pathfinder, ClientPlayerEntity player,
+                                     BlockPos feet, BlockPos target, Pathfinder.Options options) {
+        var down = new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                if (y >= feet.getY() || y < target.getY() - 1 || sight.isNearKnownLava(x, y, z)) return false;
+                var cell = new BlockPos(x, y, z);
+                return cell.getSquaredDistance(feet) <= 24 * 24 && !Pathfinder.isAdjacentToOpenLavaDrop(sight, x, y, z);
+            }
+            public double heuristic(int x, int y, int z) {
+                return .4 * Pathfinder.ticksEstimate(x, y, z, target.getX(), target.getY(), target.getZ());
+            }
+        };
+        var route = pathfinder.search(sight, player, feet, down, options);
+        return route.complete() && !route.isEmpty() ? route : null;
+    }
+
+    /** Inspect from supported ground. An empty cell beside a lip is never treated as a landing. */
+    static boolean usefulRim(BlockPos at, BlockPos gap, BlockPos target, java.util.Set<BlockPos> inspected) {
+        // Do not chase an unverified cliff behind us. A witnessed lower tread can still win in any direction.
+        int dx = target.getX() - at.getX(), dz = target.getZ() - at.getZ();
+        if ((gap.getX() - at.getX()) * dx + (gap.getZ() - at.getZ()) * dz < 0) return false;
+        for (BlockPos previous : inspected) {
+            if (previous.getY() == gap.getY() && previous.getSquaredDistance(gap) <= 9) return false;
+        }
+        return true;
+    }
+
+    private BlockPos opening(Perception sight, BlockPos at, BlockPos target) {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            BlockPos gap = at.offset(side);
+            var floor = sight.getObserved(gap.down());
+            if (floor != null && floor.isAir() && Perception.isPassable(sight.getObserved(gap))
+                    && usefulRim(at, gap, target, checked.keySet())
+                    && !sight.isNearKnownLava(gap.getX(), gap.getY(), gap.getZ()))
+                return gap;
+        }
+        return null;
+    }
+
+    private boolean inspectRim(Perception sight, Motor motor, int tick) {
+        if (rim == null) return false;
+        if (tick >= inspectUntil) {
+            checked.put(rim, tick + 600);
+            rim = null;
+            return false;
+        }
+        Vec3d below = Vec3d.ofCenter(rim.down(2));
+        motor.lookAtPoint(below, Motor.LookMode.NORMAL);
+        sight.inspectChannelPoint(below);
+        sight.inspectChannelPoint(below.add(0, 1, 0));
+        status = "checking the landing below the edge";
+        return true;
+    }
+
+    private Pathfinder.Plan rimRoute(Perception sight, Pathfinder pathfinder, ClientPlayerEntity player,
+                                     BlockPos feet, BlockPos target, Pathfinder.Options options) {
+        var rimGoal = new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                if (Math.abs(y - feet.getY()) > 1 || Pathfinder.isAdjacentToOpenLavaDrop(sight, x, y, z)) return false;
+                var cell = new BlockPos(x, y, z);
+                return cell.getSquaredDistance(feet) <= 24 * 24 && opening(sight, cell, target) != null;
+            }
+            public double heuristic(int x, int y, int z) {
+                return .4 * Pathfinder.ticksEstimate(x, y, z, target.getX(), target.getY(), target.getZ());
+            }
+        };
+        var plan = pathfinder.search(sight, player, feet, rimGoal, options);
+        return plan.complete() && !plan.isEmpty() ? plan : null;
+    }
+
+    /** Prefer a witnessed bend before searching for another vantage. */
+    private Pathfinder.Plan alternate(ClientPlayerEntity player, Perception sight, Pathfinder pathfinder,
+                                      SpeakerTrail trail, BlockPos target, int tick, Pathfinder.Options options) {
+        BlockPos feet = player.getBlockPos();
+        if (trail != null) {
+            var turns = trail.leads(feet, tick);
+            if (!turns.isEmpty()) {
+                // Pick the newest reachable bend. Older evidence can take us to the mouth of a stair.
+                var goal = new Pathfinder.Goal() {
+                    public boolean isSatisfied(int x, int y, int z) {
+                        var cell = new BlockPos(x, y, z);
+                        return !visited.contains(cell) && turns.contains(cell);
+                    }
+                    public double heuristic(int x, int y, int z) {
+                        return Pathfinder.ticksEstimate(x, y, z, target.getX(), target.getY(), target.getZ());
+                    }
+                };
+                var path = pathfinder.search(sight, player, feet, goal, options);
+                if (path.complete() && !path.isEmpty()) return path;
+            }
+        }
+        // A wall or bend can require moving away from the destination before approaching it.
+        boolean descend = target.getY() < feet.getY() - 1;
+        var probe = new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                var cell = new BlockPos(x, y, z);
+                double distance = feet.getSquaredDistance(cell);
+                if (distance < 2 || distance > 64 || visited.contains(cell) || sight.isNearKnownLava(x, y, z)) return false;
+                if (descend && y < feet.getY() && y >= target.getY() - 1) return true;
+                if (distance < 5 || Math.abs(y - feet.getY()) > 1) return false;
+                for (var dir : Direction.Type.HORIZONTAL) {
+                    var beyond = cell.offset(dir);
+                    if (sight.getObserved(beyond) == null || sight.getObserved(beyond.down()) == null) return true;
+                    // Trace the foot of an obstruction to find a turn or a gap outside the current view.
+                    if (Perception.isSolidSupport(sight.getObserved(beyond))
+                            && Perception.isSolidSupport(sight.getObserved(beyond.up()))) return true;
+                }
+                return false;
+            }
+            public double heuristic(int x, int y, int z) {
+                return .5 * Pathfinder.ticksEstimate(x, y, z, target.getX(), target.getY(), target.getZ())
+                    + (descend ? 8 * Math.max(0, y - target.getY()) : 0);
+            }
+        };
+        var path = pathfinder.search(sight, player, feet, probe, options);
+        return path.complete() && !path.isEmpty() ? path : null;
+    }
+
+    void seek(ClientPlayerEntity player, ClientWorld world, ChatPlan plan, int tick, Motor motor, Perception sight,
+              Pathfinder pathfinder, RouteExecutor route, SafeDescent descent) {
+        BlockPos feet = player.getBlockPos();
+        moved(feet, tick);
+        Vec3d seen = plan.lastSeen;
+        boolean fresh = plan.bodyVisible(tick) || plan.recentLabel(tick);
+        if (player.isOnGround() && progress.rest(player.getPos(), seen, fresh, tick)) {
+            route.clear();
+            rim = null;
+            motor.clearAim();
+            status = seen == null ? "waiting to see the player again" : "waiting for a safe route to the player";
+            if (progress.takeNotice()) plan.routeNotice = true;
+            return;
+        }
+        if (seen == null) {
+            route.clear();
+            destination = null;
+            look(player, motor, null, tick);
+            status = "looking for the requesting player";
+            return;
+        }
+        BlockPos target = BlockPos.ofFloored(seen);
+        boolean lower = target.getY() < feet.getY() - 1;
+        if (!fresh && feet.getSquaredDistance(target) <= 1) {
+            route.clear();
+            look(player, motor, seen, tick);
+            status = "checking the player's last position";
+            return;
+        }
+        if (retarget(destination, target)) {
+            route.clear();
+            nextSearch = scans = stalledSince = 0;
+            destination = target;
+            rim = null;
+        }
+        if (lower && !route.hasPlan() && inspectRim(sight, motor, tick)) return;
+        if (lower && !route.hasPlan()) {
+            // Recover narrow stair openings missed by the sparse ray fan. Each ray still stops at the first face.
+            Vec3d ahead = player.getRotationVec(1).multiply(1, 0, 1).normalize();
+            Vec3d side = new Vec3d(-ahead.z, 0, ahead.x);
+            for (int offset = -2; offset <= 2; offset++) {
+                Vec3d surface = player.getPos().add(ahead.multiply(4)).add(side.multiply(offset)).add(0, -1.5, 0);
+                sight.inspectChannelPoint(surface);
+            }
+        }
+        if (!route.hasPlan() && tick >= nextSearch) {
+            var options = walking(player.getHealth());
+            var path = pathfinder.search(sight, player, feet, Pathfinder.Goal.near(target, .75), options);
+            detour = false;
+            checked.values().removeIf(until -> tick >= until);
+            boolean blocked = path.isEmpty() || !path.complete() && visited.contains(path.bestNode());
+            if (lower && !path.complete() && (blocked || path.bestNode().getY() >= feet.getY())) {
+                var lowerStep = lowerExit(sight, pathfinder, player, feet, target, options);
+                if (lowerStep == null && (rim = opening(sight, feet, target)) != null) {
+                    inspectUntil = tick + 13;
+                    if (inspectRim(sight, motor, tick)) return;
+                }
+                if (lowerStep == null) lowerStep = rimRoute(sight, pathfinder, player, feet, target, options);
+                if (lowerStep != null) {
+                    path = lowerStep;
+                    blocked = false;
+                    detour = path.bestNode().getY() >= feet.getY();
+                }
+            }
+            if (blocked && scans > 0) {
+                var alternative = alternate(player, sight, pathfinder, plan.trail, target, tick, options);
+                if (alternative != null) {
+                    path = alternative;
+                    detour = true;
+                    blocked = false;
+                }
+            }
+            if (!blocked) {
+                route.setPlan(path);
+                destination = target;
+                stalledSince = 0;
+            } else {
+                scans++;
+                nextSearch = tick + 10;
+                if (lower && scans >= 3 && tick >= nextDescent && tick - plan.seenTick < 160
+                        && player.isOnGround() && !player.isTouchingWater()) {
+                    nextDescent = tick + 40;
+                    var edge = descent.scanOverlook(player, world, target.getX() - feet.getX(), target.getZ() - feet.getZ());
+                    if (relevantDrop(edge, feet, target)
+                            && !sight.isNearKnownLava(edge.dropCol().getX(), edge.landingY(), edge.dropCol().getZ())) {
+                        var choice = SafeDescent.evaluateBestMethod(descent.buildInput(player, edge, true), SafeDescent.Method.AUTO);
+                        if (choice.shouldDescend() && choice.refusedReason().isEmpty()) {
+                            descent.startDescent(player, world, choice.method(), edge.landingY(), edge.dropCol());
+                            nextDescent = tick + 240;
+                            status = "checking a drop toward the player";
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        if (route.hasPlan()) {
+            var result = route.tick(tick, true);
+            if (result != RouteExecutor.Status.INVALIDATED && result != RouteExecutor.Status.STUCK) {
+                status = detour ? "taking a detour toward the player"
+                    : lower && route.currentPlan().bestNode().getY() < feet.getY() ? "descending toward the player"
+                    : plan.recentLabel(tick) ? "approaching the player's name tag"
+                    : fresh ? "walking to the requesting player" : "retracing the player's path";
+                return;
+            }
+            route.clear();
+            nextSearch = tick + 5;
+            scans++;
+        }
+        look(player, motor, seen, tick);
+        status = tick - lastProgress > 100 ? "route blocked; looking for a way around"
+            : lower ? "checking the slope for a safe descent" : "looking for a passage to the player";
+    }
+}

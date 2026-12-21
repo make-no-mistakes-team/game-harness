@@ -47,14 +47,27 @@ final class StrategistBridge {
         boolean goalComplete,
         List<TaskRunner.Task> tasks,
         List<FieldWork.Rule> fieldWork,
-        String invalid
+        String invalid,
+        int workRevision
     ) {
+        IncomingPlan(String planId, int basisTick, int basisLife, String basisDimension, int basisVisit,
+                     Set<String> basisWorkIds, String rationale, boolean replaceQueue, Boolean safeExcavation,
+                     String combatStance, SafeDescent.Method descentMethod, String waitStyle, boolean goalComplete,
+                     List<TaskRunner.Task> tasks, List<FieldWork.Rule> fieldWork, String invalid) {
+            this(planId, basisTick, basisLife, basisDimension, basisVisit, basisWorkIds, rationale, replaceQueue,
+                safeExcavation, combatStance, descentMethod, waitStyle, goalComplete, tasks, fieldWork, invalid, 0);
+        }
+
         boolean matches(int life, String dimension, int visit) {
             return basisLife == life && dimension.equals(basisDimension) && basisVisit == visit;
         }
 
         OrderLedger.Admission admit(TaskRunner actor, int life, String dimension, int visit, int tick) {
-            String refusal = invalid;
+            return admit(actor, life, dimension, visit, tick, 0);
+        }
+
+        OrderLedger.Admission admit(TaskRunner actor, int life, String dimension, int visit, int tick, int currentWork) {
+            String refusal = workRevision != currentWork ? "the player request changed" : invalid;
             if (refusal.isEmpty() && (!matches(life, dimension, visit) || basisTick < 0 || basisTick > tick)) {
                 refusal = "the observation no longer matches this visit";
             }
@@ -73,10 +86,14 @@ final class StrategistBridge {
     private final Path dir;
     private final Path stateFile;
     private final Path planFile;
+    private final Path replyFile;
     private final String runId;
     private final String goal;
     private final ScheduledExecutorService io;
     private final AtomicReference<String> pendingStateJson = new AtomicReference<>();
+    private final AtomicReference<WorldChat.Reply> incomingReply = new AtomicReference<>();
+    private int lastReadReply;
+    private volatile int awaitedReply;
     private final AtomicReference<IncomingPlan> incomingPlan = new AtomicReference<>();
 
     private volatile String decided = "";
@@ -95,6 +112,7 @@ final class StrategistBridge {
         this.dir = dir;
         this.stateFile = dir.resolve("state.json");
         this.planFile = dir.resolve("plan.json");
+        this.replyFile = dir.resolve("chat-reply.json");
         this.runId = runId;
         this.goal = goal;
         this.io = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -108,7 +126,7 @@ final class StrategistBridge {
     void publishState(ClientPlayerEntity player, ClientWorld world, Perception perception,
                       TaskRunner runner, SurvivalReflexes reflexes, SafeDescent descent, CaveExplorer caves,
                       PortalCaster portal, DeathMemory deathMemory, ProgressMonitor progressMonitor,
-                      CampaignProof campaign, int life, int visit, long tick) {
+                      CampaignProof campaign, int life, int visit, long tick, WorldChat chat) {
         if (closed || player == null || world == null) return;
         JsonObject root = new JsonObject();
         root.addProperty("v", 2);
@@ -117,6 +135,17 @@ final class StrategistBridge {
         root.addProperty("visit", visit);
         root.addProperty("tick", tick);
         root.addProperty("goal", goal);
+        if (chat != null) {
+            root.addProperty("goalRevision", 0);
+            root.addProperty("workRevision", chat.revision());
+            if (chat.active() != null) {
+                root.addProperty("playerTask", chat.active().request.description());
+                if (chat.overrideFor(goal) == null) root.addProperty("playerTaskUsesBaseGoal", true);
+            }
+            JsonObject message = chat.modelMessage(player, perception, (int) tick);
+            awaitedReply = message == null ? 0 : message.get("id").getAsInt();
+            if (message != null) root.add("playerChat", message);
+        }
         root.addProperty("health", Math.round(player.getHealth() * 10.0) / 10.0);
         root.addProperty("maxHealth", player.getMaxHealth());
         root.addProperty("food", player.getHungerManager().getFoodLevel());
@@ -568,6 +597,8 @@ final class StrategistBridge {
         pendingStateJson.set(root.toString());
     }
 
+    WorldChat.Reply pollChatReply() { return incomingReply.getAndSet(null); }
+
     IncomingPlan pollNewPlan() {
         IncomingPlan p = incomingPlan.getAndSet(null);
         return p == null || p.planId().equals(decided) ? null : p;
@@ -620,6 +651,21 @@ final class StrategistBridge {
             } catch (IOException ignored) {}
         }
 
+        if (awaitedReply > lastReadReply && Files.isRegularFile(replyFile, LinkOption.NOFOLLOW_LINKS)) {
+            try (var input = Files.newInputStream(replyFile, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] bytes = input.readNBytes(4097);
+                if (bytes.length <= 4096) {
+                    var obj = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
+                    int id = obj.get("id").getAsInt();
+                    if (runId.equals(str(obj, "run")) && id == awaitedReply && id > lastReadReply) {
+                        WorldChat.Reply reply = parseChatReply(obj, id);
+                        incomingReply.set(reply);
+                        lastReadReply = id;
+                    }
+                }
+            } catch (IOException | RuntimeException ignored) {}
+        }
+
         if (Files.isRegularFile(planFile, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 String raw = Files.readString(planFile, StandardCharsets.UTF_8);
@@ -629,6 +675,26 @@ final class StrategistBridge {
                 }
             } catch (IOException | RuntimeException ignored) {}
         }
+    }
+
+    static WorldChat.Reply parseChatReply(JsonObject obj, int id) {
+        int revision = obj.get("goalRevision").getAsInt();
+        ChatDecision decision = null;
+        String error = null;
+        if ("unavailable".equals(str(obj, "action"))) {
+            error = switch (str(obj, "reason")) {
+                case "quota" -> "quota";
+                case "rate_limit" -> "rate_limit";
+                case "timeout" -> "timeout";
+                case "invalid" -> "invalid";
+                default -> "unavailable";
+            };
+        } else {
+            try { decision = ChatDecision.parse(obj); }
+            catch (RuntimeException invalid) { error = "invalid"; }
+        }
+        return new WorldChat.Reply(id, revision, obj.get("workRevision").getAsInt(), obj.get("life").getAsInt(),
+            str(obj, "dimension"), decision, error);
     }
 
     static IncomingPlan parsePlan(String raw, String runId) {
@@ -672,6 +738,7 @@ final class StrategistBridge {
         for (JsonElement el : obj.getAsJsonArray("tasks")) {
             JsonObject to = el.getAsJsonObject();
             var kind = TaskRunner.TaskKind.valueOf(str(to, "kind").toUpperCase(Locale.ROOT));
+            if (kind == TaskRunner.TaskKind.ASSIST) throw new IllegalArgumentException();
             if (!to.getAsJsonPrimitive("target").isString()) throw new IllegalArgumentException();
             boolean noPos = to.get("x").isJsonNull() && to.get("y").isJsonNull() && to.get("z").isJsonNull();
             if (noPos && kind == TaskRunner.TaskKind.NAVIGATE) throw new IllegalArgumentException();
@@ -701,7 +768,7 @@ final class StrategistBridge {
         }
         return new IncomingPlan(planId, integer(obj, "basisTick"), integer(obj, "basisLife"), str(obj, "basisDimension"),
             integer(obj, "basisVisit"), Set.copyOf(seen), rationale, replace, safeMode, combatStance, descentMethod,
-            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, "");
+            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, "", obj.has("workRevision") ? integer(obj, "workRevision") : 0);
     }
 
     private static int integer(JsonObject o, String key) {

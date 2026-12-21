@@ -110,6 +110,14 @@ and floor cells, or a blocked cut and the cell above it, without a camera
 ray. These corrections feed the same memory as sight. Cobwebs block travel;
 fences, walls and gates do not count as ordinary supporting steps.
 
+## Following a player
+
+A LAN chat request binds to the sender's local identity. The agent records
+positions from direct sightings and from that player's name tag when the
+client renders it in view. An occluded tag supplies an approximate route
+lead. It neither reveals intervening terrain nor confirms a reachable path.
+Item handoffs require a direct sighting and a matching pickup by the sender.
+
 ## What survives respawn
 
 Respawn clears the active route, current entity lists, hostile estimates,

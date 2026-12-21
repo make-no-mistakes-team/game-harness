@@ -8,6 +8,7 @@ the product contract. The second records results and limits of past attempts.
 
 - [Setup](setup.md): prepare the client and server, share desktop and CLI setup, and connect an account.
 - [Play Survival](survival/play.md): select a milestone, launch, watch, stop and replay.
+- [Play together](survival/together.md) covers joining your LAN world, chat requests and returning after the host leaves.
 - [Continue or recover](survival/recovery.md): choose a saved world, checkpoint or eligible autosave.
 - [Providers](reference/providers.md): account selection, Jev, request accounting and network settings.
 - [Security](reference/security.md): what stays local, what leaves the machine and what to redact.

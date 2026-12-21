@@ -4,6 +4,8 @@ import path from "node:path";
 import { evaluationPaths } from "./paths.ts";
 import { campaignBytes, campaignInventory, campaignRoots, createCampaignTables,
     developmentArtifactLimitBytes, hasCampaign } from "./storage-campaign.ts";
+import { reclaimDrainedReservations } from "./reservation-writers.ts";
+import type { WriterLeaseReceipt } from "./writer-lease.ts";
 
 const project = path.resolve(import.meta.dir, "../..");
 const local = path.join(project, "local");
@@ -352,13 +354,18 @@ function metadataAllocation(file: string) {
 /** Reserve space before starting any writers; release only after all have drained. */
 export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
     recovery?: CrashReservation | OrphanReservation,
-    policy?: { campaign: "recovery-development" }): Promise<() => void> {
+    policy?: { campaign: "recovery-development" }, writerLease?: WriterLeaseReceipt, signal?: AbortSignal): Promise<() => void> {
+    signal?.throwIfAborted();
     if (!Number.isSafeInteger(reserveBytes) || reserveBytes < 0 || reserveBytes > artifactLimitBytes)
         throw new Error("Invalid run disk reservation");
+    // A positive writer charge is the liveness marker in existing admission databases.
+    // Use one accounting byte for an uncapped LAN guest; the shared free-space floor still applies.
+    if (writerLease && reserveBytes === 0) reserveBytes = 1;
     if (lane !== "survival" && lane !== "diagnostic") throw new Error("Invalid agent lane");
     if (policy && policy.campaign !== "recovery-development") throw new Error("Invalid development artifact campaign");
     const crash = recovery && "bootMs" in recovery ? recovery : undefined;
     const orphan = recovery && "kind" in recovery ? recovery : undefined;
+    const admissionSignal = signal && orphan ? AbortSignal.any([signal, orphan.signal]) : signal ?? orphan?.signal;
     if (crash && lane !== "survival") throw new Error("Crash autosave recovery uses only the ordinary Survival lane.");
     if (orphan && lane !== "survival") throw new Error("Orphan autosave recovery uses only the primary Survival lane.");
     const ledgerPath = path.join(admissionRoot, "admission.sqlite");
@@ -385,6 +392,13 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
             INSERT INTO reservations (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
         `);
         if (policy && !recovery) createCampaignTables(ledger);
+        if (writerLease) ledger.exec(`CREATE TABLE IF NOT EXISTS reservation_writers (
+            lane TEXT PRIMARY KEY CHECK (lane IN ('survival', 'diagnostic')),
+            run TEXT NOT NULL, identity TEXT NOT NULL, bytes INTEGER NOT NULL CHECK (bytes > 0)
+        ) STRICT`);
+        const tracksWriters = !!ledger.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'reservation_writers'").get();
+        if (tracksWriters && !recovery) await reclaimDrainedReservations(ledger, project);
+        const removeWriters = tracksWriters ? ledger.query("DELETE FROM reservation_writers WHERE lane = ?") : undefined;
         const roots = evaluationPaths(project);
         // The legacy policy intentionally retains its historical total cap.
         // Only explicitly authorized development runs use the durable baseline.
@@ -471,12 +485,15 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
             } else {
                 write.run(reserveBytes);
             }
+            removeWriters?.run(lane);
+            if (writerLease) ledger.query("INSERT INTO reservation_writers(lane, run, identity, bytes) VALUES (?, ?, ?, ?)")
+                .run(lane, writerLease.run, writerLease.identity, reserveBytes);
             return true;
         });
         if (policy) {
             for (let attempt = 1; ; attempt++) {
                 const generation = snapshot.immediate();
-                const inventory = await campaignInventory(managedRoots, orphan?.signal);
+                const inventory = await campaignInventory(managedRoots, admissionSignal);
                 if (inventory !== null) {
                     if (orphan) await orphan.assertQuiescent(orphan.signal);
                     if (reserve.immediate(generation, inventory)) break;
@@ -486,7 +503,7 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
             }
         } else {
             await accountDisk(storage, {
-                signal: orphan?.signal,
+                signal: admissionSignal,
                 ledger: {
                     snapshot: () => snapshot.immediate(),
                     reserve: orphan ? async (generation, used) => {
@@ -498,6 +515,7 @@ export async function admitRun(reserveBytes = 0, lane: Lane = "survival",
         }
         const release = ledger.transaction(() => {
             write.run(0);
+            removeWriters?.run(lane);
             owner!.close();
             owner = undefined;
         });

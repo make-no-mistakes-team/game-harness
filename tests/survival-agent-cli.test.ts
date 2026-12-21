@@ -32,3 +32,12 @@ test("same-boot recovery requires a scope and v1 diagnostics are not accepted", 
     expect(await invoke(flag)).toMatchObject({ code: 1, stderr: expect.stringContaining("Usage:") });
   expect(await invoke("--parallel-world", "diamond", "--parallel-world")).toMatchObject({ code: 1, stderr: expect.stringContaining("Repeated --parallel-world") });
 });
+
+test("LAN joining keeps the shared server source separate from standalone save import", async () => {
+  expect(await invoke("diamond", "--lan-port", "25565", "--lan-guest")).toMatchObject({
+    code: 1, stderr: expect.stringContaining("refusing to use a desktop display"),
+  });
+  for (const args of [["diamond", "--world", "/tmp/save"], ["diamond", "--lan-port", "0"],
+    ["diamond", "--lan-port", "65536"], ["diamond", "--lan-guest"]])
+    expect(await invoke(...args)).toMatchObject({ code: 1, stderr: expect.stringContaining("Usage:") });
+});

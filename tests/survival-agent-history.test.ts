@@ -405,3 +405,22 @@ for (const environment of [false, true]) {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 }
+
+test.skipIf(process.platform !== "linux")("shared-world recordings remain replayable without offering standalone continuation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lan-history-"));
+  const name = "2026-12-01T10-00-00.000Z-diamond-ABC123";
+  const run = join(root, "local/survival-agent/runs", name);
+  try {
+    await mkdir(run, { recursive: true });
+    const startedAt = "2026-12-01T10:00:00.000Z";
+    await writeFile(join(run, "declaration.json"), JSON.stringify({ schemaVersion: 1, startedAt, goal: "diamond",
+      world: { type: "vanilla-lan", mode: "survival", fresh: false }, claimScope: "local-lan", campaignProof: false,
+      connection: { host: "127.0.0.1", port: 25565, auth: "local-lan-guest" } }));
+    await writeFile(join(run, "outcome.json"), JSON.stringify({ schemaVersion: 1, startedAt, goal: "diamond",
+      status: "player_task_completed", durationMs: 1200, finishedAt: "2026-12-01T10:00:01.200Z" }));
+    await writeFile(join(run, "screen.mp4"), "fixture");
+    const history = new RunHistory(root);
+    expect(await history.canContinue(name)).toBe(false);
+    expect((await history.replay(name)).run.result).toBe("player_task_completed");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

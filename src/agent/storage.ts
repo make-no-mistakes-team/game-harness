@@ -88,7 +88,7 @@ async function scanDiskBytes(roots: string[], signal?: AbortSignal) {
     if (!distinct.length) throw accountingFailure("no storage roots");
     let child;
     try {
-        child = Bun.spawn(["du", "-0", "-s", "-c", "-B1", "--", ...distinct], {
+        child = Bun.spawn([process.platform === "darwin" ? "gdu" : "du", "-0", "-s", "-c", "-B1", "--", ...distinct], {
             stdout: "pipe", stderr: "pipe", env: { ...process.env, LC_ALL: "C" },
             signal, killSignal: "SIGKILL",
         });
@@ -110,7 +110,7 @@ async function scanDiskBytes(roots: string[], signal?: AbortSignal) {
     if (rc !== 0 || diagnostics !== "") {
         // GNU du quotes diagnostic paths, including embedded newlines. Only a
         // complete report of ENOENT traversal errors can justify a fresh scan.
-        const vanished = /^du: (?:(?:cannot access|cannot read directory) .+|(?:['"]|\$').+): No such file or directory$/;
+        const vanished = /^g?du: (?:(?:cannot access|cannot read directory) .+|(?:['"]|\$').+): No such file or directory$/;
         if (rc === 1 && diagnostics.endsWith("\n") && diagnostics.slice(0, -1).split("\n").every(line => vanished.test(line)))
             return null;
         const category = /: (?:Permission denied|Operation not permitted)$/m.test(diagnostics) ? "permission denied" :

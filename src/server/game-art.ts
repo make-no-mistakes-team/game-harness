@@ -1,6 +1,5 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import path from "node:path";
+import { minecraftVersion } from "../agent/platform.ts";
 import { inflateRawSync } from "node:zlib";
 
 /**
@@ -20,7 +19,7 @@ interface Entry { offset: number; compressed: number; size: number; method: numb
 export class GameArt {
   private index: Map<string, Entry> | null = null;
   private readonly cache = new Map<string, Buffer | null>();
-  constructor(private readonly jar = path.join(homedir(), ".minecraft/versions/1.21.4/1.21.4.jar")) {}
+  constructor(private readonly jar = `${minecraftVersion}.jar`) {}
 
   private read(fd: number, position: number, length: number) {
     const buffer = Buffer.alloc(length);

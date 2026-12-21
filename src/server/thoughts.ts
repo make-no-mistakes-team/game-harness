@@ -1,5 +1,4 @@
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { openEntry } from "../agent/directory.ts";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { SurvivalThought } from "../shared/goals.ts";
@@ -29,8 +28,8 @@ export class ThoughtLog {
   private discarding = false;
   private readonly accepted = new Set<string>();
   private polling: Promise<void> | null = null;
-  private readonly dir: string;
-  constructor(runDir: string, private readonly startMs: number, eventDirectory?: string) {
+  private readonly dir: string | number;
+  constructor(runDir: string, private readonly startMs: number, eventDirectory?: string | number) {
     this.dir = eventDirectory ?? path.join(runDir, "strategist");
   }
 
@@ -39,10 +38,10 @@ export class ThoughtLog {
   }
 
   private async readEvents() {
-    const file = path.join(this.dir, "events.jsonl");
+    const file = "events.jsonl";
     let handle;
     try {
-      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      handle = await openEntry(this.dir, file);
       const info = await handle.stat();
       if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1) return;
       const identity = `${info.dev}:${info.ino}`;
@@ -101,10 +100,10 @@ export class ThoughtLog {
   }
 
   private async readLive() {
-    const file = path.join(this.dir, "thinking.json");
+    const file = "thinking.json";
     let handle;
     try {
-      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      handle = await openEntry(this.dir, file);
       const info = await handle.stat();
       if (!info.isFile() || info.size > 8192 || info.uid !== process.getuid?.() || info.nlink !== 1) { this.live = null; return; }
       const value = JSON.parse(await handle.readFile("utf8")) as { text?: unknown; done?: unknown };

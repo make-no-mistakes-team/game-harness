@@ -75,7 +75,9 @@ function matchesDeclaredGoal(declared: z.infer<typeof orphanDeclaration>) {
 
 export async function currentKernelBootMs() {
   // Linux btime has one-second precision. Proof must be strictly older, not equal.
-  const match = /^btime ([1-9]\d*)$/m.exec(await readFile("/proc/stat", "utf8"));
+  const match = process.platform === "darwin"
+    ? /^\{ sec = ([1-9]\d*),/.exec(Bun.spawnSync(["/usr/sbin/sysctl", "-n", "kern.boottime"]).stdout.toString())
+    : /^btime ([1-9]\d*)$/m.exec(await readFile("/proc/stat", "utf8"));
   const bootMs = Number(match?.[1]) * 1000;
   if (!Number.isSafeInteger(bootMs) || bootMs >= Date.now()) {
     throw new Error("Cannot prove crash autosave eligibility against this kernel's boot time.");

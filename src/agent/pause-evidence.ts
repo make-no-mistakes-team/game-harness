@@ -14,7 +14,7 @@ const END_REASONS = new Set(["actor_exit", "death_no_respawn", "respawn_failed",
 const MAX_WITNESS_PAIRS = 12;
 
 export const PAUSE_DIAGNOSTICS = Object.freeze({
-  version: "survival-pause/v1", source: JOURNAL, clock: "linux-clock-monotonic",
+  version: "survival-pause/v1", source: JOURNAL, clock: process.platform === "darwin" ? "darwin-uptime-raw" : "linux-clock-monotonic",
   meaning: "diagnostic flags for review, not a human-likeness verdict",
   unit: "wall-clock milliseconds", durationComparison: "strictly_greater",
   window: "half-open, pause onset to pause onset",

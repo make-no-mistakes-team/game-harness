@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test";
 import { appendFile, link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir as systemTmpdir } from "node:os";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { readCrashAutosave } from "../src/agent/crash-autosave.ts";
+
+// macOS exposes temporary paths through the /var symlink.
+const tmpdir = () => realpathSync(systemTmpdir());
 
 const run = "2026-01-01T00-00-02.000Z-diamond-Xy4321";
 const parent = "2026-01-01T00-00-01.000Z-iron_pickaxe-abc123";

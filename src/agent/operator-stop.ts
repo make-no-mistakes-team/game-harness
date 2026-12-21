@@ -1,6 +1,8 @@
+import { dlopen } from "bun:ffi";
+import { openEntry, renameEntry, unlinkEntry } from "./directory.ts";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, readFile, rename, unlink } from "node:fs/promises";
+import { lstat, open, readFile } from "node:fs/promises";
 import path from "node:path";
 import { SURVIVAL_AGENT_GOALS } from "../shared/goals.ts";
 
@@ -13,9 +15,9 @@ type Display = { display: string; authority: string };
 type Target = { run: string } | Display;
 type Descriptor = Record<string, unknown> & { run: string };
 
-async function privateText(file: string, maxBytes: number): Promise<string | null> {
+async function privateText(file: string, maxBytes: number, directory?: number): Promise<string | null> {
   try {
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const handle = directory !== undefined ? await openEntry(directory, file) : await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = await handle.stat();
       if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() ||
@@ -31,8 +33,8 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-async function privateRecord(file: string) {
-  const text = await privateText(file, 8_192);
+async function privateRecord(file: string, directory?: number) {
+  const text = await privateText(file, 8_192, directory);
   try { return text ? record(JSON.parse(text)) : null; }
   catch { return null; }
 }
@@ -42,9 +44,22 @@ export async function readPrivateLiveDescriptor(file: string): Promise<Descripto
   return live?.active === true && typeof live.run === "string" ? live as Descriptor : null;
 }
 
+const darwin = process.platform === "darwin" ? dlopen("/usr/lib/libSystem.B.dylib", {
+  proc_pidinfo: { args: ["i32", "i32", "u64", "ptr", "i32"], returns: "i32" },
+}).symbols : null;
+
 export async function readLiveProcess(pid: number) {
   if (!Number.isSafeInteger(pid) || pid < 1) return null;
   try {
+    if (darwin) {
+      // PROC_PIDTBSDINFO, LP64 struct proc_bsdinfo (sys/proc_info.h).
+      const info = Buffer.alloc(136);
+      if (pid > 0x7fffffff || darwin.proc_pidinfo(pid, 3, 0, info, info.length) !== info.length ||
+          info.readUInt32LE(12) !== pid || info.readUInt32LE(4) === 5 /* SZOMB */) return null;
+      const parent = info.readUInt32LE(16);
+      const started = `${info.readBigUInt64LE(120)}:${info.readBigUInt64LE(128)}`;
+      return parent > 0 ? { started, parent } : null;
+    }
     const stat = await readFile(`/proc/${pid}/stat`, "utf8");
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     const parent = Number(fields[1]);
@@ -67,7 +82,7 @@ async function openPrivateRun(dir: string) {
       throw new Error("The run directory is not private.");
     // Resolve every request relative to the opened inode, even if the
     // pathname under runs/ is displaced between validation and use.
-    return { path: `/proc/self/fd/${handle.fd}`, id: `${info.dev}:${info.ino}`, close: () => handle.close() };
+    return { fd: handle.fd, id: `${info.dev}:${info.ino}`, close: () => handle.close() };
   } catch (error) {
     await handle.close();
     throw error;
@@ -81,39 +96,40 @@ export async function openOperatorStop(dir: string, { slot, display, authority }
   if (!runner || !authorityId) throw new Error("Could not identify the ordinary run owner and display.");
   const owner = await openPrivateRun(dir);
   const token = randomUUID();
-  const marker = path.join(owner.path, OWNER);
   try {
-    const handle = await open(marker, "wx", 0o600);
+    const handle = await openEntry(owner.fd, OWNER, "create");
     try {
       // Keep the slot and display binding in the owner's inode, not just in
       // the replaceable live descriptor.
       try { await handle.writeFile(JSON.stringify({ run, slot, display, authority, authorityId, token, pid: process.pid, ...runner })); }
       finally { await handle.close(); }
     } catch (error) {
-      await unlink(marker).catch(() => {});
+      await unlinkEntry(owner.fd, OWNER).catch(() => {});
       throw error;
     }
   } catch (error) {
     await owner.close();
     throw error;
   }
-  const file = path.join(owner.path, `operator-stop-${token}`);
+  const file = `operator-stop-${token}`;
   return {
     scope: { token, directory: owner.id },
-    requested: async () => (await privateText(file, run.length)) === run,
-    close: async () => { try { await unlink(marker); } finally { await owner.close(); } },
+    requested: async () => (await privateText(file, run.length, owner.fd)) === run,
+    close: async () => { try { await unlinkEntry(owner.fd, OWNER); } finally { await owner.close(); } },
   };
 }
 
-type LiveOrdinaryRun = Display & { run: string; wrapper: number; authorityId: string };
+type LiveOrdinaryRun = Display & { pid: number; run: string; wrapper: number; authorityId: string };
 
 async function withOrdinaryRun<T>(root: string, slot: OrdinarySlot, live: Descriptor,
-    use: (source: LiveOrdinaryRun, directory: string, token: string) => T | Promise<T>): Promise<T | null> {
+    use: (source: LiveOrdinaryRun, directory: number, token: string) => T | Promise<T>): Promise<T | null> {
   const { display, authority } = live;
   const scope = record(live.operatorStop);
   const token = scope?.token;
-  if (!RUN.test(live.run) || typeof display !== "string" || !/^:[1-9]\d*$/.test(display) ||
-      !Number.isSafeInteger(Number(display.slice(1))) || Number(display.slice(1)) < 90 ||
+  const validDisplay = typeof display === "string" && (/^:[1-9]\d*$/.test(display) &&
+    Number.isSafeInteger(Number(display.slice(1))) && Number(display.slice(1)) >= 90 ||
+    process.platform === "darwin" && display === "minecraft-framebuffer");
+  if (!RUN.test(live.run) || !validDisplay ||
       typeof authority !== "string" || !path.isAbsolute(authority) || authority.includes("\0") ||
       typeof token !== "string" || !TOKEN.test(token) || typeof scope?.directory !== "string") return null;
   const run = await openPrivateRun(path.join(root, "runs", live.run)).catch(() => null);
@@ -121,8 +137,8 @@ async function withOrdinaryRun<T>(root: string, slot: OrdinarySlot, live: Descri
   try {
     if (run.id !== scope.directory) return null;
     const [owner, unclosed, authorityId] = await Promise.all([
-      privateRecord(path.join(run.path, OWNER)),
-      lstat(path.join(run.path, "outcome.json")).then(() => false, (error) => error.code === "ENOENT"),
+      privateRecord(OWNER, run.fd),
+      openEntry(run.fd, "outcome.json").then(async file => { await file.close(); return false; }, (error) => error.code === "ENOENT"),
       readPrivateAuthority(authority),
     ]);
     if (!unclosed || owner?.run !== live.run || owner.slot !== slot || owner.display !== display ||
@@ -130,7 +146,7 @@ async function withOrdinaryRun<T>(root: string, slot: OrdinarySlot, live: Descri
         owner.token !== token || typeof owner.pid !== "number") return null;
     const runner = await readLiveProcess(owner.pid);
     if (!runner || runner.started !== owner.started || runner.parent !== owner.parent) return null;
-    return await use({ run: live.run, display, authority, wrapper: runner.parent, authorityId }, run.path, token);
+    return await use({ pid: owner.pid, run: live.run, display, authority, wrapper: runner.parent, authorityId }, run.fd, token);
   } finally { await run.close(); }
 }
 
@@ -163,14 +179,14 @@ export async function requestOperatorStop(root: string, target: Target): Promise
   }
 
   return withOrdinaryRun(root, slot, live, async ({ run }, directory, token) => {
-    const file = path.join(directory, `operator-stop-${token}`);
+    const file = `operator-stop-${token}`;
     const temp = `${file}.${randomUUID()}.tmp`;
-    const handle = await open(temp, "wx", 0o600);
+    const handle = await openEntry(directory, temp, "create");
     try {
       try { await handle.writeFile(run); } finally { await handle.close(); }
-      await rename(temp, file);
+      await renameEntry(directory, temp, file);
     } catch (error) {
-      await unlink(temp).catch(() => {});
+      await unlinkEntry(directory, temp).catch(() => {});
       throw error;
     }
     return run;

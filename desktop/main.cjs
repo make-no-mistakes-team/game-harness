@@ -169,8 +169,8 @@ async function start() {
   const nonce = randomBytes(16).toString("hex");
   backendExited = false;
   backend = spawn(
-    "flock",
-    [
+    process.platform === "darwin" ? bun : "flock",
+    process.platform === "darwin" ? [path.join(root, "src/server/index.ts")] : [
       "--nonblock",
       "--no-fork",
       path.join(dataDir, "app.lock"),
@@ -182,7 +182,7 @@ async function start() {
       env: {
         ...process.env,
         GAMEHARNESS_DATA_DIR: dataDir,
-        GAMEHARNESS_LOCK_HELD: "1",
+        GAMEHARNESS_LOCK_HELD: process.platform === "darwin" ? undefined : "1",
         GAMEHARNESS_DESKTOP: "1",
         GAMEHARNESS_READY_NONCE: nonce,
         GAMEHARNESS_PORT: process.env.GAMEHARNESS_PORT || "0",
@@ -260,7 +260,7 @@ async function start() {
     const code = typeof error.code === "string" ? error.code : "unknown";
     showMessage(
       "The local backend could not start",
-      `Launch error ${code}. Check that Bun and the system flock utility are installed and that the data directory is writable. No existing service was reused.`,
+      `Launch error ${code}. Check that the required runtime tools are installed and that the data directory is writable. No existing service was reused.`,
     );
     if (stopping) app.quit();
   });

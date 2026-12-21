@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test as bunTest } from "bun:test";
 import { appendFile, chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { openOrphanAutosave } from "../src/agent/crash-autosave.ts";
 
+// Same-boot orphan attribution requires a Linux boot ID, procfs and systemd scopes.
+const test = bunTest.skipIf(process.platform !== "linux");
 const iso = (ms: number) => new Date(ms).toISOString();
 const prefix = (ms: number) => iso(ms).replaceAll(":", "-");
 const profile = { name: "Steve", uuid: "5627dd98-e6be-3c21-b8a8-e92344183641" };

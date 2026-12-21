@@ -7,7 +7,12 @@ if [ ! -x "$CACHE/gradle-8.11.1/bin/gradle" ]; then
   curl --fail --location --proto '=https' --tlsv1.2 https://services.gradle.org/distributions/gradle-8.11.1-bin.zip -o "$CACHE/gradle-8.11.1-bin.zip"
   curl --fail --location --proto '=https' --tlsv1.2 https://services.gradle.org/distributions/gradle-8.11.1-bin.zip.sha256 -o "$CACHE/gradle-8.11.1-bin.zip.sha256"
   EXPECTED="$(cat "$CACHE/gradle-8.11.1-bin.zip.sha256")"
-  printf '%s  %s\n' "$EXPECTED" "$CACHE/gradle-8.11.1-bin.zip" | sha256sum --check --status
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL="$(sha256sum "$CACHE/gradle-8.11.1-bin.zip")"
+  else
+    ACTUAL="$(shasum -a 256 "$CACHE/gradle-8.11.1-bin.zip")"
+  fi
+  [ "${ACTUAL%% *}" = "$EXPECTED" ] || { echo "Gradle checksum mismatch" >&2; exit 1; }
   unzip -q "$CACHE/gradle-8.11.1-bin.zip" -d "$CACHE"
 fi
 exec "$CACHE/gradle-8.11.1/bin/gradle" --no-daemon "$@"

@@ -4,7 +4,7 @@
  *
  * Completely isolated from the primary survival lane:
  * - Never touches admission.sqlite, live.json, parallel-live.json, or diagnostic-live.json.
- * - Each scenario runs in its own private Xvfb display, ephemeral loopback TCP port,
+ * - Each scenario runs in its own private game capture, ephemeral loopback TCP port,
  *   isolated client-data directory, and output folder under
  *   local/survival-agent/combat-diagnostics/<batch>/<scenario>/ (or --out-dir).
  * - Records 30fps 1280x720 screen.mp4 via ffmpeg and verifies outcomes from both
@@ -17,6 +17,8 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
+import { macCapture, macRecorderArgs } from "../agent/mac-capture.ts";
+import { macOS } from "../agent/platform.ts";
 import { JAVA, MinecraftClient } from "../minecraft/client.ts";
 import { composeMacroStrategist } from "../strategist/strategist.ts";
 import { offlineUuid, poolDiagnosticServerProperties } from "./pool.ts";
@@ -776,9 +778,9 @@ async function readProgress(file: string): Promise<ProgressSnapshot | null> {
 async function runSingleScenario(scenarioId: string, runDir: string, overrideSeconds: number | undefined, modelArg?: string) {
   const spec = SCENARIOS[scenarioId];
   if (!spec) throw new Error(`Unknown combat scenario: ${scenarioId}`);
-  const display = process.env.DISPLAY;
-  const authority = process.env.XAUTHORITY;
-  if (!display || !authority) {
+  const display = process.env.DISPLAY ?? "";
+  const authority = process.env.XAUTHORITY ?? "";
+  if (!macOS && (!display || !authority)) {
     throw new Error("--single must be launched inside its own xvfb-run -a display.");
   }
 
@@ -835,6 +837,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
 
   let serverProc: ChildProcess | undefined;
   let recorderProc: ChildProcess | undefined;
+  let capture: Awaited<ReturnType<typeof macCapture>> | undefined;
   let clientProc: ChildProcess | undefined;
   let strategist: ReturnType<typeof composeMacroStrategist> | undefined;
 
@@ -947,8 +950,9 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     }
     await delay(400);
 
-    // 4. Start ffmpeg screen recorder on this scenario's private Xvfb display!
-    recorderProc = spawn(ffmpeg, [
+    // 4. Record only this scenario, without a live viewer.
+    if (macOS) capture = await macCapture();
+    recorderProc = spawn(ffmpeg, capture ? macRecorderArgs(capture.framePipe, videoPath, false) : [
       "-hide_banner", "-loglevel", "warning", "-nostats",
       "-f", "x11grab", "-draw_mouse", "1", "-framerate", "30", "-video_size", SIZE,
       "-i", `${display}+0,0`, "-an",
@@ -966,7 +970,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
 
     // 5. Stage & launch isolated Fabric 1.21.4 client with our newly built survival-agent JAR!
     const launcher = new MinecraftClient(WORKTREE_ROOT, { dataDir: clientDataDir, java });
-    await launcher.stageAgentArtifact(AGENT_JAR, false);
+    await launcher.stageAgentArtifact(AGENT_JAR, macOS);
 
     let playerName = "";
     const launched = await launcher.launchAgent({
@@ -974,9 +978,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       port,
       goal: "diamond_pickaxe",
       evidenceDir: runDir,
-      display,
-      authority,
-      stillOwned: () => true,
+      ...(capture ?? { display, authority, stillOwned: () => true }),
       beforeConnect: async (profileName) => {
         playerName = profileName;
         if (!spec.naturalWorld) {
@@ -1170,7 +1172,11 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
   } finally {
     ac.abort();
     await stopProcessGroup(clientProc, undefined, 2500);
-    await stopProcessGroup(recorderProc, "q", 3500);
+    if (capture) {
+      await capture.close();
+      for (let i = 0; i < 70 && recorderProc?.exitCode === null; i++) await delay(50);
+    }
+    await stopProcessGroup(recorderProc, capture ? undefined : "q", 3500);
     await stopProcessGroup(serverProc, "stop\n", 45_000);
     await serverLogFd.close().catch(() => {});
     await ffmpegLogFd.close().catch(() => {});
@@ -1212,15 +1218,15 @@ async function runParallelBatch(
       await mkdir(runDir, { recursive: true, mode: 0o700 });
       console.log(`[W${workerId}] Starting ${id}...`);
       const args = [
-        "-a", "-s", `-screen 0 ${SIZE}x24 -nolisten tcp`,
-        "bun", path.join(WORKTREE_ROOT, "src/diagnostics/combat.ts"),
+        ...(macOS ? [] : ["-a", "-s", `-screen 0 ${SIZE}x24 -nolisten tcp`, process.execPath]),
+        import.meta.path,
         "--single", id,
         "--run-dir", runDir,
       ];
       if (overrideSeconds !== undefined) args.push("--seconds", String(overrideSeconds));
       if (modelArg) args.push("--model", modelArg);
 
-      const child = spawn("xvfb-run", args, {
+      const child = spawn(macOS ? process.execPath : "xvfb-run", args, {
         cwd: WORKTREE_ROOT,
         env: { ...process.env },
         stdio: ["ignore", "pipe", "pipe"],

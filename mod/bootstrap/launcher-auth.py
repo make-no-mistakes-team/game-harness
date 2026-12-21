@@ -24,7 +24,7 @@ def main():
     if token:
         candidates.append(token)
     local_id = selected.get("localId")
-    if not candidates and local_id:
+    if not candidates and local_id and sys.platform == "linux":
         import dbus
         import os
         bus = dbus.bus.BusConnection(f"unix:path=/run/user/{os.getuid()}/bus")

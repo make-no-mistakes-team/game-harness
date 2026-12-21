@@ -5198,6 +5198,7 @@ final class TaskRunner {
                 finishActive("completed", "reached requested survey distance: " + survey.snapshot().netBlocks() + " net blocks", tick);
                 return true;
             }
+            if (inspectCoveredBank(player, world, tick)) return true;
             if (surveyLavaRim(player, tick, underground)) return true;
             if (inspectSurfaceLava(player, tick, land)) return true;
         }
@@ -5296,7 +5297,8 @@ final class TaskRunner {
                 || player.getHealth() <= 10 || perception.hasIncomingArrow()
                 || !perception.activeThreats(player).isEmpty() || reflexes.flood.near(player.getBlockPos())) return false;
         var window = caves.lava.window;
-        var view = window.next(perception, player.getBlockPos(), tick);
+        var view = window.next(perception, player.getBlockPos(), tick,
+            v -> v.equipped(perception, player.getInventory()));
         if (view == null) return false;
         var live = LavaBreach.sight(client, perception);
         var cut = view.cut(perception::getObserved);
@@ -5307,6 +5309,13 @@ final class TaskRunner {
         }
         route.clear();
         branchWaypoint = null;
+        if (window.checkBehind(cut)) {
+            var beyond = Vec3d.ofCenter(view.head()).add(Vec3d.of(view.source().up().subtract(view.feet())));
+            motor.lookAtPoint(beyond, Motor.LookMode.NORMAL);
+            perception.inspectChannelPoint(beyond);
+            statusText = "checking behind the bank wall";
+            return true;
+        }
         if (cut == null) {
             var look = Vec3d.ofCenter(view.source()).add(0, .35, 0);
             motor.lookAtPoint(look, Motor.LookMode.SCAN);

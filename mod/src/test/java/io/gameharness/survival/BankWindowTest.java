@@ -97,4 +97,23 @@ class BankWindowTest {
         assertEquals(source, window.next(sight, FEET, 300).source());
         assertNull(window.next(sight, FEET, 401));
     }
+
+    @Test void aWornPickCannotSpendTheOnlyViewAndAFreshBreachBlocksTheLowerSwing() {
+        var source = covered(Direction.SOUTH);
+        var kit = new net.minecraft.inventory.SimpleInventory(9);
+        var pick = new net.minecraft.item.ItemStack(net.minecraft.item.Items.STONE_PICKAXE);
+        kit.setStack(0, pick);
+        pick.setDamage(pick.getMaxDamage() - 3);
+        assertNull(window.next(sight, FEET, 10, v -> v.equipped(sight, kit)));
+        pick.setDamage(pick.getMaxDamage() - 4);
+        var view = window.next(sight, FEET, 11, v -> v.equipped(sight, kit));
+        assertNotNull(view);
+        assertFalse(window.checkBehind(view.head()));
+        sight.recordObserved(view.head(), Blocks.AIR.getDefaultState(), false);
+        pick.setDamage(pick.getDamage() + 1);
+        assertTrue(view.equipped(sight, kit));
+        assertTrue(window.checkBehind(view.cut(sight::getObserved)));
+        sight.recordObserved(source.up(2).south(), Blocks.LAVA.getDefaultState(), false);
+        assertFalse(view.safe(new LavaBreach.Sight(FEET, sight::getObserved, sight::getObserved)));
+    }
 }

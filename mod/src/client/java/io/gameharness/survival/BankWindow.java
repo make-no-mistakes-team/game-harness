@@ -2,8 +2,10 @@ package io.gameharness.survival;
 
 import java.util.ArrayDeque;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.FallingBlock;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
@@ -18,6 +20,21 @@ final class BankWindow {
             if (!Pathfinder.dry(cells.apply(head()))) return head();
             if (!Pathfinder.dry(cells.apply(source.up()))) return source.up();
             return null;
+        }
+
+        boolean equipped(Perception sight, Inventory pack) {
+            var upper = sight.getObserved(head());
+            var lower = sight.getObserved(source.up());
+            if (upper == null || lower == null) return false;
+            boolean high = upper.isToolRequired(), low = lower.isToolRequired();
+            if (!high && !low) return true;
+            for (int i = 0; i < Math.min(9, pack.size()); i++) {
+                var tool = pack.getStack(i);
+                if (high && !tool.isSuitableFor(upper) || low && !tool.isSuitableFor(lower)) continue;
+                // Allow the whole opening and keep a way to dig out.
+                if (tool.getMaxDamage() - tool.getDamage() >= 2 + (high ? 1 : 0) + (low ? 1 : 0)) return true;
+            }
+            return false;
         }
 
         private boolean safeTread(BlockPos stand, Function<BlockPos, BlockState> cells) {
@@ -44,7 +61,8 @@ final class BankWindow {
 
     private View view;
     private final ArrayDeque<BlockPos> attempted = new ArrayDeque<>();
-    private int spent, looks, last;
+    private int spent, looks, last, checking;
+    private boolean upperCut;
 
     void clear() {
         view = null;
@@ -73,18 +91,34 @@ final class BankWindow {
     }
 
     View next(Perception sight, BlockPos feet, int tick) {
+        return next(sight, feet, tick, v -> true);
+    }
+
+    View next(Perception sight, BlockPos feet, int tick, Predicate<View> equipped) {
         if (view != null && (!view.feet().equals(feet) || tick - last > 80 || ++spent > 120 || looks >= LavaSearch.LOOK_TICKS))
             view = null;
         last = tick;
         if (view == null) {
             view = find(sight, feet);
+            if (view != null && !equipped.test(view)) view = null;
             if (view != null) {
                 if (attempted.size() >= 32) attempted.removeFirst();
                 attempted.addLast(view.source());
-                spent = looks = 0;
+                spent = looks = checking = 0;
+                upperCut = false;
             }
         }
         return view;
+    }
+
+    // Let the first-hit rays examine the newly opened space before the
+    // lower block is released. Never assume a dry cavity behind the wall.
+    boolean checkBehind(BlockPos cut) {
+        if (view.head().equals(cut)) {
+            upperCut = true;
+            checking = 0;
+        }
+        return upperCut && view.source().up().equals(cut) && ++checking <= 4;
     }
 
     void reject() { view = null; }

@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { constants, readFileSync, readlinkSync } from "node:fs";
 import { access, mkdtemp, open, realpath, rm, stat, type FileHandle } from "node:fs/promises";
+import { macRecorderProblem } from "../agent/recorder-tools.ts";
 import { captureTools, macOS, minecraftHome, minecraftVersion, toolPath } from "../agent/platform.ts";
 import { macDisplay } from "../agent/mac-capture.ts";
 import path from "node:path";
@@ -324,6 +325,8 @@ export class SurvivalAgent {
     if (tools.kind === "mac") {
       if (!tools.du || !Bun.which("gcp", { PATH: toolPath }) || !tools.ffmpeg)
         throw new AgentLaunchFault("Install FFmpeg and GNU coreutils with Homebrew, then try again.");
+      const problem = await macRecorderProblem(tools.ffmpeg, attempt.stop.signal);
+      if (problem) throw new AgentLaunchFault(problem);
       if (!await isReadable(path.join(minecraftHome, "launcher_accounts.json"))) throw new AgentLaunchFault(LAUNCHER_REQUIRED);
     } else if (!tools.wrapper || !tools.xvfb || !tools.xauth || !tools.ffmpeg) {
       throw new AgentLaunchFault("Install Xvfb, xauth and FFmpeg with x11grab and libx264, then try again.");

@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { execFile } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
+import { macRecorderProblem } from "../agent/recorder-tools.ts";
 import { captureTools, minecraftHome, minecraftVersion, toolPath } from "../agent/platform.ts";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -46,14 +47,16 @@ export class Readiness {
       const java21 = "/usr/lib/jvm/java-21-openjdk-amd64/bin/java";
       const java = process.env.JAVA_HOME ? path.resolve(process.env.JAVA_HOME, "bin/java") : await readable(java21) ? java21 : Bun.which("java", { PATH: toolPath });
       const output = async (command: string | null | undefined, args: string[]) => command ? inspect(command, args, { timeout: 5000, maxBuffer: 1024 * 1024 }).then(({ stdout, stderr }) => `${stdout}\n${stderr}`, () => "") : "";
-      const [version, encoders, devices, mod] = await Promise.all([
-        output(java, ["-version"]), output(tools.ffmpeg, ["-hide_banner", "-encoders"]), tools.kind === "x11" ? output(tools.ffmpeg, ["-hide_banner", "-devices"]) : "",
+      const [version, macProblem, encoders, devices, mod] = await Promise.all([
+        output(java, ["-version"]), tools.kind === "mac" ? macRecorderProblem(tools.ffmpeg) : null,
+        tools.kind === "x11" ? output(tools.ffmpeg, ["-hide_banner", "-encoders"]) : "",
+        tools.kind === "x11" ? output(tools.ffmpeg, ["-hide_banner", "-devices"]) : "",
         requireModelActorWire(path.join(this.root, "mod/build/libs/survival-agent-1.0.jar")).then(() => true, () => false),
       ]);
       return [
         ...(tools.kind === "mac" ? [
           { id: "coreutils", label: "GNU coreutils (gdu, gcp)", ready: !!tools.du && !!Bun.which("gcp", { PATH: toolPath }) },
-          { id: "ffmpeg", label: "FFmpeg (libx264, mjpeg)", ready: /\blibx264\b/.test(encoders) && /\bmjpeg\b/.test(encoders) },
+          { id: "ffmpeg", label: macProblem ?? "FFmpeg (libx264, mjpeg, mpjpeg)", ready: !macProblem },
           { id: "launcher", label: "Official Minecraft Launcher profile", ready: await readable(path.join(minecraftHome, "launcher_accounts.json")) },
         ] : [
           { id: "xvfb", label: "Xvfb", ready: !!tools.xvfb && !!tools.wrapper },

@@ -94,11 +94,19 @@ final class InventoryTriage {
             for (var entry : balances.entrySet()) {
                 var balance = entry.getValue();
                 int count = pack.count(entry.getKey());
-                if (count > balance.observed && near(entry.getKey(), feet, age)) {
-                    balance.keep = count;
-                } else {
-                    balance.keep = Math.min(balance.keep, count);
+                int gain = count - balance.observed;
+                if (gain > 0) {
+                    int nearby = thrownNearby(entry.getKey(), feet);
+                    if (nearby > 0) {
+                        // A few recovered blocks must not shelter a fresh load
+                        // already carried into this area. Bound both the gain
+                        // and the total by what we saw leave the pack here.
+                        int base = balance.latest.remaining();
+                        int restored = Math.min(base + nearby, Math.max(base, balance.keep) + gain);
+                        balance.keep = Math.max(balance.keep, restored);
+                    }
                 }
+                balance.keep = Math.min(balance.keep, count);
                 balance.observed = count;
             }
         }
@@ -136,12 +144,17 @@ final class InventoryTriage {
             while (!throwsByAge.isEmpty() && age - throwsByAge.getFirst().age() >= 6000) forgetFirst();
         }
 
+        private int thrownNearby(Item item, BlockPos pos) {
+            int amount = 0;
+            for (Thrown thrown : throwsByAge) {
+                if (thrown.item() == item && pos.getSquaredDistance(thrown.origin()) <= 64) amount += thrown.amount();
+            }
+            return amount;
+        }
+
         boolean near(Item item, BlockPos pos, int age) {
             expire(age);
-            for (Thrown thrown : throwsByAge) {
-                if (thrown.item() == item && pos.getSquaredDistance(thrown.origin()) <= 64) return true;
-            }
-            return false;
+            return thrownNearby(item, pos) > 0;
         }
 
         // Walking over a throw can refill any slot without a pickup order. Don't start

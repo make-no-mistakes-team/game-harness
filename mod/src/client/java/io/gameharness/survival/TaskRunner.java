@@ -264,6 +264,7 @@ final class TaskRunner {
     private int rockBrokenCount;
     private int soilBlocksBroken;
     private int lastAutoTriageTick = -240;
+    private int nextTrimCheck;
     private int lastAutoTorchTick = -300;
     private int nextLightingStop;
     private final PassageLighting.Departure departure = new PassageLighting.Departure();
@@ -385,6 +386,7 @@ final class TaskRunner {
         nextLightingStop = 0;
         departure.reset();
         lastAutoTriageTick = -240;
+        nextTrimCheck = 0;
         pickupRouteId = -1;
         loot = null;
         reflexes.enderman = null;
@@ -12756,8 +12758,10 @@ final class TaskRunner {
                 || autoTorchSessionActive || smeltLoaded || smeltCollecting || packing != null
                 || route.isMidPillar() || portal.isActive() || descent.isActivelyDescending()
                 || motor.isMining() || gui.state() != GuiHands.State.IDLE || !canTurnToDiscard(player)
-                || tick - lastAutoTriageTick < 80 || !InventoryTriage.isCluttered(player)
+                || tick < nextTrimCheck || tick - lastAutoTriageTick < 80 || !InventoryTriage.isCluttered(player)
                 || gui.discarded.recentlyCleared(player.age) && InventoryTriage.freeSlots(player) > 1) return false;
+        // A refused optional trim must not delay a real workspace request.
+        nextTrimCheck = tick + 80;
         return startWorkspaceClear(player, tick, true);
     }
 
@@ -12768,9 +12772,10 @@ final class TaskRunner {
     private boolean startWorkspaceClear(ClientPlayerEntity player, int tick, boolean opportunistic) {
         if (pendingDropSlots != null || tick - lastAutoTriageTick < 40 || !canTurnToDiscard(player)) return false;
         var drops = InventoryTriage.chooseSlotsToDiscard(player, protectedStock(), InventoryTriage.TARGET_SLOTS, gui.discarded);
-        lastAutoTriageTick = tick;
         if (opportunistic) drops = gui.discarded.automatic(player.getInventory(), drops, InventoryTriage.freeSlots(player));
-        if (!startTurnAwayDrop(player, drops, opportunistic)) return false;
+        boolean turning = startTurnAwayDrop(player, drops, opportunistic);
+        if (!opportunistic || turning) lastAutoTriageTick = tick;
+        if (!turning) return false;
         statusText = "making room for supplies and crafting";
         return true;
     }

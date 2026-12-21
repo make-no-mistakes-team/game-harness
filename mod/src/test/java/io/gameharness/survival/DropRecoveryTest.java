@@ -243,18 +243,43 @@ final class DropRecoveryTest {
                 item -> memory.protects(pack, item, away, crossing + 300)), stock, false, 6);
             assertEquals(6, eligible.size(), "An explicit order can still request the space");
             assertTrue(memory.automatic(pack, eligible, 4).isEmpty());
-            assertTrue(memory.automatic(pack, eligible, 6).isEmpty());
+            pack.setStack(32, new ItemStack(Items.DIAMOND));
             assertEquals(3, memory.automatic(pack, eligible, 3).size(), "Keep the workspace available");
+            pack.removeStack(32);
+            pack.removeStack(31);
+            pack.removeStack(30);
+            assertTrue(memory.automatic(pack, eligible, 6).isEmpty());
 
+            pack.removeStack(29);
+            pack.removeStack(28);
             pack.setStack(32, new ItemStack(Items.COBBLED_DEEPSLATE, 64));
             pack.setStack(33, new ItemStack(Items.COBBLED_DEEPSLATE, 64));
             memory.observe(pack, away, crossing + 350);
-            var fresh = memory.automatic(pack, eligible, 6);
+            var next = InventoryTriage.plan(InventoryTriage.snapshotSlots(pack,
+                item -> memory.protects(pack, item, away, crossing + 350)), stock, false, 6);
+            var fresh = memory.automatic(pack, next, 6);
             assertEquals(2, fresh.size(), "Only newly mined surplus can fund the next optional cleanup");
-            assertTrue(fresh.stream().allMatch(index -> pack.getStack(index).isOf(Items.COBBLED_DEEPSLATE)));
+            assertTrue(fresh.stream().allMatch(index -> pack.getStack(index).isOf(Items.COBBLED_DEEPSLATE)
+                && InventoryTriage.stillDisposable(pack, stock, index)));
             memory.observe(pack, away, 6200);
             assertEquals(eligible, memory.automatic(pack, eligible, 6));
         }
+    }
+
+    @Test
+    void aSmallReboundDoesNotHideTheFreshLoadCarriedBackThroughTheGate() {
+        var memory = new InventoryTriage.DiscardMemory();
+        var pack = new PlayerInventory(null);
+        var at = BlockPos.ORIGIN;
+        memory.record(new ItemStack(Items.COBBLESTONE, 6), 64, at, 20);
+        for (int i = 0; i < 4; i++) pack.setStack(i, new ItemStack(Items.COBBLESTONE, 64));
+        memory.observe(pack, at.east(32), 800);
+        pack.setStack(4, new ItemStack(Items.COBBLESTONE, 6));
+        memory.observe(pack, at.east(3), 1000);
+        memory.observe(pack, at.west(32), 1200);
+        assertEquals(List.of(2, 3), memory.automatic(pack, List.of(2, 3), 31));
+        memory.clear();
+        assertEquals(List.of(2, 3, 4), memory.automatic(pack, List.of(2, 3, 4), 31));
     }
 
     @Test

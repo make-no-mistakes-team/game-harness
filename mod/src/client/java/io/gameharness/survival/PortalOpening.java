@@ -262,6 +262,16 @@ final class PortalOpening {
     }
 
     Step next(CellProbe probe, Map<BlockPos, Walk> walks, List<BlockPos> targets, boolean cut) {
+        return next(probe, walks, targets, cut, false);
+    }
+
+    /** The named occupant has already passed the empty collision shape check. */
+    Step nonSupportingContact(CellProbe probe, Map<BlockPos, Walk> walks, BlockPos target) {
+        return next(probe, walks, List.of(target), true, true);
+    }
+
+    private Step next(CellProbe probe, Map<BlockPos, Walk> walks, List<BlockPos> targets,
+                      boolean cut, boolean decoration) {
         Step best = null;
         double lowest = Double.POSITIVE_INFINITY;
         for (var target : targets) {
@@ -269,7 +279,8 @@ final class PortalOpening {
             for (var entry : walks.entrySet()) {
                 if (!canApproach(entry)) continue;
                 var stand = entry.getKey();
-                if (cut && (target.getY() < stand.getY() || target.equals(stand) || target.equals(stand.up()))
+                if (decoration && entry.getValue().distance() == 0) continue;
+                if (cut && ((!decoration && target.getY() < stand.getY()) || target.equals(stand) || target.equals(stand.up()))
                         || stand.down().equals(target)) continue;
                 Vec3d eye = Vec3d.ofBottomCenter(stand).add(0, 1.27, 0);
                 var step = new Step(stand, target, cut);

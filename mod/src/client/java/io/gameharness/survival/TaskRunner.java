@@ -144,6 +144,7 @@ final class TaskRunner {
     private BlockPos activeTargetBlock;
     private BlockPos placedTablePos;
     private final WorkstationPlacement placement = new WorkstationPlacement();
+    private final PlacementClearance placementClearance = new PlacementClearance();
     private final CraftBatch craftBatch = new CraftBatch();
     private BlockPos placedFurnacePos;
     private int smeltReadyTick = -1;
@@ -388,6 +389,7 @@ final class TaskRunner {
         equippingArmor = false;
         placedTablePos = null;
         placement.reset();
+        placementClearance.clear();
         craftBatch.clear();
         resetSmelt();
         unfinishedSmelts.clear();
@@ -7319,8 +7321,21 @@ final class TaskRunner {
             }
             return;
         }
-        if (!world.getBlockState(spot).isReplaceable()) {
-            finishActive("blocked", "placement cell is already occupied", currentTick);
+        var occupant = world.getBlockState(spot);
+        if (active.pos() != null && item instanceof net.minecraft.item.BlockItem
+                && item != occupant.getBlock().asItem() && (!occupant.isAir() || placementClearance.workingAt(spot))) {
+            var owner = active;
+            var result = placementClearance.tick(player, world, perception, motor, route, spot, currentTick,
+                () -> active == owner && canMineNow(player) && !oreThreatened(player.getBlockPos(), spot)
+                    && !portal.protects(spot) && !camp.owns(spot) && !reflexes.flood.protects(spot));
+            if (result != null) {
+                statusText = result.detail();
+                if (result.blocked()) finishActive("blocked", statusText, currentTick);
+                return;
+            }
+        }
+        if (!occupant.isReplaceable()) {
+            finishActive("blocked", "placement cell occupied by " + PlacementClearance.describe(spot, perception.getObserved(spot)), currentTick);
             return;
         }
         Motor.PlacementHit hit = motor.findPlacementHit(spot, item == Items.TORCH);
@@ -11045,6 +11060,7 @@ final class TaskRunner {
     }
 
     private void finishActive(String outcome, String detail, int tick) {
+        placementClearance.clear();
         if (active != null && active.kind() == TaskKind.BUILD_SHELTER) reflexes.cancelShelterRequest();
         if (chestVisit != null) {
             gui.releaseLoot(chestVisit);

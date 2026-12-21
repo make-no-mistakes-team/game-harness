@@ -47,17 +47,40 @@ record ShoreWaterfall(ShoreSite site) {
         private BlockPos cell;
         private boolean raised;
         private int started;
+        private boolean triedAlternate;
+        private BlockPos alternate;
 
-        void clear() { cell = null; }
+        void clear() {
+            cell = alternate = null;
+            triedAlternate = false;
+        }
 
         boolean needsStep(ShoreWaterfall fall, BlockPos target, boolean visible, int tick) {
             if (!target.equals(cell)) {
+                clear();
                 cell = target;
                 started = tick;
                 raised = target.equals(fall.tower().up(3));
             }
             if (!visible && target.equals(fall.rearCurb())) raised = true;
             return raised;
+        }
+
+        /** A support can have a reachable face from another dry stance even
+         * after the original ray fails to produce a confirmed placement. */
+        BlockPos alternative(int tick, BlockPos feet, PortalCaster.CellProbe probe,
+                             java.util.function.Predicate<BlockPos> allowed) {
+            if (cell == null || tick - started < 48 || triedAlternate) return alternate;
+            triedAlternate = true;
+            for (var stand : PortalWorksite.walks(probe, feet, 5).keySet()) {
+                if (stand.equals(feet) || stand.equals(cell) || stand.up().equals(cell) || !allowed.test(stand)) continue;
+                Vec3d eye = Vec3d.ofBottomCenter(stand).add(0, 1.27, 0);
+                if (CarriedFrame.face(probe, eye, cell) != null) {
+                    alternate = stand;
+                    break;
+                }
+            }
+            return alternate;
         }
 
         boolean expired(int tick) { return cell != null && tick - started >= 120; }

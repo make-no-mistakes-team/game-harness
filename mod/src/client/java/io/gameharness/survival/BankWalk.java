@@ -13,7 +13,8 @@ import net.minecraft.util.math.Vec3d;
 final class BankWalk {
     private final Set<BlockPos> walked = new HashSet<>();
     private BlockPos objective, last, next, rejected;
-    private Direction along;
+    private Direction along, initialShore;
+    private int examined, lookingSince;
     private Vec3d inspection;
     private boolean right;
     private int firstTick, lastTick, moved, waterAt, retry;
@@ -22,6 +23,7 @@ final class BankWalk {
     void reset() {
         objective = last = next = rejected = null;
         inspection = null;
+        initialShore = null;
         walked.clear();
     }
 
@@ -88,19 +90,49 @@ final class BankWalk {
         initial = distance(feet, goal);
         if (initial < 14 || initial > 72 || rejected != null && tick < retry && distance(rejected, goal) <= 6)
             return false;
-        Direction side = edge(feet, goal, probe);
-        if (side == null) return false;
-        var left = side.rotateYCounterclockwise();
-        var clockwise = side.rotateYClockwise();
-        double a = score(feet, left, goal, probe), b = score(feet, clockwise, goal, probe);
-        if (!Double.isFinite(Math.max(a, b))) return false;
-        right = a >= b;
-        along = right ? left : clockwise;
+        initialShore = edge(feet, goal, probe);
+        if (initialShore == null) return false;
         objective = goal.toImmutable();
         last = feet;
-        firstTick = moved = tick;
-        waterAt = 0;
+        firstTick = moved = lookingSince = tick;
+        waterAt = examined = 0;
         return true;
+    }
+
+    /** The body sees one cell below its feet. An open dip warrants a look at
+     * the support and the water beside it, never a speculative step down. */
+    private static Vec3d dip(BlockPos feet, Direction dir, Direction shore, ShoreExit.Probe probe) {
+        BlockPos lower = feet.offset(dir).down();
+        if (probe.at(lower) != ShoreExit.Cell.OPEN || probe.at(lower.up()) != ShoreExit.Cell.OPEN
+                || probe.at(lower.up(2)) != ShoreExit.Cell.OPEN) return null;
+        BlockPos support = lower.down();
+        if (probe.at(support) == ShoreExit.Cell.BLOCKED)
+            return Vec3d.ofBottomCenter(support).add(.2 * dir.getOffsetX(), .99, .2 * dir.getOffsetZ());
+        if (probe.at(support) == ShoreExit.Cell.SOLID && probe.at(support.offset(shore)) == ShoreExit.Cell.BLOCKED)
+            return Vec3d.ofBottomCenter(support.offset(shore)).add(0, 8.0 / 9, 0);
+        return null;
+    }
+
+    /** Inspect either adjacent dip before committing to one direction. If
+     * the lip hides the footing, bound the look and score only known treads. */
+    private boolean chooseSide(BlockPos feet, BlockPos goal, int tick, ShoreExit.Probe probe) {
+        var left = initialShore.rotateYCounterclockwise();
+        var clockwise = initialShore.rotateYClockwise();
+        while (examined < 2) {
+            right = examined == 0;
+            along = right ? left : clockwise;
+            if (tick - lookingSince < 18) {
+                inspection = dip(feet, along, initialShore, probe);
+                if (inspection != null) return true;
+            }
+            examined++;
+            lookingSince = tick;
+        }
+        initialShore = null;
+        double a = score(feet, left, goal, probe), b = score(feet, clockwise, goal, probe);
+        right = a >= b;
+        along = right ? left : clockwise;
+        return Double.isFinite(Math.max(a, b));
     }
 
     private Direction waterside() {
@@ -113,6 +145,9 @@ final class BankWalk {
         if (objective == null) return;
         if (inspection != null) {
             look.accept(inspection);
+            BlockPos beside = last.offset(along).offset(waterside()).down(2);
+            if (!beside.equals(BlockPos.ofFloored(inspection)))
+                look.accept(Vec3d.ofBottomCenter(beside).add(0, 8.0 / 9, 0));
             return;
         }
         for (int n = 3; n <= 5; n++) {
@@ -142,6 +177,10 @@ final class BankWalk {
         if (distance(feet, goal) < 6 || distance(feet, goal) > initial + 24
                 || walked.size() >= Math.min(160, initial * 4) || tick - firstTick >= 1200
                 || tick - moved >= 48) return stop(tick);
+        if (initialShore != null) {
+            if (!chooseSide(feet, goal, tick, probe)) return stop(tick);
+            if (inspection != null) return feet;
+        }
         Direction side = waterside();
         for (int n = -2; n <= 3; n++) {
             for (int out = 1; out <= 3; out++) {
@@ -152,14 +191,9 @@ final class BankWalk {
         if (next != null && next.equals(ShoreExit.tread(feet, along, probe))) return next;
         for (Direction dir : new Direction[]{side, along, side.getOpposite()}) {
             BlockPos tread = ShoreExit.tread(feet, dir, probe);
-            // The body sees one cell below its feet. Before turning away
-            // from a dip, look for a lower tread hidden by the present lip.
             if (tread == null && dir == along && tick - moved < 18) {
-                var lower = feet.offset(dir).down();
-                if (probe.at(lower) == ShoreExit.Cell.OPEN && probe.at(lower.down()) == ShoreExit.Cell.BLOCKED) {
-                    inspection = Vec3d.ofBottomCenter(lower.down()).add(.2 * dir.getOffsetX(), .99, .2 * dir.getOffsetZ());
-                    return feet;
-                }
+                inspection = dip(feet, dir, side, probe);
+                if (inspection != null) return feet;
             }
             if (tread == null || walked.contains(tread)) continue;
             // Do not cut diagonally over the wet corner on a turn.

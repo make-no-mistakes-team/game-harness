@@ -87,7 +87,10 @@ final class ChannelSwim {
             if (best == null) return false;
             tread = best;
         }
-        return distance(tread, goal) + 2 <= remaining;
+        // An oblique landing can get closer merely by turning along
+        // a thin sandbar. Require progress on the requested axis too.
+        return distance(tread, goal) + 2 <= remaining
+            && TerrainPassage.gain(landing, tread, angle(start, goal)) >= 2.5;
     }
 
     /** A source only fills 8/9 of a block. A tread two cells above
@@ -148,7 +151,9 @@ final class ChannelSwim {
         if (!active()) return;
         double direction = committed() ? Math.atan2(bank().getZ() + .5 - pos.z, bank().getX() + .5 - pos.x) : axis;
         double dx = Math.cos(direction), dz = Math.sin(direction);
-        int start = 1 + 3 * (scans % 4);
+        // On shore, inspect enough of the near channel to verify a short
+        // crossing and its inland runout even when the goal is much farther.
+        int start = 1 + 3 * (scans % (committed() ? 4 : 10));
         // Step across one whole grid row at a time. Rounding independent
         // diagonal rays would leave holes beside the swimmer's shoulders.
         boolean alongX = Math.abs(dx) >= Math.abs(dz);

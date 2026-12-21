@@ -102,6 +102,40 @@ class ChannelSightTest {
         assertTrue(entered && landed);
     }
 
+    @Test void aSparseSurveyCanWitnessTheShortRiverBeforeTheDistantWaypoint() {
+        var view = new View(63) {
+            @Override ShoreExit.Cell terrain(BlockPos p) {
+                if (p.getZ() >= 11) return p.getY() < 64 ? SOLID : OPEN;
+                return super.terrain(p);
+            }
+        };
+        var goal = HOME.south(52);
+        view.seen.add(goal.down());
+        view.seen.add(goal);
+        view.seen.add(goal.up());
+        var course = new SurfaceCourse();
+        var shore = new ShoreExit();
+        var order = new TaskRunner.Task("far", TaskRunner.TaskKind.NAVIGATE, "grove", 3, goal, true, "model");
+        Vec3d pos = Vec3d.ofBottomCenter(HOME);
+        assertNotNull(TaskRunner.destinationChannel(order, course, shore, pos, goal, 1, WELL, view,
+            p -> fail("already on the launch")));
+        assertTrue(course.channel.active());
+        assertFalse(course.preparingSwim());
+        for (int tick = 2; tick <= 38; tick++) {
+            course.channel.inspect(pos, view.seen::contains, p -> view.at(p) == SOLID,
+                target -> view.look(pos.add(0, 1.62, 0), target));
+            var step = course.channel.tick(pos, true, false, tick, WELL, true, view);
+            assertEquals(tick < 38 ? LOOK : ABORT, step.action());
+            view.pitch = 20;
+        }
+        assertTrue(ShoreExit.dry(HOME.south(15), view), "the survey witnesses the inland runout");
+        assertNotNull(TaskRunner.destinationChannel(order, course, shore, pos, goal, 39, WELL, view,
+            p -> fail("already on the launch")));
+        assertEquals(HOME.south(11), course.swimBank());
+        assertTrue(course.preparingSwim());
+        assertFalse(course.bankWalk.following(goal));
+    }
+
     @Test void seeingTheTrunkAboveAnInterveningWallDoesNotWitnessALanding() {
         var view = new View(63) {
             @Override ShoreExit.Cell terrain(BlockPos p) {

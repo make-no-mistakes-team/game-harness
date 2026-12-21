@@ -292,6 +292,80 @@ class ChannelSwimTest {
         assertTrue(new SurfaceCourse().startSwim(HOME, 0, 1, water, tree), "a walkable onward bank is useful");
     }
 
+    private static TaskRunner.ChannelApproach waypoint(SurfaceCourse course, ShoreExit shore, int tick,
+                                                         ShoreExit.Probe view) {
+        BlockPos goal = HOME.east(52);
+        Task order = new Task("across", TaskKind.NAVIGATE, "grove", 3, goal, true, "model");
+        assertTrue(TaskRunner.channelObjective(order, null, goal, true, false, ShoreExit.dry(goal, view)));
+        return TaskRunner.destinationChannel(order, course, shore, at(0, 0), goal, tick, WELL, view,
+            step -> fail("already at a low launch"));
+    }
+
+    @Test void overlandWaypointTakesAnObservedShortCrossingBeforeASurveyOrAContour() {
+        var water = reach(11);
+        for (boolean afterSurvey : new boolean[]{false, true}) {
+            var course = new SurfaceCourse();
+            var shore = new ShoreExit();
+            if (afterSurvey) {
+                ShoreExit.Probe hidden = p -> p.getX() == HOME.getX() + 14 ? BLOCKED : water.at(p);
+                assertNotNull(waypoint(course, shore, 1, hidden));
+                assertTrue(course.channel.active());
+                for (int tick = 2; tick <= 38; tick++) {
+                    var decision = course.channel.tick(at(0, 0), true, false, tick, WELL, true, hidden);
+                    assertEquals(tick < 38 ? LOOK : ABORT, decision.action());
+                }
+            }
+            int start = afterSurvey ? 39 : 1;
+            var approach = waypoint(course, shore, start, water);
+            assertNotNull(approach);
+            assertNull(approach.tread(), "a closed long survey cannot send a usable short crossing to the bank walk");
+            assertFalse(course.channel.active(), "an entirely witnessed short river needs no long survey");
+            assertFalse(course.bankWalk.following(HOME.east(52)));
+            assertTrue(course.preparingSwim());
+            var bank = HOME.east(11);
+            assertEquals(bank, course.swimBank());
+            for (int n = 0; n < 11; n++)
+                assertEquals(bank, course.swimTarget(at(n, 0), n == 0, start + n * 5, water));
+            assertNull(course.swimTarget(at(11, 0), true, start + 55, water));
+            shore.land(bank, course.swimBearing(), start + 55);
+            assertEquals(bank.east(), shore.tick(at(11, 0), false, true, start + 55, Math.PI, water).target());
+        }
+    }
+
+    @Test void anIsletOrMissingWaterCannotPreemptTheDestinationSurvey() {
+        var river = reach(11);
+        for (int condition : new int[]{0, 1}) {
+            ShoreExit.Probe view = p -> {
+                int east = p.getX() - HOME.getX();
+                if (condition == 0 && east >= 13 && east < 47 && p.getY() < HOME.getY()) return WATER;
+                if (condition == 1 && east == 7) return BLOCKED;
+                return river.at(p);
+            };
+            var course = new SurfaceCourse();
+            var approach = waypoint(course, new ShoreExit(), 1, view);
+            assertNotNull(approach);
+            assertTrue(course.channel.active());
+            assertFalse(course.preparingSwim());
+            assertNull(approach.tread());
+        }
+    }
+
+    @Test void aNewTrunkCanAlsoDisplaceAShortDestinationCrossingUntilWaterContact() {
+        var river = reach(11);
+        var wood = new Task("wood", TaskKind.GATHER_WOOD, "logs", 4, null, true, "model");
+        for (boolean wet : new boolean[]{false, true}) {
+            var course = new SurfaceCourse();
+            assertNotNull(TaskRunner.destinationChannel(wood, course, new ShoreExit(), at(0, 0), HOME.east(52),
+                1, WELL, river, p -> fail("no approach needed")));
+            assertTrue(course.preparingSwim());
+            assertEquals(HOME.east(11), course.swimTarget(at(0, 0), true, 1, river));
+            if (wet) assertNotNull(course.swimTarget(at(2, 0), false, 8, river));
+            var log = TaskRunner.launchTrunk(course, wood, true, 9, site -> HOME.west());
+            assertEquals(wet ? null : HOME.west(), log);
+            assertEquals(wet, course.swimming());
+        }
+    }
+
     @Test void launchWalkAndDrySurveyYieldToADirectTrunkOnlyWithinTheRequestedGrove() {
         var water = reach(37);
         var tree = HOME.east(42);
@@ -306,30 +380,32 @@ class ChannelSwimTest {
         assertFalse(TaskRunner.channelObjective(species, tree, tree, false, true, false));
         for (var order : List.of(wood, unbound)) {
             for (boolean selected : new boolean[]{false, true}) {
-                var crossing = new ChannelSwim();
+                var course = new SurfaceCourse();
+                var crossing = course.channel;
                 assertTrue(crossing.begin(HOME, tree, 1, WELL, water));
                 if (selected) assertEquals(SWIM, crossing.tick(at(0, 0), true, false, 2, WELL, true, water).action());
-                assertNull(TaskRunner.launchTrunk(crossing, logs, true, 3, site -> {
+                assertNull(TaskRunner.launchTrunk(course, logs, true, 3, site -> {
                     assertEquals(tree, site);
                     return nearby;
                 }));
-                assertNull(TaskRunner.launchTrunk(crossing, order, true, 4,
+                assertNull(TaskRunner.launchTrunk(course, order, true, 4,
                     site -> access.nearby(List.of(tree, nearby), HOME, site, null, 4, true,
                         p -> true, p -> false, p -> true)), "a screened log cannot interrupt");
                 assertTrue(crossing.active());
-                assertEquals(nearby, TaskRunner.launchTrunk(crossing, order, true, 5,
+                assertEquals(nearby, TaskRunner.launchTrunk(course, order, true, 5,
                     site -> access.nearby(List.of(tree, nearby), HOME, site, null, 5, true,
                         p -> true, p -> true, p -> false)));
                 assertFalse(crossing.active());
                 assertFalse(crossing.committed());
             }
         }
-        var wet = new ChannelSwim();
+        var course = new SurfaceCourse();
+        var wet = course.channel;
         assertTrue(wet.begin(HOME, tree, 1, WELL, water));
         wet.tick(at(0, 0), true, false, 2, WELL, true, water);
         wet.tick(at(2, 0), false, true, 9, WELL, true, water);
-        assertNull(TaskRunner.launchTrunk(wet, wood, false, 10, site -> fail("wet")));
-        assertNull(TaskRunner.launchTrunk(wet, wood, true, 11, site -> fail("already crossed")));
+        assertNull(TaskRunner.launchTrunk(course, wood, false, 10, site -> fail("wet")));
+        assertNull(TaskRunner.launchTrunk(course, wood, true, 11, site -> fail("already crossed")));
         assertTrue(wet.committed());
     }
 

@@ -76,7 +76,11 @@ class BankWalkTest {
     }
 
     @Test void sightTheLowerTreadAlongTheBankBeforeUsingItAsAReturnRoute() {
-        var low = HOME.east(4).down();
+        for (int offset : new int[]{4, 1, -1}) inspectLowerTread(offset);
+    }
+
+    private static void inspectLowerTread(int offset) {
+        var low = HOME.east(offset).down();
         var view = new ChannelSightTest.View(62) {
             @Override ShoreExit.Cell terrain(BlockPos p) {
                 if (p.equals(low)) return OPEN;
@@ -100,6 +104,7 @@ class BankWalkTest {
             }
             BlockPos next = walk.step(pos, TREE, tick, view);
             assertNotNull(next);
+            if (Math.abs(offset) == 1) assertEquals(HOME, next, "check the adjacent dip before leaving");
             Vec3d eye = pos.add(0, 1.62, 0);
             walk.inspect(point -> view.look(eye, point));
             view.yaw = -walk.yaw();
@@ -113,6 +118,27 @@ class BankWalkTest {
             }
         }
         fail("did not find the lower return route");
+    }
+
+    @Test void aHiddenDipAuthorizesLookingOnlyAndAStillUnknownSupportHasABoundedFallback() {
+        var terrain = new ChannelSightTest.View(62);
+        var lower = HOME.east().down();
+        var pos = Vec3d.ofBottomCenter(HOME);
+        for (var support : new ShoreExit.Cell[]{BLOCKED, WATER}) {
+            var walk = new BankWalk();
+            for (int tick = 1; tick <= 19; tick++) {
+                ShoreExit.Cell below = tick == 1 ? BLOCKED : support;
+                var step = walk.step(pos, TREE, tick, p -> p.equals(lower) ? OPEN
+                    : p.equals(lower.down()) ? below : terrain.terrain(p));
+                if (tick == 19 || tick > 1 && support == WATER) {
+                    assertEquals(HOME.west(), step);
+                    assertNull(walk.inspection());
+                    break;
+                }
+                assertEquals(HOME, step);
+                assertNotNull(walk.inspection());
+            }
+        }
     }
 
     @Test void releaseAnUnproductiveBankAndRespectInterruptions() {

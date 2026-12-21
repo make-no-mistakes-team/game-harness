@@ -111,6 +111,7 @@ final class SurfaceCourse {
     final ChannelSwim channel = new ChannelSwim();
     final BankWalk bankWalk = new BankWalk();
     private BlockPos takeoff, landing;
+    private boolean dryApproach;
     private double across;
     private int waterY;
     private int swimRetry, lastGain;
@@ -438,6 +439,10 @@ final class SurfaceCourse {
 
     boolean preparingSwim() { return landing != null && swimDistance == Double.POSITIVE_INFINITY; }
 
+    boolean approachingWater() {
+        return channel.active() ? !channel.entered() : landing != null && dryApproach;
+    }
+
     /** A witnessed, breathable channel ending at a low bank with a second dry tread. */
     boolean startSwim(BlockPos feet, double heading, int tick, ShoreExit.Probe probe) {
         return startSwim(feet, heading, tick, probe, null);
@@ -464,6 +469,7 @@ final class SurfaceCourse {
             break;
         }
         if (landing == null) return false;
+        dryApproach = destination != null && ShoreExit.dry(feet, probe);
         swimDistance = Double.POSITIVE_INFINITY;
         lastGain = tick;
         return true;
@@ -508,6 +514,7 @@ final class SurfaceCourse {
 
     BlockPos swimTarget(Vec3d pos, boolean dryGround, int tick, ShoreExit.Probe probe) {
         if (landing == null) return null;
+        if (!dryGround) dryApproach = false;
         double d = Math.hypot(pos.x - landing.getX() - 0.5, pos.z - landing.getZ() - 0.5);
         if (dryGround && d < 0.8 || d > Math.hypot(landing.getX() - takeoff.getX(), landing.getZ() - takeoff.getZ()) + 2
                 || tick - lastGain >= 36 || !ShoreExit.dry(landing, probe)

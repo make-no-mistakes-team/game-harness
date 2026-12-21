@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { RunHistory } from "../src/server/history.ts";
 import { readOrdinaryLiveRun, requestOperatorStop } from "../src/agent/operator-stop.ts";
 import { toolPath } from "../src/agent/platform.ts";
 
@@ -19,13 +20,15 @@ async function until<T>(probe: () => Promise<T | undefined>) {
 // Use an isolated copy of the real desktop manager and runner. Substitute
 // only the external Minecraft endpoints and installation prerequisites.
 // No game, account, network access or real world is involved.
-test.skipIf(process.platform !== "darwin")("backend death after agent_ready drains the Mac run and leaves the CLI lane alive", async () => {
+for (const scenario of ["backend death", "capture displacement", "extra file on win", "stalled recorder"] as const)
+test.skipIf(process.platform !== "darwin")(`Mac supervision after agent_ready: ${scenario} leaves the other lane alive`, async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "desktop-owner-"));
   const project = join(import.meta.dir, "..");
   const live = join(root, "local/survival-agent");
   const runs = join(live, "runs");
   const env = { PATH: toolPath, HOME: root, JAVA_HOME: root };
   let parent, cli;
+  const preserved: string[] = [];
   try {
     await cp(join(project, "src"), join(root, "src"), { recursive: true });
     await symlink(join(project, "node_modules"), join(root, "node_modules"), "dir");
@@ -43,22 +46,34 @@ test.skipIf(process.platform !== "darwin")("backend death after agent_ready drai
       process.stdin.once("data", async bytes => {
         if (bytes.toString() !== "stop\\n") process.exit(1);
         await Bun.write("save-receipt", "saved");
+        await Bun.write("world/stats/00000000-0000-4000-8000-000000000001.json", JSON.stringify({ stats: {
+          "minecraft:mined": { "minecraft:diamond_ore": 3 }, "minecraft:picked_up": { "minecraft:diamond": 3 },
+          "minecraft:crafted": { "minecraft:diamond_pickaxe": 1 },
+        } }));
         console.log("ThreadedAnvilChunkStorage: All dimensions are saved");
         process.exit(0);
       });
     `, { mode: 0o700 });
     await writeFile(join(root, "client.ts"), `
-      import { open, access, writeFile } from "node:fs/promises";
-      import { dirname, basename, join } from "node:path";
+      import { open, access, writeFile, rename } from "node:fs/promises";
+      import { writeSync, constants, existsSync } from "node:fs";
+      import { basename, join } from "node:path";
       import { osMonotonicNs } from "./src/agent/paths.ts";
-      const [pipe, dir, goal] = process.argv.slice(2);
-      const output = await open(pipe, "w");
-      await writeFile(join(dirname(pipe), "start"), String(osMonotonicNs()));
+      const [dir, goal] = process.argv.slice(2);
+      const output = await open("/dev/fd/3", constants.O_WRONLY);
+      writeSync(4, String(osMonotonicNs()));
       const frame = Buffer.alloc(1280*720*4);
       await output.writeFile(frame);
-      await writeFile(join(dir, "progress.json"), JSON.stringify({
-        goal, tick: 1, status: "playing", alive: true, health: 20, x: 1, y: 1, z: 1, won: false, inventory: {},
-      }));
+      const report = async (tick, won) => {
+        await writeFile(join(dir, "new-progress"), JSON.stringify({
+          goal, tick, status: "playing", alive: true, health: 20, x: 1, y: 1, z: 1, won,
+          inventory: won ? { ["minecraft:" + goal]: 1 } : {},
+        }));
+        await rename(join(dir, "new-progress"), join(dir, "progress.json"));
+      };
+      await report(1, false);
+      let tick = 1;
+      setInterval(() => report(++tick, existsSync(join(dir, "win"))), 150).unref();
       for (let i=0; i<500; i++) {
         if (await access(join(dir, "runner-stop-"+basename(dir))).then(()=>true,()=>false)) {
           await output.close();
@@ -72,17 +87,45 @@ test.skipIf(process.platform !== "darwin")("backend death after agent_ready drai
     await writeFile(join(root, "src/minecraft/client.ts"), `
       MinecraftClient.prototype.stageAgentArtifact = async () => "a".repeat(64);
       MinecraftClient.prototype.launchAgent = async config => {
-        const child = spawn(process.execPath, ["client.ts", config.framePipe, config.evidenceDir, config.goal],
-          { detached: true, stdio: "ignore" });
+        const child = spawn(process.execPath, ["client.ts", config.evidenceDir, config.goal],
+          { detached: true, stdio: ["ignore", "ignore", "inherit", ...config.frameDescriptors] });
         const closed = new Promise(resolve => child.once("close", (code, signal) => resolve({code,signal})));
         return { child, closed, diagnostics: new Set() };
       };
     `, { flag: "a" });
+    if (scenario === "stalled recorder") {
+      await writeFile(join(root, "src/agent/mac-capture.ts"), `
+        // Keep the encoder alive with the input open but stop consuming bytes.
+        const original = macCapture;
+        macCapture = async () => {
+          const source = await original();
+          const launch = source.startRecorder.bind(source);
+          source.startRecorder = (...args) => {
+            const child = launch(...args);
+            const dir = args[2];
+            const check = setInterval(async () => {
+              if (await Bun.file(path.join(dir, "runner-stop-" + path.basename(dir))).exists()) {
+                child.kill("SIGCONT");
+                clearInterval(check);
+              } else if (await Bun.file(path.join(dir, "stall")).exists()) child.kill("SIGSTOP");
+            }, 50);
+            child.once("close", () => clearInterval(check));
+            return child;
+          };
+          return source;
+        };
+      `, { flag: "a" });
+    }
     await writeFile(join(root, "backend.ts"), `
       import { SurvivalAgent } from "./src/server/survival-agent.ts";
       const manager = new SurvivalAgent(process.cwd(), process.cwd()+"/local/runtime");
       manager.prerequisites = async () => ({kind:"mac", ffmpeg: Bun.which("ffmpeg")});
       manager.start({goal:"diamond_pickaxe",strategy:"deterministic"});
+      while (manager.busy()) {
+        if (await Bun.file("close-desktop").exists()) await manager.close();
+        await Bun.sleep(50);
+      }
+      await Bun.write("desktop-result", JSON.stringify(manager.snapshot()));
     `);
     parent = Bun.spawn([process.execPath, "backend.ts"], { cwd: root, env, stdout: "ignore", stderr: "inherit" });
     const ready = async (slot: "primary" | "parallel") => until(async () => {
@@ -97,14 +140,55 @@ test.skipIf(process.platform !== "darwin")("backend death after agent_ready drai
       cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "inherit",
     });
     const parallel = await ready("parallel");
-    parent.kill("SIGKILL");
-    await parent.exited;
+    const primarySource = (await readOrdinaryLiveRun(live, "primary"))!;
+    const captureDir = dirname(primarySource.authority);
+    expect(captureDir).toMatch(/^\/tmp\/gameharness-frames-[A-Za-z0-9]+$/);
+    if (scenario === "backend death") {
+      parent.kill("SIGKILL");
+      await parent.exited;
+    } else if (scenario === "capture displacement") {
+      await rename(captureDir, captureDir + "-original");
+      preserved.push(captureDir + "-original");
+      await mkdir(captureDir, { mode: 0o700 });
+      preserved.push(captureDir);
+      await writeFile(join(captureDir, "sentinel"), "unrelated");
+      expect(await requestOperatorStop(live, { run: primarySource.run })).toBeNull();
+      expect(await requestOperatorStop(live, { display: primarySource.display, authority: primarySource.authority })).toBeNull();
+      await writeFile(join(root, "close-desktop"), "");
+    } else if (scenario === "extra file on win") {
+      preserved.push(captureDir);
+      await writeFile(join(captureDir, "sentinel"), "unrelated");
+      await writeFile(join(primary, "win"), "");
+    } else {
+      await writeFile(join(primary, "stall"), "");
+    }
     const outcome = await until(async () => {
       const file = join(primary, "outcome.json");
       if (existsSync(file)) return JSON.parse(await readFile(file, "utf8"));
     });
-    expect(outcome).toMatchObject({ status: "interrupted", reason: "The desktop backend exited.",
-      exits: { server: { code: 0 }, client: { code: 0 }, recorder: { code: 0 } } });
+    if (scenario === "backend death") {
+      expect(outcome).toMatchObject({ status: "interrupted", reason: "The desktop backend exited." });
+    } else {
+      const result = await until(async () => {
+        const file = join(root, "desktop-result");
+        if (existsSync(file)) return JSON.parse(await readFile(file, "utf8"));
+      });
+      if (scenario === "extra file on win") {
+        expect(outcome.status).toBe("won");
+        // The end card requires a zero runner exit as well as a verified outcome.
+        expect(result).toMatchObject({ phase: "ended", result: "won", won: true });
+        expect((await new RunHistory(root).replay(basename(primary))).run).toMatchObject({ result: "won", won: true });
+      } else {
+        expect(result).toMatchObject({ phase: "ended", result: "recorder_exit", won: false });
+        expect(outcome.reason).toContain(scenario === "capture displacement" ? "lost ownership" : "stopped advancing");
+      }
+      if (preserved.length) expect(await readFile(join(captureDir, "sentinel"), "utf8")).toBe("unrelated");
+    }
+    expect(outcome.exits.server.code).toBe(0);
+    if (scenario !== "stalled recorder") {
+      expect(outcome.exits.client.code).toBe(0);
+      expect(outcome.exits.recorder.code).toBe(0);
+    } else expect(outcome.progress.tick).toBeGreaterThan(10);
     expect(await readFile(join(primary, "server/save-receipt"), "utf8")).toBe("saved");
     expect(await readFile(join(primary, "history.jsonl"), "utf8")).toContain('"dimensionsSaved":true');
     const lock = new Database(join(root, "local/survival-pilot/owner.sqlite"));
@@ -125,6 +209,7 @@ test.skipIf(process.platform !== "darwin")("backend death after agent_ready drai
       if (child?.exitCode === null && !child.signalCode) child.kill();
       if (child) await child.exited;
     }
+    for (const dir of preserved) await rm(dir, { recursive: true, force: true });
     await rm(root, { recursive: true, force: true });
   }
 }, 45000);

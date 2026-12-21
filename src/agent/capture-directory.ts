@@ -1,13 +1,13 @@
 import { dlopen } from "bun:ffi";
-import { closeSync, constants, lstatSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, type BigIntStats } from "node:fs";
 import { mkdtemp, open, readdir, rmdir } from "node:fs/promises";
 import type { Server } from "node:net";
 import path from "node:path";
 import { unlinkEntry } from "./directory.ts";
 
-function matches(file: string, expected: BigIntStats) {
+function matches(file: string | number, expected: BigIntStats) {
   try {
-    const current = lstatSync(file, { bigint: true });
+    const current = typeof file === "number" ? fstatSync(file, { bigint: true }) : lstatSync(file, { bigint: true });
     return current.dev === expected.dev && current.ino === expected.ino &&
       current.birthtimeNs === expected.birthtimeNs && current.uid === expected.uid &&
       current.mode === expected.mode && (expected.isDirectory() || current.nlink === expected.nlink);
@@ -29,6 +29,11 @@ export async function captureDirectory() {
       const entry = lstatSync(path.join(dir, name), { bigint: true });
       if (entry.isSymbolicLink() || entry.uid !== identity.uid || entry.nlink !== 1n) throw displaced();
       entries.set(name, entry);
+    },
+    verify(name: string, fd: number, type: "file" | "fifo") {
+      const expected = entries.get(name);
+      if (!expected || !(type === "fifo" ? expected.isFIFO() : expected.isFile()) ||
+          !matches(fd, expected) || !ownsDirectory() || !ownsEntry(name)) throw displaced();
     },
     owned: () => ownsDirectory() && [...entries.keys()].every(ownsEntry),
     async close() {

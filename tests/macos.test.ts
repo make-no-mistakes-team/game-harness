@@ -1,11 +1,11 @@
+import { spawn } from "node:child_process";
 import { expect, spyOn, test } from "bun:test";
 import { once } from "node:events";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { constants, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { macCapture, macRecorderArgs } from "../src/agent/mac-capture.ts";
+import { macCapture } from "../src/agent/mac-capture.ts";
 import { macOS, captureTools } from "../src/agent/platform.ts";
 import { clientLibraryAllowed } from "../src/minecraft/client.ts";
 import { lockMacDesktop } from "../src/server/desktop-lock.ts";
@@ -40,14 +40,13 @@ test.skipIf(!macOS)("one private frame pipe records H.264 and streams complete J
   const live = new AgentVideo();
   const dir = await mkdtemp(join(tmpdir(), "frame-test-"));
   const file = join(dir, "test.mp4");
-  const child = spawn(tools.ffmpeg, macRecorderArgs(source.framePipe, file), { stdio: ["ignore", "pipe", "ignore"] });
+  const child = source.startRecorder(tools.ffmpeg, file, dir, process.env, "ignore");
   const closed = once(child, "close");
   try {
-    source.publish(child.stdout);
     const response = live.open({ ...source, ffmpeg: tools.ffmpeg, live: source.stillOwned },
       AbortSignal.timeout(8000), Date.now() + 8000, {});
     const first = firstPreview(response!.body!);
-    const writer = await open(source.framePipe, "w");
+    const writer = await open(`/dev/fd/${source.frameDescriptors[0]}`, constants.O_WRONLY);
     try {
       for (let i = 0; i < 24; i++) {
         await writer.writeFile(Buffer.alloc(1280 * 720 * 4, i * 10));
@@ -105,7 +104,7 @@ test.skipIf(!macOS)("capture cleanup refuses unexpected contents and removes an 
   const clean = await macCapture();
   expect(clean.stillOwned()).toBe(true);
   await clean.close();
-  await expect(access(dirname(clean.framePipe))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(access(dirname(clean.authority))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 async function firstPreview(stream: ReadableStream<Uint8Array>) {
@@ -161,3 +160,60 @@ test.skipIf(!macOS)("setup failure never removes a replacement directory", async
     }
   }
 });
+
+for (const scenario of ["displaced paths", "short encoder pause"] as const) {
+  test.skipIf(!macOS)(`native frame writer handles ${scenario}`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "writer-probe-"));
+    const packageDir = join(import.meta.dir, "../mod/src/client/java/io/gameharness/survival");
+    const source = await macCapture();
+    const original = dirname(source.authority), moved = original + "-moved";
+    let encoder, writer, displaced = false;
+    try {
+      const compile = Bun.spawnSync(["javac", "-d", dir, join(packageDir, "FrameWriter.java"),
+        join(packageDir, "RecordingClock.java"), join(import.meta.dir, "helpers/FrameWriterProbe.java")]);
+      expect(compile.exitCode).toBe(0);
+      const video = join(dir, "recording.mp4");
+      encoder = source.startRecorder("ffmpeg", video, dir, process.env, "ignore", false);
+      const closed = once(encoder, "close");
+      writer = spawn("java", ["-XstartOnFirstThread", "-cp", dir, "io.gameharness.survival.FrameWriterProbe"], {
+        stdio: ["pipe", "pipe", "inherit", ...source.frameDescriptors],
+      });
+      const written = once(writer, "close");
+      await once(writer.stdout!, "data");
+      if (scenario === "displaced paths") {
+        await rename(original, moved);
+        displaced = true;
+        await mkdir(original, { mode: 0o700 });
+        for (const name of ["start", "rgba"]) await writeFile(join(original, name), "unchanged");
+        writer.stdin!.write("1");
+        await Bun.sleep(500);
+        expect(source.stillOwned()).toBe(false);
+      } else {
+        encoder.kill("SIGSTOP");
+        writer.stdin!.write("1");
+        await Bun.sleep(400);
+        encoder.kill("SIGCONT");
+        // Advancing counts must keep the recorder healthy past the watchdog interval.
+        await Bun.sleep(2600);
+        expect(source.problem()).toBeNull();
+      }
+      writer.stdin!.end();
+      expect((await written)[0]).toBe(0);
+      expect(source.startTime()).toBeGreaterThan(0n);
+      await source.finish();
+      expect((await closed)[0]).toBe(0);
+      if (displaced) {
+        for (const name of ["start", "rgba"]) expect(await readFile(join(original, name), "utf8")).toBe("unchanged");
+      }
+    } finally {
+      if (writer?.exitCode === null) writer.kill("SIGKILL");
+      if (encoder?.exitCode === null) encoder.kill("SIGKILL");
+      if (displaced) {
+        await expect(source.close()).rejects.toThrow("Preserving");
+        await rm(original, { recursive: true, force: true });
+        await rm(moved, { recursive: true, force: true });
+      } else await source.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 15000);
+}

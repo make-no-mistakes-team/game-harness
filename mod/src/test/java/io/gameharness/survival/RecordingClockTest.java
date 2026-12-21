@@ -1,5 +1,7 @@
 package io.gameharness.survival;
 
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -9,12 +11,23 @@ final class RecordingClockTest {
     void ordinaryLateSamplesKeepTheOriginalThirtyFpsGrid() {
         AtomicLong uptime = new AtomicLong();
         var clock = new RecordingClock(uptime::get);
+        var ready = new ArrayDeque<FrameWriter.Sample>();
+        var free = new ArrayDeque<ByteBuffer>();
+        var a = new FrameWriter.Sample(0, ByteBuffer.wrap(new byte[]{1}));
+        var b = new FrameWriter.Sample(100_000_000L, ByteBuffer.wrap(new byte[]{2}));
+        var current = FrameWriter.select(clock.slot(), a, ready, free);
+        assertSame(a, current);
         clock.written();
         uptime.set(101_000_000L);
-        for (int i = 0; i < 3; i++) {
+        ready.add(b);
+        for (var expected : new FrameWriter.Sample[]{a, a, b}) {
             assertEquals(0, clock.untilNext());
+            current = FrameWriter.select(clock.slot(), current, ready, free);
+            assertSame(expected, current);
             clock.written();
         }
+        assertSame(a.pixels(), free.remove());
+        assertTrue(ready.isEmpty());
         assertEquals(32_333_333L, clock.untilNext());
         uptime.set(5_000_000_000L);
         assertThrows(IllegalStateException.class, clock::untilNext);

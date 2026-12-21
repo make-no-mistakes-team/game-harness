@@ -2,24 +2,18 @@ package io.gameharness.survival;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.TimeUnit;
 import org.lwjgl.opengl.GL11;
 
 /** Only the dedicated macOS client exports frames. Never read a desktop surface. */
 public final class MacCapture {
     public static final int WIDTH = 1280, HEIGHT = 720;
-    private static final String PIPE = System.getProperty("gh.agent.framePipe");
+    private static final boolean ENABLED = Boolean.getBoolean("gh.agent.framePipe");
     private static final long PERIOD_NS = 1_000_000_000L / 30;
     private static MacCapture active;
 
     private final ArrayBlockingQueue<ByteBuffer> free = new ArrayBlockingQueue<>(2);
-    private final ArrayBlockingQueue<ByteBuffer> ready = new ArrayBlockingQueue<>(2);
+    private final ArrayBlockingQueue<FrameWriter.Sample> ready = new ArrayBlockingQueue<>(2);
     private long next;
     private volatile boolean failed;
 
@@ -29,30 +23,12 @@ public final class MacCapture {
     }
 
     public static boolean enabled() {
-        return PIPE != null;
+        return ENABLED;
     }
 
     private void write() {
-        Path pipe = Path.of(PIPE);
-        try (FileChannel output = FileChannel.open(pipe, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
-            ByteBuffer frame = ready.take();
-            RecordingClock clock = new RecordingClock(System::nanoTime);
-            Files.writeString(pipe.resolveSibling("start"), Long.toString(clock.start),
-                    StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
-            while (true) {
-                long delay;
-                while ((delay = clock.untilNext()) > 0) TimeUnit.NANOSECONDS.sleep(delay);
-                // Reuse the last frame for a missed sample. Wall time, including
-                // laptop sleep, never controls how many packets are written.
-                ByteBuffer newer = ready.poll();
-                if (newer != null) {
-                    free.add(frame.clear());
-                    frame = newer;
-                }
-                frame.rewind();
-                while (frame.hasRemaining()) output.write(frame);
-                clock.written();
-            }
+        try {
+            FrameWriter.stream(ready, free);
         } catch (IOException | InterruptedException | IllegalStateException ex) {
             failed = true;
         }
@@ -80,6 +56,6 @@ public final class MacCapture {
         } finally {
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
         }
-        ready.add(frame);
+        ready.add(new FrameWriter.Sample(System.nanoTime(), frame));
     }
 }

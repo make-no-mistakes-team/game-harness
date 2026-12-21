@@ -15,9 +15,13 @@ final class RecordingClock {
         start = uptime.getAsLong();
     }
 
+    long slot() {
+        return start + index * SECOND / 30;
+    }
+
     long untilNext() {
-        long remaining = start + index * SECOND / 30 - uptime.getAsLong();
-        // A blocked encoder must not build an unbounded stale preview backlog.
+        long remaining = slot() - uptime.getAsLong();
+        // The supervisor also checks FFmpeg progress while a write is blocked.
         if (remaining < -2 * SECOND || remaining > SECOND)
             throw new IllegalStateException("Recording clock discontinuity");
         return Math.max(0, remaining);

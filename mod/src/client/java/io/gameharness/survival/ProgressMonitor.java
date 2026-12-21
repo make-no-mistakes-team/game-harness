@@ -88,6 +88,7 @@ final class ProgressMonitor {
     private final Deque<Integer> routeStuckTicks = new ArrayDeque<>();
     private final Deque<Integer> tier1EscapeTicks = new ArrayDeque<>();
 
+    private SearchPassage passage = new SearchPassage();
     private RouteRecovery recovery = new RouteRecovery();
     private RouteRecovery.Descent depth = new RouteRecovery.Descent();
     private int currentTick;
@@ -118,6 +119,7 @@ final class ProgressMonitor {
     private MacroLoopSnapshot latestMacro = new MacroLoopSnapshot(false, 0, 0, 0, 0, "", 0, "none");
 
     void resetForLife() {
+        passage = new SearchPassage();
         recovery = new RouteRecovery();
         depth = new RouteRecovery.Descent();
         recoveryInventory = Integer.MIN_VALUE;
@@ -172,6 +174,7 @@ final class ProgressMonitor {
 
     void observeApproach(BlockPos feet, boolean travelling, int tick) {
         int revision = recovery.revision();
+        passage.travel(travelling, tick);
         recovery.travel(feet, travelling, foreground, tick);
         if (revision != recovery.revision()) lastAlertSequence++;
     }
@@ -282,6 +285,7 @@ final class ProgressMonitor {
         }
         // A held mouse button or repeatedly restarting the same cut is not work.
         boolean cut = lastCutTick == tick;
+        passage.work(task, occupied, cut, tick);
         cutSinceSample |= cut;
         if (cut || occupied || crack > bestCrack) {
             recovery.pause();
@@ -326,7 +330,11 @@ final class ProgressMonitor {
             return new StallSnapshot(true, false, depth.elapsed() / 20, latest.bboxSpan(), latest.ySpan(),
                 false, depth.refused() ? "no_safe_lower_route" : "descent_stalled", depth.tip(), tier1EscapeTicks.size());
         }
-        if (!recovery.active()) return latest;
+        if (!recovery.active()) {
+            if (passage.active() && !latest.active() && !latest.localEscapeDue())
+                return passage.snapshot(tier1EscapeTicks.size());
+            return latest;
+        }
         return new StallSnapshot(true, recovery.localRetry(), recovery.duration(), latest.bboxSpan(),
             latest.ySpan(), latest.loopDetected(), recovery.diagnosis(), recovery.anchor(), tier1EscapeTicks.size());
     }
@@ -386,6 +394,12 @@ final class ProgressMonitor {
 
         int portalFrames = portal != null ? portal.frameBlocks() : 0;
 
+        if (portal != null && portal.isActive() || reflexes != null && reflexes.activeStatus() != null
+                || player.hasVehicle() || player.isTouchingWater()) {
+            passage.clear();
+        } else if (tasks != null && passage.searching()) {
+            passage.outcomes(item -> GuiHands.countItem(player, item), tasks.executionReceipts());
+        }
         boolean surfaceWarning = tasks != null && tasks.circlingOnSurface(currentTick)
             && switch (taskKind) {
                 case "explore", "navigate", "gather_wood", "gather_food", "fill_water", "use_item" -> true;
@@ -427,6 +441,8 @@ final class ProgressMonitor {
         int inventory = player == null ? s.meaningfulInvHash() : computeMeaningfulInventoryHash(player, true);
         boolean progress = cutSinceSample || recoveryInventory != Integer.MIN_VALUE
             && (inventory != recoveryInventory || portalFrames > lastPortalFrameBlocks);
+        if (passage.sample(feet, tick, onGround, s.legitimateWait()
+                || lastPortalFrameBlocks >= 0 && portalFrames != lastPortalFrameBlocks)) lastAlertSequence++;
         recovery.sample(feet, onGround, paused, progress, tick);
         cutSinceSample = false;
         recoveryInventory = inventory;
@@ -715,12 +731,14 @@ final class ProgressMonitor {
         if (depth.recent(currentTick)) o.add("descent", depth.json());
         if (recovery.tracked()) o.add("recovery", recovery.json());
         if (latest.active()) {
+            boolean retracing = SearchPassage.DIAGNOSIS.equals(latest.diagnosis());
+            if (retracing) o.add("passage", passage.json());
             JsonArray trail = new JsonArray();
-            List<Sample> list = new ArrayList<>(samples);
+            List<BlockPos> list = retracing ? passage.trail() : samples.stream().map(Sample::feet).toList();
             int step = Math.max(1, list.size() / 6);
             for (int i = Math.max(0, list.size() - step * 6); i < list.size(); i += step) {
-                Sample s = list.get(i);
-                trail.add(s.feet().getX() + "," + s.feet().getY() + "," + s.feet().getZ());
+                BlockPos feet = list.get(i);
+                trail.add(feet.getX() + "," + feet.getY() + "," + feet.getZ());
             }
             o.add("recentTrail", trail);
         }

@@ -18,6 +18,7 @@ final class FoodRecovery {
     private int retryAfter;
     private int nextPreparation;
     private int blockedUntil;
+    private int mealExpectedUntil;
     private int foodDrop = -1;
     private int pickupDeadline;
     private Task gathering;
@@ -31,7 +32,7 @@ final class FoodRecovery {
         interrupted = null;
         leadOnly = false;
         gathering = null;
-        protectUntil = retryAfter = nextPreparation = blockedUntil = 0;
+        protectUntil = retryAfter = nextPreparation = blockedUntil = mealExpectedUntil = 0;
         foodDrop = -1;
     }
 
@@ -39,6 +40,12 @@ final class FoodRecovery {
         // At 18 food an injured player can lose regeneration on the very next exertion.
         return hunger <= 12 || hp <= 16 && hunger <= 18;
     }
+
+    // A confirmed hot batch is a reason to wait briefly, never proof of a
+    // meal in the pack. Bound the wait if access is lost during collection.
+    void expectMeal(int checkTick) { mealExpectedUntil = checkTick + 40; }
+    void endCooking() { mealExpectedUntil = 0; }
+    boolean mealExpected(int tick) { return tick < mealExpectedUntil && mealExpectedUntil - tick <= 240; }
 
     static boolean wellSupplied(int ready, int hunger) {
         return ready >= (hunger <= 12 ? 4 : 3);
@@ -295,7 +302,7 @@ final class FoodRecovery {
             case SMELT -> cooking(task) || target.contains("potato");
             case CRAFT -> target.endsWith("boat") || target.equals("bread") || target.endsWith("stew")
                 || (target.equals("furnace") || target.equals("crafting_table")) && cooking(next);
-            case USE_ITEM -> target.endsWith("boat") || target.contains("apple") || target.equals("bread")
+            case USE_ITEM -> target.endsWith("boat") || target.contains("apple") || target.equals("bread") || target.equals("rotten_flesh")
                 || target.endsWith("berries") || target.endsWith("stew") || TaskRunner.isMeatSmeltTarget(target);
             case GATHER_BLOCK, INTERACT_BLOCK -> switch (target) {
                 case "melon", "carrots", "potatoes", "beetroots", "sweet_berry_bush", "cave_vines",

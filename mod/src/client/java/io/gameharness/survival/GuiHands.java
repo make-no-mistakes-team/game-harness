@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.DeathScreen;
@@ -334,7 +335,7 @@ final class GuiHands {
     private boolean discarding;
     final InventoryTriage.DiscardMemory discarded = new InventoryTriage.DiscardMemory();
     private HandledScreen<?> recoveryScreen;
-    private InventoryTriage.Stock recoveryStock;
+    private Supplier<InventoryTriage.Stock> discardStock;
     private int recoverySteps;
     private CampTransfer camp;
     private CacheResult cacheResult;
@@ -372,7 +373,7 @@ final class GuiHands {
 
     /** After an interrupted gesture vanilla would drop anything it cannot return on ESC.
      * Replan one guarded change at a time; don't restart the interrupted job. */
-    void recoverWorkspace(InventoryTriage.Stock protectedStock) {
+    void recoverWorkspace(Supplier<InventoryTriage.Stock> protectedStock) {
         RecipeId interrupted = failedCraft() ? pendingRecipe : null;
         var dynamic = failedCraft() ? pendingDynamicRecipe : null;
         if (isBusy() || !(client.currentScreen instanceof HandledScreen<?> screen)) return;
@@ -380,7 +381,7 @@ final class GuiHands {
         pendingRecipe = interrupted;
         pendingDynamicRecipe = dynamic;
         recoveryScreen = screen;
-        recoveryStock = protectedStock;
+        discardStock = protectedStock;
         closeWhenDone = true;
         beginJob();
     }
@@ -395,7 +396,7 @@ final class GuiHands {
             var pack = player.getInventory();
             if (stageWorkspace(handler, pack, actions)) return;
             if (handler.getCursorStack().isEmpty()) {
-                var drops = InventoryTriage.chooseSlotsToDiscard(player, recoveryStock, InventoryTriage.freeSlots(player) + 1, discarded);
+                var drops = InventoryTriage.chooseSlotsToDiscard(player, discardStock.get(), InventoryTriage.freeSlots(player) + 1, discarded);
                 for (int index : drops) {
                     var id = handler.getSlotIndex(pack, index);
                     if (id.isEmpty()) continue;
@@ -516,7 +517,7 @@ final class GuiHands {
         pendingDropSlots = null;
         discarding = false;
         recoveryScreen = null;
-        recoveryStock = null;
+        discardStock = null;
         recoverySteps = 0;
         camp = null;
         cacheResult = null;
@@ -829,11 +830,12 @@ final class GuiHands {
     }
 
     /** Start discarding cluttered inventory stacks by hovering each slot and sending vanilla Ctrl+Q (THROW full stack). */
-    boolean startDropSlots(List<InventoryTriage.Discard> drops) {
+    boolean startDropSlots(List<InventoryTriage.Discard> drops, Supplier<InventoryTriage.Stock> stock) {
         if (isBusy()) return false;
         clearState();
         if (drops == null || drops.isEmpty()) return false;
         pendingDropSlots = drops;
+        discardStock = stock;
         discarding = true;
         needOpenInventory = !(client.currentScreen instanceof InventoryScreen);
         closeWhenDone = true;
@@ -1301,6 +1303,11 @@ final class GuiHands {
         }
         if (action.kind() == ClickKind.THROW_STACK) {
             if (recoveryScreen != null && canCloseScreen()) return;
+            if (discardStock == null || !InventoryTriage.stillDisposable(client.player.getInventory(),
+                    discardStock.get(), action.slot().getIndex())) {
+                resync(screen); // Retire this preview and continue with the remaining candidates.
+                return;
+            }
             client.interactionManager.clickSlot(screen.getScreenHandler().syncId, action.slot().id, 1,
                 net.minecraft.screen.slot.SlotActionType.THROW, client.player);
             if (activeAction != action) return;

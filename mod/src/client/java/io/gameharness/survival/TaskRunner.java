@@ -574,6 +574,7 @@ final class TaskRunner {
     }
 
     private void resetSmelt() {
+        foodRecovery.endCooking();
         placedFurnacePos = null;
         smeltLoaded = smeltCollecting = smeltOwnsFurnace = smeltRecovery = smeltFuelFailed = residualHeatOnly = false;
         smeltReadyTick = smeltWaitTick = smeltOpenTick = smeltPlacementTick = -1;
@@ -963,7 +964,7 @@ final class TaskRunner {
             return;
         }
         if (client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?> && !gui.canCloseScreen()) {
-            gui.recoverWorkspace(protectedStock());
+            gui.recoverWorkspace(this::protectedStock);
             statusText = "restoring inventory workspace";
             return;
         }
@@ -1512,6 +1513,7 @@ final class TaskRunner {
 
     private InventoryTriage.Stock protectedStock() {
         var stock = new InventoryTriage.Stock(goal);
+        if (client.player != null) stock.recovery(client.player.getHealth(), client.player.getHungerManager().getFoodLevel());
         stock.reserve(active);
         for (Task task : queue) stock.reserve(task);
         return stock;
@@ -3720,6 +3722,7 @@ final class TaskRunner {
             smeltFuelFailed = false;
             smeltLoaded = true;
             smeltReadyTick = currentTick + batch.nextCheckTicks();
+            if (isMeatSmeltTarget(active.target())) foodRecovery.expectMeal(smeltReadyTick);
             smeltOpenTick = -1;
             gui.closeOpenScreen();
             statusText = "smelting " + batch.raw() + " remaining";
@@ -7236,7 +7239,8 @@ final class TaskRunner {
             boolean canCook = reflexes.canCookMealSoon(player, currentTick);
             boolean safer = GuiHands.countEdibleFood(player, false) > 0
                 || ItemUse.risky(stack) && countRawMeat(player) > GuiHands.countItem(player, Items.CHICKEN);
-            if (!ItemUse.canEat(stack, player.getHealth(), food, canCook, safer)) {
+            if (!ItemUse.canEat(stack, player.getHealth(), food, canCook, safer,
+                    player.hasStatusEffect(net.minecraft.entity.effect.StatusEffects.HUNGER))) {
                 finishActive("refused", "not hungry or not safe to eat " + target, currentTick);
                 return;
             }
@@ -10665,7 +10669,7 @@ final class TaskRunner {
                     if (Math.abs(net.minecraft.util.math.MathHelper.wrapDegrees(pendingDropAimYaw - player.getYaw())) <= 2
                             && Math.abs(player.getPitch() + 7f) <= 3
                             && InventoryTriage.clearThrowLane(player.getPos(), player.getYaw(), this::clearThrowHead)) {
-                        gui.startDropSlots(pendingDropSlots);
+                        gui.startDropSlots(pendingDropSlots, this::protectedStock);
                         pendingDropSlots = null;
                         lastAutoTriageTick = tick;
                         gui.tick();

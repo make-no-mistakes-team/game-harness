@@ -1812,7 +1812,7 @@ final class Motor {
         return bestSlot;
     }
 
-    /** Find best edible food in hotbar (prefers cooked/safe food; avoids rotten flesh/spider eye/raw chicken unless emergency). */
+    /** Prefer ready meals. Poisonous foods are never recovery candidates. */
     int findHotbarFood(boolean allowEmergencyRaw) {
         var player = client.player;
         if (player == null) return -1;
@@ -1837,9 +1837,9 @@ final class Motor {
                 || item == Items.CHORUS_FRUIT || item == Items.SUSPICIOUS_STEW) {
             return -1;
         }
-        if (item == Items.ROTTEN_FLESH || item == Items.CHICKEN) {
-            return allowEmergencyRaw ? 1 : -1;
-        }
+        // Both risk Hunger. Flesh feeds more and leaves the chicken for a furnace.
+        if (item == Items.ROTTEN_FLESH) return allowEmergencyRaw ? 2 : -1;
+        if (item == Items.CHICKEN) return allowEmergencyRaw ? 1 : -1;
         if (item == Items.BEEF || item == Items.PORKCHOP || item == Items.MUTTON || item == Items.RABBIT || item == Items.COD || item == Items.SALMON) {
             // Save cookable raw meat for the furnace unless on the verge of starving or critically hurt without cooking!
             return allowEmergencyRaw ? 3 : -1;

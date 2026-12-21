@@ -129,14 +129,25 @@ final class InventoryTriage {
     static final class Stock {
         private final Set<String> keep = new HashSet<>();
         private int stone = STONE_RESERVE;
+        private int saferMeals = 1;
 
         Stock(String goal) {
             if (goal != null) keep.add(VanillaRecipeCatalog.stripNamespace(goal));
         }
 
+        void recovery(float health, int hunger) {
+            // A single safer serving can leave an injured player below the
+            // regeneration threshold. Keep one backup stack until resupplied.
+            saferMeals = FoodRecovery.needed(health, hunger) ? 2 : 1;
+        }
+
         void reserve(TaskRunner.Task task) {
             if (task == null) return;
-            String target = task.target() == null ? "" : VanillaRecipeCatalog.stripNamespace(task.target());
+            String target = FoodRecovery.target(task);
+            if (task.kind() == TaskRunner.TaskKind.USE_ITEM || task.kind() == TaskRunner.TaskKind.COLLECT_DROPS) {
+                keep.add(target);
+                return;
+            }
             if (task.kind() == TaskRunner.TaskKind.MINE_STONE || task.kind() == TaskRunner.TaskKind.GATHER_BLOCK
                     && (target.equals("stone") || target.equals("cobblestone"))) {
                 stone = Math.max(stone, task.count());
@@ -263,6 +274,13 @@ final class InventoryTriage {
         return plan(snapshotSlots(player, memory), stock, hasIgnition(player), desiredFreeSlots);
     }
 
+    // Recheck the player's current needs and orders at the click. Throw
+    // memory applies to planning, not the remaining stacks in this same batch.
+    static boolean stillDisposable(PlayerInventory pack, Stock stock, int index) {
+        return selectDiscardIndices(snapshotSlots(pack, item -> false), stock,
+            pack.count(Items.FLINT_AND_STEEL) > 0 || pack.count(Items.FLINT) > 0, 36).contains(index);
+    }
+
     static List<Integer> plan(List<SlotInfo> slots, Stock stock, boolean hasIgnition, int desiredFreeSlots) {
         int rubble = 0;
         for (SlotInfo slot : slots) if (slot.isScaffold()) rubble += slot.count();
@@ -288,9 +306,13 @@ final class InventoryTriage {
     }
 
     private static List<SlotInfo> snapshotSlots(ClientPlayerEntity player, DiscardMemory memory) {
-        List<SlotInfo> slots = new ArrayList<>(36);
         var inv = player.getInventory();
-        boolean hasBow = GuiHands.countItem(player, Items.BOW) > 0 || GuiHands.countItem(player, Items.CROSSBOW) > 0;
+        return snapshotSlots(inv, item -> memory.protects(inv, item, player.getBlockPos(), player.age));
+    }
+
+    static List<SlotInfo> snapshotSlots(PlayerInventory inv, Predicate<Item> recentlyThrown) {
+        List<SlotInfo> slots = new ArrayList<>(36);
+        boolean hasBow = inv.count(Items.BOW) > 0 || inv.count(Items.CROSSBOW) > 0;
         for (int i = 0; i < 36; i++) {
             ItemStack st = inv.getStack(i);
             if (st.isEmpty()) continue;
@@ -303,7 +325,7 @@ final class InventoryTriage {
             boolean goodFood = Motor.foodScore(st, true) > 0 && item != Items.ROTTEN_FLESH;
             boolean prot = isTool || isWood || goodFood
                 || (path.equals("arrow") && hasBow)
-                || memory.protects(inv, item, player.getBlockPos(), player.age);
+                || recentlyThrown.test(item);
             boolean isScaffold = Motor.isNonFlammableScaffoldPath(path);
             slots.add(new SlotInfo(i, path, st.getCount(), prot, goodFood, isScaffold));
         }
@@ -323,11 +345,15 @@ final class InventoryTriage {
                                                        int need, boolean trimRubble) {
         if (slots.isEmpty() || !trimRubble && need <= 0) return List.of();
 
-        SlotInfo primary = null, secondary = null, hotbar = null, gravel = null;
-        int stone = 0;
+        SlotInfo primary = null, secondary = null, hotbar = null, gravel = null, emergency = null;
+        int stone = 0, saferMeals = 0;
         boolean hasBed = false;
         for (SlotInfo s : slots) {
             if (s.itemPath().endsWith("_bed")) hasBed = true;
+            if (s.isFood() && !s.itemPath().equals("chicken") && !s.itemPath().equals("rotten_flesh"))
+                saferMeals += s.count();
+            if (s.itemPath().equals("rotten_flesh") && (emergency == null || s.count() > emergency.count()))
+                emergency = s;
             if (CRAFTING_STONE.contains(s.itemPath())) stone += s.count();
             if (s.itemPath().equals("gravel") && (gravel == null || s.count() > gravel.count())) gravel = s;
             if (s.isScaffold()) {
@@ -346,6 +372,7 @@ final class InventoryTriage {
 
         for (SlotInfo s : slots) {
             if (s.protectedItem() || s.isFood()) continue;
+            if (s == emergency && saferMeals < stock.saferMeals) continue;
             if (stock.keep.contains(s.itemPath())) continue;
             if (s == primary || s == secondary || s == hotbar || !hasFlintOrIgniter && s == gravel) continue;
 

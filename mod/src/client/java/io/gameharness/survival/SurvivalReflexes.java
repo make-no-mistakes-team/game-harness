@@ -70,6 +70,7 @@ final class SurvivalReflexes {
     private final RetreatCourse retreat = new RetreatCourse();
     private int blockedFightLatchUntilTick = -1;
     private int mealRetryTick;
+    private TaskRunner.Task foregroundMeal;
     private int strafeSign = 1;
     private final CombatPursuit pursuit = new CombatPursuit();
     private final RangedCover cover = new RangedCover();
@@ -135,6 +136,7 @@ final class SurvivalReflexes {
         lastEscape = new CombatPlanner.EscapeAssessment(1, 0, 10.0, 8, false);
         blockedFightLatchUntilTick = -1;
         mealRetryTick = 0;
+        foregroundMeal = null;
         combatSwap = false;
         incomingShot = null;
         lastShieldDamage = -1;
@@ -225,6 +227,7 @@ final class SurvivalReflexes {
      */
     boolean tick(int currentTick, TaskRunner.Task order) {
         activeStatus = null;
+        foregroundMeal = order != null && order.kind() == TaskRunner.TaskKind.USE_ITEM ? order : null;
         var player = client.player;
         var world = client.world;
         if (player == null || world == null || !player.isAlive()) return false;
@@ -239,7 +242,14 @@ final class SurvivalReflexes {
 
         boolean burning = player.isOnFire();
         if (emergencyWater != null && currentTick - waterPlacedAt >= 100) emergencyWater = null;
-        if (!gui.isBusy()) recoverySwap = combatSwap = false;
+        if (!gui.isBusy()) {
+            if (recoverySwap && gui.state() == GuiHands.State.FAILED) {
+                // Give workspace recovery and an ordered clear a turn before
+                // trying the same backpack exchange again.
+                mealRetryTick = currentTick + 20;
+            }
+            recoverySwap = combatSwap = false;
+        }
         if (player.isInLava() || burning) {
             manualShelterTicks = 0;
             abortShelter(40);
@@ -514,10 +524,16 @@ final class SurvivalReflexes {
         if ((client.currentScreen != null || gui.isBusy()) && eatingTicks == 0
                 && !player.isOnFire() && foodLevel > 4) return false;
         int slot = mealSlot(player, foodLevel, false);
+        // The authorized use tracks its own debit. Let it issue the bite and
+        // confirm the inventory change before considering another serving.
+        if (slot >= 0 && foregroundMeal != null && FoodRecovery.target(foregroundMeal).equals(
+                Registries.ITEM.getId(player.getInventory().getStack(slot).getItem()).getPath())) return false;
         if (slot < 0) {
             eatingTicks = 0;
             return false;
         }
+        if (player.getInventory().getStack(slot).isOf(Items.ROTTEN_FLESH)
+                && (!player.isOnGround() || player.isTouchingWater() || player.isOnFire() || player.hurtTime > 0)) return false;
         if (slot >= 9) {
             eatingTicks = 0;
             var item = player.getInventory().getStack(slot).getItem();
@@ -553,19 +569,24 @@ final class SurvivalReflexes {
     private int mealSlot(ClientPlayerEntity player, int foodLevel, boolean sheltered) {
         int ready = motor.findHotbarFood(false);
         if (ready >= 0) return ready;
-        boolean considerRaw = foodLevel <= 6 || shouldAllowEmergencyRawFood(player.getHealth(), foodLevel, false);
+        boolean considerRaw = foodLevel <= 6 || player.getHealth() < 12 && foodLevel < 18;
         boolean canCook = considerRaw && !sheltered && canCookMealSoon(player, lastTickSeen);
-        return recoveryFoodSlot(player.getInventory(), player.getHealth(), foodLevel, canCook);
+        return recoveryFoodSlot(player.getInventory(), player.getHealth(), foodLevel, canCook,
+            player.hasStatusEffect(net.minecraft.entity.effect.StatusEffects.HUNGER));
     }
 
     /** Compare hotbar and backpack before risking Hunger. Offhand and cursor can't be swapped here. */
     static int recoveryFoodSlot(Inventory inventory, float health, int hunger, boolean canCook) {
+        return recoveryFoodSlot(inventory, health, hunger, canCook, false);
+    }
+
+    static int recoveryFoodSlot(Inventory inventory, float health, int hunger, boolean canCook, boolean hungerEffect) {
         int best = -1;
         int bestScore = 0;
         for (int i = 0; i < 36; i++) {
             ItemStack stack = inventory.getStack(i);
             int score = Motor.foodScore(stack, true);
-            if (score > bestScore && ItemUse.canEat(stack, health, hunger, canCook, false)) {
+            if (score > bestScore && ItemUse.canEat(stack, health, hunger, canCook, false, hungerEffect)) {
                 bestScore = score;
                 best = i;
             }
@@ -573,8 +594,17 @@ final class SurvivalReflexes {
         return best;
     }
 
+    static boolean hasCookingInput(Inventory inventory) {
+        for (int i = 0; i < 36; i++) {
+            if (TaskRunner.cookedOf(inventory.getStack(i).getItem()) != null) return true;
+        }
+        return false;
+    }
+
     boolean canCookMealSoon(ClientPlayerEntity player, int tick) {
-        if (player.isOnFire() || foodRecovery.preparationBlocked(tick)) return false;
+        if (player.isOnFire()) return false;
+        if (foodRecovery.mealExpected(tick)) return true;
+        if (foodRecovery.preparationBlocked(tick) || !hasCookingInput(player.getInventory())) return false;
         int fuel = GuiHands.countFuelUnits(player);
         if (fuel == 0) return false;
         if (GuiHands.countItem(player, Items.FURNACE) > 0
@@ -592,6 +622,10 @@ final class SurvivalReflexes {
             if (!wanted.test(player.getInventory().getStack(i))) continue;
             closeScreenIfOpen();
             recoverySwap = extinguish ? gui.startWaterRescueSwap() : gui.startHotbarSwap(wanted);
+            if (!recoverySwap && !extinguish) {
+                mealRetryTick = lastTickSeen + 20;
+                return false;
+            }
             gui.tick();
             return true;
         }

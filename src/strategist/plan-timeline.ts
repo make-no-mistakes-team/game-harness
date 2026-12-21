@@ -105,7 +105,7 @@ export class PlanTimeline {
   private writes = Promise.resolve();
   private failed = false;
 
-  constructor(private readonly dir: string, private readonly startMs: number) {}
+  constructor(private readonly dir: string, private readonly startMs: number, private readonly elapsedMs?: () => number) {}
 
   published(planId: string, tasks: readonly Description[]) {
     if (this.pending.size >= 4) this.pending.delete(this.pending.keys().next().value!);
@@ -153,7 +153,7 @@ export class PlanTimeline {
       const done = this.entries.findIndex(e => e.status !== "planned" && e.status !== "active");
       this.entries.splice(Math.max(done, 0), 1);
     }
-    this.lastMs = Math.max(this.lastMs, now - this.startMs);
+    this.lastMs = Math.max(this.lastMs, this.elapsedMs?.() ?? now - this.startMs);
     const revision = { seq: ++this.seq, life: s.life, atMs: this.lastMs, nodes: tree(this.entries, s.life) };
     const line = JSON.stringify(revision) + "\n";
     this.writes = this.writes.then(() => appendFile(join(this.dir, "plan-events.jsonl"), line, { mode: 0o600 }))

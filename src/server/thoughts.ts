@@ -85,17 +85,19 @@ export class ThoughtLog {
   private accept(line: string) {
     if (!line.includes('"plan_published"')) return;
     try {
-      const value = JSON.parse(line) as { event?: unknown; at?: unknown; summary?: unknown; rationale?: unknown };
+      const value = JSON.parse(line) as { event?: unknown; at?: unknown; elapsedMs?: unknown; summary?: unknown; rationale?: unknown };
       if (value.event !== "plan_published" || typeof value.at !== "string") return;
       const summary = typeof value.summary === "string" ? value.summary.trim() : "";
       const rationale = typeof value.rationale === "string" ? value.rationale.trim() : "";
       const text = displayThought(summary || rationale);
       const at = Date.parse(value.at);
       if (!text || !Number.isFinite(at)) return;
-      const key = `${value.at}\0${text}`;
+      const atMs = typeof value.elapsedMs === "number" && Number.isSafeInteger(value.elapsedMs) && value.elapsedMs >= 0
+        ? value.elapsedMs : Math.max(0, at - this.startMs);
+      const key = `${value.at}\0${atMs}\0${text}`;
       if (this.accepted.has(key)) return;
       this.accepted.add(key);
-      this.items.push({ n: this.items.length, atMs: Math.max(0, at - this.startMs), text, source: summary ? "summary" : "rationale" });
+      this.items.push({ n: this.items.length, atMs, text, source: summary ? "summary" : "rationale" });
     } catch { /* Ignore a torn or foreign line. */ }
   }
 

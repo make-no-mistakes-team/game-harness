@@ -5,6 +5,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createApplication } from "../src/server/index.ts";
 import { RunHistory, slots, videoRange } from "../src/server/history.ts";
+import { PlanTimeline } from "../src/strategist/plan-timeline.ts";
 import type { PlanRevision } from "../src/shared/plan.ts";
 
 // macOS exposes temporary paths through the /var symlink.
@@ -423,5 +424,32 @@ test("Mac replay aligns to the first captured frame, never encoder startup or th
     expect((await history.replay(run)).videoOffsetMs).toBeNull();
     await appendFile(file, '{"event":"first_frame","elapsedMs":3000,"videoOffsetMs":1650}\n');
     expect((await history.replay(run)).videoOffsetMs).toBe(1650);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test.each([0, 600_000, -90_000])("Mac replay keeps plans and thoughts with vitals across a %d ms wall adjustment", async jump => {
+  const root = await mkdtemp(join(tmpdir(), "replay-clocks-"));
+  try {
+    const dir = await fixture(root);
+    const start = Date.parse(startedAt), elapsedMs = 12_000, wall = start + elapsedMs + jump;
+    await writeFile(join(dir, "declaration.json"), JSON.stringify({
+      ...declaration, recording: { ...declaration.recording, backend: "mac-frame-pipe" },
+    }));
+    await writeFile(join(dir, "history.jsonl"), '{"event":"first_frame","elapsedMs":5000,"videoOffsetMs":4500}\n');
+    await writeFile(join(dir, "gui-timeline.jsonl"), JSON.stringify({ atMs: elapsedMs, health: 19 }) + "\n");
+    const timeline = new PlanTimeline(dir, start, () => elapsedMs);
+    timeline.published("work", [{ label: "Get wood", path: ["Tools"] }]);
+    timeline.observe({ life: 1, tick: 40, dimension: "minecraft:overworld", queuedTasks: [], recentReceipts: [],
+      appliedPlan: { planId: "work" }, activeTask: { id: "work-1", source: "model" } }, wall);
+    expect(await timeline.drain()).toBe(true);
+    await mkdir(join(dir, "strategist"));
+    await writeFile(join(dir, "strategist/events.jsonl"), JSON.stringify({
+      event: "plan_published", at: new Date(wall).toISOString(), elapsedMs, rationale: "Get wood",
+    }) + "\n");
+    const history = new RunHistory(root);
+    const replay = await history.replay(run);
+    const plan = await history.plan(run, 0);
+    expect(replay.videoOffsetMs).toBe(4500);
+    expect([replay.timeline[0]?.atMs, replay.thoughts[0]?.atMs, plan.items[0]?.atMs]).toEqual([12000, 12000, 12000]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

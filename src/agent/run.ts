@@ -955,6 +955,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       ...(oreAssistance ? { campaignProof: false, assistance: oreAssistance.kind } : {}) };
     const expeditionAdvisor = localOptions && composeMacroStrategist({
       model: localOptions.model,
+      ...(capture ? { elapsedMs: () => clock.stamp().elapsedMs } : {}),
       dir, goal, startedAt, objective: localOptions.task ?? "", authDirectory: process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
       ...(!revealOres ? { experiencePath: path.join(AGENT_LOCAL, `experience-${executionSlot}.json`) } : {}),
       signal,

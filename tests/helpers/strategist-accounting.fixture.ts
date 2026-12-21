@@ -66,7 +66,7 @@ try {
   const state = { v: 2, run: basename(dir), life: 1, dimension: "minecraft:overworld", visit: 3, tick: 1, goal: "diamond", health: 20,
     food: 20, y: 64, status: "playing", inventory: {}, queuedTasks: [], recentReceipts: [] };
   const strategist = composeMacroStrategist({ model: desktop ? { ...model, reasoning: "high" } : model,
-    dir, goal: "diamond", objective: "", authDirectory: root,
+    dir, goal: "diamond", objective: "", authDirectory: root, elapsedMs: () => 12_000,
     signal: signal.signal, assertDisplay() {} });
   await mkdir(join(dir, "strategist"), { recursive: true });
   const save = (value: unknown) => writeFile(join(dir, "strategist/state.json"), JSON.stringify(value));
@@ -98,7 +98,7 @@ try {
   }
   const events = (await readFile(join(dir, "strategist/events.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
   const published = events.filter(event => event.event === "plan_published");
-  if (published.length !== 2 || published[0].buffer.state !== "empty" ||
+  if (published.length !== 2 || published.some(row => row.elapsedMs !== 12_000) || published[0].buffer.state !== "empty" ||
       published[0].summary !== (desktop ? "Look for reachable timber." : undefined) ||
       published[1].summary !== undefined || published[1].rationale !== "gather") {
     throw new Error("Published thoughts must prefer summaries, retain rationale fallback, and omit failed calls.");

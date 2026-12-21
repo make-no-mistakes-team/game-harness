@@ -152,6 +152,8 @@ export interface StrategistOptions {
   readonly dir: string;
   readonly goal: string;
   readonly startedAt?: string;
+  /** Sample only when publishing replay data. Does not drive planning or deadlines. */
+  readonly elapsedMs?: () => number;
   readonly objective: string;
   readonly authDirectory: string;
   readonly experiencePath?: string;
@@ -446,7 +448,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   const statePath = join(stratDir, "state.json");
   const planPath = join(stratDir, "plan.json");
   const eventsPath = join(stratDir, "events.jsonl");
-  const timeline = new PlanTimeline(options.dir, options.startedAt ? Date.parse(options.startedAt) : Date.now());
+  const timeline = new PlanTimeline(options.dir, options.startedAt ? Date.parse(options.startedAt) : Date.now(), options.elapsedMs);
   let completion: { id: string; report: string } | undefined;
   const modelName = survivalModelIdentity(options.model);
   const preview = process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? liveThoughtWriter(stratDir) : null;
@@ -799,7 +801,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       pendingNotes = { memory: parsed.memoryNotes,
         summary: `t=${st.tick} life=${st.life} [${parsed.combatStance}]: ${taskSummary} | ${parsed.rationale}` };
       await logEvent("plan_published", {
-        planId,
+        elapsedMs: options.elapsedMs?.(), planId,
         ...request,
         replaceQueue: parsed.replaceQueue,
         latencyMs: Math.round(performance.now() - startedMs),

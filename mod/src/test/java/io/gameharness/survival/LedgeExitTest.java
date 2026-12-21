@@ -348,4 +348,10 @@ final class LedgeExitTest {
         assertNull(LedgeExit.drop(FEET, HEALTHY, p -> p.equals(other.north().down())
             ? Blocks.STONE.getDefaultState() : shelf.apply(p), java.util.Set.of(), other::equals));
     }
+
+    @Test void aDustingOfSnowOverAFirmTreadIsStillAWalkableTread() {
+        VanillaTags.load();
+        assertEquals(LedgeExit.Cell.OPEN, LedgeExit.cell(Blocks.SNOW.getDefaultState()));
+        assertEquals(LedgeExit.Cell.BLOCKED, LedgeExit.cell(Blocks.POWDER_SNOW.getDefaultState()));
+    }
 }

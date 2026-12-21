@@ -15,9 +15,10 @@ import net.minecraft.util.math.MathHelper;
 final class StairApproach {
     enum Action { DIG, LOOK, APPROACH, SCOUT, BLOCKED }
     private final List<BlockPos> rejected = new ArrayList<>();
-    private BlockPos origin, target;
+    private BlockPos origin, target, attemptFrom;
+    private int localFailures;
     private int spent, last, check, progress, looks, sinceLook, refusedAt = -1;
-    private float turn;
+    private float turn, initialYaw;
     private double best;
     private boolean hint;
     private Pathfinder.Plan path;
@@ -30,7 +31,8 @@ final class StairApproach {
     void follow(Pathfinder.Plan plan) { path = plan; }
 
     void clear() {
-        origin = target = null;
+        origin = target = attemptFrom = null;
+        localFailures = 0;
         path = null;
         rejected.clear();
         spent = looks = check = 0;
@@ -80,6 +82,12 @@ final class StairApproach {
         return false;
     }
 
+    // A landmark directly underneath the player offers no walking
+    // direction. Only a witnessed bank can be a nearby destination.
+    private static boolean bearing(BlockPos feet, BlockPos at) {
+        return Math.hypot(feet.getX() - at.getX(), feet.getZ() - at.getZ()) > 2;
+    }
+
     private boolean allowed(BlockPos feet, BlockPos at, Predicate<BlockPos> accept) {
         if (feet.getSquaredDistance(at) > 64 * 64 || Math.abs(feet.getY() - at.getY()) > 12) return false;
         for (var old : rejected) if (at.getSquaredDistance(old) < 16) return false;
@@ -99,7 +107,7 @@ final class StairApproach {
             if (ready(sight, at)) {
                 near = d;
                 ground = at;
-            } else if (!firmOnly && d > 4 && d < distance && !thin(sight, at) && !wet(sight, at)) {
+            } else if (!firmOnly && d < distance && bearing(feet, at) && !thin(sight, at) && !wet(sight, at)) {
                 distance = d;
                 landmark = at;
             }
@@ -107,7 +115,7 @@ final class StairApproach {
         if (ground != null || firmOnly) return ground;
         for (var log : sight.observedLogs()) {
             double d = feet.getSquaredDistance(log);
-            if (d > 9 && d < distance && allowed(feet, log, accept) && sight.getObserved(log) != null) {
+            if (d > 9 && d < distance && bearing(feet, log) && allowed(feet, log, accept) && sight.getObserved(log) != null) {
                 distance = d;
                 landmark = log;
             }
@@ -116,7 +124,10 @@ final class StairApproach {
     }
 
     void reject() {
-        if (target != null) rejected.add(target);
+        if (target != null) {
+            rejected.add(target);
+            localFailures++;
+        }
         target = null;
         path = null;
         check = 0;
@@ -135,7 +146,12 @@ final class StairApproach {
         }
         if (!active()) {
             origin = feet.toImmutable();
-            turn = yaw;
+            turn = initialYaw = yaw;
+        }
+        if (attemptFrom == null || grounded && (feet.getY() < attemptFrom.getY()
+                || feet.getSquaredDistance(attemptFrom) >= 16)) {
+            attemptFrom = feet.toImmutable();
+            localFailures = 0;
         }
         spent++;
         if (target != null) {
@@ -146,6 +162,12 @@ final class StairApproach {
             }
             if (spent - progress >= 36 || grounded && (now == 0 || hint && now <= 4)
                     || !accept.test(target) || !hint && !ready(sight, target)) reject();
+        }
+        // Never rotate through every remembered bank below a single
+        // shelf just because the next one has individually solid footing.
+        if (localFailures >= 5) {
+            if (refusedAt < 0) refusedAt = tick;
+            return Action.BLOCKED;
         }
         // A tree suggests a bearing only until a genuine landing comes into
         // view. Don't keep aiming at a trunk across the next bay.
@@ -172,7 +194,9 @@ final class StairApproach {
         if (target != null) return Action.APPROACH;
         if (looks < 3 && (spent == 1 || Math.abs(MathHelper.wrapDegrees(yaw - turn)) < 12
                 || spent - sinceLook >= 12)) {
-            turn = yaw + 100;
+            // Look to either side of one fixed orientation. Resampling
+            // the yaw after each glance would wind up a full turn.
+            turn = initialYaw + (looks == 0 ? 70 : looks == 1 ? -70 : -145);
             sinceLook = spent;
             looks++;
         }

@@ -207,6 +207,7 @@ final class TaskRunner {
     private final FoodRecovery foodRecovery;
     private HarvestPickup harvestPickup;
     private BlockPos pursuitRoute;
+    private final LedgeExit.Search shelfSearch = new LedgeExit.Search();
     private BlockPos ledgeExit;
     private BlockPos ledgeCut;
     private int ledgeCutUntil;
@@ -2263,6 +2264,8 @@ final class TaskRunner {
                 workMineFace(player, world, activeTargetBlock, "mining stone");
                 return;
             }
+            if (below && openSurface(player, world)
+                    && tryLowerTread(player, world, activeTargetBlock, currentTick)) return;
             boolean trySurfaceWalk = !isUndergroundOrRoofed(player, world)
                 && activeTargetBlock.getSquaredDistance(player.getBlockPos()) > 5.0 * 5.0
                 && activeTargetBlock.getY() >= player.getBlockY() - 8;
@@ -4989,6 +4992,7 @@ final class TaskRunner {
         crossingRequest = null;
         survey = new SurfaceSurvey();
         hunt = new HuntPursuit();
+        shelfSearch.clear();
         pursuitRoute = ledgeExit = ledgeCut = null;
         outdatedDrop = null;
         ledgeLastPos = exploreLastPos = null;
@@ -8219,16 +8223,16 @@ final class TaskRunner {
             finishActive("timeout", "estimated drop lifetime elapsed", currentTick);
             return;
         }
+        boolean nearby = distance <= DeathMemory.SCATTER_RADIUS;
         if (result == DeathMemory.ReturnJourney.Result.STALLED || player.isSubmergedInWater()
                 || player.getAir() < 240 || player.getHealth() <= 6 || player.isOnFire() || player.isInLava()
                 || perception.hasIncomingArrow() || behindRetreat(feet, targetPos)
                 || threatenedDuringRecovery(player)) {
             String reason = result == DeathMemory.ReturnJourney.Result.STALLED
-                ? "no further safe progress at death site" : "unsafe to continue recovery";
+                ? recoveryStall(distance) : "unsafe to continue recovery";
             finishActive("partial", reason + (rec == null ? "" : "; missing " + rec.missingItems()), currentTick);
             return;
         }
-        boolean nearby = distance <= DeathMemory.SCATTER_RADIUS;
         if (nearby && recoverVisibleDrop(player, targetPos, rec, currentTick)) return;
         if (dropChaseEntityId != -1) {
             dropChaseEntityId = -1;
@@ -8244,6 +8248,7 @@ final class TaskRunner {
             statusText = "checking for scattered supplies" + (rec != null && rec.partial() ? " (partial recovery)" : "");
             return;
         }
+        if (!nearby && tryLowerTread(player, world, targetPos, currentTick)) return;
         if (!nearby && (currentTick < overlandDetourUntil || ledgeExit != null)) {
             exploreForResources(player, world, currentTick, "traveling overland toward death site");
             return;
@@ -8264,6 +8269,11 @@ final class TaskRunner {
             overlandDetourUntil = currentTick + 40;
             exploreForResources(player, world, currentTick, "traveling overland toward death site");
         }
+    }
+
+    static String recoveryStall(double distance) {
+        return distance <= DeathMemory.SCATTER_RADIUS ? "no further safe progress at death site"
+            : "recovery route stalled " + Math.round(distance) + "m from death site";
     }
 
     private boolean threatenedDuringRecovery(ClientPlayerEntity player) {
@@ -10570,6 +10580,11 @@ final class TaskRunner {
         return player.getBlockY() >= 60 && world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()) >= 12;
     }
 
+    static boolean seekStairSite(Perception sight, BlockPos feet, boolean permitted, LedgeExit.Probe probe) {
+        return !permitted || StairApproach.thin(sight, feet) || StairApproach.wet(sight, feet)
+            || !StairApproach.ready(sight, feet) && LedgeExit.hasLip(feet, probe);
+    }
+
     private boolean approachStair(ClientPlayerEntity player, ClientWorld world, String purpose, int threshold, int tick) {
         BlockPos feet = player.getBlockPos();
         boolean surface = openSurface(player, world);
@@ -10580,9 +10595,10 @@ final class TaskRunner {
             return false;
         }
         if ((player.isTouchingWater() || shoreExit.active()) && leaveWater(player, tick)) return true;
-        if (!stairApproach.active() && (!player.isOnGround()
-                || !StairApproach.thin(perception, feet) && !StairApproach.wet(perception, feet)
-                && (progressMonitor == null || progressMonitor.permitsStair(feet, threshold, tick)))) return false;
+        if (!stairApproach.active() && (!player.isOnGround() || !seekStairSite(perception, feet,
+                progressMonitor == null || progressMonitor.permitsStair(feet, threshold, tick), this::ledgeCell))) return false;
+        if (!StairApproach.ready(perception, feet)
+                && tryLowerTread(player, world, stairApproach.target(), tick)) return true;
         var previous = stairApproach.target();
         var action = stairApproach.next(perception, feet, player.isOnGround() && !player.isTouchingWater(),
             player.getYaw(), tick, at -> (progressMonitor == null || progressMonitor.permitsStair(at, threshold, tick))
@@ -10600,7 +10616,7 @@ final class TaskRunner {
                 return false;
             }
             case LOOK -> {
-                motor.lookAtAngles(stairApproach.turn(), 5, Motor.LookMode.NORMAL);
+                motor.lookAtAngles(stairApproach.turn(), 12, Motor.LookMode.SCAN);
                 statusText = "looking for solid ground to mine " + purpose;
             }
             case SCOUT -> exploreForResources(player, world, tick, "seeking an inland approach for " + purpose);
@@ -10621,6 +10637,11 @@ final class TaskRunner {
                     var state = route.tick(tick, false);
                     if (state != RouteExecutor.Status.RUNNING) route.clear();
                     if (state == RouteExecutor.Status.STUCK) stairApproach.reject();
+                } else if (goal.getY() < feet.getY() - 1
+                        && Math.hypot(goal.getX() - feet.getX(), goal.getZ() - feet.getZ()) <= 3) {
+                    statusText = "checking the lower approach to firm ground";
+                    motor.lookAtPoint(Vec3d.ofCenter(goal), Motor.LookMode.SCAN);
+                    perception.inspectWaterline(Vec3d.ofCenter(goal.down()));
                 } else {
                     double bearing = Math.atan2(goal.getZ() - feet.getZ(), goal.getX() - feet.getX());
                     walkDryHeading(player, world, bearing, tick, statusText, goal);
@@ -10966,7 +10987,13 @@ final class TaskRunner {
                                java.util.function.Predicate<BlockPos> canCut) {
         if (!recovering && (followingRoute || !LedgeExit.elevated(tread, probe)
                 && !LedgeExit.endsAhead(tread, heading, probe))) return new LedgePlan(LedgeAction.KEEP_ROUTE, null);
-        BlockPos landing = LedgeExit.choose(tread, heading, health, probe);
+        return lowerPlan(tread, heading, health, recovering, probe, canCut, p -> false);
+    }
+
+    private static LedgePlan lowerPlan(BlockPos tread, double heading, float health, boolean recovering,
+                                      LedgeExit.Probe probe, java.util.function.Predicate<BlockPos> canCut,
+                                      java.util.function.Predicate<BlockPos> visited) {
+        BlockPos landing = LedgeExit.choose(tread, heading, health, probe, visited);
         if (landing != null) return new LedgePlan(LedgeAction.STEP, landing);
         BlockPos notch = LedgeExit.stepCut(tread, heading, health, probe, canCut);
         if (notch != null) return new LedgePlan(LedgeAction.CUT, notch);
@@ -10978,6 +11005,67 @@ final class TaskRunner {
         return ledgePlan(tread, heading, player.getHealth(), route.hasPlan(), recovering,
             p -> lastTick < blockedLedgeUntil && p.equals(blockedLedgeFloor) ? LedgeExit.Cell.BLOCKED : ledgeCell(p),
             p -> canCutStep(player, p));
+    }
+
+    /** A distant destination can be correct even if the current partial
+     * path only returns to the same shelf. Keep complete routes and let
+     * ordinary travel establish progress before considering a side exit. */
+    static LedgePlan lowerTread(LedgeExit.Search search, BlockPos tread, double heading, float health,
+                                int tick, Pathfinder.Plan path, LedgeExit.Probe probe,
+                                java.util.function.Predicate<BlockPos> canCut,
+                                java.util.function.Predicate<BlockPos> unseen) {
+        var keep = new LedgePlan(LedgeAction.KEEP_ROUTE, null);
+        if (!search.confined(tread, tick) || path != null && path.complete()
+                || !LedgeExit.hasLip(tread, probe)) return keep;
+        var plan = lowerPlan(tread, heading, health, true, probe, canCut, search::visited);
+        if (plan.action() != LedgeAction.INSPECT) return plan;
+        BlockPos edge = search.inspection(tread, heading, probe, unseen);
+        return edge == null ? keep : new LedgePlan(LedgeAction.INSPECT, edge);
+    }
+
+    private boolean tryLowerTread(ClientPlayerEntity player, ClientWorld world, BlockPos destination, int tick) {
+        if (changingPlan || !canMineNow(player) || player.isUsingItem() || player.hasVehicle() || player.isOnFire()
+                || route.isMidPillar() || route.isMidBridge() || motor.isMining() || committedOreWork()
+                || passage.target() != null || course.swimming() || crossing.active() || shoreExit.active()
+                || ledgeExit != null || ledgeCut != null || tick < ledgeRetryTick || reflexes.flood.near(player.getBlockPos())
+                || descent.preferredMethod() == SafeDescent.Method.AVOID || perception.hasIncomingArrow()
+                || !perception.activeThreats(player).isEmpty() || escapeHeading != null && tick - escapedAt < 100) return false;
+        BlockPos tread = ledgeTread(player);
+        if (tread == null) return false;
+        double heading = destination == null ? exploreHeadingRad
+            : Math.atan2(destination.getZ() - tread.getZ(), destination.getX() - tread.getX());
+        var plan = lowerTread(shelfSearch, tread, heading, player.getHealth(), tick,
+            route.hasPlan() ? route.currentPlan() : null,
+            p -> tick < blockedLedgeUntil && p.equals(blockedLedgeFloor) ? LedgeExit.Cell.BLOCKED : ledgeCell(p),
+            p -> canCutStep(player, p), p -> perception.getObserved(p) == null);
+        if (plan.action() == LedgeAction.KEEP_ROUTE || behindRetreat(tread, plan.target())) return false;
+        route.clear();
+        replanCooldown = sideStepUntil = overlandDetourUntil = 0;
+        if (plan.action() == LedgeAction.INSPECT) {
+            BlockPos edge = plan.target();
+            BlockPos vantage = LedgeExit.vantage(tread, edge, this::checkedTread);
+            if (vantage == null) return false;
+            Vec3d center = Vec3d.ofBottomCenter(vantage);
+            if (!tread.equals(vantage)) {
+                motor.moveToward(center, false, false, false, true);
+                statusText = "walking to a supported view of the ledge";
+                return true;
+            }
+            Vec3d direction = Vec3d.ofBottomCenter(edge).subtract(center);
+            // Stay inside the support while bringing the fall column into
+            // view. Only first-hit rays can supply the missing evidence.
+            motor.moveToward(center.add(direction.multiply(.32)), false, false, true, false);
+            motor.lookAtPoint(Vec3d.ofCenter(edge.down(3)), Motor.LookMode.SCAN);
+            for (int down = 2; down <= 4; down++) perception.inspectWaterline(Vec3d.ofCenter(edge.down(down)));
+            statusText = "checking footing below the ledge";
+            return true;
+        }
+        if (plan.action() == LedgeAction.CUT) return beginLedgeCut(player, plan.target(), tick);
+        ledgeExit = plan.target();
+        ledgeLastPos = player.getPos();
+        ledgeStuckTicks = 0;
+        statusText = "stepping down to observed footing";
+        return descendFromLedge(player, world);
     }
 
     private boolean recoverLedge(ClientPlayerEntity player, ClientWorld world, int tick) {
@@ -11013,6 +11101,7 @@ final class TaskRunner {
     }
 
     private boolean canCutStep(ClientPlayerEntity player, BlockPos step) {
+        if (portal != null && portal.protects(step)) return false;
         BlockState seen = perception.getObserved(step);
         if (LedgeExit.dryLeaf(seen)) return canCutLeaf(player, step);
         return seen != null && (disposableWall(seen) || seen.isIn(BlockTags.DIRT))

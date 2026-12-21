@@ -205,4 +205,24 @@ final class StairApproachTest {
         assertTrue(journey.admit(detour, net.minecraft.util.math.Vec3d.ofBottomCenter(feet), true));
         assertEquals(16, journey.level());
     }
+
+    @Test void freshCoordinatesOnTheSameUnreachableLayerDoNotRestartTheWholeApproach() {
+        var shelf = ORIGIN.up(10);
+        tread(shelf, Blocks.STONE);
+        sight.recordObserved(shelf.down(2), Blocks.AIR.getDefaultState(), false);
+        for (int i = 1; i <= 11; i++) {
+            BlockPos goal = shelf.north(i * 5).down(5);
+            tread(goal, Blocks.GRASS_BLOCK);
+            tread(goal.east(), Blocks.DIRT);
+        }
+        var goals = new java.util.HashSet<BlockPos>();
+        for (int tick = 1; tick <= 200; tick++) {
+            var action = decide(shelf, tick);
+            if (action == BLOCKED) break;
+            if (action == APPROACH) goals.add(search.target());
+        }
+        assertTrue(goals.size() <= 5, "retargeted " + goals.size() + " times without leaving the same tread");
+        assertEquals(BLOCKED, decide(shelf, 201));
+        assertEquals(DIG, decide(shelf.north(5).down(5), 202), "real touchdown still counts");
+    }
 }

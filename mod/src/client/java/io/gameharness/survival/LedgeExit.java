@@ -1,5 +1,6 @@
 package io.gameharness.survival;
 
+import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -60,6 +61,91 @@ final class LedgeExit {
         return null;
     }
 
+    /** Count work on the same small shelf, independently of target
+     * selection and route churn. A new lower footing buys a fresh survey. */
+    static final class Search {
+        private BlockPos origin, looking;
+        private int lastTick, effort, looks, started;
+        private final Set<BlockPos> checked = new HashSet<>();
+        private final Set<BlockPos> visited = new HashSet<>();
+
+        void clear() {
+            origin = looking = null;
+            checked.clear();
+            visited.clear();
+            effort = looks = 0;
+        }
+
+        boolean visited(BlockPos feet) { return visited.contains(feet); }
+
+        boolean confined(BlockPos feet, int tick) {
+            if (origin != null && (tick - lastTick > 160 || feet.getY() < origin.getY()
+                    || feet.getSquaredDistance(origin) >= 16)) clear();
+            if (origin == null) origin = feet.toImmutable();
+            visited.add(feet.toImmutable());
+            if (tick != lastTick) effort++;
+            lastTick = tick;
+            return effort >= 28;
+        }
+
+        // Inspect the lip, not a landmark underneath it. Limit the number
+        // of turns even if the player is moving between adjacent treads.
+        BlockPos inspection(BlockPos feet, double heading, Probe probe, Predicate<BlockPos> unseen) {
+            if (looking != null) {
+                if (effort - started < 36 && vantage(feet, looking, probe) != null
+                        && missing(looking, probe, unseen)) return looking;
+                looking = null;
+            }
+            if (looks >= 4) return null;
+            Direction first = Direction.fromHorizontalDegrees((float) Math.toDegrees(heading) - 90);
+            for (var side : new Direction[]{first, first.rotateYClockwise(),
+                    first.rotateYCounterclockwise(), first.getOpposite()}) {
+                BlockPos edge = lip(feet, side, probe);
+                if (edge != null && missing(edge, probe, unseen) && checked.add(edge)) {
+                    started = effort;
+                    looks++;
+                    looking = edge;
+                    return edge;
+                }
+            }
+            return null;
+        }
+
+        private boolean missing(BlockPos edge, Probe probe, Predicate<BlockPos> unseen) {
+            for (int drop = 2; drop <= 4; drop++) {
+                BlockPos p = edge.down(drop);
+                if (unseen.test(p)) return true;
+                if (probe.at(p) != Cell.OPEN) break;
+            }
+            return false;
+        }
+    }
+
+    private static BlockPos lip(BlockPos feet, Direction side, Probe probe) {
+        BlockPos edge = feet.offset(side);
+        for (int i = 0; i < 3; i++, edge = edge.offset(side)) {
+            if (openLip(edge, probe)) return edge;
+            if (!tread(edge, probe)) return null;
+        }
+        return null;
+    }
+
+    // Only approach the last supported square on a straight, observed
+    // stretch. The adjacent air column is a sightline, not a destination.
+    static BlockPos vantage(BlockPos feet, BlockPos edge, Probe probe) {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            if (edge.equals(lip(feet, side, probe))) return edge.offset(side.getOpposite());
+        }
+        return null;
+    }
+
+    /** Evidence of a broken surface, including a lip alongside the
+     * current route. An unseen floor by itself is not a landing. */
+    static boolean hasLip(BlockPos feet, Probe probe) {
+        for (Direction side : Direction.Type.HORIZONTAL) if (lip(feet, side, probe) != null) return true;
+        return false;
+    }
+
     /** Classify the terrain by connections, regardless of the support material. */
     static boolean elevated(BlockPos feet, Probe probe) {
         boolean lip = false;
@@ -84,6 +170,10 @@ final class LedgeExit {
     }
 
     static BlockPos choose(BlockPos feet, double heading, float health, Probe probe) {
+        return choose(feet, heading, health, probe, p -> false);
+    }
+
+    static BlockPos choose(BlockPos feet, double heading, float health, Probe probe, Predicate<BlockPos> visited) {
         double bestScore = Double.NEGATIVE_INFINITY;
         BlockPos best = null;
         double forwardX = Math.cos(heading), forwardZ = Math.sin(heading);
@@ -96,6 +186,7 @@ final class LedgeExit {
                 double distance = Math.hypot(dx, dz);
                 double score = (probe.at(landing.down()) == Cell.GROUND ? 18 : 0) - 2 * distance
                     - 4 * (feet.getY() - landing.getY()) + 2 * (dx * forwardX + dz * forwardZ) / distance;
+                if (visited.test(landing)) score -= 32;
                 if (score > bestScore) {
                     bestScore = score;
                     best = landing;

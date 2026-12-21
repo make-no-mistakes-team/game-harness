@@ -65,6 +65,18 @@ class TerrainPassageTest {
         assertTrue(TerrainPassage.island(7, 0));
     }
 
+    @Test void aSunlitStepDoesNotEndAnAscentWithoutRoomToLeaveTheShaft() {
+        var ledge = new BlockPos(0, 55, 0);
+        // A narrow path cut in a vertical wall. The upper ground is too
+        // high to appear in the remembered rim samples.
+        ShoreExit.Probe cliff = p -> p.getX() < 0 ? SOLID : p.getX() == 0 && p.getY() == 54 ? SOLID : OPEN;
+        assertTrue(TerrainPassage.belowRim(ledge, cliff));
+        ShoreExit.Probe valley = p -> p.getY() == 54 ? SOLID : OPEN;
+        assertFalse(TerrainPassage.belowRim(ledge, valley));
+        ShoreExit.Probe bank = p -> p.getX() < 0 ? WATER : valley.at(p);
+        assertFalse(TerrainPassage.belowRim(ledge, bank));
+    }
+
     @Test void openSkyBelowANearbyRimIsNotAnExitAndTheRouteTargetsTheUpperBank() {
         ShoreExit.Probe cliff = p -> {
             if (p.getX() >= 7) return p.getY() == 68 ? SOLID : p.getY() > 68 ? OPEN : BLOCKED;

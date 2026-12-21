@@ -242,6 +242,27 @@ final class TravelProgressTest {
     }
 
     @Test
+    void slowRockCutsEarnTimeOnlyUponReachingANewSupportedLevel() {
+        progress.begin(START, null, 0);
+        progress.observe(START, true, 0, 0, true);
+        int elapsed = 0;
+        int credited = 0;
+        for (int step = 1; step <= 12; step++) {
+            for (int cut = 0; cut < 3; cut++) {
+                elapsed += 150;
+                progress.bareHandedCut();
+                assertEquals(credited, progress.observe(START.up(step - 1), true, elapsed, elapsed, true));
+            }
+            assertEquals(credited, progress.observe(START.up(step), false, elapsed, elapsed, true));
+            elapsed += 8;
+            credited = progress.observe(START.up(step), true, elapsed, elapsed, true);
+            assertTrue(TaskRunner.effectiveActiveTicks(elapsed, credited) < 1800);
+        }
+        assertEquals(credited, progress.observe(START.up(11), true, elapsed + 91, elapsed + 91, true));
+        assertEquals(credited, progress.observe(START.up(12), true, elapsed + 300, elapsed + 300, true));
+    }
+
+    @Test
     void onlyLandedStepsCountAndEvenSteadyExcavationHasALimit() {
         progress.begin(START, START.up(100), 0);
         assertEquals(0, progress.observe(START.up(), false, 40, 40, false));

@@ -133,6 +133,10 @@ final class TerrainPassage {
     }
 
     static boolean belowRim(BlockPos feet, ShoreExit.Probe probe) {
+        // A shelf on the wall of an open shaft can see full daylight
+        // with no dry exit in sight. The upper rim need not be visible.
+        if (feet.getY() < 64 && !usableBank(feet, probe)
+                && (feet.getY() < 60 || exposedLip(feet, probe))) return true;
         int high = 0;
         BlockPos.Mutable cell = new BlockPos.Mutable();
         for (int i = 0; i < 12; i++) {
@@ -145,6 +149,29 @@ final class TerrainPassage {
                     break;
                 }
             }
+        }
+        return false;
+    }
+
+    private static boolean exposedLip(BlockPos feet, ShoreExit.Probe probe) {
+        for (var dir : Direction.Type.HORIZONTAL) {
+            var edge = feet.offset(dir);
+            if (probe.at(edge) == ShoreExit.Cell.OPEN && probe.at(edge.down()) == ShoreExit.Cell.OPEN
+                    && probe.at(edge.down(2)) == ShoreExit.Cell.OPEN) return true;
+        }
+        return false;
+    }
+
+    // At least one nearby landing must offer a way out to the side.
+    // A single row of stairs back down into the shaft is not a bank.
+    static boolean usableBank(BlockPos feet, ShoreExit.Probe probe) {
+        for (var dir : Direction.Type.HORIZONTAL) {
+            var first = ShoreExit.tread(feet, dir, probe);
+            if (first == null || first.getY() < feet.getY()) continue;
+            var left = ShoreExit.tread(first, dir.rotateYCounterclockwise(), probe);
+            var right = ShoreExit.tread(first, dir.rotateYClockwise(), probe);
+            if (left != null && left.getY() >= feet.getY() || right != null && right.getY() >= feet.getY())
+                return true;
         }
         return false;
     }

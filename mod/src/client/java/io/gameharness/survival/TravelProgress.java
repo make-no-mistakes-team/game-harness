@@ -16,7 +16,7 @@ final class TravelProgress {
     private double initialDistance;
     private int startY, highestY, closestGain, credited, lastCreditAt;
     private int lastTravel, lastRise, attempts, scanUntil;
-    private int journeyBest, journeyCredit;
+    private int journeyBest, journeyCredit, handCuts;
     private final ArrayList<BlockPos> trail = new ArrayList<>();
     private int shortestTrail, retryStairsAt;
     private Pathfinder.Plan stairPlan, repairPlan;
@@ -61,7 +61,7 @@ final class TravelProgress {
         startY = highestY = waypoint == null ? Integer.MIN_VALUE : feet.getY();
         initialDistance = waypoint == null ? 0 : Math.sqrt(feet.getSquaredDistance(waypoint));
         lastFeet = null;
-        journeyBest = journeyCredit = 0;
+        journeyBest = journeyCredit = handCuts = 0;
         closestGain = credited = lastCreditAt = scanUntil = 0;
         // Only observe() knows whether this is a landing. A reorder in the
         // air must neither add a tread nor reset the local retry budget.
@@ -295,6 +295,8 @@ final class TravelProgress {
         retryStairsAt = tick + 140;
     }
 
+    void bareHandedCut() { handCuts = Math.min(3, handCuts + 1); }
+
     int observe(BlockPos feet, boolean grounded, int tick, int activeTicks, boolean climbing) {
         if (!grounded) return credited;
         remember(feet);
@@ -319,8 +321,13 @@ final class TravelProgress {
         int advance = Math.max(0, distanceGain(feet) - closestGain);
         if (rise > 0 || advance > 0 || retraced > 0) {
             closestGain += advance;
-            // A carved stair can need three cuts. A normal tread costs much less.
+            // Bare hands take about 150 ticks per stone. Pay for at
+            // most three confirmed cuts, once, on a new high landing.
             int earned = Math.max(140 * rise, 15 * Math.max(advance, retraced));
+            if (rise > 0) {
+                earned = Math.max(earned, 150 * handCuts);
+                handCuts = 0;
+            }
             credited = Math.min(MAX_REFUND, credited + Math.min(earned, activeTicks - lastCreditAt));
             lastCreditAt = activeTicks;
         }

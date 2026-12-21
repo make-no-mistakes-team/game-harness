@@ -1335,6 +1335,8 @@ final class TaskRunner {
         if (active.kind() == TaskKind.GATHER_FOOD) observeFoodGathering(player);
         boolean climbing = (isSurfaceSeekingTask(active.kind()) || active.kind() == TaskKind.EXPLORE
             || active.kind() == TaskKind.HUNT_ENTITY) && !caveJourney.active() && isUndergroundOrRoofed(player, world);
+        if (climbing && motor.lastBrokenTick() == currentTick && motor.lastBrokenState() != null
+                && motor.lastBrokenState().isToolRequired() && !hasAnyPickaxe(player)) travelProgress.bareHandedCut();
         climbTicksSpent = travelProgress.observe(player.getBlockPos(), player.isOnGround(), currentTick, activeTicks, climbing);
         if (active.kind() == TaskKind.GATHER_FOOD)
             climbTicksSpent = Math.max(climbTicksSpent, foodRecovery.ascent.travelCredit(active, activeTicks));
@@ -1890,7 +1892,7 @@ final class TaskRunner {
             }
         }
         // Check the lip once, before committing to travel. Never interrupt a trunk or foliage route.
-        if (site == null && activeTargetBlock == null && treeApproach.target == null && atLedge(player)
+        if (!underground && site == null && activeTargetBlock == null && treeApproach.target == null && atLedge(player)
                 && descendFromLedge(player, world)) {
             statusText = "descending to a lower tread";
             return;
@@ -9135,6 +9137,7 @@ final class TaskRunner {
         if (route.isMidPillar()) return true;
         BlockPos feet = player.getBlockPos();
         if (player.isTouchingWater() && feet.getY() >= 60 && !hasRockRoofAbove(world, feet)) return false;
+        if (world.getRegistryKey() == World.OVERWORLD && belowSurfaceRim(player)) return true;
         return CaveExplorer.isInsideNaturalCave(feet.getY(),
             world.getLightLevel(net.minecraft.world.LightType.SKY, feet), hasRockRoofAbove(world, feet));
     }
@@ -9514,7 +9517,7 @@ final class TaskRunner {
     boolean belowSurfaceRim(ClientPlayerEntity player) {
         BlockPos feet = player.getBlockPos();
         if (feet.getY() >= 64 || player.isTouchingWater()) return false;
-        if (rimProbe == null || rimProbe.getSquaredDistance(feet) > 4 || lastTick >= nextRimProbe) {
+        if (rimProbe == null || rimProbe.getY() != feet.getY() || rimProbe.getSquaredDistance(feet) > 4 || lastTick >= nextRimProbe) {
             rimProbe = feet;
             nextRimProbe = lastTick + 20;
             rimAbove = client.world.getLightLevel(net.minecraft.world.LightType.SKY, feet) >= 9
@@ -9618,7 +9621,7 @@ final class TaskRunner {
         if (tryChannelSwim(player, tick, heading)) return true;
         int supply = scaffoldCount(player);
         double axis = heading;
-        Pathfinder.Plan path = directed ? onwardPassage(pathfinder, perception, player, passage, course,
+        Pathfinder.Plan path = directed && !climbing ? onwardPassage(pathfinder, perception, player, passage, course,
             this::shoreCell, feet, axis, supply, tick) : null;
         BlockPos site = path != null ? path.bestNode() : trunk != null ? trunk
             : passage.select(feet, heading, waypoint, climbing, course, this::shoreCell, tick);

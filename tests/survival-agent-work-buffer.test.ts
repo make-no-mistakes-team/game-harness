@@ -57,6 +57,35 @@ test("skip an unbounded or paused search and a local detour when estimating the 
   expect(window.schedule(window.inspect(state)).replenish).toBeTrue();
 });
 
+test("prepare for a narrowing survey before it runs out of permitted cuts, once per physical order", () => {
+  const window = new PlanningWindow();
+  window.recordOrders(7000);
+  const seek = { ...cut, kind: "explore", target: "seek:open galleries", count: 128, pos: [110, 64, 18] };
+  const trip = { phase: "searching", terrain: "underground", netBlocks: 19, targetBlocks: 128, cutsWithoutView: 28 };
+  const state = { activeTask: seek, queuedTasks: [], inventory: {}, y: 63, resourceExpedition: trip };
+  const early = window.inspect({ ...state, resourceExpedition: { ...trip, cutsWithoutView: 5 } });
+  expect(window.schedule(early).replenish).toBeFalse();
+  window.requested(early);
+  expect(window.schedule(window.inspect({ ...state, y: 54 })).replenish).toBeFalse();
+  expect(window.schedule(window.inspect({ ...state, activeTask: { ...seek, target: "seek:underground:veins" } })).replenish).toBeFalse();
+  expect(window.schedule(window.inspect({ ...state, resourceExpedition: { ...trip, phase: "paused" } })).replenish).toBeFalse();
+  const near = window.inspect(state);
+  expect(window.schedule(near).replenish).toBeTrue();
+  expect(continuityPrompt(near)).toContain("if_partial");
+  expect(continuityPrompt(near)).toContain("opening");
+  window.requested(near);
+  expect(window.schedule(window.inspect({ ...state, resourceExpedition: { ...trip, cutsWithoutView: 36 } })).replenish).toBeFalse();
+  const arrival = window.inspect({ ...state, resourceExpedition: { ...trip, cutsWithoutView: 0, netBlocks: 124 } });
+  expect(window.schedule(arrival).replenish).toBeTrue();
+  window.reset();
+  const alternative = { when: "if_partial" as const, after: seek.id, kind: "explore" as const, target: "seek:other flank", count: 64 };
+  expect(window.schedule(window.inspect({ ...state, fieldWork: [alternative] })).replenish).toBeFalse();
+  expect(window.schedule(window.inspect({ ...state, queuedTasks: [{ ...cut, id: "spare" }] })).replenish).toBeFalse();
+  const short = { ...state, activeTask: { ...seek, count: 12 },
+    resourceExpedition: { ...trip, targetBlocks: 12, netBlocks: 1, cutsWithoutView: 1 } };
+  expect(window.schedule(window.inspect(short)).replenish).toBeTrue();
+});
+
 test("a partial-only branch cannot cover successful arrival after real travel", () => {
   const window = new PlanningWindow();
   window.recordOrders(6300);

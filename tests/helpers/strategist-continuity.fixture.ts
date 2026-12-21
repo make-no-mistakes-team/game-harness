@@ -89,6 +89,64 @@ try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
   const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
+  {
+    const seek = { ...route, source: "field", kind: "explore", target: "seek:open gallery", count: 128 };
+    const trip = (netBlocks: number, bestNetBlocks: number, biomeChanges: number) => ({
+      phase: biomeChanges ? "detour" : "searching", terrain: "underground", netBlocks, bestNetBlocks,
+      biomeChanges, startBiome: "nether_wastes", targetBlocks: 128, cutsWithoutView: 0,
+    });
+    const terrain = (biome: string, proximity = "medium") => ({ biome, audioCues: [{ kind: "lava", proximity }] });
+    const alternative = { ...idle, kind: "explore", target: "seek:other flank", count: 48 };
+    const run = await scenario("turning-back", {
+      activeTask: seek, dimension: "minecraft:the_nether", resourceExpedition: trip(1, 1, 0),
+      tools: { stable: true, pickaxes: 2, pickUses: 150, woodPlanks: 5 }, nearbyFluids: { stillLavaCount: 6 },
+      environment: terrain("nether_wastes"),
+    }, async save => {
+      if (!prompt.includes("lost ground")) return {};
+      now += 8000;
+      await save({ tick: 825 });
+      return { fieldWork: [alternative] };
+    });
+    await run.ack();
+    await run.advance(8250, { resourceExpedition: trip(24, 24, 1), environment: terrain("crimson_forest") });
+    assert.equal(run.result().requests, 2, "a newly reached biome merits review");
+    await run.ack();
+    await run.advance(8250, { resourceExpedition: trip(29, 29, 1), environment: terrain("crimson_forest", "close") });
+    assert.equal(run.result().requests, 2, "hearing the known lava nearby is not a discovery on an unrelated journey");
+    await run.advance(7500, { resourceExpedition: trip(33, 33, 1), combat: { visibleThreatCount: 1, armed: true } });
+    assert.equal(run.result().requests, 3, "a new threat still matters");
+    await run.ack();
+    await run.advance(750, { resourceExpedition: trip(32, 33, 2), combat: undefined, environment: terrain("nether_wastes") });
+    await run.advance(7250, { resourceExpedition: trip(32, 33, 3), environment: terrain("crimson_forest", "close") });
+    assert.equal(run.result().requests, 3, "recrossing the same biome boundary is not a new destination");
+    await run.advance(250, { resourceExpedition: trip(26, 33, 4), environment: terrain("nether_wastes") });
+    assert.equal(run.result().requests, 4, "a failed approach losing ground can end early");
+    const plan = await run.readPlan();
+    assert.deepEqual(plan.fieldWork, [alternative]);
+    assert.equal(plan.replaceQueue, false);
+    await run.ack();
+    await run.advance(1000, { fieldWork: [{ ...alternative, id: "spare" }] });
+    assert.equal(run.result().requests, 4, "the permission is in place before the field trip ends");
+    await run.advance(3300, { activeTask: { ...alternative, source: "field", id: "spare" }, fieldWork: [],
+      resourceExpedition: { ...trip(0, 0, 0), targetBlocks: alternative.count },
+      recentReceipts: [{ ...seek, tick: 910, outcome: "partial", detail: "no safe passage" }] });
+    assert.equal(run.result().requests, 5, "a partial result still merits review while authorized work continues");
+    assert((await run.readPlan()).basisWorkIds.includes("spare"));
+    await run.stop();
+  }
+  for (const mode of ["lava", "fire", "cave", "food"]) {
+    const activeTask = mode === "cave" ? route : mode === "food" ? { ...cut, kind: "gather_food", target: "food" }
+      : { ...route, kind: "explore", target: mode === "lava" ? "seek:lava pools" : "seek:open ground" };
+    const run = await scenario("alert-" + mode, {
+      activeTask, dimension: "minecraft:the_nether", nearbyFluids: { stillLavaCount: 6 },
+      tools: { stable: true, pickaxes: 2, pickUses: 150, woodPlanks: 5 },
+    }, async () => ({}));
+    await run.ack();
+    await run.advance(9000, { environment: { audioCues: [{ kind: "lava", proximity: "close" }] },
+      spatial: { onFire: mode === "fire" } });
+    assert.equal(run.result().requests, 2, mode);
+    await run.stop();
+  }
   for (const [target, count, allowed] of [["piglin", 1, true], ["piglin", 64, true],
     ["piglin", 0, false], ["piglin", 65, false], ["piglin_brute", 1, false]] as const) {
     const offer = { kind: "barter", target, count, x: 1, y: 58, z: 3 };

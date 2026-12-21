@@ -16,7 +16,10 @@ export interface Expedition {
   phase: string;
   terrain?: string;
   netBlocks?: number;
+  bestNetBlocks?: number;
   targetBlocks?: number;
+  cutsWithoutView?: number;
+  startBiome?: string;
 }
 
 interface Snapshot {
@@ -124,6 +127,27 @@ export interface WorkBuffer {
   depositId?: string;
   discovery?: { id: string; ore: string };
   handoff?: { id: string; reason: "partial" | "arrival" | "collection" };
+  deferRefill?: boolean;
+  routeRisk?: { id: string; reason: "probe" | "retreat" };
+}
+
+function approachDistance(trip: Expedition, leadSec: number) {
+  return trip.terrain === "underground" ? leadSec : 4 * leadSec;
+}
+
+function routeRisk(work: Order, trip: Expedition, y: number | undefined, leadSec: number): WorkBuffer["routeRisk"] {
+  if (trip.terrain !== "underground" || trip.phase === "paused" || trip.phase === "distance_reached") return;
+  // CaveJourney tries eight-block probes. A rejected leg followed by
+  // losing most of that ground may leave no safe alternative.
+  if (trip.phase === "detour" && trip.bestNetBlocks !== undefined && trip.netBlocks !== undefined
+      && trip.bestNetBlocks - trip.netBlocks >= 6) return { id: work.id, reason: "retreat" };
+  // Only horizontal surveys can stop at forty blind cuts. Allow roughly
+  // two cuts per block and wait for at least half the probe as evidence.
+  const level = work.pos?.[1];
+  if (!work.target.startsWith("seek:underground:") && trip.cutsWithoutView !== undefined
+      && trip.cutsWithoutView >= Math.max(20, 40 - 2 * leadSec)
+      && (level === undefined || y !== undefined && Math.abs(Math.floor(y) - level) <= 4))
+    return { id: work.id, reason: "probe" };
 }
 
 // A dependent chain can collapse on a short result. Even on success, a
@@ -140,9 +164,8 @@ function approachingEnd(snapshot: Snapshot, orders: Order[], leadSec: number): W
   if (kind === "dig_down" && snapshot.y !== undefined && snapshot.y <= count + Math.ceil(leadSec / 4))
     return { id, reason: "arrival" };
   const trip = snapshot.resourceExpedition;
-  const approach = trip?.terrain === "underground" ? leadSec : 4 * leadSec;
   if (kind === "explore" && work.target.startsWith("seek:") && trip && trip.phase !== "paused"
-      && count > 0 && trip.targetBlocks === count && trip.netBlocks && count - trip.netBlocks <= approach)
+      && count > 0 && trip.targetBlocks === count && trip.netBlocks && count - trip.netBlocks <= approachDistance(trip, leadSec))
     return { id, reason: "arrival" };
   if (!snapshot.tools?.stable || count < 1 || kind === "craft" || kind === "smelt") return;
   const held = carried(work, snapshot);
@@ -158,6 +181,7 @@ export class PlanningWindow {
   private askedDeposit?: string;
   private askedDiscovery?: string;
   private askedHandoff?: string;
+  private askedRisk?: string;
 
   recordOrders(elapsedMs: number) {
     this.samples.push(elapsedMs);
@@ -204,7 +228,18 @@ export class PlanningWindow {
     const onlyPartial = guarded && !independent && !idleOptions && !depositId;
     const handoff = (state === "uncovered" || onlyPartial) && !detour && snapshot.activeTask?.id !== this.askedHandoff
       ? approachingEnd(snapshot, orders, leadSec) : undefined;
+    const active = snapshot.activeTask;
+    const trip = state === "uncovered" && active && active === orders[0] && active.kind === "explore"
+      && active.target.startsWith("seek:") && snapshot.resourceExpedition?.targetBlocks === active.count
+      ? snapshot.resourceExpedition : undefined;
+    // Let a long, unobstructed journey develop before asking for a
+    // follow-on. An early warning must not consume the arrival review.
+    const deferRefill = trip?.phase === "searching" && orders.length === 1
+      && (!trip.targetBlocks || trip.targetBlocks > 2 * approachDistance(trip, leadSec));
+    const risk = trip && active && !handoff && active.id !== this.askedRisk
+      ? routeRisk(active, trip, snapshot.y, leadSec) : undefined;
     return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery, handoff,
+      deferRefill: deferRefill || undefined, routeRisk: risk,
       searchId: !guarded && (snapshot.fieldWork?.length ?? 0) < 3 ? search?.id : undefined };
   }
 
@@ -212,8 +247,9 @@ export class PlanningWindow {
   // exposed tail, even as the head changes or a local prerequisite runs.
   schedule(buffer: WorkBuffer) {
     if (buffer.state === "cooking" || buffer.state === "buffered") this.askedTail = undefined;
-    const replenish = !!buffer.discovery || !!buffer.handoff || buffer.state === "uncovered" && (buffer.tailId !== this.askedTail
-      || !!buffer.depositId && buffer.depositId !== this.askedDeposit);
+    const replenish = !!buffer.discovery || !!buffer.handoff || !!buffer.routeRisk
+      || buffer.state === "uncovered" && !buffer.deferRefill && (buffer.tailId !== this.askedTail
+        || !!buffer.depositId && buffer.depositId !== this.askedDeposit);
     return {
       replenish,
       cooldownMs: buffer.discovery ? 8_000 : replenish ? Math.max(8_000, 20_000 - buffer.leadSec * 1000) : 18_000,
@@ -226,9 +262,10 @@ export class PlanningWindow {
     if (buffer.depositId) this.askedDeposit = buffer.depositId;
     if (buffer.discovery) this.askedDiscovery = buffer.discovery.id;
     if (buffer.handoff) this.askedHandoff = buffer.handoff.id;
+    if (buffer.routeRisk) this.askedRisk = buffer.routeRisk.id;
   }
 
-  reset() { this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = undefined; }
+  reset() { this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = this.askedRisk = undefined; }
 }
 
 export function continuityPrompt(buffer: WorkBuffer) {
@@ -238,6 +275,14 @@ export function continuityPrompt(buffer: WorkBuffer) {
   if (buffer.state === "buffered" && buffer.handoff)
     return "The search is approaching its end. The if_partial alternative cannot run after a normal arrival. Choose what should happen then. A new task supersedes that alternative, so append only work that also makes sense after a partial result. Do not equate distance with finding the target.";
   if (buffer.state !== "empty" && buffer.state !== "uncovered") return "";
+  if (buffer.routeRisk) {
+    const warning = buffer.routeRisk.reason === "probe"
+      ? "The survey has cut through rock without finding an opening."
+      : "The underground detour has lost ground after a failed approach.";
+    const reserve = buffer.searchId ? "You may authorize a bounded alternative with if_partial."
+      : "This journey has no if_partial slot. Use replaceQueue=false to append independent work or grant idle fieldWork only if it would help after either outcome.";
+    return `${warning} This leg may stop short. Consider a useful next step now while the player checks the route. ${reserve} If the choice needs new evidence, wait.`;
+  }
   const handoffs = {
     partial: "The current task may end with a partial result. Check which orders would still be possible with the supplies in hand.",
     collection: "Collection is nearing its target. Plan useful follow-on work from confirmed pickups without interrupting collection.",

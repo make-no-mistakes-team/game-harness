@@ -510,6 +510,8 @@ export function composeMacroStrategist(options: StrategistOptions,
   const experience = new ExpeditionExperience();
   let experiencePath = options.experiencePath;
   const reportedSignals = new Set<string>();
+  const reportedBiomes = new Set<string>();
+  let biomeOrder: string | undefined;
   let climbingOrder: string | undefined;
   let observedPicks = 0;
   let invalidOrder = "";
@@ -917,6 +919,8 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastHandledFailedReceiptKey = "";
           lastHandledStallSeq = lastHandledMacroLoopSeq = 0;
           reportedSignals.clear();
+          reportedBiomes.clear();
+          biomeOrder = undefined;
           climbingOrder = undefined;
           observedPicks = 0;
           visibleHostilesReported = false;
@@ -966,10 +970,15 @@ export function composeMacroStrategist(options: StrategistOptions,
         );
         const firstCriticalCombat = criticalCombat && now - lastHostileRequestAt >= 18_000;
 
-        // A long queue must not hide a new close lava cue, a missing pick or a
-        // jammed inventory. Notify on onset, not once per tick or sound event.
+        // A close sound by known Nether lava is routine during unrelated
+        // travel. Retain explicit searches, actual burns and other tasks.
         const cues = st.environment?.audioCues;
-        const lava = Array.isArray(cues) && cues.some(cue => cue?.kind === "lava" && cue.proximity === "close");
+        const ambient = st.dimension === "minecraft:the_nether" && Number(st.nearbyFluids?.stillLavaCount) > 0
+          && st.activeTask?.kind === "explore" && st.activeTask.target.startsWith("seek:")
+          && !/lava/i.test(options.objective) && !/lava/i.test(st.activeTask.target)
+          && !st.queuedTasks.some(t => /lava/i.test(t.target)) && !st.fieldWork?.some(t => /lava/i.test(t.target));
+        const lava = !ambient && Array.isArray(cues) && cues.some(cue => cue?.kind === "lava" && cue.proximity === "close");
+        const burning = st.spatial?.onFire || st.spatial?.inLava;
         if (st.tools?.stable) observedPicks = Math.max(observedPicks, st.tools.pickaxes);
         const lostPick = st.tools?.stable && st.tools.pickaxes < observedPicks && st.tools.pickUses < 32
           && st.environment?.onSurface === false;
@@ -982,13 +991,20 @@ export function composeMacroStrategist(options: StrategistOptions,
           && !st.inventory.torch && !st.inventory.coal && !st.inventory.charcoal;
         const trip = st.resourceExpedition;
         const traveling = !!trip && trip.phase !== "paused" && trip.phase !== "distance_reached";
+        // Do not repeatedly report the same boundary as a detour crosses
+        // it in both directions. A new physical journey can reassess it.
+        if (traveling && biomeOrder !== st.activeTask?.id) {
+          biomeOrder = st.activeTask?.id;
+          reportedBiomes.clear();
+        }
+        const biome = traveling && typeof st.environment?.biome === "string" ? st.environment.biome : undefined;
+        const newBiome = biome && trip && trip.biomeChanges > 0 && biome !== trip.startBiome && !reportedBiomes.has(biome);
         const price = st.portal?.casting?.ready || st.portal?.frame?.ready ? "funded"
           : st.portal?.casting?.validSite ? "site" : st.portal?.casting?.canPrepare ? "opening"
           : st.portal?.lavaLead?.available ? "bank" : "";
         const survey = st.surfaceSurvey;
         const signals = [lava && "lava", lowTool && "tool", lostPick && "lostPick", pressure && "inventory", unlit && "unlit",
-          !st.portal?.active && price,
-          traveling && trip.phase === "blocked" && "blocked", traveling && trip.biomeChanges > 0 && `biome:${st.environment?.biome}`,
+          burning && "burning", !st.portal?.active && price, traveling && trip.phase === "blocked" && "blocked",
           survey?.phase === "surveying" && (survey.loops || survey.bankFailures) && `survey:${survey.loops}:${survey.bankFailures}`,
         ].filter((s): s is string => !!s);
         // Clear resolved signals independently. A disappearing sound
@@ -998,12 +1014,13 @@ export function composeMacroStrategist(options: StrategistOptions,
           if (s === "blocked" && trip?.phase === "paused") continue;
           if (!signals.includes(s)) reportedSignals.delete(s);
         }
-        const newSignal = st.tools?.stable && signals.some(s => !reportedSignals.has(s));
+        const newSignal = st.tools?.stable && (newBiome || signals.some(s => !reportedSignals.has(s)));
         const discoveries = journey.discoveries(st);
         const travel = journey.due(st.tick) ? journey.assess(st) : undefined;
         const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
         const fast = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
-          || onLocalIdle || reconsiderFallback || !!buffer.handoff || discoveries.length > 0 || newSignal && price === "funded");
+          || onLocalIdle || reconsiderFallback || !!buffer.handoff || !!buffer.routeRisk
+          || discoveries.length > 0 || newSignal && price === "funded");
         const cooldownMs = fast ? MIN_COOLDOWN_MS
           : criticalCombat ? 16_000 : freshFailure || newSignal || travel || invalidOrder ? 8_000
           : schedule.cooldownMs;
@@ -1045,6 +1062,7 @@ export function composeMacroStrategist(options: StrategistOptions,
             mealReported = needsMeal;
             if (st.tools?.stable) {
               observedPicks = st.tools.pickaxes;
+              if (biome) reportedBiomes.add(biome);
               for (const s of signals) reportedSignals.add(s);
             }
             journey.reportedDiscoveries(discoveries);

@@ -252,6 +252,7 @@ final class TaskRunner {
     private int oreThreatTick = -1;
     private List<CombatPlanner.ThreatInfo> oreThreats = List.of();
     private final TreeApproach treeApproach = new TreeApproach();
+    private final TrunkAccess trunkAccess = new TrunkAccess();
     private LeafPickup leafPickup;
     private Vec3d ledgeLastPos;
     private int ledgeStuckTicks;
@@ -397,6 +398,7 @@ final class TaskRunner {
         route.clear();
         gui.abort();
         blacklistedTargets.clear();
+        trunkAccess.clear();
         obsidianCut.reset();
         ignoredDrops.clear();
         refusedPockets.clear();
@@ -748,6 +750,7 @@ final class TaskRunner {
                 yield ore != null && GuiHands.countItem(player, OreRecovery.drop(miningKind(ore))) >= target;
             }
             case GATHER_BLOCK -> {
+                if (TrunkAccess.aggregate(item)) yield GuiHands.countLogs(player) >= target;
                 if (isStoneRequest(item)) yield GuiHands.countStone(player) >= target;
                 Item drop = gatheredOreDrop(item);
                 if (drop != null) yield GuiHands.countItem(player, drop) >= target;
@@ -1322,7 +1325,10 @@ final class TaskRunner {
             var snap = progressMonitor.latest();
             progressMonitor.recordLocalEscapeHandled(player.getBlockPos(), snap.diagnosis(), currentTick);
             if (activeTargetBlock != null) {
-                blacklistedTargets.add(activeTargetBlock);
+                if (woodTask() && perception.observedLogs().contains(activeTargetBlock)) {
+                    trunkAccess.failed(activeTargetBlock, player.getBlockPos(), false, currentTick);
+                    course.retireTree(activeTargetBlock, currentTick);
+                } else blacklistedTargets.add(activeTargetBlock);
                 activeTargetBlock = null;
             }
             route.clear();
@@ -1703,6 +1709,16 @@ final class TaskRunner {
 
     // ===================== TASK IMPLEMENTATIONS =====================
 
+    private boolean woodTask() {
+        return active != null && (active.kind() == TaskKind.GATHER_WOOD
+            || active.kind() == TaskKind.GATHER_BLOCK && TrunkAccess.aggregate(active.target()));
+    }
+
+    private BlockPos requestedGrove() {
+        return active != null && active.kind() == TaskKind.GATHER_BLOCK && TrunkAccess.aggregate(active.target())
+            ? active.pos() : null;
+    }
+
     private void tickGatherWood(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (route.isMidPillar()) {
             route.tick(currentTick, true);
@@ -1712,7 +1728,8 @@ final class TaskRunner {
         int haveLogs = GuiHands.countLogs(player);
         int planks = GuiHands.countPlanks(player);
         int haveWoodEquiv = haveLogs + planks / 4;
-        if (haveLogs >= targetLogs || (active.source().equals("local") && haveWoodEquiv >= targetLogs)) {
+        if (haveLogs >= targetLogs || (active.kind() == TaskKind.GATHER_WOOD && active.source().equals("local")
+                && haveWoodEquiv >= targetLogs)) {
             expedition.reset();
             finishActive("completed", "gathered " + haveLogs + " logs", currentTick);
             return;
@@ -1731,15 +1748,17 @@ final class TaskRunner {
         // A single exposed stair is not the surface. Keep the actual ascent leg across
         // alternating roof/sky cells, unless a trunk comes directly into reach.
         boolean underground = treeApproach.ascending(route.currentPlan()) || isUndergroundOrRoofed(player, world);
+        BlockPos site = requestedGrove();
         BlockPos previous = activeTargetBlock;
         // The break receipt arrives before the next task tick. A vanished log is not a failed route.
         if (previous != null && previous.equals(motor.lastBrokenBlock())) {
             lastChoppedLogPos = previous;
+            trunkAccess.opened(previous);
             blacklistedTargets.add(previous);
             activeTargetBlock = null;
         } else if (previous != null && (!perception.observedLogs().contains(previous)
-                || !safeMineSite(player, previous) || behindRetreat(feet, previous)
-                || course.avoidTree(previous, player.getPos(), currentTick))) {
+                || !TrunkAccess.atSite(previous, site) || !safeMineSite(player, previous) || behindRetreat(feet, previous)
+                || !TrunkAccess.local(previous, feet) && course.avoidTree(previous, player.getPos(), currentTick))) {
             activeTargetBlock = null;
         } else if (!treeApproach.canPursue(previous, feet, underground, route.currentPlan())) {
             course.retireTree(previous, currentTick);
@@ -1747,13 +1766,22 @@ final class TaskRunner {
         }
         // A trunk in hand beats a distant destination. Never switch between reachable faces mid-cut.
         boolean settled = player.isOnGround() && !player.isTouchingWater() && !player.isInLava();
-        if (settled && (activeTargetBlock == null || currentTick % 6 == 0 && !motor.isMining()
+        if (settled && !course.swimming() && (activeTargetBlock == null || currentTick % 6 == 0 && !motor.isMining()
                 && !canAimAt(player, activeTargetBlock))) {
-            BlockPos immediate = findImmediateReachableLog(player, world);
-            if (immediate != null) activeTargetBlock = immediate;
+            boolean directOnly = treeApproach.ascending(route.currentPlan())
+                || activeTargetBlock != null && TrunkAccess.local(activeTargetBlock, feet);
+            BlockPos immediate = nearbyTrunk(player, world, site, directOnly);
+            if (immediate != null) {
+                if (tracer != null && !immediate.equals(previous)) {
+                    tracer.event("nearby_trunk", "pos", immediate.toShortString(),
+                        "reachable", canAimAt(player, immediate), "excluded", blacklistedTargets.contains(immediate),
+                        "avoidedArea", course.avoidTree(immediate, player.getPos(), currentTick));
+                }
+                activeTargetBlock = immediate;
+            }
         }
         // Check the lip once, before committing to travel. Never interrupt a trunk or foliage route.
-        if (activeTargetBlock == null && treeApproach.target == null && atLedge(player)
+        if (site == null && activeTargetBlock == null && treeApproach.target == null && atLedge(player)
                 && descendFromLedge(player, world)) {
             statusText = "descending to a lower tread";
             return;
@@ -1767,12 +1795,24 @@ final class TaskRunner {
             noMineProgressTicks = replanCooldown = 0;
             route.clear();
         }
-        if (activeTargetBlock == null && currentTick < exploreFallbackUntilTick && !underground) {
+        if (activeTargetBlock == null && site == null && currentTick < exploreFallbackUntilTick && !underground) {
             exploreForResources(player, world, currentTick, "repositioning for reachable trees");
             return;
         }
 
         if (activeTargetBlock == null) {
+            if (site != null) {
+                if (TrunkAccess.local(site, feet) && !behindRetreat(feet, site) && minePursuit.inspect()) {
+                    var view = Vec3d.ofCenter(site);
+                    motor.lookAtPoint(view, Motor.LookMode.NORMAL);
+                    perception.inspectChannelPoint(view);
+                    statusText = "checking the requested trunk";
+                    return;
+                }
+                finishActive(haveLogs > 0 ? "partial" : "blocked", "no safe log approach left near "
+                    + site.toShortString() + ", carrying " + haveLogs + " logs", currentTick);
+                return;
+            }
             // Swim out first under a coastal overhang. Else keep one ascent route, even without a pick.
             if (underground && !(player.isTouchingWater() && feet.getY() >= 60)) {
                 if (treeApproach.target != null) {
@@ -1837,7 +1877,7 @@ final class TaskRunner {
                 motor.mineBlock(cut, false, false);
                 statusText = direct ? "chopping wood" : "clearing view to trunk";
                 if (motor.breakingProgress(cut) > 0.01f) noMineProgressTicks = 0;
-                else if (++noMineProgressTicks > 45) retireTree(log, false, currentTick);
+                else if (++noMineProgressTicks > 45) retireTree(log, false, currentTick, direct);
                 return;
             }
         }
@@ -1925,9 +1965,18 @@ final class TaskRunner {
     }
 
     private void retireTree(BlockPos goal, boolean foliage, int tick) {
+        retireTree(goal, foliage, tick, false);
+    }
+
+    private void retireTree(BlockPos goal, boolean foliage, int tick, boolean direct) {
         course.retireTree(goal, tick);
         if (foliage) blacklistNearbyObserved(perception.observedLeaves(), goal, 4, 6);
-        else blacklistedTargets.add(goal);
+        else {
+            BlockPos feet = client.player.getBlockPos();
+            trunkAccess.failed(goal, feet, direct, tick);
+            if (tracer != null) tracer.event("trunk_refusal", "pos", goal.toShortString(),
+                "feet", feet.toShortString(), "direct", direct);
+        }
         activeTargetBlock = null;
         treeApproach.clear();
         route.clear();
@@ -1950,11 +1999,13 @@ final class TaskRunner {
 
     private BlockPos findBestLogTarget(ClientPlayerEntity player, boolean underground) {
         BlockPos feet = player.getBlockPos();
+        BlockPos site = requestedGrove();
         int scaffolds = scaffoldCount(player);
         BlockPos best = null;
         double bestScore = Double.POSITIVE_INFINITY;
         for (BlockPos pos : perception.observedLogs()) {
             if (!treeApproach.canPursue(pos, feet, underground, route.currentPlan())) continue;
+            if (!TrunkAccess.atSite(pos, site) || !trunkAccess.permits(pos, feet, false, lastTick)) continue;
             if (behindRetreat(feet, pos)) continue;
             if (course.avoidTree(pos, player.getPos(), lastTick) || !safeMineSite(player, pos)) continue;
             int dy = pos.getY() - feet.getY();
@@ -3046,7 +3097,7 @@ final class TaskRunner {
     private boolean continueMiningFace(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         BlockPos broken = motor.lastBrokenBlock();
         if (broken != null) quarry.confirmQuarry(miningKind(motor.lastBrokenState()), broken, motor.lastBrokenTick());
-        boolean gathering = active != null && active.kind() == TaskKind.GATHER_BLOCK
+        boolean gathering = active != null && active.kind() == TaskKind.GATHER_BLOCK && !woodTask()
             && !isStoneRequest(active.target()) && !oreTask();
         if (miningFace.confirm(broken, motor.lastBrokenTick())) {
             rockBrokenCount++;
@@ -3076,7 +3127,7 @@ final class TaskRunner {
             checkItemUse(player, world, "water_bucket", currentTick);
             return true;
         }
-        if (active != null && (active.kind() == TaskKind.MINE_ORE || active.kind() == TaskKind.GATHER_BLOCK)
+        if (active != null && (active.kind() == TaskKind.MINE_ORE || active.kind() == TaskKind.GATHER_BLOCK && !woodTask())
                 && activeTicks <= maxTaskTicks(active.kind(), perception.isDiagnosticRevealOres())
                 && miningExit(player, world, currentTick)) return true;
         boolean stone = stoneTask();
@@ -6509,6 +6560,10 @@ final class TaskRunner {
     private void tickGatherBlock(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         String target = active.target() == null ? "" : active.target().trim().toLowerCase();
         String cleanTarget = VanillaRecipeCatalog.stripNamespace(target);
+        if (TrunkAccess.aggregate(cleanTarget)) {
+            tickGatherWood(player, world, currentTick);
+            return;
+        }
         if (isStoneRequest(cleanTarget)) {
             tickMineStone(player, world, currentTick);
             return;
@@ -6882,6 +6937,7 @@ final class TaskRunner {
 
     static boolean matchesGatherTarget(BlockState st, String target) {
         if (st == null) return false;
+        if (TrunkAccess.exact(target)) return Registries.BLOCK.getId(st.getBlock()).getPath().equals(target);
         // The Nether ore pays nuggets. Mining it cannot satisfy a raw gold order.
         if (st.isOf(Blocks.NETHER_GOLD_ORE)) return target.equals("nether_gold_ore");
         if (target.equals("raw_copper")) return st.isOf(Blocks.COPPER_ORE) || st.isOf(Blocks.DEEPSLATE_COPPER_ORE);
@@ -7727,7 +7783,11 @@ final class TaskRunner {
         if (clean.equals("obsidian")) return GuiHands.countItem(player, Items.OBSIDIAN);
         Item drop = gatheredOreDrop(clean);
         if (drop != null) return GuiHands.countItem(player, drop);
-        Map<String, Integer> counts = GuiHands.inventoryCounts(player);
+        return gatheredBlockCount(GuiHands.inventoryCounts(player), clean);
+    }
+
+    static int gatheredBlockCount(Map<String, Integer> counts, String clean) {
+        if (TrunkAccess.exact(clean)) return counts.getOrDefault(clean, 0);
         if (counts.containsKey(clean)) return counts.get(clean);
         int total = 0;
         for (var e : counts.entrySet()) {
@@ -9944,21 +10004,18 @@ final class TaskRunner {
     }
 
     BlockPos findImmediateReachableLog(ClientPlayerEntity player, ClientWorld world) {
+        return nearbyTrunk(player, world, null, true);
+    }
+
+    private BlockPos nearbyTrunk(ClientPlayerEntity player, ClientWorld world, BlockPos site, boolean directOnly) {
         BlockPos feet = player.getBlockPos();
-        BlockPos best = null;
-        double score = Double.POSITIVE_INFINITY;
-        for (BlockPos p : perception.observedLogs()) {
-            double distance = feet.getSquaredDistance(p);
-            if (distance > 49 || behindRetreat(feet, p)) continue;
-            boolean sameTrunk = lastChoppedLogPos != null && p.getX() == lastChoppedLogPos.getX()
-                && p.getZ() == lastChoppedLogPos.getZ();
-            double cost = scoreLogTarget(Math.sqrt(distance), p.getY() - feet.getY(), 0, sameTrunk);
-            if (cost >= score || !safeMineSite(player, p) || !canAimAt(player, p)
-                    || !world.getBlockState(p).isIn(BlockTags.LOGS)) continue;
-            best = p;
-            score = cost;
-        }
-        return best;
+        int blocks = scaffoldCount(player);
+        return trunkAccess.nearby(perception.observedLogs(), feet, site, lastChoppedLogPos, lastTick, directOnly,
+            p -> !behindRetreat(feet, p) && !minePursuit.declined(p) && (portal == null || !portal.protects(p))
+                && !MiningFace.supports(player.getBoundingBox(), p) && safeMineCut(p, false),
+            p -> canAimAt(player, p) && world.getBlockState(p).isIn(BlockTags.LOGS),
+            p -> !blacklistedTargets.contains(p) && isSelectableTreeLog(Math.hypot(p.getX() - feet.getX(), p.getZ() - feet.getZ()),
+                p.getY() - feet.getY(), perception.observedLogs().contains(p.down()), blocks));
     }
 
     enum LedgeAction { KEEP_ROUTE, STEP, CUT, INSPECT }

@@ -30,6 +30,7 @@ final class DragonFight {
     private final BreathAvoidance breath = new BreathAvoidance();
     private final GuiHands gui;
     private final DragonRecovery recovery;
+    private final TowerSupply supply;
     private int nextRestock;
     private boolean yieldAfterClimb;
     private final ArrayDeque<TaskRunner.Task> queue = new ArrayDeque<>();
@@ -58,6 +59,7 @@ final class DragonFight {
         this.sight = sight;
         this.perception = perception;
         this.gui = gui;
+        supply = new TowerSupply(client, motor, sight);
         recovery = new DragonRecovery(client, motor, perception, gui, sight);
         bow = new DragonBow(client, motor);
         search = new ArenaSearch(client, perception, sight);
@@ -163,6 +165,7 @@ final class DragonFight {
         out.addProperty("maxTargetDistanceAtRelease", bow.maxTargetDistanceAtRelease());
         out.addProperty("crystalShots", crystalShots + tower.shots());
         tower.describe(out);
+        out.addProperty("endStoneMined", supply.mined());
         fall.describe(out);
         out.addProperty("meleeSwings", meleeSwings);
         out.addProperty("crystalsCleared", crystalsCleared);
@@ -525,14 +528,20 @@ final class DragonFight {
                 crystalShot >= 0 && crystal != null && crystal.getId() == crystalShot
                         && sight.caged(crystal) && tick - shotTick >= 22);
         if (needTower
-                && tick >= nextRestock && player.isOnGround() && motor.findHotbarScaffold() < 0
-                && GuiHands.countItem(player, Items.COBBLESTONE) > 0) {
+                && tick >= nextRestock && player.isOnGround() && TowerSupply.hotbar(player.getInventory()) < 0
+                && TowerSupply.stock(player.getInventory()) > 0) {
             bow.reset();
             nextRestock = tick + 80;
-            if (gui.startHotbarSwap(stack -> stack.isOf(Items.COBBLESTONE))) {
-                status = "moving spare cobblestone to the hotbar";
+            if (gui.startHotbarSwap(TowerSupply::material)) {
+                status = "moving spare building blocks to the hotbar";
                 return;
             }
+        }
+        if (needTower && !bow.drawing() && supply.gather(tick)) {
+            bow.reset();
+            status = "gathering End stone for the next climb";
+            lastCrystalProgress = tick;
+            return;
         }
         if (!bow.hasAmmo()) {
             bow.reset();

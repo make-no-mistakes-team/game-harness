@@ -225,7 +225,7 @@ final class DragonRecovery {
             case WATER -> stack.isOf(Items.WATER_BUCKET);
             case RANGED -> stack.isOf(Items.BOW) || stack.isOf(Items.CROSSBOW);
             case FOOD -> Motor.foodScore(stack, false) > 0;
-            case BLOCKS -> Motor.scaffoldDisposableRank(stack.getItem()) < Integer.MAX_VALUE;
+            case BLOCKS -> stack.isOf(Items.END_STONE) || Motor.scaffoldDisposableRank(stack.getItem()) < Integer.MAX_VALUE;
             case AMMO -> stack.isOf(Items.ARROW) || stack.isOf(Items.SPECTRAL_ARROW) || stack.isOf(Items.TIPPED_ARROW);
             case HEAD, CHEST, LEGS, FEET -> stack.getItem() instanceof ArmorItem && equip != null
                     && equip.slot() == switch (type) {

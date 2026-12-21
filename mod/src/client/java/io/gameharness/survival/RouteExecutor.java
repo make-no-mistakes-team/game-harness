@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.FallingBlock;
@@ -43,11 +44,17 @@ final class RouteExecutor {
     private int lastStairTick = -1000;
     private int blocksBrokenCount;
     private Motor.PlacementHit bridgeHit;
+    private final IntSupplier scaffold;
 
     RouteExecutor(MinecraftClient client, Motor motor, Perception perception) {
+        this(client, motor, perception, () -> motor.findHotbarScaffold());
+    }
+
+    RouteExecutor(MinecraftClient client, Motor motor, Perception perception, IntSupplier scaffold) {
         this.client = client;
         this.motor = motor;
         this.perception = perception;
+        this.scaffold = scaffold;
     }
 
     void setFloodResponse(FloodResponse flood) {
@@ -240,7 +247,7 @@ final class RouteExecutor {
                     }
                     continue;
                 }
-                int scaffoldSlot = motor.findHotbarScaffold();
+                int scaffoldSlot = scaffold.getAsInt();
                 if (scaffoldSlot < 0) {
                     clear();
                     return Status.STUCK;

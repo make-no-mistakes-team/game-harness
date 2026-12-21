@@ -50,7 +50,7 @@ final class TowerAccess {
         this.descent = descent;
         crystalMelee = new CrystalMelee(client, motor, sight);
         escape = new TowerEscape(client, motor, sight);
-        route = new RouteExecutor(client, motor, perception);
+        route = new RouteExecutor(client, motor, perception, () -> TowerSupply.hotbar(client.player.getInventory()));
     }
 
     boolean busy() { return phase != Phase.IDLE; }
@@ -117,7 +117,8 @@ final class TowerAccess {
     private boolean start(int now, EndCrystalEntity crystal, boolean closeAttack) {
         var player = client.player;
         if (busy() || now < nextTry || !player.isOnGround() || player.getHealth() < 12
-                || motor.findHotbarScaffold() < 0 || motor.findHotbarItem(Items.WATER_BUCKET) < 0) return false;
+                || TowerSupply.hotbar(player.getInventory()) < 0 || TowerSupply.stock(player.getInventory()) < 5
+                || motor.findHotbarItem(Items.WATER_BUCKET) < 0) return false;
         nextTry = now + 12;
         melee = closeAttack;
         crystalMelee.reset();
@@ -232,7 +233,7 @@ final class TowerAccess {
         if (phase == Phase.LANDING) {
             BlockPos floor = player.getBlockPos().down();
             Phase nextPhase = afterFall(player.getBlockY() - base.getY(), player.isOnGround(),
-                    placed.contains(floor) && client.world.getBlockState(floor).isOf(Blocks.COBBLESTONE));
+                    placed.contains(floor) && TowerSupply.support(client.world.getBlockState(floor)));
             if (nextPhase == Phase.LANDING) {
                 if (player.isTouchingWater() && player.getBlockY() <= base.getY() + 2)
                     end("landed in water below the tower", 70);
@@ -366,7 +367,7 @@ final class TowerAccess {
             }
             BlockPos feet = player.getBlockPos();
             if (!feet.equals(base.up(placed.size())) || placed.size() >= 42
-                    || motor.findHotbarScaffold() < 0 || !client.world.getBlockState(feet.up(2)).isAir()
+                    || TowerSupply.hotbar(player.getInventory()) < 0 || !client.world.getBlockState(feet.up(2)).isAir()
                     || !client.world.getBlockState(feet.up(3)).isAir()) {
                 set(Phase.DESCEND);
                 return;
@@ -379,7 +380,7 @@ final class TowerAccess {
         if (result == RouteExecutor.Status.RUNNING) return;
         route.clear();
         if (player.isOnGround() && player.getBlockPos().equals(next.up())
-                && client.world.getBlockState(next).isOf(Blocks.COBBLESTONE)) {
+                && TowerSupply.support(client.world.getBlockState(next))) {
             if (built == 0) climbs++;
             built++;
             placed.push(next);
@@ -508,8 +509,8 @@ final class TowerAccess {
     }
 
     static boolean safeToRemove(BlockPos floor, BlockPos lastPlaced, BlockPos feet, boolean grounded,
-                                boolean cobble, boolean supported, boolean otherPlayer) {
-        return grounded && floor.equals(lastPlaced) && feet.down().equals(floor) && cobble && supported && !otherPlayer;
+                                boolean scaffold, boolean supported, boolean otherPlayer) {
+        return grounded && floor.equals(lastPlaced) && feet.down().equals(floor) && scaffold && supported && !otherPlayer;
     }
 
     private void descend() {
@@ -547,9 +548,9 @@ final class TowerAccess {
         }
         var world = client.world;
         BlockPos top = placed.peek().up();
-        if (top.getY() == player.getBlockY() && world.getBlockState(top.down()).isOf(Blocks.COBBLESTONE)
+        if (top.getY() == player.getBlockY() && TowerSupply.support(world.getBlockState(top.down()))
                 && ArenaSearch.horizontal(player.getPos(), Vec3d.ofBottomCenter(top)) <= .86
-                && TowerEscape.canSpareColumn(top.getY() - base.getY(), player.getInventory().count(Items.COBBLESTONE),
+                && TowerEscape.canSpareColumn(top.getY() - base.getY(), TowerSupply.stock(player.getInventory()),
                     opened > 0 || shotId >= 0 || !uncleared(site.pillar),
                     motor.findHotbarItem(Items.WATER_BUCKET) >= 0, sight.range())) {
             if (inspectUntil == 0) inspectUntil = tick + 48;
@@ -577,7 +578,7 @@ final class TowerAccess {
         boolean shared = world.getOtherEntities(player, player.getBoundingBox().expand(.25, .6, .25),
                 e -> e instanceof net.minecraft.entity.player.PlayerEntity).size() > 0;
         if (!safeToRemove(floor, placed.peek(), player.getBlockPos(), true,
-                world.getBlockState(floor).isOf(Blocks.COBBLESTONE),
+                TowerSupply.support(world.getBlockState(floor)),
                 Perception.isSolidSupport(world.getBlockState(floor.down())), shared)) {
             if (shared && tick - changed < 40) return;
             set(Phase.RECOVER);

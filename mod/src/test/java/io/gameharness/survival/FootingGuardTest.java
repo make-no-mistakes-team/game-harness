@@ -77,6 +77,92 @@ final class FootingGuardTest {
         assertNotEquals(BRAKE, ground(CENTER.add(0,0,.24), Vec3d.ZERO, 1, 0, false, null));
     }
 
+    @Test void aDryLowerTreadNeedsShoulderRoomEvenWhenTheHeelIsStillOnTheLip() {
+        tread(FEET);
+        BlockPos step = FEET.east().down();
+        tread(step);
+        var flow = Blocks.LAVA.getDefaultState().with(net.minecraft.block.FluidBlock.LEVEL, 4);
+        terrain.put(step.south(), flow);
+        Vec3d approach = CENTER.add(0, 0, .24);
+        assertEquals(BRAKE, ground(approach, Vec3d.ZERO, 1, 0, false, null));
+        Vec3d lip = approach.add(.69, 0, 0);
+        assertEquals(BRAKE, ground(lip, new Vec3d(.08, 0, 0), 1, 0, false, step));
+        assertEquals(WALK, ground(lip, Vec3d.ZERO, 0, -1, false, step), "allow a correction away from the flow");
+        assertEquals(WALK, ground(CENTER, Vec3d.ZERO, 1, 0, false, step));
+    }
+
+    @Test void ordinaryFlightCountersSidewaysDriftBeforeTheBootsMeetTheFlow() {
+        tread(FEET);
+        BlockPos step = FEET.east().down();
+        tread(step);
+        tread(step.east());
+        assertEquals(WALK, ground(CENTER, Vec3d.ZERO, 1, 0, false, step));
+        var flow = Blocks.LAVA.getDefaultState().with(net.minecraft.block.FluidBlock.LEVEL, 4);
+        terrain.put(step.south(), flow);
+        // Same dry center throughout. With keys up, z reaches .744 by tick 3,
+        // when even this shallow flow is high enough to touch the player.
+        Vec3d pos = CENTER.add(.92, -.05, .08);
+        Vec3d v = new Vec3d(.11, -.15, .06);
+        for (int tick = 0; tick < 5 && pos.y > step.getY(); tick++) {
+            var action = guard.check(pos, v, 0, 0, false, false, null, false, 20);
+            if (tick == 0) {
+                assertEquals(STEER, action);
+                assertTrue(guard.steering().z < 0);
+            }
+            if (action == STEER) v = v.add(guard.steering().normalize().multiply(.02));
+            pos = pos.add(v);
+            v = v.add(0, -.08, 0).multiply(.91, .98, .91);
+            assertTrue(pos.z + .299 <= 1 || pos.y + .001 > step.getY() + flow.getFluidState().getHeight());
+        }
+        assertTrue(pos.y <= step.getY());
+        Vec3d landed = new Vec3d(pos.x, step.getY(), pos.z);
+        assertEquals(step, BlockPos.ofFloored(landed));
+        assertEquals(FREE, ground(landed, Vec3d.ZERO, 0, 0, false, null));
+    }
+
+    @Test void theLowerShoulderCheckRespectsSightAndLocalEdits() {
+        tread(FEET);
+        BlockPos step = FEET.north().down();
+        tread(step);
+        var side = step.west();
+        var memory = new HashMap<>(terrain);
+        var rim = new FootingGuard(p -> {
+            if (p.equals(side)) assertTrue(memory.containsKey(p), "no new probes below an unseen corner");
+            return terrain.getOrDefault(p, Blocks.AIR.getDefaultState());
+        }, memory::get);
+        Vec3d pos = CENTER.add(-.24, 0, 0);
+        terrain.put(side, Blocks.LAVA.getDefaultState());
+        assertEquals(WALK, rim.check(pos, Vec3d.ZERO, 0, -1, false, false, step, true, 20));
+        memory.put(side, Blocks.AIR.getDefaultState());
+        assertEquals(BRAKE, rim.check(pos, Vec3d.ZERO, 0, -1, false, false, step, true, 20));
+        memory.put(side, terrain.get(side));
+        terrain.put(side, Blocks.OBSIDIAN.getDefaultState());
+        assertEquals(WALK, rim.check(pos, Vec3d.ZERO, 0, -1, false, false, step, true, 20));
+    }
+
+    @Test void anUpperPadOrActivePortalKeepsAnAirborneShoulderAboveLowerLava() {
+        tread(FEET);
+        BlockPos pad = FEET.east();
+        tread(pad);
+        terrain.put(pad.south().down(), Blocks.LAVA.getDefaultState());
+        Vec3d rim = CENTER.add(0, 0, .24);
+        assertEquals(FREE, ground(rim, Vec3d.ZERO, 1, 0, false, null));
+        Vec3d airborne = rim.add(.94, .36, 0);
+        Vec3d fall = new Vec3d(.02, -.14, 0);
+        assertEquals(FREE, guard.check(airborne, fall, 0, 0, false, false, null, false, 20));
+        terrain.put(pad, Blocks.END_PORTAL.getDefaultState());
+        terrain.put(pad.down(), Blocks.LAVA.getDefaultState());
+        assertEquals(FREE, guard.check(airborne, fall, 0, 0, false, false, null, false, 20));
+        terrain.remove(pad);
+        terrain.remove(pad.down());
+        tread(pad.down());
+        assertEquals(STEER, guard.check(airborne, fall, 0, 0, false, false, null, false, 20));
+        assertTrue(guard.steering().z < 0);
+        guard.reset();
+        assertEquals(FREE, guard.check(airborne, fall, 0, 0, false, false, null, false, 20),
+            "a committed launch owns its flight");
+    }
+
     private FootingGuard.Action ground(Vec3d pos, Vec3d v, double dx, double dz, boolean jump, BlockPos landing) {
         return guard.check(pos, v, dx, dz, false, jump, landing, true, 20);
     }

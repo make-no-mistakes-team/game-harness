@@ -91,6 +91,12 @@ final class FootingGuard {
         if (center.getY() < feet.getY() && stride.equals(feet)
                 && (feet.getX() + .5 - pos.x) * x + (feet.getZ() + .5 - pos.z) * z > 0) ahead = center;
         if (ahead == null) return Action.EDGE;
+        // The heel may still be on the upper lip while a shoulder already
+        // overhangs the stream. Check the newly exposed band before stepping off.
+        if (ahead.getY() < feet.getY() && (x != 0 || z != 0)
+                && sideLava(pos, pos.x + x / scale, pos.z + z / scale, ahead.getY(), feet.getY()) != null) {
+            return Action.BRAKE;
+        }
         tread = ahead;
         if (ahead.getY() < feet.getY()) return jump ? steer(dx, dz) : Action.WALK;
         if (jump && (dx != 0 || dz != 0)) {
@@ -186,6 +192,25 @@ final class FootingGuard {
         return false;
     }
 
+    /** The center has its own support check. For the rest of the contracted
+     * player box, use witnessed fluid only and recheck edits within a step. */
+    private BlockPos sideLava(Vec3d pos, double x, double z, double bottom, double top) {
+        for (int bx = (int) Math.floor(x - .299); bx < x + .299; bx++) {
+            for (int bz = (int) Math.floor(z - .299); bz < z + .299; bz++) {
+                if (bx == Math.floor(x) && bz == Math.floor(z)) continue;
+                for (int by = (int) Math.floor(bottom + .001); by < top; by++) {
+                    var p = new BlockPos(bx, by, bz);
+                    BlockState state = seen.apply(p);
+                    if (state == null) continue;
+                    if (Math.abs(bx - Math.floor(pos.x)) <= 1 && Math.abs(bz - Math.floor(pos.z)) <= 1
+                            && Math.abs(by - Math.floor(pos.y)) <= 2) state = local.apply(p);
+                    if (lava(state) && by + state.getFluidState().getHeight() >= bottom + .001) return p;
+                }
+            }
+        }
+        return null;
+    }
+
     private static boolean lava(BlockState state) {
         return state != null && state.getFluidState().isIn(FluidTags.LAVA);
     }
@@ -200,7 +225,7 @@ final class FootingGuard {
         // contact. Never grab their steering back in the middle of a flight.
         if (takeoff == null) return Action.FREE;
         peakY = Math.max(peakY, pos.y);
-        double x = pos.x, z = pos.z, vx = velocity.x, vz = velocity.z;
+        double x = pos.x, y = pos.y, z = pos.z, vx = velocity.x, vy = velocity.y, vz = velocity.z;
         BlockPos last = null;
         BlockPos safe = null;
         // Vanilla accelerates before moving, then applies .91 horizontal drag.
@@ -222,6 +247,13 @@ final class FootingGuard {
                 }
                 safe = pad;
             }
+            // Lateral drift can put a shoulder in a flow without ever
+            // changing the center column. Counter it before the boots touch.
+            double bottom = Math.max(safe.getY(), y);
+            BlockPos flow = sideLava(pos, x, z, bottom, bottom + 1.799);
+            if (flow != null) return steer(column.getX() - flow.getX(), column.getZ() - flow.getZ());
+            y += vy;
+            vy = (vy - .08) * .98;
             vx += .02 * dx;
             vz += .02 * dz;
             x += vx;

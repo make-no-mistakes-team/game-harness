@@ -1,0 +1,129 @@
+package io.gameharness.survival;
+
+import io.gameharness.survival.PortalCaster.ShoreSite;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.FallingBlock;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.world.EmptyBlockView;
+
+/**
+ * Work from the two cooled cells on the pool side. One source behind the upper
+ * corner drains through the open channel into the threshold. Neither changing
+ * pillars nor placing the last lintel requires moving the source over the lake.
+ */
+record ShoreWaterfall(ShoreSite site) {
+    BlockPos plug() { return site.a2(); }
+    BlockPos tower() { return site.a3().offset(site.shore()); }
+    BlockPos step() { return site.a1().offset(site.shore()).up(); }
+    BlockPos arm() { return site.a3().up(3); }
+    BlockPos channel() { return site.a2().offset(site.shore()).up(); }
+    BlockPos source() { return channel().up(2); }
+    BlockPos pad() { return site.a2().offset(site.inward()).up(); }
+    BlockPos alternate() { return site.a1().offset(site.inward()).up(); }
+
+    List<BlockPos> supports() {
+        return List.of(site.a0().offset(site.shore()).up(), step(),
+            tower().up(), tower().up(2), tower().up(3), arm());
+    }
+
+    /** The corner supplies the first horizontal face. Raise the opposite pillar last. */
+    List<BlockPos> pours() {
+        return List.of(site.a3().up(), site.a3().up(2), site.a2().up(3), site.a1().up(3),
+            site.a0().up(), site.a0().up(2));
+    }
+
+    BlockPos next(Set<BlockPos> poured) {
+        for (BlockPos p : pours()) if (!poured.contains(p)) return p;
+        return null;
+    }
+
+    BlockPos contact(BlockPos cell) {
+        return cell.getY() == arm().getY() ? cell.offset(site.along()) : cell.down();
+    }
+
+    private static boolean solid(BlockState state, BlockPos p) {
+        return state != null && state.getFluidState().isEmpty() && !Perception.isHazardBlock(state)
+            && !(state.getBlock() instanceof FallingBlock) && state.isFullCube(EmptyBlockView.INSTANCE, p);
+    }
+
+    private static boolean still(BlockState state) {
+        return state != null && state.isOf(Blocks.LAVA) && state.getFluidState().isStill();
+    }
+
+    /** Safety veto only. Never count a hidden subfloor as a discovered resource. */
+    boolean containedBase(Function<BlockPos, BlockState> read) {
+        for (BlockPos cell : List.of(site.a1(), site.a2())) {
+            for (BlockPos p : List.of(cell.offset(site.shore()), cell.down(), cell.down(2),
+                    cell.down().offset(site.inward()), cell.down().offset(site.shore()))) {
+                if (!solid(read.apply(p), p)) return false;
+            }
+            var back = cell.offset(site.inward());
+            if (!solid(read.apply(back), back) && !still(read.apply(back))) return false;
+        }
+        for (BlockPos p : List.of(site.a0().down(), site.a3().down())) if (!solid(read.apply(p), p)) return false;
+        return true;
+    }
+
+    boolean canWetBase(Function<BlockPos, BlockState> read) {
+        return containedBase(read) && still(read.apply(site.a0())) && still(read.apply(site.a3()))
+            && still(read.apply(site.waterTrench())) && solid(read.apply(plug()), plug());
+    }
+
+    boolean canRelease(Function<BlockPos, BlockState> read) {
+        var water = read.apply(site.waterTrench());
+        return water != null && water.isOf(Blocks.WATER) && water.getFluidState().isStill()
+            && read.apply(site.a0()).isOf(Blocks.OBSIDIAN) && still(read.apply(site.a3()))
+            && solid(read.apply(plug()), plug()) && solid(read.apply(alternate().down()), alternate().down())
+            && containedBase(read);
+    }
+
+    boolean canStand(BlockPos feet, Function<BlockPos, BlockState> read) {
+        if (!feet.equals(pad()) && !feet.equals(alternate())) return false;
+        return solid(read.apply(feet.down()), feet.down()) && read.apply(feet).isAir() && read.apply(feet.up()).isAir();
+    }
+
+    boolean formed(Function<BlockPos, BlockState> read) {
+        return baseAndTower(read) && solid(read.apply(arm()), arm());
+    }
+
+    boolean baseAndTower(Function<BlockPos, BlockState> read) {
+        for (BlockPos p : List.of(site.a0(), site.a3(), site.a1().down(), site.a2().down())) {
+            if (!read.apply(p).isOf(Blocks.OBSIDIAN)) return false;
+        }
+        for (BlockPos p : supports()) if (!p.equals(arm()) && !solid(read.apply(p), p)) return false;
+        for (BlockPos p : List.of(channel().down(), channel().offset(site.shore()).down())) {
+            if (!solid(read.apply(p), p)) return false;
+        }
+        return true;
+    }
+
+    boolean ready(Function<BlockPos, BlockState> read) {
+        if (!formed(read)) return false;
+        return openChannel(read);
+    }
+
+    boolean openChannel(Function<BlockPos, BlockState> read) {
+        if (!baseAndTower(read) || !canStand(pad(), read) || !canStand(alternate(), read)) return false;
+        for (BlockPos p : List.of(channel(), channel().offset(site.shore()), channel().up(), source())) {
+            if (!read.apply(p).isAir()) return false;
+        }
+        for (BlockPos p : site.interiorCells()) if (!read.apply(p).isAir()) return false;
+        return true;
+    }
+
+    /** Check actual flowing coolant against the requested cell immediately before use. */
+    boolean cools(BlockPos target, Function<BlockPos, BlockState> read) {
+        if (!pours().contains(target) || !formed(read) || !solid(read.apply(contact(target)), contact(target))) return false;
+        var source = read.apply(source());
+        if (!source.isOf(Blocks.WATER) || !source.getFluidState().isStill()) return false;
+        for (Direction side : Direction.values()) {
+            if (side != Direction.DOWN && read.apply(target.offset(side)).isOf(Blocks.WATER)) return true;
+        }
+        return false;
+    }
+}

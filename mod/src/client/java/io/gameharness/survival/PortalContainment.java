@@ -56,6 +56,8 @@ record PortalContainment(ShoreSite site, boolean mold, Function<BlockPos, BlockS
     boolean canCut(Stage stage, BlockPos p, BlockPos activeWater) {
         BlockState above = read.apply(p.up());
         if (above.getBlock() instanceof FallingBlock) return false;
+        if (stage == Stage.OPEN_DIVIDER && p.equals(site.a2()))
+            return site.waterTrench().equals(activeWater) && new ShoreWaterfall(site).canRelease(read);
         if (stage == Stage.MINE_TRENCH && (p.equals(site.a1().down()) || p.equals(site.a2().down()))) {
             if (!site.waterTrench().equals(activeWater) || !source(activeWater, true) || !threshold()) return false;
             BlockPos other = p.equals(site.a1().down()) ? site.a2() : site.a1();
@@ -82,6 +84,8 @@ record PortalContainment(ShoreSite site, boolean mold, Function<BlockPos, BlockS
 
     boolean canWater(Stage stage, BlockPos p) {
         return switch (stage) {
+            case WET_BASE -> p.equals(site.waterTrench()) && new ShoreWaterfall(site).canWetBase(read);
+            case FEED_WATERFALL -> p.equals(new ShoreWaterfall(site).source()) && new ShoreWaterfall(site).ready(read);
             case WATER_FOOT0, WATER_FOOT1 -> solid(p.down()) && footPocket(p);
             case WATER_BACK1, WATER_BACK2 -> solid(p.down()) && source(p.offset(site.inward()), false) && basin(true);
             case WATER_TRENCH -> threshold();
@@ -94,6 +98,8 @@ record PortalContainment(ShoreSite site, boolean mold, Function<BlockPos, BlockS
 
     boolean canPour(BlockPos target, BlockPos water) {
         if (water == null || !source(water, true)) return false;
+        if (!mold && water.equals(new ShoreWaterfall(site).source()))
+            return new ShoreWaterfall(site).cools(target, read);
         if (target.equals(site.a1().down()) || target.equals(site.a2().down())) {
             if (!water.equals(site.waterTrench()) || !threshold()) return false;
             return read.apply(target.up()).isOf(Blocks.WATER)

@@ -1,0 +1,119 @@
+package io.gameharness.survival;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import io.gameharness.survival.PortalCaster.ShoreSite;
+import io.gameharness.survival.PortalCaster.Stage;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.FluidBlock;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+final class ShoreWaterfallTest {
+    private final Map<BlockPos, BlockState> cells = new HashMap<>();
+
+    @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    private BlockState read(BlockPos p) {
+        return cells.getOrDefault(p, (p.getY() < 0 ? Blocks.STONE : Blocks.AIR).getDefaultState());
+    }
+
+    private void set(BlockPos p, Block block) { cells.put(p, block.getDefaultState()); }
+
+    private static ShoreSite orientation(Direction lake) {
+        return new ShoreSite(BlockPos.ORIGIN, lake.rotateYCounterclockwise(), lake);
+    }
+
+    @Test void onlyAnEnclosedBasinCanUseLavaAsTheDestinationOfTheFirstWater() {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            var site = orientation(side);
+            var fall = new ShoreWaterfall(site);
+            cells.clear();
+            for (var base : List.of(site.a0(), site.a1(), site.a2(), site.a3())) {
+                set(base, Blocks.LAVA);
+                set(base.offset(side), Blocks.LAVA);
+                set(base.offset(site.shore()), Blocks.STONE);
+            }
+            var boundary = new PortalContainment(site, false, this::read);
+            assertFalse(boundary.canWater(Stage.WET_BASE, site.a1()));
+            set(fall.plug(), Blocks.COBBLESTONE);
+            assertTrue(boundary.canWater(Stage.WET_BASE, site.a1()));
+            assertFalse(boundary.canWater(Stage.WET_BASE, site.a0()));
+            set(site.a2().down(), Blocks.LAVA);
+            assertFalse(boundary.canWater(Stage.WET_BASE, site.a1()));
+            set(site.a2().down(), Blocks.STONE);
+            set(site.a1(), Blocks.WATER);
+            set(site.a0(), Blocks.OBSIDIAN);
+            assertFalse(boundary.canCut(Stage.OPEN_DIVIDER, fall.plug(), site.a1()));
+            set(site.a1().offset(side), Blocks.OBSIDIAN);
+            assertTrue(boundary.canCut(Stage.OPEN_DIVIDER, fall.plug(), site.a1()));
+            assertFalse(boundary.canCut(Stage.OPEN_DIVIDER, fall.plug(), null));
+            set(site.a2().down(2), Blocks.AIR);
+            assertFalse(boundary.canCut(Stage.OPEN_DIVIDER, fall.plug(), site.a1()));
+        }
+    }
+
+    @Test void oneSourceAndSixConnectedContactsWithARealCoolingCheckAtEachPour() {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            var site = orientation(side);
+            var fall = new ShoreWaterfall(site);
+            cells.clear();
+            for (var p : List.of(site.a0(), site.a3(), site.a1().down(), site.a2().down(),
+                    fall.pad().down(), fall.alternate().down())) set(p, Blocks.OBSIDIAN);
+            for (int i = 0; i < 4; i++) {
+                set(site.foot0().offset(site.along(), i).offset(site.shore()), Blocks.STONE);
+            }
+            set(fall.channel().offset(site.shore()).down(), Blocks.STONE);
+            for (BlockPos p : fall.supports()) {
+                assertFalse(site.isFrameOrInterior(p));
+                boolean attached = false;
+                for (Direction d : Direction.values()) if (read(p.offset(d)).blocksMovement()) attached = true;
+                assertTrue(attached);
+                set(p, Blocks.COBBLESTONE);
+            }
+            assertEquals(6, fall.supports().size());
+            var boundary = new PortalContainment(site, false, this::read);
+            assertTrue(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));
+            assertFalse(boundary.canWater(Stage.FEED_WATERFALL, site.waterLintel2()));
+            set(fall.channel().offset(site.shore()), Blocks.DIRT);
+            assertFalse(boundary.canWater(Stage.FEED_WATERFALL, fall.source()));
+            set(fall.channel().offset(site.shore()), Blocks.AIR);
+            set(fall.source(), Blocks.WATER);
+            var placed = new HashSet<BlockPos>();
+            var targets = new HashSet<>(site.pouredCells());
+            targets.remove(site.a1().down());
+            targets.remove(site.a2().down());
+            while (placed.size() < targets.size()) {
+                BlockPos p = fall.next(placed);
+                assertNotNull(p);
+                assertTrue(targets.contains(p));
+                assertTrue(read(fall.contact(p)).blocksMovement());
+                assertEquals(1, p.getManhattanDistance(fall.contact(p)));
+                if (p.getManhattanDistance(fall.source()) != 1) {
+                    assertFalse(boundary.canPour(p, fall.source()));
+                    var coolant = p.offset(p.getY() == 3 ? site.shore()
+                        : p.down(p.getY()).equals(site.a0()) ? site.along() : site.backAlong());
+                    assertTrue(read(coolant).isAir());
+                    cells.put(coolant, Blocks.WATER.getDefaultState().with(FluidBlock.LEVEL, 4));
+                    assertTrue(boundary.canPour(p, fall.source()));
+                    set(coolant, Blocks.AIR);
+                } else assertTrue(boundary.canPour(p, fall.source()));
+                set(p, Blocks.OBSIDIAN);
+                assertTrue(placed.add(p));
+            }
+            assertEquals(targets, placed);
+            assertNull(fall.next(placed));
+            assertTrue(fall.canStand(fall.pad(), this::read));
+            set(fall.pad().down(), Blocks.MAGMA_BLOCK);
+            assertFalse(fall.canStand(fall.pad(), this::read));
+        }
+    }
+}

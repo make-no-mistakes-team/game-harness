@@ -381,6 +381,7 @@ final class TaskRunner {
         pickupRouteId = pursuitId = -1;
         pursuitGoal = null;
         orders.clear();
+        if (portal != null) portal.replacingWith(null);
         chestVisit = null;
         containers.clear();
         chestApproach.clear();
@@ -726,6 +727,7 @@ final class TaskRunner {
         if (change.refill() != null) waterSearch.stop.appended(previous, change.refill());
 
         Task retained = change.retained();
+        if (change.replacing() && portal != null) portal.replacingWith(retained != null ? retained : queue.peekFirst());
         if (revokeSmeltSpend(current, change) && gui.revokeFurnaceSpend()) {
             // A split deposit may have committed only some clicks. Keep
             // the claim and inspect it again before any revised load.
@@ -6355,6 +6357,10 @@ final class TaskRunner {
             return;
         }
         boolean frame = "frame".equalsIgnoreCase(active.target());
+        if (!portal.isActive() && !portal.permitsOrder(active)) {
+            finishActive("blocked", "paid frame belongs to the pending method change", currentTick);
+            return;
+        }
         if (!portal.isActive()) {
             if (world.getRegistryKey() != World.OVERWORLD) {
                 finishActive("blocked", "construction requires an Overworld site", currentTick);
@@ -11699,7 +11705,10 @@ final class TaskRunner {
         placedGravelPos = null;
         changingPlan = false;
         if (TaskPolicy.lavaSurvey(active)) survey.pause();
-        if (active != null && active.kind() == TaskKind.CAST_PORTAL && portal.isActive()) portal.clearActive();
+        if (portal != null && active != null && active.kind() == TaskKind.CAST_PORTAL) {
+            if (portal.isActive()) portal.clearActive();
+            if (queue.stream().noneMatch(task -> task == active)) portal.releaseOrder(active);
+        }
         if (active != null) {
             boolean observing = FieldWork.observation(active);
             if (observing && "surface".equals(active.target()) && client.player != null)

@@ -248,8 +248,11 @@ final class PortalCaster {
     private BlockPos recheckSource;
     private Stage afterPour;
     private final PortalHandoff handoff = new PortalHandoff();
+    private TaskRunner.Task handOrder;
+    private ShoreSite handSite;
     private BlockPos pendingPlacement;
     private Item pendingMaterial;
+    private PortalFrameUse handUse;
     private final PortalGuide.Placement placement = new PortalGuide.Placement();
     private int materialBefore;
     private boolean rechecking;
@@ -352,6 +355,8 @@ final class PortalCaster {
         plannedFrame = List.of();
         committed = false;
         projects.clear();
+        handOrder = null;
+        handSite = null;
         barriers.clear();
         clearance.clear();
         departure = null;
@@ -361,6 +366,7 @@ final class PortalCaster {
         rechecking = false;
         unresolved = null;
         pendingMaterial = null;
+        handUse = null;
         pendingPlacement = reclaimedWater = null;
         afterPour = null;
         handoff.clear();
@@ -412,6 +418,27 @@ final class PortalCaster {
     boolean finishingSince(int basisTick, int tick) {
         return isActive() && handoff.requiresFreshDecision(basisTick, tick, latchedFrameBlocks,
             pendingMaterial == Items.OBSIDIAN || exchange != null && exchange.use() == Use.POUR_LAVA);
+    }
+
+    /** Only the accepted physical replacement can inherit the active
+     * bank. A survey, alias or a later order with the same text cannot. */
+    void replacingWith(TaskRunner.Task next) {
+        if (next == handOrder) return;
+        handSite = null;
+        handOrder = null;
+        frameSurvey = null;
+        if (next != null && next.kind() == TaskRunner.TaskKind.CAST_PORTAL
+                && "frame".equalsIgnoreCase(next.target()) && isActive() && !frameRequested
+                && invested() && castFrameBlocks() > 0 && castFrameBlocks() < 10) {
+            handSite = site;
+            handOrder = next;
+        }
+    }
+
+    boolean permitsOrder(TaskRunner.Task owner) { return handOrder == null || handOrder == owner; }
+
+    void releaseOrder(TaskRunner.Task owner) {
+        if (handOrder == owner) replacingWith(null);
     }
 
     // A placed, contained water source stays on the suspended worksite.
@@ -506,7 +533,7 @@ final class PortalCaster {
     }
     boolean hasWork(boolean frame) {
         return frame == frameRequested && work != null && isActive() || projects.has(frame)
-            || frame && (projects.canFinishByHand() || isActive() && latchedFrameBlocks > 0);
+            || frame && (handSite != null || projects.canFinishByHand() || isActive() && latchedFrameBlocks > 0);
     }
     String castMethod() { return moldCast ? "mold" : "shore"; }
     Stage stage() { return stage; }
@@ -616,7 +643,8 @@ final class PortalCaster {
         if (isActive()) return;
         if (hasWork(frame)) {
             var price = survey(feet, frame, stock);
-            if (!PortalOptions.startable(price.quote()) && (price.quote().inProgress() || price.quote().validSite())) {
+            if (!PortalOptions.startable(price.quote()) && (price.quote().inProgress() || price.quote().validSite()
+                    || frame && handSite != null)) {
                 statusText = price.quote().reason();
                 return;
             }
@@ -653,6 +681,7 @@ final class PortalCaster {
         afterPour = null;
         exchange = null;
         pendingMaterial = null;
+        handUse = null;
         surveyedRims.clear();
         nextRimTick = 16;
         bankLookTicks = 0;
@@ -693,6 +722,7 @@ final class PortalCaster {
         unresolved = paid.obstruction();
         exchange = null;
         pendingMaterial = null;
+        handUse = null;
         afterPour = null;
         pendingPlacement = null;
         totalTicks = bucketCooldownTicks = 0;
@@ -1178,14 +1208,20 @@ final class PortalCaster {
             BlockState placed = world.getBlockState(pendingPlacement);
             boolean guideBlock = stage == Stage.WATERFALL_SUPPORTS || stage == Stage.FEED_WATERFALL;
             int now = GuiHands.countItem(player, pendingMaterial);
+            if (handUse != null) {
+                var result = settleHandUse(currentTick, placed, now,
+                    PortalFrameUse.held(player.getInventory().getStack(handUse.slot())));
+                if (result == RunStatus.RUNNING && handUse == null) tickTelemetry(world, currentTick);
+                return result;
+            }
             boolean confirmed = guideBlock
                 ? placement.confirmed(currentTick, pendingPlacement, pendingMaterial, placed, materialBefore, now)
-                : BlockRepair.confirmed(pendingMaterial, placed) && (pendingMaterial != Items.OBSIDIAN || now == materialBefore - 1);
+                : BlockRepair.confirmed(pendingMaterial, placed);
             if (confirmed) {
                 if (guideBlock) bucketCooldownTicks = Math.min(bucketCooldownTicks, 2);
                 perception.recordObserved(pendingPlacement, placed, false);
                 committed = true;
-                placed(pendingPlacement, pendingMaterial == Items.OBSIDIAN);
+                placed(pendingPlacement, false);
             } else if (bucketCooldownTicks > 0) {
                 return RunStatus.RUNNING;
             } else {
@@ -1573,6 +1609,15 @@ final class PortalCaster {
                                    PortalSurvey.Stock stock, PortalSurvey.Progress progress, String obstacle,
                                    Stage phase, BlockPos feet) {
         obstacle = placementObstacle(plan, feet, obstacle);
+        for (var p : plan.site().allFrameCells()) {
+            if (paid.contains(p)) continue;
+            var state = probe.observed(p);
+            if (state != null && state.isOf(Blocks.OBSIDIAN)) {
+                obstacle = (obstacle == null ? "" : obstacle + ", ")
+                    + "obsidian without a confirmed placement at " + p.toShortString();
+                break;
+            }
+        }
         int cost = CarriedFrame.remaining(plan, probe, paid);
         if (cost < 0) obstacle = (obstacle == null ? "" : obstacle + ", ")
             + "no reachable support arrangement for the remaining frame";
@@ -1596,6 +1641,27 @@ final class PortalCaster {
             PortalWorksite.dryApproach(perception, plan.dock()), DRY_WALK).complete();
     }
 
+    private String paidObstacle(PortalProjects.Saved candidate, BlockPos feet, CellProbe probe) {
+        var obstacle = placementObstacle(candidate.work(), feet, candidate.problem(probe));
+        if (obstacle == null && candidate.near(feet) && !paidAccess(candidate.work(), feet))
+            return "no witnessed route to the paid portal pad";
+        return obstacle;
+    }
+
+    private PortalSurvey handPrice(PortalProjects.Saved cast, BlockPos feet, CellProbe probe, PortalSurvey.Stock stock) {
+        var finish = cast.handFinish();
+        if (finish == null) {
+            var reason = cast.problem(probe);
+            if (reason == null) reason = "recheck the quoted cast before changing methods";
+            var quote = new Quote(false, false, true, "frame", reason, 0, 0, 0, 0, 0,
+                false, false, false, cast.work().dock(), false);
+            return new PortalSurvey(cast.work(), quote, lastScanReport, Integer.MAX_VALUE);
+        }
+        var obstacle = paidObstacle(finish, feet, probe);
+        return framePrice(finish.work(), finish.placed(), probe, stock, finish.progress(),
+            obstacle != null ? obstacle : finish.obstacle(feet), finish.stage(), feet);
+    }
+
     PortalSurvey survey(BlockPos feet, boolean frame, PortalSurvey.Stock stock) {
         CellProbe probe = observedProbe();
         if (isActive() && work != null && frameRequested == frame) {
@@ -1603,7 +1669,7 @@ final class PortalCaster {
                 paidSupports.size(), activeWaterPos != null, latchedIgnited,
                 stage.ordinal() < Stage.WATERFALL_SUPPORTS.ordinal());
             var supply = PortalSupply.from(work, probe, perception.observedLava(), skippedLavaCells, failedApproaches);
-            String obstacle = unresolved;
+            String obstacle = handUse == null ? unresolved : "checking the pending obsidian placement";
             if (obstacle == null && work.dock().getSquaredDistance(feet) > 24 * 24)
                 obstacle = "return to the paid portal worksite and recheck access";
             if (frame) return framePrice(work, placedFrame, probe, stock, progress, obstacle, stage, feet);
@@ -1612,18 +1678,16 @@ final class PortalCaster {
         }
         PortalSurvey paid = null;
         boolean blocked = false;
-        if (frame && !frameRequested && isActive() && invested() && latchedFrameBlocks > 0) {
-            var alternative = snapshot().handFinish();
-            if (alternative != null) {
-                return framePrice(alternative.work(), alternative.placed(), probe, stock, alternative.progress(),
-                    alternative.obstacle(feet), alternative.stage(), feet);
-            }
+        if (frame && !frameRequested && isActive() && invested() && latchedFrameBlocks > 0)
+            return handPrice(snapshot(), feet, probe, stock);
+        if (frame && handSite != null && !isActive()) {
+            var cast = projects.at(handSite);
+            if (cast == null) return PortalSurvey.unavailable("quoted portal cast is no longer available", lastScanReport);
+            return handPrice(cast, feet, probe, stock);
         }
         if (!isActive() && hasWork(frame)) {
             for (var candidate : projects.options(frame, feet)) {
-                var obstacle = placementObstacle(candidate.work(), feet, candidate.problem(probe));
-                if (obstacle == null && candidate.near(feet) && !paidAccess(candidate.work(), feet))
-                    obstacle = "no witnessed route to the paid portal pad";
+                var obstacle = paidObstacle(candidate, feet, probe);
                 boolean impaired = obstacle != null;
                 if (obstacle == null) obstacle = candidate.obstacle(feet);
                 var price = frame
@@ -2135,16 +2199,56 @@ final class PortalCaster {
         if (bucketCooldownTicks > 0 || !dryFooting(client.player, client.world)) return;
         Motor.PlacementHit hit = motor.findPlacementHit(target);
         if (hit == null) return;
-        placement.reset();
-        pendingMaterial = client.player.getInventory().getStack(slot).getItem();
-        pendingPlacement = target;
-        materialBefore = GuiHands.countItem(client.player, pendingMaterial);
-        if (BlockRepair.place(client.player, motor, hit, slot)) {
-            bucketCooldownTicks = stage == Stage.WATERFALL_SUPPORTS || stage == Stage.FEED_WATERFALL ? 10 : 5;
-        } else {
-            pendingMaterial = null;
-            pendingPlacement = null;
+        var stack = client.player.getInventory().getStack(slot);
+        var material = stack.getItem();
+        int before = GuiHands.countItem(client.player, material);
+        int held = stack.getCount();
+        boolean manual = material == Items.OBSIDIAN;
+        if (manual != (frameRequested && stage == Stage.PLACE_FRAME && plannedFrame.contains(target))) return;
+        if (!BlockRepair.place(client.player, motor, hit, slot)) return;
+        if (manual) {
+            sentHandUse(new PortalFrameUse(target, slot, before, held, currentTick));
+            return;
         }
+        placement.reset();
+        pendingMaterial = material;
+        pendingPlacement = target;
+        materialBefore = before;
+        bucketCooldownTicks = stage == Stage.WATERFALL_SUPPORTS || stage == Stage.FEED_WATERFALL ? 10 : 5;
+    }
+
+    void sentHandUse(PortalFrameUse use) {
+        frameSurvey = null;
+        handUse = use;
+        pendingPlacement = use.target();
+        pendingMaterial = Items.OBSIDIAN;
+        bucketCooldownTicks = 5;
+    }
+
+    RunStatus settleHandUse(int tick, BlockState cell, int total, int held) {
+        var use = handUse;
+        var result = use.check(tick, cell, total, held);
+        var target = use.target();
+        if (result == PortalExchange.Result.WAIT) {
+            statusText = "checking obsidian placement at " + target.toShortString();
+            return RunStatus.RUNNING;
+        }
+        perception.recordObserved(target, cell, false);
+        handUse = null;
+        pendingMaterial = null;
+        pendingPlacement = null;
+        frameSurvey = castSurvey = null;
+        if (result == PortalExchange.Result.CONFIRMED) {
+            committed = true;
+            placed(target, true);
+        } else if (result == PortalExchange.Result.UNRESOLVED) {
+            String detail = "unconfirmed obsidian placement at " + target.toShortString();
+            // An unspent but occupied target remains a physical obstruction
+            // until the player sees it clear. A lost debit is unresolved.
+            if (!use.unchanged(total, held)) unresolved = detail;
+            return fail(detail);
+        }
+        return RunStatus.RUNNING;
     }
 
     private RunStatus tickPrepareDry(ClientPlayerEntity player, ClientWorld world) {
@@ -2180,7 +2284,8 @@ final class PortalCaster {
         for (BlockPos cell : plannedFrame) {
             if (placedFrame.contains(cell)) continue;
             BlockState state = world.getBlockState(cell);
-            if (state.isOf(Blocks.OBSIDIAN)) return fail("unexpected existing obsidian at " + cell.toShortString());
+            if (state.isOf(Blocks.OBSIDIAN))
+                return placementBlocked(player, cell, "obsidian without a confirmed placement");
             if (clearance.workingAt(cell) || PlacementClearance.removable(state)) {
                 var action = clearPlacement(player, world, cell);
                 if (action != null) return action;

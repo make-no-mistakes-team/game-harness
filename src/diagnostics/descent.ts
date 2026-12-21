@@ -635,6 +635,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
   let capture: Awaited<ReturnType<typeof macCapture>> | undefined;
   let clientProc: ChildProcess | undefined;
   let strategist: ReturnType<typeof composeMacroStrategist> | undefined;
+  let evaluate: (() => { passed: boolean; reason: string }) | undefined;
 
   const startedAtMs = Date.now();
   const serverLogFd = await open(path.join(runDir, "server.log"), "w", 0o600);
@@ -898,49 +899,23 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       await delay(250);
     }
 
-    // Gracefully stop client, strategist, ffmpeg, server
     await writeFile(stopMarker, "stop\n").catch(() => {});
     await delay(1200);
-    ac.abort();
-
-    if (strategist) {
-      await strategist.stop().catch(() => {});
-      const out = strategist.outcome();
-      metrics.modelPlansPublished = out.plansPublished;
-      metrics.modelPlansApplied = out.plansApplied;
-      try {
-        const evText = await readFile(path.join(runDir, "strategist/events.jsonl"), "utf8");
-        for (const line of evText.trim().split("\n")) {
-          if (!line) continue;
-          const ev = JSON.parse(line);
-          if (ev.event === "plan_published") {
-            if (typeof ev.descentMethod === "string") metrics.modelDescentMethods.push(ev.descentMethod);
-            if (Array.isArray(ev.tasks)) {
-              for (const t of ev.tasks) {
-                if (typeof t?.kind === "string") metrics.modelPlanTasks.push(`${t.kind}:${t.target ?? ""}`);
-              }
-            }
-          }
-        }
-      } catch {}
-    }
-
     metrics.phasesObserved = [...phasesSet];
     metrics.durationSec = Math.round((Date.now() - startedAtMs) / 100) / 10;
     if (lastProg) {
       metrics.alive = lastProg.alive && (lastProg.deaths ?? 0) === 0;
     }
 
-    const verdict = spec.evaluate(metrics);
-    metrics.passed = verdict.passed;
-    metrics.reason = verdict.reason;
+    evaluate = () => spec.evaluate(metrics);
   } catch (err) {
     metrics.passed = false;
     metrics.reason = `error: ${err instanceof Error ? err.message : String(err)}`;
     metrics.durationSec = Math.round((Date.now() - startedAtMs) / 100) / 10;
   } finally {
     ac.abort();
-    await finishDiagnostic({ runDir, metrics, clientProc, recorderProc, serverProc, capture, serverLogFd, ffmpegLogFd });
+    await finishDiagnostic({ runDir, metrics, strategist, evaluate, clientProc, recorderProc,
+      serverProc, capture, serverLogFd, ffmpegLogFd });
   }
 
   console.log(JSON.stringify(metrics));

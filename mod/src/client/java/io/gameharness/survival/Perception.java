@@ -1335,6 +1335,13 @@ final class Perception {
         return getObserved(pos.getX(), pos.getY(), pos.getZ());
     }
 
+    // A combat sweep can contradict an old observation but cannot supply
+    // a missing floor, an exposed ore face or a new deposit for the model.
+    BlockState remembered(BlockPos pos) {
+        ObservedBlock saved = terrain.memory.get(pos.asLong());
+        return saved != null && !saved.combatFlow() && saved.state() == getObserved(pos) ? saved.state() : null;
+    }
+
     boolean witnessedSince(BlockPos pos, int since) {
         ObservedBlock observation = terrain.memory.get(pos.asLong());
         return observation != null && !observation.combatFlow() && observation.tick() >= since;

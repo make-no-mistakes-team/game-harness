@@ -142,6 +142,13 @@ reports up to six recent sounds by kind, compass direction, proximity and
 age. Ore targets and landmarks can include exact coordinates. `combat.threats`
 marks estimates as `occluded`.
 
+Three nearby sightings can belong to one vein. `environment.oreDeposits`
+groups exposed blocks and reports how many uses remain on picks suitable
+for that material. The player can report a nearby stance or a short walk
+across observed dry ground. It must still check the face and the way back.
+The count excludes buried extensions and can miss older exposures when
+the player no longer remembers the adjacent cells.
+
 A `portal.lavaLead` suggests a viewpoint. The estimates in `portal.casting`
 and `portal.frame` name the worksite and supplies still needed as of
 `portal.assessedAt`. Landmark lists separate `reserved_obsidian` in a frame

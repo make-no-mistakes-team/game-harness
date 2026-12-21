@@ -40,7 +40,8 @@ You may also authorize fieldWork. Up to three one-shot alternatives apply in ord
 Available composable skills:
 - gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
 - mine_stone: mine stone/cobblestone (digging through soil if needed). target="stone", count=desired total cobblestone.
-- mine_ore: mine coal, iron or diamond. count=desired total RAW drops in inventory; carried ingots do not count. Supply x,y,z together to prioritize one witnessed deposit. A depleted or inaccessible target calls for a new approach, not the same coordinates.
+- mine_ore: mine coal, iron or diamond. count=desired total RAW drops in inventory. Supply x,y,z to prioritize a witnessed deposit. With null coordinates the player can choose locally. Recheck a distant target after travel or a new find.
+  environment.ores lists individual sightings. Compare environment.oreDeposits by material. pickUses estimates suitable tool life when tools.stable. Each site gives a candidate pos, straight-line dist, signed dy and seen count of exposed blocks in that group. Access here or walk means nearby pickup footing or a short observed dry approach. Unknown access may cost many cuts. Check the return too. Neither yield nor a safe hit is guaranteed. Missing sites can reflect incomplete evidence.
 - gather_block: collect a total stock of an observed resource (e.g. obsidian, gold_ore, netherrack, sand). Optional x,y,z suggest a deposit. Existing stock can satisfy this immediately.
 - clear_block: open one specific, observed, reachable cell. Supply its exact current block id as target, count=1 and x,y,z. The player checks for air at that cell and refuses unsafe cuts. Use this for headroom or access.
 - craft: dynamically craft ANY vanilla Minecraft 1.21.4 item (automatically resolves intermediate planks/sticks/crafting_table and places/uses a crafting table for 3x3 recipes). target=vanilla item id, count=desired total count.

@@ -20,11 +20,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 
 /**
  * Clean asynchronous file mailbox between the Java survival player and the
@@ -325,12 +328,9 @@ final class StrategistBridge {
             env.add("audioCues", cueArr);
         }
 
-        // Nearest ore targets (observed, or diagnostic targets if explicitly enabled!)
-        JsonObject ores = new JsonObject();
-        ores.add("coal", oreArray(perception.nearestOreTargets(Perception.OreKind.COAL, feet, 3, null), feet));
-        ores.add("iron", oreArray(perception.nearestOreTargets(Perception.OreKind.IRON, feet, 3, null), feet));
-        ores.add("diamond", oreArray(perception.nearestOreTargets(Perception.OreKind.DIAMOND, feet, 3, null), feet));
-        env.add("ores", ores);
+        oreSummary(env, perception, player.getPos(), pinv,
+            MiningFace.readyToCut(player.isOnGround(), player.isTouchingWater(), player.isInLava(), player.getAir()),
+            reflexes.flood::protects, p -> runner.availableOre(feet, p));
         root.add("environment", env);
 
         // Rich combat & survival shelter telemetry
@@ -761,6 +761,23 @@ final class StrategistBridge {
             o.add("pos", p);
         }
         return o;
+    }
+
+    static void oreSummary(JsonObject env, Perception sight, Vec3d position, Inventory pack, boolean grounded,
+                           Predicate<BlockPos> protectedCell, Predicate<BlockPos> available) {
+        var feet = BlockPos.ofFloored(position);
+        var ores = new JsonObject();
+        var deposits = new JsonObject();
+        var brief = new OreDeposits(sight, position, grounded, protectedCell);
+        for (var kind : Perception.OreKind.values()) {
+            String name = kind.name().toLowerCase(Locale.ROOT);
+            var nearest = sight.nearestOreTargets(kind, feet, OreDeposits.SAMPLE, null);
+            ores.add(name, oreArray(nearest.subList(0, Math.min(3, nearest.size())), feet));
+            if (!nearest.isEmpty() && !sight.isDiagnosticRevealOres())
+                deposits.add(name, brief.describe(kind, nearest, pack, available));
+        }
+        env.add("ores", ores);
+        if (!deposits.isEmpty()) env.add("oreDeposits", deposits);
     }
 
     private static JsonArray oreArray(List<BlockPos> list, BlockPos from) {

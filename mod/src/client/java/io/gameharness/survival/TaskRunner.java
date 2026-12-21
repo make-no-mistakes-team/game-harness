@@ -2370,9 +2370,13 @@ final class TaskRunner {
         return state != null && miningKind(state) == kind;
     }
 
+    boolean availableOre(BlockPos feet, BlockPos pos) {
+        return safeMineLocation(pos, false) && !oreThreatened(feet, pos);
+    }
+
     private BlockPos remainingOre(MiningFace.Kind kind, BlockPos requested, BlockPos feet) {
         return miningFace.remainingOre(kind, requested, feet, observedOre(kind),
-            p -> witnessedOre(kind, p) && safeMineLocation(p, false) && !oreThreatened(feet, p));
+            p -> witnessedOre(kind, p) && availableOre(feet, p));
     }
 
     private boolean committedOreWork() {

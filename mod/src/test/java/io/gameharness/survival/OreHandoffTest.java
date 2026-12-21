@@ -44,6 +44,47 @@ final class OreHandoffTest {
         return TaskRunner.yieldVein(face, work, next, false, pack.count(Items.RAW_IRON), drops.pending(IRON));
     }
 
+    @Test void aimingAtTheFirstBlockDoesNotAuthorizeACutAfterRetirement() {
+        var sticks = new Task("sticks", CRAFT, "stick", 4, null, true, "model");
+        var ledger = new OrderLedger();
+        var queue = new ArrayDeque<Task>();
+        var receipts = new ArrayList<TaskReceipt>();
+        var mine = new Task("mine", MINE_ORE, "iron", 2, SITE, true, "model");
+        ledger.admit(null, false, queue, List.of(mine), true, null, 0, 5, t -> false, receipts::add);
+        assertSame(mine, queue.removeFirst());
+        assertTrue(face.request(SITE, IRON, SITE, IRON, 20, 0));
+        assertNull(face.vein());
+        assertFalse(handoff(mine, null));
+        var replace = ledger.admit(mine, false, queue, List.of(sticks), true, null, 19, 22,
+            t -> false, receipts::add);
+        assertTrue(replace.replacing());
+        assertTrue(TaskRunner.yieldVein(face, mine, sticks, true, 0, 0));
+        ledger.finish(mine, queue, "replaced", "released", 23, t -> false, receipts::add);
+        face.endTask();
+        assertTrue(handoff(null, queue.getFirst()));
+        assertTrue(face.releaseForHandoff(0));
+        assertNull(face.target());
+        assertFalse(face.confirm(SITE, 51));
+        assertSame(sticks, queue.removeFirst());
+    }
+
+    @Test void aRealFirstSwingCanSettleAndCollectButCannotStartAnotherStrike() {
+        assertTrue(face.request(SITE, IRON, SITE, IRON, 20, 0));
+        drops.beginCut(IRON, pack);
+        assertTrue(face.request(SITE, IRON, SITE, IRON, 35, .15f));
+        assertTrue(TaskRunner.yieldVein(face, TRIP, COOK, true, 0, 0));
+        assertFalse(face.releaseForHandoff(.15f));
+        face.endTask();
+        assertTrue(face.confirm(SITE, 51));
+        drops.confirm(IRON, SITE, 51);
+        assertTrue(handoff(null, COOK));
+        assertTrue(face.releaseForHandoff(0));
+        assertTrue(drops.pursue(SITE.south(), 1, 53));
+        receive(1, 61);
+        assertNull(drops.first());
+        assertNull(face.target());
+    }
+
     @Test void theSecondBreakCallsForPickupBeforeAThirdSwingButOnlyStockPaysTheSearch() {
         var fields = new FieldWork();
         fields.interrupted(SEARCH, TRIP);

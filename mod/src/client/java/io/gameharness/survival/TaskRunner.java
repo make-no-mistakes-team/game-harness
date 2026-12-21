@@ -3253,10 +3253,14 @@ final class TaskRunner {
     // this deposit. Its own quota and location will be checked there.
     static boolean yieldVein(MiningFace face, Task active, Task queued, boolean changing,
                              int carried, int pending) {
-        if (face.vein() == null || face.target() != null && !face.targetKind().ore()) return false;
+        if (face.target() != null && !face.targetKind().ore()) return false;
+        // Aiming can precede the very first confirmed break. A new task
+        // still owns the next uncommitted swing at that point.
+        if (face.vein() == null && face.target() == null) return false;
+        if (changing) return true;
         boolean waiting = queued != null && !FieldWork.observation(queued);
         if (active == null || FieldWork.observation(active)) return waiting;
-        if (changing) return true;
+        if (face.vein() == null) return false;
         if (active.kind() == TaskKind.MINE_ORE || active.kind() == TaskKind.GATHER_BLOCK) {
             var requested = requestedOreKind(active);
             if (requested == null) return face.paidQuota();
@@ -3295,6 +3299,13 @@ final class TaskRunner {
             miningFace.replacingPick(currentTick);
         }
         miningFace.expire(currentTick);
+        // Clear an unstarted ore target even when a menu, a missing pick
+        // or a wet landing will bypass the ordinary mining dispatch below.
+        if (miningFace.target() != null && miningFace.targetKind().ore()
+                && (changingPlan || active == null || FieldWork.observation(active))
+                && yieldVein(miningFace, active, queue.peekFirst(), changingPlan, 0, 0)) {
+            miningFace.releaseForHandoff(motor.breakingProgress(miningFace.cut()));
+        }
         if (obsidianCut.pending()) {
             recoverObsidian(player, world, currentTick);
             return true;
@@ -3515,7 +3526,9 @@ final class TaskRunner {
         stopOreStep();
         MiningFace.Kind material = miningKind(actual);
         if (material.ore() && !atOreStance(player, cut)) return;
-        if (!miningFace.request(target, goal, cut, material, lastTick, motor.breakingProgress(cut))) {
+        float progress = motor.breakingProgress(cut);
+        if (goal.ore() && changingPlan && progress <= 0) return;
+        if (!miningFace.request(target, goal, cut, material, lastTick, progress)) {
             abandonMineTarget(target);
             return;
         }

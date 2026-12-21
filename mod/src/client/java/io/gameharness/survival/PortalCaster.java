@@ -1465,8 +1465,11 @@ final class PortalCaster {
                     var action = clearPlacement(player, world, p);
                     if (action != null) return action;
                 }
-                var alternate = guide.alternative(stageTicks, feet, observedProbe(), candidate ->
-                    !candidate.equals(fall.channel()) && !candidate.equals(fall.source()));
+                var walking = route.hasPlan() && stand.equals(activeRouteDest) ? route.currentPlan() : null;
+                var alternate = guide.alternative(stageTicks, feet, observedProbe(), stand, walking, candidate ->
+                    !candidate.equals(fall.channel()) && !candidate.equals(fall.source())
+                        && pathfinder.search(perception, player, feet, PortalWorksite.dryApproach(perception, candidate),
+                            DRY_WALK).complete());
                 if (alternate != null) {
                     if (!feet.equals(alternate)) {
                         statusText = "trying another dry guide angle";
@@ -3198,10 +3201,12 @@ final class PortalCaster {
                 : Vec3d.ofCenter(site.a1()).lerp(Vec3d.ofCenter(site.a2()), .5);
         }
         if (!route.isMidBridge() && !route.isMidPillar()) motor.walkOnWorkPad();
+        boolean whole = route.currentPlan().complete();
         RouteExecutor.Status st = route.tick(currentTick, false, null, view);
         if (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
             if (tracer != null) tracer.event("portal_landing", "stage", stage.name(), "target", dest.toShortString(),
-                "feet", player.getBlockPos().toShortString(), "result", st.name());
+                "feet", player.getBlockPos().toShortString(), "result",
+                st == RouteExecutor.Status.COMPLETE && !whole ? "PARTIAL" : st.name());
             route.clear();
             activeRouteDest = null;
         }

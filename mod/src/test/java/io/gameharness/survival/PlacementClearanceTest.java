@@ -167,4 +167,32 @@ final class PlacementClearanceTest {
         contact.needsStep(fall, target, true, 124);
         assertNull(contact.alternative(175, from, probe, p -> p.equals(target.west())));
     }
+
+    @Test void anOccludedGuideFaceDoesNotCancelACompleteWalkToTheDockAfterSixTicks() {
+        var fall = new ShoreWaterfall(new PortalCaster.ShoreSite(BlockPos.ORIGIN, Direction.EAST, Direction.SOUTH));
+        var target = fall.site().a0().north().up();
+        var dock = target.north();
+        var from = dock.east(4).south(2);
+        var sight = new Perception(null, false);
+        for (int x = 0; x <= 4; x++) for (int z = -2; z <= 0; z++) {
+            var p = new BlockPos(x, 1, z);
+            sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        for (var p : List.of(fall.tower().up(), fall.tower().up(2), fall.step()))
+            sight.recordObserved(p, Blocks.COBBLESTONE.getDefaultState(), false);
+        var probe = PortalCaster.observedProbe(sight);
+        var along = new Pathfinder().search(sight, null, from, PortalWorksite.dryApproach(sight, dock),
+            new Pathfinder.Options(false, false, false, false, false, true, 1, 0));
+        assertTrue(along.complete());
+        var guide = new ShoreWaterfall.Approach();
+        guide.needsStep(fall, target, false, 1);
+        for (int tick = 2; tick < 40; ++tick) {
+            assertNull(guide.alternative(tick, from, probe, dock, along, p -> true));
+        }
+        var partial = new Pathfinder.Plan(along.steps(), false, dock, false);
+        assertNotNull(guide.alternative(41, from, probe, dock, partial, p -> true));
+        assertTrue(guide.expired(121));
+    }
 }

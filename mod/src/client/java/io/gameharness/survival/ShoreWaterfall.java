@@ -103,14 +103,23 @@ record ShoreWaterfall(ShoreSite site) {
          * after the original ray fails to produce a confirmed placement. */
         BlockPos alternative(int tick, BlockPos feet, PortalCaster.CellProbe probe,
                              java.util.function.Predicate<BlockPos> allowed) {
+            return alternative(tick, feet, probe, null, null, allowed);
+        }
+
+        BlockPos alternative(int tick, BlockPos feet, PortalCaster.CellProbe probe,
+                             BlockPos dock, Pathfinder.Plan walking, java.util.function.Predicate<BlockPos> allowed) {
             if (cell == null || triedAlternate) return alternate;
+            // Losing the ray while going around the tower isn't a failed
+            // placement at the destination. The cell deadline still runs.
+            if (walking != null && walking.complete() && walking.bestNode().equals(dock)
+                    && !feet.equals(dock)) return null;
             // A hidden face at a settled stance needs another view. Give
             // a reachable face time to settle and a climb time to land.
             if (tick - started < 48 && (raised || outOfSight < 0 || tick - outOfSight < 6)) return null;
             for (var stand : PortalWorksite.walks(probe, feet, 5).keySet()) {
-                if (stand.equals(feet) || stand.equals(cell) || stand.up().equals(cell) || !allowed.test(stand)) continue;
+                if (stand.equals(feet) || stand.equals(cell) || stand.up().equals(cell)) continue;
                 Vec3d eye = Vec3d.ofBottomCenter(stand).add(0, 1.27, 0);
-                if (CarriedFrame.face(probe, eye, cell) != null) {
+                if (CarriedFrame.face(probe, eye, cell) != null && allowed.test(stand)) {
                     alternate = stand;
                     triedAlternate = true;
                     break;

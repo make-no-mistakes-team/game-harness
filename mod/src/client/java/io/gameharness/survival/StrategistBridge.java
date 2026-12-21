@@ -109,6 +109,14 @@ final class StrategistBridge {
                       TaskRunner runner, SurvivalReflexes reflexes, SafeDescent descent, CaveExplorer caves,
                       PortalCaster portal, DeathMemory deathMemory, ProgressMonitor progressMonitor,
                       CampaignProof campaign, int life, int visit, long tick) {
+        publishState(player, world, perception, runner, reflexes, descent, caves, portal, deathMemory,
+                progressMonitor, campaign, life, visit, tick, null);
+    }
+
+    void publishState(ClientPlayerEntity player, ClientWorld world, Perception perception,
+                      TaskRunner runner, SurvivalReflexes reflexes, SafeDescent descent, CaveExplorer caves,
+                      PortalCaster portal, DeathMemory deathMemory, ProgressMonitor progressMonitor,
+                      CampaignProof campaign, int life, int visit, long tick, DragonFight fight) {
         if (closed || player == null || world == null) return;
         JsonObject root = new JsonObject();
         root.addProperty("v", 2);
@@ -129,7 +137,8 @@ final class StrategistBridge {
             root.addProperty("endVisited", true);
             root.addProperty("creditsSeen", campaign.creditsSeen());
         }
-        root.addProperty("status", reflexes.activeStatus() != null ? reflexes.activeStatus() : runner.statusText());
+        if (fight != null) root.add("arena", fight.snapshot());
+        root.addProperty("status", fight != null ? fight.status() : reflexes.activeStatus() != null ? reflexes.activeStatus() : runner.statusText());
         root.addProperty("safeExcavation", runner.isSafeExcavationMode());
         root.addProperty("combatFlowActive", perception.isCombatFlowActive());
         root.addProperty("diagnosticOreReveal", perception.isDiagnosticRevealOres());
@@ -188,19 +197,19 @@ final class StrategistBridge {
         root.add("surfaceSurvey", surface);
 
         // Active & queued tasks
-        TaskRunner.Task active = runner.activeTask();
+        TaskRunner.Task active = fight != null ? fight.activeTask() : runner.activeTask();
         if (active != null) {
             root.add("activeTask", taskJson(active, runner));
         }
         JsonArray q = new JsonArray();
-        for (TaskRunner.Task t : runner.queuedTasks()) q.add(taskJson(t, runner));
+        for (TaskRunner.Task t : fight != null ? fight.queuedTasks() : runner.queuedTasks()) q.add(taskJson(t, runner));
         root.add("queuedTasks", q);
-        root.add("modelOrders", dispositions(runner.liveOrders()));
+        root.add("modelOrders", dispositions(fight != null ? fight.liveOrders() : runner.liveOrders()));
         root.add("fieldWork", runner.fieldWork.summary());
 
         // Recent receipts
         JsonArray receipts = new JsonArray();
-        for (TaskRunner.TaskReceipt r : runner.recentReceipts()) {
+        for (TaskRunner.TaskReceipt r : fight != null ? fight.receipts() : runner.recentReceipts()) {
             JsonObject ro = new JsonObject();
             ro.addProperty("id", r.id());
             ro.addProperty("kind", r.kind());

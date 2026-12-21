@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { DATA_DIR } from "../agent/paths.ts";
 import { z } from "zod";
+import { ARENA_PLAYER, arenaPlayerName, offlineUuid } from "./arena-profile.ts";
 import { javaProxyArguments } from "./java-network.ts";
 import { OfficialSessionUnavailableError } from "./launch-fault.ts";
 import { requireModelActorWire, ModelActorCompatibilityError } from "./mod-artifact.ts";
@@ -356,19 +357,20 @@ export class MinecraftClient {
     assetIndex: string,
     address: string,
     assetsDir = path.join(this.source, "assets"),
+    arena?: "solo" | number,
   ) {
     return [
       "--username", profile.name,
       "--uuid", profile.id,
       "--accessToken", accessToken,
-      "--userType", "msa",
+      "--userType", arena === undefined ? "msa" : "legacy",
       "--version", "1.21.4",
       "--versionType", "release",
       "--gameDir", this.directory,
       "--assetsDir", assetsDir,
       "--assetIndex", assetIndex,
-      "--width", "1280",
-      "--height", "720",
+      "--width", typeof arena === "number" ? "960" : "1280",
+      "--height", typeof arena === "number" ? "540" : "720",
       "--quickPlayMultiplayer", address,
     ];
   }
@@ -404,13 +406,21 @@ export class MinecraftClient {
       authority: string;
       stillOwned: () => boolean;
       revealOresDiagnostic?: boolean;
+      dragonArena?: "solo" | number;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
       beforeConnect?: (profileName: string) => Promise<void>;
     },
     signal: AbortSignal,
   ) {
-    config.onSetup?.("client_session_check");
-    const { accessToken, profile } = await this.verifyOfficialSession(signal);
+    const arena = config.dragonArena;
+    if (arena !== undefined && (config.goal !== "ender_dragon" || config.revealOresDiagnostic
+        || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535))
+      throw new Error("Dragon diagnostics require a local arena.");
+    const name = arena === undefined ? undefined : arena === "solo" ? ARENA_PLAYER : arenaPlayerName(arena);
+    if (!name) config.onSetup?.("client_session_check");
+    const { accessToken, profile } = name
+      ? { accessToken: "0", profile: { name, id: offlineUuid(name).replaceAll("-", "") } }
+      : await this.verifyOfficialSession(signal);
     config.onSetup?.("client_dependencies");
     const tmp = path.join(this.directory, "tmp");
     await mkdir(tmp, { mode: 0o700 });
@@ -422,7 +432,7 @@ export class MinecraftClient {
     const assetsDir = await prepareAgentAssets(this.source, this.directory, assetIndex);
     await writeFile(
       path.join(this.directory, "options.txt"),
-      CLIENT_OPTIONS,
+      typeof arena === "number" ? CLIENT_OPTIONS.replace("maxFps:60", "maxFps:30") + "guiScale:2\n" : CLIENT_OPTIONS,
       { mode: 0o600 },
     );
     config.onSetup?.("client_startup");
@@ -434,8 +444,8 @@ export class MinecraftClient {
     if (!config.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
     const child = spawn(this.java, [
       ...javaProxyArguments(process.env),
-      "-Xms512M",
-      "-Xmx2048M",
+      ...(arena !== undefined ? ["-Xms176M", "-Xmx896M", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=2"]
+        : ["-Xms512M", "-Xmx2048M"]),
       "-XX:-CreateCoredumpOnCrash",
       "-Djava.awt.headless=true",
       `-Duser.home=${this.directory}`,
@@ -444,8 +454,7 @@ export class MinecraftClient {
       `-Dgh.agent.goal=${config.goal}`,
       ...(process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? ["-Dgh.agent.gui_slots=true"] : []),
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
-      // launchAgent's sole caller starts this exact loopback server with max-players=1.
-      `-Dgh.agent.ownedSinglePlayerPort=${config.port}`,
+      ...(arena === undefined ? [`-Dgh.agent.ownedSinglePlayerPort=${config.port}`] : []),
       "-cp",
       libraries.join(path.delimiter),
       path.join(this.projectRoot,
@@ -477,7 +486,7 @@ export class MinecraftClient {
     };
     child.stdout.on("data", diagnose);
     child.stderr.on("data", diagnose);
-    const args = this.gameArguments(profile, accessToken, assetIndex, `127.0.0.1:${config.port}`, assetsDir);
+    const args = this.gameArguments(profile, accessToken, assetIndex, `127.0.0.1:${config.port}`, assetsDir, arena);
     child.stdin.end(JSON.stringify({ args }));
     return { child, closed, diagnostics };
   }

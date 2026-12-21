@@ -38,6 +38,8 @@ public final class AgentClient implements ClientModInitializer {
     private String goal;
     private boolean diagnosticRevealOres;
     private boolean allowRespawn;
+    private DragonFight fight;
+    private DragonSight dragonSight;
 
     private Motor motor;
     private FurnacePastime pastime;
@@ -185,6 +187,7 @@ public final class AgentClient implements ClientModInitializer {
             if (!wasDead) {
                 gui.revoke();
                 reflexes.cancelShelterRequest();
+                if (fight != null) fight.died(player.getPos(), (int) tick);
                 wasDead = true;
                 deaths++;
                 if (deathMemory != null) {
@@ -232,6 +235,11 @@ public final class AgentClient implements ClientModInitializer {
             appendEvent("respawn", "Respawned into life " + life);
         } else if (transferred) {
             appendEvent("dimension_changed", dimension.getValue().toString());
+        }
+
+        if ("ender_dragon".equals(goal) && strategist != null) {
+            tickArena(client, player);
+            return;
         }
 
         // 2. Check goal victory!
@@ -338,6 +346,38 @@ public final class AgentClient implements ClientModInitializer {
         }
     }
 
+    /** The isolated End arena has no authority over campaign decisions or victory. */
+    private void tickArena(MinecraftClient client, ClientPlayerEntity player) {
+        if (client.world.getRegistryKey() != net.minecraft.world.World.END || fight == null
+                && !Files.isRegularFile(directory.resolve("arena-ready"), LinkOption.NOFOLLOW_LINKS)) {
+            motor.releaseKeys();
+            if (tick % 5 == 0) publishProgress(client, "waiting for the arena", false, "playing");
+            return;
+        }
+        if (fight == null) {
+            dragonSight = new DragonSight();
+            fight = new DragonFight(client, motor, dragonSight, perception, descent, gui);
+            appendEvent("arena_ready", "Entered the End");
+        }
+        descent.tickTelemetry(player, client.world, (int) tick);
+        dragonSight.tick(client, (int) tick);
+        perception.tick((int) tick, dragonSight.range());
+        var plan = strategist.pollNewPlan();
+        if (plan != null) {
+            var result = fight.admit(plan, life, visit, (int) tick);
+            strategist.acknowledge(plan.planId(), tick, result);
+            appendEvent(result.accepted() ? "model_plan_applied" : "model_plan_declined", plan.planId());
+        }
+        motor.beginTick((int) tick);
+        fight.tick((int) tick);
+        motor.applyKeys();
+        if (tracer != null) tracer.sampleArena(player, fight, dragonSight, tick);
+        if (plan != null || tick % 10 == 0)
+            strategist.publishState(player, client.world, perception, tasks, reflexes, descent, caves, portal,
+                deathMemory, null, campaign, life, visit, tick, fight);
+        if (tick % 5 == 0) publishProgress(client, fight.status(), false, "playing");
+    }
+
     private void publishStrategy(MinecraftClient client) {
         strategist.publishState(client.player, client.world, perception, tasks, reflexes, descent, caves, portal,
             deathMemory, progressMonitor, campaign, life, visit, tick);
@@ -413,6 +453,7 @@ public final class AgentClient implements ClientModInitializer {
         obj.addProperty("alive", alive);
         obj.addProperty("wall_ms", System.currentTimeMillis() - startWallMs);
         obj.addProperty("deaths", deaths);
+        if (fight != null) obj.addProperty("gearLost", fight.gearLost());
         obj.addProperty("respawns", respawns);
         obj.addProperty("life", respawns + 1);
         obj.addProperty("life_phase", alive ? "playing" : "death_screen");
@@ -514,6 +555,7 @@ public final class AgentClient implements ClientModInitializer {
         obj.addProperty("wall_ms", System.currentTimeMillis() - startWallMs);
         obj.addProperty("alive", alive);
         obj.addProperty("deaths", deaths);
+        if (fight != null) obj.addProperty("gearLost", fight.gearLost());
         obj.addProperty("respawns", respawns);
         obj.addProperty("life", respawns + 1);
         obj.addProperty("life_phase", phase);

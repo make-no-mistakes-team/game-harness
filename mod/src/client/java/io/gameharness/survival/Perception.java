@@ -460,6 +460,10 @@ final class Perception {
     }
 
     void tick(int currentTick) {
+        tick(currentTick, Double.POSITIVE_INFINITY);
+    }
+
+    void tick(int currentTick, double entitySightLimit) {
         this.tick = currentTick;
         var player = client.player;
         var world = client.world;
@@ -492,7 +496,7 @@ final class Perception {
         castSightFan(world, player);
 
         // 4. Refresh visible entities (hostiles, food animals, dropped items)
-        scanVisibleEntities(world, player);
+        scanVisibleEntities(world, player, entitySightLimit);
 
         // 5. If in active hostile encounter, refresh combat-flow nearest-surface geometry
         combatFlowMemory.clear();
@@ -748,7 +752,7 @@ final class Perception {
         }
     }
 
-    private void scanVisibleEntities(ClientWorld world, ClientPlayerEntity player) {
+    private void scanVisibleEntities(ClientWorld world, ClientPlayerEntity player, double entitySightLimit) {
         Set<Integer> prevVisibleIds = new HashSet<>();
         for (LivingEntity e : visibleHostiles) prevVisibleIds.add(e.getId());
 
@@ -771,6 +775,7 @@ final class Perception {
         double aerialRange = Math.min(96.0, vantageRange);
         for (Entity entity : world.getEntities()) {
             if (entity == player) continue;
+            if (Double.isFinite(entitySightLimit) && eye.squaredDistanceTo(entity.getPos()) > entitySightLimit * entitySightLimit) continue;
             if (!entity.isAlive()) {
                 if (seenHostileIds.remove(entity.getId()) || prevVisibleIds.contains(entity.getId())) {
                     observedHostileKills++;

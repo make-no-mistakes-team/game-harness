@@ -44,6 +44,9 @@ final class BehaviorTracer {
     private long lastHeartbeatTick = -20;
     private int lastSlot = -1;
     private boolean lastSprintKey, lastSprinting, lastSneakKey, lastSneaking;
+    private String lastArenaStatus = "";
+    private long lastArenaHeartbeat = -20, arenaDetailUntil = -1;
+    private boolean lastArenaDanger, lastArenaRetreat;
 
     BehaviorTracer(Path runDirectory, long startWallMs) {
         this.file = runDirectory.resolve("behavior-trace.jsonl");
@@ -153,6 +156,39 @@ final class BehaviorTracer {
             obj.addProperty("animals", perception.visibleFoodAnimals().size());
             obj.addProperty("hostiles", perception.visibleHostiles().size());
         }
+        writeLine(obj, heartbeat);
+    }
+
+    /** Local arena evidence, with tick resolution around breath and one-second samples elsewhere. */
+    void sampleArena(ClientPlayerEntity player, DragonFight fight, DragonSight sight, long tick) {
+        if (writer == null || capped || player == null) return;
+        lastTick = tick;
+        double clearance = BreathAvoidance.clearance(player.getPos(), sight.hazards());
+        boolean danger = sight.danger() != null, retreat = fight.retreating();
+        if (clearance <= 3 || danger || retreat) arenaDetailUntil = tick + 20;
+        String status = fight.status();
+        boolean changed = !Objects.equals(status, lastArenaStatus)
+                || danger != lastArenaDanger || retreat != lastArenaRetreat;
+        boolean heartbeat = tick - lastArenaHeartbeat >= 20;
+        if (!changed && !heartbeat && tick > arenaDetailUntil) return;
+        lastArenaStatus = status;
+        lastArenaDanger = danger;
+        lastArenaRetreat = retreat;
+        if (heartbeat) lastArenaHeartbeat = tick;
+
+        JsonObject obj = base("arena", tick);
+        JsonArray pos = new JsonArray();
+        pos.add(player.getX());
+        pos.add(player.getY());
+        pos.add(player.getZ());
+        obj.add("pos", pos);
+        obj.addProperty("yaw", player.getYaw());
+        obj.addProperty("pitch", player.getPitch());
+        obj.addProperty("hp", player.getHealth());
+        obj.addProperty("status", status);
+        obj.addProperty("danger", danger);
+        obj.addProperty("retreating", retreat);
+        if (Double.isFinite(clearance)) obj.addProperty("breathClearance", clearance);
         writeLine(obj, heartbeat);
     }
 

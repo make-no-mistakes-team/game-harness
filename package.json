@@ -23,6 +23,7 @@
     "release-orphan": "bun src/agent/release-orphan.ts",
     "diagnose:pool": "xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' bun src/agent/run.ts --diagnostic-pool",
     "diagnose:combat": "bun src/diagnostics/combat.ts",
+    "diagnose:dragon": "xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' bun src/diagnostics/dragon.ts",
     "diagnose:descent": "bun src/diagnostics/descent.ts",
     "check": "bun scripts/check.ts",
     "check:types": "bun scripts/check.ts types",

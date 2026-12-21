@@ -524,6 +524,11 @@ final class SafeDescent {
      * Never interferes with an active intentional descent (e.g. BOAT_DROP or WATER_POUR).
      */
     boolean tickReactiveFallClutch(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        return tickReactiveFallClutch(player, world, currentTick, player == null ? 0 : player.fallDistance);
+    }
+
+    boolean tickReactiveFallClutch(ClientPlayerEntity player, ClientWorld world, int currentTick,
+                                   double observedDrop) {
         if (player == null || world == null || !player.isAlive()) return false;
         // Let intentional SafeDescent own the body if it is currently running!
         if (phase != Phase.IDLE || world.getDimension().ultrawarm()) {
@@ -549,7 +554,7 @@ final class SafeDescent {
 
         // 2. Detect unexpected fall
         if (!player.isOnGround() && !player.isTouchingWater()
-                && player.getVelocity().y < -0.46 && player.fallDistance > 3.2f) {
+                && player.getVelocity().y < -0.46 && observedDrop > 3.2f) {
             int waterSlot = motor.findHotbarItem(Items.WATER_BUCKET);
             if (waterSlot >= 0) {
                 if (stepMidAirWaterClutch(player, world, waterSlot)) {

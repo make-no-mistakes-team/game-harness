@@ -38,6 +38,31 @@ record ShoreWaterfall(ShoreSite site) {
             tower().up(), tower().up(2), tower().up(3), rearCurb(), arm());
     }
 
+    /**
+     * The low curb screens the floor behind it. A natural upper backstop
+     * can skip the climb that would normally expose that face. Finish the
+     * climb once started, even if a ray briefly clears on the way up.
+     */
+    static final class Approach {
+        private BlockPos cell;
+        private boolean raised;
+        private int started;
+
+        void clear() { cell = null; }
+
+        boolean needsStep(ShoreWaterfall fall, BlockPos target, boolean visible, int tick) {
+            if (!target.equals(cell)) {
+                cell = target;
+                started = tick;
+                raised = target.equals(fall.tower().up(3));
+            }
+            if (!visible && target.equals(fall.rearCurb())) raised = true;
+            return raised;
+        }
+
+        boolean expired(int tick) { return cell != null && tick - started >= 120; }
+    }
+
     /** The corner supplies the first horizontal face. Raise the opposite pillar last. */
     List<BlockPos> pours() {
         return List.of(site.a3().up(), site.a3().up(2), site.a2().up(3), site.a1().up(3),
@@ -60,6 +85,10 @@ record ShoreWaterfall(ShoreSite site) {
 
     private static boolean still(BlockState state) {
         return state != null && state.isOf(Blocks.LAVA) && state.getFluidState().isStill();
+    }
+
+    static boolean flame(BlockState state) {
+        return state.isOf(Blocks.FIRE) || state.isOf(Blocks.SOUL_FIRE);
     }
 
     /** Safety veto only. Never count a hidden subfloor as a discovered resource. */

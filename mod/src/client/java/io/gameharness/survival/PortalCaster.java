@@ -248,6 +248,7 @@ final class PortalCaster {
     private boolean rechecking;
     private String unresolved;
     private int stageTicks;
+    private final ShoreWaterfall.Approach guide = new ShoreWaterfall.Approach();
     private int totalTicks;
     private int bucketCooldownTicks;
     private PortalExchange.Aim previousAim;
@@ -1048,9 +1049,21 @@ final class PortalCaster {
             for (BlockPos p : fall.supports()) {
                 if (fall.arm().equals(p) || isSolidBackstop(world, p)) continue;
                 var stand = work.dock();
-                if (p.equals(fall.tower().up(3)) && (!dryFooting(player, world)
-                        || !feet.equals(fall.step().up()))) {
-                    statusText = "stepping onto the low curb to reach the tower";
+                boolean raised = guide.needsStep(fall, p, motor.findPlacementHit(p) != null, stageTicks);
+                if (guide.expired(stageTicks)) return fail("cannot reach guide support at " + p.toShortString());
+                if (ShoreWaterfall.flame(world.getBlockState(p)) && motor.findAimPoint(p) != null) {
+                    // A nearby pool can relight a cleared block. A fresh contact
+                    // with the flame is required, never swing at its backstop.
+                    statusText = "extinguishing fire at " + p.toShortString();
+                    motor.requestSneak();
+                    motor.mineBlock(p, false);
+                    return RunStatus.RUNNING;
+                }
+                if (raised && (!dryFooting(player, world) || !feet.equals(fall.step().up()))) {
+                    if (!Pathfinder.dry(world.getBlockState(fall.step().up()))
+                            || !Pathfinder.dry(world.getBlockState(fall.step().up(2))))
+                        return fail("blocked headroom above guide step at " + fall.step().toShortString());
+                    statusText = "stepping onto the low curb to reach " + p.toShortString();
                     climbOneStepBlock(player, world, fall.step());
                     return RunStatus.RUNNING;
                 }
@@ -1059,8 +1072,8 @@ final class PortalCaster {
                     navigateDryAroundPool(player, world, stand);
                     return RunStatus.RUNNING;
                 }
-                return tickPlaceCobble(player, world, p, stand, null, null, false, Stage.WATERFALL_SUPPORTS,
-                    "building a single waterfall guide");
+                return tickPlaceCobble(player, world, p, stand, raised ? fall.step() : null, null, false,
+                    Stage.WATERFALL_SUPPORTS, "building the water guide at " + p.toShortString());
             }
             setStage(Stage.CROSS_THRESHOLD);
             return RunStatus.RUNNING;
@@ -1148,6 +1161,7 @@ final class PortalCaster {
 
     private void setStage(Stage next) {
         stage = next;
+        guide.clear();
         if (next == Stage.DRAIN_INTERIOR) {
             aperture = List.of();
             lastDrainChange = 0;

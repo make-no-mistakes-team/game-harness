@@ -30,8 +30,37 @@ final class ShoreWaterfallTest {
 
     private void set(BlockPos p, Block block) { cells.put(p, block.getDefaultState()); }
 
+    @Test void extinguishOnlyAnActualFlameInTheIntendedCell() {
+        for (Block fire : List.of(Blocks.FIRE, Blocks.SOUL_FIRE))
+            assertTrue(ShoreWaterfall.flame(fire.getDefaultState()));
+        for (Block other : List.of(Blocks.BIRCH_LOG, Blocks.CAMPFIRE, Blocks.LAVA, Blocks.AIR, Blocks.NETHER_PORTAL))
+            assertFalse(ShoreWaterfall.flame(other.getDefaultState()));
+    }
+
     private static ShoreSite orientation(Direction lake) {
         return new ShoreSite(BlockPos.ORIGIN, lake.rotateYCounterclockwise(), lake);
+    }
+
+    @Test void aCompletedTowerDoesNotLeaveTheRearFaceHiddenBehindTheStep() {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            var fall = new ShoreWaterfall(orientation(side));
+            var approach = new ShoreWaterfall.Approach();
+            var target = fall.rearCurb();
+            var floor = Vec3d.ofBottomCenter(target).add(0, -.01, 0);
+            var low = Vec3d.ofBottomCenter(fall.pad()).add(0, 1.27, 0);
+            var high = Vec3d.ofBottomCenter(fall.step().up()).add(0, 1.27, 0);
+            assertTrue(new Box(fall.step()).raycast(low, floor).isPresent());
+            assertTrue(new Box(fall.step()).raycast(high, floor).isEmpty());
+            assertTrue(high.distanceTo(floor) < 4.35);
+            assertFalse(approach.needsStep(fall, fall.tower().up(), true, 1));
+            assertTrue(approach.needsStep(fall, target, false, 32));
+            assertTrue(approach.needsStep(fall, target, true, 39));
+            assertFalse(approach.expired(151));
+            assertTrue(approach.expired(152));
+            approach.clear();
+            assertFalse(approach.needsStep(fall, target, true, 1));
+            assertTrue(approach.needsStep(fall, fall.tower().up(3), true, 8));
+        }
     }
 
     @Test void sourceRemainsReachableFromEitherCooledTreadAfterTheLintelSets() {

@@ -911,6 +911,10 @@ final class TaskRunner {
     }
 
     void observeTravel(ClientPlayerEntity player, boolean safetyActive, int tick) {
+        if (!safetyActive && player.isOnGround() && tick % 5 == 0 && pouredWater == null
+                && !player.isTouchingWater() && !player.isInLava() && !player.hasVehicle()
+                && !descent.isActivelyDescending() && !portal.isActive())
+            perception.rememberWaterBank(player.getBlockPos());
         if (modelControlled && !safetyActive && tick % 15 == 0 && inventorySettled()) {
             portalOptions = PortalOptions.observe(player, client.world, perception, portal, caves.lava, tick,
                 isUndergroundOrRoofed(player, client.world));
@@ -1262,7 +1266,9 @@ final class TaskRunner {
                 // work, pickups, the queue and authorized field work first.
                 if (active == null && modelControlled) return;
             }
-            if (active != null) active = waterSearch.admit(active, perception, travelProgress, player.getPos());
+            if (active != null && active.kind() == TaskKind.FILL_WATER)
+                active = waterSearch.admit(active, perception, travelProgress, player.getPos(),
+                    !isUndergroundOrRoofed(player, world), currentTick);
             if (active != null) active = fundNearbyCraft(active, player, world, currentTick);
             if (active != null) active = admitSurfaceTask(active, player, world, currentTick);
             if (active != null) active = prepareWorkstation(active, player, world, currentTick);
@@ -4530,8 +4536,8 @@ final class TaskRunner {
             // Normal dispatch still gives survival and workstation recovery first refusal.
             return false;
         }
-        return passage.target() != null && terrainTask() && !passageCommitted()
-            && tryPassByWater(player, world, tick);
+        return passage.target() != null && terrainTask() && active.kind() != TaskKind.FILL_WATER
+            && !passageCommitted() && tryPassByWater(player, world, tick);
     }
 
     private int passByBuckets(ClientPlayerEntity player, int tick) {
@@ -4964,8 +4970,8 @@ final class TaskRunner {
         }
         boolean underground = isUndergroundOrRoofed(player, world);
         boolean caveLeg = caveJourney.admit(task, player.getPos(), underground && !belowSurfaceRim(player));
-        overlandWaypoint = task.kind() == TaskKind.NAVIGATE && SurfaceSurvey.overland(player.getBlockPos(), task.pos())
-            && !underground;
+        overlandWaypoint = (task.kind() == TaskKind.NAVIGATE || waterSearch.overland(task))
+            && SurfaceSurvey.overland(player.getBlockPos(), task.pos()) && !underground;
         boolean fresh = !caveLeg && terrainTask() && course.beginLeg(task, player.getPos(), tick);
         if (fresh) {
             shoreExit.cancelSurvey();
@@ -5024,6 +5030,7 @@ final class TaskRunner {
             finishActive("partial", "old overlook no longer applies after pursuing food", tick);
             return true;
         }
+        if (active.kind() == TaskKind.FILL_WATER) return false; // only the bucket receipt can finish a refill
         if (!overlandWaypoint && active.kind() != TaskKind.EXPLORE) return false;
         if (TaskPolicy.lavaSurvey(active)) {
             boolean underground = isUndergroundOrRoofed(player, world);
@@ -5070,6 +5077,10 @@ final class TaskRunner {
             return true;
         }
         if (recoverWaypoint(player, range, tick, false)) return true;
+        return walkOverland(player, world, tick, dest, range);
+    }
+
+    private boolean walkOverland(ClientPlayerEntity player, ClientWorld world, int tick, BlockPos dest, double range) {
         double direct = surfaceBearing(player);
         course.orient(direct);
         if (tick < overlandDetourUntil || player.isTouchingWater() || ledgeExit != null
@@ -5077,7 +5088,7 @@ final class TaskRunner {
             exploreForResources(player, world, tick, "skirting terrain toward surface waypoint");
             return true;
         }
-        if (!route.hasPlan() && tryBoatCrossing(player, world, tick, direct)) return true;
+        if (active.kind() == TaskKind.NAVIGATE && !route.hasPlan() && tryBoatCrossing(player, world, tick, direct)) return true;
         Pathfinder.Goal waypoint = Pathfinder.Goal.nearXZ(dest.getX(), dest.getZ(), range);
         RouteExecutor.Status st = navigateToward(player, waypoint, Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10), tick);
         statusText = "walking overland to " + dest.toShortString();
@@ -6002,6 +6013,27 @@ final class TaskRunner {
             scoopWater(direct, buckets, currentTick, true);
             return;
         }
+        if (overlandWaypoint && waterSearch.overland(active)) {
+            var action = waterSearch.surfaceReturn(active, perception, feet, activeTicks, currentTick,
+                fit && !player.isOnFire() && !player.isInLava(), pos -> behindRetreat(feet, pos));
+            if (action == WaterSearch.Return.WALK) {
+                walkOverland(player, world, currentTick, active.pos(), 10);
+                return;
+            }
+            route.clear();
+            if (action == WaterSearch.Return.LOOK) {
+                Vec3d aim = WaterSearch.aim(active.pos());
+                motor.lookAtPoint(aim, Motor.LookMode.SCAN);
+                perception.inspectChannelPoint(aim);
+                statusText = "rechecking the remembered water bank";
+                return;
+            }
+            overlandWaypoint = false;
+            if (action == WaterSearch.Return.STOP) {
+                finishActive("partial", "could not safely return to the water sighting", currentTick);
+                return;
+            }
+        }
         if (waterSearch.expired(fit, activeTicks, climbTicksSpent)) {
             if (activeTargetBlock != null && waterSearch.frontier() == null) waterSearch.reject(activeTargetBlock, currentTick);
             finishActive("partial", "no safe bucket contact on this approach", currentTick);
@@ -6096,7 +6128,7 @@ final class TaskRunner {
     private RouteExecutor.Status approachWater(ClientPlayerEntity player, BlockPos feet, BlockPos target, boolean fit, int tick) {
         if (!route.hasPlan()) {
             int blocks = scaffoldCount(player);
-            var plan = waterSearch.approach(pathfinder, perception, player, feet, target, fit, blocks);
+            var plan = waterSearch.approach(pathfinder, perception, player, feet, target, fit, blocks, active);
             if (plan == null) {
                 if (fit && blocks < 2 && feet.getSquaredDistance(target) <= 144 && stagePassageBlocks(player, tick))
                     return RouteExecutor.Status.RUNNING;
@@ -8750,7 +8782,7 @@ final class TaskRunner {
         return active != null && !caveJourney.active() && switch (active.kind()) {
             case EXPLORE, GATHER_FOOD -> true;
             case GATHER_WOOD, GATHER_BLOCK -> woodTask();
-            case NAVIGATE -> overlandWaypoint;
+            case NAVIGATE, FILL_WATER -> overlandWaypoint;
             default -> false;
         };
     }
@@ -9361,7 +9393,7 @@ final class TaskRunner {
 
     /** Give the requested channel a look before a dry detour can turn us back uphill. */
     private boolean trySurfaceChannel(ClientPlayerEntity player, ClientWorld world, int tick) {
-        if (active == null || active.kind() != TaskKind.EXPLORE && !overlandWaypoint
+        if (active == null || active.kind() == TaskKind.FILL_WATER || active.kind() != TaskKind.EXPLORE && !overlandWaypoint
                 || !player.isOnGround() || player.isTouchingWater() || player.hasVehicle()
                 || shoreExit.active() || crossing.active() || course.swimming() || route.hasPlan()
                 || passage.target() != null || ledgeExit != null || hunt.committed(tick) || motor.isMining()

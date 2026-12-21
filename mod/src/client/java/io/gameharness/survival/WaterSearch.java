@@ -57,6 +57,12 @@ final class WaterSearch {
     private int nextSurvey;
     private int searchEpoch;
     private boolean tookStairs;
+    private Pathfinder.Plan bankWalk;
+    private boolean openedPocket;
+    enum Return { WALK, LOOK, LOCAL, STOP }
+    private TaskRunner.Task overland;
+    private int visit, lastGain, surveyTicks;
+    private double bestGap;
 
     static boolean source(BlockState state) {
         return state != null && state.isOf(Blocks.WATER) && state.getFluidState().isStill();
@@ -127,8 +133,47 @@ final class WaterSearch {
             ? task : local;
     }
 
+    TaskRunner.Task admit(TaskRunner.Task task, Perception sight, TravelProgress travel, Vec3d from,
+                          boolean surface, int tick) {
+        var local = admit(task, sight, travel, from);
+        BlockPos at = task.pos();
+        if (surface && task.kind() == TaskRunner.TaskKind.FILL_WATER && "model".equals(task.source())
+                && !stop.detour(task) && SurfaceSurvey.overland(BlockPos.ofFloored(from), at)
+                && local.pos() == null && from.squaredDistanceTo(Vec3d.ofCenter(at)) <= 96 * 96
+                && Math.abs(from.y - at.getY()) <= 28 && sight.recentSurfaceWater(at, tick)
+                && source(sight.getObserved(at)) && !sight.isNearKnownLava(at.getX(), at.getY(), at.getZ())
+                && !blocked(at, sight::getObserved)) {
+            overland = task;
+            visit = sight.searchEpoch();
+            bestGap = Math.hypot(at.getX() + .5 - from.x, at.getZ() + .5 - from.z);
+            return task;
+        }
+        return local;
+    }
+
+    boolean overland(TaskRunner.Task work) { return work != null && work == overland; }
+
+    Return surfaceReturn(TaskRunner.Task work, Perception sight, BlockPos feet, int ticks, int tick,
+                         boolean fit, Predicate<BlockPos> avoid) {
+        if (!overland(work) || sight.searchEpoch() != visit || !fit) return Return.STOP;
+        var at = work.pos();
+        // Never walk past a better local source for a delayed coordinate.
+        if (stopSource(sight, feet, at, tick) != null) return Return.LOCAL;
+        if (avoid.test(at) || !source(sight.getObserved(at))
+                || sight.isNearKnownLava(at.getX(), at.getY(), at.getZ())) return Return.STOP;
+        if (inRange(feet, at, true) && sight.observedWater().contains(at)) return Return.LOCAL;
+        double gap = Math.hypot(at.getX() - feet.getX(), at.getZ() - feet.getZ());
+        if (gap <= bestGap - 4) {
+            bestGap = gap;
+            lastGain = ticks;
+        }
+        if (ticks - lastGain > 300 || ticks >= 1200) return Return.STOP;
+        if (gap > 12) return Return.WALK;
+        return ++surveyTicks <= 18 ? Return.LOOK : Return.LOCAL;
+    }
+
     boolean expired(boolean fit, int ticks, int progress) {
-        int credit = fit && tookStairs ? Math.min(1200, progress) : 0;
+        int credit = fit ? Math.max(Math.min(lastGain, 1000), tookStairs ? Math.min(1200, progress) : 0) : 0;
         return TaskRunner.effectiveActiveTicks(ticks, credit) > (fit ? 440 : 55);
     }
 
@@ -140,9 +185,21 @@ final class WaterSearch {
         if (stop.detour(task)) return new Approach(stopSource(sight, feet, task.pos(), tick), null);
         BlockPos local = choose(feet, poured, task.pos(), sight.observedWater(), sight::getObserved, fit, tick,
             p -> !sight.isNearKnownLava(p.getX(), p.getY(), p.getZ()) && !avoid.test(p));
+        bankWalk = null;
+        if (fit && current == null && local != null && poured == null && task.kind() == TaskRunner.TaskKind.FILL_WATER
+                && "model".equals(task.source())
+                && (inspecting == null || inspectionTicks == 0)) {
+            var alternative = reachableBank(sight, feet, tick, avoid);
+            if (alternative != null) {
+                sourceTarget = alternative;
+                finishInspection();
+                return new Approach(alternative, null);
+            }
+        }
         BlockPos source = task.pos();
         if (!fit || !requestedSource(task, sight, feet) || avoid.test(source) || blocked(source, sight::getObserved)
-                || local != null && (local.getY() <= feet.getY() + 3 || !tookStairs && !source.equals(local)))
+                || local != null && (local.getY() <= feet.getY() + 3 || !tookStairs && !source.equals(local)
+                    || current != null && !travel.retracing(current) && local.equals(bankTarget)))
             return new Approach(local, null);
 
         // A knockback or intervening action can move the player off the old
@@ -165,6 +222,30 @@ final class WaterSearch {
         // as it enters the radius. The next steps may reveal nearer water.
         sourceTarget = null;
         return new Approach(source, route);
+    }
+
+    // A lake contains many cells. Price the supported walks to its banks
+    // together before spending three retries on one obstructed side.
+    private BlockPos reachableBank(Perception sight, BlockPos feet, int tick, Predicate<BlockPos> avoid) {
+        var water = new ArrayList<BlockPos>();
+        for (var p : sight.observedWater()) {
+            if (inRange(feet, p, true) && source(sight.getObserved(p)) && canScoop(p, tick)
+                    && !avoid.test(p) && !blocked(p, sight::getObserved)) water.add(p);
+        }
+        if (water.isEmpty()) return null;
+        var walks = PortalWorksite.walks(PortalCaster.observedProbe(sight), feet, 16);
+        // Breadth-first order gives the nearest reachable new angle first.
+        for (var stand : walks.keySet()) {
+            if (stand.equals(feet) || triedBanks.contains(stand) || avoid.test(stand)) continue;
+            for (var p : water) {
+                if (stand.getSquaredDistance(p) > 36 || !WaterBanks.usable(sight, stand, p)) continue;
+                var plan = PortalWorksite.path(walks, stand);
+                if (!safeStairs(sight, plan, avoid)) break;
+                bankWalk = plan;
+                return p;
+            }
+        }
+        return null;
     }
 
     static boolean safeStairs(Perception sight, Pathfinder.Plan route, Predicate<BlockPos> avoid) {
@@ -432,7 +513,7 @@ final class WaterSearch {
         }, view -> null);
     }
 
-    private static boolean possibleRay(Perception sight, BlockPos feet, BlockPos target) {
+    static boolean possibleRay(Perception sight, BlockPos feet, BlockPos target) {
         var eye = Vec3d.ofBottomCenter(feet).add(0, 1.62, 0);
         return contact(eye, target, point -> obstruction(sight, eye, point, null) == null) != null;
     }
@@ -455,10 +536,19 @@ final class WaterSearch {
     // a complete, short route before committing, and a hurt player only gets a few dry steps.
     Pathfinder.Plan approach(Pathfinder paths, Perception sight, ClientPlayerEntity player,
                              BlockPos feet, BlockPos target, boolean fit, int scaffolds) {
+        return approach(paths, sight, player, feet, target, fit, scaffolds, null);
+    }
+
+    Pathfinder.Plan approach(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                             BlockPos feet, BlockPos target, boolean fit, int scaffolds, TaskRunner.Task task) {
         if (!target.equals(bankTarget)) {
             bankTarget = target;
-            triedBanks.clear();
             inspecting = null;
+        }
+        if (bankWalk != null && fit && target.equals(sourceTarget) && feet.equals(bankWalk.steps().getFirst().from())) {
+            var plan = bankWalk;
+            bankWalk = null;
+            if (WaterBanks.usable(sight, plan.bestNode(), target) && safeStairs(sight, plan, p -> false)) return plan;
         }
         var dry = paths.search(sight, player, feet, bank(sight, target, false),
             Pathfinder.Options.travel(fit ? scaffolds : 0, false));
@@ -474,8 +564,49 @@ final class WaterSearch {
                 Pathfinder.Options.surface(0, false));
             if (safeShortcut(sight, shortcut, target)) return shortcut;
         }
+        if (!openedPocket && triedBanks.contains(feet) && task != null && task.kind() == TaskRunner.TaskKind.FILL_WATER
+                && "model".equals(task.source()) && !stop.detour(task) && source(sight.getObserved(target))
+                && feet.getSquaredDistance(target) <= 36 && LavaSurvey.tread(sight, feet)) {
+            var access = bankStep(paths, sight, player, feet, target);
+            if (access != null) {
+                openedPocket = true;
+                return access;
+            }
+        }
         return dry.isEmpty() || dry.bestNode().getSquaredDistance(target) >= feet.getSquaredDistance(target)
             ? null : dry;
+    }
+
+    // One adjacent work stance after the ordinary bank scan. Every obstruction
+    // has to be witnessed and clearable by the normal travel executor. The
+    // prospective ray is a reason to try this stance, never a successful use.
+    private Pathfinder.Plan bankStep(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                                     BlockPos feet, BlockPos target) {
+        var goal = new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                var stand = new BlockPos(x, y, z);
+                if (stand.equals(feet) || triedBanks.contains(stand)
+                        || x == target.getX() && z == target.getZ()
+                        || !Perception.isSolidSupport(sight.getObserved(stand.down()))) return false;
+                var eye = Vec3d.ofBottomCenter(stand).add(0, 1.62, 0);
+                return contact(eye, target, point -> obstruction(sight, eye, point, stand.up()) == null) != null;
+            }
+            public boolean workPocket(int x, int y, int z) { return isSatisfied(x, y, z); }
+            public boolean allowsStep(Pathfinder.Step step) {
+                if (!feet.equals(step.from()) || step.toBreak().isEmpty() || !step.toPlace().isEmpty()
+                        || step.kind() != Pathfinder.MoveKind.STEP_UP && step.kind() != Pathfinder.MoveKind.DIG_WALK)
+                    return false;
+                for (var cut : step.toBreak()) {
+                    if (cut.getX() == target.getX() && cut.getZ() == target.getZ()) return false;
+                    if (sight.isNearKnownFluidAboveOrSide(cut.getX(), cut.getY(), cut.getZ())) return false;
+                }
+                return true;
+            }
+            public double heuristic(int x, int y, int z) { return 0; }
+            public boolean acceptsPartial(int x, int y, int z) { return false; }
+        };
+        var route = paths.search(sight, player, feet, goal, Pathfinder.Options.access(0));
+        return route.complete() && safeStairs(sight, route, p -> false) ? route : null;
     }
 
     static boolean safeWhenHurt(Perception sight, Pathfinder.Plan plan) {
@@ -593,7 +724,10 @@ final class WaterSearch {
     }
 
     void endTask() {
-        tookStairs = false;
+        tookStairs = openedPocket = false;
+        overland = null;
+        lastGain = surveyTicks = 0;
+        bankWalk = null;
         bankTarget = inspecting = passByBank = null;
         stepUntil = -40;
         failedLeads = 0;

@@ -170,6 +170,7 @@ final class Perception {
         final Set<BlockPos> gold = new HashSet<>();
         final Set<BlockPos> diamond = new HashSet<>();
         final Set<BlockPos> water = new HashSet<>();
+        final WaterBanks banks = new WaterBanks();
         final Set<BlockPos> lava = new HashSet<>();
         // Keep a small sample beyond the local resource index for return trips.
         final LinkedHashSet<BlockPos> lavaHistory = new LinkedHashSet<>();
@@ -426,6 +427,7 @@ final class Perception {
     synchronized void resetForLife() {
         searchEpoch++;
         terrain.surfaceLava.interrupt();
+        terrain.banks.leaveVisit();
         audioCues.clear();
         waterSounds.clear();
         lavaSounds.clear();
@@ -1135,6 +1137,10 @@ final class Perception {
         updateIndex(terrain.iron, imm, b == Blocks.IRON_ORE || b == Blocks.DEEPSLATE_IRON_ORE);
         updateIndex(terrain.gold, imm, b == Blocks.GOLD_ORE || b == Blocks.DEEPSLATE_GOLD_ORE || b == Blocks.NETHER_GOLD_ORE);
         updateIndex(terrain.diamond, imm, b == Blocks.DIAMOND_ORE || b == Blocks.DEEPSLATE_DIAMOND_ORE);
+        if (dimension == World.OVERWORLD && !combatFlow && imm.getY() >= 54 && WaterSearch.source(state))
+            terrain.banks.seen(imm, tick);
+        else if (old != null && old.state() != state && WaterSearch.source(old.state()) && !WaterSearch.source(state))
+            terrain.banks.removed(imm);
         updateIndex(terrain.water, imm, state.getFluidState().isIn(FluidTags.WATER));
         updateIndex(terrain.lava, imm, state.getFluidState().isIn(FluidTags.LAVA));
         updateIndex(terrain.gravel, imm, b == Blocks.GRAVEL);
@@ -1229,6 +1235,7 @@ final class Perception {
         terrain.logs.removeIf(pos -> pos.getSquaredDistance(p) > 72 * 72);
         terrain.leaves.removeIf(pos -> pos.getSquaredDistance(p) > 72 * 72);
         terrain.stone.removeIf(pos -> pos.getSquaredDistance(p) > 48 * 48);
+        terrain.banks.recheck(this, tick);
         terrain.water.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
         terrain.lava.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);
         terrain.gravel.removeIf(pos -> pos.getSquaredDistance(p) > 56 * 56);
@@ -1292,6 +1299,7 @@ final class Perception {
             if (e.getValue().tick() >= cutoff) return false;
             BlockPos bp = BlockPos.fromLong(e.getKey());
             if (bp.getSquaredDistance(playerPos) <= 40 * 40) return false;
+            if (terrain.banks.retains(bp)) return false;
             Block b = e.getValue().state().getBlock();
             // Return gates and key discoveries must outlive the intervening journey.
             if (b == Blocks.NETHER_PORTAL || b == Blocks.END_PORTAL || b == Blocks.END_PORTAL_FRAME
@@ -1472,6 +1480,8 @@ final class Perception {
     JsonObject travelLeadsFrom(BlockPos feet, Predicate<BlockPos> reserved) {
         JsonObject out = new JsonObject();
         out.add("nearest", nearestLandmarks(feet, false, reserved));
+        var banks = terrain.banks.describe(this, feet, tick);
+        if (!banks.isEmpty()) out.add("waterBanks", banks);
         return out;
     }
 
@@ -1600,6 +1610,8 @@ final class Perception {
     Set<BlockPos> observedGold() { return terrain.gold; }
     Set<BlockPos> observedDiamond() { return terrain.diamond; }
     Set<BlockPos> observedContainers() { return terrain.containers; }
+    boolean recentSurfaceWater(BlockPos cell, int now) { return terrain.banks.recent(cell, now); }
+    void rememberWaterBank(BlockPos stand) { terrain.banks.note(this, stand, tick); }
     Set<BlockPos> observedWater() { return terrain.water; }
     Set<BlockPos> observedLava() { return terrain.lava; }
     Set<BlockPos> observedGravel() { return terrain.gravel; }

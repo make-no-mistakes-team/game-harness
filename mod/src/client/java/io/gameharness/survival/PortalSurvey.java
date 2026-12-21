@@ -47,6 +47,17 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         static final Progress NEW = new Progress(0, 0, 0, false, false, true);
     }
 
+    /** A player can fetch buckets from separate pools. Count distinct
+     * witnessed sources only to justify looking for a workable site. */
+    static boolean worthInspecting(CellProbe probe, Set<BlockPos> lava, BlockPos feet, int carried) {
+        int stock = carried;
+        if (stock >= 10) return true;
+        for (var p : lava) {
+            if (p.getSquaredDistance(feet) <= 30 * 30 && probe.isStillLava(p) && ++stock >= 10) return true;
+        }
+        return false;
+    }
+
     static PortalSurvey unavailable(String reason, ScanReport report) {
         return new PortalSurvey(null, new Quote(false, false, false, "none", reason, 0, 0,
             0, 0, 0, false, false, false, null, false), report, Integer.MAX_VALUE);

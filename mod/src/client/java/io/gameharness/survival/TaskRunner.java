@@ -4525,7 +4525,7 @@ final class TaskRunner {
         var price = portal.quote(player, client.world, false);
         return PortalOptions.startable(price)
             || !price.validSite() && PortalCaster.hasCastingKit(player)
-                && hasNearbyLavaSources(player, MIN_PORTAL_LAVA_SOURCES)
+                && portal.canInspectBank(player)
                 && !isLocalTaskOnCooldown(TaskKind.CAST_PORTAL, "shore", lastTick);
     }
 
@@ -5985,7 +5985,7 @@ final class TaskRunner {
             if (!price.inProgress() && !PortalOptions.startable(price)) {
                 if (!frame && price.needPick() && !ensureMiningPickaxeOrCraft(player, currentTick)) return;
                 if (price.validSite() || frame && !PortalCaster.hasFrameKit(player)
-                        || !frame && !hasNearbyLavaSources(player, MIN_PORTAL_LAVA_SOURCES)) {
+                        || !frame && !portal.canInspectBank(player)) {
                     finishActive("blocked", price.reason(), currentTick);
                     return;
                 }

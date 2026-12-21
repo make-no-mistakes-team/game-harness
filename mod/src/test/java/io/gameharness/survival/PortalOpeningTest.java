@@ -82,6 +82,18 @@ final class PortalOpeningTest {
         }
     }
 
+    @Test void inspectingTwoPoolsNeedsEnoughDistinctLocalSourcesButNoSingleLargeCluster() {
+        var tunnel = new Tunnel();
+        assertTrue(PortalSurvey.worthInspecting(tunnel, tunnel.lava, FEET, 0));
+        var fewer = new HashSet<>(tunnel.lava.stream().limit(9).toList());
+        var distant = FEET.east(31);
+        tunnel.lava.add(distant);
+        fewer.add(distant);
+        fewer.add(FEET.up()); // an index entry that isn't a still source
+        assertFalse(PortalSurvey.worthInspecting(tunnel, fewer, FEET, 0));
+        assertTrue(PortalSurvey.worthInspecting(tunnel, fewer, FEET, 1));
+    }
+
     @Test void aCastingGrantPermitsInspectingAnOpeningButAPaidReadyFrameWins() {
         var q = new Tunnel().offer(FEET).quote();
         var options = new PortalOptions(80, q, null, null, STOCK.supports());

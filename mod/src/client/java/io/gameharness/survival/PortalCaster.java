@@ -420,6 +420,11 @@ final class PortalCaster {
         return quote(player, world, false).validSite();
     }
 
+    boolean canInspectBank(ClientPlayerEntity player) {
+        return PortalSurvey.worthInspecting(observedProbe(), perception.observedLava(),
+            player.getBlockPos(), PortalSurvey.Stock.carried(player).lava());
+    }
+
     Quote quote(ClientPlayerEntity player, ClientWorld world, boolean frame) {
         if (world == null || player == null || !net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())) {
             return PortalSurvey.unavailable("need an Overworld worksite", ScanReport.EMPTY).quote();

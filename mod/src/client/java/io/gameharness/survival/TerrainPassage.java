@@ -9,7 +9,7 @@ import net.minecraft.util.math.Vec3d;
  * passage must separately demonstrate that it can actually get there. */
 final class TerrainPassage {
     private static final int[] RANGES = {5, 6, 8, 10, 12, 16, 21, 26};
-    private record Retired(BlockPos site, int radiusSquared, int until) {}
+    private record Retired(BlockPos site, int radiusSquared, boolean landed, int until) {}
     private final Retired[] retired = new Retired[24];
     private int rejected, lastGain;
     private double best;
@@ -25,14 +25,14 @@ final class TerrainPassage {
     BlockPos target() { return destination; }
     void clear() { origin = destination = null; }
 
-    private void retire(BlockPos site, int radiusSquared, int tick) {
-        retired[rejected++ % retired.length] = new Retired(site.toImmutable(), radiusSquared, tick + 1200);
+    private void retire(BlockPos site, int radiusSquared, boolean landed, int tick) {
+        retired[rejected++ % retired.length] = new Retired(site.toImmutable(), radiusSquared, landed, tick + 1200);
     }
 
     /** A local touchdown isn't a new exit. Don't walk back across it on the next order. */
     void arrived(int tick) {
-        retire(origin, 9, tick);
-        retire(destination, 9, tick);
+        retire(origin, 9, true, tick);
+        retire(destination, 9, true, tick);
         clear();
     }
 
@@ -42,13 +42,16 @@ final class TerrainPassage {
 
     void rejectedRoute(BlockPos from, BlockPos goal, int tick) {
         // A failed short step shouldn't retire the entire adjacent hillside.
-        retire(goal, from != null && from.getSquaredDistance(goal) < 25 ? 2 : 25, tick);
+        retire(goal, from != null && from.getSquaredDistance(goal) < 25 ? 2 : 25, false, tick);
         clear();
     }
 
     boolean avoids(BlockPos goal, int tick) {
         for (Retired r : retired) {
-            if (r != null && tick < r.until && r.site.getSquaredDistance(goal) <= r.radiusSquared) return true;
+            if (r == null || tick >= r.until) continue;
+            // Do not blacklist the next observed riser above a successful landing.
+            if (r.landed && goal.getY() >= r.site.getY() + 2) continue;
+            if (r.site.getSquaredDistance(goal) <= r.radiusSquared) return true;
         }
         return false;
     }
@@ -113,6 +116,69 @@ final class TerrainPassage {
                     && probe.at(cell.set(x, y, z)) == ShoreExit.Cell.OPEN) return true;
         }
         return false;
+    }
+
+    static double gain(BlockPos from, BlockPos to, double axis) {
+        return (to.getX() - from.getX()) * Math.cos(axis) + (to.getZ() - from.getZ()) * Math.sin(axis);
+    }
+
+    /** Judge the whole route against the request, never just against a local turn.
+     * Allow a short flank, but don't fund long crossings parallel to the bank. */
+    static boolean advances(BlockPos from, BlockPos to, double axis) {
+        double distance = Math.hypot(to.getX() - from.getX(), to.getZ() - from.getZ());
+        double forward = gain(from, to, axis);
+        return distance > 0 && forward >= .5 && (distance < 4 || forward >= distance * .5);
+    }
+
+    /** A set of acceptable landings gives A* a choice of approaches. An ordinary
+     * stair and a short contour compete with cuts and placements on actual cost.
+     * The destination must be witnessed ground with room to continue beyond it. */
+    Pathfinder.Goal onward(BlockPos feet, double axis, SurfaceCourse course, ShoreExit.Probe probe, int tick) {
+        double east = Math.cos(axis), south = Math.sin(axis);
+        Vec3d from = Vec3d.ofBottomCenter(feet);
+        return new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                int dx = x - feet.getX(), dz = z - feet.getZ();
+                double along = dx * east + dz * south;
+                int rise = y - feet.getY();
+                if (along < 7 && (rise < 2 || along < 3)) return false;
+                BlockPos end = new BlockPos(x, y, z);
+                return advances(feet, end, axis) && !avoids(end, tick) && !course.revisits(end, tick)
+                    && course.allowsWater(from, Math.atan2(dz, dx), tick)
+                    && ShoreExit.dry(end, probe) && ShoreExit.continuation(end, axis, probe);
+            }
+            public double heuristic(int x, int y, int z) {
+                int dx = x - feet.getX(), dz = z - feet.getZ();
+                return 4.2 * Math.max(0, 7 - dx * east - dz * south)
+                    + 2 * Math.abs(dx * south - dz * east);
+            }
+            public boolean allowsStep(Pathfinder.Step step) {
+                BlockPos to = step.to();
+                int dx = to.getX() - feet.getX(), dz = to.getZ() - feet.getZ();
+                double along = dx * east + dz * south;
+                // A failed face still permits a different initial edge around it.
+                if (step.from().equals(feet) && (dx != 0 || dz != 0)
+                        && !course.allowsPassage(from, Math.atan2(dz, dx), tick)) return false;
+                return along >= -2 && along <= 13 && Math.abs(dx * south - dz * east) <= 6
+                    && to.getY() <= feet.getY() + 8;
+            }
+            public boolean acceptsPartial(int x, int y, int z) { return false; }
+        };
+    }
+
+    /** Avoid a long out-and-back disguised by a good final position. A real
+     * rise can spend extra steps on a switchback without losing the destination. */
+    static boolean useful(Pathfinder.Plan path, BlockPos feet, double axis) {
+        if (path == null || !path.complete() || path.isEmpty() || !advances(feet, path.bestNode(), axis)) return false;
+        int rise = Math.max(0, path.bestNode().getY() - feet.getY());
+        double length = 0;
+        int blocks = 0;
+        for (var step : path.steps()) {
+            blocks += step.toPlace().size();
+            length += Math.hypot(step.to().getX() - step.from().getX(), step.to().getZ() - step.from().getZ());
+        }
+        double along = gain(feet, path.bestNode(), axis);
+        return length <= 4 + 2 * along + rise && blocks <= Math.min(12, Math.ceil(along) + rise);
     }
 
     /** A two-high lip often needs just one head cut or a temporary step.
@@ -205,8 +271,7 @@ final class TerrainPassage {
             double angle = i * Math.PI / 12;
             if (!course.allows(from, angle, tick)) continue;
             double alignment = Math.cos(angle - heading);
-            // A detour may go across the requested axis, never back up the bank behind us.
-            if (alignment < .05) continue;
+            if (alignment < .45) continue;
             double direction = 40 * alignment + course.headingScore(from, angle);
             double dx = Math.cos(angle), dz = Math.sin(angle);
             for (int r : RANGES) {
@@ -216,7 +281,7 @@ final class TerrainPassage {
                         || avoids(cell, tick) || course.revisits(cell, tick)) continue;
                 double gain = waypoint == null ? (x - feet.getX()) * forwardX + (z - feet.getZ()) * forwardZ
                     : remaining - Math.sqrt(cell.getSquaredDistance(waypoint));
-                if (gain < 1) continue;
+                if (gain < 1 || waypoint == null && !advances(feet, cell, heading)) continue;
                 int rise = cell.getY() - feet.getY();
                 double score = direction + .5 * gain - .9 * Math.abs(r - 14) + (climbing ? rise : -Math.abs(rise))
                     + course.outwardGain(from, cell);

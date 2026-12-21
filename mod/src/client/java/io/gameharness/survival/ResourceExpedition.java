@@ -27,13 +27,13 @@ final class ResourceExpedition {
     }
 
     int netBlocks() { return net; }
-    boolean reached() { return targetBlocks > 0 && net >= targetBlocks; }
+    boolean reached() { return targetBlocks > 0 && net >= targetBlocks && travelBlocks() >= targetBlocks; }
 
     private double forward() { return east * Math.cos(bearing) + south * Math.sin(bearing); }
 
     /** A requested reversal can earn travel time, never distance toward the quota. */
     int travelBlocks() {
-        return point == null || !hasBearing() ? net : Math.max(net, (int) (forwardOffset + forward()));
+        return point == null || !hasBearing() ? net : Math.max(0, (int) Math.floor(forwardOffset + forward() + 1e-6));
     }
 
     static boolean supports(Task task) {
@@ -93,8 +93,11 @@ final class ResourceExpedition {
     }
 
     private void setBearing(double heading, String why) {
+        // Redrawing a bearing must not convert previous sideways travel into
+        // progress. A requested reversal can still earn fresh travel time.
+        int credit = Math.min(net, travelBlocks());
         bearing = heading;
-        forwardOffset = net - forward();
+        forwardOffset = credit - forward();
         reason = why;
         redirecting = false;
         stalled = 0;
@@ -226,6 +229,7 @@ final class ResourceExpedition {
             -1, net, best, targetBlocks, "looking for a safe way out", startBiome, changes, previousBiome);
         String phase = !active ? "paused" : redirecting || blocked ? "blocked" : detour ? "detour" : "searching";
         return new Snapshot(active && reached() ? "distance_reached" : phase, need, Math.floorMod((int) Math.round(Math.toDegrees(bearing)), 360),
-            net, best, targetBlocks, reason, startBiome, changes, previousBiome);
+            net, best, targetBlocks, point == null ? reason : reason + ", " + travelBlocks()
+                + " blocks credited along requested bearings", startBiome, changes, previousBiome);
     }
 }

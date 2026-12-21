@@ -34,6 +34,80 @@ final class SurfaceCourse {
     private boolean impasse, reported, backout;
     private String reason = "";
 
+    // The local escape bearing and the requested journey have different finish
+    // lines. Keep this evidence through a detour, crossing or short interruption.
+    private Vec3d legStart, lastStride;
+    private double axis, furthest, pathWithoutGain, excessTravel, peak;
+    private int lastStrideTick, ticksWithoutGain, riseAllowance, repairs;
+
+    void observeAxis(Vec3d pos, double heading, boolean supported, int tick) {
+        if (lastStride != null && tick == lastStrideTick) return;
+        if (legStart == null || tick - lastStrideTick > 1200 || Math.cos(heading - axis) < .7
+                || distance(pos, lastStride) > 8) {
+            legStart = lastStride = pos;
+            axis = heading;
+            furthest = pathWithoutGain = excessTravel = 0;
+            ticksWithoutGain = riseAllowance = repairs = 0;
+            peak = pos.y;
+        }
+        // A trip to a workstation elsewhere earns no movement on this leg.
+        if (lastStrideTick + 1 != tick) {
+            legStart = legStart.add(pos.subtract(lastStride));
+            lastStride = pos;
+        }
+        lastStrideTick = tick;
+        double along = (pos.x - legStart.x) * Math.cos(axis) + (pos.z - legStart.z) * Math.sin(axis);
+        double moved = distance(lastStride, pos);
+        if (moved >= .5) {
+            pathWithoutGain += moved;
+            excessTravel += moved;
+            lastStride = pos;
+        }
+        ticksWithoutGain++;
+        if (supported && along >= furthest + 3) {
+            // Normal forward travel can pay for a short contour, but small
+            // positive gains cannot renew a much longer sideways crossing.
+            excessTravel = pathWithoutGain <= 1.5 * (along - furthest)
+                ? 0 : Math.max(0, excessTravel - 2 * (along - furthest));
+            furthest = along;
+            peak = pos.y;
+            pathWithoutGain = 0;
+            ticksWithoutGain = riseAllowance = 0;
+            if (excessTravel < 10) repairs = 0;
+        }
+        if (supported && pos.y >= peak + 1.5 && along >= furthest - 1) {
+            // A new tread on a staircase merits time to finish the rise. The
+            // same summit never pays twice and cannot erase sideways mileage.
+            riseAllowance += 60;
+            peak = pos.y;
+        }
+        if (repairs < 2 && (ticksWithoutGain - riseAllowance >= 200 * (repairs + 1)
+                || excessTravel >= 20 * (repairs + 1))) {
+            repairs++;
+            alertUntil = tick + 600;
+            redirect(pos, "no sustained progress along the requested bearing");
+        }
+    }
+
+    boolean drifting(int tick) { return repairs > 0 && tick - lastStrideTick <= 1; }
+    boolean stalledAxis(int tick) { return repairs == 2 && tick - lastStrideTick <= 1; }
+
+    String axisReport() {
+        return "blocked bearing, " + Math.round(pathWithoutGain) + " blocks traveled in "
+            + ticksWithoutGain + " active ticks since the last three-block advance";
+    }
+
+    /** A witnessed onward passage may end a stale local detour, but must
+     * still respect a physical rejection at this stance. */
+    boolean allowsPassage(Vec3d pos, double rad, int tick) {
+        return !blockedStep(pos, rad, tick) && allowsWater(pos, rad, tick);
+    }
+
+    void rejoined() {
+        clearPocket();
+        loopStart = samples;
+    }
+
     private BlockPos takeoff, landing;
     private double across;
     private int waterY;
@@ -47,6 +121,8 @@ final class SurfaceCourse {
         Arrays.fill(trail, null);
         pursuit = takeoff = landing = null;
         leg = null;
+        legStart = lastStride = null;
+        repairs = 0;
         requested = Double.NaN;
         swimRetry = retiredTrees = bankFailures = stepFailures = loops = 0;
         restartTrail();

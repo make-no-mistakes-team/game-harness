@@ -862,6 +862,10 @@ final class TaskRunner {
                 && !motor.isMining() && !committedOreWork() && !hunt.committed(tick)
                 && (player.hasVehicle() || !isUndergroundOrRoofed(player, client.world) || belowSurfaceRim(player))) {
             course.tick(player.getPos(), tick);
+            if (directedSurfaceLeg()) {
+                course.observeAxis(player.getPos(), surfaceBearing(player),
+                    player.isOnGround() || player.hasVehicle() || player.isTouchingWater(), tick);
+            }
         }
         boolean travelling = !safetyActive && active != null && !gui.isBusy() && client.currentScreen == null
             && !shoreExit.active()
@@ -8064,12 +8068,28 @@ final class TaskRunner {
                 || client.player != null && !client.player.isOnGround());
     }
 
+    private boolean directedSurfaceLeg() {
+        return !overlandWaypoint && (survey.pending() && survey.hasBearing()
+            || resourceSearch() && expedition.hasBearing());
+    }
+
+    /** Prefer a through route to a single nearby step, especially when that step
+     * only drops us back to the base of a recently climbed ridge. */
+    static Pathfinder.Plan onwardPassage(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                                         TerrainPassage passage, SurfaceCourse course, ShoreExit.Probe probe,
+                                         BlockPos feet, double axis, int supply, int tick) {
+        var goal = passage.onward(feet, axis, course, probe, tick);
+        var plan = paths.search(sight, player, feet, goal, Pathfinder.Options.passage(Math.min(6, supply)));
+        return TerrainPassage.useful(plan, feet, axis) ? plan : null;
+    }
+
     private boolean tryTerrainPassage(ClientPlayerEntity player, ClientWorld world, BlockPos trunk, int tick) {
         if (passage.target() != null) return continuePassage(player, tick);
+        boolean directed = trunk == null && directedSurfaceLeg();
         if (!terrainTask() || tick < nextPassageTick || !player.isOnGround() || player.isTouchingWater()
                 || player.hasVehicle() || route.hasPlan() || motor.isMining() || client.currentScreen != null
                 || course.swimming() || crossing.active() || shoreExit.active()
-                || ledgeExit != null || atLedge(player)
+                || ledgeExit != null || !directed && atLedge(player)
                 || hunt.committed(tick) || committedOreWork() || reflexes.flood.near(player.getBlockPos())
                 || !perception.visibleHostiles().isEmpty() || (escapeHeading != null && tick - escapedAt < 100)) return false;
         if (trunk == null && active.kind() == TaskKind.GATHER_WOOD
@@ -8082,14 +8102,24 @@ final class TaskRunner {
         double heading = trunk == null ? surfaceBearing(player)
             : Math.atan2(trunk.getZ() + .5 - player.getZ(), trunk.getX() + .5 - player.getX());
         if (tryChannelSwim(player, tick, heading)) return true;
-        BlockPos site = trunk != null ? trunk : passage.select(feet, heading, waypoint, climbing, course, this::shoreCell, tick);
+        int supply = scaffoldCount(player);
+        double axis = heading;
+        Pathfinder.Plan path = directed ? onwardPassage(pathfinder, perception, player, passage, course,
+            this::shoreCell, feet, axis, supply, tick) : null;
+        BlockPos site = path != null ? path.bestNode() : trunk != null ? trunk
+            : passage.select(feet, heading, waypoint, climbing, course, this::shoreCell, tick);
         if (site == null || site.getSquaredDistance(feet) > 36 * 36) return false;
         heading = Math.atan2(site.getZ() + .5 - player.getZ(), site.getX() + .5 - player.getX());
         if (shoreExit.avoidsReturn(tick, heading)) return false;
-        Pathfinder.Goal goal = trunk == null ? Pathfinder.Goal.near(site, 0) : Pathfinder.Goal.interactReach(site, 3.1);
-        int supply = scaffoldCount(player);
-        Pathfinder.Plan path = pathfinder.search(perception, player, feet, goal,
-            trunk == null ? Pathfinder.Options.passage(supply) : Pathfinder.Options.access(supply));
+        if (path == null) {
+            Pathfinder.Goal goal = trunk == null ? Pathfinder.Goal.near(site, 0) : Pathfinder.Goal.interactReach(site, 3.1);
+            path = pathfinder.search(perception, player, feet, goal,
+                trunk == null ? Pathfinder.Options.passage(supply) : Pathfinder.Options.access(supply));
+            if (directed && path.complete() && !TerrainPassage.useful(path, feet, axis)) {
+                passage.rejectedRoute(feet, site, tick);
+                return false;
+            }
+        }
         if (!path.complete() || path.isEmpty()) {
             // A short cut or natural step needs no inventory detour. Only
             // retry with staged blocks when the equipped route fell short.
@@ -8109,7 +8139,7 @@ final class TaskRunner {
             break;
         }
         if (trunk == null) {
-            if (course.selecting()) course.commit(player.getPos(), heading);
+            if (course.selecting()) course.commit(player.getPos(), heading, axis);
             exploreHeadingRad = heading;
         }
         sideStepUntil = replanCooldown = 0;
@@ -8156,7 +8186,8 @@ final class TaskRunner {
         if (result == RouteExecutor.Status.INVALIDATED && player.isOnGround() && passage.retryEdge()) {
             Pathfinder.Plan alternate = pathfinder.search(perception, player, player.getBlockPos(),
                 Pathfinder.Goal.near(site, 0), Pathfinder.Options.passage(scaffoldCount(player)));
-            if (alternate.complete() && !alternate.isEmpty()) {
+            if (alternate.complete() && !alternate.isEmpty() && (!directedSurfaceLeg()
+                    || TerrainPassage.useful(alternate, player.getBlockPos(), surfaceBearing(player)))) {
                 passagePlan = alternate;
                 route.setPlan(alternate);
                 return true;
@@ -8167,6 +8198,7 @@ final class TaskRunner {
         route.clear();
         passagePlan = null;
         if (arrived) {
+            if (directedSurfaceLeg() && Math.cos(passage.heading() - surfaceBearing(player)) >= .5) course.rejoined();
             passage.arrived(tick);
             exploreLastPos = player.getPos();
             exploreStuckTicks = headingBadFlipStreak = overlandDetourUntil = 0;
@@ -8225,7 +8257,28 @@ final class TaskRunner {
             statusText = "landing below the ledge";
             return;
         }
-        if (atLedge(player)) {
+        boolean seeking = directedSurfaceLeg() && (escapeHeading == null || currentTick - escapedAt >= 100);
+        boolean lip = atLedge(player);
+        if (seeking && (lip || course.drifting(currentTick) || course.selecting())) {
+            boolean ready = currentTick >= nextPassageTick;
+            if (tryTerrainPassage(player, world, null, currentTick)) return;
+            if (ready && nextPassageTick > currentTick && course.stalledAxis(currentTick)
+                    && active.kind() == TaskKind.EXPLORE) {
+                finishActive("partial", course.axisReport(), currentTick);
+                return;
+            }
+            if (lip && ledgeExit == null) {
+                double requested = surfaceBearing(player);
+                BlockPos tread = ledgeTread(player);
+                BlockPos lower = tread == null ? null : ledgePlan(player, tread, requested, false).target();
+                // A lower ledge back in the valley is a failed approach, not the
+                // next step of this journey. Keep looking along the actual axis.
+                lip = lower != null && TerrainPassage.advances(tread, lower, requested)
+                    && !course.revisits(lower, currentTick);
+                if (lip) exploreHeadingRad = requested;
+            }
+        }
+        if (lip) {
             exploreClimbingOut = false;
             sideStepUntil = 0;
             exploreClimbCooldownUntilTick = currentTick + 100;
@@ -8440,9 +8493,19 @@ final class TaskRunner {
                 double gain = (detour.bestNode().getX() - feet.getX()) * Math.cos(bearing)
                     + (detour.bestNode().getZ() - feet.getZ()) * Math.sin(bearing);
                 if (!detour.isEmpty() && (gain >= 3 || gain >= 1 && detour.bestNode().getY() > feet.getY())
+                        && (!seeking || course.backingOut() || TerrainPassage.useful(detour, feet, axis)
+                            && ShoreExit.dry(detour.bestNode(), this::shoreCell))
                         && (retreating || course.allows(curPos, bearing, currentTick)
                             && !course.revisits(detour.bestNode(), currentTick))) {
                     route.setPlan(detour);
+                    if (seeking && !course.backingOut()) {
+                        // This proved an actual destination. Renew its movement
+                        // budget on a lower remaining distance or a new riser.
+                        passage.begin(feet, detour.bestNode(), currentTick);
+                        passagePlan = detour;
+                        continuePassage(player, currentTick);
+                        return;
+                    }
                     if (route.tick(currentTick, true) == RouteExecutor.Status.RUNNING) {
                         sideStepUntil = currentTick + 90;
                         exploreStuckTicks = exploreFlipCount = 0;
@@ -8722,6 +8785,9 @@ final class TaskRunner {
         // Crisp 3-point shoulder-width proactive jump over 1-block ledges (never jump uselessly into 2-high walls or 1.5-tall fences/walls!)
         boolean headroomClear = motor.hasJumpHeadroom(player);
         boolean unjumpableAhead = isUnjumpableObstacleAhead(player, world, headingRad);
+        if (directedSurfaceLeg() && !course.backingOut() && (unjumpableAhead
+                || Math.cos(headingRad - surfaceBearing(player)) < .5)
+                && tryTerrainPassage(player, world, null, currentTick)) return;
         if (unjumpableAhead && player.horizontalCollision) {
             exploreStuckTicks += 4; // sidestep in ~0.25s instead of rubbing against an unjumpable wall/fence!
         }
@@ -8988,6 +9054,9 @@ final class TaskRunner {
             if ((directed || resources && expedition.hasBearing()) && !course.backingOut() && !course.canBackOut()
                     && Math.cos(rad - (resources ? expedition.bearing() : axis)) < -.05) continue;
             if (resources && !expedition.allows(rad, detour)) continue;
+            if (!retreating && (resources && expedition.hasBearing() || directed) && course.drifting(lastTick)
+                    && !course.canBackOut() && !course.backingOut()
+                    && Math.cos(rad - (resources ? expedition.bearing() : axis)) < .3) continue;
             boolean reverse = !detour && !directed && !resources && Math.cos(rad - currentRad) < -0.5;
             if (reverse && !reversing) continue;
             double dx = Math.cos(rad);

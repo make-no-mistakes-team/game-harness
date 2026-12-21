@@ -160,6 +160,7 @@ final class Perception {
     // every derived index, before recording the first observation after a transfer.
     private static final class Terrain {
         final Map<Long, ObservedBlock> memory = new HashMap<>(8192);
+        final WalkedStairs stairs = new WalkedStairs();
         final Map<BlockPos, String> landmarks = new HashMap<>();
         final Set<BlockPos> frames = new HashSet<>();
         final Set<BlockPos> logs = new HashSet<>();
@@ -428,6 +429,7 @@ final class Perception {
         searchEpoch++;
         terrain.surfaceLava.interrupt();
         terrain.banks.leaveVisit();
+        terrain.stairs.endVisit();
         audioCues.clear();
         waterSounds.clear();
         lavaSounds.clear();
@@ -487,6 +489,8 @@ final class Perception {
 
         // 2. Observe blocks physically touching/immediately surrounding the player
         observePhysicalNeighborhood(world, player, transferred);
+        if (player.isOnGround() && !player.hasVehicle() && !player.isTouchingWater() && !player.isInLava())
+            recordTread(player.getBlockPos());
 
         // 3. Cast frustum/optical sight rays from player eye
         castSightFan(world, player);
@@ -514,7 +518,7 @@ final class Perception {
             pruneStaleResources(world, player);
         }
         if (terrain.memory.size() > MEMORY_LIMIT && currentTick % 40 == 0) {
-            trimOldMemory(player.getBlockPos());
+            trimOldMemory(player.getBlockPos(), tick);
         }
     }
 
@@ -1293,10 +1297,17 @@ final class Perception {
         return b == Blocks.DIRT || b == Blocks.COARSE_DIRT || b == Blocks.CLAY || b == Blocks.SANDSTONE;
     }
 
-    private void trimOldMemory(BlockPos playerPos) {
+    void recordTread(BlockPos feet) {
+        if (LavaSurvey.tread(this, feet)) terrain.stairs.record(feet);
+    }
+
+    WalkedStairs stairs() { return terrain.stairs; }
+
+    void trimOldMemory(BlockPos playerPos, int tick) {
+        var retained = terrain.stairs.retainedCells();
         int cutoff = tick - 600;
         terrain.memory.entrySet().removeIf(e -> {
-            if (e.getValue().tick() >= cutoff) return false;
+            if (e.getValue().tick() >= cutoff || retained.contains(e.getKey())) return false;
             BlockPos bp = BlockPos.fromLong(e.getKey());
             if (bp.getSquaredDistance(playerPos) <= 40 * 40) return false;
             if (terrain.banks.retains(bp)) return false;

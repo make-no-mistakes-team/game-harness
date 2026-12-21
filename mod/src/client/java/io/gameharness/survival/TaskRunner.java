@@ -6390,6 +6390,7 @@ final class TaskRunner {
             return;
         }
         if (recoverWaypoint(player, range, currentTick, false)) return;
+        if (!overlandWaypoint && rejoinWalkedStairs(player, feet, dest, range, currentTick)) return;
         boolean ledge = atLedge(player);
         if (ledgeExit != null && !player.isOnGround()) {
             motor.moveToward(Vec3d.ofBottomCenter(ledgeExit), false, false, false, true);
@@ -6466,6 +6467,54 @@ final class TaskRunner {
                 + active.pos().toShortString(), tick);
             case CONTINUE -> { }
         }
+    }
+
+    private boolean rejoinWalkedStairs(ClientPlayerEntity player, BlockPos feet, BlockPos dest,
+                                       double range, int tick) {
+        if (player.isTouchingWater() || player.hasVehicle() || ledgeExit != null && !player.isOnGround()) return false;
+        var back = travelProgress.returnToward(perception, feet, dest, range, tick);
+        if (back == null) return false;
+        if (route.hasPlan() && !back.owns(route.currentPlan())) return false;
+        if (!route.hasPlan()) {
+            if (!player.isOnGround()) {
+                statusText = "settling before rejoining the staircase";
+                return true;
+            }
+            if (back.stopped()) {
+                route.clear();
+                travelProgress.blockWaypoint(feet, range, tick);
+                finishActive("partial", "could not rejoin the walked staircase from " + feet.toShortString()
+                    + " toward " + dest.toShortString(), tick);
+                return true;
+            }
+            var plan = back.plan(pathfinder, perception, player, feet, scaffoldCount(player), tick);
+            if (plan == null) {
+                if (back.focus() != null) {
+                    var aim = Vec3d.ofCenter(back.focus());
+                    motor.lookAtPoint(aim, Motor.LookMode.SCAN);
+                    perception.inspectChannelPoint(aim);
+                }
+                statusText = "checking the next landing on the remembered staircase";
+                return true;
+            }
+            if (behindRetreat(feet, plan.bestNode())) {
+                finishActive("partial", "stair approach leads back toward pursuers", tick);
+                return true;
+            }
+            route.setPlan(plan);
+        }
+        statusText = "rejoining walked stairs via " + route.currentPlan().bestNode().toShortString();
+        waypointTools.begin(active, false);
+        var result = route.tick(tick, true, waypointTools);
+        if (waypointTools.missing() != null) {
+            recoverWaypointTool(player, tick);
+            return true;
+        }
+        if (result != RouteExecutor.Status.RUNNING) {
+            if (result != RouteExecutor.Status.COMPLETE) back.failed(tick);
+            route.clear();
+        }
+        return true;
     }
 
     private boolean recoverWaypoint(ClientPlayerEntity player, double range, int tick, boolean exhausted) {

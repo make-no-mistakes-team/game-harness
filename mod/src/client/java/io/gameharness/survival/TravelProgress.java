@@ -20,6 +20,9 @@ final class TravelProgress {
     private final ArrayList<BlockPos> trail = new ArrayList<>();
     private int shortestTrail, retryStairsAt;
     private Pathfinder.Plan stairPlan, repairPlan;
+    private WalkedStairs.Return returning;
+    private int returnEpoch, nextCheck;
+    private BlockPos checkedFrom;
     // The loop-erased trail loses every stair on the way back up. Keep recent
     // landings separately so an order to return below can find the same flight.
     private final ArrayDeque<BlockPos> walked = new ArrayDeque<>();
@@ -35,6 +38,8 @@ final class TravelProgress {
     private final ArrayDeque<Failure> failures = new ArrayDeque<>();
 
     void reset() {
+        returning = null;
+        checkedFrom = null;
         vicinity = null;
         attempts = scanUntil = 0;
         trail.clear();
@@ -49,6 +54,8 @@ final class TravelProgress {
 
     void begin(BlockPos feet, BlockPos waypoint, int tick) {
         destination = waypoint;
+        returning = null;
+        checkedFrom = null;
         stairPlan = repairPlan = null;
         shortestTrail = trail.size();
         startY = highestY = waypoint == null ? Integer.MIN_VALUE : feet.getY();
@@ -151,6 +158,26 @@ final class TravelProgress {
         }
         stairPlan = plan;
         return plan;
+    }
+
+    // Only a named navigation destination can acquire a previous flight.
+    // The survey, explicit digging and emergency escape paths keep their own budgets.
+    WalkedStairs.Return returnToward(Perception sight, BlockPos feet, BlockPos target, double range, int tick) {
+        if (target == null || !target.equals(destination) || returning == null && feet.getY() - target.getY() < 8)
+            return null;
+        if (returning != null && returnEpoch != sight.searchEpoch()) {
+            returning = null;
+            destination = null;
+            return null;
+        }
+        if (returning == null && (checkedFrom == null || tick >= nextCheck
+                && checkedFrom.getSquaredDistance(feet) > 12 * 12)) {
+            returnEpoch = sight.searchEpoch();
+            checkedFrom = feet.toImmutable();
+            nextCheck = tick + 60;
+            returning = sight.stairs().toward(feet, target, range);
+        }
+        return returning;
     }
 
     Pathfinder.Plan descentRoute(Pathfinder paths, Perception sight, ClientPlayerEntity player,

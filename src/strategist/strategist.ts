@@ -8,6 +8,7 @@ import { survivalModelIdentity, type SurvivalModelSelection } from "../shared/go
 import { displayThought } from "./thought-text.ts";
 import { ExpeditionExperience } from "./experience.ts";
 import { fieldWorkParameter, parseFieldWork, type FieldRule } from "./field-work.ts";
+import { continuityPrompt, itinerary, PlanningWindow, type Order, type WorkBuffer } from "./work-buffer.ts";
 import { PlanTimeline, unseenWork, type OrderDisposition } from "./plan-timeline.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
@@ -25,7 +26,7 @@ const DISCOVERY_TIMEOUT_MS = 30_000;
 const SYSTEM_PROMPT = `You are the autonomous strategic commander for a Minecraft 1.21.4 Survival player.
 The local Java runtime handles real-time 3D A* pathfinding, smooth human-like movement and camera control, vanilla crafting/furnace/container GUI interaction, auto-eating, lava/drowning/fall safety, shield blocking, and real-time combat reflexes. Gameplay never pauses while you think.
 
-You own strategy, budgets, routes and priorities. Read the goal, live observations, current work, receipts, stall alerts and your notes. Call submit_survival_plan exactly once. Submit 1–5 tasks when starting, appending or revising work. To keep an existing model order unchanged, send replaceQueue=false and tasks=[] with your current stance and notes. Never leave an idle player without a task.
+You own strategy, budgets, routes and priorities. Read the goal, live observations, current work, receipts, stall alerts and your notes. Call submit_survival_plan exactly once. Submit 1–5 tasks when starting, appending or revising work. To preserve active orders while adding useful follow-on work, send only the new tasks with replaceQueue=false. Use tasks=[] and replaceQueue=false when existing work is enough or the next choice needs fresh evidence. Never leave an idle player without a task.
 Invent the stages, subgoals and route. No preset ladder is required. Each order has a short public label and path (1–4 nested stage titles, broadest first). Reuse titles for related work, branch for side trips, and revise the remaining plan when conditions change. Labels describe intentions, not reasoning, secrets, or claims of success. Keep retained tasks out of the reply. A receipt records an attempt, not necessarily a success. Disregard older idle or failure receipts when the current active task is new and making progress. A missing input also invalidates dependent orders unless you can obtain it first.
 Set dependsOnPrevious=true only if this step needs the preceding order in this same submission. A hard failure cancels that dependent chain but leaves independent work queued. Partial results may still fund the next step. The first step always has dependsOnPrevious=false.
 
@@ -177,8 +178,9 @@ interface LiveState {
   dimension: string;
   status: string;
   inventory: Record<string, number>;
-  activeTask: { id: string; kind: string; target: string; count: number; source: string } | null;
-  queuedTasks: { id: string; kind: string; target: string; count: number; source: string }[];
+  activeTask: Order | null;
+  queuedTasks: Order[];
+  activeFurnace?: { remainingSec: number };
   recentReceipts: { id: string; kind: string; target: string; outcome: string; detail: string; tick: number }[];
   environment?: Record<string, unknown>;
   tools?: { stable: boolean; pickUses: number; woodPlanks: number; pickaxes: number };
@@ -200,6 +202,8 @@ interface LiveState {
     armed: boolean;
     hasShield: boolean;
     hasFood: boolean;
+    foodCount?: number;
+    rawMeat?: number;
     needsMeal?: boolean;
     shieldEquipped?: boolean;
     trapped: boolean;
@@ -476,6 +480,8 @@ export function composeMacroStrategist(options: StrategistOptions,
   let lastTriggerKey = "";
   let lastHandledFailedReceiptKey = "";
   let lastRequestAt = 0;
+  let lastReplyAt = 0;
+  const planning = new PlanningWindow();
   let lastHostileRequestAt = 0;
   let prevVisibleHostiles = 0;
   let mealReported = false;
@@ -580,7 +586,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     return backoffMs;
   }
 
-  async function callModel(st: LiveState): Promise<void> {
+  async function callModel(st: LiveState, buffer: WorkBuffer): Promise<void> {
     if (!authHandle || signal.aborted) return;
     const { session } = authHandle;
     if (!session.streamFn) return;
@@ -596,6 +602,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       request: ++requests,
       basisTick: st.tick,
       basisLife: st.life,
+      buffer,
       systemOne: hint?.evidence ?? { status: advisor ? "none" : "disabled" },
     };
     let terminalObserved = false;
@@ -609,6 +616,8 @@ export function composeMacroStrategist(options: StrategistOptions,
     }, POLL_MS);
     const parts: string[] = [];
     if (options.objective) parts.push(`Objective: ${options.objective}`);
+    const continuity = continuityPrompt(buffer);
+    if (continuity) parts.push(continuity);
     if (options.goal === "beat_game") parts.push("Objective: Kill the Ender Dragon and enter the End exit portal. Visiting the Nether or reaching the End is not completion. Do not report goalComplete.");
     if (options.goal === "custom") parts.push("Only when the objective is achieved, send goalComplete=true with tasks=[] and a concise public report of observed evidence in rationale.");
     if (st.macroLoopAlert?.active) {
@@ -678,8 +687,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           : JSON.stringify(calls[0].arguments ?? {});
         toolArgs = rawArgs;
       }
-      const ongoing = st.activeTask && st.activeTask.source !== "local" ? st.activeTask
-        : st.queuedTasks.find(t => t.source !== "local");
+      const ongoing = itinerary(st)[0];
       const parsed = toolArgs && msg.stopReason !== "error" && msg.stopReason !== "aborted"
         ? parsePlanArgs(toolArgs, !!ongoing, options.goal === "custom") : null;
       if (!parsed || typeof parsed === "string") {
@@ -701,6 +709,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       }
 
       invalidOrder = "";
+      if (parsed.tasks.length) planning.recordOrders(performance.now() - startedMs);
       const current = await readState();
       if (!current || current.life !== st.life || current.dimension !== st.dimension || current.visit !== st.visit || current.tick < st.tick) {
         await logEvent("plan_discarded", { ...request, category: current ? "context_changed" : "missing_state" });
@@ -709,8 +718,8 @@ export function composeMacroStrategist(options: StrategistOptions,
       // Discard a decision based on a superseded work list, not just stale
       // 'continue' calls. A newly issued task may have started during inference.
       if (unseenWork(st, current) || (!parsed.goalComplete && !parsed.tasks.length &&
-          (current.appliedPlan?.planId !== lastPlanId ||
-           current.activeTask?.id !== ongoing?.id && !current.queuedTasks.some(t => t.id === ongoing?.id)))) {
+          (current.appliedPlan?.planId !== lastPlanId || !itinerary(current).some(t => t.id === ongoing?.id)))) {
+        planning.reset();
         await logEvent("plan_discarded", { ...request, category: "work_changed" });
         return;
       }
@@ -827,6 +836,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastLife = st.life;
           lastDimension = st.dimension;
           lastVisit = st.visit;
+          planning.reset();
           lastTriggerKey = "";
           lastHandledFailedReceiptKey = "";
           lastHandledStallSeq = lastHandledMacroLoopSeq = 0;
@@ -839,12 +849,13 @@ export function composeMacroStrategist(options: StrategistOptions,
         const key = computeTriggerKey(st);
         const now = Date.now();
         const midDescent = Boolean(st.descent?.activePhase && st.descent.activePhase !== "idle");
-        const queueLow = st.queuedTasks.length <= 1;
+        const buffer = planning.inspect(st);
+        const schedule = planning.schedule(buffer);
         const needsMeal = Boolean(st.combat?.needsMeal);
         if (!needsMeal) mealReported = false;
         const freshMeal = needsMeal && !mealReported;
-        const onLocalIdle = !st.activeTask || (st.activeTask.source === "local"
-          && !(needsMeal && st.activeTask.kind === "gather_food"));
+        const onLocalIdle = buffer.state === "empty"
+          && !(needsMeal && st.activeTask?.kind === "gather_food");
         // Multiple receipts can arrive between snapshots. A later successful no-op
         // must not mask a blocked recipe, short batch or failed approach.
         let lastFailedKey = "";
@@ -889,17 +900,19 @@ export function composeMacroStrategist(options: StrategistOptions,
         if (st.tools?.stable && !signalKey) previousSignal = "";
         const newSignal = Boolean(st.tools?.stable && signalKey && signalKey !== previousSignal);
         const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
-        const cooldownMs = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
-          || onLocalIdle || newSignal && price === "funded")
-          ? MIN_COOLDOWN_MS
-          : (criticalCombat ? 16_000 : (freshFailure || newSignal || invalidOrder ? 8_000 : 18_000));
+        const fast = (firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
+          || onLocalIdle || newSignal && price === "funded");
+        const cooldownMs = fast ? MIN_COOLDOWN_MS
+          : criticalCombat ? 16_000 : freshFailure || newSignal || invalidOrder ? 8_000
+          : schedule.cooldownMs;
         const eligible = (!midDescent || urgent)
-          && (requests === 0 || onLocalIdle || newSignal || !!invalidOrder || (queueLow && key !== lastTriggerKey) || (urgent && key !== lastTriggerKey)
-              || ((st.queuedTasks.length === 0 || st.surfaceSurvey?.phase === "surveying" || traveling)
-                && now - lastRequestAt >= 20_000));
+          && (requests === 0 || onLocalIdle || newSignal || !!invalidOrder || schedule.replenish || (urgent && key !== lastTriggerKey)
+              || ((buffer.state === "uncovered" || st.surfaceSurvey?.phase === "surveying" || traveling)
+                && now - lastRequestAt >= schedule.reviewMs));
 
         prevVisibleHostiles = visibleHostiles;
-        const waitMs = Math.max(lastRequestAt + cooldownMs, retryAt) - now;
+        const waitMs = Math.max(lastRequestAt + cooldownMs, retryAt,
+          fast || urgent ? 0 : lastReplyAt + MIN_COOLDOWN_MS) - now;
         // Every revision gets a decision, including refusals after a
         // transfer. Never overwrite the actor's single mailbox.
         const awaitingAck = lastPlanId !== seenDecision;
@@ -914,7 +927,9 @@ export function composeMacroStrategist(options: StrategistOptions,
           if (freshMacroLoop && st.macroLoopAlert) lastHandledMacroLoopSeq = st.macroLoopAlert.seq;
           if (freshDeath && st.lastDeath) lastHandledDeathLife = st.lastDeath.life;
           if (visibleHostiles > 0) lastHostileRequestAt = now;
-          await callModel(st);
+          planning.requested(buffer);
+          await callModel(st, buffer);
+          lastReplyAt = Date.now();
         } else if (advisor) {
           // Speculate only when a macro request is approaching its own cooldown.
           const salient = urgent || visibleHostiles > 0 || Boolean(st.descent?.nearbyDrop) || st.health < 14;

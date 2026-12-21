@@ -1,0 +1,77 @@
+import { expect, test } from "bun:test";
+import { continuityPrompt, itinerary, PlanningWindow } from "../src/strategist/work-buffer.ts";
+
+const cut = { source: "model", id: "cut", kind: "gather_block", target: "stone", count: 8 };
+const craft = { source: "model", id: "make", kind: "craft", target: "furnace", count: 1, prerequisite: "cut" };
+const cook = { source: "model", id: "cook", kind: "smelt", target: "sand", count: 5, prerequisite: "make" };
+const last = { source: "model", id: "place", kind: "place_block", target: "glass", count: 1, prerequisite: "cook" };
+const inspect = { source: "local", id: "inspect", kind: "explore", target: "inspect", count: 1 };
+const start = { activeTask: cut, queuedTasks: [craft, cook, last], inventory: {} };
+
+test("a full dependent tail needs one early review, without polling again on each head transition", () => {
+  const window = new PlanningWindow();
+  const buffer = window.inspect(start);
+  expect(buffer.orders).toBe(4);
+  expect(window.schedule(buffer).replenish).toBe(true);
+  expect(continuityPrompt(buffer)).toContain("independent");
+  window.requested(buffer);
+  const next = window.inspect({ ...start, activeTask: craft, queuedTasks: [cook, last] });
+  expect(window.schedule(next).replenish).toBe(false);
+  expect(window.schedule(next).reviewMs).toBeGreaterThanOrEqual(20_000);
+  const drained = window.inspect({ ...start, activeTask: inspect, queuedTasks: [] });
+  expect(drained.state).toBe("empty");
+  expect(continuityPrompt(drained)).toContain("Choose useful work now");
+  window.reset();
+  expect(window.schedule(next).replenish).toBe(true);
+});
+
+test("independent follow-ons, field orders and interrupted model work survive a local detour", () => {
+  const window = new PlanningWindow();
+  const standby = { ...cut, id: "reserve", source: "field", kind: "gather_wood", target: "logs" };
+  expect(window.inspect({ ...start, queuedTasks: [craft, standby] }).state).toBe("buffered");
+  expect(window.inspect({ ...start, activeTask: inspect, queuedTasks: [craft, cook] }).orders).toBe(2);
+  expect(window.inspect({ ...start, activeTask: null, queuedTasks: [standby] }).orders).toBe(1);
+  expect(itinerary({ ...start, modelOrders: [{ workId: "cook" }, { workId: "cook" }] })).toEqual([cook]);
+  expect(itinerary({ ...start, modelOrders: [] })).toEqual([]);
+});
+
+test("nearby leads, a duplicate stock order and already covered idle quotas do not guarantee a next job", () => {
+  const window = new PlanningWindow();
+  const fieldWork = [
+    { when: "nearby", kind: "mine_ore", target: "iron", count: 5 },
+    { when: "idle", kind: "gather_food", target: "food", count: 8 },
+    { when: "idle", kind: "gather_wood", target: "logs", count: 4 },
+  ] as const;
+  const state = { ...start, fieldWork: [...fieldWork], combat: { foodCount: 6, rawMeat: 2 },
+    inventory: { oak_log: 3, birch_log: 1 } };
+  expect(window.inspect(state).state).toBe("uncovered");
+  expect(window.inspect({ ...state, inventory: {}, activeTask: { ...cut, kind: "gather_wood", target: "logs" } }).idleOptions).toBe(0);
+  const reserve = window.inspect({ ...state, combat: { foodCount: 4, rawMeat: 2 } });
+  expect(reserve.idleOptions).toBe(1);
+  window.requested(window.inspect(state));
+  expect(window.schedule(reserve).replenish).toBe(false);
+  expect(continuityPrompt(reserve)).toBe("");
+  expect(window.schedule(window.inspect(state)).replenish).toBe(true);
+});
+
+test("recent task latency moves the furnace review ahead of exhaustion, within bounded cadence", () => {
+  const window = new PlanningWindow();
+  const state = { ...start, activeTask: cook, queuedTasks: [last], activeFurnace: { remainingSec: 18 } };
+  window.recordOrders(5_000);
+  const fast = window.inspect(state);
+  expect(fast.state).toBe("cooking");
+  expect(window.schedule(fast).replenish).toBe(false);
+  window.recordOrders(22_000);
+  const slow = window.inspect(state);
+  expect(slow.state).toBe("uncovered");
+  expect(window.schedule(slow).replenish).toBe(true);
+  expect(window.schedule(slow).cooldownMs).toBeGreaterThanOrEqual(8_000);
+  expect(window.schedule(slow).reviewMs).toBeGreaterThanOrEqual(slow.leadSec * 2000);
+  window.requested(slow);
+  expect(window.schedule(slow).replenish).toBe(false);
+  for (let i = 0; i < 8; i++) window.recordOrders(2_000);
+  expect(window.inspect(state).leadSec).toBe(5);
+  window.recordOrders(500_000);
+  window.recordOrders(500_000);
+  expect(window.inspect(state).leadSec).toBe(30);
+});

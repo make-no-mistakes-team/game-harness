@@ -26,7 +26,8 @@ mock.module("../../src/auth/manager.ts", () => ({
           throw new Error("Unadmitted notebook reached the next decision");
         }
         if (call === 5) correctionSeen = context.messages[0]!.content.includes("Task 1: count must be an integer.")
-          && !context.messages[0]!.content.includes("invalid-private-value");
+          && !context.messages[0]!.content.includes("invalid-private-value")
+          && context.messages[0]!.content.includes("idle fieldWork alternative");
         return {
           async *[Symbol.asyncIterator]() {
             if (call !== 2) yield { type: "thinking_delta", delta: call === 1 ? "Look for reachable timber." : "This call will fail." };
@@ -97,7 +98,8 @@ try {
   }
   const events = (await readFile(join(dir, "strategist/events.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
   const published = events.filter(event => event.event === "plan_published");
-  if (published.length !== 2 || published[0].summary !== (desktop ? "Look for reachable timber." : undefined) ||
+  if (published.length !== 2 || published[0].buffer.state !== "empty" ||
+      published[0].summary !== (desktop ? "Look for reachable timber." : undefined) ||
       published[1].summary !== undefined || published[1].rationale !== "gather") {
     throw new Error("Published thoughts must prefer summaries, retain rationale fallback, and omit failed calls.");
   }

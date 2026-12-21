@@ -1569,6 +1569,12 @@ final class Perception {
             if (b == Blocks.STONE_BRICKS || b == Blocks.CRACKED_STONE_BRICKS || b == Blocks.MOSSY_STONE_BRICKS
                     || b == Blocks.STONE_BRICK_STAIRS) return "stronghold_clue";
             if (b == Blocks.BELL) return "village_clue";
+            // A roof, window or door is visible from directions where a bell
+            // is hidden. Report the material even when it could be our own.
+            if (st.isIn(BlockTags.WOODEN_STAIRS) || st.isIn(BlockTags.WOODEN_DOORS)
+                    || b == Blocks.GLASS_PANE || b == Blocks.LANTERN) return "building_clue";
+            if (b == Blocks.HAY_BLOCK) return "hay_block";
+            if (b == Blocks.FARMLAND || b == Blocks.COMPOSTER) return "farm_clue";
             if (b == Blocks.REINFORCED_DEEPSLATE) return "ancient_city_clue";
             if (b == Blocks.RAIL) return "rail";
         } else if (dimension == World.END) {

@@ -150,6 +150,31 @@ final class PerceptionTest {
         assertNull(lead("obsidian"));
     }
 
+    @Test void roofSightingsAndFarmsAreDistinctFromConfirmedSupplies() {
+        sight.enterDimension(World.OVERWORLD);
+        BlockPos roof = FEET.east(60).up(6);
+        see(FEET.north(), Blocks.OAK_LOG);
+        see(FEET.west(), Blocks.OAK_PLANKS);
+        assertNull(lead("building_clue"));
+        see(roof, Blocks.OAK_STAIRS);
+        assertEquals("oak_stairs", lead("building_clue").get("block").getAsString());
+        assertNull(lead("village_clue"));
+        assertNull(lead("bed"));
+        assertNull(lead("chest"));
+        see(roof, Blocks.AIR);
+        assertNull(lead("building_clue"));
+        see(roof.down(), Blocks.GLASS_PANE);
+        see(FEET.south(), Blocks.FARMLAND);
+        assertNotNull(lead("farm_clue"));
+        assertNull(lead("hay_block"));
+        see(FEET.south(2), Blocks.HAY_BLOCK);
+        assertEquals("hay_block", lead("hay_block").get("block").getAsString());
+        sight.enterDimension(World.NETHER);
+        see(roof.down(), Blocks.GLASS_PANE);
+        assertNull(lead("building_clue"));
+        assertNull(lead("farm_clue"));
+    }
+
     @Test void landmarksReportObservedMaterialsNotUnseenStructuresOrLoot() {
         sight.enterDimension(World.OVERWORLD);
         see(FEET.east(), Blocks.NETHER_BRICK_FENCE);

@@ -12,6 +12,23 @@ checks missed before proposing another fix. Before desktop changes, also read
 [DESIGN.md](DESIGN.md). Check [perception](docs/survival/perception.md)
 before changing what either the player or the model can know.
 
+## Mandatory stop when required access is lost
+
+**Stop the entire task and end your turn** if a required model runs out of
+quota, loses authorization or remains unavailable after a brief connection
+check. Apply the same rule if another blocker prevents verification under
+the conditions the user requested. A confirmed quota limit needs no retry.
+This overrides general permission to work autonomously or keep running trials.
+
+1. Stop workers and background jobs you started for the task. Do only the
+   cleanup needed to save active games safely and preserve existing evidence.
+2. In your **final reply**, state what failed, the last verified result and
+   what remains unverified. Ask the user whether to restore access, authorize
+   a specific alternative or stop. End the turn with that question.
+3. Resume only after the user explicitly directs you to proceed. An async
+   question, silence or a quota reset is not approval. While awaiting a reply,
+   do no coding, testing, Player only runs, reviews, delegation or polling.
+
 ## Evidence
 
 **Watch every gameplay run closely in real time, including diagnostics.**

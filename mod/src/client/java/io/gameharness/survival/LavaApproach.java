@@ -17,6 +17,7 @@ final class LavaApproach {
     private final int started;
     private final List<BlockPos> retreat = new ArrayList<>();
     private final Set<BlockPos> cuts = new HashSet<>();
+    private final Set<BlockPos> walked;
     private Pathfinder.Plan route;
     private BlockPos feet;
     private int progress, plans;
@@ -29,7 +30,8 @@ final class LavaApproach {
 
     String refusal() { return refusal == null ? "approach blocked" : refusal; }
 
-    LavaApproach(BlockPos origin, BlockPos stand, int tick) {
+    LavaApproach(BlockPos origin, BlockPos stand, int tick, Set<BlockPos> walked) {
+        this.walked = walked;
         this.stand = stand;
         this.started = tick;
         feet = origin;
@@ -104,14 +106,22 @@ final class LavaApproach {
                         default -> true;
                     }) return refuse("no reversible approach");
             last = step.to();
-            cost += step.cost();
+            int pending = 0;
             for (var cut : step.toBreak()) {
                 var above = sight.getObserved(cut.up());
                 if (above != null && above.getBlock() instanceof FallingBlock) return refuse("unstable ceiling");
                 cuts.add(cut);
                 var state = sight.getObserved(cut);
+                if (Pathfinder.dry(state)) continue;
+                if (walked.contains(cut.up())) return refuse("would remove a walked tread");
+                if (state != null && HeldMining.needsHarvest(state)) return refuse("valuable block in probe route");
                 if (state == null || state.isToolRequired() || state.isIn(BlockTags.PICKAXE_MINEABLE)) remaining++;
+                pending++;
             }
+            // Discovery can turn a predicted cut into air. Charge the unfinished
+            // fraction of this step plus movement, not the same swing twice.
+            if (step.toBreak().isEmpty()) cost += step.cost();
+            else cost += 7 + Math.max(22, (step.cost() - 7) / step.toBreak().size()) * pending;
         }
         if (!stand.equals(last)) return refuse("incomplete route");
         if (cost > LavaSearch.BUDGET) return refuse("insufficient time for the round trip");

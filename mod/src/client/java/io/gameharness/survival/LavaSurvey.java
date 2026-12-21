@@ -23,16 +23,19 @@ final class LavaSurvey {
     private final BlockPos feet;
     private final boolean underground;
     private final List<Trial> history;
+    private final Set<BlockPos> walked;
     private Candidate best;
     private Map<BlockPos, PortalWorksite.Walk> walks;
+    private List<Map.Entry<BlockPos, PortalWorksite.Walk>> launches;
     private int options;
     private Opportunity unavailable;
 
-    LavaSurvey(Perception sight, BlockPos feet, boolean underground, List<Trial> history) {
+    LavaSurvey(Perception sight, BlockPos feet, boolean underground, List<Trial> history, Set<BlockPos> walked) {
         this.sight = sight;
         this.feet = feet;
         this.underground = underground;
         this.history = history;
+        this.walked = walked;
     }
 
     Candidate best() { return best; }
@@ -58,10 +61,8 @@ final class LavaSurvey {
 
     Opportunity choose(Sound heard, int tick) {
         for (var cells : clusters(sight, sight.observedLava(), feet, 32, false)) bank(cells);
-        if (heard != null && heard.nearby(feet, tick) != null) listen(heard);
-        for (var sample : sight.recentLavaSounds(feet, tick)) {
-            if (heard == null || !heard.sameSector(sample)) listen(sample);
-        }
+        var samples = LavaListening.samples(sight, feet, tick, heard);
+        for (var sample : samples) listen(sample, samples);
         return best == null ? unavailable : best.describe(options - 1);
     }
 
@@ -275,22 +276,8 @@ final class LavaSurvey {
         return attempts < limit;
     }
 
-    static boolean spent(Sound sound, List<Trial> history) {
-        int nearby = 0, matching = 0, inspected = 0;
-        for (var trial : history) {
-            var prior = trial.view().sound();
-            if (prior == null) continue;
-            if (sound.sameSector(prior) && (trial.inspected() || ++matching >= 3)) return true;
-            if (prior.heardAt().getSquaredDistance(sound.heardAt()) <= 10 * 10
-                    && Math.abs(prior.heardAt().getY() - sound.heardAt().getY()) <= 2
-                    && Math.cos(prior.cue().bearingRad() - sound.cue().bearingRad()) > .35) {
-                if (++nearby >= 4 || trial.inspected() && ++inspected >= 2) return true;
-            }
-        }
-        return false;
-    }
-
     private boolean retracesProbe(BlockPos stand) {
+        if (walked.contains(stand)) return true;
         for (var trial : history) {
             if (trial.view().sound() == null) continue;
             if (sameView(stand, trial.from())
@@ -303,9 +290,14 @@ final class LavaSurvey {
         return Math.abs(a.getY() - b.getY()) < 2 && a.getSquaredDistance(b) < 9;
     }
 
-    private void listen(Sound sound) {
-        if (sound.explainedBy(sight) || spent(sound, history)) {
-            unavailable("sound", "sound already investigated or explained by observed lava", 0, 0);
+    private void listen(Sound sound, List<Sound> samples) {
+        int attempts = 0;
+        for (var trial : history) {
+            var prior = trial.view().sound();
+            if (prior != null && prior.heardAt().getSquaredDistance(sound.heardAt()) <= 16 * 16) attempts++;
+        }
+        if (LavaListening.spent(sound, history)) {
+            unavailable("sound", "local listening approaches already tested", attempts, 0);
             return;
         }
         var tried = new ArrayList<Trial>();
@@ -331,22 +323,60 @@ final class LavaSurvey {
                     var stand = sound.heardAt().add(dx, rise, dz);
                     boolean dry = tread(sight, stand);
                     if (!dry && (!underground || distance < reach - 3 || Math.abs(rise) > 2
-                            || stand.getManhattanDistance(feet) > LavaApproach.MAX_CUTS / 2)) continue;
+                            || stand.getSquaredDistance(feet) > 12 * 12)) continue;
                     if (stand.getSquaredDistance(feet) < 4 || retracesProbe(stand) || !fresh(stand, dry, tried, 3)
                             || !LavaSearch.safeColumn(sight, stand)) continue;
-                    int ticks = estimate(stand, dry);
+                    int ticks = probeCost(stand, dry);
                     if (ticks > LavaSearch.BUDGET) continue;
-                    double cost = ticks + Math.abs(offset) * 18 + (reach - distance) * (dry ? 16 : 54)
-                        + 50 * tried.size();
-                    if (choice != null && cost >= choice.score()) continue;
                     var gaze = stand.add((int) Math.round(3 * Math.cos(bearing)), 1, (int) Math.round(3 * Math.sin(bearing)));
-                    choice = new Candidate(new Lead(stand, gaze, true), sound, 0, dry, ticks, tried.size(), cost,
-                        "check " + sound.cue().direction() + " lava sound " + (dry ? "from a dry tread" : "via a short probe"));
+                    int votes = LavaListening.overlap(sound, gaze, samples);
+                    double cost = ticks + Math.abs(offset) * (dry ? 18 : 70) + (reach - distance) * (dry ? 16 : 64)
+                        + 50 * tried.size() - votes * 90;
+                    if (choice != null && cost >= choice.score()) continue;
+                    choice = new Candidate(new Lead(stand, gaze, true), sound, 0, dry, ticks, attempts, cost,
+                        "check " + sound.cue().direction() + (votes > 0 ? " overlapping lava bearings " : " lava sound ")
+                            + (dry ? "from a dry tread" : "via a short probe"));
                 }
             }
         }
         if (choice != null) offer(choice);
         else unavailable("sound", "no safe listening approach", tried.size(), 0);
+    }
+
+    // Price known walks by the actual steps. Dry endpoints across a wall
+    // still require an approach. Digging advances one cardinal column at a
+    // time and a stair needs extra headroom, regardless of straight-line range.
+    private int probeCost(BlockPos stand, boolean dry) {
+        var walk = walk(stand);
+        if (walk != null) return LavaSearch.LOOK_TICKS + 15 * walk.distance();
+        if (dry && !tread(sight, feet)) return estimate(stand, true);
+        int height = Math.abs(stand.getY() - feet.getY());
+        if (!dry && (stand.getManhattanDistance(feet) - height < 3 || height > 2
+                || protectedCut(stand) || protectedCut(stand.up()))) return Integer.MAX_VALUE;
+
+        // A short existing gallery can make a new side cut much cheaper than
+        // digging all the way from here. Bound this shortlist; admission still
+        // checks the complete route and the return over each new tread.
+        if (launches == null) launches = walks.entrySet().stream()
+            .filter(e -> e.getValue().distance() <= 6).limit(24).toList();
+        int best = excavation(feet, stand, 0);
+        for (var launch : launches)
+            best = Math.min(best, excavation(launch.getKey(), stand, launch.getValue().distance()));
+        return best;
+    }
+
+    private boolean protectedCut(BlockPos cell) {
+        var state = sight.getObserved(cell);
+        return walked.contains(cell.up()) || state != null && (HeldMining.needsHarvest(state)
+            || Pathfinder.protectedBlock(state) || Perception.isUnbreakable(state));
+    }
+
+    private static int excavation(BlockPos launch, BlockPos stand, int walked) {
+        int height = Math.abs(stand.getY() - launch.getY());
+        int columns = launch.getManhattanDistance(stand) - height;
+        if (columns == 0 || height > columns || columns * 2 + height > LavaApproach.MAX_CUTS)
+            return Integer.MAX_VALUE;
+        return LavaSearch.LOOK_TICKS + 15 * walked + 60 * columns + 24 * height;
     }
 
     // Rank before paying for A*. Roughly one walk out and back, plus two

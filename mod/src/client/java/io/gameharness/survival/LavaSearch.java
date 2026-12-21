@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import net.minecraft.block.BlockState;
 import net.minecraft.util.math.BlockPos;
@@ -12,6 +13,14 @@ final class LavaSearch {
         Sound nearby(BlockPos feet, int tick) {
             return tick - cue.tick() <= 360 && Math.abs(heardAt.getY() - feet.getY()) <= 5
                 && heardAt.getSquaredDistance(feet) <= 10 * 10 ? this : null;
+        }
+
+        boolean sameBin(Perception.Hearing prior) {
+            BlockPos p = prior.heardAt();
+            return cue.direction().equals(prior.cue().direction())
+                && Math.floorDiv(p.getX(), 3) == Math.floorDiv(heardAt.getX(), 3)
+                && Math.floorDiv(p.getZ(), 3) == Math.floorDiv(heardAt.getZ(), 3)
+                && Math.floorDiv(p.getY(), 2) == Math.floorDiv(heardAt.getY(), 2);
         }
 
         int reach() { return "close".equals(cue.proximity()) ? 6 : 9; }
@@ -39,11 +48,13 @@ final class LavaSearch {
                 reason, true, estimate, tried, sources, others);
         }
     }
-    record Trial(Candidate view, BlockPos from, boolean inspected) {}
+    record Trial(Candidate view, BlockPos from, boolean inspected, int ticks) {}
 
     static final int LOOK_TICKS = 14;
     static final int BUDGET = 560;
     private final List<Trial> history = new ArrayList<>();
+    private final LinkedHashSet<BlockPos> walked = new LinkedHashSet<>();
+    private int started, lastTick;
     private int epoch = -1;
     private Candidate selected;
     private LavaApproach approach;
@@ -57,11 +68,20 @@ final class LavaSearch {
     private void sync(Perception sight) {
         if (epoch == sight.searchEpoch()) return;
         history.clear();
+        walked.clear();
         selected = null;
         approach = null;
         witnessedWalk = null;
         summary = "no local lava inspection";
         epoch = sight.searchEpoch();
+    }
+
+    void recordTread(Perception sight, BlockPos feet) {
+        sync(sight);
+        if (!walked.isEmpty() && walked.getLast().equals(feet)) return;
+        walked.remove(feet);
+        walked.add(feet.toImmutable());
+        if (walked.size() > 160) walked.removeFirst();
     }
 
     static int bestClusterSize(Perception sight, BlockPos feet, int radius) {
@@ -70,11 +90,7 @@ final class LavaSearch {
 
     Double bearing(Perception sight, BlockPos feet, int tick) {
         sync(sight);
-        for (var sound : sight.recentLavaSounds(feet, tick)) {
-            if (sound.alongBearing(feet) < sound.reach() && !LavaSurvey.spent(sound, history)
-                    && !sound.explainedBy(sight)) return sound.cue().bearingRad();
-        }
-        return null;
+        return LavaListening.bearing(sight, feet, tick, history);
     }
 
     boolean available(Perception sight, BlockPos feet, int tick) {
@@ -88,9 +104,9 @@ final class LavaSearch {
         var trials = history;
         if (selected != null) {
             trials = new ArrayList<>(history);
-            trials.add(new Trial(selected, approach.origin(), false));
+            trials.add(trial(false, tick));
         }
-        return new LavaSurvey(sight, feet, underground, trials).choose(null, tick);
+        return new LavaSurvey(sight, feet, underground, trials, walked).choose(null, tick);
     }
 
     private boolean valid(Perception sight, BlockPos feet, int tick) {
@@ -104,12 +120,13 @@ final class LavaSearch {
 
     Lead next(Perception sight, BlockPos feet, Sound heard, int tick, boolean underground) {
         sync(sight);
+        lastTick = tick;
         if (valid(sight, feet, tick)) {
             approach.observe(feet);
             return active();
         }
         if (selected != null) finish(false, "approach expired or evidence changed");
-        var survey = new LavaSurvey(sight, feet, underground, history);
+        var survey = new LavaSurvey(sight, feet, underground, history, walked);
         var offer = survey.choose(heard, tick);
         if (offer == null || !offer.available()) {
             if (offer != null) summary = offer.reason();
@@ -118,7 +135,8 @@ final class LavaSearch {
         selected = survey.best();
         witnessedWalk = survey.witnessedWalk();
         alternatives = offer.alternatives();
-        approach = new LavaApproach(feet, active().stand(), tick);
+        started = tick;
+        approach = new LavaApproach(feet, active().stand(), tick, walked);
         looked = turning = 0;
         summary = selected.reason();
         return active();
@@ -169,9 +187,13 @@ final class LavaSearch {
         if (selected != null) finish(false, approach.refusal());
     }
 
+    private Trial trial(boolean inspected, int tick) {
+        return new Trial(selected, approach.origin(), inspected, Math.clamp(tick - started, LOOK_TICKS, BUDGET));
+    }
+
     private void finish(boolean inspected, String result) {
         if (selected == null) return;
-        history.add(new Trial(selected, approach.origin(), inspected));
+        history.add(trial(inspected, lastTick));
         if (history.size() > 96) history.removeFirst();
         summary = selected.reason() + " (" + result + ")";
         selected = null;

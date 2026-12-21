@@ -1294,6 +1294,7 @@ final class TaskRunner {
         boolean climbing = (isSurfaceSeekingTask(active.kind()) || active.kind() == TaskKind.EXPLORE
             || active.kind() == TaskKind.HUNT_ENTITY) && !caveJourney.active() && isUndergroundOrRoofed(player, world);
         climbTicksSpent = travelProgress.observe(player.getBlockPos(), player.isOnGround(), currentTick, activeTicks, climbing);
+        if (caves != null && player.isOnGround()) caves.lava.recordTread(perception, player.getBlockPos());
         if (active.kind() == TaskKind.NAVIGATE || active.kind() == TaskKind.GATHER_WOOD || ResourceExpedition.directed(active)) {
             int net = caveJourney.active() ? caveJourney.netBlocks() : expedition.travelBlocks();
             climbTicksSpent = travelProgress.journeyCredit(net, activeTicks);

@@ -239,6 +239,9 @@ final class Perception {
     private <T extends Hearing> void retain(List<T> history, T sample) {
         history.removeIf(prior -> {
             if (!sample.sameSector(prior)) return false;
+            // Do not let a sequence of small turns or single steps move one
+            // sample all the way around a fork. Keep the existing size and TTL.
+            if (sample instanceof LavaSearch.Sound next && !next.sameBin(prior)) return false;
             audioCues.remove(prior.cue());
             return true;
         });

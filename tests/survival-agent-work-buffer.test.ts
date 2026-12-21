@@ -101,6 +101,24 @@ test("resuming the interrupted route after an authorized detour still needs a fo
   expect(window.inspect({ ...state, queuedTasks: [trip, { ...craft, prerequisite: undefined }] }).state).toBe("buffered");
 });
 
+test("already-held supplies and the same chest twice are poor insurance against an early finish", () => {
+  const window = new PlanningWindow();
+  const loot = { ...cut, kind: "interact_block", target: "chest", pos: [1, 64, 2] };
+  const tail = [
+    { ...cut, id: "wood", kind: "gather_wood", target: "logs", count: 4 },
+    { ...cut, id: "ore", kind: "mine_ore", target: "iron", count: 2 },
+    { ...craft, prerequisite: undefined },
+    { ...loot, id: "second" },
+  ];
+  const inventory = { oak_log: 2, spruce_log: 2, furnace: 1, raw_iron: 2 };
+  const state = { activeTask: loot, queuedTasks: tail, inventory };
+  expect(window.inspect(state).state).toBe("uncovered");
+  expect(itinerary(state)).toHaveLength(5);
+  expect(window.inspect({ ...state, inventory: { ...inventory, raw_iron: 1 } }).state).toBe("buffered");
+  expect(window.inspect({ ...state, queuedTasks: [{ ...loot, id: "different", pos: [1, 64, 9] }] }).state)
+    .toBe("buffered");
+});
+
 test("production loop handles delayed permissions, detours, protected waits and failed reviews", async () => {
   const child = Bun.spawn([process.execPath, new URL("./helpers/strategist-continuity.fixture.ts", import.meta.url).pathname], {
     env: { ...process.env, GAMEHARNESS_GUI_TELEMETRY: "", TYPESAFE_API_KEY: "" },

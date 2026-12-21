@@ -7,6 +7,7 @@ export interface Order {
   target: string;
   count: number;
   prerequisite?: string;
+  pos?: readonly number[];
 }
 
 interface Snapshot {
@@ -28,6 +29,7 @@ function stockKey(work: Target) {
   if (work.kind === "mine_stone" || work.kind === "gather_block" && ["stone", "cobblestone"].includes(item))
     return "stone";
   if (work.kind === "mine_ore" || work.kind === "gather_block") {
+    if (item === "logs" || item === "log") return "gather_wood";
     const ore = item.replace(/^deepslate_/, "").replace(/_ore$/, "");
     if (ore === "iron" || ore === "raw_iron") return "raw_iron";
     if (ore === "coal" || ore === "diamond") return ore;
@@ -44,6 +46,30 @@ function stockKey(work: Target) {
 function covered(target: Target, earlier: Order[]) {
   const key = stockKey(target);
   return key !== undefined && earlier.some(t => stockKey(t) === key && t.count >= target.count);
+}
+
+// Estimate the time a queued order can cover, never remove it. Material
+// already in the pack might still be spent before its check runs.
+function addsWork(order: Order, earlier: Order[], state: Snapshot) {
+  if (container(order)) {
+    return !earlier.some(other => container(other)
+      && (!order.pos || !other.pos || order.pos.every((n, i) => n === other.pos?.[i])));
+  }
+  if (covered(order, earlier)) return false;
+  const key = stockKey(order);
+  if (!key || order.count < 1) return true;
+  const id = key.includes(":") ? key.slice(key.indexOf(":") + 1) : key;
+  switch (id) {
+    case "gather_wood": case "gather_flint": case "gather_food": case "fill_water": case "stone":
+      return reserve({ when: "idle", kind: id === "stone" ? "mine_stone" : id, target: order.target,
+        count: order.count }, state, []);
+    default: return (state.inventory[id] ?? 0) < order.count;
+  }
+}
+
+function container(order: Order) {
+  return order.kind === "interact_block"
+    && ["container", "chest", "trapped_chest", "ender_chest", "barrel"].includes(order.target.replace(/^minecraft:/, ""));
 }
 
 export function itinerary(state: Snapshot): Order[] {
@@ -104,7 +130,7 @@ export class PlanningWindow {
       && (["explore", "explore_cave", "dig_down", "navigate"].includes(route.kind)
         || snapshot.recentReceipts?.some(r => r.id === route.id && r.outcome === "interrupted"));
     const independent = orders.some((order, i) => i >= (detour ? 2 : 1)
-      && !order.prerequisite && !covered(order, orders.slice(0, i)));
+      && !order.prerequisite && addsWork(order, orders.slice(0, i), snapshot));
     const cooking = snapshot.activeTask?.kind === "smelt" && (snapshot.activeFurnace?.remainingSec ?? 0) > leadSec;
     const state = cooking ? "cooking" : !orders.length ? "empty" : independent || idleOptions ? "buffered" : "uncovered";
     return { state, leadSec, orders: orders.length, idleOptions, tailId: orders.at(-1)?.id };

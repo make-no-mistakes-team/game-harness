@@ -1191,6 +1191,11 @@ final class TaskRunner {
         if (active == null) {
             active = sideTrip != null ? sideTrip : meal != null ? meal : recoverSmeltTask(player, currentTick);
             if (active == null) active = nextCampChore(player, currentTick);
+            if (fieldWork.takeArrival() && active == null && !queue.isEmpty()) {
+                portalOptions = PortalOptions.observe(player, world, perception, portal, caves.lava, currentTick,
+                    isUndergroundOrRoofed(player, world));
+                active = fieldTask(player, currentTick, false);
+            }
             if (active == null) active = queue.pollFirst();
             if (active == null && fieldWork.pending()) active = fieldTask(player, currentTick, true);
             if (active == null) {
@@ -10470,6 +10475,7 @@ final class TaskRunner {
                     && InventoryTriage.freeSlots(client.player) < InventoryTriage.WORKSPACE_SLOTS) {
                 pickWorkspace.failed(InventoryTriage.freeSlots(client.player));
             }
+            fieldWork.finish(active, outcome);
             orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);
         }
         if (active != null && active.kind() == TaskKind.SMELT) {

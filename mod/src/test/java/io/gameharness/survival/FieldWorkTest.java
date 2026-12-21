@@ -18,6 +18,31 @@ class FieldWorkTest {
     private final Rule ore = new Rule(NEARBY, MINE_ORE, "iron", 5);
     private final Rule scout = new Rule(IDLE, EXPLORE_CAVE, "lava", -54);
 
+    @Test void checkAJustFundedLandmarkBeforeStartingTheNextCraft() {
+        var permission = new Rule(NEARBY, CAST_PORTAL, "shore", 1);
+        var trip = new Task("travel", NAVIGATE, "landmark", 6, BlockPos.ORIGIN, true, "model");
+        var craft = new Task("craft", CRAFT, "oak_boat", 1, null, true, "model");
+        assertTrue(FieldWork.travel(trip));
+        assertFalse(FieldWork.travel(craft));
+        assertFalse(FieldWork.travel(new Task("local", NAVIGATE, "return", 1, BlockPos.ORIGIN, true, "local")));
+        fields.accept("a", true, List.of(scout, permission));
+        assertNull(fields.choose(false, true, BlockPos.ORIGIN, 70, t -> false, t -> null));
+        fields.finish(trip, "completed");
+        assertTrue(fields.takeArrival());
+        var next = fields.choose(false, true, BlockPos.ORIGIN, 71, t -> false, t -> t);
+        assertEquals(CAST_PORTAL, next.kind());
+        assertFalse(fields.takeArrival());
+        fields.finish(trip, "completed");
+        assertFalse(fields.takeArrival(), "idle work may not displace a queued craft");
+        fields.accept("b", true, List.of(permission));
+        fields.finish(trip, "replaced");
+        assertFalse(fields.takeArrival());
+        fields.finish(trip, "completed");
+        fields.accept("c", true, null);
+        assertFalse(fields.takeArrival(), "a replacement cancels the detour");
+        assertNull(fields.choose(false, true, BlockPos.ORIGIN, 72, t -> false, t -> t));
+    }
+
     @Test void noIdleWorkWithoutAnOrderAndNoResurrectionAfterConsumption() {
         assertNull(fields.choose(true, true, BlockPos.ORIGIN, 10, t -> false, t -> t));
         fields.accept("a", true, List.of(ore, scout));

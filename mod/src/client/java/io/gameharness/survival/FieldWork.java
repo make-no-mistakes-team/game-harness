@@ -48,13 +48,15 @@ final class FieldWork {
     private String excursion;
     private BlockPos from;
     private int began;
+    private boolean arrival;
 
-    void clear() { remaining.clear(); excursion = null; from = null; }
+    void clear() { remaining.clear(); excursion = null; from = null; arrival = false; }
     boolean pending() { return !remaining.isEmpty(); }
 
     /** A null revision keeps the existing alternatives unless replacing the plan. */
     void accept(String id, boolean replace, List<Rule> rules) {
         if (rules == null && !replace) return;
+        arrival = false;
         remaining.clear();
         if (rules != null) {
             for (int i = 0; i < rules.size(); i++) {
@@ -67,8 +69,22 @@ final class FieldWork {
         if (work == null || "field".equals(work.source())) return false;
         return switch (work.kind()) {
             case EXPLORE, EXPLORE_CAVE, DIG_DOWN -> true;
+            case NAVIGATE -> "model".equals(work.source());
             default -> false;
         };
+    }
+
+    // A landmark may first come into view on the last step. Recheck the
+    // granted nearby options once before spending on the onward itinerary.
+    void finish(Task work, String result) {
+        arrival = "completed".equals(result) && "model".equals(work.source()) && travel(work)
+            && remaining.stream().anyMatch(option -> option.rule().when() == When.NEARBY);
+    }
+
+    boolean takeArrival() {
+        boolean check = arrival;
+        arrival = false;
+        return check;
     }
 
     // The last order can finish mid-jump, during a menu change or in

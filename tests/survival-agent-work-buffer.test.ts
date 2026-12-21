@@ -97,6 +97,7 @@ test("resuming the interrupted route after an authorized detour still needs a fo
   const field = { ...cut, source: "field", kind: "mine_ore", target: "iron" };
   const state = { activeTask: field, queuedTasks: [trip], inventory: {} };
   expect(window.inspect(state).state).toBe("uncovered");
+  expect(window.inspect({ ...state, queuedTasks: [{ ...trip, kind: "navigate" }] }).state).toBe("uncovered");
   expect(window.inspect({ ...state, queuedTasks: [trip, { ...craft, prerequisite: undefined }] }).state).toBe("buffered");
 });
 

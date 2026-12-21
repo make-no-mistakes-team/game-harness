@@ -101,7 +101,7 @@ export class PlanningWindow {
     // route remains the head of the itinerary, not an extra follow-on.
     const route = orders[1];
     const detour = orders[0]?.source === "field" && route?.source === "model"
-      && (["explore", "explore_cave", "dig_down"].includes(route.kind)
+      && (["explore", "explore_cave", "dig_down", "navigate"].includes(route.kind)
         || snapshot.recentReceipts?.some(r => r.id === route.id && r.outcome === "interrupted"));
     const independent = orders.some((order, i) => i >= (detour ? 2 : 1)
       && !order.prerequisite && !covered(order, orders.slice(0, i)));

@@ -7,16 +7,32 @@ import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.FallingBlock;
+import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.EmptyBlockView;
 
 /** Recheck the actual torch cell after a click. A held item gives no light. */
 final class PassageLighting {
     private BlockPos issued;
     private int issuedAt, nextAttempt, aimTicks;
+    private int offeredAt = -1, available;
+    private Pathfinder.Step reclaim;
+    private BlockPos lastLight;
+    private BlockState placedLight;
+    private int cutsAtPlacement, collectingSince = -1, before;
+    private BehaviorTracer tracer;
+
+    void attachTracer(BehaviorTracer tracer) { this.tracer = tracer; }
+
+    enum Pickup { NONE, BREAK, WAIT, COLLECTED }
 
     static boolean dark(int sky, int block) {
         // A stair advances horizontally and vertically. A light level of
@@ -28,6 +44,123 @@ final class PassageLighting {
         return tunnel(work) && sky <= 3 && block <= 10
             || work != null && (work.kind() == TaskKind.NAVIGATE
                 || work.kind() == TaskKind.EXPLORE && !"inspect".equals(work.target())) && dark(sky, block);
+    }
+
+    static boolean lightRoute(Task work, int sky, int block) {
+        if (work != null && work.kind() == TaskKind.GATHER_BLOCK && work.target() != null
+                && "torch".equals(VanillaRecipeCatalog.stripNamespace(work.target()))) return false;
+        return supplyWindow(work, sky, block) || work != null && dark(sky, block)
+            && (work.kind() == TaskKind.GATHER_WOOD || work.kind() == TaskKind.GATHER_FOOD);
+    }
+
+    static boolean miningFace(Task work) {
+        return work != null && switch (work.kind()) {
+            case MINE_ORE, MINE_STONE, GATHER_BLOCK -> true;
+            default -> false;
+        };
+    }
+
+    /** A torch in the offhand cannot be staged by the main-inventory swap. */
+    static int carried(Inventory pack) {
+        int count = 0;
+        for (int i = 0; i < Math.min(36, pack.size()); i++) {
+            var stack = pack.getStack(i);
+            if (stack.isOf(Items.TORCH)) count += stack.getCount();
+        }
+        return count;
+    }
+
+    static boolean canStage(PlayerInventory pack, PlayerScreenHandler screen) {
+        var swap = GuiHands.InventorySwap.find(screen, pack, stack -> stack.isOf(Items.TORCH), false);
+        if (swap == null || swap.source() == swap.target()) return false;
+        var displaced = swap.displaced();
+        if (displaced.isDamageable() || displaced.isOf(Items.WATER_BUCKET)) return false;
+        if (!Motor.isScaffoldItem(displaced.getItem())) return true;
+        for (int i = 0; i < 9; i++) {
+            if (i != swap.target().getIndex() && Motor.isNonFlammableScaffoldItem(pack.getStack(i).getItem())) return true;
+        }
+        return false;
+    }
+
+    static int spare(int torches, Iterable<Task> queued) {
+        for (Task next : queued) {
+            if (next.target() == null || !"torch".equals(VanillaRecipeCatalog.stripNamespace(next.target()))) continue;
+            switch (next.kind()) {
+                case CRAFT, GATHER_BLOCK -> { return 0; }
+                case PLACE_BLOCK, USE_ITEM -> torches -= Math.max(1, next.count());
+                default -> { }
+            }
+        }
+        return Math.max(0, torches);
+    }
+
+    /** Only the current handoff can spend stock. A combat, menu or plan
+     * transition may run the same route without renewing that permission. */
+    void offer(int tick, int torches) {
+        offeredAt = tick;
+        available = torches;
+    }
+
+    boolean canPlace(int tick, BlockPos feet) {
+        return tick == offeredAt && available > 0 && ready(tick) && reclaim == null
+            && (lastLight == null || lastLight.getManhattanDistance(feet) >= 4);
+    }
+
+    record Mount(BlockPos cell, Direction face, Pathfinder.Step reclaim) {
+        BlockPos support() { return cell.offset(face.getOpposite()); }
+    }
+
+    static boolean support(BlockState state, BlockPos pos) {
+        return Perception.isSolidSupport(state) && !Pathfinder.protectedBlock(state)
+            && !(state.getBlock() instanceof FallingBlock) && !HeldMining.needsHarvest(state)
+            && !SurvivalReflexes.isInteractiveBlockForUse(state) && state.isFullCube(EmptyBlockView.INSTANCE, pos);
+    }
+
+    /** Stay off the scaffold and the upcoming cuts. Prefer a shelf beside
+     * a shaft, or a head-height wall beside a stair. Check the ray at use. */
+    static Mount mount(BlockPos feet, Vec3d eye, float yaw, Pathfinder.Step step, Pathfinder.Step next,
+                       Function<BlockPos, BlockState> seen) {
+        boolean pillar = step != null && step.kind() == Pathfinder.MoveKind.PILLAR;
+        if (step != null && (!step.from().equals(feet) || step.kind() == Pathfinder.MoveKind.DIG_DOWN
+                || !pillar && !step.toPlace().isEmpty() || pillar && step.toBreak().isEmpty())) return null;
+        if (!Perception.isSolidSupport(seen.apply(feet.down()))) return null;
+        BlockPos head = feet.up();
+        if (step != null && !step.toBreak().isEmpty()
+                && seen.apply(head) != null && seen.apply(head).isAir()) {
+            var travel = pillar ? next : step;
+            boolean stacked = pillar && next != null && next.toPlace().contains(head);
+            Mount best = null;
+            double score = Double.NEGATIVE_INFINITY;
+            double radians = Math.toRadians(yaw);
+            for (Direction side : Direction.Type.HORIZONTAL) {
+                int dx = side.getOffsetX(), dz = side.getOffsetZ();
+                if (travel != null && ((travel.to().getX() - feet.getX()) * dx
+                        + (travel.to().getZ() - feet.getZ()) * dz) != 0) continue;
+                var wall = head.offset(side);
+                var state = seen.apply(wall);
+                if (state == null || step.toBreak().contains(wall) || next != null && next.toBreak().contains(wall))
+                    continue;
+                double facing = dz * Math.cos(radians) - dx * Math.sin(radians);
+                Mount candidate;
+                if (state.isAir() && support(seen.apply(wall.down()), wall.down())) {
+                    if (next != null && (next.toBreak().contains(wall.down()) || next.toPlace().contains(wall))) continue;
+                    candidate = new Mount(wall, Direction.UP, null);
+                    if (pillar) facing += 3;
+                } else {
+                    // Keep the torch outline out of the player's eye and the pick's path.
+                    double offset = (eye.x - feet.getX() - .5) * dx + (eye.z - feet.getZ() - .5) * dz;
+                    if (offset > .1 || !support(state, wall) || stacked && (next.kind() != Pathfinder.MoveKind.PILLAR
+                            || next.toBreak().isEmpty())) continue;
+                    candidate = new Mount(head, side.getOpposite(), stacked ? next : null);
+                }
+                if (facing > score) {
+                    best = candidate;
+                    score = facing;
+                }
+            }
+            if (best != null) return best;
+        }
+        return !pillar && support(seen.apply(feet.down()), feet.down()) ? new Mount(feet, Direction.UP, null) : null;
     }
 
     static boolean undergroundRoute(Task task) {
@@ -175,6 +308,11 @@ final class PassageLighting {
                 : plankStacks == 1 ? Math.max(0, planks - burn) : 0;
             for (Task next : queued) {
                 int count = Math.max(1, next.count());
+                if (next.target() != null && (next.kind() == TaskKind.MINE_ORE || next.kind() == TaskKind.GATHER_BLOCK)) {
+                    String item = VanillaRecipeCatalog.stripNamespace(next.target());
+                    if ("torch".equals(item) || "coal".equals(item) && minedCoal - batches < count) return false;
+                    if ("stick".equals(item)) handles += count;
+                }
                 if (next.kind() == TaskKind.CRAFT) {
                     var recipe = TaskRunner.parseRecipe(next.target());
                     // The dynamic catalog and boats choose specific species
@@ -214,20 +352,31 @@ final class PassageLighting {
     boolean observe(BlockState state, int tick) {
         if (issued == null) return false;
         if (state.isOf(Blocks.TORCH) || state.isOf(Blocks.WALL_TORCH)) {
+            lastLight = issued;
+            placedLight = state;
             issued = null;
             nextAttempt = tick + 12;
             return true;
         }
-        if (tick - issuedAt >= 8) issued = null;
+        if (tick - issuedAt >= 8) {
+            issued = null;
+            release();
+        }
         return false;
     }
 
     boolean ready(int tick) { return issued == null && tick >= nextAttempt; }
 
     void attempt(BlockPos feet, int tick, boolean clicked) {
+        attempt(new Mount(feet, Direction.UP, null), tick, clicked, 0);
+    }
+
+    void attempt(Mount mount, int tick, boolean clicked, int cuts) {
         if (clicked) {
-            issued = feet.toImmutable();
+            issued = mount.cell().toImmutable();
             issuedAt = tick;
+            reclaim = mount.reclaim();
+            cutsAtPlacement = cuts;
             aimTicks = 0;
         } else if (++aimTicks >= 14) {
             aimTicks = 0;
@@ -235,7 +384,47 @@ final class PassageLighting {
         }
     }
 
+    boolean working() { return reclaim != null; }
+
+    boolean clearing(Pathfinder.Step step) { return reclaim != null && reclaim == step; }
+
+    boolean owns(Pathfinder.Step step, BlockPos feet, BlockState live) {
+        return clearing(step) && feet.equals(lastLight) && live == placedLight && live != null;
+    }
+
+    /** Called after the last solid cut, before leaving this footing. Vanilla
+     * delays pickups ten ticks. Neither predicted air nor a swing is a gain. */
+    Pickup pickup(Pathfinder.Step step, BlockPos feet, BlockState live, int carried, int tick, int cuts) {
+        if (!clearing(step) || !feet.equals(lastLight) || cuts - cutsAtPlacement < 2
+                || collectingSince >= 0 && tick - collectingSince >= 22) {
+            release();
+            return Pickup.NONE;
+        }
+        if (owns(step, feet, live)) {
+            if (collectingSince < 0) collectingSince = tick;
+            before = carried;
+            return Pickup.BREAK;
+        }
+        if (!live.isAir() || collectingSince < 0) {
+            release();
+            return Pickup.NONE;
+        }
+        if (carried <= before) return Pickup.WAIT;
+        if (tracer != null) tracer.event("torch_collected", "pos", feet.toShortString(), "carried", carried);
+        release();
+        return Pickup.COLLECTED;
+    }
+
+    void release() {
+        reclaim = null;
+        placedLight = null;
+        collectingSince = -1;
+    }
+
     void reset() {
+        release();
+        offeredAt = -1;
+        lastLight = null;
         issued = null;
         aimTicks = nextAttempt = 0;
     }

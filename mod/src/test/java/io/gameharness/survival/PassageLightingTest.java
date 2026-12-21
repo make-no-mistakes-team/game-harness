@@ -7,12 +7,16 @@ import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
 import java.util.List;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.WallTorchBlock;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.EmptyBlockView;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -34,6 +38,163 @@ final class PassageLightingTest {
         assertFalse(PassageLighting.dark(8, 0));
         assertFalse(PassageLighting.dark(0, 12));
         assertTrue(PassageLighting.dark(2, 1));
+    }
+
+    private static Pathfinder.Step pillar(BlockPos p) {
+        return new Pathfinder.Step(p, p.up(), Pathfinder.MoveKind.PILLAR, List.of(p.up(2)), List.of(p), 36);
+    }
+
+    private static Perception landing(BlockPos p) {
+        var sight = new Perception(null, false);
+        sight.recordObserved(p.down(), Blocks.DEEPSLATE.getDefaultState(), false);
+        sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+        return sight;
+    }
+
+    private static PassageLighting.Mount mount(Perception sight, Pathfinder.Step step, Pathfinder.Step next) {
+        var eye = Vec3d.ofBottomCenter(step.from()).add(0, 1.62, 0);
+        return PassageLighting.mount(step.from(), eye, -90, step, next, sight::getObserved);
+    }
+
+    @Test void onlyAWitnessedCutCanInterruptTheRouteForBackpackStock() {
+        var feet = new BlockPos(2, 60, 2);
+        var sight = landing(feet);
+        var route = new RouteExecutor(null, null, sight);
+        route.setPlan(new Pathfinder.Plan(List.of(pillar(feet)), true, feet.up(), false));
+        assertFalse(route.cuttingFrom(feet), "Assumed rock is not a witnessed cut");
+        for (var block : List.of(Blocks.AIR, Blocks.LAVA, Blocks.CRAFTING_TABLE, Blocks.BEDROCK)) {
+            sight.recordObserved(feet.up(2), block.getDefaultState(), false);
+            assertFalse(route.cuttingFrom(feet));
+        }
+        sight.recordObserved(feet.up(2), Blocks.STONE.getDefaultState(), false);
+        assertTrue(route.cuttingFrom(feet));
+        assertFalse(route.cuttingFrom(feet.up()));
+        route.clear();
+        assertFalse(route.cuttingFrom(feet));
+    }
+
+    @Test void aStairLightsTheSideWallAndKeepsTheNextJumpClear() {
+        var feet = new BlockPos(4, -45, 0);
+        var sight = landing(feet);
+        var up = new Pathfinder.Step(feet, feet.east().up(), Pathfinder.MoveKind.STEP_UP,
+            List.of(feet.up(2), feet.east().up(2), feet.east().up()), List.of(), 52);
+        var next = pillar(up.to());
+        sight.recordObserved(up.to(), Blocks.DEEPSLATE.getDefaultState(), false);
+        sight.recordObserved(feet.north().up(), Blocks.STONE.getDefaultState(), false);
+        var wall = mount(sight, up, next);
+        assertEquals(feet.up(), wall.cell());
+        assertEquals(Direction.SOUTH, wall.face());
+        assertEquals(feet.north().up(), wall.support());
+        assertFalse(up.toBreak().contains(wall.support()));
+        assertFalse(next.toPlace().contains(wall.cell()));
+        assertNull(wall.reclaim());
+        var eye = Vec3d.ofBottomCenter(feet).add(0, 1.62, 0);
+        var torch = Blocks.WALL_TORCH.getDefaultState().with(WallTorchBlock.FACING, wall.face());
+        for (var cut : up.toBreak()) {
+            var aim = new Motor.RouteAim(42).cut(eye, cut, up, -90);
+            assertNotNull(aim);
+            assertNull(torch.getOutlineShape(EmptyBlockView.INSTANCE, wall.cell()).raycast(eye, aim, wall.cell()));
+        }
+
+        var light = new PassageLighting();
+        light.offer(1, 2);
+        assertTrue(light.canPlace(1, feet));
+        light.attempt(wall, 1, true, 0);
+        assertTrue(light.observe(torch, 2));
+        light.offer(50, 1);
+        assertFalse(light.canPlace(50, up.to()), "A dark sample after a single jump cannot spend another torch");
+        assertFalse(light.canPlace(51, feet.up(4).east(4)), "A replacement order revokes stale permission");
+        light.offer(52, 1);
+        assertTrue(light.canPlace(52, feet.up(4).east(4)));
+    }
+
+    @Test void aDarkNetherCutUsesObservedNetherrackAndLeavesTheShaftOpen() {
+        var route = order(TaskKind.EXPLORE, "seek:underground:find a passage", 35);
+        assertTrue(PassageLighting.lightRoute(route, 0, 0));
+        assertFalse(PassageLighting.lightRoute(route, 0, 13));
+        var p = new BlockPos(0, 81, 0);
+        var sight = landing(p);
+        var step = pillar(p);
+        var next = pillar(p.up());
+        assertNull(mount(sight, step, next), "A pillar cannot light the scaffold cell");
+        sight.recordObserved(p.east().up(), Blocks.NETHERRACK.getDefaultState(), false);
+        sight.recordObserved(p.north().up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(p.north(), Blocks.NETHERRACK.getDefaultState(), false);
+        var shelf = mount(sight, step, next);
+        assertEquals(p.north().up(), shelf.cell());
+        assertEquals(p.north(), shelf.support());
+        assertNull(shelf.reclaim());
+        for (var blocked : List.of(Blocks.MAGMA_BLOCK, Blocks.LAVA, Blocks.CRAFTING_TABLE,
+                Blocks.GRAVEL, Blocks.NETHER_QUARTZ_ORE)) {
+            sight.recordObserved(p.north(), blocked.getDefaultState(), false);
+            assertEquals(p.east().up(), mount(sight, step, next).support());
+        }
+        var open = new Pathfinder.Step(p, p.up(), Pathfinder.MoveKind.PILLAR, List.of(), List.of(p), 18);
+        assertNull(mount(sight, open, next));
+        assertNull(mount(sight, step, new Pathfinder.Step(p.up(), p.up(2), Pathfinder.MoveKind.PILLAR,
+            List.of(), List.of(p.up()), 18)));
+    }
+
+    @Test void twoCeilingCutsCanReuseALightThatTheUpperScaffoldMustClear() {
+        var feet = new BlockPos(9, -52, -2);
+        var sight = landing(feet);
+        sight.recordObserved(feet.up().east(), Blocks.DEEPSLATE.getDefaultState(), false);
+        var lower = pillar(feet);
+        var upper = pillar(feet.up());
+        var mount = mount(sight, lower, upper);
+        assertEquals(upper.from(), mount.cell());
+        assertSame(upper, mount.reclaim());
+        var light = new PassageLighting();
+        var torch = Blocks.WALL_TORCH.getDefaultState().with(WallTorchBlock.FACING, mount.face());
+        var eye = Vec3d.ofBottomCenter(feet).add(0, 1.62 + 1.16, 0);
+        var aim = new Motor.RouteAim(42).pillar(eye, feet.down(), -90);
+        assertNull(torch.getOutlineShape(EmptyBlockView.INSTANCE, mount.cell()).raycast(eye, aim, mount.cell()));
+        assertNotNull(Blocks.DEEPSLATE.getDefaultState().getOutlineShape(EmptyBlockView.INSTANCE, feet.down())
+            .raycast(eye, aim, feet.down()));
+        var air = Blocks.AIR.getDefaultState();
+        light.attempt(mount, 2, true, 8);
+        assertFalse(light.owns(upper, upper.from(), torch));
+        assertTrue(light.observe(torch, 3));
+        assertFalse(light.clearing(lower));
+        assertTrue(light.clearing(upper));
+        assertFalse(light.owns(upper, upper.from(), torch.with(WallTorchBlock.FACING, Direction.NORTH)));
+        assertFalse(light.owns(upper, upper.from(), Blocks.DEEPSLATE.getDefaultState()));
+        assertEquals(PassageLighting.Pickup.BREAK, light.pickup(upper, upper.from(), torch, 1, 73, 10));
+        assertEquals(PassageLighting.Pickup.WAIT, light.pickup(upper, upper.from(), air, 1, 74, 10));
+        assertEquals(PassageLighting.Pickup.COLLECTED, light.pickup(upper, upper.from(), air, 2, 85, 10));
+        assertFalse(light.working());
+        light.offer(86, 2);
+        assertFalse(light.canPlace(86, upper.to()), "Do not repeat the pickup on each level");
+
+    }
+
+    @Test void anInterruptedOrUnconfirmedPickupMustReleaseTheClimb() {
+        var feet = new BlockPos(6, 40, 4);
+        var step = pillar(feet);
+        var mount = new PassageLighting.Mount(feet, Direction.SOUTH, step);
+        var torch = Blocks.WALL_TORCH.getDefaultState();
+        var light = new PassageLighting();
+        light.attempt(mount, 2, true, 8);
+        assertTrue(light.observe(torch, 3));
+        assertEquals(PassageLighting.Pickup.NONE, light.pickup(step, feet, torch, 1, 73, 9), "Just one cut");
+        assertFalse(light.working());
+
+        light.attempt(mount, 80, true, 10);
+        assertTrue(light.observe(torch, 81));
+        assertEquals(PassageLighting.Pickup.NONE, light.pickup(step, feet, Blocks.COBBLESTONE.getDefaultState(), 1, 120, 12));
+        assertFalse(light.working());
+
+        light.attempt(mount, 130, true, 12);
+        assertTrue(light.observe(torch, 131));
+        light.release();
+        assertEquals(PassageLighting.Pickup.NONE, light.pickup(step, feet, torch, 1, 160, 14), "Replaced plan");
+
+        light.attempt(mount, 170, true, 14);
+        assertTrue(light.observe(torch, 171));
+        assertEquals(PassageLighting.Pickup.BREAK, light.pickup(step, feet, torch, 1, 200, 16));
+        assertEquals(PassageLighting.Pickup.NONE, light.pickup(step, feet, Blocks.AIR.getDefaultState(), 1, 222, 16));
+        assertFalse(light.working());
     }
 
     @Test void aClickNeedsAnActualTorchAndFailedAimingYieldsToTheRoute() {
@@ -105,6 +266,66 @@ final class PassageLightingTest {
         pack.setStack(4, new ItemStack(Items.CRAFTING_TABLE));
         pack.setStack(5, new ItemStack(Items.STONE_PICKAXE));
         return pack;
+    }
+
+    @Test void aSurfaceSearchCanBringALightWithoutSpendingTheToolOrders() {
+        var wood = order(TaskKind.GATHER_WOOD, "logs", 12);
+        var queued = List.of(wood, order(TaskKind.CRAFT, "shield", 1), order(TaskKind.CRAFT, "stone_axe", 1));
+        assertTrue(PassageLighting.lightRoute(wood, 0, 0));
+        assertFalse(PassageLighting.supplyWindow(wood, 0, 0));
+        assertTrue(PassageLighting.lightRoute(order(TaskKind.EXPLORE, "seek:surface:trees", 80), 0, 0));
+        assertFalse(PassageLighting.lightRoute(wood, 12, 0));
+        assertFalse(PassageLighting.lightRoute(order(TaskKind.GATHER_BLOCK, "torch", 4), 0, 0));
+        var pack = new PlayerInventory(null);
+        var screen = new PlayerScreenHandler(pack, false, null);
+        assertEquals(0, PassageLighting.carried(pack));
+        assertEquals(0, supply(pack).torches(0, queued));
+        assertFalse(PassageLighting.canStage(pack, screen));
+        pack.setStack(PlayerInventory.OFF_HAND_SLOT, new ItemStack(Items.TORCH, 8));
+        assertEquals(0, PassageLighting.carried(pack));
+        assertFalse(PassageLighting.canStage(pack, screen));
+        pack.setStack(16, new ItemStack(Items.TORCH, 5));
+        assertTrue(PassageLighting.canStage(pack, screen));
+        assertEquals(5, PassageLighting.spare(PassageLighting.carried(pack), queued));
+        assertEquals(4, PassageLighting.spare(5, List.of(order(TaskKind.PLACE_BLOCK, "minecraft:torch", 1))));
+        assertEquals(0, PassageLighting.spare(5, List.of(order(TaskKind.CRAFT, "torch", 8))));
+        pack.setStack(16, new ItemStack(Items.COAL, 6));
+        pack.setStack(2, new ItemStack(Items.OAK_PLANKS));
+        pack.setStack(3, new ItemStack(Items.STICK, 2));
+        pack.setStack(4, new ItemStack(Items.CRAFTING_TABLE));
+        assertEquals(0, supply(pack).torches(0, queued));
+        assertEquals(0, supply(pack).torches(0, List.of()));
+        pack.getStack(2).increment(1);
+        assertEquals(2, supply(pack).torches(0, List.of()));
+        assertEquals(0, supply(pack).torches(0, List.of(order(TaskKind.MINE_ORE, "coal", 6))));
+        assertEquals(0, supply(pack).torches(0, queued));
+        pack.getStack(2).increment(6);
+        assertEquals(2, supply(pack).torches(0, queued));
+    }
+
+    @Test void aCheaperStackCanProtectTheOnlyPlanksWithoutHotbarChurn() {
+        var pack = new PlayerInventory(null);
+        var screen = new PlayerScreenHandler(pack, false, null);
+        for (int i = 0; i < 9; i++) pack.setStack(i, new ItemStack(Items.IRON_PICKAXE));
+        pack.setStack(10, new ItemStack(Items.TUFF, 27));
+        pack.setStack(11, new ItemStack(Items.TORCH, 3));
+        assertFalse(TaskRunner.saveClimbWood(pack, screen));
+        assertFalse(PassageLighting.canStage(pack, screen));
+        pack.setStack(5, new ItemStack(Items.OAK_PLANKS, 2));
+        pack.setStack(10, new ItemStack(Items.SPRUCE_PLANKS, 30));
+        assertFalse(TaskRunner.saveClimbWood(pack, screen), "More wood is not a cheaper scaffold");
+        pack.setStack(10, new ItemStack(Items.TUFF, 27));
+        assertFalse(PassageLighting.canStage(pack, screen), "Only scaffold slot");
+        assertTrue(TaskRunner.saveClimbWood(pack, screen));
+        int source = TaskRunner.passageStack(pack, 0);
+        assertEquals(10, source);
+        var wood = pack.getStack(5);
+        pack.setStack(5, pack.getStack(source));
+        pack.setStack(source, wood);
+        assertFalse(TaskRunner.saveClimbWood(pack, screen));
+        assertFalse(PassageLighting.canStage(pack, screen), "Never trade the new scaffold back for torches");
+        pack.setStack(7, ItemStack.EMPTY);
+        assertTrue(PassageLighting.canStage(pack, screen));
     }
 
     @Test void topUpWhileThereIsStillLightButRespectTheCookAndIdleBoundary() {

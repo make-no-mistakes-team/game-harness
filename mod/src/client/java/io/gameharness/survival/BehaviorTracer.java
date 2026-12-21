@@ -15,6 +15,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.LightType;
 
 /**
  * Lightweight, structured per-run behavior tracer writing NDJSON to `<runDir>/behavior-trace.jsonl`.
@@ -141,6 +142,9 @@ final class BehaviorTracer {
         pos.add(Math.round(player.getY() * 10.0) / 10.0);
         pos.add(Math.round(player.getZ() * 10.0) / 10.0);
         obj.add("pos", pos);
+        var feet = player.getBlockPos();
+        obj.addProperty("skyLight", player.getWorld().getLightLevel(LightType.SKY, feet));
+        obj.addProperty("blockLight", player.getWorld().getLightLevel(LightType.BLOCK, feet));
         obj.addProperty("yaw", Math.round(player.getYaw()));
         obj.addProperty("pitch", Math.round(player.getPitch()));
         obj.addProperty("hp", Math.round(player.getHealth() * 10.0) / 10.0);

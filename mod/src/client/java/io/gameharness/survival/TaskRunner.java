@@ -665,6 +665,7 @@ final class TaskRunner {
 
     void attachTracer(BehaviorTracer tracer) {
         this.tracer = tracer;
+        if (route != null) route.lighting.attachTracer(tracer);
         if (portal != null) portal.attachTracer(tracer);
     }
 
@@ -1558,7 +1559,8 @@ final class TaskRunner {
     private boolean tickAutoTorch(ClientPlayerEntity player, ClientWorld world, int tick, boolean busy) {
         BlockPos placed = route.lighting.pending();
         if (placed != null && route.lighting.observe(world.getBlockState(placed), tick) && tracer != null) {
-            tracer.event("torch_placed", "pos", placed.toShortString(), "remaining", GuiHands.countItem(player, Items.TORCH));
+            tracer.event("torch_placed", "pos", placed.toShortString(), "remaining", PassageLighting.carried(player.getInventory()),
+                "temporary", route.lighting.working());
         }
         if (autoTorchSessionActive) {
             if (gui.state() == GuiHands.State.FAILED) {
@@ -1577,22 +1579,29 @@ final class TaskRunner {
                 return false;
             }
         } else if (busy || changingPlan || client.currentScreen != null || gui.isBusy() || gui.finishedFurnaceJob()
-                || gui.state() == GuiHands.State.FAILED || committedOreWork() || route.isMidPillar() || route.isMidBridge()
-                || TaskPolicy.recoveryRoute(active) && active.kind() != TaskKind.NAVIGATE
-                || TaskPolicy.recoveryRoute(queue.peekFirst()) && queue.peekFirst().kind() != TaskKind.NAVIGATE
+                || gui.state() == GuiHands.State.FAILED || committedOreWork() || route.isMidBridge() || route.lighting.working()
                 || !player.isOnGround() || player.isTouchingWater() || player.isOnFire() || player.isInLava()
                 || player.isUsingItem() || motor.isMining() || miningFace.working(tick) || obsidianCut.pending()
+                || player.hurtTime > 0 || FoodRecovery.critical(player.getHealth(), player.getHungerManager().getFoodLevel())
+                || perception.isCombatFlowActive() || reflexes.flood.near(player.getBlockPos())
                 || !perception.visibleHostiles().isEmpty() || perception.hasIncomingArrow()
-                || !PassageLighting.supplyWindow(active, world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()),
+                || !PassageLighting.lightRoute(active, world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()),
                     world.getLightLevel(net.minecraft.world.LightType.BLOCK, player.getBlockPos()))) return false;
-        int torches = GuiHands.countItem(player, Items.TORCH);
+        int torches = PassageLighting.carried(player.getInventory());
+        boolean woodNext = queue.peekFirst() != null && queue.peekFirst().kind() == TaskKind.GATHER_WOOD;
         if (!autoTorchSessionActive) {
-            if (torches > 0 && PassageLighting.tunnel(active)) {
-                if (motor.findHotbarItem(Items.TORCH) < 0 && gui.startHotbarSwap(stack -> stack.isOf(Items.TORCH))) {
+            int spare = PassageLighting.spare(torches, queue);
+            if (spare > 0) {
+                route.lighting.offer(tick, spare);
+                if (route.lighting.canPlace(tick, player.getBlockPos()) && motor.findHotbarItem(Items.TORCH) < 0
+                        && (PassageLighting.tunnel(active) || route.hasPlan())
+                        && (!route.isMidPillar() || route.cuttingFrom(player.getBlockPos()))
+                        && PassageLighting.canStage(player.getInventory(), player.playerScreenHandler)
+                        && gui.startHotbarSwap(stack -> stack.isOf(Items.TORCH))) {
                     statusText = "moving torches to hotbar";
                     return true;
                 }
-                if (!route.hasPlan() && route.lightPassage(tick)) {
+                if (!route.hasPlan() && PassageLighting.miningFace(active) && route.lightPassage(tick, null)) {
                     statusText = "lighting the mining face";
                     return true;
                 }
@@ -1600,11 +1609,17 @@ final class TaskRunner {
                 if (route.hasPlan() && world.getLightLevel(net.minecraft.world.LightType.BLOCK, player.getBlockPos()) <= 7)
                     return false;
             }
+            // A carried light can accompany a climb to find wood. Never
+            // insert a furnace stop or spend reserved stock on that escape.
+            if (route.isMidPillar() || TaskPolicy.recoveryRoute(active) && active.kind() != TaskKind.NAVIGATE
+                    || TaskPolicy.recoveryRoute(queue.peekFirst()) && queue.peekFirst().kind() != TaskKind.NAVIGATE
+                        && !(woodNext && route.cuttingFrom(player.getBlockPos())))
+                return false;
             if (tick - lastAutoTorchTick < 60 || torches > 2 || torches > 0 && !PassageLighting.tunnel(active)) return false;
             if (oreTask() && requestedOreKind() == Perception.OreKind.COAL) return false;
         }
         var supply = new PassageLighting.Supply(player.getInventory(), world.getFuelRegistry()::getFuelTicks);
-        if (!autoTorchSessionActive && !fieldWork.limited(active) && prepareLighting(player, tick, supply)) return true;
+        if (!autoTorchSessionActive && !woodNext && !fieldWork.limited(active) && prepareLighting(player, tick, supply)) return true;
         int batches = supply.torches(torches, queue);
         int free = InventoryTriage.freeSlots(player);
         if (batches < 1 || !torchWorkspace.available(free)) {
@@ -1614,6 +1629,13 @@ final class TaskRunner {
         }
         var step = CraftCapacity.nextStep(player.getInventory(), player.currentScreenHandler,
             GuiHands.RecipeId.TORCH, batches, false, false);
+        // Only a single funded recipe can precede a wood stop. No extra
+        // planks, sticks, inventory clearing or speculative future logs.
+        if (woodNext && (step.blocker() != null || step.recipe() != GuiHands.RecipeId.TORCH)) {
+            if (autoTorchSessionActive) gui.closeOpenScreen();
+            autoTorchSessionActive = false;
+            return false;
+        }
         if (step.blocker() != null) {
             if (autoTorchSessionActive) gui.closeOpenScreen();
             autoTorchSessionActive = false;
@@ -2616,16 +2638,6 @@ final class TaskRunner {
                 && !isLocalTaskOnCooldown(TaskKind.CRAFT, "stone_pickaxe", currentTick)) {
             queueStonePickAndResume(currentTick);
             return;
-        }
-
-        // Keep torches in hotbar when underground so RouteExecutor can light dark tunnels
-        if ((player.getBlockY() < 64 || world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()) == 0)
-                && GuiHands.countItem(player, Items.TORCH) > 0
-                && motor.findHotbarItem(Items.TORCH) < 0) {
-            if (!ensureToolInHotbar(player, st -> st.isOf(Items.TORCH))) {
-                statusText = "moving torches to hotbar";
-                return;
-            }
         }
 
         int targetY = switch (oreKind) {
@@ -5068,14 +5080,6 @@ final class TaskRunner {
         if (!ensureMiningPickaxeOrCraft(player, currentTick)) {
             return;
         }
-        if (player.getBlockY() <= 54
-                && GuiHands.countItem(player, Items.TORCH) > 0
-                && motor.findHotbarItem(Items.TORCH) < 0) {
-            if (!ensureToolInHotbar(player, st -> st.isOf(Items.TORCH))) {
-                statusText = "moving torches to hotbar";
-                return;
-            }
-        }
         if (activeTicks > 10 && !travelProgress.retracing(route.currentPlan())
                 && tryStartCaveSafeDescent(player, world, targetY)) return;
         // A dig order is for a depth. Use safe natural drops and directional evidence
@@ -5537,14 +5541,6 @@ final class TaskRunner {
         if (tickCaveDescent(player, world, currentTick)) return;
         if (!ensureMiningPickaxeOrCraft(player, currentTick)) {
             return;
-        }
-        if (player.getBlockY() <= 54
-                && GuiHands.countItem(player, Items.TORCH) > 0
-                && motor.findHotbarItem(Items.TORCH) < 0) {
-            if (!ensureToolInHotbar(player, st -> st.isOf(Items.TORCH))) {
-                statusText = "moving torches to hotbar";
-                return;
-            }
         }
         boolean lavaSearch = SurfaceSurvey.lava(active.target());
         if (lavaSearch) {
@@ -9423,6 +9419,10 @@ final class TaskRunner {
                 statusText = "equipping the pickaxe for the way out";
                 return;
             }
+            if (!critical && !route.hasPlan() && player.hurtTime == 0 && gui.state() != GuiHands.State.FAILED
+                    && player.getHealth() > 8 && player.getHungerManager().getFoodLevel() > 10
+                    && currentTick >= nextBlockSwap && saveClimbWood(player.getInventory(), player.playerScreenHandler)
+                    && stagePassageBlocks(player, currentTick)) return;
         }
         // Preserve the walked route before considering any gear expense.
         Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
@@ -9577,6 +9577,26 @@ final class TaskRunner {
     /** Stage stock before planning. Never let a backpack count authorize a placement. */
     private boolean stagePassageBlocks(ClientPlayerEntity player, int tick) {
         return stagePassageBlocks(player, tick, 0);
+    }
+
+    /** A plank used for the first jump can cost the next four handles.
+     * Check the actual swap before interrupting an otherwise usable climb. */
+    static boolean saveClimbWood(net.minecraft.entity.player.PlayerInventory inventory,
+                                 net.minecraft.screen.PlayerScreenHandler screen) {
+        boolean wood = false;
+        for (int i = 0; i < 9; i++) {
+            var item = inventory.getStack(i).getItem();
+            if (Motor.isNonFlammableScaffoldItem(item)) return false;
+            if (Motor.isScaffoldItem(item)) wood = true;
+        }
+        if (!wood) return false;
+        int best = passageStack(inventory, 0);
+        if (best < 9) return false;
+        var chosen = inventory.getStack(best);
+        if (!Motor.isNonFlammableScaffoldItem(chosen.getItem())) return false;
+        var swap = GuiHands.InventorySwap.find(screen, inventory,
+            stack -> stack.isOf(chosen.getItem()) && stack.getCount() >= chosen.getCount(), false);
+        return swap != null && pickaxeTier(swap.displaced().getItem()) == 0;
     }
 
     private boolean stagePassageBlocks(ClientPlayerEntity player, int tick, int missing) {

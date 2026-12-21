@@ -88,6 +88,7 @@ final class RouteExecutor {
 
     void setPlan(Pathfinder.Plan newPlan) {
         updateCutProgress();
+        lighting.release();
         pendingCut = null;
         bestCutProgress = 0;
         this.plan = newPlan;
@@ -108,6 +109,7 @@ final class RouteExecutor {
     }
 
     void clear() {
+        lighting.release();
         pendingCut = null;
         bridgeHit = null;
         bestCutProgress = 0;
@@ -131,6 +133,19 @@ final class RouteExecutor {
 
     Pathfinder.Plan currentPlan() { return plan; }
 
+    boolean cuttingFrom(BlockPos feet) {
+        if (!hasPlan()) return false;
+        var step = plan.steps().get(stepIndex);
+        if (!step.from().equals(feet)) return false;
+        for (var cut : step.toBreak()) {
+            var state = perception.getObserved(cut);
+            if (state == null || Perception.isPassable(state)) continue;
+            return state.getFluidState().isEmpty() && !Perception.isHazardBlock(state)
+                && !Perception.isUnbreakable(state) && !Pathfinder.protectedBlock(state);
+        }
+        return false;
+    }
+
     /** A face can flash into reach as the center crosses a lip, before
      * vanilla releases the trailing foot. Preserve the intended landing. */
     boolean overLanding(BlockPos feet) {
@@ -142,21 +157,61 @@ final class RouteExecutor {
             && feet.getX() == to.getX() && feet.getZ() == to.getZ();
     }
 
-    boolean lightPassage(int tick) {
+    private boolean safeToLight(ClientPlayerEntity player) {
+        return player.isOnGround() && !player.isTouchingWater() && !player.isOnFire() && !player.isInLava()
+            && !player.isUsingItem() && !player.hasVehicle() && !motor.isMining() && client.currentScreen == null
+            && player.hurtTime == 0 && !FoodRecovery.critical(player.getHealth(), player.getHungerManager().getFoodLevel())
+            && !perception.isCombatFlowActive() && !perception.hasIncomingArrow() && perception.visibleHostiles().isEmpty()
+            && (flood == null || !flood.near(player.getBlockPos()));
+    }
+
+    boolean lightPassage(int tick, Pathfinder.Step step) {
         var player = client.player;
         var world = client.world;
         if (player == null || world == null) return false;
-        if (lighting.pending() != null) lighting.observe(world.getBlockState(lighting.pending()), tick);
-        if (!lighting.ready(tick) || !player.isOnGround() || player.isTouchingWater() || player.isOnFire()
-                || player.isInLava() || motor.isMining() || player.isUsingItem() || client.currentScreen != null
-                || perception.hasIncomingArrow() || !perception.visibleHostiles().isEmpty()) return false;
         BlockPos feet = player.getBlockPos();
-        if (!PassageLighting.dark(world.getLightLevel(LightType.SKY, feet), world.getLightLevel(LightType.BLOCK, feet))
-                || !world.getBlockState(feet).isAir() || !Perception.isSolidSupport(world.getBlockState(feet.down()))
-                || Pathfinder.protectedBlock(world.getBlockState(feet.down()))) return false;
+        if (!lighting.canPlace(tick, feet) || !safeToLight(player)
+                || !PassageLighting.dark(world.getLightLevel(LightType.SKY, feet), world.getLightLevel(LightType.BLOCK, feet))
+                || !world.getBlockState(feet).isAir()) return false;
         int slot = motor.findHotbarItem(Items.TORCH);
         if (slot < 0) return false;
-        lighting.attempt(feet, tick, motor.placeBlockAt(feet, slot));
+        var next = step != null && stepIndex + 1 < plan.steps().size() ? plan.steps().get(stepIndex + 1) : null;
+        var mount = PassageLighting.mount(feet, player.getEyePos(), player.getYaw(), step, next, perception::getObserved);
+        if (mount == null || !world.getBlockState(mount.cell()).isAir()
+                || !world.getBlockState(mount.support()).equals(perception.getObserved(mount.support()))) return false;
+        Vec3d aim;
+        if (mount.face() == Direction.UP) {
+            var hit = motor.findPlacementHit(mount.cell(), true);
+            if (hit == null || hit.face() != Direction.UP) return false;
+            aim = hit.point();
+        } else {
+            aim = motor.findAimPoint(mount.support());
+            if (aim == null) return false;
+        }
+        boolean placed = motor.placeBlockAgainst(mount.support(), mount.face(), aim, slot);
+        lighting.attempt(mount, tick, placed, blocksBrokenCount);
+        return true;
+    }
+
+    private boolean collectLight(ClientPlayerEntity player, ClientWorld world, Pathfinder.Step step, int tick) {
+        if (!safeToLight(player)) {
+            lighting.release();
+            return false;
+        }
+        var feet = player.getBlockPos();
+        var action = lighting.pickup(step, feet, world.getBlockState(feet),
+            PassageLighting.carried(player.getInventory()), tick, blocksBrokenCount);
+        if (action == PassageLighting.Pickup.BREAK) {
+            if (!InventoryTriage.canAccept(player.getInventory(), Items.TORCH.getDefaultStack(), false)
+                    || motor.findAimPoint(feet) == null) {
+                lighting.release();
+                return false;
+            }
+            motor.minePassage(feet, () -> lighting.owns(step, feet, world.getBlockState(feet)));
+            return true;
+        }
+        if (action != PassageLighting.Pickup.WAIT) return false;
+        motor.previewWork(pillarTarget(player, feet));
         return true;
     }
 
@@ -236,9 +291,8 @@ final class RouteExecutor {
             return Status.RUNNING;
         }
 
-        // Light the next wall before starting a fresh cut. Keep the crosshair
-        // on a productive swing and keep construction cells clear.
-        if (allowTorches && step.toPlace().isEmpty() && lightPassage(currentTick)) return Status.RUNNING;
+        if (allowTorches && step.toBreak().isEmpty() && step.toPlace().isEmpty()
+                && lightPassage(currentTick, step)) return Status.RUNNING;
 
         // 2. Break any obstructing blocks in step.toBreak (in order!)
         for (BlockPos bp : step.toBreak()) {
@@ -267,6 +321,9 @@ final class RouteExecutor {
                     perception.recordObserved(bp.up(), above, false);
                     return failedApproach(step, currentTick);
                 }
+                // Light a real, permitted cut. A cleared step must never
+                // put the recovered torch back ahead of the same jump.
+                if (allowTorches && lightPassage(currentTick, step)) return Status.RUNNING;
                 // If out of reach, nudge closer to step.from
                 if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bp)) > Motor.REACH_SQ) {
                     motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, false, false);
@@ -284,6 +341,8 @@ final class RouteExecutor {
                 return Status.RUNNING;
             }
         }
+
+        if (allowTorches && lighting.clearing(step) && collectLight(player, world, step, currentTick)) return Status.RUNNING;
 
         // The last hotbar block may already have been consumed by a successful placement.
         if (!step.toPlace().isEmpty()) {

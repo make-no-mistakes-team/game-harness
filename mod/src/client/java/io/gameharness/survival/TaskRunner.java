@@ -186,7 +186,6 @@ final class TaskRunner {
     private ShoreExit shoreExit = new ShoreExit();
     private BoatCrossing crossing = new BoatCrossing();
     private Task crossingRequest;
-    private int exitCaveTicks;
     private double exploreHeadingRad = 0.7;
     private Vec3d escapeHeading;
     private int escapedAt;
@@ -409,7 +408,6 @@ final class TaskRunner {
         branchWaypoint = null;
         branchLegSegments = 0;
         descentLateralTicks = 0;
-        exitCaveTicks = 0;
         route.clear();
         gui.abort();
         blacklistedTargets.clear();
@@ -5306,6 +5304,20 @@ final class TaskRunner {
         return true;
     }
 
+    /** A dead end is evidence about the pocket, not a reason to start
+     * an upward mining route. The walk and the next search are one decision. */
+    static Pathfinder.Plan resolvePocket(CaveExplorer caves, Perception sight, BlockPos feet, String purpose,
+                                         int targetY, int tick, CaveExplorer.CaveVerdict verdict,
+                                         java.util.function.Predicate<BlockPos> avoid) {
+        if (verdict == CaveExplorer.CaveVerdict.CONTINUE_EXPLORING) return null;
+        if (verdict == CaveExplorer.CaveVerdict.EXIT_SHALLOW_CAVE) {
+            var walk = caves.departure(sight, feet, purpose, targetY, tick, avoid);
+            if (walk != null) return walk;
+        }
+        caves.finishCaveIntoDeepMine(feet, tick);
+        return null;
+    }
+
     private void tickCaveSearch(ClientPlayerEntity player, ClientWorld world,
                                 String purpose, int targetY, int currentTick) {
         if (tickCaveDescent(player, world, currentTick)) return;
@@ -5354,7 +5366,7 @@ final class TaskRunner {
                 }
                 double distSq = feet.getSquaredDistance(ent.pos);
                 // Reached the cave mouth or ravine lip? Enter and scan the interior!
-                if (insideCave || distSq <= 4.5 * 4.5) {
+                if (caves.atEntrance(feet, player.isOnGround() && dryMiningRim(feet))) {
                     caves.beginExploringCave(feet, currentTick);
                     caves.beginGlance(player.getYaw(), 14);
                     route.clear();
@@ -5365,7 +5377,8 @@ final class TaskRunner {
                 if (tryStartCaveSafeDescent(player, world, targetY)) return;
 
                 Pathfinder.Options opts = Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f);
-                RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.near(ent.pos, 2.8), opts, currentTick);
+                var landing = CaveExplorer.entranceGoal(ent.pos, this::dryMiningRim);
+                RouteExecutor.Status st = navigateToward(player, landing, opts, currentTick);
                 statusText = ent.ravineLike
                     ? "heading to ravine (" + (int) Math.round(Math.sqrt(distSq)) + "m)"
                     : "heading to cave entrance (" + (int) Math.round(Math.sqrt(distSq)) + "m)";
@@ -5453,17 +5466,19 @@ final class TaskRunner {
 
                 CaveExplorer.CaveVerdict verdict = caves.evaluateCurrentCave(
                     feet.getY(), targetY, frontier != null, false, visibleGlow != null, currentTick);
-                if (verdict != CaveExplorer.CaveVerdict.CONTINUE_EXPLORING || frontier == null) {
+                if (verdict != CaveExplorer.CaveVerdict.CONTINUE_EXPLORING) {
+                    if (!player.isOnGround() && !player.isTouchingWater() || route.isMidPillar() || route.isMidBridge()) {
+                        if (route.hasPlan()) route.tick(currentTick, true);
+                        return;
+                    }
                     route.clear();
                     replanCooldown = 0;
-                    if (verdict == CaveExplorer.CaveVerdict.EXIT_SHALLOW_CAVE && feet.getY() >= 54
-                            && caves.exhaustedCaveCount() < 2 && !SurfaceSurvey.lava(purpose)) {
-                        caves.markCavePocketExhausted(perception.observedCaveSights(), feet, currentTick);
-                        exitCaveTicks = 0;
-                        caves.setMode(CaveExplorer.Mode.EXITING_SHALLOW_CAVE, currentTick);
-                        statusText = "leaving shallow dead-end cave";
+                    var walk = resolvePocket(caves, perception, feet, purpose, targetY, currentTick, verdict,
+                        p -> oreThreatened(feet, p));
+                    if (walk != null) {
+                        route.setPlan(walk);
+                        statusText = "taking an open passage toward y=" + walk.bestNode().getY();
                     } else {
-                        caves.finishCaveIntoDeepMine(feet, currentTick);
                         tickDescentAndBranchMine(player, world, purpose, targetY, currentTick);
                     }
                     return;
@@ -5483,47 +5498,28 @@ final class TaskRunner {
             }
 
             case EXITING_SHALLOW_CAVE -> {
-                exitCaveTicks++;
-                boolean onSurface = (skyLight >= 11 && feet.getY() >= 56)
-                    || (feet.getY() >= 62 && !hasRockRoofAbove(world, feet));
-                if (onSurface) {
-                    exitCaveTicks = 0;
-                    caves.finishExitToSurface(currentTick);
-                    exploreHeadingRad += Math.PI * 0.65;
-                    route.clear();
-                    statusText = "exited shallow cave; scouting surface";
-                    return;
+                var path = route.currentPlan();
+                boolean grounded = player.isOnGround() && !player.isTouchingWater() && !player.isInLava();
+                boolean outside = grounded && !insideCave && skyLight >= 12 && world.isSkyVisible(feet)
+                    && !belowSurfaceRim(player);
+                var state = caves.advanceDeparture(perception, feet, purpose, targetY, currentTick, path,
+                    grounded, outside, path == null || oreThreatened(feet, path.bestNode()));
+                if (state == CaveExplorer.Mode.EXITING_SHALLOW_CAVE) {
+                    statusText = "following a known passage toward y=" + path.bestNode().getY();
+                    var result = route.tick(currentTick, false);
+                    if (result == RouteExecutor.Status.RUNNING
+                            || result == RouteExecutor.Status.COMPLETE && !grounded) return;
+                    caves.finishCaveIntoDeepMine(feet, currentTick);
                 }
-                if (exitCaveTicks > 240) {
-                    // Thick mountain roof or slow exit — don't stall; start descending cleanly to prime ore depth!
-                    exitCaveTicks = 0;
-                    caves.setMode(CaveExplorer.Mode.DEEP_BRANCH_MINE, currentTick);
-                    route.clear();
-                    statusText = "deep roof above; digging down instead";
-                    return;
-                }
-                Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
-                BlockPos exitPos = caves.caveEntryPos();
-                boolean useEntry = exitPos != null && exitCaveTicks < 120
-                    && feet.getSquaredDistance(exitPos) > 4.0 * 4.0 && exitPos.getY() >= feet.getY() - 2;
-                Pathfinder.Goal exitGoal = useEntry
-                    ? Pathfinder.Goal.near(exitPos, 2.5)
-                    : Pathfinder.Goal.climbToY(Math.max(feet.getY() + 10, 66));
-                RouteExecutor.Status st = navigateToward(player, exitGoal, opts, currentTick);
-                statusText = "climbing out of shallow cave (y=" + feet.getY() + ")";
-                if (st == RouteExecutor.Status.STUCK) {
-                    if (useEntry) {
-                        // Switch to direct upward staircase on next tick
-                        exitCaveTicks = 120;
-                        route.clear();
-                    } else {
-                        exitCaveTicks = 0;
-                        caves.setMode(CaveExplorer.Mode.DEEP_BRANCH_MINE, currentTick);
-                        route.clear();
-                    }
-                } else if (st == RouteExecutor.Status.COMPLETE && useEntry) {
-                    exitCaveTicks = 120;
-                    route.clear();
+                route.clear();
+                replanCooldown = 0;
+                if (state == CaveExplorer.Mode.SURFACE_SCOUT) {
+                    statusText = "reached open ground by the cave entrance";
+                } else if (state == CaveExplorer.Mode.EXPLORING_CAVE) {
+                    caves.beginGlance(player.getYaw(), 14);
+                    statusText = "checking the lower cave passage";
+                } else {
+                    statusText = "resuming the search from current footing";
                 }
             }
 
@@ -5589,7 +5585,7 @@ final class TaskRunner {
                         }
                         caves.markFrontierUnreachable(lead);
                     }
-                    if (!insideCave) {
+                    if (!insideCave && caves.readyForLead(feet, currentTick)) {
                         CaveExplorer.Entrance ent = caves.pickBestSurfaceEntrance(feet);
                         if (ent != null && ent.pos.getSquaredDistance(feet) <= 44 * 44 && ent.minSeenY < feet.getY() - 2) {
                             caves.beginApproachEntrance(ent, currentTick);

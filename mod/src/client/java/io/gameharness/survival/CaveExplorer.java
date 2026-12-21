@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
 import net.minecraft.registry.RegistryKey;
 import net.minecraft.util.math.BlockPos;
@@ -22,8 +23,7 @@ import net.minecraft.world.World;
  *  - Identifies surface cave mouths (shaded rock openings) and ravines (deep rocky chasms)
  *  - Tracks visited 4x4x4 sectors so underground exploration flows forward without loops
  *  - Scores unvisited cave frontiers to prioritize descending into genuinely deep caves
- *  - Detects shallow dead-end caves so the player loots visible ores, exits cleanly back to the surface,
- *    and continues scouting for deeper caves or massive ravines
+ *  - Leaves a dead end by an observed walk to a more useful search site
  *  - Transitions smoothly to deep underground mining if a cave reaches prime ore depth and dead-ends
  */
 final class CaveExplorer {
@@ -107,6 +107,9 @@ final class CaveExplorer {
     private Mode mode = Mode.SURFACE_SCOUT;
     private Entrance activeEntrance;
     private BlockPos caveEntryPos;
+    private BlockPos lastOutside;
+    private Departure departure;
+    private record Departure(Pathfinder.Plan path, Entrance entrance, String purpose, int targetY, int until) {}
     private int caveEntryY = 64;
     private int caveDeepestY = 64;
     private int caveEnterTick = -1;
@@ -141,6 +144,8 @@ final class CaveExplorer {
         visitedSectors.clear();
         unreachableFrontiers.clear();
         entrances.clear();
+        departure = null;
+        lastOutside = null;
         mode = Mode.SURFACE_SCOUT;
         activeEntrance = null;
         caveEntryPos = null;
@@ -268,6 +273,7 @@ final class CaveExplorer {
     void setMode(Mode next, int currentTick) {
         if (this.mode != next) {
             this.mode = next;
+            departure = null;
             this.activeFrontier = null;
             this.activeFrontierTicks = 0;
             this.glanceTicks = 0;
@@ -320,6 +326,7 @@ final class CaveExplorer {
         visitedSectors.add(sectorKey(feet.getX(), feet.getY() + 1, feet.getZ()));
 
         boolean insideCave = isInsideNaturalCave(feet.getY(), skyLight, hasRockRoofAbove);
+        if (!insideCave && skyLight >= 12 && !hasRockRoofAbove) lastOutside = feet.toImmutable();
         if (insideCave) {
             if (caveEnterTick < 0) {
                 caveEnterTick = currentTick;
@@ -700,12 +707,106 @@ final class CaveExplorer {
         lastCaveExhaustedTick = currentTick;
     }
 
-    void finishExitToSurface(int currentTick) {
-        caveEntryPos = null;
-        caveEnterTick = -1;
-        activeFrontier = null;
-        activeFrontierTicks = 0;
-        setMode(Mode.SURFACE_SCOUT, currentTick);
+    /** Shade can return at the old mouth. Check proximity to the selected
+     * opening, including its height, after the player lands. */
+    boolean atEntrance(BlockPos feet, boolean grounded) {
+        return grounded && activeEntrance != null && !activeEntrance.exhausted
+            && feet.getSquaredDistance(activeEntrance.pos) <= 4.5 * 4.5;
+    }
+
+    // A swimmer can already be within range of the opening. The approach
+    // still needs a place to land before it can return COMPLETE.
+    static Pathfinder.Goal entranceGoal(BlockPos opening, Predicate<BlockPos> dry) {
+        var vicinity = Pathfinder.Goal.near(opening, 2.8);
+        return new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                return vicinity.isSatisfied(x, y, z) && dry.test(new BlockPos(x, y, z));
+            }
+            public double heuristic(int x, int y, int z) {
+                return vicinity.heuristic(x, y, z);
+            }
+        };
+    }
+
+    private static boolean safeTread(Perception sight, BlockPos p) {
+        return LavaSurvey.tread(sight, p) && LavaSearch.safeColumn(sight, p)
+            && !Pathfinder.isAdjacentToOpenLavaDrop(sight, p.getX(), p.getY(), p.getZ());
+    }
+
+    // One sky-lit column at the top of a stair can still be a hole in the
+    // ceiling. Check that the player can walk onward from the outside tread.
+    private static boolean roomOutside(Perception sight, BlockPos p, BlockPos from) {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            BlockPos beyond = p.offset(side);
+            if (!beyond.equals(from) && safeTread(sight, beyond)) return true;
+        }
+        return false;
+    }
+
+    /** The shallow verdict retires the current search. A different cave
+     * must actually reduce the remaining depth gap. A higher requested
+     * layer may instead use a known walk back outside. Neither permits
+     * excavation on the strength of a shadow or a remembered entry. */
+    Pathfinder.Plan departure(Perception sight, BlockPos feet, String purpose, int targetY, int tick,
+                               Predicate<BlockPos> avoid) {
+        if (feet.getY() < 54 || exhaustedCaveCount >= 2 || SurfaceSurvey.lava(purpose)
+                || brokenInFromDigging || !safeTread(sight, feet)) return null;
+        int gap = Math.abs(feet.getY() - targetY);
+        if (gap < 3) return null;
+        boolean higher = targetY > feet.getY() + 4;
+        if (higher ? lastOutside == null : entrances.isEmpty()) return null;
+
+        var walks = PortalWorksite.walks(PortalCaster.observedProbe(sight), feet, 32, Set.of(),
+            (from, to) -> safeTread(sight, to) && !avoid.test(to));
+        BlockPos destination = null;
+        Entrance next = null;
+        if (higher) {
+            var walk = walks.get(lastOutside);
+            if (walk != null && walk.distance() > 0 && Math.abs(lastOutside.getY() - targetY) <= gap - 3
+                    && roomOutside(sight, lastOutside, walk.from())) destination = lastOutside;
+        } else {
+            int best = 0;
+            for (var candidate : entrances) {
+                if (candidate == activeEntrance || candidate.exhausted || isVisitedOrUnreachable(candidate.pos)) continue;
+                BlockPos stand = observedTread(sight, candidate.pos);
+                if (stand == null || !walks.containsKey(stand)) continue;
+                int gain = gap - Math.abs(stand.getY() - targetY);
+                // Discount a long climb for a marginal depth improvement.
+                // Compare at most five dry strides per saved stair cut.
+                int value = 5 * gain - walks.get(stand).distance();
+                if (gain < 3 || stand.getY() > caveDeepestY - 3 || value <= best) continue;
+                best = value;
+                next = candidate;
+                destination = stand;
+            }
+        }
+        if (destination == null) return null;
+        var path = PortalWorksite.path(walks, destination);
+        // Keep the new entrance out of a broad rejection of the old one.
+        if (higher) markCavePocketExhausted(sight.observedCaveSights(), feet, tick);
+        else if (activeEntrance != null) markActiveEntranceExhausted(tick);
+        setMode(Mode.EXITING_SHALLOW_CAVE, tick);
+        departure = new Departure(path, next, purpose, targetY, tick + 300);
+        return path;
+    }
+
+    /** A displaced route, changed request or failed walk releases the
+     * detour. The original search can then continue from actual footing. */
+    Mode advanceDeparture(Perception sight, BlockPos feet, String purpose, int targetY, int tick,
+                          Pathfinder.Plan path, boolean grounded, boolean openSky, boolean failed) {
+        var leg = departure;
+        if (leg == null || leg.path() != path || !leg.purpose().equals(purpose) || leg.targetY() != targetY
+                || failed || tick >= leg.until() || !safeTread(sight, path.bestNode())) {
+            finishCaveIntoDeepMine(feet, tick);
+        } else if (grounded && feet.equals(path.bestNode())) {
+            if (leg.entrance() != null) {
+                activeEntrance = leg.entrance();
+                beginExploringCave(feet, tick);
+            } else if (openSky && roomOutside(sight, feet, path.steps().getLast().from())) {
+                resumeSurfaceScout(tick);
+            } else finishCaveIntoDeepMine(feet, tick);
+        }
+        return mode;
     }
 
     void markFrontierUnreachable(BlockPos pos) {

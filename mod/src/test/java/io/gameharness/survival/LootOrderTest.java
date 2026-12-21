@@ -35,6 +35,20 @@ final class LootOrderTest {
         assertTrue(runner.applyModelPlan(List.of(tasks), false, true, null, 0, 10, Set.of()).accepted());
     }
 
+    @Test void keepingAnAirborneActionDoesNotAuthorizeAnotherOffensiveShot() throws ReflectiveOperationException {
+        var hunt = order("hunt", HUNT_ENTITY, "blaze", 2);
+        var current = TaskRunner.class.getDeclaredField("active");
+        var changing = TaskRunner.class.getDeclaredField("changingPlan");
+        current.setAccessible(true);
+        changing.setAccessible(true);
+        current.set(runner, hunt);
+        assertTrue(BlazeVolley.hunting(runner.beforeReflexes(11)));
+        changing.setBoolean(runner, true);
+        assertSame(hunt, runner.activeTask(), "physical landing still pending");
+        assertNull(runner.beforeReflexes(12));
+        assertFalse(BlazeVolley.hunting(runner.beforeReflexes(13)));
+    }
+
     @Test void defenseCanSettleOnlyTheAuthorizedHeadEvenBeforeForegroundDispatch() {
         var hunt = order("hunt", HUNT_ENTITY, "minecraft:blaze", 2);
         var next = order("next", COLLECT_DROPS, "blaze_rod", 1);

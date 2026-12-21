@@ -528,7 +528,9 @@ final class TaskRunner {
     }
 
     Task combatOrder() {
-        if (changingPlan && active != null && active.kind() == TaskKind.BUILD_SHELTER) return null;
+        // A pending landing or paid transfer can keep the old task alive
+        // after replacement. Only self-defense remains authorized meanwhile.
+        if (changingPlan) return null;
         return active != null ? active : queue.peekFirst();
     }
     List<TaskReceipt> recentReceipts() { return new ArrayList<>(recentReceipts); }

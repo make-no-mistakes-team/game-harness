@@ -240,6 +240,19 @@ final class SearchReserveTest {
         assertEquals("reserve-field-1", alternative.id());
         assertFalse(actor.fieldWork.pending());
         active.set(actor, alternative);
+        String idle = """
+            {"run":"current","v":2,"basisLife":2,"basisVisit":4,"basisDimension":"minecraft:overworld",
+             "basisTick":65,"basisWorkIds":["old"],"planId":"landing","replaceQueue":false,
+             "goalComplete":false,"appendIdle":true,"tasks":[],
+             "fieldWork":[{"when":"idle","kind":"explore","target":"seek:distant valley","count":160}]}
+            """;
+        var stale = StrategistBridge.parsePlan(idle, "current");
+        assertEquals("", stale.invalid());
+        assertFalse(stale.admit(actor, 2, "minecraft:overworld", 4, 102).accepted());
+        assertFalse(actor.fieldWork.pending());
+        var supplement = StrategistBridge.parsePlan(idle.replace("65", "101"), "current");
+        assertTrue(supplement.admit(actor, 2, "minecraft:overworld", 4, 102).accepted());
+        assertTrue(actor.fieldWork.pending());
         String hunt = alias.replace("explore_cave", "hunt_entity").replace("iron", "blaze")
             .replace("alias", "follow");
         var old = StrategistBridge.parsePlan(hunt, "current").admit(actor, 2, "minecraft:overworld", 4, 102);

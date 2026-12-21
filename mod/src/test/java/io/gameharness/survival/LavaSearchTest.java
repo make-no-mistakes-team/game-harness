@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.List;
 import java.util.Set;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.FluidBlock;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.world.World;
@@ -259,5 +261,92 @@ final class LavaSearchTest {
         sight.enterDimension(World.NETHER);
         assertNull(water.cue(sight, player, 145));
         assertNull(water.frontier());
+    }
+
+    @Test void checkingASoundDoesNotEntitleAnotherProbeBackAlongTheSameStair() {
+        tread(feet);
+        var tip = feet.east(6);
+        tread(tip);
+        hear("lava", feet, 0, 100);
+        inspect(search.next(sight, feet, null, 100, false));
+        hear("lava", tip, Math.PI, 160);
+        assertNull(search.next(sight, tip, null, 161, false));
+        var cross = tip.south(5);
+        tread(cross);
+        hear("lava", tip, Math.PI / 2, 170);
+        assertEquals(cross, search.next(sight, tip, null, 171, false).stand());
+    }
+
+    @Test void lookingAwayInMidairDoesNotConsumeAnInspection() {
+        var lava = feet.east(4).down();
+        sight.recordObserved(lava, Blocks.LAVA.getDefaultState(), false);
+        tread(feet);
+        var lead = search.next(sight, feet, null, 100, false);
+        Vec3d eye = Vec3d.ofBottomCenter(feet).add(0, 1.62, 0);
+        Vec3d toward = Vec3d.ofCenter(lava).subtract(eye).normalize();
+        for (int i = 0; i < 20; i++)
+            assertTrue(search.inspect(sight, feet, i >= 10, eye, i >= 10 ? toward.negate() : toward));
+        assertSame(lead, search.active());
+        for (int i = 0; i < 14; i++) assertTrue(search.inspect(sight, feet, true, eye, toward));
+        assertNull(search.active());
+    }
+
+    @Test void fragmentedFlowDoesNotBuyRepeatedDownstreamViewsButAHigherLipReopens() {
+        var flow = Blocks.LAVA.getDefaultState().with(FluidBlock.LEVEL, 4);
+        var top = feet.east(4);
+        sight.recordObserved(top, flow, false);
+        tread(top.west(2).up());
+        inspect(search.next(sight, feet, null, 100, false));
+        for (int y = 2; y <= 8; y += 2) {
+            var lower = top.down(y).north(y);
+            sight.recordObserved(lower, flow, false);
+            tread(lower.west(2).up());
+        }
+        var offer = search.opportunity(sight, feet, 120, false);
+        assertFalse(offer.available());
+        assertTrue(offer.reason().contains("upper flow"));
+        assertTrue(LavaSearch.explainedGlow(sight, top.west(6)));
+        assertFalse(LavaSearch.explainedGlow(sight, feet.west(10)));
+        sight.recordObserved(top.up(3), flow, false);
+        tread(top.west(2).up(4));
+        assertEquals(top.up(3), search.next(sight, feet, null, 140, false).focus());
+    }
+
+    @Test void aConnectedLowerRimBeatsLookingDownFromAboveButAnIsolatedLedgeIsNotARoute() {
+        var low = feet.east(4).down(4);
+        for (int i = 0; i <= 4; i++) {
+            var step = feet.east(i).down(i);
+            tread(step);
+            sight.recordObserved(step.up(2), Blocks.AIR.getDefaultState(), false);
+        }
+        for (int i = 2; i < 16; i++) sight.recordObserved(feet.east(i).north(4).down(5),
+            Blocks.LAVA.getDefaultState(), false);
+        var view = search.next(sight, feet, null, 100, true);
+        assertEquals(low, view.stand());
+        var plan = search.takeWalk(feet);
+        assertNotNull(plan);
+        assertEquals(4, plan.steps().size());
+        assertTrue(plan.steps().stream().allMatch(s -> s.toBreak().isEmpty() && s.toPlace().isEmpty()));
+        assertTrue(search.admit(sight, plan, 100, 0));
+        sight.recordObserved(feet.east(3).down(4), Blocks.AIR.getDefaultState(), false);
+        assertFalse(search.admit(sight, plan, 101, 0));
+        var alternative = new LavaSearch().next(sight, feet, null, 102, true);
+        assertNotNull(alternative);
+        assertNotEquals(low, alternative.stand());
+        assertEquals(feet.east(2).down(2), alternative.stand());
+    }
+
+    @Test void moreCellsInAnAlreadyLargePatchDoNotResetTheSameViewButAnotherShelfRemainsUseful() {
+        var rim = feet.east(3).down();
+        for (int i = 0; i < 12; i++) sight.recordObserved(rim.east(i), Blocks.LAVA.getDefaultState(), false);
+        tread(feet);
+        var view = search.next(sight, feet, null, 100, false);
+        assertEquals(feet, view.stand());
+        inspect(view);
+        sight.recordObserved(rim.east(12), Blocks.LAVA.getDefaultState(), false);
+        assertNull(search.next(sight, feet, null, 117, false));
+        var second = rim.east(2).north(2).up(2);
+        tread(second);
+        assertEquals(second, search.next(sight, feet, null, 120, false).stand());
     }
 }

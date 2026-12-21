@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.block.BlockState;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 
 /** A subtitle is a bearing from the listener, never a fluid coordinate or proof of a floor. */
 final class LavaSearch {
@@ -38,7 +39,7 @@ final class LavaSearch {
                 reason, true, estimate, tried, sources, others);
         }
     }
-    record Trial(Candidate view, boolean inspected) {}
+    record Trial(Candidate view, BlockPos from, boolean inspected) {}
 
     static final int LOOK_TICKS = 14;
     static final int BUDGET = 560;
@@ -46,7 +47,8 @@ final class LavaSearch {
     private int epoch = -1;
     private Candidate selected;
     private LavaApproach approach;
-    private int looked, alternatives;
+    private Pathfinder.Plan witnessedWalk;
+    private int looked, turning, alternatives;
     private String summary = "no local lava inspection";
 
     String summary() { return summary; }
@@ -57,6 +59,7 @@ final class LavaSearch {
         history.clear();
         selected = null;
         approach = null;
+        witnessedWalk = null;
         summary = "no local lava inspection";
         epoch = sight.searchEpoch();
     }
@@ -85,7 +88,7 @@ final class LavaSearch {
         var trials = history;
         if (selected != null) {
             trials = new ArrayList<>(history);
-            trials.add(new Trial(selected, false));
+            trials.add(new Trial(selected, approach.origin(), false));
         }
         return new LavaSurvey(sight, feet, underground, trials).choose(null, tick);
     }
@@ -101,8 +104,6 @@ final class LavaSearch {
 
     Lead next(Perception sight, BlockPos feet, Sound heard, int tick, boolean underground) {
         sync(sight);
-        if (selected != null && !active().audio() && feet.equals(active().stand()) && approach.withinBudget(tick))
-            sight.inspectLavaRim(active().focus(), looked);
         if (valid(sight, feet, tick)) {
             approach.observe(feet);
             return active();
@@ -115,19 +116,47 @@ final class LavaSearch {
             return null;
         }
         selected = survey.best();
+        witnessedWalk = survey.witnessedWalk();
         alternatives = offer.alternatives();
         approach = new LavaApproach(feet, active().stand(), tick);
-        looked = 0;
+        looked = turning = 0;
         summary = selected.reason();
         return active();
     }
 
+    Pathfinder.Plan takeWalk(BlockPos from) {
+        var plan = witnessedWalk;
+        witnessedWalk = null;
+        return plan != null && !plan.isEmpty() && from.equals(plan.steps().getFirst().from()) ? plan : null;
+    }
+
     Pathfinder.Options options(boolean underground) {
+        if (selected != null && selected.sources() >= 4
+                && approach.origin().getY() - active().stand().getY() > 1)
+            return new Pathfinder.Options(false, false, false, false, false, true, 1, 0);
         return new Pathfinder.Options(true, underground, false, underground, false, true, 1, 0);
     }
 
     boolean admit(Perception sight, Pathfinder.Plan plan, int tick, int remainingPickUses) {
         return selected != null && approach.admit(sight, plan, tick, remainingPickUses);
+    }
+
+    // Foot-cell equality can happen in midair or while facing away from the bank.
+    // Charge a view only while the normal first-hit rays can sample the requested area.
+    boolean inspect(Perception sight, BlockPos feet, boolean grounded, Vec3d eye, Vec3d facing) {
+        if (selected == null || !active().stand().equals(feet)) return false;
+        Vec3d target = Vec3d.ofCenter(active().focus());
+        if (!grounded || facing.dotProduct(target.subtract(eye).normalize()) < .84) {
+            if (++turning >= 36) finish(false, "could not settle on the view");
+            return true;
+        }
+        if (active().audio()) {
+            // A sound gives no height. Sample high and low inside the actual view.
+            sight.inspectChannelPoint(target.add(0, looked % 3 - 1, 0));
+        } else {
+            sight.inspectLavaRim(active().focus(), looked);
+        }
+        return arrived(feet);
     }
 
     boolean arrived(BlockPos feet) {
@@ -142,11 +171,18 @@ final class LavaSearch {
 
     private void finish(boolean inspected, String result) {
         if (selected == null) return;
-        history.add(new Trial(selected, inspected));
+        history.add(new Trial(selected, approach.origin(), inspected));
         if (history.size() > 96) history.removeFirst();
         summary = selected.reason() + " (" + result + ")";
         selected = null;
         approach = null;
+        witnessedWalk = null;
+    }
+
+    // Light near a witnessed spill does not justify another visit to the
+    // same wall. A new fluid observation is ranked separately by the survey.
+    static boolean explainedGlow(Perception sight, BlockPos light) {
+        return sight.nearestObserved(sight.observedLava(), light, 8, null) != null;
     }
 
     // Applied to intermediate route steps as well as the lookout. Unknown rock remains a

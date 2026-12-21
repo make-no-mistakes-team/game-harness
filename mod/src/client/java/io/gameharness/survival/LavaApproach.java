@@ -36,6 +36,8 @@ final class LavaApproach {
         retreat.add(origin);
     }
 
+    BlockPos origin() { return retreat.getFirst(); }
+
     boolean withinBudget(int tick) {
         return tick - started + RETURN_PER_STEP * (retreat.size() - 1) < LavaSearch.BUDGET;
     }

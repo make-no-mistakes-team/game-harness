@@ -8,6 +8,7 @@ import io.gameharness.survival.LavaSearch.Trial;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
@@ -23,6 +24,7 @@ final class LavaSurvey {
     private final boolean underground;
     private final List<Trial> history;
     private Candidate best;
+    private Map<BlockPos, PortalWorksite.Walk> walks;
     private int options;
     private Opportunity unavailable;
 
@@ -34,6 +36,25 @@ final class LavaSurvey {
     }
 
     Candidate best() { return best; }
+
+    Pathfinder.Plan witnessedWalk() {
+        if (best == null || walks == null || !walks.containsKey(best.lead().stand())) return null;
+        return PortalWorksite.path(walks, best.lead().stand());
+    }
+
+    // Price bank access with the same observed dry steps the caster can use.
+    // Avoid even a one-block shortcut through the edge of a known spill.
+    private PortalWorksite.Walk walk(BlockPos stand) {
+        if (walks == null) {
+            var edge = new HashSet<BlockPos>();
+            for (var lava : sight.observedLava()) {
+                if (lava.getSquaredDistance(feet) > 26 * 26) continue;
+                for (var side : Direction.Type.HORIZONTAL) edge.add(lava.offset(side));
+            }
+            walks = PortalWorksite.walks(PortalCaster.observedProbe(sight), feet, 24, edge);
+        }
+        return walks.get(stand);
+    }
 
     Opportunity choose(Sound heard, int tick) {
         for (var cells : clusters(sight, sight.observedLava(), feet, 32, false)) bank(cells);
@@ -50,7 +71,8 @@ final class LavaSurvey {
     }
 
     private void unavailable(String method, String reason, int tried, int sources) {
-        if (unavailable == null || sources > unavailable.sources())
+        if (unavailable == null || sources > unavailable.sources()
+                || sources == unavailable.sources() && tried > unavailable.tried())
             unavailable = new Opportunity(null, method, reason, false, 0, tried, sources, 0);
     }
 
@@ -127,11 +149,23 @@ final class LavaSurvey {
         var tried = new ArrayList<Trial>();
         for (var trial : history) {
             var view = trial.view();
-            if (view.sound() == null && view.sources() >= sources && cells.contains(view.lead().focus()))
-                tried.add(trial);
+            // After a substantial patch is known, another cell in that same
+            // patch is not a reason to repeat an identical camera position.
+            if (view.sound() == null && view.sources() >= Math.min(10, sources)
+                    && cells.contains(view.lead().focus())) tried.add(trial);
         }
         int height = cells.getFirst().getY();
         if (flow) for (var cell : cells) height = Math.max(height, cell.getY());
+        if (flow && coveredFlow(cells, height)) {
+            unavailable("flow", "checked the upper flow, no additional source seen", 1, 0);
+            return;
+        }
+        int inspected = (int) tried.stream().filter(Trial::inspected).count();
+        if (inspected >= (sources < 4 ? 2 : 4)) {
+            unavailable("bank", "checked " + inspected + " views of " + sources
+                + " adjoining sources, no confirmed site", tried.size(), sources);
+            return;
+        }
         Candidate choice = null;
         boolean unresolved = flow || sources >= 10;
         for (var edge : cells) {
@@ -151,8 +185,26 @@ final class LavaSurvey {
             }
         }
         if (unresolved && choice != null) offer(choice);
-        else unavailable(flow ? "flow" : "bank", unresolved ? "no untried safe rim view"
-            : "small patch with no unseen edge", tried.size(), sources);
+        else if (sources >= 4 && feet.getY() - height > 3 && tried.isEmpty())
+            unavailable("bank", "no witnessed dry steps down to the bank", 0, sources);
+        else unavailable(flow ? "flow" : "bank", !unresolved ? "small patch with no unseen edge"
+            : inspected > 0 ? "rim checked, no further safe angle or new source seen"
+            : "no untried safe rim view", tried.size(), sources);
+    }
+
+    // Sparse rays can split one waterfall into many disconnected fragments.
+    // Lower fragments alone do not buy a second descent. A higher lip or an
+    // actual still patch is a separate question, even right beside the fall.
+    private boolean coveredFlow(List<BlockPos> cells, int height) {
+        for (var trial : history) {
+            if (!trial.inspected() || trial.view().sound() != null) continue;
+            var top = trial.view().lead().focus();
+            if (top.getY() < height || top.getY() - height > 12) continue;
+            for (var cell : cells) {
+                if (cell.getY() == height && top.getSquaredDistance(cell) <= (top.getY() == height ? 16 : 144)) return true;
+            }
+        }
+        return false;
     }
 
     private Candidate lookout(Candidate choice, BlockPos base, BlockPos edge, List<Trial> tried,
@@ -162,19 +214,31 @@ final class LavaSurvey {
             boolean dry = tread(sight, stand);
             if (!dry && (!underground || rise != 1 || across != 0 || stand.getSquaredDistance(feet) > 100)) continue;
             if (!fresh(stand, dry, tried, sources >= 4 ? 4 : 2) || !LavaSearch.safeColumn(sight, stand)) continue;
-            int ticks = estimate(stand, dry);
+            var route = dry && sources >= 4 ? walk(stand) : null;
+            // Do not authorize a blind staircase down over a pool. An elevated
+            // observation is still useful if the lower ledge isn't reachable.
+            if (sources >= 4 && feet.getY() - stand.getY() > 1 && route == null) continue;
+            int ticks = route == null ? estimate(stand, dry) : LavaSearch.LOOK_TICKS + 15 * route.distance();
             if (ticks > LavaSearch.BUDGET) continue;
             // Spend more travel on a substantial patch. Failed angles make
             // another local lead more attractive without writing off a whole area.
             double cost = ticks - 40 * Math.min(sources, 10) + 60 * tried.size()
                 + (unknown ? 0 : 20) + (rise - 1) * 8 + Math.abs(across) * 24;
+            if (route != null) {
+                // Prefer a lower bank within the supply planner's horizontal
+                // reach. Only live use can confirm a scoop.
+                cost -= rise == 1 ? 220 : rise == 2 ? 110 : 30;
+                double horizontal = stand.getSquaredDistance(edge) - rise * rise;
+                if (horizontal <= (rise == 1 ? 10 : rise == 2 ? 5 : 4)) cost -= 45;
+            }
             if (choice != null && cost >= choice.score()) continue;
             if (!canInspect(sight, stand, edge)) continue;
             String reason = sources == 0 ? "check the top of a lava flow" : sources < 10
                 ? "inspect an incomplete bank (" + sources + " still)"
                 : "check dry access to " + sources + " adjoining sources";
             choice = new Candidate(new Lead(stand, edge, false), null, sources, dry, ticks, tried.size(),
-                cost, reason + (dry ? " from a dry tread" : " via a short probe"));
+                cost, reason + (route != null && rise == 1 ? " via witnessed steps to the lip"
+                    : dry ? " from a dry tread" : " via a short probe"));
         }
         return choice;
     }
@@ -198,7 +262,7 @@ final class LavaSurvey {
             if (dry && !view.bank() && !trial.inspected()) continue;
             var old = view.lead().stand();
             boolean sameHeight = Math.abs(old.getY() - stand.getY()) < 2;
-            if (sameHeight && old.getSquaredDistance(stand) < 9) return false;
+            if (sameView(old, stand)) return false;
             if (sameHeight && view.sound() != null) {
                 // Shortening the same blind tunnel is not a new angle on the sound.
                 var listener = view.sound().heardAt();
@@ -212,16 +276,31 @@ final class LavaSurvey {
     }
 
     static boolean spent(Sound sound, List<Trial> history) {
-        int nearby = 0, matching = 0;
+        int nearby = 0, matching = 0, inspected = 0;
         for (var trial : history) {
             var prior = trial.view().sound();
             if (prior == null) continue;
             if (sound.sameSector(prior) && (trial.inspected() || ++matching >= 3)) return true;
-            if (prior.heardAt().getSquaredDistance(sound.heardAt()) <= 12 * 12
-                    && Math.abs(prior.heardAt().getY() - sound.heardAt().getY()) < 2
-                    && Math.cos(prior.cue().bearingRad() - sound.cue().bearingRad()) > .7 && ++nearby >= 4) return true;
+            if (prior.heardAt().getSquaredDistance(sound.heardAt()) <= 10 * 10
+                    && Math.abs(prior.heardAt().getY() - sound.heardAt().getY()) <= 2
+                    && Math.cos(prior.cue().bearingRad() - sound.cue().bearingRad()) > .35) {
+                if (++nearby >= 4 || trial.inspected() && ++inspected >= 2) return true;
+            }
         }
         return false;
+    }
+
+    private boolean retracesProbe(BlockPos stand) {
+        for (var trial : history) {
+            if (trial.view().sound() == null) continue;
+            if (sameView(stand, trial.from())
+                    || trial.inspected() && sameView(stand, trial.view().lead().stand())) return true;
+        }
+        return false;
+    }
+
+    private static boolean sameView(BlockPos a, BlockPos b) {
+        return Math.abs(a.getY() - b.getY()) < 2 && a.getSquaredDistance(b) < 9;
     }
 
     private void listen(Sound sound) {
@@ -253,7 +332,7 @@ final class LavaSurvey {
                     boolean dry = tread(sight, stand);
                     if (!dry && (!underground || distance < reach - 3 || Math.abs(rise) > 2
                             || stand.getManhattanDistance(feet) > LavaApproach.MAX_CUTS / 2)) continue;
-                    if (stand.getSquaredDistance(feet) < 4 || !fresh(stand, dry, tried, 3)
+                    if (stand.getSquaredDistance(feet) < 4 || retracesProbe(stand) || !fresh(stand, dry, tried, 3)
                             || !LavaSearch.safeColumn(sight, stand)) continue;
                     int ticks = estimate(stand, dry);
                     if (ticks > LavaSearch.BUDGET) continue;

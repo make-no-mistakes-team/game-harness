@@ -1,6 +1,8 @@
 package io.gameharness.survival;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.util.math.BlockPos;
@@ -12,19 +14,23 @@ final class CaveJourney {
     private String purpose;
     private int level, failures;
     private boolean active, excavating;
-    private BlockPos target, rejected;
+    private final List<BlockPos> rejected = new ArrayList<>();
+    private BlockPos target, listened, glance;
+    private int glanceUntil, stalled, legTicks, lastCuts;
+    private double closest;
 
     void reset() {
         pause();
         purpose = null;
         failures = 0;
-        rejected = null;
+        rejected.clear();
+        listened = glance = null;
         distance.reset();
     }
 
     void pause() {
         active = false;
-        target = null;
+        target = glance = null;
         distance.pause();
     }
 
@@ -47,7 +53,8 @@ final class CaveJourney {
         if (distance.request(task, from) || task.pos() != null && level != task.pos().getY()) {
             target = null;
             failures = 0;
-            rejected = null;
+            rejected.clear();
+            listened = glance = null;
         }
         if (task.pos() != null) level = task.pos().getY();
         active = true;
@@ -71,20 +78,61 @@ final class CaveJourney {
 
     void arrive() {
         failures = 0;
-        rejected = target = null;
+        target = null;
+        rejected.clear();
     }
 
     void reject() {
         if (target == null) return;
-        rejected = target;
+        rejected.add(target);
         target = null;
         failures++;
+    }
+
+    // A directed journey has no resource-specific authority. Check an in-course
+    // sound from the present junction, without leaving the bearing or digging to it.
+    BlockPos glance(BlockPos feet, Double bearing, int tick) {
+        if (glance != null && tick < glanceUntil && feet.getSquaredDistance(listened) <= 4) return glance;
+        glance = null;
+        if (bearing == null || Math.cos(bearing - distance.bearing()) < .6
+                || listened != null && listened.getSquaredDistance(feet) < 9 * 9) return null;
+        listened = feet;
+        glanceUntil = tick + 10;
+        glance = feet.add((int) Math.round(6 * Math.cos(bearing)), 0, (int) Math.round(6 * Math.sin(bearing)));
+        return glance;
+    }
+
+    boolean alongCourse(BlockPos feet, BlockPos candidate) {
+        double x = candidate.getX() - feet.getX(), z = candidate.getZ() - feet.getZ();
+        double gain = x * Math.cos(distance.bearing()) + z * Math.sin(distance.bearing());
+        return gain >= -1 && gain >= .35 * Math.hypot(x, z) - 1;
+    }
+
+    // Count only ticks spent on this leg, never a defensive retreat. A partial
+    // route that keeps restarting at the same lip cannot hold the journey forever.
+    boolean stalled(BlockPos feet, int cuts) {
+        double gap = Math.sqrt(feet.getSquaredDistance(target));
+        if (legTicks++ == 0 || gap < closest - .75 || cuts != lastCuts) {
+            closest = gap;
+            lastCuts = cuts;
+            stalled = 0;
+        } else stalled++;
+        return stalled >= (excavating ? 180 : 90) || legTicks >= (excavating ? 1400 : 360);
     }
 
     /** Prefer a visible walkable extension. Only a short probe may hypothesize rock;
      * the mining planner still has to recheck every step and avoid fluids. */
     void plan(BlockPos feet, Collection<Perception.CaveSight> sights, Function<BlockPos, BlockPos> tread,
               Predicate<BlockPos> safe, boolean canMine) {
+        plan(feet, sights, tread, safe, canMine, null);
+    }
+
+    void plan(BlockPos feet, Collection<Perception.CaveSight> sights, Function<BlockPos, BlockPos> tread,
+              Predicate<BlockPos> safe, boolean canMine, Perception terrain) {
+        // After the ordinary alternatives fail, allow one newly seen dry
+        // extension to reopen the route, but no more speculative excavation.
+        if (failures >= 4) return;
+        legTicks = stalled = 0;
         double heading = distance.bearing();
         double dx = Math.cos(heading), dz = Math.sin(heading);
         double best = Double.NEGATIVE_INFINITY;
@@ -97,16 +145,39 @@ final class CaveJourney {
             double gain = x * dx + z * dz;
             if (gain < 2) continue;
             BlockPos stand = tread.apply(pos);
-            if (stand == null || !usable(stand, safe)) continue;
+            if (stand == null || !usable(stand, safe) || !alongCourse(feet, stand)
+                    || Math.abs(stand.getY() - level) > Math.max(4, Math.abs(feet.getY() - level))) continue;
             double score = gain - .6 * Math.abs(x * dz - z * dx) - 1.5 * Math.abs((double) stand.getY() - level);
             if (score > best) {
                 target = stand;
                 best = score;
             }
         }
-        if (target != null || !canMine) return;
+        // A sunlit bank or a gallery in unfamiliar rock may never be labelled
+        // a cave. Check remembered footing along the course before tunnelling.
+        if (terrain != null && target == null) {
+            for (int turn : new int[]{0, -1, 1, -2, 2}) {
+                double angle = heading + turn * Math.PI / 8;
+                for (int range = 12; range >= 4; range--) {
+                    var column = feet.add((int) Math.round(range * Math.cos(angle)), 0,
+                        (int) Math.round(range * Math.sin(angle)));
+                    for (int y = -3; y <= 3; y++) {
+                        var stand = column.up(y);
+                        if (!LavaSurvey.tread(terrain, stand) || !usable(stand, safe)
+                                || Math.abs(stand.getY() - level) > Math.max(4, Math.abs(feet.getY() - level))) continue;
+                        double score = range * Math.cos(angle - heading) - Math.abs(turn) * 2
+                            - Math.abs(stand.getY() - level);
+                        if (score > best) {
+                            target = stand;
+                            best = score;
+                        }
+                    }
+                }
+            }
+        }
+        if (target != null || !canMine || exhausted()) return;
         int dy = Integer.compare(level, feet.getY()) * (int) Math.min(4L, Math.abs((long) level - feet.getY()));
-        for (int attempt = failures; attempt < 3; attempt++) {
+        for (int attempt = 0; attempt < 3; attempt++) {
             double angle = heading + (attempt == 0 ? 0 : attempt == 1 ? Math.PI / 3 : -Math.PI / 3);
             BlockPos end = feet.add((int) Math.round(8 * Math.cos(angle)), dy, (int) Math.round(8 * Math.sin(angle)));
             if (!usable(end, safe)) continue;
@@ -117,6 +188,7 @@ final class CaveJourney {
     }
 
     private boolean usable(BlockPos pos, Predicate<BlockPos> safe) {
-        return (rejected == null || rejected.getSquaredDistance(pos) > 4) && safe.test(pos);
+        for (var blocked : rejected) if (blocked.getSquaredDistance(pos) <= 4) return false;
+        return safe.test(pos);
     }
 }

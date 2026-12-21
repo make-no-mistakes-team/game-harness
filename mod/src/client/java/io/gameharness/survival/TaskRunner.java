@@ -4606,14 +4606,19 @@ final class TaskRunner {
         BlockPos feet = player.getBlockPos();
         LavaSearch search = caves.lava;
         var old = search.active();
+        if (old == null && !player.isOnGround()) return false;
         var lead = search.next(perception, feet, perception.recentLavaSound(feet, tick), tick, underground);
         if (lead != old) {
-            if (lead != null) caves.abandonProbeLeg();
+            if (lead != null) {
+                caves.abandonProbeLeg();
+                caves.setActiveFrontier(null);
+                caveLightTarget = null;
+            }
             route.clear();
             branchWaypoint = null;
         }
         if (lead == null) return false;
-        if (search.arrived(feet)) {
+        if (search.inspect(perception, feet, player.isOnGround(), player.getEyePos(), player.getRotationVec(1))) {
             route.clear();
             motor.lookAtPoint(Vec3d.ofCenter(lead.focus()), Motor.LookMode.SCAN);
             statusText = lead.audio() ? "checking the passage toward lava sounds" : "inspecting the upper lava rim";
@@ -4622,8 +4627,9 @@ final class TaskRunner {
         statusText = lead.audio() ? "following lava sounds" : "approaching a dry flank above lava";
         var plan = route.currentPlan();
         if (!route.hasPlan() || !lead.stand().equals(plan.bestNode())) {
-            plan = pathfinder.search(perception, player, feet, Pathfinder.Goal.near(lead.stand(), 0),
-                search.options(underground));
+            plan = search.takeWalk(feet);
+            if (plan == null) plan = pathfinder.search(perception, player, feet,
+                Pathfinder.Goal.near(lead.stand(), 0), search.options(underground));
             if (!plan.isEmpty() && plan.complete()) route.setPlan(plan);
         }
         if (plan.isEmpty() || !search.admit(perception, plan, tick, PortalSurvey.Stock.carried(player).pickUses())) {
@@ -4798,7 +4804,10 @@ final class TaskRunner {
 
                 // Prioritize investigating visible distant cave light glows (often underground lava pools!)
                 Double lavaAudioRad = caves.lava.bearing(perception, player.getBlockPos(), currentTick);
-                BlockPos visibleGlow = caves.nearbyGlow(perception.observedCaveLights(), feet, blacklistedTargets);
+                if (caveLightTarget != null && LavaSearch.explainedGlow(perception, caveLightTarget)) {
+                    caveLightTarget = null;
+                    route.clear();
+                }
                 if (caveLightTarget != null) {
                     if (caves.isVisitedOrUnreachable(caveLightTarget) || blacklistedTargets.contains(caveLightTarget)
                             || feet.getSquaredDistance(caveLightTarget) <= 4.5 * 4.5
@@ -4810,6 +4819,7 @@ final class TaskRunner {
                         caves.beginGlance(player.getYaw(), 10);
                     }
                 }
+                BlockPos visibleGlow = unexplainedGlow(feet);
                 if (caveLightTarget == null && visibleGlow != null && caves.activeFrontier() == null) {
                     caveLightTarget = visibleGlow.toImmutable();
                     caveLightTargetTicks = 0;
@@ -4976,7 +4986,7 @@ final class TaskRunner {
                         && (currentTick % 8 == 0 || !route.hasPlan() || atDepth && branchWaypoint == null)) {
                     if (tryStartCaveSafeDescent(player, world, targetY)) return;
                     BlockPos glow = caves.readyForLead(feet, currentTick)
-                        ? caves.nearbyGlow(perception.observedCaveLights(), feet, blacklistedTargets) : null;
+                        ? unexplainedGlow(feet) : null;
                     BlockPos passage = glow == null ? caves.breakthrough(perception.observedCaveSights(), perception,
                         feet, player.getYaw(), targetY, currentTick) : null;
                     BlockPos lead = glow != null ? glow : passage;
@@ -5007,6 +5017,15 @@ final class TaskRunner {
                 tickDescentAndBranchMine(player, world, purpose, targetY, currentTick);
             }
         }
+    }
+
+    private BlockPos unexplainedGlow(BlockPos feet) {
+        var lights = perception.observedCaveLights();
+        var nearest = caves.nearbyGlow(lights, feet, blacklistedTargets);
+        if (nearest == null || !LavaSearch.explainedGlow(perception, nearest)) return nearest;
+        var other = lights.stream().filter(p -> feet.getSquaredDistance(p) <= 28 * 28
+            && !LavaSearch.explainedGlow(perception, p)).toList();
+        return caves.nearbyGlow(other, feet, blacklistedTargets);
     }
 
     private static final Direction[] BRANCH_DIRECTIONS = {Direction.EAST, Direction.SOUTH, Direction.WEST, Direction.NORTH};
@@ -5563,15 +5582,25 @@ final class TaskRunner {
             finishActive("completed", "underground search covered " + caveJourney.netBlocks() + " net blocks", tick);
             return;
         }
-        if (caveJourney.exhausted()) {
-            finishActive("partial", "underground approaches blocked; choose a different bearing or level", tick);
-            return;
-        }
         if (!caveJourney.hasLeg()) {
-            if (tryStartCaveSafeDescent(player, world, caveJourney.level())) return;
+            if (player.isOnGround() && !player.isTouchingWater() && !motor.isMining()
+                    && !route.isMidPillar() && !route.isMidBridge()) {
+                var glimpse = caveJourney.glance(feet, caves.lava.bearing(perception, feet, tick), tick);
+                if (glimpse != null) {
+                    var aim = Vec3d.ofCenter(glimpse);
+                    motor.lookAtPoint(aim, Motor.LookMode.SCAN);
+                    perception.inspectChannelPoint(aim);
+                    perception.inspectChannelPoint(aim.add(0, tick % 3 - 1, 0));
+                    statusText = "checking a sound along the underground route";
+                    return;
+                }
+            }
+            var drop = descent == null ? null : descent.lastOverlook();
+            if (drop != null && caveJourney.alongCourse(feet, drop.dropCol())
+                    && tryStartCaveSafeDescent(player, world, caveJourney.level())) return;
             caveJourney.plan(feet, perception.observedCaveSights(), pos -> caves.observedTread(perception, pos),
-                pos -> !perception.isNearKnownLava(pos.getX(), pos.getY(), pos.getZ()) && !behindRetreat(feet, pos),
-                hasAnyPickaxe(player) && !reflexes.flood.near(feet));
+                pos -> LavaSearch.safeColumn(perception, pos) && !behindRetreat(feet, pos),
+                !caveJourney.exhausted() && hasAnyPickaxe(player) && !reflexes.flood.near(feet), perception);
             if (!caveJourney.hasLeg()) {
                 finishActive("partial", "no safe underground passage along this bearing", tick);
                 return;
@@ -5580,6 +5609,13 @@ final class TaskRunner {
             replanCooldown = 0;
         }
         BlockPos target = caveJourney.target();
+        if (caveJourney.stalled(feet, route.blocksBrokenCount()) && !motor.isMining()
+                && !route.isMidPillar() && !route.isMidBridge() && player.isOnGround()) {
+            caveJourney.reject();
+            route.clear();
+            statusText = "checking a different approach along the cave bearing";
+            return;
+        }
         var goal = Pathfinder.Goal.near(target, 1.8);
         RouteExecutor.Status st = caveJourney.excavating()
             ? navigateToward(player, goal, Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10, true), tick)

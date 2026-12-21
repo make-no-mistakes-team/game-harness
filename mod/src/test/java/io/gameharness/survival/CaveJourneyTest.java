@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import static org.junit.jupiter.api.Assertions.*;
 import java.util.List;
+import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
@@ -63,5 +64,46 @@ final class CaveJourneyTest {
         }
         assertEquals(0, trip.snapshot().bearingDegrees());
         assertEquals(160, trip.netBlocks());
+    }
+
+    @Test void aGlanceAtAJunctionIsBoundedAndNeverReversesTheSuppliedCourse() {
+        trip.admit(seek("underground:check the passage", FEET.east(30)), START, true);
+        trip.observe(START, "plains", 0, 1);
+        assertNull(trip.glance(FEET, Math.PI, 2));
+        var peek = trip.glance(FEET, Math.PI / 4, 3);
+        assertTrue(peek.getX() > FEET.getX());
+        assertEquals(peek, trip.glance(FEET, null, 8));
+        assertNull(trip.glance(FEET, Math.PI / 4, 20));
+        assertFalse(trip.hasLeg());
+        assertEquals(0, trip.netBlocks());
+    }
+
+    @Test void witnessedLevelTreadNeedsNeitherACaveWallLabelNorAPick() {
+        VanillaTags.load();
+        trip.admit(seek("underground:an opening", FEET.east(40)), START, true);
+        trip.observe(START, "plains", 0, 1);
+        var sight = new Perception(null, false);
+        var passage = FEET.east(8);
+        var steep = FEET.east(18).up(9);
+        var openings = List.of(new Perception.CaveSight(steep, steep.getY(), 0, false, 1));
+        trip.plan(FEET, openings, p -> p, p -> true, false, sight);
+        assertFalse(trip.hasLeg());
+        sight.recordObserved(passage, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(passage.up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(passage.down(), Blocks.NETHERRACK.getDefaultState(), false);
+        trip.plan(FEET, openings, p -> p, p -> true, false, sight);
+        assertEquals(passage, trip.target());
+        assertFalse(trip.excavating());
+    }
+
+    @Test void repeatedPartialRoutesLoseTheirLegWhileRealCutsAndAdvancesKeepIt() {
+        trip.admit(seek("underground:passages", FEET.east(50)), START, true);
+        trip.observe(START, "plains", 0, 1);
+        trip.plan(FEET, List.of(), p -> p, p -> true, true);
+        for (int i = 0; i < 150; i++) assertFalse(trip.stalled(FEET, 0));
+        for (int i = 0; i < 150; i++) assertFalse(trip.stalled(FEET, 1));
+        for (int i = 0; i < 150; i++) assertFalse(trip.stalled(FEET.east(), 1));
+        for (int i = 0; i < 50; i++) trip.stalled(i % 2 == 0 ? FEET : FEET.east(), 1);
+        assertTrue(trip.stalled(FEET, 1));
     }
 }

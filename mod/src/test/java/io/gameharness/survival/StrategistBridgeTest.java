@@ -22,6 +22,26 @@ class StrategistBridgeTest {
             gui, reflexes, null, null, null, "custom");
     }
 
+    @Test void anActiveFurnaceIsNotAGrantForAnotherTrip() throws ReflectiveOperationException {
+        var actor = actor();
+        var loaded = TaskRunner.class.getDeclaredField("smeltLoaded");
+        var due = TaskRunner.class.getDeclaredField("smeltReadyTick");
+        loaded.setAccessible(true);
+        due.setAccessible(true);
+        loaded.setBoolean(actor, true);
+        due.setInt(actor, 700);
+        assertTrue(actor.mayLeaveBatch(100, 140));
+        assertFalse(actor.mayLeaveBatch(560, 140));
+        assertFalse(actor.mayLeaveBatch(600, 100));
+        var smelt = new TaskRunner.Task("cook", TaskRunner.TaskKind.SMELT, "raw_iron", 3, null, true, "model");
+        assertTrue(actor.applyModelPlan(List.of(smelt), false, true, null, 70, 90).accepted());
+        assertTrue(actor.isModelControlled());
+        assertFalse(actor.mayLeaveBatch(100, 140), "no new wood or rock cuts");
+        assertFalse(actor.mayLeaveBatch(100, 100), "no chase after another drop");
+        assertEquals(600, actor.activeSmeltRemainingTicks(100));
+        assertEquals(0, actor.activeSmeltRemainingTicks(700));
+    }
+
     @Test void delayedLandingAddsOnlyNewIdleWorkAndPreservesTheArrivalCheck() {
         var actor = actor();
         var fields = actor.fieldWork;

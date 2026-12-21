@@ -506,6 +506,14 @@ final class TaskRunner {
 
     private boolean smeltCooking(int tick) { return smeltLoaded && tick < smeltReadyTick; }
 
+    // A standard model smelt owns this batch through pickup. Its timer
+    // does not grant optional mining, logging or a trip after loose items.
+    // camp:smelt is the explicit way to leave a furnace working.
+    boolean mayLeaveBatch(int tick, int returnTicks) {
+        return !modelControlled && !changingPlan && !smeltRecovery && !smeltFuelFailed
+            && smeltLoaded && !smeltCollecting && smeltReadyTick - tick > returnTicks;
+    }
+
     private boolean smeltCommitted() {
         return active != null && active.kind() == TaskKind.SMELT && placedFurnacePos != null
             && (smeltPlacementTick >= 0 || smeltOwnsFurnace || unfinishedSmelts.containsKey(placedFurnacePos));
@@ -1164,7 +1172,7 @@ final class TaskRunner {
                 && active.kind() != TaskKind.DESCEND_DROP
                 && active.kind() != TaskKind.CAST_PORTAL
                 && (active.kind() != TaskKind.SMELT
-                    || (smeltLoaded && !smeltCollecting && client.currentScreen == null && currentTick < smeltReadyTick - 100))));
+                    || (client.currentScreen == null && mayLeaveBatch(currentTick, 100)))));
         if (allowDropPickup) {
             ItemEntity nearbyValuable = findNearbyValuableDrop(player, 6.0);
             if (tickLowPickup(player, world, nearbyValuable, currentTick)) return;
@@ -3362,7 +3370,7 @@ final class TaskRunner {
             return false;
         }
         boolean smelting = active != null && active.kind() == TaskKind.SMELT;
-        if (smelting && (!smeltLoaded || smeltCollecting || currentTick >= smeltReadyTick - 140
+        if (smelting && (!mayLeaveBatch(currentTick, 140)
                 || placedFurnacePos == null || placedFurnacePos.getSquaredDistance(player.getBlockPos()) > 12 * 12)) {
             stopOreStep();
             return false;
@@ -3909,12 +3917,11 @@ final class TaskRunner {
             return;
         }
 
-        // While smelting: if >7s remain and healthy, do productive nearby work within ~11m of the furnace
-        // (mine nearby coal/iron ore, chop nearby logs, or mine nearby stone/widen workspace), then return in time!
+        // Player only can look for additional supplies during a long batch.
         if (smeltCooking(currentTick) && client.currentScreen == null) {
             int remTicks = smeltReadyTick - currentTick;
             double distToFurnaceSq = player.getBlockPos().getSquaredDistance(furnace);
-            boolean canDoProductiveChore = !settling && remTicks > 140
+            boolean canDoProductiveChore = mayLeaveBatch(currentTick, 140)
                 && player.getHealth() >= 13.0f
                 && !player.isTouchingWater()
                 && perception.visibleHostiles().isEmpty()

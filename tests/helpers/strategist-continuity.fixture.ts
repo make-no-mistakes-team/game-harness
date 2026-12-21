@@ -153,6 +153,37 @@ try {
   }
   await stalled.stop();
 
+  for (const mode of ["landing", "append", "lateVisit", "steal", "retry"]) {
+    let turns = 0;
+    const descent = { activePhase: "stair_carve" };
+    const run = await scenario("descent-" + mode, { activeTask: route, descent }, async save => {
+      if (mode === "retry" && !turns++) return null;
+      now += 20_000;
+      await save({ tick: 460, visit: mode === "lateVisit" ? 2 : 1,
+        activeTask: mode === "landing" ? null : route,
+        descent: mode === "landing" ? { activePhase: "idle" } : descent });
+      if (mode === "steal") return { ...append, replaceQueue: true };
+      return mode === "append" ? append : { fieldWork: [idle] };
+    });
+    if (mode === "retry") {
+      assert.equal(run.result().providerErrors, 1);
+      await run.advance(16_000);
+      assert.equal(run.result().requests, 2);
+    }
+    if (mode === "lateVisit" || mode === "steal") {
+      assert.equal(run.result().plansPublished, 0);
+    } else {
+      assert.equal(run.result().plansPublished, 1);
+      const pending = await run.readPlan();
+      assert.equal(pending.replaceQueue, false);
+      assert.equal(pending.combatStance, undefined);
+      assert.equal(pending.descentMethod, undefined);
+      if (mode === "append") assert.equal(pending.tasks.length, 1);
+      else assert.deepEqual(pending.fieldWork, [idle]);
+    }
+    await run.stop();
+  }
+
   const cooking = await scenario("cooking", {}, async () => append);
   await cooking.ack();
   await cooking.advance(25_000, { activeTask: { ...cut, kind: "smelt", source: "local", id: "local-1" },

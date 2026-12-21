@@ -117,6 +117,9 @@ test("already-held supplies and the same chest twice are poor insurance against 
   expect(window.inspect({ ...state, inventory: { ...inventory, raw_iron: 1 } }).state).toBe("buffered");
   expect(window.inspect({ ...state, queuedTasks: [{ ...loot, id: "different", pos: [1, 64, 9] }] }).state)
     .toBe("buffered");
+  const returning = { ...state, activeTask: { ...cut, kind: "descend_drop" } };
+  expect(window.inspect({ ...returning, queuedTasks: [{ ...loot, knownEmpty: true }] }).state).toBe("uncovered");
+  expect(window.inspect({ ...returning, queuedTasks: [loot] }).state).toBe("buffered");
 });
 
 test("production loop handles delayed permissions, detours, protected waits and failed reviews", async () => {

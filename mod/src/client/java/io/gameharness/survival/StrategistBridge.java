@@ -190,10 +190,10 @@ final class StrategistBridge {
         // Active & queued tasks
         TaskRunner.Task active = runner.activeTask();
         if (active != null) {
-            root.add("activeTask", taskJson(active));
+            root.add("activeTask", taskJson(active, runner));
         }
         JsonArray q = new JsonArray();
-        for (TaskRunner.Task t : runner.queuedTasks()) q.add(taskJson(t));
+        for (TaskRunner.Task t : runner.queuedTasks()) q.add(taskJson(t, runner));
         root.add("queuedTasks", q);
         root.add("modelOrders", dispositions(runner.liveOrders()));
         root.add("fieldWork", runner.fieldWork.summary());
@@ -242,8 +242,10 @@ final class StrategistBridge {
         env.addProperty("visibleDrops", perception.visibleDrops().size());
         env.addProperty("nearbyTables", perception.observedTables().size());
         env.addProperty("nearbyFurnaces", perception.observedFurnaces().size());
-        env.addProperty("visibleContainers", perception.observedContainers().size());
-        BlockPos nearChest = perception.nearestObserved(perception.observedContainers(), feet, 48.0, null);
+        var offers = perception.observedContainers().stream()
+            .filter(p -> !runner.emptyContainer(p)).collect(java.util.stream.Collectors.toSet());
+        env.addProperty("visibleContainers", offers.size());
+        BlockPos nearChest = perception.nearestObserved(offers, feet, 48.0, null);
         if (nearChest != null) {
             JsonObject nc = new JsonObject();
             nc.addProperty("x", nearChest.getX());
@@ -718,13 +720,15 @@ final class StrategistBridge {
         return o.has(key) && o.get(key).isJsonPrimitive() ? o.get(key).getAsString() : "";
     }
 
-    private static JsonObject taskJson(TaskRunner.Task t) {
+    static JsonObject taskJson(TaskRunner.Task t, TaskRunner runner) {
         JsonObject o = new JsonObject();
         o.addProperty("id", t.id());
         o.addProperty("kind", t.kind().name().toLowerCase());
         o.addProperty("target", t.target());
         o.addProperty("count", t.count());
         o.addProperty("source", t.source());
+        if (t.kind() == TaskRunner.TaskKind.INTERACT_BLOCK && ChestVisit.requested(t.target())
+                && runner.emptyContainer(t.pos())) o.addProperty("knownEmpty", true);
         if (t.prerequisite() != null) o.addProperty("prerequisite", t.prerequisite());
         if (t.pos() != null) {
             JsonArray p = new JsonArray(3);

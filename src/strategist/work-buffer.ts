@@ -8,6 +8,7 @@ export interface Order {
   count: number;
   prerequisite?: string;
   pos?: readonly number[];
+  knownEmpty?: boolean;
 }
 
 interface Snapshot {
@@ -52,6 +53,7 @@ function covered(target: Target, earlier: Order[]) {
 // already in the pack might still be spent before its check runs.
 function addsWork(order: Order, earlier: Order[], state: Snapshot) {
   if (container(order)) {
+    if (order.knownEmpty) return false;
     return !earlier.some(other => container(other)
       && (!order.pos || !other.pos || order.pos.every((n, i) => n === other.pos?.[i])));
   }

@@ -583,7 +583,8 @@ export function composeMacroStrategist(options: StrategistOptions,
     return backoffMs;
   }
 
-  async function callModel(st: LiveState, buffer: WorkBuffer, travel: ReturnType<JourneyReview["assess"]>): Promise<void> {
+  async function callModel(st: LiveState, buffer: WorkBuffer, travel: ReturnType<JourneyReview["assess"]>,
+                           preparingTail = false): Promise<void> {
     if (!authHandle || signal.aborted) return;
     const { session } = authHandle;
     if (!session.streamFn) return;
@@ -630,6 +631,8 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (options.objective) parts.push(`Objective: ${options.objective}`);
     const continuity = continuityPrompt(buffer);
     if (continuity) parts.push(continuity);
+    if (preparingTail) parts.push("A local descent is in progress. Preserve its controls. You can append independent work " +
+      "or grant an idle alternative now for the landing. Leave replaceQueue=false.");
     if (travel) parts.push(
       "Review the yield of the trip across recent orders. Compare the next stretch with a specific alternative. " +
       "A necessary return or a new lead can justify the cost. If the same tactic has failed repeatedly, " +
@@ -736,6 +739,11 @@ export function composeMacroStrategist(options: StrategistOptions,
       // Replacing orders or changing permissions still requires observing it.
       const appendOnly = !parsed.replaceQueue && parsed.tasks.length > 0 && parsed.fieldWork === null;
       const idleGrant = parsed.fieldWork?.some(rule => rule.when === "idle");
+      if (preparingTail && (parsed.replaceQueue || parsed.goalComplete
+          || parsed.fieldWork?.some(rule => rule.when !== "idle"))) {
+        await logEvent("plan_discarded", { ...request, category: "descent_in_progress" });
+        return;
+      }
       const keepOnly = !parsed.goalComplete && !parsed.tasks.length && !idleGrant;
       if (current.appliedPlan?.planId !== st.appliedPlan?.planId || unseenWork(st, current, appendOnly)
           || (keepOnly && !itinerary(current).some(t => t.id === ongoing?.id))) {
@@ -745,6 +753,12 @@ export function composeMacroStrategist(options: StrategistOptions,
       }
       const planId = randomUUID();
 
+      // Replenishment cannot set the actor's current combat, excavation
+      // or descent preferences. The new orders retain their own safe mode.
+      const controls = preparingTail ? {} : {
+        excavationMode: parsed.excavationMode, combatStance: parsed.combatStance,
+        descentMethod: parsed.descentMethod, waitStyle: parsed.waitStyle,
+      };
       const wire = {
         v: 2,
         run: runId,
@@ -760,10 +774,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         rationale: parsed.rationale,
         memoryNotes: parsed.memoryNotes,
         replaceQueue: parsed.replaceQueue,
-        excavationMode: parsed.excavationMode,
-        combatStance: parsed.combatStance,
-        descentMethod: parsed.descentMethod,
-        waitStyle: parsed.waitStyle,
+        ...controls,
         goalComplete: parsed.goalComplete,
         fieldWork: parsed.fieldWork,
         tasks: parsed.tasks,
@@ -794,10 +805,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         latencyMs: Math.round(performance.now() - startedMs),
         rationale: displayThought(parsed.rationale),
         ...(thinking.trim() ? { summary: displayThought(thinking) } : {}),
-        excavationMode: parsed.excavationMode,
-        combatStance: parsed.combatStance,
-        descentMethod: parsed.descentMethod,
-        waitStyle: parsed.waitStyle,
+        ...controls,
         fieldWork: parsed.fieldWork,
         tasks: parsed.tasks,
       });
@@ -933,7 +941,8 @@ export function composeMacroStrategist(options: StrategistOptions,
         const cooldownMs = fast ? MIN_COOLDOWN_MS
           : criticalCombat ? 16_000 : freshFailure || newSignal || travel || invalidOrder ? 8_000
           : schedule.cooldownMs;
-        const eligible = (!midDescent || urgent)
+        const prefetch = midDescent && !urgent && schedule.replenish;
+        const eligible = (!midDescent || urgent || prefetch)
           && (requests === 0 || onLocalIdle || newSignal || travel || !!invalidOrder || freshFailure || schedule.replenish || (urgent && key !== lastTriggerKey)
               || ((buffer.state === "uncovered" || st.surfaceSurvey?.phase === "surveying" || traveling
                     || !!st.stallAlert?.active || !!st.macroLoopAlert?.active)
@@ -950,7 +959,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastRequestAt = now;
           if (visibleHostiles > 0) lastHostileRequestAt = now;
           const before = plansPublished;
-          await callModel(st, buffer, travel);
+          await callModel(st, buffer, travel, prefetch);
           lastReplyAt = Date.now();
           // A transport failure or discarded answer did not address the trigger.
           // Keep the normal cooldown and provider backoff on every attempt.

@@ -475,6 +475,7 @@ final class TaskRunner {
     void arriving(String status) { statusText = status; }
     Task activeTask() { return active; }
     List<Task> queuedTasks() { return new ArrayList<>(queue); }
+    boolean emptyContainer(BlockPos at) { return at != null && containers.depleted(at); }
     List<OrderLedger.Disposition> liveOrders() { return orders.liveOrders(); }
     List<TaskReceipt> executionReceipts() { return orders.executionReceipts(); }
     /** Revisit a replacement delayed by an airborne tick even if combat

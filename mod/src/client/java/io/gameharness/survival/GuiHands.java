@@ -27,6 +27,7 @@ import net.minecraft.client.util.Window;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -1745,6 +1746,34 @@ final class GuiHands {
             if (!stack.isEmpty() && fuelRank(stack) > 0) ticks += fuels.getFuelTicks(stack) * stack.getCount();
         }
         return ticks / 200;
+    }
+
+    // Only for idle orders with non-fuel inputs. Each furnace load can
+    // draw on one stack. Two separate half-cooks may expire between loads.
+    // As in prepareSmeltFuel, combustible logs can first become planks.
+    static int reservedCooks(Inventory pack, java.util.function.ToIntFunction<ItemStack> burn) {
+        int cooks = 0;
+        var empty = new FurnaceBatch(0, 0, 0, 0, 0, 200);
+        for (int i = 0; i < Math.min(PlayerInventory.MAIN_SIZE, pack.size()); i++) {
+            var stack = pack.getStack(i);
+            if (stack.isEmpty() || fuelRank(stack) == 0) continue;
+            int heat = burn.applyAsInt(stack);
+            if (heat <= 0) continue;
+            if (stack.isIn(ItemTags.LOGS)) heat = RecipeId.PLANKS.batch * FurnaceBatch.PLANK_TICKS;
+            var load = empty.plan(64, 64, stack.getCount(), heat);
+            if (load != null) cooks += load.input();
+            if (cooks >= 64) return 64;
+        }
+        return cooks;
+    }
+
+    static int furnaceStock(Inventory pack, Item item) {
+        int count = 0;
+        for (int i = 0; i < Math.min(PlayerInventory.MAIN_SIZE, pack.size()); i++) {
+            var stack = pack.getStack(i);
+            if (stack.isOf(item)) count += stack.getCount();
+        }
+        return count;
     }
 
     static boolean needsFuelPlanks(ClientPlayerEntity player, Item input, int requested, int paidTicks) {

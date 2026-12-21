@@ -18,6 +18,31 @@ class FieldWorkTest {
     private final Rule ore = new Rule(NEARBY, MINE_ORE, "iron", 5);
     private final Rule scout = new Rule(IDLE, EXPLORE_CAVE, "lava", -54);
 
+    @Test void noIdleLoadFromAProspectiveDropOrMissingFuel() {
+        var batch = new Rule(IDLE, SMELT, "raw_iron", 8);
+        assertThrows(IllegalArgumentException.class, () -> new Rule(NEARBY, SMELT, "raw_iron", 8));
+        assertThrows(IllegalArgumentException.class, () -> new Rule(IDLE, SMELT, "charcoal", 1));
+        assertThrows(IllegalArgumentException.class, () -> new Rule(IDLE, SMELT, "sand", 65));
+        fields.accept("find", true, List.of(ore, batch, scout));
+        assertFalse(fields.waitingBatch(r -> false));
+        assertNull(fields.choose(false, true, BlockPos.ORIGIN, 50, t -> false, t -> null));
+        var pickup = fields.choose(false, true, BlockPos.ORIGIN, 55, t -> false, t -> t);
+        assertEquals(MINE_ORE, pickup.kind());
+        assertEquals(2, fields.summary().size());
+        // A missing input leaves the permission unused and can't hold up the next option.
+        assertEquals(EXPLORE_CAVE, fields.choose(true, true, BlockPos.ORIGIN, 75, t -> false, t -> null).kind());
+        assertNull(fields.choose(true, true, BlockPos.ORIGIN, 76, t -> false, t -> null));
+        assertTrue(fields.waitingBatch(r -> r.count() == 8));
+        var cook = fields.choose(true, true, BlockPos.ORIGIN, 100, t -> false, t -> t);
+        assertEquals("find-field-2", cook.id());
+        assertEquals(SMELT, cook.kind());
+        assertFalse(fields.pending());
+        assertFalse(fields.canAppendIdle(List.of(batch), 90));
+        fields.accept("new", false, List.of(batch));
+        assertNull(fields.choose(true, true, BlockPos.ORIGIN, 140, t -> true, t -> fail("already satisfied")));
+        assertFalse(fields.pending());
+    }
+
     @Test void seeingOreBetweenTravelChecksPreservesAStandaloneSearchAcrossAShortVein() {
         var search = new Task("cave", EXPLORE_CAVE, "iron", 16, null, true, "model");
         var other = new Task("other", EXPLORE_CAVE, "coal", 16, null, true, "model");

@@ -3381,8 +3381,10 @@ final class TaskRunner {
                 && bestPickaxeTier(player) < miningFace.targetKind().requiredTier()) {
             return recoverOrFinishOre(player, currentTick);
         }
-        boolean handoff = vein != null && yieldVein(miningFace, active, queue.peekFirst(), changingPlan,
-            GuiHands.countItem(player, OreRecovery.drop(vein)), oreRecovery.pending(vein));
+        boolean handoff = vein != null && (yieldVein(miningFace, active, queue.peekFirst(), changingPlan,
+            GuiHands.countItem(player, OreRecovery.drop(vein)), oreRecovery.pending(vein))
+            || (active == null || FieldWork.observation(active) || oreTask() && satisfiedNow(active)) && queue.isEmpty()
+                && fieldWork.waitingBatch(r -> suppliedBatch(player, r.target(), r.count(), currentTick)));
         if (handoff && miningFace.releaseForHandoff(motor.breakingProgress(miningFace.cut()))) {
             return recoverOrFinishOre(player, currentTick);
         }
@@ -8317,11 +8319,31 @@ final class TaskRunner {
         return next;
     }
 
+    private boolean suppliedBatch(ClientPlayerEntity player, String target, int count, int tick) {
+        if (!inventorySettled() || !unfinishedSmelts.isEmpty() || smeltRecovery || changingPlan
+                || player.getHealth() <= 10 || reflexes.flood.near(player.getBlockPos())
+                || isLocalTaskOnCooldown(TaskKind.SMELT, target, tick)) return false;
+        var input = resolveSmeltInput(target, player);
+        var output = resolveSmeltOutput(input);
+        if (input == null || output == null) return false;
+        var pack = player.getInventory();
+        int raw = GuiHands.furnaceStock(pack, input);
+        if ("raw_meat".equals(target)) {
+            for (var meat : RawFood.MEATS) if (meat != input) raw += GuiHands.furnaceStock(pack, meat);
+        }
+        return FurnaceBatch.supplied(count, smeltOutputCount(player, target, output), raw,
+            GuiHands.reservedCooks(pack, player.getWorld().getFuelRegistry()::getFuelTicks),
+            GuiHands.furnaceStock(pack, Items.FURNACE) > 0);
+    }
+
     private Task resolveFieldTask(Task task, ClientPlayerEntity player, int tick) {
         if (isLocalTaskOnCooldown(task.kind(), task.target(), tick)) return null;
         var feet = player.getBlockPos();
         BlockPos at;
         switch (task.kind()) {
+            case SMELT -> {
+                return suppliedBatch(player, task.target(), task.count(), tick) ? task : null;
+            }
             case CAST_PORTAL -> {
                 if (portal.isActive() || portalOptions.choose(task.target()) == null)
                     return null;
@@ -11977,7 +11999,7 @@ final class TaskRunner {
     }
 
     private static Item findBestRawMeat(ClientPlayerEntity p) {
-        for (Item item : RawFood.MEATS) if (GuiHands.countItem(p, item) > 0) return item;
+        for (Item item : RawFood.MEATS) if (GuiHands.furnaceStock(p.getInventory(), item) > 0) return item;
         return null;
     }
 

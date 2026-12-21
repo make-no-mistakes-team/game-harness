@@ -130,6 +130,8 @@ test("a matching physical deposit can settle the last search even with a partial
   const state = { activeTask: search, queuedTasks: [], inventory: {} };
   const first = window.inspect(state);
   expect(first.searchId).toBe("cave");
+  expect(window.inspect({ ...state, inventory: { furnace: 1, coal: 2 },
+    fieldWork: [{ when: "idle", kind: "smelt", target: "raw_iron", count: 8 }] }).state).toBe("uncovered");
   expect(continuityPrompt(first)).toContain("if_partial");
   expect(continuityPrompt(first)).not.toContain("seconds");
   window.requested(first);

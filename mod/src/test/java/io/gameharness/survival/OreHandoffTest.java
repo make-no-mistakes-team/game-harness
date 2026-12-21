@@ -44,6 +44,32 @@ final class OreHandoffTest {
         return TaskRunner.yieldVein(face, work, next, false, pack.count(Items.RAW_IRON), drops.pending(IRON));
     }
 
+    @Test void furnacePermissionsPriceUsableLoadsAndPlanksInsteadOfPoolingLeftoverHeat() {
+        java.util.function.ToIntFunction<ItemStack> heat = s -> s.isOf(Items.STICK) ? 100 :
+            s.isOf(Items.BIRCH_PLANKS) || s.isOf(Items.BIRCH_LOG) ? 300 : 0;
+        pack.setStack(0, new ItemStack(Items.BIRCH_PLANKS, 1));
+        pack.setStack(1, new ItemStack(Items.STICK, 1));
+        assertEquals(1, GuiHands.reservedCooks(pack, heat));
+        pack.setStack(1, new ItemStack(Items.STICK, 2));
+        assertEquals(2, GuiHands.reservedCooks(pack, heat));
+        pack.setStack(0, new ItemStack(Items.BIRCH_PLANKS, 2));
+        assertEquals(4, GuiHands.reservedCooks(pack, heat));
+        pack.setStack(0, new ItemStack(Items.BIRCH_LOG, 4));
+        pack.setStack(40, new ItemStack(Items.BIRCH_PLANKS, 4));
+        pack.setStack(4, new ItemStack(Items.WARPED_STEM, 4));
+        assertEquals(25, GuiHands.reservedCooks(pack, heat));
+        assertTrue(FurnaceBatch.supplied(8, 0, 8, GuiHands.reservedCooks(pack, heat), true));
+    }
+
+    @Test void offhandMaterialsCannotFundAnIdleLoad() {
+        pack.setStack(40, new ItemStack(Items.FURNACE));
+        assertEquals(0, GuiHands.furnaceStock(pack, Items.FURNACE));
+        pack.setStack(40, new ItemStack(Items.RAW_IRON, 4));
+        pack.setStack(6, new ItemStack(Items.RAW_IRON, 3));
+        pack.setStack(35, new ItemStack(Items.RAW_IRON, 1));
+        assertEquals(4, GuiHands.furnaceStock(pack, Items.RAW_IRON));
+    }
+
     @Test void aimingAtTheFirstBlockDoesNotAuthorizeACutAfterRetirement() {
         var sticks = new Task("sticks", CRAFT, "stick", 4, null, true, "model");
         var ledger = new OrderLedger();

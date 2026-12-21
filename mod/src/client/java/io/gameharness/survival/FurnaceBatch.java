@@ -2,6 +2,14 @@ package io.gameharness.survival;
 
 /** A snapshot of the open furnace, not a prediction about a closed or unloaded block. */
 record FurnaceBatch(int raw, int cooked, int burnTicks, int storedFuelTicks, int progress, int recipeTicks) {
+    static final int PLANK_TICKS = 300;
+    // A speculative batch cannot spend on the strength of loose drops,
+    // unfinished GUI transfers or expected heat in a closed furnace.
+    static boolean supplied(int target, int carried, int input, int fuelUnits, boolean packed) {
+        int need = target - carried;
+        return packed && need > 0 && need <= input && need <= fuelUnits;
+    }
+
     enum Action { LOAD, CHECK_LATER, REFUEL, UNLOAD, SYNC, EMPTY, OCCUPIED }
 
     Action action(boolean claimed) {
@@ -50,7 +58,7 @@ record FurnaceBatch(int raw, int cooked, int burnTicks, int storedFuelTicks, int
         // A log made into planks must leave at least one more cookable input
         // than the existing fire and planks can already cover.
         int possible = cookingLogs ? Math.min(requested, logs - 1) : requested;
-        return logs > 0 && possible * 200 > paidTicks + planks * 300;
+        return logs > 0 && possible * 200 > paidTicks + planks * PLANK_TICKS;
     }
 
     /** Plan a single compatible stack. Refueling an existing batch must not add more input. */

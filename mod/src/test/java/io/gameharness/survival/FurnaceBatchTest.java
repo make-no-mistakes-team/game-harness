@@ -11,6 +11,15 @@ import static io.gameharness.survival.FurnaceBatch.Action.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class FurnaceBatchTest {
+    @Test void anIdleBatchMustBeFullySuppliedFromThePack() {
+        assertTrue(FurnaceBatch.supplied(8, 0, 8, 10, true));
+        assertTrue(FurnaceBatch.supplied(8, 3, 5, 5, true));
+        assertFalse(FurnaceBatch.supplied(8, 3, 4, 8, true));
+        assertFalse(FurnaceBatch.supplied(8, 3, 8, 4, true));
+        assertFalse(FurnaceBatch.supplied(8, 3, 8, 8, false));
+        assertFalse(FurnaceBatch.supplied(8, 8, 8, 8, true));
+    }
+
     @Test
     void resumeAnInterruptedFirstLoadOnceOnlyWithTheOriginalInputIntact() {
         var empty = new FurnaceBatch(0, 0, 0, 0, 0, 200);

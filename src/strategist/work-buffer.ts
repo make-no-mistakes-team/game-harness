@@ -83,7 +83,8 @@ export function itinerary(state: Snapshot): Order[] {
 // Estimate whether an idle permission can cover a handoff. Java still checks
 // the actual inventory, witnesses and feasibility every time a rule can fire.
 function reserve(rule: FieldRule, state: Snapshot, orders: Order[]) {
-  if (rule.when !== "idle" || rule.kind === "cast_portal") return false; // Requires a funded site.
+  // Neither a possible site nor an uncollected vein guarantees coverage.
+  if (rule.when !== "idle" || rule.kind === "cast_portal" || rule.kind === "smelt") return false;
   if (covered(rule, orders) || orders.some(t => t.kind === rule.kind && t.target === rule.target && t.count === rule.count))
     return false;
   const inv = state.inventory;
@@ -179,7 +180,7 @@ export function continuityPrompt(buffer: WorkBuffer) {
     ? "No direct orders remain. Choose useful work now."
     : "The remaining work has no clear independent follow-on. One failure can end a dependent chain.";
   const opportunity = buffer.depositId
-    ? "The current deposit can finish the interrupted search. Consider what work will be useful after collection. Do not spend uncollected stock."
+    ? "The current deposit can finish the interrupted search. Consider a useful follow-on, including an idle smelt conditional on enough stock. Do not spend uncollected stock."
     : buffer.searchId ? "If the search succeeds you may want to reassess. If it runs out of leads, you can separately authorize one bounded search elsewhere with if_partial." : "";
   return `${reason} ${opportunity} When useful, append an independent next result with replaceQueue=false or authorize an idle fieldWork alternative that will still be needed if this work ends early. Nearby rules need a matching lead. Avoid duplicate spending or busywork. Wait for fresh evidence when no safe next step is known.`;
 }

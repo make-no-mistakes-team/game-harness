@@ -37,3 +37,16 @@ test("only a single bounded search can be reserved for a partial result", () => 
     expect(typeof parseFieldWork(invalid)).toBe("string");
   }
 });
+
+test("a requested furnace reserve can accompany mining without enabling speculative loads", () => {
+  const search: FieldRule = { when: "nearby", kind: "mine_ore", target: "iron", count: 8 };
+  const cook: FieldRule = { when: "idle", kind: "smelt", target: "raw_iron", count: 8 };
+  expect(parseFieldWork([search, cook])).toEqual([search, cook]);
+  for (const target of ["raw_gold", "raw_copper", "raw_meat", "sand"]) {
+    expect(parseFieldWork([{ ...cook, target }])).toEqual([{ ...cook, target }]);
+  }
+  for (const invalid of [{ when: "nearby" }, { when: "if_partial" }, { count: 0 }, { count: 65 },
+    { target: "charcoal" }, { target: "iron_pickaxe" }]) {
+    expect(typeof parseFieldWork([{ ...cook, ...invalid }])).toBe("string");
+  }
+});

@@ -37,6 +37,8 @@ final class FieldWork {
                 case GATHER_FLINT -> stock && "flint".equals(target);
                 case FILL_WATER -> count == 1 && "water".equals(target);
                 case GATHER_FOOD -> when == When.IDLE && stock && "food".equals(target);
+                case SMELT -> when == When.IDLE && stock
+                    && List.of("raw_iron", "raw_gold", "raw_copper", "raw_meat", "sand").contains(target);
                 case MINE_ORE -> stock && List.of("iron", "coal", "diamond").contains(target);
                 case EXPLORE -> when == When.IDLE && count >= 0 && count <= 512
                     && ("surface".equals(target) || "lava".equals(target)
@@ -82,6 +84,12 @@ final class FieldWork {
         arrival = false;
     }
     boolean pending() { return !remaining.isEmpty(); }
+
+    boolean waitingBatch(Predicate<Rule> funded) {
+        for (var option : remaining)
+            if (option.rule().kind() == TaskKind.SMELT && funded.test(option.rule())) return true;
+        return false;
+    }
 
     // An older request may cross a terminal receipt, never an explicit clear
     // or a new decision about which work to keep.
@@ -230,7 +238,7 @@ final class FieldWork {
                 if (rule == branch) cancelBranch();
                 continue;
             }
-            Task chosen = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL
+            Task chosen = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL || rule.kind() == TaskKind.SMELT
                 ? resolve.apply(request) : request;
             if (chosen == null) continue;
             consumed(rule, tick);

@@ -888,13 +888,14 @@ final class TaskRunner {
         if (obsidianCut.block() != null) obsidianCut.confirm(motor.lastBrokenBlock(), motor.lastBrokenTick());
         if (!safetyActive) observeSurfaceSurvey(player, tick);
         else expedition.pause();
+        boolean tendingWater = portal != null && portal.tendingWater(tick);
         if (progressMonitor != null) progressMonitor.observeWork(active,
-            safetyActive || gui.isBusy() || smeltCooking(tick) || recoveringWorkstation || player.isSleeping()
+            safetyActive || tendingWater || gui.isBusy() || smeltCooking(tick) || recoveringWorkstation || player.isSleeping()
                 || player.isUsingItem() || descent.isActivelyDescending() || shoreExit.active(),
             motor.breakingProgress(), motor.lastBrokenTick(), tick);
         // Sample actual travel only. Mining a wall or circling a workstation is
         // not an expedition; crossing the edge of a ravine still is.
-        if (!safetyActive && terrainTask() && !caveJourney.active() && client.currentScreen == null && !player.isSleeping()
+        if (!safetyActive && !tendingWater && terrainTask() && !caveJourney.active() && client.currentScreen == null && !player.isSleeping()
                 && !motor.isMining() && !committedOreWork() && !hunt.committed(tick)
                 && (player.hasVehicle() || !isUndergroundOrRoofed(player, client.world) || belowSurfaceRim(player))) {
             course.tick(player.getPos(), tick);
@@ -908,7 +909,7 @@ final class TaskRunner {
                     player.isOnGround() || player.hasVehicle() || player.isTouchingWater(), tick);
             }
         }
-        boolean travelling = !safetyActive && active != null && !gui.isBusy() && client.currentScreen == null
+        boolean travelling = !safetyActive && !tendingWater && active != null && !gui.isBusy() && client.currentScreen == null
             && !(FieldWork.observation(active) && "inspect".equals(active.target()))
             && !shoreExit.active()
             && !hunt.committed(tick) && !smeltCooking(tick)
@@ -958,6 +959,7 @@ final class TaskRunner {
             if (gui.state() == GuiHands.State.FAILED) nextEquipTick = currentTick + 120;
             gui.acknowledgeDone();
         }
+        if (portal != null && portal.settleDeparture(player, world, currentTick)) return;
         yieldToPlan(currentTick);
         if (changingPlan && active != null && active.kind() == TaskKind.CAST_PORTAL) {
             // Only reconcile the already-issued use. A jump or other reason
@@ -1273,6 +1275,15 @@ final class TaskRunner {
             else if ((active.kind() == TaskKind.NAVIGATE || climbing) && travelProgress.advanced(player.getBlockPos()))
                 finishActive("partial", "made progress but did not reach destination", currentTick);
             else finishActive("timeout", "task exceeded time limit", currentTick);
+            return;
+        }
+
+        if (!changingPlan && !handlingItem && !"local".equals(active.source()) && switch (active.kind()) {
+                case GATHER_BLOCK, GATHER_WOOD, GATHER_FOOD, MINE_ORE, MINE_STONE,
+                     NAVIGATE, EXPLORE, EXPLORE_CAVE, FILL_WATER -> true;
+                default -> false;
+            } && portal != null && portal.leavePlatform(player, world, currentTick)) {
+            statusText = portal.statusText();
             return;
         }
 

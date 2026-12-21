@@ -280,6 +280,11 @@ final class PortalCaster {
     private CachedSurvey castSurvey;
     private CachedSurvey frameSurvey;
     private final PortalProjects projects = new PortalProjects();
+    private PortalProjects.Saved departure;
+    private PortalExchange exitUse;
+    private int departureSince;
+    private int drainingUntil;
+    private int waterWorkTick = -1;
     private final Set<PortalSupply.Approach> failedApproaches = new HashSet<>();
     private final Set<BlockPos> paidSupports = new HashSet<>();
     private final Set<BlockPos> placedFrame = new HashSet<>();
@@ -304,6 +309,10 @@ final class PortalCaster {
         plannedFrame = List.of();
         committed = false;
         projects.clear();
+        departure = null;
+        exitUse = null;
+        drainingUntil = 0;
+        waterWorkTick = -1;
         rechecking = false;
         unresolved = null;
         pendingMaterial = null;
@@ -354,7 +363,89 @@ final class PortalCaster {
 
     // A placed, contained water source stays on the suspended worksite.
     // A superseded order cannot keep scooping and spending the next bucket.
-    boolean canPause() { return !isActive() || exchange == null && pendingMaterial == null; }
+    boolean canPause() { return exitUse == null && (!isActive() || exchange == null && pendingMaterial == null); }
+    boolean tendingWater(int tick) { return waterWorkTick == tick; }
+
+    /** A new trip off the cooled platform may need the water back first.
+     * Only scoop our own verified source. This does not reactivate casting. */
+    boolean leavePlatform(ClientPlayerEntity player, ClientWorld world, int tick) {
+        if (isActive() || !committed || site == null || exchange != null || exitUse != null
+                || !perception.visibleHostiles().isEmpty()
+                || perception.hasIncomingArrow() || player.isUsingItem()) return false;
+        if (drainingUntil > tick && departure != null && departure.work().site().equals(site)) {
+            var feet = player.getBlockPos();
+            if (work.dock().equals(feet) || !PortalWorksite.nearBank(site, feet)) {
+                drainingUntil = 0;
+                route.clear();
+                return false;
+            }
+            currentTick = tick;
+            motor.deliberateWork();
+            var wet = site.interiorCells().stream()
+                .filter(p -> world.getBlockState(p).getFluidState().isIn(FluidTags.WATER)).findFirst();
+            if (wet.isPresent()) {
+                waterWorkTick = tick;
+                statusText = "waiting for the waterfall to clear the way back";
+                motor.lookAtPoint(Vec3d.ofCenter(wet.get()), Motor.LookMode.FINE);
+            } else {
+                statusText = "walking back through the cooled threshold";
+                navigateDryAroundPool(player, world, work.dock());
+            }
+            return true;
+        }
+        if (!dryFooting(player, world)) return false;
+        var saved = projects.at(site);
+        if (saved == null || !saved.atWetExit(player.getBlockPos()) || !saved.water().equals(activeWaterPos)
+                || !inPack(player, Items.BUCKET) || !isStillWater(world, activeWaterPos)) return false;
+        var fall = new ShoreWaterfall(site);
+        if (!fall.canStand(player.getBlockPos(), world::getBlockState) || !fall.formed(world::getBlockState)) return false;
+        if (departure != saved) {
+            departure = saved;
+            departureSince = tick;
+            previousAim = null;
+            route.clear();
+        }
+        if (tick - departureSince > 50) return false;
+        currentTick = tick;
+        waterWorkTick = tick;
+        motor.deliberateWork();
+        statusText = "retrieving the waterfall to leave the platform";
+        if (bucketCooldownTicks > 0) {
+            bucketCooldownTicks--;
+            return true;
+        }
+        if (ensureItemInHotbar(player, Items.BUCKET) < 0) return gui.isBusy();
+        if (!canSeeLiquidSource(player, world, activeWaterPos, true)) {
+            BlockPos other = player.getBlockPos().equals(fall.pad()) ? fall.alternate() : fall.pad();
+            if (!fall.canStand(other, world::getBlockState)) return false;
+            motor.walkOnWorkPad();
+            motor.moveToward(Vec3d.ofBottomCenter(other), false, false, true, false);
+        } else if (tryScoopLiquid(player, world, activeWaterPos, true)) {
+            exitUse = exchange;
+            exchange = null;
+        }
+        return true;
+    }
+
+    /** Once the click went out, settle even if the departing task was replaced. */
+    boolean settleDeparture(ClientPlayerEntity player, ClientWorld world, int tick) {
+        if (exitUse == null) return false;
+        waterWorkTick = tick;
+        BlockPos source = exitUse.target();
+        boolean still = isStillWater(world, source);
+        var result = exitUse.check(tick, PortalExchange.Counts.read(player), !still, still);
+        if (result != PortalExchange.Result.WAIT) {
+            projects.save(departure.afterExit(result));
+            if (result == PortalExchange.Result.CONFIRMED) {
+                perception.recordObserved(source, world.getBlockState(source), false);
+                activeWaterPos = null;
+                drainingUntil = tick + 180;
+            }
+            castSurvey = frameSurvey = null;
+            exitUse = null;
+        }
+        return true;
+    }
     boolean enteringBuiltPortal() { return stage == Stage.ENTER_PORTAL && latchedIgnited && latchedFrameBlocks == 10; }
     boolean protects(BlockPos cell) {
         return projects.protects(cell) || invested() && (paidSupports.contains(cell) || plannedFrame.contains(cell)
@@ -451,6 +542,7 @@ final class PortalCaster {
 
     void start(ClientPlayerEntity player, ClientWorld world, boolean frame) {
         if (isActive()) return;
+        drainingUntil = 0;
         enteredManual = List.of();
         if (hasWork(frame)) {
             var price = survey(player, frame, PortalSurvey.Stock.carried(player));
@@ -2502,7 +2594,7 @@ final class PortalCaster {
         if (!dest.equals(activeRouteDest)) {
             route.clear();
             activeRouteDest = dest.toImmutable();
-        } else if (!route.hasPlan() && stageTicks % 8 != 0 && !player.getBlockPos().equals(dest)) {
+        } else if (!route.hasPlan() && currentTick % 8 != 0 && !player.getBlockPos().equals(dest)) {
             motor.lookAtPoint(Vec3d.ofCenter(dest), Motor.LookMode.SCAN);
             return;
         }
@@ -2665,7 +2757,8 @@ final class PortalCaster {
     private Vec3d findLiquidAimPoint(ClientPlayerEntity player, ClientWorld world, BlockPos sourcePos, boolean water) {
         if (water ? !isStillWater(world, sourcePos) : !isStillLava(world, sourcePos)) return null;
         Vec3d eye = player.getEyePos();
-        if (water && (stage == Stage.RECOVER_WATERFALL || stage == Stage.RECOVER_FRAME_WATER) && site != null) {
+        if (water && (stage == Stage.RECOVER_WATERFALL || stage == Stage.RECOVER_FRAME_WATER
+                || stage == Stage.IDLE && departure != null) && site != null) {
             Vec3d low = new ShoreWaterfall(site).reclaimAim();
             if (eye.squaredDistanceTo(low) <= 4.35 * 4.35) {
                 var hit = world.raycast(new RaycastContext(

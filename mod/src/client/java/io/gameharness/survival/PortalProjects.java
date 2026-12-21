@@ -54,6 +54,25 @@ final class PortalProjects {
         boolean frame() { return work.method() == Method.FRAME; }
         int paid() { return frame() ? placed.size() : passive.size() + poured.size(); }
 
+        /** The shore-side exit crosses our own waterfall. A new travel order
+         * can retrieve that exact source, never reopen the old lava job. */
+        boolean atWetExit(BlockPos feet) {
+            if (work.method() != Method.SHORE || stage != Stage.CAST_WATERFALL
+                    || obstruction != null || paid() < 4 || intact != paid() || paid() == 10) return false;
+            var fall = new ShoreWaterfall(work.site());
+            return fall.source().equals(water) && (fall.pad().equals(feet) || fall.alternate().equals(feet));
+        }
+
+        Saved afterExit(PortalExchange.Result result) {
+            if (result == PortalExchange.Result.CONFIRMED)
+                return new Saved(work, Stage.FEED_WATERFALL, supports, placed, passive, poured, spent,
+                    null, null, null, intact, false);
+            if (result == PortalExchange.Result.UNRESOLVED)
+                return new Saved(work, stage, supports, placed, passive, poured, spent, water, reclaimed,
+                    "unconfirmed water pickup on leaving the portal", intact, false);
+            return this;
+        }
+
         /** A projection for the strategist. Keep the casting job unchanged until
          * a funded, explicit hand-placement order selects the very same site. */
         Saved handFinish() {
@@ -87,6 +106,7 @@ final class PortalProjects {
 
     void clear() { saved.clear(); }
     void save(Saved record) { saved.put(record.work().site(), record); }
+    Saved at(ShoreSite site) { return saved.get(site); }
     Saved take(ShoreSite site) { return saved.remove(site); }
 
     boolean has(boolean frame) {

@@ -78,6 +78,31 @@ final class PortalProjectsTest {
         assertFalse(projects.has(true));
     }
 
+    @Test void leavingTheCooledPlatformAccountsForTheExactWaterSourceBeforeHandoff() {
+        var work = bank(Method.SHORE, 0, 62);
+        var site = work.site();
+        var fall = new ShoreWaterfall(site);
+        var job = new PortalProjects.Saved(work, Stage.CAST_WATERFALL, Set.of(), Set.of(),
+            Set.copyOf(site.passiveCells()), Set.of(site.a1().down(), site.a2().down(), site.a0().up()),
+            Set.of(), fall.source(), null, null, 5, false);
+        assertTrue(job.atWetExit(fall.pad()));
+        assertTrue(job.atWetExit(fall.alternate()));
+        assertFalse(job.atWetExit(work.dock()));
+        assertSame(job, job.afterExit(PortalExchange.Result.WAIT));
+        assertSame(job, job.afterExit(PortalExchange.Result.RETRY));
+        var uncertain = job.afterExit(PortalExchange.Result.UNRESOLVED);
+        assertFalse(uncertain.atWetExit(fall.pad()));
+        assertNull(uncertain.handFinish());
+        var reclaimed = job.afterExit(PortalExchange.Result.CONFIRMED);
+        assertFalse(reclaimed.atWetExit(fall.pad()));
+        assertEquals(Stage.FEED_WATERFALL, reclaimed.stage());
+        assertNull(reclaimed.water());
+        assertEquals(5, reclaimed.paid());
+        assertEquals(Stage.PLACE_FRAME, reclaimed.handFinish().stage());
+        assertEquals(5, reclaimed.handFinish().placed().size());
+        assertFalse(paid(work).atWetExit(fall.pad()), "never reclaim the trench as the upper waterfall");
+    }
+
     @Test void aLostSupplyCanBeFinishedByHandOnlyAtTheActualPaidSite() {
         var jobs = new PortalProjects();
         for (Method method : List.of(Method.MOLD, Method.SHORE)) {

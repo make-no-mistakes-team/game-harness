@@ -1247,7 +1247,7 @@ final class TaskRunner {
                 harvestPickup = new HarvestPickup(active, nearbyValuable.getBlockPos(), item,
                     GuiHands.countItem(player, item), currentTick, false);
                 harvestPickup.observe(item, nearbyValuable.getId(), nearbyValuable.getPos(),
-                    nearbyValuable.getBoundingBox(), currentTick, nearbyValuable.isOnGround());
+                    nearbyValuable.getBoundingBox(), currentTick, nearbyValuable.isOnGround(), nearbyValuable.isTouchingWater());
                 pickupRouteId = -1;
                 route.clear();
                 replanCooldown = 0;
@@ -4302,6 +4302,7 @@ final class TaskRunner {
             && (!pickup.timber || HarvestPickup.canCollectTimber(player.getHealth(), player.getHungerManager().getFoodLevel()))
             && !descent.isActivelyDescending() && safeQuarry(player, pickup.plant);
         var prior = BlockPos.ofFloored(pickup.aim());
+        boolean wasWaterborne = pickup.waterborne();
         ItemEntity seen = null;
         if (safe) {
             for (var item : perception.visibleDrops()) {
@@ -4310,7 +4311,7 @@ final class TaskRunner {
                 var refusal = refusedPockets.get(item.getId());
                 if (pickup.timber && refusal != null && refusal.holds(player.getBlockPos(), tick)) continue;
                 if (pickup.observe(item.getStack().getItem(), item.getId(), item.getPos(), item.getBoundingBox(),
-                        tick, item.isOnGround())) {
+                        tick, item.isOnGround(), item.isTouchingWater())) {
                     seen = item;
                     break;
                 }
@@ -4336,7 +4337,7 @@ final class TaskRunner {
             if (!route.isMidPillar() && !route.isMidBridge()) route.clear();
             return false;
         }
-        if (!prior.equals(BlockPos.ofFloored(aim))) route.clear();
+        if (wasWaterborne != pickup.waterborne() || !prior.equals(BlockPos.ofFloored(aim))) route.clear();
         if (pickup.timber) {
             // A raised stack can justify exactly the same checked support cut
             // as any other leaf pickup. Don't route onto the crown to fetch it.
@@ -12358,7 +12359,9 @@ final class TaskRunner {
             if (refused != null && refused.holds(player.getBlockPos(), lastTick)) continue;
             if (low && !pickupRim(player, dropPos)) continue;
             if (!low && dy < -1.4 && !PickupPassage.exit(perception, dropPos, p -> clearSheetStep(client.world, p))) continue;
-            if (!raised && !low && !dryPassage(dropPos)
+            boolean floatingLog = timber && player.isOnGround() && item.isTouchingWater()
+                && HarvestPickup.atWaterline(item.getBoundingBox(), player.getY());
+            if (!raised && !low && !floatingLog && !dryPassage(dropPos)
                     || (food || low || it == Items.OBSIDIAN) && perception.isNearKnownLava(dropPos.getX(), dropPos.getY(), dropPos.getZ())) continue;
             boolean requested = timber || it == match || active != null && active.kind() == TaskKind.GATHER_BLOCK && active.target() != null
                 && !isStoneRequest(active.target())

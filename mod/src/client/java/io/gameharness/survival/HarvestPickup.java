@@ -27,7 +27,7 @@ final class HarvestPickup {
     final int started;
     private final Set<BlockPos> tried = new HashSet<>();
     private int previous, gained, seenAt, id = -1, waiting, failures;
-    private boolean needsBreak, landed;
+    private boolean needsBreak, landed, waterborne;
     private Vec3d aim;
     private Box stack;
 
@@ -81,12 +81,17 @@ final class HarvestPickup {
     }
 
     boolean observe(Item what, int entity, Vec3d at, Box box, int tick, boolean onGround) {
+        return observe(what, entity, at, box, tick, onGround, false);
+    }
+
+    boolean observe(Item what, int entity, Vec3d at, Box box, int tick, boolean onGround, boolean inWater) {
         if (what != item || !nearSource(at)
                 || id >= 0 && id != entity && tick - seenAt <= 4) return false;
         id = entity;
         aim = at;
         stack = box;
         landed = onGround;
+        waterborne = timber && inWater;
         seenAt = tick;
         return true;
     }
@@ -94,6 +99,7 @@ final class HarvestPickup {
     Vec3d aim() { return aim; }
     int gained() { return gained; }
     int id() { return id; }
+    boolean waterborne() { return waterborne; }
     void routeFailed() { failures++; }
 
     boolean aboveLeaves(Perception sight, double feetY) {
@@ -101,10 +107,14 @@ final class HarvestPickup {
             && LedgeExit.dryLeaf(sight.getObserved(BlockPos.ofFloored(aim).down()));
     }
 
-    // Keep an airborne sighting out of the walking goal. A log passing under
-    // the camera can leave the sight cone before entering pickup range.
+    static boolean atWaterline(Box stack, double feetY) {
+        return stack.maxY > feetY - .5 && stack.minY <= feetY + .5;
+    }
+
+    // A floating log can drift. Only this tick's water contact can justify
+    // walking along the bank. A falling log still needs a landing.
     Vec3d watchFall(int tick, double feetY) {
-        if (landed) return null;
+        if (waterborne ? tick == seenAt && atWaterline(stack, feetY) : landed) return null;
         double lower = Math.min(Math.max(0, aim.y - feetY), .35 * (tick - seenAt));
         return aim.subtract(0, lower, 0);
     }
@@ -114,7 +124,7 @@ final class HarvestPickup {
         if (tick - started > 72 || position.squaredDistanceTo(Vec3d.ofCenter(plant)) > 49) return Result.EXPIRED;
         int increase = count - previous;
         previous = count;
-        boolean underFall = timber && !landed && aim.y > position.y
+        boolean underFall = timber && !waterborne && !landed && aim.y > position.y
             && position.subtract(aim).horizontalLengthSquared() <= 6.25;
         if (increase > 0 && (position.squaredDistanceTo(aim) <= 6.25 || underFall)) {
             gained = increase;
@@ -152,13 +162,15 @@ final class HarvestPickup {
             }
 
             public boolean allowsStep(Pathfinder.Step step) {
+                if (waterborne && step.kind() != Pathfinder.MoveKind.WALK
+                        && step.kind() != Pathfinder.MoveKind.DIAGONAL) return false;
                 return step.to().getSquaredDistance(plant) <= 49
                     && step.to().getY() >= from.getY() - (timber ? 3 : 1)
                     && safe.test(step.to());
             }
 
             public boolean acceptsPartial(int x, int y, int z) {
-                return aim.squaredDistanceTo(x + .5, y, z + .5) < distance;
+                return !waterborne && aim.squaredDistanceTo(x + .5, y, z + .5) < distance;
             }
 
             public double heuristic(int x, int y, int z) {

@@ -205,6 +205,65 @@ final class TimberPickupTest {
         assertEquals(EXPIRED, pickup.update(WOOD, 0, at, body(at), 53, true));
     }
 
+    @Test void aVisibleFloatingLogCanBeCollectedWithOneDryStepAndAnInventoryReceipt() {
+        var pickup = new HarvestPickup(WOOD, BASE.up(2), Items.BIRCH_LOG, 3, 10, true);
+        assertTrue(pickup.confirmed(BASE.up(2), 11, Blocks.BIRCH_LOG.getDefaultState()));
+        var from = BASE.east(2);
+        var start = Vec3d.ofBottomCenter(from);
+        var waterline = Vec3d.ofBottomCenter(BASE).add(0, -.18, 0);
+        tread(from);
+        tread(BASE.east());
+        sight.recordObserved(BASE.down(), Blocks.WATER.getDefaultState(), false);
+        sight.recordObserved(BASE, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(BASE.up(), Blocks.AIR.getDefaultState(), false);
+
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 7, waterline, stack(waterline), 17, false, false));
+        assertNotNull(pickup.watchFall(17, start.y), "height alone cannot turn a falling log into a walking target");
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 7, waterline, stack(waterline), 18, false, true));
+        assertEquals(APPROACH, pickup.update(WOOD, 3, start, body(start), 18, true));
+        assertNull(pickup.watchFall(18, start.y));
+        var goal = pickup.contact(start, body(start), this::safe);
+        var walk = new Pathfinder().search(sight, null, from, goal, HarvestPickup.WALK);
+        assertTrue(walk.complete());
+        assertEquals(1, walk.steps().size());
+        assertEquals(Pathfinder.MoveKind.WALK, walk.steps().getFirst().kind());
+        assertEquals(BASE.east(), walk.bestNode());
+        assertTrue(safe(walk.bestNode()));
+        assertNotNull(pickup.watchFall(19, start.y), "a lost sighting cannot steer the player along the water");
+        var bank = pickup.contactPoint(walk.bestNode());
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 7, waterline, stack(waterline), 24, false, true));
+        assertNull(pickup.watchFall(24, bank.y));
+        assertEquals(WAIT, pickup.update(WOOD, 3, bank, body(bank), 24, true));
+        assertEquals(0, pickup.gained());
+        assertEquals(GAINED, pickup.update(WOOD, 4, bank, body(bank), 25, true));
+        assertEquals(1, pickup.gained());
+    }
+
+    @Test void floatingTimberCannotAuthorizeACrossingOrAStepOffTheBank() {
+        var from = BASE.east(5);
+        var start = Vec3d.ofBottomCenter(from);
+        for (int x = 2; x <= 5; x++) tread(BASE.east(x));
+        var pickup = new HarvestPickup(WOOD, BASE.down(), Items.BIRCH_LOG, 0, 50, false);
+        var waterline = Vec3d.ofBottomCenter(BASE).add(0, -.15, 0);
+        for (double y : new double[]{-1.0, .7}) {
+            var offLevel = waterline.add(0, y, 0);
+            assertTrue(pickup.observe(Items.BIRCH_LOG, 5, offLevel, stack(offLevel), 50, false, true));
+            assertNotNull(pickup.watchFall(50, start.y));
+        }
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 5, waterline, stack(waterline), 51, false, true));
+        assertNull(pickup.watchFall(51, start.y));
+        var goal = pickup.contact(start, body(start), this::safe);
+        var path = new Pathfinder();
+        tread(BASE.east());
+        sight.recordObserved(BASE.east().down(), Blocks.WATER.getDefaultState(), false);
+        assertTrue(path.search(sight, null, from, goal, HarvestPickup.WALK).isEmpty());
+        tread(BASE.east().up());
+        assertTrue(path.search(sight, null, from, goal, HarvestPickup.WALK).isEmpty());
+        assertEquals(RELEASE, pickup.update(WOOD, 0, start, body(start), 52, false));
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 5, waterline, stack(waterline), 123, false, true));
+        assertEquals(EXPIRED, pickup.update(WOOD, 0, start, body(start), 123, true));
+    }
+
     @Test void losingSightOfALogOnLeavesDoesNotAuthorizeAClimb() {
         var pickup = new HarvestPickup(WOOD, BASE.up(2), Items.BIRCH_LOG, 0, 20, false);
         var drop = Vec3d.ofBottomCenter(BASE.up(2));

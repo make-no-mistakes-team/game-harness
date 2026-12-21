@@ -1241,10 +1241,10 @@ final class SurvivalReflexes {
         }
         if (!blast && (lastEscape.trapped() || lastTickSeen < blockedFightLatchUntilTick)) {
             LivingEntity liveTarget = primary == null ? null : perception.findVisibleHostileById(primary.entityId());
-            if (shouldFightInsteadOfBlockedFlee(true, liveTarget != null,
-                    primary != null ? primary.dist() : Double.POSITIVE_INFINITY,
-                    primary != null && primary.creeperSwelling())
-                    && Motor.distanceToBox(player.getEyePos(), liveTarget.getBoundingBox()) <= 2.95) {
+            double reach = liveTarget == null ? Double.POSITIVE_INFINITY
+                : Motor.distanceToBox(player.getEyePos(), liveTarget.getBoundingBox());
+            if (shouldFightInsteadOfBlockedFlee(true, liveTarget != null, reach,
+                    primary != null && primary.creeperSwelling())) {
                 if (lastEscape.trapped()) blockedFightLatchUntilTick = Math.max(blockedFightLatchUntilTick, lastTickSeen + 18);
                 retreat.pause(lastTickSeen);
                 executeMeleeFight(player, primary, liveTarget, threats, shieldUsable);
@@ -1295,6 +1295,7 @@ final class SurvivalReflexes {
             // as a clear runway or turn back across the same strip every tick.
             var step = CombatPlanner.escapeStep(player.getX(), player.getBlockY(), player.getZ(),
                 player.getYaw(), threats, perception.combatFlowProbe(), retreat, pinned);
+            if (step != null && primary != null && standoff.failedStep(lastTickSeen, player.getPos(), step, primary)) step = null;
             if (guard != null) {
                 raiseShield(player, guard);
                 activeStatus = "guarding a blocked exit";
@@ -1307,6 +1308,11 @@ final class SurvivalReflexes {
             } else if (guard == null) {
                 if (shooter != null && shooter.dist() > 5 && (pinned && opening || !shieldUsable && player.getHealth() <= 6)
                         && clearFiringLaneExit(player, shooter.x(), shooter.z())) return;
+                if (standoff.waiting(lastTickSeen)) {
+                    motor.clearAim();
+                    activeStatus = "guarding a blocked approach with no safe exit";
+                    return;
+                }
                 float yaw = retreat.steering() ? retreat.travelYaw(lastTickSeen, player.getYaw(), false) : player.getYaw();
                 motor.lookAtAngles(yaw, 28, Motor.LookMode.NORMAL);
                 activeStatus = "checking for a way out";
@@ -1320,12 +1326,30 @@ final class SurvivalReflexes {
 
     private boolean resolveStandoff(ClientPlayerEntity player, CombatPlanner.ThreatInfo primary) {
         var feet = player.getBlockPos();
-        boolean grounded = player.isOnGround() && !player.isTouchingWater() && !player.isOnFire()
-            && !player.hasVehicle() && !player.isUsingItem() && client.currentScreen == null
-            && Perception.isSolidSupport(perception.getObserved(feet.down()));
-        if (!standoff.ready(lastTickSeen, player.getPos(), grounded,
+        boolean wet = player.isTouchingWater();
+        boolean supported = !player.isOnFire() && !player.isSubmergedInWater() && !player.hasVehicle()
+            && !player.isUsingItem() && client.currentScreen == null && (wet
+                || player.isOnGround() && Perception.isSolidSupport(perception.getObserved(feet.down())));
+        if (!standoff.ready(lastTickSeen, player.getPos(), supported,
                 exposedArcher || retreat.tridentSource() != null || lastTickSeen - perception.lastAttackTick() <= 60,
                 primary, perception.activeThreats(player))) return false;
+        if (wet) {
+            var stroke = standoff.due(lastTickSeen) ? standoff.wet(lastTickSeen, player.getPos(), primary,
+                p -> TaskRunner.terrainCell(perception.getObserved(p)), perception.combatFlowProbe()) : null;
+            if (stroke != null && stroke.kind() == MeleeStandoff.Kind.INSPECT) {
+                motor.requestJump();
+                motor.lookAtPoint(Vec3d.ofCenter(stroke.target()), Motor.LookMode.NORMAL);
+                activeStatus = "checking clearance at the bank";
+            } else if (stroke != null) {
+                motor.moveToward(Vec3d.ofBottomCenter(stroke.target()), false, true, false, true);
+                activeStatus = "taking a clear side stroke toward the bank";
+            } else {
+                motor.requestJump();
+                activeStatus = "staying afloat with no clear bank";
+            }
+            return true;
+        }
+        if (!standoff.due(lastTickSeen)) return false;
         var probe = perception.combatFlowProbe();
         int slot = motor.findHotbarNonFlammableScaffold();
         var action = standoff.next(lastTickSeen, player.getPos(), primary, probe, slot >= 0);
@@ -1353,7 +1377,8 @@ final class SurvivalReflexes {
                 }
             }
             case STEP -> {
-                motor.moveToward(Vec3d.ofBottomCenter(target), false, false, true, true);
+                if (target.getY() < feet.getY()) motor.moveToLanding(target);
+                else motor.moveToward(Vec3d.ofBottomCenter(target), false, false, true, true);
                 activeStatus = "edging onto a clear side tread";
             }
             case CUT -> {
@@ -1413,6 +1438,8 @@ final class SurvivalReflexes {
                     return true;
                 }
             }
+            if (!guard && incomingLine == null && primary != null && !incomingArrow
+                    && resolveStandoff(player, primary)) return true;
             if (!guard) {
                 float yaw = primary == null ? player.getYaw()
                     : (float) Math.toDegrees(Math.atan2(primary.x() - player.getX(), player.getZ() - primary.z()));
@@ -2426,9 +2453,9 @@ final class SurvivalReflexes {
 
     /** True when trapped with an in-reach visible non-swelling hostile and unable to shelter — fight back instead of bumping into walls! */
     static boolean shouldFightInsteadOfBlockedFlee(
-        boolean trapped, boolean hasLiveTarget, double targetDist, boolean creeperSwelling
+        boolean trapped, boolean hasLiveTarget, double rangeToBox, boolean creeperSwelling
     ) {
-        return trapped && hasLiveTarget && !creeperSwelling && targetDist <= 3.8;
+        return trapped && hasLiveTarget && !creeperSwelling && rangeToBox <= 2.95;
     }
 
     private LivingEntity findVisibleShelterIntruder(BlockPos feet, boolean includeRoof) {

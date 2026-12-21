@@ -7,6 +7,7 @@ final class ViewStroke {
     private double elapsed, completed, offset;
     private double maxTurn, maxRate;
     private double pendingYaw, pendingPitch, remaining;
+    private double reorientation, transitionTime;
 
     private static double unit(long bits, int shift) {
         return (((bits >>> shift) & 255) + .5) / 256;
@@ -57,6 +58,14 @@ final class ViewStroke {
         // Carry only approach velocity. Reversals and perpendicular handoffs start cleanly.
         double carry = (yawRate * yaw + pitchRate * pitch) / (span * span);
         entry = Math.clamp(carry * duration, 0, 1.75);
+        // A fast interrupted sweep needs to slow before accelerating
+        // in a conflicting direction. Never replay a stale aim or defer
+        // a rescue. Aligned targets keep their incoming velocity.
+        double speed = Math.hypot(yawRate, pitchRate);
+        double alignment = carry * span / Math.max(speed, 1);
+        transitionTime = 0;
+        reorientation = urgent ? 0 : .075 * Math.clamp((speed - 90) / 260, 0, 1)
+            * Math.clamp((.7 - alignment) / .95, 0, 1);
     }
 
     /** Aggregate regressions on directed world-view gestures. x is log span relative to 20 degrees. */
@@ -135,6 +144,15 @@ final class ViewStroke {
         return p + (1 - p) * entry * (1 - Math.pow(1 - t, 6)) / 6;
     }
 
+    // Integral of smoothstep. Advance the clock by the part of this
+    // frame available for the new direction, including any time past
+    // the end of the ramp. No frame-rate-dependent hold counter.
+    private double directedTime(double t) {
+        if (t >= reorientation) return t - .5 * reorientation;
+        double u = t / reorientation;
+        return t * u * u * (1 - .5 * u);
+    }
+
     /** Propagate the elapsed interval and stretch it if the actual frame budget is smaller. */
     void advance(CameraMotion motion, double yaw, double pitch, double dt) {
         if (remaining > 0) {
@@ -145,7 +163,12 @@ final class ViewStroke {
             yaw -= pendingYaw;
             pitch -= pendingPitch;
         }
-        double at = Math.min(1, (elapsed + dt) / duration);
+        double travel = dt;
+        if (transitionTime < reorientation) {
+            travel = directedTime(transitionTime + dt) - directedTime(transitionTime);
+            transitionTime += dt;
+        }
+        double at = Math.min(1, (elapsed + travel) / duration);
         double limit = Math.min(maxTurn, maxRate * dt);
         for (int attempt = 0; ; attempt++) {
             double next = Math.clamp(progress(at), completed, 1);

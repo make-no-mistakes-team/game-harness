@@ -7,6 +7,53 @@ import java.util.SplittableRandom;
 import org.junit.jupiter.api.Test;
 
 final class ViewStrokeTest {
+    @Test void aFastReversalBrakesBeforeStartingTheNextSweep() {
+        var rng = new SplittableRandom(782);
+        for (int hz : new int[]{30, 60, 120, 144}) {
+            double dt = 1.0 / hz;
+            int trials = 0, abrupt = 0;
+            for (int i = 0; i < 96; i++) {
+                var motion = new CameraMotion();
+                float yaw = 0, pitch = 0;
+                motion.aim(0, 0, 118, 14, Motor.LookMode.NORMAL, true, 0, rng.nextLong());
+                for (int f = 0; f < hz; f++) {
+                    motion.step(118 - yaw, 14 - pitch, dt);
+                    yaw += (float) motion.yawStep;
+                    pitch += (float) motion.pitchStep;
+                    if (motion.yawStep / dt > 350) break;
+                }
+                if (motion.yawStep / dt <= 350) continue;
+                trials++;
+                motion.aim(yaw, pitch, -47, -9, Motor.LookMode.NORMAL, false, 1, rng.nextLong());
+                double turn = 0;
+                for (int f = 0; f < hz; f++) {
+                    motion.step(-47 - yaw, -9 - pitch, dt);
+                    yaw += (float) motion.yawStep;
+                    pitch += (float) motion.pitchStep;
+                    if (f * dt < .018) turn -= motion.yawStep;
+                }
+                if (turn > 1.6) abrupt++;
+                assertEquals(-47, yaw, .06);
+                assertEquals(-9, pitch, .06);
+            }
+            assertTrue(trials > 60);
+            assertTrue(abrupt < trials * .07, hz + " Hz, sudden reversals " + abrupt + "/" + trials);
+        }
+    }
+
+    @Test void aRealAttackInterruptsTheTurnWithoutASettlingDelay() {
+        var motion = new CameraMotion();
+        motion.aim(0, 0, 119, 0, Motor.LookMode.NORMAL, true, 0, 8291);
+        float yaw = 0;
+        for (int i = 0; i < 6; i++) {
+            motion.step(119 - yaw, 0, .0167);
+            yaw += (float) motion.yawStep;
+        }
+        motion.aim(yaw, 0, -50, 0, Motor.LookMode.COMBAT, false, 1, 583);
+        motion.step(-50 - yaw, 0, .033);
+        assertTrue(motion.yawStep < -1);
+    }
+
     @Test void followingACrossingTargetDoesNotKeepRestartingOrCarryItPastAReversal() {
         var rng = new SplittableRandom(817);
         for (int frames : new int[]{1, 2, 3, 6, 12}) {

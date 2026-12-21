@@ -3999,6 +3999,17 @@ final class TaskRunner {
             statusText = "resuming interrupted furnace load";
             return;
         }
+        // An emergency meal can consume the only fuel after an idle
+        // smelt has been chosen. Reprice the first unpaid load at the
+        // actual furnace. Never abandon the contents of a paid batch.
+        if (!settling && action == FurnaceBatch.Action.LOAD && smeltOutput.collected() == 0
+                && !fundedFirstLoad(active, smeltInputItem, needed, player.getInventory(),
+                    world.getFuelRegistry()::getFuelTicks)) {
+            gui.closeOpenScreen();
+            if (smeltOwnsFurnace) recoverEmptyFurnace();
+            finishActive("blocked", "supplies changed before starting the idle batch", currentTick);
+            return;
+        }
         if (!settling && !residualHeatOnly && action == FurnaceBatch.Action.LOAD
                 && prepareSmeltFuel(player, needed, batch.burnTicks())) return;
         if (action == FurnaceBatch.Action.SYNC) {
@@ -8608,6 +8619,12 @@ final class TaskRunner {
         return FurnaceBatch.supplied(count, carried, raw, GuiHands.reservedCooks(pack, burn),
             GuiHands.furnaceStock(pack, Items.FURNACE) > 0)
             && GuiHands.coldLoads(pack, inputs, count - carried, burn);
+    }
+
+    static boolean fundedFirstLoad(Task work, Item input, int needed, net.minecraft.entity.player.PlayerInventory pack,
+                                   java.util.function.ToIntFunction<ItemStack> burn) {
+        if (!"field".equals(work.source())) return true;
+        return GuiHands.coldLoads(pack, "raw_meat".equals(work.target()) ? RawFood.MEATS : new Item[]{input}, needed, burn);
     }
 
     private Task resolveFieldTask(Task task, ClientPlayerEntity player, int tick) {

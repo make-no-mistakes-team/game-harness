@@ -191,6 +191,24 @@ final class FieldFuelTest {
         assertFalse(funded("sand", Items.SAND, 3));
     }
 
+    @Test void interruptedIdleLoadCannotReUseFuelSpentOnAMeal() {
+        pack.setStack(2, new ItemStack(Items.COAL));
+        pack.setStack(9, new ItemStack(Items.RAW_IRON, 8));
+        var job = new Task("granted", SMELT, "raw_iron", 8, null, true, "field");
+        assertTrue(funded(job.target(), Items.RAW_IRON, job.count()));
+        pack.removeStack(1); // The furnace is now placed.
+        assertTrue(TaskRunner.fundedFirstLoad(job, Items.RAW_IRON, 8, pack, FieldFuelTest::burn));
+        pack.removeStack(2); // One emergency meal consumed the coal.
+        var fire = new FurnaceBatch(0, 0, 1380, 0, 0, 200);
+        assertEquals(6, fire.plan(8, 8, 0, 0).input());
+        assertFalse(TaskRunner.fundedFirstLoad(job, Items.RAW_IRON, 8, pack, FieldFuelTest::burn));
+        var direct = new Task("direct", SMELT, "raw_iron", 8, null, true, "model");
+        assertTrue(TaskRunner.fundedFirstLoad(direct, Items.RAW_IRON, 8, pack, FieldFuelTest::burn));
+        pack.setStack(2, new ItemStack(Items.CHARCOAL));
+        assertTrue(TaskRunner.fundedFirstLoad(job, Items.RAW_IRON, 8, pack, FieldFuelTest::burn));
+        assertEquals(8, pack.count(Items.RAW_IRON));
+    }
+
     private boolean funded(String target, Item input, int requested) {
         return TaskRunner.suppliedBatch(pack, target, requested, input, FieldFuelTest::burn);
     }

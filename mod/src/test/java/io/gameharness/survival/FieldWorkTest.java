@@ -64,7 +64,25 @@ class FieldWorkTest {
         assertThrows(IllegalArgumentException.class, () -> new Rule(NEARBY, EXPLORE_CAVE, "iron", -45));
     }
 
+    @Test void aFallbackChosenWhileAirborneCanYieldToReserveWorkAfterLanding() {
+        var fallback = new Task("l", EXPLORE, "surface", 12, null, true, "local");
+        var model = new Task("m", EXPLORE, "surface", 12, null, true, "model");
+        var fields = new FieldWork();
+        fields.accept("a", true, List.of(new Rule(FieldWork.When.IDLE, GATHER_FOOD, "food", 8)));
+        assertTrue(FieldWork.travel(fallback));
+        assertFalse(FieldWork.unassigned(model, true));
+        assertFalse(FieldWork.unassigned(fallback, false));
+        assertFalse(FieldWork.unassigned(new Task("l", DIG_DOWN, "Y", 1, null, true, "local"), true));
+        assertNull(fields.choose(false, true, BlockPos.ORIGIN, 10, t -> false, t -> t));
+        var action = fields.choose(FieldWork.unassigned(fallback, true), true, BlockPos.ORIGIN, 15, t -> false, t -> t);
+        assertEquals(GATHER_FOOD, action.kind());
+        assertFalse(fields.pending());
+    }
+
     @Test void decisionsUseTheRemainingPriceAndThePermittedMethod() {
+        var stranded = new Quote(false, false, true, "mold", "need another source", 0, 0, 2, 1, 0,
+            false, false, false, BlockPos.ORIGIN, false);
+        assertFalse(PortalOptions.startable(stranded));
         var frontier = new Quote(true, false, false, "mold", "need 2 supports", 11, 2, 10, 0, 0,
             false, false, false, BlockPos.ORIGIN, false);
         var frame = new Quote(true, true, true, "frame", "resume paid site", 2, 0, 0, 0, 0,

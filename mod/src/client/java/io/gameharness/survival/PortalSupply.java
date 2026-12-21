@@ -12,10 +12,29 @@ import java.util.List;
 import net.minecraft.util.math.BlockPos;
 
 /** A source is worth one carry, however many ways there are to approach it. */
-record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sources) {
+record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sources, Set<BlockPos> fromPlatform) {
     record Approach(BlockPos source, BlockPos stand) {}
 
-    static final PortalSupply EMPTY = new PortalSupply(Map.of(), Map.of());
+    static final PortalSupply EMPTY = new PortalSupply(Map.of(), Map.of(), Set.of());
+
+    int total() {
+        int n = sources.size();
+        for (var p : fromPlatform) if (!sources.containsKey(p)) n++;
+        return n;
+    }
+
+    /** A shore base uses the rim, but the six high pours must be reachable
+     * from the cooled side. A shared source pays for at most one phase. */
+    int missing(int carries, boolean shore) {
+        if (!shore) return Math.max(0, carries - sources.size());
+        int upper = Math.min(6, carries);
+        int either = carries - total();
+        return Math.max(0, Math.max(either, Math.max(upper - fromPlatform.size(), carries - upper - sources.size())));
+    }
+
+    boolean canSpendAtRim(BlockPos source, boolean shore) {
+        return !shore || fromPlatform.size() > 6 || !fromPlatform.contains(source);
+    }
 
     // Reserve the construction footprint, including the open drains and the tower.
     // Never use a future fill or a covered floor as proof of a walkable return.
@@ -42,11 +61,26 @@ record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sou
         if (work.method() == Method.FRAME || lava.isEmpty()) return EMPTY;
         Set<BlockPos> reserved = reserved(work);
         var walks = PortalWorksite.walks(probe, work.dock(), 20, reserved);
-        if (walks.isEmpty()) return EMPTY;
+        if (walks.isEmpty() && work.method() != Method.SHORE) return EMPTY;
+        var local = new HashSet<BlockPos>();
+        var fall = new ShoreWaterfall(work.site());
+        var padSight = new HashSet<>(reserved);
+        padSight.remove(fall.pad());
+        padSight.remove(fall.alternate());
         var choices = new HashMap<BlockPos, Approach>();
         for (BlockPos source : lava) {
             if (spent.contains(source) || source.getSquaredDistance(work.site().a1()) > 22 * 22
                     || !probe.isStillLava(source) || !work.suppliesPour(source)) continue;
+            if (work.method() == Method.SHORE) {
+                for (var feet : List.of(fall.pad(), fall.alternate())) {
+                    if (source.getY() != feet.getY() - 1 || feet.getSquaredDistance(source) > 14) continue;
+                    var approach = new Approach(source, feet);
+                    if (!failed.contains(approach) && possibleRay(probe, padSight, approach)) {
+                        local.add(source);
+                        break;
+                    }
+                }
+            }
             Approach best = null;
             int bestCost = Integer.MAX_VALUE;
             for (int dy = 1; dy <= 3; dy++) {
@@ -68,7 +102,7 @@ record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sou
             }
             if (best != null) choices.put(source, best);
         }
-        return new PortalSupply(walks, choices);
+        return new PortalSupply(walks, choices, local);
     }
 
     /** Reject a known wall on the sightline. Air gaps still require an actual bucket ray at the rim. */
@@ -91,8 +125,9 @@ record PortalSupply(Map<BlockPos, Walk> returnPaths, Map<BlockPos, Approach> sou
             a.source().getSquaredDistance(a.stand()) * 4 + returnPaths.get(a.stand()).distance())).orElse(null);
     }
 
-    Approach next(BlockPos feet) {
-        return sources.values().stream().min(java.util.Comparator.comparingDouble(a ->
+    Approach next(BlockPos feet, boolean shore) {
+        return sources.values().stream().filter(a -> canSpendAtRim(a.source(), shore))
+            .min(java.util.Comparator.comparingDouble(a ->
             Math.sqrt(a.stand().getSquaredDistance(feet)) + returnPaths.get(a.stand()).distance()
                 + a.source().getSquaredDistance(a.stand()) / 4)).orElse(null);
     }

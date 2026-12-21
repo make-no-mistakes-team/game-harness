@@ -62,15 +62,16 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         int missingObsidian = frame ? Math.max(0, 10 - progress.placed() - stock.obsidian()) : 0;
         int pours = frame ? 0 : (shore ? 8 : 10) - progress.poured();
         int carries = Math.max(0, pours - stock.lava());
-        int sources = supply.sources().size();
-        int missingSources = Math.max(0, carries - sources);
+        int sources = supply.total();
+        int missingSources = supply.missing(carries, shore);
         boolean needWater = pours > 0 && !progress.wet() && stock.water() == 0;
         boolean needIgniter = !progress.lit() && !stock.igniter();
         int cuts = progress == Progress.NEW ? (shore ? 8 : 4) : progress.needsCuts() ? 1 : 0;
         boolean needPick = !frame && stock.pickUses() < cuts;
         List<String> reasons = new ArrayList<>();
         if (obstacle != null) reasons.add(obstacle);
-        if (missingSources > 0) reasons.add("need " + missingSources + " more reachable lava sources");
+        if (missingSources > 0) reasons.add("need " + missingSources + (shore && supply.fromPlatform().size() < Math.min(carries, 6)
+            ? " more lava sources accessible from the cooled platform" : " more reachable lava sources"));
         if (missingSupports > 0) reasons.add("need " + missingSupports + " more nonflammable supports");
         if (missingObsidian > 0) reasons.add("need " + missingObsidian + " more obsidian");
         if (needWater) reasons.add("need water bucket");
@@ -83,7 +84,8 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
             work.method().name().toLowerCase(Locale.ROOT), reason, supports, missingSupports,
             sources, missingSources, missingObsidian, needWater, needIgniter, needPick, work.dock(), steps > 0);
         // Shore clearance cost is included by the shore ranker, whose list covers the whole air volume.
-        int cost = steps + supports * 2 + supply.tripsCost(carries) + (shore ? 0 : work.clear().size());
+        int cost = steps + supports * 2 + supply.tripsCost(shore ? Math.max(0, carries - 6) : carries)
+            + (shore ? 0 : work.clear().size());
         return new PortalSurvey(work, quote, report, cost);
     }
 

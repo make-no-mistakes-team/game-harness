@@ -28,8 +28,7 @@ record PortalOptions(int tick, Quote casting, Quote frame, LavaSearch.Opportunit
 
     /** A paid frame has a different remaining cost from a new one. */
     static boolean startable(Quote q) {
-        return q != null && (q.ready() || q.inProgress() && q.missingSupports() == 0
-            && q.missingObsidian() == 0 && !q.needPick() && !q.needWater() && !q.needIgniter());
+        return q != null && q.ready();
     }
 
     String choose(String permission) {

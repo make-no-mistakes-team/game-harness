@@ -187,6 +187,28 @@ final class PortalWorksiteTest {
         }
     }
 
+    @Test void distantSurplusCannotFundAnUpperPourAndTheBottomCannotSpendTheLastSix() {
+        var rim = new java.util.HashMap<BlockPos, PortalSupply.Approach>();
+        for (int i = 1; i <= 20; i++) rim.put(FEET.east(i), new PortalSupply.Approach(FEET.east(i), FEET));
+        Set<BlockPos> local = new HashSet<>();
+        for (int i = 1; i <= 5; i++) local.add(FEET.east(i));
+        var marginal = new PortalSupply(java.util.Map.of(), rim, Set.copyOf(local));
+        assertEquals(1, marginal.missing(8, true));
+        assertEquals(0, marginal.missing(10, false));
+        assertEquals(0, marginal.missing(5, true));
+        local.add(FEET.east(6));
+        var exact = new PortalSupply(java.util.Map.of(), rim, Set.copyOf(local));
+        assertEquals(0, exact.missing(8, true));
+        assertFalse(exact.canSpendAtRim(FEET.east(6), true));
+        assertTrue(exact.canSpendAtRim(FEET.east(7), true));
+        assertTrue(exact.canSpendAtRim(FEET.east(6), false));
+        rim.keySet().retainAll(local);
+        assertEquals(2, exact.missing(8, true), "do not double count dual-purpose sources");
+        var padsOnly = new PortalSupply(java.util.Map.of(), java.util.Map.of(), Set.copyOf(local));
+        assertEquals(0, padsOnly.missing(6, true));
+        assertEquals(2, padsOnly.missing(8, true));
+    }
+
     @Test void oneBlockedAngleDoesNotConsumeTheSourceAndAPaidMoldNeedsOnlyItsLastPour() {
         Bank bank = new Bank();
         var work = PortalWorksite.dry(bank, PAD, Method.MOLD);

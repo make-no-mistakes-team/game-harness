@@ -1137,7 +1137,7 @@ final class TaskRunner {
         if (meal == null && FieldWork.travel(active) && fieldWork.pending() && currentTick % 5 == 0
                 && !mustFinishAction(currentTick) && !motor.isMining() && !changingPlan
                 && !hunt.committed(currentTick) && !smeltCooking(currentTick)) {
-            sideTrip = fieldTask(player, currentTick, false);
+            sideTrip = fieldTask(player, currentTick, FieldWork.unassigned(active, queue.isEmpty()));
             if (sideTrip != null) {
                 if (!"local".equals(active.source())) queue.addFirst(active);
                 finishActive("replaced", "taking authorized " + sideTrip.kind().name().toLowerCase()

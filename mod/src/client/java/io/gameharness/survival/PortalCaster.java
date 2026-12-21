@@ -1259,9 +1259,10 @@ final class PortalCaster {
         if (approach == null) {
             var supply = currentSupply();
             int needed = (moldCast ? 10 : 8) - GuiHands.countItem(player, Items.LAVA_BUCKET);
-            if (supply.sources().size() < needed) return fail("insufficient usable lava after checking the rim");
+            if (supply.missing(needed, !moldCast) > 0) return fail("insufficient usable lava after checking the rim");
             approach = supply.limiting(needed);
             if (approach == null) {
+                checkedSupply = true;
                 setStage(Stage.APPROACH_SITE);
                 return RunStatus.RUNNING;
             }
@@ -1893,8 +1894,9 @@ final class PortalCaster {
         if (dryFooting(player, world) && (approach == null || !player.getBlockPos().equals(approach.stand()))) {
             // The chosen path is an estimate. A safe, paid stance with a
             // current bucket ray needs no walk out to a nominated rim cell.
-            BlockPos direct = reachableSource(player, world);
-            if (direct != null && (platform || currentSupply().returnPaths().containsKey(player.getBlockPos()))) {
+            var supply = platform ? null : currentSupply();
+            BlockPos direct = reachableSource(player, world, supply);
+            if (direct != null && (platform || supply.returnPaths().containsKey(player.getBlockPos()))) {
                 route.clear();
                 approach = new PortalSupply.Approach(direct, player.getBlockPos());
                 blockedAimTicks = lavaScoopStuckTicks = 0;
@@ -1910,10 +1912,12 @@ final class PortalCaster {
             if (!player.isOnGround()) return RunStatus.RUNNING;
             var supply = currentSupply();
             int needed = (moldCast ? 10 : 8) - observedPouredCells.size();
-            if (supply.sources().size() < needed) {
-                return fail("need " + (needed - supply.sources().size()) + " more serviceable lava sources");
+            int shortfall = supply.missing(needed, !moldCast);
+            if (shortfall > 0) {
+                return fail("need " + shortfall + " more serviceable lava sources");
             }
-            approach = supply.next(player.getBlockPos());
+            approach = supply.next(player.getBlockPos(), !moldCast);
+            if (approach == null) return fail("remaining lava reserved for upper pours");
             lavaScoopStuckTicks = blockedAimTicks = 0;
         }
         BlockPos source = approach.source();
@@ -1932,7 +1936,7 @@ final class PortalCaster {
         return RunStatus.RUNNING;
     }
 
-    private BlockPos reachableSource(ClientPlayerEntity player, ClientWorld world) {
+    private BlockPos reachableSource(ClientPlayerEntity player, ClientWorld world, PortalSupply rim) {
         BlockPos feet = player.getBlockPos();
         Vec3d eye = player.getEyePos();
         Vec3d gaze = player.getRotationVec(1);
@@ -1940,6 +1944,7 @@ final class PortalCaster {
         double cost = Double.POSITIVE_INFINITY;
         for (BlockPos p : perception.observedLava()) {
             if (p.getSquaredDistance(feet) > 25 || !work.suppliesPour(p) || skippedLavaCells.contains(p)
+                    || rim != null && !rim.canSpendAtRim(p, !moldCast)
                     || failedApproaches.contains(new PortalSupply.Approach(p, feet))
                     || !observedProbe().isStillLava(p)) continue;
             Vec3d delta = Vec3d.ofCenter(p).subtract(eye);
@@ -2255,9 +2260,13 @@ final class PortalCaster {
         previousAim = sample;
         if (!stable) return false;
         if (use == Use.TAKE_LAVA) {
-            boolean local = !moldCast && stage == Stage.CAST_WATERFALL
-                ? new ShoreWaterfall(site).canStand(player.getBlockPos(), world::getBlockState)
-                : currentSupply().returnPaths().containsKey(player.getBlockPos());
+            boolean local;
+            if (!moldCast && stage == Stage.CAST_WATERFALL) {
+                local = new ShoreWaterfall(site).canStand(player.getBlockPos(), world::getBlockState);
+            } else {
+                var supply = currentSupply();
+                local = supply.returnPaths().containsKey(player.getBlockPos()) && supply.canSpendAtRim(target, !moldCast);
+            }
             if (!local || !work.suppliesPour(target) || !observedProbe().isStillLava(target)
                     || activeWaterPos == null || !isStillWater(world, activeWaterPos)) {
                 abandonAngle();

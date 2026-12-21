@@ -1,0 +1,142 @@
+package io.gameharness.survival;
+
+import net.minecraft.block.Blocks;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.util.math.BlockPos;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import static io.gameharness.survival.PickupClaim.Result.WAIT;
+import static io.gameharness.survival.PickupClaim.Result.COLLECTED;
+import static io.gameharness.survival.PickupClaim.Result.EXPIRED;
+import static io.gameharness.survival.WorkstationRecovery.Step.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class WorkstationRecoveryTest {
+    @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    private final BlockPos site = new BlockPos(4, 65, 9);
+    private final SimpleInventory pack = new SimpleInventory(41);
+    private final WorkstationRecovery table = new WorkstationRecovery(site, Items.CRAFTING_TABLE, 1);
+    private final WorkstationRecovery furnace = new WorkstationRecovery(site, Items.FURNACE, 0);
+
+    @Test void displacedHandCutCanFinishAfterTwoInterruptedSwingsAndASecondApproach() {
+        var block = Blocks.CRAFTING_TABLE.getDefaultState();
+        pack.setStack(2, new ItemStack(Items.RAW_IRON));
+        assertTrue(table.fresh());
+        int hand = Motor.miningSlot(pack, 2, block, block.getHardness(null, site), false);
+        assertEquals(2, hand);
+        assertTrue(table.permits(block, pack.getStack(hand)));
+        float delta = pack.getStack(hand).getMiningSpeedMultiplier(block) / block.getHardness(null, site) / 30;
+        // Survival movement may take over for an arbitrary number of game
+        // ticks. The next vanilla sample is a fresh cut at zero damage.
+        for (int interrupted = 0; interrupted < 2; interrupted++) {
+            for (int i = 0; i < 15; i++) assertEquals(STRIKE, table.next(block, pack, true, i * delta));
+            assertFalse(table.fresh());
+            for (int i = 0; i < 45; i++) assertEquals(APPROACH, table.next(block, pack, false, 0));
+        }
+        for (float damage = 0; damage < 1; damage += delta) {
+            assertEquals(STRIKE, table.next(block, pack, true, damage));
+        }
+        assertEquals(COLLECT, table.next(Blocks.WATER.getDefaultState(), pack, false, 0));
+        var claim = table.claim();
+        assertEquals(PickupClaim.Result.APPROACH, claim.observe(table.pickupTicks(), 1, site.east(), false));
+        for (int i = 0; i < 12; i++) {
+            assertEquals(COLLECT, table.next(Blocks.WATER.getDefaultState(), pack, false, 0));
+            assertSame(claim, table.claim());
+            assertEquals(WAIT, claim.observe(table.pickupTicks(), 1, null, true));
+        }
+        assertEquals(COLLECTED, claim.observe(table.pickupTicks(), 2, null, true));
+    }
+
+    @Test void aLostRayCannotUseAnUnrelatedCrackToRenewTheWalk() {
+        var block = Blocks.CRAFTING_TABLE.getDefaultState();
+        for (int i = 0; i < 140; i++) assertEquals(APPROACH, table.next(block, pack, false, .9f));
+        assertEquals(STALLED, table.next(block, pack, false, .9f));
+    }
+
+    @Test void aBlockedCornerDoesNotKeepRequestingTheSameCompletedApproach() {
+        assertTrue(furnace.blockedApproach(RouteExecutor.Status.STUCK));
+        for (int i = 0; i < 5; i++) assertFalse(table.blockedApproach(RouteExecutor.Status.COMPLETE));
+        assertTrue(table.blockedApproach(RouteExecutor.Status.COMPLETE));
+    }
+
+    @Test void aMatchingPickupBeforeTheBreakCannotSettleIt() {
+        var block = Blocks.CRAFTING_TABLE.getDefaultState();
+        assertEquals(APPROACH, table.next(block, pack, false, 0));
+        pack.setStack(1, new ItemStack(Items.CRAFTING_TABLE, 2));
+        assertEquals(STRIKE, table.next(block, pack, true, 0));
+        assertEquals(COLLECT, table.next(Blocks.AIR.getDefaultState(), pack, false, 0));
+        assertEquals(WAIT, table.claim().observe(table.pickupTicks(), 2, null, true));
+        assertEquals(COLLECTED, table.claim().observe(table.pickupTicks(), 3, null, true));
+    }
+
+    @Test void theLastSwingCanStillProduceADropAfterTheStrikeBudget() {
+        var block = Blocks.CRAFTING_TABLE.getDefaultState();
+        for (int i = 0; i < 140; i++) assertEquals(STRIKE, table.next(block, pack, true, (i % 40) / 75f));
+        for (int i = 20; i < 75; i++) assertEquals(STRIKE, table.next(block, pack, true, i / 75f));
+        assertEquals(CONFIRM, table.next(block, pack, true, 0));
+        assertEquals(COLLECT, table.next(Blocks.AIR.getDefaultState(), pack, false, 0));
+        assertEquals(WAIT, table.claim().observe(table.pickupTicks(), 1, null, true));
+        assertEquals(CHANGED, table.next(block, pack, true, 0), "Never strike a replacement after a break");
+    }
+
+    @Test void frozenOrRepeatedlyLostDamageCannotRenewAnAttemptForever() {
+        var block = Blocks.CRAFTING_TABLE.getDefaultState();
+        for (int pattern = 0; pattern < 3; pattern++) {
+            var job = new WorkstationRecovery(site, Items.CRAFTING_TABLE, 0);
+            int i = 0;
+            WorkstationRecovery.Step step;
+            do {
+                float damage = pattern == 0 ? .4f : pattern == 1 ? i % 2 * .05f : i / 500f;
+                step = job.next(block, pack, true, damage);
+                assertTrue(++i < (pattern == 0 ? 50 : 230));
+            } while (step == STRIKE || step == CONFIRM);
+            assertEquals(STALLED, step);
+        }
+    }
+
+    @Test void furnaceNeedsARealPickAndChecksTheHandAtContact() {
+        var block = Blocks.FURNACE.getDefaultState();
+        pack.setStack(2, new ItemStack(Items.RAW_IRON));
+        pack.setStack(12, new ItemStack(Items.WOODEN_PICKAXE));
+        assertEquals(PREPARE_PICK, furnace.next(block, pack, true, 0));
+        assertFalse(furnace.fresh());
+        assertTrue(furnace.takeSwap());
+        assertFalse(furnace.takeSwap());
+        pack.setStack(6, pack.removeStack(12));
+        int hand = Motor.miningSlot(pack, 2, block, block.getHardness(null, site), false);
+        assertEquals(6, hand);
+        assertFalse(furnace.permits(block, pack.getStack(2)));
+        assertTrue(furnace.permits(block, pack.getStack(hand)));
+        assertEquals(STRIKE, furnace.next(block, pack, true, 0));
+        pack.removeStack(6); // The last pick can break on the same tick.
+        assertEquals(CONFIRM, furnace.next(block, pack, true, 0));
+        assertEquals(COLLECT, furnace.next(Blocks.AIR.getDefaultState(), pack, false, 0));
+        assertEquals(COLLECTED, furnace.claim().observe(furnace.pickupTicks(), 1, null, true));
+    }
+
+    @Test void offhandOrFailedSwapDoesNotAuthorizeAFurnaceCut() {
+        var block = Blocks.FURNACE.getDefaultState();
+        pack.setStack(40, new ItemStack(Items.STONE_PICKAXE));
+        var without = new WorkstationRecovery(site, Items.FURNACE, 0);
+        assertEquals(NO_TOOL, without.next(block, pack, true, 0));
+        pack.setStack(10, new ItemStack(Items.STONE_PICKAXE));
+        assertEquals(PREPARE_PICK, furnace.next(block, pack, true, 0));
+        assertEquals(NO_TOOL, furnace.next(block, pack, true, 0));
+        assertEquals(CHANGED, table.next(block, pack, true, 0));
+    }
+
+    @Test void uncollectedLateDropHasItsOwnFiniteObservationWindow() {
+        var block = Blocks.FURNACE.getDefaultState();
+        pack.setStack(1, new ItemStack(Items.STONE_PICKAXE));
+        for (int i = 0; i < 140; i++) assertEquals(APPROACH, furnace.next(block, pack, false, 0));
+        assertEquals(STRIKE, furnace.next(block, pack, true, 0));
+        for (int i = 0; i <= 91; i++) {
+            assertEquals(COLLECT, furnace.next(Blocks.AIR.getDefaultState(), pack, false, 0));
+            assertEquals(i <= 90 ? PickupClaim.Result.APPROACH : EXPIRED, furnace.claim().observe(furnace.pickupTicks(), 0, site, false));
+        }
+    }
+}

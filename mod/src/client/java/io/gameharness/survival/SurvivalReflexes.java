@@ -354,6 +354,8 @@ final class SurvivalReflexes {
             openOutdoors, recentlyHurt, player.getHealth(), perception.combatFlowProbe());
         var primary = pursuit.focus(contacts, currentTick);
         pursuit.watchFire(currentTick, player.getPos(), contacts, incomingArrow ? firingLine() : null);
+        retreat.watchPressure(currentTick, player.getPos(), contacts,
+            incomingArrow || currentTick == perception.lastAttackTick());
         boolean blast = primary != null && primary.blastRisk();
 
         // A bite belongs to the held item, not to whichever tactic started it.
@@ -369,11 +371,14 @@ final class SurvivalReflexes {
             eatingTicks = 0;
             mealRetryTick = currentTick + 16;
         }
-        if (recoverySwap && gui.isBusy() && safeMealWindow(player, threats, 32)) {
-            retreat.pause(currentTick);
-            gui.tick();
-            activeStatus = "moving recovery supplies to hotbar";
-            return true;
+        if (recoverySwap && gui.isBusy()) {
+            if (safeMealWindow(player, threats, 32)) {
+                retreat.pause(currentTick);
+                gui.tick();
+                activeStatus = "moving recovery supplies to hotbar";
+                return true;
+            }
+            closeScreenIfOpen();
         }
         if (combatStance == CombatPlanner.CombatStance.SHELTER
                 && (!shelterWarranted(player, threats) || Motor.countShelterBlocks(player) == 0)) {
@@ -391,7 +396,9 @@ final class SurvivalReflexes {
         // 4. Hostile mob combat, shielding, tactical retreat, or autonomous emergency shelter!
         // A distant bystander must neither renew a retreat nor cancel one
         // when the pursuer slips out of sight.
-        boolean fleeLatched = retreat.active(currentTick, nearestThreatDist(contacts));
+        boolean fleeLatched = retreat.active(currentTick, nearestThreatDist(contacts))
+            || keepMovingBeforeCraft(retreat, currentTick, player.getPos(), order == null ? null : order.kind(),
+                client.currentScreen != null, gui.state());
         if (!fleeLatched && retreat.steering()) retreat.release(currentTick);
         boolean threatLocated = incomingArrow || retreat.tridentSource() != null || primary != null && !primary.occluded();
         if (blast || fleeLatched || threatLocated || !perception.checkBehind(currentTick)
@@ -503,11 +510,20 @@ final class SurvivalReflexes {
         return foodLevel < 20 && (recoveringFromFire || health < 16 || FoodRecovery.needed(health, foodLevel));
     }
 
+    /** A pursuit can delay starting a new recipe. Only actual danger interrupts
+     * a menu already in use or the accounting for a completed action. */
+    static boolean keepMovingBeforeCraft(RetreatCourse course, int tick, Vec3d pos, TaskRunner.TaskKind task,
+                                         boolean screenOpen, GuiHands.State state) {
+        return task == TaskRunner.TaskKind.CRAFT && !screenOpen && state == GuiHands.State.IDLE
+            && course.steering() && !course.canStopForWork(tick, pos);
+    }
+
     private static boolean usingFood(ClientPlayerEntity player) {
         return player.isUsingItem() && Motor.foodScore(player.getActiveItem(), true) > 0;
     }
 
     private boolean safeMealWindow(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats, int remaining) {
+        if (remaining >= 32 && !usingFood(player) && !player.isOnFire() && !retreat.quietForBite(lastTickSeen)) return false;
         boolean underFire = perception.hasIncomingArrow() || retreat.tridentSource() != null
             || lastTickSeen - perception.lastAttackTick() <= 6;
         return threats.isEmpty() ? !underFire : CombatPlanner.canFinishBite(player.getX(), player.getBlockY(),
@@ -617,6 +633,7 @@ final class SurvivalReflexes {
     }
 
     private boolean startRecoverySwap(ClientPlayerEntity player, Predicate<ItemStack> wanted, boolean extinguish) {
+        if (!extinguish && !retreat.canStopForWork(lastTickSeen, player.getPos())) return false;
         // GuiHands can only swap backpack stacks, not offhand or cursor contents.
         for (int i = 9; i < 36; i++) {
             if (!wanted.test(player.getInventory().getStack(i))) continue;

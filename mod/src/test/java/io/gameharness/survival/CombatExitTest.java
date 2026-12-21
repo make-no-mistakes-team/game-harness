@@ -44,6 +44,60 @@ final class CombatExitTest {
     }
 
     @Test
+    void aGapInCrossfireAfterCoverDoesNotAuthorizeABackpackMeal() {
+        var course = new RetreatCourse();
+        Vec3d corner = new Vec3d(.5, 64, .5);
+        course.watchPressure(30, corner, List.of(mob(1, ThreatKind.CREEPER, 4, false, 0),
+            mob(2, ThreatKind.ZOMBIE, 4, false, 0)), false);
+        course.watchPressure(36, corner, List.of(mob(3, ThreatKind.SKELETON, 12, true, 0)), false);
+        // A cover placement or hold needn't call follow() and the next view can be empty.
+        course.watchPressure(37, corner, List.of(), false);
+        assertFalse(course.quietForBite(37));
+        assertFalse(course.canStopForWork(37, corner));
+        course.watchPressure(45, corner, List.of(), true);
+        assertFalse(course.quietForBite(61), "a witnessed shot is sufficient without a visible shooter");
+        assertTrue(course.quietForBite(80));
+        assertFalse(course.canStopForWork(80, corner), "opening inventory must also budget for pursuit");
+        assertTrue(course.canStopForWork(80, corner.add(17, 0, 0)));
+        course.reset();
+        assertTrue(course.canStopForWork(81, corner));
+    }
+
+    @Test
+    void aPendingRecipeKeepsItsEscapeCourseUntilThereIsRoomToStop() {
+        var course = new RetreatCourse();
+        Vec3d start = new Vec3d(.5, 64, .5);
+        course.watchPressure(0, start, List.of(mob(1, ThreatKind.CREEPER, 5, false, 0)), false);
+        for (int tick = 0; tick <= 55; tick++) {
+            course.follow(EAST, tick, .5 + tick * .2, .5, tick == 0);
+        }
+        Vec3d pos = start.add(11, 0, 0);
+        assertFalse(course.active(55, Double.POSITIVE_INFINITY), "ordinary travel can take over now");
+        var craft = TaskRunner.TaskKind.CRAFT;
+        var idle = GuiHands.State.IDLE;
+        assertTrue(SurvivalReflexes.keepMovingBeforeCraft(course, 55, pos, craft, false, idle));
+        assertFalse(SurvivalReflexes.keepMovingBeforeCraft(course, 55, pos, TaskRunner.TaskKind.NAVIGATE, false, idle));
+        assertFalse(SurvivalReflexes.keepMovingBeforeCraft(course, 55, pos, craft, true, idle));
+        for (var state : List.of(GuiHands.State.WORKING, GuiHands.State.DONE, GuiHands.State.FAILED)) {
+            assertFalse(SurvivalReflexes.keepMovingBeforeCraft(course, 55, pos, craft, false, state));
+        }
+        var escape = evaluateEscapeBearings(pos.x, 64, pos.z, List.of(), FLAT, course, -90);
+        assertFalse(escape.trapped());
+        assertTrue(escape.dirX() > .9);
+        assertNotNull(escapeInput(pos.x, 64, pos.z, -90, escape, List.of(), FLAT));
+        assertFalse(SurvivalReflexes.keepMovingBeforeCraft(course, 80, start.add(19, 0, 0), craft, false, idle));
+        assertTrue(SurvivalReflexes.keepMovingBeforeCraft(course, 80, start.add(0, 4, 0), craft, false, idle));
+        course.watchPressure(85, pos, List.of(mob(1, ThreatKind.CREEPER, 14, false, 85)), false);
+        assertFalse(SurvivalReflexes.keepMovingBeforeCraft(course, 121, pos, craft, false, idle),
+            "memory alone cannot renew the pursuit");
+        course.watchPressure(122, pos, List.of(mob(1, ThreatKind.CREEPER, 5, false, 0)), false);
+        assertTrue(SurvivalReflexes.keepMovingBeforeCraft(course, 123, pos, craft, false, idle));
+        course.release(124);
+        assertFalse(SurvivalReflexes.keepMovingBeforeCraft(course, 125, pos, craft, false, idle),
+            "a rejected escape cannot repeatedly reclaim the next tick");
+    }
+
+    @Test
     void aShortFlightHandsOffNetSeparationNotTheLastTurnOfADogleg() {
         var course = new RetreatCourse();
         course.follow(EAST, 1, 0, 0, true);

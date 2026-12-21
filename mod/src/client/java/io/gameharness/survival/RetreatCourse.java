@@ -27,6 +27,9 @@ final class RetreatCourse {
     private int handoffUntil = -1;
     private Vec3d tridentSource;
     private int lastThrow = -100;
+    private int lastPressure = -100;
+    private int lastPursuit = -120;
+    private Vec3d pursuedAt;
     private double landingX, landingY, landingZ;
     private int landingTick = -100;
 
@@ -176,9 +179,40 @@ final class RetreatCourse {
         return displaced && tick >= until - 45;
     }
 
+    /** A placement, shield hold or dodge can own the tick without calling follow().
+     * Keep the last actual danger independent of the current steering course. */
+    void watchPressure(int tick, Vec3d pos, List<CombatPlanner.ThreatInfo> contacts, boolean flightOrHit) {
+        if (flightOrHit) lastPressure = tick;
+        for (var threat : contacts) {
+            if (threat.occluded()) continue;
+            lastPressure = tick;
+            if (!threat.kind().isRanged()) {
+                lastPursuit = tick;
+                pursuedAt = pos;
+            }
+        }
+    }
+
+    /** A fresh stop needs room for a whole gesture. Losing a pursuer behind the
+     * camera for a few steps isn't enough. Count net travel from our last exposed
+     * stance, without tracking an unseen mob or extending the wait on memory. */
+    boolean quietForBite(int tick) { return tick - lastPressure >= 24; }
+
+    boolean canStopForWork(int tick, Vec3d pos) {
+        if (!quietForBite(tick)) return false;
+        int elapsed = tick - lastPursuit;
+        if (pursuedAt == null || elapsed >= 120) return true;
+        // Account for ordinary melee closing speed while running and during a
+        // roughly two-second recipe or swap followed by a bite.
+        return Math.hypot(pos.x - pursuedAt.x, pos.z - pursuedAt.z) >= (elapsed + 40) * .14;
+    }
+
     boolean handingOff(int tick) { return tick <= handoffUntil; }
 
     void reset() {
+        lastPressure = -100;
+        lastPursuit = -120;
+        pursuedAt = null;
         landingTick = -100;
         guardSource = null;
         tridentSource = null;

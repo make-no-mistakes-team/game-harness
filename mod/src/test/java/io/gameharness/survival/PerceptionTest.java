@@ -150,6 +150,28 @@ final class PerceptionTest {
         assertNull(lead("obsidian"));
     }
 
+    @Test void occupiedFrameIsNeverTheMiningLeadAndDoesNotMaskAnotherDeposit() {
+        sight.enterDimension(World.OVERWORLD);
+        var paid = FEET.east(2);
+        var spare = FEET.north(8);
+        see(paid, Blocks.OBSIDIAN);
+        see(paid.up(), Blocks.AIR);
+        var first = sight.travelLeadsFrom(FEET, paid::equals).getAsJsonArray("nearest");
+        assertEquals(1, first.size());
+        assertEquals("reserved_obsidian", first.get(0).getAsJsonObject().get("kind").getAsString());
+        see(spare, Blocks.OBSIDIAN);
+        see(spare.up(), Blocks.AIR);
+        for (boolean local : new boolean[]{true, false}) {
+            var both = sight.nearestLandmarks(FEET, local, paid::equals);
+            assertEquals(2, both.size());
+            assertEquals("obsidian", both.get(0).getAsJsonObject().get("kind").getAsString());
+            assertEquals(spare.getZ(), both.get(0).getAsJsonObject().get("z").getAsInt());
+        }
+        assertEquals(paid.getX(), lead("obsidian").get("x").getAsInt());
+        see(spare.up(), Blocks.DEEPSLATE);
+        assertEquals(first, sight.travelLeadsFrom(FEET, paid::equals).getAsJsonArray("nearest"));
+    }
+
     @Test void roofSightingsAndFarmsAreDistinctFromConfirmedSupplies() {
         sight.enterDimension(World.OVERWORLD);
         BlockPos roof = FEET.east(60).up(6);

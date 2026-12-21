@@ -1388,7 +1388,7 @@ final class Perception {
      * Build a compact, 100% honest local spatial summary from observed voxels and visible entities
      * so the async LLM commander understands local geometry, fluids, blockers, entities, and POIs.
      */
-    JsonObject buildSpatialSummary(ClientPlayerEntity player, ClientWorld world) {
+    JsonObject buildSpatialSummary(ClientPlayerEntity player, ClientWorld world, Predicate<BlockPos> reserved) {
         JsonObject out = new JsonObject();
         if (player == null || world == null) return out;
         BlockPos feet = player.getBlockPos();
@@ -1434,7 +1434,7 @@ final class Perception {
         }
         out.add("visibleEntities", ents);
 
-        out.add("notablePOIs", nearestLandmarks(feet, true));
+        out.add("notablePOIs", nearestLandmarks(feet, true, reserved));
         return out;
     }
 
@@ -1462,18 +1462,18 @@ final class Perception {
         return "open";
     }
 
-    JsonObject travelLeads(ClientPlayerEntity player) {
-        return travelLeadsFrom(player.getBlockPos());
+    JsonObject travelLeadsFrom(BlockPos feet) {
+        return travelLeadsFrom(feet, pos -> false);
     }
 
-    JsonObject travelLeadsFrom(BlockPos feet) {
+    JsonObject travelLeadsFrom(BlockPos feet, Predicate<BlockPos> reserved) {
         JsonObject out = new JsonObject();
-        out.add("nearest", nearestLandmarks(feet, false));
+        out.add("nearest", nearestLandmarks(feet, false, reserved));
         return out;
     }
 
     // A landmark is a witnessed block, not a structure lookup or a prediction of its contents.
-    private JsonArray nearestLandmarks(BlockPos feet, boolean local) {
+    JsonArray nearestLandmarks(BlockPos feet, boolean local, Predicate<BlockPos> reserved) {
         Map<String, BlockPos> nearest = new TreeMap<>();
         for (var entry : terrain.landmarks.entrySet()) {
             String kind = entry.getValue();
@@ -1481,12 +1481,17 @@ final class Perception {
             double distance = pos.getSquaredDistance(feet);
             if (local ? distance > 56 * 56 : kind.equals("lava")) continue;
             if (kind.equals("end_fountain_clue") && !hasBedrockRim(pos)) continue;
+            // A paid frame is a return landmark. It must not hide a farther
+            // exposed deposit or direct a mining order back into the frame.
+            if (kind.equals("obsidian")) {
+                if (!hasExposedFace(pos)) continue;
+                if (reserved.test(pos)) kind = "reserved_obsidian";
+            }
             BlockPos previous = nearest.get(kind);
             if (previous != null) {
                 double best = previous.getSquaredDistance(feet);
                 if (distance > best || distance == best && pos.compareTo(previous) >= 0) continue;
             }
-            if (kind.equals("obsidian") && !hasExposedFace(pos)) continue;
             nearest.put(kind, pos);
         }
         var bank = local ? null : LavaSurvey.returnBank(this, terrain.lavaHistory, feet);

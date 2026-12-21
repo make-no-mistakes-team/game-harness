@@ -226,6 +226,7 @@ final class PortalCaster {
     private PortalSupply.Approach approach;
     private boolean checkedSupply;
     private final PortalCarry carry = new PortalCarry();
+    private final CutTool cutTool = new CutTool();
     private BlockPos padTarget;
     private int blockedAimTicks;
     private BlockPos recheckSource;
@@ -1348,6 +1349,7 @@ final class PortalCaster {
 
     private void setStage(Stage next) {
         stage = next;
+        cutTool.clear();
         if (next == Stage.PLACE_DIVIDER) dividerRetries = 0;
         selectedPour = null;
         recheckSource = null;
@@ -1631,12 +1633,8 @@ final class PortalCaster {
                 || lowering && !isSolidBackstop(world, p.down())) {
             return finishOpening(false);
         }
-        if (world.getBlockState(p).isToolRequired()) {
-            boolean equipped = false;
-            for (int i = 0; i < 9; i++) equipped |= TaskRunner.pickaxeTier(player.getInventory().getStack(i).getItem()) > 0;
-            if (!equipped && gui.startHotbarSwap(stack -> TaskRunner.pickaxeTier(stack.getItem()) > 0))
-                return RunStatus.RUNNING;
-        }
+        RunStatus tools = prepareCut(player, world, p);
+        if (tools != null) return tools;
         if (ShoreWaterfall.light(perception.getObserved(p))) openings.removingLight();
         statusText = "opening dry access at " + p.toShortString();
         motor.minePassage(p, () -> stage == preparing && openings.active() == step
@@ -1883,18 +1881,8 @@ final class PortalCaster {
         } else if (!underfoot(player, target) && motor.findAimPoint(target) != null) {
             if (!dryFooting(player, world)) return RunStatus.RUNNING;
             if (!safeCut(world, target)) return rejectBank("unsafe cut at " + target.toShortString(), null);
-            if (world.getBlockState(target).isToolRequired() && TaskRunner.bestPickaxeTier(player) > 0) {
-                boolean equipped = false;
-                for (int i = 0; i < 9; i++) {
-                    if (TaskRunner.pickaxeTier(player.getInventory().getStack(i).getItem()) > 0) {
-                        equipped = true;
-                        break;
-                    }
-                }
-                if (!equipped && gui.startHotbarSwap(stack -> TaskRunner.pickaxeTier(stack.getItem()) > 0)) {
-                    return RunStatus.RUNNING;
-                }
-            }
+            RunStatus tools = prepareCut(player, world, target);
+            if (tools != null) return tools;
             motor.requestSneak();
             if (moldCast && stage == Stage.CLEAR_BANK) {
                 if (projects.protects(target) || !escape(player, world, target))
@@ -2164,12 +2152,25 @@ final class PortalCaster {
         return new PortalContainment(site, moldCast, world::getBlockState);
     }
 
+    private RunStatus prepareCut(ClientPlayerEntity player, ClientWorld world, BlockPos p) {
+        return switch (cutTool.prepare(player.getInventory(), world.getBlockState(p), p, gui::startHotbarSwap)) {
+            case READY -> null;
+            case STAGE -> {
+                statusText = "equipping the tool for " + p.toShortString();
+                yield RunStatus.RUNNING;
+            }
+            case MISSING -> fail("need a suitable tool for " + p.toShortString());
+        };
+    }
+
     private RunStatus controlledCut(ClientPlayerEntity player, ClientWorld world, BlockPos p) {
         motor.requestSneak();
         if (!player.isSneaking() || !dryFooting(player, world)) return RunStatus.RUNNING;
 
         if (!containment(world).canCut(stage, p, activeWaterPos) || !escape(player, world, p))
             return fail("lost containment or retreat at " + p.toShortString());
+        RunStatus tools = prepareCut(player, world, p);
+        if (tools != null) return tools;
         Stage requested = stage;
         ShoreSite bank = site;
         motor.mineGuarded(p, () -> stage == requested && site == bank && player.isSneaking()

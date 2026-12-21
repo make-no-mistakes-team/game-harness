@@ -211,7 +211,8 @@ final class StrategistBridge {
             receipts.add(ro);
         }
         root.add("recentReceipts", receipts);
-        root.add("travelLeads", perception.travelLeads(player));
+        java.util.function.Predicate<BlockPos> reserved = p -> portal != null && portal.protects(p);
+        root.add("travelLeads", perception.travelLeadsFrom(player.getBlockPos(), reserved));
         root.add("eyes", runner.eyes.snapshot(player));
         root.add("targets", runner.ranged.targets(player));
 
@@ -550,7 +551,7 @@ final class StrategistBridge {
         root.add("tools", tools);
 
         // V3: Honest spatial compass summary, death-item recovery memory, and universal stall/loop alert
-        root.add("spatial", perception.buildSpatialSummary(player, world));
+        root.add("spatial", perception.buildSpatialSummary(player, world, reserved));
         if (deathMemory != null) {
             deathMemory.addDeathState(root, feet, world.getRegistryKey().getValue().toString(),
                 (int) tick, TaskRunner.hasAnyPickaxe(player));

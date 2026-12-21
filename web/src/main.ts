@@ -181,7 +181,7 @@ async function command(path: string, body: unknown = {}) {
   finally { busy = false; await refreshSetup(); }
 }
 
-function startBlocker(): string | null {
+function startBlocker(together = false): string | null {
   if (!online) return "Reconnecting to the local service…";
   if (!known || !snapshotFresh) return "Checking the player…";
   if (active()) return "A run is already in progress.";
@@ -191,9 +191,10 @@ function startBlocker(): string | null {
   if (!launcher || !readiness || !readinessFresh) return setupError ?? "Checking setup…";
   if (readiness.laneBusy) return "A terminal run is in progress.";
   if (launcher.preparing) return "Preparing the Minecraft server…";
-  if (!joinLan && !launcher.eulaAccepted) return "Accept the Minecraft EULA in Settings to continue.";
+  if (together && prefs.mode !== "model") return "Select With model to play together.";
+  if (!joinLan && !together && !launcher.eulaAccepted) return "Accept the Minecraft EULA in Settings to continue.";
   if (joinLan && (!/^\d+$/.test(lanPort) || Number(lanPort) < 1 || Number(lanPort) > 65535)) return "Enter the LAN port shown in Minecraft chat.";
-  const missing = readiness.checks.find(check => !check.ready && !(joinLan && check.id === "eula"));
+  const missing = readiness.checks.find(check => !check.ready && !((joinLan || together) && check.id === "eula"));
   if (missing) return `${missing.label} — not ready.`;
   if (prefs.mode === "model") {
     if (!launcher.auth.authenticated) return "Connect OpenAI in Settings to use a model.";
@@ -206,8 +207,8 @@ function startBlocker(): string | null {
   }
   return null;
 }
-async function start() {
-  if (busy || startBlocker()) return;
+async function start(together = false) {
+  if (busy || startBlocker(together) || together && (continued || joinLan)) return;
   const selected = selectedModel();
   const reasoning = selectedReasoning();
   const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
@@ -216,6 +217,7 @@ async function start() {
       provider: selected.provider, modelId: selected.id, ...(reasoning ? { reasoning } : {}),
     } } : {}),
     ...(continued ? { continueFrom: continued.run } : {}),
+    ...(together ? { together: true } : {}),
     ...(joinLan ? { lanPort: Number(lanPort), lanGuest,
       ...(lanFolder.trim() ? { lanHandoff: { folder: lanFolder.trim(), policy: lanPolicy } } : {}) } : {}) };
   busy = true; stopArmed = 0; startError = null; requestError = null; mutationEpoch++; render();
@@ -320,7 +322,7 @@ document.addEventListener("fullscreenchange", () => { if (!document.fullscreenEl
 function stopButton() {
   const armed = performance.now() < stopArmed;
   return h("button", { id: "stop-run", class: `btn stop${armed ? " armed" : ""}`, disabled: stopLocked(), onclick: () => void stop() },
-    agent?.phase === "stopping" ? "Stopping…" : armed ? "Stop? Confirm" : "Stop run");
+    agent?.phase === "stopping" ? "Stopping…" : armed ? "Stop? Confirm" : agent?.lan ? "Stop agent" : "Stop run");
 }
 function endCard() {
   const snapshot = agent!;
@@ -339,7 +341,7 @@ function videoSurface() {
   const snapshot = agent!;
   const picture = h("div", { class: "vid" }, h("div", { id: "live-picture", "data-preserve": "true" }));
   if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
-    snapshot.phase === "starting" ? snapshot.status : snapshot.phase === "stopping" ? "Saving the world…" :
+    snapshot.phase === "starting" ? snapshot.status : snapshot.phase === "stopping" ? snapshot.status :
     video.state === "lost" ? "Video interrupted" : "Waiting for video…"));
   if (snapshot.phase === "playing" && (video.state === "lost" || !snapshotFresh)) picture.append(h("div", { class: "frame-status" },
     h("span", {}, "Stale"), video.state === "lost" ? h("button", { class: "btn", id: "retry-video", onclick: () => { if (agent?.run) { video.setRun(agent.run, true); render(); } } }, "Reconnect video") : null));
@@ -461,6 +463,8 @@ function launcherScreen() {
   // Art routes require the local session established before setup is loaded.
   if (!launcher) return h("div", { class: "launch", id: "launcher-screen", role: "status" }, "Connecting to the local service…");
   const blocker = startBlocker();
+  const offerTogether = !continued && !joinLan;
+  const togetherBlocker = startBlocker(true);
   const goals = h("div", { class: "goals", role: "group", "aria-label": "Goal" });
   for (const goal of SURVIVAL_AGENT_GOALS) goals.append(h("button", { id: `goal-${goal}`, class: `g${prefs.goal === goal ? " sel" : ""}`, "aria-pressed": String(prefs.goal === goal), disabled: !goalAllowed(continued, goal),
     onclick: () => {
@@ -492,7 +496,15 @@ function launcherScreen() {
     prefs.mode === "model" ? h("p", { class: "note" }, jev?.connected
       ? "Sends inventory, status and what the player sees to OpenAI and Jev."
       : "Sends inventory, status and what the player sees to OpenAI.") : null,
-    h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : joinLan ? "Join LAN world" : "Start run"),
+    h("div", { class: "launch-actions" },
+      h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() },
+        busy ? "Starting…" : joinLan ? "Join LAN world" : "Start run"),
+      offerTogether ? h("button", { id: "play-together", class: "btn together", "aria-describedby": "together-help",
+        disabled: !!togetherBlocker || busy, onclick: () => void start(true) },
+        h("span", { "aria-hidden": "true" }, spriteImage("item/name_tag", 26)), "Play together") : null),
+    offerTogether ? h("p", { id: "together-help", class: "note" }, prefs.mode === "model"
+      ? "Choose a Singleplayer world in Minecraft. The agent joins and sends chat requests to the model."
+      : "Select With model to play together in your own Singleplayer world.") : null,
     startError ? h("div", { class: "blocker bad", role: "alert" }, startError) : null,
     blocker ? h("div", { class: "blocker", role: "status" }, h("span", {}, blocker),
       blocker && (!readinessFresh || !launcher?.eulaAccepted || readiness?.checks.some(check => !check.ready) || prefs.mode === "model" && !launcher?.auth.authenticated)
@@ -500,12 +512,14 @@ function launcherScreen() {
 }
 
 function lanControls() {
-  return h("section", { class: "fields", "aria-label": "World" },
-    h("label", {}, "World", h("select", { id: "world-mode", disabled: changesLocked(), onchange: (event: Event) => {
+  if (continued) return null;
+  return h("section", { class: "world-fields", "aria-label": "World" },
+    h("div", { class: "sel-row" }, h("label", { for: "world-mode" }, "Start run in"),
+      h("div", { class: "select inset" }, h("select", { id: "world-mode", disabled: changesLocked(), onchange: (event: Event) => {
       joinLan = (event.target as HTMLSelectElement).value === "lan"; continued = null; render();
     } }, h("option", { value: "fresh", selected: !joinLan }, "Fresh Survival world"),
-    h("option", { value: "lan", selected: joinLan }, "Join a LAN world"))),
-    joinLan ? h("div", { class: "fields" },
+    h("option", { value: "lan", selected: joinLan }, "Join a LAN world")))),
+    joinLan ? h("div", { class: "lan-fields" },
       h("label", {}, "LAN port", h("input", { id: "lan-port", inputmode: "numeric", value: lanPort, oninput: (event: Event) => {
         lanPort = (event.target as HTMLInputElement).value; render();
       } })),

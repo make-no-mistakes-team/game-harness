@@ -87,7 +87,11 @@ public final class AgentClient implements ClientModInitializer {
     public void onInitializeClient() {
         String outDir = System.getProperty("gh.agent.dir", System.getenv("GH_AGENT_DIR"));
         goal = System.getProperty("gh.agent.goal", System.getenv("GH_AGENT_GOAL"));
-        if (outDir == null && goal == null) return;
+        if (outDir == null && goal == null) {
+            String rendezvous = System.getProperty("gh.together.host");
+            if (rendezvous != null) new TogetherHost(Path.of(rendezvous)).register();
+            return;
+        }
         if (outDir == null || goal == null || goal.isBlank()) {
             throw new IllegalArgumentException("Expected valid gh.agent.dir and non-empty gh.agent.goal");
         }

@@ -1,4 +1,23 @@
-# Play with an agent in your LAN world
+# Play with an agent
+
+## Choose a world in Minecraft
+
+In **New run**, choose the agent's goal, **With model** and a connected
+model. Click **Play together** to open Minecraft Java 1.21.4 at the title
+screen with your official Launcher profile. Choose **Singleplayer**, then
+open a world or create one. The agent joins as `HarnessAgent` with its own
+Survival inventory. Wait for the join message before sending chat requests.
+
+The visible client uses Fabric in a separate game directory. It shares
+your installed client's saves, so changes in the world persist. The
+connection stays on this computer. Other devices won't see a LAN listing.
+While the world is open to a second player, the pause menu won't stop time.
+
+**Stop agent** leaves Minecraft open. Use **Save and Quit to Title** to
+close the world. The invitation works once. To invite the agent into
+another world, start **Play together** again.
+
+## Join a world already open to LAN
 
 Open a Minecraft Java 1.21.4 Survival world on the same computer as
 GameHarness. Choose **Open to LAN** and note the port printed in chat.
@@ -10,7 +29,7 @@ The agent joins as a separate player with its own inventory.
 host that accepts local guest profiles. A host enforcing online
 Minecraft authentication requires an authenticated profile different
 from the human player's. The guest option cannot change the host's
-requirements. The human client needs no additional mod.
+requirements. Manual LAN play needs no mod on the human client.
 
 From the Linux command line, the equivalent is
 
@@ -38,9 +57,12 @@ applies to the current request from its author.
 
 For example, ask it to bring logs, make and hand over a tool, or follow
 you through a cave. Ask “Where are you?” for the agent’s coordinates
-and dimension. The local player checks the route and immediate
-danger. Completion replies wait for an observed result. A handoff needs
-a matching pickup by the requesting player, so leave room to collect it.
+and dimension. The agent can sprint on clear ground, take an existing
+way down or cut steps beside a pit. It needs to see a safe landing and
+may need a suitable pickaxe.
+
+Completion replies wait for an observed result. A handoff needs a matching
+pickup by the requesting player, so leave room to collect it.
 
 Nearby rendered name tags help the agent search after losing sight of
 you. The route still needs observed footing. A remembered tag does not

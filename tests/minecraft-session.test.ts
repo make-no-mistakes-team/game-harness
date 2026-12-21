@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-for (const scenario of ["ready", "recheck", "mismatch-id", "mismatch-name", "http", "reader", "provider", "aborted",
+for (const scenario of ["ready", "recheck", "host-denied", "mismatch-id", "mismatch-name", "http", "reader", "provider", "aborted",
     "pinned", "pinned-reader-mismatch", "pinned-service-mismatch"]) {
   test(`official session readiness uses the production verifier (${scenario})`, async () => {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "helpers/minecraft-session.fixture.ts"), scenario], {

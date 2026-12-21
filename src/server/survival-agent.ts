@@ -20,6 +20,7 @@ import { AgentVideo, type AgentDisplay } from "./video.ts";
 import { ThoughtLog } from "./thoughts.ts";
 import { completionReport, inventory, machineResult, replayPoint, RunHistory, slots } from "./history.ts";
 import { laneBusy } from "./readiness.ts";
+import { openTogether, TogetherFault } from "./together.ts";
 import { startManagedLan, type ManagedLan } from "./managed-lan.ts";
 
 const SYSTEM_PATH = "/usr/bin:/bin";
@@ -83,7 +84,7 @@ type Attempt = SurvivalAgentStart & {
 
 type LaunchTools = { wrapper: string; xvfb: string; ffmpeg: string; java: string };
 type Segment = {
-  port?: number; profile?: string;
+  port?: number; profile?: string; listing?: string;
   shutdown?: AbortSignal;
   hostDeparture?: AbortSignal;
   watch?: () => Promise<boolean>;
@@ -308,6 +309,8 @@ export class SurvivalAgent {
     if (this.active) throw new AgentRequestFault(409, "busy", "Stop the current agent run first.");
     validateObjective(input);
     const { goal, strategy, model, continueFrom, objective, lanPort, lanGuest, lanHandoff } = input;
+    if (input.together && (strategy !== "model" || continueFrom || lanPort !== undefined || lanGuest !== undefined || lanHandoff))
+      throw new AgentRequestFault(400, "invalid_source", "Play together needs a model and a world selected in Minecraft.");
     if (continueFrom && lanPort) throw new AgentRequestFault(400, "invalid_source", "Choose one world source.");
     if (lanHandoff && !lanPort) throw new AgentRequestFault(400, "invalid_source", "World continuation requires a LAN port.");
     if (lanGuest && !lanPort) throw new AgentRequestFault(400, "invalid_guest", "A local guest needs a LAN port.");
@@ -318,13 +321,12 @@ export class SurvivalAgent {
     } else if (model !== undefined) {
       throw new AgentRequestFault(400, "unexpected_model", "Model-free play does not accept a model selection.");
     }
-    if (lanGuest && !lanPort) throw new AgentRequestFault(400, "invalid_guest", "A local guest needs a LAN port.");
     this.assertOrdinaryLaneAvailable();
     const attempt: Attempt = {
-      goal, strategy, lanPort, lanGuest, lanHandoff, ...(model ? { model: { ...model } } : {}), ...(continueFrom ? { continueFrom } : {}),
+      goal, strategy, lanPort, together: input.together, lanGuest: input.together || lanGuest, lanHandoff, ...(model ? { model: { ...model } } : {}), ...(continueFrom ? { continueFrom } : {}),
       ...(objective !== undefined ? { objective } : {}),
       began: performance.now(), stop: new AbortController(), worldStop: new AbortController(), done: Promise.resolve(),
-      view: { ...IDLE, goal, strategy, model: identity, ...(lanPort ? { lan: true } : {}),
+      view: { ...IDLE, goal, strategy, model: identity, ...(lanPort || input.together ? { lan: true } : {}),
         ...(objective !== undefined ? { objective } : {}),
         ...(model?.reasoning ? { reasoning: model.reasoning } : {}),
         continuedFrom: continueFrom ?? null, phase: "starting", status: "Checking Minecraft prerequisites." },
@@ -338,7 +340,7 @@ export class SurvivalAgent {
   stop(): SurvivalAgentSnapshot {
     if (this.active && this.active.view.phase !== "hosting" && !this.active.stop.signal.aborted) {
       this.active.view.phase = "stopping";
-      this.active.view.status = this.active.lanPort ? "Disconnecting the agent from the LAN world." :
+      this.active.view.status = this.active.view.lan ? "Disconnecting the agent from the LAN world." :
         "Stopping the agent and saving the world.";
       this.active.stop.abort();
     }
@@ -398,7 +400,7 @@ export class SurvivalAgent {
       [name, Bun.which(name, { PATH: SYSTEM_PATH })]));
     if (!tools["xvfb-run"] || !tools.Xvfb || !tools.xauth || !tools.ffmpeg)
       throw new AgentLaunchFault("Install Xvfb, xauth and FFmpeg with x11grab and libx264, then try again.");
-    if (!attempt.lanPort) await this.requireServerConsent();
+    if (!attempt.lanPort && !attempt.together) await this.requireServerConsent();
     if (!await isReadable(path.join(this.root, "mod/build/libs/survival-agent-1.0.jar")))
       throw new AgentLaunchFault(attempt.strategy === "model" ? MODEL_ACTOR_REBUILD :
         "Build GameHarness with bun run build to install the Minecraft Survival Agent mod, then try again.");
@@ -414,7 +416,7 @@ export class SurvivalAgent {
       .then(({ stdout, stderr }) => /\bversion "21(?:[."])/.test(`${stdout}\n${stderr}`), () => false);
     if (!installed) throw new AgentLaunchFault("Install Java 21 or set JAVA_HOME to its installation, then restart GameHarness.");
     attempt.stop.signal.throwIfAborted();
-    if (!attempt.lanPort) {
+    if (!attempt.lanPort && !attempt.together) {
       attempt.view.status = "Preparing the vanilla Minecraft server.";
       await prepareAgentServerArtifact(this.root, attempt.stop.signal).catch(() => {
         throw new AgentLaunchFault("Could not prepare the verified Minecraft server file. Check download access and disk space.");
@@ -432,6 +434,7 @@ export class SurvivalAgent {
 
   private async execute(attempt: Attempt) {
     let temporary: string | undefined;
+    let invitation: string | undefined;
     let status: string;
     try {
       const tools = await this.prerequisites(attempt);
@@ -440,18 +443,24 @@ export class SurvivalAgent {
       const authority = path.join(temporary, "Xauthority");
       await (await open(authority, "wx", 0o600)).close();
       attempt.stop.signal.throwIfAborted();
+      if (attempt.together) invitation = await mkdtemp("/tmp/gameharness-together-");
+      const selected = invitation ? await openTogether(this.root, this.dataDir, tools.java, invitation,
+        attempt.stop.signal, status => { attempt.view.status = status; }) : undefined;
+      attempt.stop.signal.throwIfAborted();
+      if (selected) attempt.lanPort = selected.port;
       attempt.view.status = attempt.lanPort ? "Connecting to the local LAN world." :
         attempt.continueFrom ? "Loading the saved Survival world." : "Starting Minecraft in a fresh Normal Survival world.";
       status = attempt.lanPort && attempt.lanHandoff ? await this.playSharedWorld(attempt, tools, authority) :
-        (await this.run(attempt, tools, authority)).status;
+        (await this.run(attempt, tools, authority, selected)).status;
     } catch (error) {
       attempt.view.result = attempt.stop.signal.aborted ? "interrupted" : "failed";
-      status = attempt.stop.signal.aborted ? "Agent stopped before Minecraft started." :
-        error instanceof AgentLaunchFault ? error.message : "Minecraft Survival Agent could not start. Check the local setup and try again.";
+      status = attempt.stop.signal.aborted ? "Agent stopped before joining the world." :
+        error instanceof AgentLaunchFault || error instanceof TogetherFault ? error.message : "Minecraft Survival Agent could not start. Check the local setup and try again.";
     } finally {
       attempt.display = null;
       await attempt.video.close();
       await attempt.timeline?.close().catch(() => { attempt.timelineFailed = true; });
+      if (invitation) await rm(invitation, { recursive: true, force: true }).catch(() => {});
       if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => {});
     }
     const canContinue = attempt.view.run ? await new RunHistory(this.root).canContinue(attempt.view.run) : false;
@@ -644,6 +653,7 @@ export class SurvivalAgent {
     const port = segment.port ?? attempt.lanPort;
     if (port) command.push("--lan-port", String(port), ...(attempt.lanGuest ? ["--lan-guest"] : []));
     const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir, GAMEHARNESS_GUI_TELEMETRY: "1" };
+    if (segment.listing) env.GAMEHARNESS_TOGETHER_LISTING = segment.listing;
     if (segment.profile) env.GAMEHARNESS_LAN_PROFILE_ID = segment.profile;
     if (segment.binding) env.GAMEHARNESS_LAN_BINDING = JSON.stringify(segment.binding);
     for (const key of ["HOME", "LANG", "JAVA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",

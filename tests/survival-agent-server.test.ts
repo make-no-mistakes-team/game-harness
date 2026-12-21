@@ -98,6 +98,16 @@ test("desktop start checks reasoning against the selected account model before l
     expect(await start("low")).toBe("unsupported_reasoning");
     expect(await start("high")).toBe("not_ready");
     expect(await start(undefined)).toBe("not_ready");
+    const together = (extra: object) => fetch(origin + "/v1/survival-agent/start", { method: "POST", headers,
+      body: JSON.stringify({ goal: "diamond", strategy: "model", model: { provider, modelId: "first" }, together: true, ...extra }) });
+    for (const invalid of [{ lanGuest: true }, { lanGuest: false }, { lanPort: 25565 }, { lanHandoff: { folder: "save" } },
+        { strategy: "deterministic", model: undefined }, { profile: "guest" }])
+      expect((await together(invalid)).status).toBe(400);
+    const probe = spyOn(SurvivalAgent.prototype, "start").mockImplementation(() => new SurvivalAgent(directory, directory).snapshot());
+    try {
+      expect((await together({})).status).toBe(202);
+      expect(probe.mock.calls).toEqual([[{ goal: "diamond", strategy: "model", model: { provider, modelId: "first" }, together: true }]]);
+    } finally { probe.mockRestore(); }
     const launch = async (goal: string, objective?: unknown, useModel = true) => {
       const response = await fetch(`${origin}/v1/survival-agent/start`, { method: "POST", headers,
         body: JSON.stringify({ goal, objective, strategy: useModel ? "model" : "deterministic",

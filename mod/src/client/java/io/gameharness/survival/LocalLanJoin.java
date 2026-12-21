@@ -28,6 +28,18 @@ final class LocalLanJoin {
     void tick(MinecraftClient client) {
         if (complete || !(client.currentScreen instanceof TitleScreen) || client.getOverlay() != null) return;
         if (started == 0) {
+            String listing = System.getProperty("gh.together.listing");
+            if (listing != null) {
+                try {
+                    if (Integer.toString(port).equals(java.nio.file.Files.readString(java.nio.file.Path.of(listing)))) {
+                        connect(client, ServerInfo.ServerType.LAN);
+                        return;
+                    }
+                } catch (IOException ignored) { /* The host left before this client finished loading. */ }
+                close();
+                client.scheduleStop();
+                return;
+            }
             started = System.nanoTime();
             try {
                 detector = new LanServerQueryManager.LanServerDetector(entries);

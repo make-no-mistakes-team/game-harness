@@ -327,6 +327,8 @@ export class MinecraftClient {
     prepared.native = [
       ...(playerChat ? ["-Dgh.agent.playerChat=true"] : []),
       ...(config.lanGuest ? [`-Dgh.agent.localLanPort=${config.port}`] : []),
+      ...(config.lanGuest && process.env.GAMEHARNESS_TOGETHER_LISTING
+        ? [`-Dgh.together.listing=${process.env.GAMEHARNESS_TOGETHER_LISTING}`] : []),
     ];
     if (config.writerFd !== undefined) prepared.stdio.push(config.writerFd);
     return this.launchPreparedAgent(common, prepared, signal);
@@ -459,6 +461,50 @@ export class MinecraftClient {
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(installed)) hash.update(chunk);
     return hash.digest("hex");
+  }
+
+  /** Visible, one-shot singleplayer host. Only the save list is shared with the installed client. */
+  async launchTogetherHost(rendezvous: string, runtimeCache: string, signal: AbortSignal) {
+    const { accessToken, profile } = await this.verifyOfficialSession(signal);
+    if (profile.name.toLowerCase() === LAN_GUEST_NAME.toLowerCase()
+        || canonicalPlayerId(profile.id) === offlineUuid(LAN_GUEST_NAME)) {
+      throw new Error("The host and agent must have distinct Minecraft profiles.");
+    }
+    await this.stageAgentArtifact(path.join(this.projectRoot, "mod/build/libs/survival-agent-1.0.jar"), true);
+    await prepareFabricApi(this.directory, signal, path.join(runtimeCache, "native-client/mods/fabric-api.jar"));
+    const { libraries, assetIndex } = await prepareFabricClientClasspath(
+      this.source, this.dataDir, signal, path.join(runtimeCache, "native-libraries"),
+    );
+    const assets = await prepareAgentAssets(this.source, this.directory, assetIndex);
+    const saves = path.join(this.source, "saves");
+    await mkdir(saves, { recursive: true });
+    await symlink(saves, path.join(this.directory, "saves"), "dir");
+    const options = path.join(this.source, "options.txt");
+    if (await exists(options)) await copyFile(options, path.join(this.directory, "options.txt"));
+    const args = this.gameArguments(profile, accessToken, assetIndex, "", assets,
+      { userType: "msa", width: "1280", height: "720", quickPlay: false });
+    signal.throwIfAborted();
+    const child = spawn(this.java, [
+      ...javaProxyArguments(process.env),
+      ...(process.platform === "darwin" ? ["-XstartOnFirstThread"] : []),
+      "-Xms384M", "-Xmx2048M", "-XX:-CreateCoredumpOnCrash", "-Djava.awt.headless=true",
+      `-Duser.home=${this.directory}`, `-Dgh.together.host=${rendezvous}`,
+      "-cp", libraries.join(path.delimiter), path.join(this.projectRoot, "mod/bootstrap/Bootstrap.java"),
+    ], {
+      cwd: this.directory, detached: true, stdio: ["pipe", "ignore", "ignore"],
+      env: { PATH: "/usr/bin:/bin", HOME: this.directory, LANG: "C.UTF-8",
+        DISPLAY: process.env.DISPLAY, XAUTHORITY: process.env.XAUTHORITY ?? path.join(homedir(), ".Xauthority"),
+        WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR },
+    });
+    let ended = false;
+    child.once("error", () => { ended = true; });
+    child.once("exit", () => { ended = true; });
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify({ args }));
+    // A user may keep playing after stopping the agent or closing GameHarness.
+    child.unref();
+    return { exited: () => ended };
   }
 
   /** Launch the standalone agent without the native bridge or its session file. */

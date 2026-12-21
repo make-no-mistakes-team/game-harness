@@ -59,6 +59,7 @@ export interface SurvivalAgentStart {
   strategy: SurvivalAgentStrategy;
   model?: SurvivalModelSelection;
   continueFrom?: string;
+  together?: true;
   lanPort?: number;
   lanGuest?: boolean;
   lanHandoff?: { folder: string; policy?: LanExitPolicy; remember?: boolean };

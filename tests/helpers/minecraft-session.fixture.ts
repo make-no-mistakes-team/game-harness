@@ -38,7 +38,7 @@ globalThis.fetch = (async (url: string | URL | Request, options?: RequestInit) =
   assert.ok(["Bearer synthetic-first", "Bearer synthetic-second"].includes(
     (options?.headers as Record<string, string>).Authorization!));
   if (scenario === "provider") throw new Error("PRIVATE_PROVIDER_SECRET /private/provider");
-  if (scenario === "http" || scenario === "bridge" || scenario === "recheck" && readers > 1 || requests % 2 === 1)
+  if (scenario === "host-denied" || scenario === "http" || scenario === "bridge" || scenario === "recheck" && readers > 1 || requests % 2 === 1)
     return new Response(null, { status: 401 });
   return Response.json({ id: scenario === "mismatch-id" || scenario === "pinned-service-mismatch" ? "another-profile" : pinned ? pinnedId : cachedId,
     name: scenario === "mismatch-name" ? "Another" : "Synthetic" });
@@ -50,7 +50,12 @@ const preparationFailure = (error: unknown) => nativeLaunchFailure(error) ?? { c
 const client = new MinecraftClient(process.cwd(), { sourceMinecraft: "/synthetic/never-read" });
 const abort = new AbortController();
 if (scenario === "aborted") abort.abort();
-if (pinned) {
+if (scenario === "host-denied") {
+  await assert.rejects(client.launchTogetherHost("/synthetic", "/synthetic", abort.signal), error =>
+    preparationFailure(error).code === "official_session_unavailable");
+  assert.equal(readers, 1);
+  assert.equal(requests, 2);
+} else if (pinned) {
   const verified = new Error("verified before dependency setup");
   await assert.rejects(client.launchLanAgent({ runtimeCache: "/synthetic", port: 25565, goal: "diamond", evidenceDir: "/synthetic",
     display: ":99", authority: "/synthetic", stillOwned: () => true, joinLan: true, profileId: pinnedId,

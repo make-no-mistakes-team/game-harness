@@ -26,6 +26,7 @@ const portNumber = z.number().int().min(1).max(65535);
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
   objective: z.string().optional(),
   continueFrom: z.string().refine(runNameValid).optional(),
+  together: z.literal(true).optional(),
   lanPort: portNumber.optional(), lanGuest: z.boolean().optional(),
   lanHandoff: z.strictObject({ folder: worldFolder, policy: z.enum(LAN_EXIT_POLICIES).optional(),
     remember: z.boolean().optional() }).optional(),
@@ -33,6 +34,8 @@ const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy:
     modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/),
     reasoning: z.enum(REASONING_LEVELS).optional() }).optional() })
   .refine(input => (input.strategy === "model") === (input.model !== undefined))
+  .refine(input => !input.together || input.strategy === "model" && !input.continueFrom && !input.lanPort &&
+    input.lanGuest === undefined && !input.lanHandoff)
   .refine(input => !(input.continueFrom && input.lanPort) &&
     (!input.lanGuest && !input.lanHandoff || input.lanPort !== undefined));
 const hostDecision = z.strictObject({ id: z.string().min(1).max(128), choice: z.enum(["continue", "end"]), remember: z.boolean() });
@@ -196,7 +199,7 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                 }
                 const ready = await readiness.snapshot(agent.busy());
                 if (ready.laneBusy) throw new HttpError(409, "busy", "A command-line run is using Minecraft.");
-                if (ready.checks.some(check => !check.ready && !(input.lanPort && check.id === "eula"))) throw new HttpError(409, "not_ready", "Complete Minecraft setup before starting a run.");
+                if (ready.checks.some(check => !check.ready && !((input.lanPort || input.together) && check.id === "eula"))) throw new HttpError(409, "not_ready", "Complete Minecraft setup before starting a run.");
                 return json(await agent.start(input), 202);
               }
               case "POST /v1/survival-agent/stop": await body(request, empty); return json(agent.stop(), 202);

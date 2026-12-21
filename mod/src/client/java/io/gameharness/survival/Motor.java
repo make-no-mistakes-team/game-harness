@@ -1106,6 +1106,12 @@ final class Motor {
         mineBlock(pos, false, false, null, HeldMining.Purpose.HARVEST, () -> true);
     }
 
+    void putOutFire(BlockPos pos) {
+        if (!FireContact.flame(client.world.getBlockState(pos))) return;
+        mineBlock(pos, false, false, null, HeldMining.Purpose.PUT_OUT_FIRE,
+            () -> FireContact.flame(client.world.getBlockState(pos)));
+    }
+
     /** The guard must verify live containment and retreat for this exact cut without acting. */
     void mineGuarded(BlockPos pos, BooleanSupplier guard) {
         mineBlock(pos, false, false, null, HeldMining.Purpose.CONTAINED, guard);
@@ -1158,12 +1164,13 @@ final class Motor {
             if (candidate != null && eye.squaredDistanceTo(candidate) <= REACH_SQ
                     && rayHitsBlock(world, player, eye, candidate, pos)) aim = candidate;
         }
+        if (purpose == HeldMining.Purpose.PUT_OUT_FIRE) aim = FireContact.contact(pos);
         if (aim == null) aim = findAimPoint(pos);
         boolean occluded = (aim == null);
         if (aim == null) {
             aim = Vec3d.ofCenter(pos);
         }
-        lookAtPoint(aim, LookMode.NORMAL);
+        lookAtPoint(aim, purpose == HeldMining.Purpose.PUT_OUT_FIRE ? LookMode.COMBAT : LookMode.NORMAL);
 
         if (!(client.crosshairTarget instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK
                 || player.getEyePos().squaredDistanceTo(hit.getPos()) > REACH_SQ) return false;
@@ -1180,7 +1187,8 @@ final class Motor {
         boolean continuing = previous != null && previous.matches(tick - 1, world, player, hitPos, contact)
             && previous.slot() == inv.selectedSlot
             && ItemStack.areItemsAndComponentsEqual(previous.hand(), player.getMainHandStack());
-        int slot = miningSlot(inv, inv.selectedSlot, contact, contact.getHardness(world, hitPos), continuing, purpose);
+        int slot = purpose == HeldMining.Purpose.PUT_OUT_FIRE ? inv.selectedSlot
+            : miningSlot(inv, inv.selectedSlot, contact, contact.getHardness(world, hitPos), continuing, purpose);
         if (slot < 0 || !HeldMining.permits(contact, inv.getStack(slot), purpose, player.getBlockPos(), hitPos))
             return false;
         if (slot != inv.selectedSlot) inv.selectedSlot = slot;

@@ -18,7 +18,7 @@ import net.minecraft.util.math.Vec3d;
 record HeldMining(int tick, ClientWorld world, ClientPlayerEntity player, BlockPos target, BlockState block,
                   Vec3d stance, EntityPose pose, boolean grounded, Support floor, int slot,
                   ItemStack hand, Purpose purpose, BooleanSupplier guard) {
-    enum Purpose { ORDINARY, ROUTE, UNBURY, CONTAINED, HARVEST }
+    enum Purpose { ORDINARY, ROUTE, UNBURY, CONTAINED, HARVEST, PUT_OUT_FIRE }
 
     // A speculative stone cut can reveal ore after the path was priced.
     // Never let an unsuitable tool turn that discovery into an empty block.
@@ -71,6 +71,8 @@ record HeldMining(int tick, ClientWorld world, ClientPlayerEntity player, BlockP
 
     boolean safeCut(LavaBreach.Sight sight, boolean ultrawarm, boolean wet, boolean burning) {
         BlockPos feet = BlockPos.ofFloored(stance);
+        if (purpose == Purpose.PUT_OUT_FIRE)
+            return FireContact.flame(block) && sight.apply(target) == block && !target.equals(floor.pos());
         if (burning && (purpose != Purpose.UNBURY || !target.equals(feet) && !target.equals(feet.up()))) return false;
         return LavaBreach.threat(feet, sight, ultrawarm) == null
             && !LavaBreach.exposes(feet, target, floor.pos(), sight, purpose == Purpose.ROUTE && !wet,

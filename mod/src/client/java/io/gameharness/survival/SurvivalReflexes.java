@@ -350,6 +350,9 @@ final class SurvivalReflexes {
         if (committedDrop || player.hasVehicle() || player.isSubmergedInWater()) breach.reset();
         else if (escapeSpill(player, world, currentTick)) return true;
 
+        if (burning && !committedDrop && !player.hasVehicle() && !player.isTouchingWater()
+                && leaveFire(player, world, currentTick)) return true;
+
         // A fire continues for seconds after reaching dry ground. Stay put to aim at
         // the floor instead of repeatedly jumping away from the last lava sighting.
         if (burning && !committedDrop && !player.isSubmergedInWater() && !recoverySwap
@@ -3011,6 +3014,30 @@ final class SurvivalReflexes {
         Vec3d bank = findSafeEscapeDirection(player.getBlockPos());
         if (bank != null) motor.moveToward(bank, true, true, false, false);
         motor.requestJump();
+    }
+
+    private boolean leaveFire(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        var sight = LavaBreach.sight(client, perception);
+        BlockPos flame = FireContact.touching(player.getBoundingBox(), sight);
+        if (flame == null) return false;
+        if (!escapeMenu()) {
+            activeStatus = "closing screen to escape fire";
+            return true;
+        }
+        if (player.isUsingItem() && client.interactionManager != null)
+            RangedSkill.interruptUse(player, client.interactionManager);
+        var step = FireContact.exit(player.getPos(), sight);
+        if (step != null) {
+            motor.moveToward(Vec3d.ofBottomCenter(step), false, false, true, false);
+            activeStatus = "moving clear of fire";
+            return true;
+        }
+        // The center may be over a drop with only the heel still
+        // supported. A crouched punch is safer than a blind sidestep.
+        motor.requestSneak();
+        motor.putOutFire(flame);
+        activeStatus = "putting out fire at the edge";
+        return true;
     }
 
     private boolean tickExtinguish(ClientPlayerEntity player, ClientWorld world, int currentTick) {

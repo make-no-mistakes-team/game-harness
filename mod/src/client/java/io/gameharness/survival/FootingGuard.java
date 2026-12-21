@@ -50,7 +50,8 @@ final class FootingGuard {
         // Sneak can stop a fall, but walking in a crouch still enters a
         // lava stream over solid ground. Include both shoulders in the
         // projected stride, even when the centre line runs beside the flow.
-        if (grounded && !wet && lavaInStride(pos, velocity, dx, dz)) return Action.BRAKE;
+        if (grounded && !wet && (lavaInStride(pos, velocity, dx, dz)
+                || enteringFire(pos, velocity, dx, dz, jump))) return Action.BRAKE;
         if (!grounded && !wet) return flight(pos, velocity, dx, dz);
         // Vanilla can still report grounded (or wet) when only the back edge of the body
         // touches the block. The center and the outgoing stride both have to be safe.
@@ -171,6 +172,27 @@ final class FootingGuard {
         BlockState support = local.apply(floor);
         return Perception.isSolidSupport(support) && support.getBlock().getSlipperiness() <= .6f
             && support.isFullCube(EmptyBlockView.INSTANCE, floor);
+    }
+
+    boolean enteringFire(Vec3d pos, Vec3d velocity, double dx, double dz, boolean jump) {
+        double x = velocity.x * (jump ? 4 : 2.5) + dx * .52;
+        double z = velocity.z * (jump ? 4 : 2.5) + dz * .52;
+        if (x * x + z * z < .0001) return false;
+        double scale = Math.max(1, Math.max(Math.abs(x), Math.abs(z)) / .88);
+        for (int step = 1; step <= 3; step++) {
+            double cx = pos.x + x / scale * step / 3;
+            double cz = pos.z + z / scale * step / 3;
+            for (int bx = (int) Math.floor(cx - .299); bx <= (int) Math.floor(cx + .299); bx++) {
+                for (int bz = (int) Math.floor(cz - .299); bz <= (int) Math.floor(cz + .299); bz++) {
+                    boolean overlap = Math.abs(bx + .5 - pos.x) < .799 && Math.abs(bz + .5 - pos.z) < .799;
+                    var feet = new BlockPos(bx, (int) Math.floor(pos.y), bz);
+                    if (!overlap && (FireContact.flame(local.apply(feet)) || FireContact.flame(local.apply(feet.up()))))
+                        return true;
+                    if (jump && FireContact.flame(local.apply(feet.up(2)))) return true;
+                }
+            }
+        }
+        return false;
     }
 
     boolean lavaInStride(Vec3d pos, Vec3d velocity, double dx, double dz) {

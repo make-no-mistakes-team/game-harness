@@ -8,6 +8,11 @@ final class ViewStroke {
     private double maxTurn, maxRate;
     private double pendingYaw, pendingPitch, remaining;
     private double reorientation, transitionTime;
+    private double previousPace, nextPace, paceWeight;
+    private boolean sharePace;
+
+    void idle(double dt) { paceWeight = Math.max(0, paceWeight - dt); }
+    void forgetPace() { paceWeight = 0; }
 
     private static double unit(long bits, int shift) {
         return (((bits >>> shift) & 255) + .5) / 256;
@@ -31,6 +36,13 @@ final class ViewStroke {
         maxTurn = deliberate ? 16 : urgent ? 36 : 24;
         maxRate = deliberate ? 640 : urgent ? 1850 : 1550;
         double pace = -deviation(sample, 8);
+        // Close turns often keep a similar pace. Preserve the new target's direction,
+        // amplitude and braking profile, even when the previous turn was interrupted.
+        sharePace = mode == Motor.LookMode.NORMAL && !working && span >= 3;
+        if (sharePace) {
+            pace += paceWeight * (previousPace - pace);
+            nextPace = pace;
+        }
         if (urgent || span < 3) {
             // No fit for emergency responses or corrections near the mouse resolution.
             double base = span < 16 ? .04 + .031 * Math.sqrt(span)
@@ -96,8 +108,9 @@ final class ViewStroke {
         }
         // Coarse travel aim enters its acceptance band before the sampled endpoint.
         if (travel) {
-            duration *= 1.28;
-            center -= .13;
+            // Spread the first frame of an ordinary turn and shorten its slow tail.
+            duration *= action ? 1.28 : 1.22;
+            center -= action ? .13 : .10;
             power *= 1.14;
         }
         center = Math.clamp(center, .25, .75);
@@ -155,6 +168,11 @@ final class ViewStroke {
 
     /** Propagate the elapsed interval and stretch it if the actual frame budget is smaller. */
     void advance(CameraMotion motion, double yaw, double pitch, double dt) {
+        // A superseded aim that never reached a frame has no pace to carry forward.
+        if (elapsed == 0) {
+            previousPace = nextPace;
+            paceWeight = sharePace ? .5 : 0;
+        }
         if (remaining > 0) {
             double left = Math.max(0, 1 - dt / remaining);
             pendingYaw *= left;

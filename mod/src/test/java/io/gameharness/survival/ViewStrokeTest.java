@@ -7,6 +7,45 @@ import java.util.SplittableRandom;
 import org.junit.jupiter.api.Test;
 
 final class ViewStrokeTest {
+    @Test void consecutiveLooksSharePaceUntilRestOrAChangeOfTask() {
+        for (double hz : new double[]{20, 30, 60, 120}) {
+            double fast = followUp(hz, 0xff00, .07, Motor.LookMode.NORMAL, false);
+            double slow = followUp(hz, 0x0100, .07, Motor.LookMode.NORMAL, false);
+            assertTrue(fast > slow * 1.15 && slow > 0, "follow the pace of the last turn at " + hz + " Hz");
+            assertEquals(fast, followUp(hz, 0xff00, .07, Motor.LookMode.NORMAL, true), .001,
+                "a superseded intent never moved the hand");
+            for (var mode : Motor.LookMode.values()) {
+                double pause = mode == Motor.LookMode.NORMAL ? .65 : .07;
+                assertEquals(followUp(hz, 0x0100, pause, mode, false),
+                    followUp(hz, 0xff00, pause, mode, false), .001, "fresh pace for " + mode);
+            }
+        }
+    }
+
+    private static double followUp(double hz, long prior, double pause, Motor.LookMode mode, boolean supersede) {
+        var motion = new CameraMotion();
+        double dt = 1 / hz;
+        float yaw = 0, pitch = 0;
+        motion.aim(0, 0, 60, 8, Motor.LookMode.NORMAL, true, 0, prior);
+        int quiet = 0;
+        for (int i = 0; i < 2 * hz && quiet * dt < pause; i++) {
+            motion.step(60 - yaw, 8 - pitch, dt);
+            yaw += (float) motion.yawStep;
+            pitch += (float) motion.pitchStep;
+            if (motion.yawStep == 0 && motion.pitchStep == 0) quiet++;
+        }
+        assertTrue(quiet * dt >= pause && Math.hypot(60 - yaw, 8 - pitch) < 1.7);
+        float start = yaw;
+        if (supersede) motion.aim(yaw, pitch, -20, 40, Motor.LookMode.NORMAL, true, 20, 0x0100);
+        motion.aim(yaw, pitch, start + 60, pitch, mode, mode == Motor.LookMode.NORMAL, 20, 0x8000);
+        for (int i = 0; i < Math.round(.066 * hz); i++) {
+            motion.step(motion.targetYaw - yaw, motion.targetPitch - pitch, dt);
+            yaw += (float) motion.yawStep;
+            pitch += (float) motion.pitchStep;
+        }
+        return yaw - start;
+    }
+
     @Test void aFastReversalBrakesBeforeStartingTheNextSweep() {
         var rng = new SplittableRandom(782);
         for (int hz : new int[]{30, 60, 120, 144}) {

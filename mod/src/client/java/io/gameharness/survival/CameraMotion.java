@@ -41,6 +41,7 @@ final class CameraMotion {
     }
 
     void stop() {
+        stroke.forgetPace();
         active = false;
         fixation = null;
         atRest = true;
@@ -126,6 +127,7 @@ final class CameraMotion {
     }
 
     void damp(double factor) {
+        stroke.forgetPace();
         yawRate *= factor;
         pitchRate *= factor;
     }
@@ -172,6 +174,7 @@ final class CameraMotion {
 
     void step(double dy, double dp, double dt) {
         if (Math.hypot(dy, dp) <= tolerance) {
+            stroke.idle(dt);
             atRest = true;
             yawRate = pitchRate = yawStep = pitchStep = 0;
             return;

@@ -249,7 +249,8 @@ final class ProgressMonitor {
         enum Response { NONE, REPLAN, ABANDON }
         private double x, y, z;
         private int stationary;
-        private final ArrayDeque<BlockPos> recent = new ArrayDeque<>();
+        private record Crossing(BlockPos from, BlockPos to) {}
+        private final ArrayDeque<Crossing> recent = new ArrayDeque<>();
 
         void reset() {
             stationary = 0;
@@ -266,17 +267,21 @@ final class ProgressMonitor {
                 return Response.NONE;
             }
             double dx = px - x, dy = py - y, dz = pz - z;
-            // A jump can move more than a block without reaching the
-            // next tread. Nor is the climb back up a fresh approach.
-            if (stationary == 0 || supported && dx * dx + dy * dy + dz * dz >= 0.64
-                    && !recent.contains(BlockPos.ofFloored(px, py, pz))) {
+            // Count a return trip once in its own direction. Bouncing
+            // over the same pair of steps cannot renew the clock.
+            if (stationary == 0 || supported && dx * dx + dy * dy + dz * dz >= 0.64) {
+                var leg = new Crossing(BlockPos.ofFloored(x, y, z), BlockPos.ofFloored(px, py, pz));
                 x = px;
                 y = py;
                 z = pz;
-                if (recent.size() == 24) recent.removeFirst();
-                recent.addLast(BlockPos.ofFloored(px, py, pz));
-                stationary = 1;
-                return Response.NONE;
+                if (stationary == 0 || !leg.from().equals(leg.to()) && !recent.contains(leg)) {
+                    if (stationary != 0) {
+                        if (recent.size() == 24) recent.removeFirst();
+                        recent.addLast(leg);
+                    }
+                    stationary = 1;
+                    return Response.NONE;
+                }
             }
             if (!supported && (stationary == 59 || stationary == 119)) return Response.NONE;
             if (++stationary == 60) return Response.REPLAN;

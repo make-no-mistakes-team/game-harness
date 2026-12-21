@@ -235,6 +235,15 @@ final class ProgressMonitorTest {
         for (int tick = 0; tick < 200; tick++) assertEquals(none, watch.observe(true, 1, -24 - tick / 40, 0));
     }
 
+    @Test void aDeliberateReturnOverTheSameTreadsIsRealTravel() {
+        var watch = new ProgressMonitor.TravelWatch();
+        for (int tick = 0; tick < 276; tick++) {
+            double x = tick < 138 ? tick / 6 : (275 - tick) / 6;
+            assertEquals(ProgressMonitor.TravelWatch.Response.NONE,
+                watch.observe(true, x, 70, 0, true), "t=" + tick);
+        }
+    }
+
     @Test void neverCancelTheLaunchAtTheExactReplanTick() {
         var watch = new ProgressMonitor.TravelWatch();
         for (int tick = 1; tick <= 59; tick++) watch.observe(true, 0, 0, 0);

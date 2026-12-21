@@ -349,6 +349,11 @@ final class MiningFace {
 
     /** A high cut must fall past its lip into pickup height. A high shelf requires climbing first. */
     static boolean pickupReach(BlockPos ore, Perception sight, int x, int y, int z) {
+        return pickupReach(ore, sight, x, y, z, null);
+    }
+
+    static boolean pickupReach(BlockPos ore, Perception sight, int x, int y, int z,
+                               java.util.function.Function<BlockPos, net.minecraft.block.BlockState> live) {
         int dx = Math.abs(ore.getX() - x), dz = Math.abs(ore.getZ() - z), dy = ore.getY() - y;
         if (dx > 1 || dz > 1 || dy < -1 || dy > 4 || dx + dz == 0 && dy < 2) return false;
         // Floor seams are mined from beside them, never by standing on the cut. Don't
@@ -358,6 +363,8 @@ final class MiningFace {
             if (dy > 0 && Pathfinder.dry(sight.getObserved(ore.getX(), y, ore.getZ()))) floor--;
             var below = sight.getObserved(ore.getX(), floor, ore.getZ());
             if (below != null && !Perception.isSolidSupport(below)) return false;
+            if (below != null && live != null
+                    && !Perception.isSolidSupport(live.apply(new BlockPos(ore.getX(), floor, ore.getZ())))) return false;
         }
         // A stance's own head cell is necessarily clear (or part of the planned opening).
         for (int h = ore.getY() - 1; h > (dx + dz == 0 ? y + 1 : y); h--) {

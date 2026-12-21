@@ -685,7 +685,7 @@ final class TaskRunner {
      * Re-evaluate on every dispatch so a reply received during a click, a jump or
      * an individual cut doesn't sit behind several minutes of excavation. */
     private boolean mustFinishAction(int tick) {
-        return gui.isBusy() || pendingDropSlots != null || pendingUse != null || furnacePickup != null || chestVisit != null
+        return finishingLanding() || gui.isBusy() || pendingDropSlots != null || pendingUse != null || furnacePickup != null || chestVisit != null
             || ledgeCut != null && tick < ledgeCutUntil
             || eyes.committed() || camp.committed() || smeltCommitted() || passageCommitted() || route.isMidPillar() || route.isMidBridge()
             || crossing.active() || course.swimming() || descent.isActivelyDescending() || !portal.canPause()
@@ -694,6 +694,13 @@ final class TaskRunner {
             || active != null && active.kind() == TaskKind.CRAFT && gui.state() != GuiHands.State.IDLE
             || client.player != null && !client.player.isOnGround() && !client.player.isTouchingWater()
                 && !client.player.hasVehicle();
+    }
+
+    private boolean finishingLanding() {
+        if (active == null || client == null || client.player == null || client.player.isTouchingWater()
+                || client.player.isInLava() || client.player.isOnFire()) return false;
+        return (stoneTask() || active.kind() == TaskKind.DIG_DOWN || active.kind() == TaskKind.EXPLORE_CAVE)
+            && route.overLanding(client.player.getBlockPos());
     }
 
     private void yieldToPlan(int tick) {
@@ -1055,6 +1062,13 @@ final class TaskRunner {
         }
         if (portal != null && portal.settleDeparture(player, world, currentTick)) return;
         yieldToPlan(currentTick);
+        // The feet cross the lip before vanilla releases the heel. Finish
+        // this step before selecting a face, a field detour or a new stair.
+        if (finishingLanding()) {
+            route.tick(currentTick, true);
+            statusText = "finishing the step down";
+            return;
+        }
         if (changingPlan && active != null && active.kind() == TaskKind.CAST_PORTAL) {
             // Only reconcile the already-issued use. A jump or other reason
             // to defer the handoff does not authorize another payment.
@@ -2249,7 +2263,7 @@ final class TaskRunner {
                 exploreForResources(player, world, currentTick, "getting onto dry land before mining stone");
                 return;
             }
-            if (!player.isOnGround() && route.hasPlan() || route.overLanding(player.getBlockPos())) {
+            if (!player.isOnGround() && route.hasPlan()) {
                 route.tick(currentTick, true);
                 return;
             }
@@ -3597,7 +3611,8 @@ final class TaskRunner {
         } else if (goal.stone() && material.stone() && stoneTask()) {
             Task owner = active;
             motor.minePassage(cut, () -> active == owner && canMineNow(player) && safeMineSite(player, cut)
-                && quarryReach(player, cut) && player.getMainHandStack().isSuitableFor(actual));
+                && MiningFace.pickupReach(cut, perception, player.getBlockX(), player.getBlockY(), player.getBlockZ(),
+                    client.world::getBlockState) && player.getMainHandStack().isSuitableFor(actual));
         } else motor.mineBlock(cut, false, false);
         statusText = cut.equals(target) ? label : "clearing passage to mining face";
     }
@@ -10922,14 +10937,6 @@ final class TaskRunner {
 
     private boolean approachStair(ClientPlayerEntity player, ClientWorld world, String purpose, int threshold, int tick) {
         BlockPos feet = player.getBlockPos();
-        // While the heel still touches the launch tread, the center of
-        // the body can be over air. Let the executor recheck and land the
-        // step before testing this position as a new stair entrance.
-        if (route.overLanding(feet) && !player.isTouchingWater()) {
-            route.tick(tick, true);
-            statusText = "finishing the step down";
-            return true;
-        }
         boolean surface = openSurface(player, world);
         if (route.isMidPillar() || route.isMidBridge() || motor.breakingProgress() > 0
                 || reflexes.flood.near(feet) || !surface) {

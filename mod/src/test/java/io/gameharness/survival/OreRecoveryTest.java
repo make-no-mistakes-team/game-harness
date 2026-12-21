@@ -360,6 +360,15 @@ final class OreRecoveryTest {
         }
         sight.recordObserved(wall.down(), Blocks.STONE.getDefaultState(), false);
         assertTrue(contact.isSatisfied(0, 0, 0));
+        assertTrue(MiningFace.pickupReach(wall, sight, 0, 0, 0, sight::getObserved));
+        for (var gap : List.of(Blocks.AIR, Blocks.WATER, Blocks.LAVA)) {
+            assertFalse(MiningFace.pickupReach(wall, sight, 0, 0, 0, p -> {
+                assertEquals(wall.down(), p);
+                return gap.getDefaultState();
+            }));
+        }
+        var unseen = new Perception(null, false);
+        assertTrue(MiningFace.pickupReach(wall, unseen, 0, 0, 0, p -> fail("unseen floor")));
     }
 
     @Test

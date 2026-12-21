@@ -86,7 +86,8 @@ final class PortalOpeningTest {
         var q = new Tunnel().offer(FEET).quote();
         var options = new PortalOptions(80, q, null, null, STOCK.supports());
         assertTrue(q.canPrepare());
-        assertFalse(PortalOptions.startable(q));
+        assertTrue(PortalOptions.startable(q), "the dispatch gate must accept the same opening as the field permission");
+        assertFalse(q.ready());
         assertEquals("shore", options.choose("shore"));
         assertEquals("shore", options.choose("either"));
         assertNull(options.choose("frame"));

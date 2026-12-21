@@ -27,18 +27,23 @@ record PortalOptions(int tick, Quote casting, Quote frame, LavaSearch.Opportunit
     }
 
     /** A paid frame has a different remaining cost from a new one. */
-    static boolean startable(Quote q) {
+    private static boolean ready(Quote q) {
         return q != null && q.ready();
+    }
+
+    /** A covered floor or a blocked rim may still warrant work. Its supply
+     * can span more than one visible pool. Don't apply a cluster-size test
+     * again after the survey has priced the actual routes. */
+    static boolean startable(Quote q) {
+        return ready(q) || q != null && q.canPrepare();
     }
 
     String choose(String permission) {
         boolean castOk = !"frame".equals(permission) && startable(casting);
-        boolean frameOk = !"shore".equals(permission) && startable(frame);
-        if (castOk && casting.inProgress()) return "shore";
+        boolean frameOk = !"shore".equals(permission) && ready(frame);
+        if (castOk && casting.inProgress() && casting.ready()) return "shore";
         if (frameOk) return "frame";
-        // A funded opening may need a look or a cut to verify a floor.
-        // Only a casting grant can authorize it. A ready site goes first.
-        return castOk || !"frame".equals(permission) && casting != null && casting.canPrepare() ? "shore" : null;
+        return castOk ? "shore" : null;
     }
 
     void describe(JsonObject out) {

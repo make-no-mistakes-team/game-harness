@@ -1559,7 +1559,8 @@ final class GuiHands {
             if (drop.index() < 0 || drop.index() >= PlayerInventory.MAIN_SIZE || drop.expected().isEmpty()) continue;
             for (Slot s : handler.slots) {
                 if (s.inventory == inv && s.getIndex() == drop.index() && s.hasStack()) {
-                    actions.add(drop.action(s));
+                    var preview = drop.beforePreview(inv, discardStock.get());
+                    if (preview != null) actions.add(preview.action(s));
                     break;
                 }
             }

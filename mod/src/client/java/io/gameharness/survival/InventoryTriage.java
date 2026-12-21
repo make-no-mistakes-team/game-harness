@@ -39,6 +39,15 @@ final class InventoryTriage {
     private record RankedCandidate(int invIndex, String itemPath, boolean bulk, int priority, int count) {}
 
     record Discard(int index, ItemStack expected) {
+        Discard beforePreview(PlayerInventory pack, Stock stock) {
+            // Opening a throw lane can add rock to the selected stack.
+            // Reprice it once, before aiming. The actual click still needs
+            // an exact stack match and a second check of reserved supplies.
+            var live = pack.getStack(index);
+            if (!ItemStack.areItemsAndComponentsEqual(expected, live) || live.getCount() < expected.getCount()
+                    || !stillDisposable(pack, stock, index)) return null;
+            return new Discard(index, live.copy());
+        }
         GuiHands.GuiAction action(Slot slot) {
             return new GuiHands.GuiAction(slot, GuiHands.ClickKind.THROW_STACK, expected, ItemStack.EMPTY);
         }
@@ -244,6 +253,12 @@ final class InventoryTriage {
 
     static boolean needsCleanup(int free, int rubble) {
         return free <= WORKSPACE_SLOTS || rubble >= RUBBLE_LIMIT;
+    }
+
+    static boolean canTrim(int free, int stacks, Vec3d feet, float travelYaw, Predicate<BlockPos> clear) {
+        // A bulk tidy can wait for an opening. Don't mine more rock just
+        // to discard a partial stack while there is plenty of workspace.
+        return free <= WORKSPACE_SLOTS || stacks >= 2 && !Float.isNaN(throwYaw(feet, travelYaw, clear));
     }
 
     /** A partial stack may accept a pickup without touching workspace. A

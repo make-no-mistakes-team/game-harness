@@ -11831,13 +11831,19 @@ final class TaskRunner {
                 || motor.isMining() || gui.state() != GuiHands.State.IDLE || !canTurnToDiscard(player)
                 || tick - lastAutoTriageTick < 80 || !InventoryTriage.isCluttered(player)
                 || gui.discarded.recentlyCleared(player.age) && InventoryTriage.freeSlots(player) > 1) return false;
-        return startWorkspaceClear(player, tick);
+        return startWorkspaceClear(player, tick, true);
     }
 
     private boolean startWorkspaceClear(ClientPlayerEntity player, int tick) {
+        return startWorkspaceClear(player, tick, false);
+    }
+
+    private boolean startWorkspaceClear(ClientPlayerEntity player, int tick, boolean opportunistic) {
         if (pendingDropSlots != null || tick - lastAutoTriageTick < 40 || !canTurnToDiscard(player)) return false;
         var drops = InventoryTriage.chooseSlotsToDiscard(player, protectedStock(), InventoryTriage.TARGET_SLOTS, gui.discarded);
         lastAutoTriageTick = tick;
+        if (opportunistic && !InventoryTriage.canTrim(InventoryTriage.freeSlots(player), drops.size(),
+                player.getPos(), travelYawForDrop(player), this::clearThrowHead)) return false;
         if (!startTurnAwayDrop(player, drops)) return false;
         statusText = "making room for supplies and crafting";
         return true;
@@ -11931,7 +11937,8 @@ final class TaskRunner {
         if (pendingPocket == null) {
             pendingDropAimYaw = InventoryTriage.throwYaw(feet, pendingTravelYaw, this::clearThrowHead);
             if (!Float.isNaN(pendingDropAimYaw)) return true;
-            if (pocketSide >= 2) return false;
+            if (pocketSide >= 2 || !clearedThisTask && InventoryTriage.freeSlots(player) > InventoryTriage.WORKSPACE_SLOTS)
+                return false;
             pendingPocket = new InventoryTriage.Pocket(feet, pendingTravelYaw, pocketSide++);
             pocketInspectTicks = 0;
         }

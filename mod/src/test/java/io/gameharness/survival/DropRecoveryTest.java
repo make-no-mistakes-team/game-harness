@@ -2,8 +2,6 @@ package io.gameharness.survival;
 
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.Bootstrap;
-import net.minecraft.SharedConstants;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.block.Blocks;
 import net.minecraft.item.ItemStack;
@@ -19,8 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class DropRecoveryTest {
     @BeforeAll
     static void bootstrapItems() {
-        SharedConstants.createGameVersion();
-        Bootstrap.initialize();
+        VanillaTags.load();
     }
 
     @Test
@@ -38,6 +35,43 @@ final class DropRecoveryTest {
         assertEquals(5, surplus.size());
         assertEquals(6, surplus.getFirst());
         assertTrue(surplus.stream().allMatch(index -> index > 1 && index < 7));
+    }
+
+    @Test
+    void discardFromTheStairCanWaitForARealOpeningUnlessSpaceIsLow() {
+        var feet = new Vec3d(.5, -5, .5);
+        assertTrue(InventoryTriage.needsCleanup(9, 278));
+        for (int step = 0; step < 12; ++step) {
+            int current = step;
+            assertFalse(InventoryTriage.canTrim(9, 4, feet, 0, p -> p.getX() == 0 && p.getZ() >= current));
+            feet = feet.add(0, -1, 1);
+        }
+        assertFalse(InventoryTriage.canTrim(9, 1, feet, 0, p -> true));
+        assertTrue(InventoryTriage.canTrim(9, 4, feet, 0, p -> true));
+        assertTrue(InventoryTriage.canTrim(4, 1, feet, 0, p -> false));
+    }
+
+    @Test
+    void cuttingADiscardShelfCanGrowTheChosenStackBeforePreviewButNotAfterIt() {
+        var pack = new PlayerInventory(null);
+        var screen = GenericContainerScreenHandler.createGeneric9x3(1, pack);
+        var slot = screen.slots.stream().filter(s -> s.inventory == pack && s.getIndex() == 21).findFirst().orElseThrow();
+        for (int i = 0; i < 3; i++) pack.setStack(9 + i, new ItemStack(Items.COBBLESTONE, 64));
+        pack.setStack(21, new ItemStack(Items.COBBLED_DEEPSLATE, 22));
+        var stock = new InventoryTriage.Stock("nether_portal");
+        var plan = new InventoryTriage.Discard(21, pack.getStack(21).copy());
+        pack.getStack(21).increment(2);
+        var aimed = plan.beforePreview(pack, stock);
+        assertNotNull(aimed);
+        var click = aimed.action(slot);
+        assertTrue(click.ready(screen));
+        pack.getStack(21).increment(1);
+        assertFalse(click.ready(screen));
+        stock.reserve(new TaskRunner.Task("stone", TaskRunner.TaskKind.MINE_STONE, "stone", 200, null, true, "model"));
+        assertNull(plan.beforePreview(pack, stock));
+        pack.setStack(21, new ItemStack(Items.DIAMOND));
+        assertNull(plan.beforePreview(pack, new InventoryTriage.Stock("nether_portal")));
+        assertFalse(click.ready(screen));
     }
 
     @Test

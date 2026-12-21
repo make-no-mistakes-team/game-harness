@@ -152,6 +152,8 @@ final class TaskRunner {
     private int smeltPlacementTick = -1;
     private int smeltFurnacesBefore;
     private boolean smeltOwnsFurnace;
+    private boolean mealFurnace;
+    private boolean residualHeatOnly;
     private boolean smeltRecovery;
     private boolean smeltFuelFailed;
     private FurnaceBatch.Output smeltOutput = new FurnaceBatch.Output();
@@ -379,7 +381,7 @@ final class TaskRunner {
         resetSmelt();
         unfinishedSmelts.clear();
         smeltRetryTick = 0;
-        recoveringWorkstation = false;
+        recoveringWorkstation = mealFurnace = false;
         workstationToRecover = null;
         workstationRecoverTicks = 0;
         workstationOpenStuckTicks = 0;
@@ -530,8 +532,9 @@ final class TaskRunner {
     private boolean canReuseFurnace(ClientPlayerEntity player) {
         Task next = queue.peekFirst();
         if (active != null || workstationItem != Items.FURNACE || workstationRecoverTicks != 0
-                || next == null || next.kind() != TaskKind.SMELT || camp.reservesFurnace(workstationToRecover)
+                || camp.reservesFurnace(workstationToRecover)
                 || unfinishedSmelts.containsKey(workstationToRecover)) return false;
+        if (next == null || next.kind() != TaskKind.SMELT) return reuseMealFurnace(player);
         Item input = resolveSmeltInput(next.target(), player);
         Item output = resolveSmeltOutput(input);
         if (output == null || !reuseFurnace(next, workstationToRecover, GuiHands.countItem(player, input),
@@ -541,9 +544,36 @@ final class TaskRunner {
         return true;
     }
 
+    // The eating reflex has first refusal. Only reconsider the furnace before
+    // the first pickup swing, from the same safe, reachable stance.
+    private boolean reuseMealFurnace(ClientPlayerEntity player) {
+        if (!mealFurnace || changingPlan || player.isUsingItem() || client.currentScreen != null
+                || !player.isOnGround() || player.isTouchingWater() || !safeForFood(player, lastTick)
+                || InventoryTriage.freeSlots(player) == 0
+                || player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(workstationToRecover)) > Motor.REACH_SQ
+                || motor.findAimPoint(workstationToRecover) == null) return false;
+        BlockState stove = client.world.getBlockState(workstationToRecover);
+        if (!stove.isOf(Blocks.FURNACE) || !stove.get(net.minecraft.state.property.Properties.LIT)) return false;
+        Item input = findBestRawMeat(player);
+        if (input == null) return false;
+        int extra = mealTopUp(player, input);
+        if (extra == 0) return false;
+        smeltInputItem = input;
+        smeltOutputItem = cookedOf(input);
+        residualHeatOnly = true;
+        queue.addFirst(localTask(TaskKind.SMELT, "raw_meat", countCookedMeat(player) + extra, workstationToRecover));
+        return true;
+    }
+
+    private int mealTopUp(ClientPlayerEntity player, Item input) {
+        return FoodRecovery.secondBatch(queue.peekFirst(), queue, GuiHands.countItem(player, input),
+            GuiHands.countEdibleFood(player, false),
+            FoodRecovery.needed(player.getHealth(), player.getHungerManager().getFoodLevel()));
+    }
+
     private void resetSmelt() {
         placedFurnacePos = null;
-        smeltLoaded = smeltCollecting = smeltOwnsFurnace = smeltRecovery = smeltFuelFailed = false;
+        smeltLoaded = smeltCollecting = smeltOwnsFurnace = smeltRecovery = smeltFuelFailed = residualHeatOnly = false;
         smeltReadyTick = smeltWaitTick = smeltOpenTick = smeltPlacementTick = -1;
         smeltOutput = new FurnaceBatch.Output();
         firstLoad = new FurnaceBatch.FirstLoad();
@@ -3408,7 +3438,8 @@ final class TaskRunner {
             return;
         }
         int have = smeltOutputCount(player);
-        if (smeltOutput.remaining(active.count(), have) == 0 || changingPlan || smeltRecovery || smeltFuelFailed) {
+        if (smeltOutput.remaining(active.count(), have) == 0 || changingPlan || smeltRecovery || smeltFuelFailed
+                || residualHeatOnly) {
             finishSmelt(have, tick);
             return;
         }
@@ -3620,14 +3651,15 @@ final class TaskRunner {
         // The opening slot packet can briefly precede the flame/cooking properties.
         if ((action == FurnaceBatch.Action.REFUEL || action == FurnaceBatch.Action.LOAD || action == FurnaceBatch.Action.EMPTY)
                 && currentTick - smeltOpenTick < 4) return;
-        if (!settling && action == FurnaceBatch.Action.EMPTY && !handler.getSlot(1).hasStack()
+        if (!settling && !residualHeatOnly && action == FurnaceBatch.Action.EMPTY && !handler.getSlot(1).hasStack()
                 && firstLoad.retry(batch, GuiHands.countItem(player, smeltInputItem), currentTick - smeltOpenTick,
                     smeltLoaded || smeltOutput.collected() != 0)) {
             unfinishedSmelts.remove(furnace);
             statusText = "resuming interrupted furnace load";
             return;
         }
-        if (!settling && action == FurnaceBatch.Action.LOAD && prepareSmeltFuel(player, needed, batch.burnTicks())) return;
+        if (!settling && !residualHeatOnly && action == FurnaceBatch.Action.LOAD
+                && prepareSmeltFuel(player, needed, batch.burnTicks())) return;
         if (action == FurnaceBatch.Action.SYNC) {
             if (currentTick - smeltOpenTick > 30) {
                 gui.closeOpenScreen();
@@ -3644,10 +3676,19 @@ final class TaskRunner {
             statusText = "smelting " + batch.raw() + " remaining";
             return;
         }
-        int load = furnaceLoad(batch, action, settling, smeltOutput.remaining(active.count(), smeltOutputCount(player)),
+        if (residualHeatOnly && action == FurnaceBatch.Action.LOAD
+                && (!safeForFood(player, currentTick) || batch.burnTicks() < batch.recipeTicks()
+                    || mealTopUp(player, smeltInputItem) < needed)) {
+            gui.closeOpenScreen();
+            if (smeltOwnsFurnace) recoverEmptyFurnace();
+            finishActive("replaced", "no safe cook left on residual heat", currentTick);
+            return;
+        }
+        int load = furnaceLoad(batch, action, settling || residualHeatOnly && action != FurnaceBatch.Action.LOAD,
+            smeltOutput.remaining(active.count(), smeltOutputCount(player)),
             GuiHands.countItem(player, smeltInputItem), handler.getSlot(2).getStack().getMaxCount());
         if (load > 0) {
-            if (gui.startFurnaceLoad(smeltInputItem, load, true)) {
+            if (gui.startFurnaceLoad(smeltInputItem, load, true, residualHeatOnly)) {
                 if (action == FurnaceBatch.Action.LOAD)
                     firstLoad.started(GuiHands.countItem(player, smeltInputItem));
                 claimSmelt();
@@ -3686,8 +3727,12 @@ final class TaskRunner {
     }
 
     private void finishSmelt(int have, int tick) {
-        if (smeltOwnsFurnace) recoverEmptyFurnace();
         String outcome = smeltOutput.remaining(active.count(), have) == 0 ? "completed" : "partial";
+        if (smeltOwnsFurnace) {
+            recoverEmptyFurnace();
+            mealFurnace = "completed".equals(outcome) && !changingPlan && !smeltRecovery && !smeltFuelFailed
+                && foodRecovery.canReuseMealFire(active, smeltOutput.collected());
+        }
         finishActive(outcome, "furnace emptied; collected " + smeltOutput.collected()
             + ", carrying " + have + " of " + active.count() + " requested", tick);
     }
@@ -3940,7 +3985,8 @@ final class TaskRunner {
             // Local wood orders count planks too; the table's four planks are not spare fuel.
             case FUEL -> localTask(TaskKind.GATHER_WOOD, "logs", logs + planks / 4 + 1, null);
             // Collect the first meal promptly. Cooking a whole herd before taking a bite can take a minute.
-            case COOK -> localTask(TaskKind.SMELT, "raw_meat", countCookedMeat(player) + (urgent ? 1 : Math.min(raw, 6)), null);
+            case COOK -> localTask(TaskKind.SMELT, "raw_meat",
+                countCookedMeat(player) + FoodRecovery.firstBatch(raw, urgent), null);
         };
     }
 
@@ -7855,6 +7901,7 @@ final class TaskRunner {
     }
 
     private void beginRecovery(BlockPos site, Item item) {
+        mealFurnace = false;
         workstationToRecover = site;
         workstationItem = item;
         workstationBefore = GuiHands.countItem(client.player, item);
@@ -7864,6 +7911,7 @@ final class TaskRunner {
     }
 
     private void endRecovery() {
+        mealFurnace = false;
         recoveringWorkstation = false;
         workstationClaim = null;
         workstationToRecover = null;

@@ -9,6 +9,7 @@ import net.minecraft.util.math.Vec3d;
 /** A short-lived local meal order, independent of the strategist's queue and replans. */
 final class FoodRecovery {
     enum Preparation { NONE, FUEL, COOK }
+    private static final int MEAL_BATCH = 6;
 
     private Task order;
     private Task interrupted;
@@ -236,6 +237,26 @@ final class FoodRecovery {
 
     static boolean cooking(Task task) {
         return task != null && task.kind() == TaskKind.SMELT && TaskRunner.isMeatSmeltTarget(task.target());
+    }
+
+    static int firstBatch(int raw, boolean urgent) {
+        return Math.min(raw, urgent ? 1 : MEAL_BATCH);
+    }
+
+    boolean canReuseMealFire(Task task, int collected) {
+        return collected == 1 && owns(task) && "local".equals(task.source()) && cooking(task);
+    }
+
+    // The first urgent meal has already been collected. Commit at most the
+    // rest of a normal six-meal stop, without displacing an explicit recipe.
+    static int secondBatch(Task next, Iterable<Task> queued, int raw, int ready, boolean stillHungry) {
+        if (raw <= 0 || ready > 0) return 0;
+        if (next == null) return stillHungry ? 1 : 0;
+        if (next.kind() != TaskKind.GATHER_FOOD) return 0;
+        for (Task task : queued) {
+            if (cooking(task) || task.kind() == TaskKind.USE_ITEM && TaskRunner.isMeatSmeltTarget(task.target())) return 0;
+        }
+        return stillHungry ? 1 : Math.min(Math.min(raw, MEAL_BATCH - 1), Math.max(1, next.count()));
     }
 
     /** A change of site or a tool can be a prerequisite for cooking the catch. */

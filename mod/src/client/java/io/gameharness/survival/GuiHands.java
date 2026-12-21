@@ -325,6 +325,7 @@ final class GuiHands {
     private FurnaceScreenHandler furnaceHandler;
     private Item furnaceItem;
     private int furnaceCount;
+    private boolean residualHeatOnly;
     private int furnaceBefore;
     private FurnaceBatch.Load furnaceLoad;
     private FurnaceBatch furnaceTake;
@@ -507,6 +508,7 @@ final class GuiHands {
         throwsConfirmed = 0;
         activeEquipOffhandJob = false;
         furnaceHandler = null;
+        residualHeatOnly = false;
         furnaceItem = null;
         furnaceLoad = null;
         furnaceTake = null;
@@ -811,11 +813,16 @@ final class GuiHands {
     }
 
     boolean startFurnaceLoad(Item input, int count, boolean keepOpen) {
+        return startFurnaceLoad(input, count, keepOpen, false);
+    }
+
+    boolean startFurnaceLoad(Item input, int count, boolean keepOpen, boolean residualHeatOnly) {
         if (isBusy() || input == null || count <= 0 || !(client.currentScreen instanceof FurnaceScreen screen)) return false;
         clearState();
         furnaceHandler = screen.getScreenHandler();
         furnaceItem = input;
         furnaceCount = count;
+        this.residualHeatOnly = residualHeatOnly;
         closeWhenDone = !keepOpen;
         beginJob();
         return true;
@@ -1645,7 +1652,7 @@ final class GuiHands {
                 if (source == null || stack.getCount() > source.getStack().getCount()) source = slot;
                 continue; // never spend the requested input as fuel (e.g. logs for charcoal)
             }
-            if (makingCharcoal && stack.isOf(Items.CHARCOAL)) continue;
+            if (residualHeatOnly || makingCharcoal && stack.isOf(Items.CHARCOAL)) continue;
             if (fuel.hasStack() && !ItemStack.areItemsAndComponentsEqual(stack, fuel.getStack())) continue;
             int rank = fuelRank(stack);
             if (rank == 0 || rank < fuelRank) continue;
@@ -1656,23 +1663,33 @@ final class GuiHands {
                 fuelTicks = ticks;
             }
         }
-        int availableFuel = fuelSource == null ? 0 : Math.min(fuelSource.getStack().getCount(),
+        return queueFurnaceLoad(batch, furnaceCount, source, input, fuelSource, fuel, fuelTicks, residualHeatOnly, actions);
+    }
+
+    static FurnaceBatch.Load queueFurnaceLoad(FurnaceBatch batch, int requested, Slot source, Slot input,
+            Slot fuelSource, Slot fuel, int fuelTicks, boolean residualHeatOnly, ArrayDeque<GuiAction> actions) {
+        // Recheck the live slots here: the flame may have expired while the
+        // menu opened. A leftover-heat job may not take over another batch.
+        if (residualHeatOnly && (batch.action(false) != FurnaceBatch.Action.LOAD
+                || input.hasStack() || fuel.hasStack())) return null;
+        int availableFuel = residualHeatOnly || fuelSource == null ? 0 : Math.min(fuelSource.getStack().getCount(),
             fuel.getMaxItemCount(fuelSource.getStack()) - fuel.getStack().getCount());
-        var plan = batch.plan(furnaceCount, source == null ? 0 : source.getStack().getCount(), availableFuel, fuelTicks);
+        var plan = batch.plan(requested, source == null ? 0 : source.getStack().getCount(), availableFuel, fuelTicks);
         if (plan == null) return null;
         // Fill fuel first so it cannot burn away underneath a sequence of split clicks.
-        if (plan.fuel() > 0) moveIntoFurnace(fuelSource, fuel, plan.fuel());
-        if (plan.input() > 0) moveIntoFurnace(source, input, plan.input());
+        if (plan.fuel() > 0) moveIntoFurnace(fuelSource, fuel, plan.fuel(), input.hasStack(), actions);
+        if (plan.input() > 0) moveIntoFurnace(source, input, plan.input(), false, actions);
         return plan;
     }
 
-    private void moveIntoFurnace(Slot source, Slot destination, int amount) {
+    private static void moveIntoFurnace(Slot source, Slot destination, int amount, boolean refueling,
+                                        ArrayDeque<GuiAction> actions) {
         ItemStack stack = source.getStack().copy();
         int count = stack.getCount(), stored = destination.getStack().getCount();
         int half = (count + 1) / 2;
         int held = amount <= half ? half : count;
         actions.add(new GuiAction(source, held == half ? ClickKind.RIGHT : ClickKind.LEFT, stack, ItemStack.EMPTY));
-        if (held - amount <= amount || destination.id == 1 && furnaceHandler.getSlot(0).hasStack()) {
+        if (held - amount <= amount || refueling) {
             while (held > amount) {
                 actions.add(new GuiAction(source, ClickKind.RIGHT, stack, count - held, held));
                 held--;

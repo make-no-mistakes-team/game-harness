@@ -4,9 +4,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
+import java.util.ArrayDeque;
+import java.util.List;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.CaveVines;
 import net.minecraft.block.CropBlock;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.screen.slot.Slot;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.BeforeAll;
@@ -129,6 +135,69 @@ final class FoodRecoveryTest {
         assertEquals(FoodRecovery.Preparation.COOK, FoodRecovery.prepare(true, false, false, 0, 0, 1, false));
         assertEquals(FoodRecovery.Preparation.NONE, FoodRecovery.prepare(false, false, true, 0, 0, 1, true));
         assertEquals(FoodRecovery.Preparation.NONE, FoodRecovery.prepare(true, false, true, 0, 0, 0, false));
+    }
+
+    @Test void firstBiteComesBeforeAnIndependentSecondBatch() {
+        Task food = new Task("food", TaskKind.GATHER_FOOD, "food", 6, null, true, "model");
+        var recovery = new FoodRecovery();
+        Task meal = recovery.commit(new Task("meal", TaskKind.SMELT, "raw_meat",
+            FoodRecovery.firstBatch(2, true), null, true, "local"), 10);
+        assertEquals(1, meal.count());
+        assertEquals(2, FoodRecovery.firstBatch(2, false));
+        assertFalse(recovery.canReuseMealFire(meal, 0));
+        assertFalse(recovery.canReuseMealFire(order(TaskKind.SMELT, "raw_meat"), 1));
+        var first = new FurnaceBatch.Output();
+        first.countMeals(0);
+        first.expect(1, 0);
+        assertTrue(first.confirmMove(2, 1));
+        assertTrue(recovery.canReuseMealFire(meal, first.collected()));
+        assertEquals(0, first.remaining(1, 0), "eating the first serving does not undo its collection");
+        assertEquals(0, FoodRecovery.secondBatch(food, List.of(food), 1, 1, true), "release the meal first");
+        assertEquals(1, FoodRecovery.secondBatch(food, List.of(food), 1, 0, false));
+        var second = new FurnaceBatch.Output();
+        assertEquals(1, second.remaining(1, 0));
+        assertEquals(5, FoodRecovery.secondBatch(food, List.of(food), 20, 0, false));
+        assertEquals(1, FoodRecovery.secondBatch(food, List.of(food), 20, 0, true));
+        assertEquals(0, FoodRecovery.secondBatch(null, List.of(), 1, 0, false));
+        assertEquals(1, FoodRecovery.secondBatch(null, List.of(), 1, 0, true));
+
+        Task leave = order(TaskKind.NAVIGATE, "camp");
+        Task recipe = order(TaskKind.SMELT, "mutton");
+        Task eat = order(TaskKind.USE_ITEM, "minecraft:mutton");
+        assertEquals(0, FoodRecovery.secondBatch(leave, List.of(leave, food), 1, 0, true));
+        assertEquals(0, FoodRecovery.secondBatch(food, List.of(food, recipe), 1, 0, true));
+        assertEquals(0, FoodRecovery.secondBatch(food, List.of(food, eat), 1, 0, true));
+    }
+
+    @Test void onlyTheFirstMuttonNeedsACoalClickAndAColdReopenCannotChargeAnother() {
+        var slots = new SimpleInventory(4);
+        var input = new Slot(slots, 0, 0, 0);
+        var fuel = new Slot(slots, 1, 0, 0);
+        var raw = new Slot(slots, 2, 0, 0);
+        var coal = new Slot(slots, 3, 0, 0);
+        var actions = new ArrayDeque<GuiHands.GuiAction>();
+        raw.setStack(new ItemStack(Items.MUTTON, 2));
+        coal.setStack(new ItemStack(Items.COAL, 8));
+        var cold = new FurnaceBatch(0, 0, 0, 0, 0, 200);
+        var first = GuiHands.queueFurnaceLoad(cold, 1, raw, input, coal, fuel, 1600, false, actions);
+        assertEquals(new FurnaceBatch.Load(1, 1, 0), first);
+        assertEquals(1, actions.stream().filter(a -> a.slot() == fuel).count());
+
+        actions.clear();
+        raw.setStack(new ItemStack(Items.MUTTON, 1));
+        coal.setStack(new ItemStack(Items.COAL, 7));
+        var hot = new FurnaceBatch(0, 0, 1280, 0, 0, 200);
+        var second = GuiHands.queueFurnaceLoad(hot, 1, raw, input, coal, fuel, 1600, true, actions);
+        assertEquals(new FurnaceBatch.Load(1, 0, 0), second);
+        assertEquals(List.of(raw, input), actions.stream().map(GuiHands.GuiAction::slot).toList());
+
+        actions.clear();
+        var dying = new FurnaceBatch(0, 0, 190, 0, 0, 200);
+        assertNull(GuiHands.queueFurnaceLoad(dying, 1, raw, input, coal, fuel, 1600, true, actions));
+        assertNull(GuiHands.queueFurnaceLoad(cold, 1, raw, input, coal, fuel, 1600, true, actions));
+        input.setStack(new ItemStack(Items.MUTTON));
+        assertNull(GuiHands.queueFurnaceLoad(hot, 1, raw, input, coal, fuel, 1600, true, actions));
+        assertTrue(actions.isEmpty());
     }
 
     @Test void harvestOnlyObservedRipeProduceAndForgetSpentPlants() {

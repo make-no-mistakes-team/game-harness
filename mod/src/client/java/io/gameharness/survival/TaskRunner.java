@@ -1731,15 +1731,17 @@ final class TaskRunner {
 
     // ===================== TASK IMPLEMENTATIONS =====================
 
-    private boolean woodTask() {
-        return active != null && (active.kind() == TaskKind.GATHER_WOOD
-            || active.kind() == TaskKind.GATHER_BLOCK && TrunkAccess.aggregate(active.target()));
+    private static boolean woodTask(Task task) {
+        return task != null && (task.kind() == TaskKind.GATHER_WOOD
+            || task.kind() == TaskKind.GATHER_BLOCK && TrunkAccess.aggregate(task.target()));
     }
 
-    private BlockPos requestedGrove() {
-        return active != null && active.kind() == TaskKind.GATHER_BLOCK && TrunkAccess.aggregate(active.target())
-            ? active.pos() : null;
+    private static BlockPos requestedGrove(Task task) {
+        return woodTask(task) && task.kind() == TaskKind.GATHER_BLOCK ? task.pos() : null;
     }
+
+    private boolean woodTask() { return woodTask(active); }
+    private BlockPos requestedGrove() { return requestedGrove(active); }
 
     private void tickGatherWood(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (route.isMidPillar()) {
@@ -8617,7 +8619,8 @@ final class TaskRunner {
 
     private boolean terrainTask() {
         return active != null && !caveJourney.active() && switch (active.kind()) {
-            case EXPLORE, GATHER_WOOD, GATHER_FOOD -> true;
+            case EXPLORE, GATHER_FOOD -> true;
+            case GATHER_WOOD, GATHER_BLOCK -> woodTask();
             case NAVIGATE -> overlandWaypoint;
             default -> false;
         };
@@ -8660,7 +8663,7 @@ final class TaskRunner {
                 || ledgeExit != null || !directed && atLedge(player)
                 || hunt.committed(tick) || committedOreWork() || reflexes.flood.near(player.getBlockPos())
                 || !perception.visibleHostiles().isEmpty() || (escapeHeading != null && tick - escapedAt < 100)) return false;
-        if (trunk == null && active.kind() == TaskKind.GATHER_WOOD
+        if (trunk == null && woodTask()
                 && (activeTargetBlock != null || treeApproach.target != null)) return false;
         BlockPos feet = player.getBlockPos();
         boolean climbing = belowSurfaceRim(player);
@@ -8733,8 +8736,8 @@ final class TaskRunner {
         boolean wet = player.isTouchingWater() || player.hasVehicle() || course.swimming()
             || crossing.active() || shoreExit.active();
         if (passagePlan != route.currentPlan() || !terrainTask() || wet || reflexes.flood.near(player.getBlockPos())
-                || active.kind() == TaskKind.GATHER_WOOD && !passageCommitted()
-                    && findImmediateReachableLog(player, client.world) != null
+                || woodTask() && !passageCommitted()
+                    && nearbyTrunk(player, client.world, requestedGrove(), true) != null
                 || TaskPolicy.lavaSurvey(active) && !passage.leavingCover() && !passageCommitted()
                     && (survey.reached() || Math.cos(passage.heading() - surfaceBearing(player)) < 0)) {
             if (passagePlan == route.currentPlan()) route.clear();
@@ -8776,7 +8779,7 @@ final class TaskRunner {
             exploreHeadingRad = surfaceBearing(player);
             nextPassageTick = tick + 20;
         } else {
-            if (active.kind() != TaskKind.GATHER_WOOD) course.failedPassage(player.getPos(), passage.heading(), tick);
+            if (!woodTask()) course.failedPassage(player.getPos(), passage.heading(), tick);
             passage.failed(site, tick);
         }
         return true;
@@ -9257,14 +9260,27 @@ final class TaskRunner {
                                     boolean tree, boolean dry) {
         if (order == null || goal == null) return false;
         return switch (order.kind()) {
-            case GATHER_WOOD -> tree && goal.equals(treeTarget);
+            case GATHER_WOOD, GATHER_BLOCK -> woodTask(order) && tree && goal.equals(treeTarget)
+                && TrunkAccess.atSite(goal, requestedGrove(order));
             case NAVIGATE -> overland && goal.equals(order.pos()) && (tree || dry);
             default -> false;
         };
     }
 
+    /** The ledger still replaces the quota. Only the trip to a common
+     * destination can finish for a pending order, never the old cut. */
+    static boolean sameChannel(Task current, Task pending, BlockPos goal) {
+        if (goal == null || !woodTask(current) || !woodTask(pending) || current.safeMode() != pending.safeMode())
+            return false;
+        return TrunkAccess.atSite(goal, requestedGrove(current)) && TrunkAccess.atSite(goal, requestedGrove(pending))
+            && (Objects.equals(current.pos(), pending.pos()) || TrunkAccess.atSite(goal, pending.pos()));
+    }
+
     private boolean channelObjective(BlockPos goal) {
-        if (goal == null || changingPlan || behindRetreat(client.player.getBlockPos(), goal)) return false;
+        if (goal == null || behindRetreat(client.player.getBlockPos(), goal)) return false;
+        if (changingPlan && (!course.channel.committed()
+                || !course.channel.entered() && !client.player.isTouchingWater()
+                || !sameChannel(active, queue.peekFirst(), goal) || satisfiedNow(queue.peekFirst()))) return false;
         BlockState seen = perception.getObserved(goal);
         boolean tree = seen != null && (seen.isIn(BlockTags.LOGS) || seen.getBlock() instanceof LeavesBlock);
         return channelObjective(active, activeTargetBlock == null ? treeApproach.target : activeTargetBlock,
@@ -9293,19 +9309,20 @@ final class TaskRunner {
         BlockPos feet = player.getBlockPos();
         double bearing = Math.atan2(goal.getZ() + .5 - player.getZ(), goal.getX() + .5 - player.getX());
         if (!course.allowsWater(player.getPos(), bearing, tick) || shoreExit.avoidsReturn(tick, bearing)
-                || feet.getSquaredDistance(goal) < 14 * 14
+                || !course.bankWalk.following(goal) && feet.getSquaredDistance(goal) < 14 * 14
                 || active.kind() == TaskKind.NAVIGATE
                     && Math.sqrt(feet.getSquaredDistance(goal)) <= Math.max(active.count(), 2.5) + 4) return false;
         var condition = channelCondition(player, tick);
         if (!condition.ready()) return false;
         BlockPos entry = ChannelSwim.entry(feet, goal, this::swimCell);
-        if (entry == null) return false;
+        if (entry == null) return followBank(player, goal, tick);
         Pathfinder.Plan walk = null;
         if (!entry.equals(feet)) {
             walk = pathfinder.search(perception, player, feet, Pathfinder.Goal.near(entry, 0), TerrainPassage.WALK);
-            if (!walk.complete() || walk.isEmpty() || walk.steps().size() > 5) return false;
+            if (!walk.complete() || walk.isEmpty() || walk.steps().size() > 5)
+                return followBank(player, goal, tick);
         }
-        if (!course.channel.begin(entry, goal, tick, condition, this::swimCell)) return false;
+        if (!course.channel.begin(entry, goal, tick, condition, this::swimCell)) return followBank(player, goal, tick);
         shoreExit.cancelSurvey();
         route.clear();
         if (walk != null) route.setPlan(walk);
@@ -9313,11 +9330,58 @@ final class TaskRunner {
         return tickDestinationSwim(player, tick);
     }
 
+    private boolean followBank(ClientPlayerEntity player, BlockPos goal, int tick) {
+        BlockPos tread = course.bankWalk.step(player.getPos(), goal, tick, this::swimCell);
+        if (tread == null || behindRetreat(player.getBlockPos(), tread)) return false;
+        course.bankWalk.inspect(perception::inspectWaterline);
+        shoreExit.cancelSurvey();
+        route.clear();
+        sideStepUntil = replanCooldown = 0;
+        treeApproach.stalled = 0;
+        if (course.bankWalk.inspection() != null) {
+            statusText = "checking for a lower step along the bank";
+            motor.lookAtPoint(course.bankWalk.inspection(), Motor.LookMode.NORMAL);
+            return true;
+        }
+        statusText = "following the bank toward a crossing or dry approach";
+        // The next tread is close enough to strafe to. Look several
+        // blocks along the bank so that the next waterline is visible.
+        motor.lookAlongTravel(course.bankWalk.yaw(), 18, 5);
+        motor.moveToward(Vec3d.ofBottomCenter(tread), false, tread.getY() > player.getBlockY(), false, false);
+        return true;
+    }
+
+    static BlockPos launchTrunk(ChannelSwim crossing, Task order, boolean grounded, int tick,
+                                java.util.function.Function<BlockPos, BlockPos> reachable) {
+        if (!grounded || !woodTask(order) || !crossing.active() || crossing.entered()) return null;
+        BlockPos log = reachable.apply(requestedGrove(order));
+        if (log == null || !TrunkAccess.atSite(log, requestedGrove(order))) return null;
+        crossing.end(tick);
+        return log;
+    }
+
     private boolean tickDestinationSwim(ClientPlayerEntity player, int tick) {
         var crossing = course.channel;
         boolean wet = player.isTouchingWater();
         boolean grounded = player.isOnGround() && !wet;
         var condition = channelCondition(player, tick);
+        boolean committed = crossing.committed();
+        if (!route.hasPlan() && !condition.threatened() && condition.air() >= 180)
+            crossing.inspect(player.getPos(), perception);
+        // This runs before tickGatherWood during both the approach walk and
+        // the bank survey. Recheck direct reach until the feet actually leave.
+        if (!changingPlan && condition.ready()) {
+            BlockPos direct = launchTrunk(crossing, active, grounded, tick,
+                site -> nearbyTrunk(player, client.world, site, true));
+            if (direct != null) {
+                route.clear();
+                treeApproach.clear();
+                activeTargetBlock = direct;
+                noMineProgressTicks = replanCooldown = 0;
+                statusText = "turning to a reachable trunk";
+                return true;
+            }
+        }
         boolean wanted = channelObjective(crossing.objective());
         if (!crossing.committed() && route.hasPlan()) {
             boolean valid = wanted && !wet && condition.ready() && crossing.launch().equals(route.currentPlan().bestNode());
@@ -9331,8 +9395,6 @@ final class TaskRunner {
                 return false;
             }
         }
-        boolean committed = crossing.committed();
-        if (!condition.threatened() && condition.air() >= 180) crossing.inspect(player.getPos(), perception);
         var step = crossing.tick(player.getPos(), grounded, wet, tick, condition, wanted, this::swimCell);
         switch (step.action()) {
             case ABORT -> {
@@ -9341,6 +9403,7 @@ final class TaskRunner {
                 return false;
             }
             case LAND -> {
+                course.bankWalk.reset();
                 course.stopSwim(tick);
                 treeApproach.stalled = 0;
                 shoreExit.land(step.target(), step.bearing(), tick);
@@ -9348,7 +9411,8 @@ final class TaskRunner {
             }
             case LOOK -> {
                 statusText = wet ? "checking the next stretch of water" : "checking the bank near the destination";
-                motor.lookAtAngles((float) Math.toDegrees(step.bearing()) - 90, wet ? 13 : 20, Motor.LookMode.SCAN);
+                float pitch = wet ? 13 : 20;
+                motor.lookAtAngles((float) Math.toDegrees(step.bearing()) - 90, pitch, Motor.LookMode.SCAN);
                 if (wet) motor.requestJump();
             }
             case SWIM, RETURN -> {
@@ -9371,7 +9435,7 @@ final class TaskRunner {
             feet = ShoreExit.surface(feet, this::channelCell);
             if (!ShoreExit.breathable(feet, this::channelCell)) return false;
         }
-        BlockPos requested = wet || active == null ? null : active.kind() == TaskKind.GATHER_WOOD
+        BlockPos requested = wet || active == null ? null : woodTask()
             ? (activeTargetBlock != null ? activeTargetBlock : treeApproach.target)
             : overlandWaypoint ? active.pos() : null;
         if (!course.startSwim(feet, heading, tick, this::channelCell,
@@ -10074,7 +10138,7 @@ final class TaskRunner {
     private double waterBearing(ClientPlayerEntity player) {
         if (escapeHeading != null && lastTick - escapedAt < 100) return Math.atan2(escapeHeading.z, escapeHeading.x);
         if (hunt.committed(lastTick)) return Math.atan2(hunt.lastSeen().z - player.getZ(), hunt.lastSeen().x - player.getX());
-        if (active != null && active.kind() == TaskKind.GATHER_WOOD && activeTargetBlock != null) {
+        if (woodTask() && activeTargetBlock != null) {
             return Math.atan2(activeTargetBlock.getZ() + 0.5 - player.getZ(), activeTargetBlock.getX() + 0.5 - player.getX());
         }
         if (active != null && active.kind() == TaskKind.NAVIGATE && active.pos() != null) {

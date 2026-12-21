@@ -29,6 +29,7 @@ final class ChannelSwim {
 
     boolean active() { return launch != null; }
     boolean committed() { return bank != null; }
+    boolean entered() { return entered; }
     BlockPos objective() { return objective; }
     BlockPos launch() { return launch; }
     BlockPos bank() { return returning ? launch : bank; }
@@ -89,14 +90,20 @@ final class ChannelSwim {
         return distance(tread, goal) + 2 <= remaining;
     }
 
-    static boolean reversible(BlockPos feet, BlockPos goal, ShoreExit.Probe probe) {
-        double axis = angle(feet, goal);
-        if (!ShoreExit.dry(feet, probe) || !ShoreExit.continuation(feet, axis + Math.PI, probe)) return false;
+    /** A source only fills 8/9 of a block. A tread two cells above
+     * the source base is out of reach even when the swimmer jumps. */
+    private static boolean shore(BlockPos feet, int level, double inland, ShoreExit.Probe probe) {
+        if (feet.getY() != level + 1 || !ShoreExit.dry(feet, probe)
+                || !ShoreExit.continuation(feet, inland, probe)) return false;
         for (Direction side : Direction.Type.HORIZONTAL) {
             BlockPos beside = feet.offset(side).down();
-            if (Math.cos(angle(feet, beside) - axis) >= .45 && ShoreExit.breathable(beside, probe)) return true;
+            if (Math.cos(angle(beside, feet) - inland) >= .45 && ShoreExit.breathable(beside, probe)) return true;
         }
         return false;
+    }
+
+    static boolean reversible(BlockPos feet, BlockPos goal, ShoreExit.Probe probe) {
+        return shore(feet, feet.getY() - 1, angle(feet, goal) + Math.PI, probe);
     }
 
     /** Find a low, climbable return tread before leaving a higher bank. A
@@ -104,8 +111,8 @@ final class ChannelSwim {
     static BlockPos entry(BlockPos feet, BlockPos goal, ShoreExit.Probe probe) {
         BlockPos choice = null;
         double best = Double.POSITIVE_INFINITY;
-        for (BlockPos p : BlockPos.iterateOutwards(feet, 3, 2, 3)) {
-            if (p.getY() > feet.getY() || p.getSquaredDistance(feet) > 13
+        for (BlockPos p : BlockPos.iterateOutwards(feet, 5, 2, 5)) {
+            if (p.getY() > feet.getY() || p.getSquaredDistance(feet) > 25
                     || distance(p, goal) > distance(feet, goal) + 1 || !reversible(p, goal, probe)) continue;
             double cost = p.getSquaredDistance(feet) + distance(p, goal);
             if (cost < best) {
@@ -155,17 +162,24 @@ final class ChannelSwim {
             }
         }
         if (committed()) return;
-        int offset = scans % 7;
-        double lateral = (offset % 2 == 0 ? 1 : -1) * ((offset + 1) / 2) * 2;
+        // Sweep each intervening column. A one-wide low opening can
+        // be the only way through a wall extending to either side.
+        int offset = scans % 33;
+        double lateral = (offset % 2 == 0 ? 1 : -1) * ((offset + 1) / 2);
         for (int i = 0; i <= 16; i++) {
             BlockPos p = BlockPos.ofFloored(objective.getX() + .5 - i * dx - lateral * dz, level(),
                 objective.getZ() + .5 - i * dz + lateral * dx);
+            // A low landing can lead inland via one step up. Sight both
+            // the next tread and the space to rise above the landing.
             if (!known.test(p)) cast.accept(Vec3d.ofBottomCenter(p).add(0, .99, 0));
             if (solid.test(p) || solid.test(p.up())) {
                 inspectColumn(p, known, solid, cast);
                 for (Direction side : Direction.Type.HORIZONTAL) {
-                    if (Math.abs(side.getOffsetX() * dx + side.getOffsetZ() * dz) > .3)
-                        inspectColumn(p.offset(side), known, solid, cast);
+                    if (Math.abs(side.getOffsetX() * dx + side.getOffsetZ() * dz) <= .3) continue;
+                    BlockPos next = p.offset(side);
+                    if (solid.test(p) && !known.test(next.up()))
+                        cast.accept(Vec3d.ofBottomCenter(next.up()).add(0, .99, 0));
+                    inspectColumn(next, known, solid, cast);
                 }
             }
         }
@@ -178,7 +192,8 @@ final class ChannelSwim {
             BlockPos p = water.up(dy);
             if (!known.test(p)) cast.accept(Vec3d.ofCenter(p));
         }
-        if (solid.test(water.up()) && !known.test(water.up(3))) cast.accept(Vec3d.ofCenter(water.up(3)));
+        if ((solid.test(water) || solid.test(water.up())) && !known.test(water.up(3)))
+            cast.accept(Vec3d.ofCenter(water.up(3)));
     }
 
     private BlockPos choose(ShoreExit.Probe probe) {
@@ -186,18 +201,11 @@ final class ChannelSwim {
         double best = Double.POSITIVE_INFINITY;
         double dx = Math.cos(axis), dz = Math.sin(axis);
         for (int back = 0; back <= 16; back++) {
-            for (int side = -8; side <= 8; side++) {
-                BlockPos p = BlockPos.ofFloored(objective.getX() + .5 - back * dx - side * dz, launch.getY(),
+            for (int side = -16; side <= 16; side++) {
+                BlockPos p = BlockPos.ofFloored(objective.getX() + .5 - back * dx - side * dz, level() + 1,
                     objective.getZ() + .5 - back * dz + side * dx);
-                if (!toward(launch, objective, p) || !ShoreExit.dry(p, probe)) continue;
-                double direction = angle(launch, p);
-                if (!ShoreExit.continuation(p, direction, probe)) continue;
-                boolean shore = false;
-                for (Direction d : Direction.Type.HORIZONTAL) {
-                    BlockPos next = p.offset(d).down();
-                    if (Math.cos(direction - angle(next, p)) >= .45 && ShoreExit.breathable(next, probe)) shore = true;
-                }
-                if (!shore) continue;
+                if (!toward(launch, objective, p) || !shore(p, level(), angle(launch, p), probe)
+                        || !reversible(launch, p, probe)) continue;
                 double score = distance(p, objective) + 2 * Math.abs(side);
                 if (score < best) {
                     best = score;
@@ -221,21 +229,31 @@ final class ChannelSwim {
                     pos.z + length * Math.sin(direction + offset));
             if (!step.equals(end) && !ShoreExit.breathable(step, probe)) continue;
             if (remaining(pos, step) < .5 || distance(step, end) >= d) continue;
-            Vec3d next = Vec3d.ofBottomCenter(step);
-            if (!ShoreExit.clearLane(pos, next, level(), .3, false, probe)) continue;
-            boolean usable = true;
-            int samples = (int) Math.ceil(remaining(pos, step) * 3);
-            for (int i = 0; i <= samples; i++) {
-                Vec3d point = pos.lerp(next, (double) i / samples);
-                BlockPos p = BlockPos.ofFloored(point.x, level(), point.z);
-                if (!p.equals(launch.down()) && !p.equals(bank.down()) && !ShoreExit.breathable(p, probe)) {
-                    usable = false;
-                    break;
+            if (clear(pos, step, probe)) return step;
+            if (step.equals(bank()) && d <= 4) {
+                // A diagonal can catch a shoulder on the higher wall beside
+                // a narrow opening. Line up in water before climbing out.
+                for (Direction side : Direction.Type.HORIZONTAL) {
+                    var face = step.offset(side).down();
+                    if (Math.cos(angle(face, step) - bearing()) < .45 || !ShoreExit.breathable(face, probe)) continue;
+                    double adjust = remaining(pos, face);
+                    if (adjust > .1 && adjust < d && clear(pos, face, probe)) return face;
                 }
             }
-            if (usable) return step;
         }
         return null;
+    }
+
+    private boolean clear(Vec3d pos, BlockPos step, ShoreExit.Probe probe) {
+        Vec3d next = Vec3d.ofBottomCenter(step);
+        if (!ShoreExit.clearLane(pos, next, level(), .3, false, probe)) return false;
+        int samples = (int) Math.ceil(remaining(pos, step) * 3);
+        for (int i = 0; i <= samples; i++) {
+            Vec3d point = pos.lerp(next, (double) i / samples);
+            BlockPos p = BlockPos.ofFloored(point.x, level(), point.z);
+            if (!p.equals(launch.down()) && !p.equals(bank.down()) && !ShoreExit.breathable(p, probe)) return false;
+        }
+        return true;
     }
 
     private Step finish(Action action, BlockPos destination, int tick) {
@@ -266,19 +284,21 @@ final class ChannelSwim {
             axis = angle(launch, bank);
         }
         if (wet) entered = true;
-        if (!returning && (!ShoreExit.dry(bank, probe) || !ShoreExit.continuation(bank, axis, probe)
+        if (!entered && !shore(launch, level(), axis + Math.PI, probe)) return finish(Action.ABORT, null, tick);
+        if (!returning && (!shore(bank, level(), axis, probe)
                 || (!condition.ready() || !wanted) && remaining(pos, bank) > remaining(pos, launch))) {
             if (!entered) return finish(Action.ABORT, null, tick);
             turnBack();
         }
-        if (grounded && remaining(pos, bank()) < .85 && ShoreExit.dry(bank(), probe))
+        if (grounded && !wet && Math.abs(pos.y - bank().getY()) < .05 && remaining(pos, bank()) < .85
+                && ShoreExit.dry(bank(), probe))
             return finish(Action.LAND, bank(), tick);
         if (grounded && entered) return finish(Action.ABORT, null, tick);
 
         BlockPos here = BlockPos.ofFloored(pos.x, level(), pos.z);
         if (!returning && wet && ShoreExit.breathable(here, probe)
                 && (trail.isEmpty() || distance(here, trail.getLast()) >= 2)) trail.add(here);
-        if (returning && !ShoreExit.dry(launch, probe)) return finish(Action.ABORT, null, tick);
+        if (returning && !shore(launch, level(), axis + Math.PI, probe)) return finish(Action.ABORT, null, tick);
         double d = remaining(pos, bank());
         if (d + .4 < best) {
             best = d;

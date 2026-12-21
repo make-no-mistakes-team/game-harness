@@ -4,6 +4,10 @@ import static io.gameharness.survival.ChannelSwim.Action.*;
 import static io.gameharness.survival.ShoreExit.Cell.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import io.gameharness.survival.TaskRunner.Task;
+import io.gameharness.survival.TaskRunner.TaskKind;
+import java.util.ArrayDeque;
+import java.util.List;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
@@ -286,5 +290,75 @@ class ChannelSwimTest {
         assertTrue(new SurfaceCourse().startSwim(HOME, 0, 1, islet), "two dry treads suffice for ordinary travel");
         assertFalse(new SurfaceCourse().startSwim(HOME, 0, 1, islet, tree));
         assertTrue(new SurfaceCourse().startSwim(HOME, 0, 1, water, tree), "a walkable onward bank is useful");
+    }
+
+    @Test void launchWalkAndDrySurveyYieldToADirectTrunkOnlyWithinTheRequestedGrove() {
+        var water = reach(37);
+        var tree = HOME.east(42);
+        var nearby = HOME.west(2);
+        var access = new TrunkAccess();
+        var logs = new Task("logs", TaskKind.GATHER_BLOCK, "logs", 4, tree, true, "model");
+        var wood = new Task("wood", TaskKind.GATHER_WOOD, "logs", 4, null, true, "model");
+        var unbound = new Task("grove", TaskKind.GATHER_BLOCK, "minecraft:wood", 4, null, true, "model");
+        var species = new Task("oak", TaskKind.GATHER_BLOCK, "oak_log", 4, tree, true, "model");
+        assertTrue(TaskRunner.channelObjective(logs, tree, tree, false, true, false));
+        assertFalse(TaskRunner.channelObjective(logs, nearby, nearby, false, true, false));
+        assertFalse(TaskRunner.channelObjective(species, tree, tree, false, true, false));
+        for (var order : List.of(wood, unbound)) {
+            for (boolean selected : new boolean[]{false, true}) {
+                var crossing = new ChannelSwim();
+                assertTrue(crossing.begin(HOME, tree, 1, WELL, water));
+                if (selected) assertEquals(SWIM, crossing.tick(at(0, 0), true, false, 2, WELL, true, water).action());
+                assertNull(TaskRunner.launchTrunk(crossing, logs, true, 3, site -> {
+                    assertEquals(tree, site);
+                    return nearby;
+                }));
+                assertNull(TaskRunner.launchTrunk(crossing, order, true, 4,
+                    site -> access.nearby(List.of(tree, nearby), HOME, site, null, 4, true,
+                        p -> true, p -> false, p -> true)), "a screened log cannot interrupt");
+                assertTrue(crossing.active());
+                assertEquals(nearby, TaskRunner.launchTrunk(crossing, order, true, 5,
+                    site -> access.nearby(List.of(tree, nearby), HOME, site, null, 5, true,
+                        p -> true, p -> true, p -> false)));
+                assertFalse(crossing.active());
+                assertFalse(crossing.committed());
+            }
+        }
+        var wet = new ChannelSwim();
+        assertTrue(wet.begin(HOME, tree, 1, WELL, water));
+        wet.tick(at(0, 0), true, false, 2, WELL, true, water);
+        wet.tick(at(2, 0), false, true, 9, WELL, true, water);
+        assertNull(TaskRunner.launchTrunk(wet, wood, false, 10, site -> fail("wet")));
+        assertNull(TaskRunner.launchTrunk(wet, wood, true, 11, site -> fail("already crossed")));
+        assertTrue(wet.committed());
+    }
+
+    @Test void ledgerReplacesTheQuotaWhileThePhysicalTripKeepsItsBankOnlyForACompatibleGrove() {
+        var tree = HOME.east(44);
+        var initial = new Task("wood", TaskKind.GATHER_WOOD, "logs", 3, null, true, "model");
+        var larger = new Task("more", TaskKind.GATHER_WOOD, "logs", 8, null, true, "model");
+        var site = new Task("grove", TaskKind.GATHER_BLOCK, "log", 6, tree.north(), true, "model");
+        var other = new Task("other", TaskKind.GATHER_BLOCK, "logs", 8, HOME, true, "model");
+        var exact = new Task("oak", TaskKind.GATHER_BLOCK, "oak_log", 3, tree, true, "model");
+        var mine = new Task("mine", TaskKind.MINE_ORE, "iron", 3, tree, true, "model");
+        for (var next : List.of(larger, site, other, exact, mine)) {
+            var queue = new ArrayDeque<Task>();
+            var orders = new OrderLedger();
+            assertTrue(orders.admit(null, false, queue, List.of(initial), false, null, 0, 1, t -> false, r -> {})
+                .admission().accepted());
+            var active = queue.removeFirst();
+            var crossing = new ChannelSwim();
+            var water = reach(40);
+            assertTrue(crossing.begin(HOME, tree, 2, WELL, water));
+            for (int i = 0; i <= 8; i++) crossing.tick(at(i, 0), i == 0, i != 0, 3 + i, WELL, true, water);
+            var change = orders.admit(active, false, queue, List.of(next), true, null, 7, 12, t -> false, r -> {});
+            assertTrue(change.admission().accepted(), change.admission().reason());
+            assertTrue(change.replacing());
+            assertNull(change.retained());
+            boolean same = TaskRunner.sameChannel(active, queue.peekFirst(), crossing.objective());
+            var step = crossing.tick(at(9, 0), false, true, 13, WELL, same, water);
+            assertEquals(next == larger || next == site ? SWIM : RETURN, step.action(), next.id());
+            assertEquals(next, queue.peekFirst(), "the pending order still owns the new quantity");
+        }
     }
 }

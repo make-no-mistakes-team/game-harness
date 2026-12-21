@@ -109,6 +109,7 @@ final class SurfaceCourse {
     }
 
     final ChannelSwim channel = new ChannelSwim();
+    final BankWalk bankWalk = new BankWalk();
     private BlockPos takeoff, landing;
     private double across;
     private int waterY;
@@ -122,6 +123,7 @@ final class SurfaceCourse {
         Arrays.fill(trail, null);
         pursuit = takeoff = landing = null;
         channel.reset();
+        bankWalk.reset();
         leg = null;
         legStart = lastStride = null;
         repairs = 0;
@@ -477,9 +479,9 @@ final class SurfaceCourse {
                 (int) Math.round(i * stride * dz));
             if (!wet) {
                 if (i <= 3 && ShoreExit.dry(p, probe)) continue;
-                for (int drop = 0; drop < 2 && probe.at(p) == ShoreExit.Cell.OPEN; drop++) p = p.down();
-                if (!ShoreExit.breathable(p, probe)
-                        || p.getY() < feet.getY() - 1 && probe.at(p.up(3)) != ShoreExit.Cell.OPEN) return null;
+                // Keep a return tread within reach of a swimmer.
+                if (probe.at(p) == ShoreExit.Cell.OPEN) p = p.down();
+                if (!ShoreExit.breathable(p, probe)) return null;
                 waterY = p.getY();
                 wet = true;
             } else if (!ShoreExit.breathable(p, probe)) {

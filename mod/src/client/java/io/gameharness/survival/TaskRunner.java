@@ -2508,13 +2508,11 @@ final class TaskRunner {
             }
             if (activeTargetBlock == null && (requested == null || perception.isDiagnosticRevealOres())) {
                 BlockPos origin = requested != null ? requested : feet;
-                for (BlockPos candidate : perception.nearestOreTargets(oreKind, origin, Integer.MAX_VALUE, blacklistedTargets)) {
-                    if (!miningFace.atSite(kind, requested, candidate)) continue;
-                    if (!perception.isDiagnosticRevealOres() && !witnessedOre(kind, candidate)) continue;
-                    if (!safeMineLocation(candidate, false) || oreThreatened(feet, candidate)) continue;
-                    activeTargetBlock = candidate;
-                    break;
-                }
+                BlockPos site = requested;
+                activeTargetBlock = perception.nearestMatchingOre(oreKind, origin, blacklistedTargets,
+                    candidate -> miningFace.atSite(kind, site, candidate)
+                        && (perception.isDiagnosticRevealOres() || witnessedOre(kind, candidate))
+                        && availableOre(feet, candidate));
             }
             if (activeTargetBlock != null) {
                 minePursuit.focus(activeTargetBlock, feet);
@@ -5293,6 +5291,8 @@ final class TaskRunner {
         return navigateToward(player, goal, opts, tick);
     }
 
+    private int nextOreCheck;
+
     private void tickExploreCave(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (tickCaveDescent(player, world, currentTick)) return;
         if (!ensureMiningPickaxeOrCraft(player, currentTick)) {
@@ -5327,13 +5327,20 @@ final class TaskRunner {
             case IRON -> 16;
             case DIAMOND -> -54;
         };
-        if (!perception.nearestOreTargets(oreKind, player.getBlockPos(), 1, blacklistedTargets).isEmpty()) {
-            if (queue.isEmpty() && fieldWork.handoffPending(active, currentTick)) {
-                statusText = "checking footing for the visible " + active.target() + " deposit";
+        if (activeTicks == 0 || currentTick >= nextOreCheck) {
+            var feet = player.getBlockPos();
+            var deposit = new OreDeposits(perception, player.getPos(), false, reflexes.flood::protects)
+                .prospect(oreKind, false, blacklistedTargets, p -> availableOre(feet, p));
+            if (deposit != null) {
+                if (queue.isEmpty() && fieldWork.handoffPending(active, currentTick)) {
+                    statusText = "checking footing toward " + active.target();
+                    return;
+                }
+                String evidence = perception.isDiagnosticRevealOres() ? "diagnostic" : "observed exposed";
+                finishActive("completed", evidence + " " + active.target() + " ore at " + deposit.toShortString(), currentTick);
                 return;
             }
-            finishActive("completed", "spotted visible " + active.target() + " ore in cave", currentTick);
-            return;
+            nextOreCheck = currentTick + 5;
         }
         tickCaveSearch(player, world, oreKind.name().toLowerCase(java.util.Locale.ROOT), targetY, currentTick);
     }
@@ -8366,10 +8373,10 @@ final class TaskRunner {
             }
             case MINE_ORE -> {
                 var kind = gatherOreKind(task.target());
-                if (kind == null || bestPickaxeTier(player) < miningKind(kind).requiredTier()) return null;
-                var targets = perception.nearestOreTargets(kind, feet, 4, blacklistedTargets);
-                at = targets.stream().filter(p -> p.getSquaredDistance(feet) <= 16 * 16
-                    && safeMineSite(player, p) && !oreThreatened(feet, p)).findFirst().orElse(null);
+                if (kind == null || OreDeposits.suitableUses(kind, player.getInventory()) == 0) return null;
+                at = new OreDeposits(perception, player.getPos(), canMineNow(player), reflexes.flood::protects)
+                    .prospect(kind, true, blacklistedTargets,
+                        p -> !MiningFace.supports(player.getBoundingBox(), p) && availableOre(feet, p));
             }
             case FILL_WATER -> {
                 if (GuiHands.countItem(player, Items.BUCKET) == 0) return null;

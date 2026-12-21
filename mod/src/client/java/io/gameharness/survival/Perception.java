@@ -1650,15 +1650,36 @@ final class Perception {
 
     /** Returns nearest observed ore of `kind` within local pursuit range (64m), or diagnostic ore if diagnostic reveal is active. */
     List<BlockPos> nearestOreTargets(OreKind kind, BlockPos from, int limit, Set<BlockPos> skip) {
+        return nearestOreTargets(kind, from, limit, skip, MAX_ORE_TARGET_DIST);
+    }
+
+    List<BlockPos> nearestOreTargets(OreKind kind, BlockPos from, int limit, Set<BlockPos> skip, double radius) {
+        return nearestOreTargets(kind, from, limit, skip, radius, null);
+    }
+
+    BlockPos nearestMatchingOre(OreKind kind, BlockPos from, Set<BlockPos> skip, Predicate<BlockPos> eligible) {
+        var best = nearestOreTargets(kind, from, 1, skip, MAX_ORE_TARGET_DIST, eligible);
+        return best.isEmpty() ? null : best.getFirst();
+    }
+
+    private List<BlockPos> nearestOreTargets(OreKind kind, BlockPos from, int limit, Set<BlockPos> skip,
+                                             double radius, Predicate<BlockPos> eligible) {
+        if (limit <= 0 || radius < 0) return List.of();
+        radius = Math.min(radius, MAX_ORE_TARGET_DIST);
         Set<BlockPos> observed = switch (kind) {
             case COAL -> terrain.coal;
             case IRON -> terrain.iron;
             case DIAMOND -> terrain.diamond;
         };
-        List<BlockPos> candidates = new ArrayList<>();
+        if (observed.isEmpty() && !diagnosticRevealOres) return List.of();
+        // Most callers need only one or a handful of entries. Keep a
+        // stable prefix without sorting or retaining the whole ore index.
+        int capacity = diagnosticRevealOres ? limit : Math.min(limit, observed.size());
+        double[] scores = capacity <= OreDeposits.SAMPLE ? new double[capacity] : null;
+        List<BlockPos> candidates = new ArrayList<>(scores == null ? 16 : capacity);
         for (BlockPos pos : observed) {
-            if ((skip == null || !skip.contains(pos)) && isOreWithinRange(from, pos, MAX_ORE_TARGET_DIST)) {
-                candidates.add(pos);
+            if (isOreWithinRange(from, pos, radius) && (skip == null || !skip.contains(pos))) {
+                offerOre(candidates, scores, from, pos, true, eligible);
             }
         }
         if (diagnosticRevealOres) {
@@ -1668,14 +1689,36 @@ final class Perception {
                 case DIAMOND -> terrain.diagDiamond;
             };
             for (BlockPos pos : diag) {
-                if ((skip == null || !skip.contains(pos)) && !observed.contains(pos)) {
-                    candidates.add(pos);
+                if ((radius == MAX_ORE_TARGET_DIST || isOreWithinRange(from, pos, radius))
+                        && (skip == null || !skip.contains(pos)) && !observed.contains(pos)) {
+                    offerOre(candidates, scores, from, pos, false, eligible);
                 }
             }
         }
         // Score prefers targets closer horizontally and not way above the player
-        candidates.sort(Comparator.comparingDouble(pos -> oreScore(from, pos, observed.contains(pos))));
+        if (scores == null) candidates.sort(Comparator.comparingDouble(pos -> oreScore(from, pos, observed.contains(pos))));
         return candidates.size() <= limit ? candidates : candidates.subList(0, limit);
+    }
+
+    private static void offerOre(List<BlockPos> keep, double[] scores, BlockPos from, BlockPos pos, boolean observed,
+                                 Predicate<BlockPos> eligible) {
+        if (scores == null) {
+            if (eligible == null || eligible.test(pos)) keep.add(pos);
+            return;
+        }
+        double score = oreScore(from, pos, observed);
+        int size = keep.size(), lo = 0, hi = size;
+        if (size == scores.length && score >= scores[size - 1]) return;
+        if (eligible != null && !eligible.test(pos)) return;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (scores[mid] <= score) lo = mid + 1;
+            else hi = mid;
+        }
+        if (size == scores.length) keep.remove(--size);
+        System.arraycopy(scores, lo, scores, lo + 1, size - lo);
+        scores[lo] = score;
+        keep.add(lo, pos);
     }
 
     private static double oreScore(BlockPos from, BlockPos pos, boolean alreadySeen) {

@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -18,7 +19,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
-/** Snapshot-only comparison of exposed ore. Never installs a route or chooses a mining target. */
+/** Compare exposed ore from ordinary observations without planning edits or inferring missing cells. */
 final class OreDeposits {
     static final int SAMPLE = 96;
     private static final int WALK_LIMIT = 12;
@@ -39,6 +40,31 @@ final class OreDeposits {
     }
 
     private record Site(BlockPos pos, int steps, int seen) {}
+
+    // Discovery only needs a witnessed face. An authorized nearby trip
+    // compares actual candidates, preferring a known approach if there is
+    // a choice. A sparse map is not evidence that a site is inaccessible.
+    BlockPos prospect(Perception.OreKind kind, boolean nearby, Set<BlockPos> skip, Predicate<BlockPos> available) {
+        double radius = nearby ? 16 : Perception.MAX_ORE_TARGET_DIST;
+        BlockPos best = null;
+        int steps = -1;
+        for (var p : sight.nearestOreTargets(kind, feet, SAMPLE, skip, radius)) {
+            if ((!sight.isDiagnosticRevealOres() && !exposed(kind, p)) || !available.test(p)) continue;
+            if (!nearby || sight.isDiagnosticRevealOres()) return p;
+            if (best == null) {
+                best = p;
+                continue;
+            }
+            if (steps < 0) steps = approach(best);
+            int distance = approach(p);
+            if (distance < steps) {
+                best = p;
+                steps = distance;
+            }
+            if (steps == 0) break;
+        }
+        return best;
+    }
 
     JsonObject describe(Perception.OreKind kind, List<BlockPos> nearest, Inventory pack,
                         Predicate<BlockPos> available) {
@@ -97,7 +123,7 @@ final class OreDeposits {
         return d < 0 || d == 0 && a.compareTo(b) < 0;
     }
 
-    private static int suitableUses(Perception.OreKind kind, Inventory pack) {
+    static int suitableUses(Perception.OreKind kind, Inventory pack) {
         BlockState ore = switch (kind) {
             case COAL -> Blocks.COAL_ORE.getDefaultState();
             case IRON -> Blocks.IRON_ORE.getDefaultState();

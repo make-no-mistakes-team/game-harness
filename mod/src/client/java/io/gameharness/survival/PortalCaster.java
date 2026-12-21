@@ -1447,7 +1447,7 @@ final class PortalCaster {
             setStage(Stage.RECOVER_WATERFALL);
             return RunStatus.RUNNING;
         }
-        if (padTarget != null && !padTarget.equals(feet)) {
+        if (padTarget != null && (!padTarget.equals(feet) || player.isTouchingWater())) {
             if (!fall.canStand(padTarget, world::getBlockState)) return fail("blocked second casting stance");
             motor.walkOnWorkPad();
             motor.moveToward(Vec3d.ofBottomCenter(padTarget), false, false, true, false);

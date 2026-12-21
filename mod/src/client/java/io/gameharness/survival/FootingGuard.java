@@ -147,7 +147,20 @@ final class FootingGuard {
     private boolean protectedColumn(BlockPos feet) {
         BlockState body = local.apply(feet);
         if (Perception.isSolidSupport(body) && body.isFullCube(EmptyBlockView.INSTANCE, feet)) return true;
-        if (!Pathfinder.dry(body) || !Pathfinder.dry(local.apply(feet.up()))) return false;
+        return dryTread(feet);
+    }
+
+    // A shoulder can contact a waterfall while both feet are on dry
+    // blocks. Lifting off at that moment defeats the ledge clamp.
+    boolean dryStep(Vec3d pos, Vec3d target) {
+        BlockPos feet = BlockPos.ofFloored(pos);
+        BlockPos to = BlockPos.ofFloored(target);
+        return Math.abs(pos.y - feet.getY()) < .03 && Math.abs(target.y - feet.getY()) < .03
+            && feet.getManhattanDistance(to) <= 1 && dryTread(feet) && dryTread(to);
+    }
+
+    private boolean dryTread(BlockPos feet) {
+        if (!Pathfinder.dry(local.apply(feet)) || !Pathfinder.dry(local.apply(feet.up()))) return false;
         BlockPos floor = feet.down();
         BlockState support = local.apply(floor);
         return Perception.isSolidSupport(support) && support.getBlock().getSlipperiness() <= .6f

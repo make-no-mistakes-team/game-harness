@@ -25,6 +25,34 @@ final class FootingGuardTest {
 
     private void tread(BlockPos feet) { terrain.put(feet.down(), Blocks.STONE.getDefaultState()); }
 
+    @Test void brushingWaterOnADryLateralWorkStepDoesNotLaunchThePlayer() {
+        for (var dir : List.of(net.minecraft.util.math.Direction.NORTH, net.minecraft.util.math.Direction.SOUTH,
+                              net.minecraft.util.math.Direction.EAST, net.minecraft.util.math.Direction.WEST)) {
+            terrain.clear();
+            BlockPos to = FEET.offset(dir);
+            tread(FEET);
+            tread(to);
+            var water = dir.rotateYClockwise();
+            terrain.put(FEET.offset(water), Blocks.WATER.getDefaultState());
+            Vec3d rim = CENTER.add(.21 * water.getOffsetX(), 0, .21 * water.getOffsetZ());
+            var next = Vec3d.ofBottomCenter(to);
+            for (double rise : List.of(.20, .25)) {
+                assertFalse(Motor.waterStroke(guard, true, true, false, false, rim, next, rise));
+                assertFalse(Motor.waterStroke(guard, true, true, false, false, rim, CENTER, rise));
+                assertTrue(Motor.waterStroke(guard, false, true, false, false, rim, next, rise));
+                assertTrue(Motor.waterStroke(guard, true, false, false, false, rim, next, rise));
+                assertTrue(Motor.waterStroke(guard, true, true, true, false, rim, next, rise));
+                assertTrue(Motor.waterStroke(guard, true, true, false, true, rim, next, rise));
+                assertTrue(Motor.waterStroke(guard, true, true, false, false, rim, next.add(0, 1, 0), rise));
+            }
+            terrain.put(to, Blocks.WATER.getDefaultState());
+            assertTrue(Motor.waterStroke(guard, true, true, false, false, rim, next, .20));
+            terrain.remove(to);
+            terrain.remove(to.down());
+            assertTrue(Motor.waterStroke(guard, true, true, false, false, rim, next, .20));
+        }
+    }
+
     @Test void crouchingDoesNotProtectFromALavaStreamAboveASolidPath() {
         tread(FEET);
         tread(FEET.east());

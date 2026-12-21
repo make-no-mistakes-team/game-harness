@@ -736,14 +736,22 @@ final class Motor {
             && (!player.horizontalCollision || jump);
 
         if (player.isTouchingWater()) {
-            // Stay buoyant at the water surface & climb cleanly onto banks (never sink passively underwater!)
-            if (jump || !player.isOnGround() || player.getY() < target.y + 0.20 || player.horizontalCollision) {
-                wantJump = true;
-            }
+            if (jump || waterStroke(player, target, .20)) wantJump = true;
         } else if (jump && canJumpNow(player)) {
             wantJump = true;
             if (player.isOnGround()) jumpCooldownTicks = 1;
         }
+    }
+
+    boolean waterStroke(ClientPlayerEntity player, Vec3d target, double rise) {
+        return waterStroke(footing, walkingWorkPad, player.isOnGround(), player.horizontalCollision,
+            player.isSubmergedInWater() || player.isSwimming(), player.getPos(), target, rise);
+    }
+
+    static boolean waterStroke(FootingGuard footing, boolean onPad, boolean grounded, boolean blocked,
+                               boolean swimming, Vec3d pos, Vec3d target, double rise) {
+        if (swimming || !grounded || blocked) return true;
+        return pos.y < target.y + rise && !(onPad && footing.dryStep(pos, target));
     }
 
     /** Strafe/retreat away from a point while keeping camera on a separate target (great for combat!). */

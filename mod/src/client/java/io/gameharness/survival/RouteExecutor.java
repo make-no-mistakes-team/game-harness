@@ -767,9 +767,7 @@ final class RouteExecutor {
     private boolean shouldJump(ClientPlayerEntity player, Pathfinder.Step step) {
         if (player.isTouchingWater()) {
             return step.kind() == Pathfinder.MoveKind.STEP_UP
-                || !player.isOnGround()
-                || player.getY() < step.to().getY() + 0.25
-                || player.horizontalCollision;
+                || motor.waterStroke(player, Vec3d.ofBottomCenter(step.to()), .25);
         }
         if (isAscent(step)) {
             if (!motor.hasJumpHeadroom(player)) return false;

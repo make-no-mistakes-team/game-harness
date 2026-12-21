@@ -17,7 +17,7 @@ import net.minecraft.util.hit.HitResult;
 
 /** Physical access to a witnessed tower. The model chooses crystal work. No assumed tower coordinates. */
 final class TowerAccess {
-    enum Phase { IDLE, APPROACH, ASCEND, SURVEY, OPEN, FIRE, MELEE, DESCEND, LANDING, RECOVER }
+    enum Phase { IDLE, APPROACH, ASCEND, SURVEY, OPEN, FIRE, CHECK_NEARBY, MELEE, DESCEND, LANDING, RECOVER }
     record Site(Vec3d pillar, Vec3d stance, BlockPos cage) {}
     private record Tried(Vec3d pos, int until) {}
 
@@ -39,6 +39,8 @@ final class TowerAccess {
     private int tick, started, changed, nextTry, nextLook, shotId = -1, released, opened, built;
     private int climbs, gained, highest, barsBroken, elevatedShots, confirmed, descents;
     private int waterExits, inspectUntil;
+    private final ArrayDeque<Vec3d> checked = new ArrayDeque<>();
+    private Vec3d nearby;
     private String status = "off the tower";
 
     TowerAccess(MinecraftClient client, Motor motor, Perception perception, DragonSight sight,
@@ -153,6 +155,8 @@ final class TowerAccess {
         base = next = bar = cutting = null;
         opened = built = 0;
         inspectUntil = 0;
+        checked.clear();
+        nearby = null;
         surveyed = false;
         shotId = -1;
         placed.clear();
@@ -226,7 +230,7 @@ final class TowerAccess {
                 && !pendingPlacement && (changedGoal || danger);
     }
 
-    void tick(int now, BiConsumer<Vec3d, Boolean> walk, boolean replaced) {
+    void tick(int now, BiConsumer<Vec3d, Boolean> walk, boolean replaced, int outstanding) {
         tick = now;
         var player = client.player;
         if (!busy()) return;
@@ -277,14 +281,15 @@ final class TowerAccess {
             return;
         }
         boolean withdraw = tick - started > 1050 || player.getHealth() < 9 || sight.danger() != null
-                || phase != Phase.FIRE && phase != Phase.MELEE && !uncleared(site.pillar);
+                || phase != Phase.FIRE && phase != Phase.MELEE && phase != Phase.CHECK_NEARBY && !uncleared(site.pillar);
         if (shouldDescend(phase, next != null, replaced, withdraw)) set(Phase.DESCEND);
         switch (phase) {
             case APPROACH -> approach(walk);
             case ASCEND -> ascend();
             case SURVEY -> survey();
             case OPEN -> open();
-            case FIRE -> fire();
+            case FIRE -> fire(outstanding);
+            case CHECK_NEARBY -> checkNearby();
             case MELEE -> melee();
             case DESCEND -> descend();
             default -> { }
@@ -464,17 +469,57 @@ final class TowerAccess {
         } else bar = cutting = null;
     }
 
-    private void fire() {
+    static boolean worthChecking(Vec3d here, Vec3d face, double range, Iterable<Vec3d> checked) {
+        double distance = ArenaSearch.horizontal(here, face);
+        if (distance < 11 || distance > range || here.y - face.y > range) return false;
+        for (Vec3d point : checked) if (ArenaSearch.horizontal(point, face) < 10) return false;
+        return true;
+    }
+
+    /** Give the current perch a short second look toward witnessed neighbors, not a blind spin. */
+    private void checkNearby() {
+        var player = client.player;
+        motor.requestSneak();
+        var visible = sight.crystals().stream().filter(c -> player.squaredDistanceTo(c) >= 121 && !sight.caged(c))
+                .min(Comparator.comparingDouble(c -> player.squaredDistanceTo(c))).orElse(null);
+        if (visible != null) {
+            shotId = visible.getId();
+            released = 0;
+            set(Phase.FIRE);
+            return;
+        }
+        Vec3d here = player.getPos();
+        if (nearby == null || tick - changed >= 14) {
+            if (checked.size() >= 2) {
+                set(Phase.DESCEND);
+                return;
+            }
+            nearby = sight.towerLandmarks().stream().map(f -> Vec3d.ofCenter(f.pos()))
+                    .filter(p -> uncleared(p) && worthChecking(here, p, sight.range(), checked))
+                    .min(Comparator.comparingDouble(p -> here.squaredDistanceTo(p))).orElse(null);
+            if (nearby == null) {
+                set(Phase.DESCEND);
+                return;
+            }
+            checked.add(nearby);
+            changed = tick;
+        }
+        status = "checking a neighboring tower from this perch";
+        motor.lookAtPoint(new Vec3d(nearby.x, Math.max(here.y, nearby.y) + 4, nearby.z), Motor.LookMode.NORMAL);
+    }
+
+    private void fire(int outstanding) {
         var player = client.player;
         motor.requestSneak();
         status = "lining up an elevated shot";
         if (sight.crystalGone(shotId)) {
             confirmed++;
-            set(Phase.DESCEND);
+            nearby = null;
+            set(outstanding > 1 && bow.hasAmmo() && player.getHealth() >= 12 ? Phase.CHECK_NEARBY : Phase.DESCEND);
             return;
         }
-        var crystal = target();
-        if (crystal == null || crystal.getId() != shotId || player.squaredDistanceTo(crystal) < 121
+        var crystal = sight.crystals().stream().filter(c -> c.getId() == shotId).findFirst().orElse(null);
+        if (crystal == null || player.squaredDistanceTo(crystal) < 121
                 || tick - changed > 120 || sight.danger() != null) {
             set(Phase.DESCEND);
             return;
@@ -488,7 +533,7 @@ final class TowerAccess {
             sight.crystalAttacked(shotId);
         } else if (bow.obstructed() && tick - changed > 12) {
             nextLook = placed.size() + 3;
-            set(Phase.ASCEND);
+            set(uncleared(site.pillar) ? Phase.ASCEND : Phase.DESCEND);
         }
     }
 

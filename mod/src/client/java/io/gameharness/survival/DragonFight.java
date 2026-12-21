@@ -609,7 +609,7 @@ final class DragonFight {
 
     private void workOnTower() {
         int before = tower.confirmed();
-        tower.tick(tick, this::move, yieldAfterClimb);
+        tower.tick(tick, this::move, yieldAfterClimb, active.count() - crystalsCleared);
         status = tower.status();
         if (tower.confirmed() > before) crystalsCleared++;
         lastCrystalProgress = tick;

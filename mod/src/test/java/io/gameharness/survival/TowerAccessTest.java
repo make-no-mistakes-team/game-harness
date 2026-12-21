@@ -8,6 +8,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class TowerAccessTest {
+    @Test void reuseAPerchOnlyForDistinctNearbyTowerSightings() {
+        Vec3d here = new Vec3d(20, 85, 10);
+        Vec3d neighbor = here.add(24, -12, 0);
+        assertTrue(TowerAccess.worthChecking(here, neighbor, 40, List.of()));
+        assertFalse(TowerAccess.worthChecking(here, neighbor, 40, List.of(neighbor.add(1, 2, 2))));
+        assertFalse(TowerAccess.worthChecking(here, neighbor, 16, List.of()));
+        assertFalse(TowerAccess.worthChecking(here, here.add(6, 8, 0), 40, List.of()));
+        assertTrue(TowerAccess.shouldDescend(TowerAccess.Phase.CHECK_NEARBY, false, true, false));
+    }
+
     @Test void voluntaryExitsKeepWaterAndEnoughBlocksForTheNextClimb() {
         assertTrue(TowerEscape.canSpareColumn(29, 42, true, true, 40));
         assertFalse(TowerEscape.canSpareColumn(29, 41, true, true, 40));

@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir as systemTmpdir } from "node:os";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { preservePortalWorld, savedWorld } from "../src/agent/run.ts";
 import { RunHistory } from "../src/server/history.ts";
 import { canSelectGoal } from "../src/shared/goals.ts";
+
+// macOS exposes temporary paths through the /var symlink.
+const tmpdir = () => realpathSync(systemTmpdir());
 
 test("the open goals allow practice, not a way back to earlier verified milestones", () => {
   expect(canSelectGoal("diamond", false, "diamond")).toBe(true);

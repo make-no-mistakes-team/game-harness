@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { lockMacDesktop } from "./desktop-lock.ts";
 import { AuthManager } from "../auth/manager.ts";
 import { APP_PORT, DATA_DIR, PROJECT_ROOT } from "../agent/paths.ts";
 import { privateJson } from "../minecraft/client.ts";
@@ -272,7 +273,8 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
 }
 
 if (import.meta.main) {
-  if (process.env.GAMEHARNESS_LOCK_HELD !== "1") throw new Error("Start with bun run start or bun run dev so the data lock is held.");
+  if (process.platform === "darwin" && process.env.GAMEHARNESS_DESKTOP === "1") lockMacDesktop(DATA_DIR);
+  else if (process.env.GAMEHARNESS_LOCK_HELD !== "1") throw new Error("Start with bun run start or bun run dev so the data lock is held.");
   const app = await createApplication();
   const close = () => { void app.close().then(() => process.exit(0), () => console.error("GameHarness cleanup is unconfirmed; retry closing.")); };
   process.on("SIGINT", close); process.on("SIGTERM", close);

@@ -10,6 +10,9 @@ import { canSelectGoal, isCustomObjective, REASONING_LEVELS, SURVIVAL_AGENT_GOAL
 import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
+import { macCapture, macRecorderArgs } from "./mac-capture.ts";
+import { macOS, toolPath } from "./platform.ts";
+import { openEntry } from "./directory.ts";
 import { AttemptClock } from "./attempt-clock.ts";
 import { ModelActorCompatibilityError } from "../minecraft/mod-artifact.ts";
 import { composeMacroStrategist } from "../strategist/strategist.ts";
@@ -212,6 +215,8 @@ async function isolatedDisplay() {
 }
 
 async function verifyInputs(actorJar: string, requiresModelWorkWire: boolean) {
+  const ffmpeg = Bun.which("ffmpeg");
+  if (!ffmpeg) throw new Error("ffmpeg is required for the run recording.");
   const hasConsent = async (directory: string) => {
     const consent = await readFile(path.join(directory, "provisioning-consent.json"), "utf8")
       .then((content) => JSON.parse(content)).catch(() => null);
@@ -228,8 +233,6 @@ async function verifyInputs(actorJar: string, requiresModelWorkWire: boolean) {
     throw new Error(actorJar === AGENT_JAR ? "Run `bun run build:agent` to build survival-agent-1.0.jar first." :
       "The ordinary run's pinned actor artifact is unavailable.");
   });
-  const ffmpeg = Bun.which("ffmpeg");
-  if (!ffmpeg) throw new Error("ffmpeg is required for the run recording.");
   const java21 = "/usr/lib/jvm/java-21-openjdk-amd64/bin/java";
   const java = process.env.JAVA_HOME ? JAVA :
     await access(java21, constants.X_OK).then(() => java21, () => JAVA);
@@ -567,11 +570,11 @@ type SavedWorld = Awaited<ReturnType<typeof savedWorld>>;
 type ReadAgentArtifact = (name: string, maxBytes: number, privateMode?: boolean) => Promise<string | undefined | null>;
 
 // undefined means absent; null means present but unsuitable. Only absence permits legacy recovery.
-async function readAgentArtifact(parent: string, device: number, name: string, maxBytes: number, signal: AbortSignal,
+async function readAgentArtifact(parent: number, device: number, name: string, maxBytes: number, signal: AbortSignal,
     privateMode = false): Promise<string | undefined | null> {
   signal.throwIfAborted();
   try {
-    const file = await open(path.join(parent, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const file = await openEntry(parent, name);
     try {
       const entry = await file.stat();
       if (!entry.isFile() || entry.nlink !== 1 || entry.dev !== device || entry.uid !== process.getuid?.() ||
@@ -604,11 +607,10 @@ async function pinSavedRun(source: Pick<SavedWorld, "root" | "rootInode" | "devi
     const entry = await parent.stat();
     if (!entry.isDirectory() || entry.ino !== source.rootInode || entry.dev !== source.device ||
         entry.uid !== process.getuid?.() || (entry.mode & 0o077)) return;
-    const root = `/proc/self/fd/${parent.fd}`;
     const read: ReadAgentArtifact = (name, limit, privateMode) =>
-      readAgentArtifact(root, source.device, name, limit, signal, privateMode);
+      readAgentArtifact(parent.fd, source.device, name, limit, signal, privateMode);
     keep = true;
-    return { read, fd: parent.fd, world: path.join(root, "server/world"), close: () => parent.close() };
+    return { read, fd: parent.fd, close: () => parent.close() };
   } finally {
     if (!keep) await parent.close();
   }
@@ -634,9 +636,13 @@ async function copyWorldTree(source: string, destination: string, signal: AbortS
     inheritedFd?: number) {
   signal.throwIfAborted();
   // Reflink when supported, otherwise copy. Never follow links or share writable inodes.
-  const copier = own(spawn("cp", [
-    "--recursive", "--no-dereference", "--reflink=auto", "--preserve=mode,timestamps", "--", source, destination,
-  ], { env, signal, stdio: inheritedFd === undefined ? "ignore" : ["ignore", "ignore", "ignore", inheritedFd] }));
+  // Darwin cannot traverse /dev/fd/3. Enter the inherited directory before
+  // exec so the source remains bound to the exact validated run inode.
+  const pinned = macOS && inheritedFd !== undefined;
+  const copier = own(spawn(pinned ? "/usr/bin/python3" : macOS ? "gcp" : "cp", [
+    ...(pinned ? ["-I", "-S", "-c", "import os,sys; os.fchdir(3); os.execvp('gcp', ['gcp', *sys.argv[1:]])"] : []),
+    "--recursive", "--no-dereference", "--reflink=auto", "--preserve=mode,timestamps", "--", pinned ? "server/world" : source, destination,
+  ], { env: macOS ? { ...env, PATH: toolPath } : env, signal, stdio: inheritedFd === undefined ? "ignore" : ["ignore", "ignore", "ignore", inheritedFd] }));
   const exit = await copier.closed;
   signal.throwIfAborted();
   if (exit.code !== 0) throw new Stop("failed", "Could not copy the saved Survival world.");
@@ -846,7 +852,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     { recoveryMode, orphanScope, parallelWorld = false, revealOres = false }: {
       recoveryMode?: "previous-boot" | "same-boot"; orphanScope?: string; parallelWorld?: boolean; revealOres?: boolean;
     } = {}) {
-  const display = await isolatedDisplay();
+  const x11 = macOS ? null : await isolatedDisplay();
   const actorJar = AGENT_JAR;
   const localOptions = !diagnostic ? strategyOptions : undefined;
   const requiresModelActor = localOptions !== undefined;
@@ -879,8 +885,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
   for (const { name, listener } of interrupts) process.on(name, listener);
   let release: (() => void) | undefined;
   let orphanFence: Awaited<ReturnType<typeof openOrphanAutosave>> | undefined;
+  let capture: Awaited<ReturnType<typeof macCapture>> | undefined;
   let canRelease = true;
   try {
+    const display = x11 ?? (capture = await macCapture());
     const bootMs = recoveryMode === "previous-boot" ? await currentKernelBootMs() : undefined;
     const readRecovery = bootMs !== undefined && parentRun ? () => readCrashAutosave({
       runs: RUNS, historicRuns: HISTORIC_RUNS, live: LIVE, run: parentRun, goal, bootMs, signal,
@@ -1000,7 +1008,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     };
     canRelease = false;
     try {
-      const agentJarSha256 = await launcher.stageAgentArtifact(actorJar, requiresModelActor);
+      const agentJarSha256 = await launcher.stageAgentArtifact(actorJar, requiresModelActor || macOS);
       const port = await loopbackPort();
       await privateJson(path.join(dir, "declaration.json"), {
         schemaVersion: 1, startedAt, goal, minecraftVersion: "1.21.4", agentJarSha256,
@@ -1018,7 +1026,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           ...(artifactCampaign ? { artifactCampaign } : {}),
           serverShutdown: SERVER_SHUTDOWN_LIMITS,
         },
-        recording: { file: "screen.mp4", size: SIZE, fps: 30, codec: "h264", cursor: true, audio: false },
+        recording: { file: "screen.mp4", size: SIZE, fps: 30, codec: "h264", cursor: !macOS, audio: false },
       });
       if (orphan) {
         // Do not publish a live run, start an advisor, or start Minecraft until
@@ -1138,23 +1146,31 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       try {
         startup.throwIfAborted();
         if (!display.stillOwned()) throw new Stop("failed", "The run no longer owns its private recording display.");
-        recordingStartedNs = osMonotonicNs();
-        recorder = own(spawn(ffmpeg, [
-          "-hide_banner", "-loglevel", "warning", "-nostats",
-          "-f", "x11grab", "-draw_mouse", "1", "-framerate", "30", "-video_size", SIZE,
-          "-i", `${display.display}+0,0`, "-an",
-          "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-crf", "23",
-          "-maxrate", "3500k", "-bufsize", "3500k", "-pix_fmt", "yuv420p", "-g", "60",
-          "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
-          video,
-        ], {
-          cwd: dir, env: { ...env, DISPLAY: display.display, XAUTHORITY: display.authority },
-          detached: true, stdio: ["pipe", "ignore", ffmpegErr.fd],
-        }));
+        if (capture) {
+          const encoder = spawn(ffmpeg, macRecorderArgs(capture.framePipe, video), {
+            cwd: dir, env, detached: true, stdio: ["ignore", "pipe", ffmpegErr.fd],
+          });
+          recorder = own(encoder);
+          capture.publish(encoder.stdout!);
+        } else {
+          recordingStartedNs = osMonotonicNs();
+          recorder = own(spawn(ffmpeg, [
+            "-hide_banner", "-loglevel", "warning", "-nostats",
+            "-f", "x11grab", "-draw_mouse", "1", "-framerate", "30", "-video_size", SIZE,
+            "-i", `${display.display}+0,0`, "-an",
+            "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-crf", "23",
+            "-maxrate", "3500k", "-bufsize", "3500k", "-pix_fmt", "yuv420p", "-g", "60",
+            "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+            video,
+          ], {
+            cwd: dir, env: { ...env, DISPLAY: display.display, XAUTHORITY: display.authority },
+            detached: true, stdio: ["pipe", "ignore", ffmpegErr.fd],
+          }));
+        }
       } finally {
         await ffmpegErr.close();
       }
-      await record("recorder_started");
+      if (!capture) await record("recorder_started");
 
       stage = "client_startup";
       // Abort in-flight authentication and downloads if any dependency exits before the client joins.
@@ -1214,6 +1230,12 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         if (progress) {
           if (!lastProgress) {
             startup.throwIfAborted();
+            if (capture) {
+              recordingStartedNs = await capture.startTime();
+              if (recordingStartedNs < runStartedNs || recordingStartedNs > osMonotonicNs())
+                throw new Stop("recorder_exit", "Invalid Minecraft recording time.");
+              await record("recorder_started", clock.stamp(recordingStartedNs));
+            }
             stage = "playing";
             goalChangedAt = now;
             await record("agent_ready", { tick: progress.tick, ...clock.ready() });
@@ -1349,7 +1371,11 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         return result;
       })();
       const settled = await Promise.allSettled([
-        clientDrain, serverDrainTask, clientDrain.finally(() => drain(recorder, "q\n")), meter, strategyDrain,
+        clientDrain, serverDrainTask, clientDrain.finally(async () => {
+          if (!capture) return drain(recorder, "q\n");
+          await capture.finish();
+          if (recorder && !await waitClosed(recorder, 5_000)) await drain(recorder);
+        }), meter, strategyDrain,
         Promise.resolve(stopWatch).finally(() => stopChannel?.close()),
         operatorStop && record("operator_stop_accepted", {
           run: live.run, acceptedMonotonicNs: clock.operatorStop?.monotonicNs,
@@ -1472,7 +1498,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       result.status === "won" ? 0 : 1;
   } finally {
     try {
-      try { await orphanFence?.close(); }
+      try { await Promise.all([orphanFence?.close(), capture?.close()]); }
       finally {
         if (canRelease) {
           release?.();

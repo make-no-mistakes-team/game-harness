@@ -1334,7 +1334,7 @@ final class GuiHands {
         // GLFW cursor positions use window units, not HiDPI framebuffer pixels.
         double rawX = guiX * win.getWidth() / Math.max(1.0, win.getScaledWidth());
         double rawY = guiY * win.getHeight() / Math.max(1.0, win.getScaledHeight());
-        glfwSetCursorPos(win.getHandle(), rawX, rawY);
+        if (!MacCapture.enabled()) glfwSetCursorPos(win.getHandle(), rawX, rawY);
         ((AgentMouseAccess) client.mouse).agent$onCursorPos(win.getHandle(), rawX, rawY);
     }
 

@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import { appendFile, chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir as systemTmpdir } from "node:os";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createApplication } from "../src/server/index.ts";
 import { RunHistory, slots, videoRange } from "../src/server/history.ts";
 import type { PlanRevision } from "../src/shared/plan.ts";
+
+// macOS exposes temporary paths through the /var symlink.
+const tmpdir = () => realpathSync(systemTmpdir());
 
 const run = "2026-12-01T10-00-00.000Z-wooden_pickaxe-Ab1Cd2";
 const startedAt = "2026-12-01T10:00:00.000Z";

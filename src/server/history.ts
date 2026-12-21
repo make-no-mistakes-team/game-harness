@@ -1,3 +1,4 @@
+import { openEntry } from "../agent/directory.ts";
 import { constants } from "node:fs";
 import { open, readdir, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -65,7 +66,7 @@ export function replayPoint(progress: RecordValue, atMs: number, verified = fals
     food: number(progress.food, 20), deaths: deaths(progress.deaths), won: typeof progress.won === "boolean" ? verified && progress.won : null };
 }
 async function regular(directory: FileHandle, name: string) {
-  const file = await open(`/proc/self/fd/${directory.fd}/${name}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const file = await openEntry(directory.fd, name);
   const info = await file.stat();
   if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1) { await file.close(); throw missing(); }
   return file;
@@ -192,7 +193,7 @@ export class RunHistory {
     try {
       root = await open(this.runs, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       if ((await root.stat()).uid !== process.getuid?.()) throw missing();
-      const dir = await open(`/proc/self/fd/${root.fd}/${run}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      const dir = await openEntry(root.fd, run, "directory");
       if ((await dir.stat()).uid !== process.getuid?.()) { await dir.close(); throw missing(); }
       return dir;
     } catch { throw missing(); }
@@ -286,9 +287,9 @@ export class RunHistory {
       let strategist;
       let thoughts: SurvivalReplay["thoughts"] = [];
       try {
-        strategist = await open(`/proc/self/fd/${dir.fd}/strategist`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        strategist = await openEntry(dir.fd, "strategist", "directory");
         if ((await strategist.stat()).uid === process.getuid?.()) {
-          const log = new ThoughtLog("", start, `/proc/self/fd/${strategist.fd}`);
+          const log = new ThoughtLog("", start, strategist.fd);
           await log.poll(); thoughts = log.items;
         }
       } catch { /* Model-free and older runs have no published thoughts. */ }

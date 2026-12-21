@@ -4,18 +4,18 @@ const runner = join(import.meta.dir, "../src/agent/run.ts");
 const runName = "2026-11-23T14-05-01.000Z-diamond-Ab1Cd2";
 async function invoke(...args: string[]) {
   const child = Bun.spawn([process.execPath, "--no-env-file", runner, ...args], {
-    stdout: "pipe", stderr: "pipe", env: { ...process.env, DISPLAY: "", SURVIVAL_AGENT_ORPHAN_SCOPE: "" },
+    stdout: "pipe", stderr: "pipe", env: { ...process.env, DISPLAY: "", ...(process.platform === "darwin" ? { PATH: "/nonexistent" } : {}), SURVIVAL_AGENT_ORPHAN_SCOPE: "" },
   });
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   return { code, stdout, stderr };
 }
-test("ordinary v2 fresh, model, continuation and ore-assisted commands reach the real display guard", async () => {
+test("ordinary v2 fresh, model, continuation and ore-assisted commands reach the capture prerequisites", async () => {
   for (const args of [["--parallel-world", "diamond"], ["diamond", "--parallel-world", "--continue-from", runName],
     ["--strategy", "model", "--model", "fixture/model", "nether_portal"], ["--diagnostic-reveal-ores", "diamond"],
     ["--strategy", "model", "--model", "fixture/model", "beat_game"],
     ["--strategy", "model", "--model", "fixture/model", "--task", "Build a shelter", "custom", "--continue-from", runName],
     ["--strategy", "model", "--model", "fixture/model", "--reasoning", "high", "diamond", "--continue-from", runName]])
-    expect(await invoke(...args)).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("refusing to use a desktop display") });
+    expect(await invoke(...args)).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining(process.platform === "darwin" ? "ffmpeg is required" : "refusing to use a desktop display") });
 });
 test("a lane flag cannot hide a missing reasoning value", async () => {
   expect(await invoke("--strategy", "model", "--model", "fixture/model", "--reasoning", "--parallel-world", "high", "diamond"))

@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { macOS, minecraftHome } from "../agent/platform.ts";
 import { DATA_DIR } from "../agent/paths.ts";
 import { z } from "zod";
 import { javaProxyArguments } from "./java-network.ts";
@@ -173,6 +174,22 @@ export async function prepareFabricServer(
   return launcher;
 }
 
+// The 1.21.4 manifest puts both Apple architectures under the same OS rule.
+// Loading the wrong LWJGL binary first fails before the client creates a window.
+export function clientLibraryAllowed(lib: { name: string; rules?: { action: string; os?: { name?: string } }[] },
+    platform: NodeJS.Platform, arch: string) {
+  const os = platform === "darwin" ? "osx" : "linux";
+  let allowed = !lib.rules;
+  for (const rule of lib.rules ?? []) {
+    if (!rule.os || rule.os.name === os) allowed = rule.action === "allow";
+  }
+  if (!allowed || platform !== "darwin") return allowed;
+  const classifier = lib.name.split(":")[3];
+  if (classifier === "natives-macos-arm64") return arch === "arm64";
+  if (classifier === "natives-macos") return arch === "x64";
+  return true;
+}
+
 export async function prepareFabricClientClasspath(
   source: string,
   dataDir: string,
@@ -186,21 +203,7 @@ export async function prepareFabricClientClasspath(
     throw new Error("Expected the official Minecraft 1.21.4 client profile.");
   const librariesByName = new Map<string, string>();
   for (const lib of version.libraries) {
-    if (
-      lib.rules &&
-      !lib.rules.some(
-        (r: { action: string; os?: { name?: string } }) =>
-          r.action === "allow" && (!r.os || r.os.name === "linux"),
-      )
-    )
-      continue;
-    if (
-      lib.rules?.some(
-        (r: { action: string; os?: { name?: string } }) =>
-          r.action === "disallow" && (!r.os || r.os.name === "linux"),
-      )
-    )
-      continue;
+    if (!clientLibraryAllowed(lib, process.platform, process.arch)) continue;
     const artifact = lib.downloads?.artifact;
     if (!artifact) continue;
     const file = path.join(source, "libraries", artifact.path);
@@ -267,7 +270,7 @@ export class MinecraftClient {
   ) {
     this.dataDir = options.dataDir ?? DATA_DIR;
     this.directory = path.join(this.dataDir, "native-client");
-    this.source = options.sourceMinecraft ?? path.join(homedir(), ".minecraft");
+    this.source = options.sourceMinecraft ?? minecraftHome;
     this.java = options.java ?? JAVA;
   }
   /** Explicit playing-caller preflight before billable Source authoring.
@@ -402,6 +405,7 @@ export class MinecraftClient {
       evidenceDir: string;
       display: string;
       authority: string;
+      framePipe?: string;
       stillOwned: () => boolean;
       revealOresDiagnostic?: boolean;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
@@ -432,7 +436,9 @@ export class MinecraftClient {
     }
     signal.throwIfAborted();
     if (!config.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
+    if (macOS && !config.framePipe) throw new Error("Missing private Minecraft frame pipe.");
     const child = spawn(this.java, [
+      ...(macOS ? ["-XstartOnFirstThread", `-Dgh.agent.framePipe=${config.framePipe}`] : []),
       ...javaProxyArguments(process.env),
       "-Xms512M",
       "-Xmx2048M",
@@ -457,7 +463,7 @@ export class MinecraftClient {
       env: {
         PATH: "/usr/bin:/bin", HOME: this.directory, TMPDIR: tmp, LANG: "C.UTF-8",
         ALSOFT_DRIVERS: "null",
-        DISPLAY: config.display, XAUTHORITY: config.authority,
+        ...(macOS ? {} : { DISPLAY: config.display, XAUTHORITY: config.authority }),
       },
     });
     const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(

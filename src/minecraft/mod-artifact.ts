@@ -90,7 +90,8 @@ export async function requireModelActorWire(stagedJar: string): Promise<string> 
     .catch(() => { throw new ModelActorCompatibilityError(); });
   if (resource && typeof resource === "object" && !Array.isArray(resource) && resource.id === actorManifest.id) {
     const { custom } = resource;
-    if (custom && typeof custom === "object" && !Array.isArray(custom) && custom[WORK_WIRE] === workWireVersion)
+    if (custom && typeof custom === "object" && !Array.isArray(custom) && custom[WORK_WIRE] === workWireVersion &&
+        (process.platform !== "darwin" || custom["gameharness:frame_pipe"] === actorManifest.custom["gameharness:frame_pipe"]))
       return artifact_sha256;
   }
   throw new ModelActorCompatibilityError();

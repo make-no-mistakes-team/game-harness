@@ -1,10 +1,14 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { appendFileSync, linkSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir as systemTmpdir } from "node:os";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { campaignBytes, campaignInventory, campaignRoots, createCampaignTables,
   developmentArtifactLimitBytes, hasCampaign } from "../src/agent/storage-campaign.ts";
+
+// macOS exposes temporary paths through the /var symlink.
+const tmpdir = () => realpathSync(systemTmpdir());
 
 test("a durable per-inode baseline excludes history without letting its deletion mask new files or in-place growth", async () => {
   const root = mkdtempSync(join(tmpdir(), "artifact-campaign-"));

@@ -320,7 +320,7 @@ async function withScanner(scenario: string, command: keyof typeof commands = "a
       copyFileSync(join(import.meta.dir, "..", source), join(project, source));
     const scans = join(project, "scans");
     writeFileSync(scans, "");
-    writeFileSync(join(project, "bin/du"), `#!/bin/sh
+    writeFileSync(join(project, process.platform === "darwin" ? "bin/gdu" : "bin/du"), `#!/bin/sh
 while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
 [ "$#" -gt 0 ] || exit 90
 shift

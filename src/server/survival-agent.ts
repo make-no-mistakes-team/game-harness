@@ -1,11 +1,12 @@
 import { execFile, spawn } from "node:child_process";
 import { constants, readFileSync, readlinkSync } from "node:fs";
 import { access, mkdtemp, open, realpath, rm, stat, type FileHandle } from "node:fs/promises";
-import { homedir } from "node:os";
+import { captureTools, macOS, minecraftHome, minecraftVersion, toolPath } from "../agent/platform.ts";
+import { macDisplay } from "../agent/mac-capture.ts";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { requestOperatorStop } from "../agent/operator-stop.ts";
+import { readOrdinaryLiveRun, requestOperatorStop } from "../agent/operator-stop.ts";
 import { reasoningStartupFailure } from "../agent/strategy-options.ts";
 import { isCustomObjective, survivalModelIdentity, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
   type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalThoughts, type SurvivalAgentStart } from "../shared/goals.ts";
@@ -16,7 +17,8 @@ import { ThoughtLog } from "./thoughts.ts";
 import { completionReport, inventory, machineResult, replayPoint, RunHistory, slots } from "./history.ts";
 import { laneBusy } from "./readiness.ts";
 
-const SYSTEM_PATH = "/usr/bin:/bin";
+type RunTools = { kind: "mac"; ffmpeg: string } |
+  { kind: "x11"; wrapper: string; xvfb: string; ffmpeg: string };
 const IDLE: SurvivalAgentSnapshot = {
   phase: "idle", goal: null, strategy: null, model: null, strategyOutcome: null,
   status: "Ready to start a new Survival world.",
@@ -183,7 +185,8 @@ function outcomeStatus(outcome: Record<string, unknown>) {
     case "recording_limit": return "The run reached its recording or storage limit.";
     case "server_exit": return "The local Minecraft server exited unexpectedly. Check Java 21 and try again.";
     case "client_exit": return "The Minecraft client exited unexpectedly. Check Minecraft 1.21.4 and try again.";
-    case "recorder_exit": return "The screen recorder exited unexpectedly. Check FFmpeg with x11grab and libx264.";
+    case "recorder_exit": return macOS ? "Minecraft recording stopped. Check FFmpeg with libx264 and mjpeg." :
+      "The screen recorder exited unexpectedly. Check FFmpeg with x11grab and libx264.";
     case "unverified": return completionReport(outcome) ?? "The agent’s goal could not be verified.";
     default:
       if (outcome.reason === MODEL_ACTOR_REBUILD) return MODEL_ACTOR_REBUILD;
@@ -314,13 +317,17 @@ export class SurvivalAgent {
     if (laneBusy(this.root)) throw new AgentRequestFault(409, "busy", LANE_BUSY);
   }
 
-  private async prerequisites(attempt: Attempt) {
+  private async prerequisites(attempt: Attempt): Promise<RunTools> {
     if (attempt.continueFrom && !await new RunHistory(this.root).canContinue(attempt.continueFrom, attempt.goal))
       throw new AgentLaunchFault("This world is not eligible for clean continuation with the selected goal.");
-    const tools = Object.fromEntries(["xvfb-run", "Xvfb", "xauth", "ffmpeg"].map((name) =>
-      [name, Bun.which(name, { PATH: SYSTEM_PATH })]));
-    if (!tools["xvfb-run"] || !tools.Xvfb || !tools.xauth || !tools.ffmpeg)
+    const tools = captureTools();
+    if (tools.kind === "mac") {
+      if (!tools.du || !Bun.which("gcp", { PATH: toolPath }) || !tools.ffmpeg)
+        throw new AgentLaunchFault("Install FFmpeg and GNU coreutils with Homebrew, then try again.");
+      if (!await isReadable(path.join(minecraftHome, "launcher_accounts.json"))) throw new AgentLaunchFault(LAUNCHER_REQUIRED);
+    } else if (!tools.wrapper || !tools.xvfb || !tools.xauth || !tools.ffmpeg) {
       throw new AgentLaunchFault("Install Xvfb, xauth and FFmpeg with x11grab and libx264, then try again.");
+    }
     const consentPaths = new Set([this.dataDir, path.join(this.root, "local/runtime")]);
     const consents = await Promise.all([...consentPaths].map((directory) => readJson(path.join(directory, "provisioning-consent.json"))));
     if (!consents.some((consent) => consent?.eulaAccepted === true && consent.minecraftVersion === "1.21.4" &&
@@ -328,12 +335,12 @@ export class SurvivalAgent {
     if (!await isReadable(path.join(this.root, "mod/build/libs/survival-agent-1.0.jar")))
       throw new AgentLaunchFault(attempt.strategy === "model" ? MODEL_ACTOR_REBUILD :
         "Build GameHarness with bun run build to install the Minecraft Survival Agent mod, then try again.");
-    const version = path.join(homedir(), ".minecraft/versions/1.21.4/1.21.4");
+    const version = minecraftVersion;
     if (!await isReadable(`${version}.jar`) || !await isReadable(`${version}.json`))
       throw new AgentLaunchFault(LAUNCHER_REQUIRED);
     const java21 = "/usr/lib/jvm/java-21-openjdk-amd64/bin/java";
     const java = process.env.JAVA_HOME ? path.resolve(process.env.JAVA_HOME, "bin/java") :
-      (await isReadable(java21) ? java21 : Bun.which("java", { PATH: SYSTEM_PATH }) ?? "java");
+      (await isReadable(java21) ? java21 : Bun.which("java", { PATH: toolPath }) ?? "java");
     const installed = await inspect(java, ["-version"], { timeout: 5000, signal: attempt.stop.signal, maxBuffer: 8192 })
       .then(({ stdout, stderr }) => /\bversion "21(?:[."])/.test(`${stdout}\n${stderr}`), () => false);
     if (!installed) throw new AgentLaunchFault("Install Java 21 or set JAVA_HOME to its installation, then restart GameHarness.");
@@ -342,7 +349,8 @@ export class SurvivalAgent {
     await prepareAgentServerArtifact(this.root, attempt.stop.signal).catch(() => {
       throw new AgentLaunchFault("Could not prepare the verified Minecraft server file. Check download access and disk space.");
     });
-    return { wrapper: tools["xvfb-run"], xvfb: await realpath(tools.Xvfb), ffmpeg: tools.ffmpeg };
+    return tools.kind === "mac" ? { kind: "mac", ffmpeg: tools.ffmpeg } :
+      { kind: "x11", wrapper: tools.wrapper!, xvfb: await realpath(tools.xvfb!), ffmpeg: tools.ffmpeg };
   }
 
   private async execute(attempt: Attempt) {
@@ -351,9 +359,12 @@ export class SurvivalAgent {
     try {
       const tools = await this.prerequisites(attempt);
       attempt.stop.signal.throwIfAborted();
-      temporary = await mkdtemp("/tmp/gameharness-survival-agent-");
-      const authority = path.join(temporary, "Xauthority");
-      await (await open(authority, "wx", 0o600)).close();
+      let authority = "";
+      if (tools.kind === "x11") {
+        temporary = await mkdtemp("/tmp/gameharness-survival-agent-");
+        authority = path.join(temporary, "Xauthority");
+        await (await open(authority, "wx", 0o600)).close();
+      }
       attempt.stop.signal.throwIfAborted();
       attempt.view.status = attempt.continueFrom ? "Loading the saved Survival world." : "Starting Minecraft in a fresh Normal Survival world.";
       status = await this.run(attempt, tools, authority);
@@ -374,9 +385,9 @@ export class SurvivalAgent {
     this.active = null;
   }
 
-  private async run(attempt: Attempt, tools: { wrapper: string; xvfb: string; ffmpeg: string }, authority: string) {
+  private async run(attempt: Attempt, tools: RunTools, authority: string) {
     const command = [process.execPath, path.join(this.root, "src/agent/run.ts"), ...survivalArguments(attempt)];
-    const env: NodeJS.ProcessEnv = { PATH: SYSTEM_PATH, GAMEHARNESS_DATA_DIR: this.dataDir, GAMEHARNESS_GUI_TELEMETRY: "1" };
+    const env: NodeJS.ProcessEnv = { PATH: toolPath, GAMEHARNESS_DATA_DIR: this.dataDir, GAMEHARNESS_GUI_TELEMETRY: "1" };
     for (const key of ["HOME", "LANG", "JAVA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
       "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy", "SURVIVAL_AGENT_ARTIFACT_CAMPAIGN"])
       if (process.env[key] !== undefined) env[key] = process.env[key];
@@ -387,7 +398,9 @@ export class SurvivalAgent {
     }
     // Fedora's xvfb-run exports XAUTHORITY to clients but does not pass -auth
     // to the server. Supply the same private file explicitly on both sides.
-    const child = spawn(tools.wrapper, ["-a", "-f", authority, "-s", `-screen 0 1280x720x24 -nolisten tcp -auth ${authority}`, ...command], {
+    const launch = tools.kind === "mac" ? command : [tools.wrapper, "-a", "-f", authority, "-s",
+      `-screen 0 1280x720x24 -nolisten tcp -auth ${authority}`, ...command];
+    const child = spawn(launch[0]!, launch.slice(1), {
       cwd: this.root, env, detached: true, stdio: ["ignore", "pipe", "pipe"],
     });
     const wrapper = child.pid;
@@ -412,13 +425,21 @@ export class SurvivalAgent {
         if (pending.length > 64 * 1024) pending = "";
       });
     }
-    child.on("error", () => { startupStatus ??= "Could not launch the local Xvfb display."; });
+    child.on("error", () => { startupStatus ??= "Could not launch the local Minecraft runner."; });
     child.once("close", (code) => { exit = { code }; });
     let stopPublished = false;
     let xvfb: ReturnType<typeof readProcess>;
     while (!exit) {
       if (!attempt.display && wrapper !== undefined && child.exitCode === null && child.signalCode === null) {
-        for (const pid of children(wrapper)) {
+        if (tools.kind === "mac") {
+          // No X server wrapper on Darwin. Bind the stream and stop channel
+          // to the direct child and its independently pinned run record.
+          const source = await readOrdinaryLiveRun(path.dirname(this.runs), "primary").catch(() => null);
+          if (source?.pid === wrapper && source.run === attempt.view.run && source.display === macDisplay) {
+            attempt.display = { display: source.display, authority: source.authority, ffmpeg: tools.ffmpeg,
+              live: () => child.exitCode === null && child.signalCode === null };
+          }
+        } else for (const pid of children(wrapper)) {
           const proc = readProcess(pid);
           if (!proc || proc.parent !== wrapper || proc.group !== wrapper) continue;
           const verified = await this.verifyDisplay(proc, argv(pid), tools, authority);
@@ -481,7 +502,7 @@ export class SurvivalAgent {
         return outcome.status === "won" && !attempt.view.won ? "The agent’s goal could not be verified." : outcomeStatus(outcome);
       }
     }
-    return startupStatus ?? "Minecraft did not report a closed agent outcome. Check Xvfb and the local Minecraft installation.";
+    return startupStatus ?? "Minecraft did not report a closed agent outcome. Check the local Minecraft installation.";
   }
 
   private async recordTimeline(attempt: Attempt) {

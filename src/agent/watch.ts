@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { spawn } from "node:child_process";
+import { createConnection } from "node:net";
+import { macDisplay, previewSocket } from "./mac-capture.ts";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { Readable } from "node:stream";
@@ -23,7 +25,7 @@ const waitingText = diagnostic ? "Waiting for the next diagnostic run" : "Waitin
 const capturePath = "/usr/bin:/bin";
 const xvfb = Bun.which("Xvfb", { PATH: capturePath });
 const viewers = new Set<ServerResponse>();
-let capture: ChildProcessByStdio<null, Readable, null> | undefined;
+let capture: { stdout: Readable; kill(): void } | undefined;
 let current = "";
 let busy = false;
 let stopping = false;
@@ -50,7 +52,7 @@ function idle() {
 }
 
 async function captureSource() {
-    if (!xvfb) return;
+    if (!xvfb && process.platform !== "darwin") return;
     const ordinary = diagnostic ? null : await readOrdinaryLiveRun(root, parallel ? "parallel" : "primary");
     const data = diagnostic ? await readPrivateLiveDescriptor(path.join(root, "diagnostic-live.json")) : ordinary;
     if (!data || typeof data.display !== "string" || typeof data.authority !== "string" ||
@@ -66,6 +68,13 @@ async function captureSource() {
         if (closed) return;
     }
     const display = data.display;
+    if (process.platform === "darwin") {
+        if (display !== macDisplay || !/^\/tmp\/gameharness-frames-[a-zA-Z0-9]{6}\/owner$/.test(data.authority)) return;
+        const id = await readPrivateAuthority(data.authority);
+        if (!id || ordinary && id !== ordinary.authorityId) return;
+        return { display, authority: data.authority, identity: JSON.stringify([data.run, id]) };
+    }
+    if (!xvfb) return;
     const number = display.match(/^:([1-9]\d*)$/)?.[1];
     if (!number || !Number.isSafeInteger(Number(number)) || Number(number) < 90) return;
     const lock = `/tmp/.X${number}-lock`;
@@ -105,15 +114,17 @@ async function tick() {
             idle();
         }
         if (source && viewers.size && !capture) {
-            const child = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin",
+            const socket = source.display === macDisplay ? createConnection(previewSocket(source.authority)) : null;
+            const child = socket ? { stdout: socket, kill: () => socket.destroy() } : spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin",
                 "-f", "x11grab", "-framerate", "20", "-draw_mouse", "1", "-video_size", "1280x720",
                 "-i", `${source.display}+0,0`, "-an", "-vf", "scale=960:540", "-c:v", "mjpeg",
                 "-threads", "2", "-q:v", "5", "-f", "mpjpeg", "-boundary_tag", boundary, "pipe:1"],
                 { stdio: ["ignore", "pipe", "ignore"], env: { PATH: capturePath, XAUTHORITY: source.authority } });
             capture = child;
             current = source.identity;
-            child.on("error", () => {});
-            child.on("close", () => { if (capture === child) idle(); });
+            const owner = "on" in child ? child : child.stdout;
+            owner.on("error", () => {});
+            owner.on("close", () => { if (capture === child) idle(); });
             let pending: Buffer = Buffer.alloc(0);
             let length = 0;
             child.stdout.on("data", (chunk: Buffer) => {

@@ -4,6 +4,9 @@
   "compatibilityLevel": "JAVA_21",
   "client": [
     "AgentRenderMixin",
+    "PrivateClientMixin",
+    "PrivateCursorMixin",
+    "PrivateWindowMixin",
     "AgentHandledScreenAccess",
     "AgentMouseAccess",
     "AgentKeyboardAccess",

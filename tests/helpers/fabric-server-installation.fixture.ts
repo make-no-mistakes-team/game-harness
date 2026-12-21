@@ -2,6 +2,7 @@ import { mock } from "bun:test";
 import { createHash } from "node:crypto";
 import * as childProcess from "node:child_process";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -9,7 +10,7 @@ import path from "node:path";
 // Permanent tests use generated invalid artifacts and never need Minecraft, Java, or network access.
 const mode = process.argv[2]!;
 const publicArtifact = process.argv[3];
-const root = await mkdtemp(path.join(tmpdir(), "gameharness-fabric-consumer-"));
+const root = await mkdtemp(path.join(realpathSync(tmpdir()), "gameharness-fabric-consumer-"));
 const project = path.join(root, "project"), directory = path.join(root, "owned-world");
 const cache = path.join(project, "local/runtime/minecraft");
 const receipt = path.join(directory, ".gameharness-fabric-installation.json");

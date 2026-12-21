@@ -57,7 +57,9 @@ final class TeammatePursuit {
     private BlockPos destination, anchor;
     private int nextSearch, stalledSince, lastProgress, nextDescent;
     private int scans;
-    private BlockPos rim;
+    private BlockPos rim, lipCell;
+    private PursuitStair stair;
+    private BlockPos stairGoal;
     private int inspectUntil;
     private final java.util.Map<BlockPos, Integer> checked = new java.util.HashMap<>();
     private static final int[] OFFSETS = {0, 40, -40, 85, 140, 180, 225, 275, 320, 360};
@@ -92,6 +94,51 @@ final class TeammatePursuit {
     static Pathfinder.Options walking(float health) {
         // Observed travel, without modifying terrain, jumping a gap or assuming a floor.
         return new Pathfinder.Options(false, true, false, false, false, true, health > 10 ? 3 : 1, 0);
+    }
+
+    /** Follow the actual bearing on open ground instead of settling at a stale, block-rounded waypoint. */
+    static boolean runway(Perception sight, Vec3d from, Vec3d target, boolean running) {
+        Vec3d delta = target.subtract(from);
+        double length = delta.horizontalLength();
+        if (length < (running ? 3.6 : 4.5) || Math.abs(delta.y) > 1.5) return false;
+        Vec3d forward = delta.multiply(1 / length, 0, 1 / length);
+        BlockPos last = null;
+        for (double d = .5; d <= Math.min(5, length); d += .5) {
+            BlockPos at = BlockPos.ofFloored(from.add(forward.multiply(d)));
+            if (at.equals(last)) continue;
+            last = at;
+            if (!Pathfinder.dry(sight.getObserved(at)) || !Pathfinder.dry(sight.getObserved(at.up()))
+                    || !Perception.isSolidSupport(sight.getObserved(at.down()))
+                    || Pathfinder.isAdjacentToOpenLavaDrop(sight, at.getX(), at.getY(), at.getZ())) return false;
+            for (Direction side : Direction.Type.HORIZONTAL) {
+                var near = at.offset(side);
+                if (!Perception.isSolidSupport(sight.getObserved(near.down()))
+                        || !Pathfinder.dry(sight.getObserved(near)) || !Pathfinder.dry(sight.getObserved(near.up()))) return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean runToPlayer(ClientPlayerEntity player, ChatPlan plan, int tick, Motor motor, Perception sight) {
+        if (!plan.step().kind().equals("follow") || !plan.bodyVisible(tick) || !player.isOnGround()
+                || player.horizontalCollision || player.isTouchingWater() || player.getHungerManager().getFoodLevel() <= 6)
+            return false;
+        Vec3d from = player.getPos(), delta = plan.lastSeen.subtract(from);
+        if (delta.horizontalLength() < 3.6 || Math.abs(delta.y) > 1.5) return false;
+        Vec3d forward = delta.multiply(1, 0, 1).normalize();
+        if (forward.dotProduct(player.getRotationVec(1)) < .93) return false;
+        // Fill holes in the ray fan ahead of the stride. Occluded cells stay unknown.
+        Vec3d across = new Vec3d(-forward.z, 0, forward.x);
+        for (int side = -1; side <= 1; side++) {
+            Vec3d ahead = from.add(forward.multiply(3 + tick % 4)).add(across.multiply(side));
+            sight.inspectChannelPoint(ahead.add(0, -.2, 0));
+            sight.inspectWaterline(ahead.add(0, .45, 0));
+            sight.inspectWaterline(ahead.add(0, 1.45, 0));
+        }
+        if (!runway(sight, from, plan.lastSeen, player.isSprinting())) return false;
+        motor.moveToward(plan.lastSeen, true, false, false, true);
+        status = "keeping pace with the requesting player";
+        return true;
     }
 
     private void moved(BlockPos feet, int tick) {
@@ -167,14 +214,18 @@ final class TeammatePursuit {
         return null;
     }
 
-    private boolean inspectRim(Perception sight, Motor motor, int tick) {
+    private boolean inspectRim(ClientPlayerEntity player, Perception sight, Motor motor, int tick, BlockPos target) {
         if (rim == null) return false;
         if (tick >= inspectUntil) {
             checked.put(rim, tick + 600);
             rim = null;
             return false;
         }
-        Vec3d below = Vec3d.ofCenter(rim.down(2));
+        // A ray from the middle of the block hits our own lip before reaching a deep floor.
+        var lip = Vec3d.ofBottomCenter(lipCell).lerp(Vec3d.ofBottomCenter(rim), .46);
+        if (player.getPos().squaredDistanceTo(lip) > .01) motor.moveToward(lip, false, false, true, false);
+        else motor.requestSneak();
+        Vec3d below = Vec3d.ofCenter(rim.withY(Math.max(rim.getY() - 24, target.getY() - 1)));
         motor.lookAtPoint(below, Motor.LookMode.NORMAL);
         sight.inspectChannelPoint(below);
         sight.inspectChannelPoint(below.add(0, 1, 0));
@@ -275,13 +326,25 @@ final class TeammatePursuit {
             status = "checking the player's last position";
             return;
         }
+        if (runToPlayer(player, plan, tick, motor, sight)) {
+            route.clear();
+            destination = target;
+            stair = null;
+            rim = null;
+            nextSearch = 0;
+            return;
+        }
+        if (stair != null && (retarget(stairGoal, target) || tick - plan.seenTick > 600)) {
+            stair = null;
+            route.clear();
+        }
         if (retarget(destination, target)) {
             route.clear();
             nextSearch = scans = stalledSince = 0;
             destination = target;
             rim = null;
         }
-        if (lower && !route.hasPlan() && inspectRim(sight, motor, tick)) return;
+        if (lower && !route.hasPlan() && inspectRim(player, sight, motor, tick, target)) return;
         if (lower && !route.hasPlan()) {
             // Recover narrow stair openings missed by the sparse ray fan. Each ray still stops at the first face.
             Vec3d ahead = player.getRotationVec(1).multiply(1, 0, 1).normalize();
@@ -297,11 +360,49 @@ final class TeammatePursuit {
             detour = false;
             checked.values().removeIf(until -> tick >= until);
             boolean blocked = path.isEmpty() || !path.complete() && visited.contains(path.bestNode());
+            if (path.complete()) stair = null;
+            if (stair != null && player.isOnGround()) {
+                var tread = stair.next(sight, player, feet, options.maxDrop());
+                if (tread != null) {
+                    path = tread;
+                    blocked = false;
+                } else stair = null;
+            }
             if (lower && !path.complete() && (blocked || path.bestNode().getY() >= feet.getY())) {
                 var lowerStep = lowerExit(sight, pathfinder, player, feet, target, options);
                 if (lowerStep == null && (rim = opening(sight, feet, target)) != null) {
-                    inspectUntil = tick + 13;
-                    if (inspectRim(sight, motor, tick)) return;
+                    lipCell = feet;
+                    inspectUntil = tick + 24;
+                    if (inspectRim(player, sight, motor, tick, target)) return;
+                }
+                if (lowerStep == null && tick >= nextDescent && tick - plan.seenTick < 160
+                        && player.isOnGround() && !player.isTouchingWater() && descent.preferredMethod() != SafeDescent.Method.AVOID) {
+                    nextDescent = tick + 20;
+                    var edge = descent.scanOverlook(player, world, target.getX() - feet.getX(), target.getZ() - feet.getZ());
+                    if (relevantDrop(edge, feet, target) && edge.takeoffPos().equals(feet)
+                            && !sight.isNearKnownLava(edge.dropCol().getX(), edge.landingY(), edge.dropCol().getZ())) {
+                        var input = descent.buildInput(player, edge, true);
+                        var choice = SafeDescent.evaluateBestMethod(input, SafeDescent.Method.AUTO);
+                        if (edge.dropDepth() <= 24 && choice.method() != SafeDescent.Method.WATER_POUR
+                                && choice.method() != SafeDescent.Method.BOAT_DROP && Perception.isSolidSupport(
+                                sight.getObserved(edge.dropCol().withY(edge.landingY() - 1)))) {
+                            for (Direction side : new Direction[]{edge.dropDir().rotateYClockwise(), edge.dropDir().rotateYCounterclockwise()}) {
+                                var candidate = new PursuitStair(feet, edge.dropDir(), side, edge.landingY());
+                                lowerStep = candidate.next(sight, player, feet, options.maxDrop());
+                                if (lowerStep == null) continue;
+                                stair = candidate;
+                                stairGoal = target;
+                                nextDescent = tick + 240;
+                                break;
+                            }
+                        }
+                        if (lowerStep == null && choice.shouldDescend() && choice.refusedReason().isEmpty()) {
+                            descent.startDescent(player, world, choice.method(), edge.landingY(), edge.dropCol());
+                            nextDescent = tick + 240;
+                            status = "checking a drop toward the player";
+                            return;
+                        }
+                    }
                 }
                 if (lowerStep == null) lowerStep = rimRoute(sight, pathfinder, player, feet, target, options);
                 if (lowerStep != null) {
@@ -325,21 +426,6 @@ final class TeammatePursuit {
             } else {
                 scans++;
                 nextSearch = tick + 10;
-                if (lower && scans >= 3 && tick >= nextDescent && tick - plan.seenTick < 160
-                        && player.isOnGround() && !player.isTouchingWater()) {
-                    nextDescent = tick + 40;
-                    var edge = descent.scanOverlook(player, world, target.getX() - feet.getX(), target.getZ() - feet.getZ());
-                    if (relevantDrop(edge, feet, target)
-                            && !sight.isNearKnownLava(edge.dropCol().getX(), edge.landingY(), edge.dropCol().getZ())) {
-                        var choice = SafeDescent.evaluateBestMethod(descent.buildInput(player, edge, true), SafeDescent.Method.AUTO);
-                        if (choice.shouldDescend() && choice.refusedReason().isEmpty()) {
-                            descent.startDescent(player, world, choice.method(), edge.landingY(), edge.dropCol());
-                            nextDescent = tick + 240;
-                            status = "checking a drop toward the player";
-                            return;
-                        }
-                    }
-                }
             }
         }
         if (route.hasPlan()) {
@@ -352,6 +438,7 @@ final class TeammatePursuit {
                 return;
             }
             route.clear();
+            stair = null;
             nextSearch = tick + 5;
             scans++;
         }

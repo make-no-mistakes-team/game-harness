@@ -124,6 +124,68 @@ final class TeammatePursuitTest {
         assertFalse(TeammatePursuit.relevantDrop(edge(true, false, 1), start, target));
     }
 
+    @Test void aMovingSpeakerGivesContinuousSprintInputAcrossReplansAndAnImmediateBrakeAtTheLip() {
+        var sight = new Perception(null, false);
+        var gait = new Motor.SprintCadence();
+        for (int x = -2; x < 20; x++) for (int z = -2; z < 12; z++) {
+            var at = new BlockPos(x, 64, z);
+            sight.recordObserved(at.down(), Blocks.GRASS_BLOCK.getDefaultState(), false);
+            sight.recordObserved(at, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(at.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        boolean running = false;
+        Vec3d feet = new Vec3d(.5, 64, .5);
+        for (int tick = 0; tick < 40; tick++) {
+            feet = feet.add(.23, 0, .11);
+            Vec3d moving = feet.add(4.5, 0, 2.2);
+            running = gait.sprint(TeammatePursuit.runway(sight, feet, moving, running), running, false);
+            if (tick >= 7) assertTrue(running);
+        }
+        assertFalse(TeammatePursuit.runway(sight, feet, feet.add(3, 0, 0), true));
+        assertFalse(TeammatePursuit.runway(sight, feet, feet.add(6, -5, 0), true));
+        assertFalse(TeammatePursuit.runway(sight, feet.add(9, 0, 0), feet.add(16, 0, 0), true));
+        for (var obstacle : List.of(Blocks.AIR, Blocks.LAVA, Blocks.WATER)) {
+            sight.recordObserved(BlockPos.ofFloored(feet).east(3).down(), obstacle.getDefaultState(), false);
+            assertFalse(TeammatePursuit.runway(sight, feet, feet.add(7, 0, 0), true));
+        }
+        sight.close();
+    }
+
+    @Test void turningStairReturnsToThePitAtSafeHeightAndChecksEveryTreadBeforeCutting() {
+        var lip = new BlockPos(0, 80, 0);
+        for (var side : List.of(Direction.NORTH, Direction.SOUTH)) {
+            var sight = new Perception(null, false);
+            var stair = new PursuitStair(lip, Direction.EAST, side, 69);
+            var feet = lip;
+            for (int depth = 1; depth <= 8; depth++) {
+                var to = stair.tread(depth);
+                assertEquals(2, feet.getManhattanDistance(to));
+                assertTrue(to.getX() <= 0);
+                for (int i = 0; i <= 2; i++) sight.recordObserved(to.up(i), Blocks.DIRT.getDefaultState(), false);
+                var tread = stair.next(sight, null, feet, 3);
+                assertNotNull(tread);
+                assertTrue(tread.observedTravel());
+                assertEquals(List.of(to.up(2), to.up(), to), tread.steps().getFirst().toBreak());
+                assertFalse(tread.steps().getFirst().toBreak().contains(feet.down()));
+                feet = tread.bestNode();
+            }
+            assertEquals(lip.down(8), feet);
+            assertNull(stair.next(sight, null, feet, 3));
+            assertNull(stair.next(sight, null, feet.east(), 3));
+            var next = stair.tread(9);
+            for (int i = 0; i <= 2; i++) sight.recordObserved(next.up(i), Blocks.DIRT.getDefaultState(), false);
+            assertNotNull(stair.next(sight, null, feet, 1));
+            for (var block : List.of(Blocks.CHEST, Blocks.STONE, Blocks.SAND, Blocks.WATER, Blocks.LAVA)) {
+                sight.recordObserved(next, block.getDefaultState(), false);
+                assertNull(stair.next(sight, null, feet, 1));
+            }
+            sight.recordObserved(next, Blocks.DIRT.getDefaultState(), false);
+            sight.recordObserved(next.down(), Blocks.AIR.getDefaultState(), false);
+            assertNull(stair.next(sight, null, feet, 1));
+            sight.close();
+        }
+    }
+
     @Test void aBlockedFollowerRestsReportsOnceAndCanReacquire() {
         var progress = new TeammatePursuit.Progress();
         var target = new Vec3d(0, -9, 8);

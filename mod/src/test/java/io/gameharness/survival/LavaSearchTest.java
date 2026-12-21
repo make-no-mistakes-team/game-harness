@@ -31,6 +31,93 @@ final class LavaSearchTest {
         sight.hear(new Perception.AudioCue(category, direction, bearing, "close", tick), pos);
     }
 
+    private BlockPos brokenBank() {
+        var source = feet.east(20).down();
+        for (int i = 0; i < 10; i++) sight.recordObserved(source.south(i), Blocks.LAVA.getDefaultState(), false);
+        for (int i = 0; i <= 9; i++) tread(feet.east(i));
+        // A visible dock does not make the intervening gap walkable.
+        tread(feet.east(18));
+        return source;
+    }
+
+    @Test void approachABankInWitnessedStagesBeforeRejectingTheCostOfTheFinalRoute() {
+        var source = brokenBank();
+        var near = feet.east(9);
+        var preview = search.opportunity(sight, feet, 100, true);
+        assertTrue(preview.available());
+        assertEquals(10, preview.sources());
+        assertEquals(near, preview.stand());
+        var first = search.next(sight, feet, null, 100, true);
+        assertTrue(first.approach());
+        assertFalse(search.options(true).allowTerrainDigging());
+        assertFalse(search.options(true).allowDigging());
+        var steps = search.takeWalk(feet);
+        assertNotNull(steps);
+        assertEquals(near, steps.bestNode());
+        assertTrue(search.admit(sight, steps, 100, 0));
+        for (int i = 1; i <= 9; ++i) {
+            assertSame(first, search.next(sight, feet.east(i), null, 100 + 6 * i, true));
+        }
+        inspect(first);
+        for (int i = 10; i < 18; i++) tread(feet.east(i));
+        var close = search.next(sight, near, null, 200, true);
+        assertFalse(close.approach());
+        assertTrue(close.stand().getSquaredDistance(source) <= 10);
+        var walk = search.takeWalk(near);
+        assertNotNull(walk);
+        assertTrue(search.admit(sight, walk, 201, 0));
+        assertTrue(walk.steps().stream().allMatch(s -> s.toBreak().isEmpty() && s.toPlace().isEmpty()));
+    }
+
+    @Test void repeatedLooksAcrossTheSameGapCannotPayForAnotherTrip() {
+        brokenBank();
+        var lead = search.next(sight, feet, null, 100, true);
+        assertTrue(lead.approach());
+        inspect(lead);
+        for (int tick = 121; tick <= 141; tick++) {
+            var other = search.next(sight, feet, null, tick, true);
+            if (other == null) return;
+            assertTrue(other.stand().getSquaredDistance(lead.stand()) >= 9);
+            search.retire();
+        }
+        fail("repeatedly priced a failed view of the same pool");
+    }
+
+    @Test void aLostStepRevokesTheShorterApproachAndAnObservedWallIsNotAView() {
+        brokenBank();
+        var view = search.next(sight, feet, null, 100, true);
+        assertEquals(feet.east(9), view.stand());
+        var walk = search.takeWalk(feet);
+        sight.recordObserved(feet.east(4).down(), Blocks.LAVA.getDefaultState(), false);
+        assertFalse(search.admit(sight, walk, 101, 100));
+        search.retire();
+        for (int z = -1; z < 11; z++) for (int y = -1; y < 4; y++)
+            sight.recordObserved(feet.east(12).south(z).up(y), Blocks.DEEPSLATE.getDefaultState(), false);
+        var other = search.next(sight, feet, null, 160, true);
+        assertTrue(other == null || other.stand().getX() > feet.getX() + 12);
+        assertNull(search.takeWalk(feet), "a remote ray through the wall cannot promote the old trail");
+    }
+
+    @Test void aFailedApproachCannotSpendEveryViewOfAPoolBeforeTheWalkIsKnown() {
+        brokenBank();
+        for (int i = 0; i <= 8; ++i)
+            sight.recordObserved(feet.east(i + 1).down(), Blocks.AIR.getDefaultState(), false);
+        for (int attempt = 0; attempt < 5; attempt++) {
+            if (search.next(sight, feet, null, 100 + attempt, true) == null) break;
+            search.retire();
+        }
+        for (int i = 1; i <= 18; i++) tread(feet.east(i));
+        var connection = search.next(sight, feet, null, 140, true);
+        assertNotNull(connection);
+        assertEquals(10, search.opportunity(sight, feet, 140, true).sources());
+        var walk = search.takeWalk(feet);
+        assertNotNull(walk);
+        assertTrue(search.admit(sight, walk, 141, 0));
+        search.retire();
+        var after = search.next(sight, feet, null, 150, true);
+        assertTrue(after == null || !connection.stand().equals(after.stand()));
+    }
+
     private void inspect(LavaSearch.Lead lead) {
         for (int i = 0; i < 14; i++) assertTrue(search.arrived(lead.stand()));
         assertNull(search.active());

@@ -617,6 +617,20 @@ final class Perception {
         inspectChannelPoint(Vec3d.ofCenter(sample.up()));
     }
 
+    // At an intermediate lookout, check the missing ground between us
+    // and the pool as well as the pool. Reuse the in-view first-hit rays.
+    void inspectBankApproach(BlockPos edge, int phase) {
+        if (client == null || client.player == null) return;
+        Vec3d feet = client.player.getPos();
+        Vec3d direction = Vec3d.ofCenter(edge).subtract(feet).multiply(1, 0, 1).normalize();
+        double d = 2 + phase % 7;
+        var target = feet.add(direction.multiply(d));
+        if (phase >= 7) target = target.add(direction.z, 0, -direction.x).add(0, -1, 0);
+        inspectWaterline(target.add(0, -.5, 0));
+        inspectWaterline(target.add(0, .5, 0));
+        inspectWaterline(target.add(0, 1.5, 0));
+    }
+
     /** Fill gaps in the ordinary fan while actually looking along a channel. The
      * requested point is not an observation: the first surface can hide it. */
     void inspectChannelPoint(Vec3d target) {

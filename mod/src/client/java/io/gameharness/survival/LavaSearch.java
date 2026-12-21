@@ -38,7 +38,9 @@ final class LavaSearch {
         }
     }
 
-    record Lead(BlockPos stand, BlockPos focus, boolean audio) {}
+    record Lead(BlockPos stand, BlockPos focus, boolean audio, boolean approach) {
+        Lead(BlockPos stand, BlockPos focus, boolean audio) { this(stand, focus, audio, false); }
+    }
     record Opportunity(BlockPos stand, String method, String reason, boolean available,
                        int estimatedTicks, int tried, int sources, int alternatives) {}
     record Candidate(Lead lead, Sound sound, int sources, boolean bank, int estimate, int tried,
@@ -149,13 +151,15 @@ final class LavaSearch {
     }
 
     Pathfinder.Options options(boolean underground) {
-        if (selected != null && selected.sources() >= 4
-                && approach.origin().getY() - active().stand().getY() > 1)
+        if (selected != null && (selected.lead().approach() || selected.sources() >= 4
+                && approach.origin().getY() - active().stand().getY() > 1))
             return new Pathfinder.Options(false, false, false, false, false, true, 1, 0);
         return new Pathfinder.Options(true, underground, false, underground, false, true, 1, 0);
     }
 
     boolean admit(Perception sight, Pathfinder.Plan plan, int tick, int remainingPickUses) {
+        if (selected != null && active().approach() && plan != null && plan.steps().stream()
+                .anyMatch(step -> !step.toBreak().isEmpty() || !step.toPlace().isEmpty())) return false;
         return selected != null && approach.admit(sight, plan, tick, remainingPickUses);
     }
 
@@ -173,6 +177,7 @@ final class LavaSearch {
             sight.inspectChannelPoint(target.add(0, looked % 3 - 1, 0));
         } else {
             sight.inspectLavaRim(active().focus(), looked);
+            if (active().approach()) sight.inspectBankApproach(active().focus(), looked);
         }
         return arrived(feet);
     }

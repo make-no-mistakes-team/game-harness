@@ -174,7 +174,8 @@ final class LavaSurvey {
     private void bank(List<BlockPos> cells) {
         boolean flow = !source(sight, cells.getFirst());
         int sources = flow ? 0 : cells.size();
-        var tried = trials(history, cells, sources);
+        var attempts = trials(history, cells, sources);
+        var tried = attempts.stream().filter(t -> !t.view().lead().approach()).toList();
         int height = cells.getFirst().getY();
         if (flow) for (var cell : cells) height = Math.max(height, cell.getY());
         if (flow && coveredFlow(cells, height)) {
@@ -204,12 +205,58 @@ final class LavaSurvey {
                 }
             }
         }
+        // A glimpse of the far bank can make a disconnected stand look
+        // cheap. Get closer on witnessed ground before pricing a blind cut.
+        if (unresolved && sources >= 4 && (choice == null || walk(choice.lead().stand()) == null)) {
+            Candidate closer = approach(cells, attempts);
+            if (closer != null) choice = closer;
+        }
         if (unresolved && choice != null) offer(choice);
         else if (sources >= 4 && feet.getY() - height > 3 && tried.isEmpty())
             unavailable("bank", "no witnessed dry steps down to the bank", 0, sources);
         else unavailable(flow ? "flow" : "bank", !unresolved ? "small patch with no unseen edge"
             : inspected > 0 ? "rim checked, no further safe angle or new source seen"
             : "no untried safe rim view", tried.size(), sources);
+    }
+
+    /** A short move can expose a return route below a ledge. Never
+     * pay for the same view twice or count it as a visit to the rim. */
+    private Candidate approach(List<BlockPos> cells, List<Trial> attempts) {
+        var edge = cells.stream().min(java.util.Comparator.comparingDouble(feet::getSquaredDistance)).orElseThrow();
+        double before = Math.sqrt(feet.getSquaredDistance(edge));
+        if (before < 8 || attempts.stream().filter(t -> t.view().lead().approach()).count() >= 4) return null;
+        walk(feet);
+        BlockPos bestStand = null;
+        double bestCost = Double.POSITIVE_INFINITY;
+        int ticks = 0;
+        for (var entry : walks.entrySet()) {
+            int steps = entry.getValue().distance();
+            if (steps < 2 || steps > 16) continue;
+            var p = entry.getKey();
+            int rise = p.getY() - edge.getY();
+            if (rise < 1 || rise > 9) continue;
+            double left = Math.sqrt(p.getSquaredDistance(edge));
+            double cost = left + .2 * steps + .6 * rise;
+            if (cost >= bestCost || left + 3 > before || left < 3 || left > 27) continue;
+            boolean repeated = false;
+            for (var attempt : attempts) {
+                if (sameView(attempt.view().lead().stand(), p)
+                        && (attempt.inspected() || attempt.view().lead().approach())) {
+                    repeated = true;
+                    break;
+                }
+            }
+            if (repeated || !canInspect(sight, p, edge) || !LavaSearch.safeColumn(sight, p)) continue;
+            var plan = PortalWorksite.path(walks, p);
+            if (!LavaSearch.safeRoute(sight, plan)) continue;
+            bestCost = cost;
+            bestStand = p;
+            ticks = LavaSearch.LOOK_TICKS + 15 * steps;
+        }
+        if (bestStand == null) return null;
+        return new Candidate(new Lead(bestStand, edge, false, true), null, cells.size(), true,
+            ticks, attempts.size(), ticks - 40 * Math.min(cells.size(), 10) - 70,
+            "check the route to " + cells.size() + " adjoining sources from nearer dry ground");
     }
 
     // Sparse rays can split one waterfall into many disconnected fragments.

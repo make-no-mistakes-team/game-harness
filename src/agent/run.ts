@@ -7,7 +7,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { canSelectGoal, isCustomObjective, REASONING_LEVELS, SURVIVAL_AGENT_GOALS as GOALS,
   type SurvivalAgentGoal as Goal } from "../shared/goals.ts";
-import { JAVA, MinecraftClient, privateJson } from "../minecraft/client.ts";
+import { JAVA, MinecraftClient, privateJson, type AgentLaunchConfig } from "../minecraft/client.ts";
 import { canonicalPlayerId } from "../minecraft/existing-world.ts";
 import { nativeLaunchFailure } from "../minecraft/launch-fault.ts";
 import { osMonotonicNs } from "./paths.ts";
@@ -1238,12 +1238,11 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         abort("recorder_exit", "The screen recorder exited unexpectedly.");
       });
       const parentDeath = source?.parentDeath;
-      const launched = await launcher.launchAgent({
+      const launchConfig: AgentLaunchConfig = {
         runtimeCache: RUNTIME, port, goal, evidenceDir: dir, ...display,
-        revealOresDiagnostic: revealOres, joinLan: !managedServer, lanGuest, writerFd: writerLease?.fd,
-        profileId: lanPort ? process.env.GAMEHARNESS_LAN_PROFILE_ID : undefined,
+        revealOresDiagnostic: revealOres,
         onSetup: (phase) => { stage = phase; },
-        beforeConnect: lanPort ? async (name, profileId) => {
+        beforeConnect: lanPort ? async (name: string, profileId?: string) => {
           if (process.env.GAMEHARNESS_LAN_BINDING) {
             const expected = JSON.parse(process.env.GAMEHARNESS_LAN_BINDING);
             const binding = await bindLanHost(expected.folder, lanPort, startup);
@@ -1252,7 +1251,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
                 throw new Error("The selected LAN session changed before connection.");
             } finally { await binding.close(); }
           }
-          const id = canonicalPlayerId(profileId);
+          const id = typeof profileId === "string" && canonicalPlayerId(profileId);
           if (!id || !/^[A-Za-z0-9_]{1,16}$/.test(name))
             throw new Stop("failed", "The LAN agent's Minecraft profile could not be confirmed.");
           await privateJson(path.join(dir, "lan-profile.json"), { id, name, ...(lanGuest ? { authentication: "local-lan-guest" } : {}) });
@@ -1283,7 +1282,11 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
             }
           }
         },
-      }, startup);
+      };
+      const launched = lanPort
+        ? await launcher.launchLanAgent({ ...launchConfig, joinLan: true, lanGuest, writerFd: writerLease?.fd,
+          profileId: process.env.GAMEHARNESS_LAN_PROFILE_ID }, startup)
+        : await launcher.launchAgent(launchConfig, startup);
       client = own(launched.child, launched.closed);
       void launched.closed.then(() => { clientClosedNs = osMonotonicNs(); });
       diagnostics = launched.diagnostics;

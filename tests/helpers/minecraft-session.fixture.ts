@@ -52,8 +52,8 @@ const abort = new AbortController();
 if (scenario === "aborted") abort.abort();
 if (pinned) {
   const verified = new Error("verified before dependency setup");
-  await assert.rejects(client.launchAgent({ runtimeCache: "/synthetic", port: 25565, goal: "diamond", evidenceDir: "/synthetic",
-    display: ":99", authority: "/synthetic", stillOwned: () => true, profileId: pinnedId,
+  await assert.rejects(client.launchLanAgent({ runtimeCache: "/synthetic", port: 25565, goal: "diamond", evidenceDir: "/synthetic",
+    display: ":99", authority: "/synthetic", stillOwned: () => true, joinLan: true, profileId: pinnedId,
     onSetup: (phase) => { if (phase === "client_dependencies") throw verified; },
   }, abort.signal), error => {
     if (scenario === "pinned") assert.equal(error, verified);

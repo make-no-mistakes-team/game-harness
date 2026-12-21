@@ -38,3 +38,19 @@ test("official Launcher reselects the pinned agent when the host switches the ac
     expect(await run("5fb7d05b-5ba0-4129-ba03-aed41b2a3034")).toEqual({ code: 1, output: null });
   } finally { await rm(source, { recursive: true, force: true }); }
 });
+
+test("only the named LAN entry uses a local guest session", async () => {
+  const { MinecraftClient } = await import("../src/minecraft/client.ts");
+  const client = new MinecraftClient(process.cwd(), { sourceMinecraft: "/synthetic/never-read" });
+  const config = { runtimeCache: "/synthetic", port: 25565, goal: "diamond", evidenceDir: "/synthetic",
+    display: ":99", authority: "/synthetic", stillOwned: () => true };
+  const reached = new Error("local dependencies entry");
+  await expect(client.launchLanAgent({ ...config, joinLan: true, lanGuest: true, onSetup: phase => {
+    expect(phase).toBe("client_dependencies"); throw reached;
+  } }, new AbortController().signal)).rejects.toBe(reached);
+  const official = new Error("official session entry");
+  const oldConfig = { ...config, joinLan: true, lanGuest: true, onSetup: (phase: string) => {
+    expect(phase).toBe("client_session_check"); throw official;
+  } };
+  await expect(client.launchAgent(oldConfig, new AbortController().signal)).rejects.toBe(official);
+});

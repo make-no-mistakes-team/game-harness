@@ -42,10 +42,46 @@ export const FABRIC_API = "0.119.4+1.21.4";
 const CLIENT_OPTIONS =
   "version:4189\npauseOnLostFocus:false\nmaxFps:60\nenableVsync:false\nfullscreen:false\nrenderDistance:6\nsimulationDistance:6\nautoJump:false\nshowSubtitles:true\nchatVisibility:2\nonboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\n";
 
+export interface LanAgentLaunchConfig extends Omit<AgentLaunchConfig, "beforeConnect"> {
+  joinLan: true;
+  lanGuest?: boolean;
+  profileId?: string;
+  writerFd?: number;
+  beforeConnect?: (profileName: string, profileId: string) => Promise<void>;
+}
+
 export interface ClientOptions {
   dataDir?: string;
   java?: string;
   sourceMinecraft?: string;
+}
+
+export interface AgentLaunchConfig {
+  runtimeCache: string;
+  port: number;
+  goal: string;
+  evidenceDir: string;
+  display: string;
+  authority: string;
+  stillOwned: () => boolean;
+  revealOresDiagnostic?: boolean;
+  onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
+  beforeConnect?: (profileName: string) => Promise<void>;
+}
+
+// Constructed inside the launcher after session admission. Credentials remain in memory.
+interface PreparedAgent {
+  profile: { name: string; id: string };
+  accessToken: string;
+  userType: "msa" | "legacy";
+  width: string;
+  height: string;
+  quickPlay: boolean;
+  options: string;
+  memory: string[];
+  native: string[];
+  stdio: ["pipe", "pipe", "pipe", ...number[]];
+  beforeConnect?: () => Promise<void>;
 }
 
 async function exists(file: string) {
@@ -272,6 +308,30 @@ export class MinecraftClient {
     this.source = options.sourceMinecraft ?? path.join(homedir(), ".minecraft");
     this.java = options.java ?? JAVA;
   }
+  /** Join the selected local world with a distinct player identity. */
+  async launchLanAgent(config: LanAgentLaunchConfig, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (config.joinLan !== true || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535
+        || config.lanGuest && config.profileId) throw new Error("A local guest requires a local LAN world.");
+    if (!config.lanGuest) config.onSetup?.("client_session_check");
+    const { accessToken, profile } = config.lanGuest
+      ? { accessToken: "0", profile: { name: LAN_GUEST_NAME, id: offlineUuid(LAN_GUEST_NAME).replaceAll("-", "") } }
+      : await this.verifyOfficialSession(signal, config.profileId);
+    const common: AgentLaunchConfig = { ...config, beforeConnect: undefined };
+    const prepared = this.prepareAgent(common, accessToken, profile);
+    prepared.beforeConnect = config.beforeConnect ? () => config.beforeConnect!(profile.name, profile.id) : undefined;
+    prepared.userType = config.lanGuest ? "legacy" : "msa";
+    prepared.quickPlay = !config.lanGuest;
+    const playerChat = !config.revealOresDiagnostic;
+    prepared.options = CLIENT_OPTIONS.replace("chatVisibility:2\n", `chatVisibility:${playerChat ? 0 : 2}\n`) + "joinedFirstServer:true\n";
+    prepared.native = [
+      ...(playerChat ? ["-Dgh.agent.playerChat=true"] : []),
+      ...(config.lanGuest ? [`-Dgh.agent.localLanPort=${config.port}`] : []),
+    ];
+    if (config.writerFd !== undefined) prepared.stdio.push(config.writerFd);
+    return this.launchPreparedAgent(common, prepared, signal);
+  }
+
   /** Explicit playing-caller preflight before billable Source authoring.
    * Returns no identity or credentials and grants no cached launch authority.
    * Pure source authoring need not call it. launchAgent() always verifies again. */
@@ -362,22 +422,22 @@ export class MinecraftClient {
     accessToken: string,
     assetIndex: string,
     address: string,
-    assetsDir = path.join(this.source, "assets"),
-    lanGuest = false,
+    assetsDir: string,
+    settings: Pick<PreparedAgent, "userType" | "width" | "height" | "quickPlay">,
   ) {
     return [
       "--username", profile.name,
       "--uuid", profile.id,
       "--accessToken", accessToken,
-      "--userType", lanGuest ? "legacy" : "msa",
+      "--userType", settings.userType,
       "--version", "1.21.4",
       "--versionType", "release",
       "--gameDir", this.directory,
       "--assetsDir", assetsDir,
       "--assetIndex", assetIndex,
-      "--width", "1280",
-      "--height", "720",
-      ...(lanGuest ? [] : ["--quickPlayMultiplayer", address]),
+      "--width", settings.width,
+      "--height", settings.height,
+      ...(settings.quickPlay ? ["--quickPlayMultiplayer", address] : []),
     ];
   }
 
@@ -402,32 +462,23 @@ export class MinecraftClient {
   }
 
   /** Launch the standalone agent without the native bridge or its session file. */
-  async launchAgent(
-    config: {
-      runtimeCache: string;
-      port: number;
-      goal: string;
-      evidenceDir: string;
-      display: string;
-      authority: string;
-      stillOwned: () => boolean;
-      revealOresDiagnostic?: boolean;
-      joinLan?: boolean;
-      lanGuest?: boolean;
-      profileId?: string;
-      writerFd?: number;
-      onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
-      beforeConnect?: (profileName: string, profileId: string) => Promise<void>;
-    },
-    signal: AbortSignal,
-  ) {
-    if (!config.lanGuest) config.onSetup?.("client_session_check");
-    if (config.lanGuest && (!config.joinLan || config.profileId || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535))
-      throw new Error("A local guest requires a local LAN world.");
-    signal.throwIfAborted();
-    const { accessToken, profile } = config.lanGuest
-      ? { accessToken: "0", profile: { name: LAN_GUEST_NAME, id: offlineUuid(LAN_GUEST_NAME).replaceAll("-", "") } }
-      : await this.verifyOfficialSession(signal, config.profileId);
+  async launchAgent(config: AgentLaunchConfig, signal: AbortSignal) {
+    config.onSetup?.("client_session_check");
+    const { accessToken, profile } = await this.verifyOfficialSession(signal);
+    return this.launchPreparedAgent(config, this.prepareAgent(config, accessToken, profile), signal);
+  }
+
+  private prepareAgent(config: AgentLaunchConfig, accessToken: string, profile: PreparedAgent["profile"]): PreparedAgent {
+    return {
+      profile, accessToken, userType: "msa", width: "1280", height: "720", quickPlay: true,
+      options: CLIENT_OPTIONS, memory: ["-Xms512M", "-Xmx2048M"],
+      native: [`-Dgh.agent.ownedSinglePlayerPort=${config.port}`], stdio: ["pipe", "pipe", "pipe"],
+      beforeConnect: config.beforeConnect ? () => config.beforeConnect!(profile.name) : undefined,
+    };
+  }
+
+  private async launchPreparedAgent(config: AgentLaunchConfig, prepared: PreparedAgent, signal: AbortSignal) {
+    const { accessToken, profile } = prepared;
     config.onSetup?.("client_dependencies");
     const tmp = path.join(this.directory, "tmp");
     await mkdir(tmp, { mode: 0o700 });
@@ -437,23 +488,21 @@ export class MinecraftClient {
       this.source, this.dataDir, signal, path.join(config.runtimeCache, "native-libraries"),
     );
     const assetsDir = await prepareAgentAssets(this.source, this.directory, assetIndex);
-    const playerChat = config.joinLan && !config.revealOresDiagnostic;
     await writeFile(
       path.join(this.directory, "options.txt"),
-      config.joinLan ? CLIENT_OPTIONS.replace("chatVisibility:2\n", `chatVisibility:${playerChat ? 0 : 2}\n`) + "joinedFirstServer:true\n" : CLIENT_OPTIONS,
+      prepared.options,
       { mode: 0o600 },
     );
     config.onSetup?.("client_startup");
-    if (config.beforeConnect) {
+    if (prepared.beforeConnect) {
       signal.throwIfAborted();
-      await config.beforeConnect(profile.name, profile.id);
+      await prepared.beforeConnect();
     }
     signal.throwIfAborted();
     if (!config.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
     const child = spawn(this.java, [
       ...javaProxyArguments(process.env),
-      "-Xms512M",
-      "-Xmx2048M",
+      ...prepared.memory,
       "-XX:-CreateCoredumpOnCrash",
       "-Djava.awt.headless=true",
       `-Duser.home=${this.directory}`,
@@ -461,11 +510,8 @@ export class MinecraftClient {
       `-Dgh.agent.dir=${config.evidenceDir}`,
       `-Dgh.agent.goal=${config.goal}`,
       ...(process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? ["-Dgh.agent.gui_slots=true"] : []),
-      ...(playerChat ? ["-Dgh.agent.playerChat=true"] : []),
-      ...(config.lanGuest ? [`-Dgh.agent.localLanPort=${config.port}`] : []),
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
-      // Only GameHarness-owned servers reserve the entire world for one player.
-      ...(config.joinLan ? [] : [`-Dgh.agent.ownedSinglePlayerPort=${config.port}`]),
+      ...prepared.native,
       "-cp",
       libraries.join(path.delimiter),
       path.join(this.projectRoot,
@@ -473,7 +519,7 @@ export class MinecraftClient {
     ], {
       cwd: this.directory,
       detached: true,
-      stdio: ["pipe", "pipe", "pipe", ...(config.writerFd === undefined ? [] : [config.writerFd])],
+      stdio: prepared.stdio,
       env: {
         PATH: "/usr/bin:/bin", HOME: this.directory, TMPDIR: tmp, LANG: "C.UTF-8",
         ALSOFT_DRIVERS: "null",
@@ -497,7 +543,7 @@ export class MinecraftClient {
     };
     child.stdout.on("data", diagnose);
     child.stderr.on("data", diagnose);
-    const args = this.gameArguments(profile, accessToken, assetIndex, `127.0.0.1:${config.port}`, assetsDir, config.lanGuest);
+    const args = this.gameArguments(profile, accessToken, assetIndex, `127.0.0.1:${config.port}`, assetsDir, prepared);
     child.stdin.end(JSON.stringify({ args }));
     return { child, closed, diagnostics };
   }

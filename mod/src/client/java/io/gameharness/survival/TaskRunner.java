@@ -8579,17 +8579,24 @@ final class TaskRunner {
         if (!inventorySettled() || !unfinishedSmelts.isEmpty() || smeltRecovery || changingPlan
                 || player.getHealth() <= 10 || reflexes.flood.near(player.getBlockPos())
                 || isLocalTaskOnCooldown(TaskKind.SMELT, target, tick)) return false;
-        var input = resolveSmeltInput(target, player);
+        return suppliedBatch(player.getInventory(), target, count, resolveSmeltInput(target, player),
+            player.getWorld().getFuelRegistry()::getFuelTicks);
+    }
+
+    static boolean suppliedBatch(net.minecraft.entity.player.PlayerInventory pack, String target, int count,
+                                 Item input, java.util.function.ToIntFunction<ItemStack> burn) {
         var output = resolveSmeltOutput(input);
         if (input == null || output == null) return false;
-        var pack = player.getInventory();
-        int raw = GuiHands.furnaceStock(pack, input);
-        if ("raw_meat".equals(target)) {
-            for (var meat : RawFood.MEATS) if (meat != input) raw += GuiHands.furnaceStock(pack, meat);
+        boolean meals = "raw_meat".equals(target);
+        Item[] inputs = meals ? RawFood.MEATS : new Item[]{input};
+        int raw = 0, carried = meals ? 0 : pack.count(output);
+        for (Item item : inputs) {
+            raw += GuiHands.furnaceStock(pack, item);
+            if (meals) carried += pack.count(cookedOf(item));
         }
-        return FurnaceBatch.supplied(count, smeltOutputCount(player, target, output), raw,
-            GuiHands.reservedCooks(pack, player.getWorld().getFuelRegistry()::getFuelTicks),
-            GuiHands.furnaceStock(pack, Items.FURNACE) > 0);
+        return FurnaceBatch.supplied(count, carried, raw, GuiHands.reservedCooks(pack, burn),
+            GuiHands.furnaceStock(pack, Items.FURNACE) > 0)
+            && GuiHands.coldLoads(pack, inputs, count - carried, burn);
     }
 
     private Task resolveFieldTask(Task task, ClientPlayerEntity player, int tick) {

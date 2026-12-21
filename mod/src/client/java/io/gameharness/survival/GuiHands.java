@@ -1806,9 +1806,7 @@ final class GuiHands {
         return ticks / 200;
     }
 
-    // Only for idle orders with non-fuel inputs. Each furnace load can
-    // draw on one stack. Two separate half-cooks may expire between loads.
-    // As in prepareSmeltFuel, combustible logs can first become planks.
+    // Upper bound only. A change of input can waste even a whole cook.
     static int reservedCooks(Inventory pack, java.util.function.ToIntFunction<ItemStack> burn) {
         int cooks = 0;
         var empty = new FurnaceBatch(0, 0, 0, 0, 0, 200);
@@ -1823,6 +1821,62 @@ final class GuiHands {
             if (cooks >= 64) return 64;
         }
         return cooks;
+    }
+
+    /** Price a one-shot idle permission, not an explicit smelting order.
+     * An intervening pickup, unload or menu can use up the previous flame.
+     * Reuse the single-load planner and debit only a scratch pack. */
+    static boolean coldLoads(PlayerInventory pack, Item[] inputs, int needed,
+                             java.util.function.ToIntFunction<ItemStack> burn) {
+        var stock = new CraftCapacity(pack);
+        var cold = new FurnaceBatch(0, 0, 0, 0, 0, 200);
+        int previousLogs = Integer.MAX_VALUE;
+        for (Item input : inputs) {
+            while (needed > 0) {
+                int raw = -1, available = 0, fuel = -1, priority = 0, heat = 0, logs = 0, planks = 0;
+                // Furnace menus visit the backpack before the hotbar.
+                for (int n = 0; n < PlayerInventory.MAIN_SIZE; n++) {
+                    int i = (n + 9) % PlayerInventory.MAIN_SIZE;
+                    int count = stock.count(i);
+                    if (count == 0) continue;
+                    var stack = stock.stack(i);
+                    if (stack.isOf(input)) {
+                        if (raw < 0 || count > stock.count(raw)) raw = i;
+                        available += count;
+                        continue;
+                    }
+                    int rank = fuelRank(stack);
+                    if (rank == 0) continue;
+                    int ticks = burn.applyAsInt(stack);
+                    if (ticks <= 0) continue;
+                    if (stack.isIn(ItemTags.LOGS)) logs += count;
+                    if (stack.isIn(ItemTags.PLANKS)) planks += count;
+                    if (fuel < 0 || rank > priority || rank == priority && count > stock.count(fuel)) {
+                        priority = rank;
+                        fuel = i;
+                        heat = ticks;
+                    }
+                }
+                if (raw < 0) break;
+                if (fuel < 0) return false;
+                // prepareSmeltFuel asks for one plank recipe at a time,
+                // based on this raw type alone. A log cannot also be fuel.
+                if (priority < 4 && FurnaceBatch.needsPlanks(Math.min(needed, available), logs, planks, false, 0)) {
+                    if (logs >= previousLogs) return false;
+                    previousLogs = logs;
+                    var craft = CraftGestures.allocate(stock, RecipeId.PLANKS, 1);
+                    if (craft == null || !craft.storeResult(stock)) return false;
+                    continue;
+                }
+                var load = cold.plan(needed, stock.count(raw), stock.count(fuel), heat);
+                if (load == null) return false;
+                stock.consume(raw, load.input());
+                stock.consume(fuel, load.fuel());
+                needed -= load.input();
+                if (needed == 0) return true;
+            }
+        }
+        return false;
     }
 
     static int furnaceStock(Inventory pack, Item item) {

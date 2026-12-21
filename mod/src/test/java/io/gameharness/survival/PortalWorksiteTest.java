@@ -7,6 +7,7 @@ import io.gameharness.survival.PortalWorksite.Method;
 import java.util.HashSet;
 import java.util.Set;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import org.junit.jupiter.api.Test;
 
@@ -120,6 +121,31 @@ final class PortalWorksiteTest {
 
     private static PortalSurvey.Stock stock(int supports) {
         return new PortalSurvey.Stock(supports, 10, 0, 1, 0, true, 80);
+    }
+
+    @Test void descendingOneTreadDoesNotLoseTheWorkPadBelowTwoSmallPools() {
+        Bank bank = new Bank();
+        for (int x = -3; x <= 3; x++) for (int z = -4; z <= 5; z++) {
+            for (int h = 0; h <= Math.min(5, z + 4); h++) bank.rock.add(FEET.add(x, h, z));
+            if (Math.abs(x) >= 1 && Math.abs(x) <= 2 && z >= 2 && z <= 4) bank.lava.add(FEET.add(x, 5, z));
+        }
+        BlockPos upper = FEET.add(3, 5, 0), lower = FEET.add(3, 4, -1);
+        var center = lower.north();
+        var body = new Box(2.90, lower.getY(), -1.58, 3.50, lower.getY() + 1.5, -.98);
+        assertTrue(PortalWorksite.walks(bank, center, 10).isEmpty());
+        var tread = PortalWorksite.surveyTread(bank, center, lower.down(), body);
+        assertEquals(lower, tread);
+        assertNull(PortalWorksite.surveyTread(bank, center, lower.down(), body.offset(0, 0, -.05)));
+        assertNull(PortalWorksite.surveyTread(bank, lower, lower.down(), body));
+        bank.lava.add(lower.down());
+        assertNull(PortalWorksite.surveyTread(bank, center, lower.down(), body));
+        bank.lava.remove(lower.down());
+        var forecast = PortalSurvey.find(bank, bank.lava, upper, stock(16), false,
+            Set.of(), Set.of(), Set.of(), Set.of());
+        var arrived = PortalSurvey.find(bank, bank.lava, tread, stock(16), false,
+            Set.of(), Set.of(), Set.of(), Set.of());
+        assertTrue(forecast.quote().ready(), forecast::toString);
+        assertTrue(arrived.quote().ready(), arrived::toString);
     }
 
     private static PortalSurvey survey(Bank bank, int supports, boolean frame) {

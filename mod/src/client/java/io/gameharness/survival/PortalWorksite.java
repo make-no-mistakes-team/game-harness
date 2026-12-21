@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 
 /** A surveyed work pad, independent of the shape, height and contiguity of the lava. */
@@ -189,6 +190,15 @@ record PortalWorksite(ShoreSite site, Method method, List<BlockPos> clear, List<
     }
 
     record Walk(BlockPos from, int distance) {}
+
+    /** Sneaking can leave the center over air while an edge of the body still
+     * rests on a stair. Walk back onto that tread before using it as a route origin. */
+    static BlockPos surveyTread(CellProbe probe, BlockPos center, BlockPos support, Box body) {
+        if (support == null || support.getY() != center.getY() - 1 || probe.isSolid(center.down())
+                || !RouteExecutor.supportsPlayer(body, support)) return null;
+        var tread = support.up();
+        return standing(probe, tread) ? tread : null;
+    }
 
     /** Cardinal paths over witnessed dry ground. A surveyed cap or planned fill is never a tread. */
     static Map<BlockPos, Walk> walks(CellProbe probe, BlockPos feet, int limit) {

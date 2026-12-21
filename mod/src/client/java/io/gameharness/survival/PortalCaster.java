@@ -1455,6 +1455,16 @@ final class PortalCaster {
 
     private RunStatus tickScanSite(ClientPlayerEntity player, ClientWorld world) {
         if (openings.active() != null) return tickOpening(player, world);
+        if (player.isOnGround() && !player.isTouchingWater() && !player.isInLava() && !route.hasPlan()) {
+            var tread = PortalWorksite.surveyTread(observedProbe(), player.getBlockPos(),
+                player.supportingBlockPos.orElse(null), player.getBoundingBox());
+            if (tread != null && isSolidBackstop(world, tread.down())) {
+                if (++scanTicks > 100) return fail("could not regain footing to survey the bank");
+                statusText = "stepping back onto the bank";
+                motor.moveToward(Vec3d.ofBottomCenter(tread), false, false, true, false);
+                return RunStatus.RUNNING;
+            }
+        }
         scanTicks++;
         if (bankLookTicks > 0) {
             // A whole row of proposed lava plugs can be a sign we have not seen

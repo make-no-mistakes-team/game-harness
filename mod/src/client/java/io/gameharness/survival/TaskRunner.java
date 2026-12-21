@@ -5104,7 +5104,11 @@ final class TaskRunner {
             boolean land = !underground && !player.isTouchingWater() && !player.isInLava() && !player.hasVehicle();
             if (land && !survey.hasBearing()) {
                 double preferred = surfaceMacroHeadingSet ? surfaceMacroHeadingRad : Math.toRadians(player.getYaw() + 90);
-                exploreHeadingRad = pickBestDryHeading(player, world, preferred, false, false);
+                double step = pickBestDryHeading(player, world, preferred, false, false);
+                boolean committed = course.committed() || course.selecting() || escapeHeading != null && tick - escapedAt < 100
+                    || caves.lava.bearing(perception, player.getBlockPos(), tick) != null || hasNearbyLavaSources(player, 1);
+                exploreHeadingRad = survey.opening(perception, player.getBlockPos(), step, committed);
+                if (step != exploreHeadingRad) course.orient(exploreHeadingRad);
                 surfaceMacroHeadingRad = exploreHeadingRad;
                 surfaceMacroHeadingSet = true;
             }

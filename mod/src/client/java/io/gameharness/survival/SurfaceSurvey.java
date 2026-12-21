@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import java.util.HashSet;
 import java.util.Set;
+import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
@@ -80,6 +81,54 @@ final class SurfaceSurvey {
     boolean underway() { return pending() && origin != null; }
     double bearing() { return bearing; }
     boolean hasBearing() { return origin != null || redirected; }
+
+    /** Choose the first axis separately from the next safe footstep. Near
+     * water, the last look at a bucket or a table can face out to sea.
+     * A witnessed stretch of land can be behind us. It grants no walk. */
+    double opening(Perception sight, BlockPos feet, double fallback, boolean committed) {
+        if (hasBearing()) return bearing;
+        if (committed || !pending() || !StairApproach.thin(sight, feet) && !StairApproach.wet(sight, feet))
+            return fallback;
+        var columns = new HashSet<Long>();
+        double[] x = new double[16], z = new double[16];
+        int[] votes = new int[16];
+        for (var cells : java.util.List.of(sight.observedLogs(), sight.observedGround())) {
+            for (var p : cells) {
+                int dx = p.getX() - feet.getX(), dz = p.getZ() - feet.getZ();
+                if (Math.abs(dx) > 64 || Math.abs(dz) > 64 || Math.abs(p.getY() - feet.getY()) > 14) continue;
+                double d = Math.hypot(dx, dz);
+                if (d < 5 || d > 64) continue;
+                var state = sight.getObserved(p);
+                if (state == null || !state.getFluidState().isEmpty()) continue;
+                if (!state.isIn(BlockTags.LOGS)) {
+                    if (!StairApproach.terrain(state) || StairApproach.thin(sight, p.up())) continue;
+                    var above = sight.getObserved(p.up());
+                    if (above != null && (!above.getFluidState().isEmpty() || !Perception.isPassable(above))) continue;
+                }
+                // Count a tall trunk once. A couple of blocks of scaffold
+                // cannot establish a shore, even at a sector boundary.
+                if (!columns.add(BlockPos.asLong(dx, 0, dz))) continue;
+                int bin = (int) Math.round(Math.atan2(dz, dx) * 8 / Math.PI);
+                for (int i = bin - 1; i <= bin + 1; i++) {
+                    int slot = Math.floorMod(i, 16);
+                    x[slot] += dx / d;
+                    z[slot] += dz / d;
+                    votes[slot]++;
+                }
+            }
+        }
+        double best = Double.NEGATIVE_INFINITY, heading = fallback;
+        for (int i = 0; i < votes.length; i++) {
+            if (votes[i] < 4) continue;
+            double axis = Math.atan2(z[i], x[i]);
+            double score = votes[i] + Math.cos(axis - fallback);
+            if (score > best) {
+                heading = axis;
+                best = score;
+            }
+        }
+        return heading;
+    }
 
     Snapshot snapshot() {
         String phase = poolFound ? "pool_found" : reached() ? "complete"

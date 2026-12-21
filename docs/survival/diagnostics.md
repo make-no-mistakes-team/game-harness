@@ -50,6 +50,13 @@ The [ordinary stop command](play.md#stop-without-losing-the-save) applies.
 Even a verified result carries `claimScope: "ore-assisted-diagnostic"` and
 `campaignProof: false`.
 
+## Ender Dragon trials
+
+To measure crystal clearing and dragon kills across fresh End islands,
+run the [End trial guide](dragon.md). Each trial gives one player a random
+kit and a single initial spawn. A death can still lead to a win if the
+agent recovers its gear. The evaluator stops the trial after 45 minutes.
+
 ## Parallel multi-scenario harnesses
 
 Use `--list` to inspect cases without launching Minecraft. **Don't use

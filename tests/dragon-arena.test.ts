@@ -1,6 +1,21 @@
 import { expect, test } from "bun:test";
+import { scoreTrials } from "../src/diagnostics/dragon-score.ts";
 import { enterArena, fightEnd, prepareArena, practiceCommands, teamKit, trialKit, trialRespawn, trialSetup,
   verifiedKill, type ArenaMode } from "../src/diagnostics/dragon-arena.ts";
+
+test("the 60% benchmark keeps failures and rejects mixed or recycled trials", () => {
+  const attempts = Array.from({ length: 5 }, (_, i) => ({
+    seed: String(i), actor: "actor", version: 2, model: "same", won: i < 3,
+    elapsed: 70, deaths: i, remaining: 0, requests: 3, reason: "result",
+  }));
+  expect(scoreTrials(attempts)).toEqual({ wins: 3, trials: 5, rate: .6, reached: true, deaths: 10, requests: 15 });
+  expect(scoreTrials([...attempts, { ...attempts[4]!, seed: "5" }]).reached).toBe(false);
+  expect(() => scoreTrials(attempts.slice(0, 3))).toThrow("five");
+  expect(() => scoreTrials([...attempts, attempts[0]!])).toThrow("Repeated");
+  for (const change of [{ actor: "different" }, { version: 3 }, { model: "other" }]) {
+    expect(() => scoreTrials([...attempts, { ...attempts[1]!, seed: "6", ...change }])).toThrow("fixed");
+  }
+});
 
 test("only saved kill credit for the dragon counts", () => {
   expect(verifiedKill({ stats: { "minecraft:killed": { "minecraft:ender_dragon": 1 } } })).toBe(true);

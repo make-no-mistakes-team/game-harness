@@ -3843,7 +3843,7 @@ final class TaskRunner {
         }
         if (!player.isTouchingWater() || !hunt.fishing() || !hunt.committed(tick)) return false;
         String species = active.kind() == TaskKind.HUNT_ENTITY ? FoodRecovery.target(active) : null;
-        return pursueFood(player, client.world, tick, species != null && FoodRecovery.fishing(species) ? species : null, false);
+        return pursueFood(player, client.world, tick, species != null && FoodRecovery.fishing(species) ? species : null, null);
     }
 
     private boolean edibleDrop(ClientPlayerEntity player, ItemEntity item) {
@@ -4173,9 +4173,9 @@ final class TaskRunner {
             return;
         }
         boolean lead = tryFloatingMeal(player, currentTick) || gatherFoodDrop(player, currentTick)
-            || hunt.tracking() && pursueFood(player, world, currentTick, null, false)
+            || hunt.tracking() && pursueFood(player, world, currentTick, null, null)
             || harvestForage(player, world, currentTick, true)
-            || pursueFood(player, world, currentTick, null, false)
+            || pursueFood(player, world, currentTick, null, null)
             || !localLead && harvestForage(player, world, currentTick, false);
         if (FoodRecovery.deferSearch(ready, hunger, cost, lead)) {
             finishActive("partial", "no local food lead; keeping " + ready + " ready meals rather than making a detour", currentTick);
@@ -4275,12 +4275,29 @@ final class TaskRunner {
                         && perception.observedForage().contains(hit.getBlockPos())))
                 && !descent.isActivelyDescending() && !caveJourney.active() && !exploreClimbingOut
                 && !FoodRecovery.climbingOut(active, player.getBlockY()) && !committedOreWork()
-                && safeForFood(player, currentTick) && !isUndergroundOrRoofed(player, world)
-                && HuntPursuit.needsFood(GuiHands.countEdibleFood(player, false), countRawMeat(player),
-                    player.getHungerManager().getFoodLevel(), player.getHealth(), FoodRecovery.preparing(active, queue))) {
-            if (!hunt.tracking() && harvestForage(player, world, currentTick, true)) return true;
-            return pursueFood(player, world, currentTick, null, true);
-        } else if (hunt.tracking()) {
+                && safeForFood(player, currentTick) && !isUndergroundOrRoofed(player, world)) {
+            int ready = GuiHands.countEdibleFood(player, false), raw = countRawMeat(player);
+            int hunger = player.getHungerManager().getFoodLevel();
+            boolean urgent = ready + raw == 0 && FoodRecovery.needed(player.getHealth(), hunger);
+            if (hunt.tracking() && !hunt.continuing(active, player.getPos(), ready + raw, urgent)) {
+                if (hunt.belongsTo(active)) hunt.retire(currentTick);
+                else hunt.release();
+                route.clear();
+                return false;
+            }
+            if (HuntPursuit.needsFood(ready, raw, hunger, player.getHealth(), FoodRecovery.preparing(active, queue))) {
+                boolean wood = active.kind() == TaskKind.GATHER_WOOD || expedition.needsWood()
+                    || queue.peekFirst() != null && queue.peekFirst().kind() == TaskKind.GATHER_WOOD;
+                boolean primary = !hunt.tracking() && (activeTargetBlock != null
+                    || wood && findImmediateReachableLog(player, world) != null);
+                if (!hunt.tracking() && (urgent || !primary) && harvestForage(player, world, currentTick, true)) return true;
+                if (!hunt.tracking() && !urgent && !hunt.canStart(currentTick)) return false;
+                var opportunity = new HuntPursuit.Opportunity(urgent, wood, primary, ready + raw, hunger,
+                    Motor.bestHotbarWeaponScore(player));
+                return pursueFood(player, world, currentTick, null, opportunity);
+            }
+        }
+        if (hunt.tracking()) {
             hunt.release();
             route.clear();
         }
@@ -6879,7 +6896,7 @@ final class TaskRunner {
                 return;
             }
             if (tryFloatingMeal(player, currentTick) || gatherFoodDrop(player, currentTick)
-                    || pursueFood(player, world, currentTick, target, false)) return;
+                    || pursueFood(player, world, currentTick, target, null)) return;
             if (gained > 0 || hunt.sawTarget()) {
                 finishActive("partial", "sighted " + target + "; no further safe approach; collected " + gained, currentTick);
             } else if (FoodRecovery.fishing(target)) {
@@ -6979,10 +6996,17 @@ final class TaskRunner {
             && safeQuarry(player, animal.getBlockPos());
     }
 
-    private boolean pursueFood(ClientPlayerEntity player, ClientWorld world, int tick, String species, boolean opportunistic) {
+    private boolean pursueFood(ClientPlayerEntity player, ClientWorld world, int tick, String species,
+                                HuntPursuit.Opportunity opportunity) {
+        boolean opportunistic = opportunity != null;
+        if (!opportunistic && hunt.incidental()) {
+            hunt.release();
+            route.clear();
+        }
         if (hunt.tracking() && !hunt.committed(tick)) {
             hunt.retire(tick);
             route.clear();
+            if (opportunistic) return false;
         }
         var mode = species != null ? HuntPursuit.Mode.SPECIES
             : opportunistic || foodRecovery.leadOnly(active, queue.peekFirst()) ? HuntPursuit.Mode.PASS_BY : HuntPursuit.Mode.FORAGE;
@@ -6999,7 +7023,17 @@ final class TaskRunner {
             if (!affordableQuarry(player, animal, fish, mode, tick)) continue;
             double distance = player.distanceTo(animal);
             double dy = animal.getY() - player.getY();
-            double score = HuntPursuit.score(distance, dy, type.equals("pig") || type.equals("cow"))
+            boolean substantial = type.equals("pig") || type.equals("cow");
+            boolean contact = distance < 5 && Motor.distanceToBox(player.getEyePos(), animal.getBoundingBox()) <= 3;
+            if (opportunistic && !hunt.tracking()) {
+                if (!opportunity.admits(contact, distance <= 5 && LedgeExit.levelPath(player.getBlockPos(),
+                        animal.getBlockPos(), this::ledgeCell), distance, animal.getHealth())) continue;
+                Item meat = huntMeat(type);
+                if (meat == null || !opportunity.canRetrieve(canPickUp(player, meat.getDefaultStack()),
+                        dryMiningRim(animal.getBlockPos()), fish && contact)) continue;
+            }
+            double score = (opportunistic ? opportunity.rank(distance, dy, substantial, contact, animal.getHealth())
+                    : HuntPursuit.score(distance, dy, substantial))
                 + (fish && species == null ? 8 : 0)
                 + (type.equals("chicken") && player.getHungerManager().getFoodLevel() <= 6 ? 4 : 0);
             if (score < bestScore) {
@@ -7012,10 +7046,12 @@ final class TaskRunner {
             if (!hunt.tracking()) {
                 route.clear();
                 pursuitRoute = null;
+                if (opportunistic) hunt.beginDetour(active, player.getPos(), opportunity.stock());
                 if (tracer != null && opportunistic) tracer.event("opportunistic_resource", "kind", "food_animal",
                     "animal", quarry.getType().getName().getString(), "dist", Math.round(player.distanceTo(quarry) * 10) / 10.0);
             }
             hunt.sight(quarry.getId(), quarry.getPos(), tick, opportunistic, fishing);
+            hunt.observeHealth(quarry.getHealth(), tick);
         } else if (!hunt.tracking()) {
             if (mode == HuntPursuit.Mode.PASS_BY || wet) return false;
             HuntPursuit.Lead lead = hunt.recall(species, player.getPos(), tick, player.getHealth());
@@ -7030,7 +7066,9 @@ final class TaskRunner {
         double distance = player.getPos().distanceTo(point);
         boolean inReach = quarry != null && Motor.distanceToBox(player.getEyePos(), quarry.getBoundingBox()) <= 3.0;
         if (inReach) hunt.contact(tick);
-        if (!mode.affordable(hunt.fishing(), inReach, distance, point.y - player.getY(), player.getHealth())
+        if (opportunistic && (!hunt.continuing(active, point, opportunity.stock(), opportunity.urgent())
+                    || quarry != null && !opportunity.efficient(inReach, quarry.getHealth()))
+                || !mode.affordable(hunt.fishing(), inReach, distance, point.y - player.getY(), player.getHealth())
                 || !hunt.closing(distance, tick) || !safeQuarry(player, target)) {
             hunt.retire(tick);
             route.clear();
@@ -7067,7 +7105,7 @@ final class TaskRunner {
             pursuitRoute = null;
             if (quarry != null) {
                 motor.selectBestWeapon();
-                motor.attackEntity(quarry, 0.9f, false);
+                motor.attackEntity(quarry, opportunistic && !opportunity.urgent() ? 1f : .9f, false);
             } else {
                 motor.lookAtPoint(point.add(0, 0.3, 0), Motor.LookMode.NORMAL);
             }
@@ -7077,6 +7115,7 @@ final class TaskRunner {
         }
         double heading = Math.atan2(point.z - player.getZ(), point.x - player.getX());
         if (!hunt.fishing() && player.getHealth() > 6 && Math.abs(point.y - player.getY()) <= 1.3 && !player.horizontalCollision
+                && (!opportunistic || opportunity.urgent() || LedgeExit.levelPath(player.getBlockPos(), target, this::ledgeCell))
                 && !isHeadingIntoWaterOrWall(player, world, heading)) {
             route.clear();
             pursuitRoute = null;
@@ -7092,7 +7131,8 @@ final class TaskRunner {
         }
         // Distant fish are a bearing for a dry approach, not a swimming destination.
         RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.near(target, hunt.fishing() ? 2.2 : 1.6),
-            mode == HuntPursuit.Mode.PASS_BY || player.getHealth() <= 6
+            opportunistic && !opportunity.urgent() ? HuntPursuit.incidentalPath()
+            : mode == HuntPursuit.Mode.PASS_BY || player.getHealth() <= 6
                 ? Pathfinder.Options.surface(0, false) : Pathfinder.Options.travel(0, !hunt.fishing() && player.getHealth() > 10f), tick);
         if (st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.COMPLETE) {
             hunt.retire(tick);

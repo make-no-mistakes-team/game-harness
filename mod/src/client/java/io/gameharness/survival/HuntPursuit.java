@@ -8,6 +8,33 @@ import net.minecraft.util.math.Vec3d;
 /** A brief sighting gap is not a reason to switch quarry. Never retain a live, hidden entity. */
 final class HuntPursuit {
     record Lead(int id, Vec3d pos, int tick, boolean fish) {}
+
+    /** A reserve shortage can justify picking up food without justifying a chase.
+     * Only incidental work uses this gate. Direct food and species orders use Mode. */
+    record Opportunity(boolean urgent, boolean woodFirst, boolean primaryReady, int stock,
+                       int hunger, double weaponScore) {
+        boolean efficient(boolean inReach, float preyHealth) {
+            return urgent || weaponScore >= 7 || inReach && preyHealth <= 1;
+        }
+
+        boolean canRetrieve(boolean room, boolean supported, boolean surfaceFish) {
+            return room && (urgent || supported || surfaceFish);
+        }
+
+        boolean admits(boolean inReach, boolean levelLane, double distance, float preyHealth) {
+            if (urgent) return true;
+            if (primaryReady || stock >= 3 || stock > 0 && hunger >= 17) return false;
+            // A wounded animal already in reach can be finished even by hand.
+            // A pickaxe is not a reason to interrupt tool preparation for a herd.
+            if (!efficient(inReach, preyHealth)) return false;
+            return inReach || !woodFirst && stock == 0 && levelLane && distance <= 5;
+        }
+
+        double rank(double distance, double dy, boolean substantial, boolean inReach, float preyHealth) {
+            return score(distance, dy, substantial) - (inReach ? 4 : 0) - (preyHealth <= 1 ? 2 : 0);
+        }
+    }
+
     enum Mode {
         PASS_BY, FORAGE, SPECIES;
 
@@ -33,6 +60,37 @@ final class HuntPursuit {
     private int collected, lastInventoryDelta;
     private Vec3d failedSchool;
     private int avoidUntil;
+    private TaskRunner.Task detour;
+    private Vec3d departure;
+    private int startingFood, nextDetour;
+    private float lowestHealth;
+
+    void beginDetour(TaskRunner.Task work, Vec3d from, int stock) {
+        detour = work;
+        departure = from;
+        startingFood = stock;
+    }
+
+    boolean incidental() { return detour != null; }
+    boolean belongsTo(TaskRunner.Task work) { return detour != null && detour == work; }
+
+    boolean canStart(int tick) { return tick >= nextDetour; }
+
+    boolean continuing(TaskRunner.Task work, Vec3d at, int stock, boolean urgent) {
+        return belongsTo(work) && stock <= startingFood
+            && departure.squaredDistanceTo(at) <= (urgent ? 144 : 64);
+    }
+
+    static Pathfinder.Options incidentalPath() {
+        return new Pathfinder.Options(false, true, false, false, false, true, 1, 0);
+    }
+
+    // Visible damage can justify time for a second swing. It never credits
+    // an item, extends the deadline, or renews the displacement allowance.
+    void observeHealth(float health, int tick) {
+        if (reached && health < lowestHealth) progressTick = tick;
+        lowestHealth = Math.min(lowestHealth, health);
+    }
 
     void remember(String species, int candidate, Vec3d pos, int tick) {
         if (tick < retryAfter.getOrDefault(candidate, 0)) return;
@@ -116,6 +174,7 @@ final class HuntPursuit {
             bestDistance = Double.POSITIVE_INFINITY;
             progressTick = tick;
             reached = false;
+            lowestHealth = Float.POSITIVE_INFINITY;
         }
         checking = false;
         fishing = fish;
@@ -143,6 +202,8 @@ final class HuntPursuit {
     void release() {
         id = -1;
         lastSeen = null;
+        detour = null;
+        departure = null;
         checking = fishing = false;
     }
 
@@ -154,6 +215,7 @@ final class HuntPursuit {
 
     void retire(int tick) {
         if (tracking()) {
+            if (incidental()) nextDetour = tick + 80;
             retryAfter.values().removeIf(until -> until <= tick);
             retryAfter.put(id, tick + 160);
             if (fishing) {

@@ -327,6 +327,7 @@ final class TaskRunner {
         pathfinder.setFloodResponse(reflexes.flood);
         pathfinder.setRouteMemory(route.memory());
         route.setFloodResponse(reflexes.flood);
+        route.setPickStaging(this::stageTravelPick);
         reflexes.flood.setPortal(portal);
     }
 
@@ -5153,6 +5154,24 @@ final class TaskRunner {
         return new Task("local-repick-" + tick, TaskKind.CRAFT, "stone_pickaxe", 1, null, true, "local");
     }
 
+    private final WaypointTools travelPicks = new WaypointTools();
+
+    // Recheck the belt on every new route cut. A long journey can outlive
+    // several picks without ever passing through the ordinary mining task.
+    private boolean stageTravelPick(BlockState face) {
+        var player = client.player;
+        if (active == null || changingPlan || player == null || !player.isOnGround()
+                || player.isTouchingWater() || player.isUsingItem() || player.hurtTime > 0
+                || motor.breakingProgress() > 0 || !inventorySettled() || route.isMidBridge()
+                || route.overLanding(player.getBlockPos()) || descent.isActivelyDescending()
+                || !safeForFood(player, lastTick)) return false;
+        travelPicks.begin(active, false);
+        Item pick = travelPicks.sparePick(player.getInventory(), face);
+        if (pick == null) return false;
+        return gui.startHotbarSwap(stack -> stack.isOf(pick),
+            slot -> WaypointTools.canFree(slot, route.remainingPlacements()));
+    }
+
     private boolean preparePassagePick(ClientPlayerEntity player, int currentTick) {
         if (activeTicks >= 20 && !fieldWork.limited(active)
                 && route.hasPlan() && player.isOnGround() && !player.isTouchingWater() && !player.isOnFire()
@@ -6842,6 +6861,12 @@ final class TaskRunner {
             return;
         }
         var goal = Pathfinder.Goal.near(target, 1.8);
+        // With an empty belt the pathfinder cannot even price a tunnel.
+        // Do this only once a walk has given way to actual excavation.
+        if (caveJourney.excavating() && !route.hasPlan() && stageTravelPick(null)) {
+            statusText = "equipping the pickaxe for the passage";
+            return;
+        }
         if (caveJourney.excavating() && preparePassagePick(player, tick)) return;
         RouteExecutor.Status st = caveJourney.excavating()
             ? navigateToward(player, goal, Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10, true), tick)

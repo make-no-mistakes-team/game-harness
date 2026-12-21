@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.FallingBlock;
@@ -29,6 +30,7 @@ final class RouteExecutor {
     private final Motor motor;
     private final Perception perception;
     private FloodResponse flood;
+    private Predicate<BlockState> equipPick = face -> false;
 
     private Pathfinder.Plan plan;
     private List<PolarBearSafety.Family> plannedFamilies = List.of();
@@ -53,6 +55,10 @@ final class RouteExecutor {
 
     void setFloodResponse(FloodResponse flood) {
         this.flood = flood;
+    }
+
+    void setPickStaging(Predicate<BlockState> stage) {
+        equipPick = stage;
     }
 
     RouteMemory memory() { return memory; }
@@ -323,6 +329,7 @@ final class RouteExecutor {
                     return failedApproach(step, currentTick);
                 }
                 // A step can outlive the tool that made its original price valid.
+                if (progress == 0 && WaypointTools.rock(st) && equipPick.test(st)) return Status.RUNNING;
                 if (tools != null && !tools.permits(st, player.getInventory())) return Status.RUNNING;
                 if (HeldMining.needsHarvest(st) && !Pathfinder.hasSuitableHotbarTool(player, st)) {
                     perception.recordObserved(bp, st, false);
@@ -411,12 +418,13 @@ final class RouteExecutor {
                                     && !Perception.isUnbreakable(overSt) && !Perception.isHazardBlock(overSt)
                                     && (flood == null || !flood.protects(overhead))
                                     && !perception.isNearKnownLava(overhead.getX(), overhead.getY(), overhead.getZ())) {
-                                if (tools != null && !tools.permits(overSt, player.getInventory())) return Status.RUNNING;
                                 BlockState above = world.getBlockState(overhead.up());
                                 if (fallingRisk(player.getHealth(), player.getBlockPos(), overhead, above)) {
                                     perception.recordObserved(overhead.up(), above, false);
                                     return failedApproach(step, currentTick);
                                 }
+                                if (progress == 0 && WaypointTools.rock(overSt) && equipPick.test(overSt)) return Status.RUNNING;
+                                if (tools != null && !tools.permits(overSt, player.getInventory())) return Status.RUNNING;
                                 var owner = plan;
                                 int index = stepIndex;
                                 motor.mineRouteBlock(overhead, step, () -> plan == owner && stepIndex == index

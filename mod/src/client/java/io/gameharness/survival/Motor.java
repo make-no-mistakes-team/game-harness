@@ -1832,6 +1832,11 @@ final class Motor {
             if (!held.isDamageable()) return selected;
             for (int i = 0; i < 9; i++) if (!inv.getStack(i).isDamageable()) return i;
         }
+        // A step can span several blocks. The tool that paid for the
+        // first one may be gone by the time the second comes into reach.
+        if (purpose == HeldMining.Purpose.ROUTE && WaypointTools.rock(contact)
+                && !inv.getStack(best).isSuitableFor(contact) && WaypointTools.upgrade(inv, contact) != null)
+            return -1;
         return best;
     }
 

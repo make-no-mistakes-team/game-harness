@@ -31,6 +31,53 @@ final class WaypointToolsTest {
         return CraftCapacity.plan(pack, screen, RecipeId.STONE_PICKAXE, 1, false);
     }
 
+    @Test void theNextCutOnAPricedRouteCannotPunchRockWithBothSparePicksInThePack() {
+        var face = Blocks.NETHERRACK.getDefaultState();
+        assertTrue(WaypointTools.rock(face));
+        pack.setStack(6, new ItemStack(Items.WOODEN_PICKAXE));
+        pack.setStack(11, new ItemStack(Items.STONE_PICKAXE));
+        pack.setStack(24, new ItemStack(Items.STONE_PICKAXE));
+        assertEquals(6, Motor.miningSlot(pack, 6, face, .4f, true, HeldMining.Purpose.ROUTE));
+        pack.removeStack(6);
+        assertEquals(-1, Motor.miningSlot(pack, 6, face, .4f, false, HeldMining.Purpose.ROUTE));
+        assertTrue(Motor.miningSlot(pack, 6, face, .4f, false, HeldMining.Purpose.UNBURY) >= 0);
+        pack.setStack(2, pack.removeStack(11));
+        assertEquals(2, Motor.miningSlot(pack, 6, face, .4f, false, HeldMining.Purpose.ROUTE));
+        pack.clear();
+        assertTrue(Motor.miningSlot(pack, 6, face, .4f, false, HeldMining.Purpose.ROUTE) >= 0,
+            "an emergency ascent with no pick keeps the hand escape");
+    }
+
+    @Test void aFieldJourneyEquipsTheRightTierAndKeepsTheNextBridgeFunded() {
+        var journey = new Task("travel", TaskKind.EXPLORE, "seek:a viewpoint", 128, null, true, "field");
+        tools.begin(journey, false);
+        for (int i = 0; i < 7; i++) pack.setStack(i, new ItemStack(Items.STONE_AXE));
+        pack.setStack(7, new ItemStack(Items.COBBLESTONE, 8));
+        pack.setStack(8, new ItemStack(Items.WOODEN_PICKAXE));
+        pack.setStack(9, new ItemStack(Items.IRON_PICKAXE));
+        pack.setStack(15, new ItemStack(Items.STONE_PICKAXE));
+        assertNull(tools.sparePick(pack, Blocks.DIRT.getDefaultState()));
+        var face = Blocks.NETHERRACK.getDefaultState();
+        var pick = tools.sparePick(pack, face);
+        assertEquals(Items.STONE_PICKAXE, pick);
+        var swap = GuiHands.InventorySwap.find(screen, pack, stack -> stack.isOf(pick), false,
+            slot -> WaypointTools.canFree(slot, 8));
+        assertNotNull(swap);
+        assertEquals(8, swap.target().getIndex());
+        pack.setStack(8, pack.removeStack(15));
+        assertNull(tools.sparePick(pack, face));
+        assertEquals(8, Motor.miningSlot(pack, 0, face, .4f, false, HeldMining.Purpose.ROUTE));
+        var ore = Blocks.DEEPSLATE_DIAMOND_ORE.getDefaultState();
+        assertEquals(Items.IRON_PICKAXE, tools.sparePick(pack, ore));
+        assertEquals(-1, Motor.miningSlot(pack, 8, ore, 4.5f, false, HeldMining.Purpose.ROUTE));
+        tools.begin(journey, false);
+        assertEquals(Items.IRON_PICKAXE, tools.sparePick(pack, ore));
+        assertNull(tools.sparePick(pack, ore), "bounded retries on a refused swap");
+        pack.setStack(8, pack.removeStack(9));
+        assertNull(tools.sparePick(pack, ore));
+        assertEquals(8, Motor.miningSlot(pack, 0, ore, 4.5f, false, HeldMining.Purpose.ROUTE));
+    }
+
     @Test void theFirstHardCutAfterBreakingTheLastPickPausesForOneAffordableReplacement() {
         for (int i = 1; i <= 4; i++) pack.setStack(i, new ItemStack(Items.COBBLESTONE, 64));
         pack.setStack(5, new ItemStack(Items.COBBLESTONE, 26));

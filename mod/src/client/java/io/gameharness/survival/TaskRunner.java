@@ -5415,7 +5415,11 @@ final class TaskRunner {
             statusText = search.summary();
             return true;
         }
-        var result = route.tick(tick, true);
+        // A short backstep after opening the lip is still part of the
+        // inspection. Don't look up to the horizon for half a stride.
+        Vec3d view = !lead.audio() && feet.getSquaredDistance(lead.stand()) <= 4
+            && feet.getSquaredDistance(lead.focus()) <= 16 ? Vec3d.ofCenter(lead.focus()) : null;
+        var result = route.tick(tick, true, null, view);
         if (result == RouteExecutor.Status.INVALIDATED || result == RouteExecutor.Status.STUCK) {
             route.clear();
             if (result == RouteExecutor.Status.STUCK) search.retire();

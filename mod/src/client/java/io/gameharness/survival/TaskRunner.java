@@ -264,6 +264,7 @@ final class TaskRunner {
     private int lastAutoTriageTick = -240;
     private int lastAutoTorchTick = -300;
     private int nextLightingStop;
+    private final PassageLighting.Departure departure = new PassageLighting.Departure();
     private boolean autoTorchSessionActive;
     private List<InventoryTriage.Discard> pendingDropSlots;
     private float pendingDropAimYaw;
@@ -377,6 +378,7 @@ final class TaskRunner {
         pickWorkspace.clear();
         lastAutoTorchTick = -300;
         nextLightingStop = 0;
+        departure.reset();
         lastAutoTriageTick = -240;
         pickupRouteId = pursuitId = -1;
         pursuitGoal = null;
@@ -1263,6 +1265,7 @@ final class TaskRunner {
             if (active == null && fieldWork.pending()) active = fieldTask(player, currentTick, true);
             if (active == null) {
                 active = planNextLocalTask(player);
+                active = provisionDescent(active, player, world, currentTick);
                 // Idle is not a task. The next tick still checks reflexes, paid
                 // work, pickups, the queue and authorized field work first.
                 if (active == null && modelControlled) return;
@@ -1317,6 +1320,12 @@ final class TaskRunner {
         if (TaskPolicy.lavaSurvey(active))
             climbTicksSpent = Math.max(climbTicksSpent, survey.travelCredit(activeTicks));
 
+        if (departure.active(active) && !motor.isMining() && !mustFinishAction(currentTick)
+                && (departure.due(player.getBlockPos(), currentTick)
+                    || currentTick % 10 == 0 && nearbyLead(player, currentTick))) {
+            finishActive("partial", "ending local supply stop", currentTick);
+            return;
+        }
         if (fieldWork.beyondReach(active, player.getBlockPos(), currentTick) && !mustFinishAction(currentTick)) {
             finishActive("partial", "local lead did not pay within the authorized search", currentTick);
             return;
@@ -4781,8 +4790,32 @@ final class TaskRunner {
         return kind == TaskKind.MINE_STONE ? 3600 : 2400;
     }
 
-    static boolean needsSpareWoodBeforeLavaCaving(int playerY, int woodUnits) {
-        return playerY >= 48 && woodUnits < 12;
+    private boolean nearbyLead(ClientPlayerEntity player, int tick) {
+        return hasNearbyLavaSources(player, 1)
+            || caves != null && caves.lava.available(perception, player.getBlockPos(), tick);
+    }
+
+    private Task provisionDescent(Task work, ClientPlayerEntity player, ClientWorld world, int tick) {
+        BlockPos feet = player.getBlockPos();
+        if (!departure.eligible(work, modelControlled, feet, tick) || !canMineNow(player)
+                || player.getHealth() <= 12 || player.getHungerManager().getFoodLevel() <= 12
+                || !inventorySettled() || player.isUsingItem() || player.isOnFire() || player.hasVehicle()
+                || InventoryTriage.freeSlots(player) < 2 || perception.hasIncomingArrow()
+                || !perception.activeThreats(player).isEmpty() || reflexes.flood.near(feet)
+                || nearbyLead(player, tick)) return work;
+        var supply = new PassageLighting.Supply(player.getInventory(), world.getFuelRegistry()::getFuelTicks);
+        var stop = supply.nearby(PassageLighting.descent(work, feet.getY()), GuiHands.countItem(player, Items.TORCH),
+            () -> {
+                if (isLocalTaskOnCooldown(TaskKind.MINE_ORE, "coal", tick)) return null;
+                var deposits = new OreDeposits(perception, player.getPos(), true, reflexes.flood::protects);
+                return deposits.fuel(true, blacklistedTargets, p -> p.getSquaredDistance(feet) <= 7 * 7
+                    && !MiningFace.supports(player.getBoundingBox(), p) && availableOre(feet, p)
+                    && !behindRetreat(feet, p));
+            },
+            () -> isLocalTaskOnCooldown(TaskKind.GATHER_BLOCK, "logs", tick) ? null
+                : nearbyTrunk(player, world, null, false));
+        if (stop == null) return work;
+        return departure.begin(localTask(stop.kind(), stop.target(), stop.count(), stop.site()), feet, tick);
     }
 
     /**
@@ -4885,23 +4918,28 @@ final class TaskRunner {
         return new Task("local-repick-" + tick, TaskKind.CRAFT, "stone_pickaxe", 1, null, true, "local");
     }
 
-    private boolean ensureMiningPickaxeOrCraft(ClientPlayerEntity player, int currentTick) {
-        int tier = bestPickaxeTier(player);
-        if (tier >= 2 && active.kind() == TaskKind.DIG_DOWN && activeTicks >= 20 && !fieldWork.limited(active)
+    private boolean preparePassagePick(ClientPlayerEntity player, int currentTick) {
+        if (activeTicks >= 20 && !fieldWork.limited(active)
                 && route.hasPlan() && player.isOnGround() && !player.isTouchingWater() && !player.isOnFire()
                 && !motor.isMining() && !player.isUsingItem() && !route.isMidPillar() && !route.isMidBridge()
                 && !descent.isActivelyDescending() && !changingPlan && !reflexes.flood.near(player.getBlockPos())
                 && player.getHealth() > 12 && player.getHungerManager().getFoodLevel() > 12
                 && !perception.hasIncomingArrow() && perception.visibleHostiles().isEmpty()
                 && PassageLighting.needsSpare(active, player.getBlockY(), player.getInventory(), queue, GuiHands.countStone(player))
-                && route.currentPlan().steps().stream().anyMatch(step -> !step.toBreak().isEmpty())
+                && PassageLighting.rockAhead(route.currentPlan(), player.getBlockPos(), perception::getObserved)
                 && (GuiHands.countItem(player, Items.STICK) >= 4
                     || GuiHands.countPlanks(player) + GuiHands.countLogs(player) * 4 >= 4)
                 && !perception.isNearKnownLava(player.getBlockX(), player.getBlockY(), player.getBlockZ())
                 && canCraftStonePickaxeNow(player)) {
             queueStonePickAndResume(currentTick, GuiHands.countItem(player, Items.STONE_PICKAXE));
-            return false;
+            return true;
         }
+        return false;
+    }
+
+    private boolean ensureMiningPickaxeOrCraft(ClientPlayerEntity player, int currentTick) {
+        int tier = bestPickaxeTier(player);
+        if (tier >= 2 && preparePassagePick(player, currentTick)) return false;
         boolean canCraftStonePick = tier < 2 && canCraftStonePickaxeNow(player);
         if (tier < 1 || (tier < 2 && player.getBlockY() <= 48 && canCraftStonePick)) {
             if (canCraftStonePick) {
@@ -6573,6 +6611,7 @@ final class TaskRunner {
             return;
         }
         var goal = Pathfinder.Goal.near(target, 1.8);
+        if (caveJourney.excavating() && preparePassagePick(player, tick)) return;
         RouteExecutor.Status st = caveJourney.excavating()
             ? navigateToward(player, goal, Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10, true), tick)
             : navigateWalkFirstInOpenCave(player, goal, tick);
@@ -8736,13 +8775,9 @@ final class TaskRunner {
                     && !isLocalTaskOnCooldown(TaskKind.EXPLORE_CAVE, "lava", lastTick)) {
                 return localTask(TaskKind.EXPLORE_CAVE, "lava", player.getBlockY(), null);
             }
-            // Before diving deep for a lava lake at y=-54, carry spare wood + torches + spare stone pickaxe so we never run dry underground!
-            int woodReserve = logs * 4 + planks + sticks;
-            if (needsSpareWoodBeforeLavaCaving(player.getBlockY(), woodReserve)) {
-                return localTask(TaskKind.GATHER_WOOD, "logs", 4, null);
-            }
-            if (torches < 4 && coal >= 2
-                    && hasWoodForRecipe(1, 0, false, sticks, planks, logs, hasTable)
+            // Use stock in hand. Additional supplies depend on a nearby
+            // opportunity and the depth of the route actually selected.
+            if (torches < 4 && coal >= 2 && PassageLighting.batches(0, coal, sticks, planks, logs) == 2
                     && !isLocalTaskOnCooldown(TaskKind.CRAFT, "torch", lastTick)) {
                 return localTask(TaskKind.CRAFT, "torch", 8, null);
             }

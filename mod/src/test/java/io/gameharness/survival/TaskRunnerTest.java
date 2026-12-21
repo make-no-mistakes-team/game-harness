@@ -36,11 +36,15 @@ final class TaskRunnerTest {
     }
 
     @Test
-    void lavaCavingRequiresSpareWoodReserveBeforeDescendingFromSurface() {
-        assertTrue(TaskRunner.needsSpareWoodBeforeLavaCaving(64, 0));
-        assertTrue(TaskRunner.needsSpareWoodBeforeLavaCaving(48, 11));
-        assertFalse(TaskRunner.needsSpareWoodBeforeLavaCaving(48, 12));
-        assertFalse(TaskRunner.needsSpareWoodBeforeLavaCaving(12, 0));
+    void onlyALocalLongDescentCanConsiderAnOptionalSupplyStop() {
+        var departure = new PassageLighting.Departure();
+        var search = new TaskRunner.Task("search", TaskRunner.TaskKind.EXPLORE_CAVE, "lava", -54, null, true, "local");
+        var feet = new BlockPos(0, 57, 0);
+        assertTrue(departure.eligible(search, false, feet, 100));
+        assertFalse(departure.eligible(search, true, feet, 100));
+        assertFalse(departure.eligible(search, false, feet.withY(-50), 100));
+        var model = new TaskRunner.Task("order", TaskRunner.TaskKind.DIG_DOWN, "stone", -54, null, true, "model");
+        assertFalse(departure.eligible(model, false, feet, 100));
     }
 
     @Test

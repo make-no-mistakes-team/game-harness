@@ -2,6 +2,8 @@ package io.gameharness.survival;
 
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -28,13 +30,63 @@ final class PassageLighting {
                 || work.kind() == TaskKind.EXPLORE && !"inspect".equals(work.target())) && dark(sky, block);
     }
 
+    static boolean undergroundRoute(Task task) {
+        return ResourceExpedition.directed(task) && task.target().startsWith("seek:underground:");
+    }
+
+    static int descent(Task work, int feetY) {
+        if (work == null) return 0;
+        int target = switch (work.kind()) {
+            case DIG_DOWN -> work.pos() == null ? work.count() : work.pos().getY();
+            case EXPLORE_CAVE -> work.count() == 0 ? feetY : work.count();
+            default -> feetY;
+        };
+        return Math.max(0, feetY - target);
+    }
+
+    static boolean rockAhead(Pathfinder.Plan plan, BlockPos feet, Function<BlockPos, BlockState> seen) {
+        return plan != null && plan.steps().stream().anyMatch(step -> step.from().getSquaredDistance(feet) <= 4
+            && step.toBreak().stream().anyMatch(cut -> WaypointTools.rock(seen.apply(cut))));
+    }
+
+    record Stop(TaskKind kind, String target, int count, BlockPos site) {}
+
+    /** One optional local lead per departure. Neither a failed tree nor
+     * a short vein is permission to look for more material farther away. */
+    static final class Departure {
+        private Task trip;
+        private BlockPos from;
+        private int started;
+
+        void reset() { trip = null; from = null; }
+
+        boolean eligible(Task work, boolean model, BlockPos feet, int tick) {
+            return !model && work != null && "local".equals(work.source()) && descent(work, feet.getY()) > 32
+                && (from == null || tick - started >= 1200 && feet.getSquaredDistance(from) > 16 * 16);
+        }
+
+        Task begin(Task job, BlockPos feet, int tick) {
+            trip = job;
+            from = feet.toImmutable();
+            started = tick;
+            return job;
+        }
+
+        boolean active(Task job) { return trip != null && trip == job; }
+
+        boolean due(BlockPos feet, int tick) {
+            return tick - started >= 400 || feet.getSquaredDistance(from) > 10 * 10;
+        }
+    }
+
     /** Reprice at each boundary. No credit for the contents of a closed
      * furnace, a future pickup, or tools and offhand stacks as fuel. */
     static final class Supply {
         private static final FurnaceBatch COLD = new FurnaceBatch(0, 0, 0, 0, 0, 200);
-        private int logs, planks, sticks, coal;
+        private int logs, planks, sticks, coal, minedCoal;
         private int logStacks, plankStacks;
-        private boolean furnace, table, pick;
+        private boolean furnace, table;
+        private int picks;
 
         Supply(Inventory pack, ToIntFunction<ItemStack> burn) {
             for (int i = 0; i < Math.min(36, pack.size()); i++) {
@@ -43,10 +95,12 @@ final class PassageLighting {
                 int count = stack.getCount();
                 if (stack.isOf(Items.FURNACE)) furnace = true;
                 else if (stack.isOf(Items.CRAFTING_TABLE)) table = true;
-                else if (TaskRunner.pickaxeTier(stack.getItem()) >= 2) pick = true;
+                else if (TaskRunner.pickaxeTier(stack.getItem()) >= 2 && stack.getMaxDamage() - stack.getDamage() > 8) picks++;
                 else if (stack.isOf(Items.STICK)) sticks += count;
-                else if (stack.isOf(Items.COAL) || stack.isOf(Items.CHARCOAL)) coal += count;
-                else if (stack.isIn(ItemTags.LOGS) && burn.applyAsInt(stack) >= FurnaceBatch.PLANK_TICKS) {
+                else if (stack.isOf(Items.COAL) || stack.isOf(Items.CHARCOAL)) {
+                    coal += count;
+                    if (stack.isOf(Items.COAL)) minedCoal += count;
+                } else if (stack.isIn(ItemTags.LOGS) && burn.applyAsInt(stack) >= FurnaceBatch.PLANK_TICKS) {
                     logs += count;
                     logStacks++;
                 } else if (stack.isIn(ItemTags.PLANKS) && burn.applyAsInt(stack) >= FurnaceBatch.PLANK_TICKS) {
@@ -56,18 +110,39 @@ final class PassageLighting {
             }
         }
 
+        Stop nearby(int levels, int torches, Supplier<BlockPos> deposit, Supplier<BlockPos> trunk) {
+            // Four treads per torch. Estimate up to eight batches, including
+            // two pick repairs and a log's worth of wood for the return.
+            int batches = Math.clamp(Math.ceilDiv(levels - 4 * torches, 16), 0, 8);
+            int shortage = Math.max(0, batches - coal);
+            int sticksNeeded = Math.max(0, batches + 4 - sticks);
+            int wood = 4 + 2 * Math.ceilDiv(sticksNeeded, 4);
+            int cooks = furnace ? shortage : 0;
+            int logsNeeded = cooks + Math.ceilDiv(Math.max(0, wood + Math.ceilDiv(2 * cooks, 3) - planks), 4);
+            if (logs >= logsNeeded && (shortage == 0 || furnace)) return null;
+            if (shortage > 0 && picks > 0 && 4 * logs + planks >= wood) {
+                var ore = deposit.get();
+                if (ore != null) return new Stop(TaskKind.MINE_ORE, "coal", minedCoal + shortage, ore);
+            }
+            if (logs >= logsNeeded) return null;
+            var log = trunk.get();
+            return log == null ? null : new Stop(TaskKind.GATHER_BLOCK, "logs", Math.min(logs + 6, logsNeeded), log);
+        }
+
         int charcoal(Task work, int feetY, Iterable<Task> queued) {
             if (!furnace || coal != 0) return 0;
+            int levels = descent(work, feetY);
+            // Four torches cover about sixteen stair treads. Two planks in
+            // one stack can cook three logs. Never count unrelated residual
+            // heat, or consume an input needed to craft the fuel itself.
+            if (table && picks > 0 && (levels > 0 || undergroundRoute(work))) {
+                int wanted = levels > 32 ? 3 : levels > 16 ? 2 : 1;
+                for (int n = Math.min(wanted, logs); n > 0; n--) {
+                    int reserve = picks > 1 ? 2 : 3;
+                    if (funded(n, n, reserve, queued)) return n;
+                }
+            }
             int max = TaskPolicy.lightingBatch(work, logs, planks, sticks);
-            if (max == 0) return 0;
-            // Four torches cover about sixteen stair treads. On a longer
-            // dig with tools and table packed, price both batches together.
-            boolean longDig = table && pick && work.kind() == TaskKind.DIG_DOWN
-                && (long) feetY - (work.pos() == null ? work.count() : work.pos().getY()) > 16;
-            // Only relax the return reserve for one compatible load with
-            // the fuel already cut. Keep three planks beyond pick handles.
-            if (longDig && logStacks == 1 && plankStacks == 1 && logs >= 2 && planks >= 2
-                    && funded(2, 2, 3, queued)) return 2;
             for (int n = max; n > 0; n--) {
                 if (funded(n, n, TaskPolicy.RETURN_PLANKS, queued)) return n;
             }
@@ -83,15 +158,21 @@ final class PassageLighting {
         }
 
         private boolean funded(int batches, int charcoal, int reserve, Iterable<Task> queued) {
-            // One or two logs need respectively one or two planks in a cold
-            // furnace. prepareSmeltFuel can turn a separate log into four.
-            int wood = (logs - charcoal) * 4 + planks - charcoal;
+            int burn = 0;
+            if (charcoal > 0) {
+                var load = COLD.plan(charcoal, logs, planks + (logs > charcoal ? 4 : 0), FurnaceBatch.PLANK_TICKS);
+                if (load == null || load.input() < charcoal) return false;
+                // Different log or plank stacks may require separate loads.
+                // Price a whole plank per cook when the stack is uncertain.
+                burn = logStacks > 1 || plankStacks > 1 ? charcoal : load.fuel();
+            }
+            int wood = (logs - charcoal) * 4 + planks - burn;
             int handles = batches + 2; // Keep a replacement pick feasible.
             int fuel = coal + charcoal - batches;
             // If the fire leaves no planks, the fuel helper cuts another
             // log before cooking. Only promise a compatible stack once.
-            int stack = planks == charcoal && logStacks == 1 && logs > charcoal ? 4
-                : plankStacks == 1 ? Math.max(0, planks - charcoal) : 0;
+            int stack = planks == burn && logStacks == 1 && logs > charcoal ? 4
+                : plankStacks == 1 ? Math.max(0, planks - burn) : 0;
             for (Task next : queued) {
                 int count = Math.max(1, next.count());
                 if (next.kind() == TaskKind.CRAFT) {
@@ -162,7 +243,7 @@ final class PassageLighting {
     static boolean tunnel(Task work) {
         return work != null && switch (work.kind()) {
             case DIG_DOWN, EXPLORE_CAVE, MINE_ORE, MINE_STONE, GATHER_BLOCK -> true;
-            default -> false;
+            default -> undergroundRoute(work);
         };
     }
 
@@ -173,8 +254,7 @@ final class PassageLighting {
     }
 
     static boolean needsSpare(Task task, int feetY, Inventory inventory, Iterable<Task> queued, int stone) {
-        if (task == null || task.kind() != TaskKind.DIG_DOWN
-                || (long) feetY - (task.pos() != null ? task.pos().getY() : task.count()) < 6) return false;
+        if (descent(task, feetY) < 6 && !undergroundRoute(task)) return false;
         int uses = 0;
         for (int i = 0; i < Math.min(36, inventory.size()); i++) {
             ItemStack tool = inventory.getStack(i);
@@ -182,7 +262,7 @@ final class PassageLighting {
             uses += tool.getMaxDamage() - tool.getDamage();
             if (uses > 8) return false;
         }
-        if (uses == 0 || inventory.count(Items.CRAFTING_TABLE) == 0) return false;
+        if (uses == 0 && !undergroundRoute(task) || inventory.count(Items.CRAFTING_TABLE) == 0) return false;
         int reserve = 0;
         for (Task next : queued) {
             switch (next.kind()) {

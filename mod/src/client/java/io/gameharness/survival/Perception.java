@@ -58,6 +58,8 @@ import net.minecraft.entity.passive.PolarBearEntity;
 import net.minecraft.entity.passive.RabbitEntity;
 import net.minecraft.entity.passive.SheepEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
+import net.minecraft.entity.projectile.ProjectileEntity;
+import net.minecraft.entity.projectile.SmallFireballEntity;
 import net.minecraft.entity.projectile.TridentEntity;
 import net.minecraft.fluid.FluidState;
 import net.minecraft.item.CrossbowItem;
@@ -828,7 +830,8 @@ final class Perception {
                 ? aerialRange : isFoodMob ? animalRange : defaultRange;
             if (distSq > maxRange * maxRange || entity.isInvisibleTo(player)) continue;
 
-            if (entity instanceof PersistentProjectileEntity proj && distSq <= 18.0 * 18.0) {
+            if (entity instanceof ProjectileEntity proj && distSq <= 18.0 * 18.0
+                    && (proj instanceof PersistentProjectileEntity || proj instanceof SmallFireballEntity)) {
                 if (isIncomingProjectile(world, player, eye, proj)) {
                     incomingProjectiles.add(proj);
                 }
@@ -931,16 +934,19 @@ final class Perception {
         visibleEyes.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(player)));
     }
 
-    private boolean isIncomingProjectile(ClientWorld world, ClientPlayerEntity player, Vec3d eye, PersistentProjectileEntity proj) {
-        if (proj.isOnGround() || proj.getOwner() == player) return false;
-        Vec3d vel = proj.getVelocity();
+    static boolean approaching(Vec3d vel, Vec3d toPlayer, boolean fireball) {
         double speed = vel.length();
-        if (speed < 0.25) return false;
-        Vec3d toPlayer = player.getBoundingBox().getCenter().subtract(proj.getPos());
+        // A small fireball starts at 0.1 blocks/tick and accelerates along its ray.
+        if (speed < (fireball ? .05 : .25)) return false;
         double dist = toPlayer.length();
         if (dist < 0.2 || dist > 18.0) return false;
-        double approachDot = vel.multiply(1.0 / speed).dotProduct(toPlayer.multiply(1.0 / dist));
-        if (approachDot < 0.55) return false;
+        return vel.dotProduct(toPlayer) >= .55 * speed * dist;
+    }
+
+    private boolean isIncomingProjectile(ClientWorld world, ClientPlayerEntity player, Vec3d eye, ProjectileEntity proj) {
+        if (proj.isOnGround() || proj.getOwner() == player) return false;
+        if (!approaching(proj.getVelocity(), player.getBoundingBox().getCenter().subtract(proj.getPos()),
+                proj instanceof SmallFireballEntity)) return false;
         // Require unobstructed line-of-sight to the airborne projectile
         BlockHitResult hit = world.raycast(new RaycastContext(
             eye, proj.getPos(), RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, player));
@@ -1009,7 +1015,8 @@ final class Perception {
             return mob.isHolding(Items.BOW) || mob.isHolding(Items.CROSSBOW)
                 ? CombatPlanner.ThreatKind.SKELETON : CombatPlanner.ThreatKind.MELEE_OTHER;
         }
-        if (mob instanceof PillagerEntity || mob instanceof WitchEntity || mob instanceof BlazeEntity
+        if (mob instanceof BlazeEntity) return CombatPlanner.ThreatKind.BLAZE;
+        if (mob instanceof PillagerEntity || mob instanceof WitchEntity
                 || mob instanceof GhastEntity || mob instanceof PiglinEntity && mob.isHolding(Items.CROSSBOW)) {
             return CombatPlanner.ThreatKind.RANGED_OTHER;
         }
@@ -1121,6 +1128,14 @@ final class Perception {
 
     List<Entity> incomingProjectiles() { return incomingProjectiles; }
     boolean hasIncomingArrow() { return !incomingProjectiles.isEmpty(); }
+
+    Vec3d incomingFireballBearing() {
+        for (Entity projectile : incomingProjectiles) {
+            if (projectile instanceof SmallFireballEntity)
+                return projectile.getPos().subtract(projectile.getVelocity().multiply(4));
+        }
+        return null;
+    }
 
     /** A bearing along an admitted flight, not the location or identity of an unseen owner. */
     Vec3d incomingTridentBearing() {

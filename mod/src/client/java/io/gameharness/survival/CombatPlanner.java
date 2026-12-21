@@ -33,10 +33,10 @@ final class CombatPlanner {
     }
 
     enum ThreatKind {
-        CREEPER, BABY_ZOMBIE, SKELETON, TRIDENT_DROWNED, SPIDER, ZOMBIE, RANGED_OTHER, MELEE_OTHER;
+        CREEPER, BABY_ZOMBIE, SKELETON, BLAZE, TRIDENT_DROWNED, SPIDER, ZOMBIE, RANGED_OTHER, MELEE_OTHER;
 
         boolean isRanged() {
-            return this == SKELETON || this == TRIDENT_DROWNED || this == RANGED_OTHER;
+            return this == SKELETON || this == BLAZE || this == TRIDENT_DROWNED || this == RANGED_OTHER;
         }
 
         boolean isFast() {
@@ -99,6 +99,10 @@ final class CombatPlanner {
     ) {
         boolean primed() {
             return kind == ThreatKind.CREEPER && (creeperSwelling || creeperFuse > 0.05f);
+        }
+
+        boolean firingLine() {
+            return kind.isRanged() && dist <= (kind == ThreatKind.BLAZE ? BlazeVolley.RANGE : 18);
         }
 
         boolean tridentRisk() {
@@ -202,7 +206,7 @@ final class CombatPlanner {
     static ThreatInfo firingThreat(List<ThreatInfo> threats) {
         ThreatInfo nearest = null;
         for (var t : threats) {
-            if (!t.kind().isRanged() || t.dist() > 18 || t.occluded()) continue;
+            if (!t.firingLine() || t.occluded()) continue;
             if (nearest == null || t.dist() < nearest.dist()) nearest = t;
         }
         return nearest;
@@ -224,7 +228,7 @@ final class CombatPlanner {
             double weight = switch (t.kind()) {
                 case CREEPER -> (t.creeperSwelling() || t.creeperFuse() > 0.05f) ? 2.0 : 1.35;
                 case BABY_ZOMBIE -> 1.65;
-                case SKELETON, TRIDENT_DROWNED, RANGED_OTHER -> 1.25;
+                case SKELETON, BLAZE, TRIDENT_DROWNED, RANGED_OTHER -> 1.25;
                 case SPIDER -> 1.15;
                 default -> 1.0;
             };
@@ -258,7 +262,7 @@ final class CombatPlanner {
         if (ctx.threats().size() == 1 && ctx.weaponScore() >= 6.5 && ctx.health() >= 11
                 && ctx.food() > 6 && !primary.occluded() && !primary.blastRisk()) {
             boolean shielded = ctx.hasShield() && ctx.shieldReady();
-            if ((ctx.trapped() || separated) && primary.kind() == ThreatKind.SKELETON
+            if ((ctx.trapped() || separated) && (primary.kind() == ThreatKind.SKELETON || primary.kind() == ThreatKind.BLAZE)
                     && primary.dist() <= (shielded && separated ? 14 : 9.5)
                     && (action == TacticalAction.RUSH || action == TacticalAction.SHIELD_ADVANCE
                         || action == TacticalAction.FIGHT)) return action;
@@ -276,7 +280,7 @@ final class CombatPlanner {
     static boolean canTakeRefuge(List<ThreatInfo> hazards) {
         int visible = 0;
         for (var t : hazards) {
-            if (t.dist() > 18) continue;
+            if (t.dist() > 18 && !t.firingLine()) continue;
             if (t.blastRisk() || t.kind().isRanged() || t.dist() < (t.kind().isFast() ? 7.5 : 5.5)) return false;
             if (!t.occluded() && t.dist() <= 11) visible++;
         }
@@ -323,7 +327,7 @@ final class CombatPlanner {
         for (ThreatInfo t : threats) {
             if (!t.occluded()) anyVisible = true;
             if (t.kind().isRanged() && t.dist() <= 14.0) hasRanged = true;
-            if (!t.occluded() && t.kind().isRanged() && t.dist() <= 18) shooters++;
+            if (!t.occluded() && t.firingLine()) shooters++;
         }
 
         if (ctx.stance() == CombatStance.SHELTER && ctx.health() < ctx.maxHealth() && anyVisible) {
@@ -348,11 +352,22 @@ final class CombatPlanner {
                 if (ctx.trapped() && canShelter && ctx.health() <= 9) return TacticalAction.EMERGENCY_SHELTER;
                 return TacticalAction.FLEE;
             }
+            if (primary.kind() == ThreatKind.BLAZE && ctx.incomingArrow() && !shieldUsable)
+                return TacticalAction.FLEE;
             // A broken axe leaves the pick useful for a cornered strike, not
             // for crossing open ground under fire. The executor checks reach.
             if (primary.dist() > 3.1 && underEquipped && shieldUsable) return TacticalAction.FLEE;
             if (primary.dist() <= 3.1 && ctx.health() >= 9 && !underEquipped && shooters == 1) {
                 return shieldUsable && ctx.incomingArrow() ? TacticalAction.SHIELD_HOLD : TacticalAction.FIGHT;
+            }
+            if (primary.kind() == ThreatKind.BLAZE && primary.dist() > 3.1) {
+                if (underEquipped || ctx.health() < 12 || ctx.food() <= 6 || threats.size() != 1)
+                    return TacticalAction.FLEE;
+                if (ctx.incomingArrow()) return shieldUsable ? TacticalAction.SHIELD_HOLD : TacticalAction.FLEE;
+                if (shieldUsable) return TacticalAction.SHIELD_ADVANCE;
+                // The executor also requires enough time before the next volley.
+                return primary.dist() <= 7 && ctx.health() >= 16 && ctx.stance() != CombatStance.DEFENSIVE
+                    ? TacticalAction.RUSH : TacticalAction.FLEE;
             }
             if (!shieldUsable && !underEquipped && ctx.health() >= 11 && ctx.food() > 6
                     && primary.kind() == ThreatKind.SKELETON && primary.dist() <= 9.5
@@ -468,7 +483,7 @@ final class CombatPlanner {
             // from one inside. Actual column overlap is checked separately, including the cap.
             if (!exiting && t.y() >= burrowRimY) continue;
             if (t.tridentRisk()) return true;
-            if (!t.occluded() && (t.dist() <= 3.8 || (exiting && t.kind().isRanged() && t.dist() <= 18))) {
+            if (!t.occluded() && (t.dist() <= 3.8 || (exiting && t.firingLine()))) {
                 return true;
             }
         }
@@ -479,6 +494,7 @@ final class CombatPlanner {
     static boolean safeToBurrow(List<ThreatInfo> threats, boolean underFire) {
         if (underFire) return false;
         for (ThreatInfo t : threats) {
+            if (t.kind() == ThreatKind.BLAZE && t.rangedDrawing() && t.firingLine()) return false;
             if (t.tridentRisk() || t.dist() <= (t.kind().isRanged() ? 16 : t.kind().isFast() ? 10 : 7)) return false;
         }
         return true;
@@ -492,7 +508,7 @@ final class CombatPlanner {
             if (t.blastRisk()) return false;
             double gap = t.kind().isRanged() ? (t.rangedDrawing() || t.tridentRisk() ? 18 : 16)
                 : 2.8 + ticksLeft * (t.kind().isFast() ? 0.23 : 0.14);
-            if (t.dist() > gap) continue;
+            if (t.dist() > gap && !(t.kind() == ThreatKind.BLAZE && t.rangedDrawing() && t.firingLine())) continue;
             if (!t.occluded() || !breaksSight((int) Math.floor(px), py, (int) Math.floor(pz), t, probe)) return false;
         }
         return true;
@@ -505,6 +521,11 @@ final class CombatPlanner {
     static Approach meleeStep(double px, int py, double pz, float yaw, ThreatInfo target,
                               List<ThreatInfo> threats, CellProbe probe, double range,
                               float cooldown, boolean flank, int side) {
+        if (target.kind() == ThreatKind.BLAZE && target.rangedDrawing() && target.dist() >= 2
+                && Math.hypot(target.x() - px, target.z() - pz) >= 1.95) {
+            // Close behind the shield to interrupt a volley with point-blank melee.
+            return approach(px, py, pz, yaw, target, threats, probe, false, side);
+        }
         double spacing = target.kind().isRanged() ? 1.3 : cooldown < 0.75f ? 2.45 : 1.9;
         if (range < spacing) {
             var kite = computeCombatKiteBearing(px, py, pz, target, threats, probe);
@@ -533,6 +554,11 @@ final class CombatPlanner {
                                      boolean counter) {
         double tx = target.x() - px, tz = target.z() - pz;
         double len = Math.max(0.01, Math.hypot(tx, tz));
+        boolean blaze = target.kind() == ThreatKind.BLAZE;
+        if (blaze && (target.occluded() || len < 1.25)) return null;
+        // A hovering target supplies no evidence of a floor. Allow a level approach
+        // one observed stretch at a time, but verify the final stance or any ascent.
+        boolean needStance = counter || blaze && (len < 5 || Math.abs(target.y() - py) > 1.5);
         int x = (int) Math.floor(px), z = (int) Math.floor(pz);
         double best = Double.NEGATIVE_INFINITY;
         double bestX = 0, bestZ = 0;
@@ -560,13 +586,14 @@ final class CombatPlanner {
             if (intercepted) continue;
             int endX = (int) Math.floor(sx + dx), endZ = (int) Math.floor(sz + dz);
             boolean runout = (endX != bx || endZ != bz) && dryStep(probe, bx, by, bz, endX, endZ) != Integer.MIN_VALUE;
+            if (blaze && !needStance && !runout) continue;
             if (by > py && !safeLaunch(probe, x, py, z, bx, bz, endX, endZ)) continue;
             double lateral = (tx * dz - tz * dx) / len;
             double score = forward * 5 + (runout ? 1 : 0);
             if (flank) score += Math.abs(lateral) * 5 + lateral * side * 2;
             if (target.y() >= py + 1) score += (by - py) * 5;
             else if (by != py) score -= 0.75;
-            if (score > best && (!counter || dryApproach(bx, by, bz, target, probe))) {
+            if (score > best && (!needStance || dryApproach(bx, by, bz, target, probe))) {
                 best = score;
                 bestX = dx;
                 bestZ = dz;
@@ -1007,7 +1034,7 @@ final class CombatPlanner {
                 case CREEPER -> 2.4;
                 case BABY_ZOMBIE -> 1.7;
                 case SPIDER -> 1.3;
-                case SKELETON, TRIDENT_DROWNED, RANGED_OTHER -> 0.85;
+                case SKELETON, BLAZE, TRIDENT_DROWNED, RANGED_OTHER -> 0.85;
                 default -> 1.25;
             };
             double w = kindW / (d * d);

@@ -32,9 +32,11 @@ final class CombatPursuit {
     private double anchorX, anchorZ;
     private int lastFlight = -100;
     private int shooterId;
+    final BlazeVolley blaze = new BlazeVolley();
 
     void reset() {
         contacts.clear();
+        blaze.reset();
         focusUntil = 0;
         aloneSince = packProgress = packTick = -1;
         fireSeen = lastFlight = -100;
@@ -44,7 +46,12 @@ final class CombatPursuit {
     /** A static guard may never have started steering. Measure separation independently
      * of the escape keys, incoming arrows, changes of target and shield durability. */
     void watchFire(int tick, Vec3d pos, List<CombatPlanner.ThreatInfo> threats, Vec3d flight) {
+        watchFire(tick, pos, threats, flight, null);
+    }
+
+    void watchFire(int tick, Vec3d pos, List<CombatPlanner.ThreatInfo> threats, Vec3d flight, Vec3d fireball) {
         var shooter = CombatPlanner.firingThreat(threats);
+        blaze.watch(tick, threats.size() == 1 ? shooter : null, fireball);
         if (shooter == null && flight == null) {
             if (tick - fireSeen > 16) pinnedSince = -1;
         } else {
@@ -57,7 +64,8 @@ final class CombatPursuit {
         }
         // The attacking pose can last an entire encounter. Only a witnessed flight
         // along a lone shooter's bearing buys a reload window. Never inspect its owner.
-        if (shooter == null || shooter.occluded() || threats.size() != 1 || shooter.tridentRisk()) {
+        if (shooter == null || shooter.occluded() || threats.size() != 1 || shooter.tridentRisk()
+                || shooter.kind() == CombatPlanner.ThreatKind.BLAZE || blaze.bearing(tick) != null) {
             lastFlight = -100;
         } else if (flight != null) {
             double ax = flight.x - pos.x, az = flight.z - pos.z;
@@ -76,7 +84,7 @@ final class CombatPursuit {
 
     boolean opening(int tick) {
         int elapsed = tick - lastFlight;
-        return elapsed >= 3 && elapsed <= 30;
+        return blaze.canCommit(tick, 0) || elapsed >= 3 && elapsed <= 30;
     }
 
     /** Give an explicit attack time to line up and fire. Reissuing the same

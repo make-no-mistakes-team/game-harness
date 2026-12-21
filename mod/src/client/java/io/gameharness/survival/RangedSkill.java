@@ -150,6 +150,18 @@ final class RangedSkill {
     }
 
     String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, int tick) {
+        return tick(task, player, world, tick, null);
+    }
+
+    /** A loot hunt can borrow bow execution for one already sighted quarry.
+     * The caller still owns its inventory baseline and the pickup receipt. */
+    boolean shootQuarry(TaskRunner.Task task, LivingEntity quarry, ClientPlayerEntity player, ClientWorld world, int tick) {
+        if (quarry == null || !quarry.isAlive()) return false;
+        if (focus != null && focus != quarry) reset();
+        return tick(task, player, world, tick, quarry) == null;
+    }
+
+    private String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, int tick, LivingEntity quarry) {
         String species = FoodRecovery.target(task);
         if (swapping && !gui.isBusy()) {
             swapping = false;
@@ -171,9 +183,10 @@ final class RangedSkill {
         }
         if (focus != null && tick - startedAt > 600) return stop("no decisive result against " + species);
 
-        Aim aim = acquire(player, world, species);
+        Aim aim = acquire(player, world, species, quarry);
         if (aim == null) {
             interrupt();
+            if (quarry != null) return stop("no clear shot at " + species);
             if (focus == null) return stop(obstructed.isEmpty() ? "no visible " + species : "no safe clear shot at " + species);
             if (tick - seenAt <= 24 || impact.waiting(tick)) {
                 // Extrapolate only from the last two witnessed positions, never the hidden entity.
@@ -306,9 +319,10 @@ final class RangedSkill {
 
     private record Aim(Entity owner, Entity part, Vec3d point, boolean melee) {}
 
-    private Aim acquire(ClientPlayerEntity player, ClientWorld world, String species) {
+    private Aim acquire(ClientPlayerEntity player, ClientWorld world, String species, LivingEntity quarry) {
         List<? extends Entity> seen = species.equals("end_crystal") ? perception.visibleCrystals() : perception.visibleLiving();
         for (Entity entity : seen) {
+            if (quarry != null && entity != quarry) continue;
             if (focus != null && entity != focus || obstructed.contains(entity.getId()) || !eligible(entity, player)
                     || !id(entity).equals(species)) continue;
             if (entity instanceof EndCrystalEntity && !safeCrystalDistance(entity.squaredDistanceTo(player))) {

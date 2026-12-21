@@ -158,6 +158,10 @@ final class RouteExecutor {
     }
 
     Status tick(int currentTick, boolean allowTorches, WaypointTools tools) {
+        return tick(currentTick, allowTorches, tools, null);
+    }
+
+    Status tick(int currentTick, boolean allowTorches, WaypointTools tools, Vec3d workView) {
         var player = client.player;
         var world = client.world;
         if (player == null || world == null || plan == null || stepIndex >= plan.steps().size()) {
@@ -410,9 +414,13 @@ final class RouteExecutor {
             }
         }
 
-        // The feet own this landing; the eyes can already acquire the next
-        // face. Previewing a plan never authorizes a cut, placement or jump.
-        boolean steerLook = !lookAhead(player, step);
+        // A drop can own the next turn. Letting both the preview and the
+        // alignment write a camera goal restarts the same stroke every tick.
+        boolean nearLavaDrop = nearLavaEdge(step.to()) || nearLavaEdge(player.getBlockPos())
+            || step.kind() == Pathfinder.MoveKind.DROP && cornerFlow(perception, step.from(), step.to());
+        boolean align = liningUp(step, nearLavaDrop, player.isOnGround(), player.isTouchingWater(), player.getY());
+        if (!align && workView != null) motor.keepWorkInView(workView);
+        boolean steerLook = !align && !lookAhead(player, step);
 
         // Stay with the landing until contact. Continuing to press forward until the
         // center is underfoot carries a jumping player off a one-block-wide tread.
@@ -436,8 +444,6 @@ final class RouteExecutor {
         boolean needJump = shouldJump(player, step);
         boolean nextIsBridge = plan != null && stepIndex + 1 < plan.steps().size()
             && plan.steps().get(stepIndex + 1).kind() == Pathfinder.MoveKind.BRIDGE;
-        boolean nearLavaDrop = nearLavaEdge(step.to()) || nearLavaEdge(player.getBlockPos())
-            || step.kind() == Pathfinder.MoveKind.DROP && cornerFlow(perception, step.from(), step.to());
         boolean cliff = Pathfinder.besideCliff(perception, step.to())
             || Pathfinder.besideCliff(perception, player.getBlockPos());
         boolean canSprint = !nextIsBridge && !nearLavaDrop && !cliff && canSprintSegment(player, stepIndex);
@@ -449,9 +455,7 @@ final class RouteExecutor {
             steerTarget = Vec3d.ofBottomCenter(step.to());
         }
 
-        if (nearLavaDrop && step.kind() == Pathfinder.MoveKind.DROP && player.isOnGround()
-                && !player.isTouchingWater() && step.from().getY() - step.to().getY() == 1
-                && player.getY() > step.to().getY() + .65) {
+        if (align) {
             // Sneak clamps even a one-block descent. Line up without leaving
             // the lip; release only for a witnessed, still-clear broad terrace.
             int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
@@ -461,7 +465,7 @@ final class RouteExecutor {
                     && dryTerrace(step, perception::getObserved, world::getBlockState)) {
                 motor.releaseForStep();
                 motor.moveRelativeToYaw(dx, dz, false, false);
-            } else {
+            } else if (!onApproach(step, player.getPos())) {
                 motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, true, false);
             }
             return Status.RUNNING;
@@ -564,13 +568,23 @@ final class RouteExecutor {
         return false;
     }
 
-    static boolean terraceAligned(Pathfinder.Step step, Vec3d pos, Vec3d velocity, float yaw) {
+    static boolean liningUp(Pathfinder.Step step, boolean exposed, boolean grounded, boolean wet, double height) {
+        return exposed && step.kind() == Pathfinder.MoveKind.DROP && grounded && !wet
+            && step.from().getY() - step.to().getY() == 1 && height > step.to().getY() + .65;
+    }
+
+    static boolean onApproach(Pathfinder.Step step, Vec3d pos) {
         BlockPos from = step.from();
         int dx = step.to().getX() - from.getX(), dz = step.to().getZ() - from.getZ();
         double x = pos.x - from.getX() - .5, z = pos.z - from.getZ() - .5;
         return Math.abs(dx) + Math.abs(dz) == 1 && Math.abs(pos.y - from.getY()) < .05
             && x * dx + z * dz >= -.2 && x * dx + z * dz <= 1
-            && Math.abs(x * dz - z * dx) <= .12 && Math.abs(velocity.x * dz - velocity.z * dx) <= .02
+            && Math.abs(x * dz - z * dx) <= .12;
+    }
+
+    static boolean terraceAligned(Pathfinder.Step step, Vec3d pos, Vec3d velocity, float yaw) {
+        int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
+        return onApproach(step, pos) && Math.abs(velocity.x * dz - velocity.z * dx) <= .02
             && Math.abs(MathHelper.wrapDegrees(yaw - Math.toDegrees(Math.atan2(-dx, dz)))) <= 4;
     }
 

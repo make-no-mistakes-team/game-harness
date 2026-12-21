@@ -3185,13 +3185,13 @@ final class PortalCaster {
                 return player.getBlockPos().equals(dest) || !player.isOnGround();
             }
         }
+        Vec3d view = null;
         if (site != null && player.getBlockPos().getSquaredDistance(dest) <= 3.5 * 3.5) {
-            Vec3d view = approach != null ? Vec3d.ofCenter(approach.source())
+            view = approach != null ? Vec3d.ofCenter(approach.source())
                 : Vec3d.ofCenter(site.a1()).lerp(Vec3d.ofCenter(site.a2()), .5);
-            motor.keepWorkInView(view);
         }
         if (!route.isMidBridge() && !route.isMidPillar()) motor.walkOnWorkPad();
-        RouteExecutor.Status st = route.tick(currentTick, false);
+        RouteExecutor.Status st = route.tick(currentTick, false, null, view);
         if (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.INVALIDATED) {
             if (tracer != null) tracer.event("portal_landing", "stage", stage.name(), "target", dest.toShortString(),
                 "feet", player.getBlockPos().toShortString(), "result", st.name());

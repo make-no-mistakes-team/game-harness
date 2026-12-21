@@ -169,6 +169,34 @@ final class TravelGazeTest {
         assertFalse(RouteExecutor.dryTerrace(drop, map::get, map::get), "one-wide ledge");
     }
 
+    @Test void turnTowardAnExposedLandingOnceWithoutShufflingOnTheApproach() {
+        var lip = BlockPos.ORIGIN;
+        var drop = step(lip, lip.south().down(), DROP);
+        assertTrue(RouteExecutor.liningUp(drop, true, true, false, 0));
+        assertFalse(RouteExecutor.liningUp(drop, false, true, false, 0));
+        assertFalse(RouteExecutor.liningUp(drop, true, false, false, -.2));
+        assertFalse(RouteExecutor.liningUp(drop, true, true, true, 0));
+        assertFalse(RouteExecutor.onApproach(drop, new Vec3d(.74, 0, .48)));
+        var center = new Vec3d(.54, 0, .48);
+        assertTrue(RouteExecutor.onApproach(drop, center));
+        for (int hz : new int[]{20, 30, 60, 144}) {
+            for (float initial : new float[]{-124, 135, 174, -168}) {
+                var motion = new CameraMotion();
+                float yaw = initial, pitch = 66;
+                int frame = 0;
+                for (; frame < hz * 1.5 && !RouteExecutor.terraceAligned(drop, center, Vec3d.ZERO, yaw); frame++) {
+                    if (frame == 0 || frame * 20 / hz != (frame - 1) * 20 / hz)
+                        motion.aim(yaw, pitch, 0, 28, Motor.LookMode.NORMAL, false, true, frame * 20 / hz, frame + 1);
+                    motion.step(MathHelper.wrapDegrees(-yaw), 28 - pitch, 1.0 / hz);
+                    yaw += (float) motion.yawStep;
+                    pitch += (float) motion.pitchStep;
+                }
+                assertTrue(RouteExecutor.terraceAligned(drop, center, Vec3d.ZERO, yaw), "landing turn at " + hz);
+                assertTrue(frame * 20.0 / hz < 29, "start walking within the travel budget");
+            }
+        }
+    }
+
     @Test void theFarCornerOfARecessCanBrakeASkewedStepEvenWithAClearCenter() {
         VanillaTags.load();
         for (var dir : net.minecraft.util.math.Direction.Type.HORIZONTAL) {

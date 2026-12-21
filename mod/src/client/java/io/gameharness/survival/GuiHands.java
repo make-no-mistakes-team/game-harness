@@ -34,7 +34,6 @@ import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.AbstractCraftingScreenHandler;
 import net.minecraft.screen.FurnaceScreenHandler;
-import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.text.TranslatableTextContent;
@@ -330,7 +329,7 @@ final class GuiHands {
     private int furnaceBefore;
     private FurnaceBatch.Load furnaceLoad;
     private FurnaceBatch furnaceTake;
-    private boolean pendingLootContainer;
+    private ChestVisit loot;
     private List<InventoryTriage.Discard> pendingDropSlots;
     private boolean discarding;
     final InventoryTriage.DiscardMemory discarded = new InventoryTriage.DiscardMemory();
@@ -513,7 +512,8 @@ final class GuiHands {
         furnaceItem = null;
         furnaceLoad = null;
         furnaceTake = null;
-        pendingLootContainer = false;
+        if (loot != null) loot.cancel("container transfer interrupted");
+        loot = null;
         pendingDropSlots = null;
         discarding = false;
         recoveryScreen = null;
@@ -714,14 +714,20 @@ final class GuiHands {
         return true;
     }
 
-    /** Loot items from an already-opened chest/barrel container screen via genuine shift-clicks. */
-    boolean startLootOpenContainer() {
-        if (isBusy()) return false;
-        clearState();
-        pendingLootContainer = true;
-        closeWhenDone = true;
-        beginJob();
+    boolean startLootOpenContainer(ChestVisit visit, int tick) {
+        if (isBusy() || !(client.currentScreen instanceof GenericContainerScreen screen)
+                || client.player.currentScreenHandler != screen.getScreenHandler()) return false;
+        CampTransfer transfer = visit.bind(screen.getScreenHandler(), tick);
+        if (transfer == null) return false;
+        startCampJob(transfer);
+        loot = visit;
         return true;
+    }
+
+    void releaseLoot(ChestVisit visit) {
+        if (loot != visit) return;
+        if (isBusy()) abort();
+        else acknowledgeDone();
     }
 
     boolean startCacheTransfer(CacheMode mode) {
@@ -1020,29 +1026,6 @@ final class GuiHands {
                 swap.enqueue(actions, waterRescue);
                 pendingSwap = false;
                 if (!waterRescue) waitUntilNs = System.nanoTime() + randMs(85, 130);
-            } else if (pendingLootContainer) {
-                if (!(screen instanceof GenericContainerScreen)
-                        || !(screen.getScreenHandler() instanceof GenericContainerScreenHandler csh)) {
-                    fail("not_container_screen");
-                    return;
-                }
-                if (jobTicks < 4) return;
-                int containerSlots = csh.getRows() * 9;
-                for (int i = 0; i < containerSlots && i < csh.slots.size(); i++) {
-                    Slot s = csh.getSlot(i);
-                    if (s.hasStack()) {
-                        actions.add(new GuiAction(s, ClickKind.SHIFT_RESULT, s.getStack().copy(), ItemStack.EMPTY));
-                    }
-                }
-                pendingLootContainer = false;
-                if (actions.isEmpty()) {
-                    finish();
-                    return;
-                }
-                if (screenOpenedBeatPending) {
-                    waitUntilNs = System.nanoTime() + randMs(90, 140);
-                    screenOpenedBeatPending = false;
-                }
             } else if (furnaceHandler != null) {
                 if (screen.getScreenHandler() != furnaceHandler || player.currentScreenHandler != furnaceHandler) {
                     fail("furnace_screen_changed");
@@ -1097,7 +1080,7 @@ final class GuiHands {
                 screenOpenedBeatPending = false;
             }
             if (move.quickMove()) {
-                actions.add(new GuiAction(move.source(), ClickKind.SHIFT_RESULT, move.stack(), ItemStack.EMPTY));
+                actions.add(move.quickAction());
             } else {
                 planSplit(move);
             }
@@ -1367,7 +1350,7 @@ final class GuiHands {
         String scr = client.currentScreen != null ? client.currentScreen.getClass().getSimpleName() : "none";
         if (closeWhenDone && client.currentScreen instanceof HandledScreen<?>) {
             if (!canCloseScreen()) { fail(CraftCapacity.FULL); return; }
-            closed = closeMenu(false);
+            closed = loot == null ? closeMenu(false) : loot.close(camp, () -> closeMenu(false));
             if (!closed) { fail("inventory_close_blocked"); return; }
         }
         if (tracer != null) {
@@ -1375,11 +1358,13 @@ final class GuiHands {
             tracer.event(skipped ? "gui_job_skipped" : "gui_job_done",
                 "closed", closed, "screen", scr);
         }
+        if (loot != null && !closed) loot.cancel("container closure unconfirmed");
         state = recoveryScreen != null && (pendingRecipe != null || pendingDynamicRecipe != null) ? State.FAILED : State.DONE;
         closeWhenDone = false;
     }
 
     private void fail(String reason) {
+        if (loot != null) loot.cancel(reason);
         cancelDrag();
         failReason = reason;
         if (tracer != null) {

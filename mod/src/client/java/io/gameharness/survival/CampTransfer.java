@@ -15,6 +15,9 @@ import net.minecraft.screen.slot.Slot;
 final class CampTransfer {
     record Move(Slot source, Slot destination, ItemStack stack, int amount, int carriedBefore, int storedBefore) {
         boolean quickMove() { return destination == null; }
+        GuiHands.GuiAction quickAction() {
+            return new GuiHands.GuiAction(source, GuiHands.ClickKind.SHIFT_RESULT, stack, ItemStack.EMPTY);
+        }
     }
 
     final ScreenHandler handler;
@@ -22,6 +25,7 @@ final class CampTransfer {
     private final int containerSize;
     private final boolean deposit;
     private int moved;
+    private final Map<String, Integer> received = new LinkedHashMap<>();
     private boolean full;
     private final FurnaceBatch.Output furnaceOutput;
     private final Item outputItem;
@@ -63,10 +67,14 @@ final class CampTransfer {
         // Record only the result slot, not returned raw input or spare fuel
         // (which can even be the same item as the result, e.g. charcoal).
         if (furnaceOutput != null && !furnaceOutput.confirmMove(pending.source.id, pending.amount)) return false;
+        if (!deposit && handler instanceof GenericContainerScreenHandler)
+            received.merge(id(pending.stack), pending.amount, Integer::sum);
         moved += pending.amount;
         pending = null;
         return true;
     }
+
+    Map<String, Integer> received() { return Map.copyOf(received); }
 
     private int count(boolean carried, ItemStack match) {
         int total = 0;

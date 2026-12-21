@@ -285,7 +285,9 @@ final class TaskRunner {
     private int smeltDryRetryTicks;
     private int lastHeadingBadFlipTick = -100;
     private int headingBadFlipStreak;
-    private final Set<BlockPos> lootedContainers = new HashSet<>();
+    private final ChestVisit.Memory containers = new ChestVisit.Memory();
+    private final ChestVisit.Approach chestApproach = new ChestVisit.Approach();
+    private ChestVisit chestVisit;
     private int waterFillAimStableTicks;
     private final WaterSearch waterSearch = new WaterSearch();
     private int waterFillCooldownTicks;
@@ -369,6 +371,9 @@ final class TaskRunner {
         pickupRouteId = pursuitId = -1;
         pursuitGoal = null;
         orders.clear();
+        chestVisit = null;
+        containers.clear();
+        chestApproach.clear();
         fieldWork.clear();
         observation.clear();
         portalOptions = PortalOptions.EMPTY;
@@ -642,7 +647,7 @@ final class TaskRunner {
      * Re-evaluate on every dispatch so a reply received during a click, a jump or
      * an individual cut doesn't sit behind several minutes of excavation. */
     private boolean mustFinishAction(int tick) {
-        return gui.isBusy() || pendingDropSlots != null || pendingUse != null || furnacePickup != null
+        return gui.isBusy() || pendingDropSlots != null || pendingUse != null || furnacePickup != null || chestVisit != null
             || ledgeCut != null && tick < ledgeCutUntil
             || eyes.committed() || camp.committed() || smeltCommitted() || passageCommitted() || route.isMidPillar() || route.isMidBridge()
             || crossing.active() || course.swimming() || descent.isActivelyDescending() || !portal.canPause()
@@ -951,6 +956,11 @@ final class TaskRunner {
         // The entity list can still be empty while joining or changing
         // dimensions. Don't spend approach or pickup attempts on that view.
         if (client.currentScreen instanceof net.minecraft.client.gui.screen.DownloadingTerrainScreen) return;
+        if (!containers.visited().isEmpty())
+            containers.observe(player.getBlockPos(), InventoryTriage.freeSlots(player), perception::getObserved);
+        // Consume a visit before generic menu cleanup, new jobs or plan release.
+        // The successful transfer usually closed its screen on the previous tick.
+        if (chestVisit != null && tickChestVisit(player, currentTick)) return;
 
         // 0. If GUI hands are currently active (crafting/furnace/hotbar swap/inventory triage), let GUI finish smoothly!
         if (gui.isBusy()) {
@@ -4291,26 +4301,20 @@ final class TaskRunner {
         if (!perception.visibleHostiles().isEmpty()) return false;
         boolean healthyForNonFood = player.getHealth() >= 13.0f;
 
-        // If a loot container screen was just opened opportunistically, shift-loot it cleanly!
-        if (client.currentScreen instanceof GenericContainerScreen) {
-            gui.startLootOpenContainer();
-            gui.tick();
-            statusText = "looting nearby container";
-            return true;
-        }
-
         BlockPos feet = player.getBlockPos();
 
         // 1. Unopened chest/barrel directly within reach (<= 4.5m): open & loot free gear/resources!
         BlockPos nearChest = healthyForNonFood
-            ? perception.nearestObserved(perception.observedContainers(), feet, 4.5, lootedContainers)
+            ? perception.nearestObserved(perception.observedContainers(), feet, 4.5, containers.visited())
             : null;
-        if (nearChest != null && !camp.owns(nearChest) && !blacklistedTargets.contains(nearChest)
+        if (nearChest != null && !changingPlan && !blacklistedTargets.contains(nearChest)
                 && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(nearChest)) <= Motor.REACH_SQ
+                && ChestVisit.passBy(nearChest, world.getBlockState(nearChest), queue, camp::owns)
                 && motor.findAimPoint(nearChest) != null) {
             motor.lookAtPoint(Vec3d.ofCenter(nearChest), Motor.LookMode.FINE);
+            BlockState offer = world.getBlockState(nearChest);
             if (motor.interactBlock(nearChest)) {
-                lootedContainers.add(nearChest.toImmutable());
+                chestVisit = new ChestVisit(active, nearChest, offer, currentTick);
                 if (tracer != null) tracer.event("opportunistic_resource", "kind", "container", "pos", nearChest.toShortString());
             }
             statusText = "opening nearby loot container";
@@ -7373,6 +7377,37 @@ final class TaskRunner {
         statusText = "entering " + active.target();
     }
 
+    private boolean tickChestVisit(ClientPlayerEntity player, int tick) {
+        ChestVisit visit = chestVisit;
+        if (changingPlan || active != visit.owner) visit.cancel("container order retired");
+        if (visit.opening()) {
+            if (visit.expired(tick)) visit.cancel("container did not open");
+            else if (client.currentScreen == null) {
+                statusText = "waiting for container";
+                return true;
+            } else if (camp.owns(visit.site) || !visit.matches(client.world.getBlockState(visit.site))
+                    || !gui.startLootOpenContainer(visit, tick)) {
+                visit.cancel("unexpected container or menu");
+            }
+        }
+        if (visit.result() == null && gui.isBusy()) return false;
+        if (visit.result() == null) visit.cancel("container transfer interrupted");
+        gui.releaseLoot(visit);
+        chestVisit = null;
+        containers.remember(visit, InventoryTriage.freeSlots(player));
+        var result = visit.result();
+        statusText = result.detail();
+        if (visit.direct() && active == visit.owner) {
+            finishActive(result.outcome(), result.detail(), tick);
+        } else if (!visit.direct()) {
+            // A pass-by pickup is not the outcome of the interrupted journey.
+            Task local = localTask(TaskKind.INTERACT_BLOCK, "container", 1, visit.site);
+            recordReceipt(new TaskReceipt(local.id(), "interact_block", local.target(),
+                result.outcome(), result.detail(), tick));
+        }
+        return true;
+    }
+
     private void tickInteractBlock(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         Block portalBlock = gate(active);
         if (portalBlock != null) {
@@ -7384,18 +7419,8 @@ final class TaskRunner {
             return;
         }
         if (client.currentScreen instanceof GenericContainerScreen) {
-            if (gui.state() == GuiHands.State.DONE) {
-                gui.abort();
-                finishActive("completed", "looted " + active.target(), currentTick);
-                return;
-            }
-            if (gui.state() == GuiHands.State.FAILED) {
-                gui.abort();
-                finishActive("partial", "container loot ended", currentTick);
-                return;
-            }
-            gui.startLootOpenContainer();
-            statusText = "looting container";
+            gui.closeOpenScreen();
+            statusText = "closing unmatched container";
             return;
         }
         if (client.currentScreen instanceof FurnaceScreen screen) {
@@ -7418,26 +7443,38 @@ final class TaskRunner {
             statusText = "checking furnace output";
             return;
         }
+        String target = FoodRecovery.target(active);
+        boolean container = ChestVisit.requested(target);
         if (client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>) {
             player.closeHandledScreen();
             client.setScreen(null);
-            finishActive("completed", "interacted with " + active.target(), currentTick);
+            if (container) finishActive("partial", "unexpected menu while opening " + target, currentTick);
+            else finishActive("completed", "interacted with " + active.target(), currentTick);
             return;
         }
-        if (activeTicks > 220) {
+        if (!container && activeTicks > 220) {
             finishActive("partial", "timed out interacting with " + active.target(), currentTick);
             return;
         }
-        String target = active.target() == null ? "" : active.target().trim().toLowerCase();
         BlockPos bp = active.pos();
         if (bp == null) {
             List<BlockPos> near = perception.findNearestObservedBlocks(
-                st -> Perception.matchesBlockTarget(st, target), player.getBlockPos(), 40.0, 2, blacklistedTargets
+                st -> Perception.matchesBlockTarget(st, target), player.getBlockPos(), 40.0,
+                container ? containers.visited().size() + 2 : 2, blacklistedTargets
             );
-            bp = near.isEmpty() ? null : near.get(0);
+            bp = near.stream().filter(p -> !container || !containers.depleted(p) && !camp.owns(p)).findFirst().orElse(null);
+            if (bp == null && container && near.stream().anyMatch(containers::depleted)) {
+                finishActive("partial", "nearby containers already checked empty", currentTick);
+                return;
+            }
         }
         if (bp == null) {
             finishActive("failed", "no observed " + target + " to interact with", currentTick);
+            return;
+        }
+        if (container && (containers.depleted(bp) || chestApproach.stalled(player.getBlockPos(), bp, activeTicks))) {
+            finishActive("partial", (containers.depleted(bp) ? "previously observed empty container at "
+                : "no closer approach to container at ") + bp.toShortString(), currentTick);
             return;
         }
         if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bp)) > 3.8 * 3.8 || motor.findAimPoint(bp) == null) {
@@ -7449,12 +7486,23 @@ final class TaskRunner {
             }
             return;
         }
-        if (camp.owns(bp) || world.getBlockState(bp).getBlock() instanceof net.minecraft.block.BedBlock) {
+        BlockState offer = world.getBlockState(bp);
+        BlockPos other = ChestVisit.partner(bp, offer);
+        if (camp.owns(bp) || other != null && camp.owns(other) || offer.getBlock() instanceof net.minecraft.block.BedBlock) {
             finishActive("refused", "use camp or sleep for protected equipment", currentTick);
+            return;
+        }
+        if (container && !Perception.matchesBlockTarget(offer, target)) {
+            finishActive("blocked", "requested container no longer present", currentTick);
             return;
         }
         motor.lookAtPoint(Vec3d.ofCenter(bp), Motor.LookMode.FINE);
         if (motor.interactBlock(bp)) {
+            if (container) {
+                chestVisit = new ChestVisit(active, bp, offer, currentTick);
+                statusText = "opening " + target;
+                return;
+            }
             if (world.getBlockState(bp).isOf(Blocks.FURNACE)) {
                 openedFurnace = bp;
                 statusText = "opening furnace";
@@ -10903,6 +10951,11 @@ final class TaskRunner {
     }
 
     private void finishActive(String outcome, String detail, int tick) {
+        if (chestVisit != null) {
+            gui.releaseLoot(chestVisit);
+            chestVisit = null;
+        }
+        chestApproach.clear();
         if (obsidianCut.block() != null) {
             int have = client.player == null ? 0 : GuiHands.countItem(client.player, obsidianCut.item());
             obsidianCut.endTask(have, tick);

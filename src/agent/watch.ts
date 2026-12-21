@@ -29,9 +29,19 @@ let capture: { stdout: Readable; kill(): void } | undefined;
 let current = "";
 let busy = false;
 let stopping = false;
-const waiting = Bun.spawnSync(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
-    "-i", "color=c=black:s=960x540", "-vf", `drawtext=text='${waitingText}':fontcolor=white:fontsize=24:x=(w-tw)/2:y=(h-th)/2`,
-    "-frames:v", "1", "-threads", "1", "-f", "mjpeg", "pipe:1"]).stdout;
+function waitingFrame() {
+    // Homebrew FFmpeg may omit drawtext. A zero-byte MIME part would
+    // disconnect native MJPEG viewers before the first game frame.
+    const label = `drawtext=text='${waitingText}':fontcolor=white:fontsize=24:x=(w-tw)/2:y=(h-th)/2`;
+    for (const filter of [label, "drawbox=x=(iw-40)/2:y=(ih-4)/2:w=40:h=4:color=gray:t=fill"]) {
+        const result = Bun.spawnSync(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+            "-i", "color=c=black:s=960x540", "-vf", filter,
+            "-frames:v", "1", "-threads", "1", "-f", "mjpeg", "pipe:1"]);
+        if (result.exitCode === 0 && result.stdout.length) return result.stdout;
+    }
+    throw new Error("Cannot encode a waiting frame. Check the FFmpeg MJPEG encoder.");
+}
+const waiting = waitingFrame();
 const delimiter = Buffer.from("\r\n\r\n");
 let lastJpeg: Buffer = waiting;
 function send(viewer: ServerResponse, jpeg: Buffer) {

@@ -51,6 +51,25 @@ final class PortalCarryTest {
         assertEquals(0, trip.atFace(0));
     }
 
+    @Test void aConfirmedLateScoopFundsAReturnAroundTheBendButNotALoop() {
+        var start = pad.east(3);
+        var detour = start.south(2);
+        var bend = start.south(4);
+        var paths = java.util.Map.of(start, new PortalWorksite.Walk(start.south(), 15),
+            detour, new PortalWorksite.Walk(detour.south(), 13),
+            bend, new PortalWorksite.Walk(bend.west(), 11));
+        trip.fetch();
+        assertTrue(trip.expired(421));
+        trip.filled(422, paths);
+        assertFalse(trip.expired(423));
+        assertFalse(trip.lost(423, start, pad, true));
+        assertFalse(trip.lost(486, detour, pad, true));
+        assertFalse(trip.lost(545, bend, pad, true));
+        assertFalse(trip.lost(615, detour, pad, true));
+        assertTrue(trip.lost(646, bend, pad, true));
+        assertTrue(trip.expired(843));
+    }
+
     @Test void aWobbleWithoutCloserFootingOrAirborneShortcutsRunOut() {
         trip.filled(10);
         for (int tick = 11; tick <= 110; tick++) {

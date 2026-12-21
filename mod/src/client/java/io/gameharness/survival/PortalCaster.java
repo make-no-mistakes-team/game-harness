@@ -1054,7 +1054,7 @@ final class PortalCaster {
             tickTelemetry(world, currentTick);
             return RunStatus.RUNNING;
         }
-        if (totalTicks > 6000 || stageTicks > 420 && stage != Stage.CLEAR_BANK) {
+        if (totalTicks > 6000 || carry.expired(stageTicks) && stage != Stage.CLEAR_BANK) {
             return fail("no progress while " + statusText);
         }
         if (rechecking) return resume(player, world);
@@ -2671,7 +2671,9 @@ final class PortalCaster {
                     }
                     case TAKE_LAVA -> {
                         skippedLavaCells.add(p);
-                        carry.filled(stageTicks);
+                        carry.filled(stageTicks, moldCast
+                            ? PortalWorksite.walks(observedProbe(), work.dock(), 20, PortalSupply.reserved(work))
+                            : java.util.Map.of());
                         padTarget = null;
                         approach = null;
                         route.clear();

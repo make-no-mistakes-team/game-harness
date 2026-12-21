@@ -30,8 +30,10 @@ Do not fabricate consent or copy someone else's record.
 
 Even model-free play requires online profile verification. The
 [Launcher helper](../../mod/bootstrap/launcher-auth.py) reads the selected
-official account's cached token or looks for matching unlocked Secret Service
-entries. Its stdout is a private credential pipe. Never run it in a terminal.
+official account's cached token. On Linux it can also look for matching
+unlocked Secret Service entries. On macOS the selected profile must
+supply an access token in the Launcher account file. The helper sends
+credentials over a private pipe. Never run it in a terminal.
 The [client launcher](../../src/minecraft/client.ts) checks the profile ID
 and name against Minecraft Services and passes the verified credentials to
 the Java bootstrap over stdin, not on the process command line.
@@ -88,8 +90,13 @@ including live video and history, require the cookie; mutations also require
 `X-CSRF-Token`. These checks guard browser requests. They don't identify the
 OS user or prevent another local client from obtaining its own session.
 
-Each run uses its own Xvfb display and private `XAUTHORITY` file. Xvfb
-doesn't listen on TCP. [Operator stop](../../src/agent/operator-stop.ts) checks the
+On Linux each run uses its own Xvfb display and private `XAUTHORITY` file.
+Xvfb doesn't listen on TCP. On macOS the [mod](../../mod/src/client/java/io/gameharness/survival/MacCapture.java)
+reads the game's color texture into a private pipe. The [runner](../../src/agent/mac-capture.ts)
+serves the preview over a Unix socket in the same private directory.
+On macOS the recorder never samples other windows or the system cursor.
+
+[Operator stop](../../src/agent/operator-stop.ts) checks the
 active run's private owner record, process and display. The standalone
 [live viewer](../../src/agent/watch.ts) and [review server](../../src/agent/reviews.ts)
 serve video without a desktop session. They offer no gameplay controls.

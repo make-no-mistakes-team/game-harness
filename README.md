@@ -11,8 +11,10 @@ while the model thinks. You can watch live or replay a recorded attempt.
 
 ## Prerequisites
 
-Use a Linux x64 desktop, Bun **1.3.14+**, Node.js **24+**, JDK **21**, Python 3,
-Xvfb with `xauth`, and FFmpeg with `x11grab` and `libx264`. Sign in to the
+Use macOS or a Linux x64 desktop with Bun **1.3.14+**, Node.js **24+**,
+JDK **21**, Python 3, GNU coreutils and FFmpeg. On macOS, install the
+[Mac prerequisites](docs/setup.md#macos) and run directly on the host.
+Linux also needs Xvfb, `xauth` and `flock`. Sign in to the
 official Minecraft Launcher with Java Edition access and run vanilla
 **1.21.4** once. See [setup](docs/setup.md) for system packages and checks.
 

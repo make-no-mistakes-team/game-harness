@@ -90,7 +90,7 @@ bun run play:agent diamond --recover-crash-autosave "$RUN_BASENAME"
 
 ## Same-boot orphan recovery
 
-**Only for runs with a nonzero storage reservation.** The current runner
+**Linux only, for runs with a nonzero storage reservation.** The current runner
 requests zero bytes, so even a systemd scope can't satisfy the [reservation
 check](../../src/agent/storage.ts). Preserve the files. Eligibility after a
 reboot is separate and not guaranteed.

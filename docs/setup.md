@@ -6,13 +6,33 @@ server. Opening GameHarness alone starts neither a game nor a model run.
 
 ## Prerequisites
 
-Use a Linux x64 desktop with glibc. Build and run as your regular user in a
-private, writable checkout.
+Build and run as your regular user in a private, writable checkout.
 
-- Install [Bun](https://bun.sh/) **1.3.14+**, [Node.js](https://nodejs.org/)
-  **24+**, and a **Java 21 JDK**. Set `JAVA_HOME` to the JDK directory and put
-  `$JAVA_HOME/bin` first on `PATH`. Use the JDK for play too: Java launches
-  the client bootstrap from source.
+Install [Bun](https://bun.sh/) **1.3.14+**, [Node.js](https://nodejs.org/)
+**24+**, and a **Java 21 JDK**. Set `JAVA_HOME` to the JDK directory and put
+`$JAVA_HOME/bin` first on `PATH`. Java launches the client bootstrap from
+source, so keep the JDK installed for play.
+
+### macOS
+
+Run Electron, Bun and Java directly on the Mac. Install the Xcode Command
+Line Tools for `/usr/bin/python3`. With Homebrew, install the remaining
+tools and select JDK 21 in the terminal you use to build and launch.
+
+```sh
+brew install openjdk@21 coreutils ffmpeg
+export JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
+export PATH="$JAVA_HOME/bin:$PATH"
+```
+
+Use the same architecture for Bun and the JDK. The desktop looks in
+`/opt/homebrew/bin` and `/usr/local/bin` for `gdu`, `gcp` and FFmpeg.
+The mod renders to a hidden game window. Recording needs `libx264` and
+the preview needs `mjpeg` and `mpjpeg`. You can leave Screen Recording
+permission off. [Build and prepare Minecraft](#build-and-prepare-minecraft).
+
+### Linux x64 with glibc
+
 - Install `curl`, `unzip`, GNU coreutils (`sha256sum`, `du`, `cp`), and
   `flock` from util-linux. The [Gradle wrapper](../mod/gradlew) downloads
   and checks Gradle on first build. You don't need a system Gradle install.
@@ -53,7 +73,9 @@ for example through Mesa. Never point the recorder at your desktop.
 Sign in to the official Minecraft Launcher with an account that has Java
 Edition access. Launch vanilla **1.21.4** once, reach the main menu, then quit the
 game. GameHarness expects the version JAR and JSON under
-`~/.minecraft/versions/1.21.4/`, plus the Launcher's libraries and assets.
+the Launcher's `versions/1.21.4/` directory, alongside its installed libraries
+and assets. The game directory is `~/Library/Application Support/minecraft`
+on macOS and `~/.minecraft` on Linux.
 It uses separate game settings and worlds.
 
 Run these commands from the repository root. Check that `java` and `javac`
@@ -105,7 +127,8 @@ require existing consent and a readable JAR. Both accept consent from the
 configured directory or `local/runtime/`. The JAR always lives under
 `local/runtime/minecraft/` in this checkout, even with a custom data directory.
 
-Readiness checks the installed version files, not your login. At client
+Readiness checks the installed version files. On macOS it also checks
+for `launcher_accounts.json`. Neither check verifies a session. At client
 launch, GameHarness checks the selected Launcher account against Minecraft
 Services online. It also needs access to Fabric downloads for uncached
 dependencies. **Player only** skips model login, not Minecraft verification.
@@ -134,7 +157,7 @@ optional Jev key, network settings, and usage accounting.
 - **Unsupported Java proxy:** Use an `http://host:port` proxy URL without
   credentials, even for `HTTPS_PROXY`. Keep `localhost,127.0.0.1,::1` in
   `NO_PROXY`; the Java client rejects CIDR ranges and host:port entries.
-- **Display refused:** Some `xvfb-run` versions omit the server's `-auth`
+- **Display refused on Linux:** Some `xvfb-run` versions omit the server's `-auth`
   argument. Use the desktop launcher, which supplies it explicitly. Don't
   bypass display checks or disable X access control.
 - **Electron sandbox error:** Ask your administrator to configure Chromium

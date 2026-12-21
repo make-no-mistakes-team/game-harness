@@ -4356,6 +4356,11 @@ final class TaskRunner {
                 || !foodRecovery.shouldSearch(tick, hp, hunger, ready, raw, sighting)
                 || !sighting && (!net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())
                     || isLocalTaskOnCooldown(TaskKind.GATHER_FOOD, "food", tick))) return null;
+        boolean atBank = work == null ? localPortalGoal() : work.kind() == TaskKind.CAST_PORTAL
+            || (work.kind() == TaskKind.EXPLORE_CAVE || work.kind() == TaskKind.EXPLORE) && SurfaceSurvey.lava(work.target());
+        if (atBank && portal != null
+                && foodRecovery.deferClimb(player.getBlockPos(), tick, hp, hunger, ascentCost(player, world), sighting,
+                    portal.isActive() || PortalCaster.hasCastingKit(player) && portal.canInspectBank(player))) return null;
         return foodRecovery.startSearch(localTask(TaskKind.GATHER_FOOD, "food", 2, null), work, tick, sighting);
     }
 

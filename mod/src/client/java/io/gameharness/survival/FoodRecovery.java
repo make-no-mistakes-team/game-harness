@@ -79,6 +79,8 @@ final class FoodRecovery {
     private Vec3d searchOrigin;
     private double bestDisplacement;
     private int lastAdvance;
+    private BlockPos deferredAt;
+    private int retryClimb;
 
     void reset() {
         ascent.clear();
@@ -86,6 +88,7 @@ final class FoodRecovery {
         interrupted = null;
         leadOnly = false;
         gathering = null;
+        deferredAt = null;
         protectUntil = retryAfter = nextPreparation = blockedUntil = mealExpectedUntil = 0;
         foodDrop = -1;
     }
@@ -93,6 +96,18 @@ final class FoodRecovery {
     static boolean needed(float hp, int hunger) {
         // At 18 food an injured player can lose regeneration on the very next exertion.
         return hunger <= 12 || hp <= 16 && hunger <= 18;
+    }
+
+    // A long blind climb can cost more food and tools than finishing a
+    // local approach. An actual meal or deteriorating health takes priority.
+    boolean deferClimb(BlockPos feet, int tick, float hp, int food, int ascentCost, boolean lead,
+                        boolean nearbyWork) {
+        if (lead || hp < 12 || food < 15 || ascentCost < 600 || !nearbyWork) return false;
+        if (deferredAt == null || deferredAt.getSquaredDistance(feet) > 48 * 48) {
+            deferredAt = feet.toImmutable();
+            retryClimb = tick + 600;
+        }
+        return tick < retryClimb;
     }
 
     // A confirmed hot batch is a reason to wait briefly, never proof of a

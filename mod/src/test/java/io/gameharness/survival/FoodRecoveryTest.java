@@ -55,6 +55,23 @@ final class FoodRecoveryTest {
         assertTrue(recovery.report(food, "search ended").contains("hunger restored +6"));
     }
 
+    @Test void moderateHungerAtADeepBankAllowsOneApproachBeforeABlindClimb() {
+        var meals = new FoodRecovery();
+        var feet = new BlockPos(-28, -50, 33);
+        int cost = WaterSearch.ascentCost(feet.getY(), 0, true);
+        assertTrue(meals.shouldSearch(100, 14, 17, 0, 0, false));
+        assertTrue(meals.deferClimb(feet, 100, 14, 17, cost, false, true));
+        assertFalse(meals.deferClimb(feet, 110, 14, 17, cost, true, true));
+        assertFalse(meals.deferClimb(feet, 120, 10, 17, cost, false, true));
+        assertFalse(meals.deferClimb(feet, 130, 14, 10, cost, false, true));
+        assertFalse(meals.deferClimb(feet, 140, 14, 17, cost, false, false));
+        assertFalse(meals.deferClimb(feet, 150, 14, 17, 60, false, true));
+        assertTrue(meals.deferClimb(feet.south(9), 699, 14, 17, cost, false, true));
+        assertFalse(meals.deferClimb(feet.west(10), 700, 14, 17, cost, false, true));
+        meals.reset();
+        assertTrue(meals.deferClimb(feet, 701, 14, 17, cost, false, true));
+    }
+
     @Test void injuryFallsThroughRegenerationThresholdWithoutAnySightings() {
         var recovery = new FoodRecovery();
         assertFalse(recovery.shouldSearch(3984, 20, 19, 0, 0, false));

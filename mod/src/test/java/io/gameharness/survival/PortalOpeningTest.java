@@ -136,7 +136,11 @@ final class PortalOpeningTest {
     }
 
     @Test void aCastingGrantPermitsInspectingAnOpeningButAPaidReadyFrameWins() {
-        var q = new Tunnel().offer(FEET).quote();
+        var offer = new Tunnel().offer(FEET);
+        var q = offer.quote();
+        var local = PortalKit.next(offer, new net.minecraft.entity.player.PlayerInventory(null),
+            () -> fail("opening already funded"), () -> fail("opening already funded"));
+        assertEquals(PortalKit.CAST, local);
         var options = new PortalOptions(80, q, null, null, STOCK.supports());
         assertTrue(q.canPrepare());
         assertTrue(PortalOptions.startable(q), "the dispatch gate must accept the same opening as the field permission");

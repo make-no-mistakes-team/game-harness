@@ -630,8 +630,12 @@ final class PortalCaster {
     }
 
     Quote quote(ClientPlayerEntity player, ClientWorld world, boolean frame) {
+        return estimate(player, world, frame).quote();
+    }
+
+    PortalSurvey estimate(ClientPlayerEntity player, ClientWorld world, boolean frame) {
         if (world == null || player == null || !net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())) {
-            return PortalSurvey.unavailable("need an Overworld worksite", ScanReport.EMPTY).quote();
+            return PortalSurvey.unavailable("need an Overworld worksite", ScanReport.EMPTY);
         }
         var stock = PortalSurvey.Stock.carried(player);
         var cached = frame ? frameSurvey : castSurvey;
@@ -640,13 +644,13 @@ final class PortalCaster {
         if (cached != null && cached.world == world && cached.feet.equals(feet) && cached.stock.equals(stock)
                 && cached.stage == stage && cached.lavaCount == lavaCount
                 && player.age - cached.age < (hasWork(frame) ? 1 : 8)) {
-            return cached.survey.quote();
+            return cached.survey;
         }
         var result = survey(feet, frame, stock);
         cached = new CachedSurvey(world, feet, stock, player.age, lavaCount, stage, result);
         if (frame) frameSurvey = cached;
         else castSurvey = cached;
-        return result.quote();
+        return result;
     }
 
     private boolean invested() {
@@ -1785,7 +1789,7 @@ final class PortalCaster {
         var other = selected == paid ? result : paid;
         if (other == null || other.work() == null && other.opening() == null) return selected;
         return new PortalSurvey(selected.work(), selected.quote().withAlternative(other.quote()),
-            selected.report(), selected.cost(), selected.opening());
+            selected.report(), selected.cost(), selected.opening(), selected.repair());
     }
 
     private RunStatus tickScanSite(ClientPlayerEntity player, ClientWorld world) {

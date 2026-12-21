@@ -293,6 +293,9 @@ final class TaskRunner {
     private int climbTicksSpent;
     private int lastTick;
     private int portalRetryAfterTick;
+    private int nextPortalCheck;
+    private Task portalQuarry;
+    private PortalWorksite quarryBank;
     private int safeDescentCooldownUntilTick;
     private final Map<String, Integer> localTaskFailureCooldownUntil = new HashMap<>();
     private final OreDeposits.Retries localOreMisses = new OreDeposits.Retries();
@@ -461,7 +464,9 @@ final class TaskRunner {
         pitConfinedTicks = 0;
         lastChoppedLogPos = null;
         treeApproach.clear();
-        portalRetryAfterTick = 0;
+        portalRetryAfterTick = nextPortalCheck = 0;
+        portalQuarry = null;
+        quarryBank = null;
         if (descent != null) descent.resetForLife();
         if (caves != null) caves.resetForLife();
         if (portal != null) portal.endVisit(entered);
@@ -1425,6 +1430,7 @@ final class TaskRunner {
             motor.lookAtPoint(Vec3d.ofCenter(view), Motor.LookMode.SCAN);
             return;
         }
+        if (foundLocalPortalWork(player, world, currentTick)) return;
         if (caveJourney.active()) {
             tickCaveJourney(player, world, currentTick);
             return;
@@ -2225,7 +2231,8 @@ final class TaskRunner {
                 workMineFace(player, world, activeTargetBlock, "mining stone");
                 return;
             }
-            if (below && openSurface(player, world)
+            boolean localRepair = portalQuarryFor(active) != null;
+            if (!localRepair && below && openSurface(player, world)
                     && tryLowerTread(player, world, activeTargetBlock, currentTick)) return;
             boolean trySurfaceWalk = !isUndergroundOrRoofed(player, world)
                 && activeTargetBlock.getSquaredDistance(player.getBlockPos()) > 5.0 * 5.0
@@ -2239,11 +2246,11 @@ final class TaskRunner {
                 return;
             }
             Pathfinder.Goal stance = MiningFace.quarryApproach(activeTargetBlock);
-            Pathfinder.Options opts = tread ? OreRecovery.QUARRY_WALK : trySurfaceWalk
+            Pathfinder.Options opts = tread || localRepair ? OreRecovery.QUARRY_WALK : trySurfaceWalk
                 ? Pathfinder.Options.surface(scaffoldCount(player), player.getHealth() > 10f)
                 : Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
             RouteExecutor.Status st = navigateToward(player, stance, opts, currentTick);
-            if (st == RouteExecutor.Status.STUCK && trySurfaceWalk) {
+            if (st == RouteExecutor.Status.STUCK && trySurfaceWalk && !localRepair) {
                 replanCooldown = 0;
                 route.clear();
                 st = navigateToward(player, stance,
@@ -2271,6 +2278,11 @@ final class TaskRunner {
                     replanCooldown = 1;
                 }
             }
+            return;
+        }
+
+        if (portalQuarryFor(active) != null) {
+            stopQuarry(player, "no further safe stone near the portal pad", currentTick);
             return;
         }
 
@@ -2743,6 +2755,8 @@ final class TaskRunner {
     }
 
     private boolean safeMineCut(BlockPos pos, boolean obsidian) {
+        var bank = portalQuarryFor(active);
+        if (bank != null && (portal.protects(pos) || !PortalKit.outside(bank, pos))) return false;
         if (obsidian && portal.protects(pos) || reflexes.flood.protects(pos) || camp.owns(pos)
                 || pos.equals(placedTablePos) || pos.equals(placedFurnacePos)) return false;
         BlockPos above = pos.up();
@@ -2848,6 +2862,11 @@ final class TaskRunner {
     }
 
     private BlockPos findBestStoneTarget(ClientPlayerEntity player, ClientWorld world, BlockPos furnace, boolean adjacentOnly) {
+        return findBestStoneTarget(player, world, furnace, adjacentOnly, portalQuarryFor(active));
+    }
+
+    private BlockPos findBestStoneTarget(ClientPlayerEntity player, ClientWorld world, BlockPos furnace,
+                                         boolean adjacentOnly, PortalWorksite bank) {
         BlockPos feet = player.getBlockPos();
         BlockPos best = null;
         double bestScore = Double.POSITIVE_INFINITY;
@@ -2861,6 +2880,8 @@ final class TaskRunner {
             if (adjacentOnly && (dy < 0 || dy > 1 || pos.getSquaredDistance(miningFace.last()) > 3)) continue;
             double distance = pos.getSquaredDistance(feet);
             if (distance > 48 * 48 || blacklistedTargets.contains(pos)) continue;
+            if (bank != null && (distance > 12 * 12 || bank.dock().getSquaredDistance(pos) > 16 * 16
+                    || portal.protects(pos) || !PortalKit.outside(bank, pos))) continue;
             if (distance > 8 * 8 && (best != null || adjacentOnly || distance >= approachCost)) continue;
             if (!isObservedStone(pos) || !safeMineSite(player, pos)) continue;
             BlockState upper = perception.getObserved(pos.getX(), feet.getY() + 1, pos.getZ());
@@ -4787,16 +4808,58 @@ final class TaskRunner {
         return GuiHands.craftBlocker(player, GuiHands.RecipeId.STONE_PICKAXE, count, near) == null;
     }
 
-    /** True if a portal cast is running, or a real pool candidate exists and no recent scan failed. */
-    private boolean portalLavaCandidate(ClientPlayerEntity player) {
-        if (portal == null) return false;
-        if (portal.isActive()) return true;
-        if (lastTick < portalRetryAfterTick) return false;
-        var price = portal.quote(player, client.world, false);
-        return PortalOptions.startable(price)
-            || !price.validSite() && PortalCaster.hasCastingKit(player)
-                && portal.canInspectBank(player)
-                && !isLocalTaskOnCooldown(TaskKind.CAST_PORTAL, "shore", lastTick);
+    private boolean localPortalGoal() {
+        return !modelControlled && "nether_portal".equals(goal) && portal != null;
+    }
+
+    private PortalKit localPortalWork(ClientPlayerEntity player, ClientWorld world, boolean allowProbe) {
+        if (!localPortalGoal()) return null;
+        if (portal.isActive()) return PortalKit.CAST;
+        if (lastTick < portalRetryAfterTick || isLocalTaskOnCooldown(TaskKind.CAST_PORTAL, "shore", lastTick)
+                || !portal.hasWork(false) && !portal.canInspectBank(player)) return null;
+        var estimate = portal.estimate(player, world, false);
+        var step = PortalKit.next(estimate, player.getInventory(), () -> canCraftStonePickaxeNow(player),
+            () -> !isLocalTaskOnCooldown(TaskKind.MINE_STONE, "stone", lastTick)
+                && findBestStoneTarget(player, world, null, false, estimate.work()) != null);
+        if (step != null) return step;
+        // A plausible bank can justify a bounded initial inspection, but
+        // raw source count cannot complete an ongoing search.
+        return allowProbe && !estimate.quote().validSite() && !estimate.quote().inProgress()
+            && PortalCaster.hasCastingKit(player) && portal.canInspectBank(player) ? PortalKit.CAST : null;
+    }
+
+    PortalWorksite portalQuarryFor(Task task) {
+        return task != null && task == portalQuarry && localPortalGoal() ? quarryBank : null;
+    }
+
+    Task portalTask(PortalKit step) {
+        if (!localPortalGoal()) return null;
+        var task = localTask(step.kind(), step.target(), step.count(), null);
+        if (step.quarryBank() != null) {
+            portalQuarry = task;
+            quarryBank = step.quarryBank();
+        }
+        return task;
+    }
+
+    private boolean foundLocalPortalWork(ClientPlayerEntity player, ClientWorld world, int tick) {
+        if (!PortalKit.searching(active, modelControlled, goal) || tick < nextPortalCheck
+                || !player.isOnGround() || player.isTouchingWater() || player.isInLava()
+                || player.hasVehicle() || motor.isMining() || mustFinishAction(tick)) return false;
+        nextPortalCheck = tick + 8;
+        var next = localPortalWork(player, world, false);
+        if (next == null) return false;
+        localPortalArrival(next, portal.quote(player, world, false).ready(), tick);
+        return true;
+    }
+
+    void localPortalArrival(PortalKit next, boolean funded, int tick) {
+        survey.poolFound(funded);
+        String reason = next == PortalKit.CAST
+            ? funded ? "found a funded casting site" : "found a bank to inspect for casting"
+            : "found a casting site, resupply " + next.target();
+        // Seeing a bank while relocating does not satisfy the distance order.
+        finishActive(funded && !ResourceExpedition.directed(active) ? "completed" : "replaced", reason, tick);
     }
 
     // A replacement may be needed before the queued batch. Do the already requested
@@ -5114,7 +5177,7 @@ final class TaskRunner {
                 surfaceMacroHeadingSet = true;
             }
             if (land && caves != null) caves.resumeSurfaceScout(tick);
-            if (perception.observedLava().size() >= MIN_PORTAL_LAVA_SOURCES && portal != null
+            if (!localPortalGoal() && perception.observedLava().size() >= MIN_PORTAL_LAVA_SOURCES && portal != null
                     && tick >= portalRetryAfterTick && portal.hasObservedLavaPoolSite(player, world)) {
                 survey.poolFound(true);
                 finishActive("completed", "found a castable lava pool during the overland survey", tick);
@@ -5291,7 +5354,7 @@ final class TaskRunner {
         }
         boolean lavaSearch = SurfaceSurvey.lava(active.target());
         if (lavaSearch) {
-            if (portal != null && currentTick >= portalRetryAfterTick && portal.hasObservedLavaPoolSite(player, world)) {
+            if (!localPortalGoal() && portal != null && currentTick >= portalRetryAfterTick && portal.hasObservedLavaPoolSite(player, world)) {
                 survey.poolFound(true);
                 finishActive("completed", "spotted lava pool for portal casting", currentTick);
                 return;
@@ -6506,7 +6569,7 @@ final class TaskRunner {
         if (surfaceScout && caves != null && caves.mode() != CaveExplorer.Mode.SURFACE_SCOUT) {
             caves.resumeSurfaceScout(currentTick);
         }
-        if (!journey && !survey.pending() && surfaceScout && !(resourceSearch() && expedition.needsWood())
+        if (!localPortalGoal() && !journey && !survey.pending() && surfaceScout && !(resourceSearch() && expedition.needsWood())
                 && portal != null && currentTick >= portalRetryAfterTick
                 && portal.hasObservedLavaPoolSite(player, world)) {
             if (FieldWork.observation(active)) endObservation(currentTick);
@@ -8582,9 +8645,8 @@ final class TaskRunner {
             }
         }
 
-        if ("nether_portal".equals(goal) && portalLavaCandidate(player)) {
-            return localTask(TaskKind.CAST_PORTAL, "shore", 1, null);
-        }
+        var portalWork = localPortalWork(player, client.world, true);
+        if (portalWork != null) return portalTask(portalWork);
         if (pickTier >= 2 && player.getHealth() >= 12 && player.getHungerManager().getFoodLevel() > 10
                 && !"stone_pickaxe".equals(goal) && !"iron_pickaxe".equals(goal)
                 && (portal == null || !portal.isActive())) {
@@ -8604,13 +8666,9 @@ final class TaskRunner {
         // Player-only search. Use the actual price of a known bank before moving on.
         if ("nether_portal".equals(goal) && portal != null && PortalCaster.hasCastingKit(player)
                 && (GuiHands.countItem(player, Items.WATER_BUCKET) > 0 || portal.isActive())) {
-            var price = portal.quote(player, client.world, false);
-            if (price.validSite() && price.missingSupports() > 0 && !isLocalTaskOnCooldown(TaskKind.MINE_STONE, "stone", lastTick)) {
-                return localTask(TaskKind.MINE_STONE, "stone", stone + price.missingSupports(), null);
-            }
             // A partial view of several banks merits a look before planning
             // supplies for a whole new expedition. Only a quote can start work.
-            if (!price.validSite() && lastTick >= portalRetryAfterTick
+            if (lastTick >= portalRetryAfterTick
                     && hasNearbyLavaSources(player, 4)
                     && !isLocalTaskOnCooldown(TaskKind.EXPLORE_CAVE, "lava", lastTick)) {
                 return localTask(TaskKind.EXPLORE_CAVE, "lava", player.getBlockY(), null);
@@ -8771,9 +8829,6 @@ final class TaskRunner {
             }
             if (PortalCaster.countSupportBlocks(player) < 12) {
                 return localTask(TaskKind.MINE_STONE, "stone", 16, null);
-            }
-            if (portalLavaCandidate(player)) {
-                return localTask(TaskKind.CAST_PORTAL, "shore", 1, null);
             }
             return localLavaSearch(player);
         }
@@ -11923,6 +11978,10 @@ final class TaskRunner {
 
     private void finishActive(String outcome, String detail, int tick) {
         placementClearance.clear();
+        if (active != null && active == portalQuarry && !queue.contains(active)) {
+            portalQuarry = null;
+            quarryBank = null;
+        }
         if (active != null && active.kind() == TaskKind.BUILD_SHELTER) reflexes.cancelShelterRequest();
         if (chestVisit != null) {
             gui.releaseLoot(chestVisit);

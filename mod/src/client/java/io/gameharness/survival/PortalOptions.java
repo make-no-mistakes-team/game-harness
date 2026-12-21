@@ -8,7 +8,12 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
 
 /** Snapshot produced by the actor. Publishing a brief must never run a survey or retire a site. */
-record PortalOptions(int tick, Quote casting, Quote frame, LavaSearch.Opportunity lead, int supports) {
+record PortalOptions(int tick, Quote casting, Quote frame, LavaSearch.Opportunity lead, int supports,
+                     PortalCaster.ShoreSite quotedCast) {
+    PortalOptions(int tick, Quote casting, Quote frame, LavaSearch.Opportunity lead, int supports) {
+        this(tick, casting, frame, lead, supports, null);
+    }
+
     static final PortalOptions EMPTY = new PortalOptions(-1, null, null, null, 0);
 
     static PortalOptions observe(ClientPlayerEntity player, ClientWorld world, Perception sight,
@@ -23,7 +28,7 @@ record PortalOptions(int tick, Quote casting, Quote frame, LavaSearch.Opportunit
         var lead = !portal.isActive() && (cast == null || !cast.validSite())
                 && (near || sight.recentLavaSound(player.getBlockPos(), tick) != null)
             ? lava.opportunity(sight, player.getBlockPos(), tick, underground) : null;
-        return new PortalOptions(tick, cast, frame, lead, stock.supports());
+        return new PortalOptions(tick, cast, frame, lead, stock.supports(), portal.quotedCast(frame));
     }
 
     /** A paid frame has a different remaining cost from a new one. */

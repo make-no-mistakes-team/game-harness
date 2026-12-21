@@ -58,9 +58,11 @@ final class PortalAnchorTest {
             Set.of(), frame ? paid : Set.of(), Set.of(), frame ? Set.of() : paid, Set.of(), water, null, null, count, false));
     }
 
-    private void mixed() {
+    private void mixed() { mixed(7); }
+
+    private void mixed(int nearby) {
         bank();
-        restore(dry, 7);
+        restore(dry, nearby);
         portal.clearActive();
         restore(mold, 8);
         var q = portal.survey(feet, true, stock(3, 1)).quote();
@@ -87,8 +89,10 @@ final class PortalAnchorTest {
         assertEquals(9, portal.frameBlocks());
     }
 
-    private void replace() {
-        mixed();
+    private void replace() { replace(7); }
+
+    private void replace(int nearby) {
+        mixed(nearby);
         assertTrue(runner.applyModelPlan(List.of(finish), true, true, null, 10, 20, Set.of()).accepted());
         assertSame(finish, runner.queuedTasks().getFirst());
         portal.clearActive();
@@ -126,7 +130,7 @@ final class PortalAnchorTest {
     }
 
     @Test void onlyThePhysicalReplacementKeepsTheBinding() {
-        replace();
+        replace(9);
         var copy = new Task("alias", TaskKind.CAST_PORTAL, "frame", 1, null, true, "model");
         var survey = new Task("scout", TaskKind.EXPLORE, "surface", 0, null, true, "model");
         assertFalse(runner.applyModelPlan(List.of(survey), true, true, null, 10, 21, Set.of()).accepted());
@@ -142,7 +146,7 @@ final class PortalAnchorTest {
     }
 
     @Test void endingTheReplacementFreesAnIdenticalLaterRequest() throws ReflectiveOperationException {
-        replace();
+        replace(9);
         var later = new Task(finish.id(), finish.kind(), finish.target(), 1, null, true, finish.source());
         assertFalse(portal.permitsOrder(later));
         portal.releaseOrder(later);
@@ -257,9 +261,234 @@ final class PortalAnchorTest {
     }
 
     @Test void aPreviewDoesNotAuthorizeOrBindALaterUnrelatedOrder() {
-        mixed();
+        mixed(9);
         portal.clearActive();
         assertEquals(Stage.IDLE, portal.stage());
         assertEquals(dry.dock(), portal.survey(feet, true, stock(3, 1)).quote().anchor());
+    }
+
+    @Test void finalHandPlacementSurvivesACombatInterval() {
+        var lintel = lastPlacement();
+        var solid = Blocks.OBSIDIAN.getDefaultState();
+        sight.recordObserved(lintel, solid, false);
+        portal.settleHandUse(101, solid, 1, 0);
+        for (int tick = 102; tick <= 141; tick++) {
+            portal.observePayment(feet, new Box(feet), sight::getObserved, tick, 1, 0);
+        }
+        assertEquals(10, portal.frameBlocks());
+        assertTrue(portal.canPause());
+        assertEquals(Stage.PLACE_FRAME, portal.stage());
+        assertTrue(portal.survey(feet, true, stock(0, 0)).quote().ready());
+        cross(142);
+        portal.endVisit(portal.entryAt(143));
+        assertEquals(10, portal.frameBlocks());
+        assertTrue(portal.ignited());
+    }
+
+    private void cross(int tick) {
+        var site = dry.site();
+        var field = Blocks.NETHER_PORTAL.getDefaultState()
+            .with(net.minecraft.block.NetherPortalBlock.AXIS, site.along().getAxis());
+        for (var p : site.interiorCells()) sight.recordObserved(p, field, false);
+        portal.observeOverworld(site.a1(), new Box(site.a1()), sight::getObserved, tick);
+    }
+
+    @Test void aDelayedSwitchDoesNotMoveToALessCompleteFrame() {
+        mixed();
+        portal.clearActive();
+        assertTrue(runner.applyModelPlan(List.of(finish), true, true, null, 10, 70, Set.of()).accepted());
+        portal.start(feet, true, stock(3, 1));
+        assertEquals(mold.site(), portal.site());
+        assertEquals(Stage.RECOVER_FRAME_WATER, portal.stage());
+    }
+
+    private void publish(int tick) {
+        var q = portal.survey(feet, true, stock(3, 1)).quote();
+        var options = new PortalOptions(tick, null, q, null, 20, portal.quotedCast(q));
+        portal.published(tick, options);
+    }
+
+    @Test void aPublishedSwitchBeatsEvenAMoreCompleteCompetitorAtTheTimeOfReply() {
+        mixed(9);
+        publish(10);
+        portal.clearActive();
+        assertEquals(dry.dock(), portal.survey(feet, true, stock(3, 1)).quote().anchor());
+        publish(30);
+        assertTrue(runner.applyModelPlan(List.of(finish), true, true, null, 10, 70, Set.of()).accepted());
+        assertEquals(mold.dock(), portal.survey(feet, true, stock(3, 1)).quote().anchor());
+        portal.start(feet, true, stock(3, 1));
+        assertEquals(mold.site(), portal.site());
+        assertEquals(Stage.RECOVER_FRAME_WATER, portal.stage());
+    }
+
+    @Test void aLateSwitchRechecksItsOriginalAnchorAndCannotPayANearbyFrame() {
+        mixed(9);
+        publish(10);
+        portal.clearActive();
+        sight.recordObserved(mold.dock().down(), Blocks.AIR.getDefaultState(), false);
+        assertTrue(runner.applyModelPlan(List.of(finish), true, true, null, 10, 70, Set.of()).accepted());
+        portal.start(feet, true, stock(10, 1));
+        assertEquals(Stage.IDLE, portal.stage());
+        assertTrue(portal.statusText().contains("route"));
+    }
+
+    @Test void anotherObservationDoesNotInheritAnOlderCast() {
+        mixed(9);
+        publish(10);
+        portal.clearActive();
+        publish(30);
+        assertTrue(runner.applyModelPlan(List.of(finish), true, true, null, 30, 70, Set.of()).accepted());
+        portal.start(feet, true, stock(3, 1));
+        assertEquals(dry.site(), portal.site());
+    }
+
+    private void observeReceipt(int tick, int total, int held) {
+        portal.observePayment(feet, new Box(feet), sight::getObserved, tick, total, held);
+    }
+
+    @Test void duplicateTelemetryAndForegroundSamplesCannotFillTheConfirmationWindow() {
+        var lintel = lastPlacement();
+        var solid = Blocks.OBSIDIAN.getDefaultState();
+        sight.recordObserved(lintel, solid, false);
+        for (int i = 0; i < 10; i++) {
+            observeReceipt(106, 1, 0);
+            portal.settleHandUse(106, solid, 1, 0);
+        }
+        assertFalse(portal.canPause());
+        observeReceipt(107, 1, 0);
+        assertEquals(9, portal.frameBlocks());
+        observeReceipt(109, 1, 0);
+        observeReceipt(110, 1, 0);
+        assertEquals(9, portal.frameBlocks());
+        observeReceipt(111, 1, 0);
+        assertEquals(10, portal.frameBlocks());
+    }
+
+    @Test void combatCannotReassignAnotherStacksDebitOrConvertAnAmbiguousUseIntoCredit() {
+        var lintel = lastPlacement();
+        var solid = Blocks.OBSIDIAN.getDefaultState();
+        sight.recordObserved(lintel, solid, false);
+        observeReceipt(101, 1, 1);
+        for (int i = 102; i <= 141; i++) observeReceipt(i, 1, 0);
+        assertEquals(9, portal.frameBlocks());
+        assertFalse(portal.canPause());
+        assertEquals(Stage.PLACE_FRAME, portal.stage());
+        assertEquals(PortalCaster.RunStatus.FAILED, portal.settleHandUse(142, solid, 1, 0));
+        cross(143);
+        assertNull(portal.entryAt(144));
+    }
+
+    @Test void combatSamplesCannotAdoptAReplacementBlockAfterAConfirmedPlacementWasRolledBack() {
+        for (boolean paused : List.of(false, true)) {
+            portal.resetForLife();
+            var lintel = lastPlacement();
+            sight.recordObserved(lintel, Blocks.OBSIDIAN.getDefaultState(), false);
+            for (int i = 101; i <= 106; i++) observeReceipt(i, 1, 0);
+            assertEquals(10, portal.frameBlocks());
+            if (paused) portal.clearActive();
+            sight.recordObserved(lintel, Blocks.AIR.getDefaultState(), false);
+            sample(107);
+            assertEquals(9, portal.frameBlocks());
+            sight.recordObserved(lintel, Blocks.OBSIDIAN.getDefaultState(), false);
+            cross(108);
+            assertNull(portal.entryAt(109));
+            assertEquals(9, portal.frameBlocks());
+            portal.clearActive();
+            assertFalse(portal.survey(feet, true, stock(1, 0)).quote().ready());
+            sight.recordObserved(lintel, Blocks.AIR.getDefaultState(), false);
+            assertTrue(portal.survey(feet, true, stock(1, 0)).quote().ready());
+        }
+    }
+
+    @Test void aMissingOldFrameBlockStillPreventsTransferAfterALegitimateFinalPayment() {
+        var lintel = lastPlacement();
+        sight.recordObserved(lintel, Blocks.OBSIDIAN.getDefaultState(), false);
+        sight.recordObserved(dry.site().a0(), Blocks.AIR.getDefaultState(), false);
+        for (int i = 101; i <= 141; i++) observeReceipt(i, 1, 0);
+        cross(142);
+        assertNull(portal.entryAt(143));
+        assertEquals(9, portal.frameBlocks());
+        assertFalse(portal.ignited());
+    }
+
+    @Test void aCorrectionDuringCombatOrResetCannotPayForTheNextVisit() {
+        var lintel = lastPlacement();
+        sight.recordObserved(lintel, Blocks.OBSIDIAN.getDefaultState(), false);
+        for (int i = 101; i <= 105; i++) observeReceipt(i, 1, 0);
+        sight.recordObserved(lintel, Blocks.AIR.getDefaultState(), false);
+        for (int i = 106; i <= 141; i++) observeReceipt(i, 2, 1);
+        assertEquals(9, portal.frameBlocks());
+        portal.resetForLife();
+        sight.recordObserved(lintel, Blocks.OBSIDIAN.getDefaultState(), false);
+        for (int i = 142; i <= 153; i++) observeReceipt(i, 1, 0);
+        cross(154);
+        assertEquals(0, portal.frameBlocks());
+        assertNull(portal.entryAt(155));
+        assertTrue(portal.canPause());
+    }
+
+    @Test void aPublishedAnchorExpiresOnLifeChange() {
+        mixed(9);
+        publish(10);
+        portal.resetForLife();
+        bank();
+        restore(dry, 9);
+        portal.clearActive();
+        assertTrue(runner.applyModelPlan(List.of(finish), true, true, null, 10, 70, Set.of()).accepted());
+        portal.start(feet, true, stock(3, 1));
+        assertEquals(dry.site(), portal.site());
+        assertEquals(Stage.PLACE_FRAME, portal.stage());
+    }
+
+    @Test void expiredCastEvidenceRequiresANewDecisionRatherThanAnotherSite() {
+        mixed(9);
+        for (int tick = 10; tick <= 138; tick++) publish(tick);
+        portal.clearActive();
+        var expired = runner.applyModelPlan(List.of(finish), true, true, null, 10, 140, Set.of());
+        assertFalse(expired.accepted());
+        assertTrue(expired.reason().contains("expired"));
+        assertTrue(runner.queuedTasks().isEmpty());
+        assertTrue(runner.applyModelPlan(List.of(finish), true, true, null, 11, 141, Set.of()).accepted());
+        assertEquals(mold.dock(), portal.survey(feet, true, stock(3, 1)).quote().anchor());
+    }
+
+    @Test void aDisplacedPlayerMustRecheckTheFrameBeforeClaimingCompletion() {
+        var lintel = lastPlacement();
+        var far = feet.west(12);
+        sight.recordObserved(lintel, Blocks.OBSIDIAN.getDefaultState(), false);
+        for (int i = 101; i <= 141; i++) {
+            portal.observePayment(far, new Box(far), sight::getObserved, i, 1, 0);
+        }
+        assertTrue(portal.canPause());
+        assertEquals(9, portal.frameBlocks());
+        assertNull(portal.entryAt(142));
+        portal.clearActive();
+        sample(142);
+        portal.start(feet, true, stock(0, 0));
+        assertEquals(Stage.PLACE_FRAME, portal.stage());
+        assertEquals(10, portal.frameBlocks());
+    }
+
+    @Test void anUnrelatedFreshOrderCanUseADifferentFundedFrameIfACastLacksABucket() {
+        mixed();
+        publish(10);
+        portal.clearActive();
+        var offer = portal.survey(feet, true, stock(3, 0)).quote();
+        assertTrue(offer.ready());
+        assertEquals(dry.dock(), offer.anchor());
+        assertTrue(runner.applyModelPlan(List.of(finish), true, true, null, 35, 40, Set.of()).accepted());
+        portal.start(feet, true, stock(3, 0));
+        assertEquals(dry.site(), portal.site());
+        assertEquals(Stage.PLACE_FRAME, portal.stage());
+    }
+
+    @Test void delayedFrameCanAlsoArriveAsTheFirstOrderOnAnIdleQueue() {
+        mixed(9);
+        publish(10);
+        portal.clearActive();
+        assertTrue(runner.applyModelPlan(List.of(finish), false, true, null, 10, 70, Set.of()).accepted());
+        portal.start(feet, true, stock(3, 1));
+        assertEquals(mold.site(), portal.site());
+        assertEquals(Stage.RECOVER_FRAME_WATER, portal.stage());
     }
 }

@@ -381,7 +381,7 @@ final class TaskRunner {
         pickupRouteId = pursuitId = -1;
         pursuitGoal = null;
         orders.clear();
-        if (portal != null) portal.replacingWith(null);
+        if (portal != null) portal.replacingWith(null, -1);
         chestVisit = null;
         containers.clear();
         chestApproach.clear();
@@ -714,6 +714,10 @@ final class TaskRunner {
                 && tasks != null && !tasks.isEmpty() && portal != null && portal.finishingSince(basisTick, currentTick)) {
             return OrderLedger.decline(tasks, "portal finishing or igniting, reassess current site").admission();
         }
+        boolean firstOrder = active == null && queue.isEmpty();
+        if ((replaceQueue || firstOrder) && portal != null && tasks != null && !tasks.isEmpty()
+                && portal.expiredFrame(tasks.getFirst(), basisTick))
+            return OrderLedger.decline(tasks, "portal quote expired, reassess the frame").admission();
         Task previous = queue.isEmpty() ? current : queue.getLast();
         var change = orders.admit(active, changingPlan, queue, tasks == null ? List.of() : tasks, replaceQueue,
             seenIds, basisTick, currentTick, this::satisfiedNow, this::recordReceipt);
@@ -727,7 +731,8 @@ final class TaskRunner {
         if (change.refill() != null) waterSearch.stop.appended(previous, change.refill());
 
         Task retained = change.retained();
-        if (change.replacing() && portal != null) portal.replacingWith(retained != null ? retained : queue.peekFirst());
+        if (portal != null && (change.replacing() || firstOrder && !queue.isEmpty()))
+            portal.replacingWith(retained != null ? retained : queue.peekFirst(), basisTick);
         if (revokeSmeltSpend(current, change) && gui.revokeFurnaceSpend()) {
             // A split deposit may have committed only some clicks. Keep
             // the claim and inspect it again before any revised load.

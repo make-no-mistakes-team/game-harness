@@ -74,6 +74,19 @@ final class PortalProjects {
             return this;
         }
 
+        Saved inspected(int count, boolean ignited) {
+            return new Saved(work, stage, supports, placed, passive, poured, spent, water, reclaimed,
+                obstruction, count, ignited);
+        }
+
+        Saved withoutPlacement(BlockPos cell) {
+            var remaining = new LinkedHashSet<>(placed);
+            remaining.remove(cell);
+            var next = water == null ? Stage.PLACE_FRAME : Stage.RECOVER_FRAME_WATER;
+            return new Saved(work, next, supports, remaining, passive, poured, spent, water, reclaimed,
+                obstruction, Math.min(intact, remaining.size()), false);
+        }
+
         /** A projection for the strategist. Keep the casting job unchanged until
          * a funded, explicit hand-placement order selects the very same site. */
         Saved handFinish() {
@@ -120,8 +133,25 @@ final class PortalProjects {
     }
 
     private final Map<ShoreSite, Saved> saved = new LinkedHashMap<>();
+    private final LinkedHashMap<Integer, ShoreSite> quotedCasts = new LinkedHashMap<>();
+    private int expiredThrough = -1;
 
-    void clear() { saved.clear(); }
+    // The model replies to a published observation, not to the current
+    // distance ordering. Retain only the site, never the old spending quote.
+    void published(int tick, ShoreSite cast) {
+        if (cast == null) return;
+        quotedCasts.put(tick, cast);
+        if (quotedCasts.size() > 128) expiredThrough = quotedCasts.pollFirstEntry().getKey();
+    }
+
+    ShoreSite quoted(int tick) { return quotedCasts.get(tick); }
+    boolean expired(int tick) { return tick <= expiredThrough; }
+
+    void clear() {
+        saved.clear();
+        quotedCasts.clear();
+        expiredThrough = -1;
+    }
     void save(Saved record) { saved.put(record.work().site(), record); }
     Saved at(ShoreSite site) { return saved.get(site); }
     Iterable<Saved> suspended() { return saved.values(); }
@@ -142,7 +172,9 @@ final class PortalProjects {
             Saved converted = p.handFinish();
             if (converted != null) choices.add(converted);
         }
-        choices.sort(Comparator.comparingDouble(p -> p.work().dock().getSquaredDistance(feet)));
+        // Ready candidates need the fewest additional hand placements first.
+        if (frame) choices.sort(Comparator.comparingInt(Saved::paid).reversed()
+            .thenComparingDouble(p -> p.work().dock().getSquaredDistance(feet)));
         return choices;
     }
 

@@ -484,6 +484,7 @@ final class StrategistBridge {
             pObj.addProperty("hasFlint", GuiHands.countItem(player, net.minecraft.item.Items.FLINT) > 0);
             pObj.addProperty("hasFlintAndSteel", GuiHands.countItem(player, net.minecraft.item.Items.FLINT_AND_STEEL) > 0);
             runner.portalOptions().describe(pObj);
+            portal.published((int) tick, runner.portalOptions());
             if (portal.lastScanReport() != null) {
                 pObj.addProperty("lastScan", portal.lastScanReport().summary());
             }

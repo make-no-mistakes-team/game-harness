@@ -13,6 +13,8 @@ final class PortalFrameUse {
     private final BlockPos target;
     private final int slot, before, stack, issued;
     private int lastTick, samples;
+    private Result result = Result.WAIT;
+    private boolean conflictingDebit;
 
     PortalFrameUse(BlockPos target, int slot, int before, int stack, int issued) {
         this.target = target;
@@ -20,6 +22,7 @@ final class PortalFrameUse {
         this.before = before;
         this.stack = stack;
         this.issued = issued;
+        lastTick = issued;
     }
 
     BlockPos target() { return target; }
@@ -29,17 +32,30 @@ final class PortalFrameUse {
         return item.isEmpty() ? 0 : item.isOf(Items.OBSIDIAN) ? item.getCount() : -1;
     }
 
+    Result result() { return result; }
+    boolean conflictingDebit() { return conflictingDebit; }
+
     boolean unchanged(int total, int held) { return total == before && held == stack; }
 
     Result check(int tick, BlockState cell, int total, int held) {
-        int age = tick - issued;
+        if (result == Result.CONFIRMED || result == Result.UNRESOLVED || tick <= lastTick) return result;
+        if (tick != lastTick + 1) samples = 0;
+        lastTick = tick;
+        result = sample(tick - issued, cell, total, held);
+        return result;
+    }
+
+    private Result sample(int age, BlockState cell, int total, int held) {
         // A different stack or a second debit breaks the link to this click.
         boolean unchanged = unchanged(total, held);
         boolean spent = total == before - 1 && held == stack - 1;
-        if (age > 40 || stack < 1 || stack > before || !unchanged && !spent) return Result.UNRESOLVED;
+        if (stack < 1 || stack > before || !unchanged && !spent) {
+            conflictingDebit = true;
+            return Result.UNRESOLVED;
+        }
+        if (age > 40) return Result.UNRESOLVED;
         if (cell.isOf(Blocks.OBSIDIAN) && spent) {
-            samples = lastTick + 1 == tick ? samples + 1 : 1;
-            lastTick = tick;
+            samples++;
             if (age >= 6 && samples >= 3) return Result.CONFIRMED;
         } else samples = 0;
         // The use cooldown is not an acknowledgment. Allow one-sided

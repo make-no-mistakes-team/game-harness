@@ -37,7 +37,9 @@ public final class Executive implements AutoCloseable {
     private String effect="";
     private Cell expected, focus;
     private double bestDistance;
-    private int stepStart, scan, nextScan;
+    private int stepStart, nextScan;
+    private double heading;
+    private Cell courseAnchor;
     private Point look;
     private final HashSet<Cell> walked = new HashSet<>();
     private Navigation.Route leg;
@@ -114,7 +116,8 @@ public final class Executive implements AutoCloseable {
         boolean changing=dimension!=null;
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
-        current=advice="";scan=0;clearRoute();last=null;previous=null;evaluated=-100;
+        current=advice="";clearRoute();last=null;previous=null;evaluated=-100;
+        heading=Math.toRadians(s.yaw());courseAnchor=s.feet();
         life=s.life();visit=s.visit();dimension=s.dimension();lastProgress=s.tick();
         if (revision>0 && changing) {
             var durable=policy.goals().stream().filter(g->g.at()==null).toList();
@@ -336,17 +339,16 @@ public final class Executive implements AutoCloseable {
         } else if(s.tick()-stepStart>(s.collision()?9:22)) {
             avoid.put(step,s.tick()+80);blocked="no measured movement";leg=null;expected=null;return null;
         }
-        var gaze=step;
-        for(int i=legIndex+1;i<Math.min(steps.size(),legIndex+4);i++) {
-            var ahead=steps.get(i);
-            if(!centering && (ahead.x()-step.x())*(step.z()-s.feet().z())!=(ahead.z()-step.z())*(step.x()-s.feet().x()))break;
-            gaze=ahead;
-        }
+        var gaze=steps.get(Math.min(steps.size()-1,legIndex+4));
         boolean edge=Navigation.exposed(memory::read,step);
         double elevation=Navigation.height(memory::read,step)-s.position().y();
         boolean rise=elevation>.60;
         boolean dropping=elevation<-.3;
         var aim=gaze.base().plus(0,1.1,0);
+        if(focus!=null && steps.size()-legIndex<4 && focus.horizontal(s.feet())>=2)
+            aim=focus.base().plus(0,1.1,0);
+        if(gaze.equals(s.feet()) && focus==null && destination!=null)
+            aim=destination.base().plus(0,1.1,0);
         Frame move=new Frame(step.base(),!edge&&!dropping&&s.food()>7&&legIndex+1<steps.size(),rise,edge&&!rise&&!dropping,aim,
             TRAVEL,NONE,null,null,-1);
         return decision(move,"travel",current.isEmpty()?"reach a new viewpoint":"approach "+current,step,"",null);
@@ -363,7 +365,14 @@ public final class Executive implements AutoCloseable {
         if(focus!=null) {viewed.put(focus,s.tick());focus=null;}
         if(viewed.size()>512)viewed.remove(viewed.keySet().iterator().next());
         if(policy.permits("travel") && s.grounded()) {
-            var v=Navigation.frontier(memory::read,s.feet(),toward,90,q->danger(s,q),q->!viewed.containsKey(q));
+            // Prefer a forward view across successive short legs. A
+            // missing sample behind the player is not a request to reverse.
+            if(s.feet().horizontal(courseAnchor)>8) {
+                heading=Math.atan2(courseAnchor.x()-s.feet().x(),s.feet().z()-courseAnchor.z());
+                courseAnchor=s.feet();
+            }
+            Cell bearing=toward!=null?toward:s.feet().plus((int)Math.round(-18*Math.sin(heading)),0,(int)Math.round(18*Math.cos(heading)));
+            var v=Navigation.frontier(memory::read,s.feet(),bearing,90,q->danger(s,q),q->!viewed.containsKey(q));
             if(v.isPresent()) {
                 var f=v.get();focus=f.focus();
                 if(!f.route().steps().isEmpty()) {

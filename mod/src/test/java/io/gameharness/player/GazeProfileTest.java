@@ -22,10 +22,10 @@ class GazeProfileTest {
         var g=new MotionGesture();g.profile(fixture());
         g.request(Frame.Mode.INTERACT,0,0,80,0);
         var frame=g.advance(.023,0,0);
-        assertEquals(8,frame.yaw(),.001);
-        assertTrue(frame.pitch()>.1);
+        assertTrue(frame.yaw()>0 && frame.yaw()<=3800*.023*.023);
+        assertTrue(frame.pitch()>0);
         var next=g.advance(.3,frame.yaw(),frame.pitch());
-        assertTrue(next.yaw()<=33);
+        assertTrue(next.yaw()<=470*.045);
         g.clear();assertEquals(MotionGesture.Delta.STILL,g.advance(.02,0,0));
     }
     @Test void invalidWeightsCannotDriveTheCamera() {

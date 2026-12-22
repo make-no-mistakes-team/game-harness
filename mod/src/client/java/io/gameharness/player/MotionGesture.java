@@ -11,6 +11,7 @@ final class MotionGesture {
     record Delta(double yaw, double pitch) {
         static final Delta STILL = new Delta(0, 0);
     }
+    private final Attention attention=new Attention();
     private GazeProfile profile;
     private GazeProfile.Band band;
     private double startYaw,startPitch,arcYaw,arcPitch;
@@ -26,6 +27,7 @@ final class MotionGesture {
     private double sinceAcquire = Double.POSITIVE_INFINITY;
 
     void clear() {
+        attention.clear();
         owner = null;
         following = -1;
         turning = false;
@@ -62,6 +64,8 @@ final class MotionGesture {
         double distance = Math.hypot(dy,dp);
         double tolerance = tolerance(mode);
         boolean urgent = mode == DEFEND || mode == MELEE;
+        if ((mode==INSPECT || mode==TRAVEL) && (owner==TRAVEL || owner==INSPECT)
+                && turning && elapsed<duration*.8 && Math.abs(dp)<60) return;
         if (owner == mode && (turning || mode == MELEE && sinceAcquire < .132)) {
             double change = Math.hypot(wrap(desiredYaw-endYaw), desiredPitch-endPitch);
             if (mode == MELEE && sinceAcquire < .132 && Math.abs(drift) <= 16
@@ -94,10 +98,10 @@ final class MotionGesture {
         band=profile==null || urgent ? null : profile.predict(dy,dp);
         if (band!=null) {
             startYaw=yaw;startPitch=pitch;arcYaw=endYaw-yaw;arcPitch=endPitch-pitch;
-            duration=band.seconds()[1];
-            // Cap acceleration indirectly by reserving enough time for
-            // the learned peak under the actuator's angular speed limit.
-            duration=Math.max(duration, distance/485);
+            // The median duration for an isolated flick was too abrupt for
+            // linked travel and acquisition. Use the measured slower band.
+            duration=Math.max(band.seconds()[2], Math.max(.16,distance/325));
+            if(mode==TRAVEL || mode==INSPECT)duration=Math.max(duration,.27+distance/590);
         } else duration = (.074 + .028 * Math.sqrt(distance)) * (urgent ? .69 : mode == TRAVEL ? 1.08 : 1);
         turning = true;
     }
@@ -109,17 +113,27 @@ final class MotionGesture {
         double dt = Math.min(.045, seconds);
         elapsed += dt;
         if (band!=null) {
-            double phase=Math.min(1,elapsed/duration);
+            double u=Math.min(1,elapsed/duration);
+            double phase=u*(.4+.6*u*(3-2*u));
             double forward=band.value(band.progress(),phase);
             double offset=band.value(band.bend(),phase)*(arcYaw<0?-1:1);
             double y=wrap(startYaw+arcYaw*forward-arcPitch*offset-yaw);
             double p=Math.clamp(startPitch+arcPitch*forward+arcYaw*offset,-90,90)-pitch;
-            double gain=Math.min(1,Math.min(33,810*dt)/Math.max(1e-8,Math.hypot(y,p)));
-            if (phase==1 && gain==1) {
-                turning=false;
-                speedYaw=speedPitch=0;
+            double left=Math.hypot(y,p);
+            double remaining=Math.hypot(wrap(endYaw-yaw),endPitch-pitch);
+            double acceleration=3800;
+            double speed=Math.min(470,Math.min(Math.sqrt(1.45*acceleration*remaining),left/dt));
+            double gain=speed/Math.max(1e-8,left);
+            double vy=y*gain, vp=p*gain;
+            double correction=Math.hypot(vy-speedYaw,vp-speedPitch);
+            double response=Math.min(1,acceleration*dt/Math.max(.00001,correction));
+            speedYaw+=(vy-speedYaw)*response;
+            speedPitch+=(vp-speedPitch)*response;
+            if(u==1 && left<=Math.max(.09,Math.hypot(speedYaw,speedPitch)*dt)) {
+                turning=false;speedYaw=speedPitch=0;
+                return new Delta(y,p);
             }
-            return new Delta(y*gain,p*gain);
+            return new Delta(speedYaw*dt,speedPitch*dt);
         }
         double dy = wrap(endYaw-yaw), dp = endPitch-pitch;
         double left = Math.hypot(dy,dp);
@@ -158,14 +172,7 @@ final class MotionGesture {
             clear();
             following = frame.entity();
         }
-        var from = scene.eye();
-        double run = from.horizontal(point);
-        double yaw = run < .05 ? scene.yaw() : Math.toDegrees(Math.atan2(from.x()-point.x(),point.z()-from.z()));
-        // For travel, adjacent step centers indicate course rather than
-        // a reason to stare at the feet. Preserve explicit work gaze.
-        double pitch = frame.mode() == TRAVEL
-            ? 9 + Math.clamp((scene.feet().y()-point.y())*4,-12,12)
-            : Math.toDegrees(Math.atan2(from.y()-point.y(),run));
-        request(frame.mode(),scene.yaw(),scene.pitch(),yaw,pitch);
+        var aim=attention.choose(scene,frame);
+        request(frame.mode(),scene.yaw(),scene.pitch(),aim.yaw(),aim.pitch());
     }
 }

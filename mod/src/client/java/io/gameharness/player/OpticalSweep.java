@@ -1,0 +1,80 @@
+package io.gameharness.player;
+
+/** First-person pinhole projection and voxel traversal. A lens point
+ * (u,v) is relative to the centre, with positive v going down. */
+final class OpticalSweep {
+    interface Beam {
+        // False stops the beam, including at the first unavailable chunk.
+        boolean through(int x, int y, int z);
+    }
+
+    private final Point eye;
+    private final double sy, cy, sp, cp, halfWidth, halfHeight;
+    private final double range;
+
+    OpticalSweep(Point eye, double yaw, double pitch, double verticalDegrees, double aspect, double range) {
+        this.eye = eye;
+        this.range = range;
+        sy = Math.sin(Math.toRadians(yaw));
+        cy = Math.cos(Math.toRadians(yaw));
+        sp = Math.sin(Math.toRadians(pitch));
+        cp = Math.cos(Math.toRadians(pitch));
+        halfHeight = Math.tan(Math.toRadians(verticalDegrees * .5));
+        halfWidth = halfHeight * aspect;
+    }
+
+    boolean contains(Point p) {
+        double x = p.x() - eye.x(), y = p.y() - eye.y(), z = p.z() - eye.z();
+        double forward = z * cy - x * sy;
+        double depth = forward * cp - y * sp;
+        return depth > .05 && x*x + y*y + z*z <= range * range + 1e-8
+            && Math.abs(x * cy + z * sy) <= depth * halfWidth
+            && Math.abs(forward * sp + y * cp) <= depth * halfHeight;
+    }
+
+    Point end(double u, double v, double length) {
+        double a = u * halfWidth, b = v * halfHeight;
+        double k = Math.min(range, length) / Math.sqrt(1 + a*a + b*b);
+        double h = cp - b * sp;
+        return eye.plus(k * (-sy * h - cy * a), k * (-sp - b * cp), k * (cy * h - sy * a));
+    }
+
+    void scan(int tick, java.util.function.Consumer<Point> rays) {
+        // Fixed near-aim rays, alternating floor/clearance samples
+        // and a sparse rotating horizon. Every ray stops at an outline.
+        rays.accept(end(0,0,20));
+        for (int row = -3; row <= 3; row++) {
+            double offset = Math.floorMod(tick * 3 + row, 5) * .04;
+            for (int i = -4; i <= 4; i++)
+                rays.accept(end(i * .22 + offset - .08, row * .30 + (row < 0 ? -.04 : .04) + Math.floorMod(tick,5) * .01, row >= 2 ? 10 : 15));
+        }
+        for (int i = 0; i < 4; i++)
+            rays.accept(end((i-1.5)*.49 + Math.floorMod(tick,7)*.07 - .21, (Math.floorMod(tick,9)-4)*.105, 96));
+    }
+
+    /** Walk only cells intersected over a non-zero interval. Corner
+     * contacts do not reveal either cell beside the line. */
+    boolean trace(Point end, Beam beam) {
+        double dx = end.x() - eye.x(), dy = end.y() - eye.y(), dz = end.z() - eye.z();
+        int x = (int)Math.floor(eye.x()), y = (int)Math.floor(eye.y()), z = (int)Math.floor(eye.z());
+        int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1, sz = dz > 0 ? 1 : -1;
+        double ix = 1 / Math.abs(dx), iy = 1 / Math.abs(dy), iz = 1 / Math.abs(dz);
+        double tx = crossing(x, eye.x(), dx), ty = crossing(y, eye.y(), dy), tz = crossing(z, eye.z(), dz);
+        double t = 0;
+        while (t < 1) {
+            double next = Math.min(tx, Math.min(ty,tz));
+            if (next > t && !beam.through(x,y,z)) return false;
+            if (next >= 1) return true;
+            if (tx == next) { x += sx; tx += ix; }
+            if (ty == next) { y += sy; ty += iy; }
+            if (tz == next) { z += sz; tz += iz; }
+            t = next;
+        }
+        return true;
+    }
+
+    private static double crossing(int cell, double origin, double step) {
+        if (step == 0) return Double.POSITIVE_INFINITY;
+        return (cell + (step > 0 ? 1 : 0) - origin) / step;
+    }
+}

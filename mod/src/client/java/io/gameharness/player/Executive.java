@@ -253,7 +253,7 @@ public final class Executive implements AutoCloseable {
         // cost. Advice influences ranking but never bypasses revalidation.
         var ranked=new ArrayList<>(candidates);
         ranked.sort(java.util.Comparator.<Deliberation.Option>comparingDouble(o->
-            o.score()+(o.id().equals(current)?(o.verb().equals("recover")?24:7):0)+(o.id().equals(advice)?12:0)).reversed());
+            o.score()+(o.id().equals(current)?(o.verb().equals("recover") || contacting!=null && o.verb().equals("mine") ?24:7):0)+(o.id().equals(advice)?12:0)).reversed());
         // Preserve the short move away from a failed viewpoint. An
         // actual pickup, reachable contact or higher-priority emergency
         // can still take over. A new ID for a distant lead cannot.
@@ -392,7 +392,10 @@ public final class Executive implements AutoCloseable {
                     }
                     if(s.grounded()) {
                         var live=Worksites.price(memory::geometry,s.feet(),s.eye(),p,0);
-                        if(live==null) {evaluated=-100;blocked="access changed";return null;}
+                        if(live==null) {
+                            planner.sites.reject(s.feet(),p);
+                            evaluated=-100;blocked="access changed";return null;
+                        }
                         selected=live.aim();
                         Cell face=live.screen()==null ? p : live.screen();
                         if(!face.equals(contacting)) {contacting=face;contactStart=s.tick();}

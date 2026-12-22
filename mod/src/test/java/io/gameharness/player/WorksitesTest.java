@@ -109,6 +109,9 @@ class WorksitesTest {
     }
 
     @Test void distinguishASoftScreenFromAUsableResourceOrDoor() {
+        assertTrue(Worksites.removableScreen(new Scene.Voxel("mangrove_roots",Scene.Surface.SOLID,1)));
+        assertFalse(Worksites.removableScreen(new Scene.Voxel("mangrove_roots",Scene.Surface.DANGER,0)));
+        assertTrue(Worksites.removableScreen(new Scene.Voxel("vine",Scene.Surface.PASSABLE,0)));
         assertTrue(Worksites.removableScreen(new Scene.Voxel("fern",Scene.Surface.PASSABLE,0)));
         assertFalse(Worksites.removableScreen(new Scene.Voxel("oak_door",Scene.Surface.PASSABLE,0)));
         assertFalse(Worksites.removableScreen(new Scene.Voxel("wheat",Scene.Surface.PASSABLE,0)));

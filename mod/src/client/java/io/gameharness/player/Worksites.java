@@ -65,8 +65,10 @@ final class Worksites {
     }
 
     static boolean removableScreen(Scene.Voxel v) {
-        return foliage(v) || v!=null && v.surface()==Scene.Surface.PASSABLE && switch(v.id()) {
-            case "short_grass","tall_grass","fern","large_fern" -> true;
+        if(v==null)return false;
+        if(foliage(v) || v.id().equals("mangrove_roots") && v.support())return true;
+        return v.surface()==Scene.Surface.PASSABLE && switch(v.id()) {
+            case "short_grass","tall_grass","fern","large_fern","vine" -> true;
             default -> false;
         };
     }

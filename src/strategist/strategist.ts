@@ -664,14 +664,23 @@ export function composeMacroStrategist(options: StrategistOptions,
         "Use explore seek:<purpose> to survey open ground and flanks, with short probes through rock. Optional x,y,z give a bearing AND preferred elevation. " +
         "Use seek:underground:<purpose> only for deliberate longer tunneling at your chosen height. " +
         "environment.outlook.sightLines gives current horizontal ranges. viewpoints gives recent places you stood with a wide view in each direction, NOT destinations at that distance. " +
-        "Prefer a long view into unfamiliar terrain over another blind cut from the same pocket. Keep useful junctions and the way back in your notes. " +
-        "A horizontal survey stops after about 24 cutsWithoutView. If a probe fails, use the opening to take a different visible passage. " +
+        "A view across a lava ocean does not mean you can cross it. Keep useful junctions and the way back in your notes. " +
+        "A horizontal survey stops after about 24 cutsWithoutView. For distant objectives, choose a sustained outward course, not repeated spokes back to the same junction. " +
+        "When local flanks end in solid rock, a funded seek:underground:<purpose> through one wall can reach an entirely new region. Budget about 2 cuts per level block, more on diagonals. " +
         "Compare local sources of wood (crimson or warped stems), food and replacement tools with the cost of returning through a possibly deep gate. " +
         "Use travelLeads for portal and spawner positions. The nearest Nether bricks may be a solid support extending into lava. " +
         "travelLeads.masonry gives observed extremes within 48 horizontal blocks of the nearest brick. clearAbove is a brick with two clear cells overhead. " +
         "Compare those heights with lastBlaze, a past sighting, not a current target. A sound is a bearing, not a confirmed target. " +
         "For a known upper level, navigate to the high landmark with a small radius. Survey distance below it or a hole in a support is not access. " +
         "Weigh useful discoveries against the cost of continuing the current route. Check the actual inventory after every fight.");
+      const coverage = journey.coverage(st);
+      if (coverage) {
+        parts.push("Walked terrain this visit: distances in blocks by compass from fromXZ (the destination during navigation) that fall in previously visited 16x16 areas. Missing means unvisited, not safe. Partial locations are approximate.\n" + JSON.stringify(coverage));
+        if (coverage.recentPartialSearches.length >= 2 && coverage.secondsSinceNewSector >= 30)
+          parts.push("Several surveys have failed. If still exploring, change the method or leave the searched area. Compare the cost of breaking through with walking back to an old viewpoint. A new search name does not change the terrain.");
+      }
+      if (st.activeTask?.kind === "navigate" && !st.queuedTasks.length && buffer.handoff)
+        parts.push("The player is about to finish this return. Choose the next action now from the known destination and previous observations. Append with replaceQueue=false. Wait only if a specific missing observation or hazard makes the choice unsafe.");
     }
     const continuity = continuityPrompt(buffer);
     if (continuity) parts.push(continuity);

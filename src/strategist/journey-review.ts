@@ -23,7 +23,8 @@ interface TrailSample extends TravelSightings {
   health: number;
   food: number;
   inventory: Record<string, number>;
-  activeTask: { id?: string; kind: string; target: string } | null;
+  activeTask: { id?: string; kind: string; target: string; pos?: readonly number[] } | null;
+  recentReceipts?: { id: string; kind: string; outcome: string; detail: string; tick: number }[];
   queuedTasks: { kind: string }[];
   environment?: Record<string, unknown>;
   combat?: { foodCount?: number; rawMeat?: number };
@@ -87,6 +88,55 @@ export class JourneyReview {
   private sightings: Finding[] = [];
   private wall?: { anchor: Position; last: Position };
   private missingSince = new Map<string, number>();
+  private visited = new Set<string>();
+  private lastNewGround = 0;
+  private lastReceipt = -1;
+  private probes: { x: number; y: number; z: number; tick: number; result: string }[] = [];
+
+  // Count ground actually crossed, including passages walked while the
+  // provider was thinking. A different order label does not make it new.
+  private recordGround(state: TrailSample) {
+    const key = `${Math.floor(state.x / 16)},${Math.floor(state.z / 16)}`;
+    if (!this.visited.has(key)) {
+      if (this.visited.size >= 4096) this.visited.delete(this.visited.values().next().value!);
+      this.visited.add(key);
+      this.lastNewGround = state.tick;
+    }
+    const cutoff = this.lastReceipt;
+    for (const receipt of state.recentReceipts ?? []) {
+      if (receipt.tick <= cutoff || receipt.tick > state.tick || receipt.kind !== "explore"
+          || receipt.outcome !== "partial") continue;
+      this.lastReceipt = Math.max(this.lastReceipt, receipt.tick);
+      if (state.tick - receipt.tick > 20) continue;
+      this.probes.push({x: Math.floor(state.x), y: Math.floor(state.y), z: Math.floor(state.z),
+        tick: receipt.tick, result: receipt.detail.slice(0, 100)});
+      if (this.probes.length > 8) this.probes.shift();
+    }
+  }
+
+  coverage(state: TrailSample) {
+    if (!this.visited.size || state.dimension !== "minecraft:the_nether") return;
+    // Sample ahead from the *arrival* point during a return, so the
+    // strategist can append work without waiting for another turn there.
+    const task = state.activeTask;
+    const dest = task?.kind === "navigate" ? task.pos : undefined;
+    const x = Math.floor(dest?.[0] ?? state.x), z = Math.floor(dest?.[2] ?? state.z);
+    const directions = ["E", "SE", "S", "SW", "W", "NW", "N", "NE"];
+    const walked: Record<string, number[]> = {};
+    for (let i = 0; i < directions.length; i++) {
+      const bearing = i * Math.PI / 4;
+      const dx = Math.cos(bearing), dz = Math.sin(bearing);
+      const seen = [];
+      for (let d = 16; d <= 128; d += 16) {
+        const sx = Math.floor((x + Math.round(dx * d)) / 16);
+        const sz = Math.floor((z + Math.round(dz * d)) / 16);
+        if (this.visited.has(`${sx},${sz}`)) seen.push(d);
+      }
+      if (seen.length) walked[directions[i]!] = seen;
+    }
+    return { fromXZ: [x,z], walked, sectorsVisited: this.visited.size,
+      secondsSinceNewSector: seconds(state.tick - this.lastNewGround), recentPartialSearches: this.probes };
+  }
 
   observe(state: TrailSample) {
     const scope = JSON.stringify([state.life, state.visit, state.dimension]);
@@ -98,8 +148,12 @@ export class JourneyReview {
       this.missingSince.clear();
       this.ascent = undefined;
       this.reportedAt = -Infinity;
+      this.visited.clear();
+      this.probes = [];
+      this.lastReceipt = state.tick - 1;
     }
     const last = this.trail.at(-1);
+    if (state.dimension === "minecraft:the_nether" && (!last || state.tick >= last.tick)) this.recordGround(state);
     // Measure a real break in visibility, including during inference.
     // A long continuous sighting or a brief occlusion is one encounter.
     if (state.targets) for (const kind of [...quarry, "barter"]) {

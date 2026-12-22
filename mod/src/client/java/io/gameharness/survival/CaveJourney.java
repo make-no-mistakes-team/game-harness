@@ -295,9 +295,14 @@ final class CaveJourney {
         }
         if (target != null || !canMine || exhausted() || needsBearing(feet)) return;
         int dy = Integer.compare(level, feet.getY()) * (int) Math.min(4L, Math.abs((long) level - feet.getY()));
+        // Price the remaining leg, including both axes of a diagonal.
+        int reach = survey && Math.abs(feet.getY() - level) <= 4
+            ? Math.clamp((24 - blindCuts) / 2, 3, 8) : 8;
         for (int attempt = 0; attempt < 3; attempt++) {
             double angle = heading + (attempt == 0 ? 0 : attempt == 1 ? Math.PI / 3 : -Math.PI / 3);
-            BlockPos end = feet.add((int) Math.round(8 * Math.cos(angle)), dy, (int) Math.round(8 * Math.sin(angle)));
+            double east = Math.cos(angle), south = Math.sin(angle);
+            double span = survey ? Math.max(3, reach / (Math.abs(east) + Math.abs(south))) : reach;
+            BlockPos end = feet.add((int) Math.round(span * east), dy, (int) Math.round(span * south));
             if (!usable(end, safe)) continue;
             target = end;
             excavating = true;

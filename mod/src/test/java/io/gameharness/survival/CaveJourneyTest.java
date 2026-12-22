@@ -61,6 +61,20 @@ final class CaveJourneyTest {
         assertFalse(trip.needsBearing(FEET));
     }
 
+    @Test void nearTheEndOfABlindSurveyDoNotCommitAnotherFullTunnel() {
+        assertTrue(trip.admit(seek("open ground", FEET.east(160)), START, true, true));
+        trip.observe(START, "nether_wastes", 0, 1);
+        trip.plan(FEET, List.of(), p -> p, p -> true, true);
+        for (int i = 1; i <= 18; i++) trip.observeView(false, true, i);
+        trip.arrive();
+        trip.plan(FEET.east(9), List.of(), p -> p, p -> true, true);
+        assertEquals(FEET.east(12), trip.target());
+        for (int i = 19; i <= 24; i++) trip.observeView(false, true, i);
+        trip.arrive();
+        trip.plan(FEET.east(12), List.of(), p -> p, p -> true, true);
+        assertFalse(trip.hasLeg());
+    }
+
     @Test void aDeliberateUndergroundLegMayContinueWhileItsCutsArePaying() {
         var task = seek("underground:cross rock", FEET.east(90).up(16));
         assertTrue(trip.admit(task, START, true, true));

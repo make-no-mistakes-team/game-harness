@@ -27,6 +27,31 @@ test("a series of new orders and a brief pause do not hide an expensive loop", (
   expect(review.assess()).toBeUndefined();
 });
 
+test("return decisions see previously crossed ground and failed probes beyond the short travel window", () => {
+  const review = new JourneyReview();
+  const nether = (t: number, x: number) => ({...route(t,x), dimension: "minecraft:the_nether"});
+  review.observe(nether(0, -17));
+  review.observe(nether(1, -1));
+  const blocked = {...nether(2, 15), recentReceipts: [
+    {kind:"explore", tick:40, id:"wall", outcome:"partial", detail:"no opening"},
+  ]};
+  review.observe(blocked);
+  review.observe(blocked);
+  for (let t = 3; t <= 210; t++) review.observe(nether(t, -17));
+  const returning = {...nether(210, -17), activeTask:{kind:"navigate", target:"last_opening", pos:[-1,67,0]}};
+  const view = review.coverage(returning)!;
+  expect(view.walked.E).toEqual([16]);
+  expect(view.walked.W).toEqual([16]);
+  expect(view.walked.N).toBeUndefined();
+  expect(view.recentPartialSearches).toEqual([{tick:40, x:15, y:73, z:0, result:"no opening"}]);
+  expect(view.secondsSinceNewSector).toBe(208);
+  const next = {...nether(230, 0), visit:2, recentReceipts:blocked.recentReceipts};
+  review.observe(next);
+  expect(review.coverage(next)).toMatchObject({sectorsVisited:1, recentPartialSearches:[], secondsSinceNewSector:0});
+  review.observe(route(231, 0));
+  expect(review.coverage(route(231, 0))).toBeUndefined();
+});
+
 test("straight travel can still be a long survey without a lead", () => {
   const review = new JourneyReview();
   for (let t = 0; t < 135; t++) review.observe(route(t, t * 3, "explore", "lava"));

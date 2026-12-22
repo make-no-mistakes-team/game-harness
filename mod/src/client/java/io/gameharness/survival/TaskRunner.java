@@ -310,6 +310,7 @@ final class TaskRunner {
     private int waterFillStuckTicks;
     private BlockPos placedGravelPos;
     private final MiningFace.Pursuit minePursuit = new MiningFace.Pursuit();
+    private final OreAccess oreAccess = new OreAccess();
     private int climbTicksSpent;
     private int lastTick;
     private int portalRetryAfterTick;
@@ -957,7 +958,7 @@ final class TaskRunner {
 
     private void yieldToPlan(int tick) {
         if (!changingPlan || mustFinishAction(tick)) return;
-        if (tick < finishResourceUntil && (activeTargetBlock != null || hunt.committed(tick))) return;
+        if (tick < finishResourceUntil && !oreTask() && (activeTargetBlock != null || hunt.committed(tick))) return;
         if (autoTorchSessionActive) {
             gui.abort();
             autoTorchSessionActive = false;
@@ -2833,6 +2834,11 @@ final class TaskRunner {
         return safeMineLocation(pos, false) && !oreThreatened(feet, pos) && !repeatOreMiss(feet, pos);
     }
 
+    private boolean accessibleOre(ClientPlayerEntity player, BlockPos feet, BlockPos pos, int tick) {
+        return availableOre(feet, pos) && oreAccess.offered(pathfinder, perception, player, feet, pos,
+            OreAccess.stock(player.getInventory()), tick, p -> safeOreStep(p) && !oreThreatened(feet, p));
+    }
+
     private boolean repeatOreMiss(BlockPos feet, BlockPos pos) {
         var owner = active == null ? queue.peekFirst() : active;
         return fieldWork.repeatsMiss(owner, pos, miss -> miss.holds(perception, feet,
@@ -2854,7 +2860,7 @@ final class TaskRunner {
         return oreRecovery.committed(lastTick)
             || stoneTask() && quarry.committed(lastTick)
             || miningFace.working(lastTick) && miningFace.targetKind().ore()
-            || oreTask() && (minePursuit.committed(lastTick) || miningFace.working(lastTick));
+            || oreTask() && (minePursuit.committed(lastTick, changingPlan) || miningFace.working(lastTick));
     }
 
     private boolean oreTask() {
@@ -2883,6 +2889,12 @@ final class TaskRunner {
     }
 
     private void tickMineOre(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        // Paid cuts and drops are reconciled by continueMiningFace. A
+        // replacement can wait for the landing, never for a new approach.
+        if (changingPlan && !miningFace.working(currentTick)) {
+            if (route.hasPlan()) route.settleOreStep(currentTick);
+            return;
+        }
         Perception.OreKind oreKind = requestedOreKind();
         if (oreKind == null) {
             finishActive("blocked", "mine_ore needs coal, iron or diamond", currentTick);
@@ -2981,9 +2993,11 @@ final class TaskRunner {
             if (activeTargetBlock == null && requested == null && CaveProspect.ordinary(active, oreKind,
                     perception.isDiagnosticRevealOres())) {
                 var deposits = new OreDeposits(perception, player.getPos(), player.isOnGround(), reflexes.flood::protects);
-                activeTargetBlock = deposits.prospect(oreKind, true, blacklistedTargets, p -> availableOre(feet, p));
+                activeTargetBlock = deposits.prospect(oreKind, true, blacklistedTargets,
+                    p -> accessibleOre(player, feet, p, currentTick));
                 if (activeTargetBlock == null)
-                    activeTargetBlock = deposits.prospect(oreKind, false, blacklistedTargets, p -> availableOre(feet, p));
+                    activeTargetBlock = deposits.prospect(oreKind, false, blacklistedTargets,
+                        p -> accessibleOre(player, feet, p, currentTick));
             } else if (activeTargetBlock == null && (requested == null || perception.isDiagnosticRevealOres())) {
                 BlockPos origin = requested != null ? requested : feet;
                 BlockPos site = requested;
@@ -3128,6 +3142,10 @@ final class TaskRunner {
         BlockState observed = perception.getObserved(target);
         boolean ore = !landmark && (oreTask() || observed != null && miningKind(observed).ore());
         boolean deposit = ore || landmark && oreTask();
+        if (changingPlan && deposit) {
+            if (route.hasPlan()) route.settleOreStep(tick);
+            return;
+        }
         if (!minePursuit.advance(target, player.isOnGround() ? feet : null, route.blocksBrokenCount(), tick)) {
             abandonMineTarget(target);
             if (landmark || ore && oreTask()) finishOreAttempt(player, "approach stalled before reaching " + target.toShortString(), tick);
@@ -3139,9 +3157,13 @@ final class TaskRunner {
         }
         int blocks = scaffoldCount(player);
         Pathfinder.Goal stance;
-        Pathfinder.Options opts;
+        RouteExecutor.Status st;
         boolean intermediate = false;
-        if (deposit) {
+        boolean priced = deposit && !perception.isDiagnosticRevealOres() && oreAccess.handles(feet, target);
+        if (priced) {
+            stance = minePursuit.oreStance(target, perception, this::safeOreStep);
+            st = landmark ? RouteExecutor.Status.STUCK : pricedApproach(player, feet, target, tick);
+        } else if (deposit) {
             int missing = landmark ? 0 : Math.max(0, target.getY() - feet.getY() - 1 - blocks);
             if (!route.hasPlan() && player.isOnGround() && (blocks < 4 || missing > 0)
                     && stagePassageBlocks(player, tick, missing)) return;
@@ -3149,17 +3171,17 @@ final class TaskRunner {
                 p -> safeOreStep(p) && !oreThreatened(feet, p), blocks,
                 landmark, shoreExit.recentWater(tick) != null);
             stance = approach.goal();
-            opts = approach.options();
             intermediate = approach.intermediate();
+            st = navigateToward(player, stance, approach.options(), tick);
         } else {
             boolean hard = isHardBlock(observed);
             boolean aboveWater = hard && perception.isNearKnownFluidAboveOrSide(target.getX(), target.getY(), target.getZ());
             stance = landmark ? Pathfinder.Goal.interactReach(target, 3.4)
                 : minePursuit.stance(target, aboveWater, hard ? this::dryMiningRim : null);
-            opts = landmark || hard ? Pathfinder.Options.travel(blocks, player.getHealth() > 10f)
+            var opts = landmark || hard ? Pathfinder.Options.travel(blocks, player.getHealth() > 10f)
                 : Pathfinder.Options.mining(blocks, player.getHealth() > 10f, true);
+            st = navigateToward(player, stance, opts, tick);
         }
-        RouteExecutor.Status st = navigateToward(player, stance, opts, tick);
         statusText = "approaching " + active.target() + " at " + target.toShortString();
         if (st == RouteExecutor.Status.STUCK) {
             route.clear();
@@ -3168,7 +3190,8 @@ final class TaskRunner {
                 abandonMineTarget(target);
                 if (ore && oreTask() && tryAnotherOreFace(feet, target)) return;
                 if (ore && oreTask() || landmark) {
-                    String reason = landmark ? "could not reach a viewpoint for " : "no supported mining stance for ";
+                    String reason = landmark ? "could not reach a viewpoint for " : priced
+                        ? "no funded return route to a pickup stance for " : "no supported mining stance for ";
                     finishOreAttempt(player, reason + active.target() + " at " + target.toShortString(), tick);
                 }
             }
@@ -3191,6 +3214,30 @@ final class TaskRunner {
                 clearMineOcclusion(player, world, target);
             }
         }
+    }
+
+    private RouteExecutor.Status pricedApproach(ClientPlayerEntity player, BlockPos feet, BlockPos target, int tick) {
+        int stock = OreAccess.stock(player.getInventory());
+        java.util.function.Predicate<BlockPos> safe = p -> safeOreStep(p) && !oreThreatened(feet, p);
+        if (!route.hasPlan() || !oreAccess.owns(route.currentPlan())) {
+            if (!player.isOnGround()) return RouteExecutor.Status.RUNNING;
+            route.clear();
+            var plan = oreAccess.start(pathfinder, perception, player, feet, target, stock, minePursuit, safe);
+            if (plan == null) return RouteExecutor.Status.STUCK;
+            if (plan.isEmpty()) return RouteExecutor.Status.COMPLETE;
+            route.setPlan(plan);
+        }
+        if (!oreAccess.keep(perception, target, stock, safe)
+                || !OreAccess.equipped(player.getInventory(), perception, target, route.currentPlan())) {
+            if (route.isMidBridge() || route.isMidPillar() || !player.isOnGround()) {
+                route.settleOreStep(tick);
+                return RouteExecutor.Status.RUNNING;
+            }
+            route.clear();
+            return RouteExecutor.Status.STUCK;
+        }
+        var result = route.tick(tick, true);
+        return result == RouteExecutor.Status.INVALIDATED ? RouteExecutor.Status.STUCK : result;
     }
 
     private void lookForOrePassage(ClientPlayerEntity player, BlockPos target, int tick) {
@@ -3738,6 +3785,7 @@ final class TaskRunner {
     }
 
     private void resetMiningFace() {
+        oreAccess.release();
         miningFace.clear();
         oreRecovery.clear();
         quarry.clear();
@@ -3748,6 +3796,7 @@ final class TaskRunner {
     }
 
     private void endMiningTask() {
+        oreAccess.release();
         miningFace.endTask();
         oreStep = null;
         minePursuit.reset();
@@ -5893,7 +5942,8 @@ final class TaskRunner {
         if (branchOrder || activeTicks <= 1 || currentTick >= nextOreCheck) {
             var feet = player.getBlockPos();
             var deposit = new OreDeposits(perception, player.getPos(), false, reflexes.flood::protects)
-                .prospect(oreKind, false, blacklistedTargets, p -> availableOre(feet, p));
+                .prospect(oreKind, false, blacklistedTargets, p -> !branchOrder && CaveProspect.common(oreKind)
+                    ? accessibleOre(player, feet, p, currentTick) : availableOre(feet, p));
             if (deposit != null) {
                 if (queue.isEmpty() && fieldWork.handoffPending(active, currentTick)) {
                     statusText = "checking footing toward " + active.target();
@@ -9563,7 +9613,7 @@ final class TaskRunner {
                 if (kind == null || OreDeposits.suitableUses(kind, player.getInventory()) == 0) return null;
                 at = new OreDeposits(perception, player.getPos(), canMineNow(player), reflexes.flood::protects)
                     .prospect(kind, true, blacklistedTargets,
-                        p -> !MiningFace.supports(player.getBoundingBox(), p) && availableOre(feet, p));
+                        p -> !MiningFace.supports(player.getBoundingBox(), p) && accessibleOre(player, feet, p, tick));
             }
             case FILL_WATER -> {
                 if (GuiHands.countItem(player, Items.BUCKET) == 0) return null;

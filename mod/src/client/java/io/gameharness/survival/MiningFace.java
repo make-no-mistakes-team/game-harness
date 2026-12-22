@@ -136,6 +136,10 @@ final class MiningFace {
             return destination != null && stalled > 0 && stalled <= 220 && tick - lastAdvance <= 4;
         }
 
+        boolean committed(int tick, boolean replacing) {
+            return !replacing && committed(tick);
+        }
+
         // A failed edge is not a failed deposit. Inspect the next ledge from alternating bearings.
         boolean retry(int tick) {
             if (++attempts > 3) return false;
@@ -164,6 +168,9 @@ final class MiningFace {
             // A tall wall can be right beside us. Distance in 3D used to keep a full
             // pillar or stair route disabled until we were already most of the way up.
             boolean local = horizontal <= 64 && Math.abs(rise) <= 16;
+            // A partial route or a remembered coordinate cannot fund a
+            // crossing. Remote construction is priced against the stance.
+            if (!local || landmark) blocks = 0;
             // After a failed walk, a single downward tread toward an oblique
             // face is useful even if it cannot close the normal three-block
             // detour budget. Keep later retries for a bank or a new sight line.
@@ -184,7 +191,7 @@ final class MiningFace {
                 // Only a witnessed seam within the available stock can justify an
                 // intermediate pillar. Otherwise the new vantage must end on land.
                 return new Approach(nearerBank(from, target, safe),
-                    climb ? Pathfinder.Options.access(blocks) : Pathfinder.Options.passage(blocks), true);
+                    climb ? Pathfinder.Options.access(blocks) : Pathfinder.Options.passage(0), true);
             }
             Pathfinder.Goal goal = oreGoal(target, sight, safe, landmark);
             return new Approach(goal, local && attempts != 1 && !landmark

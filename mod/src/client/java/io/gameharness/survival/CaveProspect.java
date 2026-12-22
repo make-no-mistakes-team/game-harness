@@ -38,6 +38,7 @@ final class CaveProspect {
     private int epoch = -1;
     private double best;
     private boolean wet, flank, triedDrop, active;
+    private boolean remoteOre, returned;
 
     static boolean common(OreKind kind) { return kind == OreKind.IRON || kind == OreKind.COAL; }
 
@@ -157,7 +158,7 @@ final class CaveProspect {
     // A witnessed floor below a different edge does not advance this search.
     // The descent controller still has to approve and execute the maneuver.
     boolean canDescend(BlockPos feet, SafeDescent.Overlook edge, SafeDescent.Method method) {
-        return !triedDrop && lead != null && lead.stand() != null && edge != null
+        return !remoteOre && !triedDrop && lead != null && lead.stand() != null && edge != null
             && method != SafeDescent.Method.CLIFF_STAIR && method != SafeDescent.Method.AVOID
             && edge.floorObserved() && edge.landingSurface() == SafeDescent.LandingSurface.DRY_SOLID
             && !edge.landingHazard() && !edge.landingLava() && edge.landingHostiles() == 0
@@ -177,7 +178,8 @@ final class CaveProspect {
         look = null;
         views.clear();
         aligned = turning = failures = legs = attempts = 0;
-        flank = triedDrop = false;
+        flank = triedDrop = returned = false;
+        remoteOre = next != null && next.ore() && OreAccess.remote(feet, next.face());
         if (next != null) {
             best = Math.sqrt(feet.getSquaredDistance(next.face()));
             bearing = Vec3d.of(next.face().subtract(feet)).multiply(1, 0, 1).normalize();
@@ -218,7 +220,7 @@ final class CaveProspect {
         }
         var ore = sight.nearestMatchingOre(kind, feet, skip, p -> sight.remembered(p) != null && !avoid.test(p)
             && examinedOre.stream().noneMatch(old -> old.kind() == kind && old.pos().getSquaredDistance(p) <= 3));
-        if (ore == null) return;
+        if (ore == null || lead != null && OreAccess.remote(feet, ore)) return;
         select(new Lead(ore, landing(sight, ore, feet, avoid), true, false), feet);
     }
 
@@ -360,7 +362,7 @@ final class CaveProspect {
         if (!avoid.test(lead.face())) {
             // Inspect from the new side before repricing the route. An
             // opening seen on that second look still deserves its approach.
-            if ((!flank || attempts >= 2) && legs < 8 && failures < 3
+            if (!remoteOre && (!flank || attempts >= 2) && legs < 8 && failures < 3
                     && approach(paths, sight, player, feet, avoid, mayCut)) return Action.WALK;
             if (attempts == 1 && !flank) {
                 flank = true;
@@ -373,6 +375,17 @@ final class CaveProspect {
                     face = Vec3d.ofCenter(feet).add(bearing.multiply(4)).add(0, 1, 0);
                 look = attempts == 0 ? face : face.add(-bearing.z * 1.5, .65, bearing.x * 1.5);
                 return Action.LOOK;
+            }
+            // No pickup route appeared from the second angle. Rejoin
+            // the survey over known dry ground, with no construction.
+            if (remoteOre && !returned && !views.isEmpty() && !feet.equals(views.getFirst())) {
+                returned = true;
+                var home = new Approach(sight, views.getFirst(), 0, avoid, p -> false);
+                var back = paths.search(sight, player, feet, home, WALK);
+                if (back.complete() && !back.isEmpty() && back.steps().size() <= 8 && SurfaceLava.safe(sight, back)) {
+                    plan = back;
+                    return Action.WALK;
+                }
             }
         }
         retire(sight, feet);

@@ -170,6 +170,44 @@ final class RouteExecutor {
 
     Pathfinder.Plan currentPlan() { return plan; }
 
+    // A withdrawn ore order may finish crossing onto a block it already
+    // placed. Never advance the executor into the next placement or cut.
+    void settleOreStep(int tick) {
+        if (!hasPlan()) return;
+        var player = client.player;
+        var current = plan.steps().get(stepIndex);
+        boolean paid = !current.toPlace().isEmpty() && allPlacementsSolid(client.world, current);
+        if (paid) {
+            endAtCurrentStep();
+            if (tick(tick, false) != Status.RUNNING) clear();
+            return;
+        }
+        if (isMidBridge() && player.isOnGround()) {
+            // Before placement the center may be over air with only the
+            // heel on the bank. Retract onto the confirmed takeoff block.
+            var bank = Vec3d.ofBottomCenter(current.from());
+            motor.requestSneak();
+            if (player.getPos().squaredDistanceTo(bank) > .3 * .3 && ++ticksOnStep < 55
+                    && LavaSurvey.tread(perception, current.from())) {
+                motor.moveToward(bank, false, false, true, false);
+                return;
+            }
+        } else if (!player.isOnGround() && !player.isTouchingWater()) {
+            var landing = current.toPlace().isEmpty() && current.toBreak().isEmpty()
+                && validateStepSafety(client.world, current) ? flightTarget(current, player.getVelocity())
+                : Vec3d.ofBottomCenter(current.from());
+            motor.moveToward(landing, false, false, false, false);
+            return;
+        }
+        clear();
+    }
+
+    void endAtCurrentStep() {
+        if (!hasPlan() || stepIndex + 1 == plan.steps().size()) return;
+        var steps = List.copyOf(plan.steps().subList(0, stepIndex + 1));
+        plan = new Pathfinder.Plan(steps, true, steps.getLast().to(), plan.observedTravel());
+    }
+
     // At a new stance, sight can now include a lower route that the original
     // search couldn't price. Check once before the first aim or jump. Never
     // abandon a held placement or consume the camera's landing interval.

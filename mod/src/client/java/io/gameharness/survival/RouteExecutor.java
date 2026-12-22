@@ -592,11 +592,13 @@ final class RouteExecutor {
             BlockPos to = step.to();
             BlockPos floorBelowTo = to.down();
             BlockState floorState = world.getBlockState(floorBelowTo);
-            double floorTopY = floorBelowTo.getY()
-                + Math.max(1.0, floorState.getCollisionShape(world, floorBelowTo).getMax(net.minecraft.util.math.Direction.Axis.Y));
+            var shape = floorState.getCollisionShape(world, floorBelowTo);
+            double floorTopY = floorBelowTo.getY() + (shape.isEmpty() ? 1 : shape.getMax(Direction.Axis.Y));
             // Physically impossible to jump onto a ledge > 1.25 blocks above grounded/swimming feet (e.g. 2-high ledge or 1.5-tall fence/wall!)
             if ((player.isOnGround() || player.isTouchingWater())
-                    && isPhysicallyUnjumpableSurface(player.getY(), floorTopY)) {
+                    && (isPhysicallyUnjumpableSurface(player.getY(), floorTopY)
+                        || step.kind() == Pathfinder.MoveKind.DROP && !player.isTouchingWater()
+                            && floorState.getFluidState().isEmpty() && player.getY() - floorTopY > 3)) {
                 perception.recordObserved(to, world.getBlockState(to), false);
                 perception.recordObserved(floorBelowTo, floorState, false);
                 return failedApproach(step, currentTick);
@@ -820,8 +822,16 @@ final class RouteExecutor {
                                      Function<BlockPos, BlockState> seen, Function<BlockPos, BlockState> live) {
         if (!supportsPlayer(body, step.from().down()) || !dryTread(step.from(), seen)
                 || !dryTread(step.from(), live)) return LandingInput.HOLD;
-        if (!onApproach(step, pos)) return LandingInput.CENTER;
-        if (!terraceAligned(step, pos, velocity, yaw) || !dryTerrace(step, seen, live))
+        // A grounded player on soul sand never reaches the integer Y of
+        // the route. Normalize only the alignment test, after both samples
+        // agree with the actual boots. Keep the physical guard unmodified.
+        var floor = step.from().down();
+        double height = Pathfinder.surface(floor, seen.apply(floor));
+        if (height != Pathfinder.surface(floor, live.apply(floor)) || Math.abs(height - pos.y) > .05)
+            return LandingInput.HOLD;
+        var aligned = pos.withAxis(Direction.Axis.Y, step.from().getY());
+        if (!onApproach(step, aligned)) return LandingInput.CENTER;
+        if (!terraceAligned(step, aligned, velocity, yaw) || !dryTerrace(step, seen, live))
             return LandingInput.HOLD;
         return LandingInput.ADVANCE;
     }
@@ -1077,7 +1087,8 @@ final class RouteExecutor {
         if (step.kind() != Pathfinder.MoveKind.WALK) return null;
         BlockPos from = step.from(), to = step.to();
         int dx = to.getX() - from.getX(), dz = to.getZ() - from.getZ();
-        if (Math.abs(dx) + Math.abs(dz) != 1 || Math.abs(pos.y - from.getY()) > .05) return null;
+        if (Math.abs(dx) + Math.abs(dz) != 1
+                || Math.abs(pos.y - Pathfinder.surface(from.down(), seen.apply(from.down()))) > .05) return null;
         double x = pos.x - from.getX() - .5, z = pos.z - from.getZ() - .5;
         double along = x * dx + z * dz, cross = z * dx - x * dz;
         if (along < -.6 || along > .30 || Math.abs(cross) > .95) return null;

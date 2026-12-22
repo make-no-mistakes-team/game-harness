@@ -171,8 +171,10 @@ final class CaveJourney {
 
             public boolean allowsStep(Pathfinder.Step step) {
                 var p = step.to();
-                if (higherCourse && !excavating && walkMisses == 0 && feet.getY() < level
-                        && p.getY() < feet.getY() - 1) return false;
+                // Keep the first search on the upper shelf even just after
+                // cresting it. A failed walk can still open the lower flank.
+                if (higherCourse && !excavating && walkMisses == 0
+                        && p.getY() < Math.min(feet.getY(), level) - 1) return false;
                 return forward(p.getX(), p.getZ()) >= -3 && across(p.getX(), p.getZ()) <= 14;
             }
         };
@@ -217,7 +219,13 @@ final class CaveJourney {
     // Count only ticks spent on this leg, never a defensive retreat. A partial
     // route that keeps restarting at the same lip cannot hold the journey forever.
     boolean stalled(BlockPos feet, int cuts) {
-        double gap = Math.sqrt(feet.getSquaredDistance(target));
+        // A survey can choose a different reachable shelf than the original
+        // sighting. Match goal()'s forward gain even when the path skirts a
+        // gulf. Actual excavation still has to approach the named endpoint.
+        double gap = surveying() && !excavating
+            ? (target.getX() - feet.getX()) * Math.cos(distance.bearing())
+                + (target.getZ() - feet.getZ()) * Math.sin(distance.bearing())
+            : Math.sqrt(feet.getSquaredDistance(target));
         if (legTicks++ == 0 || gap < closest - .75 || cuts != lastCuts) {
             closest = gap;
             lastCuts = cuts;

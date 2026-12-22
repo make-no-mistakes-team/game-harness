@@ -15,6 +15,7 @@ import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
+import net.minecraft.world.EmptyBlockView;
 
 /**
  * Real 3D incremental A* pathfinder inspired by Baritone / Mine AI MCP.
@@ -269,9 +270,17 @@ final class Pathfinder {
         // Use the ordinary cost scale for local travel; weighted excavation would prefer a cut
         // even when a short walk around the obstacle beats the tool and aim time.
         final double hWeight = opts.allowHypotheses ? 3.2 : opts.crossing() ? 1.75 : opts.observedTravel() ? 1.0 : 1.5;
+        // Even a short local route can run out of cuts at the last doorway.
+        // Preserve the more expensive walk to a junction if it saves edits.
+        boolean budgeted = opts.crossing() || opts.observedTravel() && (opts.allowDigging || opts.allowPlacing);
+        // A waypoint can allow excavation and still have a wide walking
+        // lane. Do not value a single early rise above a whole flight of
+        // stairs at the far end. Explicit height goals keep their estimate.
+        boolean passage = opts.construction == Construction.PASSAGE || opts.allowHypotheses;
 
         Node root = new Node(start.getX(), start.getY(), start.getZ(), 0.0,
-            goal.heuristic(start.getX(), start.getY(), start.getZ()) * hWeight);
+            (passage ? goal.passageEstimate(start.getX(), start.getY(), start.getZ())
+                : goal.heuristic(start.getX(), start.getY(), start.getZ())) * hWeight);
         nodes.put(root.key, root);
         open.add(root);
 
@@ -295,7 +304,8 @@ final class Pathfinder {
             }
 
             // Track best partial progress node (Baritone-style h + g / coeff)
-            if (!opts.crossing() && cur != root && goal.acceptsPartial(cur.x, cur.y, cur.z)) {
+            if (!opts.crossing() && cur != root && (!opts.observedTravel() || cur.placements == 0)
+                    && goal.acceptsPartial(cur.x, cur.y, cur.z)) {
                 if (cur.h < nearestH) {
                     nearestH = cur.h;
                     nearestAny = cur;
@@ -315,6 +325,7 @@ final class Pathfinder {
                 if (!goal.allowsStep(step)) continue;
                 if (flood != null && flood.blocks(step)) continue;
                 if (memory != null && memory.blocks(step)) continue;
+                if (!fitsRise(perception, cur, step)) continue;
                 int cuts = cur.cuts + step.toBreak().size();
                 int placements = cur.placements + step.toPlace().size();
                 if (placements > opts.scaffoldCount) continue;
@@ -324,19 +335,21 @@ final class Pathfinder {
                 } else if (opts.observedTravel() && (cuts > 2 || placements > 1)) continue;
                 long nk = step.to().asLong();
                 double ng = cur.g + step.cost() + PolarBearSafety.cost(perception.bears.families(), step.to());
-                if (opts.observedTravel() && step.kind() != MoveKind.BRIDGE && besideCliff(perception, step.to())) ng += 15;
+                // The executor crouches on exposed rims even underground.
+                // Charge that lost pace here instead of cancelling its guard.
+                if (step.kind() != MoveKind.BRIDGE && besideCliff(perception, step.to())) ng += 15;
                 Node existing = nodes.get(nk);
-                if (opts.crossing()) {
+                if (budgeted) {
                     if (conflictsWithEdits(cur, step) || dominated(existing, ng, cuts, placements)) continue;
                 } else if (existing != null && (existing.closed || ng >= existing.g - 1e-4)) continue;
                 var to = step.to();
-                double nh = existing == null ? hWeight * (opts.construction == Construction.PASSAGE
+                double nh = existing == null ? hWeight * (passage
                     ? goal.passageEstimate(to.getX(), to.getY(), to.getZ())
                     : goal.heuristic(to.getX(), to.getY(), to.getZ())) : existing.h;
                 // Changing f in-place corrupts the ordering of an already queued entry.
-                if (existing != null && !opts.crossing()) existing.closed = true;
+                if (existing != null && !budgeted) existing.closed = true;
                 Node next = new Node(step.to().getX(), step.to().getY(), step.to().getZ(), ng, nh);
-                if (opts.crossing()) next.alternative = existing;
+                if (budgeted) next.alternative = existing;
                 next.parent = cur;
                 next.viaStep = step;
                 next.cuts = cuts;
@@ -351,6 +364,26 @@ final class Pathfinder {
             return new Plan(List.of(), false, start, opts.observedTravel());
         }
         return new Plan(reconstruct(chosen), false, new BlockPos(chosen.x, chosen.y, chosen.z), opts.observedTravel());
+    }
+
+    // A recessed tread changes both the takeoff height and the fall to a
+    // lower shelf. A new scaffold or a hypothetical floor is still priced
+    // as a full block until execution can check the actual contact.
+    static double surface(BlockPos floor, BlockState state) {
+        if (!Perception.isSolidSupport(state)) return floor.getY() + 1;
+        var shape = state.getCollisionShape(EmptyBlockView.INSTANCE, floor);
+        return floor.getY() + (shape.isEmpty() ? 1 : shape.getMax(Direction.Axis.Y));
+    }
+
+    private static boolean fitsRise(Perception sight, Node cur, Step step) {
+        int dy = step.to().getY() - cur.y;
+        if (dy != 1 && dy != -3 || step.kind() == MoveKind.SWIM) return true;
+        var from = step.from().down();
+        var to = step.to().down();
+        double launch = cur.viaStep != null && !cur.viaStep.toPlace().isEmpty()
+            ? cur.y : surface(from, sight.getObserved(from));
+        double landing = step.toPlace().isEmpty() ? surface(to, sight.getObserved(to)) : step.to().getY();
+        return !RouteExecutor.isPhysicallyUnjumpableSurface(launch, landing) && launch - landing <= 3;
     }
 
     // Sight still describes the world before this plan. Don't rely on a tread we cut away,
@@ -785,8 +818,10 @@ final class Pathfinder {
     static boolean travelObstacle(BlockState state, boolean equipped) {
         if (state.getBlock() instanceof LeavesBlock || state.isOf(Blocks.SNOW) || state.isOf(Blocks.SNOW_BLOCK)
                 || state.isOf(Blocks.DIRT) || state.isOf(Blocks.GRASS_BLOCK) || state.isIn(BlockTags.DIRT)
-                || state.isOf(Blocks.GRAVEL) || state.isOf(Blocks.SAND) || state.isOf(Blocks.CLAY)) return true;
-        return (state.isIn(BlockTags.BASE_STONE_OVERWORLD) || state.isOf(Blocks.STONE)
+                || state.isOf(Blocks.GRAVEL) || state.isOf(Blocks.SAND) || state.isOf(Blocks.CLAY)
+                || state.isOf(Blocks.SOUL_SAND) || state.isOf(Blocks.SOUL_SOIL)) return true;
+        return (state.isIn(BlockTags.BASE_STONE_OVERWORLD) || state.isIn(BlockTags.BASE_STONE_NETHER)
+                || state.isOf(Blocks.STONE)
                 || state.isOf(Blocks.SANDSTONE) || state.isOf(Blocks.COBBLESTONE))
             && equipped;
     }

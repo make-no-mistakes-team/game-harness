@@ -22,6 +22,10 @@ record TravelHandoff(BlockPos feet, String blocked, boolean incoming, List<Threa
     }
 
     String refusal(Task next, Perception sight, RouteExecutor route) {
+        return refusal(next, sight, route, null);
+    }
+
+    String refusal(Task next, Perception sight, RouteExecutor route, BlockPos landing) {
         if (settling) return "finishing another action";
         if (!blocked.isEmpty()) return blocked;
         if (incoming) return "incoming projectile";
@@ -38,15 +42,16 @@ record TravelHandoff(BlockPos feet, String blocked, boolean incoming, List<Threa
             var enemy = new Vec3d(threat.x(), threat.y(), threat.z());
             int margin = threat.kind().isRanged() ? 32 : 24;
             if (enemy.distanceTo(step) <= margin || next.kind() == TaskKind.NAVIGATE
-                    && enemy.distanceTo(Vec3d.ofBottomCenter(point)) <= margin)
+                    && (enemy.distanceTo(Vec3d.ofBottomCenter(point)) <= margin
+                        || landing != null && enemy.distanceTo(Vec3d.ofBottomCenter(landing)) <= margin))
                 return "threat controls approach";
         }
         if (next.kind() != TaskKind.NAVIGATE) return "";
         if (TaskRunner.atWaypoint(route, feet, point, Math.max(1.5, next.count()), true))
             return "already at waypoint";
         var seen = sight.getObserved(point);
-        if (seen == null) return "waypoint not observed";
-        var stand = Perception.isSolidSupport(seen) ? point.up() : point;
+        if (seen == null && landing == null) return "waypoint not observed";
+        var stand = landing != null ? landing : Perception.isSolidSupport(seen) ? point.up() : point;
         if (!LavaSurvey.tread(sight, stand) || !LavaSearch.safeColumn(sight, stand))
             return "no observed safe footing at waypoint";
         return "";

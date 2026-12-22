@@ -11,12 +11,13 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import net.minecraft.block.Block;
+import net.minecraft.util.math.BlockPos;
 
 /** One decision about the end of one physical job. A conditional trip has
  * its own ID and cannot inherit any of the options that started it. */
 final class EndBranches {
-    record Rule(String job, String when, Task next, Block landmark) {
-        Rule(String job, String when, Task next) { this(job, when, next, null); }
+    record Rule(String job, String when, Task next, Block landmark, BlockPos landing) {
+        Rule(String job, String when, Task next) { this(job, when, next, null, null); }
         Rule {
             var point = next.pos();
             boolean valid = switch (next.kind()) {
@@ -43,7 +44,14 @@ final class EndBranches {
         Rule bind(Perception sight) {
             if (next.kind() != TaskKind.NAVIGATE || sight == null) return this;
             var seen = sight.getObserved(next.pos());
-            return seen == null ? this : new Rule(job, when, next, seen.getBlock());
+            // Navigation requests a radius. A previously walked landing
+            // inside it can justify returning to a distant landmark even
+            // when the centre was water, lava or no longer in local memory.
+            BlockPos direct = Perception.isSolidSupport(seen) ? next.pos().up() : next.pos();
+            BlockPos landing = LavaSurvey.tread(sight, direct) && LavaSearch.safeColumn(sight, direct)
+                ? null : sight.stairs().visitedNear(next.pos(), next.count(),
+                    p -> LavaSurvey.tread(sight, p) && LavaSearch.safeColumn(sight, p));
+            return new Rule(job, when, next, seen == null ? null : seen.getBlock(), landing);
         }
     }
 

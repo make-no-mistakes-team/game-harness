@@ -262,6 +262,55 @@ final class EndBranchesTest {
         assertFalse(actor.fieldWork.pending());
     }
 
+    private void tread(BlockPos feet) {
+        sight.recordObserved(feet.down(), Blocks.NETHER_BRICKS.getDefaultState(), false);
+        sight.recordObserved(feet, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(feet.up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordTread(feet);
+    }
+
+    @Test void aDistantReturnCanUseTheActualVisitedBankInsideTheRequestedRadius() throws Exception {
+        BlockPos bank = MARK.south(2);
+        // Flat terrain. A long supply trip loses the ordinary block cache
+        // and the rolling window used for finding stairs.
+        tread(bank);
+        for (int i = 1; i < 520; i++) tread(bank.south(i));
+        sight.trimOldMemory(bank.south(520), 2000);
+        assertNull(sight.getObserved(MARK));
+        permit(wire("s", 1, "", SURVEY, "[" + option("s", 1, "s-1", "success", REACH) + "]"), 4);
+        active(dispatch(5));
+        finish("completed", 20);
+        Task returning = dispatch(21);
+        assertNotNull(returning);
+        assertEquals(MARK, returning.pos(), "the original destination and tolerance belong to the model");
+        assertEquals(3, returning.count());
+        assertNull(dispatch(22));
+    }
+
+    @Test void aReturnNeedsAVisitInsideTheRadiusAndTheBoundTreadMustStaySafe() throws Exception {
+        for (String fault : List.of("too far", "unvisited", "lost support", "lava", "new tread")) {
+            new EndBranchesTest().declineReturn(fault);
+        }
+    }
+
+    private void declineReturn(String fault) throws Exception {
+        BlockPos bank = MARK.south(2);
+        if ("too far".equals(fault)) tread(MARK.south(4));
+        else if ("unvisited".equals(fault)) {
+            sight.recordObserved(bank.down(), Blocks.NETHER_BRICKS.getDefaultState(), false);
+            sight.recordObserved(bank, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(bank.up(), Blocks.AIR.getDefaultState(), false);
+        } else if (!"new tread".equals(fault)) tread(bank);
+        permit(wire("s", 1, "", SURVEY, "[" + option("s", 1, "s-1", "success", REACH) + "]"), 4);
+        active(dispatch(5));
+        finish("completed", 20);
+        if ("lost support".equals(fault)) sight.recordObserved(bank.down(), Blocks.AIR.getDefaultState(), false);
+        if ("lava".equals(fault)) sight.recordObserved(bank.east(), Blocks.LAVA.getDefaultState(), false);
+        if ("new tread".equals(fault)) tread(bank.west());
+        assertNull(dispatch(21), fault);
+        assertEquals("declined", report(SAFE).getAsJsonObject("lastBranch").get("result").getAsString());
+    }
+
     @Test void noAutomaticReturnAfterAnOpeningOrContradiction() throws Exception {
         for (boolean opened : List.of(false, true)) {
             actor.resetForLife();

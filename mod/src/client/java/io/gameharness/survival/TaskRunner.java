@@ -9788,9 +9788,15 @@ final class TaskRunner {
         if (branches.ready() && "blind".equals(rule.when()) && perception.outlook.openHere(here.feet()))
             return "a new opening is visible";
         if (rule.next().kind() == TaskKind.NAVIGATE) {
-            if (rule.landmark() == null) return "waypoint not observed at admission";
+            if (rule.landmark() == null && rule.landing() == null) return "waypoint not observed at admission";
             var seen = perception.getObserved(rule.next().pos());
-            if (seen == null || !seen.isOf(rule.landmark())) return "waypoint changed since admission";
+            if (rule.landmark() != null && (seen == null || !seen.isOf(rule.landmark())))
+                return "waypoint changed since admission";
+            if (rule.landing() != null) {
+                if (behindRetreat(here.feet(), rule.next().pos()) || behindRetreat(here.feet(), rule.landing()))
+                    return "route leads back toward pursuers";
+                return here.refusal(rule.next(), perception, route, rule.landing());
+            }
         }
         return refusal(rule.next(), here);
     }

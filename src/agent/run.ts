@@ -17,6 +17,9 @@ import { openEntry } from "./directory.ts";
 import { assertLaunchMemory, watchMemory } from "./memory-pressure.ts";
 import { AttemptClock } from "./attempt-clock.ts";
 import { ModelActorCompatibilityError } from "../minecraft/mod-artifact.ts";
+import { composePlayerStrategy } from "../player/strategy.ts";
+import { PlayerTransport } from "../player/transport.ts";
+import { explicitLimits } from "../player/strategy-policy.ts";
 import { composeMacroStrategist, type StrategistOptions } from "../strategist/strategist.ts";
 import { DiagnosticTrial, diagnosticOrderFor, type DiagnosticOrder } from "../diagnostics/orders.ts";
 import { offlineUuid, poolDiagnosticServerProperties, poolDiagnosticWorld, provisionPoolDiagnostic } from "../diagnostics/pool.ts";
@@ -1093,7 +1096,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     const immediateWork = !!localOptions && !diagnostic && !oreAssistance && !revealOres;
     const continuationOpening = !!localOptions && !!source && !diagnostic && !oreAssistance && !revealOres
       && !recovery && !reconnect && !source.parentDeath;
-    const expeditionAdvisor = localOptions && composeMacroStrategist({
+    const continuous = immediateWork && process.env.GAMEHARNESS_PLAYER === "continuous";
+    const link = continuous ? new PlayerTransport(dir, signal, process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
+      explicitLimits(localOptions?.task ?? ""), reason => modelChannel.onFailure(reason, "evidence")) : undefined;
+    const strategyOptionsForRun: StrategistOptions | undefined = localOptions && {
       immediateWork,
       model: localOptions.model,
       ...(capture ? { elapsedMs: () => clock.stamp().elapsedMs } : {}),
@@ -1107,7 +1113,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       assertDisplay: () => {
         if (!display.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
       },
-    });
+    };
+    const expeditionAdvisor = strategyOptionsForRun && (link
+      ? composePlayerStrategy({...strategyOptionsForRun,link, systemOne:()=>link.stats()})
+      : composeMacroStrategist(strategyOptionsForRun));
     const world = diagnostic === "pool" ? poolDiagnosticWorld : {
       type: diagnostic === "incident-replay" ? "vanilla-incident-replay" : "vanilla",
       mode: "survival", difficulty: "normal",
@@ -1182,6 +1191,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         ...(diagnosticOrder ? { diagnosticOrder, campaignProof: false } : {}),
         ...(oreAssistance ? { assistance: oreAssistance, campaignProof: false } : {}),
         ...(executionSlot ? { executionSlot } : {}),
+        ...(continuous ? {playerArchitecture:"continuous-v1"} : {}),
         pauseDiagnostics: PAUSE_DIAGNOSTICS,
         ...(benchmark ? { benchmark, strategy: expeditionAdvisor?.declaration } : {}),
         inactivity: { unchangedMs: STALL_MS, ...(goal === "custom" ? {} : { noGoalMilestoneMs: GOAL_STALL_MS }),
@@ -1356,7 +1366,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       });
       const parentDeath = source?.parentDeath;
       const launched = await launcher.launchAgent({
-        runtimeCache: RUNTIME, port, goal, evidenceDir: dir, ...display,
+        runtimeCache: RUNTIME, port, goal, evidenceDir: dir, continuous, ...display,
         immediateWork: immediateWork && expeditionAdvisor?.outcome().systemOne.enabled === true,
         revealOresDiagnostic: revealOres,
         fresh: !source && !diagnostic, continuationOpening,
@@ -1405,6 +1415,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           if (expeditionAdvisor) {
             stage = "expedition_startup";
             startup.throwIfAborted();
+            await link?.open();
             await expeditionAdvisor.start();
             startup.throwIfAborted();
             await record("expedition_ready");
@@ -1571,7 +1582,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       // The abort above fences publication; the advisor reads any last applied
       // advice receipt after the exact client has drained.
       const strategyDrain = expeditionAdvisor
-        ? clientDrain.catch(() => {}).then(() => expeditionAdvisor.stop())
+        ? clientDrain.catch(() => {}).then(() => expeditionAdvisor.stop()).finally(() => link?.close())
         : undefined;
       const serverDrainTask = (async () => {
         let cleanupError: unknown;

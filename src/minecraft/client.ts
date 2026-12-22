@@ -409,6 +409,7 @@ export class MinecraftClient {
       fresh?: boolean;
       continuationOpening?: boolean;
       immediateWork?: boolean;
+      continuous?: boolean;
       diagnosticOrder?: string;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
       beforeConnect?: (profileName: string) => Promise<void>;
@@ -455,6 +456,7 @@ export class MinecraftClient {
       "-Djava.awt.headless=true",
       `-Duser.home=${this.directory}`,
       `-Djava.io.tmpdir=${tmp}`,
+      ...(config.continuous ? ["-Dgh.agent.continuous=true"] : []),
       `-Dgh.agent.dir=${config.evidenceDir}`,
       `-Dgh.agent.goal=${config.goal}`,
       ...(process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? ["-Dgh.agent.gui_slots=true"] : []),

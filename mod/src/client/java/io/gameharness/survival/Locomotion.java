@@ -37,9 +37,23 @@ final class Locomotion {
         }
     }
 
-    record Stride(Mode mode, Keys keys, BlockPos landing, boolean committed, boolean close, float course) {
-        static final Stride IDLE = new Stride(Mode.IDLE, Keys.NONE, null, false, false, Float.NaN);
+    record Course(float bearing, double distance) {}
+    record Outcome(int tick, Stride intent, Keys applied, Vec3d delta, boolean reflex,
+                   FootingGuard.Action guard, MotionProgress.Sample progress) {
+        boolean blocked() {
+            return progress.status() == MotionProgress.Status.PINNED
+                || progress.status() == MotionProgress.Status.GUARDED;
+        }
+    }
+
+    record Stride(Mode mode, Keys keys, BlockPos landing, boolean committed,
+                  double distance, float bearing, boolean allowLook, boolean guide) {
+        static final Stride IDLE = new Stride(Mode.IDLE, Keys.NONE, null, false, 0, Float.NaN, false, false);
         boolean runway() { return mode == Mode.ROUTE && keys.sprint(); }
+        boolean close() { return distance < 3.25 && mode != Mode.RELATIVE; }
+        boolean walking() {
+            return (mode == Mode.WALK || mode == Mode.ROUTE) && !committed && !keys.jump && !keys.sneak;
+        }
     }
 
     record Body(Vec3d pos, Vec3d velocity, float yaw, float health, boolean grounded,
@@ -55,6 +69,13 @@ final class Locomotion {
     private int replacements;
     private FootingGuard.Action guard;
     private String pace;
+    private Course course;
+    private final MotionProgress progress = new MotionProgress();
+    private Outcome outcome;
+    private Body source;
+    private int sourceTick = -1;
+    private Vec3d start, previous;
+    private float heading;
 
     Locomotion(FootingGuard footing, Perception sight, Motor.WorkStance stance) {
         this.footing = footing;
@@ -63,6 +84,29 @@ final class Locomotion {
     }
 
     void beginTick() {
+        beginTick(-1, null, false, false);
+    }
+
+    void beginTick(int tick, Vec3d pos, boolean grounded, boolean collided) {
+        boolean measured = tick >= 0 && sourceTick + 1 == tick && source != null && applied != null
+            && source.pos.squaredDistanceTo(pos) <= 4;
+        if (measured) {
+            var delta = pos.subtract(source.pos);
+            boolean reflex = state == State.REFLEX;
+            if (outcome != null && outcome.reflex != reflex) progress.reset();
+            var keys = requested.keys;
+            var sample = progress.observe(delta.x, delta.y, delta.z,
+                keys.forward != 0 || keys.right != 0, grounded, collided, guard == FootingGuard.Action.BRAKE);
+            outcome = new Outcome(sourceTick, requested, applied, delta, reflex, guard, sample);
+        } else {
+            progress.reset();
+            outcome = null;
+            if (tick >= 0) start = previous = null;
+        }
+        source = null;
+        sourceTick = tick;
+        if (applied == null) start = previous = null;
+        course = null;
         state = State.ACCEPTING;
         requested = Stride.IDLE;
         applied = null;
@@ -73,6 +117,7 @@ final class Locomotion {
 
     void release() {
         beginTick();
+        start = previous = null;
         state = State.RELEASED;
         gait.reset();
         stance.reset();
@@ -90,8 +135,11 @@ final class Locomotion {
     int replacements() { return replacements; }
     FootingGuard.Action guard() { return guard; }
     String pace() { return pace; }
+    Course course() { return course; }
+    Outcome outcome() { return outcome; }
 
-    private void replace(Mode mode, Keys keys, boolean close, BlockPos landing, float course) {
+    private void replace(Mode mode, Keys keys, BlockPos landing, double distance,
+                         float bearing, boolean allowLook, boolean guide) {
         if (!accepting()) return;
         // A shielded sidestep can ask for its brace before its direction,
         // just as a swimmer can ask for a stroke before setting a target.
@@ -101,22 +149,28 @@ final class Locomotion {
             if (requested.keys.sneak) keys = keys.sneak(true);
             if (requested.keys.jump) keys = keys.jump(true);
         }
-        requested = new Stride(mode, keys, landing, false, close, course);
+        requested = new Stride(mode, keys, landing, false, distance, bearing, allowLook, guide);
         pace = null;
     }
 
     void toward(Mode mode, double distance, float desiredYaw, float yaw, boolean sprint,
                 boolean jump, boolean sneak, BlockPos landing) {
+        toward(mode, distance, desiredYaw, yaw, sprint, jump, sneak, landing, true);
+    }
+
+    void toward(Mode mode, double distance, float desiredYaw, float yaw, boolean sprint,
+                boolean jump, boolean sneak, BlockPos landing, boolean allowLook) {
         if (!accepting()) return;
         var walk = distance < .05 ? new Motor.WalkKeys(0, 0) : Motor.walkKeys(desiredYaw, yaw);
         boolean steer = distance >= .85 && (mode == Mode.ROUTE || mode == Mode.WALK && sprint);
-        replace(mode, new Keys(walk.forward(), walk.right(), jump, sprint, sneak), distance < 3.25,
-            landing, steer ? desiredYaw : Float.NaN);
+        replace(mode, new Keys(walk.forward(), walk.right(), jump, sprint, sneak),
+            landing, distance, desiredYaw, allowLook, steer);
         if (mode == Mode.ROUTE) pace = !sprint ? "walk" : requested.runway() ? "runway" : "turn";
     }
 
     void relative(double x, double z, float yaw, boolean sprint, boolean jump) {
-        replace(Mode.RELATIVE, relativeKeys(x, z, yaw, sprint, jump, false), false, null, Float.NaN);
+        replace(Mode.RELATIVE, relativeKeys(x, z, yaw, sprint, jump, false), null, Math.hypot(x, z),
+            (float) Math.toDegrees(Math.atan2(-x, z)), false, false);
     }
 
     private static Keys relativeKeys(double x, double z, float yaw, boolean sprint, boolean jump, boolean sneak) {
@@ -130,7 +184,7 @@ final class Locomotion {
 
     void boat(boolean forward, boolean back, boolean left, boolean right) {
         replace(Mode.BOAT, new Keys(Boolean.compare(forward, back), Boolean.compare(right, left),
-            false, false, false), false, null, Float.NaN);
+            false, false, false), null, 0, Float.NaN, false, false);
     }
 
     void jump() { modify(requested.keys.jump(true), requested.committed); }
@@ -139,7 +193,8 @@ final class Locomotion {
 
     private void modify(Keys keys, boolean committed) {
         if (!accepting()) return;
-        requested = new Stride(requested.mode, keys, requested.landing, committed, requested.close, requested.course);
+        requested = new Stride(requested.mode, keys, requested.landing, committed,
+            requested.distance, requested.bearing, requested.allowLook, requested.guide);
     }
 
     private Keys recover(Body body, Keys keys) {
@@ -148,9 +203,56 @@ final class Locomotion {
             water.getZ() + .5 - body.pos.z - 3 * body.velocity.z, body.yaw, false, keys.jump, keys.sneak);
     }
 
+    // Keep a useful stride through small changes of bearing. Any
+    // replacement chord or coast needs room for the whole body first,
+    // and still goes through the independent live guard below.
+    private Keys continueWalk(Body body, Keys keys) {
+        if (outcome == null || outcome.reflex || !requested.walking() || !outcome.intent.walking()
+                || !keys.moving()) return keys;
+        var pos = body.pos;
+        var v = body.velocity;
+        double radians = Math.toRadians(requested.bearing);
+        double dx = -Math.sin(radians), dz = Math.cos(radians);
+        if (outcome.progress.contacts() >= 3 && requested.distance <= 1.65) {
+            var from = FootingGuard.groundedCell(pos, sight::getObserved);
+            var to = BlockPos.ofFloored(pos.x + dx * requested.distance, from.getY(), pos.z + dz * requested.distance);
+            if (Math.hypot(pos.x + dx * requested.distance - to.getX() - .5,
+                    pos.z + dz * requested.distance - to.getZ() - .5) <= .12) {
+                var correction = RouteExecutor.cornerClearance(from, to, pos, v, sight::getObserved);
+                if (correction != null) {
+                    var target = correction.subtract(pos);
+                    return relativeKeys(target.x, target.z, body.yaw, false, false, false);
+                }
+            }
+        }
+        if (body.interrupted || !outcome.applied.moving() || outcome.applied.sneak) return keys;
+        // Normal ground drag leaves about 2.2 times the incoming velocity
+        // after key-up. Release into a close target or a definite reversal
+        // only if that coast is safe. A reversal gets at most one quiet tick.
+        double x = v.x * 2.2, z = v.z * 2.2;
+        boolean arriving = requested.distance < .4
+            && Math.hypot(x - dx * requested.distance, z - dz * requested.distance) < .075;
+        boolean reversing = v.x * dx + v.z * dz < -.065
+            && outcome.delta.x * dx + outcome.delta.z * dz < -.08;
+        if ((arriving && v.horizontalLengthSquared() > .0004 || reversing)
+                && StridePassage.level(sight, pos, x, z)) return Keys.NONE;
+
+        if (requested.distance < 1.8 || Math.abs(MathHelper.wrapDegrees(
+                requested.bearing - outcome.intent.bearing)) > 8) return keys;
+        var old = outcome.applied;
+        if (old.forward == keys.forward && old.right == keys.right) return keys;
+        var prior = old.direction(body.yaw);
+        if (prior.x * dx + prior.z * dz >= Math.cos(Math.toRadians(24))
+                && StridePassage.level(sight, pos, x + .62 * prior.x, z + .62 * prior.z)) {
+            return new Keys(old.forward, old.right, false, keys.sprint, false);
+        }
+        return keys;
+    }
+
     Keys resolve(Body body, boolean working, boolean onPad, boolean closeTarget) {
         if (state == State.RELEASED) return Keys.NONE;
         if (applied != null) return applied;
+        source = body;
         Keys keys = requested.keys;
         boolean atWork = working && body.grounded && !body.wet && !requested.committed
             && !keys.jump && requested.landing == null;
@@ -160,10 +262,12 @@ final class Locomotion {
         } else if (!body.wet && !body.grounded && footing.recovering(body.pos)) {
             keys = recover(body, keys);
         } else {
+            if (state == State.ACCEPTING && body.grounded && !body.wet && !working && !onPad)
+                keys = continueWalk(body, keys);
             var d = keys.direction(body.yaw);
             if (state == State.ACCEPTING && body.grounded && !body.wet && !working && !onPad
-                    && !keys.jump && Float.isFinite(requested.course)) {
-                keys = StridePassage.guide(sight, body, requested.course, keys, d);
+                    && keys.moving() && !keys.jump && requested.guide) {
+                keys = StridePassage.guide(sight, body, requested.bearing, keys, d);
                 if (keys != requested.keys) d = keys.direction(body.yaw);
             }
             if (atWork) keys = keys.sneak(stance.hold(footing, body.pos, body.velocity, d.x, d.z, keys.sneak, onPad));
@@ -178,7 +282,7 @@ final class Locomotion {
                 case STEER -> relativeKeys(footing.steering().x, footing.steering().z, body.yaw, false, false, keys.sneak);
             };
             if (!body.wet && body.grounded && keys.sprint && !body.sprinting
-                    && ((requested.close || closeTarget) && !requested.runway() || keys.jump
+                    && ((requested.close() || closeTarget) && !requested.runway() || keys.jump
                         || !Motor.clearRunway(sight, body.pos, d.x, d.z))) {
                 keys = keys.sprint(false);
                 if (pace != null) pace = "launch_blocked";
@@ -194,9 +298,44 @@ final class Locomotion {
             if (Motor.releaseSprint(body.sprinting, keys.sprint, false) && body.grounded)
                 keys = new Keys(Math.min(0, keys.forward), keys.right, false, false, keys.sneak);
         }
+        updateCourse(body, keys, working || onPad);
         applied = keys;
         return keys;
     }
 
     void vetoJump() { applied = keys().jump(false); }
+
+    // Measure a course from recent displacement to the intended point.
+    // An adjacent steering target can be part of a much longer walk.
+    // Never turn a momentary side correction into a camera instruction.
+    private void updateCourse(Body body, Keys keys, boolean working) {
+        if (!requested.allowLook || requested.committed || state != State.ACCEPTING || working || body.wet
+                || keys.sneak || !keys.moving() || guard == FootingGuard.Action.STEER
+                || requested.landing != null || requested.distance < .18) {
+            start = previous = null;
+            return;
+        }
+        var pos = body.pos;
+        if (start == null || Math.abs(MathHelper.wrapDegrees(requested.bearing - heading)) > 55
+                || previous.squaredDistanceTo(pos) > 2.25) {
+            start = previous = pos;
+            heading = requested.bearing;
+            return;
+        }
+        var step = pos.subtract(previous);
+        previous = pos;
+        var travel = pos.subtract(start);
+        double advance = travel.horizontalLength();
+        if (advance < .35 || step.horizontalLength() < .02) return;
+        if (advance > 2.5) {
+            travel = travel.multiply(2.5 / advance);
+            start = pos.subtract(travel);
+        }
+        double angle = Math.toRadians(requested.bearing);
+        double dx = travel.x - requested.distance * Math.sin(angle);
+        double dz = travel.z + requested.distance * Math.cos(angle);
+        if (step.x * dx + step.z * dz <= 0) return;
+        heading = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        course = new Course(heading, Math.hypot(dx, dz));
+    }
 }

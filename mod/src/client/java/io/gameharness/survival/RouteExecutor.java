@@ -361,6 +361,11 @@ final class RouteExecutor {
         boolean align = liningUp(step, exposed || step.kind() == Pathfinder.MoveKind.DROP
             && nearLavaEdge(player.getBlockPos()), player.isOnGround(), player.isTouchingWater(), player.getY());
         if (align) motor.requestSneak();
+        var outcome = motor.locomotion().outcome();
+        if (ticksOnStep >= 4 && flat(step) && player.isOnGround() && !player.isTouchingWater()
+                && outcome != null && outcome.tick() == currentTick - 1 && !outcome.reflex()
+                && outcome.intent().mode() == Locomotion.Mode.ROUTE && outcome.blocked())
+            return failedApproach(step, currentTick);
         // A bridge lean is deliberately stationary while the camera turns onto
         // the support face. Its bounded placement timeout owns this step.
         if (!cutting && step.kind() != Pathfinder.MoveKind.BRIDGE
@@ -1158,7 +1163,11 @@ final class RouteExecutor {
     static Vec3d cornerClearance(Pathfinder.Step step, Vec3d pos, Vec3d velocity,
                                  Function<BlockPos, BlockState> seen) {
         if (step.kind() != Pathfinder.MoveKind.WALK) return null;
-        BlockPos from = step.from(), to = step.to();
+        return cornerClearance(step.from(), step.to(), pos, velocity, seen);
+    }
+
+    static Vec3d cornerClearance(BlockPos from, BlockPos to, Vec3d pos, Vec3d velocity,
+                                 Function<BlockPos, BlockState> seen) {
         int dx = to.getX() - from.getX(), dz = to.getZ() - from.getZ();
         if (Math.abs(dx) + Math.abs(dz) != 1
                 || Math.abs(pos.y - Pathfinder.surface(from.down(), seen.apply(from.down()))) > .05) return null;

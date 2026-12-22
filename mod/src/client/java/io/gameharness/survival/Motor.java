@@ -204,7 +204,7 @@ final class Motor {
         mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
         focused = shortApproach = working = walkingWorkPad = releaseForStep = false;
-        movement.beginTick();
+        movement.beginTick(currentTick, client.player.getPos(), client.player.isOnGround(), client.player.horizontalCollision);
         attackedId = -1;
         cuts.beginTick(currentTick);
         wantUse = false;
@@ -710,7 +710,7 @@ final class Motor {
         boolean run = sprint && player.getHungerManager().getFoodLevel() > 6 && (!player.horizontalCollision || jump);
         boolean lift = player.isTouchingWater() ? jump || horiz >= .05 && waterStroke(player, target, .20)
             : jump && canJumpNow(player);
-        movement.toward(mode, horiz, desiredYaw, player.getYaw(), run, lift, sneak, landing);
+        movement.toward(mode, horiz, desiredYaw, player.getYaw(), run, lift, sneak, landing, steerLook);
     }
 
     record WalkKeys(int forward, int right) {}

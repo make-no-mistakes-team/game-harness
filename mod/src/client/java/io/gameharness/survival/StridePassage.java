@@ -43,6 +43,10 @@ final class StridePassage {
         return check(sight, pos, dx, dz, false);
     }
 
+    static boolean level(Perception sight, Vec3d pos, double dx, double dz) {
+        return check(sight, pos, dx, dz, true) == Clearance.OPEN;
+    }
+
     private static Clearance check(Perception sight, Vec3d pos, double dx, double dz, boolean requireFloor) {
         int y = FootingGuard.groundedCell(pos, sight::getObserved).getY();
         int x0 = (int) Math.floor(pos.x + Math.min(dx, 0) - HALF);

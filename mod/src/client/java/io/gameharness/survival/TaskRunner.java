@@ -133,6 +133,8 @@ final class TaskRunner {
     private boolean openingAvailable, continuationOpening;
     private int openingStart;
     private String openingGate, openingSurvey;
+    private String openingFollowup;
+    private int openingBasis;
     private int openingView = -1;
     final FieldWork fieldWork = new FieldWork();
     private final FastWork fast = new FastWork();
@@ -413,6 +415,7 @@ final class TaskRunner {
     }
 
     private void resetWork(boolean respawned, PortalCaster.ShoreSite entered) {
+        openingFollowup = null;
         reflexes.cancelShelterRequest();
         eyes.resetForLife();
         rooms.reset();
@@ -1208,6 +1211,10 @@ final class TaskRunner {
             var work = plan.tasks().getFirst();
             if (work.kind() == TaskKind.INTERACT_BLOCK) openingGate = work.id();
             if (work.kind() == TaskKind.EXPLORE) openingSurvey = work.id();
+            if (plan.tasks().size() == 2) {
+                openingFollowup = plan.tasks().getLast().id();
+                openingBasis = basisTick;
+            }
         } else openingGate = null;
         var alternatives = checked.alternatives;
         branches.revise(alternatives, change.replacing() || plan != null && plan.goalComplete(),
@@ -1927,6 +1934,16 @@ final class TaskRunner {
             tickExitWalk(player, currentTick);
             return;
         }
+        if (active.id().equals(openingFollowup) && openingBasis >= 0) {
+            if (world.getRegistryKey() != World.OVERWORLD || !ActorObservations.canStart(player, this, perception)
+                    || player.getHealth() < 14 || player.getHungerManager().getFoodLevel() < 10
+                    || !perception.canSurvey(player) || !safeForFood(player, currentTick)
+                    || !LocalObservation.witnessedMasonry(perception, perception.walkingFeet(player), openingBasis)) {
+                finishActive("blocked", "no safe witnessed masonry beside the passage", currentTick);
+                return;
+            }
+            openingBasis = -1;
+        }
 
         // Settle the interrupted search before choosing new chores or
         // re-acquiring the same deposit as a pass-by opportunity.
@@ -1978,7 +1995,7 @@ final class TaskRunner {
 
         // 3b. Never stay stranded underground without a pickaxe while carrying stone + wood for a replacement!
         if (!handlingItem && !changingPlan && !committedOreWork() && !TaskPolicy.recoveryRoute(active)
-                && !conditionalTravel(active)
+                && !conditionalTravel(active) && !active.id().equals(openingFollowup)
                 && active.kind() != TaskKind.CRAFT && active.kind() != TaskKind.SMELT
                 && active.kind() != TaskKind.CLEAR_INVENTORY && active.kind() != TaskKind.BUILD_SHELTER
                 && isUndergroundOrRoofed(player, world)

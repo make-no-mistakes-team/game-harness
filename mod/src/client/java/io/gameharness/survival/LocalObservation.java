@@ -76,6 +76,16 @@ final class LocalObservation {
 
     void endScout(BlockPos feet) { lastScout = feet.toImmutable(); }
 
+    // A resumed survey cannot rely on stale or combat-only terrain, even
+    // when the same coordinates had been visited in a previous dimension.
+    static boolean witnessedMasonry(Perception sight, BlockPos feet, int since) {
+        for (var p : BlockPos.iterate(feet.add(-3, -2, -3), feet.add(3, 2, 3))) {
+            if (feet.getSquaredDistance(p) <= 9 && sight.witnessedSince(p, since)
+                    && RoomTrail.clue(sight.remembered(p))) return true;
+        }
+        return false;
+    }
+
     /** A one-shot opening or fallback walk. Each leg ends at a new
      * sight line. A visible head gap alone never supplies a landing. */
     static final class ExitWalk {

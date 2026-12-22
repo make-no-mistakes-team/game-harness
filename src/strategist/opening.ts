@@ -62,6 +62,7 @@ const continuation = z.strictObject({
   logs: logCount.describe("Overworld logs to gather when carrying none, before surveying. Zero declines."),
   surface: survey.describe("Short Overworld surface survey distance. Zero declines."),
   underground: survey.describe("Overworld only, on resuming below ground. Walk a short observed passage to inspect unexplored exits without digging or building. Zero declines."),
+  onMasonry: z.enum(["none", "portal_room"]).describe("After that underground walk, if stronghold masonry is actually observed nearby, optionally search passages for the End portal room. May operate doors. No cutting, placing or Eye use."),
   nether: survey.describe("Survey open Nether passages or check nearby exits on witnessed ground if prepared. Zero declines."),
 });
 const { $schema: continuationSchema, ...resumeParameters } = z.toJSONSchema(continuation);
@@ -130,6 +131,13 @@ export function bindContinuation(offer: Continuation, s: View, landed: boolean):
       && !Object.keys(s.inventory).some(k => k.endsWith("_log") || k.endsWith("_wood")))
     return work("gather_wood", "logs", offer.logs, "Find and gather logs");
   if (offer.surface && env.onSurface) return work("explore", "surface", offer.surface, "Survey the surroundings");
-  if (offer.underground && env.onSurface === false && env.passageStep === true)
-    return work("explore", "seek:Nearby exits", offer.underground, "Check nearby passage exits");
+  if (offer.underground && env.onSurface === false && env.passageStep === true) {
+    const plan = work("explore", "seek:Nearby exits", offer.underground, "Check nearby passage exits");
+    if (offer.onMasonry === "portal_room") {
+      plan.tasks.push({ ...plan.tasks[0]!, kind: "search_rooms", target: "portal_room", count: 1,
+        label: "Check passages if masonry is present", dependsOnPrevious: true });
+      plan.rationale = "Inspect exits and follow observed masonry toward the portal room";
+    }
+    return plan;
+  }
 }

@@ -94,6 +94,67 @@ final class OpeningPlanTest {
     private static final String GATE = RESUME.replace("explore", "interact_block").replace("surface", "nether_portal")
         .replace("24", "1").replace("minecraft:overworld", "minecraft:the_nether");
 
+    @Test void onlyTheDependentNoCutSearchCanFollowAnOpeningWalk() {
+        String follow = """
+            {"kind":"search_rooms","target":"portal_room","count":1,"x":null,"y":null,"z":null,"dependsOnPrevious":true}
+            """.strip();
+        String opening = RESUME.replace("surface", "seek:Nearby exits").replace("}]}", "}," + follow + "]}");
+        var parsed = plan(opening);
+        assertEquals("", parsed.invalid());
+        assertEquals(2, parsed.tasks().size());
+        assertEquals(parsed.tasks().getFirst().id(), parsed.tasks().getLast().prerequisite());
+        assertTrue(StrongholdRooms.authorized(parsed.tasks().getLast()));
+        for (String invalid : List.of(
+                opening.replace("portal_room", "portal_room:entrance"),
+                opening.replace("seek:Nearby exits", "surface"),
+                opening.replace("minecraft:overworld", "minecraft:the_nether"),
+                opening.replace(follow, follow + "," + follow),
+                opening.replace(follow, follow.replace("true", "false")),
+                opening.replace(follow, follow.replace("search_rooms", "use_item")),
+                opening.replace("\"openingStock\":{\"armor\":0,\"meals\":6},", "")))
+            assertFalse(plan(invalid).invalid().isEmpty(), invalid);
+    }
+
+    @Test void aLandmarkNeedsRecentNearbyNoncombatEvidenceEvenIfItsPositionIsKnown() {
+        VanillaTags.load();
+        var sight = new Perception(null, false);
+        var feet = new BlockPos(-1, 24, 3);
+        var brick = Blocks.MOSSY_STONE_BRICKS.getDefaultState();
+        sight.recordObserved(feet.east(4), brick, false);
+        sight.recordObserved(feet.down(), brick, true);
+        assertFalse(LocalObservation.witnessedMasonry(sight, feet, 0));
+        sight.recordObserved(feet.down(), brick, false);
+        assertTrue(LocalObservation.witnessedMasonry(sight, feet, 0));
+        assertFalse(LocalObservation.witnessedMasonry(sight, feet, 1));
+        sight.recordObserved(feet.down(), Blocks.GRANITE.getDefaultState(), false);
+        assertFalse(LocalObservation.witnessedMasonry(sight, feet, 0));
+    }
+
+    @Test void exitWalkNeedsNoSecondDecisionBeforeADependentRoomCheck() throws Exception {
+        String follow = """
+            {"kind":"search_rooms","target":"portal_room","count":1,"x":null,"y":null,"z":null,"dependsOnPrevious":true}
+            """.strip();
+        var parsed = plan(RESUME.replace("surface", "seek:Nearby exits").replace("}]}", "}," + follow + "]}"));
+        for (String end : List.of("partial", "completed", "blocked")) {
+            var actor = runner();
+            // Exercise dispatch after the separate live opening checks.
+            var admitted = actor.applyModelPlan(parsed.tasks(), false, true, null,
+                parsed.basisTick(), 29, parsed.basisWorkIds(), parsed);
+            assertTrue(admitted.accepted(), admitted.reason());
+            var walk = actor.dispatchOrder(29, () -> fail("no outcome alternatives"));
+            var active = TaskRunner.class.getDeclaredField("active");
+            active.setAccessible(true);
+            active.set(actor, walk);
+            var finish = TaskRunner.class.getDeclaredMethod("finishActive", String.class, String.class, int.class);
+            finish.setAccessible(true);
+            finish.invoke(actor, end, "exit walk ended", 90);
+            var next = actor.dispatchOrder(91, () -> fail("no outcome alternatives"));
+            if (end.equals("blocked")) assertNull(next);
+            else assertTrue(StrongholdRooms.authorized(next));
+            assertNull(actor.dispatchOrder(346, () -> fail("no outcome alternatives")));
+        }
+    }
+
     @Test void onlyOnePortalAndOneBoundedLandingOrderArePossible() {
         var exits = RESUME.replace("surface", "seek:Nearby exits");
         assertEquals("", plan(exits).invalid());

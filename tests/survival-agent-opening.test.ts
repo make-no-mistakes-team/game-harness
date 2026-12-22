@@ -4,7 +4,7 @@ import { bindContinuation, parseContinuation, transferPhase, continuationTool, o
 
 const nether = "minecraft:the_nether", home = "minecraft:overworld";
 const offer = parseContinuation({ armor: 8, meals: 8, leaveNether: "if_short", enterPrepared: true,
-  logs: 0, surface: 24, underground: 0, nether: 18, sleep: true })!;
+  logs: 0, surface: 24, underground: 0, onMasonry: "none", nether: 18, sleep: true })!;
 const start = { tick: 18, life: 1, visit: 1, dimension: nether, canStart: true, food: 20, health: 20,
   activeTask: null, queuedTasks: [], inventory: {}, combat: { armor: 0, foodCount: 6 },
   environment: { portalStep: true, openPassage: true } };
@@ -58,6 +58,19 @@ test("only the live gate order and its confirmed transfer retain a second grant"
   expect(bindContinuation(offer, noBed, true)?.tasks).toMatchObject([{ kind: "explore", target: "surface" }]);
   expect(bindContinuation({ ...offer, surface: 0 }, noBed, true)).toBeUndefined();
   expect(bindContinuation(offer, { ...arrived, canStart: false }, true)).toBeUndefined();
+});
+
+test("the optional masonry search belongs only to the authorized Overworld exit walk", () => {
+  const ready = { ...start, dimension: home, environment: { onSurface: false, passageStep: true } };
+  const grant = { ...offer, underground: 16 as const, onMasonry: "portal_room" as const };
+  expect(bindContinuation(grant, ready, false)?.tasks).toMatchObject([
+    { kind: "explore", target: "seek:Nearby exits", dependsOnPrevious: false },
+    { kind: "search_rooms", target: "portal_room", dependsOnPrevious: true, count: 1, x: null, y: null, z: null },
+  ]);
+  expect(parseContinuation({ ...grant, onMasonry: "portal_room:entrance" })).toBeUndefined();
+  expect(bindContinuation({ ...grant, underground: 0 }, ready, false)).toBeUndefined();
+  expect(bindContinuation(grant, { ...ready, dimension: nether, combat: { armor: 9, foodCount: 9 } }, false)?.tasks).toHaveLength(1);
+  expect(bindContinuation(grant, { ...ready, environment: { onSurface: true, passageStep: true } }, false)?.tasks).toHaveLength(1);
 });
 
 test("loading tools constrain every choice before inference and survive native replay validation", () => {

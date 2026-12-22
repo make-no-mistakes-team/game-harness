@@ -889,7 +889,12 @@ final class StrategistBridge {
         if (opening) {
             var visit = integer(obj, "basisVisit");
             boolean home = "minecraft:overworld".equals(str(obj, "basisDimension"));
-            if ("diagnostic".equals(planId) || tasks.size() != 1 || field != null || appendIdle || replace
+            boolean inspect = home && stock != null && tasks.size() == 2
+                && tasks.getFirst().kind() == TaskRunner.TaskKind.EXPLORE
+                && LocalObservation.EXITS.equals(tasks.getFirst().target())
+                && StrongholdRooms.authorized(tasks.getLast()) && "portal_room".equals(tasks.getLast().target())
+                && tasks.getFirst().id().equals(tasks.getLast().prerequisite());
+            if ("diagnostic".equals(planId) || (tasks.size() != 1 && !inspect) || field != null || appendIdle || replace
                     || encounter != null || branches != null || goalComplete || !Boolean.TRUE.equals(safeMode)
                     || !"auto".equals(combatStance) || !"auto".equals(str(obj, "descentMethod"))
                     || !"auto".equals(str(obj, "waitStyle")) || integer(obj, "basisTick") < 1

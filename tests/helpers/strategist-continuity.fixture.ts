@@ -100,7 +100,7 @@ try {
       activeTask: null, canStart: true, combat: { armor: 0, foodCount: 6 }, environment: { portalStep: true } },
       async () => prompt === "Objective: Find a fortress" ? { opening: {
         leaveNether: "if_short", enterPrepared: true, armor: 8, meals: 8, logs: 0,
-        sleep: true, surface: 16, underground: 0, nether: 16 } } : append, true);
+        sleep: true, surface: 16, underground: 0, onMasonry: "none", nether: 16 } } : append, true);
     const gate = await run.readPlan();
     assert.equal(gate.tasks[0].target, "nether_portal");
     assert.deepEqual(gate.openingStock, { armor: 0, meals: 6 });
@@ -126,6 +126,29 @@ try {
     await run.stop();
   }
   const tools = { stable: true, pickaxes: 1, pickUses: 90, woodPlanks: 10 };
+  {
+    let turns = 0;
+    const run = await scenario("passage", { goal: "custom", activeTask: null,
+      canStart: true, combat: { armor: 8, foodCount: 10 }, environment: { onSurface: false, passageStep: true } },
+      async save => {
+        if (++turns === 1) return { opening: {
+          leaveNether: "never", enterPrepared: false, armor: 0, meals: 0, logs: 0,
+          sleep: false, surface: 0, underground: 16, onMasonry: "portal_room", nether: 0 } };
+        now += 15_000;
+        await save({ tick: 325 });
+        return append;
+      }, true);
+    const start = await run.readPlan();
+    assert.equal(start.tasks[0].target, "seek:Nearby exits");
+    assert.equal(start.tasks[1].target, "portal_room");
+    assert.equal(start.tasks[1].dependsOnPrevious, true);
+    await run.ack();
+    const jobs = start.tasks.map((t: Data, i: number) => ({...t,id:start.planId + "-" + (i + 1),source:"model"}));
+    await run.advance(250, {activeTask:jobs[0],queuedTasks:[{...jobs[1],prerequisite:jobs[0].id}],canStart:false});
+    assert.equal(turns, 2);
+    assert.deepEqual((await run.readPlan()).basisWorkIds, jobs.map((t: Data) => t.id));
+    await run.stop();
+  }
   {
     let turns = 0;
     const job = { ...cut, id: "hunt", kind: "hunt_entity", target: "blaze" };

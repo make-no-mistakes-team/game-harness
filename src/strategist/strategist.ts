@@ -670,7 +670,8 @@ export function composeMacroStrategist(options: StrategistOptions,
           ? "You are continuing Minecraft Java Normal Survival. The world is loading. You have no live observations. "
             + "Choose conditional first work from the objective for a safe landing in either dimension, including after "
             + "a possible portal crossing. If looking for a route or structure, consider a short walk to check exits "
-            + "when resuming in a tunnel or fortress. Decline travel if the objective requires staying at a worksite."
+            + "when resuming in a tunnel or fortress. If a landmark matters, authorize its follow-up in the same decision "
+            + "where appropriate. Decline travel if the objective requires staying at a worksite."
           : "You are the strategist for a new Minecraft Java Normal Survival world. The world is loading. "
           + "There are no observations or resources yet. Offer only useful bounded initial work. "
           + "Your proposal will be checked against the actual first sighting. Choose zero to defer."],

@@ -87,6 +87,7 @@ final class SurvivalReflexes {
     private BooleanSupplier blazePermit;
     private Encounter encounter;
     private final RangedCover cover = new RangedCover();
+    private final BlazeDefense blazeDefense = new BlazeDefense();
     private final ShieldRetreat breakout = new ShieldRetreat();
     private boolean underPressure;
     private final MeleeStandoff standoff = new MeleeStandoff();
@@ -157,6 +158,7 @@ final class SurvivalReflexes {
         huntBow.reset();
         usingHuntBow = false;
         cover.reset();
+        blazeDefense.reset();
         breakout.reset();
         underPressure = false;
         standoff.reset();
@@ -545,6 +547,15 @@ final class SurvivalReflexes {
             || (primary != null && (threatLocated || recentlyHurt || !retreat.handingOff(currentTick)));
 
         Vec3d volley = pursuit.blaze.bearing(currentTick);
+        boolean pack = blazeDefense.observe(currentTick, player.getPos(), threats,
+            perception.incomingFireballBearing() != null);
+        if (pack && !blast && retreat.tridentSource() == null && !combatSwap && !gui.isBusy()
+                && client.currentScreen == null && !player.hasVehicle() && !player.isTouchingWater()
+                && !player.isInLava() && Motor.isShieldReady(player)
+                && (blazeDefense.building(currentTick) || combatStance == CombatPlanner.CombatStance.FLEE
+                    || combatStance == CombatPlanner.CombatStance.SHELTER || player.getHealth() < 14
+                    || !seekingBlaze || nearestThreatDist(threats) > 16)
+                && screenBlazePack(player, threats, incomingArrow, currentTick)) return true;
         if (blazeClaim != null && encounter == null && (hasNearbyThreat || volley != null)
                 && blazeClaim.owner == huntOrder && blazePermit.getAsBoolean())
             blazeClaim.blaze.rememberBearing(threats, currentTick);
@@ -1783,6 +1794,54 @@ final class SurvivalReflexes {
             motor.moveRelativeToYaw(step.dx(), step.dz(), false, false);
         }
         activeStatus = step.jump() ? "climbing out between shots" : "recovering footing at the edge";
+        return true;
+    }
+
+    /** A sustained pack stays a pack when individual shooters cool.
+     * Favor a witnessed corner. A funded wall comes before another
+     * retreat across open ground, with a guarded exit as the fallback. */
+    private boolean screenBlazePack(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats,
+                                    boolean incoming, int tick) {
+        var lanes = threats.stream().filter(t -> t.firingLine() && !t.occluded()).toList();
+        var shooter = CombatPlanner.firingThreat(lanes);
+        if (shooter == null) return false;
+        var source = CombatCourse.guard(player.getPos(), shooter, lanes, incoming ? firingLine() : null);
+        if (!player.isOnGround()) {
+            raiseShield(player, source);
+            steerLanding(player);
+            activeStatus = "landing under blaze fire";
+            return true;
+        }
+        if (!blazeDefense.building(tick) && stepBehindCover(player, lanes, incoming)) return true;
+        var work = blazeDefense.build(client, perception, motor, tick, lanes,
+            at -> !flood.near(at) && Encounter.dry(perception, at));
+        lastAction = CombatPlanner.TacticalAction.SHIELD_HOLD;
+        if (work == BlazeDefense.Work.PLACED) {
+            shelterBlocksPlaced++;
+            activeStatus = "placing cover across blaze fire";
+            return true;
+        }
+        if (work == BlazeDefense.Work.AIM) {
+            activeStatus = "lining up cover against blazes";
+            return true;
+        }
+        if (work == BlazeDefense.Work.GUARD) {
+            raiseShield(player, source);
+            activeStatus = "guarding the blaze cover position";
+            return true;
+        }
+        var lane = breakout.choose(player.getPos(), player.getYaw(), lanes, perception.combatFlowProbe(),
+            at -> isSolidWall(perception.getObserved(at)), retreat);
+        if (lane == null) return false;
+        var step = lane.input();
+        raiseShield(player, source);
+        retreat.guard(tick, source);
+        lastAction = CombatPlanner.TacticalAction.FLEE;
+        lastEscape = new CombatPlanner.EscapeAssessment(step.dx(), step.dz(), lane.score(), 1, false);
+        followRetreat(player, lanes, incoming);
+        retreat.expectLanding(player.getPos(), step, tick);
+        motor.moveRelativeToYaw(step.dx(), step.dz(), false, step.jump());
+        activeStatus = "withdrawing from the blaze group";
         return true;
     }
 

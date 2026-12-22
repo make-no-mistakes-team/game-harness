@@ -10116,14 +10116,30 @@ final class TaskRunner {
     }
 
     private boolean fastBoundary(ClientPlayerEntity player, int tick) {
-        return fastIdle(tick) && player.isAlive() && !player.isSleeping() && !player.isUsingItem()
-            && player.isOnGround() && !player.isTouchingWater() && player.getHealth() > 10
-            && player.hurtTime == 0 && inventorySettled() && !mustFinishAction(tick)
-            && !smeltLoaded && !smeltRecovery && packing == null && harvestPickup == null
-            && leafPickup == null && placedTablePos == null && !camp.active() && !portal.isActive()
+        if (!fastIdle(tick) || !player.isAlive() || player.isSleeping() || player.isUsingItem()
+                || !player.isOnGround() || player.getHealth() <= 10 || player.hurtTime > 0
+                || !inventorySettled() || mustFinishAction(tick) || smeltLoaded || smeltRecovery
+                || packing != null || harvestPickup != null || leafPickup != null || hunt.committed(tick)
+                || foodRecovery.meal.available() || fast.current() == null && motor.isMining()) return false;
+        if (fastCanWalk(player, tick)) return true;
+        // A worksite, supported water or residual combat timer can forbid
+        // travel without ruling out a stationary check of an unresolved exit.
+        if (!"custom".equals(goal) || active != null || fast.current() != null && !fast.current().option.stationary()
+                || player.isSubmergedInWater() || player.getAir() < 280 || player.isOnFire() || player.isInLava()
+                || player.hasVehicle() || player.getVelocity().horizontalLengthSquared() >= .001
+                || tick - perception.lastAttackTick() < 40 || tick - perception.lastHurtTick() < 20
+                || perception.hasIncomingArrow() || !perception.activeThreats(player).isEmpty()
+                || perception.visibleLiving().stream().anyMatch(EndermanEntity.class::isInstance)) return false;
+        BlockPos feet = player.getBlockPos();
+        return !reflexes.flood.near(feet) && !perception.isNearKnownLava(feet.getX(), feet.getY(), feet.getZ())
+            && (dryMiningRim(feet) || FastSites.shallow(perception.remembered(feet.down()),
+                perception.remembered(feet), perception.remembered(feet.up())));
+    }
+
+    private boolean fastCanWalk(ClientPlayerEntity player, int tick) {
+        return !player.isTouchingWater() && placedTablePos == null && !camp.active() && !portal.isActive()
             && !reflexes.inShelter() && !reserveBankForWork(portalOptions.casting())
-            && !shoreExit.active() && !hunt.committed(tick) && !foodRecovery.meal.available()
-            && (fast.current() != null || !motor.isMining()) && safeForFood(player, tick)
+            && !shoreExit.active() && safeForFood(player, tick)
             && perception.canSurvey(player) && dryMiningRim(player.getBlockPos());
     }
 
@@ -10160,10 +10176,14 @@ final class TaskRunner {
             need.food() && intent != null && intent.kind() == TaskKind.GATHER_FOOD, need.lava(), need.water());
     }
 
-    private boolean fastDrop(ItemEntity item, ClientPlayerEntity player, FastSites.Needs need) {
-        if (!item.isAlive() || !item.isOnGround() || item.isTouchingWater() || ignoredDrops.contains(item.getId())
+    private boolean fastDrop(ItemEntity item, ClientPlayerEntity player, FastSites.Needs need, int tick) {
+        if (!item.isAlive() || ignoredDrops.contains(item.getId())
                 || gui.discarded.near(item.getStack().getItem(), item.getBlockPos(), player.age)
                 || !canPickUp(player, item.getStack())) return false;
+        var route = fast.route(tick);
+        if ("custom".equals(goal) && route != null && route.recover(item.getStack().getItem()))
+            return item.isOnGround() || item.isTouchingWater();
+        if (!item.isOnGround() || item.isTouchingWater()) return false;
         return need.food() && edibleDrop(player, item)
             || need.stone() && item.getStack().isOf(Items.COBBLESTONE)
             || need.wood() && item.getStack().isIn(ItemTags.LOGS);
@@ -10193,20 +10213,30 @@ final class TaskRunner {
         for (var option : fast.offered())
             if (fastLive(option, sites, player, tick)) choices.add(option);
         boolean custom = "custom".equals(goal);
-        for (var item : perception.visibleDrops()) {
+        boolean walk = fastCanWalk(player, tick);
+        if (walk) for (var item : perception.visibleDrops()) {
             if (choices.stream().anyMatch(FastWork.Option::pickup)) break;
-            if (!sites.reaches(item.getBlockPos()) || !fastDrop(item, player, need)) continue;
+            if (!fastDrop(item, player, need, tick)) continue;
+            var stand = sites.pickup(item.getPos(), item.isTouchingWater());
+            if (stand == null) continue;
             var option = new FastWork.Option(TaskKind.COLLECT_DROPS, Registries.ITEM.getId(item.getStack().getItem()).getPath(),
-                item.getBlockPos(), item.getBlockPos(), null, null, null, item.getStack().getItem(), item.getId(),
-                "Useful drop on a reachable dry floor", 60);
+                item.getBlockPos(), stand, null, null, null, item.getStack().getItem(), item.getId(),
+                "Recover a visible supply from dry ground", 60);
             if ((!custom || fast.permitsCustom(option, tick)) && fast.fresh(option, tick)) {
                 choices.add(option);
                 break;
             }
         }
-        sites.resources(need, choices, o -> (!custom || fast.permitsCustom(o, tick))
+        if (walk) sites.resources(need, choices, o -> (!custom || fast.permitsCustom(o, tick))
             && fast.fresh(o, tick) && fastResource(o, player, tick));
-        if (choices.stream().noneMatch(FastWork.Option::view)
+        var trip = fast.route(tick);
+        if (custom && trip != null && choices.stream().noneMatch(FastWork.Option::routeView)) {
+            var next = sites.onward(trip, player.getRotationVec(1), walk, o -> fast.fresh(o, tick)
+                && (o.stationary() ? active == null && player.getVelocity().horizontalLengthSquared() < .001
+                    : !FieldWork.observation(active) || sites.ahead(o, player.getVelocity(), true)));
+            if (next != null) choices.add(next);
+        }
+        if (walk && choices.stream().noneMatch(FastWork.Option::view)
                 && (!custom || fast.intent(tick) != null && fast.intent(tick).kind() == TaskKind.EXPLORE)) {
             var view = sites.view(need, tick, player.getRotationVec(1), o -> fast.fresh(o, tick)
                 && (!FieldWork.observation(active) || sites.ahead(o, player.getVelocity(), true)));
@@ -10227,6 +10257,10 @@ final class TaskRunner {
 
     private boolean fastLive(FastWork.Option o, FastSites sites, ClientPlayerEntity player, int tick) {
         if ("custom".equals(goal) && !fast.permitsCustom(o, tick)) return false;
+        if (!o.stationary() && !fastCanWalk(player, tick)) return false;
+        if (o.routeView()) return sites.onwardLive(o)
+            && (o.stationary() ? active == null && player.getVelocity().horizontalLengthSquared() < .001
+                : !FieldWork.observation(active) || sites.ahead(o, player.getVelocity(), false));
         if (o.inspection()) {
             if (active != null || !player.getBlockPos().equals(o.stand())
                     || player.getVelocity().horizontalLengthSquared() >= .001 || sites.revealed(o)) return false;
@@ -10240,7 +10274,8 @@ final class TaskRunner {
         if (o.pickup()) {
             for (var drop : perception.visibleDrops())
                 if (drop.getId() == o.entity() && drop.getBlockPos().equals(o.site())
-                        && drop.getStack().isOf(o.output()) && fastDrop(drop, player, need)) return true;
+                        && drop.getStack().isOf(o.output()) && fastDrop(drop, player, need, tick)
+                        && o.stand().equals(sites.pickup(drop.getPos(), drop.isTouchingWater()))) return true;
             return false;
         }
         return o.equals(sites.resource(need, o.stand(), o.site())) && fastResource(o, player, tick);
@@ -10327,6 +10362,11 @@ final class TaskRunner {
                 start.addProperty("target", run.task.target());
                 start.addProperty("pos", run.task.pos().toShortString());
                 if (run.option.view()) start.addProperty("bearing", run.option.survey().side().asString());
+                var trip = fast.route(tick);
+                if (trip != null && (run.option.routeView() || run.option.pickup())) {
+                    start.addProperty("after", trip.order().id());
+                    start.addProperty("priorOutcome", trip.receipt().outcome());
+                }
                 tracer.event("fast_start", start);
             }
         }
@@ -10372,6 +10412,8 @@ final class TaskRunner {
             return true;
         }
         if (run.arrived < 0) run.arrived = tick;
+        if ("dry_flank".equals(option.target()))
+            return finishFast("completed", "reached dry ground past the obstruction", tick);
         if (option.view()) {
             Vec3d focus = Vec3d.ofCenter(option.focus());
             boolean aligned = player.getRotationVec(1).dotProduct(focus.subtract(player.getEyePos()).normalize()) > .98;
@@ -10386,7 +10428,7 @@ final class TaskRunner {
         if (option.pickup()) {
             if (tick - run.arrived > 12) return finishFast("partial", "drop stayed out of reach", tick);
             statusText = "collecting a nearby supply";
-            motor.moveToward(Vec3d.ofBottomCenter(at), false, false, false, true);
+            motor.moveToward(Vec3d.ofBottomCenter(option.stand()), false, false, false, true);
             return true;
         }
         if (client.world.getBlockState(at) != option.witness() || !canAimAt(player, at))
@@ -13904,6 +13946,7 @@ final class TaskRunner {
             boolean observing = FieldWork.observation(active);
             if (observing && "surface".equals(active.target()) && client != null && client.player != null)
                 observation.endScout(client.player.getBlockPos());
+            var lastLeg = EyeSearch.searching(active) ? eyes.leg() : null;
             if (active.kind() == TaskKind.EYE) {
                 detail = eyes.report(detail);
                 overlandWaypoint = false;
@@ -13919,7 +13962,7 @@ final class TaskRunner {
             seeks.finish(active, physical, travelProgress, activeTicks);
             if (physical != null) {
                 outcome = physical.outcome();
-                if (!retiring) fast.remember(active, physical);
+                if (!retiring) fast.remember(active, physical, lastLeg);
                 if (!retiring) branches.finish(active, physical, queue);
                 if (branches.ready()) orders.forgetPartial();
                 // The ledger distinguishes a terminal miss from an interrupted

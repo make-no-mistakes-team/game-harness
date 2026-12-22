@@ -103,3 +103,29 @@ test("a slow choice that misses actor consumption can be retried after tick 35",
     expect(work.busy()).toBeFalse();
   } finally { await work.drain(); await rm(dir,{recursive:true,force:true}); }
 });
+
+test("a failed approach can offer a dry bypass, but a visible Eye comes first", async () => {
+  const dir = await mkdtemp(join(tmpdir(),"route-choice-"));
+  const sent:string[][] = [];
+  const work = new ImmediateWork(system(async(_st,choices)=>{
+    sent.push(choices.map(o=>o.description));
+    return {id:choices[0]!.id,latencyMs:120,confidence:.9};
+  }),dir,new AbortController().signal,async()=>{});
+  try {
+    const bypass = {...rock,kind:"explore",target:"dry_flank",maxTicks:60,
+      reason:"Use a witnessed dry detour around the blocked approach"};
+    const eye = {...rock,id:"fast-2",kind:"collect_drops",target:"ender_eye",maxTicks:60,
+      reason:"Recover a visible supply from dry ground"};
+    const state = {...idle,goal:"custom",fastOptions:[bypass,eye]};
+    work.observe(state,true,true);
+    expect(work.busy()).toBeFalse();
+    work.observe(state,true);
+    while (work.busy()) await Bun.sleep(1);
+    expect(sent[0]).toHaveLength(1);
+    expect(sent[0]?.[0]).toContain("visible ender eye");
+    work.observe({...state,tick:state.tick+15,fastOptions:[bypass]},true);
+    while (work.busy()) await Bun.sleep(1);
+    expect(sent[1]?.[0]).toContain("dry bypass");
+    expect((await Bun.file(join(dir,"fast-work.json")).json()).id).toBe(bypass.id);
+  } finally { await work.drain(); await rm(dir,{recursive:true,force:true}); }
+});

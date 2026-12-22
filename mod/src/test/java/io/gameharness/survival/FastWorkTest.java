@@ -486,4 +486,127 @@ final class FastWorkTest {
             assertFalse(actor.offerFast(offer(offers(actor), view(), 3), 3, 4));
         }
     }
+
+    private void eyeApproach() {
+        var job = new Task("locate", EYE, "search:12", 3, null, true, "model");
+        work.remember(job, new TaskReceipt("locate", "eye", job.target(), "blocked", "boat could not launch", 60),
+            new EyeFlight.Leg(feet.getX() + 80, feet.getZ(), 4, false));
+    }
+
+    @Test void aFailedBoatApproachOffersTheUnseenBankWithoutAnotherThrowOrSwim() {
+        eyeApproach();
+        tread(feet);
+        for (int n = 1; n <= 16; n++) {
+            var p = feet.east(n);
+            seen(p.up(), Blocks.AIR);
+            seen(p, Blocks.AIR);
+            if (n <= 8) seen(p.down(), Blocks.WATER);
+        }
+        var sites = ground();
+        var check = sites.onward(work.route(61), new Vec3d(0, 0, 1), true, o -> true);
+        assertNotNull(check);
+        assertEquals("bank_view", check.target());
+        assertTrue(check.stationary());
+        assertNull(sites.step(feet.east()));
+        assertTrue(work.permitsCustom(check, 62));
+        assertTrue(work.select(offer(work, check, 65), 65, 72));
+        var active = work.claim(72, sites::onwardLive, item -> fail("no spending"));
+        assertNotNull(active);
+        assertEquals(EXPLORE, active.task.kind());
+        assertFalse(sites.revealed(check));
+        seen(check.focus(), Blocks.SAND);
+        seen(check.focus().south(), Blocks.SAND);
+        assertTrue(sites.revealed(check));
+        assertFalse(sites.onwardLive(check));
+        work.finish();
+        assertNull(sites.onward(work.route(80), new Vec3d(0, 0, 1), true, o -> work.fresh(o, 80)));
+        assertNull(work.route(361));
+    }
+
+    @Test void successfulSurveyCanCheckARealExitFromAShallowStanceButCannotWalk() {
+        var trip = new Task("fortress", EXPLORE, "seek:fortress", 64, null, true, "model");
+        work.remember(trip, new TaskReceipt(trip.id(), "explore", trip.target(), "completed", "distance reached", 15));
+        var field = new Task("short", GATHER_FOOD, "food", 1, null, true, "field");
+        work.remember(field, new TaskReceipt("short", "gather_food", "food", "completed", "already supplied", 16));
+        assertNull(work.intent(17));
+        assertSame(trip, work.route(17).order());
+        tread(feet);
+        seen(feet, Blocks.WATER);
+        tread(feet.east());
+        var sites = ground();
+        var check = sites.onward(work.route(17), new Vec3d(0, 0, 1), false, o -> true);
+        assertNotNull(check);
+        assertTrue(check.stationary());
+        assertEquals("route_view", check.target());
+        assertTrue(work.permitsCustom(check, 20));
+        assertNull(sites.step(feet.east()));
+        seen(feet.east().up(), Blocks.NETHERRACK);
+        assertFalse(ground().onwardLive(check));
+        seen(feet.east().up(), Blocks.AIR);
+        seen(feet.down(), Blocks.WATER);
+        assertNull(ground().onward(work.route(17), new Vec3d(0, 0, 1), false, o -> true));
+        work.supersede();
+        assertFalse(work.permitsCustom(check, 22));
+    }
+
+    @Test void bypassMustGetCloserAroundAnObservedObstacleAndRetainTheDryReturn() {
+        eyeApproach();
+        tread(feet);
+        tread(feet.east());
+        seen(feet.east().down(), Blocks.WATER);
+        for (int n = 0; n <= 5; n++) tread(feet.south().east(n));
+        var sites = ground();
+        var check = sites.onward(work.route(65), EAST, true, o -> true);
+        assertNotNull(check);
+        assertEquals("dry_flank", check.target());
+        assertTrue(check.stand().getX() >= feet.getX() + 3);
+        assertTrue(sites.onwardLive(check));
+        assertEquals(feet.south(), sites.step(check.stand()));
+        assertFalse(sites.revealed(check));
+        assertNull(sites.onward(work.route(65), EAST, false, o -> "dry_flank".equals(o.target())));
+        tread(feet.east());
+        assertFalse(ground().onwardLive(check));
+        seen(feet.east().down(), Blocks.WATER);
+        seen(feet.south().east(2), Blocks.LAVA);
+        assertFalse(ground().onwardLive(check));
+    }
+
+    @Test void lostTravelSuppliesCanBeCollectedOnlyFromWitnessedDryGround() {
+        tread(feet);
+        tread(feet.east());
+        tread(feet.east(2));
+        var wet = feet.east(2);
+        seen(wet, Blocks.WATER);
+        var sites = ground();
+        assertEquals(feet.east(), sites.pickup(Vec3d.ofCenter(wet), true));
+        assertNull(sites.pickup(Vec3d.ofCenter(wet).add(.2, 0, 0), true));
+        assertNull(sites.pickup(Vec3d.ofCenter(wet), false));
+        for (var item : List.of(Items.ENDER_EYE, Items.OAK_BOAT)) {
+            var drop = new Option(COLLECT_DROPS, "drop", wet, feet.east(), null, null, null, item, 34, "Drop", 60);
+            work.reset();
+            assertFalse(work.permitsCustom(drop, 62));
+            eyeApproach();
+            assertTrue(work.permitsCustom(drop, 62));
+            assertTrue(work.select(offer(work, drop, 63), 63, 66));
+            var claim = work.claim(66, o -> work.permitsCustom(o, 66), i -> 2);
+            assertFalse(claim.gained(i -> 2));
+            assertTrue(claim.gained(i -> 3));
+            work.finish();
+            assertFalse(work.fresh(drop, 68));
+            work.supersede();
+            assertFalse(work.permitsCustom(drop, 70));
+        }
+    }
+
+    @Test void settledEyeAllowsTheVisibleDropButNoTripOrNewThrow() {
+        var eye = new Task("locate", EYE, "locate", 1, null, true, "model");
+        work.remember(eye, new TaskReceipt("locate", "eye", "locate", "completed", "bearing", 10));
+        assertTrue(work.route(12).recover(Items.ENDER_EYE));
+        assertFalse(work.route(12).canScout());
+        tread(feet);
+        tread(feet.north());
+        assertNull(ground().onward(work.route(12), EAST, true, o -> true));
+        work.reset();
+        assertNull(work.route(13));
+    }
 }

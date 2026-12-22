@@ -76,7 +76,7 @@ final class FastSites {
         var body = sight.remembered(feet);
         var head = sight.remembered(feet.up());
         var floor = sight.remembered(feet.down());
-        canInspect = walk || body != null && body.isOf(Blocks.NETHER_PORTAL)
+        canInspect = walk || permitted && shallow(floor, body, head) || body != null && body.isOf(Blocks.NETHER_PORTAL)
             && head != null && head.isOf(Blocks.NETHER_PORTAL)
             && floor != null && floor.isOf(Blocks.OBSIDIAN) && permitted
             && LavaSearch.safeColumn(sight, feet);
@@ -98,6 +98,13 @@ final class FastSites {
         }
     }
 
+    // Supported still water permits a look only. Never include a wet
+    // cell in the walk graph or assume that the water beside it is shallow.
+    static boolean shallow(BlockState floor, BlockState body, BlockState head) {
+        return Perception.isSolidSupport(floor) && body != null && body.isOf(Blocks.WATER)
+            && body.getFluidState().isStill() && head != null && head.isAir();
+    }
+
     private boolean safe(BlockPos p) {
         return dry(sight.remembered(p.down()), sight.remembered(p), sight.remembered(p.up()))
             && LavaSearch.safeColumn(sight, p);
@@ -109,6 +116,18 @@ final class FastSites {
         if (!reaches(stand)) return null;
         while (!previous.get(stand).equals(feet)) stand = previous.get(stand);
         return stand;
+    }
+
+    BlockPos pickup(Vec3d drop, boolean wet) {
+        var cell = BlockPos.ofFloored(drop);
+        if (!wet) return reaches(cell) ? cell : null;
+        var water = sight.remembered(cell);
+        if (water == null || !water.isOf(Blocks.WATER) || !water.getFluidState().isStill()) return null;
+        for (var stand : ground) {
+            if (!reaches(stand) || stand.getSquaredDistance(cell) != 1 || stand.getY() != cell.getY()) continue;
+            if (drop.subtract(Vec3d.ofBottomCenter(stand)).horizontalLengthSquared() <= 1) return stand;
+        }
+        return null;
     }
 
     static boolean usableTool(ItemStack tool, BlockState block) {
@@ -255,6 +274,129 @@ final class FastSites {
             new View(feet, side, focus, List.copyOf(unseen)), null, null, null, -1, reason, 24);
     }
 
+    // A fan through open air may already have sampled every head-height
+    // cell. The floor, including a possible bank beyond water, can still
+    // be unknown. Save only columns where no terrain has been witnessed.
+    private boolean unresolved(BlockPos p) {
+        boolean missing = false;
+        for (int dy = 1; dy >= LOW; dy--) {
+            var cell = sight.getObserved(p.getX(), p.getY() + dy, p.getZ());
+            if (cell == null) missing |= dy < 0;
+            else if (!cell.isAir()) return false;
+        }
+        return missing;
+    }
+
+    private Option prospect(BlockPos stand, Direction side, BlockPos toward) {
+        boolean water = false;
+        var across = side.rotateYClockwise();
+        var unknown = new ArrayList<BlockPos>();
+        int centre = 0;
+        for (int n = 1; n <= 18; n++) {
+            var at = stand.offset(side, n);
+            var head = sight.remembered(at.up());
+            var body = sight.remembered(at);
+            if (head != null && !head.isAir() || body != null && !body.isAir() && !body.isOf(Blocks.WATER)) break;
+            if (n == 1 && head == null) break;
+            var floor = sight.remembered(at.down());
+            if (body != null && body.isOf(Blocks.WATER) || floor != null && floor.isOf(Blocks.WATER)) water = true;
+            if (n < 3) continue;
+            for (int i = -1; i <= 1; i++) {
+                var p = at.offset(across, i);
+                if (!unresolved(p)) continue;
+                if (i == 0) centre++;
+                unknown.add(p);
+            }
+            if (unknown.size() >= 7 && centre >= 2) {
+                var focus = at.offset(side, -1).down();
+                String reason = "Check " + side.asString() + (water
+                    ? " beyond visible water for another bank" : " for a way onward beyond the observed floor");
+                return new Option(TaskKind.EXPLORE, water ? "bank_view" : "route_view", stand, stand,
+                    new View(feet, side, focus, List.copyOf(unknown)), toward, null, null, -1, reason, 65);
+            }
+            if (!water && n >= 9) break;
+            if (n % 5 == 2) { unknown.clear(); centre = 0; }
+        }
+        return null;
+    }
+
+    // When the direct approach ends at a witnessed obstruction, a dry
+    // flank that regains the course can be useful even on known terrain.
+    private boolean bypass(BlockPos from, BlockPos stand, Direction side, BlockPos target) {
+        if (target == null || from.equals(stand)) return false;
+        int dx = target.getX() - from.getX(), dz = target.getZ() - from.getZ();
+        double distance = Math.hypot(dx, dz);
+        if (distance < 6 || side.getOffsetX() * dx + side.getOffsetZ() * dz < distance * .7
+                || distance - Math.hypot(target.getX() - stand.getX(), target.getZ() - stand.getZ()) < 2.5
+                || !safe(stand.offset(side))) return false;
+        for (int n = 1; n <= 3; n++) {
+            var direct = from.offset(side, n);
+            var body = sight.remembered(direct);
+            var floor = sight.remembered(direct.down());
+            if (body != null && (body.blocksMovement() || body.isOf(Blocks.WATER))
+                    || floor != null && floor.isOf(Blocks.WATER)) return true;
+        }
+        return false;
+    }
+
+    Option onward(FastWork.Route route, Vec3d look, boolean walk, Predicate<Option> approved) {
+        if (!canInspect || !route.canScout()) return null;
+        var target = route.toward();
+        double dx = target == null ? 0 : target.getX() - feet.getX();
+        double dz = target == null ? 0 : target.getZ() - feet.getZ();
+        double distance = Math.hypot(dx, dz);
+        boolean directed = distance > 4;
+        Option best = null;
+        double score = Double.NEGATIVE_INFINITY;
+        for (BlockPos stand : walk && !ground.isEmpty() ? ground : List.of(feet)) {
+            int x = stand.getX() - feet.getX(), z = stand.getZ() - feet.getZ();
+            double range = Math.hypot(x, z);
+            if (range > 0 && (range < 2 || directed && x * dx + z * dz < -distance)) continue;
+            for (var side : Direction.Type.HORIZONTAL) {
+                int east = side.getOffsetX(), south = side.getOffsetZ();
+                double facing = look.x * east + look.z * south;
+                double progress = directed ? (dx * east + dz * south) / distance : facing;
+                if (directed && progress < -.1 || x * east + z * south < 0) continue;
+                boolean flank = walk && !"completed".equals(route.receipt().outcome())
+                    && bypass(feet, stand, side, target);
+                if (!flank && (range == 0 && facing > .91 || range > 0
+                        && step(stand).getManhattanDistance(stand) >= feet.getManhattanDistance(stand))) continue;
+                var option = flank ? new Option(TaskKind.EXPLORE, "dry_flank", stand, stand,
+                    new View(feet, side, stand.offset(side), List.of()), target, null, null, -1,
+                    "Use a witnessed dry detour around the blocked approach", 60)
+                    : prospect(stand, side, target);
+                if (option == null) continue;
+                double value = progress * 5 + (flank ? 12 : "bank_view".equals(option.target()) ? 5 : 0)
+                    + (range > 0 ? 2 - range * .2 : 0);
+                if (value > score && approved.test(option)) {
+                    score = value;
+                    best = option;
+                }
+            }
+        }
+        return best;
+    }
+
+    boolean onwardLive(Option o) {
+        var v = o.survey();
+        if (o.stationary()) {
+            if (!canInspect || !feet.equals(o.stand())) return false;
+        } else {
+            if (!reaches(o.stand())) return false;
+            if (!feet.equals(o.stand())) {
+                int along = (o.stand().getX() - v.origin().getX()) * (o.stand().getX() - feet.getX())
+                    + (o.stand().getZ() - v.origin().getZ()) * (o.stand().getZ() - feet.getZ());
+                if (along <= 0) return false;
+            }
+        }
+        if ("dry_flank".equals(o.target())) return bypass(v.origin(), o.stand(), v.side(), o.anchor());
+        if (!feet.equals(o.stand()) && step(o.stand()).getManhattanDistance(o.stand())
+                >= feet.getManhattanDistance(o.stand())) return false;
+        var current = prospect(o.stand(), v.side(), o.anchor());
+        return !revealed(o) && current != null && current.target().equals(o.target())
+            && current.focus().getSquaredDistance(v.focus()) <= 4;
+    }
+
     private boolean air(BlockPos p) {
         var state = sight.remembered(p);
         return state != null && state.isAir();
@@ -280,7 +422,7 @@ final class FastSites {
     // A reply takes several ticks. Give an advancing local scout room
     // to approach the view while waiting, without offering a U-turn.
     boolean ahead(Option o, Vec3d motion, boolean publishing) {
-        if (!o.view() || o.anchor() != null || motion.horizontalLengthSquared() < .0025) return true;
+        if (!o.view() || o.anchor() != null && !o.routeView() || motion.horizontalLengthSquared() < .0025) return true;
         double along = (o.stand().getX() - feet.getX()) * motion.x + (o.stand().getZ() - feet.getZ()) * motion.z;
         return publishing ? along >= 3 * motion.horizontalLength() : along > 0 || o.stand().equals(feet);
     }

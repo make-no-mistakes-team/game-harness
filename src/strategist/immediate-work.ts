@@ -25,6 +25,7 @@ export function describeOption({kind,target,pos,maxTicks,reason}: Option) {
     : kind === "mine_stone" ? "Mine stone to obtain needed cobblestone with the equipped pickaxe"
     : kind === "gather_wood" ? "Gather a needed log from a tree"
     : kind === "collect_drops" ? "Pick up the visible " + target.replaceAll("_"," ")
+    : target === "dry_flank" ? "Take the short dry bypass without spending supplies"
     : target === "footing" ? "Stay in place and check a possible exit"
     : "If supplies are covered, inspect a fresh viewpoint";
   return `${action}. ${reason}. Site ${pos.join(", ")}. Limit ${Math.ceil(maxTicks/20)}s.`;

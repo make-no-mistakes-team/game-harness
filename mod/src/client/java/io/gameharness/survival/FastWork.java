@@ -13,6 +13,8 @@ import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
 import net.minecraft.block.BlockState;
 import net.minecraft.item.Item;
+import net.minecraft.item.Items;
+import net.minecraft.item.BoatItem;
 import net.minecraft.util.math.BlockPos;
 
 /** A tactical reply selects one exact local opportunity. It cannot append,
@@ -27,6 +29,8 @@ final class FastWork {
             return view() && "footing".equals(target) && survey != null
                 && stand.equals(site) && stand.equals(survey.origin()) && maxTicks <= 24;
         }
+        boolean routeView() { return view() && ("route_view".equals(target) || "bank_view".equals(target) || "dry_flank".equals(target)); }
+        boolean stationary() { return inspection() || routeView() && stand.equals(survey.origin()); }
         BlockPos focus() { return survey.focus(); }
         boolean pickup() { return kind == TaskKind.COLLECT_DROPS; }
         boolean berry() { return kind == TaskKind.GATHER_FOOD; }
@@ -92,6 +96,23 @@ final class FastWork {
     private long serial;
     private int attempts;
     private Task recent;
+
+    // Keep the travel result independently of a subsequent short field
+    // action. Neither this context nor a successful survey renews a budget.
+    record Route(Task order, TaskReceipt receipt, BlockPos toward) {
+        boolean canScout() {
+            return order.kind() != TaskKind.EYE || EyeSearch.searching(order) && !"completed".equals(receipt.outcome());
+        }
+        boolean recover(Item item) {
+            return item instanceof BoatItem || item == Items.ENDER_EYE && order.kind() == TaskKind.EYE;
+        }
+    }
+
+    private Route route;
+    Route route(int tick) {
+        return route != null && tick - route.receipt.tick() <= 300 ? route : null;
+    }
+
     private boolean partial;
     private int ended;
     private Attempt active;
@@ -105,11 +126,14 @@ final class FastWork {
     boolean available() { return active == null && selected == null && attempts < 3; }
     Task intent(int tick) { return tick - ended <= 500 ? recent : null; }
 
-    // The adviser cannot interpret a free-form objective. Only continue
-    // an explicit, unmet, unpositioned request. A recipe is not a request
-    // to cut a tree, and hunger alone does not grant a gathering trip.
+    // The adviser cannot interpret a free-form objective. A travel
+    // result permits observation and recovery, never a new purchase.
+    // Gathering still needs an unmet, unpositioned request.
     boolean permitsCustom(Option option, int tick) {
         if (option.inspection()) return true;
+        var trip = route(tick);
+        if (option.routeView()) return trip != null && trip.canScout() && java.util.Objects.equals(option.anchor, trip.toward);
+        if (option.pickup() && trip != null && trip.recover(option.output)) return true;
         Task job = intent(tick);
         if (!partial || job == null || job.pos() != null) return false;
         return switch (job.kind()) {
@@ -126,13 +150,31 @@ final class FastWork {
         active = null;
         used.clear();
         recent = null;
+        route = null;
         attempts = 0;
     }
 
     void remember(Task work, TaskReceipt receipt) {
+        remember(work, receipt, null);
+    }
+
+    void remember(Task work, TaskReceipt receipt, EyeFlight.Leg leg) {
         if (!"model".equals(work.source()) && !"field".equals(work.source())
                 || "interrupted".equals(receipt.outcome()) || "replaced".equals(receipt.outcome())) return;
-        recent = "completed".equals(receipt.outcome()) ? null : work;
+        invalidate();
+        boolean completed = "completed".equals(receipt.outcome());
+        boolean aborted = switch (receipt.outcome()) {
+            case "partial", "blocked", "timeout", "failed" -> true;
+            default -> false;
+        };
+        boolean survey = work.kind() == TaskKind.EXPLORE || work.kind() == TaskKind.EXPLORE_CAVE
+            || work.kind() == TaskKind.SEARCH_ROOMS;
+        boolean eye = EyeSearch.searching(work) || work.kind() == TaskKind.EYE && "locate".equals(work.target());
+        if ((survey || eye) && (aborted || completed) || aborted && work.kind() == TaskKind.NAVIGATE) {
+            var toward = completed ? null : leg == null ? work.pos() : BlockPos.ofFloored(leg.x(), 0, leg.z());
+            route = new Route(work, receipt, toward);
+        } else if (!"field".equals(work.source())) route = null;
+        recent = completed ? null : work;
         partial = "partial".equals(receipt.outcome());
         ended = receipt.tick();
         attempts = 0;
@@ -207,6 +249,7 @@ final class FastWork {
     void supersede() {
         invalidate();
         recent = null;
+        route = null;
     }
 
     void finish() { active = null; }

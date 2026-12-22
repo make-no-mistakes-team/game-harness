@@ -36,6 +36,31 @@ class GroundCheckTest {
         assertNull(ground.act(next,PLAY,world::get,EDGE));
     }
 
+    @Test void anOccludedFloorEarnsABetterViewFromTheSameTread() {
+        var world=bank();
+        var ground=new GroundCheck();
+        var heel=AT.base().plus(0,0,-.27);
+        ground.act(ExecutiveTest.sample(1,heel,List.of(),KIT),PLAY,world::get,EDGE);
+        world.put(EDGE.down(),AIR);
+        world.remove(EDGE.down().down());
+        ground.act(ExecutiveTest.sample(2,heel,List.of(),KIT),PLAY,world::get,EDGE);
+        var lean=ground.act(ExecutiveTest.sample(8,heel,List.of(),KIT),PLAY,world::get,EDGE);
+        assertTrue(lean.sneak());
+        assertEquals(AT,lean.move().cell());
+        assertTrue(lean.move().z()>heel.z());
+        var eye=lean.move().plus(0,1.3,0);
+        var optics=new OpticalSweep(eye,0,53,60,1.6,32);
+        var rays=new ArrayList<Point>();
+        optics.examine(lean.gaze().cell(),rays::add);
+        var seen=new HashSet<Cell>();
+        for(var ray:rays)optics.trace(ray,(x,y,z)->{
+            var at=new Cell(x,y,z);
+            seen.add(at);
+            return AIR.equals(world.get(at));
+        });
+        assertTrue(seen.contains(EDGE.down().down()));
+    }
+
     @Test void dangerOrRevocationInterruptsBeforeACut() {
         var world=bank();
         var scene=ExecutiveTest.sample(4,AT.base(),List.of(),KIT);

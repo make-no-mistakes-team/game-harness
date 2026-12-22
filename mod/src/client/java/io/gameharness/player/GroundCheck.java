@@ -78,8 +78,19 @@ final class GroundCheck {
 
     private Frame ask(Scene s,Cell at) {
         if(!at.equals(lastQuestion)){lastQuestion=at;asked=s.tick();}
-        if(s.tick()-asked>=16)return stop();
+        if(s.tick()-asked>=28)return stop();
         reason="verify the next step beneath the exposed face";target=at;
+        // The near rim masks the bottom of a one-block opening. Check
+        // the far half of its floor, then edge forward on our own tread.
+        if(at.equals(probe.down().down())) {
+            Point rim=s.feet().base().plus(.23*dx,0,.23*dz);
+            Point floor=at.center().plus(.23*dx,.44,.23*dz);
+            if(s.tick()-asked>=3 && s.position().horizontal(rim)>.11) {
+                target=s.feet();
+                return new Frame(rim,false,false,true,floor,Frame.Mode.INSPECT,Frame.Action.NONE,null,null,-1);
+            }
+            return Frame.look(floor);
+        }
         return Frame.look(at.center());
     }
     private Frame stop(){ retire();return null; }

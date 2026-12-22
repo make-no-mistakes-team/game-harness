@@ -59,6 +59,14 @@ final class OpticalSweep {
         if(at==null)return;
         var center=at.center();
         if(eye.distance(center)>12)return;
+        if(eye.y()>center.y()+1.5) {
+            // Trace to points just inside the upper surface. The centre
+            // ray can be occluded by an adjacent block at a high angle.
+            for(double x:new double[]{-.31,.31})for(double z:new double[]{-.31,.31}) {
+                Point corner=center.plus(x,.47,z);
+                if(contains(corner))rays.accept(corner);
+            }
+        }
         for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)for(int z=-1;z<=1;z++) {
             if(x!=0 && z!=0)continue;
             Point sample=center.plus(x*.82,y*.87,z*.82);

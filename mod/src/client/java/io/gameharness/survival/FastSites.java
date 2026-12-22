@@ -144,23 +144,98 @@ final class FastSites {
         }
     }
 
-    private BlockPos unknown(BlockPos stand, Direction side) {
-        for (int n = 1; n <= 6; n++) {
-            var point = stand.up().offset(side, n);
-            var state = sight.remembered(point);
-            if (state == null) return point;
-            if (!Pathfinder.dry(state)) return null;
+    // Keep the offer's baseline. Neither an isolated gap between rays nor
+    // a refresh of a known surface is evidence of new terrain.
+    record View(BlockPos origin, Direction side, BlockPos focus, List<BlockPos> unseen) {
+        boolean repeats(View old) {
+            if (focus.getSquaredDistance(old.focus) <= 16) return true;
+            return origin.getSquaredDistance(old.origin) <= 144
+                && (side == old.side || side == old.side.getOpposite());
         }
-        return null;
     }
 
-    // A sight line still has to be acquired from the intended stance.
-    // Avoid walking toward an old point whose missing cells are now known.
-    boolean visibleGap(Option o) {
-        if (!reaches(o.stand()) || sight.getObserved(o.focus()) != null) return false;
-        for (var side : Direction.Type.HORIZONTAL)
-            if (o.focus().equals(unknown(o.stand(), side))) return true;
+    // Include lower ground. A known inlet below a bank does not become
+    // unexplored merely because no ray sampled the air above it.
+    private static final int LOW = -4;
+    private boolean unknownColumn(BlockPos p) {
+        for (int dy = 1; dy >= LOW; dy--)
+            if (sight.getObserved(p.getX(), p.getY() + dy, p.getZ()) != null) return false;
+        return true;
+    }
+
+    private boolean clear(BlockPos stand, Direction side, boolean directed) {
+        for (int n = 1; n <= 6; n++) {
+            var p = stand.offset(side, n);
+            var head = sight.getObserved(p.up());
+            if (head != null && !head.isAir()) return false;
+            var body = sight.getObserved(p);
+            if (body != null && body.blocksMovement()) return false;
+            if (!directed) for (int dy = 0; dy >= LOW; dy--) {
+                var cell = sight.getObserved(p.getX(), p.getY() + dy, p.getZ());
+                if (cell == null) continue;
+                if (!cell.getFluidState().isEmpty()) return false;
+                if (Perception.isSolidSupport(cell)) break;
+            }
+        }
+        return true;
+    }
+
+    // The survey fan samples several pitches across each bearing. Require
+    // space for a patch of new terrain, then aim slightly below the horizon.
+    private View survey(BlockPos stand, Direction side, boolean directed) {
+        if (!clear(stand, side, directed)) return null;
+        var unseen = new ArrayList<BlockPos>();
+        var across = side.rotateYClockwise();
+        int centre = 0;
+        for (int n = 3; n <= 8; n++) {
+            var ahead = stand.offset(side, n);
+            for (int i = -1; i <= 1; i++) {
+                var p = ahead.offset(across, i);
+                if (!unknownColumn(p)) continue;
+                unseen.add(p);
+                if (i == 0) centre++;
+            }
+        }
+        if (unseen.size() < (directed ? 4 : 9) || !directed && centre < 3) return null;
+        return new View(feet, side, stand.offset(side, 6), List.copyOf(unseen));
+    }
+
+    boolean revealed(Option o) {
+        int terrain = 0;
+        for (var p : o.survey().unseen()) {
+            for (int y = 1; y >= LOW; y--) {
+                var state = sight.remembered(p.up(y));
+                if (state == null || state.isAir()) continue;
+                if (!state.getFluidState().isEmpty() || state.isIn(BlockTags.LOGS)
+                        || Perception.isHazardBlock(state)) return true;
+                if (Perception.isSolidSupport(state)) {
+                    if (++terrain >= 2) return true;
+                    break;
+                }
+            }
+        }
         return false;
+    }
+
+    // A reply takes several ticks. Give an advancing local scout room
+    // to approach the view while waiting, without offering a U-turn.
+    boolean ahead(Option o, Vec3d motion, boolean publishing) {
+        if (!o.view() || o.anchor() != null || motion.horizontalLengthSquared() < .0025) return true;
+        double along = (o.stand().getX() - feet.getX()) * motion.x + (o.stand().getZ() - feet.getZ()) * motion.z;
+        return publishing ? along >= 3 * motion.horizontalLength() : along > 0 || o.stand().equals(feet);
+    }
+
+    // A voluntary scout may pass the stand while a choice is in flight.
+    // Reject it before taking the controls, even if a return path exists.
+    boolean visibleGap(Option o) {
+        BlockPos stand = o.stand(), origin = o.survey().origin();
+        if (!reaches(stand)) return false;
+        if (!feet.equals(stand)) {
+            int along = (stand.getX() - origin.getX()) * (stand.getX() - feet.getX())
+                + (stand.getZ() - origin.getZ()) * (stand.getZ() - feet.getZ());
+            if (along <= 0 || step(stand).getManhattanDistance(stand) >= feet.getManhattanDistance(stand)) return false;
+        }
+        return !revealed(o) && survey(stand, o.survey().side(), o.anchor() != null) != null;
     }
 
     boolean stillUseful(Option o, Needs need, int tick) {
@@ -201,22 +276,29 @@ final class FastSites {
                 double facing = east * look.x + south * look.z;
                 double forward = (stand.getX() - feet.getX()) * east + (stand.getZ() - feet.getZ()) * south;
                 boolean sound = cue != null && east * Math.cos(cue.cue().bearingRad()) + south * Math.sin(cue.cue().bearingRad()) > .7;
-                if (range == 0 ? !sound || facing > .88 : range < 3 || forward < range * .55) continue;
-                BlockPos gap = unknown(stand, side);
-                if (gap == null || sight.getObserved(gap) != null) continue;
-                boolean opening = passage != null && passage.getSquaredDistance(gap) <= 16
+                if (range == 0) {
+                    if (sound ? facing > .88 : facing > .45 || !reaches(feet.offset(side, 2))) continue;
+                } else if (range < 3 || forward < range * .55
+                        || step(stand).getManhattanDistance(stand) >= feet.getManhattanDistance(stand)) continue;
+                var ahead = stand.offset(side, 6);
+                boolean opening = passage != null && passage.getSquaredDistance(ahead) <= 16
                     && passage.getSquaredDistance(stand) < passage.getSquaredDistance(feet);
-                boolean rim = bank != null && bank.getSquaredDistance(gap) <= 16
+                boolean rim = bank != null && bank.getSquaredDistance(ahead) <= 16
                     && bank.getSquaredDistance(stand) < bank.getSquaredDistance(feet)
                     && Math.hypot(bank.getX() - stand.getX(), bank.getZ() - stand.getZ()) >= 3;
-                double value = (sound ? 20 : 0) + (rim ? 15 : 0) + (opening ? 12 : 0) + range + facing;
+                boolean directed = sound || opening || rim;
+                if (!directed && facing < -.2) continue;
+                var view = survey(stand, side, directed);
+                if (view == null) continue;
+                double value = (sound ? 20 : 0) + (rim ? 15 : 0) + (opening ? 12 : 0)
+                    + view.unseen().size() * .5 + range * .5 - facing;
                 if (value <= score) continue;
                 String target = sound ? cue == lava ? "lava_bearing" : "water_bearing" : rim ? "lava_bank"
                     : opening ? "opening" : "viewpoint";
                 BlockPos anchor = sound ? cue.heardAt() : rim ? bank : opening ? passage : null;
                 String reason = sound ? "Fresh view along a recent fluid sound" : rim ? "Inspect a bank from dry ground" : opening
-                    ? "Check beyond a witnessed opening" : "Look beyond the observed dry approach";
-                var option = new Option(TaskKind.EXPLORE, target, stand, stand, gap, anchor, null, null, -1, reason, 70);
+                    ? "Check beyond a witnessed opening" : "Survey unobserved ground from a dry approach";
+                var option = new Option(TaskKind.EXPLORE, target, stand, stand, view, anchor, null, null, -1, reason, 70);
                 if (approved.test(option)) {
                     score = value;
                     best = option;

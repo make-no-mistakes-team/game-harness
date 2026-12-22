@@ -73,17 +73,125 @@ final class FastWorkTest {
         return (FastWork) f.get(actor);
     }
 
-    @Test void newVantageRequiresAWitnessedReturnAndAnUnknownCell() {
+    @Test void newVantageRequiresAWitnessedReturnAndUnseenTerrain() {
         var o = view();
         assertNotNull(o);
         assertEquals(feet.east(6), o.stand());
-        assertEquals(feet.east(9).up(), o.focus());
+        assertEquals(feet.east(12), o.focus());
         assertEquals(feet.east(), ground().step(o.stand()));
         assertEquals(feet.east(5), new FastSites(sight, o.stand(), p -> true).step(feet));
         assertNull(new FastSites(sight, feet, p -> !p.equals(feet.east(2))).view(OPEN, 11, EAST, a -> true));
         seen(o.focus(), Blocks.STONE);
         assertFalse(ground().visibleGap(o));
+        for (int i = 9; i <= 14; i++) tread(feet.east(i));
         assertNull(ground().view(OPEN, 12, EAST, a -> true));
+    }
+
+    @Test void replyThatArrivesAfterTheScoutPassedItsDiagonalStandCannotTurnItBack() {
+        var start = new BlockPos(-61, 63, -79);
+        var stand = new BlockPos(-59, 63, -76);
+        for (var p : List.of(start, start.east(), start.east().south(), stand.west().north(),
+                stand.west(), stand, stand.east())) tread(p);
+        var offered = new FastSites(sight, start, p -> true);
+        var o = offered.view(OPEN, 115, new Vec3d(0, 0, 1),
+            v -> v.stand().equals(stand) && v.focus().getZ() > stand.getZ());
+        assertNotNull(o);
+        assertTrue(work.select(offer(work, o, 120), 120, 134));
+        var passed = new FastSites(sight, stand.east(), p -> true);
+        assertTrue(passed.reaches(stand));
+        assertNull(work.claim(134, passed::visibleGap, item -> 0));
+        assertTrue(work.available());
+    }
+
+    @Test void sparseAirAboveAnAlreadySeenShoreIsNotAnOpportunity() {
+        for (int i = 0; i <= 6; i++) tread(feet.east(i));
+        for (int below : List.of(4, 2, 1)) {
+            for (int i = 7; i <= 14; i++)
+                for (int j = -1; j <= 1; j++) seen(feet.east(i).south(j).down(below), Blocks.WATER);
+            assertNull(ground().view(OPEN, 115, EAST, v -> true));
+        }
+    }
+
+    @Test void advancingScoutCanReceiveALookAheadButNotOneAlreadyDriftingOutOfRange() {
+        var o = view();
+        var moving = EAST.multiply(.18);
+        assertTrue(ground().ahead(o, moving, true));
+        assertFalse(ground().ahead(o, moving.negate(), true));
+        assertFalse(ground().ahead(o, new Vec3d(0, 0, .18), true));
+        var near = new FastSites(sight, feet.east(4), p -> true);
+        assertFalse(near.ahead(o, moving, true));
+        assertTrue(near.ahead(o, moving, false));
+        assertFalse(near.ahead(o, moving.negate(), false));
+        for (int n = 1; n <= 2; n++) tread(feet.south(n));
+        var drifted = new FastSites(sight, feet.south(2), p -> true);
+        assertFalse(drifted.reaches(o.stand()));
+        assertFalse(drifted.visibleGap(o));
+    }
+
+    @Test void drySideLookNeedsARealUnseenDirectionAndDoesNotOrderAReturnTrip() {
+        for (int i = 0; i <= 2; i++) tread(feet.east(i));
+        assertNull(ground().view(OPEN, 200, EAST, o -> true));
+        var glance = ground().view(OPEN, 200, new Vec3d(0, 0, 1), o -> true);
+        assertNotNull(glance);
+        assertEquals(feet, glance.stand());
+        assertTrue(glance.focus().getX() > feet.getX());
+        assertFalse(new FastSites(sight, feet.east(), p -> true).visibleGap(glance));
+    }
+
+    @Test void aLookAcquiresTerrainOnApproachAndCannotStartAfterAnotherScoutAlreadySawIt() {
+        var o = view();
+        var walking = new FastSites(sight, feet.east(2), p -> true);
+        assertTrue(work.select(offer(work, o, 40), 40, 45));
+        seen(o.focus(), Blocks.AIR);
+        seen(o.focus().up(), Blocks.AIR);
+        seen(o.focus().south(), Blocks.SUNFLOWER);
+        assertFalse(walking.revealed(o));
+        assertTrue(walking.visibleGap(o));
+        seen(o.focus().down(), Blocks.GRASS_BLOCK);
+        assertFalse(walking.revealed(o));
+        seen(o.focus().south().down(), Blocks.DIRT);
+        assertTrue(walking.revealed(o));
+        assertFalse(walking.visibleGap(o));
+        assertNull(work.claim(46, walking::visibleGap, item -> 0));
+    }
+
+    @Test void firstFreshLeadStopsTheApproachWithoutWaitingForASecondSample() {
+        var o = view();
+        seen(o.focus().north(), Blocks.OAK_LOG);
+        assertTrue(ground().revealed(o));
+        assertFalse(ground().visibleGap(o));
+    }
+
+    @Test void aGapInFrontOfAWallOrTallFlowersDoesNotJustifyAScan() {
+        for (int i = 0; i <= 6; i++) tread(feet.east(i));
+        for (var block : List.of(Blocks.SUNFLOWER, Blocks.STONE)) {
+            seen(feet.east(7).up(), block);
+            assertNull(ground().view(OPEN, 115, EAST, v -> true));
+        }
+    }
+
+    @Test void aDistinctBearingCanFollowAnAttemptButReturningAndRepeatingCannot() {
+        var first = view();
+        assertTrue(work.select(offer(work, first, 10), 10, 11));
+        assertNotNull(work.claim(12, ground()::visibleGap, item -> 0));
+        work.finish();
+        for (int i = 0; i <= 6; i++) tread(first.stand().north(i));
+        var next = new FastSites(sight, first.stand(), p -> true);
+        var north = next.view(OPEN, 40, EAST, o -> work.fresh(o, 40));
+        assertNotNull(north);
+        assertTrue(north.focus().getZ() < first.stand().getZ());
+        var back = next.view(OPEN, 40, EAST.negate(), o -> o.stand().equals(feet));
+        assertNotNull(back);
+        assertFalse(work.fresh(back, 40));
+        assertFalse(work.fresh(first, 40));
+        assertTrue(work.select(offer(work, north, 40), 40, 41));
+        assertNotNull(work.claim(41, next::visibleGap, item -> 0));
+        work.finish();
+        var supply = stone();
+        assertTrue(work.select(offer(work, supply, 60), 60, 61));
+        assertNotNull(work.claim(61, o -> supply.equals(o), item -> 0));
+        work.finish();
+        assertFalse(work.available());
     }
 
     @Test void aMissingSupportOrAChangedLandingCannotBeRepairedByAFastOrder() {

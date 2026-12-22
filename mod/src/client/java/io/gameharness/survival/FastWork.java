@@ -20,9 +20,10 @@ import net.minecraft.util.math.BlockPos;
 final class FastWork {
     static final int AGE = 35;
     private static final int LIMIT = 4;
-    record Option(TaskKind kind, String target, BlockPos site, BlockPos stand, BlockPos focus, BlockPos anchor,
+    record Option(TaskKind kind, String target, BlockPos site, BlockPos stand, FastSites.View survey, BlockPos anchor,
                   BlockState witness, Item output, int entity, String reason, int maxTicks) {
         boolean view() { return kind == TaskKind.EXPLORE; }
+        BlockPos focus() { return survey.focus(); }
         boolean pickup() { return kind == TaskKind.COLLECT_DROPS; }
         boolean berry() { return kind == TaskKind.GATHER_FOOD; }
         Task task(String id) { return new Task(id, kind, target, 1, site, true, "fast"); }
@@ -50,7 +51,7 @@ final class FastWork {
         final Option option;
         final Task task;
         final int start, before;
-        int arrived = -1, committed = -1, advanced, lastSwing = -1;
+        int arrived = -1, committed = -1, advanced, lastSwing = -1, looking;
         long aim = -1;
         double closest = Double.POSITIVE_INFINITY;
 
@@ -86,7 +87,6 @@ final class FastWork {
     private int expires;
     private long serial;
     private int attempts;
-    private boolean inspected;
     private Task recent;
     private int ended;
     private Attempt active;
@@ -94,6 +94,7 @@ final class FastWork {
     Task task() { return active == null ? null : active.task; }
     Attempt current() { return active; }
     boolean pending() { return selected != null; }
+    String pendingId() { return selected == null ? null : selected.id; }
     Option pendingOption() { return selected.option; }
     List<Option> offered() { return offers.stream().map(Offer::option).toList(); }
     boolean available() { return active == null && selected == null && attempts < 3; }
@@ -105,7 +106,6 @@ final class FastWork {
         used.clear();
         recent = null;
         attempts = 0;
-        inspected = false;
     }
 
     void remember(Task work, TaskReceipt receipt) {
@@ -114,18 +114,15 @@ final class FastWork {
         recent = "completed".equals(receipt.outcome()) ? null : work;
         ended = receipt.tick();
         attempts = 0;
-        inspected = false;
     }
 
     // A rename or an empty keep does not buy another probe. Keep the
     // short per-site history even after an independent job settles.
     boolean fresh(Option option, int tick) {
-        if (option.view() && inspected) return false;
         for (var prior : used) {
             if (tick - prior.tick > 600) continue;
             Option old = prior.option;
-            if (option.view() && old.view() && (old.site.getSquaredDistance(option.site) <= 16
-                    || old.focus.getSquaredDistance(option.focus) <= 16)) return false;
+            if (option.view() && old.view() && option.survey.repeats(old.survey)) return false;
             if (!option.view() && !old.view() && (old.site.equals(option.site)
                     || option.entity >= 0 && old.entity == option.entity)) return false;
         }
@@ -170,7 +167,6 @@ final class FastWork {
         used.addLast(new Used(grant.option, tick));
         if (used.size() > 32) used.removeFirst();
         attempts++;
-        inspected |= grant.option.view();
         active = new Attempt(grant, tick, count);
         return active;
     }
@@ -180,7 +176,7 @@ final class FastWork {
         selected = null;
     }
 
-    void expire(int tick) { if (tick > expires) selected = null; }
+    boolean expired(int tick) { return pending() && tick > expires; }
 
     void supersede() {
         invalidate();

@@ -1391,8 +1391,9 @@ final class TaskRunner {
         var world = client.world;
         if (player == null || world == null || !player.isAlive()) return;
         lastTick = currentTick;
-        fast.expire(currentTick);
-        if (fast.current() != null && !fastBoundary(player, currentTick)) dismissFast(currentTick, "handoff changed");
+        if (fast.expired(currentTick)) dismissFast(currentTick, "choice expired");
+        if (fast.current() != null && !fastBoundary(player, currentTick))
+            dismissFast(currentTick, perception.canSurvey(player) ? "handoff changed" : "unsafe to survey");
         if (replanCooldown > 0) replanCooldown--;
         route.memory().expire(currentTick);
         // The entity list can still be empty while joining or changing
@@ -1651,9 +1652,10 @@ final class TaskRunner {
             }
         }
         if (fast.pending() && FieldWork.unassigned(active, queue.isEmpty()) && fastBoundary(player, currentTick)) {
-            if (fastLive(fast.pendingOption(), fastSites(player.getBlockPos()), player, currentTick))
-                endObservation(currentTick);
-            else fast.invalidate();
+            var sites = fastSites(player.getBlockPos());
+            var option = fast.pendingOption();
+            if (fastLive(option, sites, player, currentTick)) endObservation(currentTick);
+            else dismissFast(currentTick, sites.reaches(option.stand()) ? "opportunity changed" : "dry approach lost");
         }
         if (active == null) {
             active = sideTrip != null ? sideTrip : meal != null ? meal : recoverSmeltTask(player, currentTick);
@@ -9556,7 +9558,7 @@ final class TaskRunner {
     }
 
     com.google.gson.JsonArray fastOptions(ClientPlayerEntity player, int tick) {
-        fast.expire(tick);
+        if (fast.expired(tick)) dismissFast(tick, "choice expired");
         if (!fast.available() || !fastBoundary(player, tick)) return fast.publish(List.of(), tick);
         var sites = fastSites(player.getBlockPos());
         var need = fastNeeds(player, tick);
@@ -9578,7 +9580,8 @@ final class TaskRunner {
         }
         sites.resources(need, choices, o -> fast.fresh(o, tick) && fastResource(o, player, tick));
         if (choices.stream().noneMatch(FastWork.Option::view)) {
-            var view = sites.view(need, tick, player.getRotationVec(1), o -> fast.fresh(o, tick));
+            var view = sites.view(need, tick, player.getRotationVec(1), o -> fast.fresh(o, tick)
+                && (!FieldWork.observation(active) || sites.ahead(o, player.getVelocity(), true)));
             if (view != null) choices.add(view);
         }
         return fast.publish(choices, tick);
@@ -9587,7 +9590,8 @@ final class TaskRunner {
     private boolean fastLive(FastWork.Option o, FastSites sites, ClientPlayerEntity player, int tick) {
         if (!sites.reaches(o.stand())) return false;
         var need = fastNeeds(player, tick);
-        if (o.view()) return sites.stillUseful(o, need, tick);
+        if (o.view()) return sites.stillUseful(o, need, tick)
+            && (!FieldWork.observation(active) || sites.ahead(o, player.getVelocity(), false));
         if (o.pickup()) {
             for (var drop : perception.visibleDrops())
                 if (drop.getId() == o.entity() && drop.getBlockPos().equals(o.site())
@@ -9600,7 +9604,7 @@ final class TaskRunner {
     private void fastReceipt(FastWork.Attempt run, String result, String evidence, int tick) {
         var receipt = run.receipt(result, evidence, tick);
         receiptObserver.accept(receipt);
-        if (tracer != null) tracer.event("fast_finish", "id", receipt.id(), "outcome", result, "detail", evidence);
+        if (tracer != null) tracer.event("fast_finish", "tick", tick, "id", receipt.id(), "outcome", result, "detail", evidence);
     }
 
     private boolean finishFast(String outcome, String reason, int tick) {
@@ -9613,6 +9617,8 @@ final class TaskRunner {
     }
 
     private void dismissFast(int tick, String reason) {
+        if (fast.pending() && tracer != null)
+            tracer.event("fast_withdrawn", "tick", tick, "id", fast.pendingId(), "reason", reason);
         fast.invalidate();
         var run = fast.current();
         if (run == null) return;
@@ -9661,11 +9667,23 @@ final class TaskRunner {
         var sites = fastSites(feet);
         var run = fast.current();
         if (run == null) {
+            String pending = fast.pendingId();
             run = fast.claim(tick, o -> fastLive(o, sites, player, tick), item -> GuiHands.countItem(player, item));
-            if (run == null) return false;
+            if (run == null) {
+                if (tracer != null) tracer.event("fast_withdrawn", "tick", tick, "id", pending, "reason", "opportunity changed");
+                return false;
+            }
             route.clear();
-            if (tracer != null) tracer.event("fast_start", "id", run.task.id(), "kind", run.task.kind().name().toLowerCase(),
-                "target", run.task.target(), "pos", run.task.pos().toShortString());
+            if (tracer != null) {
+                var start = new com.google.gson.JsonObject();
+                start.addProperty("tick", tick);
+                start.addProperty("id", run.task.id());
+                start.addProperty("kind", run.task.kind().name().toLowerCase());
+                start.addProperty("target", run.task.target());
+                start.addProperty("pos", run.task.pos().toShortString());
+                if (run.option.view()) start.addProperty("bearing", run.option.survey().side().asString());
+                tracer.event("fast_start", start);
+            }
         }
         effortTask = run.task;
         boolean working = fastStep(run, sites, player, tick);
@@ -9677,8 +9695,8 @@ final class TaskRunner {
         var option = run.option;
         BlockPos at = option.site(), feet = player.getBlockPos();
         fastBreak(run);
-        if (option.view() && perception.witnessedSince(option.focus(), run.start))
-            return finishFast("completed", "new cell witnessed", tick);
+        if (option.view() && sites.revealed(option))
+            return finishFast("completed", "new terrain witnessed", tick);
         if (!option.view() && run.gained(i -> GuiHands.countItem(player, i))) {
             if (at.getSquaredDistance(feet) > 9 || !option.pickup() && run.committed < 0)
                 return finishFast("partial", "inventory changed before collection", tick);
@@ -9710,8 +9728,13 @@ final class TaskRunner {
         }
         if (run.arrived < 0) run.arrived = tick;
         if (option.view()) {
-            if (tick - run.arrived > 22) return finishFast("partial", "no new sight line", tick);
-            motor.lookAtPoint(Vec3d.ofCenter(option.focus()), Motor.LookMode.SCAN);
+            Vec3d focus = Vec3d.ofCenter(option.focus());
+            boolean aligned = player.getRotationVec(1).dotProduct(focus.subtract(player.getEyePos()).normalize()) > .98;
+            run.looking = aligned ? run.looking + 1 : 0;
+            // One full four-phase sight fan is enough once aimed.
+            if (run.looking >= 4 || tick - run.arrived > 22)
+                return finishFast("partial", "no new sight line", tick);
+            motor.lookAtPoint(focus, Motor.LookMode.SCAN);
             statusText = "checking beyond the observed approach";
             return true;
         }

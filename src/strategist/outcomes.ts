@@ -1,7 +1,7 @@
 import { parseReference, referenceParameter, type ReferenceRequest } from "./reference.ts";
 import type { Tool } from "@oh-my-pi/pi-ai";
 import { z } from "zod";
-import { parseFieldWork, type FieldRule } from "./field-work.ts";
+import { fieldItems, parseFieldWork, type FieldRule } from "./field-work.ts";
 import { observationParameter, parseObservation, type ObservationRequest } from "./observation-schema.ts";
 
 // Describe a result in its own units. The same definition supplies the model's
@@ -18,6 +18,8 @@ const travel = z.strictObject({ outcome: z.literal("reach"), landmark: title.max
 const seek = z.strictObject({ outcome: z.literal("survey"), purpose: title.max(68),
   terrain: z.enum(["here", "surface", "underground"]), bearing: at,
   blocks: z.int().min(0).max(60_000_000).describe("Net travel. Zero keeps searching until a decision or a blocker.") });
+const conditionalSeek = seek.extend({ blocks: z.int().min(1).max(512).describe("Bounded survey of 1–512 net blocks.") });
+const portal = z.strictObject({ outcome: z.literal("shape"), portal: z.enum(fieldItems.portals) });
 const descend = z.enum(["auto","water_pour","water_clutch","boat_drop","cliff_stair","edge_blocks","avoid"]);
 const operation = z.union([
   travel,
@@ -35,7 +37,7 @@ const operation = z.union([
   z.strictObject({ outcome: z.literal("engage"), attack: id, at }),
   z.strictObject({ outcome: z.literal("shape"), clear: id, at: point }),
   z.strictObject({ outcome: z.literal("shape"), place: id, at }),
-  z.strictObject({ outcome: z.literal("shape"), portal: z.enum(["shore","frame","either"]) }),
+  portal,
   z.strictObject({ outcome: z.literal("shape"), shelterSeconds: z.int().min(1).max(600) }),
   z.strictObject({ outcome: z.literal("use"), block: id, at }),
   z.strictObject({ outcome: z.literal("use"), item: id, at }),
@@ -99,8 +101,41 @@ const action = z.strictObject({
 });
 const job = z.string().min(1).max(120).describe("Physical work ID, or $1 through $5 for a task in this submission.");
 const branch = z.strictObject({
-  job, when: z.enum(["blind","partial","blocked","success"]), next: z.union([travel, seek]),
+  job, when: z.enum(["blind","partial","blocked","success"]), next: z.union([travel, conditionalSeek]),
 });
+
+// Field permissions select a locally checked lead. Only direct orders and
+// onEnd alternatives accept points. Keep short stock limits as literals
+// because the provider adapter removes minimum/maximum in strict mode.
+const local = z.null().describe("Local choice only. Use a direct order for coordinates.");
+const fieldStock = z.literal(Array.from({ length: 64 }, (_, i) => i + 1));
+const fieldBlocks = z.int().min(0).max(512).describe("Net blocks, 0–512.");
+function supply(by: "gather" | "smelt" | "craft", items: readonly string[], amount = fieldStock) {
+  return z.strictObject({ outcome: z.literal("supply"), by: z.literal(by),
+    item: z.enum([...items, ...items.map(name => "minecraft:" + name)]), stock: amount, at: local });
+}
+const shared = [
+  supply("gather", ["logs", "stone", "flint", ...fieldItems.ores]),
+  supply("gather", ["water"], z.literal(1)),
+  z.strictObject({ outcome: z.literal("survey"), cave: z.literal("lava"), nearY: height }),
+  portal,
+] as const;
+const permission = z.union([
+  z.strictObject({ when: z.literal("nearby"), result: z.union(shared) }),
+  z.strictObject({ when: z.literal("idle"), result: z.union([
+    ...shared,
+    supply("gather", ["food"]),
+    supply("smelt", fieldItems.inputs),
+    supply("craft", fieldItems.recipes, z.literal(1)),
+    supply("craft", ["torch"], z.literal(4)),
+    z.strictObject({ outcome: z.literal("survey"), cave: z.enum(fieldItems.ores), nearY: height }),
+    z.strictObject({ outcome: z.literal("survey"), scout: z.enum(fieldItems.scouts), blocks: fieldBlocks }),
+    seek.extend({ bearing: local, blocks: fieldBlocks }),
+  ]) }),
+]);
+const partial = z.strictObject({ when: z.literal("if_partial"), result: conditionalSeek.extend({ bearing: local }) });
+const permissions = z.union([z.array(permission).max(3), z.array(partial).length(1)]).nullable()
+  .describe("Up to three nearby or idle permissions, or one if_partial survey alone. All at and bearing values must be null.");
 const encounter = z.union([
   z.strictObject({ revoke: z.literal(true) }),
   z.strictObject({
@@ -116,7 +151,7 @@ const revision = z.strictObject({
   descentMethod: descend, waitStyle: z.enum(["auto","still","inspect","admire","playful"]),
   goalComplete: z.boolean(),
   tasks: z.array(action).max(5),
-  fieldWork: z.array(z.strictObject({ when: z.enum(["idle","nearby","if_partial"]), result: operation })).max(3).nullable(),
+  fieldWork: permissions,
   onEnd: z.array(branch).max(3).nullable(),
   encounter: encounter.nullable(),
 });
@@ -156,6 +191,8 @@ export function parsePlan(value: Record<string, unknown>, hasWork: boolean, cust
   if (typeof reference === "string") return reference;
   const parsed = revision.safeParse(rest);
   if (!parsed.success) {
+    if (parsed.error.issues[0]?.path[0] === "fieldWork")
+      return "Use up to three listed local field permissions with null at and bearing. Send if_partial alone for a survey of 1–512 blocks.";
     const field = parsed.error.issues[0]?.path.slice(0, 3).join(".") || "plan";
     return `Invalid ${field}. Use the listed result fields, integer units and exact identifiers.`;
   }
@@ -173,12 +210,11 @@ export function parsePlan(value: Record<string, unknown>, hasWork: boolean, cust
     return "A portal crossing ends the itinerary. Reassess after arrival.";
   if (r.fieldWork?.some(rule => !validResult(rule.result))) return "Invalid field condition.";
   const field = r.fieldWork?.map(rule => ({when: rule.when, ...physical(rule.result)}));
-  if (field?.some(t => t.x !== null)) return "Field work needs a local lead, use null coordinates.";
   const fieldWork = parseFieldWork(field);
   if (typeof fieldWork === "string") return fieldWork;
   if (fieldWork?.[0]?.when === "if_partial" && (r.replaceQueue || tasks.length || r.onEnd !== null || r.encounter !== null))
     return "Use if_partial alone on an existing search, or onEnd.";
-  if (r.onEnd?.some(o => !validResult(o.next) || "purpose" in o.next && (o.next.blocks < 1 || o.next.blocks > 512)))
+  if (r.onEnd?.some(o => !validResult(o.next)))
     return "A conditional survey needs a plain purpose and 1–512 blocks.";
   if (r.encounter && "target" in r.encounter && r.encounter.target === "enderman" && r.encounter.arrows)
     return "Enderman encounters require zero arrows.";

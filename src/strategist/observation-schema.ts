@@ -21,18 +21,28 @@ const query = z.strictObject({
     .describe("Repeat the same selection with the returned cursor to page older evidence."),
 });
 const inspection = z.strictObject({ queries: z.array(query).min(1).max(4) });
-const watchId = z.string().regex(/^[a-z][a-z0-9_-]{0,23}$/);
-const watch = z.strictObject({
+const watchId = z.string().regex(/^[a-z][a-z0-9_-]{0,23}$/)
+  .describe("Start with a lowercase letter. Use up to 24 lowercase letters, digits, underscores or hyphens.");
+const watchFields = {
   id: watchId,
-  when: z.enum(["sighted", "place_changed", "stock_changed", "receipt", "health_below", "stalled"]),
-  subject: token.nullable().default(null).describe("Entity or drop for sighted, item for stock_changed, site kind for place_changed, optional task kind/ID for receipt."),
-  threshold: z.int().min(1).max(2400).nullable().default(null)
-    .describe("Sight range 5, 12, 28 or 56 blocks, health in HP, or stalled work time in ticks. Otherwise null."),
-  ticks: z.int().min(1).max(24000).describe("Expiry in game ticks from decision basis, within this visit."),
+  ticks: z.int().min(1).max(24000).describe("Expiry after 1–24000 game ticks from the decision, within this visit."),
   rearm: z.boolean().describe("False for one shot. True to notify on later changes."),
-});
+};
+const unused = z.null().default(null);
+const watch = z.union([
+  z.strictObject({ when: z.literal("sighted"), ...watchFields,
+    subject: token.describe("Entity or drop."), threshold: z.literal([5, 12, 28, 56]).describe("Range in blocks.") }),
+  z.strictObject({ when: z.literal("health_below"), ...watchFields, subject: unused,
+    threshold: z.literal(Array.from({ length: 20 }, (_, i) => i + 1)).describe("Health in HP, 1–20.") }),
+  z.strictObject({ when: z.literal("stalled"), ...watchFields, subject: unused,
+    threshold: z.int().min(1).max(2400).describe("Work ticks without progress, 1–2400.") }),
+  z.strictObject({ when: z.enum(["stock_changed", "place_changed"]), ...watchFields,
+    subject: token.describe("Exact item for stock changes or site kind for place changes."), threshold: unused }),
+  z.strictObject({ when: z.literal("receipt"), ...watchFields,
+    subject: token.nullable().default(null).describe("Task kind, work ID or null for any result."), threshold: unused }),
+]);
 const observation = z.strictObject({
-  read: z.array(query).max(4).nullable().default(null),
+  read: z.array(query.extend({ cursor: unused })).max(4).nullable().default(null),
   watches: z.array(watch).max(6).nullable().default(null),
   remove: z.array(watchId).max(6).nullable().default(null),
 }).nullable().describe("Optional future readings and watches for this visit. A list replaces that list on acceptance, [] clears it, null preserves it. Use remove to retire watches by ID.");
@@ -73,19 +83,12 @@ export function parseInspection(value: unknown): Inspection | string {
 export function parseObservation(value: unknown): ObservationRequest | null | string {
   if (value == null) return null;
   const result = observation.safeParse(value);
-  if (!result.success || !result.data) return "Use null or up to four readings and six visit watches with valid IDs and expiry ticks.";
+  if (!result.success || !result.data)
+    return "Use up to four future readings with null cursors and six valid watches. Match subject and threshold to each event. Expiry is 1–24000 ticks.";
   const { read, watches, remove } = result.data;
-  if (read?.some(q => !validSelection(q) || q.cursor)) return "Use an ordered time range and no page cursor in future readings.";
+  if (read?.some(q => !validSelection(q))) return "Use an ordered time range in future readings.";
   const ids = [...(remove ?? []), ...(watches ?? []).map(w => w.id)];
   if (new Set(ids).size !== ids.length) return "Use distinct watch IDs. Do not remove and register the same ID.";
-  for (const w of watches ?? []) {
-    if (w.when === "sighted") {
-      if (!w.subject || ![5, 12, 28, 56].includes(w.threshold ?? 0)) return "Watch a visible entity or drop at 5, 12, 28 or 56 blocks.";
-    } else if (w.when === "health_below" || w.when === "stalled") {
-      if (w.subject || !w.threshold || (w.when === "health_below" && w.threshold > 20))
-        return "Use null subject and a threshold in HP (1–20) or work ticks (1–2400).";
-    } else if (w.threshold || (!w.subject && w.when !== "receipt")) return "Give an exact subject and a null threshold.";
-  }
   return result.data;
 }
 

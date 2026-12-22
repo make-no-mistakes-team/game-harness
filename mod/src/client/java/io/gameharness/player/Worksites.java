@@ -64,6 +64,13 @@ final class Worksites {
         return v!=null && v.support() && v.id().endsWith("_leaves");
     }
 
+    static boolean removableScreen(Scene.Voxel v) {
+        return foliage(v) || v!=null && v.surface()==Scene.Surface.PASSABLE && switch(v.id()) {
+            case "short_grass","tall_grass","fern","large_fern" -> true;
+            default -> false;
+        };
+    }
+
     static Access price(Function<Cell,Scene.Voxel> read,Cell feet,Point eye,Cell target,double walk) {
         if(feet.down().equals(target))return null;
         // Test a near interior point first. A player can reach a face
@@ -91,7 +98,7 @@ final class Worksites {
                 var block=read.apply(cell);
                 if(block==null) {missing++;return true;}
                 if(block.surface()==Scene.Surface.AIR || block.id().equals("contact_air"))return true;
-                if(!foliage(block) || cell.equals(feet.down()) || ++cuts>2)return false;
+                if(!removableScreen(block) || cell.equals(feet.down()) || ++cuts>2)return false;
                 if(first==null)first=cell;
                 return true;
             }

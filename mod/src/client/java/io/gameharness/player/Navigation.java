@@ -60,6 +60,23 @@ public final class Navigation {
         return false;
     }
 
+    /** The next missing fact along an approach is often below the lip,
+     * outside a forward view. Only ask about plausible adjacent landings. */
+    static Cell missingLanding(Function<Cell,Voxel> read,Cell from,Cell toward) {
+        Cell best=null;
+        double gain=0;
+        for(int i=0;i<4;i++) {
+            var edge=from.plus(DIRECTIONS[i][0],0,DIRECTIONS[i][1]);
+            double closer=from.horizontal(toward)-edge.horizontal(toward);
+            if(closer<=gain || !clear(read.apply(edge)) || !clear(read.apply(edge.up())))continue;
+            var floor=edge.down();
+            if(clear(read.apply(floor)))floor=floor.down();
+            if(read.apply(floor)!=null)continue;
+            best=floor;gain=closer;
+        }
+        return best;
+    }
+
     public static boolean passable(Function<Cell,Voxel> read, Cell from, Cell to) {
         return safe(read, from) && safe(read, to) && clearance(read, from, to);
     }

@@ -94,6 +94,12 @@ class WorksitesTest {
         assertEquals(AT.plus(0,1,1),Worksites.price(facts::get,AT,eye,target,0).screen());
     }
 
+    @Test void distinguishASoftScreenFromAUsableResourceOrDoor() {
+        assertTrue(Worksites.removableScreen(new Scene.Voxel("fern",Scene.Surface.PASSABLE,0)));
+        assertFalse(Worksites.removableScreen(new Scene.Voxel("oak_door",Scene.Surface.PASSABLE,0)));
+        assertFalse(Worksites.removableScreen(new Scene.Voxel("wheat",Scene.Surface.PASSABLE,0)));
+    }
+
     @Test void observedScreenIsClearedOnceAndRecheckedBeforeTheNextStroke() {
         var facts=strip(1);
         var target=AT.plus(0,1,3);

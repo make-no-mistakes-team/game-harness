@@ -376,7 +376,7 @@ public final class Executive implements AutoCloseable {
                             evaluated=-100;blocked="no clear ray from stance";return null;
                         }
                         if(live.screen()!=null) {
-                            if(!policy.permits("mine") || !safeToCut(face,s) || !Worksites.foliage(memory.read(face)))
+                            if(!policy.permits("mine") || !safeToCut(face,s) || !Worksites.removableScreen(memory.geometry(face)))
                                 return null;
                             return decision(new Frame(null,false,false,brace,face.center(),INTERACT,MINE,null,face,-1),
                                 "clear","open sight to "+item.subject(),face,"",null);
@@ -471,8 +471,10 @@ public final class Executive implements AutoCloseable {
                     // Frame the next stretch of ground in that direction.
                     // New support opens the route immediately, even while looking.
                     double d=p.horizontal(s.feet());
-                    var view=s.eye().plus((p.x()-s.feet().x())*3/d,-1.85,(p.z()-s.feet().z())*3/d);
-                    return decision(Frame.look(view),"inspect","extend approach to "+current,p,"",null);
+                    var missing=Navigation.missingLanding(memory::geometry,s.feet(),p);
+                    var view=missing!=null ? missing.center()
+                        : s.eye().plus((p.x()-s.feet().x())*3/d,-1.85,(p.z()-s.feet().z())*3/d);
+                    return decision(Frame.look(view),"inspect","extend approach to "+current,missing!=null?missing:p,"",null);
                 }
             }
             return null;
@@ -527,7 +529,9 @@ public final class Executive implements AutoCloseable {
             aim=destination.base().plus(0,1.1,0);
         Frame move=new Frame(step.base(),!edge&&!dropping&&s.food()>7&&legIndex+1<steps.size(),rise,edge&&!rise&&!dropping,aim,
             TRAVEL,NONE,null,null,-1);
-        return decision(move,"travel",current.isEmpty()?"reach a new viewpoint":"approach "+current,step,"",null);
+        String why=current.isEmpty() || current.startsWith("explore-") ? "reach a new viewpoint"
+            : current.startsWith("approach-") ? "find access to "+current.substring(9) : "approach "+current;
+        return decision(move,"travel",why,step,"",null);
     }
 
     private Decision explore(Scene s,Cell toward) {

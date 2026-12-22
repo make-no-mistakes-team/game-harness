@@ -151,6 +151,17 @@ final class NavigationTest {
         assertTrue(to(HERE).steps().isEmpty());
     }
 
+    @Test void aMissingLowerSupportMustBeLookedAtBeforeWalking() {
+        ground(HERE);
+        var edge=HERE.plus(0,0,1);
+        map.put(edge.up(),AIR_CELL);map.put(edge,AIR_CELL);map.put(edge.down(),AIR_CELL);
+        var target=HERE.plus(1,0,6);
+        assertEquals(edge.down().down(),Navigation.missingLanding(map::get,HERE,target));
+        assertFalse(Navigation.passable(map::get,HERE,edge.down()));
+        map.put(edge.down().down(),BLOCK);
+        assertNull(Navigation.missingLanding(map::get,HERE,target));
+    }
+
     @Test void inspectionAnswersAnExplicitQuestionAndDoesNotLicenseMovementIntoIt() {
         plain(9,0);
         var focus = HERE.plus(10,1,0);

@@ -212,7 +212,7 @@ final class Deliberation {
             add("mine",state.id(),site,-1,"obtain "+subject+" for "+item,
                 value+8*p.bias("mine")+(contact?5:0)-cost);
         }
-        if(!accessible && p.permits("travel")) {
+        if(!accessible && p.permits("travel") && (lead==null || s.feet().horizontal(lead)>8)) {
             Cell clue=cues.woodland(s,subject);
             if(clue!=null) {
                 if(direction==null || direction.horizontal(s.feet())>clue.horizontal(s.feet()))direction=clue;

@@ -1,5 +1,6 @@
 import type { Tool } from "@oh-my-pi/pi-ai";
 import { z } from "zod";
+import { describeToolIssue } from "../shared/tool-issue.ts";
 
 export const dimensions = z.enum(["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"]);
 const token = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_:-]{0,95}$/);
@@ -83,8 +84,8 @@ export function parseInspection(value: unknown): Inspection | string {
 export function parseObservation(value: unknown): ObservationRequest | null | string {
   if (value == null) return null;
   const result = observation.safeParse(value);
-  if (!result.success || !result.data)
-    return "Use up to four future readings with null cursors and six valid watches. Match subject and threshold to each event. Expiry is 1–24000 ticks.";
+  if (!result.success) return describeToolIssue(observationParameter, result.error.issues[0]!, "observation");
+  if (!result.data) return null;
   const { read, watches, remove } = result.data;
   if (read?.some(q => !validSelection(q))) return "Use an ordered time range in future readings.";
   const ids = [...(remove ?? []), ...(watches ?? []).map(w => w.id)];

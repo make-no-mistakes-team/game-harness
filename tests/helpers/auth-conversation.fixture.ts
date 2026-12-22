@@ -9,6 +9,8 @@ import { AuthManager } from "../../src/auth/manager.ts";
 import { CODEX_WIRE_VERSION } from "../../src/auth/catalog.ts";
 import { conversationLimits, inferConversation, measureConversation } from "../../src/auth/conversation.ts";
 import { compactConversation, rebaseCompaction, supportsNativeCompaction } from "../../src/auth/compaction.ts";
+import { planTool } from "../../src/strategist/outcomes.ts";
+import { submission } from "./strategy-fixture.ts";
 
 // Run as a normal Bun process in the test's private directory. The SDK
 // suppresses its error dumps under bun:test, masking privacy regressions.
@@ -247,6 +249,21 @@ if (Bun.env.EXPECT_DEBUG === "1") {
       assert.equal(result.refusal, "invalid_tool");
       assert.equal(result.correction, expected);
       assert(!result.correction.includes(canary));
+    }
+
+    // The native gate must enforce the same short survey purpose as the
+    // host parser and report only the schema path and its declared bound.
+    {
+      const plan = submission({tasks: [
+        {kind:"hunt_entity", target:"blaze", count:1},
+        {kind:"explore", target:"seek:" + canary.repeat(2), count:24},
+      ]});
+      const bad = { ...validCall, name: planTool.name, arguments: JSON.stringify(plan) };
+      next = () => new Response(encode(frames(bad)), { headers: { "content-type": "text/event-stream" } });
+      const rejected = await inferConversation(session, { ...context, tools: [planTool] }, { signal });
+      assert.equal(rejected.refusal, "invalid_tool");
+      assert.equal(rejected.call, undefined);
+      assert.equal(rejected.correction, "Invalid tasks.1.result.purpose (maximum 68 characters).");
     }
 
     // Same call_id with a different item ID would collide on the next POST.

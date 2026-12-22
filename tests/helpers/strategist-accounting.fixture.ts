@@ -26,8 +26,8 @@ mock.module("../../src/auth/manager.ts", () => ({
         if (call === 2 && context.messages.at(-1)!.content.includes("declined-memory")) {
           throw new Error("Unadmitted notebook reached the next decision");
         }
-        if (call === 5) correctionSeen = context.messages.at(-1)!.content.includes("Invalid tasks.0.result")
-          && !context.messages.at(-1)!.content.includes("invalid-private-value")
+        if (call === 5) correctionSeen = context.messages.at(-1)!.content.includes("Invalid tasks.1.result.stock (expected an integer).")
+          && !JSON.stringify(context.messages).includes("invalid-private-value")
           && context.messages.at(-1)!.content.includes("idle fieldWork alternative");
         return {
           async *[Symbol.asyncIterator]() {
@@ -42,7 +42,10 @@ mock.module("../../src/auth/manager.ts", () => ({
             return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: submission({
               rationale: "gather", replaceQueue: call !== 5, excavationMode: "safe_staircase",
               memoryNotes: call === 1 ? "declined-memory" : "working",
-              tasks: call >= 5 ? [] : [{ kind: "gather_wood", target: "logs", count: call === 4 ? "invalid-private-value" : 4, x: null, y: null, z: null }],
+              tasks: call >= 5 ? [] : [
+                { kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null },
+                ...(call === 4 ? [{ kind: "craft", target: "stick", count: "invalid-private-value" }] : []),
+              ],
             }) }] };
           },
         };
@@ -107,6 +110,10 @@ try {
   now += 30_000;
   await save({ ...state, tick: 5, inventory: { raw_iron: 1 } });
   await until(async () => strategist.outcome().providerErrors, n => n === 2);
+  const logged = await until(() => readFile(join(dir, "strategist/events.jsonl"), "utf8"),
+    text => text.includes('"event":"plan_invalid"'));
+  if (!logged.includes("Invalid tasks.1.result.stock (expected an integer).") || logged.includes("invalid-private-value"))
+    throw new Error("Missing sanitized telemetry on rejected task");
   if ((await Bun.file(join(dir, "strategist/plan.json")).json()).planId !== second.planId)
     throw new Error("An invalid count replaced the pending plan");
   const activeTask = { id: "in-progress", kind: "gather_wood", target: "logs", count: 4, source: "model" };

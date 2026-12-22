@@ -1,23 +1,33 @@
 import { parseReference, referenceParameter, type ReferenceRequest } from "./reference.ts";
 import type { Tool } from "@oh-my-pi/pi-ai";
 import { z } from "zod";
+import { describeToolIssue } from "../shared/tool-issue.ts";
 import { fieldItems, parseFieldWork, type FieldRule } from "./field-work.ts";
 import { observationParameter, parseObservation, type ObservationRequest } from "./observation-schema.ts";
 
 // Describe a result in its own units. The same definition supplies the model's
 // tool schema, validates its response and selects the existing physical skill.
-const coordinate = z.int().min(-30_000_000).max(30_000_000);
+const coordinate = z.int().min(-30_000_000).max(30_000_000).describe("Block coordinate from -30000000 to 30000000.");
 const point = z.strictObject({ x: coordinate, y: coordinate, z: coordinate });
 const at = point.nullable();
-const title = z.string().min(1).max(100).regex(/\S/);
-const id = z.string().regex(/^(?:minecraft:)?[a-z0-9_./-]{1,100}$/);
-const stock = z.int().min(1).max(2304);
-const height = z.int().min(-64).max(320);
-const radius = z.int().min(1).max(64);
-const travel = z.strictObject({ outcome: z.literal("reach"), landmark: title.max(85), at: point, radius });
-const seek = z.strictObject({ outcome: z.literal("survey"), purpose: title.max(68),
+// Use distinct schemas. The native-call decoder follows $ref and ignores
+// a smaller maxLength beside it. Strict transport also strips length limits.
+const shortName = (limit: number) => z.string().min(1).max(limit).regex(/\S/);
+const title = shortName(100).describe("Short nonblank title, at most 100 characters.");
+const id = z.string().regex(/^(?:minecraft:)?[a-z0-9_./-]{1,100}$/)
+  .describe("Exact lowercase Minecraft ID, 1–100 characters, no spaces. For a hunt or attack use the mob ID.");
+const stock = z.int().min(1).max(2304).describe("Positive integer, 1–2304. Gain means newly collected units. Stock means total held.");
+const height = z.int().min(-64).max(320).describe("Y level from -64 to 320.");
+const smallCount = (min: number, max: number) => z.literal(Array.from({ length: max - min + 1 }, (_, i) => min + i));
+const stack = smallCount(1, 64);
+const reserve = smallCount(0, 64).describe("Minimum carried stock after each release.");
+const travel = z.strictObject({ outcome: z.literal("reach"),
+  landmark: shortName(85).describe("Short site name, at most 85 characters. Put explanations in rationale."),
+  at: point, radius: stack });
+const seek = z.strictObject({ outcome: z.literal("survey"),
+  purpose: shortName(68).describe("Short stable name, at most 68 characters. Omit terrain prefixes, coordinates and explanations."),
   terrain: z.enum(["here", "surface", "underground"]), bearing: at,
-  blocks: z.int().min(0).max(60_000_000).describe("Net travel. Zero keeps searching until a decision or a blocker.") });
+  blocks: z.int().min(0).max(60_000_000).describe("Net travel, 0–60000000 blocks. Zero continues until a decision or blocker.") });
 const conditionalSeek = seek.extend({ blocks: z.int().min(1).max(512).describe("Bounded survey of 1–512 net blocks.") });
 const portal = z.strictObject({ outcome: z.literal("shape"), portal: z.enum(fieldItems.portals) });
 const descend = z.enum(["auto","water_pour","water_clutch","boat_drop","cliff_stair","edge_blocks","avoid"]);
@@ -30,17 +40,18 @@ const operation = z.union([
   z.strictObject({ outcome: z.literal("survey"), cave: z.enum(["iron","diamond","coal","lava"]), nearY: height }),
   z.strictObject({ outcome: z.literal("survey"), branch: z.enum(["iron","coal"]),
     nearY: height.describe("Deliberate short dig from an existing dry underground landing within two levels. Direct tasks only.") }),
-  z.strictObject({ outcome: z.literal("survey"), scout: z.enum(["surface","lava","explore"]), blocks: z.int().min(0).max(512) }),
+  z.strictObject({ outcome: z.literal("survey"), scout: z.enum(["surface","lava","explore"]),
+    blocks: z.int().min(0).max(512).describe("Net travel, 0–512 blocks.") }),
   z.strictObject({ outcome: z.literal("supply"), by: z.enum(["gather","craft","smelt"]), item: id, stock, at }),
   z.strictObject({ outcome: z.literal("supply"), pickup: id, gain: stock, at }),
-  z.strictObject({ outcome: z.literal("supply"), freeSlots: z.int().min(1).max(36) }),
+  z.strictObject({ outcome: z.literal("supply"), freeSlots: smallCount(1, 36) }),
   z.strictObject({ outcome: z.literal("supply"), recover: z.literal("last_death"), at }),
   z.strictObject({ outcome: z.literal("engage"), hunt: id, gain: stock, at }),
   z.strictObject({ outcome: z.literal("engage"), attack: id, at }),
   z.strictObject({ outcome: z.literal("shape"), clear: id, at: point }),
   z.strictObject({ outcome: z.literal("shape"), place: id, at }),
   portal,
-  z.strictObject({ outcome: z.literal("shape"), shelterSeconds: z.int().min(1).max(600) }),
+  z.strictObject({ outcome: z.literal("shape"), shelterSeconds: z.int().min(1).max(600).describe("1–600 seconds.") }),
   z.strictObject({ outcome: z.literal("use"), block: id, at }),
   z.strictObject({ outcome: z.literal("use"), item: id, at }),
   z.strictObject({ outcome: z.literal("use"), eye: z.enum(["locate","insert"]), at }),
@@ -48,9 +59,9 @@ const operation = z.union([
     at: point.describe("One observed End portal frame on the ring."),
     maxEyes: z.literal([1,2,3,4,5,6,7,8,9,10,11,12]).describe("Limit for this ring. Fill only a fully funded ring. Stop outside the field.") }),
   z.strictObject({ outcome: z.literal("use"), eye: z.literal("search"),
-    maxThrows: z.int().min(1).max(8).describe("Follow visible flights overland, recover drops and rethrow up to this many times including the first throw."),
-    keepEyes: z.int().min(0).max(64).describe("Minimum carried stock after each release. Reserve enough to fill the frames.") }),
-  z.strictObject({ outcome: z.literal("use"), barter: z.literal("piglin"), maxIngots: z.int().min(1).max(64), at }),
+    maxThrows: smallCount(1, 8).describe("Follow visible flights overland, recover drops and rethrow up to this many times including the first throw."),
+    keepEyes: reserve }).describe("Reserve enough Eyes to fill the frames."),
+  z.strictObject({ outcome: z.literal("use"), barter: z.literal("piglin"), maxIngots: stack, at }),
   z.strictObject({ outcome: z.literal("use"), sleep: z.enum(["anchor","portable"]) }),
   z.strictObject({ outcome: z.literal("use"), camp: z.enum(["establish","smelt","return","resupply","pack"]), batch: stock }),
 ]);
@@ -104,7 +115,7 @@ function physical(result: Result) {
 }
 
 const action = z.strictObject({
-  path: z.array(title).min(1).max(4), label: title, dependsOnPrevious: z.boolean(), result: operation,
+  path: z.array(title).min(1).max(4).describe("1–4 stage titles."), label: title, dependsOnPrevious: z.boolean(), result: operation,
 });
 const job = z.string().min(1).max(120).describe("Physical work ID, or $1 through $5 for a task in this submission.");
 const branch = z.strictObject({
@@ -115,9 +126,8 @@ const branch = z.strictObject({
 // onEnd alternatives accept points. Keep short stock limits as literals
 // because the provider adapter removes minimum/maximum in strict mode.
 const local = z.null().describe("Local choice only. Use a direct order for coordinates.");
-const fieldStock = z.literal(Array.from({ length: 64 }, (_, i) => i + 1));
 const fieldBlocks = z.int().min(0).max(512).describe("Net blocks, 0–512.");
-function supply(by: "gather" | "smelt" | "craft", items: readonly string[], amount = fieldStock) {
+function supply(by: "gather" | "smelt" | "craft", items: readonly string[], amount = stack) {
   return z.strictObject({ outcome: z.literal("supply"), by: z.literal(by),
     item: z.enum([...items, ...items.map(name => "minecraft:" + name)]), stock: amount, at: local });
 }
@@ -143,16 +153,18 @@ const permission = z.union([
 const partial = z.strictObject({ when: z.literal("if_partial"), result: conditionalSeek.extend({ bearing: local }) });
 const permissions = z.union([z.array(permission).max(3), z.array(partial).length(1)]).nullable()
   .describe("Up to three nearby or idle permissions, or one if_partial survey alone. All at and bearing values must be null.");
+const encounterLimits = {
+  radius: smallCount(2, 18), ticks: z.int().min(20).max(600).describe("20–600 ticks."),
+  keepArrows: reserve,
+};
 const encounter = z.union([
   z.strictObject({ revoke: z.literal(true) }),
-  z.strictObject({
-    job, target: z.enum(["blaze","enderman"]), radius: z.int().min(2).max(18),
-    ticks: z.int().min(20).max(600), arrows: z.int().min(0).max(16), keepArrows: z.int().min(0).max(64),
-  }),
+  z.strictObject({ target: z.literal("blaze"), job, ...encounterLimits, arrows: smallCount(0, 16) }),
+  z.strictObject({ target: z.literal("enderman"), job, ...encounterLimits, arrows: z.literal(0) }),
 ]);
 const revision = z.strictObject({
-  rationale: z.string().min(1).max(400).describe("Brief public purpose and what changed."),
-  memoryNotes: z.string().max(1200).describe("Open question, priorities or budget to retain. Empty to keep existing intent."),
+  rationale: z.string().min(1).max(400).describe("Brief public purpose and what changed, 1–400 characters."),
+  memoryNotes: z.string().max(1200).describe("Open question, priorities or budget to retain, up to 1200 characters. Empty to keep existing intent."),
   replaceQueue: z.boolean(), excavationMode: z.enum(["safe_staircase", "fast"]),
   combatStance: z.enum(["auto", "aggressive", "defensive", "flee", "shelter"]),
   descentMethod: descend, waitStyle: z.enum(["auto","still","inspect","admire","playful"]),
@@ -197,12 +209,7 @@ export function parsePlan(value: Record<string, unknown>, hasWork: boolean, cust
   const reference = parseReference(lookup);
   if (typeof reference === "string") return reference;
   const parsed = revision.safeParse(rest);
-  if (!parsed.success) {
-    if (parsed.error.issues[0]?.path[0] === "fieldWork")
-      return "Use up to three listed local field permissions with null at and bearing. Send if_partial alone for a survey of 1–512 blocks.";
-    const field = parsed.error.issues[0]?.path.slice(0, 3).join(".") || "plan";
-    return `Invalid ${field}. Use the listed result fields, integer units and exact identifiers.`;
-  }
+  if (!parsed.success) return describeToolIssue(planTool.parameters, parsed.error.issues[0]!);
   const observation = parseObservation(asked);
   if (typeof observation === "string") return observation;
   const r = parsed.data;
@@ -211,7 +218,10 @@ export function parsePlan(value: Record<string, unknown>, hasWork: boolean, cust
       return "Only report a completed custom goal with evidence and no more actions.";
   } else if (!r.tasks.length && (r.replaceQueue || !hasWork)) return "Give an idle player work. Only keep existing work with an empty task list.";
   if (r.tasks[0]?.dependsOnPrevious) return "The first task cannot depend on a preceding task.";
-  if (r.tasks.some(t => !validResult(t.result))) return "Use a plain survey purpose or request one water bucket.";
+  const invalid = r.tasks.findIndex(t => !validResult(t.result));
+  if (invalid >= 0) return "purpose" in r.tasks[invalid]!.result
+    ? `Invalid tasks.${invalid}.result.purpose (use a short name without a terrain or seek prefix).`
+    : `Invalid tasks.${invalid}.result.stock (request one filled bucket).`;
   const tasks = r.tasks.map(({ result,...t }) => ({...t, ...physical(result)}));
   if (tasks.some(t => t.kind === "eye" && t.target === "activate")
       && tasks.filter(t => t.kind === "eye" && ["activate","insert"].includes(t.target)).length > 1)
@@ -226,8 +236,6 @@ export function parsePlan(value: Record<string, unknown>, hasWork: boolean, cust
     return "Use if_partial alone on an existing search, or onEnd.";
   if (r.onEnd?.some(o => !validResult(o.next)))
     return "A conditional survey needs a plain purpose and 1–512 blocks.";
-  if (r.encounter && "target" in r.encounter && r.encounter.target === "enderman" && r.encounter.arrows)
-    return "Enderman encounters require zero arrows.";
   const onEnd = r.onEnd?.map(e => ({...e, next: physical(e.next)})) ?? null;
   return {...r, observation, tasks, onEnd, fieldWork, ...(wiki ? { reference } : {})};
 }

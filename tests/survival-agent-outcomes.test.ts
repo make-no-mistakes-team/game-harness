@@ -18,6 +18,36 @@ function ok(p: Plan | string) {
   return p;
 }
 
+test("rejected plans describe the failing leaf without copying arguments or unknown keys", () => {
+  const canary = "SECRET-PLAN-TEST";
+  const hunt = { outcome: "engage", hunt: "blaze", gain: 2, at: null };
+  for (const [result, field, reason] of [
+    [{ ...search, purpose: canary.repeat(5) }, "purpose", "maximum 68 characters"],
+    [{ ...reach, landmark: canary.repeat(6) }, "landmark", "maximum 85 characters"],
+    [{ ...hunt, gain: 0 }, "gain", "minimum 1"],
+    [{ ...hunt, gain: canary }, "gain", "integer"],
+    [{ ...hunt, hunt: canary }, "hunt", "lowercase"],
+    [{ ...hunt, at: { ...at, x: canary } }, "at.x", "integer"],
+    [{ ...hunt, at: { ...at, y: 30_000_001 } }, "at.y", "maximum 30000000"],
+  ] as const) {
+    const correction = parse({ rationale: canary, tasks: [order(reach), order(result)] });
+    expect(typeof correction).toBe("string");
+    expect(correction).toContain("Invalid tasks.1.result." + field);
+    expect(correction).toContain(reason);
+    expect(correction).not.toContain(canary);
+  }
+  for (const bad of [{ ...hunt, [canary]: true }, { outcome: canary }, { ...hunt, at: { [canary]: canary } }]) {
+    const correction = parse({ tasks: [order(bad)] });
+    expect(typeof correction).toBe("string");
+    expect(correction).not.toContain(canary);
+  }
+  const watch = { id: "health", when: "health_below", subject: null, threshold: 21, ticks: 200, rearm: true };
+  expect(parse({ tasks: [order(hunt)], observation: { watches: [watch] } }))
+    .toBe("Invalid observation.watches.0.threshold (expected an integer from 1 to 20).");
+  expect(parse({ tasks: [order(hunt)], encounter: { job: "$1", target: "enderman", radius: 5, arrows: 1,
+    keepArrows: 0, ticks: 100 } })).toBe("Invalid encounter.arrows (expected 0).");
+});
+
 test("all six outcome families retain all original physical skills and distinguish counts, posture and effects", () => {
   const validators = z.fromJSONSchema(JSON.parse(JSON.stringify(planTool.parameters)));
   const cases: [string,number,object][] = [

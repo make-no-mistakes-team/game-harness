@@ -41,6 +41,27 @@ for (const wiki of [false, true]) {
     expect(findStrictToolSchemaViolation(adapted.schema)).toBeNull();
   });
 
+  test(variant + " direct orders expose short names and counts through strict adaptation", () => {
+    const task = (result: object) => ({ result, path: ["Explore"], label: "Reach", dependsOnPrevious: false });
+    const reach = { outcome: "reach", landmark: "ledge", at: point, radius: 3 };
+    const hunt = { outcome: "engage", hunt: "blaze", gain: 2, at: null };
+    const pair = (result: object) => ({ tasks: [task(hunt), task(result)] });
+    for (const result of [{ ...reach, radius: 0 }, { ...reach, radius: 65 },
+      { outcome: "use", eye: "search", maxThrows: 9, keepEyes: 10 },
+      { outcome: "use", barter: "piglin", maxIngots: 0, at: point },
+      { outcome: "supply", freeSlots: 37 }]) check(pair(result), false);
+    check({ ...pair(reach), encounter: { job: "$2", target: "enderman", arrows: 1, keepArrows: 1, ticks: 64, radius: 4 } }, false);
+    check(pair({ ...hunt, gain: 2304, hunt: "minecraft:blaze" }), true);
+    check(pair({ ...seek, purpose: "a".repeat(68) }), true);
+    check(pair({ ...reach, landmark: "b".repeat(85) }), true);
+    // The pinned decoder used to follow a reference to the 100-character
+    // title and lose the smaller maxLength alongside it.
+    check(pair({ ...seek, purpose: "a".repeat(69) }), false, false);
+    check(pair({ ...reach, landmark: "b".repeat(86) }), false, false);
+    const sent = JSON.stringify(adapted.schema);
+    for (const hint of ["68 characters", "85 characters", "1–2304", "lowercase"]) expect(sent).toContain(hint);
+  });
+
   test(variant + " field permissions cannot carry a point, widen a local grant or authorize a direct operation", () => {
     for (const bad of [
       rule("nearby", { ...gather, at: point }), rule("idle", { ...seek, bearing: point }),

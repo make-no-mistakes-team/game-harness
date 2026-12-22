@@ -18,6 +18,26 @@ class GroundCheckTest {
         return world;
     }
 
+    @Test void otherWorkCannotConsumeTheStairEvenWhenTheSurveyIsFinished() {
+        var ground=new GroundCheck();
+        var world=bank();
+        var at=ExecutiveTest.sample(3,AT.base(),List.of(),KIT);
+        ground.act(at,PLAY,world::get,EDGE);
+        world.put(EDGE.down(),AIR);
+        ground.act(at,PLAY,world::get,EDGE);
+        var step=ExecutiveTest.sample(12,EDGE.down().base(),List.of(),KIT);
+        ground.observe(step);
+        world.put(EDGE.plus(0,0,1),ROCK);
+        assertNull(ground.act(step,PLAY,world::get,EDGE));
+        assertEquals(AT,ground.returnTo(step));
+        assertTrue(ground.reserved(EDGE.down().down()));
+        assertTrue(ground.obstructs(EDGE.up()));
+        assertFalse(ground.reserved(EDGE.plus(1,-2,0)));
+        ground.observe(ExecutiveTest.sample(24,AT.base(),List.of(),KIT));
+        assertNull(ground.returnTo(step));
+        assertFalse(ground.reserved(EDGE.down().down()));
+    }
+
     @Test void asksForSupportAndChecksTheExitBeforeGoingLower() {
         var ground=new GroundCheck();
         var world=bank();

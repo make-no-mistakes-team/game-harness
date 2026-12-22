@@ -206,6 +206,7 @@ public final class Executive implements AutoCloseable {
         memory.update(s);heatGuard.update(s);
         planner.intentions.observe(s);
         planner.survey.observe(s,policy);
+        planner.ground.observe(s);
         planner.kit.observe(s,last==null?null:last.frame(),memory);
         planner.rock.observe(s);
         planner.cave.observe(s);
@@ -337,6 +338,7 @@ public final class Executive implements AutoCloseable {
             if(p.center().distance(s.eye())>4.1)return approach(s,p,2);
             return decision(Frame.release(),"attend",item.reason(),p,"furnace processing committed input",null);
         }
+        if(item.verb().equals("withdraw"))return approach(s,p,0);
         if(item.verb().equals("workspace"))return approach(s,p,0);
         if(item.verb().equals("retrieve")) {
             if(s.count("crafting_table")>0 || !p.equals(planner.kit.pickup()) || !policy.permits("travel"))return null;
@@ -593,7 +595,7 @@ public final class Executive implements AutoCloseable {
     }
 
     private boolean safeToCut(Cell at,Scene s) {
-        if(heatGuard.unsafe(at))return false;
+        if(heatGuard.unsafe(at) || planner.ground.reserved(at))return false;
         if(at.y()==s.feet().y()-1 && Math.abs(at.x()+.5-s.position().x())<.81
             && Math.abs(at.z()+.5-s.position().z())<.81)return false;
         for(var d:SIDES) {

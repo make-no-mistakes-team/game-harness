@@ -12,6 +12,28 @@ final class GroundCheck {
     private static final int[][] SIDES={{0,1},{1,0},{0,-1},{-1,0}};
     private int requested=-1,previous=-1,started,dx,dz,depth,asked;
     private Cell searchFrom;
+    // The survey can finish when the first stone is exposed, but the
+    // route home remains occupied until we emerge. Other activities
+    // must not spend that floor or put a station in the headroom.
+    private final java.util.Set<Cell> stairs=new java.util.HashSet<>();
+    private Cell surface;
+    private boolean descended;
+
+    void observe(Scene s) {
+        if(surface==null || !s.grounded() || s.menu())return;
+        if(s.feet().y()<surface.y())descended=true;
+        if(s.feet().horizontal(surface)>15 || descended && s.feet().y()>=surface.y()) {
+            surface=null;stairs.clear();descended=false;
+        }
+    }
+
+    boolean reserved(Cell block) {return stairs.contains(block.up());}
+    boolean obstructs(Cell block) {
+        return stairs.contains(block) || stairs.contains(block.down()) || stairs.contains(block.down().down());
+    }
+    Cell returnTo(Scene s) {
+        return surface!=null && descended && s.feet().y()<surface.y()?surface:null;
+    }
     private Cell entry,probe,lastQuestion,spent;
     private String reason;
     private Cell target;
@@ -21,7 +43,7 @@ final class GroundCheck {
     boolean active(){return entry!=null;}
 
     void reset() {
-        entry=probe=spent=lastQuestion=null;
+        entry=probe=spent=lastQuestion=surface=null;stairs.clear();descended=false;
         previous=requested=-1;
     }
 
@@ -104,6 +126,8 @@ final class GroundCheck {
             if(feet.horizontal(start)!=1 || feet.y()!=start.y() || !soil(read.apply(start.down()))
                     || !Navigation.passable(read,feet,start))return null;
             entry=feet;started=s.tick();depth=0;
+            if(surface==null || !descended) {surface=feet;stairs.clear();}
+            stairs.add(feet);
             dx=start.x()-entry.x();dz=start.z()-entry.z();probe=start;
         }
         if(s.tick()-started>310 || depth>=5)return stop();
@@ -140,6 +164,7 @@ final class GroundCheck {
         if(support==null)return ask(s,probe.down().down());
         if(!soil(support) || !Navigation.passable(read,feet,probe.down())
                 || !Navigation.passable(read,probe.down(),feet))return stop();
+        stairs.add(probe.down());
         target=probe.down();reason="step down with an observed return";
         return new Frame(target.base(),false,false,false,probe.down().center(),Frame.Mode.INSPECT,Frame.Action.NONE,null,null,-1);
     }

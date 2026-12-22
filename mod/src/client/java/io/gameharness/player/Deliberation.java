@@ -114,6 +114,13 @@ final class Deliberation {
             add("attend",heat.activeProduct(),site,-1,
                 "return for the cooking batch",1);
         }
+        Cell exit=ground.returnTo(s);
+        if(exit!=null && policy.permits("travel") && heat.activeProduct()==null
+                && ready.stream().noneMatch(o->o.verb().equals("mine") || o.verb().equals("recover")
+                    || o.verb().equals("craft") || o.verb().equals("place") || o.verb().equals("smelt"))) {
+            if(sites.stances().contains(exit))
+                add("withdraw","surface",exit,-1,"return up the paid steps after quarrying",112);
+        }
         Cell table=kit.table();
         if(table!=null && policy.permits("mine") && policy.permits("travel") && heat.activeProduct()==null
                 && s.count("crafting_table")==0 && table.center().distance(s.eye())<=4.2
@@ -191,7 +198,7 @@ final class Deliberation {
         for(var feet:sites.stances()) {
             if(!feet.equals(s.feet()) && !p.permits("travel"))break;
             var options=CampKit.positions(memory::geometry,feet);
-            options.removeIf(spot->!kit.available(spot,s.tick()));
+            options.removeIf(spot->ground.obstructs(spot) || !kit.available(spot,s.tick()));
             if(options.isEmpty())continue;
             if(!feet.equals(s.feet()))
                 add("workspace",need.subject(),feet,-1,"move to a site with a free exit",value+7);
@@ -288,7 +295,7 @@ final class Deliberation {
         Cell lead=null;
         boolean accessible=false;
         for (Cell site:targets) {
-            if(site.equals(s.feet().down()))continue;
+            if(site.equals(s.feet().down()) || ground.reserved(site))continue;
             var state=memory.read(site);
             if(state==null)continue;
             var approach=memory.lastSeen(site)<0 ? null : sites.quote(site,p.permits("travel"));

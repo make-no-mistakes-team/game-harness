@@ -2,7 +2,10 @@ package io.gameharness.survival;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import net.minecraft.block.BlockState;
+import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
@@ -389,19 +392,59 @@ final class MiningFace {
         return feetY <= stone.getY() + 1;
     }
 
+    // A diagonal swing can reach a small island across two lava cells,
+    // even though neither cell touches the cut at the height of the face.
+    static boolean acrossLavaCorner(BlockPos feet, BlockPos stone, Function<BlockPos, BlockState> observed) {
+        int dx = stone.getX() - feet.getX(), dz = stone.getZ() - feet.getZ();
+        return Math.abs(dx) == 1 && Math.abs(dz) == 1
+            && lavaColumn(feet.add(dx, 0, 0), observed) && lavaColumn(feet.add(0, 0, dz), observed);
+    }
+
+    private static boolean lavaColumn(BlockPos p, Function<BlockPos, BlockState> observed) {
+        for (int dy = 1; dy >= -1; dy--) {
+            BlockState cell = observed.apply(p.up(dy));
+            if (cell == null) continue;
+            if (cell.getFluidState().isIn(FluidTags.LAVA)) return true;
+            if (dy <= 0 && Perception.isSolidSupport(cell)) return false;
+        }
+        return false;
+    }
+
+    // A loose stack can cross into a neighboring cell before its pickup
+    // delay ends. Prefer a wall where that cell isn't beside known lava.
+    static boolean quarryRim(BlockPos stone, Perception sight) {
+        if (sight.observedLava().isEmpty()) return false;
+        for (Direction side : SIDES) {
+            var next = stone.offset(side);
+            if (sight.isNearKnownLava(next.getX(), next.getY(), next.getZ())) return true;
+        }
+        return false;
+    }
+
     static Pathfinder.Goal quarryApproach(BlockPos stone, Perception sight) {
+        return quarryApproach(stone, sight, null);
+    }
+
+    static Pathfinder.Goal quarryApproach(BlockPos stone, Perception sight, Predicate<BlockPos> dryRetry) {
         var top = stone.up();
         return new Pathfinder.Goal() {
             @Override public boolean isSatisfied(int x, int y, int z) {
                 // Reaching the top is a request to choose a different
                 // wall on landing. A pick can reach across a ravine but
                 // an item on the opposite bank cannot reach the pack.
-                return top.getX() == x && top.getY() == y && top.getZ() == z
-                    || pickupReach(stone, sight, x, y, z);
+                if (dryRetry == null && top.getX() == x && top.getY() == y && top.getZ() == z) return true;
+                if (!pickupReach(stone, sight, x, y, z)) return false;
+                var feet = new BlockPos(x, y, z);
+                return (dryRetry == null || dryRetry.test(feet)) && !acrossLavaCorner(feet, stone, sight::getObserved);
             }
 
             @Override public boolean allowsStep(Pathfinder.Step step) {
-                return !step.toBreak().contains(stone);
+                return dryRetry == null ? !step.toBreak().contains(stone)
+                    : step.toBreak().isEmpty() && step.toPlace().isEmpty() && dryRetry.test(step.to());
+            }
+
+            @Override public boolean acceptsPartial(int x, int y, int z) {
+                return dryRetry == null;
             }
 
             @Override public double heuristic(int x, int y, int z) {

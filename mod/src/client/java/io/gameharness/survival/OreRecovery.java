@@ -52,11 +52,11 @@ final class OreRecovery {
     private BlockPos armed;
     private MiningFace.Kind armedKind;
     private int armedTick;
-    private boolean collecting, blockedQuarry, paidStone;
+    private boolean collecting, blockedQuarry, paidStone, changingWall;
     private int unpaidCuts;
     private BlockPos retryWall;
     private BlockPos missedPocket;
-    private int missedTick;
+    private int missedTick, retryAt;
 
     static Item drop(MiningFace.Kind kind) {
         return switch (kind) {
@@ -98,7 +98,7 @@ final class OreRecovery {
     boolean confirmQuarry(MiningFace.Kind kind, BlockPos pos, int tick) {
         if (armed == null || tick != armedTick + 1 || !armed.equals(pos) || kind != armedKind) return false;
         armed = null;
-        boolean side = blockedQuarry && pos.equals(retryWall);
+        boolean side = changingWall || blockedQuarry && pos.equals(retryWall);
         if (side) {
             // Only a completed alternative cut retires the failed approach.
             // Keep the old pocket excluded and settle this one immediately.
@@ -117,6 +117,39 @@ final class OreRecovery {
     }
 
     boolean blockedQuarry() { return blockedQuarry; }
+    boolean changingWall() { return changingWall; }
+    boolean wantsPickup() { return first() != null && !changingWall; }
+
+    /** Do not walk into a spill for stone. An inventory packet can still
+     * settle this cut while we wait or approach one other safe wall. */
+    enum QuarryAction { WAIT, RESELECT, STOP }
+
+    QuarryAction unsafeLanding(int tick) {
+        Cut cut = first();
+        if (cut == null || !cut.kind.stone()) return QuarryAction.STOP;
+        if (changingWall) return QuarryAction.RESELECT;
+        collecting = true;
+        missedPocket = cut.pos;
+        missedTick = cut.tick;
+        if (tick - cut.tick <= MiningFace.PICKUP_GRACE) return QuarryAction.WAIT;
+        if (unpaid.size() > 1 || paidStone) {
+            abandonFirst();
+        } else if (unpaidCuts == 1) {
+            blockedQuarry = false;
+            changingWall = true;
+            retryAt = tick;
+        } else {
+            blockedQuarry = true;
+            return QuarryAction.STOP;
+        }
+        return QuarryAction.RESELECT;
+    }
+
+    // Revisions cannot renew the search or turn a failed first batch
+    // into an open-ended series of unpaid cuts.
+    boolean retryExpired(int tick, boolean hasFace) {
+        return changingWall && (tick - retryAt > 120 || !hasFace && tick - first().tick > SETTLE_TICKS);
+    }
 
     // One isolated miss does not exhaust a whole wall. Hold one adjacent
     // alternative through the swing. A second unpaid cut ends this attempt.
@@ -198,7 +231,7 @@ final class OreRecovery {
         while (!unpaid.isEmpty() && tick - first().tick >= 6000) remove(0);
         // Moving on to another site releases an exhausted quarry. Renaming
         // work at the same face does not buy another batch.
-        if (blockedQuarry && feet.squaredDistanceTo(Vec3d.ofCenter(first().pos)) > 8 * 8) clear();
+        if ((changingWall || blockedQuarry) && feet.squaredDistanceTo(Vec3d.ofCenter(first().pos)) > 8 * 8) clear();
         for (MiningFace.Kind kind : KINDS) {
             int index = kind.ordinal();
             if (due[index] == 0) continue;
@@ -258,7 +291,7 @@ final class OreRecovery {
 
     /** Charge only active attempts on this claim. Neither a jump nor a replan renews the clock. */
     boolean pursue(BlockPos groundedFeet, int cuts, int tick) {
-        if (unpaid.isEmpty() || blockedQuarry) return false;
+        if (!wantsPickup() || blockedQuarry) return false;
         collecting = true;
         double distance = groundedFeet == null ? closest : groundedFeet.getSquaredDistance(first().pos);
         if (distance < closest || routeCuts >= 0 && cuts > routeCuts) {
@@ -273,7 +306,7 @@ final class OreRecovery {
     }
 
     boolean committed(int tick) {
-        return !unpaid.isEmpty() && !blockedQuarry && (tick - unpaid.getLast().tick <= MiningFace.PICKUP_GRACE
+        return wantsPickup() && !blockedQuarry && (tick - unpaid.getLast().tick <= MiningFace.PICKUP_GRACE
             || spent > 0 && tick - lastPursuit <= 4);
     }
 
@@ -349,7 +382,7 @@ final class OreRecovery {
 
     private void remove(int index) {
         due[unpaid.remove(index).kind.ordinal()]--;
-        if (unpaid.isEmpty()) paidStone = collecting = blockedQuarry = false;
+        if (unpaid.isEmpty()) changingWall = paidStone = collecting = blockedQuarry = false;
         if (index == 0) resetFocus();
     }
 
@@ -365,7 +398,7 @@ final class OreRecovery {
         unpaid.clear();
         unpaidCuts = 0;
         retryWall = null;
-        paidStone = collecting = blockedQuarry = false;
+        changingWall = paidStone = collecting = blockedQuarry = false;
         missedPocket = null;
         armed = null;
         java.util.Arrays.fill(due, 0);

@@ -2641,7 +2641,7 @@ final class TaskRunner {
         }
         // A newly activated order can reach dispatch before continueMiningFace
         // has had a safe tick to resolve the preceding order's cuts.
-        if (quarry.first() != null) {
+        if (quarry.wantsPickup()) {
             if (miningExit(player, world, currentTick)) return;
             if (quarry.blockedQuarry() || oreThreatened(player.getBlockPos(), quarry.first().pos())
                     || activeTicks > 0 && !quarry.committed(currentTick)
@@ -2653,6 +2653,16 @@ final class TaskRunner {
             return;
         }
 
+        boolean retry = quarry.changingWall();
+        if (changingPlan || dispatchStopped) {
+            activeTargetBlock = null;
+            miningFace.abandonTarget();
+            return;
+        }
+        if (retry && !safeOreStep(player.getBlockPos())) {
+            stopQuarry(player, "no safe alternative stone face", currentTick);
+            return;
+        }
         // Ensure highest-tier carried pickaxe is in hotbar (never settle for wooden_pickaxe while stone/iron/diamond sits in backpack!)
         int bestPickTier = bestPickaxeTier(player);
         if (bestPickTier <= 0) {
@@ -2668,8 +2678,9 @@ final class TaskRunner {
                     || !isObservedStone(activeTargetBlock))) {
             BlockPos prev = activeTargetBlock;
             BlockPos requested = active.pos();
-            activeTargetBlock = requested != null && isObservedStone(requested) && safeMineSite(player, requested)
-                ? requested : findBestStoneTarget(player, world, null, false);
+            activeTargetBlock = !retry && requested != null && isObservedStone(requested)
+                    && safeMineSite(player, requested) && !MiningFace.quarryRim(requested, perception)
+                ? requested : findBestStoneTarget(player, world, false);
             if (!Objects.equals(prev, activeTargetBlock)) {
                 route.clear();
             }
@@ -2678,7 +2689,15 @@ final class TaskRunner {
             activeTargetBlock = null;
         }
 
+        if (retry && quarry.retryExpired(currentTick, activeTargetBlock != null)) {
+            stopQuarry(player, "no safe alternative stone face", currentTick);
+            return;
+        }
         if (activeTargetBlock != null) {
+            if (MiningFace.acrossLavaCorner(player.getBlockPos(), activeTargetBlock, perception::getObserved)) {
+                abandonMineTarget(activeTargetBlock);
+                return;
+            }
             if (player.isSubmergedInWater() || (player.isTouchingWater() && !player.isOnGround())) {
                 clearRouteForExplore();
                 exploreForResources(player, world, currentTick, "getting onto dry land before mining stone");
@@ -2693,7 +2712,7 @@ final class TaskRunner {
                 workMineFace(player, world, activeTargetBlock, "mining stone");
                 return;
             }
-            if (below && openSurface(player, world)
+            if (!retry && below && openSurface(player, world)
                     && tryLowerTread(player, world, activeTargetBlock, currentTick)) return;
             boolean trySurfaceWalk = !isUndergroundOrRoofed(player, world)
                 && activeTargetBlock.getSquaredDistance(player.getBlockPos()) > 5.0 * 5.0
@@ -2706,19 +2725,24 @@ final class TaskRunner {
                 abandonMineTarget(activeTargetBlock);
                 return;
             }
-            Pathfinder.Goal stance = MiningFace.quarryApproach(activeTargetBlock, perception);
+            Pathfinder.Goal stance = MiningFace.quarryApproach(activeTargetBlock, perception, retry
+                ? p -> dryMiningRim(p) && safeOreStep(p) && !oreThreatened(player.getBlockPos(), p) : null);
             int scaffolds = below ? 0 : scaffoldCount(player);
-            Pathfinder.Options opts = tread ? OreRecovery.QUARRY_WALK : trySurfaceWalk
+            Pathfinder.Options opts = retry || tread ? OreRecovery.QUARRY_WALK : trySurfaceWalk
                 ? Pathfinder.Options.surface(scaffolds, player.getHealth() > 10f)
                 : Pathfinder.Options.mining(scaffolds, player.getHealth() > 10f, true);
             RouteExecutor.Status st = navigateToward(player, stance, opts, currentTick);
-            if (st == RouteExecutor.Status.STUCK && trySurfaceWalk) {
+            if (st == RouteExecutor.Status.STUCK && trySurfaceWalk && !retry) {
                 replanCooldown = 0;
                 route.clear();
                 st = navigateToward(player, stance,
                     Pathfinder.Options.mining(scaffolds, player.getHealth() > 10f, true), currentTick);
             }
             statusText = tread ? "stepping down to stone" : "walking to stone";
+            if (retry && (st == RouteExecutor.Status.COMPLETE || st == RouteExecutor.Status.STUCK)) {
+                abandonMineTarget(activeTargetBlock);
+                return;
+            }
             if (st == RouteExecutor.Status.COMPLETE) {
                 if (MiningFace.supports(player.getBoundingBox(), activeTargetBlock)) {
                     activeTargetBlock = null;
@@ -2743,6 +2767,10 @@ final class TaskRunner {
             return;
         }
 
+        if (retry) {
+            statusText = "checking for delayed stone pickup";
+            return;
+        }
         // 2. No exposed stone spotted yet:
         //    First check if a nearby surface cave mouth/ravine is already in sight (walk around into it instead of digging dirt right beside it!)
         BlockPos feetPos = player.getBlockPos();
@@ -3315,27 +3343,38 @@ final class TaskRunner {
         return observed != null && isStoneBlock(observed) && !quarry.missedNearby(pos, lastTick);
     }
 
-    private BlockPos findBestStoneTarget(ClientPlayerEntity player, ClientWorld world, BlockPos furnace, boolean adjacentOnly) {
+    private BlockPos findBestStoneTarget(ClientPlayerEntity player, ClientWorld world, boolean adjacentOnly) {
         BlockPos feet = player.getBlockPos();
-        BlockPos best = null;
+        BlockPos best = null, rim = null;
+        double rimScore = Double.POSITIVE_INFINITY;
         double bestScore = Double.POSITIVE_INFINITY;
         BlockPos approach = null;
         double approachCost = Double.POSITIVE_INFINITY;
         for (BlockPos pos : perception.observedStone()) {
             if (behindRetreat(feet, pos)) continue;
             int dy = pos.getY() - feet.getY();
-            if (furnace != null && (dy < 0 || dy > 2 || pos.getSquaredDistance(furnace) > 7.5 * 7.5
-                    || pos.equals(furnace.down()))) continue;
             if (adjacentOnly && (dy < 0 || dy > 1 || pos.getSquaredDistance(miningFace.last()) > 3)) continue;
             double distance = pos.getSquaredDistance(feet);
             if (distance > 48 * 48 || blacklistedTargets.contains(pos)) continue;
-            if (distance > 8 * 8 && (best != null || adjacentOnly || distance >= approachCost)) continue;
+            if (distance > 8 * 8 && (best != null || adjacentOnly || quarry.changingWall() || distance >= approachCost)) continue;
             if (!isObservedStone(pos) || !safeMineSite(player, pos)) continue;
             BlockState upper = perception.getObserved(pos.getX(), feet.getY() + 1, pos.getZ());
             boolean upperSolid = upper != null && !Perception.isPassable(upper);
             if (dy < 0 && upperSolid) continue;
             double score = mineScore(player, pos, upperSolid);
-            boolean close = furnace != null || quarryReach(player, pos);
+            if (oreThreatened(feet, pos) || MiningFace.acrossLavaCorner(feet, pos, perception::getObserved)
+                    || quarry.changingWall() && portal.protects(pos)) continue;
+            boolean close = MiningFace.pickupReach(pos, perception, feet.getX(), feet.getY(), feet.getZ());
+            if (MiningFace.quarryRim(pos, perception)) {
+                // Don't extend an unpaid batch along the lip. The original
+                // request may still use an otherwise safe face as a last resort.
+                if (!adjacentOnly && !quarry.changingWall() && close && score < rimScore
+                        && canAimAt(player, pos) && isStoneBlock(world.getBlockState(pos))) {
+                    rim = pos;
+                    rimScore = score;
+                }
+                continue;
+            }
             if (close && score < bestScore && canAimAt(player, pos) && isStoneBlock(world.getBlockState(pos))) {
                 best = pos;
                 bestScore = score;
@@ -3344,7 +3383,7 @@ final class TaskRunner {
                 approachCost = distance;
             }
         }
-        return best != null ? best : approach;
+        return best != null ? best : approach != null ? approach : rim;
     }
 
     private double mineScore(ClientPlayerEntity player, BlockPos pos, boolean upperSolid) {
@@ -3494,12 +3533,21 @@ final class TaskRunner {
     }
 
     private boolean stoneTask() {
-        return active != null && (active.kind() == TaskKind.MINE_STONE
-            || active.kind() == TaskKind.GATHER_BLOCK && isStoneRequest(active.target()));
+        return stoneTask(active);
+    }
+
+    private static boolean stoneTask(Task work) {
+        return work != null && (work.kind() == TaskKind.MINE_STONE
+            || work.kind() == TaskKind.GATHER_BLOCK && isStoneRequest(work.target()));
+    }
+
+    static boolean mayCutStone(Task owner, Task current, boolean retiring, int have, int requested) {
+        return !retiring && owner == current && stoneTask(owner) && have < requested;
     }
 
     private boolean quarryReach(ClientPlayerEntity player, BlockPos target) {
-        return MiningFace.pickupReach(target, perception, player.getBlockX(), player.getBlockY(), player.getBlockZ());
+        return MiningFace.pickupReach(target, perception, player.getBlockX(), player.getBlockY(), player.getBlockZ())
+            && !MiningFace.acrossLavaCorner(player.getBlockPos(), target, perception::getObserved);
     }
 
     private void stopQuarry(ClientPlayerEntity player, String reason, int tick) {
@@ -3553,7 +3601,8 @@ final class TaskRunner {
         BlockPos wall = quarry.sideCut(feet, p -> {
             if (Math.abs(p.getX() - feet.getX()) + Math.abs(p.getZ() - feet.getZ()) != 1
                     || p.getY() < feet.getY() || p.getY() > feet.getY() + 1
-                    || !isObservedStone(p) || portal.protects(p) || oreThreatened(feet, p)
+                    || !isObservedStone(p) || MiningFace.quarryRim(p, perception)
+                    || portal.protects(p) || oreThreatened(feet, p)
                     || !isSafePassageBlocker(player, world, p)) return false;
             BlockPos floor = p.down();
             if (p.getY() > feet.getY() && Pathfinder.dry(perception.getObserved(floor))) floor = floor.down();
@@ -3567,6 +3616,21 @@ final class TaskRunner {
         return true;
     }
 
+    private boolean leaveStonePocket(ClientPlayerEntity player, OreRecovery drops, int tick) {
+        // Refuse the approach immediately. A falling or late stack can
+        // still reach the pack without taking a step toward the hazard.
+        stopOreStep();
+        route.clear();
+        activeTargetBlock = null;
+        miningFace.abandonTarget();
+        switch (drops.unsafeLanding(tick)) {
+            case WAIT -> statusText = "waiting for stone pickup from safe ground";
+            case RESELECT -> statusText = "leaving an unsafe stone pocket";
+            case STOP -> stopQuarry(player, "stone pickup approaches exhausted", tick);
+        }
+        return true;
+    }
+
     private boolean recoverMiningDrop(ClientPlayerEntity player, int tick, OreRecovery drops) {
         OreRecovery.Cut cut = drops.first();
         if (cut == null) return false;
@@ -3574,6 +3638,9 @@ final class TaskRunner {
         boolean stone = drops == quarry;
         if (stone && drops.blockedQuarry()) {
             if (tryQuarryWall(player, feet, cut.pos())) return true;
+            if (!changingPlan && !dispatchStopped && stoneTask() && canMineNow(player)
+                    && dryMiningRim(feet) && !oreThreatened(feet, cut.pos()))
+                return leaveStonePocket(player, drops, tick);
             stopQuarry(player, "stone pickup approaches exhausted", tick);
             return true;
         }
@@ -3585,13 +3652,16 @@ final class TaskRunner {
         }
         Vec3d aim = drops.aim(feet.getY(), tick, p -> Perception.isSolidSupport(perception.getObserved(p)));
         BlockPos landing = BlockPos.ofFloored(aim);
-        if (oreThreatened(feet, cut.pos()) || oreThreatened(feet, landing) || !safeOreStep(landing)) {
+        boolean threatened = oreThreatened(feet, cut.pos()) || oreThreatened(feet, landing);
+        if (threatened || !safeOreStep(landing) || stone && (Perception.isHazardBlock(perception.getObserved(landing))
+                || MiningFace.acrossLavaCorner(feet, landing, perception::getObserved))) {
             stopOreStep();
-            if (stone) {
-                stopQuarry(player, "unsafe stone pickup", tick);
+            if (!stone) return false;
+            if (threatened) {
+                stopQuarry(player, "stone pickup threatened", tick);
                 return true;
             }
-            return false;
+            return leaveStonePocket(player, drops, tick);
         }
         Item drop = OreRecovery.drop(cut.kind());
         if (!roomForOre(player, drop)) {
@@ -3765,7 +3835,7 @@ final class TaskRunner {
                 && miningExit(player, world, currentTick)) return true;
         boolean stone = stoneTask();
         int carried = stone ? GuiHands.countStone(player) : 0;
-        boolean unpaidStone = stone && carried < miningQuota() && quarry.first() != null;
+        boolean unpaidStone = stone && carried < miningQuota() && quarry.wantsPickup();
         if (miningFace.target() == null && miningFace.last() == null && oreRecovery.first() == null && !unpaidStone) return false;
         if (client.currentScreen != null || !perception.visibleHostiles().isEmpty()
                 || player.getHealth() < 13 || player.hurtTime > 0
@@ -3863,7 +3933,7 @@ final class TaskRunner {
         }
         if (recoverOrFinishOre(player, currentTick)) return true;
         if (unpaidStone) {
-            BlockPos nearby = findBestStoneTarget(player, world, null, true);
+            BlockPos nearby = findBestStoneTarget(player, world, true);
             if (nearby != null) {
                 activeTargetBlock = nearby;
                 workMineFace(player, world, nearby, "mining stone");
@@ -3970,6 +4040,17 @@ final class TaskRunner {
         if (material.ore() && !atOreStance(player, cut)) return;
         float progress = motor.breakingProgress(cut);
         if (goal.ore() && changingPlan && progress <= 0) return;
+        if (goal.stone() && stoneTask() && (changingPlan || dispatchStopped)) return;
+        if (goal.stone() && stoneTask() && MiningFace.acrossLavaCorner(player.getBlockPos(), cut, perception::getObserved)) {
+            abandonMineTarget(target);
+            return;
+        }
+        if (goal.stone() && quarry.changingWall() && stoneTask()
+                && (!target.equals(cut) || quarry.retryExpired(lastTick, true)
+                    || MiningFace.quarryRim(cut, perception) || oreThreatened(player.getBlockPos(), cut))) {
+            abandonMineTarget(target);
+            return;
+        }
         if (!miningFace.request(target, goal, cut, material, lastTick, progress)) {
             abandonMineTarget(target);
             return;
@@ -3987,7 +4068,7 @@ final class TaskRunner {
         if (material.ore()) oreRecovery.beginCut(material, player.getInventory());
         if (material.stone() && goal.stone() && stoneTask()) {
             if (!quarry.roomForQuarryCut(player.getInventory(), material)) {
-                if (quarry.first() != null) {
+                if (quarry.wantsPickup()) {
                     miningFace.abandonTarget();
                     recoverMiningDrop(player, lastTick, quarry);
                     return;
@@ -4004,7 +4085,12 @@ final class TaskRunner {
                 && player.getMainHandStack().isSuitableFor(actual) && readyForObsidian(player, client.world, cut));
         } else if (goal.stone() && material.stone() && stoneTask()) {
             Task owner = active;
-            motor.minePassage(cut, () -> active == owner && canMineNow(player) && safeMineSite(player, cut)
+            int quota = miningQuota();
+            motor.minePassage(cut, () -> mayCutStone(owner, active, changingPlan || dispatchStopped,
+                    GuiHands.countStone(player), quota) && canMineNow(player) && safeMineSite(player, cut)
+                && !oreThreatened(player.getBlockPos(), cut)
+                && !MiningFace.acrossLavaCorner(player.getBlockPos(), cut, LavaBreach.sight(client, perception))
+                && (!quarry.changingWall() || !portal.protects(cut) && !MiningFace.quarryRim(cut, perception))
                 && MiningFace.pickupReach(cut, perception, player.getBlockX(), player.getBlockY(), player.getBlockZ(),
                     client.world::getBlockState) && player.getMainHandStack().isSuitableFor(actual));
         } else motor.mineBlock(cut, false, false);
@@ -12647,7 +12733,11 @@ final class TaskRunner {
                     || ledgeExit != null || motor.isMining() && leafPickup == null
                     || haveWood(player, GuiHands.countLogs(player)))) continue;
             if (gui.discarded.near(it, dropPos, player.age)) continue;
-            if (OreRecovery.isOreDrop(it) && (oreThreatened(player.getBlockPos(), dropPos) || !safeOreStep(dropPos))) continue;
+            boolean stoneDrop = it == Items.COBBLESTONE || it == Items.COBBLED_DEEPSLATE || it == Items.BLACKSTONE;
+            if (stoneDrop && (quarry.missedNearby(dropPos, lastTick)
+                    || MiningFace.acrossLavaCorner(player.getBlockPos(), dropPos, perception::getObserved))) continue;
+            if ((stoneDrop || OreRecovery.isOreDrop(it))
+                    && (oreThreatened(player.getBlockPos(), dropPos) || !safeOreStep(dropPos))) continue;
             boolean food = Motor.foodScore(item.getStack(), true) > 0;
             if (food && (behindRetreat(player.getBlockPos(), dropPos) || !safeForFood(player, lastTick))) continue;
             boolean low = high && PickupPassage.adjacent(player.getBlockPos(), dropPos);

@@ -139,8 +139,12 @@ final class StrongholdRoomsTest {
         tread(start);
         tread(next);
         see(start);
-        assertEquals(RoomTrail.Action.CHECK_DROP, RoomTrail.edge(start, Direction.NORTH, sight::remembered).action());
+        var pending = new RoomTrail.Choice(RoomTrail.edge(start, Direction.NORTH, sight::remembered), next, false);
+        assertEquals(RoomTrail.Action.CHECK_DROP, pending.step().action());
         sight.recordObserved(next.down(), Blocks.STONE_BRICK_STAIRS.getDefaultState(), false);
+        var walking = pending.afterCheck(RoomTrail.edge(start, Direction.NORTH, sight::remembered));
+        assertEquals(RoomTrail.Action.WALK, walking.step().action());
+        assertEquals(next, walking.destination());
         assertEquals(next, trail.choose(start, Direction.NORTH, sight, null).step().at());
         see(next);
         assertEquals(start, RoomTrail.edge(next, Direction.SOUTH, sight::remembered).at());
@@ -150,6 +154,7 @@ final class StrongholdRoomsTest {
         for (Block block : new Block[]{Blocks.AIR, Blocks.WATER, Blocks.LAVA, Blocks.IRON_BARS, Blocks.MAGMA_BLOCK}) {
             sight.recordObserved(next.down(), block.getDefaultState(), false);
             assertNull(RoomTrail.edge(start, Direction.NORTH, sight::remembered));
+            assertNull(walking.afterCheck(RoomTrail.edge(start, Direction.NORTH, sight::remembered)));
         }
     }
 

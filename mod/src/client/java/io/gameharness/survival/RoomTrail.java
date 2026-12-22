@@ -24,7 +24,12 @@ import net.minecraft.world.EmptyBlockView;
 final class RoomTrail {
     enum Action { WALK, OPEN, CHECK_DROP }
     record Step(BlockPos at, Direction direction, Action action) {}
-    record Choice(Step step, BlockPos destination, boolean returning) {}
+    record Choice(Step step, BlockPos destination, boolean returning) {
+        Choice afterCheck(Step observed) {
+            if (observed == null || !observed.at.equals(step.at) || observed.direction != step.direction) return null;
+            return observed.equals(step) ? this : new Choice(observed, destination, returning);
+        }
+    }
     private record Node(BlockPos at, Step first, Direction heading, int distance, int turns) {}
     private record Edge(BlockPos from, BlockPos to) {}
 

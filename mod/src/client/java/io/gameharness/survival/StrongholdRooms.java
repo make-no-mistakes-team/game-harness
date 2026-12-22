@@ -211,10 +211,14 @@ final class StrongholdRooms {
         }
         var step = choice.step();
         var live = RoomTrail.edge(feet, step.direction(), sight::remembered);
-        if (live == null || !live.at().equals(step.at())) {
+        var checked = choice.afterCheck(live);
+        if (checked == null) {
             reject("footing or clearance changed");
             return null;
         }
+        // A newly witnessed landing turns CHECK_DROP into WALK. Carry that
+        // change into the heel and airborne checks on the following ticks.
+        choice = checked;
         if (live.action() != RoomTrail.Action.WALK && !Outlook.safeToLook(sight.activeThreats(player), sight.hasIncomingArrow()))
             return stop("blocked", "unsafe to inspect the passage now");
         if (live.action() == RoomTrail.Action.CHECK_DROP) {

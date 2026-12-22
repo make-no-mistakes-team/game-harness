@@ -53,6 +53,21 @@ test("the strict tool and future views use the same bounded selector language", 
   expect(typeof parseObservation({ watches: [contact], remove: ["local"] })).toBe("string");
 });
 
+test("a full history still detects a new pickup until relevant evidence leaves the window", () => {
+  const memory = new ObservationMemory();
+  for (let tick = 1; tick <= 2_100; tick++)
+    memory.observe({ ...state(tick), health: 19 + tick % 2 });
+  const basis = memory.view();
+  expect(basis.evicted).toBeGreaterThan(0);
+  const carried = { blaze_rod: 2 };
+  memory.observe({ ...state(2_101), inventory: carried });
+  expect(memory.view().evicted).toBeGreaterThan(basis.evicted);
+  expect(memory.stockChange(basis, "blaze_rod")).toBe(1);
+  for (let tick = 2_102; tick <= 4_300; tick++)
+    memory.observe({ ...state(tick), health: 19 + tick % 2, inventory: carried });
+  expect(memory.stockChange(basis, "blaze_rod")).toBeUndefined();
+});
+
 test("the same end state retains a health dip, gain and subsequent decrease through an unsettled cursor", () => {
   const memory = new ObservationMemory();
   memory.observe(state(1));

@@ -68,6 +68,7 @@ export class ObservationIndex {
   passages: Fact[] = [];
   frame?: Frame;
   evicted = 0;
+  inventoryEvictedThrough = 0;
   lastGap?: Fact;
   private next = 0;
   private nextSite = 0;
@@ -114,6 +115,8 @@ export class ObservationIndex {
     this.events = this.events.filter(f => {
       if (important.has(f) || !excess) return true;
       excess--;
+      if (f.kind === "stock" || f.kind === "inventory" && f.details?.baseline)
+        this.inventoryEvictedThrough = Math.max(this.inventoryEvictedThrough, f.revision);
       return false;
     });
   }

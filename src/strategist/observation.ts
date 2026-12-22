@@ -92,7 +92,7 @@ export class ObservationMemory {
   stockChange(basis: ObservationView, item: string) {
     const from = this.issued.get(basis), current = this.index.frame;
     if (this.closed || !from || !current?.stable || !sameVisit(from, current)
-        || this.index.evicted !== basis.evicted || (this.index.lastGap?.revision ?? 0) > from.revision) return;
+        || this.index.inventoryEvictedThrough > from.revision || (this.index.lastGap?.revision ?? 0) > from.revision) return;
     let net = 0;
     for (const event of this.index.events) {
       if (event.revision <= from.revision || !sameVisit(event, current)) continue;

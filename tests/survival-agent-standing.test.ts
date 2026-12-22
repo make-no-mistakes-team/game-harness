@@ -86,3 +86,12 @@ test("exhausted work interrupts an obsolete revision and receives a fresh plan w
   expect(metrics.calls).toBe(3);
   expect(metrics.elapsed - 2000).toBeLessThan(3000);
 },10_000);
+
+test("a successor already streaming when a job closes reaches fresh admission checks", async () => {
+  const script = new URL("./helpers/standing-recovery.fixture.ts", import.meta.url).pathname;
+  const child = Bun.spawn([process.execPath, script, "--streaming"], { stdout:"pipe", stderr:"pipe", timeout:8000 });
+  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(),
+    new Response(child.stderr).text()]);
+  expect({code, stderr}).toEqual({code:0,stderr:""});
+  expect(stdout).toContain("streamed successor");
+},10_000);

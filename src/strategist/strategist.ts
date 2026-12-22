@@ -580,13 +580,14 @@ export function composeMacroStrategist(options: StrategistOptions,
           // preparing another from the actual new work or its receipt.
           departure = s;
           reqAbort.abort();
-        } else if (delegated && !transportFailures && s.tick > old.tick && !s.activeTask && !s.queuedTasks.length
+        } else if (delegated && firstMs === undefined && !transportFailures && s.tick > old.tick && !s.activeTask && !s.queuedTasks.length
             && (!s.effort || s.effort.owner === "idle") && !s.onEnd?.some(option => option.ready && option.eligible)
             && s.recentReceipts.some(receipt => receipt.id === delegated && receipt.tick > old.tick
               && ["partial", "failed", "blocked", "timeout", "refused"].includes(receipt.outcome))) {
-          // The live job being revised has actually ended. A pending
-          // revision of that job no longer covers the empty hands. A new
-          // decision starts only after this transport has drained.
+          // The actor is out of work and the transport has not started
+          // returning data. Once a response is streaming, allow it to
+          // propose the successor. All ordinary admission checks still
+          // apply. A failed method alone does not invalidate a reply.
           exhausted = s;
           reqAbort.abort();
         }

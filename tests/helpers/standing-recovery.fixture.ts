@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { submission } from "./strategy-fixture.ts";
 
 const real = process.argv.includes("--realtime");
+const streaming = process.argv.includes("--streaming");
 const exhausted = process.argv.includes("--exhausted");
 const root = await mkdtemp(join(tmpdir(), "deferred-goal-"));
 const run = "walk";
@@ -46,7 +47,9 @@ mock.module("../../src/auth/manager.ts", () => ({
     createInferenceSession: () => ({
       signal: controller.signal, model, getApiKey: () => "", sessionId: "fixture",
       streamFn: (_model: unknown, context: { messages: { content: string }[] }, opts: { signal: AbortSignal }) => ({
-        async *[Symbol.asyncIterator]() {},
+        async *[Symbol.asyncIterator]() {
+          if (streaming && calls === 1) yield {type:"start"};
+        },
         result: async () => {
           ++calls;
           prompt = context.messages.at(-1)!.content;
@@ -54,7 +57,14 @@ mock.module("../../src/auth/manager.ts", () => ({
             slowStart = Date.now();
             const timeout = real ? new Promise<void>(resolve =>
               opts.signal.addEventListener("abort", () => resolve(), { once: true })) : null;
-            if (exhausted) {
+            if (streaming) {
+              await elapse(8000);
+              await update({tick:360,activeTask:null,standby:undefined,recentReceipts:[{
+                id:job,kind:"gather_wood",target:"logs",tick:359,outcome:"partial",detail:"no safe continuation"
+              }]});
+              await Bun.sleep(460);
+              assert(!opts.signal.aborted, "a streamed successor must still reach admission");
+            } else if (exhausted) {
               await elapse(500);
               await update({tick:210, standby:recovery(890,1,"evaluating","north refused")});
               await elapse(500);
@@ -71,18 +81,19 @@ mock.module("../../src/auth/manager.ts", () => ({
                 opts.signal.addEventListener("abort", () => { clearTimeout(stop); resolve(); }, { once:true });
               });
               return {stopReason:"aborted",content:[]};
+            } else {
+              await elapse(5_000);
+              await update({ tick: 300, standby: recovery(800, 1, "evaluating", "north refused") });
+              await elapse(10_000);
+              await update({ tick: 500, standby: recovery(600, 2, "evaluating", "west refused") });
+              await elapse(10_000);
+              await update({ tick: 700, x: 5, standby: recovery(400, 3, "moving", "dry east passage"),
+                inventory: { oak_log: 2 }, spatial: { directions: { E: "open", W: "drop" } } });
+              if (timeout) await timeout;
+              else await elapse(15_000);
+              await update({ tick: 1_000, x: 9, standby: recovery(100, 3, "moving", "dry east passage") });
+              return { stopReason: "error", errorStatus: 503, content: [] };
             }
-            await elapse(5_000);
-            await update({ tick: 300, standby: recovery(800, 1, "evaluating", "north refused") });
-            await elapse(10_000);
-            await update({ tick: 500, standby: recovery(600, 2, "evaluating", "west refused") });
-            await elapse(10_000);
-            await update({ tick: 700, x: 5, standby: recovery(400, 3, "moving", "dry east passage"),
-              inventory: { oak_log: 2 }, spatial: { directions: { E: "open", W: "drop" } } });
-            if (timeout) await timeout;
-            else await elapse(15_000);
-            await update({ tick: 1_000, x: 9, standby: recovery(100, 3, "moving", "dry east passage") });
-            return { stopReason: "error", errorStatus: 503, content: [] };
           }
           if (calls === 3) {
             retryAt = Date.now();
@@ -90,12 +101,12 @@ mock.module("../../src/auth/manager.ts", () => ({
               assert(prompt.includes("no fresh supported approach"));
               await elapse(1_500);
             } else {
-            assert(prompt.includes("dry east passage") && prompt.includes('"oak_log":2'));
-            assert(prompt.includes('"attempts":3') && prompt.includes('"ticksLeft":30'));
-            await elapse(1_500);
-            await update({ tick: 1_100, x: 11, activeTask: null, standby: undefined,
-              recentReceipts: [{ id:job, kind:"gather_wood", target:"logs", tick:1_100,
-                outcome:"partial", detail:"no additional logs" }] });
+              assert(prompt.includes("dry east passage") && prompt.includes('"oak_log":2'));
+              assert(prompt.includes('"attempts":3') && prompt.includes('"ticksLeft":30'));
+              await elapse(1_500);
+              await update({ tick: 1_100, x: 11, activeTask: null, standby: undefined,
+                recentReceipts: [{ id:job, kind:"gather_wood", target:"logs", tick:1_100,
+                  outcome:"partial", detail:"no additional logs" }] });
             }
           }
           const args: Record<string, unknown> = submission({ rationale: "Use observed ground",
@@ -134,28 +145,37 @@ try {
   await advance(8_100, { tick:200, appliedPlan, activeTask:{ ...first.tasks[0], id:job, source:"model" },
     standby:recovery(900, 0, "evaluating", "trail blocked") });
   assert.equal(calls, 2);
-  assert.equal(strategy.outcome().providerErrors, exhausted ? 0 : 1);
-  assert.deepEqual(await readPlan(), first, "neither timeout nor a refusal changes physical authority");
-  if (exhausted) await advance(180, {tick:244});
-  else await advance(3_510, { tick:1_070, standby:recovery(30, 3, "moving", "dry east passage") });
-  const next = await readPlan();
-  assert.equal(calls, 3);
-  assert.equal(next.basisTick, exhausted ? 244 : 1_070);
-  assert.deepEqual(next.intents, []);
-  assert.equal(next.tasks[0].target, "return");
-  assert.equal(next.replaceQueue, true);
-  const elapsed = Date.now() - slowStart;
-  if (exhausted) {
-    assert(elapsed - 2000 < 3000, "expired work must wake the planner without a routine cooldown");
-    const events = (await Bun.file(join(mailbox,"events.jsonl")).text()).trim().split("\n").map(line => JSON.parse(line));
-    assert(events.some(e => e.reason === "goal_exhausted"));
-    assert(events.filter(e => e.event === "decision_started").length === 3);
-    assert(events.filter(e => e.event === "decision_returned").length === 3);
+  if (streaming) {
+    const next = await readPlan();
+    assert.equal(next.tasks[0].target,"return");
+    assert.equal(next.basisTick,200);
+    assert.deepEqual(next.intents,[]);
+    assert.equal(strategy.outcome().providerErrors,0);
+    console.log("streamed successor");
   } else {
-    assert(retryAt - slowStart >= 43_500);
-    assert(elapsed >= 45_000);
+    assert.equal(strategy.outcome().providerErrors, exhausted ? 0 : 1);
+    assert.deepEqual(await readPlan(), first, "neither timeout nor a refusal changes physical authority");
+    if (exhausted) await advance(180, {tick:244});
+    else await advance(3_510, { tick:1_070, standby:recovery(30, 3, "moving", "dry east passage") });
+    const next = await readPlan();
+    assert.equal(calls, 3);
+    assert.equal(next.basisTick, exhausted ? 244 : 1_070);
+    assert.deepEqual(next.intents, []);
+    assert.equal(next.tasks[0].target, "return");
+    assert.equal(next.replaceQueue, true);
+    const elapsed = Date.now() - slowStart;
+    if (exhausted) {
+      assert(elapsed - 2000 < 3000, "expired work must wake the planner without a routine cooldown");
+      const events = (await Bun.file(join(mailbox,"events.jsonl")).text()).trim().split("\n").map(line => JSON.parse(line));
+      assert(events.some(e => e.reason === "goal_exhausted"));
+      assert(events.filter(e => e.event === "decision_started").length === 3);
+      assert(events.filter(e => e.event === "decision_returned").length === 3);
+    } else {
+      assert(retryAt - slowStart >= 43_500);
+      assert(elapsed >= 45_000);
+    }
+    console.log(JSON.stringify({ elapsed, retryMs:retryAt - slowStart, calls, completion:"fresh replacement" }));
   }
-  console.log(JSON.stringify({ elapsed, retryMs:retryAt - slowStart, calls, completion:"fresh replacement" }));
 } finally {
   const done = strategy.stop();
   (await poll.promise)();

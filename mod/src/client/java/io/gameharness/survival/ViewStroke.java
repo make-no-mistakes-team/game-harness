@@ -24,6 +24,13 @@ final class ViewStroke {
         paceWeight = cadence = 0;
     }
 
+    void resume() {
+        // Keep the remaining arc. No velocity or missed time from before
+        // the gap should be spent on the first frame back.
+        forgetPace();
+        speed = delay = 0;
+    }
+
     // Principal components of lateral offsets along directed human strokes.
     // The four sampled weights describe one path. Multiply its cubic by
     // a window with fixed endpoints so a late correction can cross the
@@ -63,7 +70,7 @@ final class ViewStroke {
     }
 
     void begin(double yaw, double pitch, double yawRate, double pitchRate, Motor.LookMode mode,
-               boolean travel, boolean working, long sample, double tolerance) {
+               boolean travel, boolean working, long sample, double tolerance, boolean paced) {
         elapsed = completed = offset = 0;
         pendingYaw = pendingPitch = remaining = 0;
         double span = Math.max(.001, Math.hypot(yaw, pitch));
@@ -119,6 +126,21 @@ final class ViewStroke {
         // Allow for the longer braking phase of a full sweep. On a compatible
         // handoff choose the side of the arc that follows actual hand motion.
         if (profiled && !working) duration *= 1 - .06 * Math.clamp((span - 12) / 12, 0, 1);
+        if (profiled && paced) {
+            // A large look needs time for a distinct launch and landing.
+            // Broaden the pulse as well as extending the gesture. Clipping
+            // a narrow peak alone leaves a row of identical large steps.
+            double u = Math.clamp((span - 48) / 62, 0, 1);
+            double weight = u * u * (3 - 2 * u);
+            double sweep = (.318 + .00085 * span) * (1 + .085 * pace);
+            duration += weight * Math.max(0, Math.min(.60, sweep) - duration);
+            power = Math.max(1.15, power * (1 - .28 * weight));
+            center += .4 * weight * (.5 - center);
+            // Cap the actual rendered displacement, including pitch and
+            // lateral curvature. Short frames still have their own budget.
+            maxTurn = Math.clamp(9 + .065 * span, 14, 19.5);
+            maxRate -= weight * 750;
+        }
         if (sharePace && alignment > .45 && incoming > 60) {
             double tangent = yawRate * normalYaw + pitchRate * normalPitch;
             if (Math.abs(tangent) > .12 * incoming && tangent * bend * shape(.1) < 0) bend = -bend;

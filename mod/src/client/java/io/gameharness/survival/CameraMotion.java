@@ -32,6 +32,8 @@ final class CameraMotion {
     private long gesture;
     private boolean atRest;
     private boolean working;
+    private boolean lateFrame;
+    private boolean safety;
 
     Motor.LookMode mode() { return mode; }
     boolean travel() { return travel; }
@@ -44,6 +46,7 @@ final class CameraMotion {
 
     void stop() {
         stroke.forgetPace();
+        lateFrame = false;
         active = false;
         fixation = null;
         courseTick = proposalTick = inspectionTick = -10;
@@ -207,7 +210,14 @@ final class CameraMotion {
 
     void aim(float yaw, float pitch, float targetYaw, float targetPitch, Motor.LookMode mode,
              boolean travel, boolean working, int tick, long sample) {
+        aim(yaw, pitch, targetYaw, targetPitch, mode, travel, working, false, tick, sample);
+    }
+
+    void aim(float yaw, float pitch, float targetYaw, float targetPitch, Motor.LookMode mode,
+             boolean travel, boolean working, boolean safety, int tick, long sample) {
         boolean reset = !active || this.mode != mode || this.travel != travel || this.working != working;
+        reset |= safety && !this.safety;
+        this.safety = safety;
         if (!travel) {
             fixation = null;
             proposalTick = -10;
@@ -239,10 +249,23 @@ final class CameraMotion {
         atRest = false;
         tolerance = travel ? .65 + (sample >>> 16 & 255) * .004
             : mode == Motor.LookMode.SCAN ? .35 : FINE_TOLERANCE;
-        stroke.begin(dy, dp, yawRate, pitchRate, mode, travel, working, sample, tolerance);
+        stroke.begin(dy, dp, yawRate, pitchRate, mode, travel, working, sample, tolerance, paced());
     }
 
-    void step(double dy, double dp, double dt) {
+    private boolean paced() {
+        return !safety && !working && (mode == Motor.LookMode.NORMAL || mode == Motor.LookMode.SCAN);
+    }
+
+    void step(double dy, double dp, double interval) {
+        double dt = Math.clamp(interval, .001, .05);
+        // A paused render or a GUI can leave the old velocity stale.
+        // Resume an ordinary look gently from the current view. An urgent
+        // rescue or precision interaction still gets its full frame.
+        if (interval > .1 && !lateFrame && paced()) {
+            stroke.resume();
+            dt = .025;
+        }
+        lateFrame = interval > .1;
         if (Math.hypot(dy, dp) <= tolerance) {
             stroke.idle(dt);
             atRest = true;

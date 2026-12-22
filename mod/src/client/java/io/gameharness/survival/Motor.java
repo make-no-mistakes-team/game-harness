@@ -573,7 +573,11 @@ final class Motor {
         pitch = MathHelper.clamp(pitch, -89.5f, 89.5f);
         var player = client.player;
         if (player == null) return;
-        motion.aim(player.getYaw(), player.getPitch(), yaw, pitch, mode, travel, working, tick,
+        // Retreat footing and water exits can request ordinary bearings too.
+        boolean safety = (mode == LookMode.NORMAL || mode == LookMode.SCAN) && !working
+            && (player.isOnFire() || player.isInLava() || player.isSubmergedInWater() || player.getAir() < 280
+                || player.hurtTime > 0 || perception.isCombatFlowActive() || perception.hasIncomingArrow());
+        motion.aim(player.getYaw(), player.getPitch(), yaw, pitch, mode, travel, working, safety, tick,
             mix(seed + ++gestureSeq * 0x9e3779b97f4a7c15L));
         aimRevision++;
     }
@@ -626,7 +630,7 @@ final class Motor {
             lastFrameNs = now;
             return;
         }
-        double dt = Math.min(0.05, Math.max(0.001, (now - lastFrameNs) * 1e-9));
+        double dt = (now - lastFrameNs) * 1e-9;
         lastFrameNs = now;
 
         var player = client.player;
@@ -635,7 +639,7 @@ final class Motor {
             && player.getWorld() == client.world;
         if (cameraTrace != null && !record) cameraTrace.gap();
         if (player == null || client.currentScreen != null || !motion.active) {
-            motion.damp(Math.max(0, 1 - dt * 14));
+            motion.damp(1 - Math.clamp(dt, .001, .05) * 14);
             if (record) cameraTrace.sample(now, tick, null, false, player.getYaw(), player.getPitch(),
                 player.getYaw(), player.getPitch(), 0, 0);
             return;

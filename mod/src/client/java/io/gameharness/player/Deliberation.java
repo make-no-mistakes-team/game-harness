@@ -18,6 +18,7 @@ final class Deliberation {
     private final Set<String> ids = new HashSet<>();
     private final WorldMemory memory;
     private Cell direction;
+    final SurveyCourse survey=new SurveyCourse();
     final GroundCheck ground=new GroundCheck();
     final SearchCues cues;
     final Worksites sites=new Worksites();
@@ -30,14 +31,14 @@ final class Deliberation {
     Cell direction() { return direction; }
     static boolean wood(String id) { return Provision.matches("logs",id); }
     static boolean notable(String id) {
-        return wood(id) || id.endsWith("_ore") || id.endsWith("_portal") || id.endsWith("_frame")
+        return wood(id) || id.endsWith("_leaves") || id.endsWith("_ore") || id.endsWith("_portal") || id.endsWith("_frame")
             || id.equals("crafting_table") || id.equals("furnace") || id.equals("obsidian")
             || id.equals("spawner") || id.endsWith("_bricks") || id.equals("lava") || id.equals("chest");
     }
     List<Landmark> landmarks(Scene s) {
         var result = new ArrayList<Landmark>();
         var subjects = new HashSet<String>();
-        for (var p : memory.nearest(s.feet(),v->notable(v.id()),48,128)) {
+        for (var p : memory.nearest(s.feet(),v->notable(v.id()),144,256)) {
             var v = memory.read(p);
             if (v!=null && subjects.add(v.id())) {
                 int seen = memory.lastSeen(p);
@@ -88,7 +89,9 @@ final class Deliberation {
                         add(portal?"enter":"inspect",target,at,-1,"approach observed "+target,value);
                     }
                 }
-                case EXPLORE -> add("explore",name,null,-1,"seek a new vantage",value+8*policy.bias("explore"));
+                case EXPLORE -> {
+                    if(!survey.satisfied(name))add("explore",name,null,-1,"seek a new vantage",value);
+                }
             }
         }
         ready.sort(Comparator.comparingDouble(Option::score).reversed().thenComparing(Option::id));
@@ -193,7 +196,7 @@ final class Deliberation {
         if(tool!=null && pick(s,switch(subject) {
             case "raw_iron" -> "iron_ore";case "diamond" -> "diamond_ore";case "raw_gold"->"gold_ore";default ->subject;
         })==null) {stock(s,p,tool,1,value,depth+1);return;}
-        var targets=memory.nearest(s.feet(),v->source(subject,v.id()),32,32);
+        var targets=memory.nearest(s.feet(),v->source(subject,v.id()),112,32);
         if(targets.isEmpty())reasons.add("no observed "+subject);
         Cell lead=null;
         boolean accessible=false;

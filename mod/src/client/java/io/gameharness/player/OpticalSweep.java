@@ -48,8 +48,22 @@ final class OpticalSweep {
             for (int i = -4; i <= 4; i++)
                 rays.accept(end(i * .22 + offset - .08, row * .30 + (row < 0 ? -.04 : .04) + Math.floorMod(tick,5) * .01, row >= 2 ? 10 : 15));
         }
-        for (int i = 0; i < 4; i++)
-            rays.accept(end((i-1.5)*.49 + Math.floorMod(tick,7)*.07 - .21, (Math.floorMod(tick,9)-4)*.105, 96));
+        // Walking normally pitches the centre of the view down. A
+        // screen-centred fan can then miss the entire opposite bank.
+        // Interleave world-relative elevations, clipped to this frame's
+        // actual projection. No ray can penetrate the first opaque hit.
+        if(range>=24) {
+            double length=Math.min(144,range-.01);
+            double[] grades={.02,-.012,.034,.008,.057,-.045,.098,-.11};
+            for(int j=0;j<24;j++) {
+                double offset=(j+(Math.floorMod(tick*7,23)+.5)/23.)/12.-1;
+                double lateral=offset*halfWidth;
+                double grade=grades[Math.floorMod(tick+j*3,grades.length)];
+                double d=length/Math.sqrt(1+lateral*lateral+grade*grade);
+                var sample=eye.plus(d*(-sy-cy*lateral),grade*d,d*(cy-sy*lateral));
+                if(contains(sample))rays.accept(sample);
+            }
+        }
     }
 
     /** A route may ask a question without commandeering the view.

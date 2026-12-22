@@ -91,7 +91,7 @@ public final class Senses {
             // Use an inset viewport. Never widen the field for sprinting.
             double fov = client.options.getFov().getValue()
                 * Math.min(.86, player.getFovMultiplier(true, 1f) * .9);
-            double distance = Math.min(96, client.options.getClampedViewDistance() * 16);
+            double distance = Math.min(144, client.options.getClampedViewDistance() * 16);
             var view = new View(world, camera.getPos(), camera.getYaw(), camera.getPitch(), fov, aspect, distance, seen);
             view.scan(tick);
             if (client.crosshairTarget instanceof BlockHitResult h && h.getType() == HitResult.Type.BLOCK)

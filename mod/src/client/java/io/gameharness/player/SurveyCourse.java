@@ -1,0 +1,73 @@
+package io.gameharness.player;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/** A search has a geographic extent. Local detours do not redefine
+ * forward, and returning along a bank does not complete the search. */
+final class SurveyCourse {
+    record Status(Cell origin,Cell destination,int requested,double reached,int diversions) {}
+    private record Region(int x,int z) {}
+    private final Set<Region> visited=new HashSet<>();
+    private Cell origin,destination;
+    private double bearing, farthest;
+    private int requested,diversions,advanced;
+    private String subject;
+    private boolean explicit,complete;
+
+    private static Region region(Cell p) {return new Region(p.x()>>3,p.z()>>3);}
+
+    void reset(){origin=null;visited.clear();subject=null;complete=false;}
+    Status status(){return new Status(origin,destination,requested,farthest,diversions);}
+
+    void observe(Scene s,Policy policy) {
+        if(!s.grounded() || s.menu())return;
+        var job=policy.goals().stream().filter(g->g.want()==Policy.Want.EXPLORE)
+            .max(java.util.Comparator.comparingInt(Policy.Goal::priority)).orElse(null);
+        int length=job==null ? 72 : job.count();
+        String name=job==null ? "" : job.subject();
+        Cell here=s.feet();
+        visited.add(region(here));
+        if(origin==null || !name.equals(subject) || length!=requested) {
+            subject=name;explicit=job!=null;
+            origin=here;requested=length;farthest=0;diversions=0;
+            bearing=Math.toRadians(s.yaw());complete=false;
+            destination=extend(here,bearing,length);
+            advanced=s.tick();
+        }
+        double net=here.horizontal(origin);
+        if(net>=farthest+1){farthest=net;advanced=s.tick();}
+        if(!complete && net>=requested)complete=true;
+        if(!complete && s.tick()-advanced>100) {
+            // Search another sector from this point. Keep the original
+            // distance obligation across a change in bearing.
+            double best=Double.NEGATIVE_INFINITY,next=bearing;
+            for(int i=-4;i<4;i++) {
+                double b=bearing+i*Math.PI/4;
+                double score=0;
+                for(int d=8;d<=48;d+=8) {
+                    var q=extend(here,b,d);
+                    score+=(visited.contains(region(q))?-3:1)+(q.horizontal(origin)-net)/d;
+                }
+                if(score>best){best=score;next=b;}
+            }
+            bearing=next;advanced=s.tick();diversions++;
+            destination=extend(here,bearing,Math.max(24,length));
+        }
+    }
+
+    private static Cell extend(Cell from,double angle,int distance) {
+        return from.plus((int)Math.round(-distance*Math.sin(angle)),0,(int)Math.round(distance*Math.cos(angle)));
+    }
+    boolean satisfied(String name){return explicit && complete && name.equals(subject);}
+    Cell toward(Scene s){
+        if(origin==null)return s.feet();
+        if(!complete)return destination;
+        // A fulfilled search no longer outranks useful work. If the
+        // player still lacks a source, continue beyond the explored rim.
+        return extend(s.feet(),bearing,40);
+    }
+    double revisiting(Cell feet,Cell step) {
+        return visited.contains(region(step)) && !region(feet).equals(region(step)) ? 1.3:0;
+    }
+}

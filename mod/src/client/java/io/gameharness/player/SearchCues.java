@@ -11,6 +11,7 @@ final class SearchCues {
     private Cell held;
     private String material;
     private int began;
+    private double nearest;
 
     SearchCues(WorldMemory memory) { this.memory=memory; }
     void reset(){checked.clear();held=null;}
@@ -38,10 +39,12 @@ final class SearchCues {
     Cell woodland(Scene scene,String name) {
         if(!name.equals("logs") && !name.equals("wood") && !name.endsWith("_log"))return null;
         if(held!=null && name.equals(material)) {
+            double remaining=scene.feet().horizontal(held);
+            if(remaining+2<nearest) {nearest=remaining;began=scene.tick();}
             if(scene.tick()-began<=180 && matches(name,memory.read(held)))return held;
             retire(held);
         }
-        var sites=memory.nearest(scene.feet(),b->matches(name,b),64,80);
+        var sites=memory.nearest(scene.feet(),b->matches(name,b),144,80);
         // Prefer a lower, near edge that lets us see under the canopy.
         double best=Double.POSITIVE_INFINITY;
         Cell answer=null;
@@ -59,7 +62,7 @@ final class SearchCues {
             if(score<best){best=score;answer=p;}
         }
         if(answer!=null) {
-            held=answer;
+            held=answer;nearest=scene.feet().horizontal(answer);
             material=name;
             began=scene.tick();
         }

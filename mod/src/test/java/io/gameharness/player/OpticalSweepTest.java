@@ -8,6 +8,25 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class OpticalSweepTest {
+    @Test void retainLowDistantCrownsDuringForwardTravelButNeverThroughADune() {
+        for(int distance:new int[]{50,88,112})for(int offset:new int[]{-21,0,13}) {
+            var lens=new OpticalSweep(EYE,0,16,60,16./9,144);
+            var samples=new java.util.HashSet<Cell>();
+            for(int t=0;t<24;t++)lens.scan(t,end->{
+                assertTrue(lens.contains(end));
+                lens.trace(end,(x,y,z)->{
+                    if(y<64)return false;
+                    if(z==distance && Math.abs(x-offset)<=2 && y>=66 && y<=70) {
+                        samples.add(new Cell(x,y,z));
+                        return false;
+                    }
+                    return true;
+                });
+            });
+            assertTrue(samples.size()>=3,"missed visible crown at "+distance+" "+offset+" "+samples);
+        }
+    }
+
     @Test void senseActualHeelUntilTheLowerTreadOwnsTheBody() {
         var old=new Cell(8,70,6);
         var center=old.plus(0,0,1);

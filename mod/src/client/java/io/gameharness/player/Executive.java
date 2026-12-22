@@ -49,8 +49,7 @@ public final class Executive implements AutoCloseable {
     private int lipAt;
     private final Approaches approaches=new Approaches();
     private boolean relocating;
-    private double heading;
-    private Cell courseAnchor;
+    SurveyCourse.Status survey() {return planner.survey.status();}
     private Point look;
     private final HashSet<Cell> walked = new HashSet<>();
     private Navigation.Route leg;
@@ -138,7 +137,7 @@ public final class Executive implements AutoCloseable {
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
-        heading=Math.toRadians(s.yaw());courseAnchor=s.feet();
+        planner.survey.reset();
         life=s.life();visit=s.visit();dimension=s.dimension();lastProgress=s.tick();
         if (revision>0 && changing) {
             var durable=policy.goals().stream().filter(g->g.at()==null).toList();
@@ -197,6 +196,7 @@ public final class Executive implements AutoCloseable {
         if(life!=s.life() || visit!=s.visit() || !s.dimension().equals(dimension))resetScope(s);
         memory.update(s);
         planner.intentions.observe(s);
+        planner.survey.observe(s,policy);
         approaches.moved(s.feet());
         search.observe(s);
         settle(s);
@@ -555,15 +555,10 @@ public final class Executive implements AutoCloseable {
         if(focus!=null) {viewed.put(focus,s.tick());focus=null;}
         if(viewed.size()>512)viewed.remove(viewed.keySet().iterator().next());
         if(policy.permits("travel") && s.grounded()) {
-            // Prefer a forward view across successive short legs. A
-            // missing sample behind the player is not a request to reverse.
-            if(s.feet().horizontal(courseAnchor)>8) {
-                heading=Math.atan2(courseAnchor.x()-s.feet().x(),s.feet().z()-courseAnchor.z());
-                courseAnchor=s.feet();
-            }
-            Cell bearing=toward!=null?toward:s.feet().plus((int)Math.round(-18*Math.sin(heading)),0,(int)Math.round(18*Math.cos(heading)));
+            Cell bearing=toward!=null?toward:planner.survey.toward(s);
             boolean leave=approaches.tried(s.feet());
-            var v=Navigation.frontier(memory::geometry,s.feet(),bearing,90,q->danger(s,q),
+            var v=Navigation.frontier(memory::geometry,s.feet(),bearing,90,
+                q->danger(s,q)+planner.survey.revisiting(s.feet(),q),
                 q->!viewed.containsKey(q),at->!leave || !approaches.tried(at) && at.distance(s.feet())>=2);
             if(leave && v.isEmpty())v=Navigation.frontier(memory::geometry,s.feet(),bearing,90,q->danger(s,q),
                 q->!viewed.containsKey(q),at->!at.equals(s.feet()) && !approaches.tried(at));

@@ -127,7 +127,8 @@ final class FieldWork {
         Task next = option.next();
         Predicate<Rule> same = r -> r.kind() == next.kind() && r.target().equals(next.target());
         return incoming != null && incoming.stream().anyMatch(same)
-            || keep && remaining.stream().anyMatch(o -> same.test(o.rule()));
+            || keep && remaining.stream().anyMatch(o -> same.test(o.rule()))
+            || option.after().stream().anyMatch(child -> repeats(child, incoming, keep));
     }
 
     boolean switchedSince(int basisTick) { return branchStarted > basisTick; }

@@ -127,7 +127,8 @@ const action = z.strictObject({
 });
 const job = z.string().min(1).max(120).describe("Physical work ID, or $1 through $5 for a task in this submission.");
 const branch = z.strictObject({
-  job, when: z.enum(["stopped","blind","partial","blocked","success"])
+  job: job.describe("Final physical job ID, $1–$5 for a new job, or $end1 or $end2 for an earlier first-level option in this list."),
+  when: z.enum(["stopped","blind","partial","blocked","success"])
     .describe("Prefer stopped for one fallback if the last job is blocked, partial, blind or cancelled by a failed prerequisite."), next: z.union([travel, exitWalk, conditionalSeek]),
 });
 
@@ -257,28 +258,35 @@ export function bindAlternatives(plan: Plan, planId: string, physicalIds: readon
     if (/^\$[1-5]$/.test(ref) && Number(ref.slice(1)) <= plan.tasks.length) return planId + "-" + ref.slice(1);
     return "";
   }
-  let onEnd = plan.onEnd?.map(({job,when,next},i) => ({
-    job: resolve(job), when, next: { ...next, id: `${planId}-end-${i+1}`, dependsOnPrevious: false },
-  })) ?? null;
   const e = plan.encounter;
   const encounter = e && "job" in e ? { ...e, job: resolve(e.job) } : e;
-  if (onEnd?.some(rule => !rule.job) || encounter && "job" in encounter && !encounter.job)
+  if (encounter && "job" in encounter && !encounter.job)
     return "Use a physical work ID visible at the decision, or $1 through the last newly submitted task.";
-  // A cave inspection or a landmark can return partial but can never
-  // produce the blind-tunnel receipt. Drop only the impossible duplicate
-  // condition, never infer permission from a different result.
-  if (onEnd?.some(o => o.when === "blind")) {
-    const original = onEnd;
-    onEnd = original.filter(rule => {
-      if (rule.when !== "blind") return true;
-      const parent = live.find(t => t.id === rule.job)
-        ?? plan.tasks.find((_,i) => rule.job === planId + "-" + (i + 1));
-      if (!parent || parent.kind === "explore" && parent.target.startsWith("seek:")) return true;
-      const n = rule.next;
-      return !original.some(o => o.job === rule.job && o.when === "partial"
-        && o.next.kind === n.kind && o.next.target === n.target && o.next.count === n.count
-        && o.next.x === n.x && o.next.y === n.y && o.next.z === n.z);
-    });
+  if (!plan.onEnd) return { onEnd: null, encounter };
+  const onEnd: (Omit<Alternatives[number], "next"> & {
+    next: Activity & { id: string; dependsOnPrevious: false };
+  })[] = [];
+  const roots = new Map<string, string>();
+  for (const [i, rule] of plan.onEnd.entries()) {
+    const child = rule.job.startsWith("$end");
+    const job = child ? roots.get(rule.job) : resolve(rule.job);
+    if (job === undefined) return "Use $end1 or $end2 only after the referenced first-level option in this submission.";
+    if (!job) return "Use a physical work ID visible at the decision, or $1 through the last newly submitted task.";
+    const n = rule.next;
+    if (rule.when === "blind") {
+      // An impossible duplicate must not shift a later option onto the
+      // wrong parent. Bind ordinals before compacting wire IDs.
+      const parent = child ? plan.onEnd[Number(rule.job.slice(4)) - 1]?.next :
+        live.find(t => t.id === job) ?? plan.tasks.find((_,j) => job === planId + "-" + (j + 1));
+      const impossible = parent && (parent.kind !== "explore" || !parent.target.startsWith("seek:")
+        || parent.target === "seek:Nearby exits");
+      if (impossible && plan.onEnd.some(o => o.job === rule.job && o.when === "partial"
+          && o.next.kind === n.kind && o.next.target === n.target && o.next.count === n.count
+          && o.next.x === n.x && o.next.y === n.y && o.next.z === n.z)) continue;
+    }
+    const id = `${planId}-end-${onEnd.length + 1}`;
+    if (!child) roots.set("$end" + (i + 1), id);
+    onEnd.push({ job, when: rule.when, next: { ...n, id, dependsOnPrevious: false } });
   }
   return { onEnd, encounter };
 }

@@ -177,6 +177,26 @@ test("an alternative references a real physical job or this revision's exact ord
   expect(bindAlternatives(forField,"new",["detour"])).toMatchObject({onEnd:[{job:"detour"}]});
 });
 
+test("a second departure binds only to an earlier first-level option in this decision", () => {
+  const first = {job:"$1",when:"stopped",next:reach};
+  const second = {job:"$end1",when:"success",next:search};
+  const grant = (onEnd: object[]) => bindAlternatives(ok(parse({ tasks:[order(search)], onEnd })), "new", []);
+  expect(grant([first,second])).toMatchObject({ onEnd:[
+    {job:"new-1",next:{id:"new-end-1"}},{job:"new-end-1",next:{id:"new-end-2"}},
+  ] });
+  for (const invalid of [[second], [second,first], [first,{...second,job:"$end2"}],
+    [first,second,{...first,job:"$end2"}], [first,{...second,job:"old-end-1"}]])
+    expect(typeof grant(invalid)).toBe("string");
+  const physical = { id:"camp", kind:"navigate", target:"camp" };
+  const bind = (job: string) => bindAlternatives(ok(parse({ onEnd:[
+    {...first, job:"camp", when:"blind"}, {...first, job:"camp", when:"partial"}, {...second,job},
+  ] },true)),"rev",["camp"],[physical]);
+  expect(bind("$end2")).toMatchObject({ onEnd:[
+    {job:"camp",next:{id:"rev-end-1"}},{job:"rev-end-1",next:{id:"rev-end-2"}},
+  ] });
+  expect(typeof bind("$end1")).toBe("string");
+});
+
 test("reject implicit spend, nested branches, wrong units, stale legacy commands and speculative post-transfer steps", () => {
   for (const arg of [
     {tasks:[order({...reach,radius:0})]},

@@ -196,6 +196,72 @@ final class EndBranchesTest {
         }
     }
 
+    private static String twoLevels() {
+        return wire("p", 5, "", SURVEY, "["
+            + option("p", 1, "p-1", "stopped", EAST) + ","
+            + option("p", 2, "p-1", "success", SURVEY.replace("upper level", "south")) + ","
+            + option("p", 3, "p-end-1", "stopped", REACH) + "]");
+    }
+
+    @Test void aSecondDepartureDoesNotWaitForTheNewReplyOrLoseItsWitness() throws Exception {
+        for (String end : List.of("partial", "completed", "lost", "revoked", "replaced", "reset")) {
+            actor.resetForLife();
+            mark();
+            permit(twoLevels(), 10);
+            active(dispatch(11));
+            finish("partial", 152);
+            var fallback = dispatch(153);
+            assertEquals("p-end-1", fallback.id());
+            active(fallback);
+            var pending = report(SAFE).getAsJsonArray("onEnd");
+            assertEquals(1, pending.size());
+            assertEquals("p-end-1", pending.get(0).getAsJsonObject().get("job").getAsString());
+            assertFalse(pending.get(0).getAsJsonObject().get("ready").getAsBoolean());
+            if (end.equals("reset")) {
+                actor.resetForLife();
+            } else {
+                if (end.equals("lost")) sight.recordObserved(MARK, Blocks.LAVA.getDefaultState(), false);
+                if (end.equals("revoked")) permit(wire("clear", 154, fallback.id(), "", "[]"), 155);
+                finish(List.of("completed","replaced").contains(end) ? end : "partial", 156);
+            }
+            var next = dispatch(157);
+            if (end.equals("partial")) {
+                assertEquals("p-end-3", next.id());
+                assertEquals(MARK, next.pos());
+                active(next);
+                assertFalse(send(wire("late", 154, fallback.id(), SURVEY, "null"), 454).accepted(),
+                    "the fifteen-second reply predates actual field departure");
+                assertSame(next, actor.activeTask());
+                finish("completed", 470);
+            } else assertNull(next, end);
+            assertNull(dispatch(471));
+        }
+    }
+
+    @Test void anUnselectedSiblingCannotStartItsChildOrProvideAnEncounter() throws Exception {
+        permit(twoLevels(), 10);
+        active(dispatch(11));
+        finish("completed", 15);
+        var sibling = dispatch(16);
+        assertEquals("p-end-2", sibling.id());
+        active(sibling);
+        finish("partial", 17);
+        assertNull(dispatch(18));
+        actor.resetForLife();
+        for (String bad : List.of(
+                withEncounter(twoLevels(), "p-end-1"),
+                twoLevels().replace("\"job\":\"p-end-1\"", "\"job\":\"p-end-3\""),
+                twoLevels().replaceFirst("\"job\":\"p-1\"", "\"job\":\"p-end-2\""),
+                twoLevels().replace(option("p", 2, "p-1", "success", SURVEY.replace("upper level", "south")),
+                    option("p", 2, "p-end-1", "success", REACH)).replace("\"job\":\"p-end-1\",\"when\":\"stopped\"",
+                        "\"job\":\"p-end-2\",\"when\":\"stopped\""),
+                twoLevels().replace(option("p", 3, "p-end-1", "stopped", REACH),
+                    option("p", 3, "p-end-1", "stopped", SURVEY)))) {
+            assertFalse(send(bad, 40).accepted(), bad);
+            assertNull(dispatch(41));
+        }
+    }
+
     @Test void delayedDecisionCannotStrandAStairAndRoomChain() throws Exception {
         // The second order depends on the first. A blocked first order
         // cancels the second, a partial permits the actual room check.

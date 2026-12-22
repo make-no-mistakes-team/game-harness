@@ -856,19 +856,27 @@ final class StrategistBridge {
         List<EndBranches.Rule> branches = null;
         if (obj.has("onEnd") && !obj.get("onEnd").isJsonNull()) {
             var rules = new ArrayList<EndBranches.Rule>();
+            var roots = new HashSet<String>();
             for (var entry : obj.getAsJsonArray("onEnd")) {
                 var item = entry.getAsJsonObject();
                 if (goalComplete || rules.size() == 3 || !item.keySet().equals(Set.of("job", "when", "next"))
-                        || !item.getAsJsonPrimitive("job").isString() || !parents.contains(str(item, "job")))
+                        || !item.getAsJsonPrimitive("job").isString())
                     throw new IllegalArgumentException();
                 var next = item.getAsJsonObject("next");
                 String id = planId + "-end-" + (rules.size() + 1);
+                // Only prior first-level options in this exact revision
+                // can own follow-ups. They confer no encounter authority.
+                String job = str(item, "job");
+                if (parents.contains(id)) throw new IllegalArgumentException();
+                if (parents.contains(job)) roots.add(id);
+                else if (!roots.contains(job)) throw new IllegalArgumentException();
                 var rule = new EndBranches.Rule(str(item, "job"), str(item, "when"),
                     decodeTask(next, id, safeMode, null, true));
                 if (rules.stream().anyMatch(rule::overlaps)) throw new IllegalArgumentException();
                 rules.add(rule);
             }
-            branches = List.copyOf(rules);
+            branches = rules.stream().filter(r -> roots.contains(r.next().id())).map(r ->
+                r.withChildren(rules.stream().filter(child -> child.job().equals(r.next().id())).toList())).toList();
         }
         if (field != null && field.stream().anyMatch(rule -> rule.when() == FieldWork.When.IF_PARTIAL)
                 && (field.size() != 1 || !seen.contains(field.getFirst().after()) || replace || !tasks.isEmpty()

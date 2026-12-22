@@ -13,12 +13,19 @@ import java.util.function.Function;
 import net.minecraft.block.Block;
 import net.minecraft.util.math.BlockPos;
 
-/** One decision about the end of one physical job. A conditional trip has
- * its own ID and cannot inherit any of the options that started it. */
+/** Each option belongs to one physical job. A selected trip can have its
+ * own explicit options, never the unused alternatives of its parent. */
 final class EndBranches {
-    record Rule(String job, String when, Task next, Block landmark, BlockPos landing) {
-        Rule(String job, String when, Task next) { this(job, when, next, null, null); }
+    record Rule(String job, String when, Task next, Block landmark, BlockPos landing, List<Rule> after) {
+        Rule(String job, String when, Task next) { this(job, when, next, null, null, List.of()); }
         Rule {
+            after = List.copyOf(after);
+            for (var child : after) {
+                if (!child.after.isEmpty() || !child.job.equals(next.id()) || child.next.id().equals(job)
+                        || child.repeats(next) || "blind".equals(child.when)
+                            && (!ResourceExpedition.directed(next) || LocalObservation.EXITS.equals(next.target())))
+                    throw new IllegalArgumentException("invalid second departure");
+            }
             var point = next.pos();
             boolean valid = switch (next.kind()) {
                 case NAVIGATE -> point != null && next.count() >= 1 && next.count() <= 64;
@@ -46,10 +53,14 @@ final class EndBranches {
                 && (next.kind() == TaskKind.NAVIGATE || next.target().equals(other.target()));
         }
 
-        boolean overlaps(Rule other) { return when.equals(other.when) && repeats(other.next); }
+        boolean overlaps(Rule other) { return job.equals(other.job) && when.equals(other.when) && repeats(other.next); }
+
+        Rule withChildren(List<Rule> children) { return new Rule(job, when, next, landmark, landing, children); }
 
         Rule bind(Perception sight) {
-            if (next.kind() != TaskKind.NAVIGATE || sight == null) return this;
+            if (sight == null) return this;
+            var children = after.stream().map(child -> child.bind(sight)).toList();
+            if (next.kind() != TaskKind.NAVIGATE) return after.isEmpty() ? this : withChildren(children);
             var seen = sight.getObserved(next.pos());
             // Navigation requests a radius. A previously walked landing
             // inside it can justify returning to a distant landmark even
@@ -58,7 +69,7 @@ final class EndBranches {
             BlockPos landing = LavaSurvey.tread(sight, direct) && LavaSearch.safeColumn(sight, direct)
                 ? null : sight.stairs().visitedNear(next.pos(), next.count(),
                     p -> LavaSurvey.tread(sight, p) && LavaSearch.safeColumn(sight, p));
-            return new Rule(job, when, next, seen == null ? null : seen.getBlock(), landing);
+            return new Rule(job, when, next, seen == null ? null : seen.getBlock(), landing, children);
         }
     }
 
@@ -77,7 +88,7 @@ final class EndBranches {
         if (!"retained".equals(slot.status()) || jobs.isEmpty()) return offer;
         Task tail = jobs.getLast();
         if (!tail.id().equals(slot.workId()) || !TaskPolicy.sameWork(tail, requests.getLast())) return offer;
-        return offer.stream().map(r -> new Rule(tail.id(), r.when, r.next, r.landmark, r.landing)).toList();
+        return offer.stream().map(r -> new Rule(tail.id(), r.when, r.next, r.landmark, r.landing, r.after)).toList();
     }
 
     /** A permission to engage on a journey expires with that journey.
@@ -129,11 +140,16 @@ final class EndBranches {
         }
         for (Rule rule : offer) {
             if (!rule.job.equals(parent.id())) return "outcome needs the final physical job, not an alias";
-            if ("blind".equals(rule.when) && !ResourceExpedition.directed(parent))
+            if ("blind".equals(rule.when) && (!ResourceExpedition.directed(parent) || LocalObservation.EXITS.equals(parent.target())))
                 return "only a directed survey can end blind";
             // Only a new physical job can stand on its own if we omit a repeat.
             // Never turn a revision of existing work into an implicit revocation.
             if (parent != newTail && rule.repeats(parent)) return "alternative repeats the same approach";
+            for (var child : rule.after) {
+                if (child.repeats(parent)) return "second departure repeats the original approach";
+                if (jobs.stream().anyMatch(t -> t.id().equals(child.next.id())))
+                    return "alternative identity already in use";
+            }
             if (jobs.stream().anyMatch(t -> t.id().equals(rule.next.id())))
                 return "alternative identity already in use";
         }
@@ -221,7 +237,7 @@ final class EndBranches {
             String reason = refusal.apply(option);
             if (reason.isEmpty()) {
                 last = new Decision(option, "started", "", tick);
-                rules = List.of();
+                rules = option.after;
                 terminal = null;
                 revised = tick;
                 return option.next;
@@ -249,6 +265,16 @@ final class EndBranches {
             item.addProperty("eligible", reason.isEmpty());
             item.addProperty("reason", reason);
             list.add(item);
+            for (var child : rule.after) {
+                var reserved = new JsonObject();
+                reserved.addProperty("job", child.job);
+                reserved.addProperty("when", child.when);
+                reserved.add("next", StrategistBridge.taskJson(child.next, actor));
+                reserved.addProperty("ready", false);
+                reserved.addProperty("eligible", false);
+                reserved.addProperty("reason", "requires the named alternative to run first");
+                list.add(reserved);
+            }
         }
         root.add("onEnd", list);
         if (last == null) return;

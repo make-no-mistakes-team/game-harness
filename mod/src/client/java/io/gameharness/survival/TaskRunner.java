@@ -691,7 +691,7 @@ final class TaskRunner {
         var claim = blazeWork();
         if (claim != null && !scoped && client != null && client.player != null && client.world != null
                 && client.world.getRegistryKey() == World.NETHER
-                && BlazeHunt.knownSite(perception, client.player.getBlockPos(), work.pos()))
+                && BlazeHunt.knownSite(perception, perception.walkingFeet(client.player), work.pos()))
             claim.blaze.observeSite(tick, client.player.getPos(), claim.pursuit, perception.activeThreats(client.player));
         if (claim != null && client != null && client.player != null && inventorySettled()
                 && !fieldWork.beyondReach(work, client.player.getBlockPos(), tick)
@@ -1396,6 +1396,13 @@ final class TaskRunner {
             }
         }
         if (!leavingPursuit(tick)) return false;
+        // A quiet, defended return to a named site has a destination. Do
+        // not turn a short withdrawal into another open-ended expedition.
+        if (BlazeVolley.hunting(work) && world.getRegistryKey() == World.NETHER
+                && BlazeHunt.knownSite(perception, perception.walkingFeet(player), work.pos())
+                && quietForSpawner(player, tick) && tick - escapedAt >= 16
+                && BlazeHunt.equipped(reflexes.combatStance(), player.getHealth(), player.getHungerManager().getFoodLevel(),
+                    Motor.bestHotbarWeaponScore(player), Motor.isShieldReady(player))) return false;
         exploreForResources(player, world, tick, "leaving the pursuit area");
         return true;
     }
@@ -8914,18 +8921,47 @@ final class TaskRunner {
         return true;
     }
 
+    private boolean quietForSpawner(ClientPlayerEntity player, int tick) {
+        if (player.hurtTime > 0 || tick - perception.lastAttackTick() <= 24 || perception.hasIncomingArrow()) return false;
+        for (var t : perception.activeThreats(player)) {
+            if (t.occluded() && t.memoryAgeTicks() > 24) continue;
+            if (t.tridentRisk() || t.blastRisk() || t.dist() <= 10 || t.firingLine() && t.rangedDrawing()) return false;
+        }
+        return true;
+    }
+
+    private boolean mayOpenSpawnerStep(Task owner, ClientPlayerEntity player, ClientWorld world,
+                                       BlazeAccess.Opening step, int tick) {
+        if (active != owner || physicalOrder() != owner || loot == null || loot.owner != owner
+                || loot.blaze == null || !loot.blaze.atSite(tick) || world != client.world || player != client.player
+                || world.getRegistryKey() != World.NETHER || !player.isAlive() || player.isOnFire() || player.hasVehicle()
+                || player.isUsingItem() || !canMineNow(player) || !inventorySettled() || !quietForSpawner(player, tick)
+                || !step.from().equals(perception.walkingFeet(player))
+                || !BlazeHunt.knownSite(perception, step.from(), owner.pos())
+                || !BlazeHunt.equipped(reflexes.combatStance(), player.getHealth(), player.getHungerManager().getFoodLevel(),
+                    Motor.bestHotbarWeaponScore(player), Motor.isShieldReady(player))) return false;
+        var cut = step.first();
+        var state = perception.getObserved(cut);
+        var live = LavaBreach.sight(client, perception);
+        var support = live.apply(step.to().down());
+        return BlazeAccess.terrain(state) && Double.isFinite(BlazeAccess.price(player.getInventory(), state))
+            && !portal.protects(cut) && !reflexes.flood.near(step.to()) && Perception.isSolidSupport(support)
+            && support == perception.getObserved(step.to().down()) && isSafePassageBlocker(player, world, cut)
+            && !LavaBreach.exposes(step.from(), cut, step.from().down(), live, true, false);
+    }
+
     private boolean returnToSpawner(ClientPlayerEntity player, ClientWorld world, int tick) {
         var hunt = loot.blaze;
         var site = active.pos();
-        var feet = player.getBlockPos();
-        if (hunt == null || site == null || world.getRegistryKey() != World.NETHER
-                || behindRetreat(feet, site) || player.isOnFire() || player.isTouchingWater()
-                || player.hasVehicle() || perception.hasIncomingArrow() || reflexes.flood.near(site)
+        var feet = perception.walkingFeet(player);
+        if (hunt == null || !hunt.atSite(tick) || world.getRegistryKey() != World.NETHER
+                || !BlazeHunt.knownSite(perception, feet, site) || physicalOrder() != active
+                || player.isOnFire() || player.isTouchingWater() || player.hasVehicle()
+                || perception.hasIncomingArrow() || reflexes.flood.near(site)
                 || !BlazeHunt.equipped(reflexes.combatStance(), player.getHealth(), player.getHungerManager().getFoodLevel(),
                     Motor.bestHotbarWeaponScore(player), Motor.isShieldReady(player))) return false;
-        boolean walking = hunt.approach != null && route.currentPlan() == hunt.approach;
-        if (player.isOnGround()) {
-            if (!BlazeHunt.site(perception, feet, site)) return false;
+        boolean walking = hunt.approach != null && route.currentPlan() == hunt.approach && route.hasPlan();
+        if (player.isOnGround() && !route.overLanding(player.getBlockPos())) {
             if (BlazeHunt.lookout(perception, feet, site)) {
                 if (!hunt.watch(tick)) return false;
                 route.clear();
@@ -8934,19 +8970,56 @@ final class TaskRunner {
                 statusText = "watching the observed spawner for blazes";
                 return true;
             }
+            if (behindRetreat(feet, site) && !quietForSpawner(player, tick)) return false;
             if (!walking) {
-                hunt.approach = BlazeHunt.walk(pathfinder, perception, feet, site);
-                if (hunt.approach == null) return false;
+                hunt.approach = BlazeAccess.walk(pathfinder, perception, feet, site, true);
+                if (hunt.approach == null) {
+                    if (!quietForSpawner(player, tick)) return false;
+                    var step = hunt.access.opening(perception, feet, site,
+                        state -> BlazeAccess.price(player.getInventory(), state),
+                        p -> safeMineSite(player, p) && !portal.protects(p));
+                    if (step == null) {
+                        var unknown = hunt.access.inspect(perception, feet, site);
+                        if (unknown != null && hunt.inspect(tick)) {
+                            var point = Vec3d.ofCenter(unknown);
+                            motor.lookAtPoint(point, Motor.LookMode.NORMAL);
+                            perception.inspectChannelPoint(point);
+                            statusText = "checking clearance toward the spawner";
+                            return true;
+                        }
+                        finishActive("partial", loot.report() + ", no supported approach or safe short cut to the spawner", tick);
+                        return true;
+                    }
+                    var cut = step.first();
+                    if (player.getActiveItem().isOf(Items.SHIELD)) {
+                        motor.lookAtPoint(Vec3d.ofCenter(cut), Motor.LookMode.NORMAL);
+                        statusText = "lining up the next passage cut";
+                        return true;
+                    }
+                    Task owner = active;
+                    if (!mayOpenSpawnerStep(owner, player, world, step, tick)) {
+                        hunt.access.reject(cut);
+                        return false;
+                    }
+                    if (!hunt.access.begin(cut, tick)) return false;
+                    route.clear();
+                    motor.minePassage(cut, () -> mayOpenSpawnerStep(owner, player, world, step, tick));
+                    statusText = "clearing a step toward the observed spawner";
+                    return true;
+                }
                 route.setPlan(hunt.approach);
             }
         } else if (!walking) return false;
         var walkingStatus = route.tick(tick, false);
-        if (walkingStatus == RouteExecutor.Status.INVALIDATED || walkingStatus == RouteExecutor.Status.STUCK) {
+        if (walkingStatus != RouteExecutor.Status.RUNNING) {
             route.clear();
-            finishActive("partial", loot.report() + ", spawner approach blocked", tick);
-            return true;
+            hunt.approach = null;
+            if (walkingStatus != RouteExecutor.Status.COMPLETE && !hunt.access.retry()) {
+                finishActive("partial", loot.report() + ", spawner approach blocked", tick);
+                return true;
+            }
         }
-        statusText = "approaching a lookout near the observed spawner";
+        statusText = "approaching the observed spawner";
         return true;
     }
 
@@ -9010,12 +9083,12 @@ final class TaskRunner {
         }
         var pursuit = loot.pursuit;
         if (loot.blaze != null && loot.blaze.atSite(currentTick) && loot.recent(currentTick) == null
-                && BlazeHunt.knownSite(perception, player.getBlockPos(), active.pos())
+                && BlazeHunt.knownSite(perception, perception.walkingFeet(player), active.pos())
                 && world.getRegistryKey() == World.NETHER && !player.isTouchingWater() && !player.isOnFire()
                 && !player.hasVehicle() && !perception.hasIncomingArrow()
                 && BlazeHunt.equipped(reflexes.combatStance(), player.getHealth(), player.getHungerManager().getFoodLevel(),
                     Motor.bestHotbarWeaponScore(player), Motor.isShieldReady(player))) {
-            if (quarry == null && !pursuit.committed(currentTick) && !loot.checkingQuarry(currentTick)
+            if ((quarry == null || quietForSpawner(player, currentTick))
                     && returnToSpawner(player, world, currentTick)) return;
             if (loot.blaze.inspect(currentTick)) {
                 route.clear();

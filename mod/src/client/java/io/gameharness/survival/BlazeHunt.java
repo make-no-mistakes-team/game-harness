@@ -19,6 +19,7 @@ final class BlazeHunt {
     private float lowestHealth;
     private int watchStart = -1, watchingAt = -1, lastContact = -100;
     Pathfinder.Plan approach;
+    final BlazeAccess access = new BlazeAccess();
     private int siteStart = -1, lastSeen = -100, lastFocus = -1, checks, retries;
     private Vec3d failedAt;
 
@@ -86,7 +87,7 @@ final class BlazeHunt {
     }
 
     static boolean knownSite(Perception sight, BlockPos feet, BlockPos at) {
-        if (at == null || feet.getSquaredDistance(at) > 24 * 24) return false;
+        if (at == null || feet.getSquaredDistance(at) > BlazeAccess.RANGE * BlazeAccess.RANGE) return false;
         var block = sight.getObserved(at);
         return block != null && block.isOf(Blocks.SPAWNER);
     }
@@ -96,7 +97,7 @@ final class BlazeHunt {
     }
 
     static boolean lookout(Perception sight, BlockPos feet, BlockPos at) {
-        if (feet.getSquaredDistance(at) > 64 || Math.abs(feet.getY() - at.getY()) > 3
+        if (feet.getSquaredDistance(at) > 10 || Math.abs(feet.getY() - at.getY()) > 1
                 || !Encounter.exit(sight, feet, at)) return false;
         var eye = Vec3d.ofBottomCenter(feet).add(0, 1.6, 0);
         var ray = Vec3d.ofCenter(at).subtract(eye);
@@ -108,25 +109,8 @@ final class BlazeHunt {
         return true;
     }
 
-    /** Position denotes an observed block, never an unseen entity. No
-     * excavation, bridge, speculative landing or breaking the spawner. */
     static Pathfinder.Plan walk(Pathfinder paths, Perception sight, BlockPos feet, BlockPos at) {
-        if (!site(sight, feet, at)) return null;
-        var goal = new Pathfinder.Goal() {
-            public boolean isSatisfied(int x, int y, int z) {
-                return lookout(sight, new BlockPos(x, y, z), at);
-            }
-            public double heuristic(int x, int y, int z) {
-                return Pathfinder.ticksEstimate(x, y, z, at.getX(), at.getY(), at.getZ());
-            }
-            public boolean allowsStep(Pathfinder.Step step) {
-                return step.toBreak().isEmpty() && step.toPlace().isEmpty() && !step.to().equals(at.up())
-                    && step.to().getSquaredDistance(at) <= 24 * 24 && Encounter.dry(sight, step.to());
-            }
-            public boolean acceptsPartial(int x, int y, int z) { return false; }
-        };
-        var route = paths.search(sight, null, feet, goal, HuntPursuit.incidentalPath());
-        return route.complete() && route.steps().size() <= 32 ? route : null;
+        return BlazeAccess.walk(paths, sight, feet, at, false);
     }
 
     boolean pursuing(int tick) { return started >= 0 && !exhausted(tick); }

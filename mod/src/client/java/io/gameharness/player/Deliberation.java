@@ -18,7 +18,8 @@ final class Deliberation {
     private final Set<String> ids = new HashSet<>();
     private final WorldMemory memory;
     private Cell direction;
-    private boolean seekTimber;
+    private boolean seekTimber,seekMinerals;
+    boolean seekingMinerals() {return seekMinerals;}
     boolean seekingTimber() {return seekTimber;}
     final SurveyCourse survey=new SurveyCourse();
     final GroundCheck ground=new GroundCheck();
@@ -58,7 +59,7 @@ final class Deliberation {
     }
     void evaluate(Scene s, Policy policy,java.util.function.ToDoubleFunction<Cell> danger) {
         sites.begin(s,memory::geometry,danger);
-        ready.clear(); reasons.clear(); ids.clear(); direction=null;seekTimber=false;
+        ready.clear(); reasons.clear(); ids.clear(); direction=null;seekTimber=seekMinerals=false;
         if (s.food()<=16 && policy.permits("eat"))
             for (var item : List.of("cooked_beef","cooked_porkchop","bread","cooked_mutton","baked_potato","apple"))
                 if (policy.spare(s,item)>0) {
@@ -244,6 +245,9 @@ final class Deliberation {
         })==null) {stock(s,p,tool,1,value,depth+1);return;}
         var targets=memory.nearest(s.feet(),v->source(subject,v.id()),112,32);
         if(targets.isEmpty()) {
+            if(subject.equals("stone") || subject.equals("cobblestone") || subject.equals("raw_iron")
+                    || subject.equals("raw_gold") || subject.equals("coal") || subject.equals("diamond"))
+                seekMinerals=true;
             reasons.add("no observed "+subject);
             if(subject.equals("logs") || subject.equals("wood"))seekTimber=true;
         }

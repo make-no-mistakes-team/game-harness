@@ -684,7 +684,7 @@ public final class Executive implements AutoCloseable {
     }
 
     private Decision explore(Scene s,Cell toward) {
-        if(toward==null && planner.direction()==null && planner.seekingTimber()) {
+        if(toward==null && planner.direction()==null && (planner.seekingTimber() || planner.seekingMinerals())) {
             var panorama=planner.survey.horizon(s);
             if(panorama!=null)return decision(Frame.look(panorama),"inspect","look for distant sources",null,"",null);
         }
@@ -699,6 +699,7 @@ public final class Executive implements AutoCloseable {
         if(viewed.size()>512)viewed.remove(viewed.keySet().iterator().next());
         if(policy.permits("travel") && s.grounded()) {
             Cell bearing=toward!=null?toward:planner.survey.toward(s);
+            if(toward==null && planner.seekingMinerals())bearing=planner.survey.inland(s,bearing,memory);
             boolean leave=approaches.tried(s.feet());
             // Travel through charted terrain is valuable even if there
             // are no new observations to make on the first few steps.

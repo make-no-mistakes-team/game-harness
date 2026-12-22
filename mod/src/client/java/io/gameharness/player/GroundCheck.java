@@ -11,6 +11,7 @@ import java.util.List;
 final class GroundCheck {
     private static final int[][] SIDES={{0,1},{1,0},{0,-1},{-1,0}};
     private int requested=-1,previous=-1,started,dx,dz,depth,asked;
+    private Cell searchFrom;
     private Cell entry,probe,lastQuestion,spent;
     private String reason;
     private Cell target;
@@ -49,13 +50,13 @@ final class GroundCheck {
     }
 
     Cell offer(Scene scene,Policy policy,Function<Cell,Scene.Voxel> read) {
-        if(previous<0 || scene.tick()-previous>20)requested=-1;
+        if(previous<0 || scene.tick()-previous>80)requested=-1;
         previous=scene.tick();
-        if(requested<0)requested=scene.tick();
+        if(requested<0){requested=scene.tick();searchFrom=scene.feet();}
         if(!policy.permits("mine") || !policy.permits("travel") || !scene.dimension().endsWith(":overworld")
                 || Deliberation.pick(scene,"stone")==null)return null;
         if(active())return entry;
-        if(scene.tick()-requested<90 || !safe(scene) || spent!=null && spent.horizontal(scene.feet())<14
+        if((scene.tick()-requested<90 && scene.feet().horizontal(searchFrom)<4) || !safe(scene) || spent!=null && spent.horizontal(scene.feet())<14
                 || !Navigation.safe(read,scene.feet()))return null;
         double best=-Double.MAX_VALUE;
         double angle=Math.toRadians(scene.yaw());

@@ -14,13 +14,14 @@ final class SurveyCourse {
     private int requested,diversions,advanced;
     private String subject;
     private boolean explicit,complete;
-    private Cell scanFrom;
+    private Cell scanFrom,scoredAt,inland;
+    private int assessed;
     private double sweepYaw;
     private int sector,dwell,scanTick;
 
     private static Region region(Cell p) {return new Region(p.x()>>3,p.z()>>3);}
 
-    void reset(){origin=null;scanFrom=null;visited.clear();subject=null;complete=false;}
+    void reset(){origin=null;scanFrom=scoredAt=inland=null;visited.clear();subject=null;complete=false;}
     Status status(){return new Status(origin,destination,requested,farthest,diversions);}
 
     void observe(Scene s,Policy policy) {
@@ -75,6 +76,30 @@ final class SurveyCourse {
         }
         return s.eye().plus(-24*Math.sin(Math.toRadians(bearing)),0,24*Math.cos(Math.toRadians(bearing)));
     }
+
+    /** A search should turn away from a barren coast. Score observed
+     * relief, rock and dry ground in broad sectors without querying a
+     * biome or treating distant terrain as reachable. */
+    Cell inland(Scene s,Cell fallback,WorldMemory memory) {
+        Cell here=s.feet();
+        if(scoredAt!=null && s.tick()-assessed<65 && scoredAt.horizontal(here)<12)
+            return inland==null?fallback:inland;
+        scoredAt=here;assessed=s.tick();
+        var lands=memory.nearest(here,b->GroundCheck.soil(b) || rock(b),90,1600);
+        double best=1;
+        inland=null;
+        for(var p:lands) {
+            double gap=p.horizontal(here);
+            if(gap<8 || visited.contains(region(p)))continue;
+            double height=Math.abs(p.y()-here.y());
+            double score=(rock(memory.read(p))?6:1)+Math.min(10,height*.65)+Math.min(3,gap*.1)
+                + (here.horizontal(fallback)-p.horizontal(fallback))/gap;
+            if(score>best) {best=score;inland=p;}
+        }
+        return inland==null?fallback:inland;
+    }
+
+    private static boolean rock(Scene.Voxel v) {return v!=null && Outcrops.rock(v.id());}
 
     private static Cell extend(Cell from,double angle,int distance) {
         return from.plus((int)Math.round(-distance*Math.sin(angle)),0,(int)Math.round(distance*Math.cos(angle)));

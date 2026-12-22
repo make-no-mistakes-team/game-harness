@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { interruptionEvidence, type ReviewedPlay } from "./interruptions.ts";
 
 const JOURNAL = "native-pause-timeline.tsv";
 const MAX_ROWS = 163_840;
@@ -29,6 +30,9 @@ export interface ProviderPendingSpan {
   readonly endNs: bigint | null;
   readonly terminalObserved: boolean;
   readonly stage?: "pre_spawn_goal_only" | "live_observation";
+  readonly purpose?: "pre_spawn" | "live" | "read" | "recovery";
+  /** Host observation of actual acceptance. A transport response alone has no admission. */
+  readonly admittedNs?: bigint;
 }
 
 interface ReviewScope {
@@ -38,6 +42,7 @@ interface ReviewScope {
   recordingStartedNs?: bigint;
   runnerStopRequestedNs?: bigint;
   providerSpans?: readonly ProviderPendingSpan[];
+  reviewedPlay?: readonly ReviewedPlay[];
 }
 
 interface Interval { start: bigint; end: bigint; startTick: number; endTick: number }
@@ -57,7 +62,7 @@ const max = (a: bigint, b: bigint) => a > b ? a : b;
 function missing(reason: string) {
   return {
     version: PAUSE_DIAGNOSTICS.version, diagnostic: "insufficient_evidence" as const, reason,
-    rightCensored: true, allGameplay: null, providerOverlap: null, startupToGameplayMs: null,
+    rightCensored: true, allGameplay: null, interruptions: null, providerOverlap: null, startupToGameplayMs: null,
     startupProviderPendingBeforeGameplayMs: null,
     gameplayBeforeFirstInputMs: null, unobservedTailMs: null, usefulWorkMs: null, classifiedIdleMs: null, evidenceMs: null,
   };
@@ -254,6 +259,10 @@ export function reviewPauseJournal(text: string, scope: ReviewScope) {
     classifiedIdleMs: toMs(last - first - useful - unsampledNs),
     evidenceMs: Object.fromEntries(PAUSE_STATES.map(state => [state, toMs(evidenceNs.get(state) ?? 0n)])),
     allGameplay,
+    interruptions: interruptionEvidence({
+      segments, activity: WORK, sealed: !!seal,
+      firstInput, provider, spans: scope.providerSpans, review: scope.reviewedPlay,
+    }),
     providerOverlap: !provider ? null : {
       definition: "observed transport pending overlap, not proof of cause; uses original pause onsets and summed pending duration",
       pendingGameplayMs: toMs(pendingGameplay),
@@ -270,6 +279,8 @@ export function reviewPauseJournal(text: string, scope: ReviewScope) {
     providerSpans: scope.providerSpans?.map(span => ({
       startMs: toMs(span.startNs - first), endMs: span.endNs === null ? null : toMs(span.endNs - first),
       terminalObserved: span.terminalObserved, stage: span.stage ?? "live_observation",
+      ...(span.purpose ? { purpose: span.purpose } : {}),
+      ...(span.admittedNs === undefined ? {} : { admittedMs: toMs(span.admittedNs - first) }),
     })) ?? null,
   };
 }

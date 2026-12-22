@@ -18,6 +18,27 @@ final class NavigationTest {
     private final Map<Cell,Voxel> map = new HashMap<>();
     private static final Cell HERE = new Cell(-40,75,3);
 
+    @Test void visibleThinSnowCanSupportTravelButNotDirectPlacementOrResourceDiscovery() {
+        ground(HERE);
+        var goal=HERE.plus(0,0,5);
+        for(int i=-1;i<=5;i++) {
+            if(i==0)continue;
+            var at=HERE.plus(0,0,i);
+            map.put(at,new Voxel("snow",PASSABLE,0));
+            map.put(at.up(),AIR_CELL);
+        }
+        assertTrue(Navigation.plan(map::get,HERE,goal,0,32,p->0).reached());
+        assertTrue(CampKit.positions(map::get,HERE).isEmpty());
+        assertEquals(2,CampKit.positions(map::get,HERE,true).size());
+        var next=HERE.plus(0,0,1);
+        assertNull(map.get(next.down()));
+        map.put(next.down(),FIRE);
+        assertFalse(Navigation.safe(map::get,next));
+        map.remove(next.down());
+        map.put(next,new Voxel("powder_snow",DANGER,0));
+        assertFalse(Navigation.safe(map::get,next));
+    }
+
     private Cell ground(Cell p) {
         map.put(p.down(),BLOCK);
         map.put(p,AIR_CELL);

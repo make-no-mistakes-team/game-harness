@@ -59,11 +59,18 @@ final class CampKit {
     /** At least one known escape must survive placement. An adjacent
      * lower tread or upper shelf can also serve as the exit. */
     static List<Cell> positions(Function<Cell,Scene.Voxel> read,Cell feet) {
+        return positions(read,feet,false);
+    }
+
+    static List<Cell> positions(Function<Cell,Scene.Voxel> read,Cell feet,boolean uncover) {
         var result=new ArrayList<Cell>();
         for(var dir:SIDES) {
             var spot=feet.plus(dir[0],0,dir[1]);
-            if(!Navigation.safe(read,spot) || read.apply(spot).surface()!=Scene.Surface.AIR
-                || read.apply(spot.down()).surface()!=Scene.Surface.SOLID)continue;
+            if(!Navigation.safe(read,spot))continue;
+            if(uncover) {
+                if(!Navigation.thinSnow(read.apply(spot)))continue;
+            } else if(read.apply(spot).surface()!=Scene.Surface.AIR ||
+                    read.apply(spot.down()).surface()!=Scene.Surface.SOLID)continue;
             for(var side:SIDES) {
                 if(side==dir)continue;
                 var escape=feet.plus(side[0],0,side[1]);

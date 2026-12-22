@@ -362,6 +362,12 @@ public final class Executive implements AutoCloseable {
             if(p.equals(s.feet()))return decision(Frame.look(p.center()),"retrieve",item.reason(),p,"",null);
             return approach(s,p,0);
         }
+        if(item.verb().equals("uncover")) {
+            if(!policy.permits("mine") || !policy.permits("place") || !policy.permits("build")
+                    || !safeToCut(p,s) || !CampKit.positions(memory::geometry,s.feet(),true).contains(p))return null;
+            var frame=new Frame(null,false,false,false,p.base().plus(0,.06,0),INTERACT,MINE,null,p,-1);
+            return decision(frame,"clear",item.reason(),p,"",null);
+        }
         if(item.verb().equals("pack")) {
             var station=memory.geometry(p);
             if(!p.equals(planner.kit.table()) || !policy.permits("mine") || !s.grounded()

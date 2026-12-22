@@ -205,6 +205,13 @@ final class Deliberation {
             else for(var spot:options)add("place",need.subject(),spot.down(),-1,"prepare workspace",value+8);
             return;
         }
+        if(p.permits("mine")) {
+            for(var spot:CampKit.positions(memory::geometry,s.feet(),true)) {
+                if(ground.obstructs(spot))continue;
+                add("uncover","snow",spot,-1,"clear the surface for a workbench",value+5);
+                return;
+            }
+        }
         reasons.add("need a clear workspace and exit");
     }
     private void stock(Scene s,Policy p,String item,int count,double value,int depth) {

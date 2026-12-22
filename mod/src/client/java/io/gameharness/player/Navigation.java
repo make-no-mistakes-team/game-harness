@@ -37,8 +37,16 @@ public final class Navigation {
     /** Actual height of the supporting surface in world coordinates. */
     public static double height(Function<Cell,Voxel> read, Cell feet) {
         Voxel floor = read.apply(feet.down());
+        // A visible single snow layer outlines a supporting surface
+        // even when it hides the material. This is walking evidence
+        // only. Never invent a block for the resource or placement map.
+        if(floor==null && thinSnow(read.apply(feet)))return feet.y();
         return floor != null && floor.support() && floor.height() > 0 && floor.height() <= 1
             ? feet.y() - 1.0 + floor.height() : Double.NaN;
+    }
+
+    static boolean thinSnow(Voxel v) {
+        return v!=null && v.surface()==Surface.PASSABLE && v.id().equals("snow");
     }
 
     public static boolean safe(Function<Cell,Voxel> read, Cell feet) {
@@ -226,7 +234,8 @@ public final class Navigation {
                     if (diagonal && (!Double.isFinite(danger.applyAsDouble(current.at.plus(d[0],0,0)))
                             || !Double.isFinite(danger.applyAsDouble(current.at.plus(0,0,d[1]))))) continue;
                     double slope = Math.abs(height(read, next) - height(read, current.at));
-                    double terrain = "soul_sand".equals(read.apply(next.down()).id()) ? 1.25 : 0;
+                    var support=read.apply(next.down());
+                    double terrain = support==null ? .25 : "soul_sand".equals(support.id()) ? 1.25 : 0;
                     double cost = current.cost + base + slope * .6 + terrain
                         + Math.max(0, risk) + (exposed(read,next) ? 2 : 0);
                     if (Double.isFinite(cost)) add(next, current, cost);

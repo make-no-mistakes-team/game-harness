@@ -39,14 +39,24 @@ final class CornerWalkTest {
     // not vanilla collision timing or the footing guard.
     private int cross(Direction forward, Direction wall, double sideways, double drift, float yaw,
                       boolean correct, boolean longLook) {
+        return cross(forward, wall, sideways, drift, yaw, correct, longLook ? 2 : 1, false);
+    }
+
+    private int cross(Direction forward, Direction wall, double sideways, double drift, float yaw,
+                      boolean correct, int look, boolean lowerShoulder) {
         var step = lane(forward, wall);
+        if (lowerShoulder) {
+            var adjacent = start.offset(wall);
+            seen.put(adjacent.down(), Blocks.AIR.getDefaultState());
+            seen.put(adjacent.down(2), Blocks.STONE.getDefaultState());
+        }
         Vec3d center = Vec3d.ofBottomCenter(start), normal = along(forward, 1), side = along(wall, 1);
         Vec3d pos = center.add(normal.multiply(.2)).add(side.multiply(sideways));
         Vec3d velocity = side.multiply(drift);
         double sin = Math.sin(Math.toRadians(yaw)), cos = Math.cos(Math.toRadians(yaw));
         for (int t = 0; t < 24; t++) {
             var target = correct ? RouteExecutor.cornerClearance(step, pos, velocity, seen::get) : null;
-            if (target == null) target = center.add(normal.multiply(longLook ? 2 : 1));
+            if (target == null) target = center.add(normal.multiply(look));
             Vec3d d = target.subtract(pos);
             var keys = Motor.walkKeys((float) Math.toDegrees(Math.atan2(-d.x, d.z)), yaw);
             double f = keys.forward(), r = keys.right();
@@ -67,6 +77,18 @@ final class CornerWalkTest {
             if (RouteExecutor.reached(pos, true, step, false, false)) return t + 1;
         }
         return 24;
+    }
+
+    @Test void turnOffAStairWhileTheTrailingFootStillOverhangsTheLowerTread() {
+        assertEquals(24, cross(Direction.EAST, Direction.SOUTH, .36, 0, 246, false, 4, true));
+        for (var dir : Direction.Type.HORIZONTAL) {
+            var side = dir.rotateYClockwise();
+            float yaw = dir.getPositiveHorizontalDegrees() - 24;
+            for (double offset : new double[]{.23, .36, .44}) {
+                assertTrue(cross(dir, side, offset, 0, yaw, true, 4, true) < 10, "blocked at " + dir);
+                assertTrue(cross(dir, side.getOpposite(), offset, 0, yaw + 48, true, 4, true) < 10);
+            }
+        }
     }
 
     @Test void thePreviousKeysCanPushIntoBothCornersUntilTimeout() {

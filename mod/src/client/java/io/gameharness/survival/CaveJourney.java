@@ -165,12 +165,24 @@ final class CaveJourney {
                 // step toward distant air does not pay for another attempt.
                 double gain = forward(x, z);
                 if (excavating && height - Math.abs(y - level) >= 2 && gain >= 0) return true;
-                return gain >= 3 && across(x, z) <= gain + 1
-                    && (excavating || LavaSurvey.tread(sight, new BlockPos(x, y, z)));
+                if (gain < 3 || across(x, z) > gain + 1) return false;
+                var landing = new BlockPos(x, y, z);
+                return excavating || LavaSurvey.tread(sight, landing) && usable(landing, safe);
             }
 
             public boolean allowsStep(Pathfinder.Step step) {
                 var p = step.to();
+                // A survey needs a way back. Follow a witnessed stair or
+                // switchback rather than jumping into a lower gallery the
+                // player cannot climb out of. Deliberate digs are separate.
+                if (!excavating && step.kind() == Pathfinder.MoveKind.DROP) {
+                    var from = step.from();
+                    if (from.getY() - p.getY() != 1 || !Pathfinder.dry(sight.getObserved(p.up(2)))
+                            || !Perception.isSolidSupport(sight.getObserved(from.down()))
+                            || RouteExecutor.isPhysicallyUnjumpableSurface(
+                                Pathfinder.surface(p.down(), sight.getObserved(p.down())),
+                                Pathfinder.surface(from.down(), sight.getObserved(from.down())))) return false;
+                }
                 // Keep the first search on the upper shelf even just after
                 // cresting it. A failed walk can still open the lower flank.
                 if (higherCourse && !excavating && walkMisses == 0

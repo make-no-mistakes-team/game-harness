@@ -1122,8 +1122,12 @@ final class RouteExecutor {
         if (Math.abs(coast) <= .16 || Math.abs(cross) < .07 && Math.abs(coast) < .20) return null;
         int side = coast > 0 ? 1 : -1;
         BlockPos corner = to.add(-dz * side, 0, dx * side);
-        if (dryTread(corner, seen) || !dryTread(from, seen) || !dryTread(to, seen)
-                || !dryTread(from.add(-dz * side, 0, dx * side), seen)) return null;
+        if (dryTread(corner, seen) || !dryTread(from, seen) || !dryTread(to, seen)) return null;
+        // While the center is still on the launch square, the correction
+        // goes inward. A lower stair under the trailing shoulder is fine.
+        // Outside that square require supported ground for the approach.
+        if ((Math.abs(cross) > .5 || along < -.5)
+                && !dryTread(from.add(-dz * side, 0, dx * side), seen)) return null;
         double ahead = Math.min(.18, along + .08);
         return Vec3d.ofBottomCenter(from).add(ahead * dx, 0, ahead * dz);
     }

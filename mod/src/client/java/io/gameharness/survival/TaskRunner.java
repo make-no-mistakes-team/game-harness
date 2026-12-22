@@ -7691,7 +7691,8 @@ final class TaskRunner {
         }
         caveJourney.observe(player.getPos(), world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown"),
             heading, tick);
-        if (caveJourney.reached() && player.isOnGround() && !route.isMidPillar() && !route.isMidBridge()) {
+        if (caveJourney.reached() && player.isOnGround() && !route.isMidPillar() && !route.isMidBridge()
+                && !route.overLanding(feet)) {
             finishActive("completed", "underground search covered " + caveJourney.netBlocks() + " net blocks", tick);
             return;
         }
@@ -7843,7 +7844,7 @@ final class TaskRunner {
     // Test the same landed position at plan admission and at completion.
     // The apex of a jump can briefly put the feet inside the requested sphere.
     static boolean atWaypoint(RouteExecutor route, BlockPos feet, BlockPos dest, double range, boolean supported) {
-        return supported && dest != null && !route.isMidPillar() && !route.isMidBridge()
+        return supported && dest != null && !route.isMidPillar() && !route.isMidBridge() && !route.overLanding(feet)
             && feet.getSquaredDistance(dest) <= range * range;
     }
 

@@ -620,6 +620,11 @@ final class Pathfinder {
 
     private void tryDropOrStairDown(Perception p, ClientPlayerEntity player, BlockPos from, int nx, int y, int nz,
                                     Step prevStep, Options opts, List<Step> out) {
+        // A lift immediately followed by a descent only restores the old
+        // elevation or loses ground. It can bypass a failed walk across
+        // the same edge and leave a plug in the return passage. Price the
+        // walk, doorway cut or drop directly from the original tread.
+        if (prevStep != null && prevStep.kind() == MoveKind.PILLAR) return;
         // The takeoff surface does not change vanilla's safe fall distance.
         BlockState stepFeet = p.getObserved(nx, y, nz);
         BlockState stepHead = p.getObserved(nx, y + 1, nz);
@@ -656,11 +661,6 @@ final class Pathfinder {
 
         // Second: staircase excavation down by 1 block! (Clear (nx,y+1,nz), (nx,y,nz), (nx,y-1,nz) -> stand at (nx,y-1,nz) on (nx,y-2,nz))
         if (!opts.allowDigging || !opts.allowTerrainDigging || (opts.observedTravel() && !opts.crossing())) return;
-        // A pillar followed immediately by a cut stair ends level with the
-        // original tread. It can otherwise bypass the doorway's exit check,
-        // spending a block and three cuts to move one column. Let the original
-        // horizontal edge prove that opening. Natural drops were checked above.
-        if (opts.crossing() && prevStep != null && prevStep.kind() == MoveKind.PILLAR) return;
         int cdx = nx - from.getX();
         int cdz = nz - from.getZ();
         // NEVER reverse back into the immediately previous column on STAIR_DOWN — neither within a plan

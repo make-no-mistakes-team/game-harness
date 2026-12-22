@@ -8,6 +8,95 @@ import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class EntityViewTest {
+    @Test void lateralEyeContactCanLastSeveralTicksWithoutFollowingEveryStep() {
+        for (double step : new double[]{-.15, .15}) {
+            var m = new CameraMotion();
+            float yaw = 117, pitch = 14;
+            int held = 0, turns = 0;
+            for (int tick = 0; tick < 40 && held < 5; tick++) {
+                var eyes = new Vec3d((tick - 12) * step, .9, 12);
+                var direction = eyes.normalize();
+                float previous = m.targetYaw;
+                m.challenge(5, tick, yaw, pitch, direction, CameraMotion.gazeWindow(eyes), 701 + tick);
+                if (previous != m.targetYaw) turns++;
+                if (Vec3d.fromPolar(pitch, yaw).dotProduct(direction) > 1 - .025 / eyes.length()) held++;
+                else held = 0;
+                if (!m.active) continue;
+                for (double dt : new double[]{.046, .004}) {
+                    m.step(m.yawError(yaw, m.targetYaw), m.targetPitch - pitch, dt);
+                    yaw += (float) m.yawStep;
+                    pitch += (float) m.pitchStep;
+                }
+            }
+            assertEquals(5, held);
+            assertTrue(turns > 0 && turns < 10);
+        }
+    }
+
+    @Test void deliberateEyeContactUsesTheGazeWindowAndStopsInsideIt() {
+        for (double range : new double[]{4, 12, 32, 60}) {
+            for (float initial : new float[]{0, -174, 178}) {
+                var m = new CameraMotion();
+                var direction = Vec3d.fromPolar(-6, -107).normalize();
+                double window = CameraMotion.gazeWindow(direction.multiply(range));
+                float yaw = initial, pitch = 15;
+                int quiet = 0;
+                for (int tick = 0; tick < 30; tick++) {
+                    m.challenge(5, tick, yaw, pitch, direction, window, 762 + tick);
+                    m.releaseUnclaimedTravel(tick);
+                    if (!m.active) {
+                        quiet++;
+                        continue;
+                    }
+                    double aim = Vec3d.fromPolar(m.targetPitch, m.targetYaw).distanceTo(direction);
+                    assertTrue(aim > .1 * window && aim < window, "leave a visible margin");
+                    for (double dt : new double[]{.046, .004}) {
+                        m.step(m.yawError(yaw, m.targetYaw), m.targetPitch - pitch, dt);
+                        yaw += (float) m.yawStep;
+                        pitch += (float) m.pitchStep;
+                    }
+                }
+                assertTrue(Vec3d.fromPolar(pitch, yaw).dotProduct(direction) > 1 - .025 / range);
+                assertTrue(quiet >= 10);
+            }
+        }
+    }
+
+    @Test void aChallengeCannotChaseEveryTickOrRetainARevokedLook() {
+        var m = new CameraMotion();
+        var original = Vec3d.fromPolar(0, 40);
+        double room = CameraMotion.gazeWindow(original.multiply(12));
+        m.challenge(5, 0, 0, 0, original, room, 10);
+        float first = m.targetYaw;
+        for (int tick = 1; tick <= 3; tick++) {
+            m.challenge(5, tick, 0, 0, Vec3d.fromPolar(0, 40 + tick), room, 10 + tick);
+            assertEquals(first, m.targetYaw);
+        }
+        m.challenge(5, 4, 0, 0, Vec3d.fromPolar(0, 48), room, 15);
+        assertTrue(m.targetYaw > first);
+        m.releaseUnclaimedTravel(5);
+        assertFalse(m.active);
+        m.aim(0, 0, -80, 5, Motor.LookMode.COMBAT, false, 5, 88);
+        m.releaseUnclaimedTravel(6);
+        assertTrue(m.active, "the challenge no longer owns the replacement");
+    }
+
+    @Test void adjacentEyesLimitTheChallengeAndCanInvalidateAnEarlierDestination() {
+        var m = new CameraMotion();
+        var direction = Vec3d.fromPolar(0, 60).normalize();
+        var other = Vec3d.fromPolar(0, 56).multiply(20);
+        assertFalse(EndermanHunt.sameGaze(Vec3d.ZERO, direction, other));
+        double room = CameraMotion.clearance(direction, other);
+        assertTrue(room > 0 && room < CameraMotion.gazeWindow(direction.multiply(5)));
+        m.challenge(7, 1, 0, 0, direction, room, 3);
+        var aim = Vec3d.fromPolar(m.targetPitch, m.targetYaw);
+        assertTrue(CameraMotion.clearance(aim, other) > 0);
+        m.avoidGaze(other);
+        assertTrue(m.active);
+        m.avoidGaze(aim.multiply(10));
+        assertFalse(m.active);
+    }
+
     @Test void menuOwnershipCancelsEveryStrokeAndReleaseCannotReviveIt() {
         var view = new Motor.EntityView(7);
         var motion = new CameraMotion();

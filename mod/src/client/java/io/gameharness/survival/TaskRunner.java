@@ -9423,7 +9423,7 @@ final class TaskRunner {
             case LOOK -> {
                 if (scoped && !encounters.permits(work.owner, mob, player, perception, tick)) return true;
                 motor.selectBestWeapon();
-                motor.lookAtPoint(mob.getEyePos(), Motor.LookMode.FINE);
+                motor.meetGaze(mob);
                 if (scoped) encounters.challenged();
                 statusText = "drawing the enderman in";
             }
@@ -9769,7 +9769,7 @@ final class TaskRunner {
                     if (!hunt.accepts(other.getId(), tick) || !species.equals(Registries.ENTITY_TYPE.getId(other.getType()).getPath())
                             || FoodRecovery.fishing(species) && hunt.avoidedSchool(other.getPos(), tick)
                             || !safeQuarry(player, other.getBlockPos())) continue;
-                    motor.lookAtPoint(other.getPos(), Motor.LookMode.NORMAL);
+                    motor.aimAtEntity(other, false);
                     statusText = "checking another approach to " + species;
                     return true;
                 }

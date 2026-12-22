@@ -37,6 +37,8 @@ final class CameraMotion {
     private boolean lateFrame;
     private boolean safety;
     private GuardLook guardLook;
+    private int challengeId = -1, challengedAt;
+    private Vec3d sighting;
 
     Motor.LookMode mode() { return mode; }
     boolean travel() { return travel; }
@@ -52,6 +54,7 @@ final class CameraMotion {
         lateFrame = false;
         active = false;
         guardLook = null;
+        challengeId = -1;
         fixation = coursePosition = null;
         courseTick = proposalTick = inspectionTick = -10;
         atRest = true;
@@ -282,6 +285,7 @@ final class CameraMotion {
 
     void aim(float yaw, float pitch, float targetYaw, float targetPitch, Motor.LookMode mode,
              boolean travel, boolean working, boolean safety, int tick, long sample) {
+        challengeId = -1;
         boolean reset = !active || this.mode != mode || this.travel != travel || this.working != working;
         reset |= safety && !this.safety;
         this.safety = safety;
@@ -306,8 +310,58 @@ final class CameraMotion {
         aimTick = tick;
     }
 
+    // Measure the gaze window as a chord between unit rays. A bystander
+    // can narrow the usable part even when the central ray is clear.
+    static double gazeWindow(Vec3d relative) {
+        return Math.sqrt(.05 / Math.max(.1, relative.length()));
+    }
+
+    static double clearance(Vec3d direction, Vec3d bystander) {
+        return direction.distanceTo(bystander.normalize()) - gazeWindow(bystander);
+    }
+
+    void avoidGaze(Vec3d bystander) {
+        if (active && challengeId != -1 && clearance(Vec3d.fromPolar(targetPitch, targetYaw), bystander) <= 0) stop();
+    }
+
+    void challenge(int id, int tick, float yaw, float pitch, Vec3d direction, double room, long sample) {
+        if (room <= 0 || direction.lengthSquared() < .01) {
+            stop();
+            return;
+        }
+        Vec3d current = Vec3d.fromPolar(pitch, yaw);
+        boolean same = challengeId == id && tick >= aimTick && tick - aimTick <= 1;
+        if (current.distanceTo(direction) <= .9 * room) {
+            stop();
+            sighting = direction;
+            challengeId = id;
+            aimTick = tick;
+            return;
+        }
+        if (same && active && (tick - challengedAt < 4
+                || Vec3d.fromPolar(targetPitch, targetYaw).distanceTo(direction) < .8 * room)) {
+            aimTick = tick;
+            return;
+        }
+        double dy = MathHelper.wrapDegrees(Math.toDegrees(Math.atan2(-direction.x, direction.z)) - yaw);
+        double dp = -Math.toDegrees(Math.atan2(direction.y, direction.horizontalLength())) - pitch;
+        double width = Math.toDegrees(room);
+        // Favor the far side if the target crosses away from the hand.
+        // Recheck the live gaze before another correction, never chase a pixel.
+        boolean crossing = same && direction.distanceTo(sighting) > .08 * room
+            && direction.subtract(sighting).dotProduct(direction.subtract(current)) > 0;
+        double portion = 1 + (crossing ? .54 : -.5) * width / Math.hypot(dy, dp);
+        double step = .3 * width;
+        float toYaw = yaw + (float) (step * Math.rint(dy * portion / step));
+        float toPitch = Math.clamp(pitch + (float) (step * Math.rint(dp * portion / step)), -89.5f, 89.5f);
+        aim(yaw, pitch, toYaw, toPitch, Motor.LookMode.FINE, false, tick, sample);
+        sighting = direction;
+        challengeId = id;
+        challengedAt = tick;
+    }
+
     void releaseUnclaimedTravel(int tick) {
-        if (active && travel && aimTick != tick) stop();
+        if (active && (travel || challengeId != -1) && aimTick != tick) stop();
     }
 
     void begin(double dy, double dp, Motor.LookMode mode, long sample, boolean travel) {

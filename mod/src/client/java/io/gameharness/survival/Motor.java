@@ -1378,6 +1378,27 @@ final class Motor {
         coarseGlanceCooldown = 6 + Math.floorMod(mix(seed ^ tick), 5);
     }
 
+    // Called only for a currently permitted challenge with clear sight.
+    void meetGaze(net.minecraft.entity.mob.EndermanEntity target) {
+        if (!worldViewAvailable()) return;
+        var player = client.player;
+        Vec3d eye = player.getEyePos();
+        Vec3d relative = target.getEyePos().subtract(eye);
+        Vec3d direction = relative.normalize();
+        double room = CameraMotion.gazeWindow(relative);
+        for (var other : perception.visibleLiving()) {
+            if (other != target && other instanceof net.minecraft.entity.mob.EndermanEntity && player.canSee(other)) {
+                var bystander = other.getEyePos().subtract(eye);
+                motion.avoidGaze(bystander);
+                room = Math.min(room, CameraMotion.clearance(direction, bystander));
+            }
+        }
+        focused = true;
+        motion.challenge(target.getId(), tick, player.getYaw(), player.getPitch(), direction, room,
+            mix(seed + ++gestureSeq * 0x9e3779b97f4a7c15L));
+        aimRevision++;
+    }
+
     void aimAtEntity(Entity target, boolean urgentHostile) {
         var player = client.player;
         if (player == null || target == null || !target.isAlive()) return;

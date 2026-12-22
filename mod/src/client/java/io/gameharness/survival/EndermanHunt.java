@@ -384,6 +384,6 @@ final class EndermanHunt {
     }
 
     static void faceBody(Motor motor, EndermanEntity target) {
-        motor.lookAtPoint(target.getPos().add(0, target.getHeight() * .38, 0), Motor.LookMode.COMBAT);
+        motor.aimAtEntity(target, true);
     }
 }

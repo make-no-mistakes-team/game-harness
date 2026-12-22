@@ -2,7 +2,7 @@ package io.gameharness.survival;
 
 /** A transfer in yaw/pitch space. A moving or interrupted target is resolved from live error. */
 final class ViewStroke {
-    private double duration, center, power, pivot, share, bend, skew, entry;
+    private double duration, center, power, pivot, share, bend, entry;
     private double normalYaw, normalPitch;
     private double elapsed, completed, offset;
     private double maxTurn, maxRate;
@@ -11,8 +11,46 @@ final class ViewStroke {
     private double previousPace, nextPace, paceWeight;
     private boolean sharePace;
 
-    void idle(double dt) { paceWeight = Math.max(0, paceWeight - dt); }
-    void forgetPace() { paceWeight = 0; }
+    private double q0, q1, q2, q3;
+    private double speed, delay, cadence, stopMargin;
+    private boolean profiled;
+
+    void idle(double dt) {
+        paceWeight = Math.max(0, paceWeight - dt);
+        observeFrame(dt);
+    }
+
+    void forgetPace() {
+        paceWeight = cadence = 0;
+    }
+
+    // Principal components of lateral offsets along directed human strokes.
+    // The four sampled weights describe one path. Multiply its cubic by
+    // a window with fixed endpoints so a late correction can cross the
+    // original bearing without moving the endpoint.
+    private void profile(long sample, double scale) {
+        long bits = Long.rotateLeft(sample * 0x9e3779b97f4a7c15L, 17) ^ 0x8080808080808080L;
+        double a = .029 + .170 * scale + (.95 - .24 * scale) * deviation(bits, 0);
+        double b = deviation(bits, 8);
+        b = -.210 - .489 * scale + ((b < 0 ? .49 : 1.11) - .25 * scale) * b;
+        double c = (.90 - .30 * scale) * deviation(bits, 16);
+        double d = (.84 - .33 * scale) * deviation(bits, 24);
+        q0 = .693 + .093 * a - .301 * b - .111 * c + .010 * d;
+        q1 = -.064 + .718 * a + .170 * b + .094 * c + .438 * d;
+        q2 = .222 - .161 * a + .182 * b + .907 * c - .067 * d;
+        q3 = -.109 + .331 * a - .201 * c - 1.261 * d;
+        double peak = .32;
+        for (int i = 1; i < 16; ++i) peak = Math.max(peak, Math.abs(shape(i / 16.0)));
+        q0 /= peak;
+        q1 /= peak;
+        q2 /= peak;
+        q3 /= peak;
+    }
+
+    private double shape(double progress) {
+        double x = 2 * progress - 1;
+        return (1 - x * x) * (q0 + x * (q1 + x * (q2 + x * q3)));
+    }
 
     private static double unit(long bits, int shift) {
         return (((bits >>> shift) & 255) + .5) / 256;
@@ -25,7 +63,7 @@ final class ViewStroke {
     }
 
     void begin(double yaw, double pitch, double yawRate, double pitchRate, Motor.LookMode mode,
-               boolean travel, boolean working, long sample) {
+               boolean travel, boolean working, long sample, double tolerance) {
         elapsed = completed = offset = 0;
         pendingYaw = pendingPitch = remaining = 0;
         double span = Math.max(.001, Math.hypot(yaw, pitch));
@@ -43,14 +81,15 @@ final class ViewStroke {
             pace += paceWeight * (previousPace - pace);
             nextPace = pace;
         }
-        if (urgent || span < 3) {
+        profiled = !urgent && span >= 3;
+        if (!profiled) {
             // No fit for emergency responses or corrections near the mouse resolution.
             double base = span < 16 ? .04 + .031 * Math.sqrt(span)
                 : .149 + .00093 * span + .00055 * Math.max(0, span - 90);
             duration = urgent ? .76 * base * (1 + .05 * pace) : base * (1 + .16 * pace);
             center = .5;
             power = urgent ? 1.95 : 1.45;
-            pivot = share = bend = skew = 0;
+            pivot = share = bend = 0;
         } else {
             // Rotate each byte by half its range. Zero-filled samples select central values.
             transfer(span, normalYaw * normalYaw, deliberate || mode == Motor.LookMode.FINE,
@@ -73,10 +112,21 @@ final class ViewStroke {
         // A fast interrupted sweep needs to slow before accelerating
         // in a conflicting direction. Never replay a stale aim or defer
         // a rescue. Aligned targets keep their incoming velocity.
-        double speed = Math.hypot(yawRate, pitchRate);
-        double alignment = carry * span / Math.max(speed, 1);
+        double incoming = Math.hypot(yawRate, pitchRate);
+        double alignment = carry * span / Math.max(incoming, 1);
+        delay = 0;
+        stopMargin = travel && !working ? .9 * tolerance : 0;
+        // Allow for the longer braking phase of a full sweep. On a compatible
+        // handoff choose the side of the arc that follows actual hand motion.
+        if (profiled && !working) duration *= 1 - .06 * Math.clamp((span - 12) / 12, 0, 1);
+        if (sharePace && alignment > .45 && incoming > 60) {
+            double tangent = yawRate * normalYaw + pitchRate * normalPitch;
+            if (Math.abs(tangent) > .12 * incoming && tangent * bend * shape(.1) < 0) bend = -bend;
+            entry = Math.min(3.6, carry * duration);
+        }
+        speed = incoming * Math.clamp(alignment, 0, 1);
         transitionTime = 0;
-        reorientation = urgent ? 0 : .075 * Math.clamp((speed - 90) / 260, 0, 1)
+        reorientation = urgent ? 0 : .075 * Math.clamp((incoming - 90) / 260, 0, 1)
             * Math.clamp((.7 - alignment) / .95, 0, 1);
     }
 
@@ -106,12 +156,12 @@ final class ViewStroke {
             power = 1.741 + .251 * x - (.13 + .066 * x) * vertical - .155 * residual
                 + (.222 + .044 * x + .169 * Math.abs(residual) + .087 * residual) * deviation(sample, 24);
         }
-        // Coarse travel aim enters its acceptance band before the sampled endpoint.
+        // Travel can stop inside its wider acceptance band. Work previews
+        // still need the slower timing of repeated placement gestures.
         if (travel) {
-            // Spread the first frame of an ordinary turn and shorten its slow tail.
-            duration *= action ? 1.28 : 1.22;
-            center -= action ? .13 : .10;
-            power *= 1.14;
+            duration *= action ? 1.28 : 1.10;
+            center -= action ? .13 : .055;
+            power *= action ? 1.14 : 1.04;
         }
         center = Math.clamp(center, .25, .75);
         power = Math.clamp(power, 1.15, 3.15);
@@ -119,7 +169,8 @@ final class ViewStroke {
             - (action ? .162 : travel ? .088 : 0) + .918 * residual + (split ? .747 : 0)
             + .76 * deviation(sample, 32);
         bend = Math.copySign(Math.min(9, span * Math.min(.18, Math.exp(logBow))), (sample & 1) == 0 ? 1 : -1);
-        skew = (unit(sample, 40) - .5) * 2.4;
+        // Scale the components by the log width relative to a 5% bend.
+        profile(sample, Math.clamp(logBow - Math.log(.05), -1.7, 1.5));
     }
 
     boolean ended() { return completed >= 1 && remaining == 0; }
@@ -166,6 +217,32 @@ final class ViewStroke {
         return t * u * u * (1 - .5 * u);
     }
 
+    private void observeFrame(double dt) {
+        if (cadence == 0) cadence = dt;
+        cadence += Math.min(1, dt * 12) * (dt - cadence);
+    }
+
+    private double frameLimit(double yaw, double pitch, double dt) {
+        observeFrame(dt);
+        double limit = Math.min(maxTurn, maxRate * dt);
+        if (!profiled) return limit;
+
+        // A short frame following a long one cannot spend a full frame's
+        // turn allowance. The fitted upper acceleration depends on the
+        // preceding achieved speed in degrees per second.
+        limit = Math.min(limit, maxTurn * dt / cadence);
+        double acceleration = 6020 + 42.26 * speed;
+
+        // Invert the fitted stopping distance d = b*v + .00003243*v².
+        // Count half the render interval to the mean velocity sample.
+        // Longer frames need earlier braking near contact. Leave room
+        // for the last small correction inside the acceptance band.
+        double distance = Math.max(.15, Math.hypot(yaw, pitch) + .25 - stopMargin);
+        double b = .0111 + .5 * dt + Math.clamp(dt - .016, 0, .011) * Math.max(0, 1 - distance / 12);
+        double approach = 2 * distance / (b + Math.sqrt(b * b + 4 * .00003243 * distance));
+        return Math.min(limit, dt * Math.min(speed + dt * acceleration, approach));
+    }
+
     /** Propagate the elapsed interval and stretch it if the actual frame budget is smaller. */
     void advance(CameraMotion motion, double yaw, double pitch, double dt) {
         // A superseded aim that never reached a frame has no pace to carry forward.
@@ -186,32 +263,45 @@ final class ViewStroke {
             travel = directedTime(transitionTime + dt) - directedTime(transitionTime);
             transitionTime += dt;
         }
-        double at = Math.min(1, (elapsed + travel) / duration);
-        double limit = Math.min(maxTurn, maxRate * dt);
+        // A clipped frame can recover a little time over subsequent frames.
+        // Keep the remaining motion on the curve instead of jumping to catch up.
+        double recovery = profiled ? Math.min(delay, travel * .25) : 0;
+        double at = Math.min(1, (elapsed + travel + recovery) / duration);
+        double limit = frameLimit(yaw, pitch, dt);
+        double previous = elapsed / duration;
         for (int attempt = 0; ; attempt++) {
             double next = Math.clamp(progress(at), completed, 1);
             double fraction = next == 1 ? 1 : (next - completed) / (1 - completed);
-            double deflection = 4 * bend * next * (1 - next) * (1 + skew * (.5 - next));
+            double deflection = bend * shape(next);
             double cross = deflection - (1 - fraction) * offset;
             double dy = fraction * yaw + normalYaw * cross;
             double dp = fraction * pitch + normalPitch * cross;
             double step = Math.hypot(dy, dp);
             if (step <= limit) {
+                speed = step / dt;
                 motion.yawStep = dy;
                 motion.pitchStep = dp;
                 completed = next;
+                delay = Math.clamp(delay + travel - (at * duration - elapsed), 0, .045);
                 elapsed = at * duration;
                 offset = deflection;
                 return;
             }
-            if (attempt == 5) {
+            // With a moving target the error can grow even at the end of
+            // the pulse. If its remaining fraction loses precision, take the
+            // bounded step and let the next update plan from the actual pose.
+            if (attempt == 5 || profiled && 1 - completed < 1e-8) {
+                speed = limit / dt;
                 motion.yawStep = dy * limit / step;
                 motion.pitchStep = dp * limit / step;
                 completed = 1;
                 return;
             }
-            double previous = elapsed / duration;
-            at = previous + (at - previous) * .92 * limit / step;
+            // Near launch distance grows roughly quadratically in time.
+            // Retain more of that frame before refining the time bound.
+            double scale = limit / step;
+            if (profiled && attempt == 0 && completed < .25) scale = Math.sqrt(scale);
+            at = previous + (at - previous) * .92 * scale;
         }
     }
 }

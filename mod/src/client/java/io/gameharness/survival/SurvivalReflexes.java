@@ -60,8 +60,7 @@ final class SurvivalReflexes {
     private String activeStatus;
     private boolean recoverySwap;
     private int eatingTicks;
-    private int mealLookTicks;
-    private float mealLookYaw;
+    private final MealSight mealSight = new MealSight();
     final FoodRecovery foodRecovery = new FoodRecovery();
     EndermanHunt enderman;
     private int hurtLookTicks;
@@ -145,7 +144,7 @@ final class SurvivalReflexes {
         combatStance = CombatPlanner.CombatStance.AUTO;
         recoverySwap = false;
         eatingTicks = 0;
-        mealLookTicks = 0;
+        mealSight.reset();
         breathEscape.reset();
         pursuit.reset();
         meleeGuard.clear();
@@ -682,7 +681,7 @@ final class SurvivalReflexes {
         int foodLevel = player.getHungerManager().getFoodLevel();
         if (!needsFood(player.getHealth(), foodLevel, recoveringFromFire)) {
             eatingTicks = 0;
-            mealLookTicks = 0;
+            mealSight.reset();
             return false;
         }
         if ((client.currentScreen != null || gui.isBusy()) && eatingTicks == 0
@@ -708,24 +707,29 @@ final class SurvivalReflexes {
         closeScreenIfOpen();
         if (player.isUsingItem() && client.interactionManager != null) RangedSkill.interruptUse(player, client.interactionManager);
         player.getInventory().selectedSlot = slot;
-        if (shouldTurnAwayBeforeEating(client.currentScreen != null,
-                isCrosshairOnInteractiveBlock(world), eatingTicks, player.isUsingItem())) {
-            // Choose one clear line of sight, not another 75 degrees from
-            // the new yaw on every tick while a workstation fills the view.
-            if (mealLookTicks == 0) mealLookYaw = player.getYaw();
-            if (++mealLookTicks > 24) {
-                mealLookTicks = 0;
-                mealRetryTick = lastTickSeen + 20;
-                return false;
-            }
-            motor.lookAtAngles(mealLookYaw, mealLookTicks <= 12 ? -55f : 65f, Motor.LookMode.SCAN);
-            eatingTicks = 0;
-            activeStatus = "looking away from workstation to eat";
+        boolean open = client.currentScreen != null;
+        boolean ready = !shouldTurnAwayBeforeEating(open,
+            !MealSight.clearHit(client.crosshairTarget, world::getBlockState), eatingTicks, player.isUsingItem());
+        var step = mealSight.check(lastTickSeen, player.getYaw(), player.getPitch(), open, ready,
+            (yaw, pitch) -> MealSight.clear(player, world, yaw, pitch));
+        if (step == MealSight.Step.LOOK) {
+            var aim = mealSight.aim();
+            motor.lookAtAngles(aim.yaw(), aim.pitch(), Motor.LookMode.NORMAL);
         } else {
-            mealLookTicks = 0;
+            // Do not finish a previous turn while waiting for the crosshair or eating.
+            motor.clearAim();
+        }
+        if (step == MealSight.Step.READY) {
             motor.requestHoldUse();
             eatingTicks++;
             activeStatus = "eating food";
+        } else {
+            eatingTicks = 0;
+            if (step == MealSight.Step.RETRY) {
+                mealRetryTick = lastTickSeen + 20;
+                return false;
+            }
+            activeStatus = "looking away from workstation to eat";
         }
         return true;
     }
@@ -790,14 +794,6 @@ final class SurvivalReflexes {
     static boolean shouldTurnAwayBeforeEating(boolean screenOpen, boolean crosshairInteractive,
                                               int eatingTicks, boolean playerUsingItem) {
         return screenOpen || crosshairInteractive || (eatingTicks >= 8 && !playerUsingItem);
-    }
-
-    private boolean isCrosshairOnInteractiveBlock(ClientWorld world) {
-        if (world == null || !(client.crosshairTarget instanceof BlockHitResult bhr)
-                || bhr.getType() != HitResult.Type.BLOCK) {
-            return false;
-        }
-        return isInteractiveBlockForUse(world.getBlockState(bhr.getBlockPos()));
     }
 
     /** True for blocks whose right-click action opens a screen or toggles state instead of eating food. */

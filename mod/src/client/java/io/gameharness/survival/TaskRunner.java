@@ -10870,7 +10870,7 @@ final class TaskRunner {
         int nz = (int) Math.floor(player.getZ() + dz * 0.95);
         if (player.isOnGround() && hasDangerousDropAhead(nx, player.getBlockY(), nz)) {
             if (tryTerrainPassage(player, world, null, currentTick)) return;
-            motor.lookAtPoint(new Vec3d(nx + 0.5, player.getY() - 1, nz + 0.5), Motor.LookMode.NORMAL);
+            motor.inspectFooting(new Vec3d(nx + 0.5, player.getY() - 1, nz + 0.5));
             exploreStuckTicks += 2;
             return;
         }
@@ -10896,12 +10896,12 @@ final class TaskRunner {
         boolean stepUpAhead = headroomClear && !unjumpableAhead && shouldStepUpAlongHeading(player, world, headingRad);
         boolean jump = stepUpAhead || (!unjumpableAhead && player.horizontalCollision && headroomClear) || player.isTouchingWater();
 
-        // Humanized discrete curved glances left/right while marching along the committed dry-land heading
-        // (holds each gaze fixation still instead of robotic continuous sine-wave camera panning!)
+        // Read the next rise in the direction of travel. A new course or
+        // actual change of vantage can move the look while marching.
         float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         if (landmark != null)
             motor.lookAlongTravel(moveYaw, 8, Math.sqrt(landmark.getSquaredDistance(player.getBlockPos())));
-        else motor.lookAroundHumanized(moveYaw, 4.0f, 52.0f, 8.0f, currentTick, Motor.LookMode.NORMAL);
+        else motor.lookAlongTravel(moveYaw, Motor.gradePitch(stepUpAhead ? 1 : 0), Double.POSITIVE_INFINITY);
         motor.moveToward(target, !player.isTouchingWater(), jump, false, false);
     }
 

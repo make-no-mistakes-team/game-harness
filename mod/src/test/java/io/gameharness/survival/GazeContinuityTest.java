@@ -11,6 +11,44 @@ import static io.gameharness.survival.Pathfinder.MoveKind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GazeContinuityTest {
+    @Test void onlyAFreshRequestAfterRealProgressCanConfirmAnInterruptedReturn() {
+        for (int gap : new int[]{1, 2, 3, 5}) {
+            for (var next : new Vec3d[]{new Vec3d(.45, 0, 0), Vec3d.ZERO, new Vec3d(-.4, 0, 0),
+                    new Vec3d(.45, -1, 0), new Vec3d(0, 0, .45)}) {
+                var m = new CameraMotion();
+                m.observe(Vec3d.ZERO, 64);
+                for (int t = 0; t < 3; t++) {
+                    assertTrue(m.followCourse(Vec3d.ZERO, 64, 10, -90, 10, 1.1, false, t, 0x808080));
+                    m.aim(64, 10, m.travelYaw, m.travelPitch, Motor.LookMode.NORMAL, true, t, 32);
+                    assertEquals(64, m.targetYaw);
+                }
+                for (int t = 3; t < 3 + gap; t++) {
+                    m.releaseUnclaimedTravel(t);
+                    assertFalse(m.active);
+                    assertEquals(0, m.yawStep);
+                }
+                assertFalse(m.followCourse(next, 64, 10, -90, 10, .45, false, 3 + gap, 0x808080));
+                assertTrue(m.followCourse(next, 64, 10, -90, 10, 1.1, false, 3 + gap, 0x808080));
+                boolean aligned = gap <= 3 && next.x > .2 && next.y == 0;
+                assertEquals(aligned ? -90 : 64, m.travelYaw, .1);
+            }
+        }
+    }
+
+    @Test void aGazeRequestBetweenStepsRevokesThePreviousCourseConfirmation() {
+        var m = new CameraMotion();
+        m.observe(Vec3d.ZERO, 64);
+        for (int t = 0; t < 3; t++) {
+            m.followCourse(Vec3d.ZERO, 64, 10, -90, 10, 1.1, false, t, 0x808080);
+            m.aim(64, 10, m.travelYaw, m.travelPitch, Motor.LookMode.NORMAL, true, t, 35);
+        }
+        m.releaseUnclaimedTravel(3);
+        m.aim(64, 10, 64, 8, Motor.LookMode.COMBAT, false, 3, 51);
+        m.stop();
+        assertTrue(m.followCourse(new Vec3d(.4, 0, 0), 64, 8, -90, 10, 1.1, false, 4, 0x808080));
+        assertEquals(64, m.travelYaw);
+    }
+
     private static final Motor.RouteAim AIM = new Motor.RouteAim(71);
 
     private static Pathfinder.Step step(BlockPos from, BlockPos to, Pathfinder.MoveKind kind) {

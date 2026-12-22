@@ -69,21 +69,31 @@ final class CameraMotion {
             if (work || working || !active || !travel || fixation == null || coursePosition == null
                     || tick - courseTick != 1 || Math.abs(MathHelper.wrapDegrees(bearing - courseYaw)) > 28
                     || Math.abs(grade - coursePitch) > 10) return false;
-            double angle = Math.toRadians(bearing);
-            double dx = pos.x - coursePosition.x, dz = pos.z - coursePosition.z;
-            double along = dz * Math.cos(angle) - dx * Math.sin(angle);
-            if (along < .035 || along * along < .5 * (dx * dx + dz * dz)) return false;
+            if (!advancing(pos, bearing, .035)) return false;
             if (turnTick == tick - 1 && Math.abs(MathHelper.wrapDegrees(bearing - turnBearing)) < 35)
                 turnTick = tick;
             courseTick = tick;
             travelYaw = targetYaw;
             travelPitch = targetPitch;
         } else {
+            // A new full request may confirm the same return after a brief
+            // gap. Use displacement only, never replay the suspended stroke.
+            if (!active && !work && coursePosition != null && tick - turnTick <= 4 && tick > turnTick
+                    && Math.abs(pos.y - coursePosition.y) <= .55
+                    && Math.abs(MathHelper.wrapDegrees(bearing - turnBearing)) < 28
+                    && advancing(pos, bearing, .18)) turnTick = tick;
             focusTravel(pos, yaw, bearing, grade, distance, tick, sample);
             if (!work) resumeCourse(yaw, pitch, tick);
         }
         coursePosition = pos;
         return true;
+    }
+
+    private boolean advancing(Vec3d pos, float bearing, double minimum) {
+        double angle = Math.toRadians(bearing);
+        double dx = pos.x - coursePosition.x, dz = pos.z - coursePosition.z;
+        double along = dz * Math.cos(angle) - dx * Math.sin(angle);
+        return along >= minimum && along * along >= .5 * (dx * dx + dz * dz);
     }
 
     // Sample a point in the lane on a change of course or vantage, not every
@@ -290,7 +300,7 @@ final class CameraMotion {
         reset |= safety && !this.safety;
         this.safety = safety;
         if (!travel) {
-            fixation = null;
+            fixation = coursePosition = null;
             proposalTick = -10;
         }
         this.working = working;
@@ -361,7 +371,11 @@ final class CameraMotion {
     }
 
     void releaseUnclaimedTravel(int tick) {
-        if (active && (travel || challengeId != -1) && aimTick != tick) stop();
+        if (!active || aimTick == tick || !travel && challengeId == -1) return;
+        Vec3d prior = travel && !working && !safety && courseTick == aimTick && turnTick == aimTick
+            ? coursePosition : null;
+        stop();
+        coursePosition = prior;
     }
 
     void begin(double dy, double dp, Motor.LookMode mode, long sample, boolean travel) {

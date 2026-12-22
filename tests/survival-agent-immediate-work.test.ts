@@ -67,6 +67,25 @@ test("explicit wait is respected and no repeated choice spends the same opportun
   }
 });
 
+test("use a funded resource opportunity before offering another general look", async () => {
+  const dir = await mkdtemp(join(tmpdir(),"resource-choice-"));
+  const sent:string[][] = [];
+  const work = new ImmediateWork(system(async(_st,choices)=>{
+    sent.push(choices.map(o=>o.id));
+    return {id:"wait",latencyMs:200,confidence:.6};
+  }),dir,new AbortController().signal,async()=>{});
+  try {
+    const view = {...rock,id:"fast-2",kind:"explore",target:"viewpoint"};
+    const berry = {...rock,id:"fast-3",kind:"gather_food",target:"sweet_berries"};
+    work.observe({...idle,fastOptions:[view,rock,berry]},true);
+    while (work.busy()) await Bun.sleep(1);
+    expect(sent).toEqual([[rock.id,berry.id]]);
+    work.observe({...idle,tick:1410,fastOptions:[view]},true);
+    while (work.busy()) await Bun.sleep(1);
+    expect(sent[1]).toEqual([view.id]);
+  } finally { await work.drain(); await rm(dir,{recursive:true,force:true}); }
+});
+
 test("a slow choice that misses actor consumption can be retried after tick 35", async () => {
   const dir = await mkdtemp(join(tmpdir(),"missed-choice-"));
   const events:string[] = [];

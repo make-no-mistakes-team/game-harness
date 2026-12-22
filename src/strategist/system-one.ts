@@ -492,7 +492,7 @@ export function createSystemOneDecider(config: SystemOneConfig | null): SystemOn
       // or resolve against a caller's possibly changed list after awaiting.
       const ids = new Map<string, string>([["wait", "wait"]]);
       const criteria: Record<string, string> = {
-        wait: "Stay safe. Wait when the options are unsafe, redundant, speculative or would waste a trip or supplies.",
+        wait: "Concrete immediate danger, low health under attack, or all offered work is already done or unsafe.",
       };
       for (const candidate of choices) {
         const id = candidate?.id, text = candidate?.description;
@@ -507,8 +507,11 @@ export function createSystemOneDecider(config: SystemOneConfig | null): SystemOn
       if (!state) return null;
       const immediateWork: SystemOneChoiceQuestion = {
         type: "choice",
-        instructions: "Choose one useful immediate Survival action while the strategist is busy. Protect current work, " +
-          "safety and supplies. A remembered location or a sound does not establish access. Prefer wait over busywork.",
+        instructions: "Which action should the player start right now? The main order queue is empty. " +
+          "Each work option is a checked local opportunity on reachable dry ground. The player rechecks safety, stops " +
+          "when the main plan arrives and cannot spend blocks. Prefer visible food while hungry, a useful item or " +
+          "resource after a shortfall, then a fresh view of unexplored terrain. Wait if there is evidence of danger " +
+          "or no useful option. A past failed approach does not rule out a new safe one.",
         criteria,
       };
       return ask(state, { immediateWork }, signal, (answers, latencyMs) => {

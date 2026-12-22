@@ -4,10 +4,9 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { SystemOneDecider, SystemOneInputState } from "./system-one.ts";
 
-const word = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 const offer = z.strictObject({
   id: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/).refine(v => v !== "wait"),
-  kind: word, target: z.string().regex(/^[a-zA-Z0-9_:-]{1,48}$/), count: z.int().min(0).max(64),
+  kind: z.enum(["mine_stone","gather_wood","collect_drops","gather_food","explore"]), target: z.string().regex(/^[a-zA-Z0-9_:-]{1,48}$/), count: z.int().min(0).max(64),
   pos: z.tuple([z.int(),z.int(),z.int()]), maxTicks: z.int().positive().max(600),
   reason: z.string().min(1).max(96).regex(/^[a-zA-Z0-9 ,.'()-]+$/),
 });
@@ -21,8 +20,13 @@ interface Snapshot extends SystemOneInputState {
 type RecordEvent = (type: string, fields: Record<string, unknown>) => Promise<void>;
 type Context = { run: string; life: number; visit: number; dimension: string; basisTick: number };
 
-function description({kind,target,count,pos,maxTicks,reason}: Option) {
-  return `${kind} ${target} x${count} at ${pos.join(", ")} for up to ${maxTicks} ticks. ${reason}`;
+export function describeOption({kind,target,pos,maxTicks,reason}: Option) {
+  const action = kind === "gather_food" ? "Harvest ripe berries to replenish food"
+    : kind === "mine_stone" ? "Mine stone to obtain needed cobblestone with the equipped pickaxe"
+    : kind === "gather_wood" ? "Gather a needed log from a tree"
+    : kind === "collect_drops" ? "Pick up the visible " + target.replaceAll("_"," ")
+    : "If supplies are covered, inspect a fresh viewpoint";
+  return `${action}. ${reason}. Site ${pos.join(", ")}. Limit ${Math.ceil(maxTicks/20)}s.`;
 }
 
 // The actor offers the operations. This object cannot invent a task, spend
@@ -80,7 +84,11 @@ export class ImmediateWork {
     // Java retires every accepted ID. Only a still-offered ID is retryable.
     for (const [id, basis] of this.offeredAt)
       if (st.tick - basis > 35) this.offeredAt.delete(id);
-    const fresh = result.data.filter(c => !this.reviewed.has(c.id) && !this.offeredAt.has(c.id));
+    const remaining = result.data.filter(c => !this.reviewed.has(c.id) && !this.offeredAt.has(c.id));
+    // The actor only offers items that address a concrete shortfall.
+    // Present another look only when there is no such gain to choose.
+    const gains = remaining.filter(c => c.kind !== "explore");
+    const fresh = gains.length ? gains : remaining;
     if (!fresh.length) return;
     this.cancel = new AbortController();
     this.lastTick = st.tick;
@@ -110,7 +118,7 @@ export class ImmediateWork {
 
   private async request(st: Snapshot, offered: Option[], context: Context, signal: AbortSignal) {
     const request = ++this.sequence;
-    const choices = offered.map(o => ({id:o.id,description:description(o)}));
+    const choices = offered.map(o => ({id:o.id,description:describeOption(o)}));
     const details = { request, basisTick: st.tick, life: st.life, visit: st.visit,
       candidates: offered.map(o => ({id:o.id,kind:o.kind,target:o.target})) };
     const result = await this.system.chooseWork!(st, choices, signal);

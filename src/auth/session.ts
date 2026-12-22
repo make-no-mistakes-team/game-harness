@@ -2,6 +2,7 @@ import type { ApiKeyResolveContext, ResolvedApiKey } from "@oh-my-pi/pi-ai/auth-
 import type { StreamFn } from "@oh-my-pi/pi-agent-core/types";
 import type { Effort } from "@oh-my-pi/pi-catalog/effort";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
+import type { ContextLimits } from "../shared/auth-types.ts";
 
 /**
  * Ownership, not a notification callback. Register before starting allocation.
@@ -26,7 +27,9 @@ export interface InferenceSessionConsumer {
  */
 export interface SelectedAccountInferenceSession {
   readonly sessionId: string;
+  readonly accountScope?: string;
   readonly model: Model;
+  readonly contextLimits?: ContextLimits;
   readonly thinkingLevel: Effort | undefined;
   readonly singleInferenceDispatch: boolean;
   readonly streamFn: StreamFn | undefined;

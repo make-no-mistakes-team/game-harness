@@ -238,7 +238,7 @@ try {
     assert.equal(actual.apiKey, token(1));
     const provenance: ResolvedApiKey = {
       ...actual, afterSiblingWait: true,
-      oauthIdentity: { orgId: "offline-org", region: "eu", inferenceRegion: "eu" },
+      oauthIdentity: { accountId: "owned-account" },
     };
     let observedContext: ApiKeyResolveContext | undefined;
     keys.resolver = () => context => { observedContext = context; return provenance; };
@@ -421,7 +421,9 @@ try {
     const agent = await creating;
     assert.ok(agent instanceof Agent);
     await closing;
-    assert.throws(() => agent.getApiKey?.(agent.state.model));
+    const model = agent.state.model;
+    assert.ok(model);
+    assert.throws(() => agent.getApiKey?.(model));
     await manager.releaseAgent(agent);
     await manager.releaseAgent(agent);
   } else throw new Error("Unknown auth fixture scenario");

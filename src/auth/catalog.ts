@@ -1,23 +1,70 @@
 import { mapOpenAIReasoningEffort } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { resolveMaxContextWindow } from "@oh-my-pi/pi-catalog/compat/context-window";
 import { AmbiguousIdentityError } from "@oh-my-pi/pi-catalog/compat/taxonomy";
 import { fetchCodexModels } from "@oh-my-pi/pi-catalog/discovery/codex";
-import { THINKING_EFFORTS, type Effort } from "@oh-my-pi/pi-catalog/effort";
+import { STANDARD_EFFORTS, type Effort } from "@oh-my-pi/pi-catalog/effort";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { modelKind, type Model } from "@oh-my-pi/pi-catalog/types";
 import { discoveryFetch, isRecord } from "@oh-my-pi/pi-catalog/utils";
 import { CODEX_BASE_URL, applyCodexResidencyHeader } from "@oh-my-pi/pi-catalog/wire/codex";
 import { survivalModelIdentity } from "../shared/goals.ts";
+import type { ContextLimits } from "../shared/auth-types.ts";
+import { assertPrivateTransport } from "./privacy.ts";
 
 // The backend gates both the roster and Responses on the client version.
-// Match the published @openai/codex release; pi-catalog 18.12.3 pins 0.159.0.
+// Match the published @openai/codex release; pi-catalog 19.8.8 pins 0.172.0.
 export const CODEX_WIRE_VERSION = "0.178.0";
+
+export interface AccountModel {
+  model: Model;
+  limits: ContextLimits;
+}
+
+type AdvertisedCapacity = Pick<ContextLimits, "accountStandard" | "accountMaximum" | "effectivePercent">;
+
+function numeric(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function positive(value: number | undefined | null): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** The SDK's extended descriptor and the account's safe dispatch bound are distinct. */
+export function extendedAccountModel(model: Model, capacity: AdvertisedCapacity): AccountModel {
+  const { accountStandard, accountMaximum, effectivePercent } = capacity;
+  const sdkStandard = positive(model.contextWindow) ? model.contextWindow : 0;
+  const sdkMaximum = resolveMaxContextWindow(model);
+  const descriptor = Math.max(sdkStandard, positive(sdkMaximum) ? sdkMaximum : 0);
+  const standard = positive(accountStandard) ? accountStandard : undefined;
+  const maximum = positive(accountMaximum) && accountMaximum >= (standard ?? 0) ? accountMaximum : undefined;
+  const percent = effectivePercent === undefined ? 100 :
+    effectivePercent > 0 && effectivePercent <= 100 ? effectivePercent : 0;
+  const source = maximum ? "account_maximum" : standard ? "account_standard" : "unknown";
+  const conflict = (accountStandard !== undefined && accountStandard !== sdkStandard)
+    || (accountMaximum !== undefined && (!maximum || maximum !== descriptor))
+    || (maximum === undefined && descriptor > sdkStandard) || percent === 0;
+  // The endpoint does not accept a generation cap. Treat the advertised
+  // window as combined, reserve output (including reasoning) once, and
+  // leave space for unmeasured server framing.
+  const total = Math.min(descriptor, maximum ?? standard ?? 0);
+  const outputReserve = positive(model.maxTokens) ? model.maxTokens : total;
+  const overheadReserve = 16_000;
+  const inputCeiling = Math.max(0, Math.floor(total * (percent / 100)) - outputReserve - overheadReserve);
+  const limits: ContextLimits = Object.freeze({
+    extendedContext: true, accountStandard, accountMaximum, effectivePercent,
+    sdkStandard, sdkMaximum, descriptor, source, conflict, interpretation: "combined",
+    outputReserve, overheadReserve, inputCeiling,
+  });
+  return { model: { ...model, contextWindow: descriptor }, limits };
+}
 
 /** Retain the exact advertised IDs and capabilities lost by SDK normalization. */
 function advertisedModels(payload: unknown) {
   const rows = isRecord(payload) ? payload.models ?? payload.data : undefined;
   if (!Array.isArray(rows)) throw new Error("Missing Codex catalog");
-  const advertised = new Map<string, Effort[]>();
+  const advertised = new Map<string, { efforts: Effort[]; capacity: AdvertisedCapacity }>();
   let validId = false;
   for (const row of rows) {
     if (!isRecord(row)) continue;
@@ -36,15 +83,20 @@ function advertisedModels(payload: unknown) {
     if (Array.isArray(row.input_modalities) && !row.input_modalities.some(
       value => typeof value === "string" && value.trim().toLowerCase() === "text")) continue;
     const levels = row.supported_reasoning_levels;
-    const efforts = Array.isArray(levels) ? THINKING_EFFORTS.filter(effort =>
+    const efforts = Array.isArray(levels) ? STANDARD_EFFORTS.filter(effort =>
       levels.some(level => (isRecord(level) ? level.effort : level) === effort)) : [];
-    advertised.set(id, efforts);
+    advertised.set(id, { efforts, capacity: {
+      accountStandard: numeric(row.context_window),
+      accountMaximum: numeric(row.max_context_window),
+      effectivePercent: numeric(row.effective_context_window_percent),
+    } });
   }
   if (rows.length && !validId) throw new Error("Malformed Codex catalog");
   return advertised;
 }
 
 export async function discoverAccountModels(accessToken: string, accountId: string | undefined, signal: AbortSignal) {
+  assertPrivateTransport();
   const fetch = discoveryFetch();
   const headers: Record<string, string> = {};
   applyCodexResidencyHeader(headers, accessToken);
@@ -65,12 +117,13 @@ export async function discoverAccountModels(accessToken: string, accountId: stri
   if (result?.rejectedStatus) return { rejectedStatus: result.rejectedStatus };
   if (!result || !advertised) return null;
 
-  const models = new Map<string, Model>();
+  const models = new Map<string, AccountModel>();
   for (const spec of result.models) {
     // The pinned SDK also invents a plain alias for certain worker slugs.
     // An alias not returned for this account must never become selectable.
-    const efforts = advertised.get(spec.id);
-    if (!efforts || models.has(spec.id)) continue;
+    const row = advertised.get(spec.id);
+    if (!row || models.has(spec.id)) continue;
+    const { efforts } = row;
     if (efforts.length) {
       spec.reasoning = true;
       spec.thinking = { mode: "effort", efforts };
@@ -96,7 +149,7 @@ export async function discoverAccountModels(accessToken: string, accountId: stri
     }
     // Use the same versioned HTTP transport for every selected account session.
     model.preferWebsockets = false;
-    models.set(model.id, model);
+    models.set(model.id, extendedAccountModel(model, row.capacity));
   }
   return { models };
 }

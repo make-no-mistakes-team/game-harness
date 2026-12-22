@@ -6,14 +6,27 @@ import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream"
 import type { StreamFn } from "@oh-my-pi/pi-agent-core/types";
 import { $flag } from "@oh-my-pi/pi-utils";
 import { CODEX_WIRE_VERSION } from "./catalog.ts";
+import { assertPrivateTransport } from "./privacy.ts";
 
 // The provider sets its own pinned `version` after model and option headers.
 // Apply ours at the public HTTP boundary without touching global fetch.
 export const accountCodexStream: typeof streamSimple = (model, context, options) => {
+  assertPrivateTransport();
   const fetch = options?.fetch ?? globalThis.fetch;
   return streamSimple(model, context, {
     ...options,
     preferWebsockets: false,
+    deltaTunnel: false,
+    dumpRefusals: false,
+    beforeDispatch: () => {
+      options?.beforeDispatch?.();
+      assertPrivateTransport();
+    },
+    onPayload: async (body, selected) => {
+      const replacement = await options?.onPayload?.(body, selected);
+      assertPrivateTransport();
+      return replacement;
+    },
     fetch: (input, init) => {
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       headers.set("version", CODEX_WIRE_VERSION);

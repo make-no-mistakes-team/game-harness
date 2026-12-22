@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, rmdirSync } from "node:fs";
 import { chmod, lstat, mkdir, open } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -15,8 +16,9 @@ import type {
 import type { ApiKeyResolveContext, ResolvedApiKey } from "@oh-my-pi/pi-ai/auth-retry";
 import { Agent } from "@oh-my-pi/pi-agent-core/agent";
 import type { AgentTool, StreamFn } from "@oh-my-pi/pi-agent-core/types";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import { getSupportedStandardEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
+import { getCodexAccountId, OPENAI_HEADERS } from "@oh-my-pi/pi-catalog/wire/codex";
 import { untilAborted } from "@oh-my-pi/pi-utils";
 import { setTransports } from "@oh-my-pi/pi-utils/logger";
 import type { AuthState } from "../shared/auth-types.ts";
@@ -28,8 +30,9 @@ import {
 } from "./protocol.ts";
 import type { AuthWorkerMessage } from "./protocol.ts";
 import { authWorkerEnvironment } from "./network.ts";
-import { discoverAccountModels } from "./catalog.ts";
+import { discoverAccountModels, type AccountModel } from "./catalog.ts";
 import { accountCodexStream, assertSingleDispatchEnvironment, singleDispatchCodexStream } from "./inference.ts";
+import { assertPrivateTransport } from "./privacy.ts";
 import type { InferenceSessionConsumer, SelectedAccountInferenceSession } from "./session.ts";
 
 const PROVIDER = "openai-codex";
@@ -125,7 +128,7 @@ export class AuthManager {
     error: null,
   };
   #selectedId: number | null = null;
-  #models = new Map<string, Model>();
+  #models = new Map<string, AccountModel>();
   #job: LoginJob | null = null;
   #discovery: AbortController | null = null;
   #operations = new Set<Promise<unknown>>();
@@ -158,6 +161,7 @@ export class AuthManager {
     onChange: () => void,
     options: { singleInferenceDispatch?: boolean; reasoning?: ReasoningLevel; autoRefreshModels?: boolean } = {},
   ): Promise<AuthManager> {
+    assertPrivateTransport();
     if (options.singleInferenceDispatch) assertSingleDispatchEnvironment();
     const directory = join(dataDir, "auth");
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -214,6 +218,7 @@ export class AuthManager {
 
   async startLogin(mode: "browser" | "device"): Promise<AuthState> {
     this.#available();
+    assertPrivateTransport();
     if (mode !== "browser" && mode !== "device")
       throw new Error("Choose browser or device login");
     if (this.#job) throw new Error("A login is already active");
@@ -397,21 +402,23 @@ export class AuthManager {
     consumer: InferenceSessionConsumer;
   }): SelectedAccountInferenceSession {
     this.#available();
-    const model = this.#models.get(options.modelId);
+    const accountModel = this.#models.get(options.modelId);
     const row = this.#auth.credentials
       .list(PROVIDER)
       .find((entry) => entry.id === this.#selectedId);
     if (!row || row.credential.type !== "oauth")
       throw new Error("Sign in to a GameHarness OpenAI account first");
-    if (!model || this.#state.status !== "ready")
+    if (!accountModel || this.#state.status !== "ready")
       throw new Error(
         "Choose a supported model from the authenticated account’s current discovery result",
       );
+    const { model, limits } = accountModel;
     const thinkingLevel = this.#reasoning === undefined ? undefined :
-      getSupportedEfforts(model).find(effort => effort === this.#reasoning);
+      getSupportedStandardEfforts(model).find(effort => effort === this.#reasoning);
     if (this.#reasoning !== undefined && thinkingLevel === undefined)
       throw new Error("Choose a reasoning level supported by the selected model or use Auto.");
     const identity = resolveCredentialIdentityKey(PROVIDER, row.credential);
+    const accountId = row.credential.accountId ?? getCodexAccountId(row.credential.access);
     if (!identity)
       throw new Error("This OAuth account has no routable identity");
     const selectedModel = structuredClone(model);
@@ -442,21 +449,41 @@ export class AuthManager {
         requested.id !== model.id ||
         requested.api !== model.api ||
         requested.baseUrl !== model.baseUrl ||
-        requested.requestModelId !== model.requestModelId
+        requested.requestModelId !== model.requestModelId ||
+        requested.contextWindow !== limits.descriptor
       )
         throw new Error("This session is authorized only for its selected Codex model");
     };
     const stream = this.#singleInferenceDispatch ? singleDispatchCodexStream : accountCodexStream;
     const streamFn: StreamFn = (requested, context, settings) => {
       assertCurrent(requested);
+      if (settings?.sessionId !== undefined && settings.sessionId !== sessionId)
+        throw new Error("The inference session cannot be changed.");
       if (settings?.reasoning !== thinkingLevel || settings?.disableReasoning ||
           settings?.forceReasoningOff || settings?.minimizeEffort)
         throw new Error("The reasoning level cannot change during a model session.");
-      return stream(model, context, settings);
+      if (typeof settings?.apiKey !== "function")
+        throw new Error("The selected account resolver is required.");
+      const fetch = settings.fetch ?? globalThis.fetch;
+      return stream(model, context, {
+        ...settings,
+        fetch: (input, init) => {
+          // A refresh can revoke the grant during request serialization.
+          assertCurrent(requested);
+          const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+          if (accountId && headers.get(OPENAI_HEADERS.ACCOUNT_ID) !== accountId)
+            throw new Error("The selected OAuth account cannot authorize this request.");
+          return fetch(input, init);
+        },
+      });
     };
     return Object.freeze({
       sessionId,
       model: selectedModel,
+      contextLimits: limits,
+      // Local binding for explicit recovery only. No raw identity or bearer
+      // may enter a model request, public snapshot or gameplay decision.
+      accountScope: createHash("sha256").update(JSON.stringify([PROVIDER, identity, accountId ?? ""])).digest("hex"),
       thinkingLevel,
       singleInferenceDispatch: this.#singleInferenceDispatch,
       streamFn,
@@ -721,6 +748,7 @@ export class AuthManager {
       AbortSignal.timeout(30_000),
     ]);
     try {
+      assertPrivateTransport();
       // Upstream has no public instance drain; a signal passed into accessById
       // would race its leased refresh and detach persistence from our drain.
       // Track the uncancelled public operation, then cancel only this wait.
@@ -756,13 +784,14 @@ export class AuthManager {
       await privateFiles(this.#directory);
       if (!this.#currentDiscovery(id, controller)) return;
       this.#models = models;
-      this.#state.models = [...this.#models.values()].map((model) => ({
+      this.#state.models = [...this.#models.values()].map(({ model, limits }) => ({
         id: model.id,
         name: model.name,
         provider: PROVIDER,
-        reasoning_levels: getSupportedEfforts(model),
+        reasoning_levels: getSupportedStandardEfforts(model),
         input_modalities: [...model.input],
         capability_provenance: "discovered_sdk_descriptor_not_live_vision" as const,
+        context_limits: limits,
         context_window: Number.isFinite(model.contextWindow)
           ? model.contextWindow
           : null,

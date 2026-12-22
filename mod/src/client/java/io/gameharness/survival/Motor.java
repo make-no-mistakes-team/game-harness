@@ -91,12 +91,7 @@ final class Motor {
     private Direction cachedAimFace;
     private Vec3d cachedAimPoint;
 
-    // Humanized entity aim tracker (lagged position, off-center body bias, deadzone & saccade cadence)
-    private int trackedEntityId = -1;
-    private Vec3d trackedEntityPos;
-    private Vec3d trackedAimOffset = Vec3d.ZERO;
-    private int trackedAimResampleTicks;
-    private int trackedReactionCooldown;
+    private final EntityView entityView = new EntityView(seed);
     private int coarseGlanceCooldown;
     private long aimNoiseSeed = 0x5EED1234L;
 
@@ -249,8 +244,6 @@ final class Motor {
         if (useCooldownTicks > 0) useCooldownTicks--;
         if (jumpCooldownTicks > 0) jumpCooldownTicks--;
         if (swapCooldownTicks > 0) swapCooldownTicks--;
-        if (trackedReactionCooldown > 0) trackedReactionCooldown--;
-        if (trackedAimResampleTicks > 0) trackedAimResampleTicks--;
         if (coarseGlanceCooldown > 0) coarseGlanceCooldown--;
     }
 
@@ -1537,89 +1530,83 @@ final class Motor {
         coarseGlanceCooldown = 6 + (int) (nextAimRandom() * 5);
     }
 
-    /**
-     * Humanized discrete flick-and-hold entity aiming:
-     * - Tracks a perceptually lagged position so fast juking mobs briefly pull ahead of the crosshair.
-     * - Aims across the full torso/shoulders/head (not magnetically pinned to dead center).
-     * - Comes completely to REST when the crosshair already intersects the mob silhouette (zero glue!).
-     * - Moves in discrete human hand flicks (with slight ballistic overshoot/imprecision) separated by
-     *   200-450ms human re-evaluation pauses instead of 20Hz continuous servo tracking.
-     */
     void aimAtEntity(Entity target, boolean urgentHostile) {
         var player = client.player;
         if (player == null || target == null || !target.isAlive()) return;
-        Box box = target.getBoundingBox();
-        Vec3d actualCenter = entityAimPoint(target);
-
-        boolean freshTarget = target.getId() != trackedEntityId || trackedEntityPos == null;
-        if (freshTarget) {
-            trackedEntityId = target.getId();
-            trackedEntityPos = actualCenter;
-            trackedAimOffset = sampleEntityBodyOffset(box, urgentHostile);
-            trackedAimResampleTicks = urgentHostile ? 9 : 14;
-            // Brief natural target-acquisition reaction delay on new targets (50-150ms)
-            trackedReactionCooldown = urgentHostile ? (1 + (int) (nextAimRandom() * 2)) : (2 + (int) (nextAimRandom() * 3));
-        } else {
-            double lagAlpha = urgentHostile ? 0.22 : 0.14;
-            trackedEntityPos = stepTrackedPosition(trackedEntityPos, actualCenter, lagAlpha);
-            if (trackedAimResampleTicks <= 0) {
-                Vec3d nextOffset = sampleEntityBodyOffset(box, urgentHostile);
-                trackedAimOffset = trackedAimOffset.lerp(nextOffset, 0.72);
-                trackedAimResampleTicks = (urgentHostile ? 8 : 12) + (int) (nextAimRandom() * (urgentHostile ? 8 : 10));
-            }
-        }
-
-        Vec3d aimPoint = trackedEntityPos.add(trackedAimOffset);
-        Vec3d eye = player.getEyePos();
-        double dx = aimPoint.x - eye.x;
-        double dy = aimPoint.y - eye.y;
-        double dz = aimPoint.z - eye.z;
-        double horiz = Math.hypot(dx, dz);
-        shortApproach |= horiz < 6.5;
+        Vec3d relative = entityAimPoint(target).subtract(player.getEyePos());
+        shortApproach |= relative.horizontalLength() < 6.5;
         focused = true;
-        float desiredYaw = horiz < 0.08 ? player.getYaw() : (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float desiredPitch = MathHelper.clamp((float) -Math.toDegrees(Math.atan2(dy, Math.max(1e-6, horiz))), -89.5f, 89.5f);
+        boolean onTarget = client.crosshairTarget instanceof EntityHitResult hit && hit.getEntity() == target;
+        var turn = entityView.look(tick, target.getId(), target.getBoundingBox(), relative,
+            player.getYaw(), player.getPitch(), urgentHostile, onTarget, motion);
+        if (turn != null) lookAtAngles(turn.yaw(), turn.pitch(), urgentHostile ? LookMode.COMBAT : LookMode.NORMAL);
+    }
 
-        double errDeg = angleDist(desiredYaw, desiredPitch, player.getYaw(), player.getPitch());
-        boolean crosshairOnTarget = client.crosshairTarget instanceof EntityHitResult ehr && ehr.getEntity() == target;
+    /** Choose discrete looks across a silhouette. Only the live crosshair authorizes contact. */
+    static final class EntityView {
+        record Turn(float yaw, float pitch) {}
+        private final java.util.SplittableRandom random;
+        private Vec3d previous, offset, drift;
+        private Turn issued;
+        private int entity, lastSeen, nextLook;
 
-        // If crosshair is ALREADY resting on the mob's silhouette, stop moving the mouse completely!
-        if (crosshairOnTarget) {
-            clearAim();
-            return;
-        }
-        // A large remaining error during acquisition is not a new flank.
-        // Judge changes against the issued aim until that sweep settles.
-        double correction = !freshTarget && motion.active && !motion.travel()
-            && motion.mode() == (urgentHostile ? LookMode.COMBAT : LookMode.NORMAL)
-            ? angleDist(desiredYaw, desiredPitch, motion.targetYaw, motion.targetPitch) : errDeg;
-        if (!shouldUpdateEntityAim(Math.min(errDeg, correction), false, urgentHostile, trackedReactionCooldown)) {
-            return;
+        EntityView(long seed) { random = new java.util.SplittableRandom(seed); }
+
+        Turn look(int tick, int id, Box box, Vec3d relative, float yaw, float pitch,
+                  boolean urgent, boolean onTarget, CameraMotion motion) {
+            boolean fresh = previous == null || entity != id || tick < lastSeen || tick - lastSeen > 2
+                || previous.squaredDistanceTo(relative) > 4;
+            if (fresh) {
+                entity = id;
+                double spread = urgent ? .22 : .32;
+                offset = new Vec3d(random.nextDouble(-spread, spread) * box.getLengthX(),
+                    random.nextDouble(-.22, .22) * box.getLengthY(),
+                    random.nextDouble(-spread, spread) * box.getLengthZ());
+                nextLook = tick + (urgent ? random.nextInt(1, 3) : random.nextInt(2, 5));
+            }
+            // Relative motion includes our own strafe. On a crossing, favor
+            // the leading shoulder, bounded by the current silhouette. Long
+            // positional averaging can put the entire aim behind the body.
+            if (fresh || tick != lastSeen + 1) drift = Vec3d.ZERO;
+            else drift = stepTrackedPosition(drift, relative.subtract(previous), .72);
+            previous = relative;
+            lastSeen = tick;
+            if (onTarget) {
+                motion.stop();
+                return null;
+            }
+            double dx = relative.x + shoulder(offset.x, drift.x, box.getLengthX());
+            double dz = relative.z + shoulder(offset.z, drift.z, box.getLengthZ());
+            double dy = relative.y + offset.y;
+            double distance = Math.hypot(dx, dz);
+            float bearing = distance < .08 ? yaw : (float) Math.toDegrees(Math.atan2(-dx, dz));
+            float elevation = Math.clamp((float) -Math.toDegrees(Math.atan2(dy, distance)), -89.5f, 89.5f);
+            double error = angleDist(bearing, elevation, yaw, pitch);
+            // A large remaining error on the current sweep is not a new flank.
+            boolean continuing = !fresh && issued != null && motion.active && !motion.travel()
+                && motion.targetYaw == issued.yaw() && motion.targetPitch == issued.pitch()
+                && motion.mode() == (urgent ? LookMode.COMBAT : LookMode.NORMAL);
+            double correction = continuing ? angleDist(bearing, elevation, motion.targetYaw, motion.targetPitch) : error;
+            if (!shouldUpdateEntityAim(Math.min(error, correction), false, urgent, nextLook - tick)) {
+                if (!continuing) motion.stop();
+                return null;
+            }
+            if (error > 26) {
+                double roll = random.nextDouble();
+                double over = roll < .50 ? random.nextDouble(.03, .09)
+                    : roll < .75 ? random.nextDouble(-.08, -.03) : 0;
+                bearing += (float) Math.clamp(MathHelper.wrapDegrees(bearing - yaw) * over, -4.5, 4.5);
+                elevation += (float) Math.clamp((elevation - pitch) * over, -3, 3);
+            }
+            nextLook = tick + (urgent ? random.nextInt(3, 6) : random.nextInt(6, 11));
+            issued = new Turn(bearing, Math.clamp(elevation, -89.5f, 89.5f));
+            return issued;
         }
 
-        // Discrete human hand flick: slight natural overshoot on large turns (> 26 deg) + wrist imperfection
-        // sized to land across the mob's silhouette without dead-center aimbot lock!
-        double yawDelta = MathHelper.wrapDegrees(desiredYaw - player.getYaw());
-        double pitchDelta = desiredPitch - player.getPitch();
-        float overshootYaw = 0f;
-        float overshootPitch = 0f;
-        if (errDeg > 26.0) {
-            double roll = nextAimRandom();
-            double overFrac = roll < 0.50
-                ? (0.03 + 0.06 * nextAimRandom())   // slight ballistic overshoot (1.5..4.5 deg)
-                : (roll < 0.75 ? -(0.03 + 0.05 * nextAimRandom()) : 0.0);
-            overshootYaw = (float) MathHelper.clamp(yawDelta * overFrac, -4.5, 4.5);
-            overshootPitch = (float) MathHelper.clamp(pitchDelta * overFrac, -3.0, 3.0);
+        private static double shoulder(double offset, double step, double width) {
+            double reach = Math.max(.02, .44 * width);
+            return reach * Math.tanh((offset + 2.3 * step) / reach);
         }
-        lookAtAngles(
-            desiredYaw + overshootYaw,
-            desiredPitch + overshootPitch,
-            urgentHostile ? LookMode.COMBAT : LookMode.NORMAL
-        );
-        // Human hand pause between discrete corrective flicks (150-250ms combat, 300-550ms passive)
-        trackedReactionCooldown = urgentHostile
-            ? (3 + (int) (nextAimRandom() * 3))
-            : (6 + (int) (nextAimRandom() * 5));
     }
 
     static Vec3d stepTrackedPosition(Vec3d prevPos, Vec3d actualPos, double lagAlpha) {
@@ -1636,16 +1623,6 @@ final class Motor {
         // Wait for human reaction/flick cadence; only cut short on huge sudden flank turns (> 34 deg)
         if (reactionCooldown > 0 && errDeg < (urgentHostile ? 34.0 : 40.0)) return false;
         return true;
-    }
-
-    private Vec3d sampleEntityBodyOffset(Box box, boolean urgentHostile) {
-        double halfW = Math.max(0.15, (box.maxX - box.minX) * 0.5);
-        double halfH = Math.max(0.20, (box.maxY - box.minY) * 0.5);
-        double spread = urgentHostile ? 0.45 : 0.65;
-        double ox = (nextAimRandom() - 0.5) * 2.0 * halfW * spread;
-        double oy = (nextAimRandom() - 0.5) * 2.0 * halfH * (urgentHostile ? 0.44 : 0.58);
-        double oz = (nextAimRandom() - 0.5) * 2.0 * halfW * spread;
-        return new Vec3d(ox, oy, oz);
     }
 
     private double nextAimRandom() {

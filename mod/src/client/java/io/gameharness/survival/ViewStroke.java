@@ -156,7 +156,10 @@ final class ViewStroke {
         }
         speed = incoming * Math.clamp(alignment, 0, 1);
         transitionTime = 0;
-        reorientation = urgent ? 0 : .075 * Math.clamp((incoming - 90) / 260, 0, 1)
+        // Even a defense must change direction. Keep its onset inside
+        // the first frame and spend less time braking at high refresh.
+        reorientation = (urgent ? Math.clamp(.7 * cadence, .022, .035) : .075)
+            * Math.clamp((incoming - 60) / 170, 0, 1)
             * Math.clamp((.7 - alignment) / .95, 0, 1);
     }
 

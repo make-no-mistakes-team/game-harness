@@ -29,6 +29,27 @@ final class BlazeCombatTest {
             false, 12, CombatStance.AUTO, List.of(threats), shot);
     }
 
+    @Test void coolingDuringTheFlightDoesNotTurnTheFinalBlockIntoAForcedRetreat() {
+        var pursuit = new CombatPursuit();
+        var attacker = blaze(21, 13, 2, true, 0);
+        var cool = blaze(21, 13, 2, false, 0);
+        var shot = HERE.add(0, 1, 5);
+        var hazards = List.of(cool);
+        pursuit.watchFire(50, HERE, List.of(attacker), shot, shot);
+        var contacts = SurvivalReflexes.combatContacts(hazards, 0, 0, 0, false, false, 20, FLOOR);
+        assertTrue(contacts.isEmpty());
+        pursuit.watchFire(51, HERE, contacts, shot, shot);
+        assertEquals(TacticalAction.SHIELD_HOLD, decideAction(fighter(20, 8, true, true)));
+        assertTrue(pursuit.blaze.finishGuard(51, hazards, CombatStance.AUTO, 20, false, true));
+        assertFalse(pursuit.blaze.finishGuard(51, hazards, CombatStance.AUTO, 20, true, true));
+        assertFalse(pursuit.blaze.finishGuard(51, hazards, CombatStance.FLEE, 20, false, true));
+        assertFalse(pursuit.blaze.finishGuard(51, hazards, CombatStance.AUTO, 20, false, false));
+        assertFalse(pursuit.blaze.finishGuard(51, hazards, CombatStance.AUTO, 12, false, true));
+        assertFalse(pursuit.blaze.finishGuard(51, List.of(cool, blaze(2, 15, 0, true, 0)),
+            CombatStance.AUTO, 20, false, true));
+        assertFalse(pursuit.blaze.finishGuard(67, hazards, CombatStance.AUTO, 20, false, true));
+    }
+
     @Test void guardTheActualVolleyThenResumeTravelWithoutShoppingForCover() {
         var fire = new CombatPursuit();
         var cool = blaze(21, 24, 0, false, 0);

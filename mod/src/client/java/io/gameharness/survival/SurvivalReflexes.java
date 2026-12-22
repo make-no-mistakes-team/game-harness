@@ -569,11 +569,16 @@ final class SurvivalReflexes {
                 return false;
             }
         }
-        if (volley != null && !incomingArrow && !blast && retreat.tridentSource() == null
+        boolean finishGuard = incomingArrow && perception.incomingFireballBearing() != null
+            && !recentlyHurt && !burning && !player.isTouchingWater() && !player.hasVehicle()
+            && pursuit.blaze.finishGuard(currentTick, threats, combatStance, player.getHealth(),
+                fleeLatched, Motor.isShieldReady(player));
+        if (volley != null && (!incomingArrow || finishGuard) && !blast && retreat.tridentSource() == null
                 && (primary == null || primary.occluded())) {
             closeScreenIfOpen();
             if (Motor.isShieldReady(player)) {
-                raiseShield(player, volley);
+                raiseShield(player, incomingArrow ? firingLine() : volley);
+                lastAction = CombatPlanner.TacticalAction.SHIELD_HOLD;
                 activeStatus = "guarding the rest of the fireball volley";
             } else if (!placeCover(player, world, volley, false, "fireballs")) {
                 motor.faceDirectionCoarse(volley, 16);
@@ -2256,13 +2261,15 @@ final class SurvivalReflexes {
         int side = (id & 1) == 0 ? 1 : -1;
         boolean counter = retreat.steering()
             || lastEscape.trapped() && primary.kind() == CombatPlanner.ThreatKind.SKELETON && threats.size() == 1;
+        int floor = player.isOnGround()
+            ? RangedCover.groundedFeet(player.getPos(), perception.combatFlowProbe()).getY() : player.getBlockY();
         var step = counter
-            ? CombatPlanner.counterApproach(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
+            ? CombatPlanner.counterApproach(player.getX(), floor, player.getZ(), player.getYaw(),
                 primary, perception.combatFlowProbe(), flank, side)
-            : CombatPlanner.approach(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
+            : CombatPlanner.approach(player.getX(), floor, player.getZ(), player.getYaw(),
                 primary, threats, perception.combatFlowProbe(), flank, side);
         if (guarded && step == null && player.isOnGround() && !player.isTouchingWater()) {
-            step = CombatPlanner.guardedFlank(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
+            step = CombatPlanner.guardedFlank(player.getX(), floor, player.getZ(), player.getYaw(),
                 primary, threats, perception.combatFlowProbe(), side);
             if (step == null && blaze && !counter && threats.size() == 1 && player.getHealth() >= 14
                     && !perception.hasIncomingArrow() && pursuit.blaze.bearing(lastTickSeen) == null)
@@ -2288,7 +2295,7 @@ final class SurvivalReflexes {
         if (step != null) {
             if (counter) retreat.counter(lastTickSeen);
             takeCombatStep(player, step, !block && step.runout() && !step.jump() && (!blaze || primary.dist() > 4));
-        }
+        } else if (blaze) steerLanding(player);
         activeStatus = (step == null ? "checking footing near " : flank ? "flanking " : block
             ? "shield-advancing on " : "rushing ") + primary.kind().wireName();
     }

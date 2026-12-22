@@ -307,7 +307,9 @@ final class BlazeHunt {
                         2 * feet.getX() - next.getX(), 2 * feet.getZ() - next.getZ())) continue;
             double quality = gain + (height == y ? 0 : .25);
             if (quality > score) {
-                best = new Approach(dx, dz, height > y, false);
+                // Two supported level cells are walking room. Crouching
+                // under an active shield here costs most of a volley.
+                best = new Approach(dx, dz, height > y, height == y && beyond == y);
                 score = quality;
             }
         }

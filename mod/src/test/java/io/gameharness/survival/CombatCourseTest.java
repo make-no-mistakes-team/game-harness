@@ -15,6 +15,16 @@ final class CombatCourseTest {
     private final CombatCourse course = new CombatCourse();
     private final Approach step = new Approach(0, 1, false, false);
 
+    @Test void shieldedLevelTravelNeedsNoCrouchOnTwoVerifiedRecessedTreads() {
+        var target = new ThreatInfo(7, ThreatKind.BLAZE, .5, 68, 13, 0, 0, 0, 13.1, 0, false, true, false, 0);
+        var start = HERE.add(0, -.125, 0);
+        var level = BlazeHunt.shelf(start, 0, target, FIELD, p -> p.getY() == 64);
+        assertTrue(level.runout() && !level.jump() && level.dz() > .99);
+        CellProbe risk = (x,y,z) -> z == 2 && y == 64 ? HAZARD : FIELD.probe(x,y,z);
+        var edge = BlazeHunt.shelf(start, 0, target, risk, p -> p.getY() == 64 && p.getX() == 0);
+        assertNull(edge);
+    }
+
     @Test void thePreviousStairCanBeTheOnlyWayOut() {
         var feet = new BlockPos(0, 64, 0);
         CellProbe up = (x, y, z) -> x != 0 || y < (z < 0 ? 63 : 64) ? SOLID : PASSABLE;

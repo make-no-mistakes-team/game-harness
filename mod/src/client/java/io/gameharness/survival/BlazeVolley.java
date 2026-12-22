@@ -76,6 +76,21 @@ final class BlazeVolley {
             || tick < holdUntil || lit && tick - litSince < 90 && !canCommit(tick, 12));
     }
 
+    /** A shooter can leave active contacts before its projectile arrives.
+     * A healthy player can finish blocking that flight in place without
+     * starting a new escape course. A second lane still requires defense. */
+    boolean finishGuard(int tick, List<ThreatInfo> hazards, CombatStance stance, float health,
+                        boolean retreating, boolean ready) {
+        if (bearing(tick) == null || !ready || retreating || health < 16
+                || stance == CombatStance.FLEE || stance == CombatStance.SHELTER) return false;
+        int lanes = 0;
+        for (var t : hazards) {
+            if (t.blastRisk() || t.tridentRisk() || t.dist() <= 10) return false;
+            if (t.firingLine() && (t.kind() != ThreatKind.BLAZE || ++lanes > 1)) return false;
+        }
+        return true;
+    }
+
     boolean canDraw(int tick, ThreatInfo target, int drawn, boolean forLoot) {
         // A distant kill is of little use to a material hunt. Keep some margin
         // for arrow knockback inside the ordinary 18-block drop sight radius.

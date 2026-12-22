@@ -1153,6 +1153,7 @@ final class TaskRunner {
             : plan.onEnd().stream().map(rule -> rule.bind(perception)).toList();
         class Checked {
             boolean expiredEncounter;
+            boolean omitSettledEncounter;
             boolean omittedRepeat;
             List<EndBranches.Rule> alternatives;
         }
@@ -1170,7 +1171,16 @@ final class TaskRunner {
                 checked.expiredEncounter = grant != null && !grant.revoke() && !replaceQueue && tasks.isEmpty()
                     && plan.basisWorkIds().contains(grant.job()) && jobs.stream().allMatch(FieldWork::observation)
                     && branches.settledJourney(grant.job(), basisTick, alternatives);
-                String refusal = encounters.refusal(grant, basisTick, jobs, checked.expiredEncounter);
+                // A paid shot can settle after the journey and during the
+                // next decision. Keep the newly ordered trip, without
+                // granting combat on a pre-settlement stock observation.
+                checked.omitSettledEncounter = grant != null && !grant.revoke() && !encounters.open()
+                    && recentReceipts.stream().anyMatch(r -> r.tick() > basisTick && "encounter".equals(r.kind()))
+                    && !plan.basisWorkIds().contains(grant.job())
+                    && slots.stream().anyMatch(d -> d.id().equals(grant.job()) && "waiting".equals(d.status()))
+                    && jobs.stream().anyMatch(j -> j.id().equals(grant.job()) && Encounter.travel(j));
+                String refusal = checked.omitSettledEncounter ? ""
+                    : encounters.refusal(grant, basisTick, jobs, checked.expiredEncounter);
                 if (!refusal.isEmpty()) return refusal;
                 var options = alternatives == null && !replacing ? branches.rules() : alternatives;
                 boolean keepField = plan.appendIdle() || !replacing && plan.fieldWork() == null;
@@ -1258,6 +1268,9 @@ final class TaskRunner {
             return new OrderLedger.Admission(true, "journey ended, encounter expired, matched its outcome",
                 change.admission().dispositions());
         }
+        if (checked.omitSettledEncounter)
+            return new OrderLedger.Admission(true, "earlier encounter settled, travel accepted without new combat",
+                change.admission().dispositions());
         if (plan != null) acceptEncounter(plan.planId(), plan.encounter(),
             replaceQueue && (change.admission().addsOrders() || plan.goalComplete()), currentTick);
         if (checked.omittedRepeat)

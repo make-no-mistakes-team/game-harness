@@ -1079,7 +1079,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         const travel = journey.due(st.tick) ? journey.assess(st) : undefined;
         const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
         const fast = (memory.pending() || guide?.pending() || firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
-          || onLocalIdle || reconsiderFallback || buffer.exposedChain && schedule.replenish || !!buffer.handoff || !!buffer.routeRisk || !!buffer.production
+          || onLocalIdle || reconsiderFallback || buffer.exposedChain && schedule.replenish || !!buffer.handoff || !!buffer.routeRisk || !!buffer.lostExit || !!buffer.production
           || discoveries.length > 0 || newSignal && price === "funded");
         const cooldownMs = fast ? MIN_COOLDOWN_MS
           : criticalCombat ? 16_000 : freshFailure || newSignal || travel || invalidOrder ? 8_000
@@ -1087,7 +1087,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         // Avoid pricing ordinary reserves against transient GUI contents.
         // A final authorized field recipe needs a successor even mid-craft.
         const replenish = schedule.replenish && (st.tools?.stable !== false || !!buffer.discovery || !!buffer.handoff
-          || !!buffer.depositId || !!buffer.production || requests === 0);
+          || !!buffer.depositId || !!buffer.lostExit || !!buffer.production || requests === 0);
         const prefetch = midDescent && !urgent && replenish;
         // An unchanged queue or continuing journey alone is not a reason
         // to poll. Retain the review if a verified climb stops or reverses.
@@ -1110,7 +1110,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         // before a routine stock review could arrive. Keep genuine alerts,
         // corrections, retries and all other watch notifications live.
         const hold = eligible && waitMs <= 0 && !awaitingAck && requests > 0
-          && !urgent && !newSignal && !travel && !discoveries.length && !buffer.discovery
+          && !urgent && !newSignal && !travel && !discoveries.length && !buffer.discovery && !buffer.lostExit
           && !inspectionPending && !transportFailures && !invalidOrder && !guide?.pending()
           && !st.stallAlert?.active && !st.macroLoopAlert?.active && st.effort?.owner !== "safety"
           && planning.coalesce(st, buffer, now, () => memory.pending() ? memory.view().notices : []);

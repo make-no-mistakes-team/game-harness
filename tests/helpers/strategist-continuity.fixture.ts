@@ -126,6 +126,33 @@ try {
     await run.stop();
   }
   const tools = { stable: true, pickaxes: 1, pickUses: 90, woodPlanks: 10 };
+  {
+    let turns = 0;
+    const job = { ...cut, id: "hunt", kind: "hunt_entity", target: "blaze" };
+    const branch = { job: job.id, when: "stopped", eligible: true, ready: false, reason: "",
+      next: { ...cut, id: "west", source: "field", kind: "explore", target: "seek:west", count: 24 } };
+    const run = await scenario("lost-exit", { activeTask: job, tools, onEnd: [branch] }, async save => {
+      if (++turns === 1) return {};
+      assert(prompt.includes("pursuers") && prompt.includes("stopped"));
+      // The hunt ends while a replacement for the refused exit is in flight.
+      now += 12_500;
+      await save({ tick: 350, activeTask: null, onEnd: [], recentReceipts: [
+        { ...job, tick: 155, outcome: "partial", detail: "lost sight of target" },
+      ], lastBranch: { job: job.id, result: "declined", tick: 156 } });
+      return { onEnd: [{ job: job.id, when: "stopped", next: { outcome: "survey", purpose: "east",
+        terrain: "here", bearing: { x: 25, y: 60, z: 0 }, blocks: 24 } }] };
+    });
+    await run.ack();
+    await run.advance(3_500, { onEnd: [{ ...branch, eligible: false, reason: "finishing another action" }] });
+    assert.equal(turns, 1, "midair alone is not a lost exit");
+    await run.advance(500, { onEnd: [{ ...branch, eligible: false, reason: "route leads back toward pursuers" }] });
+    assert.equal(turns, 2, "reconsider a lost exit even with the same tail");
+    const delivery = await run.readPlan();
+    assert.equal(delivery.basisTick, 100);
+    assert.deepEqual(delivery.basisWorkIds, ["hunt"]);
+    assert.equal(delivery.onEnd[0].next.x, 25);
+    await run.stop();
+  }
   const work = { owner: "work", workTicks: 70, workStallTicks: 4 };
   const batch = { id: "batch", kind: "smelt", target: "raw_iron", count: 1, source: "field" };
   const craft = { id: "recipe", kind: "craft", target: "bucket", count: 1, source: "field" };

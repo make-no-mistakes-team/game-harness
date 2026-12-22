@@ -151,6 +151,51 @@ final class EndBranchesTest {
         assertFalse(send(attach("replay", "hunt-1", 21, "stopped", SURVEY), 263).accepted());
     }
 
+    @Test void settledCombatCanNeverBlockFreshTravelOrRenewItsAmmunition() throws Exception {
+        for (boolean pickedUp : List.of(false, true)) {
+            actor.resetForLife();
+            permit(wire("start", 1, "", SURVEY,
+                "[" + option("start", 1, "start-1", "stopped", EAST) + "]"), 2);
+            active(dispatch(3));
+            finish("partial", 40);
+            var branch = dispatch(41);
+            active(branch);
+            permit(withEncounter(wire("permission", 42, branch.id(), "", "null"), branch.id())
+                .replace("\"arrows\":0", "\"arrows\":1"), 43);
+            var scope = actor.encounters;
+            var here = FEET.toBottomCenterPos();
+            var mob = new Encounter.Target(12, "blaze", here.add(4, 0, 0), false, 20);
+            scope.observe(branch, 44, here, mob, i -> i == Items.ARROW ? 2 : 0);
+            Task hunt = scope.order(branch);
+            assertTrue(scope.canShoot(hunt, 12, 44, 2));
+            scope.released(44, 2);
+            String next = wire("exit", 45, branch.id(), SURVEY.replace("upper level", "southern exit"),
+                "[" + option("exit", 1, "exit-1", "stopped", EAST) + "]");
+            finish("partial", 46);
+            scope.observe(null, 47, here, null, i -> 0);
+            assertTrue(scope.bound(), "paid pickup still pending");
+            assertFalse(send(withEncounter(next, "exit-1"), 48).accepted());
+            scope.observe(null, 49, here, null, i -> pickedUp ? 1 : 0);
+            scope.observe(null, pickedUp ? 50 : 168, here, null, i -> pickedUp ? 1 : 0);
+            actor.beforeReflexes(169);
+            assertFalse(scope.open());
+            assertEquals(pickedUp ? "completed" : "partial", actor.recentReceipts().getLast().outcome());
+            assertFalse(send(withEncounter(next, branch.id()), 170).accepted());
+            var applied = send(withEncounter(next, "exit-1"), 279);
+            assertTrue(applied.accepted(), applied.reason());
+            assertTrue(applied.reason().contains("encounter"));
+            assertFalse(scope.open());
+            assertFalse(scope.canShoot(hunt, 12, 279, 2));
+            var exit = dispatch(280);
+            assertEquals("exit-1", exit.id());
+            active(exit);
+            finish("blocked", 300);
+            assertEquals("exit-end-1", dispatch(301).id());
+            assertNull(dispatch(302));
+            assertEquals(1, actor.recentReceipts().stream().filter(r -> "encounter".equals(r.kind())).count());
+        }
+    }
+
     @Test void delayedDecisionCannotStrandAStairAndRoomChain() throws Exception {
         // The second order depends on the first. A blocked first order
         // cancels the second, a partial permits the actual room check.

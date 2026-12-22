@@ -417,6 +417,27 @@ test("a future merchant visit does not guarantee independent work before the off
   expect(buffer.state).toBe("uncovered");
 });
 
+test("recheck a lost exit once per result and skip it while another usable route is armed", () => {
+  const window = new PlanningWindow();
+  const job = { ...cut, kind: "hunt_entity", target: "blaze" };
+  const blocked = { job: job.id, when: "stopped" as const, eligible: false, reason: "route leads back toward pursuers" };
+  const other = { ...blocked, when: "success" as const };
+  const state = { activeTask: job, queuedTasks: [], inventory: {} };
+  window.requested(window.inspect(state));
+  const covered = window.inspect({ ...state, onEnd: [blocked, { ...blocked, eligible: true, reason: "" }] });
+  expect(window.schedule(covered).replenish).toBeFalse();
+  const review = (option: typeof blocked | typeof other) => window.inspect({ ...state, onEnd: [option] });
+  for (const option of [blocked, other]) {
+    const next = review(option);
+    expect(next.lostExit?.when).toBe(option.when);
+    expect(window.schedule(next).replenish).toBeTrue();
+    window.requested(next);
+  }
+  expect(window.schedule(review(blocked)).replenish).toBeFalse();
+  window.reset();
+  expect(window.schedule(review(blocked)).replenish).toBeTrue();
+});
+
 test("request a fallback before the staircase can take the room survey down with it", () => {
   const window = new PlanningWindow();
   const stair = { ...cut, id: "stair", kind: "dig_down", target: "stronghold", count: -32 };

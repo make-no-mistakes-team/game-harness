@@ -28,7 +28,7 @@ interface Snapshot {
   queuedTasks: Order[];
   modelOrders?: { workId: string }[];
   fieldWork?: (FieldRule & { id?: string; after?: string; eligible?: boolean; ready?: boolean })[];
-  onEnd?: { job: string; when: string; eligible: boolean }[];
+  onEnd?: { job: string; when: string; eligible: boolean; reason?: string }[];
   lastBranch?: { result: string; job: string; tick: number };
   effort?: { owner: string; workTicks?: number; workStallTicks?: number };
   activeFurnace?: { remainingSec: number };
@@ -146,6 +146,7 @@ export interface WorkBuffer {
   checkAfterSec?: number;
   deferRefill?: boolean;
   routeRisk?: { id: string; reason: "probe" | "retreat" };
+  lostExit?: { id: string; when: "stopped" | "success" };
 }
 
 // This only predicts when a new physical job will invalidate a request.
@@ -258,6 +259,7 @@ export class PlanningWindow {
   private askedDiscovery?: string;
   private askedHandoff?: string;
   private askedRisk?: string;
+  private askedExit: Partial<Record<"stopped" | "success", string>> = {};
   private transfer?: { key: string; until: number };
 
   recordOrders(elapsedMs: number) {
@@ -363,6 +365,15 @@ export class PlanningWindow {
     const ending = risk?.reason === "probe" ? "blind" : risk ? "blocked"
       : handoff?.reason === "partial" ? "partial" : handoff ? "success" : undefined;
     const stopped = options.some(branch => branch.when === "stopped");
+    // A landing, retreat or new hazard can invalidate a previously granted
+    // route without changing the queue ID. A jump on its own does not.
+    const exits = snapshot.onEnd?.filter(o => o.job === tail?.id) ?? [];
+    const lost = (when: "stopped" | "success") => exits.some(o => o.when === when)
+      && !exits.some(o => o.when === when && (o.eligible || o.reason === "finishing another action"));
+    const lostWhen = (["stopped", "success"] as const).find(when =>
+      lost(when) && this.askedExit[when] !== tail?.id);
+    const lostExit = tail && lostWhen && state === "uncovered"
+      ? { id: tail.id, when: lostWhen } as const : undefined;
     const coveredEnd = ending && (ending !== "success" && stopped || options.some(branch => branch.when === ending));
     // A chain that depends on a single landing or interaction can drain
     // in the next tick. A nearby lead and an unaffordable recipe buy no time.
@@ -378,6 +389,7 @@ export class PlanningWindow {
       ? snapshot.fieldWork?.find(rule => rule.when === "idle" && rule.kind === "craft") : undefined;
     const checkAfterSec = left !== undefined && speed && left > 0 ? Math.floor(left / speed) : undefined;
     return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id,
+      ...(lostExit ? {lostExit} : {}),
       ...(exposedChain ? {exposedChain} : {}), ...(unusable?.length ? {unusable} : {}), depositId, discovery, handoff: coveredEnd ? undefined : handoff,
       production: production && !planned ? { kind: production, nextRecipe: recipe?.target,
         idleSlot: recipe && (snapshot.fieldWork?.length ?? 0) < 3 || undefined } : undefined,
@@ -390,7 +402,7 @@ export class PlanningWindow {
   // Reads take an additional inference. Require useful physical work during
   // both replies. The next control basis is always sampled again.
   canInspect(b: WorkBuffer, state: Snapshot) {
-    if (b.discovery || b.handoff || b.routeRisk || state.tools?.stable === false ||
+    if (b.discovery || b.handoff || b.routeRisk || b.lostExit || state.tools?.stable === false ||
         state.effort && (state.effort.owner !== "work" || (state.effort.workStallTicks ?? 0) > 40)) return false;
     const need = 2 * b.leadSec + 2;
     if (b.state === "cooking") return (state.activeFurnace?.remainingSec ?? 0) > need;
@@ -401,7 +413,7 @@ export class PlanningWindow {
   // exposed tail, even as the head changes or a local prerequisite runs.
   schedule(buffer: WorkBuffer) {
     if (buffer.state === "cooking" || buffer.state === "buffered") this.askedTail = undefined;
-    const replenish = !!buffer.discovery || !!buffer.handoff || !!buffer.routeRisk
+    const replenish = !!buffer.discovery || !!buffer.handoff || !!buffer.routeRisk || !!buffer.lostExit
       || buffer.state === "uncovered" && !buffer.deferRefill && (buffer.tailId !== this.askedTail
         || !!buffer.depositId && buffer.depositId !== this.askedDeposit);
     return {
@@ -417,16 +429,25 @@ export class PlanningWindow {
     if (buffer.discovery) this.askedDiscovery = buffer.discovery.id;
     if (buffer.handoff) this.askedHandoff = buffer.handoff.id;
     if (buffer.routeRisk) this.askedRisk = buffer.routeRisk.id;
+    if (buffer.lostExit) this.askedExit[buffer.lostExit.when] = buffer.lostExit.id;
   }
 
   reset() {
     this.distances = [];
     this.transfer = undefined;
+    this.askedExit = {};
     this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = this.askedRisk = undefined;
   }
 }
 
 export function continuityPrompt(buffer: WorkBuffer) {
+  if (buffer.lostExit) {
+    const { id, when } = buffer.lostExit;
+    return `The ${when} exit for ${id} is no longer available. Check onEnd reasons now. `
+      + "When a route would lead back toward pursuers, consider a lateral approach from cover or a different safe bearing. "
+      + "Keep useful alternatives for the other result. Two distinct stopped routes can protect a risky approach. "
+      + "Use only useful destinations and preserve the current job unless it needs to end.";
+  }
   if (buffer.discovery) {
     return `The final ${buffer.discovery.ore} search already has a nearby lead and may finish immediately. Decide what should follow it before an idle trip leaves the area. Check access, tools and any grants already in force. A sighting is not a pickup.`;
   }

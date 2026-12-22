@@ -54,6 +54,7 @@ export interface SurvivalAgentStart {
   objective?: string;
   strategy: SurvivalAgentStrategy;
   model?: SurvivalModelSelection;
+  useJev?: boolean;
   continueFrom?: string;
 }
 

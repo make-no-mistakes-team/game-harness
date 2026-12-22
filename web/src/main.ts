@@ -40,7 +40,7 @@ let stopArmed = 0, mutationEpoch = 0;
 let thoughts: SurvivalThought[] = [], thoughtsRun: string | null = null, liveThought: string | null = null, thoughtsUnavailable = false;
 const storedGoal = store.get<SurvivalAgentGoal>("goal", "diamond_pickaxe");
 const storedMode = store.get<"deterministic" | "model">("mode", "model");
-const prefs = { goal: SURVIVAL_AGENT_GOALS.includes(storedGoal) ? storedGoal : "diamond_pickaxe" as SurvivalAgentGoal,
+const prefs = { goal: SURVIVAL_AGENT_GOALS.includes(storedGoal) ? storedGoal : "diamond_pickaxe" as SurvivalAgentGoal, useJev: true,
   mode: storedMode === "deterministic" ? "deterministic" as const : "model" as const, model: store.get<string>("model", "") };
 let objective = "";
 const modelOnly = (goal: SurvivalAgentGoal) => goal === "beat_game" || goal === "custom";
@@ -66,14 +66,13 @@ const selectedModel = () => models().find(model => `${model.provider}/${model.id
 const selectedReasoning = () => levelsByModel[prefs.model];
 
 function saveModelPreferences() {
-  const model = prefs.model;
-  const reasoning = levelsByModel;
+  const choices = { ...prefs, reasoning: levelsByModel };
   savingPreferences = savingPreferences.then(async () => {
     try {
-      await mutate("/v1/model-preferences", { model, reasoning });
+      await mutate("/v1/model-preferences", choices);
       preferenceError = null;
     } catch {
-      preferenceError = "Could not save your model preferences. They still apply in this window.";
+      preferenceError = "Could not save your choices. They still apply in this window.";
     }
     render();
   });
@@ -148,8 +147,12 @@ function refreshSetup(): Promise<void> {
     const [state, key, ready] = await Promise.allSettled([fetchState(), fetchJev(), fetchReadiness()]);
     if (state.status === "fulfilled") {
       if (!launcher && state.value.modelPreferences) {
-        prefs.model = state.value.modelPreferences.model;
-        levelsByModel = state.value.modelPreferences.reasoning;
+        const saved = state.value.modelPreferences;
+        prefs.model = saved.model;
+        prefs.goal = saved.goal ?? prefs.goal;
+        prefs.mode = modelOnly(prefs.goal) ? "model" : saved.mode ?? prefs.mode;
+        prefs.useJev = saved.useJev ?? prefs.useJev;
+        levelsByModel = saved.reasoning;
       }
       launcher = state.value;
     }
@@ -208,7 +211,7 @@ async function start() {
   const reasoning = selectedReasoning();
   const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
     ...(prefs.goal === "custom" ? { objective } : {}),
-    ...(prefs.mode === "model" && selected ? { model: {
+    ...(prefs.mode === "model" && selected ? { useJev: prefs.useJev && jev?.connected === true, model: {
       provider: selected.provider, modelId: selected.id, ...(reasoning ? { reasoning } : {}),
     } } : {}),
     ...(continued ? { continueFrom: continued.run } : {}) };
@@ -458,12 +461,12 @@ function launcherScreen() {
     onclick: () => {
       prefs.goal = goal;
       if (modelOnly(goal)) prefs.mode = "model";
-      store.set("goal", goal); startError = null; render();
+      store.set("goal", goal); saveModelPreferences(); startError = null; render();
     } }, spriteImage(GOAL_ICONS[goal], 36), h("span", {}, GOAL_NAMES[goal])));
   const modes = h("div", { class: "mode", role: "group", "aria-label": "Player mode" }, ...(["deterministic", "model"] as const).map(mode =>
     h("button", { id: `mode-${mode}`, class: `btn${prefs.mode === mode ? " sel" : ""}`, "aria-pressed": String(prefs.mode === mode),
       disabled: mode === "deterministic" && modelOnly(prefs.goal),
-      onclick: () => { prefs.mode = mode; store.set("mode", mode); startError = null; render(); } }, mode === "model" ? "With model" : "Player only")));
+      onclick: () => { prefs.mode = mode; store.set("mode", mode); saveModelPreferences(); startError = null; render(); } }, mode === "model" ? "With model" : "Player only")));
   return h("div", { class: "launch", id: "launcher-screen" }, h("div", { class: "lp raise" },
     h("h2", {}, continued ? "Continue this world" : "New run"),
     continued ? h("div", { class: "continue-source" }, h("span", { class: "continued" }, "Continued"), h("span", {}, GOAL_NAMES[continued.goal]),
@@ -477,12 +480,19 @@ function launcherScreen() {
     prefs.goal === "beat_game" ? h("p", { class: "note" }, continued
       ? "Practice only. A verified victory requires a fresh world."
       : "Defeat the Ender Dragon and enter the exit portal in one run. Requires a model.") : null,
-    modes,
+    h("div", { class: "launch-mode" }, modes,
+      prefs.mode === "model" && jev?.connected ? h("label", { class: "jev-choice" },
+        h("input", { id: "use-jev", type: "checkbox", checked: prefs.useJev, disabled: busy,
+          onchange: (event: Event) => {
+            prefs.useJev = (event.currentTarget as HTMLInputElement).checked;
+            saveModelPreferences();
+            render();
+          } }), "Use Jev") : null),
     prefs.mode === "model" ? modelControls() : null,
-    prefs.mode === "model" && preferenceError ? h("p", { class: "note bad", role: "alert" }, preferenceError) : null,
-    prefs.mode === "model" ? h("p", { class: "note" }, jev?.connected
-      ? "Sends inventory, status and what the player sees to OpenAI and Jev."
-      : "Sends inventory, status and what the player sees to OpenAI.") : null,
+    preferenceError ? h("p", { class: "note bad", role: "alert" }, preferenceError) : null,
+    prefs.mode === "model" ? h("p", { class: "note" }, prefs.useJev && jev?.connected
+      ? "Your goal, inventory and what the player sees go to OpenAI and Jev."
+      : "Your goal, inventory and what the player sees go to OpenAI.") : null,
     h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : "Start run"),
     startError ? h("div", { class: "blocker bad", role: "alert" }, startError) : null,
     blocker ? h("div", { class: "blocker", role: "status" }, h("span", {}, blocker),
@@ -492,7 +502,7 @@ function launcherScreen() {
 
 function settingsDialog() {
   const auth: AuthState | undefined = launcher?.auth;
-  const lock = setupLocked(), jevLocked = lock || jev?.source === "environment";
+  const lock = setupLocked(), jevLocked = lock || jev?.disabled || jev?.source === "environment";
   const section = (title: string, ...children: (Node | null)[]) => h("section", {}, h("h3", {}, title), ...children);
   const login = auth?.login;
   const dialog = h("dialog", { id: "settings-dialog", class: "settings raise", "aria-labelledby": "settings-title", oncancel: (event: Event) => { event.preventDefault(); closeModal(); } },
@@ -514,7 +524,8 @@ function settingsDialog() {
           h("button", { class: "btn", type: "submit", disabled: lock }, "Submit"))) : null,
         h("button", { class: "btn", id: "cancel-auth", disabled: lock, onclick: () => void command("/v1/auth/cancel", { login_id: login.id }) }, "Cancel")) : null,
       auth?.error ? h("p", { class: "bad", role: "alert" }, auth.error) : null),
-    section("Jev", h("p", { class: "muted" }, jev ? jev.connected ? jev.source === "environment" ? "Connected (environment)" : "Connected" : "Not connected" : "Unknown"),
+    section("Jev", h("p", { class: "muted" }, jev?.disabled ? "Disabled by the launch environment"
+      : jev ? jev.connected ? jev.source === "environment" ? "Connected (environment)" : "Connected" : "Not connected" : "Unknown"),
       h("form", { class: "jev-form", onsubmit: (event: Event) => {
         event.preventDefault(); const input = document.getElementById("jev-key") as HTMLInputElement | null;
         if (input?.value.trim()) { const key = input.value.trim(); input.value = ""; void saveJevKey(key); }

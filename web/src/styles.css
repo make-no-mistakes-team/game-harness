@@ -99,9 +99,19 @@ img.px{image-rendering:pixelated;display:block}
 .g img{width:36px;height:36px;flex:none}
 .g.sel{background:#463a1e;box-shadow:0 0 0 2px var(--lo),0 0 0 5px var(--acc),inset 2px 2px 0 #7a6130,inset -2px -2px 0 #2b2210;color:#ffe3a1}
 .H .g.sel:focus-visible{box-shadow:0 0 0 2px var(--lo),inset 0 0 0 3px var(--acc)}
-.mode{display:flex;gap:10px;margin:22px 0 14px}
+.launch-mode{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:22px 0 14px}
+.mode{display:flex;gap:10px}
+.jev-choice{display:flex;align-items:center;gap:9px;min-height:36px;font:700 15px var(--body);cursor:pointer}
+.jev-choice input{width:18px;height:18px;accent-color:var(--acc);cursor:pointer}
 .sel-row{display:flex;align-items:center;gap:14px}.sel-row label{font:800 13px var(--body);letter-spacing:.12em;color:var(--mut);width:70px}
-.select{flex:1;padding:4px 10px}.select select{width:100%;padding:8px 4px;background:transparent;border:0;font:700 16px var(--body)}.select option{background:#161c1e}
+.select{position:relative;display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-width:0}
+.select select{display:block;width:100%;min-height:44px;padding:10px 38px 10px 14px;appearance:none;background:transparent;border:0;border-radius:0;font:700 16px var(--body)}
+.select option{background:#161c1e}
+.select::after{content:"";position:absolute;pointer-events:none;right:17px;top:50%;width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-72%) rotate(45deg)}
+.select:has(select:disabled)::after{color:var(--mut)}
+.H .select select:focus{outline:none}
+.H .select:focus-within{outline:3px solid var(--acc);outline-offset:2px}
+@media(forced-colors:active){.H .select:focus-within{outline-color:Highlight}.select select{appearance:auto;padding-right:10px}.select::after{display:none}}
 .model-controls{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:16px}
 .model-controls .sel-row{gap:12px;min-width:0}.model-controls label{width:auto}
 .model-controls .select{min-width:0}.model-controls select{cursor:pointer;text-overflow:ellipsis}
@@ -261,8 +271,7 @@ img.px{image-rendering:pixelated;display:block}
   .lp h2{font-size:28px}.go{padding:12px;margin-top:18px}
   .launch{padding:12px 18px}.lp{padding:18px 26px}.lp h2{margin-bottom:12px}
   .goals{gap:10px}.g{padding:8px 14px}
-  .lp:has(.objective-field) .mode{display:none}.lp:has(.objective-field) .model-controls{margin-top:12px}
-  .mode{margin:14px 0 10px}.objective-field{margin-top:12px;gap:4px}
+  .launch-mode{margin:14px 0 10px}.objective-field{margin-top:12px;gap:4px}
   .lp .note,.lp .blocker{margin-top:8px}.lp .go{padding:9px;margin-top:12px}
   .H dialog{max-height:calc(100dvh - 24px);padding:18px}.H .replay-dialog{height:calc(100dvh - 24px)}
   .dialog-heading{margin-bottom:12px}.dialog-heading h2{font-size:24px}

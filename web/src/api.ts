@@ -172,7 +172,7 @@ export async function fetchThoughts(run: string, after: number, signal: AbortSig
   return thoughts.parse(await request(`/v1/survival-agent/thoughts?${query}`, undefined, undefined, signal));
 }
 
-const jevState = z.object({ connected: z.boolean(), source: z.enum(["environment", "file"]).nullable() });
+const jevState = z.object({ connected: z.boolean(), source: z.enum(["environment", "file"]).nullable(), disabled: z.boolean().optional() });
 export type JevState = z.infer<typeof jevState>;
 export async function fetchJev(): Promise<JevState> { return jevState.parse(await request("/v1/jev")); }
 export async function saveJev(key: string): Promise<JevState> { return jevState.parse(await request("/v1/jev", { key })); }

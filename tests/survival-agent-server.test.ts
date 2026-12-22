@@ -60,9 +60,9 @@ test("desktop start checks reasoning against the selected account model before l
     expect(await start("low")).toBe("unsupported_reasoning");
     expect(await start("high")).toBe("not_ready");
     expect(await start(undefined)).toBe("not_ready");
-    const launch = async (goal: string, objective?: unknown, useModel = true) => {
+    const launch = async (goal: string, objective?: unknown, useModel = true, useJev?: unknown) => {
       const response = await fetch(`${origin}/v1/survival-agent/start`, { method: "POST", headers,
-        body: JSON.stringify({ goal, objective, strategy: useModel ? "model" : "deterministic",
+        body: JSON.stringify({ goal, objective, useJev, strategy: useModel ? "model" : "deterministic",
           model: useModel ? { provider, modelId: "first" } : undefined }) });
       return (await response.json() as { error: { code: string } }).error.code;
     };
@@ -74,6 +74,9 @@ test("desktop start checks reasoning against the selected account model before l
     expect(await launch("diamond", "Mine a diamond")).toBe("invalid_request");
     expect(await launch("custom", "x".repeat(500))).toBe("not_ready");
     expect(await launch("beat_game")).toBe("not_ready");
+    expect(await launch("iron_pickaxe", undefined, true, false)).toBe("not_ready");
+    expect(await launch("iron_pickaxe", undefined, false, false)).toBe("invalid_request");
+    expect(await launch("iron_pickaxe", undefined, true, "false")).toBe("invalid_request");
   } finally {
     readiness.mockRestore(); catalog.mockRestore();
     await app.close(); await rm(directory, { recursive: true, force: true });
@@ -92,9 +95,9 @@ test("per-model reasoning survives a different desktop port, including returning
     return {
       close: app.close,
       state: async () => (await fetch(`${origin}/v1/state`, { headers: { cookie } })).json(),
-      save: (model: string, reasoning: Record<string, string>, csrf = csrf_token) =>
+      save: (model: string, reasoning: Record<string, string>, csrf = csrf_token, choices: object = {}) =>
         fetch(`${origin}/v1/model-preferences`, { method: "POST", headers: { cookie, "x-csrf-token": csrf },
-          body: JSON.stringify({ model, reasoning }) }),
+          body: JSON.stringify({ model, reasoning, ...choices }) }),
     };
   }
   let ui = await openLauncher();
@@ -110,5 +113,12 @@ test("per-model reasoning survives a different desktop port, including returning
     ui = await openLauncher();
     const state = await ui.state() as { modelPreferences: unknown };
     expect(state.modelPreferences).toEqual({ model: second, reasoning: { [first]: "high" } });
+    const choices = { goal: "iron_pickaxe", mode: "model", useJev: false };
+    expect((await ui.save(first, {}, undefined, { ...choices, objective: "private" })).status).toBe(400);
+    expect((await ui.save(first, {}, undefined, { ...choices, goal: "invalid" })).status).toBe(400);
+    expect((await ui.save(first, { [first]: "high" }, undefined, choices)).status).toBe(204);
+    await ui.close();
+    ui = await openLauncher();
+    expect(await ui.state()).toMatchObject({ modelPreferences: { ...choices, model: first, reasoning: { [first]: "high" } } });
   } finally { await ui.close(); await rm(directory, { recursive: true, force: true }); }
 });

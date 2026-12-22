@@ -274,6 +274,7 @@ export class SurvivalAgent {
     }
     this.assertOrdinaryLaneAvailable();
     const attempt: Attempt = {
+      useJev: input.useJev,
       goal, strategy, ...(model ? { model: { ...model } } : {}), ...(continueFrom ? { continueFrom } : {}),
       ...(objective !== undefined ? { objective } : {}),
       began: performance.now(), stop: new AbortController(), done: Promise.resolve(),
@@ -397,9 +398,14 @@ export class SurvivalAgent {
       "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy", "SURVIVAL_AGENT_ARTIFACT_CAMPAIGN"])
       if (process.env[key] !== undefined) env[key] = process.env[key];
     if (attempt.strategy === "model") {
-      for (const key of ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
-        "TYPESAFE_API_KEY", "TYPESAFE_API_URL", "TYPESAFE_JEV_MODEL"])
+      for (const key of ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"])
         if (process.env[key] !== undefined) env[key] = process.env[key];
+      if (attempt.useJev === false || process.env.GAMEHARNESS_DISABLE_JEV === "1") {
+        env.GAMEHARNESS_DISABLE_JEV = "1";
+      } else {
+        for (const key of ["TYPESAFE_API_KEY", "TYPESAFE_API_URL", "TYPESAFE_JEV_MODEL"])
+          if (process.env[key] !== undefined) env[key] = process.env[key];
+      }
     }
     // Fedora's xvfb-run exports XAUTHORITY to clients but does not pass -auth
     // to the server. Supply the same private file explicitly on both sides.

@@ -24,11 +24,13 @@ const headers = {
 const empty = z.strictObject({});
 const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
   objective: z.string().optional(),
+  useJev: z.boolean().optional(),
   continueFrom: z.string().refine(runNameValid).optional(),
   model: z.strictObject({ provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
     modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/),
     reasoning: z.enum(REASONING_LEVELS).optional() }).optional() })
-  .refine(input => (input.strategy === "model") === (input.model !== undefined));
+  .refine(input => (input.strategy === "model") === (input.model !== undefined)
+    && (input.strategy === "model" || input.useJev === undefined));
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -83,6 +85,7 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
   }
   const jevFile = path.join(directory, "typesafe-api-key.txt");
   async function jevStatus() {
+    if (process.env.GAMEHARNESS_DISABLE_JEV === "1") return { connected: false, source: null, disabled: true };
     if (process.env.TYPESAFE_API_KEY?.trim()) return { connected: true, source: "environment" as const };
     return await resolveSystemOneConfig(directory) ? { connected: true, source: "file" as const } : { connected: false, source: null };
   }

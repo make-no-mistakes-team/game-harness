@@ -1873,7 +1873,7 @@ final class TaskRunner {
             }
         }
         if (fast.pending() && FieldWork.unassigned(active, queue.isEmpty()) && fastBoundary(player, currentTick)) {
-            var sites = fastSites(player.getBlockPos());
+            var sites = fastSites(perception.walkingFeet(player));
             var option = fast.pendingOption();
             if (fastLive(option, sites, player, currentTick)) endObservation(currentTick);
             else dismissFast(currentTick, sites.reaches(option.stand()) ? "opportunity changed" : "dry approach lost");
@@ -10382,7 +10382,7 @@ final class TaskRunner {
                 || tick - perception.lastAttackTick() < 40 || tick - perception.lastHurtTick() < 20
                 || perception.hasIncomingArrow() || !perception.activeThreats(player).isEmpty()
                 || perception.visibleLiving().stream().anyMatch(EndermanEntity.class::isInstance)) return false;
-        BlockPos feet = player.getBlockPos();
+        BlockPos feet = perception.walkingFeet(player);
         return !reflexes.flood.near(feet) && !perception.isNearKnownLava(feet.getX(), feet.getY(), feet.getZ())
             && (dryMiningRim(feet) || FastSites.shallow(perception.remembered(feet.down()),
                 perception.remembered(feet), perception.remembered(feet.up())));
@@ -10392,7 +10392,7 @@ final class TaskRunner {
         return !player.isTouchingWater() && placedTablePos == null && !camp.active() && !portal.isActive()
             && !reflexes.inShelter() && !reserveBankForWork(portalOptions.casting())
             && !shoreExit.active() && safeForFood(player, tick)
-            && perception.canSurvey(player) && dryMiningRim(player.getBlockPos());
+            && perception.canSurvey(player) && dryMiningRim(perception.walkingFeet(player));
     }
 
     // A sighted but unfunded pool may coexist with a supply shortfall.
@@ -10457,7 +10457,7 @@ final class TaskRunner {
     com.google.gson.JsonArray fastOptions(ClientPlayerEntity player, int tick) {
         if (fast.expired(tick)) dismissFast(tick, "choice expired");
         if (!fast.available() || !fastBoundary(player, tick)) return fast.publish(List.of(), tick);
-        var sites = fastSites(player.getBlockPos());
+        var sites = fastSites(perception.walkingFeet(player));
         var need = fastNeeds(player, tick);
         var choices = new ArrayList<FastWork.Option>();
         // Moving through a voluntary look can change which option scores
@@ -10514,7 +10514,7 @@ final class TaskRunner {
             && (o.stationary() ? active == null && player.getVelocity().horizontalLengthSquared() < .001
                 : !FieldWork.observation(active) || sites.ahead(o, player.getVelocity(), false));
         if (o.inspection()) {
-            if (active != null || !player.getBlockPos().equals(o.stand())
+            if (active != null || !perception.walkingFeet(player).equals(o.stand())
                     || player.getVelocity().horizontalLengthSquared() >= .001 || sites.revealed(o)) return false;
             var fresh = sites.inspection(o.survey().side());
             return fresh != null && fresh.focus().equals(o.focus());
@@ -10589,14 +10589,40 @@ final class TaskRunner {
         settlingFast = null;
     }
 
+    private boolean seekScreen(ClientPlayerEntity player, int tick) {
+        if (escapeHeading == null || tick - escapedAt < 100 || tick - escapedAt >= 300
+                || !fastIdle(tick) || active != null || !player.isAlive() || player.isSleeping() || player.isUsingItem()
+                || !player.isOnGround() || player.hasVehicle() || player.isTouchingWater() || player.isOnFire() || player.isInLava()
+                || player.hurtTime > 0 || !inventorySettled() || mustFinishAction(tick) || motor.isMining()
+                || smeltLoaded || smeltRecovery || packing != null || harvestPickup != null || leafPickup != null || hunt.committed(tick)
+                || placedTablePos != null || shoreExit.active() || reserveBankForWork(portalOptions.casting())
+                || camp.active() || portal.isActive() || reflexes.inShelter()
+                || foodRecovery.meal.available() || perception.isCombatFlowActive() || perception.hasIncomingArrow()
+                || tick - perception.lastAttackTick() < 40 || tick - perception.lastHurtTick() < 20) return false;
+        var mob = FastWork.AfterFlight.closing(perception.activeThreats(player));
+        if (mob == null) return false;
+        var sites = fastSites(perception.walkingFeet(player));
+        var next = fast.cover.next(sites, player.getPos(), escapedAt, tick, mob);
+        if (next == null || !FastSites.dry(client.world.getBlockState(next.down()),
+                client.world.getBlockState(next), client.world.getBlockState(next.up()))) return false;
+        motor.moveToward(Vec3d.ofBottomCenter(next), false, false, false, false);
+        statusText = "moving behind observed cover";
+        return true;
+    }
+
     private boolean tickFast(ClientPlayerEntity player, int tick) {
-        if (fast.current() == null && !fast.pending()) return false;
+        boolean local = fast.current() == null && !fast.pending();
+        if (local && seekScreen(player, tick)) return true;
+        if (local && (!fast.canContinue(tick) || active != null)) return false;
         if (!fastBoundary(player, tick)) {
-            dismissFast(tick, "unsafe to start");
+            if (!local) dismissFast(tick, "unsafe to start");
             return false;
         }
-        var feet = player.getBlockPos();
+        var feet = perception.walkingFeet(player);
         var sites = fastSites(feet);
+        if (local && (!fastCanWalk(player, tick) || !perception.visibleDrops().isEmpty()
+                || !fast.continueRoute(sites, player.getRotationVec(1), tick, o -> !behindRetreat(feet, o.focus())
+                    && sites.ahead(o, player.getVelocity(), false)))) return false;
         var run = fast.current();
         if (run == null) {
             String pending = fast.pendingId();
@@ -10610,6 +10636,7 @@ final class TaskRunner {
                 var start = new com.google.gson.JsonObject();
                 start.addProperty("tick", tick);
                 start.addProperty("id", run.task.id());
+                start.addProperty("selectedBy", local ? "actor" : "adviser");
                 start.addProperty("kind", run.task.kind().name().toLowerCase());
                 start.addProperty("target", run.task.target());
                 start.addProperty("pos", run.task.pos().toShortString());
@@ -10630,7 +10657,7 @@ final class TaskRunner {
 
     private boolean fastStep(FastWork.Attempt run, FastSites sites, ClientPlayerEntity player, int tick) {
         var option = run.option;
-        BlockPos at = option.site(), feet = player.getBlockPos();
+        BlockPos at = option.site(), feet = perception.walkingFeet(player);
         fastBreak(run);
         if (option.view() && sites.revealed(option))
             return finishFast("completed", "new terrain witnessed", tick);
@@ -10696,7 +10723,7 @@ final class TaskRunner {
         }
         statusText = "gathering a nearby " + (option.kind() == TaskKind.MINE_STONE ? "stone block" : "log");
         motor.minePassage(at, () -> fast.current() == run && fastIdle(tick)
-            && player.getBlockPos().equals(option.stand()) && canMineNow(player) && safeForFood(player, tick)
+            && perception.walkingFeet(player).equals(option.stand()) && canMineNow(player) && safeForFood(player, tick)
             && safeMineSite(player, at) && !portal.protects(at) && FastSites.usableTool(player.getMainHandStack(), option.witness()));
         if (motor.isMining()) run.lastSwing = tick;
         return true;

@@ -43,6 +43,76 @@ final class FastWorkTest {
 
     private FastSites ground() { return new FastSites(sight, feet, p -> true); }
 
+    private CombatPlanner.ThreatInfo archer(int range, boolean drawing) {
+        return new CombatPlanner.ThreatInfo(7, CombatPlanner.ThreatKind.SKELETON,
+            feet.getX() + .5 + range, feet.getY(), feet.getZ() + .5, 0, 0, 0, range, 0, false, drawing, false, 0);
+    }
+
+    @Test void afterFlightOnlyConfirmedCoverIsWorthTheStep() {
+        var from = Vec3d.ofBottomCenter(feet);
+        var mob = archer(21, false);
+        assertNull(FastWork.AfterFlight.closing(List.of(archer(18, false))));
+        assertNull(FastWork.AfterFlight.closing(List.of(archer(21, true))));
+        assertNull(FastWork.AfterFlight.closing(List.of(archer(33, false))));
+        assertNull(FastWork.AfterFlight.closing(List.of(mob, archer(24, false))));
+        assertSame(mob, FastWork.AfterFlight.closing(List.of(mob)));
+        tread(feet);
+        for (var side : List.of(Direction.NORTH, Direction.SOUTH)) {
+            tread(feet.offset(side));
+            tread(feet.offset(side, 2));
+            seen(feet.offset(side, 2).east(2), Blocks.NETHER_BRICKS);
+        }
+        assertNull(ground().shelter(from, mob), "a low wall leaves the head exposed");
+        var refuge = feet.south(2);
+        seen(refuge.east(2).up(), Blocks.NETHER_BRICKS);
+        assertEquals(refuge, ground().shelter(from, mob));
+        var blocked = new FastSites(sight, feet, p -> !p.equals(feet.south()));
+        assertNull(blocked.shelter(from, mob), "never double back through a guarded approach");
+        seen(feet.north(2).east(2).up(), Blocks.NETHER_BRICKS);
+        assertEquals(feet.north(2), new FastSites(sight, feet, p -> !p.equals(feet.south())).shelter(from, mob));
+        seen(feet.north().down(), Blocks.LAVA);
+        assertNull(work.cover.next(ground(), from, 10, 109, mob));
+        seen(feet.north().down(), Blocks.AIR);
+        assertEquals(feet.south(), work.cover.next(ground(), from, 10, 110, mob));
+        seen(refuge.east(2).up(), Blocks.AIR);
+        assertNull(work.cover.next(ground(), from, 10, 111, mob), "screen disappeared before a second input");
+        seen(refuge.east(2).up(), Blocks.NETHER_BRICKS);
+        assertNull(work.cover.next(ground(), from, 10, 112, mob), "one move per escape");
+        assertEquals(feet.south(), work.cover.next(ground(), from, 140, 240, mob));
+        assertNull(work.cover.next(ground(), from, 140, 242, mob), "a safety interruption retires the leg");
+        assertNull(ground().shelter(Vec3d.ofBottomCenter(refuge), mob), "already screened");
+    }
+
+    @Test void oneUsableApproachCanStartLocallyButAChoiceOrChangedGroundCannot() {
+        var trip = new Task("s", EXPLORE, "seek:bridge", 24, feet.east(30), true, "model");
+        var shortfall = new TaskReceipt("s", "explore", trip.target(), "partial", "", 60);
+        tread(feet);
+        seen(feet.east(), Blocks.AIR);
+        seen(feet.east().down(), Blocks.WATER);
+        for (int n = 0; n <= 5; n++) {
+            tread(feet.south().east(n));
+            tread(feet.north().east(n));
+        }
+        assertFalse(work.continueRoute(ground(), EAST, 61, o -> true), "no order");
+        work.remember(trip, shortfall);
+        assertFalse(work.continueRoute(ground(), EAST, 62, o -> true), "two different approaches");
+        var one = new FastSites(sight, feet, p -> !p.equals(feet.north()));
+        assertFalse(work.continueRoute(one, EAST, 72, o -> false));
+        assertTrue(work.continueRoute(one, EAST, 82, o -> true));
+        assertEquals("dry_flank", work.pendingOption().target());
+        seen(feet.south(), Blocks.FIRE);
+        assertNull(work.claim(82, ground()::onwardLive, i -> fail("no stock")));
+        tread(feet.south());
+        assertTrue(work.continueRoute(one, EAST, 92, o -> true));
+        var attempt = work.claim(92, one::onwardLive, i -> fail("no stock"));
+        assertEquals(feet.south(), one.step(attempt.option.stand()));
+        work.finish();
+        assertFalse(work.continueRoute(one, EAST, 120, o -> true));
+        work.reset();
+        work.remember(trip, shortfall);
+        assertFalse(work.continueRoute(one, EAST, 361, o -> true), "expired context");
+    }
+
     private Option view() {
         for (int i = 0; i <= 8; i++) tread(feet.east(i));
         return ground().view(OPEN, 10, EAST, o -> true);
@@ -299,6 +369,23 @@ final class FastWorkTest {
         var task = new Task("travel", EXPLORE, "surface", 12, null, true, "model");
         work.remember(task, new TaskReceipt("travel", "explore", "surface", "completed", "landed", 50));
         assertTrue(work.publish(List.of(o), 60).isEmpty());
+        assertTrue(work.publish(List.of(o), 1_000).isEmpty(), "elapsed time cannot make an unchanged view new");
+        work.reset();
+        assertFalse(work.publish(List.of(o), 1_001).isEmpty(), "a new visit discards the old geometry");
+    }
+
+    @Test void aRecessedTreadUsesTheObservedWalkingSurfaceForTheWholeReturn() {
+        var support = feet.down();
+        tread(feet);
+        tread(feet.north());
+        seen(support, Blocks.SOUL_SAND);
+        assertFalse(new FastSites(sight, support, p -> true).reaches(feet.north()));
+        var walk = sight.walkingFeet(support, support.getY() + .875, true);
+        assertEquals(feet, walk);
+        assertEquals(feet.north(), new FastSites(sight, walk, p -> true).step(feet.north()));
+        assertEquals(support, sight.walkingFeet(support, support.getY() + .875, false));
+        seen(feet.up(), Blocks.NETHER_BRICKS);
+        assertEquals(support, sight.walkingFeet(support, support.getY() + .875, true));
     }
 
     @Test void collectionRequiresActualNeedDryRecoveryAndAWorkingTool() {

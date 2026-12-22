@@ -16,6 +16,7 @@ import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.item.BoatItem;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 
 /** A tactical reply selects one exact local opportunity. It cannot append,
  * replace or finish a strategic order, or supply coordinates or game inputs. */
@@ -97,6 +98,41 @@ final class FastWork {
     private int attempts;
     private Task recent;
 
+    // One short safety adjustment per retreat. Losing a tick to a plan,
+    // shot or reflex retires it. Reaching the tile alone never proves cover.
+    static final class AfterFlight {
+        private int flight = -1, last, start, shooter;
+        private BlockPos pad;
+
+        void reset() { flight = -1; pad = null; }
+
+        static CombatPlanner.ThreatInfo closing(List<CombatPlanner.ThreatInfo> threats) {
+            if (threats.size() != 1) return null;
+            var mob = threats.getFirst();
+            return mob.kind().isRanged() && !mob.occluded() && !mob.rangedDrawing()
+                && !mob.firingLine() && mob.dist() <= 32 ? mob : null;
+        }
+
+        BlockPos next(FastSites sites, Vec3d pos, int ended, int tick, CombatPlanner.ThreatInfo mob) {
+            if (ended < 0 || tick - ended < 100 || tick - ended >= 300 || mob == null) return null;
+            if (ended != flight) {
+                pad = sites.shelter(pos, mob);
+                if (pad == null) return null;
+                flight = ended;
+                start = tick;
+                shooter = mob.entityId();
+            } else if (pad == null || tick != last + 1 || tick - start >= 34 || mob.entityId() != shooter
+                    || sites.screened(pos, mob) || !sites.shelteredRoute(pos, pad, mob)) {
+                pad = null;
+                return null;
+            }
+            last = tick;
+            return sites.step(pad);
+        }
+    }
+
+    final AfterFlight cover = new AfterFlight();
+
     // Keep the travel result independently of a subsequent short field
     // action. Neither this context nor a successful survey renews a budget.
     record Route(Task order, TaskReceipt receipt, BlockPos toward) {
@@ -124,6 +160,27 @@ final class FastWork {
     Option pendingOption() { return selected.option; }
     List<Option> offered() { return offers.stream().map(Offer::option).toList(); }
     boolean available() { return active == null && selected == null && attempts < 3; }
+    private int reconsiderAt;
+
+    boolean canContinue(int tick) {
+        var trip = route(tick);
+        return available() && attempts == 0 && tick >= reconsiderAt && offers.isEmpty() && trip != null
+            && trip.order == recent && trip.canScout() && !"completed".equals(trip.receipt.outcome())
+            && trip.order.kind() != TaskKind.EYE && !LocalObservation.EXITS.equals(trip.order.target());
+    }
+
+    // Continue the already requested approach only if there is one
+    // useful first step. Never auto-select a look, pickup or resource.
+    boolean continueRoute(FastSites sites, Vec3d look, int tick, Predicate<Option> approved) {
+        if (!canContinue(tick)) return false;
+        var option = sites.departures(route(tick), look, true,
+            o -> !o.stationary() && fresh(o, tick) && approved.test(o)).onlyWalk();
+        reconsiderAt = tick + 10;
+        if (option == null || !permitsCustom(option, tick) || !sites.onwardLive(option)) return false;
+        selected = new Offer("fast-local-" + ++serial, option, tick, tick);
+        expires = tick;
+        return true;
+    }
     Task intent(int tick) { return tick - ended <= 500 ? recent : null; }
 
     // The adviser cannot interpret a free-form objective. A travel
@@ -146,12 +203,13 @@ final class FastWork {
     }
 
     void reset() {
+        cover.reset();
         invalidate();
         active = null;
         used.clear();
         recent = null;
         route = null;
-        attempts = 0;
+        attempts = reconsiderAt = 0;
     }
 
     void remember(Task work, TaskReceipt receipt) {
@@ -177,15 +235,18 @@ final class FastWork {
         recent = completed ? null : work;
         partial = "partial".equals(receipt.outcome());
         ended = receipt.tick();
-        attempts = 0;
+        attempts = reconsiderAt = 0;
     }
 
     // A rename or an empty keep does not buy another probe. Keep the
     // short per-site history even after an independent job settles.
     boolean fresh(Option option, int tick) {
         for (var prior : used) {
-            if (tick - prior.tick > 600) continue;
             Option old = prior.option;
+            // A timeout can expire a missed pickup. It never makes a
+            // previously checked sight line new without changed evidence.
+            if (option.view() && old.view() && option.survey.equals(old.survey)) return false;
+            if (tick - prior.tick > 600) continue;
             if (option.inspection() && old.inspection()) {
                 // Opposite edges of a single landing can hide different exits.
                 if (option.survey.side() == old.survey.side() && option.stand.getSquaredDistance(old.stand) <= 16)

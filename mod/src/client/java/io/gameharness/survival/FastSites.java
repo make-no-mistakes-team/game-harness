@@ -118,6 +118,42 @@ final class FastSites {
         return stand;
     }
 
+    // At the end of a retreat a shooter can still be closing from
+    // outside combat range. Only a witnessed wall across both rays is
+    // worth moving to. Never walk closer to gain a firing angle.
+    boolean screened(Vec3d pos, CombatPlanner.ThreatInfo shooter) {
+        return ShieldRetreat.screened(pos, shooter, p -> SurvivalReflexes.isSolidWall(sight.remembered(p)));
+    }
+
+    BlockPos shelter(Vec3d pos, CombatPlanner.ThreatInfo shooter) {
+        if (screened(pos, shooter)) return null;
+        // The graph is breadth-first. Prefer the shortest reversible
+        // escape on either side, with separation breaking ties.
+        BlockPos best = null;
+        double score = Double.NEGATIVE_INFINITY;
+        for (var pad : ground) {
+            if (pad.equals(feet) || !shelteredRoute(pos, pad, shooter)) continue;
+            double gap = Math.hypot(pad.getX() + .5 - shooter.x(), pad.getZ() + .5 - shooter.z());
+            double value = gap - 6 * pad.getManhattanDistance(feet);
+            if (value > score) {
+                best = pad;
+                score = value;
+            }
+        }
+        return best;
+    }
+
+    boolean shelteredRoute(Vec3d pos, BlockPos pad, CombatPlanner.ThreatInfo shooter) {
+        if (!reaches(pad) || !screened(Vec3d.ofBottomCenter(pad), shooter)) return false;
+        double gap = Math.hypot(pos.x - shooter.x(), pos.z - shooter.z());
+        int length = 0;
+        for (BlockPos p = pad; !p.equals(feet); p = previous.get(p)) {
+            if (++length > 4 || Math.hypot(p.getX() + .5 - shooter.x(), p.getZ() + .5 - shooter.z())
+                    < gap - .15) return false;
+        }
+        return true;
+    }
+
     BlockPos pickup(Vec3d drop, boolean wet) {
         var cell = BlockPos.ofFloored(drop);
         if (!wet) return reaches(cell) ? cell : null;
@@ -339,14 +375,24 @@ final class FastSites {
         return false;
     }
 
+    record Departures(Option best, Option onlyWalk) {}
+
     Option onward(FastWork.Route route, Vec3d look, boolean walk, Predicate<Option> approved) {
-        if (!canInspect || !route.canScout()) return null;
+        return departures(route, look, walk, approved).best();
+    }
+
+    Departures departures(FastWork.Route route, Vec3d look, boolean walk, Predicate<Option> approved) {
+        if (!canInspect || !route.canScout()) return new Departures(null, null);
         var target = route.toward();
         double dx = target == null ? 0 : target.getX() - feet.getX();
         double dz = target == null ? 0 : target.getZ() - feet.getZ();
         double distance = Math.hypot(dx, dz);
         boolean directed = distance > 4;
         Option best = null;
+        Option bestWalk = null;
+        BlockPos first = null;
+        boolean different = false;
+        double walkScore = Double.NEGATIVE_INFINITY;
         double score = Double.NEGATIVE_INFINITY;
         for (BlockPos stand : walk && !ground.isEmpty() ? ground : List.of(feet)) {
             int x = stand.getX() - feet.getX(), z = stand.getZ() - feet.getZ();
@@ -368,13 +414,25 @@ final class FastSites {
                 if (option == null) continue;
                 double value = progress * 5 + (flank ? 12 : "bank_view".equals(option.target()) ? 5 : 0)
                     + (range > 0 ? 2 - range * .2 : 0);
-                if (value > score && approved.test(option)) {
+                if (!approved.test(option)) continue;
+                if (range > 0) {
+                    // Several viewpoints beyond the same step do not
+                    // force another tactical round trip at the junction.
+                    var step = step(stand);
+                    if (first == null) first = step;
+                    else if (!first.equals(step)) different = true;
+                    if (value > walkScore) {
+                        bestWalk = option;
+                        walkScore = value;
+                    }
+                }
+                if (value > score) {
                     score = value;
                     best = option;
                 }
             }
         }
-        return best;
+        return new Departures(best, different ? null : bestWalk);
     }
 
     boolean onwardLive(Option o) {

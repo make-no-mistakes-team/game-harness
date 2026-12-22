@@ -240,6 +240,13 @@ final class StrongholdRoomsTest {
         assertEquals(start, StrongholdRooms.support(at, onLip, sight));
         assertEquals(lower, RoomTrail.edge(start, Direction.SOUTH, sight::remembered).at());
         assertNull(StrongholdRooms.support(at, onLip.offset(0, 0, .25), sight));
+        var pending = new RoomTrail.Choice(new RoomTrail.Step(lower, Direction.SOUTH, RoomTrail.Action.CHECK_DROP), lower, false);
+        assertFalse(StrongholdRooms.leavingLip(at, start, pending, sight, cells::get));
+        var checked = pending.afterCheck(RoomTrail.edge(start, Direction.SOUTH, sight::remembered));
+        assertTrue(StrongholdRooms.leavingLip(at, start, checked, sight, cells::get));
+        assertFalse(StrongholdRooms.leavingLip(lower, start, checked, sight, cells::get));
+        assertFalse(StrongholdRooms.leavingLip(at, start, checked, sight, p -> p.equals(lower.down())
+            ? Blocks.LAVA.getDefaultState() : cells.get(p)));
         assertEquals(lower, StrongholdRooms.support(lower, onLip.offset(0, -1, .4), sight));
         sight.recordObserved(start.down(), Blocks.LAVA.getDefaultState(), false);
         assertNull(StrongholdRooms.support(at, onLip, sight));

@@ -97,6 +97,17 @@ final class StrongholdRooms {
         return null;
     }
 
+    // Vanilla can still report grounded for one tick after the heel clears.
+    // Complete only this exact verified step, never select another from midair.
+    static boolean leavingLip(BlockPos feet, BlockPos from, RoomTrail.Choice choice, Perception sight,
+                              java.util.function.Function<BlockPos, net.minecraft.block.BlockState> live) {
+        if (from == null || choice == null || from.getY() != feet.getY()) return false;
+        var step = choice.step();
+        return step.action() == RoomTrail.Action.WALK && step.at().equals(feet.down())
+            && step.equals(RoomTrail.edge(from, step.direction(), sight::remembered))
+            && step.equals(RoomTrail.edge(from, step.direction(), live));
+    }
+
     private boolean mayCut(BlockPos cut, BlockPos feet, Perception sight, Predicate<BlockPos> permitted) {
         return entrance != null && (cut.equals(entrance) || cut.equals(entrance.up()))
             && from.equals(feet) && RoomTrail.brick(sight.remembered(cut))
@@ -126,23 +137,22 @@ final class StrongholdRooms {
         // A stair's lower half can share the player's block position.
         if (sight.remembered(feet) != null && sight.remembered(feet).getBlock() instanceof StairsBlock
                 && player.getY() - feet.getY() >= .49) feet = feet.up();
+        if (task == owner && leavingLip(feet, from, choice, sight, world::getBlockState)) {
+            if (++settling > 16) return stop("blocked", "could not settle on the stair");
+            status = "stepping onto the lower tread";
+            motor.moveToLanding(choice.step().at());
+            return null;
+        }
         var tread = support(feet, player.getBoundingBox(), sight);
         if (tread == null) return stop("blocked", "need a supported landing beside the masonry");
         if (!feet.equals(tread)) {
-            var step = choice == null ? null : choice.step();
             if (sight.remembered(tread.down()) != world.getBlockState(tread.down())
                     || !Pathfinder.dry(world.getBlockState(tread)) || !Pathfinder.dry(world.getBlockState(tread.up())))
                 return stop("blocked", "lost the stair behind the player");
             if (++settling > 16) return stop("blocked", "could not settle on the stair");
-            if (task != owner || step == null || !from.equals(tread)
-                    || !step.at().equals(feet.down()) || step.action() != RoomTrail.Action.WALK
-                    || !step.equals(RoomTrail.edge(tread, step.direction(), sight::remembered))
-                    || !step.equals(RoomTrail.edge(tread, step.direction(), world::getBlockState))) {
-                motor.moveToward(Vec3d.ofBottomCenter(tread), false, false, false, false);
-                status = "steadying on the last supported tread";
-                return null;
-            }
-            feet = tread;
+            motor.moveToward(Vec3d.ofBottomCenter(tread), false, false, false, false);
+            status = "steadying on the last supported tread";
+            return null;
         } else settling = 0;
         BlockPos frame = nearbyFrame(sight, feet, tick);
         if (frame != null) return stop("completed", "observed End portal frame at " + frame.toShortString());

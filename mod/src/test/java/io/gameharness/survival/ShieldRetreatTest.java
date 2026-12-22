@@ -34,6 +34,112 @@ final class ShieldRetreatTest {
             archer(2, pos, -4.5, 5.5 - drift), archer(3, pos, 6.5, 6.5 - drift));
     }
 
+    private static final Vec3d EDGE = new Vec3d(.701, 64, .99);
+    private static final CellProbe CORNER = (x, y, z) -> {
+        if (x < 0 || z < 0 || x == 2 && z == 1) return SOLID;
+        if (x == 1 && z >= 1) return y < (z == 1 ? 64 : 65) ? SOLID : PASSABLE;
+        return PASSABLE;
+    };
+
+    private static ThreatInfo lowerArcher(Vec3d pos, float yaw) {
+        double angle = Math.toRadians(yaw);
+        var at = EDGE.add(-4.6 * Math.sin(angle), -4, 4.6 * Math.cos(angle));
+        return new ThreatInfo(7, ThreatKind.SKELETON, at.x, at.y, at.z,
+            0, 0, 0, at.distanceTo(pos), 0, false, true, false, 0);
+    }
+
+    @Test void aHeelAcrossTwoDropsCanRecenterAndClimbBetweenShots() {
+        for (float yaw : new float[]{0, -8, 41, 89}) {
+            var pos = EDGE;
+            var route = new ShieldRetreat();
+            var fire = new CombatPursuit();
+            java.util.function.Function<BlockPos, BlockState> terrain = p ->
+                (CORNER.probe(p.getX(), p.getY(), p.getZ()) == SOLID ? Blocks.STONE : Blocks.AIR).getDefaultState();
+            var guard = new FootingGuard(terrain, terrain);
+            var initial = List.of(lowerArcher(pos, yaw));
+            assertTrue(evaluateEscapeBearings(pos.x, 64, pos.z, initial, CORNER).trapped());
+            assertNull(RangedCover.screenedStep(pos, yaw, initial, CORNER, p -> false, course));
+            assertNull(escapeStep(pos.x, 64, pos.z, yaw, initial, CORNER, course, true));
+            boolean climbed = false;
+            for (int tick = 0; tick < 90; tick++) {
+                var archer = lowerArcher(pos, yaw);
+                var threats = List.of(archer);
+                var flight = tick % 60 == 40 ? new Vec3d(archer.x(), 64, archer.z()) : null;
+                fire.watchFire(tick, pos, threats, flight);
+                boolean opening = fire.opening(tick, 8);
+                var step = route.recoverEdge(tick, pos, yaw, threats, CORNER,
+                    evaluateEscapeBearings(pos.x, 64, pos.z, threats, CORNER).trapped(), opening);
+                assertNotNull(step, "yaw " + yaw + " tick " + tick + " at " + pos);
+                var veto = guard.check(pos, Vec3d.ZERO, step.dx(), step.dz(), false, step.jump(), null, true, 20);
+                assertNotEquals(FootingGuard.Action.BRAKE, veto);
+                assertFalse(step.runout());
+                if (step.jump()) {
+                    assertTrue(opening);
+                    assertTrue(veto == FootingGuard.Action.FREE || veto == FootingGuard.Action.WALK);
+                    assertEquals(new BlockPos(1, 64, 1), BlockPos.ofFloored(pos));
+                    course.expectLanding(pos, step, tick);
+                    assertTrue(course.airControl(pos.add(0, .4, 0), Vec3d.ZERO, tick + 1).z > 0);
+                    var landing = pos.add(step.dx(), 1, step.dz());
+                    assertEquals(new BlockPos(1, 65, 2), BlockPos.ofFloored(landing));
+                    assertNull(route.recoverEdge(tick + 10, landing, yaw, threats, CORNER, false, true));
+                    climbed = true;
+                    break;
+                }
+                double speed = opening ? .06 : .013;
+                pos = pos.add(step.dx() * speed, 0, step.dz() * speed);
+                assertTrue(pos.x + .3 > 1 && pos.z + .3 > 1, "never lose the supporting corner");
+            }
+            assertTrue(climbed);
+        }
+    }
+
+    @Test void aSingleSideLipAllowsACorrectionButStandingStillCannotRenewIt() {
+        var pos = new Vec3d(2.27, 64, 1.5);
+        var archer = lowerArcher(pos, 90);
+        var lone = List.of(archer);
+        CellProbe shelf = (x, y, z) -> x == 1 && y < 64 ? SOLID : PASSABLE;
+        var step = escape.recoverEdge(0, pos, 90, lone, shelf, true, false);
+        assertNotNull(step);
+        assertTrue(step.dx() < -.99 && !step.jump());
+        for (int tick = 1; tick <= 120; tick++) {
+            var next = escape.recoverEdge(tick, pos, 90, lone, shelf, true, tick % 40 < 10);
+            if (tick >= 20) assertNull(next);
+        }
+        escape.reset();
+        var other = new ThreatInfo(1, ThreatKind.BLAZE, 0, 60, 6, 0, 0, 0, 7, 0, false, true, false, 0);
+        assertNull(escape.recoverEdge(121, pos, 90, List.of(other), shelf, true, true));
+    }
+
+    @Test void noEdgeTransferOverAGapIntoAChangedBodyCellOrDuringCrossfire() {
+        var archer = lowerArcher(EDGE, 0);
+        var lone = List.of(archer);
+        assertNull(escape.recoverEdge(0, EDGE.add(-.01, 0, 0), 0, lone, CORNER, true, true));
+        assertNull(escape.recoverEdge(1, EDGE, 0, List.of(archer, archer(9, EDGE, 0, 2)), CORNER, true, true));
+        assertNull(escape.recoverEdge(2, EDGE, 0, lone, FIELD, true, true));
+        assertNull(escape.recoverEdge(3, EDGE, 0, lone, CORNER, false, true));
+        assertNotNull(escape.recoverEdge(4, EDGE, 0, lone, CORNER, true, false));
+        for (var bad : List.of(HAZARD, UNKNOWN, PASSABLE, WATER)) {
+            CellProbe broken = (x, y, z) -> x == 1 && z == 1 && y == 63 ? bad : CORNER.probe(x, y, z);
+            assertNull(escape.recoverEdge(5, EDGE, 0, lone, broken, true, true));
+        }
+        CellProbe fire = (x, y, z) -> x == 1 && z == 0 && y == 64 ? HAZARD : CORNER.probe(x, y, z);
+        assertNull(escape.recoverEdge(6, EDGE, 0, lone, fire, true, false));
+    }
+
+    @Test void aCenteredHeelStillNeedsAnOpeningHeadroomAndRunoutToJump() {
+        var lone = List.of(lowerArcher(EDGE, 0));
+        var center = new Vec3d(1.5, 64, 1.5);
+        assertNotNull(escape.recoverEdge(0, EDGE, 0, lone, CORNER, true, false));
+        assertNull(escape.recoverEdge(1, center, 0, lone, CORNER, true, false));
+        CellProbe ceiling = (x, y, z) -> x == 1 && z == 1 && y == 66 ? SOLID : CORNER.probe(x, y, z);
+        assertNull(escape.recoverEdge(2, center, 0, lone, ceiling, true, true));
+        CellProbe missing = (x, y, z) -> z == 3 ? UNKNOWN : CORNER.probe(x, y, z);
+        assertNull(escape.recoverEdge(3, center, 0, lone, missing, true, true));
+        assertTrue(escape.recoverEdge(4, center, 0, lone, CORNER, true, true).jump());
+        escape.reset();
+        assertNull(escape.recoverEdge(5, center, 0, lone, CORNER, true, true));
+    }
+
     @Test void sustainedGuardUsesTheActualKeyBearingAndOpensDistanceThroughSeveralVolleys() {
         Vec3d pos = HERE;
         int openings = 0, lastOpening = -100;

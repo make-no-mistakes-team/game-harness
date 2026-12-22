@@ -1528,6 +1528,10 @@ final class SurvivalReflexes {
         var shooter = CombatPlanner.firingThreat(threats);
         boolean opening = pursuit.opening(lastTickSeen) || !incomingArrow && allReloading(threats);
         boolean pinned = pursuit.pinned(lastTickSeen);
+        if (shieldUsable && !blast && retreat.tridentSource() == null && shooter != null
+                && shooter.kind() == CombatPlanner.ThreatKind.SKELETON && player.isOnGround()
+                && !player.isTouchingWater() && !player.hasVehicle()
+                && recoverShieldFooting(player, threats, shooter, incomingArrow)) return;
         // Keep moving through the reload instead of dropping the shield for
         // a wall when a short, witnessed step already screens the firing line.
         if (shieldUsable && shooter != null && (lastEscape.trapped() || shooter.kind() == CombatPlanner.ThreatKind.BLAZE)
@@ -1673,6 +1677,32 @@ final class SurvivalReflexes {
         followRetreat(player, threats, incomingArrow);
         moveAlongEscape(player, threats, false);
         activeStatus = "retreating from hostile";
+    }
+
+    private boolean recoverShieldFooting(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats,
+                                          CombatPlanner.ThreatInfo shooter, boolean incoming) {
+        boolean opening = !incoming && pursuit.opening(lastTickSeen, 8);
+        var step = breakout.recoverEdge(lastTickSeen, player.getPos(), player.getYaw(), threats,
+            coverProbe(), lastEscape.trapped(), opening);
+        if (step == null) return false;
+        retreat.guardLine(lastTickSeen, player.getPos(), shooter, threats, incoming ? firingLine() : null);
+        Vec3d source = retreat.guardSource(lastTickSeen);
+        if (opening) {
+            if (player.isUsingItem() && client.interactionManager != null)
+                RangedSkill.interruptUse(player, client.interactionManager);
+            motor.faceDirectionCoarse(source, 12);
+        } else raiseShield(player, source);
+        lastEscape = new CombatPlanner.EscapeAssessment(step.dx(), step.dz(), 1, 1, true);
+        // Shield plus sneak is slower than the retreat course's walking threshold.
+        if (!step.jump()) retreat.pause(lastTickSeen);
+        followRetreat(player, threats, incoming);
+        if (step.jump()) takeCombatStep(player, step, false);
+        else {
+            motor.requestSneak();
+            motor.moveRelativeToYaw(step.dx(), step.dz(), false, false);
+        }
+        activeStatus = step.jump() ? "climbing out between shots" : "recovering footing at the edge";
+        return true;
     }
 
     private boolean stepBehindCover(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats, boolean incoming) {

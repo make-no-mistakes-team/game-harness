@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import io.gameharness.survival.CombatPlanner.Approach;
+import io.gameharness.survival.CombatPlanner.CellKind;
 import io.gameharness.survival.CombatPlanner.CellProbe;
 import io.gameharness.survival.CombatPlanner.ThreatInfo;
 import io.gameharness.survival.CombatPlanner.ThreatKind;
@@ -20,7 +21,12 @@ final class ShieldRetreat {
     private int since, seen, openUntil, nextOpening, lastRelease;
     private double dx, dz;
 
+    private BlockPos tread;
+    private int edgeTick, edgeSince, edgeShooter, edgeProgress;
+    private double edgeDistance;
+
     void reset() {
+        tread = null;
         anchor = null;
         dx = dz = 0;
         openUntil = nextOpening = -1;
@@ -117,6 +123,85 @@ final class ShieldRetreat {
                     && wall.test(BlockPos.ofFloored(px, y + 1.55, pz))) return true;
         }
         return false;
+    }
+
+    /** A grounded heel can overlap a diagonal tread while both side cells
+     * are drops. Recenter under sneak on that same block. This is not a
+     * diagonal route or permission to cross a gap to another block. */
+    Approach recoverEdge(int tick, Vec3d pos, float yaw, List<ThreatInfo> threats, CellProbe probe,
+                         boolean trapped, boolean opening) {
+        if (threats.size() != 1) return null;
+        var shooter = threats.getFirst();
+        if (shooter.kind() != ThreatKind.SKELETON || shooter.occluded() || shooter.dist() <= 4
+                || !shooter.firingLine() || Math.abs(pos.y - Math.floor(pos.y)) > .001) return null;
+        var feet = BlockPos.ofFloored(pos);
+        int y = feet.getY();
+        if (tread == null || tick != edgeTick + 1 || edgeShooter != shooter.entityId()) {
+            if (!trapped || probe.probe(feet.getX(), y - 1, feet.getZ()) != CellKind.PASSABLE) return null;
+            tread = null;
+            double nearest = Double.POSITIVE_INFINITY;
+            for (int x = (int) Math.floor(pos.x - .3f); x <= Math.floor(pos.x + .3f); x++) {
+                for (int z = (int) Math.floor(pos.z - .3f); z <= Math.floor(pos.z + .3f); z++) {
+                    if (CombatPlanner.dryStep(probe, x, y, z, x, z) != y) continue;
+                    double d = Math.hypot(x + .5 - pos.x, z + .5 - pos.z);
+                    if (d < nearest) {
+                        nearest = d;
+                        tread = new BlockPos(x, y, z);
+                    }
+                }
+            }
+            if (tread == null) return null;
+            edgeSince = edgeProgress = tick;
+            edgeDistance = nearest;
+            edgeShooter = shooter.entityId();
+        }
+        edgeTick = tick;
+        int x = tread.getX(), z = tread.getZ();
+        double tx = x + .5 - pos.x, tz = z + .5 - pos.z;
+        if (tick - edgeSince >= 90 || y != tread.getY() || Math.abs(tx) >= .5 + .3f || Math.abs(tz) >= .5 + .3f
+                || CombatPlanner.dryStep(probe, x, y, z, x, z) != y
+                || !RangedCover.clearBody(probe, pos, y)) return null;
+
+        double distance = Math.hypot(tx, tz);
+        if (distance > .12) {
+            // A crouched shield walk still covers about .13 per ten ticks.
+            // A missed tread or collision cannot keep paying for another try.
+            if (distance < edgeDistance - .08) {
+                edgeDistance = distance;
+                edgeProgress = tick;
+            }
+            if (tick - edgeProgress >= 16) return null;
+            double angle = Math.atan2(-tx, tz);
+            double bearing = Math.toRadians(yaw);
+            double key = bearing + Math.rint((angle - bearing) / (Math.PI / 4)) * (Math.PI / 4);
+            double dx = -Math.sin(key), dz = Math.cos(key);
+            if (!RangedCover.clearBody(probe, pos.add(.12 * dx, 0, .12 * dz), y)) return null;
+            return new Approach(dx, dz, false, false);
+        }
+
+        // Re-evaluate the rise from firm ground. Gaining height over a
+        // lower archer can shorten horizontal range. Require a real landing
+        // and runout between shots, never a hop off the overlapping heel.
+        if (!opening || shooter.y() > y - 2) return null;
+        Approach best = null;
+        double gap = 4;
+        for (int i = 0; i < 8; i++) {
+            double angle = Math.toRadians(yaw + 45 * i);
+            double dx = -Math.sin(angle), dz = Math.cos(angle);
+            int bx = (int) Math.floor(pos.x + dx), bz = (int) Math.floor(pos.z + dz);
+            if (Math.abs(bx - x) + Math.abs(bz - z) != 1
+                    || CombatPlanner.dryStep(probe, x, y, z, bx, bz) != y + 1
+                    || !CombatPlanner.safeLaunch(probe, x, y, z, bx, bz,
+                        (int) Math.floor(pos.x + 2 * dx), (int) Math.floor(pos.z + 2 * dz))
+                    || !RangedCover.clearBody(probe, pos.add(dx, 1, dz), y + 1)) continue;
+            double range = Math.hypot(y + 1 - shooter.y(),
+                Math.hypot(bx + .5 - shooter.x(), bz + .5 - shooter.z()));
+            if (range > gap) {
+                best = new Approach(dx, dz, true, false);
+                gap = range;
+            }
+        }
+        return best;
     }
 
     /** Score the actual eight key directions at this yaw. Account for

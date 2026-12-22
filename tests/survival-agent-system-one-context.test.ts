@@ -141,3 +141,18 @@ test("strategist links actual prompt exposure, separates provider failures from 
   expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
   expect(stdout).toContain("macro receipts reconciled");
 });
+
+test("an immediate choice preempts speculative advice and drops its late hint", async () => {
+  const slow = Promise.withResolvers<Response>();
+  const { advisor, decider, events } = setup(() => slow.promise);
+  advisor.observe(state(), true, 0);
+  const old = advisor.yieldToWork();
+  expect(advisor.busy()).toBeTrue();
+  expect(advisor.take(state(), 500)).toBeUndefined();
+  slow.resolve(answer());
+  await old;
+  expect(advisor.busy()).toBeFalse();
+  expect(advisor.take(state(), 550)).toBeUndefined();
+  expect(decider.stats()).toMatchObject({ calls:1, errors:0 });
+  expect(events.map(e => e.event)).toEqual(["system1_cancelled"]);
+});

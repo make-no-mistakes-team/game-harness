@@ -89,10 +89,12 @@ export class ContinuityReview {
       while (cursor < events.length && BigInt(events[cursor]!.monoNs) <= gap.end) {
         const event = events[cursor++]!;
         const { monoNs, tick, t, dispatch, owner, event:kind, reason, request, standby, lastBranch,
-          fastChoices, fieldPending, branchReady, onEnd, fieldWork, fastOptions } = event;
+          localEvaluation, safetyProgress, motionProgress, selectedBy, fastChoices, fieldPending, branchReady,
+          onEnd, fieldWork, fastOptions } = event;
         if (t === "dispatch_options") choice = event;
         timeline.push({ atMs:ms(BigInt(monoNs)-gap.start), tick, kind:t ?? kind, dispatch, owner,
-          reason, request, standby, lastBranch, fastChoices, fieldPending, branchReady, onEnd, fieldWork, fastOptions });
+          reason, request, standby, lastBranch, localEvaluation, safetyProgress, motionProgress, selectedBy,
+          fastChoices, fieldPending, branchReady, onEnd, fieldWork, fastOptions });
       }
       return { tick:gap.tick, lastTick:gap.lastTick, onsetMs:ms(gap.start-this.start!), durationMs:ms(gap.end-gap.start),
         overLimit:gap.end-gap.start > 10_000_000_000n, unsampledMs:ms(gap.unsampled), open:this.open === gap,

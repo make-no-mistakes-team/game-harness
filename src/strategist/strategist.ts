@@ -431,10 +431,12 @@ export function composeMacroStrategist(options: StrategistOptions,
     // halfway through a long request cannot wait for the next poll loop.
     // A custom continuation may have no opening proposal. Before the
     // first order the actor can offer stationary terrain checks only.
-    immediate?.observe(st, st.goal === options.goal && (plansApplied > 0 || options.goal === "custom" && !proposal)
-      && !pending && !transportFailures && !criticalFailure
-      && !advisor?.busy() && !!st.facts
-      && !(options.goal === "nether_portal" && st.dimension === "minecraft:the_nether"), plansApplied === 0);
+    const allowed = st.goal === options.goal && (plansApplied > 0 || options.goal === "custom" && !proposal)
+      && !pending && !transportFailures && !criticalFailure && !!st.facts
+      && !(options.goal === "nether_portal" && st.dimension === "minecraft:the_nether");
+    if (allowed && immediate && advisor?.busy() && Array.isArray(st.fastOptions) && st.fastOptions.length > 1)
+      advisor.yieldToWork();
+    immediate?.observe(st, allowed && !advisor?.busy(), plansApplied === 0);
     return st;
   }
 

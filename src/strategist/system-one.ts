@@ -562,15 +562,16 @@ export function createSystemOneAdvisor(
 ) {
   let pending: Promise<void> | undefined;
   let sample: TacticalSample | undefined;
+  let prefetchController: AbortController | undefined;
   let sequence = 0;
   let lastStarted = -Infinity;
 
-  async function evaluate(st: SystemOneInputState, basis: TacticalSample) {
-    const decision = await decider.decide(st, signal);
+  async function evaluate(st: SystemOneInputState, basis: TacticalSample, request: AbortSignal) {
+    const decision = await decider.decide(st, request);
     const fields = { decisionId: basis.id, tick: st.tick, life: st.life };
-    if (!decision) {
+    if (!decision || request.aborted) {
       basis.discarded = "unavailable";
-      await logEvent(signal.aborted ? "system1_cancelled" : "system1_error", fields);
+      await logEvent(request.aborted ? "system1_cancelled" : "system1_error", fields);
       return;
     }
     basis.decision = decision;
@@ -605,7 +606,17 @@ export function createSystemOneAdvisor(
       if (!prefetch || pending || now - lastStarted < 3_000 || sample?.context === context) return;
       lastStarted = now;
       sample = { id: ++sequence, context, tick: st.tick, started: now };
-      pending = evaluate(st, sample).finally(() => { pending = undefined; });
+      prefetchController = new AbortController();
+      pending = evaluate(st, sample, AbortSignal.any([signal, prefetchController.signal]))
+        .finally(() => { pending = undefined; prefetchController = undefined; });
+    },
+    // An executable choice outranks a possible hint for a later prompt.
+    // Wait for the old request to drain before another advisory dispatch.
+    yieldToWork() {
+      if (!pending) return;
+      prefetchController?.abort();
+      sample = undefined;
+      return pending;
     },
     take(st: SystemOneInputState, now = performance.now()) {
       if (!sample || signal.aborted) return;

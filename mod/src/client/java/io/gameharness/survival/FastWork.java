@@ -157,6 +157,10 @@ final class FastWork {
 
     Task task() { return active == null ? null : active.task; }
     Attempt current() { return active; }
+    boolean needsRanking(int tick) {
+        return available() && choosingSince == tick && !rankingOptions().isEmpty();
+    }
+
     private boolean advised;
     boolean advised() { return pending() && advised; }
     boolean pending() { return selected != null; }

@@ -419,6 +419,7 @@ final class TaskRunner {
         standing.reset();
         acceptedOrdinaryWork = false;
         nextOptions = nextReview = 0;
+        localEvaluation = null;
         openingFollowup = null;
         openingWalkOnly = false;
         reflexes.cancelShelterRequest();
@@ -555,6 +556,7 @@ final class TaskRunner {
     private final boolean rankAdvice = Boolean.getBoolean("gh.agent.immediate_work");
     private boolean acceptedOrdinaryWork;
     private int nextOptions, nextReview;
+    private JsonObject localEvaluation;
     private String dispatchReason = "not sampled";
 
     void publishStanding(JsonObject root, int tick) {
@@ -597,6 +599,7 @@ final class TaskRunner {
         row.addProperty("branchDeferred", branches.deferred());
         row.addProperty("fastPending", fast.pending());
         row.addProperty("fastChoices", fast.offered().size());
+        if (localEvaluation != null) row.add("localEvaluation", localEvaluation);
         row.addProperty("switching", changingPlan);
         row.addProperty("stopped", dispatchStopped);
     }
@@ -10590,6 +10593,10 @@ final class TaskRunner {
         return bank != null && (bank.inProgress() || PortalOptions.startable(bank));
     }
 
+    boolean newFastChoice(int tick) {
+        return rankAdvice && fast.needsRanking(tick);
+    }
+
     boolean offerFast(String id, int basis, int tick) {
         if (!fastIdle(tick)) return false;
         if (!fast.select(id, basis, tick)) return false;
@@ -10644,7 +10651,15 @@ final class TaskRunner {
 
     com.google.gson.JsonArray fastOptions(ClientPlayerEntity player, int tick) {
         if (fast.expired(tick)) dismissFast(tick, "choice expired");
-        if (!fast.available() || !fastBoundary(player, tick)) return fast.publish(List.of(), tick);
+        if (!fast.available() || !fastBoundary(player, tick)) {
+            if (tracer != null) {
+                localEvaluation = new JsonObject();
+                localEvaluation.addProperty("tick", tick);
+                localEvaluation.addProperty("reason", !fast.available() ? "busy_or_spent"
+                    : !fastIdle(tick) ? "work_reserved" : "unsafe_or_committed");
+            }
+            return fast.publish(List.of(), tick);
+        }
         var sites = fastSites(perception.walkingFeet(player));
         var need = fastNeeds(player, tick);
         var choices = new ArrayList<FastWork.Option>();
@@ -10693,7 +10708,20 @@ final class TaskRunner {
             }
         }
         fast.publish(choices, tick);
-        return fast.rankingOptions();
+        var ranking = fast.rankingOptions();
+        if (tracer != null) {
+            localEvaluation = new JsonObject();
+            localEvaluation.addProperty("tick", tick);
+            localEvaluation.addProperty("walk", walk);
+            localEvaluation.addProperty("trip", trip == null ? "" : trip.order().kind().name());
+            localEvaluation.addProperty("visibleDrops", perception.visibleDrops().size());
+            localEvaluation.addProperty("needsMaterial", need.food() || need.wood() || need.stone());
+            localEvaluation.addProperty("opportunities", choices.size());
+            localEvaluation.addProperty("ranked", ranking.size());
+            localEvaluation.addProperty("reason", !ranking.isEmpty() ? "tie"
+                : !choices.isEmpty() ? "local" : !walk ? "no_stationary_check" : "no_fresh_action");
+        }
+        return ranking;
     }
 
     private boolean fastLive(FastWork.Option o, FastSites sites, ClientPlayerEntity player, int tick) {
@@ -10835,6 +10863,7 @@ final class TaskRunner {
                 var start = new com.google.gson.JsonObject();
                 start.addProperty("tick", tick);
                 start.addProperty("id", run.task.id());
+                start.addProperty("monoNs", Long.toString(System.nanoTime()));
                 start.addProperty("selectedBy", advised ? "adviser" : "actor");
                 start.addProperty("kind", run.task.kind().name().toLowerCase());
                 start.addProperty("target", run.task.target());

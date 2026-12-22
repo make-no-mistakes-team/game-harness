@@ -348,6 +348,7 @@ final class FastWorkTest {
         for (int tick = 30; tick < 38; tick++) {
             work.publish(tick % 2 == 0 ? List.of(a,b,view()) : List.of(b,a,view()), tick);
             assertEquals(2, work.rankingOptions().size(), "exclude a lower priority survey");
+            assertEquals(tick == 30, work.needsRanking(tick));
             assertFalse(work.selectLocal(tick, true, option -> true));
         }
         assertTrue(work.selectLocal(38, true, option -> true), "no reply or abstention cannot hold the actor");

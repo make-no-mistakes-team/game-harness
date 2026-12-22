@@ -750,9 +750,7 @@ final class SurvivalReflexes {
         boolean underFire = exposedArcher || perception.hasIncomingArrow() || retreat.tridentSource() != null
             || pursuit.blaze.bearing(lastTickSeen) != null
             || lastTickSeen - perception.lastAttackTick() <= 6;
-        int y = player.isOnGround() ? RangedCover.groundedFeet(player.getPos(), perception.combatFlowProbe()).getY()
-            : player.getBlockY();
-        return threats.isEmpty() ? !underFire : CombatPlanner.canFinishBite(player.getX(), y,
+        return threats.isEmpty() ? !underFire : CombatPlanner.canFinishBite(player.getX(), combatFloor(player),
             player.getZ(), threats, coverProbe(), remaining, underFire);
     }
 
@@ -1311,6 +1309,11 @@ final class SurvivalReflexes {
 
     // ===================== COMBAT ENGINE =====================
 
+    private int combatFloor(ClientPlayerEntity player) {
+        return player.isOnGround() && !player.isTouchingWater()
+            ? RangedCover.groundedFeet(player.getPos(), perception.combatFlowProbe()).getY() : player.getBlockY();
+    }
+
     private void handleHostileEncounter(
         ClientPlayerEntity player,
         ClientWorld world,
@@ -1323,13 +1326,13 @@ final class SurvivalReflexes {
     ) {
         Vec3d velocity = incomingArrow ? incomingShot.getVelocity() : Vec3d.ZERO;
         lastEscape = CombatPlanner.evaluateEscapeBearings(
-            player.getX(), player.getBlockY(), player.getZ(), threats, perception.combatFlowProbe(),
+            player.getX(), combatFloor(player), player.getZ(), threats, perception.combatFlowProbe(),
             fleeLatched || retreat.tridentSource() != null ? retreat : null, player.getYaw(), velocity.x, velocity.z
         );
         if (fleeLatched && lastEscape.trapped() && primary != null && primary.blastRisk()) {
             // A failed course must not blacklist every fresh escape from a new blast.
             retreat.release(currentTick);
-            lastEscape = CombatPlanner.evaluateEscapeBearings(player.getX(), player.getBlockY(), player.getZ(),
+            lastEscape = CombatPlanner.evaluateEscapeBearings(player.getX(), combatFloor(player), player.getZ(),
                 threats, perception.combatFlowProbe());
         }
 
@@ -1391,7 +1394,7 @@ final class SurvivalReflexes {
             int id = primary.entityId();
             double range = Motor.distanceToBox(player.getEyePos(), liveTarget.getBoundingBox());
             if (fleeLatched && action == CombatPlanner.TacticalAction.FIGHT && range > 2.95
-                    && CombatPlanner.counterApproach(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
+                    && CombatPlanner.counterApproach(player.getX(), combatFloor(player), player.getZ(), player.getYaw(),
                         primary, perception.combatFlowProbe(), false, strafeSign) == null) {
                 pursuit.failedApproach(id, currentTick);
                 action = CombatPlanner.TacticalAction.FLEE;
@@ -1541,7 +1544,7 @@ final class SurvivalReflexes {
         }
         // A one-step lateral escape can reveal the next landing even when
         // there is no long course. Keep failed headings across volleys.
-        var step = CombatPlanner.escapeStep(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
+        var step = CombatPlanner.escapeStep(player.getX(), combatFloor(player), player.getZ(), player.getYaw(),
             threats, perception.combatFlowProbe(), retreat, true);
         if (step != null) {
             lastEscape = step;
@@ -1726,7 +1729,7 @@ final class SurvivalReflexes {
                     && resolveStandoff(player, primary)) return;
             // A single tread may expose a route around the corner. Don't count it
             // as a clear runway or turn back across the same strip every tick.
-            var step = CombatPlanner.escapeStep(player.getX(), player.getBlockY(), player.getZ(),
+            var step = CombatPlanner.escapeStep(player.getX(), combatFloor(player), player.getZ(),
                 player.getYaw(), threats, perception.combatFlowProbe(), retreat, pinned);
             if (step != null && primary != null && standoff.failedStep(lastTickSeen, player.getPos(), step, primary)) step = null;
             if (guard != null) {
@@ -2066,7 +2069,7 @@ final class SurvivalReflexes {
     private CombatPlanner.Approach dodgeShot(ClientPlayerEntity player, CombatPlanner.EscapeAssessment route,
                                              List<CombatPlanner.ThreatInfo> threats) {
         Vec3d velocity = incomingShot.getVelocity();
-        return CombatPlanner.escapeInput(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
+        return CombatPlanner.escapeInput(player.getX(), combatFloor(player), player.getZ(), player.getYaw(),
             route, threats, perception.combatFlowProbe(), velocity.x, velocity.z);
     }
 
@@ -2077,7 +2080,7 @@ final class SurvivalReflexes {
         boolean blast = danger != null && danger.blastRisk();
         var step = !guarding && !blast && perception.hasIncomingArrow() && retreat.tridentSource() == null
             ? dodgeShot(player, lastEscape, threats)
-            : CombatPlanner.escapeInput(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
+            : CombatPlanner.escapeInput(player.getX(), combatFloor(player), player.getZ(), player.getYaw(),
                 lastEscape, threats, probe);
         if (!guarding && (blast || !retreat.watchingLine(lastTickSeen))) {
             // A jump can briefly change the whole set of apparent exits.
@@ -2089,7 +2092,7 @@ final class SurvivalReflexes {
         }
         if (step != null) {
             boolean sprint = !guarding && !lastEscape.trapped() && step.runout() && !step.jump()
-                && CombatPlanner.hasRunout(player.getX(), player.getBlockY(), player.getZ(), lastEscape, probe);
+                && CombatPlanner.hasRunout(player.getX(), combatFloor(player), player.getZ(), lastEscape, probe);
             takeCombatStep(player, step, sprint);
         } else if (player.isTouchingWater()) {
             motor.requestJump();
@@ -2261,8 +2264,7 @@ final class SurvivalReflexes {
         int side = (id & 1) == 0 ? 1 : -1;
         boolean counter = retreat.steering()
             || lastEscape.trapped() && primary.kind() == CombatPlanner.ThreatKind.SKELETON && threats.size() == 1;
-        int floor = player.isOnGround()
-            ? RangedCover.groundedFeet(player.getPos(), perception.combatFlowProbe()).getY() : player.getBlockY();
+        int floor = combatFloor(player);
         var step = counter
             ? CombatPlanner.counterApproach(player.getX(), floor, player.getZ(), player.getYaw(),
                 primary, perception.combatFlowProbe(), flank, side)
@@ -2424,7 +2426,7 @@ final class SurvivalReflexes {
 
         if (!player.isTouchingWater()) {
             var step = incomingArrow && !shieldUsable ? dodgeShot(player, null, threats)
-                : CombatPlanner.meleeStep(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
+                : CombatPlanner.meleeStep(player.getX(), combatFloor(player), player.getZ(), player.getYaw(),
                     primary, threats, perception.combatFlowProbe(), boxDist, cooldown,
                     pursuit.flank(target.getId(), lastTickSeen), strafeSign);
             if (step != null) {

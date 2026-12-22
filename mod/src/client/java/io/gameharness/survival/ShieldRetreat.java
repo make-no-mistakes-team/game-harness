@@ -214,11 +214,12 @@ final class ShieldRetreat {
         double nearest = Double.POSITIVE_INFINITY;
         for (var t : threats) nearest = Math.min(nearest, Math.hypot(pos.x - t.x(), pos.z - t.z()));
         if (!Double.isFinite(nearest)) return null;
+        var feet = RangedCover.groundedFeet(pos, probe);
         for (int i = 0; i < 8; i++) {
             double angle = Math.toRadians(yaw + 45 * i);
             double ux = -Math.sin(angle), uz = Math.cos(angle);
             if (course.blocked(ux, uz)) continue;
-            int x = (int) Math.floor(pos.x), y = (int) Math.floor(pos.y), z = (int) Math.floor(pos.z);
+            int x = feet.getX(), y = feet.getY(), z = feet.getZ();
             boolean jump = false;
             int depth = 0;
             for (int d = 1; d <= 4; d++) {

@@ -194,6 +194,24 @@ final class ShieldRetreatTest {
             "the closest gap must grow, not merely the distance walked");
     }
 
+    @Test void shieldedRetreatOnRecessedGroundDoesNotJumpOutFromBehindTheCorner() {
+        var at = HERE.add(0, -.125, 0);
+        var group = List.of(archer(1, at, .5, 9.5));
+        var lane = escape.choose(at, 0, group, FIELD, p -> false, course);
+        assertNotNull(lane);
+        assertFalse(lane.input().jump());
+        var footing = RangedCover.groundedFeet(at, FIELD);
+        var retreat = evaluateEscapeBearings(at.x, footing.getY(), at.z, group, FIELD);
+        var keys = escapeInput(at.x, footing.getY(), at.z, 0, retreat, group, FIELD);
+        assertNotNull(keys);
+        assertTrue(keys.dz() < -.9 && !keys.jump());
+        var falseRise = escapeInput(at.x, BlockPos.ofFloored(at).getY(), at.z, 0, retreat, group, FIELD);
+        assertTrue(falseRise.jump(), "the raw block column creates a spurious hop");
+        CellProbe stair = (x,y,z) -> y < (z < 0 ? 65 : 64) ? SOLID : PASSABLE;
+        var realRise = escapeInput(at.x, footing.getY(), at.z, 0, retreat, group, stair);
+        assertTrue(realRise.jump());
+    }
+
     @Test void aDisplacementWithoutSeparationDoesNotResetThePressureClock() {
         for (int tick = 0; tick < 32; tick++) {
             var pos = HERE.add(tick * .12, 0, 0);

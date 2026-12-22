@@ -207,6 +207,15 @@ public final class Senses {
             record = true;
             projection.scan(tick,this::cast);
             projection.examine(question,this::cast);
+            // Once a ray finds bare rock, resolve the surrounding
+            // projected surface more densely. Each new ray starts at
+            // the eye and still ends at its first occluder.
+            var rock=new ArrayList<Cell>();
+            for(var seen:observations.values())if(Outcrops.rock(seen.block().id()))rock.add(seen.cell());
+            if(!rock.isEmpty())for(int i=0;i<Math.min(5,rock.size());i++) {
+                var cell=rock.get(Math.floorMod(tick*7+i,rock.size()));
+                projection.detail(cell,tick,this::cast);
+            }
         }
 
         private void cast(Point p) {

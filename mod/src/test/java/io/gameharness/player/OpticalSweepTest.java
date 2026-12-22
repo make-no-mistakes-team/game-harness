@@ -27,6 +27,20 @@ final class OpticalSweepTest {
         }
     }
 
+    @Test void aRockScanCannotSeeOreThroughTheFaceOrOutsideTheView() {
+        var face=new Cell(0,65,6);
+        for(int tick=0;tick<6;tick++) {
+            var rays=new ArrayList<Point>();
+            camera.detail(face,tick,rays::add);
+            assertFalse(rays.isEmpty());
+            for(var p:rays) {
+                assertTrue(camera.contains(p));
+                camera.trace(p,(x,y,z)->{assertTrue(z<=6);return z<6;});
+            }
+            camera.detail(new Cell(0,65,-10),tick,p->fail("outside viewport"));
+        }
+    }
+
     @Test void senseActualHeelUntilTheLowerTreadOwnsTheBody() {
         var old=new Cell(8,70,6);
         var center=old.plus(0,0,1);

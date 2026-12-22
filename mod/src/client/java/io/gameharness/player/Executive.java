@@ -139,6 +139,7 @@ public final class Executive implements AutoCloseable {
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
+        planner.rock.reset();
         planner.survey.reset();crossing.reset();
         life=s.life();visit=s.visit();dimension=s.dimension();lastProgress=s.tick();
         if (revision>0 && changing) {
@@ -199,6 +200,7 @@ public final class Executive implements AutoCloseable {
         memory.update(s);
         planner.intentions.observe(s);
         planner.survey.observe(s,policy);
+        planner.rock.observe(s);
         approaches.moved(s.feet());
         search.observe(s);
         settle(s);
@@ -300,18 +302,33 @@ public final class Executive implements AutoCloseable {
     private Decision attempt(Scene s,Deliberation.Option item) {
         Cell p=item.at();
         blocked="opportunity changed";
+        boolean outcrop=planner.rock.active(p,item.subject()) && item.verb().equals("inspect");
         boolean exploring=item.verb().equals("explore");
         if(exploring && planner.seekingTimber())p=planner.direction();
         if(p!=null && policy.permits("travel") && (item.verb().equals("approach")
-                || item.verb().equals("recover") || item.verb().equals("mine") || item.verb().equals("travel"))) {
+                || item.verb().equals("recover") || item.verb().equals("mine") || item.verb().equals("travel") || outcrop)) {
             var lower=descend(s,item);
             if(lower!=null)return lower;
         }
         if(p!=null && policy.permits("travel") && (item.verb().equals("approach")
                 || item.verb().equals("inspect") && planner.cues.active(p,item.subject())
-                || item.verb().equals("travel") || exploring) && crossing.begin(s,memory::geometry,p)) {
+                || item.verb().equals("travel") || exploring || outcrop) && crossing.begin(s,memory::geometry,p)) {
             var step=crossing.tick(s,memory::geometry,true);
             if(step!=null){clearRoute();return swimming(s,step);}
+        }
+        if(outcrop) {
+            if(s.eye().distance(p.center())>7 && p.horizontal(s.feet())>3) {
+                var advance=approach(s,p,4);
+                if(advance!=null)return advance;
+                var detour=explore(s,p);
+                if(!detour.method().equals("blocked"))return detour;
+            } else {
+                if(nextScan==0)nextScan=s.tick()+21;
+                if(s.tick()<nextScan)
+                    return decision(Frame.look(p.center()),"inspect",item.reason(),p,"",null);
+            }
+            planner.rock.retire(p,s.tick());evaluated=-100;
+            blocked="checked the exposed face";return null;
         }
         if(item.id().equals("inspect-stone-soil")) {
             var work=planner.ground;

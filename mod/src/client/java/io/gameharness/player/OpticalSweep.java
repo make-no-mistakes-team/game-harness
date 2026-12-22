@@ -88,6 +88,16 @@ final class OpticalSweep {
         }
     }
 
+    void detail(Cell face,int tick,java.util.function.Consumer<Point> rays) {
+        double radius=1+(tick%4)*.68;
+        for(int i=0;i<12;i++) {
+            double angle=i*Math.PI/6+tick*.38;
+            double offset=radius*Math.cos(angle);
+            Point p=face.center().plus(offset*cy,radius*Math.sin(angle),offset*sy);
+            if(contains(p))rays.accept(p);
+        }
+    }
+
     /** Walk only cells intersected over a non-zero interval. Corner
      * contacts do not reveal either cell beside the line. */
     boolean trace(Point end, Beam beam) {

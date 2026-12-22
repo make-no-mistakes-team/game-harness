@@ -22,6 +22,7 @@ final class Deliberation {
     boolean seekingTimber() {return seekTimber;}
     final SurveyCourse survey=new SurveyCourse();
     final GroundCheck ground=new GroundCheck();
+    final Outcrops rock=new Outcrops();
     final SearchCues cues;
     final Worksites sites=new Worksites();
     final Intentions intentions=new Intentions();
@@ -244,6 +245,16 @@ final class Deliberation {
             double cost=contact ? 0 : approach.cost();
             add("mine",state.id(),site,-1,"obtain "+subject+" for "+item,
                 value+8*p.bias("mine")+(contact?5:0)-cost);
+        }
+        if(lead==null && !accessible && p.permits("travel") && switch(subject) {
+                case "raw_iron","raw_gold","coal","diamond" -> true;
+                default -> false;
+            }) {
+            var outcrop=rock.choose(s,memory,subject);
+            if(outcrop!=null) {
+                if(direction==null)direction=outcrop;
+                add("inspect",subject,outcrop,-1,"inspect the exposed rock around an opening",value-9);
+            }
         }
         if(!accessible && (subject.equals("stone") || subject.equals("cobblestone"))) {
             var edge=ground.offer(s,p,memory::geometry);

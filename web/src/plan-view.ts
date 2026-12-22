@@ -67,7 +67,7 @@ function renderRow(row: Row, life: number, toggle: (id: string) => void) {
     h("bdi", { class: "plan-view__label" }, node.label),
     h("span", { class: "plan-view__detail" },
       h("span", { class: "plan-view__state sr-only" }, state),
-      change ? h("span", { class: "plan-view__change" }, change) : null)),
+      change ? h("span", { class: "plan-view__change" }, node.status === "cancelled" && change.startsWith("Was ") ? "Dropped" : change) : null)),
   expanded === undefined ? null : h("span", { class: "plan-view__chevron", "aria-hidden": "true" }));
   return h("li", {
     class: "plan-view__node", "data-key": `${life}/${node.id}`, "data-depth": guides.length,

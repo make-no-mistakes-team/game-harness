@@ -126,3 +126,66 @@
   .plan-view [aria-current="step"] .plan-view__face {outline:2px solid Highlight}
   .plan-view [data-status="active"] .plan-view__mark::before {background:Highlight;forced-color-adjust:none}
 }
+
+/* ---- Branch diagram: rounded nodes joined by curved, status-coloured connectors ---- */
+.plan-view .plan-view__tree{--indent:30px;--x:19px;--blue:#8fb8ff;padding:8px 8px 12px}
+.plan-view__node[data-change="Added"]{--signal:var(--blue);--line:var(--blue)}
+.plan-view .plan-view__face{
+  align-items:start;gap:8px;min-height:34px;margin-block:4px;padding:6px 10px 6px 8px;
+  border:1.5px solid #3d4c4a;border-radius:10px;background:#222b2d;
+}
+.plan-view [data-kind="stage"] .plan-view__face{background:#273134;font-weight:800}
+.plan-view button.plan-view__face:hover{background:#2f3b3e}
+.plan-view .plan-view__copy{min-width:0}
+.plan-view__label{overflow-wrap:anywhere;word-break:break-word;min-width:0}
+.plan-view [data-status="completed"] .plan-view__face{background:#20373a;border-color:rgba(75,181,167,.6)}
+.plan-view [data-status="active"] .plan-view__face{background:#3a3120;border-color:var(--acc);box-shadow:0 0 16px rgba(244,185,66,.16)}
+.plan-view [data-status="blocked"] .plan-view__face{border-color:#ff8a7e;background:#3a2523}
+.plan-view [data-status="cancelled"] .plan-view__face{border-style:dashed;border-color:#5a4a4a;opacity:.6}
+.plan-view__node[data-change="Added"] .plan-view__face{border-color:var(--blue);background:#26323d}
+.plan-view [aria-current="step"] .plan-view__face{box-shadow:0 0 16px rgba(244,185,66,.16)}
+.plan-view [data-status="active"] .plan-view__label{color:#ffe3a1}
+.plan-view [aria-current="step"] .plan-view__label{color:#ffe3a1}
+.plan-view__change{padding:0 8px;border-radius:99px;background:rgba(154,165,159,.16);font-size:12px;line-height:18px}
+.plan-view__node[data-change="Added"] .plan-view__change{color:var(--blue);background:rgba(143,184,255,.16)}
+
+/* Marks are round: hollow = planned, ring = now, filled tick = done. */
+.plan-view .plan-view__mark{width:14px;height:14px;margin-top:3px;border-radius:50%}
+.plan-view [data-status="active"] .plan-view__mark{background:transparent}
+.plan-view [data-status="active"] .plan-view__mark::before{width:8px;height:8px;border-radius:50%;background:var(--acc)}
+.plan-view [data-status="completed"] .plan-view__mark{background:var(--teal)}
+
+/* Connectors */
+.plan-view__guide:not(.space)::before,.plan-view__guide:is(.fork,.end)::after,.plan-view__face[aria-expanded="true"]::before{left:calc(var(--x) - 1px)}
+.plan-view__node:not([data-status="planned"]) .plan-view__guide.fork::after{border-top-style:solid}
+.plan-view__node[data-status="planned"] .plan-view__guide:is(.fork,.end)::after,.plan-view__node[data-status="planned"] .plan-view__guide.end::before{border-top-style:dashed}
+.plan-view__guide.end::before{
+  top:0;bottom:auto;height:22px;width:calc(100% - var(--x) + 1px);
+  border-width:0 0 2px 2px;border-color:var(--line);border-radius:0 0 12px 0;border-radius:0 0 0 12px;
+}
+.plan-view__node[data-status="planned"] .plan-view__guide.end::before{border-style:none none dashed dashed}
+.plan-view__guide.end::after{display:none}
+.plan-view__guide:is(.fork)::after{top:21px;width:calc(100% - var(--x) + 1px)}
+.plan-view__face[aria-expanded="true"]::before{top:24px;bottom:-4px;left:calc(var(--x) - 8px - 1.5px)}
+.plan-view__node[data-status="active"] .plan-view__guide.fork::after{
+  border:0;height:2px;background:repeating-linear-gradient(90deg,var(--acc) 0 6px,transparent 6px 12px);background-size:12px 2px;
+}
+@container (width >= 540px) {
+  .plan-view .plan-view__tree{--indent:30px}
+  .plan-view [data-depth="0"] .plan-view__face[aria-expanded="true"]::before{top:21px;bottom:auto;left:100%;width:calc(20px + var(--x));border-width:2px 0 0}
+  .plan-view [data-depth="0"] + [data-depth="1"] .plan-view__guide::before{top:21px}
+  .plan-view [data-depth="0"] + [data-depth="1"] .plan-view__guide.end::before{top:0}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .plan-view__node[data-status="active"] .plan-view__guide.fork::after{animation:plan-flow 1s linear infinite}
+  .plan-view [data-status="active"] .plan-view__mark::after{
+    content:"";position:absolute;inset:-2px;border-radius:50%;border:2px solid var(--acc);animation:plan-pulse 1.8s ease-out infinite;
+  }
+  .plan-view [data-change="Added"] .plan-view__guide.end::before{animation:plan-grow 420ms cubic-bezier(.16,1,.3,1)}
+  .plan-view [data-change="Added"] .plan-view__face{animation:plan-pop 420ms cubic-bezier(.16,1,.3,1)}
+  .plan-view .plan-view__face{transition:background-color 240ms ease-out,border-color 240ms ease-out,opacity 240ms ease-out,box-shadow 240ms ease-out}
+}
+@keyframes plan-flow{to{background-position:12px 0}}
+@keyframes plan-pulse{from{opacity:.8;transform:scale(1)}to{opacity:0;transform:scale(2)}}
+@keyframes plan-grow{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+@keyframes plan-pop{from{opacity:0;transform:translateX(-6px) scale(.97)}}

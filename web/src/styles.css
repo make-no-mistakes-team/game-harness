@@ -337,3 +337,35 @@ img.px{image-rendering:pixelated;display:block}
 }
 @media(prefers-reduced-motion:reduce){.H *{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
 @media(forced-colors:active){.H .btn,.H .g,.fr,.it,.book,.raise{border:1px solid CanvasText}.now .fr,.g.sel{outline:2px solid Highlight}.replay-marker{background:ButtonText!important}}
+
+/* ---- Vitals without boxes, milestone chips, flatter progress panel ---- */
+.hud span{width:22px;height:22px}.hud.big span{width:28px;height:28px}
+.hud img.ghost{filter:brightness(0) opacity(.4)}
+.vit{border-radius:12px;box-shadow:0 0 0 1px #34413f;background:#222a2c}
+.plan-diagram.raise{border-radius:14px;background:#222a2c;box-shadow:0 0 0 1px #34413f}
+.plan-meta{border-bottom:0;padding-bottom:0}
+.ms-wrap{display:grid;gap:6px;flex:none}
+.ms{list-style:none;display:flex;align-items:center}
+.ms li{display:flex;align-items:center}
+.ms li+li::before{content:"";width:4px;height:2px;background:#3a4648}
+.ms li.done+li::before,.ms li.now::before{background:var(--teal)}
+.ms .chip{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#2b3638;box-shadow:inset 0 0 0 2px #3d4c4a}
+.ms .chip img,.ms .chip .item-art{filter:grayscale(1) brightness(.6)}
+.ms li.done .chip{box-shadow:inset 0 0 0 2px var(--teal);background:#20373a}
+.ms li.done .chip img,.ms li.now .chip img{filter:none}
+.ms li.now .chip{box-shadow:inset 0 0 0 2px var(--acc),0 0 12px rgba(244,185,66,.35);background:#3a3120}
+.ms.ms-lg .chip{width:42px;height:42px}.ms.ms-lg li+li::before{width:12px}
+.ms .chip .item-art{width:18px!important;height:18px!important}.ms.ms-lg .chip .item-art{width:26px!important;height:26px!important}
+.ms-cap{font:700 13px var(--body);color:var(--mut)}.ms-cap b{color:var(--acc);font-weight:800}
+.plan-switch h3{font:800 14px var(--body);color:var(--mut)}
+@media(max-width:800px){.ms .chip{width:26px;height:26px}.ms.ms-lg .chip{width:28px;height:28px}}
+.ms-wrap .ms.ms-lg .chip{width:28px;height:28px}.ms-wrap .ms.ms-lg li+li::before{width:4px}
+.ms-wrap .ms.ms-lg .chip .item-art{width:18px!important;height:18px!important}
+/* Focus ring belongs to the whole field, not the narrower native control inside it. */
+.H .select select:focus-visible{outline:0}
+.H .select:focus-within{outline:3px solid var(--acc);outline-offset:2px}
+.H .select:has(select:focus:not(:focus-visible)){outline:0}
+/* Drop the coloured square behind each heart and drumstick. */
+.hud>span,.hud.heart .full,.hud.heart .half,.hud.food .full,.hud.food .half{background:none;box-shadow:none}
+@media(max-height:760px){.hud>span{width:18px;height:18px}.hud.big>span{width:22px;height:22px}}
+@media(max-width:800px){.hud.big>span{width:18px;height:18px}}

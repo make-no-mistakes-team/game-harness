@@ -21,7 +21,6 @@ export class PlanPanel {
   private run?: string;
   private error = false;
   private ready = false;
-  private milestones = false;
   private final = false;
 
   constructor(private readonly changed: () => void, private readonly replay: boolean) {}
@@ -30,7 +29,7 @@ export class PlanPanel {
     this.request?.abort();
     this.run = this.request = undefined;
     this.items = [];
-    this.ready = this.milestones = this.error = this.final = false;
+    this.ready = this.error = this.final = false;
   }
 
   async update(id: string, ended: boolean) {
@@ -59,15 +58,14 @@ export class PlanPanel {
   current() { return this.items.at(-1)?.nodes.find(n => n.kind === "step" && n.status === "active"); }
 
   view(ladder: Ladder, atMs: number, expand?: () => void) {
-    const mode = this.milestones && ladder.steps.length > 0;
+    const current = ladder.steps[ladder.current];
     return h("section", { class: "plan-panel", "aria-label": "Run progress" },
-      h("div", { class: "plan-switch" + (ladder.steps.length ? " seg" : "") },
-        ladder.steps.length ? h("button", { class: `btn${mode ? "" : " sel"}`, "aria-pressed": String(!mode),
-          onclick: () => { this.milestones = false; this.changed(); } }, "Plan") : h("h3", {}, "Plan"),
-        ladder.steps.length ? h("button", { class: `btn${mode ? " sel" : ""}`, "aria-pressed": String(mode),
-          onclick: () => { this.milestones = true; this.changed(); } }, "Milestones") : null,
-        expand && !mode ? h("button", { class: "text-button", id: "expand-plan", onclick: expand }, "Expand") : null),
-      mode ? h("div", { class: "raise ladder-panel" }, pathList(ladder)) : this.diagram(atMs));
+      ladder.steps.length > 1 ? h("div", { class: "ms-wrap" }, pathList(ladder, true),
+        h("p", { class: "ms-cap" }, current ? h("b", {}, current.label) : "All milestones reached",
+          h("span", {}, ` ${ladder.count}/${ladder.steps.length}`))) : null,
+      h("div", { class: "plan-switch" }, h("h3", {}, "Plan"),
+        expand ? h("button", { class: "text-button", id: "expand-plan", onclick: expand }, "Expand") : null),
+      this.diagram(atMs));
   }
 
   diagram(atMs: number) {

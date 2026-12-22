@@ -48,13 +48,14 @@ export function resultLabel(result: string | null | undefined, verified: boolean
 }
 
 export function pathList(ladder: Ladder, compact = false) {
-  const list = h("ol", { class: compact ? "path-compact" : "adv", "aria-label": "Milestones" });
+  const list = h("ol", { class: compact ? "ms ms-lg" : "adv", "aria-label": "Milestones" });
   ladder.steps.forEach((step, index) => {
     const state = ladder.done(index) ? "done" : index === ladder.current ? "now" : "todo";
     list.append(h("li", { class: `${state}${index === ladder.steps.length - 1 ? " last" : ""}`, "data-key": step.label,
       "aria-label": `${step.label}: ${state === "done" ? "reached" : state === "now" ? "current" : "not observed"}`,
       ...(state === "now" ? { "aria-current": "step" } : {}) },
-    h("span", { class: "fr" }, spriteImage(step.icon, compact ? 24 : 26)), compact ? null : h("span", {}, step.label)));
+    compact ? h("span", { class: "chip", title: step.label }, spriteImage(step.icon, 20)) : h("span", { class: "fr" }, spriteImage(step.icon, 26)),
+    compact ? null : h("span", {}, step.label)));
   });
   return list;
 }
@@ -68,8 +69,9 @@ export function vitals(health: number | null, food: number | null, big = false) 
     const size = big ? 26 : 20;
     for (let i = 0; i < 10; i++) {
       const fill = Math.max(0, Math.min(2, value - i * 2));
+      // No container sprite: its dark square boxes every icon. An empty slot is a dim silhouette of the full icon.
       const cell = h("span", { class: fill === 2 ? "full" : fill > 0 ? "half" : "empty" },
-        spriteImage(kind === "heart" ? "gui/sprites/hud/heart/container" : "gui/sprites/hud/food_empty", size));
+        spriteImage(kind === "heart" ? "gui/sprites/hud/heart/full" : "gui/sprites/hud/food_full", size, "px ghost"));
       if (fill > 0) cell.append(spriteImage(kind === "heart" ? `gui/sprites/hud/heart/${fill === 2 ? "full" : "half"}` : `gui/sprites/hud/food_${fill === 2 ? "full" : "half"}`, size));
       wrap.append(cell);
     }

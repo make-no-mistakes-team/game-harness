@@ -576,6 +576,29 @@ final class TaskRunner {
         return openingView >= 0 && canStart(tick);
     }
 
+    static boolean distantOnly(List<CombatPlanner.ThreatInfo> contacts) {
+        return contacts.stream().allMatch(t -> Double.isFinite(t.dist()) && t.dist() > 40
+            && !t.occluded() && !t.firingLine() && !t.rangedDrawing() && !t.primed() && !t.tridentRisk());
+    }
+
+    private boolean quietFooting(ClientPlayerEntity player, int tick) {
+        return !perception.isCombatFlowActive() && !perception.hasIncomingArrow()
+            && perception.occludedHostiles().isEmpty() && perception.canSurvey(player)
+            && distantOnly(perception.activeThreats(player)) && safeForFood(player, tick)
+            && tick - perception.lastHurtTick() >= 40;
+    }
+
+    private boolean canCheckFooting(int tick) {
+        if (!continuationOpening || !awaitingOpening(tick) || client == null || client.world == null
+                || client.world.getRegistryKey() != World.NETHER) return false;
+        var player = client.player;
+        return ActorObservations.settledLanding(player, this, perception)
+            && player.getHealth() >= 14 && player.getHungerManager().getFoodLevel() >= 10
+            && quietFooting(player, tick) && portalStep(player) == null && exitRoute(player, 12) != null;
+    }
+
+    boolean footingOffered(int tick) { return openingView >= 0 && canCheckFooting(tick); }
+
     private boolean leavingPortal() {
         if (openingStart == 0 || client == null || client.player == null || client.world == null
                 || client.world.getRegistryKey() != World.OVERWORLD) return false;
@@ -642,7 +665,7 @@ final class TaskRunner {
     // off that stance before the reply crosses the two asynchronous mailboxes.
     // The short grace applies only to scouting. Never delay rescue or real work.
     boolean firstOpeningView(int tick) {
-        if (openingView >= 0 || !canStart(tick)) return false;
+        if (openingView >= 0 || !canStart(tick) && !canCheckFooting(tick)) return false;
         openingView = tick;
         return true;
     }
@@ -652,13 +675,15 @@ final class TaskRunner {
     }
 
     boolean permitsOpening(StrategistBridge.IncomingPlan plan, int tick) {
-        if (!openingOffered(tick) || continuationOpening != (plan.openingStock() != null)
+        var work = plan.tasks().getFirst();
+        boolean footing = work.kind() == TaskKind.EXPLORE && LocalObservation.FOOTING.equals(work.target());
+        if (!(footing ? footingOffered(tick) : openingOffered(tick)) || continuationOpening != (plan.openingStock() != null)
                 || plan.basisTick() < openingStart || plan.basisVisit() != (openingStart == 0 ? 1 : 2)) return false;
         var player = client.player;
         if (continuationOpening) {
             var stock = plan.openingStock();
             if (stock.armor() != player.getArmor() || stock.meals() != GuiHands.countEdibleFood(player, false)) return false;
-            var work = plan.tasks().getFirst();
+            if (footing) return exitRoute(player, work.count()) != null;
             if (work.kind() == TaskKind.INTERACT_BLOCK) return openingStart == 0 && portalStep(player) != null;
             if (work.kind() == TaskKind.SLEEP) return portableRest(player);
             if (work.kind() == TaskKind.EXPLORE && LocalObservation.EXITS.equals(work.target()))
@@ -1941,8 +1966,9 @@ final class TaskRunner {
         }
         // A passage check is a walk only. Ordinary expedition prerequisites
         // (tools, torches, excavation and descent) have no authority here.
-        if (active.kind() == TaskKind.EXPLORE && LocalObservation.EXITS.equals(active.target())
-                && (active.id().equals(openingSurvey) || "field".equals(active.source()))) {
+        if (active.kind() == TaskKind.EXPLORE && (LocalObservation.EXITS.equals(active.target())
+                && (active.id().equals(openingSurvey) || "field".equals(active.source()))
+                || LocalObservation.FOOTING.equals(active.target()) && active.id().equals(openingSurvey))) {
             tickExitWalk(player, currentTick);
             return;
         }
@@ -11003,6 +11029,7 @@ final class TaskRunner {
         // the feet here rejects the very same stance on recessed ground.
         var feet = perception.walkingFeet(player);
         if (changingPlan || dispatchStopped || !perception.canSurvey(player) || !safeForFood(player, tick)
+                || LocalObservation.FOOTING.equals(active.target()) && !quietFooting(player, tick)
                 || player.isTouchingWater() || player.getHealth() < 14 || player.getHungerManager().getFoodLevel() < 10
                 || !inventorySettled() || player.isUsingItem() || activeTicks > 300) {
             finishActive("partial", "passage check interrupted", tick);

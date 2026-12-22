@@ -62,11 +62,14 @@ const continuation = z.strictObject({
   logs: logCount.describe("Overworld logs to gather when carrying none, before surveying. Zero declines."),
   surface: survey.describe("Short Overworld surface survey distance. Zero declines."),
   underground: survey.describe("Overworld only, on resuming below ground. Walk a short observed passage to inspect unexplored exits without digging or building. Zero declines."),
-  onMasonry: z.enum(["none", "portal_room", "portal_room_roof"]).describe(
+  onMasonry: z.enum(["none", "portal_room", "portal_room_roof", "portal_room_probe"]).describe(
     "After the underground walk, search nearby witnessed stronghold passages for the portal room. portal_room opens doors without cutting. "
     + "portal_room_roof also permits a pick to open ONE adjacent roof column (at most two masonry blocks) from separate footing, "
-    + "then inspect before any short dry descent. Without observed roofing it only checks passages. No placing, tunneling or Eye use. Choose none to decline."),
+    + "then inspect before any short dry descent. Without observed roofing it only checks passages. "
+    + "portal_room_probe permits a broader roof and side probe of thick witnessed masonry, at most six masonry cuts in total. "
+    + "No placing, general tunneling or Eye use. Choose none to decline."),
   nether: survey.describe("Survey open Nether passages or check nearby exits on witnessed ground if prepared. Zero declines."),
+  netherFooting: z.literal([0, 4, 8, 12]).describe("Separately authorize a short reversible Nether walk to check exits, even below expedition minimums or with harmless distant sightings. Only observed dry steps. No pursuit, cutting or building. Zero declines."),
 });
 const { $schema: continuationSchema, ...resumeParameters } = z.toJSONSchema(continuation);
 export const continuationTool: Tool = {
@@ -82,7 +85,8 @@ export function parseContinuation(value: unknown) {
 
 type View = Spawn & {
   health: number; food: number;
-  combat?: { armor?: number; foodCount?: number; visibleThreatCount?: number; incomingArrow?: boolean };
+  combat?: { armor?: number; foodCount?: number; visibleThreatCount?: number; occludedThreatCount?: number;
+    incomingArrow?: boolean; threats?: { dist: number; occluded: boolean; drawing?: boolean; swelling?: boolean }[] };
 };
 export type Crossing = { job: string; from: string; tick: number };
 type Transit = View & {
@@ -93,6 +97,16 @@ type Transit = View & {
 
 const overworld = "minecraft:overworld";
 const nether = "minecraft:the_nether";
+
+// Only preserve a loading proposal until the first settled observation.
+// The actor separately checks every contact and the actual walking surface.
+export function distantFooting(offer: Continuation, s: View) {
+  const c = s.combat;
+  return !!offer.netherFooting && s.dimension === nether && s.health >= 14 && s.food >= 10
+    && c?.incomingArrow === false && c.occludedThreatCount === 0 && !!c.visibleThreatCount
+    && c.threats?.length === c.visibleThreatCount && c.threats.every(t =>
+      Number.isFinite(t.dist) && t.dist > 40 && t.occluded === false && !t.drawing && !t.swelling);
+}
 
 // The same offer can authorize a second binding only for its own successful
 // transfer. Never hold a live revision for a distant portal, combat or a stall.
@@ -108,7 +122,7 @@ export function transferPhase(crossing: Crossing, s: Transit) {
 }
 
 export function bindContinuation(offer: Continuation, s: View, landed: boolean): Plan | undefined {
-  if (!s.canStart || s.life !== 1 || s.visit !== (landed ? 2 : 1) || s.tick < 1 || !landed && s.tick > 120
+  if (s.life !== 1 || s.visit !== (landed ? 2 : 1) || s.tick < 1 || !landed && s.tick > 120
       || s.queuedTasks.length || s.activeTask && s.activeTask.source !== "local" || !s.environment
       || s.health < 14 || s.food < 10 || s.combat?.armor == null || s.combat.foodCount == null) return;
   const prepared = s.combat.armor >= offer.armor && s.combat.foodCount >= offer.meals;
@@ -119,6 +133,11 @@ export function bindContinuation(offer: Continuation, s: View, landed: boolean):
   const env = s.environment;
   const work = (kind: string, target: string, count: number, label: string) =>
     firstTask({ kind, target, count, label });
+  if (!s.canStart && !distantFooting(offer, s)) return;
+  if (!atHome && offer.netherFooting && env.netherFooting === true && !env.portalStep
+      && (!s.canStart || !prepared || !offer.nether))
+    return work("explore", "seek:Check footing", offer.netherFooting, "Check exits on dry ground");
+  if (!s.canStart) return;
   if (!landed && travel && env.portalStep === true)
     return work("interact_block", "nether_portal", 1, "Cross the nearby portal");
   if (!atHome) {
@@ -136,10 +155,12 @@ export function bindContinuation(offer: Continuation, s: View, landed: boolean):
   if (offer.surface && env.onSurface) return work("explore", "surface", offer.surface, "Survey the surroundings");
   if (offer.underground && env.onSurface === false && env.passageStep === true) {
     const plan = work("explore", "seek:Nearby exits", offer.underground, "Check nearby passage exits");
-    if (offer.onMasonry === "portal_room" || offer.onMasonry === "portal_room_roof") {
-      const roof = offer.onMasonry === "portal_room_roof";
-      plan.tasks.push({ ...plan.tasks[0]!, kind: "search_rooms", target: roof ? "portal_room:roof" : "portal_room", count: 1,
-        label: roof ? "Check passages and a possible roof entrance" : "Check passages if masonry is present", dependsOnPrevious: true });
+    if (offer.onMasonry !== "none") {
+      const probe = offer.onMasonry === "portal_room_probe", roof = offer.onMasonry === "portal_room_roof";
+      plan.tasks.push({ ...plan.tasks[0]!, kind: "search_rooms",
+        target: probe ? "portal_room:probe" : roof ? "portal_room:roof" : "portal_room", count: 1,
+        label: probe ? "Check roof and side access in witnessed masonry"
+          : roof ? "Check passages and a possible roof entrance" : "Check passages if masonry is present", dependsOnPrevious: true });
       plan.rationale = "Inspect exits and follow observed masonry toward the portal room";
     }
     return plan;

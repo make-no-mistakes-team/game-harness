@@ -4,7 +4,7 @@ import { bindContinuation, parseContinuation, transferPhase, continuationTool, o
 
 const nether = "minecraft:the_nether", home = "minecraft:overworld";
 const offer = parseContinuation({ armor: 8, meals: 8, leaveNether: "if_short", enterPrepared: true,
-  logs: 0, surface: 24, underground: 0, onMasonry: "none", nether: 18, sleep: true })!;
+  logs: 0, surface: 24, underground: 0, onMasonry: "none", nether: 18, netherFooting: 0, sleep: true })!;
 const start = { tick: 18, life: 1, visit: 1, dimension: nether, canStart: true, food: 20, health: 20,
   activeTask: null, queuedTasks: [], inventory: {}, combat: { armor: 0, foodCount: 6 },
   environment: { portalStep: true, openPassage: true } };
@@ -69,6 +69,10 @@ test("the optional masonry search belongs only to the authorized Overworld exit 
   ]);
   expect(parseContinuation({ ...grant, onMasonry: "portal_room:entrance" })).toBeUndefined();
   const roof = parseContinuation({ ...grant, onMasonry: "portal_room_roof" })!;
+  const probe = parseContinuation({ ...grant, onMasonry: "portal_room_probe" })!;
+  expect(bindContinuation(probe, ready, false)?.tasks[1]).toMatchObject({
+    kind: "search_rooms", target: "portal_room:probe", count: 1, dependsOnPrevious: true,
+  });
   expect(bindContinuation(roof, ready, false)?.tasks[1]).toMatchObject({
     kind: "search_rooms", target: "portal_room:roof", dependsOnPrevious: true, count: 1,
   });
@@ -79,6 +83,26 @@ test("the optional masonry search belongs only to the authorized Overworld exit 
   expect(bindContinuation({ ...grant, underground: 0 }, ready, false)).toBeUndefined();
   expect(bindContinuation(grant, { ...ready, dimension: nether, combat: { armor: 9, foodCount: 9 } }, false)?.tasks).toHaveLength(1);
   expect(bindContinuation(grant, { ...ready, environment: { onSurface: true, passageStep: true } }, false)?.tasks).toHaveLength(1);
+});
+
+test("distant sightings only permit the separate short voluntary walk after an actor check", () => {
+  const check = { ...offer, netherFooting: 8 as const };
+  const far = { dist: 53.5, occluded: false, drawing: false };
+  const combat = { armor: 0, foodCount: 5, visibleThreatCount: 1, incomingArrow: false,
+    occludedThreatCount: 0, threats: [far] };
+  const shelf = { ...start, canStart: false, combat, environment: { netherFooting: true } };
+  expect(bindContinuation(offer, shelf, false)).toBeUndefined();
+  expect(bindContinuation(check, shelf, false)?.tasks).toMatchObject([
+    { kind: "explore", target: "seek:Check footing", count: 8 },
+  ]);
+  for (const patch of [{ incomingArrow: true }, { visibleThreatCount: 2 }, { occludedThreatCount: 1 },
+    { threats: [{ ...far, dist: 40 }] }, { threats: [{ ...far, drawing: true }] },
+    { threats: [{ ...far, occluded: true }] }])
+    expect(bindContinuation(check, { ...shelf, combat: { ...combat, ...patch } }, false)).toBeUndefined();
+  for (const patch of [{ environment: { openPassage: true } }, { dimension: home }, { health: 9 }, { visit: 2 },
+    { environment: { netherFooting: true, portalStep: true } }])
+    expect(bindContinuation(check, { ...shelf, ...patch }, false)).toBeUndefined();
+  expect(parseContinuation({ ...check, netherFooting: 24 })).toBeUndefined();
 });
 
 test("loading tools constrain every choice before inference and survive native replay validation", () => {

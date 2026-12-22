@@ -107,6 +107,9 @@ final class OpeningPlanTest {
         var roof = plan(opening.replace("portal_room", "portal_room:roof"));
         assertEquals("", roof.invalid());
         assertEquals("portal_room:roof", roof.tasks().getLast().target());
+        var probe = plan(opening.replace("portal_room", "portal_room:probe"));
+        assertEquals("", probe.invalid());
+        assertEquals("portal_room:probe", probe.tasks().getLast().target());
         for (String invalid : List.of(
                 opening.replace("portal_room", "portal_room:entrance"),
                 opening.replace("portal_room", "portal_room:roof").replace("minecraft:overworld", "minecraft:the_nether"),
@@ -118,6 +121,26 @@ final class OpeningPlanTest {
                 opening.replace(follow, follow.replace("search_rooms", "use_item")),
                 opening.replace("\"openingStock\":{\"armor\":0,\"meals\":6},", "")))
             assertFalse(plan(invalid).invalid().isEmpty(), invalid);
+    }
+
+    @Test void onlyADistantUnarmedSightLineCanPermitAnOptInNetherWalk() {
+        var check = RESUME.replace("minecraft:overworld", "minecraft:the_nether")
+            .replace("surface", "seek:Check footing").replace("24", "8");
+        assertEquals("", plan(check).invalid());
+        for (String invalid : List.of(check.replace("8", "24"), check.replace("8", "6"),
+                check.replace("minecraft:the_nether", "minecraft:overworld"),
+                check.replace("\"openingStock\":{\"armor\":0,\"meals\":6},", "")))
+            assertFalse(plan(invalid).invalid().isEmpty(), invalid);
+        var far = sighting(53.5, false, false);
+        assertTrue(TaskRunner.distantOnly(List.of(far, sighting(53.6, false, false))));
+        for (var risk : List.of(sighting(40, false, false), sighting(15, false, false),
+                sighting(51, true, false), sighting(51, false, true), sighting(Double.NaN, false, false)))
+            assertFalse(TaskRunner.distantOnly(List.of(far, risk)));
+    }
+
+    private static CombatPlanner.ThreatInfo sighting(double distance, boolean drawing, boolean occluded) {
+        return new CombatPlanner.ThreatInfo(1, CombatPlanner.ThreatKind.BLAZE, 0, 0, distance,
+            0, 0, 0, distance, 0, false, drawing, occluded, 0);
     }
 
     @Test void theInitialSightingCanOnlyNarrowTheRoofGrant() {
@@ -133,6 +156,10 @@ final class OpeningPlanTest {
             sight.recordObserved(pad.up(), Blocks.AIR.getDefaultState(), false);
         }
         sight.recordObserved(feet.down(), brick, false);
+        var probe = new TaskRunner.Task("opening-2", TaskRunner.TaskKind.SEARCH_ROOMS,
+            "portal_room:probe", 1, null, true, "model", "opening-1");
+        assertSame(probe, LocalObservation.bindMasonry(probe, sight, feet, 0));
+        assertNull(LocalObservation.bindMasonry(probe, sight, feet, 1));
         sight.recordObserved(feet.east().down(), brick, true);
         var walk = LocalObservation.bindMasonry(request, sight, feet, 0);
         assertNotNull(walk);

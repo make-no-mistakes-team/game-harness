@@ -206,11 +206,15 @@ final class ActorObservations {
 
     /** Recheck this on admission, after the current tick's perception pass. */
     static boolean canStart(ClientPlayerEntity player, TaskRunner runner, Perception sight) {
+        return settledLanding(player, runner, sight) && sight.visibleHostiles().isEmpty();
+    }
+
+    static boolean settledLanding(ClientPlayerEntity player, TaskRunner runner, Perception sight) {
         return player != null && player.isAlive() && !player.isRemoved() && player.isOnGround()
             && !player.hasVehicle() && !player.isSleeping() && !player.isUsingItem() && player.hurtTime == 0
             && !player.isOnFire() && !player.isInLava() && !player.isTouchingWater() && !player.isSubmergedInWater()
             && stable(player, runner) && !sight.isCombatFlowActive() && !sight.hasIncomingArrow()
-            && sight.visibleHostiles().isEmpty() && sight.occludedHostiles().isEmpty();
+            && sight.occludedHostiles().isEmpty();
     }
 
     private boolean inventory(ClientPlayerEntity player, TaskRunner runner) {

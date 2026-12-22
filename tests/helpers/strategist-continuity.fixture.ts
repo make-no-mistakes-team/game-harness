@@ -100,7 +100,7 @@ try {
       activeTask: null, canStart: true, combat: { armor: 0, foodCount: 6 }, environment: { portalStep: true } },
       async () => prompt === "Objective: Find a fortress" ? { opening: {
         leaveNether: "if_short", enterPrepared: true, armor: 8, meals: 8, logs: 0,
-        sleep: true, surface: 16, underground: 0, onMasonry: "none", nether: 16 } } : append, true);
+        sleep: true, surface: 16, underground: 0, onMasonry: "none", nether: 16, netherFooting: 0 } } : append, true);
     const gate = await run.readPlan();
     assert.equal(gate.tasks[0].target, "nether_portal");
     assert.deepEqual(gate.openingStock, { armor: 0, meals: 6 });
@@ -133,7 +133,7 @@ try {
       async save => {
         if (++turns === 1) return { opening: {
           leaveNether: "never", enterPrepared: false, armor: 0, meals: 0, logs: 0,
-          sleep: false, surface: 0, underground: 16, onMasonry: "portal_room", nether: 0 } };
+          sleep: false, surface: 0, underground: 16, onMasonry: "portal_room", nether: 0, netherFooting: 0 } };
         now += 15_000;
         await save({ tick: 325 });
         return append;
@@ -147,6 +147,28 @@ try {
     await run.advance(250, {activeTask:jobs[0],queuedTasks:[{...jobs[1],prerequisite:jobs[0].id}],canStart:false});
     assert.equal(turns, 2);
     assert.deepEqual((await run.readPlan()).basisWorkIds, jobs.map((t: Data) => t.id));
+    await run.stop();
+  }
+  for (const danger of [false, true]) {
+    let turns = 0;
+    const combat = { armor: 0, foodCount: 5, incomingArrow: false, visibleThreatCount: 2, occludedThreatCount: 0,
+      threats: [{ kind:"blaze",dist:53.5,occluded:false,drawing:danger },{ kind:"skeleton",dist:53.6,occluded:false }] };
+    const run = await scenario("foothold-" + danger, { goal:"custom",dimension:"minecraft:the_nether",
+      tick:1,activeTask:null,combat,tools:{stable:false},canStart:false,environment:{} },async () => {
+      if (++turns > 1) return append;
+      return { opening:{ leaveNether:"never",enterPrepared:false,armor:8,meals:8,logs:0,
+        sleep:false,surface:0,underground:0,onMasonry:"none",nether:0,netherFooting:8 } };
+    },true);
+    if (danger) assert.equal(turns,2,"a firing threat triggers live planning immediately");
+    else {
+      assert.equal(turns,1);
+      await run.advance(1000,{tick:21,tools,environment:{netherFooting:true}});
+      const step=await run.readPlan();
+      assert.equal(step.basisTick,21);
+      assert.equal(step.tasks[0].target,"seek:Check footing");
+      assert.deepEqual(step.openingStock,{armor:0,meals:5});
+      assert.equal(turns,1);
+    }
     await run.stop();
   }
   {

@@ -11,7 +11,7 @@ import type { WorldMemory } from "../agent/world-memory.ts";
 import { ContextMaintenance } from "./maintenance.ts";
 import { Conversation, UsageTotals, type Exchange, type PreparedTurn } from "./conversation.ts";
 import { ObservationMemory, inspectWorldTool, parseInspection, type ObservationView } from "./observation.ts";
-import { openingTool, parseOpening, bindOpening, type Opening, continuationTool, parseContinuation,
+import { openingTool, parseOpening, bindOpening, type Opening, continuationTool, parseContinuation, distantFooting,
   bindContinuation, transferPhase, type Continuation, type Crossing } from "./opening.ts";
 import { instructions, overworld, nether } from "./instructions.ts";
 import { parsePlan, bindAlternatives, planTool, wikiPlanTool, type Plan } from "./outcomes.ts";
@@ -685,7 +685,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (!response) return;
     const offer = resume ? parseContinuation(response.exchange.call.arguments) : parseOpening(response.exchange.call.arguments);
     if (offer && (offer.logs || ("scoutBlocks" in offer ? offer.scoutBlocks
-        : offer.sleep || offer.enterPrepared || offer.leaveNether !== "never" || offer.nether || offer.surface || offer.underground)))
+        : offer.sleep || offer.enterPrepared || offer.leaveNether !== "never" || offer.nether || offer.netherFooting || offer.surface || offer.underground)))
       proposal = { offer, response };
     await logEvent("opening_proposed", { ...request, deferred: !proposal });
   }
@@ -987,8 +987,10 @@ export function composeMacroStrategist(options: StrategistOptions,
           // A normal source-world answer would be stale on arrival. Do not
           // suppress replanning on a refusal, lost contact or missed transfer.
           if (phase === "entering" || (!crossing || landed) && !chosen && !st.canStart && st.life === 1
-              && !st.combat?.visibleThreatCount && !st.combat?.incomingArrow
-              && st.tick - start < (landed && st.dimension === "minecraft:the_nether" ? 80 : 24)) {
+              && !st.combat?.incomingArrow
+              && (!st.combat?.visibleThreatCount || "netherFooting" in offer && distantFooting(offer, st))
+              && st.tick - start < (landed && st.dimension === "minecraft:the_nether" ? 80
+                : "netherFooting" in offer && distantFooting(offer, st) ? 36 : 24)) {
             await waitForPoll(signal).catch(() => {});
             continue;
           }

@@ -27,6 +27,7 @@ final class LocalObservation {
     private int siteLooks;
     private int visitStart = -1;
     static final String EXITS = "seek:Nearby exits";
+    static final String FOOTING = "seek:Check footing";
     final ExitWalk exits = new ExitWalk();
 
     void clear() {
@@ -116,7 +117,7 @@ final class LocalObservation {
 
     static TaskRunner.Task bindMasonry(TaskRunner.Task requested, Perception sight, BlockPos feet, int since) {
         if (!StrongholdRooms.authorized(requested) || !witnessedMasonry(sight, feet, since)) return null;
-        if ("portal_room".equals(requested.target())) return requested;
+        if ("portal_room".equals(requested.target()) || "portal_room:probe".equals(requested.target())) return requested;
         if (!"portal_room:roof".equals(requested.target())) return null;
         if (StrongholdRoof.witnessed(sight, feet, since)) return requested;
         // Bind once. An ordinary sighting later in this walk cannot restore

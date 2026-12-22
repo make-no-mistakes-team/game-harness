@@ -383,6 +383,8 @@ final class StrategistBridge {
             env.addProperty("openPassage", runner.openPassage(player));
             env.addProperty("passageStep", runner.exitRoute(player, 24) != null);
         }
+        if (life == 1 && observations.canAdmit() && runner.footingOffered((int) tick))
+            env.addProperty("netherFooting", true);
         env.addProperty("sightRangeBlocks", Math.round(perception.renderSightRange()));
         if (world.getRegistryKey() == net.minecraft.world.World.NETHER)
             env.add("outlook", perception.outlook.summary(feet));
@@ -903,7 +905,7 @@ final class StrategistBridge {
                 && tasks.getFirst().kind() == TaskRunner.TaskKind.EXPLORE
                 && LocalObservation.EXITS.equals(tasks.getFirst().target())
                 && StrongholdRooms.authorized(tasks.getLast())
-                && Set.of("portal_room", "portal_room:roof").contains(tasks.getLast().target())
+                && Set.of("portal_room", "portal_room:roof", "portal_room:probe").contains(tasks.getLast().target())
                 && tasks.getFirst().id().equals(tasks.getLast().prerequisite());
             if ("diagnostic".equals(planId) || (tasks.size() != 1 && !inspect) || field != null || appendIdle || replace
                     || encounter != null || branches != null || goalComplete || !Boolean.TRUE.equals(safeMode)
@@ -916,7 +918,9 @@ final class StrategistBridge {
             if (task.pos() != null || task.count() < 1 || !switch (task.kind()) {
                 case GATHER_WOOD -> home && "logs".equals(task.target()) && task.count() <= 12;
                 case EXPLORE -> task.count() <= 24 && ((home ? "surface" : "seek:Open passages").equals(task.target())
-                    || stock != null && LocalObservation.EXITS.equals(task.target()));
+                    || stock != null && LocalObservation.EXITS.equals(task.target())
+                    || !home && stock != null && LocalObservation.FOOTING.equals(task.target())
+                        && Set.of(4, 8, 12).contains(task.count()));
                 case INTERACT_BLOCK -> stock != null && visit == 1 && "nether_portal".equals(task.target()) && task.count() == 1;
                 case SLEEP -> stock != null && home && "portable".equals(task.target()) && task.count() == 1;
                 default -> false;

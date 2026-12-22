@@ -76,20 +76,38 @@ final class Outcrops {
             // or an opening below the approach before a bare pebble.
             int span=face.high-face.low;
             if(span==0 && face.points.size()<5)continue;
-            Cell near=null;
+            Cell near=null,depth=null;
+            int lowest=Integer.MAX_VALUE;
+            boolean roofed=false;
             double range=Double.POSITIVE_INFINITY;
             int samples=0;
             for(var p:face.points) {
                 double d=p.distance(s.feet());
-                if(d>176 || d>=range && samples>=4)continue;
+                if(d>176 || d>=range && samples>=4 && p.y()>=lowest)continue;
                 var cell=map.read(p);
                 if(cell==null || !rock(cell.id()))continue;
                 samples++;
+                if(p.y()<lowest) {depth=p;lowest=p.y();}
+                var above=map.geometry(p.up());
+                if(above!=null && above.clear()) {
+                    for(int i=3;i<=7;i++) {
+                        var roof=map.geometry(p.plus(0,i,0));
+                        if(roof!=null && (rock(roof.id()) || GroundCheck.soil(roof))) {
+                            roofed=true;break;
+                        }
+                    }
+                }
                 if(d<range){near=p;range=d;}
             }
             if(near==null || samples<2)continue;
             double score=Math.min(5,span)*2+Math.log1p(face.points.size())*2-range*.20;
-            if(score>best) {best=score;answer=near;}
+            // A well or cave lip exposes more new surfaces below it.
+            // A distant wall still only earns an approach and a look.
+            int drop=s.feet().y()-lowest;
+            boolean lower=drop>=4 && (span>=2 || roofed);
+            if(roofed)score+=9;
+            if(lower)score+=Math.min(15,drop);
+            if(score>best) {best=score;answer=lower?depth:near;}
         }
         if(answer!=null) {
             held=answer;material=name;advanced=s.tick();remaining=answer.distance(s.feet());

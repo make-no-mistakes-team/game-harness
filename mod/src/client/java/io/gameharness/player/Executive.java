@@ -384,13 +384,16 @@ public final class Executive implements AutoCloseable {
         }
         if(p!=null && policy.permits("travel") && (item.verb().equals("approach")
                 || item.verb().equals("inspect") && planner.cues.active(p,item.subject())
-                || item.verb().equals("travel") || exploring || outcrop) && crossing.begin(s,memory::geometry,p)) {
+                || item.verb().equals("travel") || exploring || outcrop)
+                && (!outcrop || SurfaceCrossing.hasBank(memory::geometry,s.feet(),p))
+                && crossing.begin(s,memory::geometry,p)) {
             var step=crossing.tick(s,memory::geometry,true);
             if(step!=null){clearRoute();return swimming(s,step);}
         }
         if(outcrop) {
-            if(s.eye().distance(p.center())>7 && p.horizontal(s.feet())>3) {
-                var advance=approach(s,p,4);
+            boolean below=s.feet().y()-p.y()>=4;
+            if(s.eye().distance(p.center())>(below?4:7) && p.horizontal(s.feet())>(below?2:3)) {
+                var advance=approach(s,p,below?2:4);
                 if(advance!=null)return advance;
                 var detour=explore(s,p);
                 if(!detour.method().equals("blocked"))return detour;
@@ -617,7 +620,8 @@ public final class Executive implements AutoCloseable {
             route=Navigation.plan(memory::geometry,s.feet(),p,radius,110,q->danger(s,q));
         }
         if(route.steps().isEmpty() && !route.reached() && embark==null && s.feet().horizontal(p)>8) {
-            var launch=SurfaceCrossing.launch(s,memory::geometry,p,planner.sites.stances());
+            var launch=!current.startsWith("inspect-") || SurfaceCrossing.hasBank(memory::geometry,s.feet(),p)
+                ? SurfaceCrossing.launch(s,memory::geometry,p,planner.sites.stances()) : null;
             if(launch!=null && s.feet().equals(launch) && crossing.begin(s,memory::geometry,p,true)) {
                 var enter=crossing.tick(s,memory::geometry,true);
                 if(enter!=null){clearRoute();return swimming(s,enter);}

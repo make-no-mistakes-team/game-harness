@@ -25,6 +25,21 @@ class OutcropsTest {
         assertNull(index.choose(s,map,"raw_iron"));
     }
 
+    @Test void aRevealedCavityOutranksALargerSurfacePatch() {
+        var index=new Outcrops();
+        try(var world=new WorldMemory()) {
+            var facts=new ArrayList<Scene.Seen>();
+            for(int i=0;i<32;i++)facts.add(new Scene.Seen(AT.plus(i%8,0,9+i/8),ROCK));
+            Cell low=AT.plus(13,-6,0);
+            for(int i=0;i<5;i++)facts.add(new Scene.Seen(low.plus(0,0,i),ROCK));
+            facts.add(new Scene.Seen(low.up(),AIR));
+            facts.add(new Scene.Seen(low.plus(0,4,0),ROCK));
+            var s=ExecutiveTest.sample(10,AT.base(),facts,Map.of());
+            world.update(s);index.observe(s);
+            assertEquals(low,index.choose(s,world,"raw_iron"));
+        }
+    }
+
     @Test void aNewIronSightingWinsOverAnUnfinishedSearch() {
         var kit=Map.of("stone_pickaxe",1,"crafting_table",1,"cobblestone",8,"stick",2,"oak_planks",5);
         var facts=new ArrayList<Scene.Seen>();

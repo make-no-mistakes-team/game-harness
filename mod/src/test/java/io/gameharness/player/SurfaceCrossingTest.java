@@ -25,6 +25,14 @@ class SurfaceCrossingTest {
             feet,0,10,!wet,false,wet,false,false,false,false,20,20,Map.of(),List.of(),null,-1,List.of());
     }
 
+    @Test void aCliffAcrossTheChannelIsNotAnExitForASurvey() {
+        var facts=river();
+        var goal=FROM.plus(0,5,32);
+        assertTrue(SurfaceCrossing.hasBank(facts::get,FROM,goal));
+        facts.put(FROM.plus(0,0,30),SAND);
+        assertFalse(SurfaceCrossing.hasBank(facts::get,FROM,goal));
+    }
+
     @Test void crossToAnObservedLandmarkAndGiveBackControlOnDryGround() {
         var facts=river();
         var action=new SurfaceCrossing();

@@ -25,6 +25,37 @@ final class SurfaceCrossing {
             && high!=null && high.clear();
     }
 
+    // A cliff seen above water need not have an exit at water level.
+    // For speculative surveys require a witnessed shoreline with a
+    // usable second step, on the far side of the current bearing.
+    static boolean hasBank(Function<Cell,Scene.Voxel> read,Cell from,Cell toward) {
+        double range=from.horizontal(toward);
+        if(range<3)return false;
+        boolean shore=false;
+        for(var dir:DIR) {
+            var edge=from.plus(dir[0],-1,dir[1]);
+            if(surface(read,edge) || surface(read,edge.down()))shore=true;
+        }
+        if(!shore)return false;
+        int dx=toward.x()-from.x(),dz=toward.z()-from.z();
+        for(int d=(int)Math.min(144,range+3);d>=Math.max(3,range*.55);d--) {
+            for(int lateral=-3;lateral<=3;lateral++) {
+                int x=(int)Math.round((dx*d-dz*lateral)/range);
+                int z=(int)Math.round((dz*d+dx*lateral)/range);
+                for(int y=-1;y<=1;y++) {
+                    var p=from.plus(x,y,z);
+                    var floor=read.apply(p.down());
+                    if(floor==null || !floor.support() || !exit(read,p))continue;
+                    for(var dir:DIR) {
+                        var edge=p.plus(dir[0],-1,dir[1]);
+                        if(surface(read,edge) || surface(read,edge.down()))return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private static double distance(Cell p,Point to){return p.base().horizontal(to);}
 
     boolean begin(Scene s,Function<Cell,Scene.Voxel> read,Cell target) {

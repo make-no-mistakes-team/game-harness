@@ -43,6 +43,24 @@ final class FlightViewTest {
         return views;
     }
 
+    @Test void aGlimpseBehindTheThrowerStartsOneBroadTurnWithoutGivingNavigationABearing() {
+        var flight = new EyeFlight(Vec3d.ZERO, 100, 19);
+        // Initial movement is briefly visible close to the hand, but the
+        // Eye goes out of view well before a two-block track is available.
+        flight.observe(17, 0, Vec3d.ZERO, 101);
+        flight.observe(17, 2, new Vec3d(.18, .2, -.69), 103);
+        assertNull(flight.advance(104, 18));
+        assertNull(flight.glance(106, 0, -26, false));
+        var turn = flight.glance(107, 0, -26, false);
+        assertNotNull(turn);
+        assertTrue(Math.abs(turn.yaw()) > 135 && Math.abs(turn.yaw()) < 165);
+        assertNull(flight.bearing());
+        assertNull(flight.approach());
+        for (int tick = 108; tick < 120; tick++) assertNull(flight.glance(tick, 0, -26, false));
+        flight.observe(17, 19, new Vec3d(1.7, 3, -6.5), 120);
+        assertNotNull(flight.bearing());
+    }
+
     @Test void descentGetsOneGroundLookAndAnInterruptionCannotRepeatIt() {
         var view = new FlightView(70);
         assertEquals(23, view.glance(87, 74, -16, -1, true, false).pitch());

@@ -84,8 +84,11 @@ final class EyeFlight {
     }
 
     FlightView.Look glance(int tick, float yaw, float pitch, boolean falling) {
-        var direction = bearing();
-        int sector = direction == null || tick - lastSeen > 5 ? -1 : FlightView.sector(direction);
+        // The glint can leave the viewport behind us before a usable
+        // navigation bearing exists. A glimpse near the hand says which
+        // way to turn, never where to walk or how far the Eye flew.
+        var direction = paid && tick - lastSeen <= 12 ? observedDirection(.35) : null;
+        int sector = direction == null ? -1 : FlightView.sector(direction);
         return view.glance(tick, yaw, pitch, sector, descending(), falling);
     }
 
@@ -134,10 +137,12 @@ final class EyeFlight {
         return descending || span(farthest) >= 6 ? "completed" : "partial";
     }
 
-    Bearing bearing() {
+    Bearing bearing() { return observedDirection(2); }
+
+    private Bearing observedDirection(double minimum) {
         if (!paid || first == null) return null;
         double length = span(farthest);
-        if (length < 2) return null;
+        if (length < minimum) return null;
         // Fit to two observed positions, not the avatar's position (which can drift on release).
         return new Bearing(first.x, first.z, (farthest.x - first.x) / length,
             (farthest.z - first.z) / length, length);

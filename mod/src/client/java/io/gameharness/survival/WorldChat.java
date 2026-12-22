@@ -5,6 +5,7 @@ import com.mojang.authlib.GameProfile;
 import com.google.gson.JsonArray;
 import java.time.Instant;
 import java.util.UUID;
+import net.minecraft.util.math.Vec3d;
 import java.util.function.ToIntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -92,6 +93,16 @@ final class WorldChat {
         if (plan != null) {
             plan.trail = sightings.get(plan.speaker);
             plan.observe(plan.trail == null ? null : plan.trail.latest());
+            // Reflexes may own the body, but the foreground hunt still gets its sightings.
+            if (plan.hunt.started() && !plan.done() && plan.step().kind().equals("hunt_entity")) {
+                for (LivingEntity mob : sight.visibleLiving()) {
+                    if (mob instanceof net.minecraft.entity.player.PlayerEntity || !mob.isAlive()
+                            || mob.isInvisibleTo(player) || mob.squaredDistanceTo(player) >= 28 * 28) continue;
+                    if (!Registries.ENTITY_TYPE.getId(mob.getType()).getPath().equals(plan.step().target())) continue;
+                    plan.hunt.sighted(mob.getId(), mob.getPos(), tick);
+                    break;
+                }
+            }
         }
     }
 
@@ -132,7 +143,8 @@ final class WorldChat {
                 || net.getPlayerListEntry(sender.getId()) == null) return;
         body = addressed(body, client.player.getGameProfile().getName(), net.getPlayerList().size());
         if (!body.isBlank() && !inbox.offer(new ChatInbox.Message(sender.getId(), body, currentLife,
-                client.world.getRegistryKey().getValue().toString(), System.nanoTime()))) overloaded = true;
+                client.world.getRegistryKey().getValue().toString(), System.nanoTime(),
+                client.player.getPos(), client.player.getYaw()))) overloaded = true;
     }
 
     JsonObject modelMessage(ClientPlayerEntity player, Perception sight, int tick) {
@@ -173,6 +185,7 @@ final class WorldChat {
             if (inbox.first() != null) notice(player, "changed");
             inbox.clear();
             sightings.clear();
+            tasks.forgetHunts();
             combat.clear();
         }
         currentLife = life;
@@ -191,6 +204,7 @@ final class WorldChat {
                 case "pickup", "unconfirmed" -> "unconfirmed";
                 case "route", "lost", "left" -> "unreachable";
                 case "unsafe" -> "unsafe";
+                case "hunt_missing", "hunt_lost", "hunt_route" -> plan.failureCode();
                 default -> "failed";
             });
             return;
@@ -230,7 +244,8 @@ final class WorldChat {
             reject(player, reply.error(), tick);
         } else if (!reply.matches(revision(), life, here)) {
             // Only refresh if the original task finished naturally. Never retarget a delayed cancellation.
-            if (reply.decision().action() != ChatDecision.Action.CANCEL && inbox.refresh(revision(), now)) return;
+            if (reply.decision().action() != ChatDecision.Action.CANCEL
+                    && reply.decision().action() != ChatDecision.Action.REPLACE && inbox.refresh(revision(), now)) return;
             reject(player, "changed", tick);
         } else {
             var decision = reply.decision();
@@ -239,8 +254,14 @@ final class WorldChat {
                 reject(player, failure, tick);
                 return;
             }
-            if (decision.action() == ChatDecision.Action.PLAN)
-                combat.assigned(active().request.plan(), msg.received());
+            if (decision.action() == ChatDecision.Action.PLAN || decision.action() == ChatDecision.Action.REPLACE) {
+                ChatPlan assigned = active().request.plan();
+                ChatStep first = decision.steps().getFirst();
+                if (first.kind().equals("hunt_entity") && (!assigned.hunt.started() || first.bearing() != null))
+                    assigned.hunt.start(first.pos() == null ? msg.position() : Vec3d.ofBottomCenter(first.pos()),
+                            msg.yaw(), first.bearing());
+                combat.assigned(assigned, msg.received());
+            }
             say(player, decision.reply());
             inbox.finish(decision.reply());
             nextReplyTick = tick + 5;
@@ -256,6 +277,7 @@ final class WorldChat {
                 tasks.cancel(inventory);
                 yield null;
             }
+            case REPLACE -> tasks.replaceCurrent(decision.request(speaker), inventory) ? null : "no_request";
             case ASSIGN, PLAN -> tasks.add(decision.request(speaker), inventory) ? null : "busy";
         };
     }

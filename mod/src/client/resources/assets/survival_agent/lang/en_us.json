@@ -13,5 +13,8 @@
   "gameharness.chat.unconfirmed": "Could not confirm the transfer.",
   "gameharness.chat.unreachable": "Could not reach the requesting player.",
   "gameharness.chat.unsafe": "No safe approach to the target. Hunt stopped.",
+  "gameharness.chat.hunt_missing": "No matching mob found near the request.",
+  "gameharness.chat.hunt_lost": "Lost sight of the target. No defeat confirmed.",
+  "gameharness.chat.hunt_route": "No safe walking route to the target.",
   "gameharness.chat.failed": "The requested task could not be completed."
 }

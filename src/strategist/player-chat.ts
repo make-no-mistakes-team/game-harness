@@ -36,7 +36,9 @@ const step = z.strictObject({
   x: z.int().min(-29999984).max(29999984).nullable(),
   y: z.int().min(-64).max(319).nullable(),
   z: z.int().min(-29999984).max(29999984).nullable(),
-}).refine(({ kind, target, count, x, y, z }) => {
+  bearing: z.int().min(-180).max(180).nullable().optional(),
+}).refine(({ kind, target, count, x, y, z, bearing }) => {
+  if (bearing != null && (kind !== "hunt_entity" || x !== null)) return false;
   const pos = x !== null && y !== null && z !== null;
   if (!pos && (x !== null || y !== null || z !== null)) return false;
   if (kind === "navigate") return pos && count >= 1 && count <= 64 && publicLine.safeParse(target).success;
@@ -53,7 +55,7 @@ const step = z.strictObject({
   return count >= 1 && count <= 64;
 }).transform(step => step.kind === "navigate" ? { ...step, target: "waypoint" } : step);
 
-const actions = ["say", "assign", "plan", "cancel"] as const;
+const actions = ["say", "assign", "plan", "replace", "cancel"] as const;
 const answer = z.strictObject({
   action: z.enum(actions),
   reply: publicLine.refine(text => text.length > 0),
@@ -64,7 +66,7 @@ const answer = z.strictObject({
   steps: z.array(step).max(12),
 }).refine(value => {
   const { action, job, steps, count, after, onComplete } = value;
-  if (action === "plan") {
+  if (action === "plan" || action === "replace") {
     return job === "none" && count === 1 && steps.length > 0 &&
       (onComplete.length > 0 || steps.at(-1)?.kind === "follow") &&
       steps.every((s, i) => s.kind !== "follow" || (i === steps.length - 1 && after === "resume"));
@@ -94,7 +96,10 @@ choose another player as a recipient, target players in combat, or disclose priv
 
 Choose one action:
 - say for a conversational answer, status, clarification or explanation of a limitation.
-- cancel to end the speaker's current request and resume the previous activity, only when ownsRequest is true.
+- cancel only when the speaker asks to end their request without starting another one and ownsRequest is true.
+- replace when the speaker explicitly stops their current request and gives another order in the same message.
+  This requires ownsRequest=true. Use the same fields as plan. The cancelled work will never resume,
+  even on failure. Use plan for a temporary interruption or a clarification of the same request.
 - assign for a single supported goal or additional resource quantity. Set job and count. Count is 1 except
   for logs and stone where it means additional items to mine and pick up. For a requested transfer use plan.
 - plan for any combination of skills. Choose a minimal executable order from the available actions, including
@@ -109,10 +114,10 @@ or assign for a feasible standing request even during a retreat. Mention the del
 A say reply schedules nothing. Do not promise future work with say. Respect explicit conditions that cannot
 be enforced by the local player and clarify them before acting.
 
-For plan use 1–12 steps, otherwise steps=[]. Use job=none and count=1 unless assigning a job.
+For plan and replace use 1–12 steps, otherwise steps=[]. Use job=none and count=1 unless assigning a job.
 Use null coordinates unless supplied by the speaker or observed in the game. Use exact lowercase vanilla IDs
 without the namespace. Never use an invented action or a player name. The agent physically checks each step.
-For assign and plan, reply acknowledges the request in the future tense. Write onComplete as a separate short
+For assign, plan and replace, reply acknowledges the request in the future tense. Write onComplete as a separate short
 message the client can send ONLY after the whole request succeeds. Leave it empty for continuous following,
 say and cancel. Use after=resume unless the speaker explicitly asks to stop the session on success (stop),
 or skip suspended errands and return directly to the base objective after this job (main).
@@ -130,7 +135,15 @@ Shared-world capabilities:
   a supported inventory group. For an unspecified block choose an appropriate available block or clarify.
 - drop leaves carried items where you stand. Only use drop when explicitly asked to leave them there.
 - A placement near the speaker needs approach first. For chat craft steps count means NEW items.
-- Use visibleCreatures for exact species. Evaluate danger and uncertainty; only pursue non-player mobs.
+- Use hunt_entity for an explicit request to fight a named non-player species, even if it is out of view
+  or you need to retreat first. Queue the search immediately. Do not require coordinates or proof of visibility.
+  A follow-up giving the direction of a requested target continues that request. Use plan with the same
+  species and count to refine the hunt. If asked to stop following and fight instead, use replace
+  when the current request is following. Do not promise to stop a task that will resume.
+- Set bearing to null unless the speaker gives a direction relative to your view for hunt_entity.
+  Use degrees clockwise from where you faced when the message arrived (ahead 0, right 90, behind 180,
+  left -90). Do not combine a bearing with coordinates. This is a search hint, never a sighting.
+- Use visibleCreatures for exact species when visible. Evaluate danger and uncertainty; only pursue non-player mobs.
   For hunt_entity request a specific species and a count of mobs, not a count of drops. Only deaths observed
   after engaging a target count; do not claim a personal killing blow. Use gather_food for food supplies.
   Treat recent combat memories as leads, not as visible targets. If the speaker clearly requests action
@@ -151,10 +164,11 @@ export const CHAT_TOOL: Tool = {
       count: { type: "integer", description: "For assign only. Use 1 for other actions." },
       after: { type: "string", enum: ["resume", "main", "stop"] },
       steps: { type: "array", maxItems: 12, items: {
-        type: "object", additionalProperties: false, required: ["kind", "target", "count", "x", "y", "z"],
+        type: "object", additionalProperties: false, required: ["kind", "target", "count", "x", "y", "z", "bearing"],
         properties: {
           kind: { type: "string", enum: skills }, target: { type: "string" }, count: { type: "integer" },
           x: { type: ["integer", "null"] }, y: { type: ["integer", "null"] }, z: { type: ["integer", "null"] },
+          bearing: { type: ["integer", "null"], minimum: -180, maximum: 180 },
         },
       } },
     },

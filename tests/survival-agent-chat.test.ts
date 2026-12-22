@@ -24,6 +24,8 @@ test("the model can compose Survival work and speaker-bound actions but cannot s
   const plan = { action: "plan", job: "none", count: 1, reply: "Starting", onComplete: "Delivered", after: "resume", steps: [craft, give] };
   const decode = (changes: object) => readChatAnswer(JSON.stringify({ ...plan, ...changes }));
   expect(decode({})).toMatchObject(plan);
+  expect(decode({ action: "replace" })).toMatchObject({ ...plan, action: "replace" });
+  expect(decode({ action: "replace", steps: [] })).toBeUndefined();
   expect(decode({ after: "main", reply: "I'll make it and bring it to you." })).toBeDefined();
   expect(decode({ reply: "/stop" })).toBeUndefined();
   const destination = { kind: "navigate" as const, target: "waypoint", count: 2, x: 9, y: 135, z: -1 };
@@ -59,4 +61,16 @@ test("model replies must be safe single chat lines, including deferred completio
     }
   }
   expect(readChatAnswer(JSON.stringify({ ...base, action: "cancel", job: "none", count: 1 }))).toBeUndefined();
+});
+
+test("relative hunt bearings refine a search without granting blind attacks or arbitrary movement", () => {
+  const step = { kind: "hunt_entity" as const, target: "skeleton", count: 1, x: null, y: null, z: null, bearing: 180 };
+  const decode = (changes: object) => readChatAnswer(JSON.stringify({
+    action: "plan", job: "none", count: 1, reply: "Checking", onComplete: "Done", after: "resume",
+    steps: [{ ...step, ...changes }],
+  }));
+  expect(decode({})?.steps[0]).toEqual(step);
+  expect(decode({ bearing: null })).toBeDefined();
+  for (const changes of [{ bearing: -181 }, { bearing: 3.5 }, { target: "player" },
+    { kind: "follow", target: "speaker" }, { x: 1, y: 1, z: 1 }]) expect(decode(changes)).toBeUndefined();
 });

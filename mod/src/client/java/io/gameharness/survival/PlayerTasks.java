@@ -111,11 +111,23 @@ final class PlayerTasks {
         if (work != null && work.request.job() == resource && work.blocksLeft > 0) work.blocksLeft--;
     }
 
+    boolean replaceCurrent(Request request, ToIntFunction<Job> inventory) {
+        if (active() == null || !active().request.ownedBy(request.speaker())) return false;
+        Work replacement = new Work(request, request.measure(inventory));
+        stack.pop();
+        stack.push(replacement);
+        revision++;
+        return true;
+    }
+
     boolean add(Request request, ToIntFunction<Job> inventory) {
         Work active = active();
         // Repeating a standing follow request must not bury the main goal under duplicate orders.
         if (active != null && request.plan() != null && request.plan().onlyFollow()
                 && active.request.plan() != null && active.request.plan().following(request.plan().speaker)) return true;
+        // A follow-up direction refines the same hunt. Do not silently schedule a second kill.
+        if (active != null && request.plan() != null && active.request.plan() != null
+                && active.request.after() == request.after() && active.request.plan().sameHunt(request.plan())) return true;
         if (stack.size() >= 8) return false;
         if (active != null) active.observe(active.request.measure(inventory));
         stack.push(new Work(request, request.measure(inventory)));
@@ -141,6 +153,13 @@ final class PlayerTasks {
     void cancel(ToIntFunction<Job> inventory) {
         if (!stack.isEmpty()) { pop(inventory); revision++; }
     }
+    void forgetHunts() {
+        for (var entry : stack) {
+            var plan = entry.request.plan();
+            if (plan != null) plan.hunt = new ChatHunt();
+        }
+    }
+
     void clear() {
         if (!stack.isEmpty()) { stack.clear(); revision++; }
     }

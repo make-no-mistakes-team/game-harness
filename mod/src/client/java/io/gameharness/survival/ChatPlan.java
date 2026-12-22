@@ -18,6 +18,7 @@ import static io.gameharness.survival.TaskRunner.TaskKind;
 /** A stack entry owns a program. Only the matching foreground receipt can advance it. */
 final class ChatPlan {
     final UUID speaker;
+    ChatHunt hunt = new ChatHunt();
     final PursuitColumn column = new PursuitColumn();
     private final List<ChatStep> steps;
     private final int[] defeats;
@@ -52,6 +53,13 @@ final class ChatPlan {
         return !done() && !failed() && speaker.equals(id) && step().kind().equals("follow");
     }
     boolean onlyFollow() { return steps.size() == 1 && following(speaker); }
+    boolean sameHunt(ChatPlan next) {
+        return !done() && !failed() && steps.size() == 1 && next.steps.size() == 1
+            && speaker.equals(next.speaker) && step().kind().equals("hunt_entity")
+            && next.step().kind().equals("hunt_entity") && step().target().equals(next.step().target())
+            && step().count() == next.step().count() && java.util.Objects.equals(step().pos(), next.step().pos());
+    }
+
     boolean failed() { return error != null; }
     ChatStep step() { return steps.get(Math.min(index, steps.size() - 1)); }
     String description() {
@@ -240,6 +248,7 @@ final class ChatPlan {
         }
         if (!preparing) {
             index++;
+            hunt = new ChatHunt();
             tossed = failures = preparations = 0;
             craftTotal = -1;
         }

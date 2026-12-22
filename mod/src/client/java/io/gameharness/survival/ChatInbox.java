@@ -11,7 +11,12 @@ final class ChatInbox {
     static final long MAX_AGE_NS = 45_000_000_000L;
     static final long MAX_WAIT_NS = 25_000_000_000L;
 
-    record Message(UUID speaker, String text, int life, String dimension, long received) {}
+    record Message(UUID speaker, String text, int life, String dimension, long received,
+                   net.minecraft.util.math.Vec3d position, float yaw) {
+        Message(UUID speaker, String text, int life, String dimension, long received) {
+            this(speaker, text, life, dimension, received, null, 0);
+        }
+    }
     record Turn(int id, Message message, int work, long started, int attempt) {}
     record Exchange(String text, String reply) {}
 

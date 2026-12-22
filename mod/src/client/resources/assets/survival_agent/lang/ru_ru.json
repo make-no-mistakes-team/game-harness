@@ -13,5 +13,8 @@
   "gameharness.chat.unconfirmed": "Не удалось подтвердить передачу.",
   "gameharness.chat.unreachable": "Не удалось добраться до игрока.",
   "gameharness.chat.unsafe": "Нет безопасного подхода к цели. Охота остановлена.",
+  "gameharness.chat.hunt_missing": "Рядом с местом просьбы такой моб не найден.",
+  "gameharness.chat.hunt_lost": "Цель скрылась из виду. Гибель не подтверждена.",
+  "gameharness.chat.hunt_route": "Не удалось найти безопасный путь к цели.",
   "gameharness.chat.failed": "Не удалось выполнить просьбу."
 }

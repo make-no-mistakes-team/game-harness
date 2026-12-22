@@ -8,7 +8,7 @@ import java.util.UUID;
 /** The strategist supplies both the language and the action. No player text is interpreted here. */
 record ChatDecision(Action action, String reply, String onComplete, PlayerTasks.Job job, int count,
                     String after, List<ChatStep> steps) {
-    enum Action { SAY, ASSIGN, PLAN, CANCEL }
+    enum Action { SAY, ASSIGN, PLAN, REPLACE, CANCEL }
 
     ChatDecision {
         steps = List.copyOf(steps);
@@ -20,7 +20,7 @@ record ChatDecision(Action action, String reply, String onComplete, PlayerTasks.
                 && after.equals("resume") && onComplete.isEmpty();
             case ASSIGN -> job != null && !onComplete.isEmpty() && steps.isEmpty()
                 && (job.counted() || count == 1);
-            case PLAN -> job == null && count == 1 && !steps.isEmpty() && steps.size() <= 12
+            case PLAN, REPLACE -> job == null && count == 1 && !steps.isEmpty() && steps.size() <= 12
                 && (steps.getLast().kind().equals("follow") || !onComplete.isEmpty());
         };
         if (!valid) throw new IllegalArgumentException("Incompatible decision fields");
@@ -37,6 +37,7 @@ record ChatDecision(Action action, String reply, String onComplete, PlayerTasks.
         Action action = switch (obj.get("action").getAsString()) {
             case "say" -> Action.SAY;
             case "plan" -> Action.PLAN;
+            case "replace" -> Action.REPLACE;
             case "assign" -> Action.ASSIGN;
             case "cancel" -> Action.CANCEL;
             default -> throw new IllegalArgumentException("Unknown action");
@@ -51,8 +52,8 @@ record ChatDecision(Action action, String reply, String onComplete, PlayerTasks.
     }
 
     PlayerTasks.Request request(UUID speaker) {
-        if (action != Action.ASSIGN && action != Action.PLAN) throw new IllegalStateException("No assignment");
-        var plan = action == Action.PLAN ? new ChatPlan(speaker, steps) : null;
+        if (action != Action.ASSIGN && action != Action.PLAN && action != Action.REPLACE) throw new IllegalStateException("No assignment");
+        var plan = action != Action.ASSIGN ? new ChatPlan(speaker, steps) : null;
         var continuation = PlayerTasks.After.valueOf(after.toUpperCase(java.util.Locale.ROOT));
         return new PlayerTasks.Request(job, count, continuation, speaker, plan, onComplete);
     }

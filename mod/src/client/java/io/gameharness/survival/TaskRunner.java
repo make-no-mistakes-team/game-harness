@@ -903,7 +903,7 @@ final class TaskRunner {
             target.getX() - feet.getX(), target.getZ() - feet.getZ());
     }
 
-    private boolean continueAfterFlight(ClientPlayerEntity player, ClientWorld world, int tick) {
+    private boolean continueAfterFlight(ClientPlayerEntity player, ClientWorld world, int tick, ChatPlan request) {
         Vec3d heading = reflexes.consumeRetreatHeading(tick);
         if (heading != null) {
             escapeHeading = heading;
@@ -922,6 +922,9 @@ final class TaskRunner {
             exploreHeadingRad = surfaceMacroHeadingRad = Math.atan2(heading.z, heading.x);
             surfaceMacroHeadingSet = true;
         }
+        // The defensive flight has ended. A local search may now face the threat again.
+        // Keep the retreat bearing so a remembered position alone cannot take us back into danger.
+        if (request != null && !request.done() && request.step().kind().equals("hunt_entity")) return false;
         if (escapeHeading == null || tick - escapedAt >= 300 || smeltLoaded || recoveringWorkstation
                 || descent.isActivelyDescending() || portal.isActive() || client.currentScreen != null) return false;
         Task work = active != null ? active : queue.peekFirst();
@@ -1097,7 +1100,7 @@ final class TaskRunner {
         }
         if (player.isSleeping()) return;
         if (tickShoreTravel(player, world, currentTick)) return;
-        if (continueAfterFlight(player, world, currentTick)) return;
+        if (continueAfterFlight(player, world, currentTick, requested)) return;
         if (tryTravelScoop(player, world, currentTick)) return;
         if (continuePassage(player, currentTick)) {
             if (active != null) activeTicks++;
@@ -7248,11 +7251,16 @@ final class TaskRunner {
             }
             return;
         }
+        ChatHunt search = ordered ? chatPlan.hunt : null;
+        if (ordered && !search.started())
+            search.start(active.pos() == null ? player.getPos() : Vec3d.ofBottomCenter(active.pos()),
+                    player.getYaw(), chatPlan.step().bearing());
         LivingEntity best = null;
         boolean coolingDown = false;
         double bestSq = 28.0 * 28.0;
         for (LivingEntity le : perception.visibleLiving()) {
-            if (le == null || !le.isAlive() || ordered && le instanceof net.minecraft.entity.player.PlayerEntity) continue;
+            if (le == null || !le.isAlive() || ordered && (le instanceof net.minecraft.entity.player.PlayerEntity
+                    || le.isInvisibleTo(player))) continue;
             String eid = Registries.ENTITY_TYPE.getId(le.getType()).getPath();
             if (!eid.equals(target)) continue;
             if (ordered && reflexes.disengaged(le.getId(), currentTick)) {
@@ -7260,6 +7268,11 @@ final class TaskRunner {
                 continue;
             }
             double dSq = le.squaredDistanceTo(player);
+            if (ordered && dSq < 28 * 28 && search.preferred(le.getId(), currentTick)) {
+                best = le;
+                bestSq = dSq;
+                break;
+            }
             if (dSq < bestSq) {
                 bestSq = dSq;
                 best = le;
@@ -7268,11 +7281,24 @@ final class TaskRunner {
         if (best != null) {
             BlockPos here = player.getBlockPos();
             BlockPos dest = best.getBlockPos();
+            if (ordered) {
+                search.sighted(best.getId(), best.getPos(), currentTick);
+                if (currentTick - escapedAt < 100 && behindRetreat(here, dest) && bestSq > 3.1 * 3.1) {
+                    route.clear();
+                    motor.lookAtPoint(best.getEyePos(), Motor.LookMode.COMBAT);
+                    statusText = "watching " + target + " from safety";
+                    return;
+                }
+            }
             if (!TaskPolicy.canPursue(player.getHealth(), player.isOnFire(), player.isInLava() || player.isTouchingWater(),
                     perception.isNearKnownLava(here.getX(), here.getY(), here.getZ())
                         || perception.isNearKnownLava(dest.getX(), dest.getY(), dest.getZ()),
                     !(best instanceof AnimalEntity), reflexes.disengaged(best.getId(), currentTick))) {
-                if (ordered) finishActive("blocked", "unsafe", currentTick);
+                if (ordered) {
+                    route.clear();
+                    statusText = "waiting for a safe opening";
+                    if (search.blocked()) finishActive("blocked", "unsafe", currentTick);
+                }
                 else finishActive("partial", "unsafe pursuit; leaving immediate defense to reflexes", currentTick);
                 return;
             }
@@ -7280,6 +7306,7 @@ final class TaskRunner {
             // Chase only over witnessed, traversable ground. A line of sight can cross a lava lake.
             double dist = Math.sqrt(bestSq);
             if (dist <= 3.1) {
+                if (ordered) search.advanced();
                 motor.aimAtEntity(best, false);
                 motor.attackEntity(best, 0.88f, false);
                 statusText = "fighting " + target;
@@ -7291,16 +7318,27 @@ final class TaskRunner {
                 }
                 if (navigateToward(player, Pathfinder.Goal.near(pursuitGoal, 2.2),
                         Pathfinder.Options.surface(0, false), currentTick) == RouteExecutor.Status.STUCK) {
-                    finishActive("partial", "no safe walking route to " + target, currentTick);
+                    if (ordered) {
+                        route.clear();
+                        motor.lookAtPoint(best.getEyePos(), Motor.LookMode.COMBAT);
+                        statusText = "checking another approach to " + target;
+                        if (search.blocked()) finishActive("blocked", "hunt_route", currentTick);
+                    } else finishActive("partial", "no safe walking route to " + target, currentTick);
                     return;
                 }
+                if (ordered) motor.lookAtPoint(best.getEyePos(), Motor.LookMode.COMBAT);
                 statusText = "approaching " + target;
             }
             return;
         }
         if (coolingDown) {
+            route.clear();
             // A retreat is one safety decision, not a series of failed attempts on consecutive ticks.
             statusText = "waiting for a safe opening";
+            return;
+        }
+        if (ordered) {
+            searchForRequestedMob(player, search, target, currentTick);
             return;
         }
         BlockPos here = player.getBlockPos();
@@ -7310,6 +7348,42 @@ final class TaskRunner {
             return;
         }
         exploreForResources(player, world, currentTick, "searching for " + target);
+    }
+
+    private void searchForRequestedMob(ClientPlayerEntity player, ChatHunt search, String target, int tick) {
+        if (pursuitId != -1) {
+            route.clear();
+            pursuitId = -1;
+            pursuitGoal = null;
+        }
+        BlockPos feet = player.getBlockPos();
+        boolean safe = TaskPolicy.canPursue(player.getHealth(), player.isOnFire(),
+                player.isInLava() || player.isTouchingWater(),
+                perception.isNearKnownLava(feet.getX(), feet.getY(), feet.getZ()), true, false);
+        var step = search.search(player.getPos(), tick - chatPlan.seenTick < 160 ? chatPlan.lastSeen : null, tick, safe);
+        if (step.failure() != null) {
+            finishActive("timeout", safe ? step.failure() : "unsafe", tick);
+            return;
+        }
+        BlockPos lead = step.returnTo();
+        if (lead != null && !behindRetreat(feet, lead)
+                && !perception.isNearKnownLava(lead.getX(), lead.getY(), lead.getZ())) {
+            if (!lead.equals(pursuitGoal)) {
+                route.clear();
+                pursuitGoal = lead;
+            }
+            var result = navigateToward(player, Pathfinder.Goal.near(lead, 3), HarvestPickup.WALK, tick);
+            if (result == RouteExecutor.Status.STUCK && search.blocked()) {
+                finishActive("blocked", "hunt_route", tick);
+                return;
+            }
+            statusText = "checking the last sighting area for " + target;
+        } else {
+            route.clear();
+            pursuitGoal = null;
+            statusText = "looking for " + target + " nearby";
+        }
+        motor.lookAtPoint(step.look(), Motor.LookMode.NORMAL);
     }
 
     private static Item huntMeat(String target) {

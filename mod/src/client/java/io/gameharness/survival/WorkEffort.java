@@ -32,6 +32,20 @@ final class WorkEffort {
         bodyTick = regionTick = ownerSince = now = start;
     }
 
+    // Bound a control change to the actual preceding input. A new task
+    // must not inherit another task's contact. Only measured progress
+    // releases the body stall, even if a controller repeatedly replans.
+    boolean reconsider(Task work, MotionProgress.Status motion, int tick) {
+        if (work == null || work != previousInput || work != foreground || now != tick - 1
+                || !"work".equals(owner)) return false;
+        int still = now - bodyTick;
+        return switch (motion) {
+            case PINNED, GUARDED -> still >= 12;
+            case CIRCLING -> still >= 24;
+            default -> still >= 50;
+        };
+    }
+
     boolean bodyAdvanced() { return bodyTick == now; }
     boolean regionAdvanced() { return regionTick == now; }
     String owner() { return owner; }

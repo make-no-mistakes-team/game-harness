@@ -82,6 +82,47 @@ final class StandingWorkTest {
         for (int i = 0; i <= 2; i++) see(at.up(i), Blocks.AIR);
     }
 
+    @Test void disconnectedSourcesDoNotHideAReachableFaceAndAChangedMaterialRevokesTheWalk() {
+        for (var order : List.of("mine_ore iron iron_ore", "mine_stone stone stone",
+                "gather_wood logs oak_log", "gather_flint flint gravel")) {
+            goals.reset();
+            var parts = order.split(" ");
+            var wire = StrategistBridge.parsePlan(REQUEST.replace("explore", parts[0])
+                .replace("seek:passage", parts[1]).replace("48","4"), "run");
+            assertTrue(wire.invalid().isEmpty(), order);
+            admitted(wire);
+            goals.visitStart = 0;
+            var session = goals.begin(wire.tasks().getFirst(), home, 20, "partial", "first source blocked");
+            var block = net.minecraft.registry.Registries.BLOCK.get(net.minecraft.util.Identifier.ofVanilla(parts[2]));
+            for (int n=0; n<=4; n++) tread(home.east(n));
+            see(home.west(3), block);
+            see(home.east(5), block);
+            assertTrue(session.choose(actions(home), home, 20), order + session.reason);
+            assertEquals(StandingWork.Method.APPROACH_SOURCE, session.current.method());
+            assertEquals(home.east(4), session.current.at());
+            assertEquals(home.east(5), session.current.source());
+            assertTrue(session.current.path().steps().stream().allMatch(s -> s.toBreak().isEmpty() && s.toPlace().isEmpty()));
+            see(home.east(5), Blocks.AIR);
+            assertFalse(actions(home).valid(session,session.current));
+            assertFalse(session.choose(actions(home),home,21));
+        }
+    }
+
+    @Test void checkingForAnAlternativeDoesNotDestroyExistingWorkOrRenewUsedAuthority() {
+        var wire = StrategistBridge.parsePlan(REQUEST, "run");
+        admitted(wire);
+        var task = wire.tasks().getFirst();
+        var preview = goals.begin(task, home, 20, "partial", "pinned");
+        assertFalse(preview.choose(actions(home), home, 20));
+        goals.declinePreview(preview);
+        assertTrue(goals.armed(task));
+        wing(Direction.NORTH,Direction.EAST);
+        var session = goals.begin(task, home, 30, "partial", "pinned");
+        assertTrue(session.choose(actions(home),home,30));
+        assertThrows(IllegalStateException.class, () -> goals.declinePreview(session));
+        assertFalse(goals.armed(task));
+    }
+
     private void wing(Direction exit, Direction beyond) {
         for (int i=0; i<=4; i++) tread(home.offset(exit,i));
         var turn = home.offset(exit,4);

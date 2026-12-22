@@ -418,7 +418,7 @@ final class TaskRunner {
     private void resetWork(boolean respawned, PortalCaster.ShoreSite entered) {
         standing.reset();
         acceptedOrdinaryWork = false;
-        nextOptions = 0;
+        nextOptions = nextReview = 0;
         openingFollowup = null;
         openingWalkOnly = false;
         reflexes.cancelShelterRequest();
@@ -554,7 +554,7 @@ final class TaskRunner {
     private final StandingWork standing = new StandingWork();
     private final boolean rankAdvice = Boolean.getBoolean("gh.agent.immediate_work");
     private boolean acceptedOrdinaryWork;
-    private int nextOptions;
+    private int nextOptions, nextReview;
     private String dispatchReason = "not sampled";
 
     void publishStanding(JsonObject root, int tick) {
@@ -1701,7 +1701,9 @@ final class TaskRunner {
         }
     }
 
-    void tick(int currentTick) {
+    void tick(int currentTick) { tick(currentTick, null); }
+
+    void tick(int currentTick, WorkEffort preceding) {
         dispatchReason = active == null ? "settling_or_recovery" : "foreground";
         effortTick = currentTick;
         effortTask = active;
@@ -1756,6 +1758,20 @@ final class TaskRunner {
         if (!changingPlan && !dispatchStopped && standing.current(active) != null) {
             tickStanding(player, currentTick);
             return;
+        }
+        // This review runs before every ordinary skill, not only after
+        // a terminal receipt. Keep the current method if there is no
+        // verified improvement. Never interrupt a paid effect or reflex.
+        if (preceding != null && standing.armed(active) && activeTicks >= 12
+                && currentTick >= nextReview && !changingPlan && !dispatchStopped
+                && !route.isMidPillar() && !route.isMidBridge() && !smeltCooking(currentTick)
+                && !committedOreWork() && !hunt.committed(currentTick) && !miningFace.working(currentTick)
+                && !descent.isActivelyDescending() && !course.swimming() && !crossing.active()) {
+            var last = motor.locomotion().outcome();
+            if (last != null && !last.reflex() && preceding.reconsider(active, last.progress().status(), currentTick)) {
+                nextReview = currentTick + 10;
+                if (tryStanding("partial", "no progress with " + last.progress().status(), currentTick, true)) return;
+            }
         }
         if (changingPlan && active != null && active.kind() == TaskKind.CAST_PORTAL) {
             // Only reconcile the already-issued use. A jump or other reason
@@ -14566,7 +14582,7 @@ final class TaskRunner {
 
     // Only the active physical job can change methods. A new task has
     // priority over a recovery, as does a specific paid handoff.
-    private boolean tryStanding(String outcome, String detail, int tick) {
+    private boolean tryStanding(String outcome, String detail, int tick, boolean proactive) {
         if (active == null || !standing.armed(active) || effortTick != tick || active != physicalOrder()
                 || StandingWork.hasIndependentWork(active, queue) || changingPlan || dispatchStopped
                 || client == null || client.player == null || encounters.bound()
@@ -14576,6 +14592,16 @@ final class TaskRunner {
                 || satisfiedNow(active)) return false;
         var session = standing.begin(active, perception.walkingFeet(client.player), tick, outcome, detail);
         if (session == null) return false;
+        if (proactive) {
+            var methods = opportunities(session, client.player);
+            if (!session.choose(methods, session.origin, tick)) {
+                traceStanding(session, tick);
+                standing.declinePreview(session);
+                return false;
+            }
+            // tickStanding owns the first route dispatch and view debit.
+            session.prepared = true;
+        }
         // Never allow an unsuccessful alternative to clear the original
         // physical receipt or manufacture a stock delta.
         route.clear();
@@ -14620,13 +14646,29 @@ final class TaskRunner {
                 }
                 if (!session.choose(options, feet, tick)) break;
                 var next = session.current;
-                if (next != old) {
+                if (next != old || session.prepared) {
+                    session.prepared = false;
                     if (next.view() != null) standing.views.start(next.view());
                     route.setPlan(next.path());
                     traceStanding(session, tick);
                 }
                 if (next.at().equals(feet)) {
                     if (session.arrived < 0) session.arrived = tick;
+                    if (next.source() != null && tick - session.arrived < 16) {
+                        session.phase = StandingWork.Phase.OBSERVING;
+                        statusText = "checking an alternate source of " + active.target();
+                        if (perception.witnessedSince(next.source(), session.arrived)) {
+                            session.reason = "source confirmed";
+                            traceStanding(session, tick);
+                            route.clear();
+                            standing.resume();
+                            return;
+                        }
+                        var point = Vec3d.ofCenter(next.source());
+                        motor.lookAtPoint(point, Motor.LookMode.SCAN);
+                        perception.inspectChannelPoint(point);
+                        return;
+                    }
                     if (next.view() != null && tick - session.arrived < 16) {
                         session.phase = StandingWork.Phase.OBSERVING;
                         statusText = "checking past the obstruction";
@@ -14648,6 +14690,7 @@ final class TaskRunner {
                     statusText = switch (next.method()) {
                         case INSPECT -> "walking to check the other side of a corner";
                         case REACH -> "trying another supported approach to the waypoint";
+                        case APPROACH_SOURCE -> "approaching an exposed source of " + active.target();
                         case RECOVER_DROP -> "recovering requested material";
                     };
                     var result = route.tick(tick, false);
@@ -14665,7 +14708,7 @@ final class TaskRunner {
     }
 
     private void finishActive(String outcome, String detail, int tick) {
-        if (tryStanding(outcome, detail, tick)) return;
+        if (tryStanding(outcome, detail, tick, false)) return;
         if (active != null && !queue.contains(active)) standing.finish(active);
         boolean retiring = changingPlan;
         placementClearance.clear();

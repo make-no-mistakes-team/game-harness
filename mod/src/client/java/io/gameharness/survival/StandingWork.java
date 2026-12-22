@@ -57,8 +57,13 @@ final class StandingWork {
 
     record End(String outcome, String detail) {}
     enum Phase { EVALUATING, MOVING, OBSERVING, INTERRUPTED, EXHAUSTED }
-    enum Method { RECOVER_DROP, REACH, INSPECT }
-    record Option(Method method, BlockPos at, Pathfinder.Plan path, ViewpointWalk.Result view, int entity) {}
+    enum Method { RECOVER_DROP, REACH, APPROACH_SOURCE, INSPECT }
+    record Option(Method method, BlockPos at, Pathfinder.Plan path, ViewpointWalk.Result view, int entity,
+                  BlockPos source) {
+        Option(Method method, BlockPos at, Pathfinder.Plan path, ViewpointWalk.Result view, int entity) {
+            this(method, at, path, view, entity, null);
+        }
+    }
     interface Opportunities {
         Option choose(Session goal);
         boolean valid(Session goal, Option option);
@@ -72,6 +77,7 @@ final class StandingWork {
         final End original;
         private final Set<BlockPos> tried = new HashSet<>();
         Option current;
+        boolean prepared;
         Phase phase = Phase.EVALUATING;
         String reason;
         int attempts, arrived = -1, issued, advanced;
@@ -120,7 +126,7 @@ final class StandingWork {
             if (current != null && !options.valid(this, current)) reject("live evidence changed");
             if (current != null) return true;
             var option = options.choose(this);
-            if (option == null || !accepts(option.at) || !legal(option) || !options.valid(this, option)) {
+            if (option == null || !canUse(option) || !options.valid(this, option)) {
                 exhaust("no fresh supported approach: " + reason);
                 return false;
             }
@@ -135,7 +141,8 @@ final class StandingWork {
             return true;
         }
 
-        private boolean legal(Option option) {
+        boolean canUse(Option option) {
+            if (!accepts(option.at) || (option.source != null && !contains(option.source))) return false;
             var path = option.path;
             if (path == null || !path.complete() || path.isEmpty() || !option.at.equals(path.bestNode())) return false;
             if (!rejectedRoutes.isEmpty() && rejectedRoutes.contains(path.steps().stream().map(Pathfinder.Step::to).toList()))
@@ -232,6 +239,12 @@ final class StandingWork {
     }
 
     boolean armed(Task task) { return task != null && session == null && grants.containsKey(task.id()); }
+    void declinePreview(Session preview) {
+        if (session != preview || preview.attempts != 0 || preview.current != null)
+            throw new IllegalStateException("a dispatched method cannot regain its grant");
+        grants.put(preview.work.id(), preview.grant);
+        session = null;
+    }
     void resume() { session = null; }
 
     void finish(Task work) {

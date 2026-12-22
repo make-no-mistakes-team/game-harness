@@ -2,6 +2,11 @@ package io.gameharness.survival;
 
 import io.gameharness.survival.StandingWork.*;
 import java.util.function.Predicate;
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import net.minecraft.block.Blocks;
+import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.util.math.Direction;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.Item;
@@ -71,8 +76,58 @@ final class StandingActions implements Opportunities {
         return route.complete() && !route.isEmpty() ? route : null;
     }
 
+    // Look for a reachable working face, not the closest block through
+    // a wall. Stay on known ground and hand the original skill its exact
+    // order back only after reobserving the material from the new stance.
+    private boolean matches(Session goal, BlockPos p) {
+        if (!goal.contains(p) || !allowed.test(p) || !sight.witnessedSince(p, owner.visitStart)) return false;
+        var block = sight.remembered(p);
+        if (block == null || !block.getFluidState().isEmpty()) return false;
+        return switch (goal.work.kind()) {
+            case GATHER_WOOD -> block.isIn(BlockTags.LOGS);
+            case MINE_STONE -> block.isOf(Blocks.STONE) || block.isOf(Blocks.DEEPSLATE);
+            case GATHER_FLINT -> block.isOf(Blocks.GRAVEL);
+            case MINE_ORE -> {
+                var kind = TaskRunner.gatherOreKind(goal.work.target());
+                yield kind != null && TaskRunner.matchesOreBlock(block, kind);
+            }
+            default -> false;
+        };
+    }
+
+    private Option source(Session goal) {
+        if (goal.work.pos() != null || switch (goal.work.kind()) {
+            case GATHER_WOOD, MINE_STONE, MINE_ORE, GATHER_FLINT -> false;
+            default -> true;
+        }) return null;
+        var seen = new HashSet<BlockPos>();
+        var search = new ArrayDeque<BlockPos>();
+        search.add(feet);
+        seen.add(feet);
+        int routes = 0;
+        while (!search.isEmpty() && seen.size() <= 192) {
+            var at = search.removeFirst();
+            for (var side : Direction.Type.HORIZONTAL) {
+                var next = at.offset(side);
+                if (seen.add(next) && safe(goal, next)) search.addLast(next);
+                if (at.equals(feet) || !goal.accepts(at) || next.getSquaredDistance(feet) <= 4) continue;
+                var face = matches(goal, next) ? next : matches(goal, next.up()) ? next.up() : null;
+                if (face == null) continue;
+                if (++routes > 3) return null;
+                var route = path(goal, at, 0);
+                if (route == null) continue;
+                var approach = new Option(Method.APPROACH_SOURCE, at, route, null, -1, face);
+                if (goal.canUse(approach)) return approach;
+            }
+        }
+        return null;
+    }
+
     @Override public Option choose(Session goal) {
-        if (!safe(goal, feet)) return null;
+        if (!safe(goal, feet)) {
+            goal.reason = "start lacks safe witnessed support";
+            return null;
+        }
         for (var drop : sight.visibleDrops()) {
             if (!eligible(goal, drop) || !goal.accepts(drop.getBlockPos())) continue;
             var way = path(goal, drop.getBlockPos(), 0);
@@ -81,8 +136,13 @@ final class StandingActions implements Opportunities {
         if (goal.work.kind() == TaskRunner.TaskKind.NAVIGATE && goal.work.pos() != null
                 && goal.contains(goal.work.pos())) {
             var way = path(goal, goal.work.pos(), Math.max(1.5, goal.work.count()));
-            if (way != null) return new Option(Method.REACH, way.bestNode(), way, null, -1);
+            if (way != null) {
+                var approach = new Option(Method.REACH, way.bestNode(), way, null, -1);
+                if (goal.canUse(approach)) return approach;
+            }
         }
+        var site = source(goal);
+        if (site != null) return site;
         // Go around a real obstruction to answer a specific unknown.
         // Revisiting the same view cannot count as a different method.
         var view = owner.views.find(sight, paths, feet, look, goal.grant.radius(), owner.visitStart,
@@ -95,6 +155,7 @@ final class StandingActions implements Opportunities {
     }
 
     @Override public boolean valid(Session goal, Option option) {
+        if (option.source() != null && !matches(goal, option.source())) return false;
         if (option.view() != null)
             return owner.views.valid(option.view(), sight, owner.visitStart, p -> goal.contains(p) && allowed.test(p));
         if (option.entity() >= 0 && sight.visibleDrops().stream().noneMatch(drop ->

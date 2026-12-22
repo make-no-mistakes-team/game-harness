@@ -346,7 +346,7 @@ public final class AgentClient implements ClientModInitializer {
         } else if (arriving) {
             tasks.arriving(arrival.tick(player, perception, motor));
         } else if (!settledShelter) {
-            tasks.tick((int) tick);
+            tasks.tick((int) tick, strategist.observations.effort());
         }
         tasks.settleFurnaceJob(player, (int) tick);
         if (!reflexActive && tasks.confirmedSmeltWait((int) tick) && !gui.isBusy() && client.currentScreen == null) {

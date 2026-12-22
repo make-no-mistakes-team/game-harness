@@ -16,6 +16,21 @@ final class WorkEffortTest {
         return new Task(id, TaskKind.NAVIGATE, "waypoint", 1, destination, true, "model");
     }
 
+    @Test void proposeAnotherMethodOnlyForTheActualStalledOwner() {
+        var job = toward("a", HERE.north(12));
+        for (int tick=10545; tick<=10562; tick++)
+            effort.observe(tick, job, job, false, false, HERE, true, null, 0, false);
+        assertTrue(effort.reconsider(job,MotionProgress.Status.PINNED,10563));
+        assertFalse(effort.reconsider(job,MotionProgress.Status.CLEAR,10563));
+        assertFalse(effort.reconsider(toward("a",HERE.north(12)),MotionProgress.Status.PINNED,10563));
+        assertFalse(effort.reconsider(job,MotionProgress.Status.PINNED,10564));
+        effort.observe(10563,job,job,false,false,HERE.north(),true,null,0,false);
+        assertFalse(effort.reconsider(job,MotionProgress.Status.PINNED,10564));
+        for (int tick=10564; tick<=10624; tick++)
+            effort.observe(tick, null, job, true, false, HERE.north(), true, null, 0, false);
+        assertFalse(effort.reconsider(job,MotionProgress.Status.PINNED,10625));
+    }
+
     private int count(String key) { return effort.snapshot().get(key).getAsInt(); }
 
     @Test void oldAreaStallSurvivesLongIdleAndAnUnrelatedNewJobStartsAtZero() {

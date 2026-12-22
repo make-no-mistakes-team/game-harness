@@ -2217,6 +2217,10 @@ final class SurvivalReflexes {
         if (guarded && step == null && player.isOnGround() && !player.isTouchingWater()) {
             step = CombatPlanner.guardedFlank(player.getX(), player.getBlockY(), player.getZ(), player.getYaw(),
                 primary, threats, perception.combatFlowProbe(), side);
+            if (step == null && blaze && !counter && threats.size() == 1 && player.getHealth() >= 14
+                    && !perception.hasIncomingArrow() && pursuit.blaze.bearing(lastTickSeen) == null)
+                step = BlazeHunt.shelf(player.getPos(), player.getYaw(), primary, perception.combatFlowProbe(),
+                    at -> !flood.near(at) && Encounter.dry(perception, at));
             if (step != null) {
                 block = true;
                 flank = true;

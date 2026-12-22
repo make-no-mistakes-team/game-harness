@@ -145,7 +145,7 @@ final class BlazeHunt {
                 Vec3d drop, List<ThreatInfo> hazards, boolean flight, boolean blocking,
                 CellProbe probe, Predicate<BlockPos> safe, Predicate<BlockPos> wall) {
         if (drop == null && (quarry == null || quarry.occluded()
-                || quarry.kind() != ThreatKind.BLAZE || quarry.dist() > 16)) return null;
+                || quarry.kind() != ThreatKind.BLAZE || !quarry.firingLine())) return null;
         var feet = RangedCover.groundedFeet(pos, probe);
         if (pos.y - feet.getY() >= .75 || !safe.test(feet)) return null;
         Vec3d goal = drop != null ? drop : new Vec3d(quarry.x(), quarry.y(), quarry.z());
@@ -172,6 +172,9 @@ final class BlazeHunt {
             if (t.rangedDrawing() && (!selected || t.dist() >= 2)) hot = true;
         }
         if (attackers == 0 || drop == null && !focus || !commonArc(pos, hazards)) return null;
+        boolean distant = drop == null && (quarry.dist() > 16 || Math.abs(goal.y - pos.y) > 2.75
+            && Math.hypot(goal.x - pos.x, goal.z - pos.z) > 6);
+        if (distant && attackers != 1) return null;
         lastContact = tick;
         approach = null;
         if (hot || flight) lastHot = tick;
@@ -181,6 +184,11 @@ final class BlazeHunt {
         if (flight || guard && !blocking) return new Move(Action.GUARD, null);
         if (drop == null && reach <= 2.92) return new Move(guard ? Action.GUARD : Action.STRIKE, null);
         if (drop != null && pos.distanceTo(drop) <= .65) return new Move(Action.GUARD, null);
+        if (distant) {
+            var step = shelf(pos, yaw, quarry, probe, safe);
+            if (step != null) return new Move(guard ? Action.FLANK : Action.ADVANCE, step);
+            return guard ? new Move(Action.GUARD, null) : null;
+        }
         if (goal.y - pos.y > 2.75 || pos.y - goal.y > 4) return null;
         // Never spend a lull by closing on two melee threats together. A
         // side tread behind a jamb can remove a second line from view.
@@ -236,6 +244,45 @@ final class BlazeHunt {
         }
         if (best == null) return guard ? new Move(Action.GUARD, null) : null;
         return new Move(drop != null ? Action.COLLECT : guard || flank ? Action.FLANK : Action.ADVANCE, best);
+    }
+
+    /** A flying shooter may be above a succession of shelves. Check the
+     * next two treads and a return instead of guessing the final floor.
+     * A short horizontal gap still requires an actual fighting stance. */
+    static Approach shelf(Vec3d pos, float yaw, ThreatInfo shooter, CellProbe probe, Predicate<BlockPos> safe) {
+        double x = shooter.x() - pos.x, z = shooter.z() - pos.z;
+        double range = Math.hypot(x, z);
+        if (shooter.kind() != ThreatKind.BLAZE || shooter.occluded() || !shooter.firingLine()
+                || range <= 6 || Math.abs(shooter.y() - pos.y) > Math.min(7, range * .65)) return null;
+        var feet = RangedCover.groundedFeet(pos, probe);
+        int y = feet.getY();
+        if (!safe.test(feet) || !RangedCover.clearBody(probe, pos, y)) return null;
+        Approach best = null;
+        double score = .4;
+        for (int i = 0; i < 8; i++) {
+            double angle = Math.toRadians(yaw + 45 * i);
+            double dx = -Math.sin(angle), dz = Math.cos(angle);
+            double gain = (dx * x + dz * z) / range;
+            if (gain < .4) continue;
+            var next = BlockPos.ofFloored(pos.add(dx, 0, dz)).withY(y);
+            var end = BlockPos.ofFloored(pos.add(2 * dx, 0, 2 * dz)).withY(y);
+            if (feet.equals(next) || next.equals(end)) continue;
+            int height = dryStep(probe, feet.getX(), y, feet.getZ(), next.getX(), next.getZ());
+            if (height == Integer.MIN_VALUE || (height - y) * (shooter.y() - y) < 0
+                    || !safe.test(next.withY(height))
+                    || dryStep(probe, next.getX(), height, next.getZ(), feet.getX(), feet.getZ()) != y) continue;
+            int beyond = dryStep(probe, next.getX(), height, next.getZ(), end.getX(), end.getZ());
+            if (beyond == Integer.MIN_VALUE || !safe.test(end.withY(beyond))
+                    || beyond < height || height != y && beyond != height
+                    || height < y && !safeLaunch(probe, next.getX(), height, next.getZ(), feet.getX(), feet.getZ(),
+                        2 * feet.getX() - next.getX(), 2 * feet.getZ() - next.getZ())) continue;
+            double quality = gain + (height == y ? 0 : .25);
+            if (quality > score) {
+                best = new Approach(dx, dz, height > y, false);
+                score = quality;
+            }
+        }
+        return best;
     }
 
     private static boolean commonArc(Vec3d pos, List<ThreatInfo> hazards) {

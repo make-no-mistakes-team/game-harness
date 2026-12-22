@@ -76,6 +76,48 @@ final class BlazeHuntTest {
         assertTrue(BlazeHunt.equipped(CombatStance.DEFENSIVE, 20, 17, 8, true));
     }
 
+    @Test void approachAnElevatedShooterOnObservedTerracesBeforeTheFinalStanceIsVisible() {
+        var hunt = new BlazeHunt();
+        var at = HERE;
+        int guarded = 0, climbs = 0;
+        for (int tick = 0; tick < 160; tick++) {
+            int seen = (int) at.z + 4;
+            CellProbe terraces = (x, y, z) -> z > seen ? UNKNOWN : x != 0
+                || y < 65 + Math.min(4, Math.max(0, (z + 1) / 4)) ? SOLID : PASSABLE;
+            var goal = HERE.add(0, 4, 18);
+            var mob = new ThreatInfo(7, ThreatKind.BLAZE, goal.x, goal.y, goal.z, 0, 0, 0,
+                at.distanceTo(goal), 0, false, tick < 30, false, 0);
+            var move = hunt.choose(tick, at, 0, mob, 20, mob.dist() - .28, null, List.of(mob),
+                tick >= 20 && tick < 30, tick > 4, terraces, p -> p.getX() == 0 && p.getZ() <= seen, p -> false);
+            assertNotNull(move, "at " + at + " tick " + tick);
+            if (move.action() == STRIKE) {
+                assertEquals(4, climbs);
+                assertTrue(guarded > 0);
+                return;
+            }
+            if (move.action() == GUARD) {
+                assertTrue(tick <= 4 || tick >= 20 && tick < 30);
+                continue;
+            }
+            assertTrue(move.step().dz() > .99);
+            if (move.action() == FLANK) guarded++;
+            if (move.step().jump()) climbs++;
+            at = at.add(0, move.step().jump() ? 1 : 0, move.step().jump() ? 1 : tick < 46 ? .04 : .2);
+        }
+        fail("never reached the shooter");
+    }
+
+    @Test void anOpenEdgeOrASecondShooterCancelsTheDistantApproach() {
+        var mob = blaze(7, .5, 24.5, false, HERE);
+        assertNull(choose(new BlazeHunt(), 1, HERE, List.of(mob, blaze(8, .5, 13, false, HERE)),
+            false, false, null, HALL));
+        for (var missing : List.of(HAZARD, UNKNOWN, PASSABLE, WATER)) {
+            CellProbe edge = (x, y, z) -> z == 2 && y < 65 ? missing : HALL.probe(x, y, z);
+            assertNull(choose(new BlazeHunt(), 1, HERE, List.of(mob), false, false, null, edge));
+        }
+        assertEquals(ADVANCE, choose(new BlazeHunt(), 1, HERE, List.of(mob), false, false, null, HALL).action());
+    }
+
     @Test void newFlightsAndMotionlessGuardDoNotRenewAnAttempt() {
         var work = new BlazeHunt();
         for (int tick = 0; tick < 75; tick++) {

@@ -28,7 +28,7 @@ mock.module("../../src/auth/manager.ts", () => ({
           prompt = context.messages.at(-1)!.content;
           const args = await answer(options.signal);
           if (!args) return { stopReason: "error", errorStatus: 503, content: [] };
-          return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: submission({
+          return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: args.opening ?? submission({
             rationale: "Plan next work", excavationMode: "safe_staircase", replaceQueue: false, tasks: [], ...args,
           }) }] };
         },
@@ -48,7 +48,7 @@ const field = { ...nearby, source: "field" };
 const append = { tasks: [{ kind: "craft", target: "furnace", count: 1, x: null, y: null, z: null }] };
 
 async function scenario(name: string, initial: Data,
-    reply: (save: (patch: Data) => Promise<void>, signal: AbortSignal) => Promise<Data | null>) {
+    reply: (save: (patch: Data) => Promise<void>, signal: AbortSignal) => Promise<Data | null>, resume = false) {
   const dir = join(root, name);
   const mailbox = join(dir, "strategist");
   await mkdir(mailbox, { recursive: true });
@@ -60,7 +60,8 @@ async function scenario(name: string, initial: Data,
   const waitForPoll = () => new Promise<void>(resume => poll.resolve(resume));
   answer = signal => reply(save, signal);
   await save({});
-  const strategist = composeMacroStrategist({ model, dir, goal: "diamond", objective: "",
+  const strategist = composeMacroStrategist({ model, dir, goal: resume ? "custom" : "diamond",
+    objective: resume ? "Find a fortress" : "", prepareOpening: resume ? "continuation" : false,
     authDirectory: root, signal, assertDisplay() {} }, waitForPoll);
   await strategist.start();
   await poll.promise;
@@ -94,6 +95,36 @@ async function scenario(name: string, initial: Data,
 try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
+  for (const transfer of [true, false]) {
+    const run = await scenario("transfer-" + transfer, { goal: "custom", dimension: "minecraft:the_nether",
+      activeTask: null, canStart: true, combat: { armor: 0, foodCount: 6 }, environment: { portalStep: true } },
+      async () => prompt === "Objective: Find a fortress" ? { opening: {
+        leaveNether: "if_short", enterPrepared: true, armor: 8, meals: 8, logs: 0,
+        sleep: true, surface: 16, nether: 16, rationale: "Prepare for travel" } } : append, true);
+    const gate = await run.readPlan();
+    assert.equal(gate.tasks[0].target, "nether_portal");
+    assert.deepEqual(gate.openingStock, { armor: 0, meals: 6 });
+    await run.ack();
+    const id = gate.planId + "-1";
+    await run.advance(500, { activeTask: { ...gate.tasks[0], id, source: "model" },
+      openingContact: true, canStart: false });
+    assert.equal(run.result().requests, 1, "do not replan from inside the portal");
+    await run.advance(4500, { activeTask: null, status: "waiting", visit: 2, dimension: "minecraft:overworld",
+      canStart: false, recentReceipts: [{ id, tick: 120, outcome: transfer ? "completed" : "replaced" }] });
+    await run.advance(500, { canStart: true, environment: { portableRest: true, canSleepNow: true } });
+    if (transfer) {
+      const sleep = await run.readPlan();
+      assert.equal(sleep.tasks[0].kind, "sleep");
+      assert.equal(sleep.basisVisit, 2);
+      assert.equal(sleep.basisTick, 130);
+      assert.equal(run.result().requests, 1, "reuse only the authorized arrival branch");
+      await run.ack();
+      await run.advance(500, { activeTask: { ...sleep.tasks[0], id: sleep.planId + "-1", source: "model" } });
+      assert.equal(run.result().plansApplied, 2);
+    }
+    assert.equal(run.result().requests, 2, "resume ordinary live planning from the destination");
+    await run.stop();
+  }
   const tools = { stable: true, pickaxes: 1, pickUses: 90, woodPlanks: 10 };
   const work = { owner: "work", workTicks: 70, workStallTicks: 4 };
   const batch = { id: "batch", kind: "smelt", target: "raw_iron", count: 1, source: "field" };

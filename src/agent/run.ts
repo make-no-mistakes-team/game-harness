@@ -1091,13 +1091,15 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     let restored: Pick<WorldMemory, "initial" | "reconnect"> | undefined;
     const modelChannel = modelStopChannel(dir, signal, abort);
     const immediateWork = !!localOptions && !diagnostic && !oreAssistance && !revealOres;
+    const continuationOpening = !!localOptions && !!source && !diagnostic && !oreAssistance && !revealOres
+      && !recovery && !reconnect && !source.parentDeath;
     const expeditionAdvisor = localOptions && composeMacroStrategist({
       immediateWork,
       model: localOptions.model,
       ...(capture ? { elapsedMs: () => clock.stamp().elapsedMs } : {}),
       wiki, worldMemory: memory?.bridge,
       reconnect, reconnectScope,
-      prepareOpening: !source && !revealOres,
+      prepareOpening: continuationOpening ? "continuation" : !source && !revealOres,
       onFailure: modelChannel.onFailure,
       dir, goal, startedAt, objective: localOptions.task ?? "", authDirectory: process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
       ...(!revealOres ? { experiencePath: path.join(AGENT_LOCAL, `experience-${executionSlot}.json`) } : {}),
@@ -1357,7 +1359,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         runtimeCache: RUNTIME, port, goal, evidenceDir: dir, ...display,
         immediateWork: immediateWork && expeditionAdvisor?.outcome().systemOne.enabled === true,
         revealOresDiagnostic: revealOres,
-        fresh: !source && !diagnostic,
+        fresh: !source && !diagnostic, continuationOpening,
         diagnosticOrder: trial?.command,
         onSetup: (phase) => { stage = phase; },
         beforeConnect: provisioned ? async (profileName) => {

@@ -122,7 +122,9 @@ final class TaskRunner {
     private Task effortTask;
     private int effortTick = -1;
     private boolean dispatchStopped;
-    private boolean openingAvailable;
+    private boolean openingAvailable, continuationOpening;
+    private int openingStart;
+    private String openingGate, openingSurvey;
     private int openingView = -1;
     final FieldWork fieldWork = new FieldWork();
     private final FastWork fast = new FastWork();
@@ -363,6 +365,7 @@ final class TaskRunner {
 
     void dimensionChanged(int tick, RegistryKey<World> from, RegistryKey<World> to) {
         recentReceipts.clear();
+        openingAvailable = false;
         var entry = portal != null && from == World.OVERWORLD && to == World.NETHER ? portal.entryAt(tick) : null;
         if (active != null) {
             var field = gate(active);
@@ -375,13 +378,21 @@ final class TaskRunner {
             if (entry != null && active.kind() == TaskKind.CAST_PORTAL && !entry.equals(portal.site())) entry = null;
             boolean crossing = expectedTransfer(active, from, to,
                 entry != null && portal.enteringBuiltPortal(), matchingTarget);
+            if (crossing && active.id().equals(openingGate)) {
+                openingStart = tick;
+                openingView = -1;
+                openingAvailable = true;
+            }
             finishActive(crossing ? "completed" : "replaced", crossing
                 ? "entered " + to.getValue() : "unexpected transfer to " + to.getValue(), tick);
         }
+        openingGate = openingSurvey = null;
         resetWork(false, entry);
     }
 
     void resetForLife() {
+        openingAvailable = false;
+        openingGate = openingSurvey = null;
         recentReceipts.clear();
         resetWork(true, null);
     }
@@ -530,15 +541,63 @@ final class TaskRunner {
 
     void enableOpening() { openingAvailable = true; }
 
+    void enableContinuation() { continuationOpening = openingAvailable = true; }
+    boolean continuationOpening() { return continuationOpening; }
+    boolean openingContact() {
+        return active != null && active.id().equals(openingGate) && activeTargetBlock != null && !changingPlan;
+    }
+
+    boolean openingOffered(int tick) {
+        return openingView >= 0 && canStart(tick);
+    }
+
+    private boolean leavingPortal() {
+        if (openingStart == 0 || client == null || client.player == null || client.world == null
+                || client.world.getRegistryKey() != World.OVERWORLD) return false;
+        var field = perception.getObserved(client.player.getBlockPos());
+        return field != null && field.isOf(Blocks.NETHER_PORTAL);
+    }
+
     boolean awaitingOpening(int tick) {
-        return openingAvailable && tick > 0 && tick <= 120 && !diagnosticOrderOnly() && !dispatchStopped
+        return openingAvailable && tick > 0 && tick >= openingStart && tick - openingStart <= 120 && !diagnosticOrderOnly() && !dispatchStopped
             && !changingPlan && queue.isEmpty() && (active == null || "local".equals(active.source()));
     }
 
     boolean canStart(int tick) {
-        return awaitingOpening(tick) && client != null && client.world != null
-            && client.world.getRegistryKey() == World.OVERWORLD
-            && ActorObservations.canStart(client.player, this, perception);
+        return awaitingOpening(tick) && !leavingPortal() && client != null && client.world != null
+            && (client.world.getRegistryKey() == World.OVERWORLD
+                || continuationOpening && client.world.getRegistryKey() == World.NETHER)
+            && ActorObservations.canStart(client.player, this, perception)
+            && (!continuationOpening || client.player.getHealth() >= 14 && client.player.getHungerManager().getFoodLevel() >= 10);
+    }
+
+    boolean portableRest(ClientPlayerEntity player) {
+        return client.world.getRegistryKey() == World.OVERWORLD && BedRest.night(client.world.getTimeOfDay())
+            && camp.canPlaceBed(player);
+    }
+
+    boolean openPassage(ClientPlayerEntity player) {
+        return client.world.getRegistryKey() == World.NETHER && perception.canSurvey(player)
+            && perception.outlook.openHere(player.getBlockPos());
+    }
+
+    BlockPos portalStep(ClientPlayerEntity player) {
+        return portalStep(perception.walkingFeet(player), player.getPos(), perception::getObserved);
+    }
+
+    // Only the field at the feet or an adjacent supported step, including
+    // partial-height floors. No approach path, corners, digging or bridging.
+    static BlockPos portalStep(BlockPos feet, Vec3d pos, java.util.function.Function<BlockPos, BlockState> seen) {
+        for (int i = -1; i < BRANCH_DIRECTIONS.length; i++) {
+            var p = i < 0 ? feet : feet.offset(BRANCH_DIRECTIONS[i]);
+            if (p.toBottomCenterPos().squaredDistanceTo(pos) > 1.55 * 1.55) continue;
+            var low = seen.apply(p);
+            if (low == null || !low.isOf(Blocks.NETHER_PORTAL)) continue;
+            var head = seen.apply(p.up());
+            if (head != null && head.isOf(Blocks.NETHER_PORTAL) && Perception.isSolidSupport(seen.apply(p.down())))
+                return p;
+        }
+        return null;
     }
 
     // Give the host the first usable stance. A discretionary scout can jump
@@ -551,17 +610,26 @@ final class TaskRunner {
     }
 
     boolean reserveOpeningStance(int tick) {
-        return awaitingOpening(tick) && (openingView < 0 ? tick <= 24 : tick - openingView < 12);
+        return awaitingOpening(tick) && !leavingPortal() && (openingView < 0 ? tick - openingStart <= 24 : tick - openingView < 12);
     }
 
     boolean permitsOpening(StrategistBridge.IncomingPlan plan, int tick) {
-        if (!canStart(tick)) return false;
+        if (!openingOffered(tick) || continuationOpening != (plan.openingStock() != null)
+                || plan.basisTick() < openingStart || plan.basisVisit() != (openingStart == 0 ? 1 : 2)) return false;
         var player = client.player;
+        if (continuationOpening) {
+            var stock = plan.openingStock();
+            if (stock.armor() != player.getArmor() || stock.meals() != GuiHands.countEdibleFood(player, false)) return false;
+            var work = plan.tasks().getFirst();
+            if (work.kind() == TaskKind.INTERACT_BLOCK) return openingStart == 0 && portalStep(player) != null;
+            if (work.kind() == TaskKind.SLEEP) return portableRest(player);
+            if (client.world.getRegistryKey() == World.NETHER) return openPassage(player);
+        }
         BlockPos feet = player.getBlockPos();
         // Every directly reachable log comes from this same observed set.
         // Avoid another aim or path search just to recheck the lead.
         boolean logLead = perception.nearestObserved(perception.observedLogs(), feet, 96, null) != null;
-        boolean surface = !logLead && client.world.getLightLevel(net.minecraft.world.LightType.SKY, feet) >= 12
+        boolean surface = (continuationOpening || !logLead) && client.world.getLightLevel(net.minecraft.world.LightType.SKY, feet) >= 12
             && client.world.isSkyVisible(feet.up()) && !belowSurfaceRim(player);
         return plan.matchesOpening(logLead, surface, GuiHands.countLogs(player));
     }
@@ -1033,6 +1101,11 @@ final class TaskRunner {
         dismissFast(currentTick, "strategic revision");
         if (change.replacing() || change.admission().addsOrders()) fast.supersede();
         openingAvailable = false;
+        if (plan != null && plan.openingStock() != null && change.admission().addsOrders()) {
+            var work = plan.tasks().getFirst();
+            if (work.kind() == TaskKind.INTERACT_BLOCK) openingGate = work.id();
+            if (work.kind() == TaskKind.EXPLORE) openingSurvey = work.id();
+        } else openingGate = null;
         branches.revise(alternatives, change.replacing() || plan != null && plan.goalComplete(),
             change.retained(), queue, currentTick);
         if (alternatives != null) orders.forgetPartial();
@@ -7287,7 +7360,7 @@ final class TaskRunner {
                     && tryStartCaveSafeDescent(player, world, caveJourney.level())) return;
             caveJourney.plan(feet, perception.observedCaveSights(), pos -> caves.observedTread(perception, pos),
                 pos -> LavaSearch.safeColumn(perception, pos) && !behindRetreat(feet, pos),
-                !caveJourney.exhausted() && hasAnyPickaxe(player) && !reflexes.flood.near(feet), perception);
+                !active.id().equals(openingSurvey) && !caveJourney.exhausted() && hasAnyPickaxe(player) && !reflexes.flood.near(feet), perception);
             if (tracer != null && caveJourney.hasLeg()) tracer.event("cave_leg", "from", feet.toShortString(),
                 "target", caveJourney.target().toShortString(), "cut", caveJourney.excavating());
             if (!caveJourney.hasLeg()) {
@@ -7318,7 +7391,9 @@ final class TaskRunner {
             return;
         }
         if (caveJourney.excavating() && preparePassagePick(player, tick)) return;
-        RouteExecutor.Status st = caveJourney.excavating()
+        RouteExecutor.Status st = active.id().equals(openingSurvey)
+            ? navigateToward(player, goal, new Pathfinder.Options(false, false, false, false, false, true, 1, 0), tick)
+            : caveJourney.excavating()
             ? navigateToward(player, goal, Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10, true), tick)
             : navigateWalkFirstInOpenCave(player, goal, tick);
         statusText = (caveJourney.excavating() ? "cutting a cave passage for " : "following cave passages for ")
@@ -9075,6 +9150,14 @@ final class TaskRunner {
     // Neither kind of portal is a right-click interaction. Approach the
     // witnessed field itself (not an empty frame), then wait for a real transfer.
     private void enterGate(ClientPlayerEntity player, Block block, int tick) {
+        if (active.id().equals(openingGate)) {
+            var step = portalStep(player);
+            if (step == null || activeTargetBlock != null && !activeTargetBlock.equals(step) || activeTicks > 120) {
+                finishActive("blocked", "adjacent portal step lost or transfer not observed", tick);
+                return;
+            }
+            activeTargetBlock = step;
+        }
         if (activeTargetBlock == null) {
             var targets = perception.findNearestObservedBlocks(s -> s.isOf(block), player.getBlockPos(), 48, 48, null);
             for (BlockPos candidate : targets) {

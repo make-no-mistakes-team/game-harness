@@ -38,8 +38,91 @@ export function bindOpening(offer: Opening, s: Spawn): Plan | undefined {
     : !offer.logs && !logs && s.environment.onSurface && offer.scoutBlocks
       ? { kind: "explore", target: "surface", count: offer.scoutBlocks, label: "Inspect the surroundings" }
       : null;
-  if (!work) return;
-  return { rationale: offer.rationale, tasks: [{ ...work, x: null, y: null, z: null, path: ["First steps"], dependsOnPrevious: false }],
+  if (work) return firstTask(offer.rationale, work);
+}
+
+function firstTask(rationale: string, work: { kind: string; target: string; count: number; label: string }): Plan {
+  return { rationale, tasks: [{ ...work, x: null, y: null, z: null, path: ["First steps"], dependsOnPrevious: false }],
     fieldWork: null, encounter: null, onEnd: null, observation: null, memoryNotes: "", replaceQueue: false,
     excavationMode: "safe_staircase", combatStance: "auto", waitStyle: "auto", descentMethod: "auto", goalComplete: false };
+}
+
+// A copied world can load on either side of a portal. Choose once from the
+// objective. No saved character, progress or terrain is read during loading.
+const continuation = z.strictObject({
+  armor: z.int().min(0).max(20).describe("Minimum equipped armor points you require for a Nether expedition."),
+  meals: z.int().min(0).max(32).describe("Minimum ready food items for that expedition. Zero ignores this condition."),
+  leaveNether: z.enum(["never", "if_short", "always"]).describe(
+    "Use an adjacent active portal to return to the Overworld at launch. if_short means below either minimum."),
+  enterPrepared: z.boolean().describe("Use an adjacent active portal from the Overworld at launch if both minimums are met."),
+  sleep: z.boolean().describe("Use and retrieve a carried bed at night on safe Overworld ground before any survey."),
+  logs: z.int().min(0).max(12).describe("Overworld logs to gather when carrying none, before surveying. Zero declines."),
+  surface: z.int().min(0).max(24).describe("Short Overworld surface survey distance. Zero declines."),
+  nether: z.int().min(0).max(24).describe("Survey open Nether passages if prepared. Zero declines."),
+  rationale: z.string().min(1).max(300),
+});
+const { $schema: continuationSchema, ...resumeParameters } = z.toJSONSchema(continuation);
+export const continuationTool: Tool = {
+  name: openingTool.name, strict: true, parameters: resumeParameters,
+  description: "Choose useful first work separately for each dimension. Optional portal travel takes priority. "
+    + "The other side's local work also applies immediately after that crossing, never another trip. "
+    + "Decline unrelated actions. Actual location, supplies and hazards will be checked before execution.",
+};
+export type Continuation = z.infer<typeof continuation>;
+export function parseContinuation(value: unknown) {
+  return continuation.safeParse(value).data;
+}
+
+type View = Spawn & {
+  health: number; food: number;
+  combat?: { armor?: number; foodCount?: number; visibleThreatCount?: number; incomingArrow?: boolean };
+};
+export type Crossing = { job: string; from: string; tick: number };
+type Transit = View & {
+  openingContact?: boolean;
+  activeTask?: { source: string; id: string } | null;
+  recentReceipts: { id: string; outcome: string; tick: number }[];
+};
+
+const overworld = "minecraft:overworld";
+const nether = "minecraft:the_nether";
+
+// The same offer can authorize a second binding only for its own successful
+// transfer. Never hold a live revision for a distant portal, combat or a stall.
+export function transferPhase(crossing: Crossing, s: Transit) {
+  if (s.life !== 1 || s.tick < crossing.tick) return;
+  if (s.visit === 1 && s.dimension === crossing.from && s.tick - crossing.tick <= 120
+      && s.activeTask?.id === crossing.job && s.openingContact
+      && s.health >= 14 && !s.combat?.visibleThreatCount && !s.combat?.incomingArrow) return "entering";
+  if (s.visit !== 2 || s.dimension !== (crossing.from === nether ? overworld : nether)) return;
+  const receipt = s.recentReceipts.find(r => r.id === crossing.job && r.outcome === "completed");
+  if (receipt && receipt.tick >= crossing.tick && receipt.tick <= s.tick && s.tick - receipt.tick <= 120)
+    return { landedAt: receipt.tick };
+}
+
+export function bindContinuation(offer: Continuation, s: View, landed: boolean): Plan | undefined {
+  if (!s.canStart || s.life !== 1 || s.visit !== (landed ? 2 : 1) || s.tick < 1 || !landed && s.tick > 120
+      || s.queuedTasks.length || s.activeTask && s.activeTask.source !== "local" || !s.environment
+      || s.health < 14 || s.food < 10 || s.combat?.armor == null || s.combat.foodCount == null) return;
+  const prepared = s.combat.armor >= offer.armor && s.combat.foodCount >= offer.meals;
+  const atHome = s.dimension === overworld;
+  if (!atHome && s.dimension !== nether) return;
+  const travel = atHome ? offer.enterPrepared && prepared
+    : offer.leaveNether === "always" || offer.leaveNether === "if_short" && !prepared;
+  const env = s.environment;
+  const work = (kind: string, target: string, count: number, label: string) =>
+    firstTask(offer.rationale, { kind, target, count, label });
+  if (!landed && travel && env.portalStep === true)
+    return work("interact_block", "nether_portal", 1, "Cross the nearby portal");
+  if (!atHome) {
+    if (prepared && offer.nether && env.openPassage === true)
+      return work("explore", "seek:Open passages", offer.nether, "Survey open passages");
+    return;
+  }
+  if (offer.sleep && env.canSleepNow && env.portableRest === true)
+    return work("sleep", "portable", 1, "Sleep and retrieve the bed");
+  if (offer.logs && (env.logInReach || env.logLead || env.onSurface)
+      && !Object.keys(s.inventory).some(k => k.endsWith("_log") || k.endsWith("_wood")))
+    return work("gather_wood", "logs", offer.logs, "Find and gather logs");
+  if (offer.surface && env.onSurface) return work("explore", "surface", offer.surface, "Survey the surroundings");
 }

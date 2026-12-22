@@ -407,6 +407,7 @@ export class MinecraftClient {
       stillOwned: () => boolean;
       revealOresDiagnostic?: boolean;
       fresh?: boolean;
+      continuationOpening?: boolean;
       immediateWork?: boolean;
       diagnosticOrder?: string;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
@@ -460,6 +461,8 @@ export class MinecraftClient {
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
       ...(config.immediateWork && !config.diagnosticOrder && !config.revealOresDiagnostic
         ? ["-Dgh.agent.immediate_work=true"] : []),
+      ...(config.continuationOpening && !config.fresh && !config.diagnosticOrder && !config.revealOresDiagnostic
+        ? ["-Dgh.agent.continuation_opening=true"] : []),
       ...(config.fresh && !config.diagnosticOrder && !config.revealOresDiagnostic ? ["-Dgh.agent.fresh=true"] : []),
       ...(config.diagnosticOrder ? [`-Dgh.agent.diagnostic_order=${config.diagnosticOrder}`] : []),
       // Every caller starts this exact loopback server with max-players=1.

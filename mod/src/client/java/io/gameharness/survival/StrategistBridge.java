@@ -34,6 +34,12 @@ import net.minecraft.util.math.Vec3d;
  * TypeScript provider-agnostic LLM strategist. Never blocks the Minecraft tick loop.
  */
 final class StrategistBridge {
+    record OpeningStock(int armor, int meals) {
+        OpeningStock {
+            if (armor < 0 || armor > 20 || meals < 0 || meals > 41 * 64) throw new IllegalArgumentException();
+        }
+    }
+
     record IncomingPlan(
         String planId,
         int basisTick,
@@ -54,6 +60,7 @@ final class StrategistBridge {
         List<EndBranches.Rule> onEnd,
         Encounter.Grant encounter,
         boolean opening,
+        OpeningStock openingStock,
         String invalid
     ) {
         boolean matches(int life, String dimension, int visit) {
@@ -67,7 +74,7 @@ final class StrategistBridge {
             var task = tasks.getFirst();
             if (task.kind() == TaskRunner.TaskKind.GATHER_WOOD)
                 return carriedLogs == 0 && (logLead || surface);
-            return task.kind() == TaskRunner.TaskKind.EXPLORE && !logLead && surface;
+            return task.kind() == TaskRunner.TaskKind.EXPLORE && (openingStock != null || !logLead) && surface;
         }
 
         // Match the exact launch grant before consulting the ordinary ledger.
@@ -190,7 +197,9 @@ final class StrategistBridge {
         root.addProperty("visit", visit);
         root.addProperty("tick", tick);
         root.addProperty("goal", goal);
-        root.addProperty("canStart", life == 1 && visit == 1 && observations.canAdmit() && runner.canStart((int) tick));
+        boolean canStart = life == 1 && observations.canAdmit() && runner.openingOffered((int) tick);
+        root.addProperty("canStart", canStart);
+        if (runner.openingContact()) root.addProperty("openingContact", true);
         root.addProperty("health", Math.round(player.getHealth() * 10.0) / 10.0);
         root.addProperty("maxHealth", player.getMaxHealth());
         root.addProperty("food", player.getHungerManager().getFoodLevel());
@@ -367,6 +376,11 @@ final class StrategistBridge {
         env.addProperty("onIslandLikely", runner.isOnIslandLikely());
         env.addProperty("canSleepNow", world.getRegistryKey() == net.minecraft.world.World.OVERWORLD
             && BedRest.night(world.getTimeOfDay()) && !perception.isCombatFlowActive());
+        if (canStart && runner.continuationOpening()) {
+            env.addProperty("portalStep", runner.portalStep(player) != null);
+            env.addProperty("portableRest", runner.portableRest(player));
+            env.addProperty("openPassage", runner.openPassage(player));
+        }
         env.addProperty("sightRangeBlocks", Math.round(perception.renderSightRange()));
         if (world.getRegistryKey() == net.minecraft.world.World.NETHER)
             env.add("outlook", perception.outlook.summary(feet));
@@ -784,7 +798,7 @@ final class StrategistBridge {
             // An acknowledged rejection lets the producer correct an invalid
             // envelope. Never shift ordinals by dropping one task and using the rest.
             return new IncomingPlan(planId, -1, -1, "", -1, Set.of(), "", false, null, "",
-                null, "", false, List.of(), null, false, null, null, false, "invalid plan envelope or task");
+                null, "", false, List.of(), null, false, null, null, false, null, "invalid plan envelope or task");
         }
     }
 
@@ -864,23 +878,34 @@ final class StrategistBridge {
                 || descentMethod != null || !str(obj, "waitStyle").isEmpty() || field == null || field.isEmpty()
                 || field.stream().anyMatch(rule -> rule.when() != FieldWork.When.IDLE))) throw new IllegalArgumentException();
         boolean opening = obj.has("opening") && flag(obj, "opening");
+        OpeningStock stock = null;
+        if (obj.has("openingStock")) {
+            if (!opening) throw new IllegalArgumentException();
+            var value = obj.getAsJsonObject("openingStock");
+            stock = new OpeningStock(integer(value, "armor"), integer(value, "meals"));
+        }
         if (opening) {
+            var visit = integer(obj, "basisVisit");
+            boolean home = "minecraft:overworld".equals(str(obj, "basisDimension"));
             if ("diagnostic".equals(planId) || tasks.size() != 1 || field != null || appendIdle || replace
                     || encounter != null || branches != null || goalComplete || !Boolean.TRUE.equals(safeMode)
                     || !"auto".equals(combatStance) || !"auto".equals(str(obj, "descentMethod"))
                     || !"auto".equals(str(obj, "waitStyle")) || integer(obj, "basisTick") < 1
-                    || integer(obj, "basisLife") != 1 || integer(obj, "basisVisit") != 1
-                    || !"minecraft:overworld".equals(str(obj, "basisDimension"))) throw new IllegalArgumentException();
+                    || integer(obj, "basisLife") != 1 || visit != 1 && !(visit == 2 && stock != null)
+                    || !home && !(stock != null && "minecraft:the_nether".equals(str(obj, "basisDimension"))))
+                throw new IllegalArgumentException();
             var task = tasks.getFirst();
             if (task.pos() != null || task.count() < 1 || !switch (task.kind()) {
-                case GATHER_WOOD -> "logs".equals(task.target()) && task.count() <= 12;
-                case EXPLORE -> "surface".equals(task.target()) && task.count() <= 24;
+                case GATHER_WOOD -> home && "logs".equals(task.target()) && task.count() <= 12;
+                case EXPLORE -> (home ? "surface" : "seek:Open passages").equals(task.target()) && task.count() <= 24;
+                case INTERACT_BLOCK -> stock != null && visit == 1 && "nether_portal".equals(task.target()) && task.count() == 1;
+                case SLEEP -> stock != null && home && "portable".equals(task.target()) && task.count() == 1;
                 default -> false;
             }) throw new IllegalArgumentException();
         }
         return new IncomingPlan(planId, integer(obj, "basisTick"), integer(obj, "basisLife"), str(obj, "basisDimension"),
             integer(obj, "basisVisit"), Set.copyOf(seen), rationale, replace, safeMode, combatStance, descentMethod,
-            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, appendIdle, branches, encounter, opening, "");
+            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, appendIdle, branches, encounter, opening, stock, "");
     }
 
     private static TaskRunner.Task decodeTask(JsonObject task, String id, Boolean safeMode,

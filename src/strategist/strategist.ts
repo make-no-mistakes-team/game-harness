@@ -11,7 +11,8 @@ import type { WorldMemory } from "../agent/world-memory.ts";
 import { ContextMaintenance } from "./maintenance.ts";
 import { Conversation, UsageTotals, type Exchange, type PreparedTurn } from "./conversation.ts";
 import { ObservationMemory, inspectWorldTool, parseInspection, type ObservationView } from "./observation.ts";
-import { openingTool, parseOpening, bindOpening, type Opening } from "./opening.ts";
+import { openingTool, parseOpening, bindOpening, type Opening, continuationTool, parseContinuation,
+  bindContinuation, transferPhase, type Continuation, type Crossing } from "./opening.ts";
 import { instructions, overworld, nether } from "./instructions.ts";
 import { parsePlan, bindAlternatives, planTool, wikiPlanTool, type Plan } from "./outcomes.ts";
 import type { ProviderPendingSpan } from "../agent/pause-evidence.ts";
@@ -50,7 +51,7 @@ export interface StrategistOptions {
   readonly wiki?: boolean;
   readonly immediateWork?: boolean;
   readonly worldMemory?: WorldMemory;
-  readonly prepareOpening?: boolean;
+  readonly prepareOpening?: boolean | "continuation";
   readonly reconnect?: boolean;
   readonly reconnectScope?: (scope: string | undefined) => boolean;
   readonly onFailure?: (reason: string, kind: Failure) => void;
@@ -73,6 +74,7 @@ interface LiveState extends TravelSightings {
   dimension: string;
   status: string;
   canStart?: boolean;
+  openingContact?: boolean;
   fieldDepartureTick?: number;
   fastOptions?: unknown;
   facts?: { actor: string; through: number; failed: boolean; criticalLost: number };
@@ -106,6 +108,7 @@ interface LiveState extends TravelSightings {
     hasShield: boolean;
     hasFood: boolean;
     foodCount?: number;
+    armor?: number;
     rawMeat?: number;
     needsMeal?: boolean;
     shieldEquipped?: boolean;
@@ -314,7 +317,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     handled?: () => void;
   }
   let pending: Pending | undefined;
-  let proposal: { offer: Opening; response: Response } | undefined;
+  let proposal: { offer: Opening | Continuation; response: Response; crossing?: Crossing } | undefined;
   let conversation: Conversation;
   let maintenance: ContextMaintenance | undefined;
   const maintenanceUsage = new UsageTotals();
@@ -467,7 +470,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (accepted) {
       const span = spans[response.spanIndex]!;
       const now = osMonotonicNs();
-      spans[response.spanIndex] = { ...span, admittedNs: now };
+      spans[response.spanIndex] = { ...span, admittedNs: span.admittedNs ?? now };
       if (span.stage !== "pre_spawn_goal_only" && (plan.tasks.length || plan.onEnd?.length))
         planning.recordOrders(Number(now - span.startNs) / 1e6);
       seenApplied = applied.planId;
@@ -658,21 +661,28 @@ export function composeMacroStrategist(options: StrategistOptions,
   }
 
   async function preplan() {
+    const resume = options.prepareOpening === "continuation";
     const request = { request: ++requests, basisTick: null, basisLife: null };
     const context: PreparedTurn = {
       at: { life: 0, tick: 0, dimension: "" }, revision: 0, actorThrough: 0, hostThrough: hostSeq,
       span: 0, estimated: 0, context: {
-        systemPrompt: ["You are the strategist for a new Minecraft Java Normal Survival world. The world is loading. "
+        systemPrompt: [resume
+          ? "You are continuing Minecraft Java Normal Survival. The world is loading. You have no live observations. "
+            + "Choose conditional first work from the objective for a safe landing in either dimension, including after "
+            + "a possible portal crossing. Consider preparation versus onward exploration. Only authorize useful work."
+          : "You are the strategist for a new Minecraft Java Normal Survival world. The world is loading. "
           + "There are no observations or resources yet. Offer only useful bounded initial work. "
           + "Your proposal will be checked against the actual first sighting. Choose zero to defer."],
         messages: [{ role: "user", timestamp: Date.now(), content: "Objective: " + (options.objective || options.goal) }],
-        tools: [openingTool],
+        tools: [resume ? continuationTool : openingTool],
       },
     };
     const response = await invoke(context, request, "pre_spawn");
     if (!response) return;
-    const offer = parseOpening(response.exchange.call.arguments);
-    if (offer && (offer.logs || offer.scoutBlocks)) proposal = { offer, response };
+    const offer = resume ? parseContinuation(response.exchange.call.arguments) : parseOpening(response.exchange.call.arguments);
+    if (offer && (offer.logs || ("scoutBlocks" in offer ? offer.scoutBlocks
+        : offer.sleep || offer.enterPrepared || offer.leaveNether !== "never" || offer.nether || offer.surface)))
+      proposal = { offer, response };
     await logEvent("opening_proposed", { ...request, deferred: !proposal });
   }
 
@@ -726,10 +736,12 @@ export function composeMacroStrategist(options: StrategistOptions,
       excavationMode: parsed.excavationMode, combatStance: parsed.combatStance,
       descentMethod: parsed.descentMethod, waitStyle: parsed.waitStyle,
     };
+    const openingStock = opening && options.prepareOpening === "continuation"
+      ? { armor: st.combat?.armor, meals: st.combat?.foodCount } : undefined;
     const wire = { v: 2, run: runId, planId, basisTick: st.tick, basisLife: st.life, basisDimension: st.dimension,
       basisVisit: st.visit, basisWorkIds, rationale: parsed.rationale, replaceQueue: parsed.replaceQueue,
       ...controls, goalComplete: parsed.goalComplete, appendIdle, fieldWork, tasks: parsed.tasks, ...conditional,
-      ...(opening ? { opening: true } : {}) };
+      ...(opening ? { opening: true, openingStock } : {}) };
     immediate?.stop();
     const tmp = join(stratDir, `.plan-${planId}.tmp`);
     try {
@@ -750,8 +762,9 @@ export function composeMacroStrategist(options: StrategistOptions,
     await logEvent("plan_published", { elapsedMs: options.elapsedMs?.(),
       ...request, planId, replaceQueue: parsed.replaceQueue, rationale: displayThought(parsed.rationale),
       ...controls, appendIdle, fieldWork, tasks: parsed.tasks, ...conditional,
-      ...(opening ? { opening: true } : {}), ...(response.summary ? { summary: response.summary } : {}),
+      ...(opening ? { opening: true, openingStock } : {}), ...(response.summary ? { summary: response.summary } : {}),
     });
+    return pending;
   }
 
   async function callModel(st: LiveState, buffer: WorkBuffer, travel: ReturnType<JourneyReview["assess"]>,
@@ -936,18 +949,33 @@ export function composeMacroStrategist(options: StrategistOptions,
         // The actor's scheduling flag belongs to the host. Neither model
         // needs it to decide which work is worthwhile.
         if (st.activeTask) delete st.activeTask.endingSoon;
-        if (proposal) {
-          const chosen = bindOpening(proposal.offer, st);
-          if (!chosen && st.tick < 20 && !st.canStart) {
+        if (proposal && !pending) {
+          const {offer, response, crossing} = proposal;
+          const phase = crossing && transferPhase(crossing, st);
+          const landed = typeof phase === "object";
+          const start = landed ? phase.landedAt : 0;
+          const chosen = crossing && !landed ? undefined
+            : "scoutBlocks" in offer ? bindOpening(offer, st) : bindContinuation(offer, st, landed);
+          // A normal source-world answer would be stale on arrival. Do not
+          // suppress replanning on a refusal, lost contact or missed transfer.
+          if (phase === "entering" || (!crossing || landed) && !chosen && !st.canStart && st.life === 1
+              && !st.combat?.visibleThreatCount && !st.combat?.incomingArrow
+              && st.tick - start < (landed && st.dimension === "minecraft:the_nether" ? 80 : 24)) {
             await waitForPoll(signal).catch(() => {});
             continue;
           }
-          const {response} = proposal;
           proposal = undefined;
           if (chosen) {
-            await publish(st, memory.view(), chosen, response,
-              {request: response.request, basisTick: st.tick, basisLife: st.life, latencyMs: response.latencyMs},
+            const published = await publish(st, memory.view(), chosen, response,
+              {request: response.request, basisTick: st.tick, basisLife: st.life, basisVisit: st.visit,
+                latencyMs: response.latencyMs, ...(crossing ? { arrivalOf: crossing.job } : {})},
               buffer, false, true);
+            if (chosen.tasks[0]?.kind === "interact_block" && published) {
+              const job = lastPlanId + "-1";
+              published.handled = () => {
+                proposal = { offer, response, crossing: { job, from: st.dimension, tick: st.tick } };
+              };
+            }
             await waitForPoll(signal).catch(() => {});
             continue;
           }

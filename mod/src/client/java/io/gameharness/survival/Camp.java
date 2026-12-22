@@ -140,6 +140,10 @@ final class Camp {
         return visit;
     }
 
+    boolean canPlaceBed(ClientPlayerEntity p) {
+        return bed == null && canRest(p) && rest.canPlace(p);
+    }
+
     boolean canRest(ClientPlayerEntity p) {
         if (bed != null) return true;
         for (int i = 0; i < 36; i++) if (p.getInventory().getStack(i).isIn(ItemTags.BEDS)) return true;

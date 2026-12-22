@@ -135,6 +135,7 @@ public final class AgentClient implements ClientModInitializer {
         String prepared = System.getProperty("gh.agent.diagnostic_order");
         if (prepared != null) tasks.useDiagnosticOrderOnly(prepared);
         else if (!diagnosticRevealOres && Boolean.getBoolean("gh.agent.fresh")) tasks.enableOpening();
+        else if (!diagnosticRevealOres && Boolean.getBoolean("gh.agent.continuation_opening")) tasks.enableContinuation();
         tasks.attachMonitors(deathMemory, progressMonitor);
         perception.onExplosion(tasks.ranged::explosion);
         tracer = new BehaviorTracer(directory, startWallMs);

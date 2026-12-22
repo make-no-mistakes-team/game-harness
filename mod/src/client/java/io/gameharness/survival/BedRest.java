@@ -212,6 +212,11 @@ final class BedRest {
         return false;
     }
 
+    boolean canPlace(ClientPlayerEntity player) {
+        return !hazard(player.getBlockPos())
+            && chooseSite(player.getEyePos(), player.getBlockPos(), player.getYaw(), this::free) != null;
+    }
+
     private Result find(ClientPlayerEntity player) {
         if (item == null) {
             scanYaw = player.getYaw();

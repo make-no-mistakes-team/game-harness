@@ -3,6 +3,8 @@ package io.gameharness.survival;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
+import net.minecraft.block.Blocks;
+import net.minecraft.util.math.BlockPos;
 import org.junit.jupiter.api.Test;
 
 final class OpeningPlanTest {
@@ -85,5 +87,55 @@ final class OpeningPlanTest {
         assertTrue(runner.applyModelPlan(List.of(), false, null, null, 2, 5).accepted());
         assertTrue(runner.queuedTasks().isEmpty());
         assertFalse(runner.awaitingOpening(6), "even a keep is an ordinary decision");
+    }
+
+    private static final String RESUME = SCOUT.replace("\"opening\":true",
+        "\"opening\":true,\"openingStock\":{\"armor\":0,\"meals\":6}");
+    private static final String GATE = RESUME.replace("explore", "interact_block").replace("surface", "nether_portal")
+        .replace("24", "1").replace("minecraft:overworld", "minecraft:the_nether");
+
+    @Test void onlyOnePortalAndOneBoundedLandingOrderArePossible() {
+        var rest = RESUME.replace("explore","sleep").replace("surface","portable").replace("24","1")
+            .replace("\"basisVisit\":1","\"basisVisit\":2");
+        assertEquals("", plan(GATE).invalid());
+        assertEquals("", plan(rest).invalid());
+        assertEquals("", plan(RESUME.replace("minecraft:overworld","minecraft:the_nether")
+            .replace("surface","seek:Open passages")).invalid());
+        for (String invalid : List.of(
+                GATE.replace("\"basisVisit\":1","\"basisVisit\":2"),
+                GATE.replace("\"opening\":true","\"opening\":false"),
+                GATE.replace("nether_portal","end_portal"), GATE.replace("\"meals\":6","\"meals\":-1"),
+                rest.replace("minecraft:overworld","minecraft:the_nether"),rest.replace("portable","anchor"),
+                rest.replace("\"basisVisit\":2","\"basisVisit\":3"), RESUME.replace("24","25")))
+            assertFalse(plan(invalid).invalid().isEmpty(), invalid);
+        var actor = runner();
+        actor.enableContinuation();
+        assertTrue(actor.awaitingOpening(17));
+        assertFalse(plan(GATE).admit(actor, 1, "minecraft:the_nether", 1, 21).accepted(), "no live observations");
+        actor.resetForLife();
+        assertFalse(actor.awaitingOpening(22));
+    }
+
+    @Test void portalStepUsesTheWalkingSurfaceAndRequiresAnObservedSupportedField() {
+        var feet = BlockPos.ORIGIN;
+        var pos = feet.toBottomCenterPos().add(0, -.125, .2);
+        var air = Blocks.AIR.getDefaultState();
+        var field = Blocks.NETHER_PORTAL.getDefaultState();
+        var floor = Blocks.OBSIDIAN.getDefaultState();
+        var portal = feet.south();
+        VanillaTags.load();
+        var seen = new Perception(null, false);
+        seen.recordObserved(feet.down(), Blocks.SOUL_SAND.getDefaultState(), false);
+        seen.recordObserved(feet, air, false);
+        seen.recordObserved(feet.up(), air, false);
+        assertEquals(feet, seen.walkingFeet(feet.down(), pos.y, true));
+        seen.recordObserved(portal, field, false);
+        seen.recordObserved(portal.down(), floor, false);
+        assertNull(TaskRunner.portalStep(feet, pos, seen::getObserved));
+        seen.recordObserved(portal.up(), field, false);
+        assertEquals(portal, TaskRunner.portalStep(feet, pos, seen::getObserved));
+        assertNull(TaskRunner.portalStep(feet.west(), pos, seen::getObserved), "diagonal");
+        seen.recordObserved(portal.down(), Blocks.MAGMA_BLOCK.getDefaultState(), false);
+        assertNull(TaskRunner.portalStep(feet, pos, seen::getObserved));
     }
 }

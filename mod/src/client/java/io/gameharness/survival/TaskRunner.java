@@ -1164,7 +1164,7 @@ final class TaskRunner {
         class Checked {
             boolean expiredEncounter;
             boolean omitSettledEncounter;
-            boolean omittedRepeat;
+            String omission = "";
             List<EndBranches.Rule> alternatives;
         }
         var checked = new Checked();
@@ -1172,7 +1172,6 @@ final class TaskRunner {
             seenIds, basisTick, currentTick, this::satisfiedNow, this::recordReceipt, (jobs, replacing, slots) -> {
                 if (plan == null) return "";
                 var alternatives = EndBranches.resolve(proposal, plan.tasks(), jobs, replacing, slots);
-                checked.alternatives = alternatives;
                 if (!plan.goalComplete() && plan.tasks().isEmpty() && alternatives == null && plan.encounter() == null
                         && plan.fieldWork() == null && seenIds.stream().anyMatch(id -> !id.startsWith("fast-"))
                         && jobs.stream().noneMatch(job -> seenIds.contains(job.id())))
@@ -1192,19 +1191,21 @@ final class TaskRunner {
                 String refusal = checked.omitSettledEncounter ? ""
                     : encounters.refusal(grant, basisTick, jobs, checked.expiredEncounter);
                 if (!refusal.isEmpty()) return refusal;
-                var options = alternatives == null && !replacing ? branches.rules() : alternatives;
-                boolean keepField = plan.appendIdle() || !replacing && plan.fieldWork() == null;
-                if (options != null && options.stream().anyMatch(rule -> fieldWork.repeats(rule, plan.fieldWork(), keepField)))
-                    return "outcome duplicates field work";
                 Task newTail = !jobs.isEmpty() && slots.stream().anyMatch(d ->
                     "waiting".equals(d.status()) && d.id().equals(jobs.getLast().id())) ? jobs.getLast() : null;
-                refusal = branches.refusal(alternatives, replacing, jobs, basisTick,
+                boolean keepField = plan.appendIdle() || !replacing && plan.fieldWork() == null;
+                var selection = EndBranches.independent(alternatives, newTail,
+                    rule -> fieldWork.repeats(rule, plan.fieldWork(), keepField),
+                    id -> plan.basisWorkIds().contains(id) && jobs.stream().noneMatch(t -> t.id().equals(id))
+                        && recentReceipts.stream().anyMatch(r -> r.id().equals(id) && r.tick() > basisTick
+                            && !"interrupted".equals(r.outcome())));
+                checked.alternatives = selection.rules();
+                checked.omission = selection.notice();
+                var options = selection.rules() == null && !replacing && newTail == null ? branches.rules() : selection.rules();
+                if (options != null && options.stream().anyMatch(rule -> fieldWork.repeats(rule, plan.fieldWork(), keepField)))
+                    return "outcome duplicates field work";
+                return branches.refusal(selection.rules(), replacing, jobs, basisTick,
                     fieldWork.conditional() && keepField, newTail);
-                if (refusal.isEmpty() && alternatives != null && newTail != null) {
-                    checked.alternatives = alternatives.stream().filter(r -> !r.repeats(newTail)).toList();
-                    checked.omittedRepeat = checked.alternatives.size() < alternatives.size();
-                }
-                return refusal;
             });
         if (!change.admission().accepted()) return change.admission();
         dismissFast(currentTick, "strategic revision");
@@ -1287,8 +1288,8 @@ final class TaskRunner {
                 change.admission().dispositions());
         if (plan != null) acceptEncounter(plan.planId(), plan.encounter(),
             replaceQueue && (change.admission().addsOrders() || plan.goalComplete()), currentTick);
-        if (checked.omittedRepeat)
-            return new OrderLedger.Admission(true, "omitted alternative repeating the final job",
+        if (!checked.omission.isEmpty())
+            return new OrderLedger.Admission(true, checked.omission,
                 change.admission().dispositions());
         return change.admission();
     }

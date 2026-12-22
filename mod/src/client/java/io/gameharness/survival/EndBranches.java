@@ -6,10 +6,12 @@ import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
 import io.gameharness.survival.TaskRunner.TaskReceipt;
 import java.util.Deque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import net.minecraft.block.Block;
 import net.minecraft.util.math.BlockPos;
 
@@ -102,6 +104,48 @@ final class EndBranches {
         return terminal != null && terminal.tick > basis && terminal.work.id().equals(job)
             && Encounter.travel(terminal.work) && offer != null
             && offer.stream().anyMatch(rule -> rule.job.equals(job) && rule.matches(terminal.result));
+    }
+
+    record Selection(List<Rule> rules, String notice) {}
+
+    // A brand new independent order can stand on its own if some
+    // contingencies are redundant. Never prune an existing job's list
+    // during an amendment, or move an orphan option to a different job.
+    static Selection independent(List<Rule> offer, Task newTail, Predicate<Rule> duplicatesField,
+                                 Predicate<String> endedSinceBasis) {
+        if (newTail == null || offer == null || offer.isEmpty())
+            return new Selection(offer, "");
+        var kept = new ArrayList<Rule>();
+        var omitted = new java.util.LinkedHashSet<String>();
+        for (var option : offer) {
+            if (!newTail.id().equals(option.job)) {
+                if (!endedSinceBasis.test(option.job)) return new Selection(offer, "");
+                omitted.add("attached to a job that ended during planning");
+                continue;
+            }
+            if ("blind".equals(option.when) && (!ResourceExpedition.directed(newTail)
+                    || LocalObservation.EXITS.equals(newTail.target()))) {
+                omitted.add("requiring a blind tunnel result from a different skill");
+                continue;
+            }
+            if (option.repeats(newTail)) {
+                omitted.add("repeating the final job");
+                continue;
+            }
+            if (duplicatesField.test(option.withChildren(List.of()))) {
+                omitted.add("duplicating field work");
+                continue;
+            }
+            var children = new ArrayList<Rule>();
+            for (var child : option.after) {
+                if (child.repeats(newTail)) omitted.add("repeating the original approach after a departure");
+                else if (duplicatesField.test(child)) omitted.add("duplicating field work after a departure");
+                else children.add(child);
+            }
+            kept.add(children.size() == option.after.size() ? option : option.withChildren(children));
+        }
+        return new Selection(List.copyOf(kept), omitted.isEmpty() ? ""
+            : "omitted alternative " + String.join(", ", omitted));
     }
 
     private record Terminal(Task work, String result, int tick) {}
@@ -264,7 +308,7 @@ final class EndBranches {
             return null;
         }
         String first = null;
-        var delayed = new java.util.ArrayList<Rule>();
+        var delayed = new ArrayList<Rule>();
         for (var option : rules) {
             String reason = refusal.apply(option);
             if (reason.isEmpty()) {

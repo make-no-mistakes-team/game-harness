@@ -256,12 +256,46 @@ final class EndBranchesTest {
                 twoLevels().replaceFirst("\"job\":\"p-1\"", "\"job\":\"p-end-2\""),
                 twoLevels().replace(option("p", 2, "p-1", "success", SURVEY.replace("upper level", "south")),
                     option("p", 2, "p-end-1", "success", REACH)).replace("\"job\":\"p-end-1\",\"when\":\"stopped\"",
-                        "\"job\":\"p-end-2\",\"when\":\"stopped\""),
-                twoLevels().replace(option("p", 3, "p-end-1", "stopped", REACH),
-                    option("p", 3, "p-end-1", "stopped", SURVEY)))) {
+                        "\"job\":\"p-end-2\",\"when\":\"stopped\""))) {
             assertFalse(send(bad, 40).accepted(), bad);
             assertNull(dispatch(41));
         }
+    }
+
+    @Test void aRedundantSecondProbeCannotBlockTravelOrEraseAnIndependentEscape() throws Exception {
+        mark();
+        String decision = wire("p", 3, "", REACH + "," + PROBE.replace("false", "true"),
+            "[" + option("p", 1, "p-2", "stopped", REACH)
+                + "," + option("p", 2, "p-end-1", "success", PROBE)
+                + "," + option("p", 3, "p-2", "stopped", EAST) + "]").replace("the_nether", "overworld");
+        var result = StrategistBridge.parsePlan(decision, "run").admit(actor, 2, "minecraft:overworld", 4, 259);
+        assertTrue(result.accepted(), result.reason());
+        assertTrue(result.reason().contains("repeating the original"));
+        assertEquals(2, report(SAFE).getAsJsonArray("onEnd").size());
+        active(dispatch(260));
+        assertEquals(NAVIGATE, actor.activeTask().kind());
+        finish("completed", 310);
+        active(dispatch(311));
+        assertEquals(SEARCH_ROOMS, actor.activeTask().kind());
+        finish("partial", 340);
+        active(dispatch(341));
+        assertEquals("p-end-1", actor.activeTask().id());
+        finish("completed", 375);
+        assertNull(dispatch(376), "the omitted second permission cannot buy another cut");
+    }
+
+    @Test void staleAlternativeIsNeverTransferredToTheNewJob() throws Exception {
+        permit(wire("first", 1, "", SURVEY, "null"), 4);
+        active(dispatch(5));
+        finish("partial", 18);
+        var result = send(wire("fresh", 10, "first-1", EAST,
+            "[" + option("fresh", 1, "first-1", "stopped", REACH) + "]"), 220);
+        assertTrue(result.accepted(), result.reason());
+        assertTrue(result.reason().contains("ended during planning"));
+        active(dispatch(221));
+        assertEquals("fresh-1", actor.activeTask().id());
+        finish("partial", 240);
+        assertNull(dispatch(241));
     }
 
     @Test void onlyTheDispatchedInstanceOwnsAConditionalMasonryCheck() {
@@ -870,12 +904,16 @@ final class EndBranchesTest {
     @Test void aRepeatAloneCannotEraseExistingAlternativesOrHideAnInvalidParent() {
         permit(wire("s", 1, "", SURVEY, "[" + option("s", 1, "s-1", "blocked", EAST) + "]"), 4);
         assertFalse(send(attach("repeat", "s-1", 5, "success", SURVEY), 6).accepted());
-        assertFalse(send(wire("n", 5, "s-1", REACH,
-            "[" + option("n", 1, "n-1", "blind", REACH) + "]"), 7).accepted());
         assertFalse(send(wire("p", 5, "s-1", REACH + "," + EAST,
             "[" + option("p", 1, "p-1", "success", REACH) + "]"), 7).accepted());
         assertEquals(List.of("s-1"), actor.queuedTasks().stream().map(Task::id).toList());
         assertEquals("blocked", report(SAFE).getAsJsonArray("onEnd").get(0).getAsJsonObject().get("when").getAsString());
+        var accepted = send(wire("n", 5, "s-1", REACH,
+            "[" + option("n", 1, "n-1", "blind", REACH) + "]"), 8);
+        assertTrue(accepted.accepted());
+        assertTrue(accepted.reason().contains("blind tunnel"));
+        assertEquals(List.of("s-1", "n-1"), actor.queuedTasks().stream().map(Task::id).toList());
+        assertTrue(report(SAFE).getAsJsonArray("onEnd").isEmpty());
     }
 
     @Test void aDuplicateEyeAtTheTailCannotVetoTheRequestedBoatOrGainANewThrowBudget() throws Exception {

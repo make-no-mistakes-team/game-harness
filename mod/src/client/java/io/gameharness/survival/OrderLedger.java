@@ -160,17 +160,29 @@ final class OrderLedger {
         return null;
     }
 
-    // A requeued cut may be preceded by an urgent pick or a local prerequisite.
-    // Keep that prefix and the exact paused object (the skill owns its baseline).
+    // The first physical model job may already be queued behind other work.
+    // A paused job can also be behind a promoted model pick.
     private int resumeIndex(List<Task> live, Task first) {
-        boolean localPrefix = true;
+        boolean firstModel = true;
         for (int i = 0; i < live.size(); i++) {
             Task work = live.get(i);
             if (!model(work)) continue;
-            if ((localPrefix || paused.contains(work.id())) && TaskPolicy.sameWork(work, first)) return i;
-            localPrefix = false;
+            if ((firstModel || paused.contains(work.id())) && TaskPolicy.sameWork(work, first)) return i;
+            firstModel = false;
         }
         return -1;
+    }
+
+    // A real interruption keeps the parent, the detour and its repairs.
+    // An idle trip ahead of an unstarted order never interrupted that order.
+    // Drop the trip and its helpers, preserving any prerequisites of the order.
+    private int resumeFrom(List<Task> live, int resume) {
+        if (paused.contains(live.get(resume).id())) return 0;
+        for (int i = resume - 1; i >= 0; i--) {
+            Task earlier = live.get(i);
+            if ("field".equals(earlier.source()) || FieldWork.observation(earlier)) return i + 1;
+        }
+        return 0;
     }
 
     private boolean validRequests(List<Task> requests, List<Task> live) {
@@ -272,8 +284,13 @@ final class OrderLedger {
             Task first = pending.getFirst();
             int resume = resumeIndex(live, first);
             if (resume >= 0) {
-                jobs.addAll(live.subList(0, resume + 1));
+                jobs.addAll(live.subList(resumeFrom(live, resume), resume + 1));
                 retained = live.get(resume);
+            }
+            // Field jobs have no logical slot to retire below.
+            for (Task work : live) {
+                if ("field".equals(work.source()) && !jobs.contains(work))
+                    terminals.add(result(work, "replaced", "field work retired by replacement", tick));
             }
             for (Slot slot : slots) {
                 if (jobs.stream().anyMatch(t -> t.id().equals(slot.workId))) {
@@ -284,7 +301,9 @@ final class OrderLedger {
                     terminals.add(result(slot.request, "replaced", reason, tick));
                 }
             }
-            keepActive = active != null && (retained != null || model(active)
+            // Retaining the queued job's ID does not keep its former
+            // foreground owner or let the new job skip normal dispatch.
+            keepActive = active != null && (retained != null ? jobs.getFirst() == active : model(active)
                 && (TaskPolicy.lavaSurvey(active) && TaskPolicy.lavaSurvey(first)
                     || sameBatch(active, first) && (active.kind() == TaskKind.SMELT || CraftBatch.picks(active))));
         }

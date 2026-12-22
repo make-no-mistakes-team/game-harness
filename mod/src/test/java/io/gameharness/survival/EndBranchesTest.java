@@ -4,6 +4,7 @@ import static io.gameharness.survival.TaskRunner.TaskKind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import io.gameharness.survival.TaskRunner.Task;
 import java.util.ArrayDeque;
 import java.util.List;
@@ -17,9 +18,12 @@ final class EndBranchesTest {
     @BeforeAll static void bootstrap() { VanillaTags.load(); }
     private final Perception sight = new Perception(null, false);
     private final GuiHands gui = new GuiHands(null);
-    private final TaskRunner actor = new TaskRunner(null, null, sight, new Pathfinder(),
-        new RouteExecutor(null, null, sight), gui, new SurvivalReflexes(null, null, sight, gui, null),
-        null, null, null, "custom");
+    private final Pathfinder paths = new Pathfinder();
+    private final RouteExecutor route = new RouteExecutor(null, null, sight);
+    private final SafeDescent descent = new SafeDescent(null, null, sight, gui);
+    private final TaskRunner actor = new TaskRunner(null, null, sight, paths, route, gui,
+        new SurvivalReflexes(null, null, sight, gui, descent), descent, null,
+        new PortalCaster(null, null, sight, paths, route, gui), "custom");
 
     private static final String SURVEY = """
         {"kind":"explore","target":"seek:upper level","count":48,
@@ -86,6 +90,74 @@ final class EndBranchesTest {
     }
 
     private Task dispatch(int tick) { return actor.dispatchOrder(tick, () -> SAFE); }
+
+    private static String replacement(String id, int basis, String jobs, String... seen) {
+        var plan = JsonParser.parseString(wire(id, basis, "", jobs, "null")).getAsJsonObject();
+        plan.addProperty("replaceQueue", true);
+        for (String work : seen) plan.getAsJsonArray("basisWorkIds").add(work);
+        return plan.toString();
+    }
+
+    @Test void replacingAnIdleTripWithTheAlreadyQueuedCraftReleasesMovementAndKeepsItsDependency() throws Exception {
+        actor.fieldWork.accept("first", false,
+            List.of(new FieldWork.Rule(FieldWork.When.IDLE, EXPLORE, "surface", 96)));
+        var trip = actor.fieldWork.choose(true, true, FEET, 40, t -> false, t -> t);
+        active(trip);
+        String pick = """
+            {"kind":"craft","target":"wooden_pickaxe","count":1,
+             "x":null,"y":null,"z":null,"dependsOnPrevious":false}
+            """;
+        String stone = """
+            {"kind":"mine_stone","target":"stone","count":3,
+             "x":null,"y":null,"z":null,"dependsOnPrevious":true}
+            """;
+        permit(wire("tools", 60, trip.id(), pick, "null"), 140);
+        assertSame(trip, actor.activeTask(), "an append leaves the trip in control");
+        var queued = actor.queuedTasks().getFirst();
+        String jobs = pick + "," + stone;
+        assertFalse(send(replacement("stale", 145, jobs, queued.id()), 170).accepted(),
+            "cannot replace an unseen trip");
+        assertSame(trip, actor.activeTask());
+        var change = send(replacement("revise", 145, jobs, trip.id(), queued.id()), 180);
+        assertTrue(change.accepted(), change.reason());
+        assertEquals(new OrderLedger.Disposition("revise-1", "retained", queued.id(), ""),
+            change.dispositions().getFirst());
+        assertNull(actor.activeTask(), "the retired scout must not keep walking");
+        assertEquals("replaced", actor.recentReceipts().getLast().outcome());
+        assertEquals(trip.id(), actor.recentReceipts().getLast().id());
+        assertSame(queued, dispatch(181));
+        active(queued);
+        assertEquals("revise-1", actor.queuedTasks().getFirst().prerequisite());
+        finish("blocked", 190);
+        assertEquals("revise-2", actor.recentReceipts().getLast().id());
+        assertEquals("blocked", actor.recentReceipts().getLast().outcome());
+        assertNull(dispatch(191));
+    }
+
+    @Test void theReissuedJobWaitsForAnInFlightCrossingAndNoFurtherScoutWork() throws Exception {
+        actor.fieldWork.accept("river", false,
+            List.of(new FieldWork.Rule(FieldWork.When.IDLE, EXPLORE, "seek:river", 48)));
+        var trip = actor.fieldWork.choose(true, true, FEET, 40, t -> false, t -> t);
+        active(trip);
+        String shelter = """
+            {"kind":"build_shelter","target":"emergency","count":20,
+             "x":null,"y":null,"z":null,"dependsOnPrevious":false}
+            """;
+        permit(wire("cover", 60, trip.id(), shelter, "null"), 80);
+        var queued = actor.queuedTasks().getFirst();
+        var step = new Pathfinder.Step(FEET, FEET.east(), Pathfinder.MoveKind.BRIDGE,
+            List.of(), List.of(FEET.east().down()), 18);
+        route.setPlan(new Pathfinder.Plan(List.of(step), true, FEET.east(), false));
+        permit(replacement("renew", 90, shelter, trip.id(), queued.id()), 100);
+        assertNull(actor.beforeReflexes(101));
+        assertTrue(route.isMidBridge());
+        assertSame(trip, actor.activeTask());
+        route.clear();
+        assertSame(queued, actor.beforeReflexes(102));
+        assertNull(actor.activeTask());
+        assertSame(queued, dispatch(102));
+        assertEquals(1, actor.recentReceipts().stream().filter(r -> r.id().equals(trip.id())).count());
+    }
 
     @Test void exactBlindEndFromTheSameSubmissionCanReturnToAWitnessedWaypointOnce() throws Exception {
         mark();

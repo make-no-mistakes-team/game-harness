@@ -943,7 +943,7 @@ final class TaskRunner {
             || miningFace.working(tick) || committedOreWork() || foodRecoveryCommitted()
             || obsidianCut.committed(tick)
             || active != null && active.kind() == TaskKind.CRAFT && gui.state() != GuiHands.State.IDLE
-            || client.player != null && !client.player.isOnGround() && !client.player.isTouchingWater()
+            || client != null && client.player != null && !client.player.isOnGround() && !client.player.isTouchingWater()
                 && !client.player.hasVehicle();
     }
 
@@ -1059,11 +1059,14 @@ final class TaskRunner {
             var it = queue.iterator();
             it.next();
             boolean recoveryOrder = FoodRecovery.alternative(first, it.hasNext() ? it.next() : null);
-            double distance = activeTargetBlock != null && client.player != null
-                ? client.player.getBlockPos().getSquaredDistance(activeTargetBlock) : Double.POSITIVE_INFINITY;
-            float hp = client.player != null ? client.player.getHealth() : 20.0f;
-            boolean finishResource = !recoveryOrder && (shouldPreserveLockedResourceTask(
-                current.kind(), activeTargetBlock != null, first.kind(), hp, distance) || preserveSurfaceWork(first, currentTick));
+            var player = client == null ? null : client.player;
+            // A withdrawn field grant may settle a committed action, but it
+            // cannot use the optional grace period to start another cut.
+            boolean finishResource = !recoveryOrder && !"field".equals(current.source()) && player != null
+                && (shouldPreserveLockedResourceTask(current.kind(), activeTargetBlock != null, first.kind(),
+                    player.getHealth(), activeTargetBlock == null ? Double.POSITIVE_INFINITY
+                        : player.getBlockPos().getSquaredDistance(activeTargetBlock))
+                    || preserveSurfaceWork(first, currentTick));
             changingPlan = true;
             finishResourceUntil = finishResource ? currentTick + 40 : currentTick;
             yieldToPlan(currentTick);

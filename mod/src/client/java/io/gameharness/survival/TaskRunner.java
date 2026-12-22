@@ -600,6 +600,15 @@ final class TaskRunner {
             && perception.outlook.openHere(player.getBlockPos());
     }
 
+    Pathfinder.Plan exitRoute(ClientPlayerEntity player, int budget) {
+        if (!player.isOnGround() || !perception.canSurvey(player)
+                || client.world.getRegistryKey() != World.NETHER && !isUndergroundOrRoofed(player, client.world))
+            return null;
+        var feet = player.getBlockPos();
+        return observation.exits.find(perception, pathfinder, feet, player.getRotationVec(1), budget,
+            p -> !behindRetreat(feet, p) && !reflexes.flood.near(p) && !portal.protects(p) && !camp.owns(p));
+    }
+
     BlockPos portalStep(ClientPlayerEntity player) {
         return portalStep(perception.walkingFeet(player), player.getPos(), perception::getObserved);
     }
@@ -642,6 +651,8 @@ final class TaskRunner {
             var work = plan.tasks().getFirst();
             if (work.kind() == TaskKind.INTERACT_BLOCK) return openingStart == 0 && portalStep(player) != null;
             if (work.kind() == TaskKind.SLEEP) return portableRest(player);
+            if (work.kind() == TaskKind.EXPLORE && LocalObservation.EXITS.equals(work.target()))
+                return exitRoute(player, work.count()) != null;
             if (client.world.getRegistryKey() == World.NETHER) return openPassage(player);
         }
         BlockPos feet = player.getBlockPos();
@@ -1890,6 +1901,12 @@ final class TaskRunner {
         effortTask = active;
         if (active == null) {
             statusText = "awaiting orders";
+            return;
+        }
+        // A passage check is a walk only. Ordinary expedition prerequisites
+        // (tools, torches, excavation and descent) have no authority here.
+        if (active.id().equals(openingSurvey) && LocalObservation.EXITS.equals(active.target())) {
+            tickExitWalk(player, currentTick);
             return;
         }
 
@@ -10821,6 +10838,43 @@ final class TaskRunner {
             observed == null ? null : observed.getBlock());
     }
 
+    private void tickExitWalk(ClientPlayerEntity player, int tick) {
+        var walk = observation.exits;
+        var feet = player.getBlockPos();
+        if (changingPlan || dispatchStopped || !perception.canSurvey(player) || !safeForFood(player, tick)
+                || player.isTouchingWater() || player.getHealth() < 14 || player.getHungerManager().getFoodLevel() < 10
+                || !inventorySettled() || player.isUsingItem() || activeTicks > 300) {
+            finishActive("partial", "passage check interrupted", tick);
+            return;
+        }
+        if (caveJourney.active()) caveJourney.observe(player.getPos(),
+            client.world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown"),
+            Math.toRadians(player.getYaw() + 90), tick);
+        if (!route.hasPlan() || !walk.owns(route.currentPlan())) {
+            if (!player.isOnGround()) return;
+            if (caveJourney.active() && caveJourney.reached()) {
+                finishActive("completed", "covered the requested passage distance", tick);
+                return;
+            }
+            var next = exitRoute(player, active.count());
+            if (next == null) {
+                finishActive("partial", "no further witnessed exit within the walk budget", tick);
+                return;
+            }
+            walk.start(next);
+            route.setPlan(next);
+        }
+        var target = route.currentPlan().bestNode();
+        if (!LocalObservation.ExitWalk.tread(perception, target) || behindRetreat(feet, target)) {
+            finishActive("partial", "passage landing changed", tick);
+            return;
+        }
+        statusText = "checking an exit along observed ground";
+        var status = route.tick(tick, false);
+        if (status == RouteExecutor.Status.INVALIDATED || status == RouteExecutor.Status.STUCK)
+            finishActive("partial", "passage walk blocked", tick);
+    }
+
     private void endObservation(int tick) {
         statusText = "awaiting route at last safe footing";
         finishActive("replaced", statusText, tick);
@@ -14231,6 +14285,14 @@ final class TaskRunner {
             seeks.finish(active, physical, travelProgress, activeTicks);
             if (physical != null) {
                 outcome = physical.outcome();
+                // Publish the end of an unused permission in the same snapshot
+                // as its journey. A queued resumption or a bound claim still
+                // owns the ordinary encounter settlement path.
+                if (encounters.follows(active) && !encounters.bound()
+                        && !"interrupted".equals(outcome) && queue.stream().noneMatch(encounters::follows)) {
+                    encounters.stop("parent journey ended", tick);
+                    encounterReceipt(tick);
+                }
                 if (!retiring) fast.remember(active, physical, lastLeg);
                 if (!retiring) branches.finish(active, physical, queue, watched);
                 if (branches.ready()) orders.forgetPartial();

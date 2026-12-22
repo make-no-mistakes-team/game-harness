@@ -669,7 +669,8 @@ export function composeMacroStrategist(options: StrategistOptions,
         systemPrompt: [resume
           ? "You are continuing Minecraft Java Normal Survival. The world is loading. You have no live observations. "
             + "Choose conditional first work from the objective for a safe landing in either dimension, including after "
-            + "a possible portal crossing. Consider preparation versus onward exploration. Only authorize useful work."
+            + "a possible portal crossing. If looking for a route or structure, consider a short walk to check exits "
+            + "when resuming in a tunnel or fortress. Decline travel if the objective requires staying at a worksite."
           : "You are the strategist for a new Minecraft Java Normal Survival world. The world is loading. "
           + "There are no observations or resources yet. Offer only useful bounded initial work. "
           + "Your proposal will be checked against the actual first sighting. Choose zero to defer."],
@@ -681,7 +682,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (!response) return;
     const offer = resume ? parseContinuation(response.exchange.call.arguments) : parseOpening(response.exchange.call.arguments);
     if (offer && (offer.logs || ("scoutBlocks" in offer ? offer.scoutBlocks
-        : offer.sleep || offer.enterPrepared || offer.leaveNether !== "never" || offer.nether || offer.surface)))
+        : offer.sleep || offer.enterPrepared || offer.leaveNether !== "never" || offer.nether || offer.surface || offer.underground)))
       proposal = { offer, response };
     await logEvent("opening_proposed", { ...request, deferred: !proposal });
   }

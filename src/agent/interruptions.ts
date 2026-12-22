@@ -3,6 +3,7 @@ import type { ProviderPendingSpan } from "./pause-evidence.ts";
 const FLOOR_MS = 500;
 const MEAN_LIMIT_MS = 3_000;
 const TAIL_LIMIT_MS = 6_000;
+export const SINGLE_LIMIT_MS = 10_000;
 const LOST_LIMIT = 0.05;
 const ms = (ns: bigint) => Number(ns) / 1e6;
 
@@ -137,6 +138,7 @@ function summarize(intervals: readonly Gap[], gameplayMs: number) {
     meanAboveTarget: [atLeast500Ms, atLeast1000Ms].some(d => (d.meanMs ?? 0) > 2_000),
     meanAboveLimit: [atLeast500Ms, atLeast1000Ms].some(d => (d.meanMs ?? 0) > MEAN_LIMIT_MS),
     tailAboveLimit: (atLeast500Ms.p95Ms ?? 0) > TAIL_LIMIT_MS,
+    singleAboveLimit: (atLeast500Ms.maxMs ?? 0) > SINGLE_LIMIT_MS,
     lostAboveLimit: (atLeast500Ms.lostFraction ?? 0) > LOST_LIMIT,
   };
 }
@@ -223,11 +225,12 @@ export function interruptionEvidence(input: Timeline) {
     };
   }) ?? null;
   const summary = summarize(intervals, gameplayMs);
+  const witnesses = intervals.filter(g => g.durationMs > SINGLE_LIMIT_MS);
   const loopMs = total("loop"), disputedWaitMs = total("disputed_wait"), unknownMs = total("unknown");
   const incomplete = !sealed || !gameplayMs || input.firstInput === undefined || unsampledMs > 0 ||
     unknownMs > 0 || !provider || invalidAdmission || reviewed === null;
   const aboveLimits = longAvoidable || loopMs > 0 || summary.meanAboveLimit ||
-    summary.tailAboveLimit || summary.lostAboveLimit;
+    summary.singleAboveLimit || summary.tailAboveLimit || summary.lostAboveLimit;
   return {
     source: reviewed ? "independent_review" : "native_candidates",
     assessment: incomplete ? "insufficient_evidence" : !reviewed || disputedWaitMs || unclassifiedOver3000 ? "review_required"
@@ -239,6 +242,7 @@ export function interruptionEvidence(input: Timeline) {
     initialMs, tailMs, subFloorMs, subFloorCount, activityMs: activity.overlap(first, last),
     necessaryWaitMs: total("necessary_wait"), disputedWaitMs, defenseMs: total("defense"), loopMs,
     avoidableMs: total("avoidable"), longAvoidable, ...summary, intervals, requests,
+    over10000: { count: witnesses.length, witnesses },
   };
 }
 

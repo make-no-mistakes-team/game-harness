@@ -381,6 +381,7 @@ final class StrategistBridge {
             env.addProperty("portalStep", runner.portalStep(player) != null);
             env.addProperty("portableRest", runner.portableRest(player));
             env.addProperty("openPassage", runner.openPassage(player));
+            env.addProperty("passageStep", runner.exitRoute(player, 24) != null);
         }
         env.addProperty("sightRangeBlocks", Math.round(perception.renderSightRange()));
         if (world.getRegistryKey() == net.minecraft.world.World.NETHER)
@@ -898,7 +899,8 @@ final class StrategistBridge {
             var task = tasks.getFirst();
             if (task.pos() != null || task.count() < 1 || !switch (task.kind()) {
                 case GATHER_WOOD -> home && "logs".equals(task.target()) && task.count() <= 12;
-                case EXPLORE -> (home ? "surface" : "seek:Open passages").equals(task.target()) && task.count() <= 24;
+                case EXPLORE -> task.count() <= 24 && ((home ? "surface" : "seek:Open passages").equals(task.target())
+                    || stock != null && LocalObservation.EXITS.equals(task.target()));
                 case INTERACT_BLOCK -> stock != null && visit == 1 && "nether_portal".equals(task.target()) && task.count() == 1;
                 case SLEEP -> stock != null && home && "portable".equals(task.target()) && task.count() == 1;
                 default -> false;

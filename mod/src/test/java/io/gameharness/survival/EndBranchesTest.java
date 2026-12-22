@@ -112,6 +112,45 @@ final class EndBranchesTest {
         assertFalse(send(withEncounter(answer, "start-1"), 360).accepted());
     }
 
+    @Test void refusedExitCannotVetoFreshTravelPlannedOnTheTerminalTick() throws Exception {
+        permit(withEncounter(wire("trip", 20, "", SURVEY,
+            "[" + option("trip", 1, "trip-1", "stopped", REACH) + "]"), "trip-1"), 373);
+        active(dispatch(373));
+        finish("partial", 373);
+        assertFalse(actor.encounters.open(), "close unbound permission before publishing the terminal snapshot");
+        assertNull(dispatch(374)); // unseen landing
+        assertEquals("declined", report(SAFE).getAsJsonObject("lastBranch").get("result").getAsString());
+        assertFalse(send(attach("orphan", "trip-1", 373, "stopped", EAST), 400).accepted());
+        var next = wire("flank", 373, "", EAST, "[" + option("flank", 1, "flank-1", "stopped", SURVEY) + "]");
+        assertFalse(send(withEncounter(next, "trip-1"), 618).accepted());
+        permit(withEncounter(next, "flank-1"), 619);
+        Task fresh = dispatch(620);
+        assertEquals("flank-1", fresh.id());
+        assertTrue(actor.encounters.follows(fresh));
+        active(fresh);
+        finish("partial", 640);
+        assertEquals("flank-end-1", dispatch(641).id());
+        assertFalse(actor.encounters.open());
+        assertNull(dispatch(642));
+    }
+
+    @Test void partialHuntCanStillTakeADifferentExitChosenBeforeTheRefusal() throws Exception {
+        String hunt = SURVEY.replace("explore", "hunt_entity").replace("seek:upper level", "blaze");
+        permit(wire("hunt", 10, "", hunt, "[" + option("hunt", 1, "hunt-1", "stopped", REACH) + "]"), 20);
+        active(dispatch(21));
+        finish("partial", 121);
+        assertNull(dispatch(122));
+        mark();
+        assertFalse(send(attach("repeat", "hunt-1", 21, "partial", REACH), 201).accepted());
+        assertFalse(send(attach("wrong", "hunt-1", 21, "success", EAST), 202).accepted());
+        assertFalse(send(attach("old", "hunt-1", 19, "stopped", EAST), 203).accepted());
+        assertFalse(send(attach("after", "hunt-1", 121, "stopped", EAST), 204).accepted());
+        permit(attach("late", "hunt-1", 21, "stopped", EAST), 260);
+        assertEquals("late-end-1", dispatch(261).id());
+        assertNull(dispatch(262));
+        assertFalse(send(attach("replay", "hunt-1", 21, "stopped", SURVEY), 263).accepted());
+    }
+
     @Test void delayedDecisionCannotStrandAStairAndRoomChain() throws Exception {
         // The second order depends on the first. A blocked first order
         // cancels the second, a partial permits the actual room check.

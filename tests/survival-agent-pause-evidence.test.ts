@@ -100,6 +100,47 @@ test("a 9.5s transition escapes the first mean, p95 and loss guard but fails the
   });
 });
 
+test("one reviewed idle gap over ten seconds blocks continuity even when both means, loss and p95 pass", () => {
+  const review: ReviewedPlay[] = [];
+  for (let i = 0; i < 20; i++) {
+    const start = i * 40_000;
+    review.push(part(start, start + 1_000, "idle", "waiting for a task"),
+      part(start + 1_000, start + 40_000, "useful", "making new ground"));
+  }
+  const assess = (duration: number) => playback([[0, "route"], [800_000, "idle"],
+    [800_000 + duration, "route"]], 850_000, { reviewedPlay: [...review,
+    part(800_000, 800_000 + duration, "idle", "queue drained", { transition: "handoff" }),
+    part(800_000 + duration, 850_000, "useful", "opened passage")] });
+  expect(assess(10_000).interruptions).toMatchObject({
+    assessment: "within_reviewed_limits", singleAboveLimit: false, over10000: { count: 0 },
+  });
+  const report = assess(10_000.000001);
+  expect(report.allGameplay?.over10000).toMatchObject({ count: 1, witnesses: [{ startTick: 1, endTick: 2 }] });
+  expect(report.interruptions).toMatchObject({
+    assessment: "above_limits", longAvoidable: false, singleAboveLimit: true,
+    meanAboveLimit: false, tailAboveLimit: false, lostAboveLimit: false,
+    over10000: { count: 1, witnesses: [{ onsetMs: 800_000, durationMs: 10_000.000001, transition: "handoff" }] },
+  });
+  expect(poolInterruptions([assess(10_000).interruptions, report.interruptions])).toMatchObject({
+    singleAboveLimit: true, allRunsWithinReviewedLimits: false,
+  });
+});
+
+test("ten-second witnesses keep native candidates separate from reviewed waits and join unverified input", () => {
+  const changes: Change[] = [[0, "mechanical_wait"], [20_000, "route"], [21_000, "idle"],
+    [26_000, "gui"], [26_100, "aim_unverified"], [32_000, "route"]];
+  const raw = playback(changes, 33_000);
+  expect(raw.interruptions).toMatchObject({ assessment: "review_required", over10000: { count: 2 } });
+  const reviewed = playback(changes, 33_000, { reviewedPlay: [
+    part(0, 20_000, "necessary_wait", "required furnace batch with no safe overlap"),
+    part(20_000, 21_000, "useful", "collected output"),
+    part(21_000, 32_000, "idle", "opened the same empty menu", { transition: "transfer" }),
+    part(32_000, 33_000, "useful", "resumed cutting"),
+  ] });
+  expect(reviewed.allGameplay?.over10000).toMatchObject({ count: 1, witnesses: [{ onsetMs: 0 }] });
+  expect(reviewed.interruptions?.over10000).toMatchObject({ count: 1, witnesses: [{ onsetMs: 21_000 }] });
+});
+
 test("gaze, key presses and brief apparent work cannot split a candidate, even across a response", () => {
   const report = playback([
     [0, "idle"], [1_000, "input_unverified"], [2_000, "aim_unverified"], [3_000, "route"],

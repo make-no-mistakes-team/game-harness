@@ -95,6 +95,11 @@ final class OpeningPlanTest {
         .replace("24", "1").replace("minecraft:overworld", "minecraft:the_nether");
 
     @Test void onlyOnePortalAndOneBoundedLandingOrderArePossible() {
+        var exits = RESUME.replace("surface", "seek:Nearby exits");
+        assertEquals("", plan(exits).invalid());
+        assertEquals("", plan(exits.replace("minecraft:overworld", "minecraft:the_nether")).invalid());
+        assertFalse(plan(SCOUT.replace("surface", "seek:Nearby exits")).invalid().isEmpty());
+        assertFalse(plan(exits.replace("24", "25")).invalid().isEmpty());
         var rest = RESUME.replace("explore","sleep").replace("surface","portable").replace("24","1")
             .replace("\"basisVisit\":1","\"basisVisit\":2");
         assertEquals("", plan(GATE).invalid());

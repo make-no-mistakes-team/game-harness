@@ -61,7 +61,8 @@ const continuation = z.strictObject({
   sleep: z.boolean().describe("Use and retrieve a carried bed at night on safe Overworld ground before any survey."),
   logs: logCount.describe("Overworld logs to gather when carrying none, before surveying. Zero declines."),
   surface: survey.describe("Short Overworld surface survey distance. Zero declines."),
-  nether: survey.describe("Survey open Nether passages if prepared. Zero declines."),
+  underground: survey.describe("Overworld only, on resuming below ground. Walk a short observed passage to inspect unexplored exits without digging or building. Zero declines."),
+  nether: survey.describe("Survey open Nether passages or check nearby exits on witnessed ground if prepared. Zero declines."),
 });
 const { $schema: continuationSchema, ...resumeParameters } = z.toJSONSchema(continuation);
 export const continuationTool: Tool = {
@@ -119,6 +120,8 @@ export function bindContinuation(offer: Continuation, s: View, landed: boolean):
   if (!atHome) {
     if (prepared && offer.nether && env.openPassage === true)
       return work("explore", "seek:Open passages", offer.nether, "Survey open passages");
+    if (prepared && offer.nether && env.passageStep === true)
+      return work("explore", "seek:Nearby exits", offer.nether, "Check nearby passage exits");
     return;
   }
   if (offer.sleep && env.canSleepNow && env.portableRest === true)
@@ -127,4 +130,6 @@ export function bindContinuation(offer: Continuation, s: View, landed: boolean):
       && !Object.keys(s.inventory).some(k => k.endsWith("_log") || k.endsWith("_wood")))
     return work("gather_wood", "logs", offer.logs, "Find and gather logs");
   if (offer.surface && env.onSurface) return work("explore", "surface", offer.surface, "Survey the surroundings");
+  if (offer.underground && env.onSurface === false && env.passageStep === true)
+    return work("explore", "seek:Nearby exits", offer.underground, "Check nearby passage exits");
 }

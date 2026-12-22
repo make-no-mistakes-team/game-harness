@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
-import { interruptionEvidence, type ReviewedPlay } from "./interruptions.ts";
+import { interruptionEvidence, SINGLE_LIMIT_MS, type ReviewedPlay } from "./interruptions.ts";
 
 const JOURNAL = "native-pause-timeline.tsv";
 const NS_PER_MS = 1_000_000n;
@@ -17,6 +17,7 @@ export const PAUSE_DIAGNOSTICS = Object.freeze({
   unit: "wall-clock milliseconds", durationComparison: "strictly_greater",
   window: "half-open, pause onset to pause onset",
   maxSinglePauseMs: 3_000,
+  continuityLimitMs: SINGLE_LIMIT_MS,
   rolling: [{ overMs: 500, windowMs: 20_000, maxEpisodes: 1 },
     { overMs: 1_000, windowMs: 30_000, maxEpisodes: 1 }],
   maxWitnessIntervalMs: 150,
@@ -180,6 +181,7 @@ function measure(episodes: readonly Pause[], first: bigint, duration: (pause: Pa
   }
   let total = 0n, longest = 0n, longestEpisode: ReturnType<typeof format> | null = null;
   const overWitnesses: ReturnType<typeof format>[] = [];
+  const continuityWitnesses: ReturnType<typeof format>[] = [];
   for (const pause of episodes) {
     const length = duration(pause);
     total += length;
@@ -188,12 +190,15 @@ function measure(episodes: readonly Pause[], first: bigint, duration: (pause: Pa
       longestEpisode = format(pause);
     }
     if (length > BigInt(PAUSE_DIAGNOSTICS.maxSinglePauseMs) * NS_PER_MS) {
-      overWitnesses.push(format(pause));
+      const witness = format(pause);
+      overWitnesses.push(witness);
+      if (length > BigInt(SINGLE_LIMIT_MS) * NS_PER_MS) continuityWitnesses.push(witness);
     }
   }
   return {
     count: episodes.length, idleMs: toMs(total), longestIdleMs: toMs(longest), longestEpisode,
     over3000: { count: overWitnesses.length, witnesses: overWitnesses },
+    over10000: { count: continuityWitnesses.length, witnesses: continuityWitnesses },
     over500In20s: rolling(PAUSE_DIAGNOSTICS.rolling[0]!),
     over1000In30s: rolling(PAUSE_DIAGNOSTICS.rolling[1]!),
   };

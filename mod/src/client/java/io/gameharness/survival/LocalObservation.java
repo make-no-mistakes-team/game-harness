@@ -2,8 +2,11 @@ package io.gameharness.survival;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Predicate;
 import net.minecraft.block.Block;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
 
 /** Optional observations during gaps between orders. Cleared on every visit
  * boundary. Neither a timer nor a fresh order id makes a view new. */
@@ -19,8 +22,11 @@ final class LocalObservation {
     private BlockPos lastScout;
     private int nextPassageCheck;
     private int siteLooks;
+    static final String EXITS = "seek:Nearby exits";
+    final ExitWalk exits = new ExitWalk();
 
     void clear() {
+        exits.reset();
         sites.clear();
         passages.clear();
         passage = lastScout = null;
@@ -68,4 +74,75 @@ final class LocalObservation {
     }
 
     void endScout(BlockPos feet) { lastScout = feet.toImmutable(); }
+
+    /** A one-shot walk granted during loading. Each leg ends at a new
+     * sight line. A visible head gap alone never supplies a landing. */
+    static final class ExitWalk {
+        private final Set<BlockPos> visited = new HashSet<>();
+        private Pathfinder.Plan leg;
+        private int spent;
+
+        void reset() {
+            visited.clear();
+            spent = 0;
+            leg = null;
+        }
+
+        boolean owns(Pathfinder.Plan plan) { return leg != null && leg == plan; }
+
+        void start(Pathfinder.Plan plan) {
+            leg = plan;
+            spent += plan.steps().size();
+            for (var step : plan.steps()) visited.add(step.from());
+        }
+
+        static boolean tread(Perception sight, BlockPos p) {
+            return FastSites.dry(sight.remembered(p.down()), sight.remembered(p), sight.remembered(p.up()))
+                && LavaSearch.safeColumn(sight, p);
+        }
+
+        Pathfinder.Plan find(Perception sight, Pathfinder paths, BlockPos from, Vec3d look,
+                             int budget, Predicate<BlockPos> allowed) {
+            int reach = Math.min(6, budget - spent);
+            if (reach <= 0 || !tread(sight, from) || !allowed.test(from)) return null;
+            var goal = new Pathfinder.Goal() {
+                public boolean isSatisfied(int x, int y, int z) {
+                    var p = new BlockPos(x, y, z);
+                    if (p.equals(from)) return false;
+                    for (var side : Direction.Type.HORIZONTAL) {
+                        var next = p.offset(side);
+                        var body = sight.getObserved(next);
+                        var head = sight.getObserved(next.up());
+                        if ((body == null || body.isAir()) && (head == null || head.isAir())
+                                && (body == null || head == null || sight.getObserved(next.down()) == null))
+                            return true;
+                    }
+                    return false;
+                }
+
+                public double heuristic(int x, int y, int z) {
+                    double along = (x - from.getX()) * look.x + (z - from.getZ()) * look.z;
+                    return Math.max(0, reach - along);
+                }
+
+                public boolean allowsStep(Pathfinder.Step step) {
+                    var p = step.to();
+                    var a = step.from();
+                    if (visited.contains(p) || p.getSquaredDistance(from) > 2 * reach * reach
+                            || !allowed.test(p) || !tread(sight, p)
+                            || !step.toBreak().isEmpty() || !step.toPlace().isEmpty()) return false;
+                    // A step down must be reversible, including jump clearance.
+                    return switch (step.kind()) {
+                        case WALK -> true;
+                        case STEP_UP -> Pathfinder.dry(sight.remembered(a.up(2)));
+                        case DROP -> a.getY() - p.getY() == 1 && Pathfinder.dry(sight.remembered(p.up(2)));
+                        default -> false;
+                    };
+                }
+            };
+            var plan = paths.search(sight, null, from, goal,
+                new Pathfinder.Options(false, false, false, false, false, true, 1, 0));
+            return plan.complete() && !plan.isEmpty() && plan.steps().size() <= reach ? plan : null;
+        }
+    }
 }

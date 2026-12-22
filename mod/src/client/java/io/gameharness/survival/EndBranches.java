@@ -92,12 +92,14 @@ final class EndBranches {
     private Terminal terminal;
     private Decision last;
     private int revised = -1;
+    private List<Rule> refused = List.of();
 
     void clear() {
         rules = List.of();
         terminal = null;
         last = null;
         revised = -1;
+        refused = List.of();
     }
 
     boolean pending() { return !rules.isEmpty(); }
@@ -120,6 +122,8 @@ final class EndBranches {
                     || offer.stream().noneMatch(r -> r.matches(terminal.result)))
                 return "no matching physical result since observation";
             parent = terminal.work;
+            if (offer.stream().filter(r -> r.matches(terminal.result)).allMatch(this::alreadyRefused))
+                return "no new approach after declined departure";
         }
         for (Rule rule : offer) {
             if (!rule.job.equals(parent.id())) return "outcome needs the final physical job, not an alias";
@@ -138,7 +142,10 @@ final class EndBranches {
     // order outranks a previous conditional. An alias leaves the same tail.
     void revise(List<Rule> offer, boolean replacing, Task owner, Deque<Task> queue, int tick) {
         Task tail = tail(owner, queue);
-        if (tail != null || replacing) terminal = null;
+        if (tail != null || replacing) {
+            terminal = null;
+            refused = List.of();
+        }
         if (offer != null || replacing) {
             rules = offer == null ? List.of() : offer;
             revised = tick;
@@ -186,8 +193,12 @@ final class EndBranches {
         else match(receipt.tick());
     }
 
+    private boolean alreadyRefused(Rule rule) {
+        return refused.stream().anyMatch(old -> old.job.equals(rule.job) && old.repeats(rule.next));
+    }
+
     private void match(int tick) {
-        var matching = rules.stream().filter(r -> r.matches(terminal.result)).toList();
+        var matching = rules.stream().filter(r -> r.matches(terminal.result) && !alreadyRefused(r)).toList();
         // A mismatched option never fired. A decision already in flight
         // can still cover the actual result until something else starts.
         if (matching.isEmpty()) last = new Decision(rules.getFirst(), "skipped", "actual result was " + terminal.result, tick);
@@ -215,7 +226,12 @@ final class EndBranches {
             }
             if (first == null) first = reason;
         }
-        close("declined", first, tick);
+        // A refusal didn't start a journey or revise strategic authority.
+        // Preserve the receipt for a different alternative already in flight.
+        // Its basis must predate the result, so at most one revision can bind.
+        last = new Decision(rules.getFirst(), "declined", first, tick);
+        refused = rules;
+        rules = List.of();
         return null;
     }
 

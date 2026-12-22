@@ -11,11 +11,48 @@ import java.util.List;
 import java.util.Set;
 import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class LocalObservationTest {
     @BeforeAll static void bootstrap() { VanillaTags.load(); }
+
+    @Test void walkingToANewViewNeedsObservedReversibleStairsAndNeverExcavates() {
+        var paths = new Pathfinder();
+        var feet = new BlockPos(0, 60, 0);
+        for (int rise : List.of(1, 0, -1)) {
+            var sight = new Perception(null, false);
+            var walk = new LocalObservation.ExitWalk();
+            var step = feet.east().up(rise);
+            var view = step.east();
+            for (var pad : List.of(feet, step)) {
+                sight.recordObserved(pad.down(), Blocks.STONE.getDefaultState(), false);
+                for (int dy = 0; dy <= 2; dy++) sight.recordObserved(pad.up(dy), Blocks.AIR.getDefaultState(), false);
+            }
+            assertNull(walk.find(sight, paths, feet, Vec3d.ZERO, 4, p -> !p.equals(step)));
+            if (rise != 0) {
+                var ceiling = (rise == 1 ? feet : step).up(2);
+                sight.recordObserved(ceiling, Blocks.STONE.getDefaultState(), false);
+                assertNull(walk.find(sight, paths, feet, Vec3d.ZERO, 4, p -> true));
+                sight.recordObserved(ceiling, Blocks.AIR.getDefaultState(), false);
+            }
+            var plan = walk.find(sight, paths, feet, Vec3d.ZERO, 4, p -> true);
+            assertNotNull(plan, "one step to a view at rise " + rise);
+            assertEquals(step, plan.bestNode());
+            assertTrue(plan.steps().getFirst().toPlace().isEmpty());
+            assertTrue(plan.steps().getFirst().toBreak().isEmpty());
+            walk.start(plan);
+            assertNull(walk.find(sight, paths, step, Vec3d.ZERO, 4, p -> true), "no retracing or guessed floor");
+            sight.recordObserved(view.down(), Blocks.STONE.getDefaultState(), false);
+            sight.recordObserved(view, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(view.up(), Blocks.AIR.getDefaultState(), false);
+            assertNull(walk.find(sight, paths, step, Vec3d.ZERO, 1, p -> true), "budget exhausted");
+            assertEquals(view, walk.find(sight, paths, step, Vec3d.ZERO, 4, p -> true).bestNode());
+            sight.recordObserved(view.north(), Blocks.LAVA.getDefaultState(), false);
+            assertNull(walk.find(sight, paths, step, Vec3d.ZERO, 4, p -> true));
+        }
+    }
 
     @Test void knownSiteSuppressesRepeatedFallbackWithoutSatisfyingAnOrder() {
         var idle = new LocalObservation();

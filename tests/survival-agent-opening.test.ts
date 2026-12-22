@@ -4,7 +4,7 @@ import { bindContinuation, parseContinuation, transferPhase, continuationTool, o
 
 const nether = "minecraft:the_nether", home = "minecraft:overworld";
 const offer = parseContinuation({ armor: 8, meals: 8, leaveNether: "if_short", enterPrepared: true,
-  logs: 0, surface: 24, nether: 18, sleep: true })!;
+  logs: 0, surface: 24, underground: 0, nether: 18, sleep: true })!;
 const start = { tick: 18, life: 1, visit: 1, dimension: nether, canStart: true, food: 20, health: 20,
   activeTask: null, queuedTasks: [], inventory: {}, combat: { armor: 0, foodCount: 6 },
   environment: { portalStep: true, openPassage: true } };
@@ -27,6 +27,20 @@ test("model choices bind to actual equipment, dimension and a witnessed adjacent
     expect(bindContinuation(offer, { ...start, ...patch }, false)).toBeUndefined();
   for (const patch of [{ nether: 100 }, { armor: -1 }, { leaveNether: "sometimes" }, { attack: true }])
     expect(parseContinuation({ ...offer, ...patch })).toBeUndefined();
+});
+
+test("a narrow passage requires a witnessed exit, an explicit budget and the right dimension", () => {
+  const tunnel = { ...start, dimension: home, environment: { onSurface: false, passageStep: true } };
+  const permission = { ...offer, underground: 12 as const };
+  expect(bindContinuation(offer, tunnel, false)).toBeUndefined();
+  expect(bindContinuation(permission, tunnel, false)?.tasks).toMatchObject([
+    { kind: "explore", target: "seek:Nearby exits", count: 12, x: null, y: null, z: null },
+  ]);
+  expect(bindContinuation(permission, { ...tunnel, environment: { onSurface: false } }, false)).toBeUndefined();
+  const corridor = { ...tunnel, dimension: nether };
+  expect(bindContinuation(permission, corridor, false)).toBeUndefined();
+  expect(bindContinuation(permission, { ...corridor, combat: { armor: 8, foodCount: 8 } }, false)?.tasks[0])
+    .toMatchObject({ target: "seek:Nearby exits", count: 18 });
 });
 
 test("only the live gate order and its confirmed transfer retain a second grant", () => {

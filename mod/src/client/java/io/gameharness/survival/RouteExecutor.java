@@ -399,6 +399,16 @@ final class RouteExecutor {
                     || !DryJump.steer(player, motor, step)) return failedApproach(step, currentTick);
             return Status.RUNNING;
         }
+        if (step.kind() == Pathfinder.MoveKind.FIRE_LANE) {
+            if (!FirePassage.valid(step, LavaBreach.sight(client, perception)) || player.isTouchingWater())
+                return failedApproach(step, currentTick);
+            motor.lookAtAngles(landingYaw(step), 12, Motor.LookMode.NORMAL);
+            if (player.isOnGround()) {
+                var target = FirePassage.steer(step, player.getPos(), player.getVelocity(), player.getYaw());
+                motor.moveToward(target, false, false, true, false);
+            }
+            return Status.RUNNING;
+        }
 
         if (allowTorches && step.toBreak().isEmpty() && step.toPlace().isEmpty()
                 && lightPassage(currentTick, step)) return Status.RUNNING;
@@ -1137,7 +1147,8 @@ final class RouteExecutor {
         }
         // The lookahead tolerance can straddle two cells. At a segment end this would
         // replan from the old cell or report COMPLETE outside the waypoint radius.
-        double horizTol = tightTurn ? .21 : !flat(step) ? .44 : terminal ? .48 : .58;
+        double horizTol = kind == Pathfinder.MoveKind.FIRE_LANE ? .16
+            : tightTurn ? .21 : !flat(step) ? .44 : terminal ? .48 : .58;
         return (dx * dx + dz * dz) <= horizTol * horizTol && Math.abs(dy) <= 0.65;
     }
 

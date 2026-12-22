@@ -106,7 +106,7 @@ final class FootingGuard {
         // The heel may still be on the upper lip while a shoulder already
         // overhangs the stream. Check the newly exposed band before stepping off.
         if (ahead.getY() < feet.getY() && (x != 0 || z != 0)
-                && sideLava(pos, pos.x + x / scale, pos.z + z / scale, ahead.getY(), feet.getY()) != null) {
+                && sideHazard(pos, pos.x + x / scale, pos.z + z / scale, ahead.getY(), feet.getY()) != null) {
             return Action.BRAKE;
         }
         tread = ahead;
@@ -228,8 +228,8 @@ final class FootingGuard {
     }
 
     /** The center has its own support check. For the rest of the contracted
-     * player box, use witnessed fluid only and recheck edits within a step. */
-    private BlockPos sideLava(Vec3d pos, double x, double z, double bottom, double top) {
+     * player box, use witnessed cells only and recheck edits within a step. */
+    private BlockPos sideHazard(Vec3d pos, double x, double z, double bottom, double top) {
         for (int bx = (int) Math.floor(x - .299); bx < x + .299; bx++) {
             for (int bz = (int) Math.floor(z - .299); bz < z + .299; bz++) {
                 if (bx == Math.floor(x) && bz == Math.floor(z)) continue;
@@ -239,7 +239,8 @@ final class FootingGuard {
                     if (state == null) continue;
                     if (Math.abs(bx - Math.floor(pos.x)) <= 1 && Math.abs(bz - Math.floor(pos.z)) <= 1
                             && Math.abs(by - Math.floor(pos.y)) <= 2) state = local.apply(p);
-                    if (lava(state) && by + state.getFluidState().getHeight() >= bottom + .001) return p;
+                    if (lava(state) && by + state.getFluidState().getHeight() >= bottom + .001
+                            || FireContact.flame(state) && by + 1 > bottom + .001) return p;
                 }
             }
         }
@@ -282,11 +283,11 @@ final class FootingGuard {
                 }
                 safe = pad;
             }
-            // Lateral drift can put a shoulder in a flow without ever
-            // changing the center column. Counter it before the boots touch.
+            // Lateral drift can put a shoulder in a flame or lava flow
+            // without ever changing the center column.
             double bottom = Math.max(safe.getY(), y);
-            BlockPos flow = sideLava(pos, x, z, bottom, bottom + 1.799);
-            if (flow != null) return steer(column.getX() - flow.getX(), column.getZ() - flow.getZ());
+            BlockPos hazard = sideHazard(pos, x, z, bottom, bottom + 1.799);
+            if (hazard != null) return steer(column.getX() - hazard.getX(), column.getZ() - hazard.getZ());
             y += vy;
             vy = (vy - .08) * .98;
             vx += .02 * dx;

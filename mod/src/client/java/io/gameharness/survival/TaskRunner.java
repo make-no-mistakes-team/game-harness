@@ -9099,7 +9099,7 @@ final class TaskRunner {
                     Motor.bestHotbarWeaponScore(player), Motor.isShieldReady(player))) return false;
         boolean walking = hunt.approach != null && route.currentPlan() == hunt.approach && route.hasPlan();
         if (player.isOnGround() && !route.overLanding(player.getBlockPos())) {
-            if (BlazeHunt.lookout(perception, feet, site)) {
+            if (BlazeAccess.canWatch(perception, feet, site)) {
                 if (!hunt.watch(tick)) return false;
                 route.clear();
                 hunt.approach = null;

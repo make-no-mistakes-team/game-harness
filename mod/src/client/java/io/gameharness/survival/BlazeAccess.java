@@ -29,13 +29,20 @@ final class BlazeAccess {
         BlockPos first() { return cuts.getFirst(); }
     }
 
+    // The live handoff and the planned endpoint must agree. Seeing the
+    // spawner mid-crossing is not a reason to stop beside a flame.
+    static boolean canWatch(Perception sight, BlockPos feet, BlockPos site) {
+        return BlazeHunt.lookout(sight, feet, site) && !FirePassage.beside(feet, sight::getObserved);
+    }
+
     /** RouteExecutor owns actual keys and rechecks every landing. Search
      * only witnessed one-block transitions that remain usable in reverse. */
     static Pathfinder.Plan walk(Pathfinder paths, Perception sight, BlockPos feet, BlockPos site, boolean partial) {
         if (!BlazeHunt.knownSite(sight, feet, site) || !Encounter.dry(sight, feet)) return null;
         var goal = new Pathfinder.Goal() {
             public boolean isSatisfied(int x, int y, int z) {
-                return BlazeHunt.lookout(sight, new BlockPos(x, y, z), site);
+                var p = new BlockPos(x, y, z);
+                return canWatch(sight, p, site);
             }
             public double heuristic(int x, int y, int z) {
                 return Pathfinder.ticksEstimate(x, y, z, site.getX(), site.getY(), site.getZ());
@@ -45,16 +52,17 @@ final class BlazeAccess {
                 int dy = to.getY() - step.from().getY();
                 return step.toBreak().isEmpty() && step.toPlace().isEmpty() && Math.abs(dy) <= 1
                     && !to.down().equals(site) && to.getSquaredDistance(site) <= RANGE * RANGE
-                    && tread(sight, to) && (dy >= 0 || Pathfinder.dry(sight.getObserved(to.up(2))));
+                    && Encounter.dry(sight, to) && FirePassage.allows(step, sight, feet)
+                    && (dy >= 0 || Pathfinder.dry(sight.getObserved(to.up(2))));
             }
             public boolean acceptsPartial(int x, int y, int z) {
                 var at = new BlockPos(x, y, z);
-                return partial && distance(at, site) < distance(feet, site) - .45;
+                return partial && tread(sight, at) && distance(at, site) < distance(feet, site) - .45;
             }
         };
         var route = paths.search(sight, null, feet, goal, HuntPursuit.incidentalPath());
         if (!route.complete() && (!partial || route.isEmpty()) || route.steps().size() > 44) return null;
-        return route;
+        return FirePassage.guard(route, sight);
     }
 
     private static double distance(BlockPos feet, BlockPos site) {

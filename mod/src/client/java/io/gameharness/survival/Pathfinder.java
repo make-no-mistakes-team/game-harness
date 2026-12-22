@@ -35,7 +35,7 @@ final class Pathfinder {
 
     enum MoveKind {
         WALK, DIAGONAL, STEP_UP, RUN_JUMP, PLACE_STEP, DROP, DIG_WALK, STAIR_DOWN, DIG_DOWN, PILLAR, BRIDGE, SWIM,
-        DOOR, OPEN_DOOR
+        DOOR, OPEN_DOOR, FIRE_LANE
     }
 
     record Step(

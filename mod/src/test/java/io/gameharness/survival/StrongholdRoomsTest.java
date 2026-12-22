@@ -11,6 +11,7 @@ import net.minecraft.block.ButtonBlock;
 import net.minecraft.block.DoorBlock;
 import net.minecraft.block.enums.DoubleBlockHalf;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.world.World;
 import org.junit.jupiter.api.BeforeAll;
@@ -221,6 +222,22 @@ final class StrongholdRoomsTest {
         sight.recordObserved(bridge, Blocks.AIR.getDefaultState(), false);
         sight.recordObserved(feet.down(), Blocks.STONE.getDefaultState(), false);
         assertNull(trail.choose(start, Direction.EAST, sight, null));
+    }
+
+    @Test void surveyKeepsTheSupportedHeelThroughACheckedDropAndAHandOff() {
+        sight.enterDimension(World.OVERWORLD);
+        var lower = start.south().down();
+        tread(start);
+        tread(lower);
+        cells.forEach((p, state) -> sight.recordObserved(p, state, false));
+        var onLip = new Box(.3, 0, .8, .9, 1.8, 1.4);
+        var at = lower.up();
+        assertEquals(start, StrongholdRooms.support(at, onLip, sight));
+        assertEquals(lower, RoomTrail.edge(start, Direction.SOUTH, sight::remembered).at());
+        assertNull(StrongholdRooms.support(at, onLip.offset(0, 0, .25), sight));
+        assertEquals(lower, StrongholdRooms.support(lower, onLip.offset(0, -1, .4), sight));
+        sight.recordObserved(start.down(), Blocks.LAVA.getDefaultState(), false);
+        assertNull(StrongholdRooms.support(at, onLip, sight));
     }
 
     @Test void entranceNeedsTwoSafeBricksAndAConfirmedFloor() {

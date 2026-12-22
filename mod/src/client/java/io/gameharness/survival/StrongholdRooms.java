@@ -8,6 +8,7 @@ import net.minecraft.block.SlabBlock;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
@@ -19,6 +20,7 @@ final class StrongholdRooms {
     private TaskRunner.Task owner;
     private BlockPos entrance, from;
     private boolean mayOpen;
+    private int settling;
     private RoomTrail.Choice choice;
     private Direction heading;
     private int started, clicked, baseline, sinceNew, lastTick;
@@ -35,6 +37,7 @@ final class StrongholdRooms {
 
     void reset() {
         owner = null;
+        settling = 0;
         choice = null;
         trail = new RoomTrail();
     }
@@ -77,6 +80,23 @@ final class StrongholdRooms {
         return column;
     }
 
+    // Ground contact can persist for the last 0.3 blocks beyond a lip.
+    // Keep using the actual launch tread until the landing is confirmed,
+    // including the very first tick of a handoff from navigation.
+    static BlockPos support(BlockPos feet, Box body, Perception sight) {
+        if (RoomTrail.floor(sight.remembered(feet.down()))) return feet;
+        for (var side : Direction.Type.HORIZONTAL) {
+            var heel = feet.offset(side);
+            var floor = heel.down();
+            var state = sight.remembered(floor);
+            if (MiningFace.supports(body, floor) && RoomTrail.floor(state)
+                    && Math.abs(Pathfinder.surface(floor, state) - body.minY) < .001
+                    && Pathfinder.dry(sight.remembered(heel)) && Pathfinder.dry(sight.remembered(heel.up())))
+                return heel;
+        }
+        return null;
+    }
+
     private boolean mayCut(BlockPos cut, BlockPos feet, Perception sight, Predicate<BlockPos> permitted) {
         return entrance != null && (cut.equals(entrance) || cut.equals(entrance.up()))
             && from.equals(feet) && RoomTrail.brick(sight.remembered(cut))
@@ -106,6 +126,24 @@ final class StrongholdRooms {
         // A stair's lower half can share the player's block position.
         if (sight.remembered(feet) != null && sight.remembered(feet).getBlock() instanceof StairsBlock
                 && player.getY() - feet.getY() >= .49) feet = feet.up();
+        var tread = support(feet, player.getBoundingBox(), sight);
+        if (tread == null) return stop("blocked", "need a supported landing beside the masonry");
+        if (!feet.equals(tread)) {
+            var step = choice == null ? null : choice.step();
+            if (sight.remembered(tread.down()) != world.getBlockState(tread.down())
+                    || !Pathfinder.dry(world.getBlockState(tread)) || !Pathfinder.dry(world.getBlockState(tread.up())))
+                return stop("blocked", "lost the stair behind the player");
+            if (++settling > 16) return stop("blocked", "could not settle on the stair");
+            if (task != owner || step == null || !from.equals(tread)
+                    || !step.at().equals(feet.down()) || step.action() != RoomTrail.Action.WALK
+                    || !step.equals(RoomTrail.edge(tread, step.direction(), sight::remembered))
+                    || !step.equals(RoomTrail.edge(tread, step.direction(), world::getBlockState))) {
+                motor.moveToward(Vec3d.ofBottomCenter(tread), false, false, false, false);
+                status = "steadying on the last supported tread";
+                return null;
+            }
+            feet = tread;
+        } else settling = 0;
         BlockPos frame = nearbyFrame(sight, feet, tick);
         if (frame != null) return stop("completed", "observed End portal frame at " + frame.toShortString());
         if (owner != task) {
@@ -123,8 +161,6 @@ final class StrongholdRooms {
             entrance = null;
             mayOpen = "portal_room:entrance".equals(task.target());
         }
-        if (!RoomTrail.floor(sight.remembered(feet.down())))
-            return stop("blocked", "need a supported landing beside the masonry");
         // The authorized doorway may be at the end of the approach.
         // Never start a second opening or cut after entering the corridor.
         if (mayOpen) {

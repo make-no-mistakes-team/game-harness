@@ -336,6 +336,7 @@ public final class AgentClient implements ClientModInitializer {
         motor.beginTick((int) tick);
         gui.beginTick();
         boolean reflexActive = !player.isSleeping() && reflexes.tick((int) tick, tasks.beforeReflexes((int) tick));
+        if (reflexActive) motor.locomotion().protectReflex();
         boolean settledShelter = tasks.settleShelter((int) tick);
         if (reflexActive) {
             tasks.ranged.interrupt();
@@ -372,7 +373,8 @@ public final class AgentClient implements ClientModInitializer {
         // 6. Publish pause-timeline evidence & structured behavior trace
         samplePauseTimeline(player, reflexActive);
         if (tracer != null) {
-            tracer.sample(client, player, perception, tasks, reflexes, caves, portal, motor.lastGuard(), motor.pace(), tick);
+            tracer.sample(client, player, perception, tasks, reflexes, caves, portal, motor.locomotion(),
+                reflexActive, life, visit, tick);
         }
 
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!

@@ -17,6 +17,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.LightType;
 
 /**
@@ -35,6 +36,7 @@ final class BehaviorTracer {
     private boolean failed;
     private long lastTick;
     private FootingGuard.Action lastGuard;
+    private final MovementTrace movement = new MovementTrace();
 
     // Last-seen transition state
     private String lastTaskKey = "";
@@ -71,12 +73,16 @@ final class BehaviorTracer {
         SurvivalReflexes reflexes,
         CaveExplorer caves,
         PortalCaster portal,
-        FootingGuard.Action guard,
-        String pace,
+        Locomotion locomotion,
+        boolean reflexActive,
+        int life,
+        int visit,
         long tick
     ) {
         if (writer == null || failed || player == null) return;
         this.lastTick = tick;
+        var guard = locomotion.guard();
+        String pace = locomotion.pace();
 
         TaskRunner.Task active = tasks != null ? tasks.activeTask() : null;
         String taskKey = active == null ? "none"
@@ -113,7 +119,9 @@ final class BehaviorTracer {
 
         boolean stride = !Objects.equals(pace, lastPace) || walk != lastWalk || contact != lastContact
             || wet != lastWet || ground != lastGround || guard != lastGuard;
-        if (!changed && !heartbeat && !stride) return;
+        var previous = movement.observe(tick, life, visit, player.getPos(), locomotion, reflexActive,
+            walk | (sprintKey ? 32 : 0) | (sneakKey ? 64 : 0));
+        if (!changed && !heartbeat && !stride && previous == null) return;
 
         lastTaskKey = taskKey;
         lastSlot = slot;
@@ -135,6 +143,7 @@ final class BehaviorTracer {
         if (heartbeat) lastHeartbeatTick = tick;
 
         JsonObject obj = base(changed ? "transition" : heartbeat ? "heartbeat" : "stride", tick);
+        if (previous != null) obj.add("previousStride", previous);
         if (pace != null) obj.addProperty("pace", pace);
         if (!changed && !heartbeat) {
             // Preserve key edges and the effective cost of stopping at a
@@ -272,6 +281,40 @@ final class BehaviorTracer {
         putField(f, k3, v3);
         putField(f, k4, v4);
         event(kind, f);
+    }
+
+    // Key bits 0..4 follow the existing stride field, 5 and 6 are sprint
+    // and sneak. A displacement is the next observed result, not a claim
+    // that the keys caused it (coast, damage and collisions still matter).
+    static final class MovementTrace {
+        private record Sample(long tick, int life, int visit, Vec3d pos, Locomotion.Mode mode, boolean reflex,
+                              int requested, int pressed, int replacements, FootingGuard.Action guard) {}
+        private Sample last;
+
+        JsonObject observe(long tick, int life, int visit, Vec3d pos, Locomotion movement, boolean reflex, int pressed) {
+            var before = last;
+            var request = movement.request();
+            int requested = request.keys().mask();
+            last = (pressed | requested) == 0 && movement.replacements() == 0 ? null
+                : new Sample(tick, life, visit, pos, request.mode(), reflex, requested, pressed,
+                    movement.replacements(), movement.guard());
+            if (before == null || before.tick + 1 != tick || before.life != life || before.visit != visit) return null;
+            var result = new JsonObject();
+            result.addProperty("tick", before.tick);
+            result.addProperty("mode", before.mode.name());
+            if (before.reflex) result.addProperty("reflex", true);
+            result.addProperty("requested", before.requested);
+            result.addProperty("pressed", before.pressed);
+            if (before.replacements > 0) result.addProperty("replaced", before.replacements);
+            if (before.guard != null && before.guard != FootingGuard.Action.FREE)
+                result.addProperty("guard", before.guard.name());
+            var delta = new JsonArray();
+            delta.add(Math.round((pos.x - before.pos.x) * 1000));
+            delta.add(Math.round((pos.y - before.pos.y) * 1000));
+            delta.add(Math.round((pos.z - before.pos.z) * 1000));
+            result.add("deltaMm", delta);
+            return result;
+        }
     }
 
     private static void putField(JsonObject obj, String k, Object v) {

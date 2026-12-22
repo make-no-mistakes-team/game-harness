@@ -95,21 +95,9 @@ final class Motor {
     private int coarseGlanceCooldown;
     private long aimNoiseSeed = 0x5EED1234L;
 
-    // Desired per-tick controls
-    private final SprintCadence gait = new SprintCadence();
-    private boolean wantForward;
-    private boolean wantBack;
-    private boolean wantLeft;
-    private boolean wantRight;
-    private boolean wantJump;
-    private boolean wantSprint;
+    private final Locomotion movement;
     private boolean shortApproach;
-    private boolean routeRunway;
-    private String pace;
-    String pace() { return pace; }
-    private boolean wantSneak;
-    private BlockPos landing;
-    private boolean committedLaunch;
+    Locomotion locomotion() { return movement; }
     private final HeldMining.Binding mining = new HeldMining.Binding();
     private boolean wantUse;
 
@@ -118,7 +106,6 @@ final class Motor {
     private int attackCooldownTicks;
     private int useCooldownTicks;
     private int bucketRetryTicks;
-    private int jumpCooldownTicks;
     private int swapCooldownTicks;
     private double totalYawTravel;
     private double totalPitchTravel;
@@ -130,6 +117,7 @@ final class Motor {
         this.client = client;
         this.perception = perception;
         footing = new FootingGuard(pos -> client.world.getBlockState(pos), perception::getObserved);
+        movement = new Locomotion(footing, perception, workStance);
         // AFTER is synchronous inside the vanilla break. Credit only the contact
         // admitted at handleBlockBreaking, including a deliberately cleared mask.
         ClientPlayerBlockBreakEvents.AFTER.register((world, player, pos, state) -> {
@@ -206,8 +194,7 @@ final class Motor {
         attackedId = -1;
         cuts.reset();
         footing.reset();
-        workStance.reset();
-        gait.reset();
+        movement.release();
         motion.reset();
         glanceHoldUntilTick = -1;
         lastCutState = null;
@@ -215,7 +202,7 @@ final class Motor {
         mining.release();
         cachedAimBlock = null;
         wantUse = false;
-        attackCooldownTicks = useCooldownTicks = bucketRetryTicks = jumpCooldownTicks = swapCooldownTicks = 0;
+        attackCooldownTicks = useCooldownTicks = bucketRetryTicks = swapCooldownTicks = 0;
     }
 
     /** Called at the start of every client tick before setting new desires. */
@@ -224,25 +211,14 @@ final class Motor {
         tick = currentTick;
         mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
-        focused = shortApproach = routeRunway = working = walkingWorkPad = releaseForStep = false;
-        pace = null;
-        lastGuard = null;
+        focused = shortApproach = working = walkingWorkPad = releaseForStep = false;
+        movement.beginTick();
         attackedId = -1;
         cuts.beginTick(currentTick);
-        wantForward = false;
-        wantBack = false;
-        wantLeft = false;
-        wantRight = false;
-        wantJump = false;
-        wantSprint = false;
-        wantSneak = false;
-        landing = null;
-        committedLaunch = false;
         wantUse = false;
         if (bucketRetryTicks > 0) bucketRetryTicks--;
         if (attackCooldownTicks > 0) attackCooldownTicks--;
         if (useCooldownTicks > 0) useCooldownTicks--;
-        if (jumpCooldownTicks > 0) jumpCooldownTicks--;
         if (swapCooldownTicks > 0) swapCooldownTicks--;
         if (coarseGlanceCooldown > 0) coarseGlanceCooldown--;
     }
@@ -258,18 +234,23 @@ final class Motor {
         }
         var opts = client.options;
         var player = client.player;
-        if (player != null && !player.hasVehicle() && !player.isInLava()) guardMovement(player);
-        else workStance.reset();
-        if (wantSneak) wantSprint = false;
-        boolean safeJump = wantJump && (player == null || player.isTouchingWater() || hasJumpHeadroom(player));
-        opts.forwardKey.setPressed(wantForward);
-        opts.backKey.setPressed(wantBack);
-        opts.leftKey.setPressed(wantLeft);
-        opts.rightKey.setPressed(wantRight);
-        opts.jumpKey.setPressed(safeJump);
+        if (player != null && !player.hasVehicle() && !player.isInLava()) {
+            var body = new Locomotion.Body(player.getPos(), player.getVelocity(), player.getYaw(), player.getHealth(),
+                player.isOnGround(), player.isTouchingWater(), player.isSprinting(), player.horizontalCollision
+                    || attackCooldownTicks > 0 || player.isUsingItem() || wantUse || mining.owned());
+            movement.resolve(body, working && !releaseForStep, walkingWorkPad, shortApproach);
+        } else workStance.reset();
+        if (movement.keys().jump() && player != null && !player.isTouchingWater() && !hasJumpHeadroom(player))
+            movement.vetoJump();
+        var keys = movement.keys();
+        opts.forwardKey.setPressed(keys.forward() > 0);
+        opts.backKey.setPressed(keys.forward() < 0);
+        opts.leftKey.setPressed(keys.right() < 0);
+        opts.rightKey.setPressed(keys.right() > 0);
+        opts.jumpKey.setPressed(keys.jump());
         AgentSprintAccess driver = player == null || player.hasVehicle() ? null : (AgentSprintAccess) player;
-        sprintKey(sprintInput(driver, wantForward, wantSprint));
-        sneakKey(wantSneak);
+        sprintKey(sprintInput(driver, keys.forward() > 0, keys.sprint()));
+        sneakKey(keys.sneak());
         opts.attackKey.setPressed(mining.owned());
         opts.useKey.setPressed(wantUse);
     }
@@ -294,75 +275,6 @@ final class Motor {
         }
     }
 
-    private FootingGuard.Action lastGuard;
-    FootingGuard.Action lastGuard() { return lastGuard; }
-
-    private void guardMovement(ClientPlayerEntity player) {
-        boolean wet = player.isTouchingWater();
-        boolean atWork = working && player.isOnGround() && !wet && !committedLaunch
-            && !wantJump && landing == null && !releaseForStep;
-        if (!atWork) workStance.reset();
-        if (!committedLaunch && (wet || player.isOnGround() || !footing.recovering(player.getPos()))) {
-            double forward = wantForward ? 1 : wantBack ? -1 : 0;
-            double right = wantRight ? 1 : wantLeft ? -1 : 0;
-            double yaw = Math.toRadians(player.getYaw());
-            double sin = Math.sin(yaw), cos = Math.cos(yaw);
-            double length = forward != 0 && right != 0 ? Math.sqrt(.5) : 1;
-            double dx = (-forward * sin - right * cos) * length;
-            double dz = (forward * cos - right * sin) * length;
-            Vec3d v = player.getVelocity();
-            // Only a dry work walk may relax a route's general proximity
-            // warning. The actual stride vetoes below always take precedence.
-            if (atWork) wantSneak = workStance.hold(footing, player.getPos(), v, dx, dz, wantSneak, walkingWorkPad);
-            lastGuard = footing.check(player.getPos(), v, dx, dz, wet, wantJump, landing, player.isOnGround(), player.getHealth());
-            switch (lastGuard) {
-                case FREE -> {}
-                case WALK -> wantSprint = false;
-                case BRAKE -> {
-                    wantForward = wantBack = wantLeft = wantRight = wantSprint = wantJump = false;
-                    wantSneak = true;
-                }
-                case EDGE -> {
-                    // Keep the displacement keys: vanilla sneak permits backing up and
-                    // leaning over a bridge edge, but a jump would defeat its clamp.
-                    wantSneak = true;
-                    wantSprint = wantJump = false;
-                }
-                case RECOVER -> recoverWater(player, v);
-                case STEER -> {
-                    Vec3d steer = footing.steering();
-                    wantForward = wantBack = wantLeft = wantRight = wantJump = wantSprint = false;
-                    moveRelativeToYaw(steer.x, steer.z, false, false);
-                }
-            }
-            if (!wet && player.isOnGround() && wantSprint && !player.isSprinting()
-                    && (shortApproach && !routeRunway || wantJump || !clearRunway(perception, player.getPos(), dx, dz))) {
-                wantSprint = false;
-                if (pace != null) pace = "launch_blocked";
-            }
-        } else if (committedLaunch) {
-            footing.reset();
-        } else {
-            recoverWater(player, player.getVelocity());
-        }
-        if (wantSneak) wantSprint = false;
-        if (wet || committedLaunch) {
-            // Swimming and a verified running jump have their own timing.
-            gait.reset();
-        } else {
-            boolean candidate = wantSprint && wantForward && (player.isOnGround() || player.isSprinting());
-            wantSprint = gait.sprint(candidate,
-                player.isSprinting(), player.horizontalCollision || attackCooldownTicks > 0
-                    || player.isUsingItem() || wantUse || mining.owned(), routeRunway);
-            if (pace != null && candidate) pace = wantSprint ? "sprint" : "arming";
-        }
-        // Releasing only the sprint key leaves vanilla sprinting until forward is
-        // released. Brake for one input tick before a slow move or a normal leap.
-        if (releaseSprint(player.isSprinting(), wantSprint, wet) && player.isOnGround() && !committedLaunch) {
-            wantForward = wantJump = false;
-        }
-    }
-
     // Test the actual key-bearing, not just the intended destination. Only
     // launch a sprint across known, level ground; normal walking still explores.
     static boolean clearRunway(Perception perception, Vec3d pos, double dx, double dz) {
@@ -375,12 +287,6 @@ final class Motor {
                     || !Pathfinder.dry(perception.getObserved(x, y + 1, z))) return false;
         }
         return true;
-    }
-
-    private void recoverWater(ClientPlayerEntity player, Vec3d v) {
-        BlockPos water = footing.waterContact();
-        moveRelativeToYaw(water.getX() + .5 - player.getX() - 3 * v.x,
-            water.getZ() + .5 - player.getZ() - 3 * v.z, false, wantJump);
     }
 
     static boolean releaseSprint(boolean sprinting, boolean requested, boolean wet) {
@@ -421,7 +327,8 @@ final class Motor {
 
     void releaseKeys() {
         mining.release();
-        gait.reset();
+        movement.release();
+        wantUse = false;
         clearAim();
         glanceHoldUntilTick = -1;
         lastFrameNs = 0;
@@ -434,10 +341,8 @@ final class Motor {
         opts.jumpKey.setPressed(false);
         sprintKey(false);
         sneakKey(false);
-        workStance.reset();
         opts.attackKey.setPressed(false);
         opts.useKey.setPressed(false);
-        wantForward = wantBack = wantLeft = wantRight = wantJump = wantSprint = wantSneak = wantUse = false;
     }
 
     long aimRevision() { return aimRevision; }
@@ -449,8 +354,9 @@ final class Motor {
     void deliberateWork() { working = true; }
     void walkOnWorkPad() { walkingWorkPad = true; }
     void releaseForStep() {
+        if (!movement.accepting()) return;
         releaseForStep = true;
-        if (walkingWorkPad) wantSneak = false;
+        movement.sneak(false);
     }
 
     /** A bucket must see the same pose that will be held through the use.
@@ -458,9 +364,9 @@ final class Motor {
     boolean workPoseReady() {
         var player = client.player;
         if (player == null || !working || !player.isOnGround() || player.isTouchingWater()
-                || player.isInLava() || player.hasVehicle() || wantJump || landing != null || committedLaunch
-                || wantForward || wantBack || wantLeft || wantRight || releaseForStep) return false;
-        boolean brace = workStance.stationary(footing, player.getPos(), player.getVelocity(), wantSneak);
+                || player.isInLava() || player.hasVehicle() || movement.keys().moving() || releaseForStep
+                || movement.request().landing() != null || movement.request().committed()) return false;
+        boolean brace = workStance.stationary(footing, player.getPos(), player.getVelocity(), movement.keys().sneak());
         return player.isSneaking() == brace;
     }
 
@@ -759,69 +665,39 @@ final class Motor {
     }
 
     void moveToLanding(BlockPos destination, boolean steerLook) {
-        moveToward(Vec3d.ofBottomCenter(destination), false, false, false, steerLook);
         var player = client.player;
-        if (player != null && (player.getHealth() > 10 || player.getY() - destination.getY() <= 3)) {
-            landing = destination;
-        }
+        if (player == null) return;
+        var allowed = player.getHealth() > 10 || player.getY() - destination.getY() <= 3 ? destination : null;
+        toward(Locomotion.Mode.LANDING, Vec3d.ofBottomCenter(destination), false, false, false, steerLook, allowed);
     }
 
     /** Only for a verified running jump, bucket clutch or prepared waterfall ride. */
-    void commitLaunch() { committedLaunch = true; }
+    void commitLaunch() { movement.commitLaunch(); }
 
-    /**
-     * Continuous 360-degree movement toward a world XZ target.
-     * Supports arbitrary bearings using smooth forward/back/strafe keys (never restricted to 90-deg turns).
-     */
     void followRoute(Vec3d target, boolean runway, boolean jump, boolean sneak, boolean steerLook) {
-        moveToward(target, runway, jump, sneak, steerLook);
-        // The steering point can be close on a long route. Keep the
-        // actual key-direction and live footing checks in guardMovement.
-        routeRunway = runway && wantSprint;
-        pace = !runway ? "walk" : routeRunway ? "runway" : "turn";
+        toward(Locomotion.Mode.ROUTE, target, runway, jump, sneak, steerLook, null);
     }
 
     void moveToward(Vec3d target, boolean sprint, boolean jump, boolean sneak, boolean steerLook) {
-        routeRunway = false;
-        var player = client.player;
-        if (player == null || target == null) return;
-        landing = null;
-        committedLaunch = false;
-        double dx = target.x - player.getX();
-        double dz = target.z - player.getZ();
-        double horiz = Math.hypot(dx, dz);
-        if (horiz < 0.05) {
-            wantForward = wantBack = wantLeft = wantRight = wantSprint = false;
-            wantJump = jump;
-            wantSneak = sneak;
-            return;
-        }
+        toward(Locomotion.Mode.WALK, target, sprint, jump, sneak, steerLook, null);
+    }
 
+    private void toward(Locomotion.Mode mode, Vec3d target, boolean sprint, boolean jump, boolean sneak,
+                        boolean steerLook, BlockPos landing) {
+        var player = client.player;
+        if (player == null || target == null || !movement.accepting()) return;
+        double dx = target.x - player.getX(), dz = target.z - player.getZ();
+        double horiz = Math.hypot(dx, dz);
         float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         if (steerLook && horiz >= .85) {
             double dy = target.y - player.getY();
             float desiredPitch = gradePitch(dy * Math.min(1, 4 / horiz));
             lookAlongTravel(desiredYaw, desiredPitch, horiz);
         }
-
-        WalkKeys keys = walkKeys(desiredYaw, player.getYaw());
-        wantForward = keys.forward() > 0;
-        wantBack = keys.forward() < 0;
-        wantRight = keys.right() > 0;
-        wantLeft = keys.right() < 0;
-
-        wantSneak = sneak;
-        shortApproach |= horiz < 3.25;
-        wantSprint = sprint && wantForward && !sneak && !wantBack
-            && player.getHungerManager().getFoodLevel() > 6
-            && (!player.horizontalCollision || jump);
-
-        if (player.isTouchingWater()) {
-            if (jump || waterStroke(player, target, .20)) wantJump = true;
-        } else if (jump && canJumpNow(player)) {
-            wantJump = true;
-            if (player.isOnGround()) jumpCooldownTicks = 1;
-        }
+        boolean run = sprint && player.getHungerManager().getFoodLevel() > 6 && (!player.horizontalCollision || jump);
+        boolean lift = player.isTouchingWater() ? jump || horiz >= .05 && waterStroke(player, target, .20)
+            : jump && canJumpNow(player);
+        movement.toward(mode, horiz, desiredYaw, player.getYaw(), run, lift, sneak, landing);
     }
 
     record WalkKeys(int forward, int right) {}
@@ -846,28 +722,14 @@ final class Motor {
 
     /** Strafe/retreat away from a point while keeping camera on a separate target (great for combat!). */
     void moveRelativeToYaw(double worldDx, double worldDz, boolean sprint, boolean jump) {
-        routeRunway = false;
         var player = client.player;
         if (player == null) return;
-        double len = Math.hypot(worldDx, worldDz);
-        if (len < 1e-4) return;
-        landing = null;
-        committedLaunch = false;
-        float desiredYaw = (float) (Math.toDegrees(Math.atan2(worldDz, worldDx)) - 90.0);
-        double relRad = Math.toRadians(MathHelper.wrapDegrees(desiredYaw - player.getYaw()));
-        double fwd = Math.cos(relRad);
-        double side = Math.sin(relRad);
-        wantForward = fwd > 0.25;
-        wantBack = fwd < -0.25;
-        wantRight = side > 0.28;
-        wantLeft = side < -0.28;
-        wantSprint = sprint && wantForward && !wantBack && player.getHungerManager().getFoodLevel() > 6;
-        wantJump = jump && (canJumpNow(player) || player.isTouchingWater());
+        movement.relative(worldDx, worldDz, player.getYaw(),
+            sprint && player.getHungerManager().getFoodLevel() > 6, jump && canJumpNow(player));
     }
 
     private boolean canJumpNow(ClientPlayerEntity player) {
-        if (player.isTouchingWater()) return true;
-        return player.isOnGround() && jumpCooldownTicks <= 0 && hasJumpHeadroom(player);
+        return player.isTouchingWater() || player.isOnGround() && hasJumpHeadroom(player);
     }
 
     /** Vanilla-exact collision check: never jump when a solid ceiling sits directly above the player's head! */
@@ -878,9 +740,10 @@ final class Motor {
         return world.isSpaceEmpty(player, player.getBoundingBox().offset(0, 0.30, 0));
     }
 
-    void requestJump() { wantJump = true; }
+    void requestJump() { movement.jump(); }
     void requestSneak() {
-        wantSneak = true;
+        if (!movement.accepting()) return;
+        movement.sneak(true);
         walkingWorkPad = false;
     }
     void requestHoldUse() {
@@ -890,13 +753,7 @@ final class Motor {
 
     /** Direct boat steering controls (boats turn via left/right keys and row via forward/back). */
     void steerBoat(boolean forward, boolean back, boolean left, boolean right) {
-        wantForward = forward;
-        wantBack = back;
-        wantLeft = left;
-        wantRight = right;
-        wantSprint = false;
-        wantJump = false;
-        wantSneak = false;
+        movement.boat(forward, back, left, right);
     }
 
     static Vec3d columnAim(Vec3d eye, BlockPos pos, float yaw) {
@@ -1038,7 +895,7 @@ final class Motor {
         var player = client.player;
         var world = client.world;
         if (player == null || world == null) return null;
-        boolean brace = workStance.stationary(footing, player.getPos(), player.getVelocity(), wantSneak);
+        boolean brace = workStance.stationary(footing, player.getPos(), player.getVelocity(), movement.keys().sneak());
         return WorkHit.choose(brace, low -> {
             var pose = low ? net.minecraft.entity.EntityPose.CROUCHING : net.minecraft.entity.EntityPose.STANDING;
             if (player.getPose() == pose) return findPlacementHit(target);
@@ -2128,7 +1985,7 @@ final class Motor {
     }
 
     boolean anyMovementKey() {
-        return wantForward || wantBack || wantLeft || wantRight || wantJump || mining.owned() || wantUse;
+        return movement.keys().moving() || mining.owned() || wantUse;
     }
 
     double totalYawTravel() { return totalYawTravel; }

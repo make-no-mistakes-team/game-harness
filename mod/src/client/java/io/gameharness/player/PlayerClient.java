@@ -104,8 +104,11 @@ public final class PlayerClient implements ClientModInitializer {
         if(finished) {motion.release(client);return;}
         scene=senses.sample(client,tick,life,visit);
         var revision=link.policy();
+        var prior=executive.policy();
         if(revision!=null && revision.matches(scene) && executive.accept(revision.policy())) {
             reported=goal.equals("custom") && revision.complete() && revision.tick()>0;
+            if(menuRevision==prior.revision() && !reported && prior.sameCommitment(executive.policy()))
+                menuRevision=executive.revision();
             if(workshop.busy() && menuRevision!=executive.revision())workshop.cancel();
         }
         var advice=link.advice();
@@ -173,6 +176,6 @@ public final class PlayerClient implements ClientModInitializer {
     }
     private void end(MinecraftClient client) {
         if(!done && decision!=null)
-            link.publish(scene,executive,decision,motion.applied(),workshop.busy()?workshop.status():"");
+            link.publish(scene,executive,decision,motion.applied(),motion.takeSamples(),workshop.busy()?workshop.status():"");
     }
 }

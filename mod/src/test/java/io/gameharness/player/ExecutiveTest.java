@@ -23,6 +23,33 @@ final class ExecutiveTest {
         return new Policy(revision,List.of(new Policy.Goal(Policy.Want.STOCK,item,count,null,90)),Set.of(),Map.of(),Map.of());
     }
 
+    @Test void retainingAnObjectiveKeepsTheCounterAndGridAcrossARevision() {
+        var first=stock(1,"wooden_pickaxe",1);
+        assertTrue(first.sameCommitment(stock(2,"wooden_pickaxe",1)));
+        assertFalse(first.sameCommitment(stock(3,"iron_pickaxe",1)));
+        assertFalse(first.sameCommitment(stock(4,"wooden_pickaxe",2)));
+        assertFalse(first.sameCommitment(new Policy(5,first.goals(),Set.of("craft"),Map.of(),Map.of())));
+        assertFalse(first.sameCommitment(new Policy(6,first.goals(),Set.of(),Map.of("stick",2),Map.of())));
+    }
+
+    @Test void anObservedResourceOutlivesTheFirstPartialPath() {
+        try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of())) {
+            actor.accept(stock(1,"logs",1));
+            var delta=new ArrayList<Scene.Seen>();
+            for(int i=-8;i<=2;i++)tread(delta,START.plus(0,0,i));
+            delta.add(new Scene.Seen(START.plus(0,1,8),LOG));
+            delta.add(new Scene.Seen(START.plus(0,1,-9),LOG));
+            for(int i=0;i<6;i++) {
+                if(i==4)for(int j=3;j<=7;j++)tread(delta,START.plus(0,0,j));
+                var d=actor.tick(sample(i+1,START.plus(0,0,Math.min(i,2)).base(),delta,Map.of()));
+                if(i==2 || i==3)assertEquals("inspect",d.method());
+                if(i>=4)assertTrue(d.frame().move()!=null && d.frame().move().z()>START.z()+3);
+                if(d.frame().gaze()!=null)assertTrue(d.frame().gaze().z()>START.z()+2);
+                delta.clear();
+            }
+        }
+    }
+
     @Test void delayedPolicyCannotSpendARestrictionOrRenewAnOldGoal() {
         try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of("mine"))) {
             assertTrue(actor.accept(stock(1,"logs",1)));

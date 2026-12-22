@@ -13,6 +13,7 @@ final class Attention {
     private double course, desiredPitch;
     private int established, lastTick;
     private double pending, unwrapped;
+    private int inspecting;
     private Cell working;
     private Point contact;
 
@@ -66,26 +67,32 @@ final class Attention {
         if(mode==TRAVEL || mode==INSPECT) {
             if(owner!=TRAVEL && owner!=INSPECT) {
                 course=s.yaw();desiredPitch=s.pitch();established=now;
-                pending=course;unwrapped=course;
+                pending=course;unwrapped=course;inspecting=0;
             }
             // Keep a heading through arbitrary changes of local grid edge.
             // A genuine bend persists and moves the intended horizon.
             if(mode==TRAVEL) {
+                inspecting=0;
                 double d=delta(target-pending);
-                if(Math.abs(d)>55) {pending=target;established=now;}
-                else pending+=d*.24;
+                if(Math.abs(d)>40) {pending=target;established=now;}
+                else pending+=d*.2;
                 double change=delta(pending-course);
-                if(now-established>=4 && Math.abs(change)>18) course+=change*.28;
-                double horizon=Math.clamp(10+(s.feet().y()-point.y()+1.1)*3,3,18);
-                desiredPitch+=Math.clamp(horizon-desiredPitch,-5,5);
+                if(now-established>=6 && Math.abs(change)>19) course+=change*.27;
+                double horizon=Math.clamp(12+(s.feet().y()-point.y()+1.1)*3,5,21);
+                if(Math.abs(horizon-desiredPitch)>5)desiredPitch+=Math.clamp(horizon-desiredPitch,-4,4);
             } else {
                 // A look puts the question inside a usable part of the
                 // viewport. It need not align the crosshair to a voxel.
-                double gap=delta(target-course);
-                if(Math.abs(gap)>28)course+=gap-Math.copySign(18,gap);
-                double rise=pitch-desiredPitch;
-                if(Math.abs(rise)>16)desiredPitch+=rise-Math.copySign(12,rise);
-                pending=course;established=now;
+                // Short interruptions during travel often concern a
+                // single missing floor sample. Let the moving viewport
+                // resolve those before interrupting an established course.
+                if(++inspecting>=4 || owner==null || owner!=TRAVEL && owner!=INSPECT) {
+                    double gap=delta(target-course);
+                    if(Math.abs(gap)>28)course+=gap-Math.copySign(18,gap);
+                    double rise=pitch-desiredPitch;
+                    if(Math.abs(rise)>20)desiredPitch+=rise-Math.copySign(18,rise);
+                    pending=course;established=now;
+                }
             }
             unwrapped+=delta(course-unwrapped);
             owner=mode;

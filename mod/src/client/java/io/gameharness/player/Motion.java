@@ -35,6 +35,15 @@ public final class Motion {
     private ClientPlayerEntity owner;
     private Frame held, used;
     private long rendered;
+    record Sample(long ns,int tick,float yaw,float pitch,Frame.Mode mode,Frame.Action intent) {}
+    private final java.util.ArrayList<Sample> samples=new java.util.ArrayList<>();
+    private int tick;
+
+    java.util.List<Sample> takeSamples() {
+        var result=java.util.List.copyOf(samples);
+        samples.clear();
+        return result;
+    }
     private int life, visit;
     private Applied applied = IDLE;
 
@@ -60,6 +69,7 @@ public final class Motion {
         rendered = now;
         if (delta.yaw()!=0 || delta.pitch()!=0)
             owner.changeLookDirection(delta.yaw() / .15, delta.pitch() / .15);
+        if(held!=null) samples.add(new Sample(now,tick,owner.getYaw(),owner.getPitch(),held.mode(),held.action()));
     }
 
     public void apply(MinecraftClient client, Scene scene, Frame frame) {
@@ -74,6 +84,7 @@ public final class Motion {
             visit = scene.visit();
             rendered = System.nanoTime();
         }
+        tick=scene.tick();
         gesture.target(scene,frame);
         var velocity = owner.getVelocity();
         applied = stride(scene,frame,velocity.x,velocity.z,applied);

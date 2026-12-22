@@ -39,6 +39,32 @@ class AttentionTest {
         assertTrue(after.yaw() < -70);
     }
 
+    @Test void anOpenFieldDoesNotRequireRepeatedPitchExcursionsToInspectTheGrass() {
+        var a=new Attention();
+        for(int i=1;i<=30;i++) {
+            var f=i%3==0 ? Frame.look(new Point(.5,69.5,1.5)) :
+                new Frame(new Point(.5,70,1.5),false,false,false,new Point(.5,71,5),
+                    Frame.Mode.TRAVEL,Frame.Action.NONE,null,null,-1);
+            assertTrue(a.choose(view(i,0,10,null),f).pitch()<22);
+        }
+    }
+
+    @Test void aGlanceThatFindsAnEdgeCannotStopAFullSpeedTurnOnOneFrame() {
+        var gesture=new MotionGesture();
+        gesture.profile(GazeProfileTest.fixture());
+        Cell target=new Cell(0,74,1);
+        var hit=new Frame(null,false,false,false,target.center(),Frame.Mode.INTERACT,Frame.Action.MINE,null,target,-1);
+        float pitch=0;
+        double previous=0;
+        for(int i=1;i<=32;i++) {
+            if(i%3==1)gesture.target(view(i,0,pitch,pitch < -53?target:null),hit);
+            var step=gesture.advance(.05/3,0,pitch);
+            assertTrue(Math.abs(step.pitch()-previous)<1.17,"jump "+previous+" -> "+step.pitch());
+            pitch+=step.pitch();previous=step.pitch();
+        }
+        assertTrue(pitch< -53 && pitch> -85);
+    }
+
     @Test void anInspectionPutsAQuestionInViewWithoutPinningItsCenter() {
         var a=new Attention();
         var camera=a.choose(view(1,0,0,null),Frame.look(new Point(5,71.62,.5)));

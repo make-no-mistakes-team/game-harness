@@ -29,6 +29,7 @@ public final class Executive implements AutoCloseable {
     private final Set<String> constraints;
     private Policy policy;
     private Scene previous;
+    private Map<String,Integer> outsideMenu;
     private Decision last;
     private final ArrayList<String> rejected = new ArrayList<>();
     private List<Deliberation.Option> candidates=List.of();
@@ -37,7 +38,7 @@ public final class Executive implements AutoCloseable {
     private String effect="";
     private Cell expected, focus;
     private double bestDistance;
-    private int stepStart, nextScan;
+    private int stepStart, nextScan, revealUntil;
     private double heading;
     private Cell courseAnchor;
     private Point look;
@@ -109,14 +110,14 @@ public final class Executive implements AutoCloseable {
     }
 
     private void clearRoute() {
-        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;
+        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=revealUntil=0;
     }
 
     private void resetScope(Scene s) {
         boolean changing=dimension!=null;
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
-        current=advice="";clearRoute();last=null;previous=null;evaluated=-100;
+        current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
         heading=Math.toRadians(s.yaw());courseAnchor=s.feet();
         life=s.life();visit=s.visit();dimension=s.dimension();lastProgress=s.tick();
         if (revision>0 && changing) {
@@ -127,12 +128,17 @@ public final class Executive implements AutoCloseable {
 
     private void settle(Scene s) {
         effect="";
-        if(previous==null || last==null)return;
-        if(!s.menu() && !previous.menu()) {
-            for(var e:s.inventory().entrySet()) if(e.getValue()>previous.count(e.getKey())) {
-                effect="gained "+e.getKey();break;
+        // A cursor or grid may hold paid ingredients. Compare complete
+        // snapshots only. Closing a cancelled transfer yields no gain.
+        if(!s.menu()) {
+            if(outsideMenu!=null)for(var e:s.inventory().entrySet()) {
+                if(e.getValue()>outsideMenu.getOrDefault(e.getKey(),0)) {
+                    effect="gained "+e.getKey();break;
+                }
             }
+            outsideMenu=s.inventory();
         }
+        if(previous==null || last==null)return;
         if(s.food()>previous.food())effect="ate";
         if(last.frame().action()==MINE && last.frame().block()!=null) {
             var v=memory.read(last.frame().block());
@@ -171,7 +177,7 @@ public final class Executive implements AutoCloseable {
         planner.intentions.observe(s);
         search.observe(s);
         settle(s);
-        boolean stockChanged=previous==null||!previous.inventory().equals(s.inventory());
+        boolean stockChanged=previous==null || previous.menu() || !previous.inventory().equals(s.inventory());
         previous=s;
         rejected.clear();
         if(s.menu())return decision(Frame.release(),"menu","cursor owned by interface",null,"",null);
@@ -308,13 +314,36 @@ public final class Executive implements AutoCloseable {
 
     private Decision approach(Scene s,Cell p,double radius) {
         if(!policy.permits("travel")) {blocked="travel prohibited";return null;}
-        if(!p.equals(destination)||leg==null||legIndex>=leg.steps().size()) {
-            search.request(s,p,radius,Set.copyOf(avoid.keySet()));
-            var route=search.ready(s,p,radius);
-            if(route==null)route=Navigation.plan(memory::read,s.feet(),p,radius,60,q->danger(s,q));
-            if(route.steps().isEmpty()) {blocked=route.blocker().isEmpty()?"need contact stance":route.blocker();return null;}
-            setLeg(route,p);
+        // An observed path may end long before its destination. Finishing
+        // a prefix is a chance to extend the same journey in the same tick.
+        if (leg!=null && p.equals(destination)) {
+            var step=walk(s);
+            if(step!=null || leg!=null || !blocked.equals("reached approach"))return step;
         }
+        search.request(s,p,radius,Set.copyOf(avoid.keySet()));
+        var route=search.ready(s,p,radius);
+        if(route==null)route=Navigation.plan(memory::read,s.feet(),p,radius,60,q->danger(s,q));
+        if(route.steps().isEmpty() && !route.reached()) {
+            // A background result may predate the most recent view.
+            route=Navigation.plan(memory::read,s.feet(),p,radius,110,q->danger(s,q));
+        }
+        if(route.steps().isEmpty()) {
+            blocked=route.blocker().isEmpty()?"need contact stance":route.blocker();
+            if(!route.reached() && s.grounded() && p.horizontal(s.feet())>=2 &&
+                    (blocked.startsWith("unknown") || blocked.equals("corner clearance") || blocked.equals("no reversible landing"))) {
+                if(revealUntil==0)revealUntil=s.tick()+16;
+                if(s.tick()<revealUntil) {
+                    // Frame the next stretch of ground in that direction.
+                    // New support opens the route immediately, even while looking.
+                    double d=p.horizontal(s.feet());
+                    var view=s.eye().plus((p.x()-s.feet().x())*3/d,-1.85,(p.z()-s.feet().z())*3/d);
+                    return decision(Frame.look(view),"inspect","extend approach to "+current,p,"",null);
+                }
+            }
+            return null;
+        }
+        revealUntil=0;
+        setLeg(route,p);
         return walk(s);
     }
 
@@ -347,6 +376,13 @@ public final class Executive implements AutoCloseable {
         var aim=gaze.base().plus(0,1.1,0);
         if(focus!=null && steps.size()-legIndex<4 && focus.horizontal(s.feet())>=2)
             aim=focus.base().plus(0,1.1,0);
+        else if(destination!=null && focus==null && destination.horizontal(s.feet())>=2) {
+            // Keep the destination in sight while sidestepping around
+            // obstacles. Follow the route around a long, genuine bend.
+            double dist=destination.horizontal(s.feet());
+            double weight=Math.min(.70,3.8/dist);
+            aim=aim.plus((destination.x()-gaze.x())*weight,0,(destination.z()-gaze.z())*weight);
+        }
         if(gaze.equals(s.feet()) && focus==null && destination!=null)
             aim=destination.base().plus(0,1.1,0);
         Frame move=new Frame(step.base(),!edge&&!dropping&&s.food()>7&&legIndex+1<steps.size(),rise,edge&&!rise&&!dropping,aim,

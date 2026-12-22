@@ -98,11 +98,13 @@ final class MotionTest {
     @Test void nearRearSeamDoesNotAlternateTurnDirection() {
         var g=new MotionGesture();
         double yaw=0;
-        for(int i=0;i<30;i++) {
+        // A broad travel turn should still be braking at 600 ms.
+        for(int i=0;i<41;i++) {
             g.request(TRAVEL,yaw,0,i%2==0?179:-179,0);
             var d=g.advance(.020,yaw,0);
-            assertTrue(d.yaw()>=0);
+            assertTrue(d.yaw()>=0 && d.yaw()<=7.81);
             yaw+=d.yaw();
+            if(i==29)assertTrue(yaw>145 && yaw<170);
         }
         assertTrue(yaw>170);
     }

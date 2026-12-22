@@ -101,7 +101,7 @@ final class PlayerChannel implements AutoCloseable {
         });
     }
 
-    void publish(Scene s,Executive exec,Executive.Decision action,Motion.Applied input,String auxiliary) {
+    void publish(Scene s,Executive exec,Executive.Decision action,Motion.Applied input,List<Motion.Sample> frames,String auxiliary) {
         if(started==0)started=System.nanoTime();
         long elapsed=ms();
         int revision=exec.revision();
@@ -127,6 +127,10 @@ final class PlayerChannel implements AutoCloseable {
                 state.add("contacts",JSON.toJsonTree(s.contacts()));
                 out.write(JSON.toJson(state));out.newLine();out.flush();
             }
+            // Local review only. Never expand strategy context with a
+            // render stream or let the request cadence sample the turn.
+            if(!frames.isEmpty())row.add("viewFrames",JSON.toJsonTree(frames));
+            row.add("intent",JSON.toJsonTree(action.frame()));
             if(localVisit!=s.visit()){local.clear();localVisit=s.visit();}
             var seen=new com.google.gson.JsonArray();
             for(var fact:s.observations()) {

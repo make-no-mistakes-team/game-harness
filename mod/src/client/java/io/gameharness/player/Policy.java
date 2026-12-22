@@ -15,6 +15,13 @@ public record Policy(int revision, List<Goal> goals, Set<String> forbidden,
         reserve = Map.copyOf(reserve);
         preference = Map.copyOf(preference);
     }
+    // A reissued strategy can update its ranking without recalling the
+    // hands. Any changed objective, prohibition or reserve cancels them.
+    boolean sameCommitment(Policy other) {
+        return other!=null && goals.equals(other.goals) && forbidden.equals(other.forbidden)
+            && reserve.equals(other.reserve);
+    }
+
     public boolean permits(String method) { return !forbidden.contains(method); }
     public int spare(Scene scene,String item) { return Math.max(0,scene.count(item)-reserve.getOrDefault(item,0)); }
     public double bias(String method) { return preference.getOrDefault(method,0.0); }

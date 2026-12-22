@@ -8098,6 +8098,12 @@ final class TaskRunner {
         LivingEntity quarry = observeQuarry(player, currentTick);
         boolean fighting = quarry instanceof EndermanEntity enderman && enderman.isAngry();
         if (!fighting && loot.item() != null && pursueLoot(player, world, currentTick)) return;
+        if (!fighting && loot.enderman != null && loot.enderman.checkDrop(currentTick) != null) {
+            route.clear();
+            motor.lookAtPoint(loot.enderman.checkDrop(currentTick).add(0, .2, 0), Motor.LookMode.NORMAL);
+            statusText = "checking for a pearl at the last hit";
+            return;
+        }
         if (loot.item() != null && !canPickUp(player, loot.item().getDefaultStack())) {
             finishActive("partial", loot.report() + ", no room for more", currentTick);
             return;
@@ -8452,6 +8458,7 @@ final class TaskRunner {
      * A remembered position can guide a look, never an attack. */
     private LivingEntity observeQuarry(ClientPlayerEntity player, int tick) {
         var pursuit = loot.pursuit;
+        if (loot.enderman != null && loot.enderman.checkDrop(tick) != null) return null;
         if (pursuit.tracking() && !pursuit.committed(tick) && !loot.checkingQuarry(tick)
                 && !(loot.enderman != null && loot.enderman.waiting(tick))) {
             pursuit.retire(tick);

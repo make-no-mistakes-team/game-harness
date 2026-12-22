@@ -296,6 +296,30 @@ final class EndermanHuntTest {
         assertFalse(active.waiting(47));
     }
 
+    @Test void aTeleportBeyondTheFirstLookDoesNotEndTheFightOrProveAPearl() {
+        var claim = new LootOrder(new TaskRunner.Task("hunt", HUNT_ENTITY, "enderman", 1, null, true, "model"),
+            item -> 0, 0);
+        var roof = pad(true);
+        var fight = claim.enderman;
+        fight.sight(3, true, 44);
+        assertTrue(fight.guard(3, 45, false, roof));
+        assertTrue(fight.waiting(90));
+        assertTrue(fight.guard(3, 90, true, roof));
+        assertFalse(fight.guard(4, 90, false, roof));
+        assertFalse(fight.waiting(126), "an estimate must not refresh contact");
+        fight.sight(3, true, 140);
+        assertTrue(fight.guard(3, 140, false, roof));
+        claim.seeQuarry(3, Vec3d.ZERO, 140);
+        claim.attacked(3, 140);
+        claim.observeDeath(141, id -> id == 3);
+        assertFalse(fight.guard(3, 142, false, roof));
+        assertFalse(fight.waiting(142));
+        assertEquals(Vec3d.ZERO, fight.checkDrop(142));
+        assertFalse(claim.acquired(item -> 0, 151));
+        assertNull(fight.checkDrop(166));
+        assertTrue(claim.acquired(item -> item == Items.ENDER_PEARL ? 1 : 0, 167));
+    }
+
     @Test void extendOnePostInwardsAcrossAnOpenPadAndOnlyThenChallengeFromTheCenter() {
         for (var delta : List.of(new Vec3d(0, 0, 10), new Vec3d(-9, 0, 0), new Vec3d(8, 0, -7))) {
             var trial = new EndermanHunt();

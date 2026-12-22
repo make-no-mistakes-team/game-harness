@@ -33,6 +33,9 @@ final class EndermanHunt {
     private int lastSeen;
     private int challengedAt = -100;
     private boolean challenged;
+    private int guardedAt = -100;
+    private int deathTick = -100;
+    private Vec3d lastContact;
     private BlockPos attempt;
     private int attemptStarted;
     private int coverProgress = -100;
@@ -69,7 +72,7 @@ final class EndermanHunt {
     }
 
     void sight(int entity, boolean angry, int tick) {
-        if (entity != id) challengedAt = -100;
+        if (entity != id) challengedAt = guardedAt = deathTick = -100;
         if (entity != id || angry) {
             attempt = null;
             build = null;
@@ -92,7 +95,20 @@ final class EndermanHunt {
     }
 
     boolean waiting(int tick) {
-        return pocket != null && pocket.current(tick) || (challenged || working(tick) || building(tick)) && tick - lastSeen <= 40;
+        if (deathTick >= 0) return false;
+        return pocket != null && pocket.current(tick) || challenged && tick - guardedAt <= 80
+            || (challenged || working(tick) || building(tick)) && tick - lastSeen <= 40;
+    }
+
+    void defeated(int entity, int tick, Vec3d position) {
+        if (id != entity) return;
+        deathTick = tick;
+        lastContact = position;
+        challenged = false;
+    }
+
+    Vec3d checkDrop(int tick) {
+        return deathTick >= 0 && tick - deathTick <= 24 ? lastContact : null;
     }
 
     boolean building(int tick) {
@@ -406,8 +422,12 @@ final class EndermanHunt {
 
     /** Only the matching attacker may hold the reflex at this stance. */
     boolean guard(int attacker, int tick, boolean occluded, Stance stance) {
-        return id != -1 && attacker == id && stance.roof() && tick - lastSeen <= 40
-            && (!occluded || challenged);
+        if (id == -1 || attacker != id || !stance.roof() || deathTick >= 0
+                || tick - lastSeen > 40 && !waiting(tick) || occluded && !challenged) return false;
+        // A brief teleport behind the corner post can outlast the first
+        // look. A prediction must never extend the wait by itself.
+        if (!occluded) guardedAt = tick;
+        return true;
     }
 
     static void faceBody(Motor motor, EndermanEntity target) {

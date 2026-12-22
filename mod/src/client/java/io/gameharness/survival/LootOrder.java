@@ -92,7 +92,7 @@ final class LootOrder {
     /** Unmapped species have a defeat quota. A defensive swing at a different
      * mob and the disappearance of a target cannot satisfy that quota. */
     void attacked(int id, int tick) {
-        if (item != null || owner.kind() != TaskKind.HUNT_ENTITY || id == -1
+        if (item != null && enderman == null || owner.kind() != TaskKind.HUNT_ENTITY || id == -1
                 || !pursuit.tracking() || !pursuit.accepts(id, tick)) return;
         victim = id;
         attackedAt = tick;
@@ -102,7 +102,8 @@ final class LootOrder {
         if (victim == -1) return;
         if (tick - attackedAt <= 16) {
             if (!confirmedDead.test(victim)) return;
-            deaths++;
+            if (enderman != null) enderman.defeated(victim, tick, pursuit.lastSeen());
+            else deaths++;
             pursuit.retire(tick);
         }
         victim = -1;

@@ -1687,7 +1687,7 @@ final class TaskRunner {
         if (active.kind() == TaskKind.GATHER_FOOD)
             climbTicksSpent = Math.max(climbTicksSpent, foodRecovery.ascent.travelCredit(active, activeTicks));
         if (caves != null && player.isOnGround()) caves.lava.recordTread(perception, player.getBlockPos());
-        if (active.kind() == TaskKind.NAVIGATE || active.kind() == TaskKind.GATHER_WOOD || ResourceExpedition.directed(active)) {
+        if (active.kind() == TaskKind.NAVIGATE || active.kind() == TaskKind.GATHER_WOOD || ResourceExpedition.measured(active)) {
             int net = caveJourney.active() ? caveJourney.creditedBlocks() : expedition.travelBlocks();
             climbTicksSpent = travelProgress.journeyCredit(net, activeTicks);
         }
@@ -5148,6 +5148,9 @@ final class TaskRunner {
     }
 
     private static int scoutLimit(Task task) {
+        // Distance and patience are different units. Charge an ordinary
+        // scout for a lack of new ground, never finish it on a timer.
+        if (ResourceExpedition.surfaceScout(task)) return 480;
         if (ResourceExpedition.directed(task) || TaskPolicy.lavaSurvey(task)) return 1800;
         return task.count() > 0 ? Math.max(200, Math.min(90, task.count()) * 20) : 300;
     }
@@ -6940,9 +6943,10 @@ final class TaskRunner {
             climbToSurface(player, world, currentTick, "climbing out to surface to explore");
             return;
         }
-        if (journey && expedition.reached() && player.isOnGround() && !player.isTouchingWater()) {
-            finishActive("completed", "requested distance reached: " + expedition.netBlocks()
-                + " net blocks; check observations for " + active.target().substring(5), currentTick);
+        if (ResourceExpedition.measured(active) && expedition.reached() && player.isOnGround() && !player.isTouchingWater()
+                && !route.isMidBridge() && !route.isMidPillar() && !passageCommitted()) {
+            finishActive("completed", "requested distance reached: " + expedition.creditedBlocks()
+                + " net blocks; check observations for " + (journey ? active.target().substring(5) : active.target()), currentTick);
             return;
         }
         if (resourceSearch() && expedition.needsWood() && player.isOnGround() && !player.isTouchingWater()
@@ -6970,7 +6974,11 @@ final class TaskRunner {
                 + survey.snapshot().netBlocks() + " net blocks; reconsider course", currentTick);
             else if (journey) finishActive("partial", "no further net progress: " + expedition.netBlocks()
                 + " blocks; reconsider course", currentTick);
-            else finishActive("completed", surfaceScout ? "scouted surface terrain" : "explored terrain", currentTick);
+            else if (FieldWork.observation(active)) endObservation(currentTick);
+            else if (!passageCommitted() && !route.isMidPillar() && !route.isMidBridge() && player.isOnGround())
+                finishActive("partial", "survey made no further progress after " + expedition.creditedBlocks()
+                    + " net blocks", currentTick);
+            else exploreForResources(player, world, currentTick, "finishing the current crossing");
             return;
         }
         exploreForResources(player, world, currentTick, journey ? "traveling for " + active.target().substring(5)

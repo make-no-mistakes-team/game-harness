@@ -311,3 +311,18 @@ test("production loop handles delayed permissions, detours, protected waits and 
   expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
   expect(stdout).toContain("continuity loop checked");
 });
+
+test("a plain surface survey requests early continuation against physical distance, including a field survey", () => {
+  for (const source of ["model","field"]) {
+    const w = new PlanningWindow();
+    const activeTask = { ...cut, kind:"explore", target:"surface", count:96, source };
+    const state = { activeTask, inventory:{}, queuedTasks:[] };
+    const trip = { phase:"searching", terrain:"surface", netBlocks:90, creditedBlocks:9, targetBlocks:96 };
+    expect(w.inspect({...state,resourceExpedition:trip}).handoff).toBeUndefined();
+    const arriving = w.inspect({...state,resourceExpedition:{...trip, creditedBlocks:75}});
+    expect(arriving.handoff).toEqual({id:cut.id,reason:"arrival"});
+    expect(w.schedule(arriving).replenish).toBeTrue();
+    expect(w.inspect({...state,activeTask:{...activeTask,endingSoon:true},resourceExpedition:trip})
+      .handoff?.reason).toBe("partial");
+  }
+});

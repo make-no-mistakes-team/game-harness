@@ -224,7 +224,7 @@ final class FieldWork {
         if (work == null) return false;
         // A directed reserve can encounter another authorized lead. A
         // short nearby detour cannot recursively start a second one.
-        if ("field".equals(work.source())) return ResourceExpedition.directed(work) || work.kind() == TaskKind.NAVIGATE;
+        if ("field".equals(work.source())) return ResourceExpedition.measured(work) || work.kind() == TaskKind.NAVIGATE;
         return switch (work.kind()) {
             case EXPLORE, EXPLORE_CAVE, DIG_DOWN -> true;
             case NAVIGATE -> "model".equals(work.source());

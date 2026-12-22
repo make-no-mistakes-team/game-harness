@@ -25,6 +25,47 @@ final class SeekProgressTest {
     private final List<TaskReceipt> receipts = new ArrayList<>();
     private int tick, activeTicks;
 
+    @Test void aSurfaceScoutCountsNetBlocksAcrossAnInterruptionAndStartsANewQuotaAfterCompletion() {
+        var scout = new Task("field", EXPLORE, "surface", 24, null, true, "field");
+        begin(scout, at(0), false);
+        var survey = seeks.surface();
+        survey.choose(0);
+        for (int x = 0; x <= 16; x++) survey.observe(at(x), "taiga", ++tick);
+        assertEquals(24, survey.snapshot(true, false, false).targetBlocks());
+        assertFalse(survey.reached());
+        seeks.finish(scout, new TaskReceipt(scout.id(), "explore", scout.target(), "interrupted", "nearby", ++tick),
+            travel, 16);
+        begin(new Task("detour", GATHER_WOOD, "logs", 4, null, true, "field"), at(16), false);
+        seeks.surface().observe(at(16), "taiga", ++tick);
+        seeks.surface().observe(at(32), "taiga", ++tick);
+        begin(scout, at(32), false);
+        assertSame(survey, seeks.surface());
+        survey.observe(at(32), "taiga", ++tick);
+        assertEquals(16, survey.creditedBlocks());
+        for (int x=33; x<=40; x++) survey.observe(at(x), "taiga", ++tick);
+        assertTrue(survey.reached());
+        finish(scout, "completed");
+        begin(new Task("again", EXPLORE, "surface", 8, null, true, "model"), at(40), false);
+        seeks.surface().observe(at(40), "taiga", ++tick);
+        assertEquals(0, seeks.surface().creditedBlocks());
+        assertFalse(seeks.surface().reached());
+    }
+
+    @Test void retracingTheSameRidgeCannotEarnASuccessfulScoutOrRenewItsBudget() {
+        var scout = new Task("field", EXPLORE, "surface", 96, null, true, "field");
+        begin(scout, at(0), false);
+        var survey = seeks.surface();
+        survey.choose(0);
+        int elapsed = 0;
+        for (int step=0; step<=600; step++) {
+            survey.observe(at(8 - Math.abs(8 - (step % 16))), "taiga", ++tick);
+            elapsed = TaskRunner.effectiveActiveTicks(step, travel.journeyCredit(survey.travelBlocks(), step));
+            assertFalse(survey.reached());
+        }
+        assertTrue(TaskRunner.handoffDue(scout, elapsed, false, false));
+        assertEquals(8, survey.snapshot(true, false, false).bestNetBlocks());
+    }
+
     private Task request(String id, String label) {
         return new Task(id, EXPLORE, label, 48, new BlockPos(12, 65, 0), true, "model");
     }

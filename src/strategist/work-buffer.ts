@@ -145,6 +145,10 @@ function approachDistance(trip: Expedition, leadSec: number) {
   return trip.terrain === "underground" ? leadSec : 4 * leadSec;
 }
 
+function measuredTravel(work: Order) {
+  return work.kind === "explore" && (work.target.startsWith("seek:") || work.target === "surface" || work.target === "explore");
+}
+
 function remaining(snapshot: Snapshot, work: Order) {
   const { x, y, z, resourceExpedition: trip } = snapshot;
   if (work.kind === "navigate" && work.pos && x !== undefined && y !== undefined && z !== undefined) {
@@ -153,7 +157,7 @@ function remaining(snapshot: Snapshot, work: Order) {
     const radius = work.count > 0 ? Math.max(1.5, work.count) : 2.5;
     return Math.hypot(Math.floor(x) - tx, Math.floor(y) - ty, Math.floor(z) - tz) - radius;
   }
-  if (work.kind === "explore" && work.target.startsWith("seek:") && trip && trip.phase !== "paused"
+  if (measuredTravel(work) && trip && trip.phase !== "paused"
       && work.count > 0 && trip.targetBlocks === work.count && trip.netBlocks !== undefined)
     return work.count - Math.min(trip.netBlocks, trip.creditedBlocks ?? trip.netBlocks);
 }
@@ -264,8 +268,8 @@ export class PlanningWindow {
     // once on approach, while there is still time to supply the next leg.
     const onlyPartial = guarded && !independent && !idleOptions && !depositId;
     const active = snapshot.activeTask;
-    const trip = active && active === orders[0] && active.kind === "explore"
-      && active.target.startsWith("seek:") && snapshot.resourceExpedition?.targetBlocks === active.count
+    const trip = active && active === orders[0] && measuredTravel(active)
+      && snapshot.resourceExpedition?.targetBlocks === active.count
       ? snapshot.resourceExpedition : undefined;
     const first = this.distances[0];
     const last = this.distances.at(-1);

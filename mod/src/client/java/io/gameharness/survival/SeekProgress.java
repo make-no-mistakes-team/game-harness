@@ -45,7 +45,7 @@ final class SeekProgress {
     }
 
     boolean admit(Task task, Vec3d pos, boolean underground, boolean ceiling) {
-        if (ResourceExpedition.directed(task)) {
+        if (ResourceExpedition.measured(task)) {
             if (owner == task) {
                 // A side trip may end beneath a roof or out in daylight.
                 underground = caveSearch;
@@ -78,7 +78,7 @@ final class SeekProgress {
 
     void finish(Task work, TaskReceipt result, TravelProgress travel, int activeTicks) {
         cave.pause();
-        if (ResourceExpedition.directed(work)) journey.pause();
+        if (ResourceExpedition.measured(work)) journey.pause();
         if (work != owner) return;
         if (result != null && "interrupted".equals(result.outcome())) paused = travel.budget(activeTicks);
         else if (!"model".equals(work.source())) owner = null;

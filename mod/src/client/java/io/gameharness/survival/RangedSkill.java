@@ -43,6 +43,9 @@ final class RangedSkill {
     private Entity focus, lastPart;
     private Vec3d lastPoint, motion = Vec3d.ZERO;
     private int seenAt, startedAt, blockedTicks, confirmed, attacks, misses;
+    private int releasedAt = -1, arrivalTicks;
+    int flightTicks(int tick) { return tick == releasedAt ? arrivalTicks : -1; }
+    int releasedTarget(int tick) { return tick == releasedAt && focus != null ? focus.getId() : -1; }
     private boolean drawing, swapping;
 
     RangedSkill(MinecraftClient client, Motor motor, Perception perception, GuiHands gui) {
@@ -319,6 +322,8 @@ final class RangedSkill {
                     () -> client.interactionManager.stopUsingItem(player)))
                 return stop("encounter changed before release");
             drawing = false;
+            releasedAt = tick;
+            arrivalTicks = (int) Math.ceil(shot.ticks());
             impact.attack(tick, shot.ticks(), focus instanceof EndCrystalEntity ? focus.getPos() : null);
             attacks++;
             misses++;

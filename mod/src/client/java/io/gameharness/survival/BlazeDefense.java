@@ -20,6 +20,9 @@ final class BlazeDefense {
     private int since, lastGroup, lastShot = -100, lastPressure = -100;
     private BlockPos column, pending;
     private Item material;
+    void recordPayment(SafetyProgress safety, int tick) {
+        if (pending != null && issued == tick) safety.placed(tick, pending, material, before);
+    }
     private int begun, issued, spent, before, quiet;
 
     void reset() {

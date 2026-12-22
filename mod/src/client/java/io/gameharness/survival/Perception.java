@@ -601,7 +601,8 @@ final class Perception {
                 if (survey) outlook.ray(ry, rp, length);
             }
         }
-        if (survey) outlook.finish(player.getBlockPos());
+        // A look from the apex of a jump is not a stance to walk back to.
+        if (survey && player.isOnGround() && !player.isInLava()) outlook.finish(player.getBlockPos());
         // Trace the near-horizontal band at finer pitch spacing. Far-bank footing,
         // the water surface and the two air cells above it are different observations.
         if (pitch >= -14 && pitch <= 26) {

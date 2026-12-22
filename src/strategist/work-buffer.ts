@@ -15,6 +15,7 @@ export interface Order {
 export interface Expedition {
   phase: string;
   terrain?: string;
+  bearingDegrees?: number;
   netBlocks?: number;
   creditedBlocks?: number;
   bestNetBlocks?: number;
@@ -37,8 +38,10 @@ interface Snapshot {
   y?: number;
   z?: number;
   resourceExpedition?: Expedition;
+  dimension?: string;
   combat?: { foodCount?: number; rawMeat?: number };
-  environment?: { oreDeposits?: Record<string, { sites?: { access: string }[] }> };
+  environment?: { oreDeposits?: Record<string, { sites?: { access: string }[] }>;
+    outlook?: { blocksFromView?: number; canRetrace?: boolean } };
 }
 
 // Treat alternative verbs for the same inventory total as one objective.
@@ -133,7 +136,8 @@ export interface WorkBuffer {
   handoff?: { id: string; reason: "partial" | "arrival" | "collection" };
   arrivalSlot?: boolean;
   deferRefill?: boolean;
-  routeRisk?: { id: string; reason: "probe" | "retreat" };
+  routeRisk?: { id: string; reason: "probe" | "retreat" | "obstructed" };
+  survey?: { bearing?: number; canRetrace?: boolean; hasReturn: boolean };
 }
 
 function approachDistance(trip: Expedition, leadSec: number) {
@@ -153,7 +157,7 @@ function remaining(snapshot: Snapshot, work: Order) {
     return work.count - Math.min(trip.netBlocks, trip.creditedBlocks ?? trip.netBlocks);
 }
 
-function routeRisk(work: Order, trip: Expedition, y: number | undefined, leadSec: number): WorkBuffer["routeRisk"] {
+function routeRisk(work: Order, trip: Expedition, y: number | undefined, leadSec: number, nether: boolean): WorkBuffer["routeRisk"] {
   if (trip.terrain !== "underground" || trip.phase === "paused" || trip.phase === "distance_reached") return;
   // CaveJourney tries eight-block probes. A rejected leg followed by
   // losing most of that ground may leave no safe alternative.
@@ -166,6 +170,8 @@ function routeRisk(work: Order, trip: Expedition, y: number | undefined, leadSec
       && trip.cutsWithoutView >= Math.max(10, 24 - 2 * leadSec)
       && (level === undefined || y !== undefined && Math.abs(Math.floor(y) - level) <= 4))
     return { id: work.id, reason: "probe" };
+  if (nether && work.source === "model" && (trip.phase === "detour" || trip.phase === "blocked")
+      && !work.target.startsWith("seek:underground:")) return { id: work.id, reason: "obstructed" };
 }
 
 // A dependent chain can collapse on a short result. Even on success, a
@@ -198,6 +204,7 @@ export class PlanningWindow {
   private askedDiscovery?: string;
   private askedHandoff?: string;
   private askedRisk?: string;
+  private askedDetour?: string;
 
   recordOrders(elapsedMs: number) {
     this.samples.push(elapsedMs);
@@ -252,7 +259,8 @@ export class PlanningWindow {
     const discovery = !cooking && !depositId && tail && tail.id !== this.askedDiscovery
       && Array.isArray(sites) && sites.some(site => site?.access === "here" || site?.access === "walk")
       ? { id: tail.id, ore: tail.target } : undefined;
-    const guarded = !!search && snapshot.fieldWork?.some(rule => rule.when === "if_partial" && rule.after === search.id);
+    const branch = search && snapshot.fieldWork?.find(rule => rule.when === "if_partial" && rule.after === search.id);
+    const guarded = !!branch;
     const state = cooking ? "cooking" : !orders.length ? "empty"
       : independent || idleOptions || (guarded && !depositId) ? "buffered" : "uncovered";
     // A contingency cannot fire after an ordinary distance receipt. Ask
@@ -283,9 +291,15 @@ export class PlanningWindow {
     const deferRefill = orders.length === 1 && (lastStride || active?.kind === "navigate" && left !== undefined
       || trip && (trip.phase === "searching" || trip.phase === "detour" && (speed ?? 0) > 1)
         && (!trip.targetBlocks || trip.targetBlocks > 2 * approachDistance(trip, leadSec)));
+    const nether = snapshot.dimension === "minecraft:the_nether";
     const risk = state === "uncovered" && trip && active && !handoff && !lastStride && active.id !== this.askedRisk
-      ? routeRisk(active, trip, snapshot.y, leadSec) : undefined;
+      ? routeRisk(active, trip, snapshot.y, leadSec, nether && active.id !== this.askedDetour) : undefined;
+    const survey = nether && trip && orders.length === 1 && !idleOptions ? {
+      bearing: trip.bearingDegrees, canRetrace: snapshot.environment?.outlook?.canRetrace,
+      hasReturn: branch?.kind === "navigate",
+    } : undefined;
     return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery, handoff,
+      survey,
       arrivalSlot: onlyPartial && handoff?.reason === "arrival" && (snapshot.fieldWork?.length ?? 0) < 3 ? true : undefined,
       deferRefill: deferRefill || undefined, routeRisk: risk,
       searchId: !guarded && (snapshot.fieldWork?.length ?? 0) < 3 ? search?.id : undefined };
@@ -310,12 +324,13 @@ export class PlanningWindow {
     if (buffer.depositId) this.askedDeposit = buffer.depositId;
     if (buffer.discovery) this.askedDiscovery = buffer.discovery.id;
     if (buffer.handoff) this.askedHandoff = buffer.handoff.id;
-    if (buffer.routeRisk) this.askedRisk = buffer.routeRisk.id;
+    if (buffer.routeRisk?.reason === "obstructed") this.askedDetour = buffer.routeRisk.id;
+    else if (buffer.routeRisk) this.askedRisk = buffer.routeRisk.id;
   }
 
   reset() {
     this.distances = [];
-    this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = this.askedRisk = undefined;
+    this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = this.askedRisk = this.askedDetour = undefined;
   }
 }
 
@@ -332,10 +347,12 @@ export function continuityPrompt(buffer: WorkBuffer) {
   }
   if (buffer.state !== "empty" && buffer.state !== "uncovered") return "";
   if (buffer.routeRisk) {
-    const warning = buffer.routeRisk.reason === "probe"
+    const warning = buffer.routeRisk.reason === "obstructed"
+      ? "The player is detouring around an obstacle and may have to stop before the next reply."
+      : buffer.routeRisk.reason === "probe"
       ? "The survey has cut through rock without finding an opening."
       : "The underground detour has lost ground after a failed approach.";
-    const reserve = buffer.searchId ? "Plan for a partial result now. If the safe next step is to back out of a blind Nether probe, send tasks=[], replaceQueue=false, fieldWork=[{when:'if_partial',kind:'navigate',target:'last_opening',count:2}]. This will not interrupt a successful search. Otherwise consider an if_partial search in a different direction."
+    const reserve = buffer.searchId ? "Plan for a partial result now using tasks=[], replaceQueue=false, fieldWork with one if_partial alternative. For a useful onward leg or flank, choose explore with a new seek: purpose, distance and explicit bearing. Choose navigate last_opening only to take a different exit from that opening."
       : "This journey has no if_partial slot. Use replaceQueue=false to append independent work or grant idle fieldWork only if it would help after either outcome.";
     return `${warning} This leg may stop short. ${reserve} A keep with no fallback leaves the player waiting for another decision if the search fails.`;
   }
@@ -351,4 +368,20 @@ export function continuityPrompt(buffer: WorkBuffer) {
     ? "The current deposit can finish the interrupted search. Consider a useful follow-on, including an idle smelt conditional on enough stock. Do not spend uncollected stock."
     : buffer.searchId ? "If the search succeeds you may want to reassess. If it runs out of leads, you can separately authorize one bounded search elsewhere with if_partial." : "";
   return `${reason} ${opportunity} When useful, append an independent next result with replaceQueue=false or authorize an idle fieldWork alternative that will still be needed if this work ends early. Nearby rules need a matching lead. Avoid duplicate spending or busywork. Wait for fresh evidence when no safe next step is known.`;
+}
+
+/** Reassessing an arrival and arranging the next safe leg are compatible.
+ * The player may interrupt the reserve on a real discovery or a hazard. */
+export function surveyHandoff(buffer: WorkBuffer): string {
+  const survey = buffer.survey;
+  if (!survey) return "";
+  const { bearing, canRetrace, hasReturn } = survey;
+  const heading = bearing != null && bearing >= 0 ? ` Current bearing ${bearing}°.` : "";
+  const returnAdvice = canRetrace === false
+    ? " There is no eligible last_opening return here. It needs a view more than 4 and at most 48 blocks away." : "";
+  if (buffer.state === "buffered" && !buffer.handoff && !hasReturn) return "";
+  const choice = buffer.handoff || hasReturn || !buffer.searchId
+    ? "For a general survey, append a short useful next leg or authorize an idle seek with a bearing that works even if the current leg stops early. Check the existing partial branch first."
+    : "If the survey fails, grant an if_partial seek with a bearing now. For a funded breakthrough use seek:underground: with a new purpose. If useful either way, an idle seek works after arrival too.";
+  return `A new decision can take ${buffer.leadSec}s. Prepare travel through ordinary uncertainty while the player is moving.${heading}${returnAdvice} ${choice} Avoid walking back only to extend the same tunnel. Java will refuse unsafe steps. Preserve a safe stop if there is a specific competing objective or no useful continuation.`;
 }

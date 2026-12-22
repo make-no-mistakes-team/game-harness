@@ -12,7 +12,7 @@ import { displayThought } from "./thought-text.ts";
 import { ExpeditionExperience } from "./experience.ts";
 import { JourneyReview, type TravelSightings } from "./journey-review.ts";
 import { fieldWorkParameter, parseFieldWork, type FieldRule } from "./field-work.ts";
-import { continuityPrompt, itinerary, PlanningWindow, type Expedition, type Order, type WorkBuffer } from "./work-buffer.ts";
+import { continuityPrompt, itinerary, PlanningWindow, surveyHandoff, type Expedition, type Order, type WorkBuffer } from "./work-buffer.ts";
 import { PlanTimeline, unseenWork, type OrderDisposition } from "./plan-timeline.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
@@ -124,8 +124,8 @@ const PLAN_TOOL: Tool = {
     additionalProperties: false,
     required: ["rationale", "memoryNotes", "replaceQueue", "excavationMode", "combatStance", "descentMethod", "waitStyle", "goalComplete", "tasks", "fieldWork"],
     properties: {
-      rationale: { type: "string", description: "Concise 1-2 sentence explanation of this decision." },
-      memoryNotes: { type: "string", description: "Persistent compact notebook carried to future turns: landmark coords (base/cave/lava/portal/death), current milestone, and failed approaches to avoid." },
+      rationale: { type: "string", description: "One short sentence naming the action and why, or a supported custom completion report." },
+      memoryNotes: { type: "string", description: "Use an empty string to retain unchanged notes. Replace only for durable changes to the route, landmarks, reserves or objective. Preserve return coordinates." },
       replaceQueue: { type: "boolean", description: "True to change priorities at the next safe boundary. False appends behind active and queued work; it does not interrupt a journey." },
       excavationMode: { type: "string", enum: ["safe_staircase", "fast"] },
       combatStance: { type: "string", enum: [...COMBAT_STANCES] },
@@ -710,6 +710,10 @@ export function composeMacroStrategist(options: StrategistOptions,
     const learned = experience.context(st);
     if (learned) parts.push(`Expedition experience (recent episodes in this life; measured lessons across ordinary runs; estimates, not orders):\n${JSON.stringify(learned)}`);
     if (invalidOrder) parts.push(`Your previous plan was rejected. ${invalidOrder} Use submit_survival_plan exactly once.`);
+    if (!preparingTail && !st.combat?.incomingArrow && !st.combat?.visibleThreatCount) {
+      const next = surveyHandoff(buffer);
+      if (next) parts.push(next);
+    }
     // The full exchange is retained only after the player acknowledges the plan.
     parts.push(`Live state:\n${JSON.stringify(st)}`);
     let thinking = "";

@@ -128,6 +128,7 @@ final class Outlook {
 
     JsonObject summary(BlockPos feet) {
         var summary = new JsonObject();
+        summary.addProperty("canRetrace", returnPoint(feet) != null);
         var views = new JsonObject();
         for (int i = 0; i < 8; i++) {
             int width = width(i);

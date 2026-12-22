@@ -88,6 +88,10 @@ final class OutlookTest {
         var tunnel = feet.west(17);
         sky.begin(tunnel, 100, -90);
         assertEquals(feet, sky.returnPoint(tunnel));
+        assertTrue(sky.summary(tunnel).get("canRetrace").getAsBoolean());
+        assertFalse(sky.summary(feet.east(4)).get("canRetrace").getAsBoolean());
+        assertTrue(sky.summary(feet.east(4).north()).get("canRetrace").getAsBoolean());
+        assertFalse(sky.summary(feet.west(49)).get("canRetrace").getAsBoolean());
         assertNull(sky.returnPoint(feet.west(49)));
         assertNull(sky.returnPoint(feet.east(3)));
         var view = sky.summary(tunnel).getAsJsonObject("viewpoints").getAsJsonObject("E");

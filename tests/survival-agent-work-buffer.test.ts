@@ -1,11 +1,35 @@
 import { expect, test } from "bun:test";
-import { continuityPrompt, itinerary, PlanningWindow } from "../src/strategist/work-buffer.ts";
+import { continuityPrompt, itinerary, PlanningWindow, surveyHandoff } from "../src/strategist/work-buffer.ts";
 
 const cut = { source: "model", id: "cut", kind: "gather_block", target: "stone", count: 8 };
 const craft = { source: "model", id: "make", kind: "craft", target: "furnace", count: 1, prerequisite: "cut" };
 const cook = { source: "model", id: "cook", kind: "smelt", target: "sand", count: 5, prerequisite: "make" };
 const last = { source: "model", id: "place", kind: "place_block", target: "glass", count: 1, prerequisite: "cook" };
 const inspect = { source: "local", id: "inspect", kind: "explore", target: "inspect", count: 1 };
+
+test("a detour at the last Nether viewpoint needs a different option before the player stops", () => {
+  const window = new PlanningWindow();
+  window.recordOrders(7200);
+  const seek = { ...cut, kind: "explore", target: "seek:foothills", count: 160 };
+  const trip = { phase: "detour", terrain: "underground", netBlocks: 35, targetBlocks: 160,
+    cutsWithoutView: 0, bearingDegrees: 270 };
+  const view = { dimension: "minecraft:the_nether", activeTask: seek, queuedTasks: [], inventory: {},
+    resourceExpedition: trip, environment: { outlook: { canRetrace: false } } };
+  const risk = window.inspect(view);
+  expect(risk.routeRisk?.reason).toBe("obstructed");
+  expect(surveyHandoff(risk)).toContain("no eligible last_opening");
+  expect(surveyHandoff(risk)).toContain("270°");
+  window.requested(risk);
+  expect(window.schedule(window.inspect(view)).replenish).toBeFalse();
+  const retreat = window.inspect({ ...view, resourceExpedition: { ...trip, bestNetBlocks: 42 } });
+  expect(retreat.routeRisk?.reason).toBe("retreat");
+  const arrival = window.inspect({ ...view, resourceExpedition: { ...trip, netBlocks: 153 } });
+  expect(arrival.handoff?.reason).toBe("arrival");
+  expect(surveyHandoff(arrival)).toContain("idle seek");
+  window.reset();
+  expect(surveyHandoff(window.inspect({ ...view, queuedTasks: [cook] }))).toBe("");
+  expect(surveyHandoff(window.inspect({ ...view, dimension: "minecraft:overworld" }))).toBe("");
+});
 const start = { activeTask: cut, queuedTasks: [craft, cook, last], inventory: {} };
 
 test("a full dependent tail needs one early review, without polling again on each head transition", () => {

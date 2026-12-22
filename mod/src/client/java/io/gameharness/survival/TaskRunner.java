@@ -9131,7 +9131,8 @@ final class TaskRunner {
     private Task fieldTask(ClientPlayerEntity player, int tick, boolean idle) {
         if (!modelControlled || !inventorySettled() || player.isUsingItem() || player.hasVehicle()
                 || !player.isOnGround() || player.isTouchingWater() || player.isInLava()
-                || player.getHealth() <= 10 || !perception.visibleHostiles().isEmpty()) return null;
+                || player.getHealth() <= 10 || player.isOnFire() || perception.hasIncomingArrow()
+                || !perception.visibleHostiles().isEmpty() && !perception.canSurvey(player)) return null;
         Task next = fieldWork.choose(idle, safeExcavationMode, player.getBlockPos(), tick, this::satisfiedNow,
             request -> resolveFieldTask(request, player, tick));
         if (next != null && tracer != null) {

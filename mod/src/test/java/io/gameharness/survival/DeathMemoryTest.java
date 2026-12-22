@@ -109,14 +109,14 @@ final class DeathMemoryTest {
         rest.remove("cobblestone");
         rest.put("iron_pickaxe", 1);
         memory.observeInventory(SITE.east(8), DIM, 230, rest);
-        assertEquals(Map.of("iron_pickaxe", 1), memory.lastDeath().missingItems());
+        assertEquals(Map.of("iron_pickaxe", 1), memory.deathAt(null, DIM).missingItems());
         memory.observeInventory(SITE, DIM, 235, firstPile);
         memory.observeInventory(SITE, DIM, 240, Map.copyOf(rest));
-        assertFalse(memory.lastDeath().recovered(), "moving the same pick twice is not a second pick");
+        assertFalse(memory.deathAt(null, DIM).recovered(), "moving the same pick twice is not a second pick");
         rest.put("iron_pickaxe", 2);
         memory.observeInventory(SITE, DIM, 245, rest);
-        assertTrue(memory.lastDeath().recovered());
-        assertFalse(memory.lastDeath().partial());
+        assertTrue(memory.deathAt(null, DIM).recovered());
+        assertFalse(memory.deathAt(null, DIM).partial());
     }
 
     @Test void onlyNewMatchingStockNearALiveSiteCounts() {
@@ -128,8 +128,8 @@ final class DeathMemoryTest {
         memory.observeInventory(SITE, DIM, 160, pick);
         memory.observeInventory(SITE, "minecraft:the_nether", 170, Map.of("iron_pickaxe", 2));
         memory.observeInventory(SITE, DIM, 6100, Map.of("iron_pickaxe", 3));
-        assertFalse(memory.lastDeath().recovered());
-        assertFalse(memory.lastDeath().partial());
+        assertFalse(memory.deathAt(null, DIM).recovered());
+        assertFalse(memory.deathAt(null, DIM).partial());
     }
 
     @Test void aSecondDeathRetainsBothLocationsAndTheirIndependentDeadlines() {
@@ -157,7 +157,7 @@ final class DeathMemoryTest {
         var memory = new DeathMemory();
         memory.remember(DeathMemory.loss(1, 100, SITE, DIM, "fall", true, Map.of("diamond_pickaxe", 1)));
         memory.remember(DeathMemory.loss(2, 200, SITE.west(30), DIM, "fall", true, Map.of()));
-        assertEquals(SITE, memory.lastDeath().pos());
+        assertEquals(SITE, memory.deathAt(SITE, DIM).pos());
         assertEquals(2, memory.deathAt(null, DIM).life());
         assertFalse(memory.deathAt(null, DIM).recovered());
     }

@@ -91,7 +91,10 @@ public final class AgentClient implements ClientModInitializer {
         active = this;
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> shutdown("actor_exit"));
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            shutdown("actor_exit");
+            if (strategist != null) strategist.finishShutdown();
+        });
     }
 
     /** Recheck a held mining action against the actual ray just before vanilla consumes it. */
@@ -129,6 +132,9 @@ public final class AgentClient implements ClientModInitializer {
         deathMemory = new DeathMemory();
         progressMonitor = new ProgressMonitor();
         tasks = new TaskRunner(client, motor, perception, pathfinder, route, gui, reflexes, descent, caves, portal, goal);
+        String prepared = System.getProperty("gh.agent.diagnostic_order");
+        if (prepared != null) tasks.useDiagnosticOrderOnly(prepared);
+        else if (!diagnosticRevealOres && Boolean.getBoolean("gh.agent.fresh")) tasks.enableOpening();
         tasks.attachMonitors(deathMemory, progressMonitor);
         perception.onExplosion(tasks.ranged::explosion);
         tracer = new BehaviorTracer(directory, startWallMs);
@@ -136,11 +142,8 @@ public final class AgentClient implements ClientModInitializer {
         pastime.attachTracer(tracer);
         tasks.attachTracer(tracer);
         strategist = StrategistBridge.open(directory, goal);
-        if (strategist != null) {
-            tasks.setModelControlled(true);
-        } else if ("beat_game".equals(goal) || "custom".equals(goal)) {
-            throw new IllegalStateException("This objective requires a model strategist.");
-        }
+        if (strategist == null) throw new IllegalStateException("No authorized work channel for this launch.");
+        strategist.observations.attach(tasks, perception);
         pauses = new AgentPauseEpisodes(directory, 0);
         cameraTrace = new CameraTrace(directory, startWallMs);
         motor.attachCameraTrace(cameraTrace);
@@ -151,6 +154,11 @@ public final class AgentClient implements ClientModInitializer {
         if (Files.exists(runnerStopMarker, LinkOption.NOFOLLOW_LINKS)) {
             if (!ended) {
                 if (tick > 0 && (wasDead || client.world != null && client.player != null && client.player.isAlive())) {
+                    if (!wasDead && client.player.getWorld() == client.world && !client.player.isRemoved()
+                            && client.world.getRegistryKey() == campaign.dimension()) {
+                        strategist.observations.begin(client.player, life, visit, (int) tick);
+                        publishFinalStrategy(client);
+                    }
                     publishProgress(client, "stopping for runner", false, wasDead ? "death_screen" : "playing");
                 }
                 shutdown("runner_stop");
@@ -183,6 +191,8 @@ public final class AgentClient implements ClientModInitializer {
             pastime.cancel();
             motor.releaseKeys();
             if (!wasDead) {
+                strategist.observations.begin(player, life, visit, (int) tick);
+                strategist.observations.death(player);
                 gui.revoke();
                 reflexes.cancelShelterRequest();
                 wasDead = true;
@@ -207,6 +217,9 @@ public final class AgentClient implements ClientModInitializer {
         var dimension = client.world.getRegistryKey();
         var previousDimension = campaign.dimension();
         boolean transferred = campaign.observeAlive(dimension, respawned);
+        // A transfer can settle work immediately, before the next perception pass.
+        strategist.observations.begin(player, respawned ? life + 1 : life,
+            respawned || transferred ? visit + 1 : visit, (int) tick);
         if (tick == 1 || transferred || respawned) caves.enterDimension(dimension);
         if (respawned || transferred) {
             visit++;
@@ -238,7 +251,9 @@ public final class AgentClient implements ClientModInitializer {
         boolean arriving = arrival.active(tick);
         if (!arriving && hasAchievedGoal(player)) {
             // A transfer can end the attempt before the next periodic state.
-            if (strategist != null) publishStrategy(client);
+            perception.enterDimension(dimension);
+            tasks.observeEffects((int) tick);
+            publishFinalStrategy(client);
             publishProgress(client, "goal reached: " + goal, true, "playing");
             appendEvent("goal_won", "Achieved goal " + goal + " at tick " + tick);
             shutdown("goal_completed");
@@ -255,6 +270,8 @@ public final class AgentClient implements ClientModInitializer {
 
         // 3. Tick perception (sight rays + optical sight + combat flow + optional diagnostic ore scan)
         perception.tick((int) tick);
+        strategist.observations.perceive(player, perception);
+        tasks.observeEffects((int) tick);
         if (deathMemory != null) deathMemory.observeAlive(player, client.world, perception, (int) tick);
         descent.tickTelemetry(player, client.world, (int) tick);
         if (portal != null) portal.tickTelemetry(client.world, (int) tick);
@@ -272,11 +289,14 @@ public final class AgentClient implements ClientModInitializer {
         if (strategist != null && !player.isSleeping() && !arriving) {
             StrategistBridge.IncomingPlan plan = strategist.pollNewPlan();
             if (plan != null) {
-                var result = plan.admit(tasks, life, dimension.getValue().toString(), visit, (int) tick);
+                var result = strategist.observations.canAdmit()
+                    ? plan.admit(tasks, life, dimension.getValue().toString(), visit, (int) tick)
+                    : OrderLedger.decline(plan.tasks(), "critical observation history incomplete").admission();
                 strategist.acknowledge(plan.planId(), tick, result);
+                strategist.observations.admission(plan.planId(), result);
                 decided = true;
                 if (!result.accepted()) {
-                    appendEvent("model_plan_declined", plan.planId() + " " + result.reason());
+                    appendEvent(tasks.diagnosticOrderOnly() ? "diagnostic_plan_declined" : "model_plan_declined", plan.planId() + " " + result.reason());
                     plan = null;
                 }
             }
@@ -285,14 +305,14 @@ public final class AgentClient implements ClientModInitializer {
                     reflexes.setCombatStance(CombatPlanner.CombatStance.parse(plan.combatStance()));
                 }
                 if (!plan.waitStyle().isEmpty()) pastime.prefer(plan.waitStyle());
-                appendEvent("model_plan_applied", plan.planId()
+                appendEvent(tasks.diagnosticOrderOnly() ? "diagnostic_plan_applied" : "model_plan_applied", plan.planId()
                     + " [stance=" + (plan.combatStance().isEmpty() ? "unchanged" : plan.combatStance())
                     + ", descent=" + (plan.descentMethod() == null ? "unchanged" : plan.descentMethod().wireName())
                     + "]: " + plan.rationale());
                 if (CampaignProof.acceptsReport(goal, plan.goalComplete())) {
                     // Don't wait for the periodic snapshot: the host needs this
                     // plan's acknowledgment to attach the unverified report.
-                    publishStrategy(client);
+                    publishFinalStrategy(client);
                     publishProgress(client, "model reported completion (unverified)", true, "playing");
                     shutdown("goal_completed");
                     return;
@@ -301,6 +321,7 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 5. Run motor tick -> survival reflexes -> foreground tasks!
+        if (!strategist.observations.canAdmit()) tasks.stopDispatch();
         motor.beginTick((int) tick);
         gui.beginTick();
         boolean reflexActive = !player.isSleeping() && reflexes.tick((int) tick, tasks.beforeReflexes((int) tick));
@@ -334,6 +355,8 @@ public final class AgentClient implements ClientModInitializer {
         }
         tasks.observeTravel(player, reflexActive, (int) tick);
         motor.applyKeys();
+        strategist.observations.observeWork(player, tasks, motor, reflexActive,
+            arriving || settledShelter || player.isSleeping() || tasks.confirmedSmeltWait((int) tick));
 
         // 6. Publish pause-timeline evidence & structured behavior trace
         samplePauseTimeline(player, reflexActive);
@@ -342,7 +365,7 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!
-        if (strategist != null && (decided || transferred || respawned || tick % 15 == 0 || tick <= 2))
+        if (decided || transferred || respawned || tick % 15 == 0 || tick <= 2 || strategist.observations.due())
             publishStrategy(client);
         long nowMs = System.currentTimeMillis();
         if (transferred || respawned || tick % 5 == 0 || nowMs - lastProgressWriteMs >= 250) {
@@ -350,6 +373,11 @@ public final class AgentClient implements ClientModInitializer {
             String st = reflexes.activeStatus() != null ? reflexes.activeStatus() : tasks.statusText();
             publishProgress(client, st, false, "playing");
         }
+    }
+
+    private void publishFinalStrategy(MinecraftClient client) {
+        strategist.observations.terminal(client.player, tasks, perception);
+        publishStrategy(client);
     }
 
     private void publishStrategy(MinecraftClient client) {
@@ -429,6 +457,7 @@ public final class AgentClient implements ClientModInitializer {
         obj.addProperty("deaths", deaths);
         obj.addProperty("respawns", respawns);
         obj.addProperty("life", respawns + 1);
+        obj.addProperty("visit", visit);
         obj.addProperty("life_phase", alive ? "playing" : "death_screen");
         obj.addProperty("rock_broken", tasks == null ? 0 : tasks.rockBrokenCount());
         if (descent != null) {

@@ -27,6 +27,9 @@ final class OrderLedger {
         }
     }
     record Change(Admission admission, boolean replacing, Task retained, Task refill) {}
+    @FunctionalInterface interface Guard {
+        String refusal(List<Task> jobs, boolean replacing);
+    }
     private record Slot(Task request, String workId) {}
     private record Finished(Task task, TaskReceipt receipt) {}
 
@@ -191,8 +194,14 @@ final class OrderLedger {
      */
     Change admit(Task owner, boolean retiring, Deque<Task> queue, List<Task> requests, boolean replace,
                  Set<String> seenIds, int basis, int tick, Predicate<Task> satisfied, Consumer<TaskReceipt> receipt) {
+        return admit(owner, retiring, queue, requests, replace, seenIds, basis, tick, satisfied, receipt,
+            (jobs, replacing) -> "");
+    }
+
+    Change admit(Task owner, boolean retiring, Deque<Task> queue, List<Task> requests, boolean replace,
+                 Set<String> seenIds, int basis, int tick, Predicate<Task> satisfied, Consumer<TaskReceipt> receipt,
+                 Guard guard) {
         Task active = retiring ? null : owner;
-        if (requests.isEmpty()) return new Change(new Admission(true, "", List.of()), false, active, null);
         if (requests.size() > 5) return decline(requests, "too many orders");
         var live = new ArrayList<Task>();
         if (active != null) live.add(active);
@@ -290,6 +299,10 @@ final class OrderLedger {
             dispositions.add(new Disposition(task.id(), shared ? "retained" : "waiting", work.id(), ""));
         }
 
+        // Check all grants against the resulting physical work before making
+        // any changes. A satisfied or aliased ordinal is not a new job.
+        String refusal = guard.refusal(List.copyOf(jobs), replacing);
+        if (!refusal.isEmpty()) return decline(requests, refusal);
         Task head = keepActive ? jobs.removeFirst() : null;
         // Local overlays have their own bounded skills. Never truncate a repair to make room.
         if (next.size() > MAX_SLOTS || jobs.stream().filter(OrderLedger::model).count() > MAX_PENDING)
@@ -303,7 +316,8 @@ final class OrderLedger {
         queue.clear();
         queue.addAll(jobs);
         if (!pending.isEmpty()) partialSearch = null;
-        if (replacing && active != null && model(active) && head == null) settling = active;
+        if (replacing && active != null && head == null && (model(active) || "field".equals(active.source())))
+            settling = active;
         slots = next;
         paused.removeIf(id -> slots.stream().noneMatch(s -> s.workId.equals(id)));
         terminals.forEach(receipt);
@@ -311,8 +325,9 @@ final class OrderLedger {
     }
 
     private static TaskReceipt result(Task task, String outcome, String detail, int tick) {
+        boolean blind = "blind".equals(outcome);
         return new TaskReceipt(task.id(), task.kind().name().toLowerCase(java.util.Locale.ROOT),
-            task.target(), outcome, detail, tick);
+            task.target(), blind ? "partial" : outcome, detail, tick, blind ? "blind" : "");
     }
 
     /** Return the physical result so detours and their parents see the same interruption. */
@@ -366,7 +381,7 @@ final class OrderLedger {
             }
             TaskReceipt settled = result(request, verdict, why, tick);
             receipt.accept(settled);
-            if (work.id().equals(request.id()) && isSearch(work) && "partial".equals(verdict))
+            if (work.id().equals(request.id()) && isSearch(work) && "partial".equals(settled.outcome()))
                 partialSearch = new Finished(work, settled);
             switch (verdict) {
                 case "failed", "blocked", "refused", "timeout" -> failed.add(request.id());

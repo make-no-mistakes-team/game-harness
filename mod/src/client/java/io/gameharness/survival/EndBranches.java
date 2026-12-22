@@ -1,0 +1,186 @@
+package io.gameharness.survival;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import io.gameharness.survival.TaskRunner.Task;
+import io.gameharness.survival.TaskRunner.TaskKind;
+import io.gameharness.survival.TaskRunner.TaskReceipt;
+import java.util.Deque;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import net.minecraft.block.Block;
+
+/** One decision about the end of one physical job. A conditional trip has
+ * its own ID and cannot inherit any of the options that started it. */
+final class EndBranches {
+    record Rule(String job, String when, Task next, Block landmark) {
+        Rule(String job, String when, Task next) { this(job, when, next, null); }
+        Rule {
+            var point = next.pos();
+            boolean valid = switch (next.kind()) {
+                case NAVIGATE -> point != null && next.count() >= 1 && next.count() <= 64;
+                case EXPLORE -> ResourceExpedition.directed(next) && next.count() >= 1 && next.count() <= 512
+                    && !next.target().replaceFirst("^seek:(surface:|underground:)?", "").isBlank();
+                default -> false;
+            };
+            if (!valid || job.isBlank() || next.id().equals(job) || next.prerequisite() != null
+                    || !"field".equals(next.source()) || next.target().isBlank() || next.target().length() > 85
+                    || point != null && (Math.abs((long) point.getX()) > 30_000_000
+                        || Math.abs((long) point.getZ()) > 30_000_000 || Math.abs((long) point.getY()) > 30_000_000)
+                    || !Set.of("blind", "partial", "blocked", "success").contains(when))
+                throw new IllegalArgumentException("invalid outcome alternative");
+        }
+
+        boolean repeats(Task other) {
+            return next.kind() == other.kind() && Objects.equals(next.pos(), other.pos())
+                && (next.kind() == TaskKind.NAVIGATE || next.target().equals(other.target()));
+        }
+
+        boolean overlaps(Rule other) { return when.equals(other.when) && repeats(other.next); }
+
+        Rule bind(Perception sight) {
+            if (next.kind() != TaskKind.NAVIGATE || sight == null) return this;
+            var seen = sight.getObserved(next.pos());
+            return seen == null ? this : new Rule(job, when, next, seen.getBlock());
+        }
+    }
+
+    private record Terminal(Task work, String result, int tick) {}
+    private record Decision(Rule rule, String result, String reason, int tick) {}
+    private List<Rule> rules = List.of();
+    private Terminal terminal;
+    private Decision last;
+    private int revised = -1;
+
+    void clear() {
+        rules = List.of();
+        terminal = null;
+        last = null;
+        revised = -1;
+    }
+
+    boolean pending() { return !rules.isEmpty(); }
+    boolean ready() { return pending() && terminal != null; }
+    List<Rule> rules() { return rules; }
+
+    private static Task tail(Task owner, java.util.SequencedCollection<Task> jobs) {
+        for (Task job : jobs.reversed()) if (!"local".equals(job.source())) return job;
+        return owner != null && !"local".equals(owner.source()) ? owner : null;
+    }
+
+    String refusal(List<Rule> offer, boolean replacing, List<Task> jobs, int basis, boolean legacy) {
+        if (offer == null) return "";
+        if (basis < revised) return "outcome alternatives changed since observation";
+        if (offer.isEmpty()) return "";
+        if (legacy) return "search already has an if_partial alternative";
+        Task parent = tail(null, jobs);
+        if (parent == null) {
+            if (replacing || terminal == null || terminal.tick <= basis || !jobs.stream().allMatch(FieldWork::observation)
+                    || offer.stream().noneMatch(r -> r.when.equals(terminal.result)))
+                return "no matching physical result since observation";
+            parent = terminal.work;
+        }
+        for (Rule rule : offer) {
+            if (!rule.job.equals(parent.id())) return "outcome needs the final physical job, not an alias";
+            if ("blind".equals(rule.when) && !ResourceExpedition.directed(parent))
+                return "only a directed survey can end blind";
+            if (rule.repeats(parent)) return "alternative repeats the same approach";
+            if (jobs.stream().anyMatch(t -> t.id().equals(rule.next.id())))
+                return "alternative identity already in use";
+        }
+        return "";
+    }
+
+    // Only call after committing the validated itinerary. An independent
+    // order outranks a previous conditional. An alias leaves the same tail.
+    void revise(List<Rule> offer, boolean replacing, Task owner, Deque<Task> queue, int tick) {
+        Task tail = tail(owner, queue);
+        if (tail != null || replacing) terminal = null;
+        if (offer != null || replacing) {
+            rules = offer == null ? List.of() : offer;
+            revised = tick;
+            if (rules.isEmpty()) terminal = null;
+            else if (terminal != null) match(tick);
+        } else if (pending() && tail != null && !tail.id().equals(rules.getFirst().job)) {
+            close("skipped", "independent work appended", tick);
+        }
+    }
+
+    void finish(Task work, TaskReceipt receipt, Deque<Task> queue) {
+        if ("local".equals(work.source()) || "interrupted".equals(receipt.outcome())) return;
+        if (pending() && !rules.getFirst().job.equals(work.id())) {
+            if (queue.stream().anyMatch(t -> rules.getFirst().job.equals(t.id()))) return;
+            close("skipped", "parent retired without a result", receipt.tick());
+        }
+        String result = switch (receipt.outcome()) {
+            case "completed" -> "success";
+            case "partial" -> "blind".equals(receipt.reasonCode()) ? "blind" : "partial";
+            case "failed", "timeout", "refused", "blocked" -> "blocked";
+            default -> "";
+        };
+        terminal = result.isEmpty() || !queue.isEmpty() ? null : new Terminal(work, result, receipt.tick());
+        if (!pending()) return;
+        if (terminal == null) close("skipped", "no eligible terminal result", receipt.tick());
+        else match(receipt.tick());
+    }
+
+    private void match(int tick) {
+        var matching = rules.stream().filter(r -> r.when.equals(terminal.result)).toList();
+        // A mismatched option never fired. A decision already in flight
+        // can still cover the actual result until something else starts.
+        if (matching.isEmpty()) last = new Decision(rules.getFirst(), "skipped", "actual result was " + terminal.result, tick);
+        rules = matching;
+    }
+
+    private void close(String result, String reason, int tick) {
+        last = new Decision(rules.getFirst(), result, reason, tick);
+        rules = List.of();
+        terminal = null;
+        revised = tick;
+    }
+
+    Task take(int tick, Function<Rule, String> refusal) {
+        if (!ready()) return null;
+        String first = null;
+        for (var option : rules) {
+            String reason = refusal.apply(option);
+            if (reason.isEmpty()) {
+                last = new Decision(option, "started", "", tick);
+                rules = List.of();
+                terminal = null;
+                revised = tick;
+                return option.next;
+            }
+            if (first == null) first = reason;
+        }
+        close("declined", first, tick);
+        return null;
+    }
+
+    void publish(JsonObject root, TaskRunner actor, Function<Rule, String> refusal) {
+        var list = new JsonArray();
+        for (var rule : rules) {
+            var item = new JsonObject();
+            String reason = refusal.apply(rule);
+            item.addProperty("job", rule.job);
+            item.addProperty("when", rule.when);
+            item.add("next", StrategistBridge.taskJson(rule.next, actor));
+            item.addProperty("ready", ready());
+            item.addProperty("eligible", reason.isEmpty());
+            item.addProperty("reason", reason);
+            list.add(item);
+        }
+        root.add("onEnd", list);
+        if (last == null) return;
+        var decision = new JsonObject();
+        decision.addProperty("job", last.rule.job);
+        decision.addProperty("when", last.rule.when);
+        decision.addProperty("id", last.rule.next.id());
+        decision.addProperty("result", last.result);
+        decision.addProperty("reason", last.reason);
+        decision.addProperty("tick", last.tick);
+        root.add("lastBranch", decision);
+    }
+}

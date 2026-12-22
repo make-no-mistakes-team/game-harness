@@ -128,6 +128,17 @@ final class CraftCapacity {
         return blocker == null ? stock.first : new Step(null, 0, blocker);
     }
 
+    record Wood(int stickBatches, int planks, int logs) {}
+
+    /** A single table and the remainder from one stick recipe serve all the
+     * queued crafts. Use the same intermediate costs when reserving fuel. */
+    Wood wood(int sticks, int boards, boolean needsTable) {
+        int batches = Math.ceilDiv(Math.max(0, sticks - available('s')), RecipeId.STICK.batch);
+        int planks = boards + batches * TaskPolicy.ingredientCount(RecipeId.STICK.rows, 'p')
+            + (needsTable && !hasTable() ? TaskPolicy.ingredientCount(RecipeId.CRAFTING_TABLE.rows, 'p') : 0);
+        return new Wood(batches, planks, Math.ceilDiv(Math.max(0, planks - available('p')), RecipeId.PLANKS.batch));
+    }
+
     private String prepare(RecipeId recipe, int executions, boolean tableNearby) {
         boolean makeTable = recipe.needsTable && !tableNearby && !hasTable();
         int coal = available('c');
@@ -139,14 +150,12 @@ final class CraftCapacity {
         String missing = TaskPolicy.missingIngredient(recipe.rows, recipe.needsTable, !makeTable,
             logsAvailable, havePlanks, haveSticks, available('r'), available('i'), available('d'), available('f'), coal);
         if (missing != null) return missing;
-        int sticks = TaskPolicy.ingredientCount(recipe.rows, 's') * executions;
-        int stickBatches = Math.ceilDiv(Math.max(0, sticks - haveSticks), RecipeId.STICK.batch);
-        int planks = TaskPolicy.ingredientCount(recipe.rows, 'p') * executions + 2 * stickBatches + (makeTable ? 4 : 0);
-        if (planks > 0) {
-            int logs = Math.ceilDiv(Math.max(0, planks - havePlanks), RecipeId.PLANKS.batch);
-            if (logsAvailable < logs) return "planks " + havePlanks + "/" + planks + " or " + logs + " logs";
-            String blocked = project(RecipeId.PLANKS, logs);
-            if (blocked == null) blocked = project(RecipeId.STICK, stickBatches);
+        var wood = wood(TaskPolicy.ingredientCount(recipe.rows, 's') * executions,
+            TaskPolicy.ingredientCount(recipe.rows, 'p') * executions, makeTable);
+        if (wood.planks > 0) {
+            if (logsAvailable < wood.logs) return "planks " + havePlanks + "/" + wood.planks + " or " + wood.logs + " logs";
+            String blocked = project(RecipeId.PLANKS, wood.logs);
+            if (blocked == null) blocked = project(RecipeId.STICK, wood.stickBatches);
             if (blocked == null && makeTable) blocked = project(RecipeId.CRAFTING_TABLE, 1);
             if (blocked != null) return blocked;
         }

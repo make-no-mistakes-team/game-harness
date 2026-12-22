@@ -23,13 +23,29 @@ import net.minecraft.world.World;
 
 /** A single Overworld worksite. Remember our own placements across respawns, never surrounding terrain. */
 final class Camp {
-    enum Result { RUNNING, COMPLETED, FAILED }
+    enum Result {
+        RUNNING, COMPLETED, PARTIAL, FAILED, RETIRED;
+
+        String outcome() {
+            return switch (this) {
+                case COMPLETED -> "completed";
+                case RETIRED, PARTIAL -> "partial";
+                case FAILED -> "failed";
+                case RUNNING -> throw new IllegalStateException("camp still active");
+            };
+        }
+    }
+
+    static Result loadResult(int requested, int loaded) {
+        return loaded <= 0 ? Result.FAILED : loaded < requested ? Result.PARTIAL : Result.COMPLETED;
+    }
     enum Operation { ESTABLISH, SMELT, RETURN, RESUPPLY, PACK, PORTABLE, ANCHOR }
     private enum Job { NONE, SWAP, CACHE, LOAD, COLLECT, UNLOAD }
     private final MinecraftClient client;
     private final Motor motor;
     private final Perception sight;
     private final GuiHands gui;
+    private final GuiHands.Allowance allowance;
     private final BedRest rest;
     private BlockPos bed, chest, furnace;
     private Map<String, Integer> cache = Map.of();
@@ -41,11 +57,43 @@ final class Camp {
     private BlockPos destination, placement, opening, recovering;
     private Item recoveryItem;
     private int started, phaseTick, count, before, openTick;
-    private boolean resting, unloaded, emptied;
+    private boolean resting, unloaded, emptied, retired;
+    private int moved;
+    private Cut cut;
+    private String receipt = "";
+
+    /** This object is the permission carried by a single held attack.
+     * A later pack cannot revive a previous tick's unconsumed swing. */
+    static final class Cut {
+        enum Step { STRIKE, COLLECT, RECEIVED, STOP, CHANGED }
+        private boolean retired, issued, broken;
+        private int before;
+
+        Cut(int carried) { before = carried; }
+
+        void retire() { retired = true; }
+
+        boolean issue(int carried, boolean safe) {
+            if (retired || broken || !safe) return false;
+            before = carried;
+            issued = true;
+            return true;
+        }
+
+        Step observe(boolean intact, boolean gone, int carried) {
+            if (gone && issued) {
+                broken = true;
+                return carried > before ? Step.RECEIVED : Step.COLLECT;
+            }
+            if (!intact || broken) return Step.CHANGED;
+            return retired ? Step.STOP : Step.STRIKE;
+        }
+    }
     private int placementSent = -1;
     private String status = "";
 
-    Camp(MinecraftClient client, Motor motor, Perception sight, GuiHands gui) {
+    Camp(MinecraftClient client, Motor motor, Perception sight, GuiHands gui, GuiHands.Allowance allowance) {
+        this.allowance = allowance;
         this.client = client;
         this.motor = motor;
         this.sight = sight;
@@ -67,7 +115,8 @@ final class Camp {
     }
 
     private boolean overworld() { return client.world != null && World.OVERWORLD.equals(client.world.getRegistryKey()); }
-    boolean committed() { return operation != null; }
+    boolean active() { return operation != null; }
+    boolean settling() { return active() && retired; }
     boolean owns(BlockPos pos) { return overworld() && (pos.equals(chest) || pos.equals(furnace) || pos.equals(bed)); }
     boolean reservesFurnace(BlockPos pos) { return pos.equals(furnace) && overworld(); }
     String status() { return status; }
@@ -91,27 +140,16 @@ final class Camp {
         return visit;
     }
 
-    boolean readyNearby(ClientPlayerEntity p, int tick) {
-        return overworld() && furnace != null && checkAt >= 0 && tick >= checkAt
-            && furnace.getSquaredDistance(p.getBlockPos()) <= 24 * 24;
-    }
-
     boolean canRest(ClientPlayerEntity p) {
         if (bed != null) return true;
         for (int i = 0; i < 36; i++) if (p.getInventory().getStack(i).isIn(ItemTags.BEDS)) return true;
         return false;
     }
 
-    String sleepChoice(ClientPlayerEntity player) {
-        if (!overworld() || !BedRest.night(client.world.getTimeOfDay()) || sight.isCombatFlowActive()) return null;
-        if (home() != null) return home().getSquaredDistance(player.getBlockPos()) <= 12 * 12 ? "anchor" : null;
-        return player.getBlockY() < 48 ? "anchor" : "portable";
-    }
-
     JsonObject describe(int tick) {
         var out = new JsonObject();
         out.addProperty("overworld", overworld());
-        out.addProperty("active", committed());
+        out.addProperty("active", active());
         if (bed != null) out.add("bed", coordinates(bed));
         if (chest != null) {
             out.add("chest", coordinates(chest));
@@ -126,7 +164,23 @@ final class Camp {
         return out;
     }
 
-    private static JsonArray coordinates(BlockPos p) {
+    JsonObject effects() {
+        var out = new JsonObject();
+        out.addProperty("phase", !active() ? checkAt >= 0 ? "recheck" : "idle" : job != Job.NONE ? job.name().toLowerCase(java.util.Locale.ROOT)
+            : cut != null ? cut.broken ? "pickup" : "cut" : placementSent >= 0 ? "placement"
+            : resting ? "sleep" : retired ? "retiring" : "approach");
+        if (operation != null) out.addProperty("operation", operation.name().toLowerCase(java.util.Locale.ROOT));
+        var site = recovering != null ? recovering : placement != null ? placement : opening != null ? opening
+            : job == Job.CACHE ? chest : checkAt >= 0 || job == Job.UNLOAD || job == Job.LOAD || job == Job.COLLECT ? furnace : null;
+        if (site != null) out.add("site", coordinates(site));
+        if (recovering != null) out.addProperty("item", net.minecraft.registry.Registries.ITEM.getId(recoveryItem).getPath());
+        if (bed != null) out.add("bed", coordinates(bed));
+        out.addProperty("moved", moved);
+        out.addProperty("retired", retired);
+        return out;
+    }
+
+    static JsonArray coordinates(BlockPos p) {
         var result = new JsonArray(3);
         result.add(p.getX()); result.add(p.getY()); result.add(p.getZ());
         return result;
@@ -136,10 +190,33 @@ final class Camp {
         operation = parse(task.kind() == TaskRunner.TaskKind.SLEEP, task.target());
         count = Math.clamp(task.count(), 1, 64);
         started = phaseTick = tick;
+        moved = 0;
+        receipt = "";
+        retired = false;
         if (gui.state() != GuiHands.State.IDLE) gui.abort();
     }
 
+    /** Freeze the transfer before its menu disappears. An issued placement
+     * or confirmed break can still be reconciled, without starting another. */
+    void retire(int tick) {
+        if (!active() || retired) return;
+        retired = true;
+        if (cut != null) cut.retire();
+        if (resting) rest.retire();
+        if (job == Job.CACHE || job == Job.UNLOAD) {
+            var result = gui.stopTransfer();
+            if (result != null) {
+                moved += result.moved();
+                if (job == Job.CACHE) cache = result.contents();
+            }
+        }
+        if (job == Job.LOAD || job == Job.COLLECT || job == Job.UNLOAD) checkAt = tick;
+        job = Job.NONE;
+    }
+
     void cancel() {
+        if (cut != null) cut.retire();
+        cut = null;
         if (resting) {
             bed = rest.retainedBed();
             rest.reset();
@@ -152,10 +229,15 @@ final class Camp {
     }
 
     private Result finish(boolean success, String detail) {
-        status = detail;
-        gui.abort();
+        return finish(success ? Result.COMPLETED : Result.FAILED, detail);
+    }
+
+    private Result finish(Result result, String detail) {
+        status = retired ? "camp action retired, " + moved + " items transferred" + receipt
+            + (detail.isEmpty() ? "" : ", " + detail) + (bed == null ? "" : ", bed retained") : detail;
+        if (!retired) gui.abort();
         cancel();
-        return success ? Result.COMPLETED : Result.FAILED;
+        return retired ? Result.RETIRED : result;
     }
 
     private Result walk(BlockPos p, String detail) {
@@ -168,10 +250,11 @@ final class Camp {
         destination = null;
         if (operation == null) return finish(false, "unknown camp action");
         if (!overworld()) return finish(false, "camp and sleep require the Overworld");
-        if (!p.isSleeping() && tick - started > 2400) return finish(false, "camp out of reach");
+        if (!p.isSleeping() && !retired && tick - started > 2400) return finish(false, "camp out of reach");
         if (resting) return sleep(tick);
         if (job != Job.NONE) return confirmJob(p, tick);
         if (recovering != null) return recover(p, tick);
+        if (retired && placementSent < 0 && operation != Operation.PACK) return finish(false, "");
         if (operation == Operation.PORTABLE || operation == Operation.ANCHOR) {
             if (!BedRest.night(client.world.getTimeOfDay())) return finish(false, "not night");
             if (operation == Operation.PORTABLE && bed != null) return finish(false, "pack the spawn bed before replacing it");
@@ -185,10 +268,14 @@ final class Camp {
         if (operation == Operation.ESTABLISH && chest == null) return place(p, tick, Blocks.CHEST);
         if (operation == Operation.SMELT && furnace == null) return place(p, tick, Blocks.FURNACE);
         if (operation == Operation.PACK) {
-            // Do not dismantle a spawn until everything else is safely in the player's inventory.
-            if (furnace != null) return unloaded ? dismantle(p, tick, furnace) : open(p, tick, furnace);
-            if (chest != null) return emptied ? dismantle(p, tick, chest) : open(p, tick, chest);
-            if (bed != null) return dismantle(p, tick, bed);
+            return switch (packStep(retired, furnace != null, unloaded, chest != null, emptied, bed != null)) {
+                case UNLOAD -> open(p, tick, furnace);
+                case EMPTY -> open(p, tick, chest);
+                case FURNACE -> dismantle(p, tick, furnace);
+                case CHEST -> dismantle(p, tick, chest);
+                case BED -> dismantle(p, tick, bed);
+                case STOP -> finish(false, "");
+            };
         }
         if (operation == Operation.ESTABLISH) return open(p, tick, chest);
         if (operation == Operation.SMELT) return open(p, tick, furnace);
@@ -197,6 +284,16 @@ final class Camp {
             return open(p, tick, furnace);
         if (home().getSquaredDistance(p.getBlockPos()) > 16) return walk(home(), "returning to camp");
         return finish(true, "back at camp");
+    }
+
+    enum PackStep { UNLOAD, FURNACE, EMPTY, CHEST, BED, STOP }
+
+    static PackStep packStep(boolean retired, boolean furnace, boolean unloaded,
+                             boolean chest, boolean emptied, boolean bed) {
+        if (retired) return PackStep.STOP;
+        if (furnace) return unloaded ? PackStep.FURNACE : PackStep.UNLOAD;
+        if (chest) return emptied ? PackStep.CHEST : PackStep.EMPTY;
+        return bed ? PackStep.BED : PackStep.STOP;
     }
 
     private Result sleep(int tick) {
@@ -216,6 +313,7 @@ final class Camp {
             sight.recordObserved(placement, client.world.getBlockState(placement), false);
             placement = null;
             placementSent = -1;
+            if (retired) return finish(false, "placement confirmed");
             phaseTick = tick;
             return Result.RUNNING;
         }
@@ -276,7 +374,7 @@ final class Camp {
                     case ESTABLISH -> GuiHands.CacheMode.DEPOSIT;
                     default -> GuiHands.CacheMode.WITHDRAW;
                 };
-                if (!gui.startCacheTransfer(mode)) return finish(false, "cannot access camp chest");
+                if (!gui.startCacheTransfer(mode, allowance)) return finish(false, "cannot access camp chest");
                 job = Job.CACHE;
             } else if (!isChest && client.currentScreen instanceof FurnaceScreen screen) {
                 var handler = screen.getScreenHandler();
@@ -291,7 +389,8 @@ final class Camp {
                     before = GuiHands.countItem(p, Items.RAW_IRON);
                     int batch = Math.min(count, Math.min(before, GuiHands.countFuelUnits(p)));
                     if (batch == 0) return finish(false, "need raw iron and fuel");
-                    gui.startFurnaceLoad(Items.RAW_IRON, batch);
+                    if (!gui.startFurnaceLoad(Items.RAW_IRON, batch, false, allowance))
+                        return finish(false, "camp furnace load unavailable");
                     job = Job.LOAD;
                 } else {
                     // Time away from loaded chunks is not proof of furnace progress.
@@ -335,6 +434,7 @@ final class Camp {
         if (gui.state() != GuiHands.State.DONE) return finish(false, "camp transfer interrupted; verify contents");
         var receipt = gui.cacheResult();
         int remaining = gui.campItemsRemaining();
+        if (receipt != null) moved += receipt.moved();
         gui.acknowledgeDone();
         phaseTick = tick;
         switch (done) {
@@ -349,9 +449,9 @@ final class Camp {
             }
             case LOAD -> {
                 int loaded = before - GuiHands.countItem(p, Items.RAW_IRON);
-                if (loaded <= 0) return finish(false, "no iron transferred");
-                checkAt = tick + 200 * loaded;
-                return finish(true, "left " + loaded + " raw iron in camp furnace");
+                if (loaded > 0) checkAt = tick + 200 * loaded;
+                return finish(loadResult(count, loaded), "loaded " + Math.max(0, loaded)
+                    + " of " + count + " requested raw iron in camp furnace");
             }
             case COLLECT -> {
                 int gained = GuiHands.countItem(p, Items.IRON_INGOT) - before;
@@ -369,6 +469,7 @@ final class Camp {
     }
 
     private Result dismantle(ClientPlayerEntity p, int tick, BlockPos pos) {
+        if (retired) return finish(false, "");
         if (InventoryTriage.freeSlots(p) < 1) return finish(false, "need a free slot to pack camp");
         if (!reachable(p, pos)) return approach(p, pos, tick);
         BlockState state = client.world.getBlockState(pos);
@@ -382,32 +483,54 @@ final class Camp {
                 job = Job.SWAP;
                 return Result.RUNNING;
             }
-        } else if (pos.equals(chest) ? !state.isOf(Blocks.CHEST) : !(state.getBlock() instanceof BedBlock)) {
+        } else if (pos.equals(chest) ? !state.isOf(Blocks.CHEST) || state.get(ChestBlock.CHEST_TYPE) != ChestType.SINGLE
+                : !(state.getBlock() instanceof BedBlock)) {
             return finish(false, "camp block changed");
         }
         status = "packing camp";
         recoveryItem = state.getBlock().asItem();
-        before = GuiHands.countItem(p, recoveryItem);
+        cut = new Cut(GuiHands.countItem(p, recoveryItem));
         recovering = pos;
         phaseTick = tick;
         return recover(p, tick);
     }
 
     private Result recover(ClientPlayerEntity p, int tick) {
+        var token = cut;
+        var site = recovering;
+        var live = client.world.getBlockState(site);
+        int carried = GuiHands.countItem(p, recoveryItem);
+        boolean intact = live.getBlock().asItem() == recoveryItem
+            && (!live.isOf(Blocks.CHEST) || live.get(ChestBlock.CHEST_TYPE) == ChestType.SINGLE);
+        var step = token.observe(intact, live.isAir() || live.isReplaceable(), carried);
+        if (step == Cut.Step.RECEIVED) {
+            receipt += ", recovered " + net.minecraft.registry.Registries.ITEM.getId(recoveryItem).getPath();
+            if (site.equals(furnace)) furnace = null;
+            else if (site.equals(chest)) chest = null;
+            else bed = null;
+            recovering = null;
+            cut = null;
+            phaseTick = tick;
+            if (retired) return finish(false, "");
+            return home() == null ? finish(true, "camp packed") : Result.RUNNING;
+        }
+        if (step == Cut.Step.STOP) return finish(false, "cut stopped");
+        if (step == Cut.Step.CHANGED) return finish(false, "camp block changed, recheck site");
         if (tick - phaseTick > 160) return finish(false, "camp block recovery unconfirmed");
-        if (client.world.getBlockState(recovering).getBlock().asItem() == recoveryItem) {
-            motor.mineBlock(recovering, false, false);
+        if (step == Cut.Step.STRIKE) {
+            motor.minePassage(site, () -> token == cut && token.issue(GuiHands.countItem(p, recoveryItem),
+                InventoryTriage.canAccept(p.getInventory(), recoveryItem.getDefaultStack(), false)
+                    && (!live.isToolRequired() || p.getMainHandStack().isSuitableFor(live))));
             return Result.RUNNING;
         }
-        if (GuiHands.countItem(p, recoveryItem) <= before) {
-            motor.lookAtPoint(Vec3d.ofCenter(recovering), Motor.LookMode.NORMAL);
-            return walk(recovering, "picking up camp equipment");
+        var target = site;
+        for (var drop : sight.visibleDrops()) {
+            if (drop.getStack().isOf(recoveryItem) && drop.getBlockPos().getSquaredDistance(site) <= 9) {
+                target = drop.getBlockPos();
+                break;
+            }
         }
-        if (recovering.equals(furnace)) furnace = null;
-        else if (recovering.equals(chest)) chest = null;
-        else bed = null;
-        recovering = null;
-        phaseTick = tick;
-        return home() == null ? finish(true, "camp packed") : Result.RUNNING;
+        motor.lookAtPoint(Vec3d.ofCenter(target), Motor.LookMode.NORMAL);
+        return walk(target, "picking up camp equipment");
     }
 }

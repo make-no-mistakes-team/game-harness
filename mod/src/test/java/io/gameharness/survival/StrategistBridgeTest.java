@@ -30,14 +30,10 @@ class StrategistBridgeTest {
         due.setAccessible(true);
         loaded.setBoolean(actor, true);
         due.setInt(actor, 700);
-        assertTrue(actor.mayLeaveBatch(100, 140));
-        assertFalse(actor.mayLeaveBatch(560, 140));
-        assertFalse(actor.mayLeaveBatch(600, 100));
         var smelt = new TaskRunner.Task("cook", TaskRunner.TaskKind.SMELT, "raw_iron", 3, null, true, "model");
         assertTrue(actor.applyModelPlan(List.of(smelt), false, true, null, 70, 90).accepted());
-        assertTrue(actor.isModelControlled());
-        assertFalse(actor.mayLeaveBatch(100, 140), "no new wood or rock cuts");
-        assertFalse(actor.mayLeaveBatch(100, 100), "no chase after another drop");
+        assertEquals(List.of(smelt), actor.queuedTasks());
+        assertFalse(actor.fieldWork.pending());
         assertEquals(600, actor.activeSmeltRemainingTicks(100));
         assertEquals(0, actor.activeSmeltRemainingTicks(700));
     }

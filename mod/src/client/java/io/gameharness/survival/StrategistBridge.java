@@ -51,10 +51,36 @@ final class StrategistBridge {
         List<TaskRunner.Task> tasks,
         List<FieldWork.Rule> fieldWork,
         boolean appendIdle,
+        List<EndBranches.Rule> onEnd,
+        Encounter.Grant encounter,
+        boolean opening,
         String invalid
     ) {
         boolean matches(int life, String dimension, int visit) {
             return basisLife == life && dimension.equals(basisDimension) && basisVisit == visit;
+        }
+
+        boolean prepared() { return "diagnostic".equals(planId); }
+
+        boolean matchesOpening(boolean logLead, boolean surface, int carriedLogs) {
+            if (!opening || tasks.size() != 1) return false;
+            var task = tasks.getFirst();
+            return logLead ? task.kind() == TaskRunner.TaskKind.GATHER_WOOD && carriedLogs == 0
+                : task.kind() == TaskRunner.TaskKind.EXPLORE && surface;
+        }
+
+        // Match the exact launch grant before consulting the ordinary ledger.
+        // The combat arena requests reflexes only and supplies no foreground work.
+        boolean matchesFixture(String expected) {
+            if (!prepared() || opening || goalComplete || fieldWork != null || appendIdle || onEnd != null || encounter != null
+                    || !Boolean.TRUE.equals(safeExcavation) || !"auto".equals(combatStance)
+                    || !basisWorkIds.isEmpty() || !waitStyle.isEmpty()) return false;
+            if (tasks.isEmpty()) return !replaceQueue && descentMethod == null && "combat:auto".equals(expected);
+            if (tasks.size() != 1 || !replaceQueue) return false;
+            var order = tasks.getFirst();
+            String method = order.kind() == TaskRunner.TaskKind.DESCEND_DROP ? order.target() : null;
+            return order.pos() == null && java.util.Objects.equals(method, descentMethod == null ? null : descentMethod.wireName())
+                && expected.equals(order.kind().name().toLowerCase(Locale.ROOT) + ":" + order.target() + ":" + order.count());
         }
 
         OrderLedger.Admission admit(TaskRunner actor, int life, String dimension, int visit, int tick) {
@@ -62,10 +88,13 @@ final class StrategistBridge {
             if (refusal.isEmpty() && (!matches(life, dimension, visit) || basisTick < 0 || basisTick > tick)) {
                 refusal = "the observation no longer matches this visit";
             }
+            if (refusal.isEmpty() && !actor.authorizeSubmission(this)) refusal = "order outside the selected launch";
+            if (refusal.isEmpty() && opening && !actor.permitsOpening(this, tick))
+                refusal = "opening no longer matches the live spawn";
             // The alternative can start between the host's final observation
             // and admission. An idle-only grant also changes the new branch.
-            if (refusal.isEmpty() && !replaceQueue && actor.fieldWork.switchedSince(basisTick)) {
-                refusal = "a fallback journey started, reassess before appending work";
+            if (refusal.isEmpty() && actor.fieldWork.switchedSince(basisTick)) {
+                refusal = "a fallback journey started, reassess before revising work";
             }
             if (refusal.isEmpty() && appendIdle && !actor.fieldWork.canAppendIdle(fieldWork, basisTick)) {
                 refusal = "landing alternatives overlap existing work or exceed the three-rule limit";
@@ -82,11 +111,13 @@ final class StrategistBridge {
             }
             if (refusal.isEmpty()) {
                 var result = actor.applyModelPlan(tasks, replaceQueue, safeExcavation, descentMethod,
-                    basisTick, tick, basisWorkIds);
+                    basisTick, tick, basisWorkIds, this);
                 if (result.accepted()) {
-                    if (replaceQueue || fieldWork != null || result.addsOrders()) actor.fieldWork.revisedAt(tick);
+                    boolean replacing = replaceQueue && (result.addsOrders() || goalComplete);
+                    if (replacing || fieldWork != null || onEnd != null || result.addsOrders()) actor.fieldWork.revisedAt(tick);
                     if (appendIdle) actor.fieldWork.append(planId, fieldWork);
-                    else actor.fieldWork.accept(planId, replaceQueue, fieldWork);
+                    else actor.fieldWork.accept(planId, replacing, fieldWork);
+                    actor.acceptEncounter(planId, encounter, replacing, tick);
                 }
                 return result;
             }
@@ -102,7 +133,10 @@ final class StrategistBridge {
     private final String runId;
     private final String goal;
     private final ScheduledExecutorService io;
-    private final AtomicReference<String> pendingStateJson = new AtomicReference<>();
+    private final AtomicReference<JsonObject> pendingState = new AtomicReference<>();
+    private final ScheduledExecutorService factWriter;
+    private final ActorJournal journal;
+    final ActorObservations observations;
     private final AtomicReference<IncomingPlan> incomingPlan = new AtomicReference<>();
 
     private volatile String decided = "";
@@ -123,6 +157,11 @@ final class StrategistBridge {
         this.planFile = dir.resolve("plan.json");
         this.runId = runId;
         this.goal = goal;
+        this.journal = new ActorJournal(dir, runId);
+        this.observations = new ActorObservations(journal);
+        this.factWriter = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().name("survival-fact-writer").daemon().factory());
+        this.factWriter.scheduleWithFixedDelay(() -> journal.flush(null), 0, 100, TimeUnit.MILLISECONDS);
         this.io = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "survival-strategist-io");
             t.setDaemon(true);
@@ -143,6 +182,7 @@ final class StrategistBridge {
         root.addProperty("visit", visit);
         root.addProperty("tick", tick);
         root.addProperty("goal", goal);
+        root.addProperty("canStart", life == 1 && visit == 1 && observations.canAdmit() && runner.canStart((int) tick));
         root.addProperty("health", Math.round(player.getHealth() * 10.0) / 10.0);
         root.addProperty("maxHealth", player.getMaxHealth());
         root.addProperty("food", player.getHungerManager().getFoodLevel());
@@ -224,20 +264,14 @@ final class StrategistBridge {
         for (TaskRunner.Task t : runner.queuedTasks()) q.add(taskJson(t, runner));
         root.add("queuedTasks", q);
         root.add("modelOrders", dispositions(runner.liveOrders()));
-        root.add("fieldWork", runner.fieldWork.summary());
+        runner.publishBranches(root, player, (int) tick);
+        root.add("effects", runner.effects((int) tick));
+        var encounter = runner.encounterState((int) tick);
+        if (encounter != null) root.add("encounter", encounter);
 
         // Recent receipts
         JsonArray receipts = new JsonArray();
-        for (TaskRunner.TaskReceipt r : runner.recentReceipts()) {
-            JsonObject ro = new JsonObject();
-            ro.addProperty("id", r.id());
-            ro.addProperty("kind", r.kind());
-            ro.addProperty("target", r.target());
-            ro.addProperty("outcome", r.outcome());
-            ro.addProperty("detail", r.detail());
-            ro.addProperty("tick", r.tick());
-            receipts.add(ro);
-        }
+        for (TaskRunner.TaskReceipt r : runner.recentReceipts()) receipts.add(ActorObservations.receipt(r));
         root.add("recentReceipts", receipts);
         java.util.function.Predicate<BlockPos> reserved = p -> portal != null && portal.protects(p);
         root.add("travelLeads", perception.travelLeadsFrom(player.getBlockPos(), reserved));
@@ -583,8 +617,7 @@ final class StrategistBridge {
         root.add("inventorySpace", invSpace);
 
         JsonObject tools = new JsonObject();
-        tools.addProperty("stable", player.currentScreenHandler == player.playerScreenHandler
-            && player.currentScreenHandler.getCursorStack().isEmpty() && runner.inventorySettled());
+        tools.addProperty("stable", ActorObservations.stable(player, runner));
         tools.addProperty("pickaxes", pickaxes);
         tools.addProperty("pickUses", pickUses);
         tools.addProperty("woodPlanks", GuiHands.countPlanks(player) + 4 * GuiHands.countLogs(player));
@@ -606,7 +639,10 @@ final class StrategistBridge {
 
         if (decision != null) root.add("appliedPlan", decision);
 
-        pendingStateJson.set(root.toString());
+        observations.snapshot(root);
+        // All attached values are detached snapshots. Serialize only the
+        // newest complete tree on the mailbox thread.
+        pendingState.set(root);
     }
 
     IncomingPlan pollNewPlan() {
@@ -654,13 +690,27 @@ final class StrategistBridge {
     }
 
     void close() {
+        if (closed) return;
         closed = true;
+        var last = observations.scope();
+        factWriter.execute(() -> journal.flush(last));
+        factWriter.shutdown();
         io.execute(this::exchange);
         io.shutdown();
     }
 
+    /** Called only by CLIENT_STOPPING, after live play has ended. */
+    void finishShutdown() {
+        try {
+            factWriter.awaitTermination(2, TimeUnit.SECONDS);
+            io.awaitTermination(2, TimeUnit.SECONDS);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private void exchange() {
-        String state = pendingStateJson.getAndSet(null);
+        JsonObject state = pendingState.getAndSet(null);
         if (state != null) {
             try {
                 Path tmp = Files.createTempFile(dir, ".state-", ".tmp",
@@ -696,7 +746,7 @@ final class StrategistBridge {
             // An acknowledged rejection lets the producer correct an invalid
             // envelope. Never shift ordinals by dropping one task and using the rest.
             return new IncomingPlan(planId, -1, -1, "", -1, Set.of(), "", false, null, "",
-                null, "", false, List.of(), null, false, "invalid plan envelope or task");
+                null, "", false, List.of(), null, false, null, null, false, "invalid plan envelope or task");
         }
     }
 
@@ -724,22 +774,8 @@ final class StrategistBridge {
         }
         List<TaskRunner.Task> tasks = new ArrayList<>();
         for (JsonElement el : obj.getAsJsonArray("tasks")) {
-            JsonObject to = el.getAsJsonObject();
-            var kind = TaskRunner.TaskKind.valueOf(str(to, "kind").toUpperCase(Locale.ROOT));
-            if (!to.getAsJsonPrimitive("target").isString()) throw new IllegalArgumentException();
-            boolean noPos = to.get("x").isJsonNull() && to.get("y").isJsonNull() && to.get("z").isJsonNull();
-            if (noPos && kind == TaskRunner.TaskKind.NAVIGATE) throw new IllegalArgumentException();
-            BlockPos pos = noPos ? null : new BlockPos(integer(to,"x"), integer(to,"y"), integer(to,"z"));
-            int idx = tasks.size();
-            if (kind == TaskRunner.TaskKind.CLEAR_BLOCK && (pos == null || integer(to, "count") != 1))
-                throw new IllegalArgumentException();
-            if (kind == TaskRunner.TaskKind.BARTER && (!"piglin".equals(str(to, "target"))
-                    || integer(to, "count") < 1 || integer(to, "count") > 64))
-                throw new IllegalArgumentException();
-            boolean depends = flag(to, "dependsOnPrevious");
-            if (depends && idx == 0) throw new IllegalArgumentException();
-            tasks.add(new TaskRunner.Task(planId + "-" + (idx + 1), kind, str(to, "target"), integer(to, "count"),
-                pos, safeMode == null || safeMode, "model", depends ? planId + "-" + idx : null));
+            tasks.add(decodeTask(el.getAsJsonObject(), planId + "-" + (tasks.size() + 1), safeMode,
+                tasks.isEmpty() ? null : tasks.getLast().id(), false));
         }
         boolean goalComplete = flag(obj, "goalComplete");
         if (goalComplete && !tasks.isEmpty() || !goalComplete && replace && tasks.isEmpty()) throw new IllegalArgumentException();
@@ -758,16 +794,75 @@ final class StrategistBridge {
             field = List.copyOf(rules);
         }
         boolean appendIdle = obj.has("appendIdle") && flag(obj, "appendIdle");
+        var encounter = Encounter.parse(obj.get("encounter"));
+        var parents = new HashSet<>(seen);
+        for (var task : tasks) parents.add(task.id());
+        if (encounter != null && !encounter.revoke() && (!parents.contains(encounter.job()) || goalComplete))
+            throw new IllegalArgumentException();
+        List<EndBranches.Rule> branches = null;
+        if (obj.has("onEnd") && !obj.get("onEnd").isJsonNull()) {
+            var rules = new ArrayList<EndBranches.Rule>();
+            for (var entry : obj.getAsJsonArray("onEnd")) {
+                var item = entry.getAsJsonObject();
+                if (goalComplete || rules.size() == 3 || !item.keySet().equals(Set.of("job", "when", "next"))
+                        || !item.getAsJsonPrimitive("job").isString() || !parents.contains(str(item, "job")))
+                    throw new IllegalArgumentException();
+                var next = item.getAsJsonObject("next");
+                String id = planId + "-end-" + (rules.size() + 1);
+                var rule = new EndBranches.Rule(str(item, "job"), str(item, "when"),
+                    decodeTask(next, id, safeMode, null, true));
+                if (rules.stream().anyMatch(rule::overlaps)) throw new IllegalArgumentException();
+                rules.add(rule);
+            }
+            branches = List.copyOf(rules);
+        }
         if (field != null && field.stream().anyMatch(rule -> rule.when() == FieldWork.When.IF_PARTIAL)
                 && (field.size() != 1 || !seen.contains(field.getFirst().after()) || replace || !tasks.isEmpty()
-                    || appendIdle || safeMode != null || !combatStance.isEmpty() || descentMethod != null
+                    || appendIdle || branches != null || encounter != null
+                    || safeMode != null || !combatStance.isEmpty() || descentMethod != null
                     || !str(obj, "waitStyle").isEmpty())) throw new IllegalArgumentException();
-        if (appendIdle && (replace || goalComplete || safeMode != null || !combatStance.isEmpty()
+        if (appendIdle && (replace || goalComplete || encounter != null || branches != null
+                || safeMode != null || !combatStance.isEmpty()
                 || descentMethod != null || !str(obj, "waitStyle").isEmpty() || field == null || field.isEmpty()
                 || field.stream().anyMatch(rule -> rule.when() != FieldWork.When.IDLE))) throw new IllegalArgumentException();
+        boolean opening = obj.has("opening") && flag(obj, "opening");
+        if (opening) {
+            if ("diagnostic".equals(planId) || tasks.size() != 1 || field != null || appendIdle || replace
+                    || encounter != null || branches != null || goalComplete || !Boolean.TRUE.equals(safeMode)
+                    || !"auto".equals(combatStance) || !"auto".equals(str(obj, "descentMethod"))
+                    || !"auto".equals(str(obj, "waitStyle")) || integer(obj, "basisTick") < 1
+                    || integer(obj, "basisLife") != 1 || integer(obj, "basisVisit") != 1
+                    || !"minecraft:overworld".equals(str(obj, "basisDimension"))) throw new IllegalArgumentException();
+            var task = tasks.getFirst();
+            if (task.pos() != null || task.count() < 1 || !switch (task.kind()) {
+                case GATHER_WOOD -> "logs".equals(task.target()) && task.count() <= 12;
+                case EXPLORE -> "surface".equals(task.target()) && task.count() <= 24;
+                default -> false;
+            }) throw new IllegalArgumentException();
+        }
         return new IncomingPlan(planId, integer(obj, "basisTick"), integer(obj, "basisLife"), str(obj, "basisDimension"),
             integer(obj, "basisVisit"), Set.copyOf(seen), rationale, replace, safeMode, combatStance, descentMethod,
-            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, appendIdle, "");
+            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, appendIdle, branches, encounter, opening, "");
+    }
+
+    private static TaskRunner.Task decodeTask(JsonObject task, String id, Boolean safeMode,
+                                              String previous, boolean conditional) {
+        if (conditional && (!id.equals(str(task, "id")) || !task.keySet().equals(
+                Set.of("id", "kind", "target", "count", "x", "y", "z", "dependsOnPrevious"))))
+            throw new IllegalArgumentException();
+        var kind = TaskRunner.TaskKind.valueOf(str(task, "kind").toUpperCase(Locale.ROOT));
+        if (!task.getAsJsonPrimitive("target").isString()) throw new IllegalArgumentException();
+        String target = str(task, "target");
+        int count = integer(task, "count");
+        boolean noPos = task.get("x").isJsonNull() && task.get("y").isJsonNull() && task.get("z").isJsonNull();
+        var pos = noPos ? null : new BlockPos(integer(task, "x"), integer(task, "y"), integer(task, "z"));
+        boolean depends = flag(task, "dependsOnPrevious");
+        if (depends && previous == null || noPos && kind == TaskRunner.TaskKind.NAVIGATE
+                || kind == TaskRunner.TaskKind.CLEAR_BLOCK && (noPos || count != 1)
+                || kind == TaskRunner.TaskKind.BARTER && (!"piglin".equals(target) || count < 1 || count > 64))
+            throw new IllegalArgumentException();
+        return new TaskRunner.Task(id, kind, target, count, pos, safeMode == null || safeMode,
+            conditional ? "field" : "model", depends ? previous : null);
     }
 
     private static int integer(JsonObject o, String key) {

@@ -19,35 +19,26 @@ final class FoodDetourTest {
         var waypoint = new Task("walk", TaskKind.NAVIGATE, "valley", 2, BlockPos.ORIGIN, true, "model");
         var water = order(TaskKind.FILL_WATER, "water");
         var journey = order(TaskKind.EXPLORE, "seek:surface:open country");
-        assertTrue(recovery.shouldSearch(10, 14, 17, 0, 0, false));
+        assertTrue(FoodRecovery.needed(14, 17));
         assertFalse(recovery.mayInterrupt(order(TaskKind.DESCEND_DROP, "cliff_stair"), water, false));
         assertFalse(recovery.mayInterrupt(waypoint, water, false));
         assertFalse(recovery.mayInterrupt(water, journey, false));
-        assertFalse(recovery.mayInterrupt(journey, null, true)); // use a pass-by, not a new order
+        assertFalse(recovery.mayInterrupt(journey, null, false));
+        assertTrue(recovery.mayInterrupt(journey, null, true), "a safe stop can use a held serving");
         assertTrue(recovery.mayInterrupt(order(TaskKind.MINE_ORE, "iron"), journey, false));
     }
 
-    @Test void anUnpaidSearchYieldsToRelocationAndCannotReinstallOnTheSameWork() {
+    @Test void aCookInProgressDoesNotGiveTheParentPermissionToHunt() {
         var recovery = new FoodRecovery();
         var mine = order(TaskKind.MINE_STONE, "stone");
-        var food = order(TaskKind.GATHER_FOOD, "food");
-        assertTrue(recovery.mayInterrupt(mine, null, false));
-        recovery.startSearch(food, mine, 100, false);
-        assertTrue(recovery.committed(food, 110));
-        assertFalse(recovery.holdSearch(food, 110, true, false));
-        assertTrue(recovery.holdSearch(food, 110, true, true));
-        recovery.exhausted(200);
-        assertTrue(recovery.shouldSearch(600, 2, 16, 0, 0, false));
-        assertFalse(recovery.mayInterrupt(mine, null, false));
-        assertTrue(recovery.mayInterrupt(mine, null, true));
-        recovery.startSearch(food, mine, 601, true);
-        assertTrue(recovery.leadOnly(food, mine));
-        recovery.startSearch(food, null, 700, false);
-        assertFalse(recovery.leadOnly(food, null));
-        assertTrue(recovery.leadOnly(food, order(TaskKind.EXPLORE, "seek:surface:woodland")));
-        assertFalse(recovery.leadOnly(order(TaskKind.GATHER_FOOD, "food"), order(TaskKind.NAVIGATE, "camp")));
-        recovery.reset();
-        assertTrue(recovery.mayInterrupt(mine, null, false));
+        var cook = recovery.commit(order(TaskKind.SMELT, "raw_meat"), 100);
+        assertTrue(recovery.committed(cook, 110));
+        assertFalse(recovery.committed(mine, 110));
+        assertFalse(FoodRecovery.canHunt(mine, false));
+        assertFalse(FoodRecovery.canHunt(cook, false));
+        var gather = order(TaskKind.GATHER_FOOD, "food");
+        assertTrue(FoodRecovery.canHunt(gather, false));
+        assertFalse(FoodRecovery.canHunt(gather, true));
     }
 
     @Test void anExplicitCombatOrderDoesNotBecomeAForagingTask() {

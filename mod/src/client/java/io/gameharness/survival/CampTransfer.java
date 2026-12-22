@@ -30,8 +30,16 @@ final class CampTransfer {
     private final FurnaceBatch.Output furnaceOutput;
     private final Item outputItem;
     private Move pending;
+    private boolean closed;
+    private GuiHands.GuiAction remainder;
+    private final GuiHands.Allowance allowance;
 
     CampTransfer(GenericContainerScreenHandler chest, GuiHands.CacheMode mode) {
+        this(chest, mode, GuiHands.UNLIMITED);
+    }
+
+    CampTransfer(GenericContainerScreenHandler chest, GuiHands.CacheMode mode, GuiHands.Allowance allowance) {
+        this.allowance = allowance;
         handler = chest;
         containerSize = chest.getRows() * 9;
         this.mode = mode;
@@ -41,6 +49,7 @@ final class CampTransfer {
     }
 
     CampTransfer(FurnaceScreenHandler furnace, FurnaceBatch.Output output) {
+        allowance = GuiHands.UNLIMITED;
         handler = furnace;
         containerSize = 3;
         mode = GuiHands.CacheMode.PACK_ALL;
@@ -64,15 +73,58 @@ final class CampTransfer {
         int change = deposit ? -pending.amount : pending.amount;
         if (count(true, pending.stack) != pending.carriedBefore + change
                 || count(false, pending.stack) != pending.storedBefore - change) return false;
+        return receive(pending.amount);
+    }
+
+    private boolean receive(int amount) {
         // Record only the result slot, not returned raw input or spare fuel
         // (which can even be the same item as the result, e.g. charcoal).
-        if (furnaceOutput != null && !furnaceOutput.confirmMove(pending.source.id, pending.amount)) return false;
+        if (furnaceOutput != null && !furnaceOutput.confirmMove(pending.source.id, amount)) return false;
         if (!deposit && handler instanceof GenericContainerScreenHandler)
-            received.merge(id(pending.stack), pending.amount, Integer::sum);
-        moved += pending.amount;
+            received.merge(id(pending.stack), amount, Integer::sum);
+        moved += amount;
         pending = null;
         return true;
     }
+
+    /** Reconcile a partly issued gesture without crediting its preview or
+     * counting a cursor stack as stored or carried. Never plan a next move. */
+    void retire() {
+        if (closed) return;
+        closed = true;
+        if (pending == null || !synced()) return;
+        var held = handler.getCursorStack();
+        if (!held.isEmpty() && !ItemStack.areItemsAndComponentsEqual(held, pending.stack)) return;
+        int bag = count(true, pending.stack) - pending.carriedBefore;
+        int container = count(false, pending.stack) - pending.storedBefore;
+        int paid = deposit ? container : bag;
+        if (bag + container + held.getCount() != 0 || paid < 0 || paid > pending.amount) return;
+        if (!deposit && !pending.quickMove() && !held.isEmpty()) remainder = returnToSource(held);
+        if (paid > 0) receive(paid);
+    }
+
+    GuiHands.GuiAction returnRemainder() { return remainder; }
+
+    // On a split withdrawal the cursor may contain more than was ordered.
+    // Only its exact original slot may take the untouched remainder.
+    private GuiHands.GuiAction returnToSource(ItemStack held) {
+        var slot = pending.source;
+        var left = slot.getStack();
+        if (slot.hasStack() && !ItemStack.areItemsAndComponentsEqual(held, left)
+                || !slot.canInsert(held) || slot.getMaxItemCount(held) - left.getCount() < held.getCount()) return null;
+        return new GuiHands.GuiAction(slot, GuiHands.ClickKind.LEFT, held.copy(), left.getCount(), held.getCount());
+    }
+
+    boolean permits(GuiHands.GuiAction action) {
+        if (closed || pending == null) return false;
+        if (!deposit) return true;
+        if (action.slot().id >= containerSize) return !pending.quickMove()
+            || allowance.free(pending.stack.getItem(), count(true, pending.stack)) >= pending.stack.getCount();
+        int amount = action.kind() == GuiHands.ClickKind.RIGHT ? 1 : action.cursorCount();
+        return allowance.free(pending.stack.getItem(), count(true, pending.stack) + action.cursorCount()) >= amount;
+    }
+
+    int moved() { return moved; }
 
     Map<String, Integer> received() { return Map.copyOf(received); }
 
@@ -105,6 +157,7 @@ final class CampTransfer {
     }
 
     Move next() {
+        if (closed) return null;
         CampSupplies supplies = mode == GuiHands.CacheMode.PACK_ALL ? null : supplies();
         full = false;
         int end = deposit ? handler.slots.size() : containerSize;
@@ -117,7 +170,8 @@ final class CampTransfer {
             if (supplies != null) {
                 if (stack.hasEnchantments() || stack.contains(DataComponentTypes.CUSTOM_NAME)) continue;
                 limit = Math.min(limit, supplies.allowance(deposit, source.id, id(stack), durability(stack)));
-                if (limit == 0) continue;
+                if (deposit) limit = Math.min(limit, allowance.free(stack.getItem(), count(true, stack)));
+                if (limit <= 0) continue;
             }
             int capacity = 0;
             Slot target = null;

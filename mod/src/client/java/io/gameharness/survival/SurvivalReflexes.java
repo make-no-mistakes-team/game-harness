@@ -82,6 +82,8 @@ final class SurvivalReflexes {
     private final MeleeGuard meleeGuard = new MeleeGuard();
     private final RangedSkill huntBow;
     private boolean usingHuntBow;
+    private TaskRunner.Task huntOrder;
+    private Encounter encounter;
     private final RangedCover cover = new RangedCover();
     private final ShieldRetreat breakout = new ShieldRetreat();
     private boolean underPressure;
@@ -134,6 +136,8 @@ final class SurvivalReflexes {
 
     void resetForLife() {
         enderman = null;
+        huntOrder = null;
+        encounter = null;
         flood.reset();
         breach.reset();
         boatEscape.reset();
@@ -251,6 +255,15 @@ final class SurvivalReflexes {
             && Motor.countShelterBlocks(player) > 0;
         manualShelterTicks = shelterRequest.admit(player.isOnGround(), safe, () -> beginShelter(player, world, threats));
         return manualShelterTicks > 0;
+    }
+
+    /** A replacement with the same species is still a new bow owner. Cancel
+     * the old draw before the replacement or a safety action touches use. */
+    void followHunt(TaskRunner.Task order, Encounter grant) {
+        var next = order != null && order.kind() == TaskRunner.TaskKind.HUNT_ENTITY ? order : null;
+        if (next != huntOrder) huntBow.reset();
+        huntOrder = next;
+        encounter = grant;
     }
 
     /**
@@ -428,7 +441,8 @@ final class SurvivalReflexes {
             && player.getBlockY() >= 55;
         boolean recentlyHurt = currentTick - perception.lastAttackTick() <= 60;
         var contacts = combatContacts(threats, player.getBlockX(), player.getBlockY(), player.getBlockZ(),
-            openOutdoors, recentlyHurt, player.getHealth(), coverProbe(), BlazeVolley.hunting(order));
+            openOutdoors, recentlyHurt, player.getHealth(), coverProbe(), BlazeVolley.hunting(order),
+            encounter == null ? -1 : encounter.entity());
         var primary = pursuit.focus(contacts, currentTick);
         meleeGuard.observe(currentTick, primary, contacts, incomingArrow,
             shieldBlocks > blocksBefore || perception.lastAttackTick() == currentTick);
@@ -516,7 +530,8 @@ final class SurvivalReflexes {
             if (fleeLatched) retreat.counter(currentTick);
             if (BlazeVolley.hunting(order)) {
                 var quarry = perception.findVisibleHostileById(primary.entityId());
-                if (huntBow.shootQuarry(order, quarry, player, world, currentTick)) {
+                if (huntBow.shootQuarry(order, quarry, player, world, currentTick, encounter)) {
+                    if (encounter != null) encounter.acting(currentTick);
                     usingHuntBow = true;
                     lastAction = CombatPlanner.TacticalAction.FIGHT;
                     activeStatus = huntBow.status();
@@ -551,8 +566,14 @@ final class SurvivalReflexes {
             if (player.getActiveItem().isOf(Items.BOW) && client.interactionManager != null) {
                 RangedSkill.interruptUse(player, client.interactionManager);
             }
+            // A distant quarry can justify preparing a bow. It cannot turn a
+            // failed shot into emergency construction or unbounded pursuit.
+            boolean elective = encounter != null && !fleeLatched && !incomingArrow && volley == null
+                && retreat.tridentSource() == null && primary != null && primary.entityId() == encounter.entity()
+                && !shouldPreemptForThreat(primary, openOutdoors, recentlyHurt, player.getHealth());
             if (!blast && !incomingArrow && retreat.tridentSource() == null
-                    && tryCombatResupply(player, threats, order)) return true;
+                    && tryCombatResupply(player, threats, order, elective)) return true;
+            if (elective) return false;
             // Equip carried hotbar shield into offhand in 1 tick via vanilla F-key swap!
             if ((!blast || !Motor.hasShieldEquipped(player)) && tryQuickEquipShield(player, threats)) {
                 activeStatus = "equipping shield to offhand";
@@ -745,18 +766,7 @@ final class SurvivalReflexes {
     }
 
     boolean canCookMealSoon(ClientPlayerEntity player, int tick) {
-        if (player.isOnFire()) return false;
-        if (foodRecovery.mealExpected(tick)) return true;
-        if (foodRecovery.preparationBlocked(tick) || !hasCookingInput(player.getInventory())) return false;
-        int fuel = GuiHands.countFuelUnits(player);
-        if (fuel == 0) return false;
-        if (GuiHands.countItem(player, Items.FURNACE) > 0
-                || perception.nearestObserved(perception.observedFurnaces(), player.getBlockPos(), 12, null) != null) return true;
-        if (GuiHands.countStone(player) < 8) return false;
-        boolean table = GuiHands.countItem(player, Items.CRAFTING_TABLE) > 0
-            || perception.nearestObserved(perception.observedTables(), player.getBlockPos(), 10, null) != null;
-        return FoodRecovery.prepare(false, true, table, GuiHands.countPlanks(player), GuiHands.countLogs(player),
-            fuel, false) == FoodRecovery.Preparation.COOK;
+        return !player.isOnFire() && foodRecovery.canCookSoon(tick);
     }
 
     private boolean startRecoverySwap(ClientPlayerEntity player, Predicate<ItemStack> wanted, boolean extinguish) {
@@ -879,15 +889,18 @@ final class SurvivalReflexes {
     }
 
     private boolean tryCombatResupply(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats,
-                                      TaskRunner.Task order) {
+                                      TaskRunner.Task order, boolean bowOnly) {
         if (equipAutoCooldownTicks > 0 || gui.isBusy() || client.currentScreen != null || !canResupply(player, threats)) {
             return false;
         }
         boolean bow = BlazeVolley.hunting(order) && pursuit.blaze.canCommit(lastTickSeen, 35)
+            && (encounter == null || encounter.canShoot(order, encounter.entity(), lastTickSeen,
+                GuiHands.countItem(player, Items.ARROW)))
             && player.getHealth() >= 12 && !player.isOnFire() && nearestThreatDist(threats) >= 6
             && combatStance != CombatPlanner.CombatStance.FLEE && combatStance != CombatPlanner.CombatStance.SHELTER
             && motor.findHotbarItem(Items.BOW) < 0 && GuiHands.countItem(player, Items.BOW) > 0
             && GuiHands.countItem(player, Items.ARROW) > 0;
+        if (bowOnly && !bow) return false;
         boolean cover = !bow && pursuit.pinned(lastTickSeen) && motor.findHotbarShelterBlock() < 0
             && Motor.countShelterBlocks(player) > 0;
         if (!bow && !cover && (Motor.bestHotbarWeaponScore(player) >= 6.5 || Motor.bestBackpackWeaponScore(player) < 6.5)) {
@@ -921,13 +934,17 @@ final class SurvivalReflexes {
             return true;
         }
         if (!(perception.findVisibleHostileById(target.entityId()) instanceof EndermanEntity mob)) return false;
+        if (encounter != null && !encounter.permits(huntOrder, mob, player, perception, tick)) return false;
         double reach = Motor.distanceToBox(player.getEyePos(), mob.getBoundingBox());
         pursuit.observe(mob.getId(), tick, reach, mob.getHealth(), true);
         if (pursuit.stalled(mob.getId(), tick, true)) return false;
         lastAction = CombatPlanner.TacticalAction.FIGHT;
         if (reach <= 3 && player.canInteractWithEntityIn(mob.getBoundingBox(), 0)) {
-            enderman.strike(player, mob, perception, motor);
+            if (enderman.strike(player, mob, perception, motor, encounter == null ? null
+                    : () -> encounter.permits(huntOrder, mob, player, perception, tick)) && encounter != null)
+                encounter.struck();
         } else EndermanHunt.faceBody(motor, mob);
+        if (encounter != null) encounter.acting(tick);
         activeStatus = "fighting enderman from low cover";
         return true;
     }
@@ -940,6 +957,7 @@ final class SurvivalReflexes {
             return false;
         }
         var target = contacts.getFirst();
+        if (encounter != null && !encounter.allows(order, target.entityId(), tick)) return false;
         boolean huntShot = BlazeVolley.hunting(order);
         boolean ranged = order.kind() == TaskRunner.TaskKind.ENGAGE || huntShot;
         if ((!ranged && order.kind() != TaskRunner.TaskKind.HUNT_ENTITY) || target.occluded()) return false;
@@ -952,6 +970,8 @@ final class SurvivalReflexes {
                 int slot = motor.findHotbarItem(Items.BOW);
                 if (slot < 0 || gui.isBusy() || client.currentScreen != null
                         || player.getProjectileType(player.getInventory().getStack(slot)).isEmpty()) return false;
+                if (encounter != null && !encounter.canShoot(order, target.entityId(), tick,
+                        GuiHands.countItem(player, Items.ARROW))) return false;
             }
         }
         var live = perception.findVisibleHostileById(target.entityId());
@@ -1019,12 +1039,19 @@ final class SurvivalReflexes {
     static List<CombatPlanner.ThreatInfo> combatContacts(List<CombatPlanner.ThreatInfo> threats,
             int x, int y, int z, boolean openOutdoors, boolean recentlyHurt, float health, CombatPlanner.CellProbe probe,
             boolean huntingBlaze) {
+        return combatContacts(threats, x, y, z, openOutdoors, recentlyHurt, health, probe, huntingBlaze, -1);
+    }
+
+    static List<CombatPlanner.ThreatInfo> combatContacts(List<CombatPlanner.ThreatInfo> threats,
+            int x, int y, int z, boolean openOutdoors, boolean recentlyHurt, float health, CombatPlanner.CellProbe probe,
+            boolean huntingBlaze, int quarry) {
         var contacts = combatContacts(threats, x, y, z, openOutdoors, recentlyHurt, health, probe);
         if (huntingBlaze && contacts.isEmpty()) {
             // Perception returns sightings nearest first. Distant idle neighbors
             // are not crossfire and an order never displaces a real attacker.
             for (var t : threats) {
-                if (!t.occluded() && t.kind() == CombatPlanner.ThreatKind.BLAZE && t.firingLine()) return List.of(t);
+                if ((quarry == -1 || quarry == t.entityId()) && !t.occluded()
+                        && t.kind() == CombatPlanner.ThreatKind.BLAZE && t.firingLine()) return List.of(t);
             }
         }
         return contacts;
@@ -2046,7 +2073,7 @@ final class SurvivalReflexes {
         for (LivingEntity other : perception.visibleLiving()) {
             if (other == target || !other.isAlive() || other.isSpectator()) continue;
             if (BlazeVolley.sweepRisk(target.getBoundingBox(), other.getBoundingBox(), player.squaredDistanceTo(other))
-                    && !perception.visibleHostiles().contains(other)) return true;
+                    && (encounter != null || !perception.visibleHostiles().contains(other))) return true;
         }
         return false;
     }
@@ -2088,7 +2115,9 @@ final class SurvivalReflexes {
         boolean isBaby = primary.kind() == CombatPlanner.ThreatKind.BABY_ZOMBIE;
         boolean isRanged = primary.kind().isRanged();
         boolean blaze = primary.kind() == CombatPlanner.ThreatKind.BLAZE;
-        boolean avoidSweep = blaze && sweepRisk(player, target);
+        boolean scoped = encounter != null && threats.size() == 1 && !perception.hasIncomingArrow()
+            && encounter.allows(huntOrder, target.getId(), lastTickSeen);
+        boolean avoidSweep = (blaze || scoped) && sweepRisk(player, target);
         int singleTarget = avoidSweep ? BlazeVolley.singleTargetSlot(player.getInventory()) : -1;
         double boxDist = Motor.distanceToBox(player.getEyePos(), target.getBoundingBox());
         // Even while charging the next swing, do not give an archer a free retreat out of reach.
@@ -2117,7 +2146,11 @@ final class SurvivalReflexes {
             }
             if (singleTarget >= 0) player.getInventory().selectedSlot = singleTarget;
             else motor.selectBestWeapon();
-            motor.attackEntity(target, minSwingCooldown, !blaze);
+            if (scoped) {
+                if (motor.attackEntity(target, minSwingCooldown, false,
+                        () -> encounter.permits(huntOrder, target, player, perception, lastTickSeen))) encounter.struck();
+                encounter.acting(lastTickSeen);
+            } else motor.attackEntity(target, minSwingCooldown, !blaze);
         }
 
         if (!player.isTouchingWater()) {

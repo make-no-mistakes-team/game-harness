@@ -3,7 +3,6 @@ package io.gameharness.survival;
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -199,36 +198,6 @@ final class PassageLighting {
             && step.toBreak().stream().anyMatch(cut -> WaypointTools.rock(seen.apply(cut))));
     }
 
-    record Stop(TaskKind kind, String target, int count, BlockPos site) {}
-
-    /** One optional local lead per departure. Neither a failed tree nor
-     * a short vein is permission to look for more material farther away. */
-    static final class Departure {
-        private Task trip;
-        private BlockPos from;
-        private int started;
-
-        void reset() { trip = null; from = null; }
-
-        boolean eligible(Task work, boolean model, BlockPos feet, int tick) {
-            return !model && work != null && "local".equals(work.source()) && descent(work, feet.getY()) > 32
-                && (from == null || tick - started >= 1200 && feet.getSquaredDistance(from) > 16 * 16);
-        }
-
-        Task begin(Task job, BlockPos feet, int tick) {
-            trip = job;
-            from = feet.toImmutable();
-            started = tick;
-            return job;
-        }
-
-        boolean active(Task job) { return trip != null && trip == job; }
-
-        boolean due(BlockPos feet, int tick) {
-            return tick - started >= 400 || feet.getSquaredDistance(from) > 10 * 10;
-        }
-    }
-
     /** Reprice at each boundary. No credit for the contents of a closed
      * furnace, a future pickup, or tools and offhand stacks as fuel. */
     static final class Supply {
@@ -258,25 +227,6 @@ final class PassageLighting {
                     plankStacks++;
                 }
             }
-        }
-
-        Stop nearby(int levels, int torches, Supplier<BlockPos> deposit, Supplier<BlockPos> trunk) {
-            // Four treads per torch. Estimate up to eight batches, including
-            // two pick repairs and a log's worth of wood for the return.
-            int batches = Math.clamp(Math.ceilDiv(levels - 4 * torches, 16), 0, 8);
-            int shortage = Math.max(0, batches - coal);
-            int sticksNeeded = Math.max(0, batches + 4 - sticks);
-            int wood = 4 + 2 * Math.ceilDiv(sticksNeeded, 4);
-            int cooks = furnace ? shortage : 0;
-            int logsNeeded = cooks + Math.ceilDiv(Math.max(0, wood + Math.ceilDiv(2 * cooks, 3) - planks), 4);
-            if (logs >= logsNeeded && (shortage == 0 || furnace)) return null;
-            if (shortage > 0 && picks > 0 && 4 * logs + planks >= wood) {
-                var ore = deposit.get();
-                if (ore != null) return new Stop(TaskKind.MINE_ORE, "coal", minedCoal + shortage, ore);
-            }
-            if (logs >= logsNeeded) return null;
-            var log = trunk.get();
-            return log == null ? null : new Stop(TaskKind.GATHER_BLOCK, "logs", Math.min(logs + 6, logsNeeded), log);
         }
 
         int charcoal(Task work, int feetY, Iterable<Task> queued) {

@@ -33,7 +33,8 @@ final class EndermanHunt {
 
     static boolean ordered(TaskRunner.Task task) {
         return task != null && task.kind() == TaskRunner.TaskKind.HUNT_ENTITY
-            && "model".equals(task.source()) && FoodRecovery.target(task).equals("enderman");
+            && ("model".equals(task.source()) || "encounter".equals(task.source()))
+            && FoodRecovery.target(task).equals("enderman");
     }
 
     // A calm sighting can inform the strategist without granting the
@@ -155,7 +156,8 @@ final class EndermanHunt {
         return true;
     }
 
-    void strike(ClientPlayerEntity player, EndermanEntity target, Perception sight, Motor motor) {
+    boolean strike(ClientPlayerEntity player, EndermanEntity target, Perception sight, Motor motor,
+                   java.util.function.BooleanSupplier permit) {
         motor.selectBestWeapon();
         if (player.getMainHandStack().getItem() instanceof SwordItem) {
             var sweep = target.getBoundingBox().expand(1, .25, 1);
@@ -169,13 +171,15 @@ final class EndermanHunt {
                 }
                 if (axe < 0) {
                     faceBody(motor, target);
-                    return;
+                    return false;
                 }
                 player.getInventory().selectedSlot = axe;
                 break;
             }
         }
-        if (motor.attackEntity(target, .96f, false)) struck(target.getId());
+        if (!motor.attackEntity(target, .96f, false, permit)) return false;
+        struck(target.getId());
+        return true;
     }
 
     static boolean centered(Vec3d at) {

@@ -20,12 +20,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
 /** Compare the cost of finishing a specific build with reachable stock. No live world reads. */
-record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cost, PortalOpening.Step opening,
-                    PortalMaterials.Demand repair) {
-    PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cost, PortalOpening.Step opening) {
-        this(work, quote, report, cost, opening, null);
-    }
-
+record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cost, PortalOpening.Step opening) {
     PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cost) {
         this(work, quote, report, cost, null);
     }
@@ -89,7 +84,7 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         } : progress.needsCuts() ? 1 : 0;
         var problem = stock.pickUses() < cuts ? "need a pickaxe with at least " + cuts + " uses" : null;
         return price(work, stock, supply, report, progress, obstacle, 0,
-            new PortalMaterials.Demand(Math.max(0, work.supports() - progress.supports()), cuts, problem, false));
+            new PortalMaterials.Demand(Math.max(0, work.supports() - progress.supports()), problem));
     }
 
     static PortalSurvey price(PortalWorksite work, Stock stock, PortalSupply supply, ScanReport report,
@@ -132,9 +127,7 @@ record PortalSurvey(PortalWorksite work, Quote quote, ScanReport report, int cos
         // Shore clearance cost is included by the shore ranker, whose list covers the whole air volume.
         int cost = steps + supports * 2 + supply.tripsCost(shore ? Math.max(0, carries - 6) : carries)
             + (shore ? 0 : work.clear().size());
-        boolean repairable = valid && !frame && !needWater && !needEmpty && !needIgniter
-            && (missingSupports > 0 || needPick) && (!needPick || demand.stoneSpare());
-        return new PortalSurvey(work, quote, report, cost, null, repairable ? demand : null);
+        return new PortalSurvey(work, quote, report, cost);
     }
 
     boolean betterThan(PortalSurvey other) {

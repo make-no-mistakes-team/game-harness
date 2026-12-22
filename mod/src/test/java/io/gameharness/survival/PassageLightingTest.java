@@ -546,17 +546,10 @@ final class PassageLightingTest {
         assertEquals(0, supply(kit(1, 1, 2)).charcoal(route, -54, List.of()));
     }
 
-    @Test void oneOptionalTrunkCanFundRepeatedColdLoadsAlongALongStair() {
-        var cave = new Task("cave", TaskKind.EXPLORE_CAVE, "lava", -54, null, true, "local");
-        var pack = kit(4, 2, 3);
+    @Test void aFundedLongStairCanUseRepeatedColdLoadsWithoutExhaustingTheReturnKit() {
+        var cave = order(TaskKind.EXPLORE_CAVE, "lava", -54);
+        var pack = kit(10, 2, 3);
         pack.setStack(6, new ItemStack(Items.STONE_PICKAXE));
-        var tree = new BlockPos(4, 57, 0);
-        var stop = supply(pack).nearby(111, 0, () -> null, () -> tree);
-        assertEquals(TaskKind.GATHER_BLOCK, stop.kind());
-        assertEquals(tree, stop.site());
-        assertEquals(10, stop.count());
-        pack.setStack(0, new ItemStack(Items.BIRCH_LOG, stop.count()));
-        assertNull(supply(pack).nearby(111, 0, () -> fail("already funded"), () -> fail("enough wood")));
         var handler = new PlayerScreenHandler(pack, false, null);
         var cold = new FurnaceBatch(0, 0, 0, 0, 0, 200);
         int lights = 0;
@@ -592,33 +585,12 @@ final class PassageLightingTest {
             assertEquals(0, pack.count(Items.CHARCOAL));
         }
         assertEquals(28, lights);
-        assertTrue(TaskRunner.canCraftStonePickaxe(3, pack.count(Items.STICK), pack.count(Items.BIRCH_PLANKS),
-            pack.count(Items.BIRCH_LOG), true));
-    }
-
-    @Test void supplyStopNeedsAWitnessAndCannotRearmAtTheSameDeparture() {
-        var stock = supply(kit(4, 2, 3));
-        var at = new BlockPos(3, 62, 4);
-        assertNull(stock.nearby(111, 0, () -> null, () -> null));
-        var coal = stock.nearby(111, 0, () -> at.east(3), () -> fail("prefer a known coal face"));
-        assertEquals(TaskKind.MINE_ORE, coal.kind());
-        var departure = new PassageLighting.Departure();
-        var job = new Task("fuel", coal.kind(), coal.target(), coal.count(), coal.site(), true, "local");
-        var route = new Task("cave", TaskKind.EXPLORE_CAVE, "iron", -45, null, true, "local");
-        assertSame(job, departure.begin(job, at, 20));
-        assertTrue(departure.active(job));
-        assertFalse(departure.active(route));
-        assertFalse(departure.due(at.east(6), 300));
-        assertTrue(departure.due(at.east(11), 300));
-        assertTrue(departure.due(at, 420));
-        assertFalse(departure.eligible(route, false, at, 2000));
-        assertTrue(departure.eligible(route, false, at.east(20), 2000));
-        departure.reset();
-        assertTrue(departure.eligible(route, false, at, 2000));
+        assertNull(TaskPolicy.missingIngredient(RecipeId.STONE_PICKAXE.rows, true, true,
+            pack.count(Items.BIRCH_LOG), pack.count(Items.BIRCH_PLANKS), pack.count(Items.STICK), 3, 0, 0, 0, 0));
     }
 
     @Test void aWoodenPickDoesNotMaskMissingStoneToolsOnAnUndergroundApproach() {
-        var route = new Task("trip", TaskKind.EXPLORE, "seek:underground:lava approach", 24, null, true, "local");
+        var route = order(TaskKind.EXPLORE, "seek:underground:lava approach", 24);
         var pack = kit(2, 3, 2);
         pack.setStack(5, new ItemStack(Items.WOODEN_PICKAXE));
         pack.setStack(8, new ItemStack(Items.COBBLESTONE, 8));

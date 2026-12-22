@@ -1618,6 +1618,13 @@ final class Motor {
 
     /** Humanized melee attack: aims naturally onto the entity silhouette and swings only when crosshair is genuinely on target. */
     boolean attackEntity(Entity target, float minCooldown, boolean urgentHostile) {
+        return attackEntity(target, minCooldown, urgentHostile, null);
+    }
+
+    /** A scoped strike needs both the exact live crosshair target and its
+     * owner's permission at the last point before sending the attack. */
+    boolean attackEntity(Entity target, float minCooldown, boolean urgentHostile,
+                         java.util.function.BooleanSupplier permit) {
         var player = client.player;
         if (player == null || target == null || !target.isAlive()) return false;
         aimAtEntity(target, urgentHostile);
@@ -1649,7 +1656,8 @@ final class Motor {
             if (pointBlankHostile) {
                 hitEntity = target;
             }
-            if (hitEntity != null) {
+            if (hitEntity != null && (permit == null || hitEntity == target && !pointBlankHostile
+                    && target.isAlive() && permit.getAsBoolean())) {
                 if (client.interactionManager != null) {
                     client.interactionManager.attackEntity(player, hitEntity);
                     attackedId = hitEntity.getId();

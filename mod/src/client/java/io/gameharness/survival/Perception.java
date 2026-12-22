@@ -8,6 +8,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -166,6 +167,9 @@ final class Perception {
         final Map<Long, ObservedBlock> memory = new HashMap<>(8192);
         final WalkedStairs stairs = new WalkedStairs();
         final Map<BlockPos, String> landmarks = new HashMap<>();
+        // A lead can leave the nearest list or the block cache without
+        // having been contradicted. Keep only the reported cells and names.
+        final LinkedHashMap<BlockPos, Set<String>> reported = new LinkedHashMap<>(16, .75f, true);
         final Set<BlockPos> frames = new HashSet<>();
         final Set<BlockPos> logs = new HashSet<>();
         final Set<BlockPos> leaves = new HashSet<>();
@@ -716,7 +720,8 @@ final class Perception {
             if (!state.isAir() && !state.isReplaceable()) continue;
             ObservedBlock previous = terrain.memory.get(cell.asLong());
             if (previous != null && previous.state() == state && !previous.combatFlow() && tick - previous.tick() < 20) continue;
-            if (state.isAir() && (previous == null || previous.state().isAir())) {
+            if (state.isAir() && (previous == null || previous.state().isAir())
+                    && !terrain.reported.containsKey(cell)) {
                 terrain.memory.put(cell.asLong(), new ObservedBlock(state, tick, false));
             } else {
                 recordObserved(cell, state, false);
@@ -1192,6 +1197,56 @@ final class Perception {
             terrain.surfaceLava.seen(observer, pos, tick);
     }
 
+    interface LandmarkObserver { void observed(BlockPos at, String subject, boolean present); }
+    LandmarkObserver landmarkObserver;
+
+    void reportedResource(BlockPos at, String subject, JsonObject report, int now) {
+        var known = terrain.memory.get(at.asLong());
+        if (!report.has("ageTicks") && known != null && !known.combatFlow()
+                && matchesResource(subject, known.state())) {
+            report.addProperty("ageTicks", Math.max(0, now - known.tick()));
+        }
+        terrain.reported.computeIfAbsent(at.toImmutable(), k -> new LinkedHashSet<>()).add(subject);
+        if (terrain.reported.size() > 512) terrain.reported.pollFirstEntry();
+    }
+
+    private static boolean matchesResource(String subject, BlockState state) {
+        return switch (subject) {
+            case "coal" -> state.isIn(BlockTags.COAL_ORES);
+            case "iron" -> state.isIn(BlockTags.IRON_ORES);
+            case "diamond" -> state.isIn(BlockTags.DIAMOND_ORES);
+            case "log" -> state.isIn(BlockTags.LOGS);
+            case "obsidian", "reserved_obsidian" -> state.isOf(Blocks.OBSIDIAN);
+            case "still_water" -> WaterSearch.source(state);
+            case "still_lava", "lava_sighting", "lava_bank_clue" ->
+                state.getFluidState().isIn(FluidTags.LAVA) && state.getFluidState().isStill();
+            case "gold_ore" -> state.isOf(Blocks.GOLD_ORE) || state.isOf(Blocks.DEEPSLATE_GOLD_ORE)
+                || state.isOf(Blocks.NETHER_GOLD_ORE);
+            case "ancient_debris" -> state.isOf(Blocks.ANCIENT_DEBRIS);
+            default -> throw new IllegalArgumentException("Unknown resource " + subject);
+        };
+    }
+
+    // These require a separate exposure, reservation or shape assessment.
+    // Their assessed names can differ from the raw terrain index keys.
+    private static String directLandmark(String kind) {
+        return "obsidian".equals(kind) || "lava".equals(kind) || "end_fountain_clue".equals(kind) ? null : kind;
+    }
+
+    private void changedResource(BlockPos at, BlockState state, String previous) {
+        var subjects = terrain.reported.get(at);
+        if (subjects == null) return;
+        var it = subjects.iterator();
+        while (it.hasNext()) {
+            String subject = it.next();
+            if (matchesResource(subject, state)) continue;
+            // Ordinary landmark changes already report gold and debris.
+            if (!subject.equals(previous)) landmarkObserver.observed(at, subject, false);
+            it.remove();
+        }
+        if (subjects.isEmpty()) terrain.reported.remove(at);
+    }
+
     /** Record an observed block and index notable resources/landmarks. */
     void recordObserved(BlockPos pos, BlockState state, boolean combatFlow) {
         BlockPos imm = pos.toImmutable();
@@ -1199,8 +1254,16 @@ final class Perception {
         Block b = state.getBlock();
         if (old == null || old.state() != state || old.combatFlow() != combatFlow) {
             String kind = combatFlow ? null : classifyNotablePoi(state);
-            if (kind != null) terrain.landmarks.put(imm, kind);
-            else if (old != null) terrain.landmarks.remove(imm);
+            String previous = kind != null ? terrain.landmarks.put(imm, kind)
+                : old == null ? null : terrain.landmarks.remove(imm);
+            if (landmarkObserver != null && !combatFlow) {
+                String before = directLandmark(previous), after = directLandmark(kind);
+                changedResource(imm, state, before);
+                if (!java.util.Objects.equals(before, after)) {
+                    if (before != null) landmarkObserver.observed(imm, before, false);
+                    if (after != null) landmarkObserver.observed(imm, after, true);
+                }
+            }
             if (b == Blocks.LAVA && !combatFlow && state.getFluidState().isStill()) {
                 if (terrain.lavaHistory.add(imm) && terrain.lavaHistory.size() > 256)
                     terrain.lavaHistory.removeFirst();

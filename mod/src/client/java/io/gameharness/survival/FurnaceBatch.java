@@ -102,8 +102,8 @@ record FurnaceBatch(int raw, int cooked, int burnTicks, int storedFuelTicks, int
             before = carried;
         }
 
-        // A bite between meat batches meets the food need; burning some of a
-        // charcoal batch, by contrast, does not meet a carried-charcoal quota.
+        // The authorized cook budget includes a serving eaten between loads.
+        // That limits spending. Only current stock satisfies the requested quota.
         void countMeals(int available) {
             meals = Math.max(meals, available);
         }
@@ -128,6 +128,8 @@ record FurnaceBatch(int raw, int cooked, int burnTicks, int storedFuelTicks, int
         }
 
         int collected() { return collected; }
+
+        static boolean stocked(int requested, int carried) { return carried >= Math.max(1, requested); }
 
         int remaining(int requested, int carried) {
             return Math.max(0, Math.max(1, requested) - Math.max(meals, carried));

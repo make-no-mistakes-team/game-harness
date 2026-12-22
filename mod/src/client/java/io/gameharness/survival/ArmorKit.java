@@ -134,9 +134,6 @@ final class ArmorKit {
         return score;
     }
 
-    static String nextCraft(ClientPlayerEntity player) { return plan(player.getInventory()).nextCraft(); }
-    static int ironTarget(ClientPlayerEntity player) { return plan(player.getInventory()).ironTarget(); }
-
     static Plan plan(Inventory inv) {
         double[] covered = new double[PIECES.length];
         for (Piece piece : PIECES) {

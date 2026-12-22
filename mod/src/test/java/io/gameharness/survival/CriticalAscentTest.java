@@ -23,7 +23,7 @@ final class CriticalAscentTest {
 
     private final FoodRecovery food = new FoodRecovery();
     private final Task dig = new Task("dig", DIG_DOWN, "stair", 1, null, true, "model");
-    private final Task search = new Task("food", GATHER_FOOD, "food", 2, null, true, "local");
+    private final Task search = new Task("food", GATHER_FOOD, "food", 2, null, true, "model");
     private final Task waypoint = new Task("go", NAVIGATE, "bank", 1, BlockPos.ORIGIN, true, "model");
     private final WaypointTools tools = new WaypointTools();
     private final PlayerInventory pack = new PlayerInventory(null);
@@ -31,7 +31,6 @@ final class CriticalAscentTest {
     @Test void aStalledTreadAfterARealClimbKeepsRecoveryAheadOfTheOldDig() {
         var queue = new ArrayDeque<>(List.of(dig, waypoint));
         assertTrue(food.mayInterrupt(dig, waypoint, false));
-        food.startSearch(search, dig, 0, false);
         food.observe(search, 0, 0, 16);
         assertTrue(food.criticalClimb(search, queue.peekFirst(), 1, 16, true));
         var watch = new ProgressMonitor.TravelWatch();
@@ -44,9 +43,9 @@ final class CriticalAscentTest {
         for (int tick = 3201; tick < 3320; tick++) result = watch.observe(true, 15.5, 15, .5);
         assertEquals(ProgressMonitor.TravelWatch.Response.ABANDON, result);
         assertTrue(food.ascent.reroute(search, 3319));
-        assertTrue(food.owns(search));
+        assertTrue(FoodRecovery.canHunt(search, false));
         assertEquals(List.of(dig, waypoint), List.copyOf(queue));
-        assertFalse(food.holdSearch(search, 3319, true, false), "a new plan can still redirect the search");
+        assertFalse(FoodRecovery.canHunt(search, true), "a new plan can still redirect the search");
         assertTrue(food.ascent.reroute(search, 3439));
         assertFalse(food.ascent.reroute(search, 3559), "stationary attempts are bounded");
         assertTrue(food.ascent.observe(search, 3560, 3560, 19, false));
@@ -58,7 +57,6 @@ final class CriticalAscentTest {
     }
 
     @Test void normalTripsAndNewFoodTakePriorityOverAnyExtraRepair() {
-        food.startSearch(search, dig, 0, false);
         food.observe(search, 0, 0, 16);
         assertFalse(food.criticalClimb(search, waypoint, 1, 16, true));
         assertFalse(food.criticalClimb(search, dig, 1, 18, true));
@@ -77,7 +75,6 @@ final class CriticalAscentTest {
     }
 
     @Test void longProductiveClimbsLeaveTimeForAnActualSurfaceSearch() {
-        food.startSearch(search, dig, 0, false);
         food.observe(search, 0, 0, 15);
         for (int tick = 0; tick <= 10000; tick += 100) {
             assertTrue(food.ascent.observe(search, tick, tick, -48 + tick / 100, true));

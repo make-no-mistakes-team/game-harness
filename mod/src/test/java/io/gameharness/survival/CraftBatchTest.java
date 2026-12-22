@@ -55,9 +55,15 @@ final class CraftBatchTest {
         Task two = order(CRAFT, "stone_pickaxe", 2);
         Task three = order(CRAFT, "stone_pickaxe", 3);
         Task dig = order(DIG_DOWN, "coal", 24);
-        var pending = new ArrayDeque<>(List.of(three, two, dig, one));
-        assertSame(three, CraftBatch.merge(one, pending));
-        assertEquals(List.of(dig, one), List.copyOf(pending));
+        Task later = new Task("later", CRAFT, "stone_pickaxe", 1, null, true, "model");
+        var pending = new ArrayDeque<Task>();
+        var ledger = new OrderLedger();
+        var result = ledger.admit(null, false, pending, List.of(one, three, two, dig, later), true,
+            java.util.Set.of(), 0, 1, t -> false, receipt -> fail("no work done yet"));
+        assertTrue(result.admission().accepted());
+        assertEquals(5, result.admission().dispositions().size());
+        assertEquals(3, pending.removeFirst().count());
+        assertEquals(List.of(dig, later), List.copyOf(pending));
     }
 
     @Test void tableStaysAvailableOnlyDuringTheSameNearbyResumedWork() {

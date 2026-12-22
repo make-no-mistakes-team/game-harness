@@ -9,13 +9,12 @@ import java.util.Set;
 import net.minecraft.block.BlockState;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
 
 /** Remaining physical work. Temporary placements are not permanent credits. */
 final class PortalMaterials {
     record Pick(Item item, int uses) {}
-    record Demand(int supports, int cuts, String toolProblem, boolean stoneSpare) {}
+    record Demand(int supports, String toolProblem) {}
 
     private final List<BlockState> hard = new ArrayList<>();
     private int cuts;
@@ -86,17 +85,6 @@ final class PortalMaterials {
             if (preparing) estimate.cuts += 8;
             else if (progress.needsCuts() && stage != Stage.RECLAIM_TRENCH) estimate.cuts++;
         }
-        var problem = estimate.shortage(stock);
-        boolean spare = false;
-        if (problem != null && work.method() != Method.FRAME) {
-            // Extra durability alone cannot fund a cut that needs a higher tool tier.
-            var picks = new ArrayList<>(stock.picks());
-            int uses = new ItemStack(Items.STONE_PICKAXE).getMaxDamage();
-            picks.add(new Pick(Items.STONE_PICKAXE, uses));
-            var added = new PortalSurvey.Stock(stock.supports(), stock.obsidian(), stock.lava(),
-                stock.water(), stock.empty(), stock.igniter(), stock.pickUses() + uses, picks);
-            spare = estimate.shortage(added) == null;
-        }
-        return new Demand(supports, estimate.cuts, problem, spare);
+        return new Demand(supports, estimate.shortage(stock));
     }
 }

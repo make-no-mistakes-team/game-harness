@@ -9,6 +9,7 @@ import java.util.List;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.CaveVines;
 import net.minecraft.block.CropBlock;
+import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -48,6 +49,8 @@ final class FoodRecoveryTest {
         Task food = order(TaskKind.GATHER_FOOD, "food");
         recovery.observe(food, 1, 0, 12);
         recovery.observe(food, 1, 2, 12);
+        recovery.meal.observe(50, Items.COOKED_BEEF, item -> 1, 12, true, true);
+        recovery.meal.observe(51, null, item -> 0, 20, false, true);
         recovery.observe(food, 0, 2, 20);
         String report = recovery.report(food, "search ended");
         assertTrue(report.contains("2 raw"));
@@ -61,47 +64,54 @@ final class FoodRecoveryTest {
         assertTrue(recovery.report(food, "search ended").contains("hunger restored +6"));
     }
 
-    @Test void moderateHungerAtADeepBankAllowsOneApproachBeforeABlindClimb() {
-        var meals = new FoodRecovery();
-        var feet = new BlockPos(-28, -50, 33);
-        int cost = WaterSearch.ascentCost(feet.getY(), 0, true);
-        assertTrue(meals.shouldSearch(100, 14, 17, 0, 0, false));
-        assertTrue(meals.deferClimb(feet, 100, 14, 17, cost, false, true));
-        assertFalse(meals.deferClimb(feet, 110, 14, 17, cost, true, true));
-        assertFalse(meals.deferClimb(feet, 120, 10, 17, cost, false, true));
-        assertFalse(meals.deferClimb(feet, 130, 14, 10, cost, false, true));
-        assertFalse(meals.deferClimb(feet, 140, 14, 17, cost, false, false));
-        assertFalse(meals.deferClimb(feet, 150, 14, 17, 60, false, true));
-        assertTrue(meals.deferClimb(feet.south(9), 699, 14, 17, cost, false, true));
-        assertFalse(meals.deferClimb(feet.west(10), 700, 14, 17, cost, false, true));
-        meals.reset();
-        assertTrue(meals.deferClimb(feet, 701, 14, 17, cost, false, true));
+    @Test void missingMealsNeverAuthorizeANewHuntOrAnotherFire() {
+        var meal = new FoodRecovery.Meal();
+        assertFalse(meal.canStart(false, 0, 2, true, 8));
+        assertFalse(meal.canStart(true, 0, 2, true, 0));
+        assertFalse(meal.canStart(true, 0, 2, false, 8));
+        assertTrue(meal.canStart(true, 0, 2, true, 8));
+        meal.start();
+        meal.observe(1, null, i -> 2, 6, true, true);
+        assertFalse(meal.canStart(true, 0, 2, true, 8));
+        assertTrue(meal.describe(0, 2, true, false).get("needsProcurement").getAsBoolean());
+        meal.observe(2, null, i -> 2, 20, false, true);
+        assertTrue(meal.canStart(true, 0, 2, true, 8));
+        var field = new Task("a", TaskKind.GATHER_FOOD, "food", 4, null, true, "field");
+        assertTrue(FoodRecovery.canHunt(field, false));
+        assertFalse(FoodRecovery.canHunt(field, true));
+        assertFalse(FoodRecovery.canHunt(order(TaskKind.NAVIGATE, "water"), false));
+        assertFalse(FoodRecovery.canHunt(new Task("b", TaskKind.GATHER_FOOD, "food", 4, null, true, "local"), false));
+    }
+
+    @Test void aCookedOrMissingServingIsNotEvidenceThatItWasEaten() {
+        var meal = new FoodRecovery.Meal();
+        var beef = Items.COOKED_BEEF;
+        meal.observe(5, beef, i -> 2, 6, true, true);
+        meal.observe(6, null, i -> 1, 6, true, true);
+        assertEquals(0, meal.describe(1, 0, true, false).get("served").getAsInt());
+        meal.observe(7, null, i -> 1, 14, false, true);
+        meal.observe(8, null, i -> 1, 14, false, true);
+        var receipt = meal.describe(1, 0, false, false);
+        assertEquals(1, receipt.get("served").getAsInt());
+        assertEquals(7, receipt.get("lastServedAt").getAsInt());
+        assertEquals(8, receipt.get("restored").getAsInt());
+        assertEquals("cooked_beef", receipt.get("item").getAsString());
+        meal.observe(9, beef, i -> 1, 14, false, true);
+        meal.observe(10, null, i -> 0, 20, false, false);
+        meal.observe(11, null, i -> 0, 20, false, true);
+        assertEquals(1, meal.describe(0, 0, false, false).get("served").getAsInt());
     }
 
     @Test void injuryFallsThroughRegenerationThresholdWithoutAnySightings() {
         var recovery = new FoodRecovery();
-        assertFalse(recovery.shouldSearch(3984, 20, 19, 0, 0, false));
-        assertTrue(recovery.shouldSearch(4550, 13, 18, 0, 0, false));
-        assertTrue(recovery.shouldSearch(4601, 13, 17, 0, 0, false));
-        assertFalse(recovery.shouldSearch(4601, 13, 17, 1, 0, false));
+        assertFalse(FoodRecovery.needed(20, 19));
+        assertTrue(FoodRecovery.needed(13, 18));
+        assertTrue(FoodRecovery.needed(13, 17));
+        assertFalse(recovery.meal.describe(1, 0, true, false).get("needsProcurement").getAsBoolean());
         assertTrue(SurvivalReflexes.needsFood(13, 17, false));
-        assertTrue(recovery.shouldSearch(13480, 2, 6, 0, 0, false));
-        assertTrue(recovery.shouldSearch(13480, 20, 12, 0, 0, false));
-        assertFalse(recovery.shouldSearch(13480, 20, 17, 0, 0, false));
-    }
-
-    @Test void newWorkDoesNotExtendProtectionAndAFailedSearchYieldsUnlessThereIsFreshEvidence() {
-        var recovery = new FoodRecovery();
-        Task search = recovery.commit(order(TaskKind.GATHER_FOOD, "food"), 500);
-        assertTrue(recovery.committed(search, 600));
-        assertFalse(recovery.committed(order(TaskKind.MINE_ORE, "iron"), 600));
-        assertFalse(recovery.committed(search, 1100));
-        recovery.exhausted(1100);
-        assertFalse(recovery.shouldSearch(1101, 2, 6, 0, 0, false));
-        assertTrue(recovery.shouldSearch(1101, 2, 6, 0, 0, true));
-        assertTrue(recovery.shouldSearch(1350, 2, 6, 0, 0, false));
-        recovery.reset();
-        assertTrue(recovery.shouldSearch(1, 2, 6, 0, 0, false));
+        assertTrue(FoodRecovery.needed(2, 6));
+        assertTrue(FoodRecovery.needed(20, 12));
+        assertFalse(FoodRecovery.needed(20, 17));
     }
 
     @Test void escapeAndMealPlansAreNotMistakenForUnrelatedChores() {
@@ -118,11 +128,12 @@ final class FoodRecoveryTest {
 
     @Test void theCatchEndsAnUrgentSearchAndLeavesTheCookingRouteAlone() {
         var recovery = new FoodRecovery();
-        Task hunt = recovery.commit(order(TaskKind.GATHER_FOOD, "food"), 100);
+        Task hunt = order(TaskKind.GATHER_FOOD, "food");
         recovery.observe(hunt, 0, 0, 17);
         recovery.observe(hunt, 0, 6, 16);
         assertTrue(recovery.stocked(hunt));
-        assertFalse(recovery.shouldSearch(800, 15, 6, recovery.ready(), recovery.raw(), true));
+        assertFalse(recovery.meal.describe(recovery.ready(), recovery.raw(), true, true)
+            .get("needsProcurement").getAsBoolean());
 
         Task cook = order(TaskKind.SMELT, "cooked_mutton");
         Task furnace = order(TaskKind.CRAFT, "furnace");
@@ -152,44 +163,19 @@ final class FoodRecoveryTest {
         assertTrue(recovery.canPrepare(701));
     }
 
-    @Test void cookingMustHaveFuelLeftAfterMakingTheTable() {
-        assertEquals(FoodRecovery.Preparation.FUEL, FoodRecovery.prepare(false, true, false, 0, 1, 1, true));
-        assertEquals(FoodRecovery.Preparation.COOK, FoodRecovery.prepare(false, true, false, 0, 2, 3, true));
-        assertEquals(FoodRecovery.Preparation.COOK, FoodRecovery.prepare(true, false, false, 0, 0, 1, false));
-        assertEquals(FoodRecovery.Preparation.NONE, FoodRecovery.prepare(false, false, true, 0, 0, 1, true));
-        assertEquals(FoodRecovery.Preparation.NONE, FoodRecovery.prepare(true, false, true, 0, 0, 0, false));
-    }
-
-    @Test void firstBiteComesBeforeAnIndependentSecondBatch() {
-        Task food = new Task("food", TaskKind.GATHER_FOOD, "food", 6, null, true, "model");
-        var recovery = new FoodRecovery();
-        Task meal = recovery.commit(new Task("meal", TaskKind.SMELT, "raw_meat",
-            FoodRecovery.firstBatch(2, true), null, true, "local"), 10);
-        assertEquals(1, meal.count());
-        assertEquals(2, FoodRecovery.firstBatch(2, false));
-        assertFalse(recovery.canReuseMealFire(meal, 0));
-        assertFalse(recovery.canReuseMealFire(order(TaskKind.SMELT, "raw_meat"), 1));
-        var first = new FurnaceBatch.Output();
-        first.countMeals(0);
-        first.expect(1, 0);
-        assertTrue(first.confirmMove(2, 1));
-        assertTrue(recovery.canReuseMealFire(meal, first.collected()));
-        assertEquals(0, first.remaining(1, 0), "eating the first serving does not undo its collection");
-        assertEquals(0, FoodRecovery.secondBatch(food, List.of(food), 1, 1, true), "release the meal first");
-        assertEquals(1, FoodRecovery.secondBatch(food, List.of(food), 1, 0, false));
-        var second = new FurnaceBatch.Output();
-        assertEquals(1, second.remaining(1, 0));
-        assertEquals(5, FoodRecovery.secondBatch(food, List.of(food), 20, 0, false));
-        assertEquals(1, FoodRecovery.secondBatch(food, List.of(food), 20, 0, true));
-        assertEquals(0, FoodRecovery.secondBatch(null, List.of(), 1, 0, false));
-        assertEquals(1, FoodRecovery.secondBatch(null, List.of(), 1, 0, true));
-
-        Task leave = order(TaskKind.NAVIGATE, "camp");
-        Task recipe = order(TaskKind.SMELT, "mutton");
-        Task eat = order(TaskKind.USE_ITEM, "minecraft:mutton");
-        assertEquals(0, FoodRecovery.secondBatch(leave, List.of(leave, food), 1, 0, true));
-        assertEquals(0, FoodRecovery.secondBatch(food, List.of(food, recipe), 1, 0, true));
-        assertEquals(0, FoodRecovery.secondBatch(food, List.of(food, eat), 1, 0, true));
+    @Test void aSingleEmergencyLoadCannotConsumeFuelOrInputOwedToAnotherOrder() {
+        var fire = new Task("a", TaskKind.SMELT, "iron_ingot", 3, null, true, "model");
+        var held = new Task("b", TaskKind.USE_ITEM, "mutton", 1, null, true, "model");
+        var pack = new PlayerInventory(null);
+        assertEquals(0, SupplyReserve.free(Items.COAL, 1, fire, List.of(held), pack));
+        assertEquals(1, SupplyReserve.free(Items.COAL, 2, held, List.of(fire), pack));
+        assertEquals(0, SupplyReserve.free(Items.MUTTON, 1, fire, List.of(held), pack));
+        assertEquals(1, SupplyReserve.free(Items.MUTTON, 2, held, List.of(fire), pack));
+        pack.setStack(0, new ItemStack(Items.STICK, 2));
+        pack.setStack(1, new ItemStack(Items.STICK, 2));
+        assertEquals(0, GuiHands.singleLoadFuel(pack, (item, count) -> count - 3, stack -> 100),
+            "one spare stick is still one stick when it can come from either stack");
+        assertEquals(1, GuiHands.singleLoadFuel(pack, (item, count) -> count - 2, stack -> 100));
     }
 
     @Test void onlyTheFirstMuttonNeedsACoalClickAndAColdReopenCannotChargeAnother() {
@@ -202,24 +188,23 @@ final class FoodRecoveryTest {
         raw.setStack(new ItemStack(Items.MUTTON, 2));
         coal.setStack(new ItemStack(Items.COAL, 8));
         var cold = new FurnaceBatch(0, 0, 0, 0, 0, 200);
-        var first = GuiHands.queueFurnaceLoad(cold, 1, raw, input, coal, fuel, 1600, false, actions);
+        var first = GuiHands.queueFurnaceLoad(cold, 1, raw, input, coal, fuel, 1600, GuiHands.UNLIMITED, actions);
         assertEquals(new FurnaceBatch.Load(1, 1, 0), first);
         assertEquals(1, actions.stream().filter(a -> a.slot() == fuel).count());
 
         actions.clear();
         raw.setStack(new ItemStack(Items.MUTTON, 1));
         coal.setStack(new ItemStack(Items.COAL, 7));
+        GuiHands.Allowance reserve = (item, count) -> item == Items.COAL ? 0 : count;
         var hot = new FurnaceBatch(0, 0, 1280, 0, 0, 200);
-        var second = GuiHands.queueFurnaceLoad(hot, 1, raw, input, coal, fuel, 1600, true, actions);
+        var second = GuiHands.queueFurnaceLoad(hot, 1, raw, input, coal, fuel, 1600, reserve, actions);
         assertEquals(new FurnaceBatch.Load(1, 0, 0), second);
         assertEquals(List.of(raw, input), actions.stream().map(GuiHands.GuiAction::slot).toList());
 
         actions.clear();
         var dying = new FurnaceBatch(0, 0, 190, 0, 0, 200);
-        assertNull(GuiHands.queueFurnaceLoad(dying, 1, raw, input, coal, fuel, 1600, true, actions));
-        assertNull(GuiHands.queueFurnaceLoad(cold, 1, raw, input, coal, fuel, 1600, true, actions));
-        input.setStack(new ItemStack(Items.MUTTON));
-        assertNull(GuiHands.queueFurnaceLoad(hot, 1, raw, input, coal, fuel, 1600, true, actions));
+        assertNull(GuiHands.queueFurnaceLoad(dying, 1, raw, input, coal, fuel, 1600, reserve, actions));
+        assertNull(GuiHands.queueFurnaceLoad(cold, 1, raw, input, coal, fuel, 1600, reserve, actions));
         assertTrue(actions.isEmpty());
     }
 

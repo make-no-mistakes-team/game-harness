@@ -1803,7 +1803,7 @@ final class PortalCaster {
         var other = selected == paid ? result : paid;
         if (other == null || other.work() == null && other.opening() == null) return selected;
         return new PortalSurvey(selected.work(), selected.quote().withAlternative(other.quote()),
-            selected.report(), selected.cost(), selected.opening(), selected.repair());
+            selected.report(), selected.cost(), selected.opening());
     }
 
     private RunStatus tickScanSite(ClientPlayerEntity player, ClientWorld world) {

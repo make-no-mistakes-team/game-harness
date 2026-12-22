@@ -379,7 +379,6 @@ final class GuiHands {
     private FurnaceScreenHandler furnaceHandler;
     private Item furnaceItem;
     private int furnaceCount;
-    private boolean residualHeatOnly;
     private int furnaceBefore;
     private FurnaceBatch.Load furnaceLoad;
     private FurnaceBatch furnaceTake;
@@ -390,6 +389,9 @@ final class GuiHands {
     private HandledScreen<?> recoveryScreen;
     private Supplier<InventoryTriage.Stock> discardStock;
     private int recoverySteps;
+    @FunctionalInterface interface Allowance { int free(Item item, int held); }
+    static final Allowance UNLIMITED = (item, held) -> held;
+    private Allowance allowance = UNLIMITED;
     private CampTransfer camp;
     private CacheResult cacheResult;
 
@@ -407,6 +409,43 @@ final class GuiHands {
     boolean isEquippingOffhand() { return state == State.WORKING && activeEquipOffhandJob; }
     boolean finishedDiscard() { return discarding && (state == State.DONE || state == State.FAILED); }
     CacheResult cacheResult() { return cacheResult; }
+
+    boolean workspaceSettled() {
+        return stockSettled() && client.currentScreen == null
+            && client.player.currentScreenHandler == client.player.playerScreenHandler;
+    }
+
+    boolean stockSettled() {
+        if (isBusy() || client == null || client.player == null) return false;
+        var handler = client.player.currentScreenHandler;
+        if (!handler.getCursorStack().isEmpty()) return false;
+        if (handler instanceof AbstractCraftingScreenHandler grid)
+            for (Slot slot : grid.getInputSlots()) if (slot.hasStack()) return false;
+        return true;
+    }
+
+    com.google.gson.JsonObject effects() {
+        var out = new com.google.gson.JsonObject();
+        out.addProperty("phase", state.name().toLowerCase(java.util.Locale.ROOT));
+        out.addProperty("workspace", workspaceSettled());
+        if (client == null || client.player == null) return out;
+        var cursor = client.player.currentScreenHandler.getCursorStack();
+        if (!cursor.isEmpty()) {
+            out.addProperty("cursor", Registries.ITEM.getId(cursor.getItem()).getPath());
+            out.addProperty("count", cursor.getCount());
+        }
+        if (camp != null) {
+            out.addProperty("operation", camp.mode.name().toLowerCase(java.util.Locale.ROOT));
+            out.addProperty("moved", camp.moved());
+        } else if (furnaceItem != null) {
+            out.addProperty("operation", furnaceCount == 0 ? "collect" : "load");
+            out.addProperty("item", Registries.ITEM.getId(furnaceItem).getPath());
+        } else if (isBusy()) {
+            out.addProperty("operation", recoveryScreen != null ? "restore" : discarding ? "discard"
+                : swap != null || pendingSwap ? "equip" : "craft");
+        }
+        return out;
+    }
 
     boolean failedCraft() {
         return state == State.FAILED && (pendingRecipe != null || pendingDynamicRecipe != null || craft != null);
@@ -564,8 +603,8 @@ final class GuiHands {
         throwsConfirmed = 0;
         activeEquipOffhandJob = false;
         furnaceHandler = null;
-        residualHeatOnly = false;
         furnaceItem = null;
+        allowance = UNLIMITED;
         furnaceLoad = null;
         furnaceTake = null;
         if (loot != null) loot.cancel("container transfer interrupted");
@@ -636,6 +675,32 @@ final class GuiHands {
             actions.add(exchange);
         }
         return true;
+    }
+
+    CacheResult stopTransfer() {
+        if (camp == null || !ownsMenu() || !camp.synced()) return cacheResult;
+        camp.retire();
+        return camp.result();
+    }
+
+    /** Invalidate previews before close. A separate guarded job can only put
+     * the remainder away, never resume a transfer or a cancelled recipe. */
+    void retire(Supplier<InventoryTriage.Stock> stock) {
+        if (!isBusy() || recoveryScreen != null) return;
+        authorized = false;
+        if (!ownsMenu()) {
+            revoke();
+            return;
+        }
+        stopTransfer();
+        var putBack = camp != null ? camp.returnRemainder() : null;
+        boolean recover = putBack != null || !canCloseScreen();
+        if (!recover) closeOpenScreen();
+        revoke();
+        if (recover) {
+            recoverWorkspace(stock);
+            if (putBack != null && isBusy()) actions.add(putBack);
+        }
     }
 
     private boolean livePlayer() {
@@ -719,12 +784,14 @@ final class GuiHands {
     }
 
     void abort() {
+        if (camp != null) stopTransfer();
         if (owner != null) closeOpenScreen();
         clearState();
     }
 
     /** An emergency can outweigh losing a cursor stack. Recheck closure before steering. */
     boolean escapeDanger() {
+        if (camp != null) stopTransfer();
         cancelDrag();
         boolean closed = closeMenu(true);
         clearState();
@@ -795,9 +862,9 @@ final class GuiHands {
         else acknowledgeDone();
     }
 
-    boolean startCacheTransfer(CacheMode mode) {
+    boolean startCacheTransfer(CacheMode mode, Allowance allowance) {
         if (isBusy() || mode == null || !(client.currentScreen instanceof GenericContainerScreen screen)) return false;
-        return startCampJob(new CampTransfer(screen.getScreenHandler(), mode));
+        return startCampJob(new CampTransfer(screen.getScreenHandler(), mode, allowance));
     }
 
     boolean startFurnaceUnload() {
@@ -890,16 +957,16 @@ final class GuiHands {
     }
 
     boolean startFurnaceLoad(Item input, int count, boolean keepOpen) {
-        return startFurnaceLoad(input, count, keepOpen, false);
+        return startFurnaceLoad(input, count, keepOpen, UNLIMITED);
     }
 
-    boolean startFurnaceLoad(Item input, int count, boolean keepOpen, boolean residualHeatOnly) {
+    boolean startFurnaceLoad(Item input, int count, boolean keepOpen, Allowance allowance) {
         if (isBusy() || input == null || count <= 0 || !(client.currentScreen instanceof FurnaceScreen screen)) return false;
         clearState();
         furnaceHandler = screen.getScreenHandler();
         furnaceItem = input;
         furnaceCount = count;
-        this.residualHeatOnly = residualHeatOnly;
+        this.allowance = allowance;
         closeWhenDone = !keepOpen;
         beginJob();
         return true;
@@ -1354,7 +1421,21 @@ final class GuiHands {
         }
     }
 
+    private boolean permitsClick(GuiAction action) {
+        if (camp != null) return camp.permits(action);
+        if (furnaceHandler == null || furnaceCount == 0 || action.cursorCount() == 0 || action.slot().id >= 3)
+            return true;
+        var item = action.expectedCursor().getItem();
+        int held = furnaceStock(client.player.getInventory(), item) + action.cursorCount();
+        int spend = action.kind() == ClickKind.RIGHT ? 1 : action.cursorCount();
+        return allowance.free(item, held) >= spend;
+    }
+
     private void executeClick(HandledScreen<?> screen, GuiAction action, double x, double y) {
+        if (!authorized || activeAction != action || !permitsClick(action)) {
+            fail("inventory_authority_changed");
+            return;
+        }
         if (client.interactionManager == null || client.player == null) {
             fail("inventory_input_unavailable");
             return;
@@ -1401,7 +1482,8 @@ final class GuiHands {
         if (!pressed || !authorized || activeAction != action || !checkJob()
                 || !sameLayout(acc, action) || acc.agent$slotAt(x, y) != action.slot()
                 || action.cursorCount() > 0 && (!acc.agent$cursorDragging()
-                    || !acc.agent$cursorDragSlots().isEmpty() || !action.ready(screen.getScreenHandler()))) {
+                    || !acc.agent$cursorDragSlots().isEmpty() || !action.ready(screen.getScreenHandler())
+                    || !permitsClick(action))) {
             cancelPreview(acc);
             if (isBusy() && activeAction == action) fail("inventory_click_rejected");
             return;
@@ -1444,6 +1526,7 @@ final class GuiHands {
     }
 
     private void fail(String reason) {
+        if (camp != null) stopTransfer();
         if (loot != null) loot.cancel(reason);
         cancelDrag();
         failReason = reason;
@@ -1725,7 +1808,8 @@ final class GuiHands {
                 if (source == null || stack.getCount() > source.getStack().getCount()) source = slot;
                 continue; // never spend the requested input as fuel (e.g. logs for charcoal)
             }
-            if (residualHeatOnly || makingCharcoal && stack.isOf(Items.CHARCOAL)) continue;
+            if (makingCharcoal && stack.isOf(Items.CHARCOAL)) continue;
+            if (allowance.free(stack.getItem(), furnaceStock(client.player.getInventory(), stack.getItem())) <= 0) continue;
             if (fuel.hasStack() && !ItemStack.areItemsAndComponentsEqual(stack, fuel.getStack())) continue;
             int rank = fuelRank(stack);
             if (rank == 0 || rank < fuelRank) continue;
@@ -1736,23 +1820,25 @@ final class GuiHands {
                 fuelTicks = ticks;
             }
         }
-        return queueFurnaceLoad(batch, furnaceCount, source, input, fuelSource, fuel, fuelTicks, residualHeatOnly, actions);
+        return queueFurnaceLoad(batch, furnaceCount, source, input, fuelSource, fuel, fuelTicks,
+            (item, ignored) -> allowance.free(item, furnaceStock(client.player.getInventory(), item)), actions);
     }
 
     static FurnaceBatch.Load queueFurnaceLoad(FurnaceBatch batch, int requested, Slot source, Slot input,
-            Slot fuelSource, Slot fuel, int fuelTicks, boolean residualHeatOnly, ArrayDeque<GuiAction> actions) {
-        // Recheck the live slots here: the flame may have expired while the
-        // menu opened. A leftover-heat job may not take over another batch.
-        if (residualHeatOnly && (batch.action(false) != FurnaceBatch.Action.LOAD
-                || input.hasStack() || fuel.hasStack())) return null;
-        int availableFuel = residualHeatOnly || fuelSource == null ? 0 : Math.min(fuelSource.getStack().getCount(),
+            Slot fuelSource, Slot fuel, int fuelTicks, Allowance allowance, ArrayDeque<GuiAction> actions) {
+        int availableFuel = fuelSource == null ? 0 : Math.min(available(fuelSource, allowance),
             fuel.getMaxItemCount(fuelSource.getStack()) - fuel.getStack().getCount());
-        var plan = batch.plan(requested, source == null ? 0 : source.getStack().getCount(), availableFuel, fuelTicks);
+        var plan = batch.plan(requested, source == null ? 0 : available(source, allowance), availableFuel, fuelTicks);
         if (plan == null) return null;
         // Fill fuel first so it cannot burn away underneath a sequence of split clicks.
         if (plan.fuel() > 0) moveIntoFurnace(fuelSource, fuel, plan.fuel(), input.hasStack(), actions);
         if (plan.input() > 0) moveIntoFurnace(source, input, plan.input(), false, actions);
         return plan;
+    }
+
+    private static int available(Slot slot, Allowance allowance) {
+        var stack = slot.getStack();
+        return Math.min(stack.getCount(), allowance.free(stack.getItem(), stack.getCount()));
     }
 
     private static void moveIntoFurnace(Slot source, Slot destination, int amount, boolean refueling,
@@ -1824,6 +1910,19 @@ final class GuiHands {
         for (int i = 0; i < 36; i++) {
             ItemStack stack = player.getInventory().getStack(i);
             if (!stack.isEmpty() && fuelRank(stack) > 0) ticks += fuels.getFuelTicks(stack) * stack.getCount();
+        }
+        return ticks / 200;
+    }
+
+    // One emergency serving has to fit in one load, even if the same
+    // remaining fuel allowance is visible through several stacks.
+    static int singleLoadFuel(Inventory pack, Allowance allowance, java.util.function.ToIntFunction<ItemStack> burn) {
+        int ticks = 0;
+        for (int i = 0; i < Math.min(PlayerInventory.MAIN_SIZE, pack.size()); i++) {
+            ItemStack stack = pack.getStack(i);
+            if (stack.isEmpty() || fuelRank(stack) == 0) continue;
+            int units = Math.min(stack.getCount(), allowance.free(stack.getItem(), furnaceStock(pack, stack.getItem())));
+            ticks = Math.max(ticks, burn.applyAsInt(stack) * units);
         }
         return ticks / 200;
     }

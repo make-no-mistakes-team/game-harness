@@ -5,14 +5,19 @@ import net.minecraft.util.math.BlockPos;
 import org.junit.jupiter.api.Test;
 
 final class TaskRunnerTest {
+    private static boolean canCraftPick(int stone, int sticks, int planks, int logs, boolean table) {
+        return TaskPolicy.missingIngredient(new String[]{"rrr", " s ", " s "}, true, table,
+            logs, planks, sticks, stone, 0, 0, 0, 0) == null;
+    }
+
     @Test
     void replacementPickaxeNeedsATableOrEnoughWoodForBothTableAndHandles() {
-        assertFalse(TaskRunner.canCraftStonePickaxe(3, 2, 0, 0, false));
-        assertFalse(TaskRunner.canCraftStonePickaxe(3, 0, 0, 1, false));
-        assertTrue(TaskRunner.canCraftStonePickaxe(3, 2, 0, 1, false));
-        assertTrue(TaskRunner.canCraftStonePickaxe(3, 0, 2, 1, false));
-        assertTrue(TaskRunner.canCraftStonePickaxe(3, 2, 0, 0, true));
-        assertFalse(TaskRunner.canCraftStonePickaxe(2, 2, 4, 0, true));
+        assertFalse(canCraftPick(3, 2, 0, 0, false));
+        assertFalse(canCraftPick(3, 0, 0, 1, false));
+        assertTrue(canCraftPick(3, 2, 0, 1, false));
+        assertTrue(canCraftPick(3, 0, 2, 1, false));
+        assertTrue(canCraftPick(3, 2, 0, 0, true));
+        assertFalse(canCraftPick(2, 2, 4, 0, true));
     }
 
     @Test
@@ -57,18 +62,6 @@ final class TaskRunnerTest {
         assertTrue(TaskRunner.surfaceSupplies(net.minecraft.world.World.OVERWORLD));
         assertFalse(TaskRunner.surfaceSupplies(net.minecraft.world.World.NETHER));
         assertFalse(TaskRunner.surfaceSupplies(net.minecraft.world.World.END));
-    }
-
-    @Test
-    void onlyALocalLongDescentCanConsiderAnOptionalSupplyStop() {
-        var departure = new PassageLighting.Departure();
-        var search = new TaskRunner.Task("search", TaskRunner.TaskKind.EXPLORE_CAVE, "lava", -54, null, true, "local");
-        var feet = new BlockPos(0, 57, 0);
-        assertTrue(departure.eligible(search, false, feet, 100));
-        assertFalse(departure.eligible(search, true, feet, 100));
-        assertFalse(departure.eligible(search, false, feet.withY(-50), 100));
-        var model = new TaskRunner.Task("order", TaskRunner.TaskKind.DIG_DOWN, "stone", -54, null, true, "model");
-        assertFalse(departure.eligible(model, false, feet, 100));
     }
 
     @Test

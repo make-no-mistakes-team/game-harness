@@ -150,18 +150,24 @@ final class RangedSkill {
     }
 
     String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, int tick) {
-        return tick(task, player, world, tick, null);
+        return tick(task, player, world, tick, null, null);
     }
 
     /** A loot hunt can borrow bow execution for one already sighted quarry.
      * The caller still owns its inventory baseline and the pickup receipt. */
-    boolean shootQuarry(TaskRunner.Task task, LivingEntity quarry, ClientPlayerEntity player, ClientWorld world, int tick) {
-        if (quarry == null || !quarry.isAlive()) return false;
+    boolean shootQuarry(TaskRunner.Task task, LivingEntity quarry, ClientPlayerEntity player, ClientWorld world, int tick,
+                        Encounter encounter) {
+        if (quarry == null || !quarry.isAlive() || "encounter".equals(task.source()) && encounter == null
+                || encounter != null && !encounter.permits(task, quarry, player, perception, tick)) {
+            interrupt();
+            return false;
+        }
         if (focus != null && focus != quarry) reset();
-        return tick(task, player, world, tick, quarry) == null;
+        return tick(task, player, world, tick, quarry, encounter) == null;
     }
 
-    private String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, int tick, LivingEntity quarry) {
+    private String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, int tick, LivingEntity quarry,
+                        Encounter encounter) {
         String species = FoodRecovery.target(task);
         if (swapping && !gui.isBusy()) {
             swapping = false;
@@ -224,6 +230,8 @@ final class RangedSkill {
         }
         if (aim.melee) {
             interrupt();
+            // Scoped bow work never turns into a different kind of strike.
+            if (encounter != null) return stop("quarry entered melee range");
             motor.selectBestWeapon();
             Entity part = aim.part;
             if (client.crosshairTarget instanceof EntityHitResult hit && hit.getEntity() instanceof EnderDragonPart actual
@@ -245,10 +253,11 @@ final class RangedSkill {
             status = "waiting for steady footing to shoot";
             return null;
         }
-        return shoot(player, world, aim, species, tick);
+        return shoot(player, world, aim, species, tick, task, encounter);
     }
 
-    private String shoot(ClientPlayerEntity player, ClientWorld world, Aim aim, String species, int tick) {
+    private String shoot(ClientPlayerEntity player, ClientWorld world, Aim aim, String species, int tick,
+                         TaskRunner.Task task, Encounter encounter) {
         int slot = motor.findHotbarItem(Items.BOW);
         if (slot < 0) {
             interrupt();
@@ -258,7 +267,11 @@ final class RangedSkill {
             status = "moving bow to hotbar";
             return null;
         }
-        if (player.getProjectileType(player.getInventory().getStack(slot)).isEmpty()) return stop("no arrows for " + species);
+        var ammunition = player.getProjectileType(player.getInventory().getStack(slot));
+        if (ammunition.isEmpty()) return stop("no arrows for " + species);
+        if (encounter != null && (!ammunition.isOf(Items.ARROW)
+                || !encounter.canShoot(task, focus.getId(), tick, GuiHands.countItem(player, Items.ARROW))))
+            return stop("no authorized arrows");
         Vec3d movement = player.getMovement();
         var shot = BowShot.intercept(player.getEyePos(), new Vec3d(movement.x, 0, movement.z), aim.point, motion);
         if (shot == null) return obstructed("outside bow range");
@@ -279,7 +292,12 @@ final class RangedSkill {
         double tolerance = .38 * Math.min(box.getLengthY(), Math.min(box.getLengthX(), box.getLengthZ()));
         if (shot.ready(player.getItemUseTime(), look, tolerance)) {
             if (!shot.clear(look, (a, b) -> clearShot(player, world, a, b))) return obstructed("shot obstructed");
-            client.interactionManager.stopUsingItem(player);
+            if (!release(task, encounter, focus.getId(), tick, encounter == null ? 0 : GuiHands.countItem(player, Items.ARROW),
+                    () -> holdingBow(player) && player.getMainHandStack().isOf(Items.BOW)
+                        && player.getProjectileType(player.getMainHandStack()).isOf(Items.ARROW)
+                        && encounter.permits(task, focus, player, perception, tick),
+                    () -> client.interactionManager.stopUsingItem(player)))
+                return stop("encounter changed before release");
             drawing = false;
             impact.attack(tick, shot.ticks(), focus instanceof EndCrystalEntity ? focus.getPos() : null);
             attacks++;
@@ -292,6 +310,17 @@ final class RangedSkill {
             status = "drawing bow and leading " + species;
         }
         return null;
+    }
+
+    /** Reserve at issue even when the inventory debit has not arrived yet.
+     * A failed check leaves the draw to interruptUse, never to vanilla release. */
+    static boolean release(TaskRunner.Task order, Encounter encounter, int entity, int tick, int carried,
+                           java.util.function.BooleanSupplier live, Runnable fire) {
+        if ("encounter".equals(order.source()) && encounter == null) return false;
+        if (encounter != null && (!live.getAsBoolean() || !encounter.canShoot(order, entity, tick, carried))) return false;
+        fire.run();
+        if (encounter != null) encounter.released(tick, carried);
+        return true;
     }
 
     private String obstructed(String reason) {

@@ -59,6 +59,26 @@ final class FieldWork {
     }
 
     private record Option(String id, Rule rule) {}
+    private record Check(Task work, String refusal, boolean satisfied) {}
+    record Conditions(boolean safeMode, Predicate<Task> satisfied, Function<Task, Task> resolve,
+                      Function<Task, String> refusal) {
+        private Check check(Option option) {
+            Rule rule = option.rule();
+            Task request = new Task(option.id(), rule.kind(), rule.target(), rule.count(), null, safeMode, "field");
+            String reason = refusal.apply(request);
+            if (!reason.isEmpty()) return new Check(null, reason, false);
+            if (satisfied.test(request)) return new Check(null, "already satisfied", true);
+            boolean local = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL || rule.kind() == TaskKind.SMELT;
+            Task chosen = local ? resolve.apply(request) : request;
+            if (chosen == null) return new Check(null, switch (rule.kind()) {
+                case CAST_PORTAL -> "no funded build site";
+                case SMELT -> "batch unavailable";
+                default -> "no usable local lead";
+            }, false);
+            if (chosen != request) reason = refusal.apply(chosen);
+            return new Check(chosen, reason, false);
+        }
+    }
     private record Used(Rule rule, int tick) {}
     // At most three options can be consumed while a single decision is in flight.
     private final ArrayDeque<Used> used = new ArrayDeque<>();
@@ -92,6 +112,17 @@ final class FieldWork {
         arrival = false;
     }
     boolean pending() { return !remaining.isEmpty(); }
+    boolean conditional() { return branch != null; }
+    void departed(int tick) { branchStarted = tick; }
+
+    // Completing a conditional journey must not redispatch it as generic
+    // idle work on the next empty tick.
+    boolean repeats(EndBranches.Rule option, List<Rule> incoming, boolean keep) {
+        Task next = option.next();
+        Predicate<Rule> same = r -> r.kind() == next.kind() && r.target().equals(next.target());
+        return incoming != null && incoming.stream().anyMatch(same)
+            || keep && remaining.stream().anyMatch(o -> same.test(o.rule()));
+    }
 
     boolean switchedSince(int basisTick) { return branchStarted > basisTick; }
 
@@ -193,7 +224,7 @@ final class FieldWork {
         if (work == null) return false;
         // A directed reserve can encounter another authorized lead. A
         // short nearby detour cannot recursively start a second one.
-        if ("field".equals(work.source())) return ResourceExpedition.directed(work);
+        if ("field".equals(work.source())) return ResourceExpedition.directed(work) || work.kind() == TaskKind.NAVIGATE;
         return switch (work.kind()) {
             case EXPLORE, EXPLORE_CAVE, DIG_DOWN -> true;
             case NAVIGATE -> "model".equals(work.source());
@@ -280,21 +311,24 @@ final class FieldWork {
     }
 
     Task choose(boolean idle, boolean safeMode, BlockPos feet, int tick, Predicate<Task> satisfied, Function<Task, Task> resolve) {
+        return choose(idle, feet, tick, new Conditions(safeMode, satisfied, resolve, task -> ""));
+    }
+
+    Task choose(boolean idle, BlockPos feet, int tick, Conditions conditions) {
         for (var it = remaining.iterator(); it.hasNext();) {
             Option option = it.next();
             Rule rule = option.rule();
             if (!idle && rule.when() != When.NEARBY || rule.when() == When.IF_PARTIAL && !ready) continue;
-            Task request = new Task(option.id(), rule.kind(), rule.target(), rule.count(), null, safeMode, "field");
-            if (satisfied.test(request)) {
+            var check = conditions.check(option);
+            if (check.satisfied()) {
                 consumed(rule, tick);
                 it.remove();
                 if (rule == branch) cancelBranch();
                 continue;
             }
-            Task chosen = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL || rule.kind() == TaskKind.SMELT
-                ? resolve.apply(request) : request;
-            if (chosen == null) continue;
-            if (rule.when() == When.IF_PARTIAL) branchStarted = tick;
+            if (!check.refusal().isEmpty()) continue;
+            Task chosen = check.work();
+            if (idle) departed(tick);
             consumed(rule, tick);
             it.remove();
             if (ready) cancelBranch();
@@ -314,7 +348,9 @@ final class FieldWork {
         return limited(task) && (feet.getSquaredDistance(from) > 24 * 24 || tick - began >= 600);
     }
 
-    JsonArray summary() {
+    JsonArray summary() { return summary(false, false, null); }
+
+    JsonArray summary(boolean idle, boolean travel, Conditions conditions) {
         JsonArray list = new JsonArray();
         for (var option : remaining) {
             var rule = option.rule();
@@ -325,6 +361,16 @@ final class FieldWork {
             entry.addProperty("target", rule.target());
             entry.addProperty("count", rule.count());
             if (rule.after() != null) entry.addProperty("after", rule.after());
+            if (conditions != null) {
+                var check = conditions.check(option);
+                entry.addProperty("ready", switch (rule.when()) {
+                    case IDLE -> idle;
+                    case IF_PARTIAL -> idle && ready;
+                    case NEARBY -> idle || travel;
+                });
+                entry.addProperty("eligible", check.refusal().isEmpty());
+                entry.addProperty("reason", check.refusal());
+            }
             list.add(entry);
         }
         return list;

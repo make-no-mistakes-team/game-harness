@@ -42,7 +42,7 @@ final class SurveyCourse {
         double net=here.horizontal(origin);
         if(net>=farthest+1){farthest=net;advanced=s.tick();}
         if(!complete && net>=requested)complete=true;
-        if(!complete && s.tick()-advanced>100) {
+        if(s.tick()-advanced>100) {
             // Search another sector from this point. Keep the original
             // distance obligation across a change in bearing.
             double best=Double.NEGATIVE_INFINITY,next=bearing;

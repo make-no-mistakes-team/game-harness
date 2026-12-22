@@ -100,6 +100,20 @@ final class Deliberation {
                 }
             }
         }
+        // Preserve the return while the hands are free. Walking off in
+        // search of ore which is already in the input slot loses the batch.
+        if(heat.cooking(s) && policy.permits("smelt") && policy.permits("craft")) {
+            var site=heat.site();
+            ready.removeIf(o->!o.verb().equals("eat") &&
+                (o.at()!=null && o.at().distance(site)>4 || switch(o.verb()) {
+                    case "craft","recover","mine","place" -> false;
+                    default -> true;
+                }));
+            direction=site;
+            offerNearbyFuel(s,policy,site);
+            add("attend",heat.activeProduct(),site,-1,
+                "return for the cooking batch",1);
+        }
         Cell table=kit.table();
         if(table!=null && policy.permits("mine") && policy.permits("travel") && heat.activeProduct()==null
                 && s.count("crafting_table")==0 && table.center().distance(s.eye())<=4.2
@@ -113,6 +127,18 @@ final class Deliberation {
             else add("retrieve","crafting_table",kit.pickup(),-1,"check the released table",140);
         }
         ready.sort(Comparator.comparingDouble(Option::score).reversed().thenComparing(Option::id));
+    }
+
+    private void offerNearbyFuel(Scene s,Policy policy,Cell site) {
+        if(s.feet().distance(site)<=5 && policy.permits("mine") && s.count("coal")==0 &&
+                pick(s,"coal")!=null) {
+            for(var p:memory.nearest(s.feet(),v->source("coal",v.id()),4,6)) {
+                if(p.distance(site)<=4 && sites.quote(p,false)!=null) {
+                    add("mine",memory.read(p).id(),p,-1,"collect fuel beside the running furnace",30);
+                    break;
+                }
+            }
+        }
     }
 
     private void hunt(Scene s,Policy p,String mob,double value) {
@@ -179,6 +205,14 @@ final class Deliberation {
         for(var drop:intentions.drops()) if(Provision.matches(item,drop.drop()))
             add("recover",drop.drop(),drop.position().cell(),drop.id(),"collect requested stock",value+30-s.position().distance(drop.position()));
         var table = memory.nearest(s.feet(),v->v.id().equals("crafting_table"),12,1);
+        if(heat.activeProduct()!=null && Provisioning.units(item,heat.activeProduct())>0) {
+            int handles=Provisioning.units(item,"stick");
+            if(handles>p.spare(s,"stick") && Provision.stock(s,"planks")>=2)
+                stock(s,p,"stick",s.count("stick")+handles-p.spare(s,"stick"),value,depth+1);
+            else if(Provision.requiresTable(item) && table.isEmpty() && p.spare(s,"crafting_table")>0)
+                place(s,p,new Provision.Need("table","crafting_table",1,"prepare the final craft"),value);
+            return;
+        }
         if(depth==0 && heat.activeProduct()==null && Provisioning.units(item,"iron_ingot")>0) {
             var furnace=memory.nearest(s.feet(),v->v.id().equals("furnace"),14,1);
             var trip=Provisioning.metal(s,p,item,count,!table.isEmpty(),!furnace.isEmpty());

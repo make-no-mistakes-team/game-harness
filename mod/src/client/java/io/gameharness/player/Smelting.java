@@ -68,6 +68,9 @@ public final class Smelting {
     public Cell site() { return site; }
     public String activeProduct() { return batch == null ? null : batch.product(); }
     public int activeCount() { return batch == null ? 0 : batch.target(); }
+    boolean cooking(Scene scene) {
+        return batch!=null && batch.sameScope(scene) && !needsFuel && scene.tick()<batch.wakeTick();
+    }
     public boolean busy() { return menu != null; }
     public void cancel() { revoked=true; }
 

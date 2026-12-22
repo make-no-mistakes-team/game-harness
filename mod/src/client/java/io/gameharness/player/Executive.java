@@ -208,6 +208,7 @@ public final class Executive implements AutoCloseable {
         planner.survey.observe(s,policy);
         planner.kit.observe(s,last==null?null:last.frame(),memory);
         planner.rock.observe(s);
+        planner.cave.observe(s);
         approaches.moved(s.feet());
         search.observe(s);
         settle(s);
@@ -266,6 +267,8 @@ public final class Executive implements AutoCloseable {
         if(lip!=null && s.feet().y()<lip.from().y()) {
             lip=null;expected=null;evaluated=-100;
         }
+        if(planner.heat.activeProduct()!=null && !planner.heat.cooking(s)
+                && candidates.stream().anyMatch(o->o.verb().equals("attend")))evaluated=-100;
         if(s.tick()-evaluated>=5 || stockChanged || effect.startsWith("removed")) {
             failures.values().removeIf(f->f.until()<=s.tick());
             avoid.values().removeIf(end->end<=s.tick());
@@ -311,7 +314,7 @@ public final class Executive implements AutoCloseable {
     }
 
     private int budget(Deliberation.Option item) {
-        return switch(item.verb()){case "mine","pack" -> 110; case "craft","smelt" -> 120;case "eat" -> 48; case "inspect" -> 64; default -> 36;};
+        return switch(item.verb()){case "mine","pack" -> 110; case "attend" -> 1650; case "craft","smelt" -> 120;case "eat" -> 48; case "inspect" -> 64; default -> 36;};
     }
 
     private void refuse(Scene s,Deliberation.Option item,String reason) {
@@ -324,6 +327,11 @@ public final class Executive implements AutoCloseable {
     private Decision attempt(Scene s,Deliberation.Option item) {
         Cell p=item.at();
         blocked="opportunity changed";
+        if(item.verb().equals("attend")) {
+            if(!planner.heat.cooking(s)){evaluated=-100;return null;}
+            if(p.center().distance(s.eye())>4.1)return approach(s,p,2);
+            return decision(Frame.release(),"attend",item.reason(),p,"furnace processing committed input",null);
+        }
         if(item.verb().equals("workspace"))return approach(s,p,0);
         if(item.verb().equals("retrieve")) {
             if(s.count("crafting_table")>0 || !p.equals(planner.kit.pickup()) || !policy.permits("travel"))return null;

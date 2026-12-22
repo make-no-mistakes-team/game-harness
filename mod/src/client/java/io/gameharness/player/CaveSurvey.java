@@ -13,12 +13,20 @@ import java.util.function.Function;
 final class CaveSurvey {
     private static final int[][] SIDES={{0,1},{1,0},{0,-1},{-1,0}};
     private final Map<Cell,Integer> visited=new HashMap<>();
+    // Crossing a passage surveys a neighborhood even when another
+    // intention owns the walk. Index actual ground, including detours.
+    private final java.util.Set<Cell> traversed=new java.util.HashSet<>();
+    private static Cell region(Cell at){return new Cell(at.x()>>2,at.y()>>1,at.z()>>2);}
+    void observe(Scene s) {
+        if(s.grounded() && !s.menu())traversed.add(region(s.feet()));
+    }
+    boolean surveyed(Cell at) {return traversed.contains(region(at));}
     private Cell held;
     private double closest;
     private int advanced;
     private String material;
 
-    void reset(){visited.clear();held=null;}
+    void reset(){visited.clear();traversed.clear();held=null;}
 
     private boolean checked(Cell at,int tick) {
         for(int x=-2;x<=2;x++)for(int z=-2;z<=2;z++)for(int y=-1;y<=1;y++) {
@@ -59,7 +67,7 @@ final class CaveSurvey {
         int order=0;
         for(var pad:stances) {
             order++;
-            if(pad.distance(s.feet())<2 || !rock(read.apply(pad.down())) || checked(pad,s.tick()))continue;
+            if(surveyed(pad) || pad.distance(s.feet())<2 || !rock(read.apply(pad.down())) || checked(pad,s.tick()))continue;
             boolean ceiling=roof(read,pad);
             int open=0,walls=0,questions=0;
             for(var side:SIDES) {
@@ -73,6 +81,7 @@ final class CaveSurvey {
                 }
             }
             if(!ceiling && (walls<2 || pad.y()>s.feet().y()-2))continue;
+            if(questions==0 && pad.y()>=s.feet().y() && walls<2)continue;
             double score=(ceiling?6:0)+open+questions*1.5+Math.min(5,s.feet().y()-pad.y())*.8
                 -order*.024-Math.max(0,pad.horizontal(s.feet())-9)*.3;
             if(score>best){best=score;answer=pad;}

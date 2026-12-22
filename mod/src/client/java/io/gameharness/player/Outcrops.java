@@ -37,6 +37,10 @@ final class Outcrops {
     void reset(){faces.clear();checked.clear();held=null;}
 
     void observe(Scene s) {
+        if(s.grounded() && !s.menu()) {
+            checked.put(Region.of(s.feet().down()),s.tick());
+            checked.put(Region.of(s.feet()),s.tick());
+        }
         for(var sample:s.observations()) {
             if(!rock(sample.block().id()))continue;
             var p=sample.cell();

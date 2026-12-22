@@ -447,7 +447,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       // Only acknowledge the exact result the model received. A new article
       // arriving during inference remains pending for the next decision.
       guide.accept(pendingPlan.referenceView);
-      if (plan.reference && !plan.goalComplete) reference = guide.start(plan.reference);
+      if (!plan.goalComplete) reference = guide.forPlan(plan.reference, [...plan.tasks, ...(plan.fieldWork ?? [])]);
     }
     if (accepted) {
       const span = spans[response.spanIndex]!;
@@ -741,7 +741,8 @@ export function composeMacroStrategist(options: StrategistOptions,
   async function callModel(st: LiveState, buffer: WorkBuffer, travel: ReturnType<JourneyReview["assess"]>,
                            preparingTail: boolean, urgent: boolean) {
     const view = memory.view();
-    const reference = guide?.view() ?? null;
+    const article = guide?.view();
+    const reference = article?.status === "pending" || guide?.pending() ? article ?? null : null;
     const hint = advisor?.take(st);
     const followingRead = inspectionPending;
     inspectionPending = false;
@@ -749,6 +750,8 @@ export function composeMacroStrategist(options: StrategistOptions,
       && planning.canInspect(buffer, st);
     const request = {
       request: ++requests, basisTick: st.tick, basisLife: st.life, basisVisit: st.visit, buffer,
+      ...(reference ? { reading: { topic: reference.topic, revision: reference.revision, status: reference.status,
+        matched: reference.matched } } : {}),
       systemOne: hint?.evidence ?? { status: advisor ? "none" : "disabled" },
     };
     const parts = [`Objective: ${options.objective || options.goal}`];

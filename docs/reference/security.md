@@ -84,8 +84,10 @@ run evidence can still contain locations, identifiers and model notes.
 
 ### Minecraft Wiki
 
-With **Allow Wiki lookups**, an accepted plan can request an article
-from a [fixed list](../../src/strategist/reference.ts). GameHarness sends
+With **Allow Wiki lookups**, an accepted plan can request an article.
+If the model leaves the choice open, GameHarness can fetch a guide once
+for a new search, portal build, hunt or barter order. Both paths use the
+same [fixed list](../../src/strategist/reference.ts). GameHarness sends
 the English article title to `minecraft.wiki`. The server sees the request's
 source address and topic. No custom query text, coordinates, model prompt,
 cookies or game credentials go to the Wiki. The host selects passages locally

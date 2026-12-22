@@ -253,3 +253,34 @@ test("closing and parent cancellation stop pending work without an extra decisio
     expect(r.start(guide).status).toBe("closed");
   }
 });
+
+test("standard reading uses only exact admitted activities and leaves room for a direct question", async () => {
+  const topics: string[] = [];
+  const g = new MinecraftReference({fetchFn:async url=>{
+    const title = url.searchParams.get("titles")!;
+    topics.push(title);
+    if (title === "Blaze") return json();
+    return json({pageid:1, title, ns:10010, extract:[
+      "== Cave mining ==",
+      "A discussion about the cart and equipment needed for long trips.",
+      "== Getting started ==",
+      "A shallow cave can reveal substantial iron and coal along the way.",
+      "Some cave entrances open to the surface.",
+    ].join("\n")});
+  }});
+  const ore = {kind:"mine_ore",target:"iron"};
+  for (const work of [{...ore,x:0}, {...ore,target:"iron/other"}, {kind:"explore",target:"seek:iron"}])
+    expect(g.forPlan(null,[work])).toBeUndefined();
+  expect(topics).toEqual([]);
+  expect(g.forPlan(null,[ore])).toMatchObject({requestedBy:"work",topic:"mining_guide"});
+  const view = await finished(g);
+  expect(view.excerpts?.[0]?.text).toContain("substantial iron");
+  expect(g.forPlan(null,[{kind:"barter",target:"piglin"}])).toBeUndefined();
+  expect(g.view()).toBe(view);
+  g.accept(view);
+  expect(g.forPlan(null,[ore])).toBeUndefined();
+  expect(g.forPlan(blaze,[{kind:"barter",target:"piglin"}])).toMatchObject({requestedBy:"model",topic:"blaze"});
+  await finished(g);
+  expect(topics).toEqual(["Tutorial:Mining","Blaze"]);
+  await g.close();
+});

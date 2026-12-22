@@ -14,7 +14,8 @@ let responses: number[] = [];
 let requests: string[] = [];
 let wiki = false;
 let visits: string[] = [];
-const article = Promise.withResolvers<Response>();
+let article = Promise.withResolvers<Response>();
+let prospect = false;
 // Each child has its own global fetch. Never open a socket.
 globalThis.fetch = (async (url: URL) => {
   visits.push(url.href);
@@ -37,8 +38,8 @@ mock.module("../../src/auth/manager.ts", () => ({
           return {role:"assistant", stopReason:"toolUse", content:[{ type:"toolCall", id:"c-"+requests.length,
             name:connect ? "confirm_connection" : "submit_survival_plan",
             arguments:connect ? {ready:true} : submission({
-              ...(wiki ? {reference: {topic:"blaze",focus:"fighting"}} : {}),
-              tasks:[{kind:"gather_wood",target:"logs",count:5}],
+              ...(wiki ? {reference: prospect ? null : {topic:"blaze",focus:"fighting"}} : {}),
+              tasks:prospect ? [{kind:"mine_ore",target:"iron",count:3}] : [{kind:"gather_wood",target:"logs",count:5}],
             })}]};
         },
       }),
@@ -159,6 +160,32 @@ try {
     await s.advance(10000,true);
     assert(requests[3]?.includes("three fireballs"));
     assert.equal(visits.length,1);
+    assert.equal((await s.finish()).wiki?.requests,1);
+  }
+  {
+    article = Promise.withResolvers<Response>();
+    prospect = true;
+    visits.length = 0;
+    wiki = false;
+    const off = await setup("offline-guide",[200,200]);
+    await off.start();
+    await off.advance(10000,true);
+    assert.equal(visits.length,0);
+    await off.finish();
+
+    wiki = true;
+    const s = await setup("work-guide",[200,200,200,200]);
+    await s.start();
+    await s.advance(10000,false);
+    assert.equal(visits.length,0);
+    await s.advance(10000,true);
+    assert.equal(visits.length,1);
+    assert.equal(new URL(visits[0]!).searchParams.get("titles"),"Tutorial:Mining");
+    article.resolve(Response.json({query:{pages:[{pageid:1,title:"Tutorial:Mining",ns:10010,
+      extract:"Exposed ore on a shallow cave wall can be easy to reach."}]}}));
+    for (let i=0;i<50 && !s.run.outcome().wiki?.completed;i++) await Bun.sleep(2);
+    await s.advance(10000,true);
+    assert(requests[3]?.includes("shallow cave wall"));
     assert.equal((await s.finish()).wiki?.requests,1);
   }
   console.log("service admission, reconnect and gated references passed");

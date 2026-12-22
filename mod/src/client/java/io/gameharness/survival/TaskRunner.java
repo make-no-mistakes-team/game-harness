@@ -181,6 +181,8 @@ final class TaskRunner {
     private int smeltPlacementTick = -1;
     private int smeltFurnacesBefore;
     private boolean smeltOwnsFurnace;
+    private FurnaceWindow furnaceWindow = new FurnaceWindow();
+    private FurnaceWindow.Held heldFurnace;
     private boolean smeltRecovery;
     private boolean smeltFuelFailed;
     private FurnaceBatch.Output smeltOutput = new FurnaceBatch.Output();
@@ -453,6 +455,7 @@ final class TaskRunner {
         craftBatch.clear();
         resetSmelt();
         unfinishedSmelts.clear();
+        heldFurnace = null;
         smeltRetryTick = 0;
         packing = null;
         workstationOpenStuckTicks = 0;
@@ -925,12 +928,26 @@ final class TaskRunner {
             && input > 0 && carried < Math.max(1, next.count());
     }
 
-    private boolean canReuseFurnace(ClientPlayerEntity player) {
+    private boolean canReuseFurnace(ClientPlayerEntity player, int tick) {
         Task next = queue.peekFirst();
         if (active != null || packing.item != Items.FURNACE || !packing.fresh()
+                || changingPlan || dispatchStopped || player.getBlockPos().getSquaredDistance(packing.site) > 36
                 || !client.world.getBlockState(packing.site).isOf(Blocks.FURNACE)
                 || camp.reservesFurnace(packing.site)
                 || unfinishedSmelts.containsKey(packing.site)) return false;
+        if (next == null && !branches.ready() && !diagnosticOrderOnly() && fieldWork.waitingBatch(r -> true)
+                && !camp.active() && !foodRecovery.meal.available() && !FoodRecovery.needed(player.getHealth(),
+                    player.getHungerManager().getFoodLevel())) {
+            var here = handoff(player, tick);
+            if (!here.settling() && here.blocked().isEmpty() && !here.incoming()) {
+                next = fieldWork.chooseBatch(here.feet(), tick, fieldConditions(player, tick, here, false));
+                if (next != null) {
+                    queue.addFirst(next);
+                    if (tracer != null) tracer.event("field_order", "id", next.id(), "kind", "smelt",
+                        "target", next.target(), "count", next.count());
+                }
+            }
+        }
         if (next == null || next.kind() != TaskKind.SMELT) return false;
         Item input = resolveSmeltInput(next.target(), player);
         Item output = resolveSmeltOutput(input);
@@ -949,6 +966,7 @@ final class TaskRunner {
         smeltLoaded = smeltCollecting = smeltOwnsFurnace = smeltRecovery = smeltFuelFailed = false;
         smeltReadyTick = smeltWaitTick = smeltOpenTick = smeltPlacementTick = -1;
         smeltOutput = new FurnaceBatch.Output();
+        furnaceWindow = new FurnaceWindow();
         firstLoad = new FurnaceBatch.FirstLoad();
         smeltInputItem = smeltOutputItem = null;
         smeltDryRetryTicks = 0;
@@ -1700,7 +1718,14 @@ final class TaskRunner {
         // 2. If we finished crafting/smelting and want to pick up our temporary workstation, recover it cleanly
         //    (and step over to pick up its dropped item entity so we never abandon our crafting table/furnace!)
         if (placedTablePos != null || packing != null) updateTableRecovery(player, world, currentTick);
-        if (packing != null && !canReuseFurnace(player) && tickRecovery(player, world, currentTick)) return;
+        if (packing != null && !canReuseFurnace(player, currentTick) && tickRecovery(player, world, currentTick)) return;
+        // A table has its own recovery. Restore the exact furnace only
+        // once that recovery releases the hands, before any departure.
+        if (heldFurnace != null && packing == null && heldFurnace.due(active, queue.peekFirst())) {
+            packing = heldFurnace.furnace();
+            heldFurnace = null;
+            if (!canReuseFurnace(player, currentTick) && tickRecovery(player, world, currentTick)) return;
+        }
 
         // Do not wait for a model round trip to address a missing recovery meal.
         Task meal = null;
@@ -4576,6 +4601,7 @@ final class TaskRunner {
 
         if (smeltCooking(currentTick) && client.currentScreen == null) {
             int remTicks = smeltReadyTick - currentTick;
+            if (workDuringCook(player, world, furnace, currentTick, remTicks, claimed && !settling)) return;
             double distToFurnaceSq = player.getBlockPos().getSquaredDistance(furnace);
             if (distToFurnaceSq > 3.2 * 3.2 || motor.findAimPoint(furnace) == null) {
                 Pathfinder.Goal retGoal = distToFurnaceSq <= 3.8 * 3.8
@@ -4600,6 +4626,7 @@ final class TaskRunner {
             return;
         }
 
+        furnaceWindow.stop();
         smeltLoaded = false;
         smeltReadyTick = -1;
         if (!(client.currentScreen instanceof FurnaceScreen screen)) {
@@ -4709,6 +4736,75 @@ final class TaskRunner {
         statusText = "collecting furnace contents";
     }
 
+    private boolean workDuringCook(ClientPlayerEntity player, ClientWorld world, BlockPos site, int tick,
+                                   int remaining, boolean authorized) {
+        var feet = player.getBlockPos();
+        if (!authorized || dispatchStopped || diagnosticOrderOnly() || foodRecovery.owns(active)
+                || !player.isOnGround() || player.isTouchingWater() || player.isUsingItem() || player.hurtTime > 0
+                || player.getHealth() < 15 || player.getHungerManager().getFoodLevel() < 15
+                || FoodRecovery.needed(player.getHealth(), player.getHungerManager().getFoodLevel()) || !safeForFood(player, tick)
+                || !perception.canSurvey(player) || !inventorySettled() || !dryMiningRim(feet)
+                || !world.getBlockState(site).isOf(Blocks.FURNACE) || route.hasPlan()) {
+            furnaceWindow.stop();
+            return false;
+        }
+        Task travel = FurnaceWindow.journey(queue, player.getInventory());
+        if (!furnaceWindow.out()) {
+            if (remaining < 100 || motor.isMining() || feet.getSquaredDistance(site) > 10
+                    || motor.findAimPoint(site) == null) return false;
+            Item stage = furnaceWindow.stage(queue, player.getInventory(), remaining,
+                perception.nearestObserved(perception.observedTables(), feet, 10, null) != null);
+            if (stage != null && gui.startHotbarSwap(stack -> stack.isOf(stage))) {
+                statusText = "preparing " + stage.getName().getString() + " while the furnace cooks";
+                return true;
+            }
+            if (!furnaceWindow.mayLook(travel, tick, remaining)) return false;
+            var sites = fastSites(feet);
+            var need = FastSites.Needs.from(travel, GuiHands.countStone(player), GuiHands.countLogs(player),
+                GuiHands.countPlanks(player), GuiHands.countItem(player, Items.STICK),
+                GuiHands.countEdibleFood(player, false), player.getHungerManager().getFoodLevel(), player.getHealth());
+            var look = sites.view(need, tick, player.getRotationVec(1), o ->
+                o.stand().getSquaredDistance(site) <= 36 && (travel.pos() == null
+                    || travel.pos().getSquaredDistance(o.focus()) < travel.pos().getSquaredDistance(feet)));
+            if (look == null) {
+                for (var side : Direction.Type.HORIZONTAL) {
+                    var near = sites.inspection(side);
+                    if (near != null && (travel.pos() == null
+                            || travel.pos().getSquaredDistance(near.focus()) < travel.pos().getSquaredDistance(feet))) {
+                        look = near;
+                        break;
+                    }
+                }
+            }
+            if (look == null) return false;
+            furnaceWindow.start(travel, look, feet, tick);
+            if (tracer != null) tracer.event("furnace_survey", "order", travel.id(),
+                "from", feet.toShortString(), "view", look.focus().toShortString(), "remaining", remaining);
+        }
+        var focus = furnaceWindow.focus();
+        boolean aligned = focus != null && player.getRotationVec(1)
+            .dotProduct(Vec3d.ofCenter(focus).subtract(player.getEyePos()).normalize()) > .98;
+        var move = furnaceWindow.advance(travel, fastSites(feet), feet, tick, remaining, aligned);
+        switch (move.action()) {
+            case STEP, BACK -> {
+                var step = move.target();
+                if (!FastSites.dry(world.getBlockState(step.down()), world.getBlockState(step), world.getBlockState(step.up()))) {
+                    furnaceWindow.stop();
+                    return false;
+                }
+                motor.moveToward(Vec3d.ofBottomCenter(step), false, false, false, true);
+                statusText = move.action() == FurnaceWindow.Action.STEP
+                    ? "scouting the next route while the furnace cooks" : "returning to the cooking furnace";
+            }
+            case LOOK -> {
+                motor.lookAtPoint(Vec3d.ofCenter(move.target()), Motor.LookMode.SCAN);
+                statusText = "checking unexplored ground for the next route";
+            }
+            default -> { return false; }
+        }
+        return true;
+    }
+
     private int smeltOutputCount(ClientPlayerEntity player) {
         return smeltOutputCount(player, active.target(), smeltOutputItem);
     }
@@ -4724,7 +4820,18 @@ final class TaskRunner {
 
     private void finishSmelt(int have, int tick) {
         String outcome = FurnaceBatch.Output.stocked(active.count(), have) ? "completed" : "partial";
-        if (smeltOwnsFurnace) recoverEmptyFurnace();
+        if (smeltOwnsFurnace) {
+            recoverEmptyFurnace();
+            if ("completed".equals(outcome) && !changingPlan && !dispatchStopped && !smeltRecovery
+                    && !foodRecovery.owns(active) && heldFurnace == null && unfinishedSmelts.isEmpty()
+                    && queue.peekFirst() != null && queue.peekFirst().kind() == TaskKind.CRAFT
+                    && client.player.getBlockPos().getSquaredDistance(placedFurnacePos) <= 16) {
+                heldFurnace = FurnaceWindow.hold(queue, packing,
+                    job -> fundedAtFurnace(client.player, job.target(), job.count()),
+                    queue.size() == 1 && fieldWork.waitingBatch(r -> fundedAtFurnace(client.player, r.target(), r.count())));
+                if (heldFurnace != null) packing = null;
+            }
+        }
         finishActive(outcome, "furnace emptied; collected " + smeltOutput.collected()
             + ", carrying " + have + " of " + active.count() + " requested", tick);
     }
@@ -10067,12 +10174,26 @@ final class TaskRunner {
         if (!inventorySettled() || !unfinishedSmelts.isEmpty() || smeltRecovery || changingPlan
                 || player.getHealth() <= 10 || reflexes.flood.near(player.getBlockPos())
                 || isLocalTaskOnCooldown(TaskKind.SMELT, target, tick)) return false;
+        if (packing != null && packing.item == Items.FURNACE && packing.fresh()
+                && player.getBlockPos().getSquaredDistance(packing.site) <= 36
+                && player.getWorld().getBlockState(packing.site).isOf(Blocks.FURNACE)
+                && !camp.reservesFurnace(packing.site)) return fundedAtFurnace(player, target, count);
         return suppliedBatch(player.getInventory(), target, count, resolveSmeltInput(target, player),
             player.getWorld().getFuelRegistry()::getFuelTicks);
     }
 
+    private boolean fundedAtFurnace(ClientPlayerEntity player, String target, int count) {
+        return suppliedBatch(player.getInventory(), target, count, resolveSmeltInput(target, player),
+            player.getWorld().getFuelRegistry()::getFuelTicks, true);
+    }
+
     static boolean suppliedBatch(net.minecraft.entity.player.PlayerInventory pack, String target, int count,
                                  Item input, java.util.function.ToIntFunction<ItemStack> burn) {
+        return suppliedBatch(pack, target, count, input, burn, false);
+    }
+
+    static boolean suppliedBatch(net.minecraft.entity.player.PlayerInventory pack, String target, int count,
+                                 Item input, java.util.function.ToIntFunction<ItemStack> burn, boolean placed) {
         var output = resolveSmeltOutput(input);
         if (input == null || output == null) return false;
         boolean meals = "raw_meat".equals(target);
@@ -10083,7 +10204,7 @@ final class TaskRunner {
             if (meals) carried += pack.count(cookedOf(item));
         }
         return FurnaceBatch.supplied(count, carried, raw, GuiHands.reservedCooks(pack, burn),
-            GuiHands.furnaceStock(pack, Items.FURNACE) > 0)
+            placed || GuiHands.furnaceStock(pack, Items.FURNACE) > 0)
             && GuiHands.coldLoads(pack, inputs, count - carried, burn);
     }
 

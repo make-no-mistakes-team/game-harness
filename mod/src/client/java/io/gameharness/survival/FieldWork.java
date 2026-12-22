@@ -322,6 +322,14 @@ final class FieldWork {
     }
 
     Task choose(boolean idle, BlockPos feet, int tick, Conditions conditions) {
+        return choose(idle, feet, tick, conditions, false);
+    }
+
+    Task chooseBatch(BlockPos feet, int tick, Conditions conditions) {
+        return choose(true, feet, tick, conditions, true);
+    }
+
+    private Task choose(boolean idle, BlockPos feet, int tick, Conditions conditions, boolean batchOnly) {
         for (var it = remaining.iterator(); it.hasNext();) {
             Option option = it.next();
             Rule rule = option.rule();
@@ -335,6 +343,7 @@ final class FieldWork {
             }
             if (!check.refusal().isEmpty()) continue;
             Task chosen = check.work();
+            if (batchOnly && chosen.kind() != TaskKind.SMELT) return null;
             if (idle) departed(tick);
             consumed(rule, tick);
             it.remove();

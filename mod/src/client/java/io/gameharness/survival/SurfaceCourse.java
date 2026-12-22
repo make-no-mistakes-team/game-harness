@@ -1,7 +1,9 @@
 package io.gameharness.survival;
 
 import io.gameharness.survival.TaskRunner.Task;
+import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
@@ -40,6 +42,43 @@ final class SurfaceCourse {
     private Vec3d legStart, lastStride;
     private double axis, furthest, pathWithoutGain, excessTravel, peak;
     private int lastStrideTick, ticksWithoutGain, riseAllowance, repairs;
+    private final ArrayDeque<Vec3d> landings = new ArrayDeque<>();
+    private List<Vec3d> circuit = List.of();
+    private int circuitUntil;
+
+    // The coarse trail never samples a two-block bank. Record actual
+    // supported positions along this bearing, even across a short handoff.
+    // A single trip back is legitimate. A second return after leaving the
+    // same tread twice is evidence that the route needs a different exit.
+    private boolean repeatedLanding(Vec3d pos, int tick) {
+        if (!landings.isEmpty() && distance(landings.getLast(), pos) < .5) return false;
+        boolean away = false;
+        int visits = 0, count = 0;
+        for (var earlier : landings.reversed()) {
+            count++;
+            double dx = earlier.x - pos.x, dz = earlier.z - pos.z;
+            double d2 = dx * dx + dz * dz;
+            if (d2 >= 1.5 * 1.5) away = true;
+            else if (away && d2 <= .6 * .6 && Math.abs(earlier.y - pos.y) < .75) {
+                if (++visits == 2) break;
+                away = false;
+            }
+        }
+        if (visits == 2) {
+            while (landings.size() > count) landings.removeFirst();
+            circuit = List.copyOf(landings);
+            circuitUntil = tick + 240;
+            landings.clear();
+        }
+        if (landings.size() == 32) landings.removeFirst();
+        landings.addLast(pos);
+        return visits == 2;
+    }
+
+    private void clearLandings() {
+        landings.clear();
+        circuit = List.of();
+    }
 
     void observeAxis(Vec3d pos, double heading, boolean supported, int tick) {
         if (lastStride != null && tick == lastStrideTick) return;
@@ -50,9 +89,11 @@ final class SurfaceCourse {
             furthest = pathWithoutGain = excessTravel = 0;
             ticksWithoutGain = riseAllowance = repairs = 0;
             peak = pos.y;
+            clearLandings();
         }
         // A trip to a workstation elsewhere earns no movement on this leg.
         if (lastStrideTick + 1 != tick) {
+            if (distance(pos, lastStride) > 2) landings.clear();
             legStart = legStart.add(pos.subtract(lastStride));
             lastStride = pos;
         }
@@ -74,6 +115,7 @@ final class SurfaceCourse {
             peak = pos.y;
             pathWithoutGain = 0;
             ticksWithoutGain = riseAllowance = 0;
+            clearLandings();
             if (excessTravel < 10) repairs = 0;
         }
         if (supported && pos.y >= peak + 1.5 && along >= furthest - 1) {
@@ -82,11 +124,12 @@ final class SurfaceCourse {
             riseAllowance += 60;
             peak = pos.y;
         }
-        if (repairs < 2 && (ticksWithoutGain - riseAllowance >= 200 * (repairs + 1)
+        boolean repeated = supported && repeatedLanding(pos, tick);
+        if (repairs < 2 && (repeated || ticksWithoutGain - riseAllowance >= 200 * (repairs + 1)
                 || excessTravel >= 20 * (repairs + 1))) {
             repairs++;
             alertUntil = tick + 600;
-            redirect(pos, "no sustained progress along the requested bearing");
+            redirect(pos, repeated ? "repeated the same bank or stair" : "no sustained progress along the requested bearing");
         }
     }
 
@@ -130,6 +173,7 @@ final class SurfaceCourse {
         shoreline.reset();
         leg = null;
         legStart = lastStride = null;
+        clearLandings();
         repairs = 0;
         requested = Double.NaN;
         swimRetry = retiredTrees = bankFailures = stepFailures = loops = 0;
@@ -201,6 +245,7 @@ final class SurfaceCourse {
         if (Double.isFinite(this.requested) && Math.cos(requested - this.requested) < .2) {
             // Walking back along the inbound route is now the actual order.
             restartTrail();
+            clearLandings();
             clearPocket();
         }
         this.requested = requested;
@@ -259,6 +304,10 @@ final class SurfaceCourse {
     /** A route ending on the circuit isn't an escape. Keep intermediate
      * treads usable and allow a different elevation or a new model bearing. */
     boolean revisits(BlockPos target, int tick) {
+        if (tick < circuitUntil) for (var p : circuit) {
+            if (Math.abs(p.y - target.getY()) < .75
+                    && Math.hypot(p.x - target.getX() - .5, p.z - target.getZ() - .5) < 1) return true;
+        }
         if (!loopDetected(tick) || pocketStart == 0) return false;
         for (int i = pocketStart - 1; i >= Math.max(0, samples - trail.length); i--) {
             int index = i % trail.length;

@@ -95,6 +95,41 @@ class SurfaceBearingTest {
         assertFalse(course.drifting(521));
     }
 
+    @Test void doNotSpendTwentySecondsReplayingTheSameTwoAndAHalfBlockBank() {
+        var course = new SurfaceCourse();
+        for (int tick = 0; tick <= 195; tick++) {
+            double offset = .12 * Math.min(tick % 44, 44 - tick % 44);
+            var pos = START.add(offset, Math.floor(offset), .04 * (tick % 2));
+            if (tick % 44 == 0) course.beginLeg(new TaskRunner.Task("search" + tick, TaskRunner.TaskKind.EXPLORE,
+                "seek:approach " + tick, 32, FEET.south(60), true, "model"), pos, tick);
+            course.tick(pos, tick);
+            course.observeAxis(pos, SOUTH, true, tick);
+            if (tick == 44) assertFalse(course.drifting(tick), "one return is a legitimate route");
+            if (tick == 110) {
+                assertTrue(course.drifting(tick));
+                assertTrue(course.revisits(FEET, tick));
+                assertFalse(course.revisits(FEET.south(3), tick), "a new opening is still useful");
+            }
+        }
+        assertTrue(course.stalledAxis(195), "the repaired leg must not walk the same pocket again");
+        course.observeAxis(START, -SOUTH, true, 196);
+        assertFalse(course.drifting(196));
+        assertFalse(course.revisits(FEET, 196), "a deliberate trip back may reuse the same bank");
+    }
+
+    @Test void aRealSwitchbackOrAnAirborneArcDoesNotRepeatTheGroundApproach() {
+        var stairs = new SurfaceCourse();
+        var airborne = new SurfaceCourse();
+        for (int tick = 0; tick <= 120; tick++) {
+            double offset = .12 * Math.min(tick % 44, 44 - tick % 44);
+            var pos = START.add(offset, tick / 12, 0);
+            stairs.observeAxis(pos, SOUTH, true, tick);
+            airborne.observeAxis(START.add(offset, 0, 0), SOUTH, tick % 44 == 0, tick);
+            assertFalse(stairs.drifting(tick));
+            assertFalse(airborne.drifting(tick));
+        }
+    }
+
     @Test void aSlowRiseAndAnExplicitReversalEachEarnAFreshApproach() {
         var course = new SurfaceCourse();
         for (int i = 0; i < 330; i++) {

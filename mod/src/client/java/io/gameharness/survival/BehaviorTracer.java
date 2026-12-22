@@ -295,10 +295,17 @@ final class BehaviorTracer {
             var before = last;
             var request = movement.request();
             int requested = request.keys().mask();
-            last = (pressed | requested) == 0 && movement.replacements() == 0 ? null
-                : new Sample(tick, life, visit, pos, request.mode(), reflex, requested, pressed,
-                    movement.replacements(), movement.guard());
+            last = new Sample(tick, life, visit, pos, request.mode(), reflex, requested, pressed,
+                movement.replacements(), movement.guard());
             if (before == null || before.tick + 1 != tick || before.life != life || before.visit != visit) return null;
+            // Releasing the keys in flight is still part of the jump. Keep
+            // zero-input displacement, and round endpoints so the per-tick
+            // readings sum to the measured change across the whole trip.
+            long dx = Math.round(pos.x * 1000) - Math.round(before.pos.x * 1000);
+            long dy = Math.round(pos.y * 1000) - Math.round(before.pos.y * 1000);
+            long dz = Math.round(pos.z * 1000) - Math.round(before.pos.z * 1000);
+            if ((before.pressed | before.requested | before.replacements) == 0
+                    && dx == 0 && dy == 0 && dz == 0) return null;
             var result = new JsonObject();
             result.addProperty("tick", before.tick);
             result.addProperty("mode", before.mode.name());
@@ -309,9 +316,9 @@ final class BehaviorTracer {
             if (before.guard != null && before.guard != FootingGuard.Action.FREE)
                 result.addProperty("guard", before.guard.name());
             var delta = new JsonArray();
-            delta.add(Math.round((pos.x - before.pos.x) * 1000));
-            delta.add(Math.round((pos.y - before.pos.y) * 1000));
-            delta.add(Math.round((pos.z - before.pos.z) * 1000));
+            delta.add(dx);
+            delta.add(dy);
+            delta.add(dz);
             result.add("deltaMm", delta);
             return result;
         }

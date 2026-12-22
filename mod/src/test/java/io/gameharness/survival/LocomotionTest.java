@@ -226,4 +226,25 @@ final class LocomotionTest {
         assertNotNull(trace.observe(16, 2, 3, center, drive, false, 0));
         assertNull(trace.observe(17, 2, 3, center, drive, false, 0));
     }
+
+    @Test void passiveFallAndCoastingMustBalanceThePoweredHalfOfAJump() {
+        var trace = new BehaviorTracer.MovementTrace();
+        drive.jump();
+        assertNull(trace.observe(1, 1, 1, center, drive, false, drive.keys().mask()));
+        drive.beginTick();
+        long rise = 0, distance = 0;
+        var pos = center;
+        for (int tick = 2; tick <= 13; tick++) {
+            double t = (tick - 1) / 12.;
+            pos = center.add(0, 4.93 * t * (1 - t), .812 * t);
+            var sample = trace.observe(tick, 1, 1, pos, drive, false, 0);
+            assertNotNull(sample);
+            assertEquals(tick == 2 ? 16 : 0, sample.get("pressed").getAsInt());
+            rise += sample.getAsJsonArray("deltaMm").get(1).getAsLong();
+            distance += sample.getAsJsonArray("deltaMm").get(2).getAsLong();
+        }
+        assertEquals(0, rise);
+        assertEquals(812, distance);
+        assertNull(trace.observe(14, 1, 1, pos, drive, false, 0), "quiet ticks remain sparse");
+    }
 }

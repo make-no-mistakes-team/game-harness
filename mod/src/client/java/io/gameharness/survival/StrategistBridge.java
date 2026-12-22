@@ -65,8 +65,9 @@ final class StrategistBridge {
         boolean matchesOpening(boolean logLead, boolean surface, int carriedLogs) {
             if (!opening || tasks.size() != 1) return false;
             var task = tasks.getFirst();
-            return logLead ? task.kind() == TaskRunner.TaskKind.GATHER_WOOD && carriedLogs == 0
-                : task.kind() == TaskRunner.TaskKind.EXPLORE && surface;
+            if (task.kind() == TaskRunner.TaskKind.GATHER_WOOD)
+                return carriedLogs == 0 && (logLead || surface);
+            return task.kind() == TaskRunner.TaskKind.EXPLORE && !logLead && surface;
         }
 
         // Match the exact launch grant before consulting the ordinary ledger.

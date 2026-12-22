@@ -34,7 +34,9 @@ final class OpeningPlanTest {
         assertEquals("", scout.invalid());
         assertTrue(logs.matchesOpening(true, false, 0));
         assertFalse(logs.matchesOpening(true, true, 1));
-        assertFalse(logs.matchesOpening(false, true, 0));
+        assertTrue(logs.matchesOpening(false, true, 0), "the opening may request a search from open ground");
+        assertFalse(logs.matchesOpening(false, false, 0), "no implied climb or search from below ground");
+        assertFalse(logs.matchesOpening(false, true, 1));
         assertTrue(scout.matchesOpening(false, true, 0));
         assertFalse(scout.matchesOpening(true, true, 0));
         assertFalse(scout.matchesOpening(false, false, 0));

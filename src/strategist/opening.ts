@@ -5,8 +5,8 @@ import { z } from "zod";
 // No world observation exists at this point. Only this narrow launch contract
 // may offer work without a basis. It is bound twice, before and after the wire.
 const proposal = z.strictObject({
-  logs: z.int().min(0).max(12).describe("Total logs if a tree is observed on spawn. Zero declines."),
-  scoutBlocks: z.int().min(0).max(24).describe("Optional short surface survey if no tree is known. Zero declines."),
+  logs: z.int().min(0).max(12).describe("Total logs to find and gather. On open ground this authorizes searching for trees even when none are visible yet. Zero declines."),
+  scoutBlocks: z.int().min(0).max(24).describe("If not requesting logs, optional short surface survey on treeless ground. Zero declines."),
   rationale: z.string().min(1).max(300),
 });
 const { $schema, ...parameters } = z.toJSONSchema(proposal);
@@ -31,9 +31,11 @@ export function bindOpening(offer: Opening, s: Spawn): Plan | undefined {
   if (!s.canStart || s.life !== 1 || s.visit !== 1 || s.dimension !== "minecraft:overworld" || s.tick > 120
       || s.queuedTasks.length || s.activeTask && s.activeTask.source !== "local" || !s.environment) return;
   const logs = s.environment.logInReach || s.environment.logLead;
-  const work = logs && offer.logs && !Object.keys(s.inventory).some(k => k.endsWith("_log") || k.endsWith("_wood"))
-    ? { kind: "gather_wood", target: "logs", count: offer.logs, label: "Gather nearby logs" }
-    : !logs && s.environment.onSurface && offer.scoutBlocks
+  // Let the same supply job follow an emerging lead. Ending a short
+  // sighting-only survey used to strand the player before the next reply.
+  const work = (logs || s.environment.onSurface) && offer.logs && !Object.keys(s.inventory).some(k => k.endsWith("_log") || k.endsWith("_wood"))
+    ? { kind: "gather_wood", target: "logs", count: offer.logs, label: "Find and gather logs" }
+    : !offer.logs && !logs && s.environment.onSurface && offer.scoutBlocks
       ? { kind: "explore", target: "surface", count: offer.scoutBlocks, label: "Inspect the surroundings" }
       : null;
   if (!work) return;

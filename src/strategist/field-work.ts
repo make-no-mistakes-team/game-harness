@@ -9,6 +9,7 @@ export interface FieldRule {
   kind: (typeof kinds)[number];
   target: string;
   count: number;
+  bearing?: number;
 }
 
 export const fieldWorkParameter = {
@@ -17,12 +18,14 @@ export const fieldWorkParameter = {
     type: "array", maxItems: 3,
     items: {
       type: "object", additionalProperties: false,
-      required: ["when", "kind", "target", "count"],
+      required: ["when", "kind", "target", "count", "bearing"],
       properties: {
         when: { type: "string", enum: ["nearby", "idle", "if_partial"] },
         kind: { type: "string", enum: [...kinds] },
         target: { type: "string" },
         count: { type: "integer" },
+        bearing: { type: ["integer", "null"], minimum: 0, maximum: 359,
+          description: "For explore seek: only. Direction from where the reserve starts. 0 east, 90 south, 180 west, 270 north. Null lets the terrain guide the search. Use null for all other work." },
       },
     },
   }, { type: "null" }],
@@ -31,6 +34,8 @@ export const fieldWorkParameter = {
 function validRule(r: FieldRule) {
   if (!r || !["nearby", "idle", "if_partial"].includes(r.when) || !kinds.includes(r.kind)
       || typeof r.target !== "string" || r.target.length > 85 || !Number.isSafeInteger(r.count)) return false;
+  if (r.bearing != null && (r.kind !== "explore" || !r.target.startsWith("seek:")
+      || !Number.isInteger(r.bearing) || r.bearing < 0 || r.bearing >= 360)) return false;
   if (r.kind === "navigate") return r.when === "if_partial" && r.target === "last_opening" && r.count === 2;
   if (r.when === "if_partial") return r.kind === "explore" && r.count >= 1 && r.count <= 512
     && r.target.startsWith("seek:") && !!r.target.replace(/^seek:(?:surface:|underground:)?/, "").trim();
@@ -59,10 +64,10 @@ export function parseFieldWork(value: unknown): FieldRule[] | null | string {
   for (const raw of value) {
     if (!validRule(raw)) return "Use a listed fieldWork rule, target and count. Use if_partial for bounded explore or navigate last_opening with count 2.";
     if (raw.when === "if_partial" && value.length !== 1) return "Submit if_partial alone, without repeating current permissions.";
-    const { when, kind, target, count } = raw;
+    const { when, kind, target, count, bearing } = raw;
     if (rules.some(r => r.when === when && r.kind === kind && r.target === target && r.count === count))
       return "Remove duplicate fieldWork rules.";
-    rules.push({ when, kind, target, count });
+    rules.push({ when, kind, target, count, ...(bearing != null ? { bearing } : {}) });
   }
   return rules;
 }

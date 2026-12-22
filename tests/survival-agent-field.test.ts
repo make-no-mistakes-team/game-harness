@@ -45,6 +45,21 @@ test("a return to the last opening is conditional and cannot name an arbitrary d
     expect(typeof parseFieldWork([{ ...back, ...change }])).toBe("string");
 });
 
+test("a reserve expedition can set an independent bearing without directing other field work", () => {
+  const search: FieldRule = { when: "if_partial", kind: "explore", target: "seek:underground:breakthrough", count: 48 };
+  for (const bearing of [0, 90, 180, 270, 359]) {
+    const plan = { ...search, bearing };
+    expect(parseFieldWork([plan])).toEqual([plan]);
+  }
+  expect(parseFieldWork([{ ...search, bearing: null }])).toEqual([search]);
+  for (const bearing of [-1, 360, 20.5, "north"]) {
+    expect(typeof parseFieldWork([{ ...search, bearing }])).toBe("string");
+  }
+  for (const invalid of [{ kind: "navigate", target: "last_opening", count: 2 },
+    { when: "idle", target: "surface" }, { when: "nearby", kind: "mine_ore", target: "iron" }])
+    expect(typeof parseFieldWork([{ ...search, ...invalid, bearing: 90 }])).toBe("string");
+});
+
 test("a requested furnace reserve can accompany mining without enabling speculative loads", () => {
   const search: FieldRule = { when: "nearby", kind: "mine_ore", target: "iron", count: 8 };
   const cook: FieldRule = { when: "idle", kind: "smelt", target: "raw_iron", count: 8 };

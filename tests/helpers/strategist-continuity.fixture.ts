@@ -92,7 +92,7 @@ async function scenario(name: string, initial: Data, reply: (save: (patch: Data)
 try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
-  const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
+  const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48, bearing: 270 };
   {
     const seek = { ...route, kind: "explore", target: "seek:open gallery", count: 160 };
     const run = await scenario("blind-probe", {

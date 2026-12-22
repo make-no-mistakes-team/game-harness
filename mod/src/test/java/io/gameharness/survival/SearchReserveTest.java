@@ -60,6 +60,25 @@ final class SearchReserveTest {
         return fields.choose(idle, true, BlockPos.ORIGIN, 105, t -> false, t -> t);
     }
 
+    @Test void aTunnelReserveKeepsItsBearingEvenAfterLookingBackToDiscardRubble() {
+        var wire = WIRE.replace("another pass", "underground:continue").replace("\"after\":", "\"bearing\":270,\"after\":");
+        var rule = StrategistBridge.parsePlan(wire, "current").fieldWork().getFirst();
+        start();
+        assertTrue(fields.reserve("new", rule, 40, orders));
+        assertEquals(270, fields.summary().get(0).getAsJsonObject().get("bearing").getAsInt());
+        finish(search, "partial");
+        var feet = new BlockPos(-27, 62, 12);
+        var task = fields.choose(true, true, feet, 106, t -> false, t -> t);
+        var pos = net.minecraft.util.math.Vec3d.ofBottomCenter(feet);
+        var tunnel = new CaveJourney();
+        assertTrue(tunnel.admit(task, pos, true, true));
+        tunnel.observe(pos, "example", Math.PI / 2, 107);
+        assertEquals(270, tunnel.snapshot().bearingDegrees());
+        assertEquals(62, tunnel.level());
+        assertNull(choose(true));
+        assertNull(branch.heading(feet));
+    }
+
     @Test void onlyAPhysicalPartialCanStartTheFallbackAndOnlyOnce() {
         for (boolean late : List.of(false, true)) {
             orders.clear();

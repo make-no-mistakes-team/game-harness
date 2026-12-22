@@ -751,7 +751,8 @@ final class StrategistBridge {
                 if (item.has("after") && !item.getAsJsonPrimitive("after").isString()) throw new IllegalArgumentException();
                 var rule = new FieldWork.Rule(FieldWork.When.valueOf(str(item, "when").toUpperCase(Locale.ROOT)),
                     TaskRunner.TaskKind.valueOf(str(item, "kind").toUpperCase(Locale.ROOT)),
-                    str(item, "target"), integer(item, "count"), item.has("after") ? str(item, "after") : null);
+                    str(item, "target"), integer(item, "count"), item.has("after") ? str(item, "after") : null,
+                    item.has("bearing") && !item.get("bearing").isJsonNull() ? integer(item, "bearing") : null);
                 if (goalComplete || rules.size() == 3 || rules.contains(rule)) throw new IllegalArgumentException();
                 rules.add(rule);
             }

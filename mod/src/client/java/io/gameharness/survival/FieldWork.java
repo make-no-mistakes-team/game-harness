@@ -22,11 +22,22 @@ import net.minecraft.util.math.BlockPos;
 final class FieldWork {
     enum When { NEARBY, IDLE, IF_PARTIAL }
 
-    record Rule(When when, TaskKind kind, String target, int count, String after) {
+    record Rule(When when, TaskKind kind, String target, int count, String after, Integer bearing) {
+        Rule(When when, TaskKind kind, String target, int count, String after) {
+            this(when, kind, target, count, after, null);
+        }
         Rule(When when, TaskKind kind, String target, int count) { this(when, kind, target, count, null); }
 
         boolean sameResult(Rule other) {
             return kind == other.kind && target.equals(other.target) && count == other.count;
+        }
+
+        // Anchor at dispatch, after the interrupted order and any retreat.
+        // The point supplies a direction, never an observation or destination.
+        BlockPos heading(BlockPos feet) {
+            if (bearing == null) return null;
+            double radians = Math.toRadians(bearing);
+            return feet.add((int) Math.round(256 * Math.cos(radians)), 0, (int) Math.round(256 * Math.sin(radians)));
         }
 
         Rule {
@@ -55,6 +66,8 @@ final class FieldWork {
                     && target.startsWith("seek:") && !target.replaceFirst("^seek:(surface:|underground:)?", "").isBlank()
                     || kind == TaskKind.NAVIGATE && "last_opening".equals(target) && count == 2);
             } else if (after != null) valid = false;
+            if (bearing != null && (kind != TaskKind.EXPLORE || !target.startsWith("seek:")
+                    || bearing < 0 || bearing >= 360)) valid = false;
             if (!valid) throw new IllegalArgumentException("invalid field instruction");
         }
     }
@@ -285,7 +298,7 @@ final class FieldWork {
             Option option = it.next();
             Rule rule = option.rule();
             if (!idle && rule.when() != When.NEARBY || rule.when() == When.IF_PARTIAL && !ready) continue;
-            Task request = new Task(option.id(), rule.kind(), rule.target(), rule.count(), null, safeMode, "field");
+            Task request = new Task(option.id(), rule.kind(), rule.target(), rule.count(), rule.heading(feet), safeMode, "field");
             if (rule.kind() == TaskKind.NAVIGATE) {
                 request = resolve.apply(request);
                 if (request == null) {
@@ -335,6 +348,7 @@ final class FieldWork {
             entry.addProperty("kind", rule.kind().name().toLowerCase(Locale.ROOT));
             entry.addProperty("target", rule.target());
             entry.addProperty("count", rule.count());
+            if (rule.bearing() != null) entry.addProperty("bearing", rule.bearing());
             if (rule.after() != null) entry.addProperty("after", rule.after());
             list.add(entry);
         }

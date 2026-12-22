@@ -41,6 +41,8 @@ You may also authorize fieldWork. Up to three one-shot alternatives apply in ord
 - idle smelt takes raw_iron, raw_gold, raw_copper, raw_meat or sand and a total output count of 1–64. It starts only with a furnace in the pack and enough actual input and fuel for the shortfall. For example, alongside a search you can grant nearby mining and an idle smelt in one decision. Only authorize spending that will still make sense if the search ends elsewhere.
 - if_partial adds one alternative when only one model search (explore or explore_cave) remains. With replaceQueue=false and tasks=[], send just this rule. Choose kind=explore with a different seek:<purpose> and a bounded distance of 1–512, or in the Nether kind=navigate, target=last_opening, count=2 to retrace a blind probe to the most recent open view within 48 blocks. The player keeps existing permissions. It can start the alternative only after this exact search reports partial and no work remains. Success, interruption and replacement do not trigger it.
 
+- For a fieldWork explore with a seek: purpose, set bearing in whole degrees when direction matters (0 east, 90 south, 180 west, 270 north). It applies from the actual point of departure. A name alone never sets a heading. Null leaves direction to terrain or current gaze, which may face back along a tunnel. Use null for all other fieldWork.
+
 Available composable skills:
 - gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
 - mine_stone: mine stone/cobblestone (digging through soil if needed). target="stone", count=desired total cobblestone.

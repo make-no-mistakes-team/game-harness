@@ -85,4 +85,49 @@ final class BlazeHuntTest {
         assertTrue(work.exhausted(75));
         assertNull(choose(work, 75, HERE, List.of(blaze(2, .5, 8, false, HERE)), false, true, null, HALL));
     }
+
+    @Test void switchingVisibleBlazesDoesNotBlacklistTheWholeSpawnerOrGiveUnlimitedRetries() {
+        var work = new BlazeHunt();
+        var pursuit = new HuntPursuit();
+        var one = blaze(21, .5, 9.5, true, HERE);
+        var two = blaze(22, .5, 8.5, false, HERE);
+        pursuit.sight(21, HERE.add(0, 0, 9), 0, false);
+        for (int tick = 0; tick < 95; tick++) {
+            work.observeSite(tick, HERE, pursuit, List.of(one));
+            choose(work, tick, HERE, List.of(one), true, true, null, HALL);
+        }
+        assertTrue(work.exhausted(95));
+        work.observeSite(96, HERE, pursuit, List.of(two));
+        assertFalse(pursuit.accepts(22, 96), "one missed frame is not a switch");
+        work.observeSite(104, HERE, pursuit, List.of(two));
+        assertTrue(pursuit.accepts(22, 104));
+        assertEquals(ADVANCE, choose(work, 120, HERE, List.of(two), false, false, null, HALL).action());
+        pursuit.sight(22, HERE.add(0, 0, 8), 120, false);
+        work.observeSite(300, HERE.add(3, 0, 0), pursuit, List.of(two));
+        assertTrue(work.atSite(370));
+        assertTrue(work.inspect(370), "a brief sight interruption is not the end of the site order");
+        assertFalse(work.atSite(820));
+        assertFalse(work.inspect(820));
+        work.collected();
+        work.observeSite(840, HERE, pursuit, List.of(one));
+        assertTrue(work.atSite(840));
+    }
+
+    @Test void descendingToALowerBlazeNeedsRoomToBrakeAndStepBackUp() {
+        var lower = new ThreatInfo(7, ThreatKind.BLAZE, .5, 62, 7.5, 0, 0, 0, 7.6, 0, false, false, false, 0);
+        CellProbe stair = (x, y, z) -> x != 0 || y < (z <= 0 ? 65 : 64) ? SOLID : PASSABLE;
+        var work = new BlazeHunt();
+        var step = work.choose(1, HERE, 0, lower, 20, 7, null, List.of(lower), false, false, stair,
+            p -> p.getX() == 0 && p.getY() == (p.getZ() > 0 ? 64 : 65), p -> false);
+        assertNotNull(step);
+        assertTrue(step.step().dz() > .99 && !step.step().jump());
+        for (var missing : List.of(HAZARD, UNKNOWN, PASSABLE, WATER)) {
+            CellProbe unsafe = (x, y, z) -> z == 2 && y < 64 ? missing : stair.probe(x, y, z);
+            assertNull(work.choose(2, HERE, 0, lower, 20, 7, null, List.of(lower), false, false, unsafe,
+                p -> p.getX() == 0, p -> false));
+        }
+        CellProbe roof = (x, y, z) -> z == 1 && y == 66 ? SOLID : stair.probe(x, y, z);
+        assertNull(work.choose(3, HERE, 0, lower, 20, 7, null, List.of(lower), false, false, roof,
+            p -> p.getX() == 0, p -> false));
+    }
 }

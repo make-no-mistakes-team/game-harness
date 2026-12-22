@@ -19,6 +19,47 @@ final class BlazeHunt {
     private float lowestHealth;
     private int watchStart = -1, watchingAt = -1, lastContact = -100;
     Pathfinder.Plan approach;
+    private int siteStart = -1, lastSeen = -100, lastFocus = -1, checks, retries;
+    private Vec3d failedAt;
+
+    /** A spawner is a place to return to, not a grant to follow a hidden
+     * entity. Direct hunts may acquire a different visible Blaze after
+     * losing their first one. Encounter grants remain entity-specific. */
+    void observeSite(int tick, Vec3d pos, HuntPursuit pursuit, List<ThreatInfo> threats) {
+        if (siteStart < 0) siteStart = tick;
+        if (!atSite(tick)) return;
+        ThreatInfo nearest = null, current = null;
+        for (var t : threats) {
+            if (t.occluded() || t.kind() != ThreatKind.BLAZE || t.dist() > 16) continue;
+            if (nearest == null || t.dist() < nearest.dist()) nearest = t;
+            if (pursuit.tracking() && pursuit.accepts(t.entityId(), tick)) current = t;
+        }
+        if (exhausted(tick) && failedAt == null) failedAt = pos;
+        if (nearest == null) return;
+        if (current == null && tick - lastSeen >= 6 || current != null && nearest.dist() < 3 && current.dist() > 5)
+            pursuit.forgetQuarry();
+        var seen = pursuit.tracking() ? current : nearest;
+        if (seen == null) return;
+        if (failedAt != null && retries < 2 && (failedAt.squaredDistanceTo(pos) >= 4
+                || seen.entityId() != lastFocus || tick - lastSeen > 40)) {
+            started = target = -1;
+            failedAt = null;
+            retries++;
+        }
+        lastFocus = seen.entityId();
+        lastSeen = tick;
+    }
+
+    boolean atSite(int tick) { return siteStart >= 0 && tick - siteStart < 820; }
+
+    /** Count only foreground inspections. Defensive ticks are neither
+     * evidence of an empty site nor an unlimited extension of the hunt. */
+    boolean inspect(int tick) {
+        if (!atSite(tick) || checks >= 48) return false;
+        watchingAt = tick;
+        checks++;
+        return true;
+    }
 
     boolean watching(int tick) { return tick == watchingAt; }
 
@@ -28,7 +69,9 @@ final class BlazeHunt {
     }
 
     void collected() {
-        started = watchStart = target = -1;
+        started = watchStart = target = siteStart = -1;
+        failedAt = null;
+        checks = retries = 0;
         approach = null;
     }
 
@@ -38,18 +81,22 @@ final class BlazeHunt {
         if (watchStart < 0) watchStart = tick;
         if (tick - watchStart >= 820) return false;
         watchingAt = tick;
-        if (tick - lastContact > 40) started = target = -1;
+        if (tick - lastContact > 40 && !exhausted(tick)) started = target = -1;
         return true;
     }
 
-    static boolean site(Perception sight, BlockPos feet, BlockPos at) {
+    static boolean knownSite(Perception sight, BlockPos feet, BlockPos at) {
         if (at == null || feet.getSquaredDistance(at) > 24 * 24) return false;
         var block = sight.getObserved(at);
-        return block != null && block.isOf(Blocks.SPAWNER) && Encounter.exit(sight, feet, at);
+        return block != null && block.isOf(Blocks.SPAWNER);
+    }
+
+    static boolean site(Perception sight, BlockPos feet, BlockPos at) {
+        return knownSite(sight, feet, at) && Encounter.exit(sight, feet, at);
     }
 
     static boolean lookout(Perception sight, BlockPos feet, BlockPos at) {
-        if (feet.getSquaredDistance(at) > 36 || Math.abs(feet.getY() - at.getY()) > 2
+        if (feet.getSquaredDistance(at) > 64 || Math.abs(feet.getY() - at.getY()) > 3
                 || !Encounter.exit(sight, feet, at)) return false;
         var eye = Vec3d.ofBottomCenter(feet).add(0, 1.6, 0);
         var ray = Vec3d.ofCenter(at).subtract(eye);
@@ -85,7 +132,7 @@ final class BlazeHunt {
     boolean pursuing(int tick) { return started >= 0 && !exhausted(tick); }
 
     boolean exhausted(int tick) {
-        return started >= 0 && (tick - started >= 260 || tick - progress >= 75);
+        return siteStart >= 0 && !atSite(tick) || started >= 0 && (tick - started >= 260 || tick - progress >= 75);
     }
 
     private boolean progress(int tick, int id, double reach, float health) {
@@ -115,8 +162,8 @@ final class BlazeHunt {
                 CellProbe probe, Predicate<BlockPos> safe, Predicate<BlockPos> wall) {
         if (drop == null && (quarry == null || quarry.occluded()
                 || quarry.kind() != ThreatKind.BLAZE || quarry.dist() > 16)) return null;
-        var feet = BlockPos.ofFloored(pos);
-        if (!safe.test(feet)) return null;
+        var feet = RangedCover.groundedFeet(pos, probe);
+        if (pos.y - feet.getY() >= .75 || !safe.test(feet)) return null;
         Vec3d goal = drop != null ? drop : new Vec3d(quarry.x(), quarry.y(), quarry.z());
         if (drop != null && (pos.distanceTo(drop) > 7 || !safe.test(BlockPos.ofFloored(drop)))) return null;
         int attackers = 0;
@@ -150,7 +197,7 @@ final class BlazeHunt {
         if (flight || guard && !blocking) return new Move(Action.GUARD, null);
         if (drop == null && reach <= 2.92) return new Move(guard ? Action.GUARD : Action.STRIKE, null);
         if (drop != null && pos.distanceTo(drop) <= .65) return new Move(Action.GUARD, null);
-        if (Math.abs(goal.y - pos.y) > 2.75) return null;
+        if (goal.y - pos.y > 2.75 || pos.y - goal.y > 4) return null;
         // Never spend a lull by closing on two melee threats together. A
         // side tread behind a jamb can remove a second line from view.
         Approach best = null;
@@ -160,10 +207,22 @@ final class BlazeHunt {
             double angle = Math.toRadians(yaw + 45 * i);
             double dx = -Math.sin(angle), dz = Math.cos(angle);
             Vec3d end = pos.add(dx, 0, dz);
-            BlockPos to = BlockPos.ofFloored(end);
-            if (feet.equals(to) || !safe.test(to)
-                    || dryStep(probe, feet.getX(), feet.getY(), feet.getZ(), to.getX(), to.getZ()) != feet.getY()
-                    || !commonArc(end, hazards)) continue;
+            BlockPos to = BlockPos.ofFloored(end).withY(feet.getY());
+            if (feet.equals(to) || !commonArc(end, hazards)) continue;
+            int y = dryStep(probe, feet.getX(), feet.getY(), feet.getZ(), to.getX(), to.getZ());
+            if (y == feet.getY() - 1 && goal.y < pos.y - .5) {
+                // Step down only to a witnessed landing with braking room
+                // and enough clearance for the same step back up.
+                var beyond = BlockPos.ofFloored(end.add(dx, 0, dz)).withY(y);
+                to = to.down();
+                if (beyond.equals(to) || !safe.test(beyond)
+                        || dryStep(probe, to.getX(), y, to.getZ(), beyond.getX(), beyond.getZ()) != y
+                        || dryStep(probe, to.getX(), y, to.getZ(), feet.getX(), feet.getZ()) != y + 1
+                        || !safeLaunch(probe, to.getX(), y, to.getZ(), feet.getX(), feet.getZ(),
+                            2 * feet.getX() - to.getX(), 2 * feet.getZ() - to.getZ())) continue;
+                end = end.add(0, -1, 0);
+            } else if (y != feet.getY()) continue;
+            if (!safe.test(to)) continue;
             double gain = pos.distanceTo(goal) - end.distanceTo(goal);
             boolean screened = false, exposed = false;
             for (var t : hazards) {

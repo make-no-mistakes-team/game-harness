@@ -683,6 +683,10 @@ final class TaskRunner {
         if (!scoped) releaseEncounterAim();
         reflexes.followHunt(work, scoped ? encounters : null);
         var claim = blazeWork();
+        if (claim != null && !scoped && client != null && client.player != null && client.world != null
+                && client.world.getRegistryKey() == World.NETHER
+                && BlazeHunt.knownSite(perception, client.player.getBlockPos(), work.pos()))
+            claim.blaze.observeSite(tick, client.player.getPos(), claim.pursuit, perception.activeThreats(client.player));
         if (claim != null && client != null && client.player != null && inventorySettled()
                 && !fieldWork.beyondReach(work, client.player.getBlockPos(), tick)
                 && !mustFinishAction(tick) && !motor.isMining() && canPickUp(client.player, claim.item().getDefaultStack())) {
@@ -8888,9 +8892,23 @@ final class TaskRunner {
             return;
         }
         var pursuit = loot.pursuit;
+        if (loot.blaze != null && loot.blaze.atSite(currentTick) && loot.recent(currentTick) == null
+                && BlazeHunt.knownSite(perception, player.getBlockPos(), active.pos())
+                && world.getRegistryKey() == World.NETHER && !player.isTouchingWater() && !player.isOnFire()
+                && !player.hasVehicle() && !perception.hasIncomingArrow()
+                && BlazeHunt.equipped(reflexes.combatStance(), player.getHealth(), player.getHungerManager().getFoodLevel(),
+                    Motor.bestHotbarWeaponScore(player), Motor.isShieldReady(player))) {
+            if (quarry == null && !pursuit.committed(currentTick) && !loot.checkingQuarry(currentTick)
+                    && returnToSpawner(player, world, currentTick)) return;
+            if (loot.blaze.inspect(currentTick)) {
+                route.clear();
+                if (quarry != null) motor.aimAtEntity(quarry, false);
+                else motor.lookAtPoint(Vec3d.ofCenter(active.pos()), Motor.LookMode.NORMAL);
+                statusText = "checking the firing lanes at the observed spawner";
+                return;
+            }
+        }
         if (quarry == null) {
-            if (loot.blaze != null && !pursuit.committed(currentTick) && loot.recent(currentTick) == null
-                    && !loot.checkingQuarry(currentTick) && returnToSpawner(player, world, currentTick)) return;
             route.clear();
             pursuitGoal = null;
             if (loot.enderman != null && finishEndermanPanel(player, currentTick)) return;
@@ -8906,7 +8924,10 @@ final class TaskRunner {
                 return;
             }
             if (loot.sawDrop() || pursuit.sawTarget() || activeTicks > 20) {
-                finishActive("partial", loot.report() + ", no further " + target + " in sight", currentTick);
+                String reason = loot.blaze != null && active.pos() != null
+                    ? ", no safe approach from the current spawner lookout"
+                    : ", no further " + target + " in sight";
+                finishActive("partial", loot.report() + reason, currentTick);
                 return;
             }
             // A delayed order can name a sighting that just went out of view.
@@ -9184,7 +9205,7 @@ final class TaskRunner {
     private LivingEntity observeQuarry(ClientPlayerEntity player, int tick) {
         var pursuit = loot.pursuit;
         if (pursuit.tracking() && !pursuit.committed(tick) && !loot.checkingQuarry(tick)
-                && !(loot.blaze != null && loot.blaze.pursuing(tick))
+                && !(loot.blaze != null && (loot.blaze.pursuing(tick) || loot.blaze.atSite(tick)))
                 && !(loot.enderman != null && loot.enderman.waiting(tick))) {
             pursuit.retire(tick);
             pursuitGoal = null;

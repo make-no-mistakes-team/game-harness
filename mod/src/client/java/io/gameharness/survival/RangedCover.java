@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
+import net.minecraft.item.ItemStack;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -16,9 +17,11 @@ final class RangedCover {
     private final Map<BlockPos, Integer> attempts = new HashMap<>();
     private BlockPos stance;
     private int lastContact;
+    private BlockPos paidWall;
+    private int paidAt;
 
     void reset() {
-        stance = null;
+        stance = paidWall = null;
         attempts.clear();
     }
 
@@ -32,6 +35,34 @@ final class RangedCover {
         if (contact) lastContact = tick;
     }
 
+    static boolean material(ItemStack stack) {
+        return !stack.isEmpty() && Motor.isNonFlammableScaffoldItem(stack.getItem()) && Motor.isShelterBlock(stack);
+    }
+
+    /** Finish a working column. A sidestep or a different member of the
+     * same volley must not buy another disconnected row of toe blocks. */
+    boolean canBuild(BlockPos wall, int tick) {
+        return paidWall == null || paidWall.equals(wall) || paidWall.getSquaredDistance(wall) > 16 || tick - paidAt >= 120;
+    }
+
+    void placed(BlockPos wall, int tick) {
+        paidWall = wall;
+        paidAt = tick;
+    }
+
+    static boolean screens(Vec3d pos, ThreatInfo shooter, BlockPos wall, int height, int carried,
+                           Predicate<BlockPos> solid, Predicate<BlockPos> clear) {
+        int needed = 0;
+        for (int i = 0; i < height; i++) {
+            BlockPos panel = wall.up(i);
+            if (!solid.test(panel) && (!clear.test(panel) || ++needed > carried)) return false;
+        }
+        return needed > 0 && !ShieldRetreat.screened(pos, shooter, solid)
+            && ShieldRetreat.screened(pos, shooter, p -> solid.test(p)
+                || p.getX() == wall.getX() && p.getZ() == wall.getZ()
+                    && p.getY() >= wall.getY() && p.getY() < wall.getY() + height);
+    }
+
     boolean available(BlockPos target, int tick) {
         return tick - attempts.getOrDefault(target, tick) < 24;
     }
@@ -41,40 +72,74 @@ final class RangedCover {
         return available(target, tick);
     }
 
+    /** On a shallow recessed tread the player's feet can still floor to
+     * the support cell. Require observed support and clear body space. */
+    static BlockPos groundedFeet(Vec3d pos, CellProbe probe) {
+        var feet = BlockPos.ofFloored(pos);
+        int x = feet.getX(), y = feet.getY(), z = feet.getZ();
+        return pos.y - y >= .75 && probe.probe(x, y, z) == CellKind.SOLID
+            && probe.probe(x, y + 1, z) == CellKind.PASSABLE && probe.probe(x, y + 2, z) == CellKind.PASSABLE
+            ? feet.up() : feet;
+    }
+
     /** A player at the edge of a slot can get behind the jamb or the lip
      * without a complete block of runway. Sample actual shield-walking keys,
      * including the part of a stride before the first block boundary. */
     static Approach screenedStep(Vec3d pos, float yaw, List<ThreatInfo> threats, CellProbe probe,
                                  Predicate<BlockPos> wall, RetreatCourse course) {
-        if (threats.size() != 1) return null;
-        var shooter = threats.getFirst();
-        if (shooter.occluded() || !shooter.firingLine() || shooter.dist() <= 3.2
-                || shooter.kind() != ThreatKind.SKELETON && shooter.kind() != ThreatKind.BLAZE) return null;
-        var feet = BlockPos.ofFloored(pos);
+        int exposed = 0;
+        for (var t : threats) {
+            if (t.occluded() && t.dist() > 5 && !t.tridentRisk()) continue;
+            if (t.occluded() || !t.firingLine() || t.dist() <= 3.2 || t.tridentRisk()) return null;
+            if (!ShieldRetreat.screened(pos, t, wall)) exposed++;
+        }
+        if (exposed == 0) return null;
+        var feet = groundedFeet(pos, probe);
         int x = feet.getX(), y = feet.getY(), z = feet.getZ();
-        if (dryStep(probe, x, y, z, x, z) != y || ShieldRetreat.screened(pos, shooter, wall)) return null;
+        if (pos.y - y >= .75 || dryStep(probe, x, y, z, x, z) != y) return null;
         Approach best = null;
         double score = Double.NEGATIVE_INFINITY;
-        double gap = Math.hypot(pos.x - shooter.x(), pos.z - shooter.z());
         for (int i = 0; i < 8; i++) {
             double angle = Math.toRadians(yaw + 45 * i);
             double dx = -Math.sin(angle), dz = Math.cos(angle);
             if (course.blocked(dx, dz)) continue;
-            for (double d = .25; d <= 1.25; d += .25) {
+            int lastX = x, lastZ = z;
+            for (double d = .25; d <= 2.5; d += .25) {
                 Vec3d next = pos.add(dx * d, 0, dz * d);
                 int bx = (int) Math.floor(next.x), bz = (int) Math.floor(next.z);
-                if (Math.abs(bx - x) > 1 || Math.abs(bz - z) > 1 || dryStep(probe, x, y, z, bx, bz) != y) break;
-                double gain = Math.hypot(next.x - shooter.x(), next.z - shooter.z()) - gap;
-                if (gain < -.15) break;
-                if (!ShieldRetreat.screened(next, shooter, wall)) continue;
-                if (gain * .3 - d > score) {
-                    score = gain * .3 - d;
+                if (dryStep(probe, lastX, y, lastZ, bx, bz) != y || !clearBody(probe, next, y)) break;
+                lastX = bx;
+                lastZ = bz;
+                int remaining = 0;
+                double gain = Double.POSITIVE_INFINITY;
+                for (var t : threats) {
+                    gain = Math.min(gain, Math.hypot(next.x - t.x(), next.z - t.z())
+                        - Math.hypot(pos.x - t.x(), pos.z - t.z()));
+                    if (!t.occluded() && !ShieldRetreat.screened(next, t, wall)) remaining++;
+                }
+                if (gain < -.15 || remaining > exposed) break;
+                if (remaining >= exposed) continue;
+                double quality = (exposed - remaining) * 4 + gain * .3 - d;
+                if (quality > score) {
+                    score = quality;
                     best = new Approach(dx, dz, false, false);
                 }
-                break;
+                if (remaining == 0) break;
             }
         }
         return best;
+    }
+
+    /** Check the swept body beside a fire or a protruding wall, not just
+     * the block under the center of the next tread. */
+    static boolean clearBody(CellProbe probe, Vec3d pos, int y) {
+        for (int x = (int) Math.floor(pos.x - .299); x <= (int) Math.floor(pos.x + .299); x++) {
+            for (int z = (int) Math.floor(pos.z - .299); z <= (int) Math.floor(pos.z + .299); z++) {
+                if (probe.probe(x, y, z) != CellKind.PASSABLE || probe.probe(x, y + 1, z) != CellKind.PASSABLE
+                        || probe.probe(x, y - 1, z) == CellKind.HAZARD) return false;
+            }
+        }
+        return true;
     }
 
     static BlockPos wall(BlockPos feet, Vec3d source) {

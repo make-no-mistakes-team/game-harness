@@ -925,14 +925,14 @@ final class SurvivalReflexes {
             && motor.findHotbarItem(Items.BOW) < 0 && GuiHands.countItem(player, Items.BOW) > 0
             && GuiHands.countItem(player, Items.ARROW) > 0;
         if (bowOnly && !bow) return false;
-        boolean cover = !bow && pursuit.pinned(lastTickSeen) && motor.findHotbarShelterBlock() < 0
-            && Motor.countShelterBlocks(player) > 0;
+        boolean cover = !bow && pursuit.pinned(lastTickSeen) && motor.findHotbarNonFlammableScaffold() < 0
+            && player.getInventory().main.stream().anyMatch(RangedCover::material);
         if (cover && Motor.isShieldReady(player) && screenedStep(player, threats) != null) return false;
         if (!bow && !cover && (Motor.bestHotbarWeaponScore(player) >= 6.5 || Motor.bestBackpackWeaponScore(player) < 6.5)) {
             return false;
         }
         combatSwap = gui.startHotbarSwap(bow ? stack -> stack.isOf(Items.BOW)
-            : cover ? Motor::isShelterBlock : stack -> Motor.weaponScore(stack) >= 6.5);
+            : cover ? RangedCover::material : stack -> Motor.weaponScore(stack) >= 6.5);
         if (!combatSwap) return false;
         equipAutoCooldownTicks = 30;
         gui.tick();
@@ -994,7 +994,7 @@ final class SurvivalReflexes {
         LivingEntity mob = quarry == null ? null : perception.findVisibleHostileById(quarry.entityId());
         if (drop == null && (mob == null || !mob.isAlive() || !mob.canHit()
                 || encounter != null && !encounter.permits(huntOrder, mob, player, perception, tick))) return false;
-        BlockPos feet = player.getBlockPos();
+        BlockPos feet = RangedCover.groundedFeet(player.getPos(), perception.combatFlowProbe());
         if (!Encounter.exit(perception, feet, BlockPos.ofFloored(drop != null ? drop : mob.getPos()))) return false;
         var move = claim.blaze.choose(tick, player.getPos(), player.getYaw(), quarry,
             mob == null ? 0 : mob.getHealth(), mob == null ? Double.POSITIVE_INFINITY
@@ -1004,6 +1004,8 @@ final class SurvivalReflexes {
                 && (encounter == null || encounter.acceptsDrop(Vec3d.ofBottomCenter(at))),
             at -> isSolidWall(perception.getObserved(at)));
         if (move == null) return false;
+        if (move.action() == BlazeHunt.Action.GUARD && encounter == null && drop == null
+                && player.isBlocking() && stepBehindCover(player, hazards, incoming)) return true;
         if (encounter != null) encounter.acting(tick);
         retreat.counter(tick);
         if (drop == null) claim.seeQuarry(mob.getId(), mob.getPos(), tick);
@@ -1527,18 +1529,10 @@ final class SurvivalReflexes {
         boolean pinned = pursuit.pinned(lastTickSeen);
         // Keep moving through the reload instead of dropping the shield for
         // a wall when a short, witnessed step already screens the firing line.
-        if (shieldUsable && lastEscape.trapped() && shooter != null && retreat.tridentSource() == null
+        if (shieldUsable && shooter != null && (lastEscape.trapped() || shooter.kind() == CombatPlanner.ThreatKind.BLAZE)
+                && retreat.tridentSource() == null
                 && player.isOnGround() && !player.isTouchingWater() && !player.hasVehicle()) {
-            var step = screenedStep(player, threats);
-            if (step != null) {
-                retreat.guardLine(lastTickSeen, player.getPos(), shooter, threats, incomingArrow ? firingLine() : null);
-                raiseShield(player, retreat.guardSource(lastTickSeen));
-                lastEscape = new CombatPlanner.EscapeAssessment(step.dx(), step.dz(), 1, 1, true);
-                followRetreat(player, threats, incomingArrow);
-                motor.moveRelativeToYaw(step.dx(), step.dz(), false, false);
-                activeStatus = "stepping behind cover under shield";
-                return;
-            }
+            if (stepBehindCover(player, threats, incomingArrow)) return;
         }
         if (shieldUsable && !incomingArrow && shooter == null && !blast && retreat.tridentSource() == null
                 && !lastEscape.trapped() && meleeGuard.underAttack(lastTickSeen, primary)) {
@@ -1678,6 +1672,21 @@ final class SurvivalReflexes {
         followRetreat(player, threats, incomingArrow);
         moveAlongEscape(player, threats, false);
         activeStatus = "retreating from hostile";
+    }
+
+    private boolean stepBehindCover(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats, boolean incoming) {
+        var shooter = CombatPlanner.firingThreat(threats);
+        if (shooter == null) return false;
+        var step = screenedStep(player, threats);
+        if (step == null) return false;
+        retreat.guardLine(lastTickSeen, player.getPos(), shooter, threats, incoming ? firingLine() : null);
+        raiseShield(player, retreat.guardSource(lastTickSeen));
+        lastAction = CombatPlanner.TacticalAction.FLEE;
+        lastEscape = new CombatPlanner.EscapeAssessment(step.dx(), step.dz(), 1, 1, true);
+        followRetreat(player, threats, incoming);
+        motor.moveRelativeToYaw(step.dx(), step.dz(), false, false);
+        activeStatus = "stepping behind cover under shield";
+        return true;
     }
 
     private CombatPlanner.Approach screenedStep(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats) {
@@ -1994,12 +2003,29 @@ final class SurvivalReflexes {
     /** A short wall, not a full shelter. A bad placement face cannot consume the entire encounter. */
     private boolean placeCover(ClientPlayerEntity player, ClientWorld world, CombatPlanner.ThreatInfo danger) {
         if (!danger.blastRisk() && danger.dist() < 3.2) return false;
+        if (danger.kind() == CombatPlanner.ThreatKind.BLAZE) {
+            // An unblocked retreat beats constructing a wall in the open.
+            if (Motor.isShieldReady(player) && !lastEscape.trapped()) return false;
+            int slot = motor.findHotbarNonFlammableScaffold();
+            if (slot < 0) return false;
+            var wall = RangedCover.wall(player.getBlockPos(), new Vec3d(danger.x(), danger.y(), danger.z()));
+            int height = danger.y() + 1.4 > player.getBlockY() + 2.4 ? 3 : 2;
+            if (!cover.canBuild(wall, lastTickSeen)
+                    || !RangedCover.screens(player.getPos(), danger, wall, height,
+                        player.getInventory().getStack(slot).getCount(),
+                        p -> isSolidWall(perception.getObserved(p)), p -> {
+                            var block = perception.getObserved(p);
+                            return block != null && block.isReplaceable() && Pathfinder.dry(block)
+                                && !player.getBoundingBox().intersects(new Box(p));
+                        })) return false;
+        }
         return placeCover(player, world, new Vec3d(danger.x(), danger.y() + 1.4, danger.z()),
             danger.blastRisk(), danger.kind().wireName());
     }
 
     private boolean placeCover(ClientPlayerEntity player, ClientWorld world, Vec3d source, boolean blast, String label) {
-        return placeCover(player, world, source, blast, label, motor.findHotbarShelterBlock());
+        return placeCover(player, world, source, blast, label,
+            blast ? motor.findHotbarShelterBlock() : motor.findHotbarNonFlammableScaffold());
     }
 
     private boolean placeCover(ClientPlayerEntity player, ClientWorld world, Vec3d source, boolean blast, String label, int slot) {
@@ -2034,6 +2060,7 @@ final class SurvivalReflexes {
         if (motor.placeBlockAt(pos, slot)) {
             shelterBlocksPlaced++;
             perception.recordObserved(pos, world.getBlockState(pos), false);
+            if (!blast) cover.placed(wall, lastTickSeen);
         }
         activeStatus = "placing cover against " + label;
         return true;
@@ -2134,11 +2161,6 @@ final class SurvivalReflexes {
                 block = true;
                 flank = true;
             }
-        }
-        if (blaze && step == null && player.isOnGround() && !block && !perception.hasIncomingArrow()
-                && placeCover(player, client.world, primary)) {
-            retreat.pause(lastTickSeen);
-            return;
         }
         if (player.isTouchingWater() || (player.isOnGround() && step == null && (counter || flank || !guarded || blaze))) {
             pursuit.failedApproach(id, lastTickSeen);

@@ -5,6 +5,8 @@ import static io.gameharness.survival.CombatPlanner.CellKind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
@@ -184,5 +186,48 @@ final class RangedCoverTest {
             assertTrue(ShieldRetreat.screened(pos, shooter, wall));
             assertNull(RangedCover.screenedStep(pos, yaw, threats, shelf, wall, course));
         }
+    }
+
+    @Test void reserveLogsAndRequireFundingForBothPanelsBeforeSpendingOnABlazeWall() {
+        VanillaTags.load();
+        for (var item : List.of(Items.OAK_LOG, Items.OAK_PLANKS, Items.OBSIDIAN, Items.CRAFTING_TABLE))
+            assertFalse(RangedCover.material(new ItemStack(item)));
+        for (var item : List.of(Items.NETHERRACK, Items.COBBLESTONE))
+            assertTrue(RangedCover.material(new ItemStack(item)));
+        var blaze = new ThreatInfo(7, ThreatKind.BLAZE, .5, 64, 7.5, 0, 0, 0, 7, 0, false, false, false, 0);
+        var wall = FEET.south();
+        assertFalse(RangedCover.screens(HERE, blaze, wall, 2, 1, p -> false, p -> true));
+        assertFalse(RangedCover.screens(HERE, blaze, wall, 2, 2, p -> false, wall::equals));
+        assertFalse(RangedCover.screens(HERE, blaze, wall.east(), 2, 2, p -> false, p -> true));
+        assertTrue(RangedCover.screens(HERE, blaze, wall, 2, 2, p -> false, p -> true));
+        assertTrue(RangedCover.screens(HERE, blaze, wall, 2, 1, wall::equals, p -> true));
+        var cover = new RangedCover();
+        cover.placed(wall, 1);
+        cover.observe(FEET.east(), 11, true);
+        assertFalse(cover.canBuild(wall.east(), 12));
+        assertTrue(cover.canBuild(wall, 12));
+        assertTrue(cover.canBuild(wall.east(6), 13));
+    }
+
+    @Test void twoFiringLinesCanBeScreenedByOneNearbyCornerButFireOnTheWayVetoesIt() {
+        var a = new ThreatInfo(7, ThreatKind.BLAZE, .5, 64, 7.5, 0, 0, 0, 7, 0, false, true, false, 0);
+        var b = new ThreatInfo(8, ThreatKind.BLAZE, 1.5, 64, 7.5, 0, 0, 0, 7, 0, false, true, false, 0);
+        var course = new RetreatCourse();
+        java.util.function.Predicate<BlockPos> wall = p -> p.getX() >= 2 && p.getZ() == 1;
+        CellProbe shelf = (x, y, z) -> wall.test(new BlockPos(x, y, z)) || y < 64 ? SOLID : PASSABLE;
+        var step = RangedCover.screenedStep(HERE, 0, List.of(a, b), shelf, wall, course);
+        assertNotNull(step);
+        assertTrue(step.dx() > .99 && !step.jump());
+        var recessed = HERE.add(0, -.125, 0);
+        assertEquals(FEET, RangedCover.groundedFeet(recessed, shelf));
+        assertNotNull(RangedCover.screenedStep(recessed, 0, List.of(a, b), shelf, wall, course));
+        for (var missing : List.of(HAZARD, UNKNOWN, PASSABLE, WATER)) {
+            CellProbe unsafe = (x, y, z) -> y == 63 ? missing : shelf.probe(x, y, z);
+            assertEquals(FEET.down(), RangedCover.groundedFeet(recessed, unsafe));
+            assertNull(RangedCover.screenedStep(recessed, 0, List.of(a, b), unsafe, wall, course));
+        }
+        CellProbe fire = (x, y, z) -> x == 1 && y == 64 ? HAZARD : shelf.probe(x, y, z);
+        assertNull(RangedCover.screenedStep(HERE, 0, List.of(a, b), fire, wall, course));
+        assertFalse(RangedCover.clearBody(fire, HERE.add(.25, 0, 0), 64));
     }
 }

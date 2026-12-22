@@ -4,6 +4,7 @@ import { fetchHistory } from "./api.ts";
 import { deaths, duration, modelLabel, resultLabel } from "./components.ts";
 import { h } from "./dom.ts";
 import { GOAL_NAMES } from "./milestones.ts";
+import { recoveryNotice, type ReconnectControl } from "./reconnect.ts";
 
 function dayGroup(startedAt: string) {
   const date = new Date(startedAt), today = new Date();
@@ -39,7 +40,8 @@ export class HistoryView {
     } finally { if (this.controller === controller) { this.loading = false; this.changed(); } }
   }
 
-  view(close: () => void, replay: (id: string) => void, continueRun: (run: SurvivalRun) => void, locked = false) {
+  view(close: () => void, replay: (id: string) => void, continueRun: (run: SurvivalRun) => void,
+      reconnect: ReconnectControl, locked = false) {
     const dialog = h("dialog", { id: "history-dialog", class: "history-dialog raise", "aria-labelledby": "history-title",
       oncancel: (event: Event) => { event.preventDefault(); close(); } },
     h("div", { class: "dialog-heading" }, h("h2", { id: "history-title" }, "History"),
@@ -52,15 +54,19 @@ export class HistoryView {
     let previous = "";
     for (const run of this.items) {
       const group = dayGroup(run.startedAt);
+      const notice = recoveryNotice(run);
       if (group !== previous) { content.append(h("h3", { class: "history-group", "data-key": `group-${group}` }, group)); previous = group; }
       content.append(h("article", { class: "history-run", "data-key": run.run },
         h("div", { class: "history-facts" },
           h("h3", {}, run.objective ?? GOAL_NAMES[run.goal], run.continuedFrom ? h("span", { class: "continued" }, "Continued") : null),
           h("p", { class: "muted" }, run.strategy === "model" ? `With model · ${modelLabel(run)}` : "Player only"),
-          h("p", { class: "history-outcome" }, resultLabel(run.result, run.won), h("span", { class: "muted" }, ` · ${duration(run.durationMs)} · ${deaths(run.deaths)}`)),
-          h("time", { class: "muted", dateTime: run.startedAt }, new Date(run.startedAt).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))),
+          h("p", { class: "history-outcome" }, notice?.title ?? resultLabel(run.result, run.won), h("span", { class: "muted" }, ` · ${duration(run.durationMs)} · ${deaths(run.deaths)}`)),
+          h("time", { class: "muted", dateTime: run.startedAt }, new Date(run.startedAt).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })),
+          notice ? h("p", {}, notice.detail) : null,
+          notice?.request ? reconnect(notice.request) : null),
         h("div", { class: "history-actions" }, h("button", { class: "btn", id: `watch-${run.run}`, onclick: () => replay(run.run) }, "Watch replay"),
-          run.canContinue ? h("button", { class: "btn", disabled: locked, title: locked ? "A run is already in progress." : "", onclick: () => continueRun(run) }, "Continue this world") : null)));
+          run.canContinue ? h("button", { class: "btn", disabled: locked, title: locked ? "A run is already in progress." : "", onclick: () => continueRun(run) },
+            notice ? "Continue with new settings" : "Continue this world") : null)));
     }
     if (this.loading) content.append(h("p", { class: "muted history-status", role: "status" }, "Loading history…"));
     else if (!this.items.length && !this.error) content.append(h("p", { class: "muted history-status", role: "status" }, this.goal ? "No runs for this goal." : "No runs yet."));

@@ -8,12 +8,13 @@ import { AuthManager } from "../auth/manager.ts";
 import { APP_PORT, DATA_DIR, PROJECT_ROOT } from "../agent/paths.ts";
 import { privateJson } from "../minecraft/client.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
-import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES } from "../shared/goals.ts";
+import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS } from "../shared/goals.ts";
 import { modelPreferences } from "../shared/model-preferences.ts";
 import { resolveSystemOneConfig } from "../strategist/system-one.ts";
 import { GameArt } from "./game-art.ts";
-import { AgentRequestFault, SurvivalAgent, validateObjective } from "./survival-agent.ts";
+import { AgentRequestFault, SurvivalAgent, validateStart } from "./survival-agent.ts";
 import { HistoryFault, RunHistory, runNameValid } from "./history.ts";
+import { reconnectLaunch, type DesktopLaunch } from "./reconnect.ts";
 import { eulaAccepted, Readiness } from "./readiness.ts";
 
 const headers = {
@@ -22,13 +23,15 @@ const headers = {
   "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
 };
 const empty = z.strictObject({});
-const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.enum(SURVIVAL_AGENT_STRATEGIES),
+const reconnectBody = z.strictObject({ run: z.string().refine(runNameValid), hasContext: z.boolean(), wikiEnabled: z.boolean().optional() });
+const startBody = z.strictObject({ goal: z.enum(SURVIVAL_AGENT_GOALS), strategy: z.literal("model"),
   objective: z.string().optional(),
   continueFrom: z.string().refine(runNameValid).optional(),
+  rememberWorld: z.boolean().optional(),
+  wiki: z.boolean().optional(),
   model: z.strictObject({ provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
     modelId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/),
-    reasoning: z.enum(REASONING_LEVELS).optional() }).optional() })
-  .refine(input => (input.strategy === "model") === (input.model !== undefined));
+    reasoning: z.enum(REASONING_LEVELS).optional() }) });
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -171,24 +174,41 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                 if (!png) throw new HttpError(404, "not_found", "Game art is unavailable.");
                 return new Response(new Uint8Array(png), { headers: { ...headers, "Content-Type": "image/png", "Cache-Control": "private, max-age=86400" } });
               }
+              case "POST /v1/survival-agent/reconnect":
               case "POST /v1/survival-agent/start": {
                 if (preparing) throw new HttpError(409, "busy", "Wait for Minecraft server preparation to finish.");
-                const input = await body(request, startBody);
-                validateObjective(input);
+                requireIdle();
+                const input: DesktopLaunch | null = route.endsWith("/reconnect")
+                  ? await reconnectLaunch(history.runs, await body(request, reconnectBody))
+                  : await body(request, startBody);
+                if (!input) throw new HttpError(400, "ineligible_reconnect",
+                  "Could not verify the saved world and context. Reopen History to check recovery options.");
+                validateStart(input);
                 if (input.continueFrom && !await history.canContinue(input.continueFrom, input.goal))
                   throw new HttpError(400, "ineligible_continuation", "This world cannot continue with the selected goal.");
-                if (input.model) {
-                  const { provider, modelId, reasoning } = input.model;
-                  const catalog = auth.snapshot();
-                  const selected = catalog.models.find(model => model.provider === provider && model.id === modelId);
-                  if (catalog.status !== "ready" || !catalog.authenticated || catalog.provider !== provider || !selected)
-                    throw new HttpError(400, "model_unavailable", "Choose a model from the connected account's catalog.");
-                  if (reasoning && !selected.reasoning_levels.includes(reasoning))
-                    throw new HttpError(400, "unsupported_reasoning", "Choose a reasoning level supported by the selected model.");
+                const { provider, modelId, reasoning } = input.model;
+                let catalog = auth.snapshot();
+                if (input.reconnect && catalog.authenticated && catalog.status === "unavailable") {
+                  await auth.refreshModels();
+                  catalog = auth.snapshot();
                 }
+                const selected = catalog.models.find(model => model.provider === provider && model.id === modelId);
+                if (catalog.status !== "ready" || !catalog.authenticated || catalog.provider !== provider || !selected)
+                  throw new HttpError(400, "model_unavailable", input.reconnect
+                    ? "The original model is unavailable. Check your connection and account in Settings, then retry."
+                    : "Choose a model from the connected account's catalog.");
+                if (selected.context_limits?.inputCeiling === 0)
+                  throw new HttpError(400, "unsupported_context", input.reconnect
+                    ? "The original model has no usable context window. Refresh models in Settings, then retry."
+                    : "This model has no usable context window. Choose another model.");
+                if (reasoning && !selected.reasoning_levels.includes(reasoning))
+                  throw new HttpError(400, "unsupported_reasoning", input.reconnect
+                    ? "The original reasoning level is unavailable. Refresh models in Settings, then retry."
+                    : "Choose a reasoning level supported by the selected model.");
                 const ready = await readiness.snapshot(agent.busy());
                 if (ready.laneBusy) throw new HttpError(409, "busy", "A command-line run is using Minecraft.");
                 if (ready.checks.some(check => !check.ready)) throw new HttpError(409, "not_ready", "Complete Minecraft setup before starting a run.");
+                if (closing || preparing || request.signal.aborted) throw new HttpError(409, "busy", "Launch cancelled. Try again when setup is ready.");
                 return json(agent.start(input), 202);
               }
               case "POST /v1/survival-agent/stop": await body(request, empty); return json(agent.stop(), 202);

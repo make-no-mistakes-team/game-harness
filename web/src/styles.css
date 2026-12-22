@@ -99,15 +99,16 @@ img.px{image-rendering:pixelated;display:block}
 .g img{width:36px;height:36px;flex:none}
 .g.sel{background:#463a1e;box-shadow:0 0 0 2px var(--lo),0 0 0 5px var(--acc),inset 2px 2px 0 #7a6130,inset -2px -2px 0 #2b2210;color:#ffe3a1}
 .H .g.sel:focus-visible{box-shadow:0 0 0 2px var(--lo),inset 0 0 0 3px var(--acc)}
-.mode{display:flex;gap:10px;margin:22px 0 14px}
 .sel-row{display:flex;align-items:center;gap:14px}.sel-row label{font:800 13px var(--body);letter-spacing:.12em;color:var(--mut);width:70px}
 .select{flex:1;padding:4px 10px}.select select{width:100%;padding:8px 4px;background:transparent;border:0;font:700 16px var(--body)}.select option{background:#161c1e}
-.model-controls{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:16px}
+.model-controls{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:16px;margin-top:22px}
 .model-controls .sel-row{gap:12px;min-width:0}.model-controls label{width:auto}
 .model-controls .select{min-width:0}.model-controls select{cursor:pointer;text-overflow:ellipsis}
 .model-controls select:disabled{color:var(--mut);cursor:default}
 .model-controls select[aria-invalid=true]{color:#ff8a7e}
-.note{margin:14px 0 0;color:var(--mut);font:600 14px var(--body)}
+.note{margin:14px 0 0;color:var(--mut);font:600 14px var(--body);text-wrap:pretty}
+.lp .world-memory{margin-top:16px}
+.lp .wiki-choice{margin-top:8px;text-wrap:pretty}
 .go{width:100%;margin-top:22px;padding:16px;font:800 22px var(--body);letter-spacing:.03em;color:var(--acc-ink);background:var(--acc);box-shadow:0 0 0 2px var(--lo),inset 3px 3px 0 #ffd98a,inset -3px -3px 0 var(--acc-d)}
 .blocker{margin-top:12px;color:var(--mut);font:700 14px var(--body);text-align:center}.bad,.blocker.bad,.endcard .bad{color:#ff8a7e}
 /* overlays */
@@ -153,11 +154,18 @@ img.px{image-rendering:pixelated;display:block}
 .H main{grid-template-columns:minmax(0,1fr) 320px}
 .left{gap:20px}
 .frame{max-height:none;min-height:0;flex:0 1 auto}
-.left.player-only{justify-content:center;container-type:size}.player-only .frame{max-width:calc(100cqh * 16 / 9)}
 #live-picture{position:absolute;inset:0}
 .frame-status{position:absolute;top:10px;left:10px;display:flex;align-items:center;gap:12px;padding:7px 10px;background:#222a2c;color:var(--acc);font-weight:800}
 .frame-status .btn{font-size:13px;padding:5px 8px}
 .endcard{padding:16px;gap:7px;overflow:auto;overflow-wrap:anywhere;align-content:safe center}.endcard h2{font-size:38px}.endcard p{margin:0;font-size:16px}.endcard .end-milestones{font-size:14px;margin-bottom:8px}.endcard .row{justify-content:center}
+.endcard.recovery{background:rgba(14,18,19,.93);z-index:4}
+.recovery>p,.reconnect{max-width:62ch;text-wrap:pretty}
+.recovery p[role=status]{color:var(--ink)}
+.reconnect{display:grid;justify-items:start;gap:8px;margin-block:8px}
+.reconnect p{font:600 14px/1.35 var(--body)}
+.recovery .reconnect{justify-items:center}
+.H .reconnect-button{color:var(--acc-ink);background:var(--acc);box-shadow:0 0 0 2px var(--lo),inset 2px 2px 0 #ffd98a,inset -2px -2px 0 var(--acc-d)}
+.H .reconnect-button:hover:not(:disabled){background:#ffd98a}
 .book{min-height:145px}.book h3{text-transform:uppercase}.fw{display:block;position:relative;overflow-anchor:none}
 .feed{margin-top:0;padding:4px 0}.feed li.empty{display:block}.feed p{overflow-wrap:anywhere}
 .feed time{color:#b6a281}.feed p{color:#d1c5af}
@@ -188,7 +196,7 @@ img.px{image-rendering:pixelated;display:block}
 .blocker{display:flex;gap:10px;justify-content:center;align-items:baseline;flex-wrap:wrap}
 .continue-source{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:20px}
 .continue-source .btn{margin-left:auto;font-size:13px;padding:6px 10px}
-.launch{overflow:auto;min-height:0}
+.launch{overflow:auto;min-height:0;align-items:safe center}
 
 /* Dialogs use the browser's focus containment, inert backdrop and Escape semantics. */
 .H dialog{position:fixed;inset:0;margin:auto;color:var(--ink);border:0;background:var(--panel);max-height:calc(100dvh - 40px);max-width:calc(100vw - 40px);padding:24px;overflow:auto}
@@ -261,9 +269,8 @@ img.px{image-rendering:pixelated;display:block}
   .lp h2{font-size:28px}.go{padding:12px;margin-top:18px}
   .launch{padding:12px 18px}.lp{padding:18px 26px}.lp h2{margin-bottom:12px}
   .goals{gap:10px}.g{padding:8px 14px}
-  .lp:has(.objective-field) .mode{display:none}.lp:has(.objective-field) .model-controls{margin-top:12px}
-  .mode{margin:14px 0 10px}.objective-field{margin-top:12px;gap:4px}
-  .lp .note,.lp .blocker{margin-top:8px}.lp .go{padding:9px;margin-top:12px}
+  .model-controls,.objective-field{margin-top:12px}.objective-field{gap:4px}
+  .lp .world-memory,.lp .note,.lp .blocker{margin-top:8px}.lp .go{padding:9px;margin-top:12px}
   .H dialog{max-height:calc(100dvh - 24px);padding:18px}.H .replay-dialog{height:calc(100dvh - 24px)}
   .dialog-heading{margin-bottom:12px}.dialog-heading h2{font-size:24px}
   .replay-left .book{padding-block:8px}.replay-rail .adv{gap:4px}.replay-rail .fr{width:30px;height:30px}
@@ -271,6 +278,12 @@ img.px{image-rendering:pixelated;display:block}
 }
 @media(max-width:800px){
   .H{overflow:auto}.H main{grid-template-columns:1fr;overflow:auto}.left{min-height:400px}.H aside{overflow:visible}
+  /* The stopped game can use the full page height for its recovery actions. */
+  .H main:has(.endcard.recovery[role=region]){display:flex;flex-direction:column}
+  .H main:has(.endcard.recovery[role=region])>.left,.H main:has(.endcard.recovery[role=region])>aside{flex:none}
+  .left .frame:has(.endcard.recovery[role=region]){aspect-ratio:auto;flex:none}
+  .left .vid:has(.endcard.recovery[role=region]){height:auto}
+  .left .endcard.recovery[role=region]{position:relative;overflow:visible}
   .H header{gap:12px;min-height:60px;height:auto;flex-wrap:wrap;padding:10px 14px}.wm{font-size:22px}
   .H nav{gap:6px}.H nav .btn{font-size:13px;padding:7px 9px}.goals{grid-template-columns:repeat(2,minmax(0,1fr))}
   .goals:has(#goal-custom){grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -286,6 +299,8 @@ img.px{image-rendering:pixelated;display:block}
 @media(max-width:700px){
   .model-controls{grid-template-columns:minmax(0,1fr);gap:12px}
   .model-controls label{width:88px}
+  .history-run:has(.reconnect){flex-direction:column;gap:8px}
+  .history-run:has(.reconnect) .history-actions{display:flex;flex-wrap:wrap}
 }
 @media(prefers-reduced-motion:reduce){.H *{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
 @media(forced-colors:active){.H .btn,.H .g,.fr,.it,.book,.raise{border:1px solid CanvasText}.now .fr,.g.sel{outline:2px solid Highlight}.replay-marker{background:ButtonText!important}}

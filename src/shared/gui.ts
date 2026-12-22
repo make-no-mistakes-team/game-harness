@@ -1,4 +1,4 @@
-import type { ReasoningLevel, SurvivalAgentGoal, SurvivalAgentStrategy, SurvivalSlot, SurvivalThought } from "./goals.ts";
+import type { ModelStop, ReasoningLevel, SurvivalAgentGoal, SurvivalAgentStrategy, SurvivalSlot, SurvivalThought } from "./goals.ts";
 
 export interface SurvivalRun {
   run: string;
@@ -8,6 +8,7 @@ export interface SurvivalRun {
   strategy: SurvivalAgentStrategy;
   model: string | null;
   reasoning?: ReasoningLevel;
+  wikiEnabled?: boolean;
   startedAt: string;
   durationMs: number | null;
   deaths: number | null;
@@ -15,6 +16,7 @@ export interface SurvivalRun {
   won: boolean | null;
   continuedFrom: string | null;
   canContinue: boolean;
+  modelStop?: ModelStop;
   hasVideo: boolean;
 }
 

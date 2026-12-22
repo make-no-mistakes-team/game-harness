@@ -74,9 +74,10 @@ test("a new run never advances its feed cursor using the preceding run's thought
   agent["last"] = { ...agent.snapshot(), run: "previous", phase: "ended" };
   expect(agent.thoughts("previous", 0).items).toEqual(log.items);
   agent["active"] = {
-    goal: "diamond", strategy: "model", began: performance.now(), stop: new AbortController(),
+    goal: "diamond", strategy: "model", model: { provider: "fixture", modelId: "model" },
+    began: performance.now(), stop: new AbortController(),
     done: Promise.resolve(), display: null, video: new AgentVideo(), thoughts: null,
-    view: { ...agent.snapshot(), run: "next", phase: "starting" },
+    view: { ...agent.snapshot(), run: "next", phase: "starting", strategy: "model", model: "fixture/model" },
     timeline: null, timelineStart: null, timelineLast: null, timelineFailed: false,
   };
   expect(agent.thoughts("next", 0)).toEqual({ items: [], live: null });

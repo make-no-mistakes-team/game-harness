@@ -14,10 +14,10 @@ for (const failure of ["open", "write"] as const) {
     const file = join(directory, "gui-timeline.jsonl");
     const startedAt = "2026-12-01T10:00:00.000Z";
     const attempt: Parameters<SurvivalAgent["recordTimeline"]>[0] = {
-      goal: "wooden_pickaxe", strategy: "deterministic", began: performance.now(),
+      goal: "wooden_pickaxe", strategy: "model", model: { provider: "fixture", modelId: "model" }, began: performance.now(),
       stop: new AbortController(), done: Promise.resolve(), display: null,
       video: new AgentVideo(), thoughts: null,
-      view: { ...agent.snapshot(), run, goal: "wooden_pickaxe", strategy: "deterministic",
+      view: { ...agent.snapshot(), run, goal: "wooden_pickaxe", strategy: "model", model: "fixture/model",
         phase: "playing", status: "gathering wood", health: 20, inventory: { "minecraft:oak_log": 1 } },
       timeline: null, timelineStart: null, timelineLast: null, timelineFailed: false,
     };

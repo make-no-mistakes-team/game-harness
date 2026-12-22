@@ -4,6 +4,8 @@ import { duration, modelLabel, resultLabel } from "./components.ts";
 test("run labels report the recorded effort without inventing a setting for older runs", () => {
   expect(modelLabel({ model: "provider/model", reasoning: "xhigh" })).toBe("provider/model · Extra high reasoning");
   expect(modelLabel({ model: "provider/model" })).toBe("provider/model");
+  expect(modelLabel({ model: "provider/model", wikiEnabled: false })).toBe("provider/model");
+  expect(modelLabel({ model: "provider/model", wikiEnabled: true })).toBe("provider/model · Wiki enabled");
 });
 
 test("run results use viewer-facing labels without turning unverified success into proof", () => {

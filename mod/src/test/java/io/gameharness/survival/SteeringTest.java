@@ -56,6 +56,26 @@ final class SteeringTest {
     }
 
     @Test
+    void pairedTunnelCutsStayInTheSameNarrowViewFromWorkingDistance() {
+        for (var to : List.of(FROM.west(), FROM.east(), FROM.south(), FROM.north())) {
+            var delta = to.subtract(FROM);
+            var cut = to.add(delta);
+            var step = new Pathfinder.Step(to, cut, DIG_WALK, List.of(cut.up(), cut), List.of(), 10);
+            var eye = Vec3d.ofBottomCenter(FROM).add(0, 1.62, 0);
+            for (double offset : new double[] { .31, .48, .69 }) {
+                var high = Motor.routeCutPoint(eye, cut.up(), step, offset, .04);
+                var low = Motor.routeCutPoint(eye, cut, step, offset, .04);
+                assertEquals(cut.up(), BlockPos.ofFloored(high));
+                assertEquals(cut, BlockPos.ofFloored(low));
+                double headPitch = Math.toDegrees(Math.atan2(eye.y - high.y, high.subtract(eye).horizontalLength()));
+                double footPitch = Math.toDegrees(Math.atan2(eye.y - low.y, low.subtract(eye).horizontalLength()));
+                assertTrue(headPitch >= 1 && headPitch < 10);
+                assertTrue(footPitch > headPitch && footPitch < 18);
+            }
+        }
+    }
+
+    @Test
     void verticalSwingsBendThenSettleAndReleaseMomentumWhenInterrupted() {
         for (double dt : new double[] {1.0 / 120, 1.0 / 60, .05}) {
             var motion = new CameraMotion();

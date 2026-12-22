@@ -62,6 +62,31 @@ final class PassageLightingTest {
         return PassageLighting.mount(step.from(), eye, -90, step, next, sight::getObserved);
     }
 
+    @Test void advanceAPairOfVisibleCutsOnlyAcrossASafeStraightTread() {
+        var feet = new BlockPos(-28, 62, 7);
+        var step = new Pathfinder.Step(feet, feet.north(), Pathfinder.MoveKind.DIG_WALK,
+            List.of(feet.north().up(), feet.north()), List.of(), 10);
+        var at = feet.north(2);
+        var next = new Pathfinder.Step(feet.north(), at, Pathfinder.MoveKind.DIG_WALK,
+            List.of(at.up(), at), List.of(), 10);
+        var sight = landing(feet.north());
+        assertNull(RouteExecutor.nextTunnelCut(step, next, sight));
+        sight.recordObserved(at.up(), Blocks.NETHERRACK.getDefaultState(), false);
+        assertEquals(at.up(), RouteExecutor.nextTunnelCut(step, next, sight));
+        sight.recordObserved(at.up(), Blocks.AIR.getDefaultState(), false);
+        assertNull(RouteExecutor.nextTunnelCut(step, next, sight));
+        sight.recordObserved(at, Blocks.BASALT.getDefaultState(), false);
+        assertEquals(at, RouteExecutor.nextTunnelCut(step, next, sight));
+        sight.recordObserved(at.west(), Blocks.LAVA.getDefaultState(), false);
+        assertNull(RouteExecutor.nextTunnelCut(step, next, sight));
+        sight.recordObserved(at.west(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(at, Blocks.NETHER_GOLD_ORE.getDefaultState(), false);
+        assertNull(RouteExecutor.nextTunnelCut(step, next, sight));
+        sight.recordObserved(at, Blocks.BLACKSTONE.getDefaultState(), false);
+        sight.recordObserved(feet.north().down(), Blocks.AIR.getDefaultState(), false);
+        assertNull(RouteExecutor.nextTunnelCut(step, next, sight));
+    }
+
     @Test void onlyAWitnessedCutCanInterruptTheRouteForBackpackStock() {
         var feet = new BlockPos(2, 60, 2);
         var sight = landing(feet);

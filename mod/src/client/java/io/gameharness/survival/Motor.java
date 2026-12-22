@@ -1158,6 +1158,13 @@ final class Motor {
         }
         if (pos.getX() != to.getX() || pos.getZ() != to.getZ()) return null;
         boolean top = eye.y > pos.getY() + 1;
+        // Keep paired level cuts close to the seam. The upper block
+        // presents its front face, the lower one its newly exposed top.
+        if (step.kind() == Pathfinder.MoveKind.DIG_WALK && to.getY() == from.getY()) {
+            double reach = (pos.getX() + .5 - eye.x) * dx + (pos.getZ() + .5 - eye.z) * dz;
+            if (top) offset = .66 + .4 * offset;
+            else offset = MathHelper.clamp(eye.y - pos.getY() - Math.max(.25, reach - .5) * (.25 - .29 * offset), .2, .8);
+        }
         double along = top ? offset - .5 : -.49;
         double depth = (pos.getX() + .5 - eye.x) * dx + (pos.getZ() + .5 - eye.z) * dz + along;
         double limit = .11 * Math.max(0, depth);

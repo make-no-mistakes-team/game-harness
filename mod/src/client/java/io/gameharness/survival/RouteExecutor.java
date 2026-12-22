@@ -374,6 +374,31 @@ final class RouteExecutor {
 
         if (allowTorches && lighting.clearing(step) && collectLight(player, world, step, currentTick)) return Status.RUNNING;
 
+        // Keep working at pick reach instead of walking up to every face.
+        // The current step is still owed. Never step into the next column
+        // until its own live clearance, support and hazard checks run.
+        if (!plan.observedTravel() && tools == null && player.isOnGround() && !player.isTouchingWater()
+                && !perception.isCombatFlowActive() && stepIndex + 1 < plan.steps().size()
+                && step.kind() == Pathfinder.MoveKind.DIG_WALK && step.from().equals(player.getBlockPos())
+                && !nearLavaEdge(step.to())) {
+            var next = plan.steps().get(stepIndex + 1);
+            var face = nextTunnelCut(step, next, perception);
+            if (face != null && (flood == null || !flood.blocks(next))
+                    && world.getBlockState(face) == perception.getObserved(face)
+                    && Pathfinder.hasSuitableHotbarTool(player, world.getBlockState(face))
+                    && motor.findAimPoint(face) != null) {
+                if (!face.equals(pendingCut)) bestCutProgress = 0;
+                pendingCut = face;
+                pendingTick = currentTick;
+                var owner = plan;
+                int index = stepIndex;
+                motor.mineRouteBlock(face, next, () -> plan == owner && stepIndex == index
+                    && face.equals(pendingCut) && validateStepSafety(world, step)
+                    && face.equals(nextTunnelCut(step, next, perception)));
+                return Status.RUNNING;
+            }
+        }
+
         // The last hotbar block may already have been consumed by a successful placement.
         if (!step.toPlace().isEmpty()) {
             for (BlockPos placePos : step.toPlace()) {
@@ -627,6 +652,28 @@ final class RouteExecutor {
             motor.lookAlongTravel(travelYaw(steps, idx, player.getPos()), travelPitch(steps, idx), distance);
         }
         return true;
+    }
+
+    static BlockPos nextTunnelCut(Pathfinder.Step step, Pathfinder.Step next, Perception sight) {
+        var tread = step.to();
+        if (step.kind() != Pathfinder.MoveKind.DIG_WALK || next.kind() != Pathfinder.MoveKind.DIG_WALK
+                || !tread.equals(next.from()) || !next.to().subtract(tread).equals(tread.subtract(step.from()))
+                || !step.toPlace().isEmpty() || !next.toPlace().isEmpty()
+                || !LavaSurvey.tread(sight, tread) || !LavaSearch.safeColumn(sight, tread)) return null;
+        var floor = sight.getObserved(next.to().down());
+        if (floor != null && !Perception.isSolidSupport(floor)) return null;
+        for (var cut : next.toBreak()) {
+            var state = sight.getObserved(cut);
+            if (state == null) return null;
+            if (state.isAir()) continue;
+            var above = sight.getObserved(cut.up());
+            if (!(state.isOf(Blocks.NETHERRACK) || state.isOf(Blocks.BASALT) || state.isOf(Blocks.BLACKSTONE))
+                    || above != null && (above.getBlock() instanceof FallingBlock || Pathfinder.protectedBlock(above))
+                    || sight.isNearKnownFluidAboveOrSide(cut.getX(), cut.getY(), cut.getZ())
+                    || sight.isNearKnownLava(cut.getX(), cut.getY(), cut.getZ())) return null;
+            return cut;
+        }
+        return null;
     }
 
     static Vec3d workPreview(List<Pathfinder.Step> steps, int idx, Vec3d eye, float yaw,

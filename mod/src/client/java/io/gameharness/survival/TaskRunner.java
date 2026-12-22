@@ -2859,6 +2859,7 @@ final class TaskRunner {
             finishActive("blocked", "mine_ore needs coal, iron or diamond", currentTick);
             return;
         }
+        if (tickCaveDescent(player, world, currentTick)) return;
         MiningFace.Kind kind = miningKind(oreKind);
         Item drop = OreRecovery.drop(kind);
         int have = GuiHands.countItem(player, drop);
@@ -2948,7 +2949,13 @@ final class TaskRunner {
             if (activeTargetBlock == null && requested == null && canMineNow(player)) {
                 activeTargetBlock = reachableOre(player, world, kind, false, null);
             }
-            if (activeTargetBlock == null && (requested == null || perception.isDiagnosticRevealOres())) {
+            if (activeTargetBlock == null && requested == null && CaveProspect.ordinary(active, oreKind,
+                    perception.isDiagnosticRevealOres())) {
+                var deposits = new OreDeposits(perception, player.getPos(), player.isOnGround(), reflexes.flood::protects);
+                activeTargetBlock = deposits.prospect(oreKind, true, blacklistedTargets, p -> availableOre(feet, p));
+                if (activeTargetBlock == null)
+                    activeTargetBlock = deposits.prospect(oreKind, false, blacklistedTargets, p -> availableOre(feet, p));
+            } else if (activeTargetBlock == null && (requested == null || perception.isDiagnosticRevealOres())) {
                 BlockPos origin = requested != null ? requested : feet;
                 BlockPos site = requested;
                 activeTargetBlock = perception.nearestMatchingOre(oreKind, origin, blacklistedTargets,
@@ -2974,6 +2981,10 @@ final class TaskRunner {
         }
         if (!minePursuit.canSearchElsewhere(requested)) {
             inspectMineSite(player, world, currentTick);
+            return;
+        }
+        if (CaveProspect.ordinary(active, oreKind, perception.isDiagnosticRevealOres())) {
+            tickProspect(player, world, oreKind, feet.getY(), currentTick);
             return;
         }
 
@@ -5749,11 +5760,14 @@ final class TaskRunner {
 
     private void tickExploreCave(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         if (tickCaveDescent(player, world, currentTick)) return;
-        if (!ensureMiningPickaxeOrCraft(player, currentTick)) {
+        boolean branchOrder = CaveProspect.branch(active);
+        if (!branchOrder && active.target() != null && active.target().startsWith("branch:")) {
+            finishActive("blocked", "a branch needs an explicit model order, ore and layer", currentTick);
             return;
         }
         boolean lavaSearch = SurfaceSurvey.lava(active.target());
         if (lavaSearch) {
+            if (!ensureMiningPickaxeOrCraft(player, currentTick)) return;
             if (portal != null && currentTick >= portalRetryAfterTick && portal.hasObservedLavaPoolSite(player, world)) {
                 survey.poolFound(true);
                 finishActive("completed", "spotted lava pool for portal casting", currentTick);
@@ -5768,13 +5782,9 @@ final class TaskRunner {
             tickCaveSearch(player, world, "lava", active.count() != 0 ? active.count() : -54, currentTick);
             return;
         }
-        Perception.OreKind oreKind = parseOreKind(active.target());
-        int targetY = active.count() != 0 ? active.count() : switch (oreKind) {
-            case COAL -> 48;
-            case IRON -> 16;
-            case DIAMOND -> -54;
-        };
-        if (activeTicks == 0 || currentTick >= nextOreCheck) {
+        String material = branchOrder ? active.target().substring(7) : active.target();
+        Perception.OreKind oreKind = parseOreKind(material);
+        if (branchOrder || activeTicks <= 1 || currentTick >= nextOreCheck) {
             var feet = player.getBlockPos();
             var deposit = new OreDeposits(perception, player.getPos(), false, reflexes.flood::protects)
                 .prospect(oreKind, false, blacklistedTargets, p -> availableOre(feet, p));
@@ -5784,12 +5794,144 @@ final class TaskRunner {
                     return;
                 }
                 String evidence = perception.isDiagnosticRevealOres() ? "diagnostic" : "observed exposed";
-                finishActive("completed", evidence + " " + active.target() + " ore at " + deposit.toShortString(), currentTick);
+                finishActive("completed", evidence + " " + material + " ore at " + deposit.toShortString(), currentTick);
                 return;
             }
             nextOreCheck = currentTick + 5;
         }
-        tickCaveSearch(player, world, oreKind.name().toLowerCase(java.util.Locale.ROOT), targetY, currentTick);
+        if (branchOrder) tickBranchSurvey(player, world, oreKind, currentTick);
+        else if (CaveProspect.ordinary(active, oreKind, perception.isDiagnosticRevealOres()))
+            tickProspect(player, world, oreKind, active.count(), currentTick);
+        else {
+            if (!ensureMiningPickaxeOrCraft(player, currentTick)) return;
+            int targetY = active.count() != 0 ? active.count() : switch (oreKind) {
+                case COAL -> 48;
+                case IRON -> 16;
+                case DIAMOND -> -54;
+            };
+            tickCaveSearch(player, world, oreKind.name().toLowerCase(java.util.Locale.ROOT), targetY, currentTick);
+        }
+    }
+
+    private void tickBranchSurvey(ClientPlayerEntity player, ClientWorld world, Perception.OreKind kind, int tick) {
+        var feet = perception.walkingFeet(player);
+        int sky = world.getLightLevel(net.minecraft.world.LightType.SKY, feet);
+        if (caves == null || !CaveProspect.atLayer(active, feet, sky, hasRockRoofAbove(world, feet))) {
+            finishActive("partial", "branch survey needs an underground start near y=" + active.count()
+                + ". Reach that layer first with a separate descent or navigation order", tick);
+            return;
+        }
+        if (player.isTouchingWater() || reflexes.flood.near(feet)) {
+            finishActive("partial", "no dry branch from " + feet.toShortString(), tick);
+            return;
+        }
+        if (!player.isOnGround()) {
+            if (route.hasPlan()) route.tick(tick, true);
+            return;
+        }
+        var wet = perception.nearestMatchingOre(kind, feet, blacklistedTargets, p -> perception.remembered(p) != null
+            && perception.isNearKnownFluidAboveOrSide(p.getX(), p.getY(), p.getZ()));
+        if (wet != null && !motor.isMining()) {
+            finishActive("partial", "saw ore at " + wet.toShortString() + " beside fluid. Check the bank first", tick);
+            return;
+        }
+        if (!ensureMiningPickaxeOrCraft(player, tick)) return;
+        caves.setMode(CaveExplorer.Mode.DEEP_BRANCH_MINE, tick);
+        var preferred = CaveExplorer.branchDirection(Math.toRadians(player.getYaw() + 90), BRANCH_DIRECTIONS[branchDirIndex]);
+        var end = caves.probeWaypoint(active.target(), active.count(), feet, route.blocksBrokenCount(), preferred, perception);
+        if (end == null) {
+            finishActive("partial", "no further safe branch for " + active.target().substring(7) + " near y="
+                + active.count() + " from " + feet.toShortString(), tick);
+            return;
+        }
+        if (!end.equals(branchWaypoint)) {
+            branchWaypoint = end;
+            route.clear();
+        }
+        if (!route.hasPlan()) {
+            var direction = CaveExplorer.branchDirection(Math.atan2(end.getZ() - feet.getZ(), end.getX() - feet.getX()), preferred);
+            var leg = new BranchMine.Leg(feet, direction, end);
+            var plan = pathfinder.search(perception, player, feet, leg, Pathfinder.Options.mining(0, false, true));
+            if (plan.isEmpty() || !LavaSearch.safeRoute(perception, plan) || oreThreatened(feet, end)) {
+                caves.abandonProbeLeg();
+                return;
+            }
+            route.setPlan(plan);
+        }
+        statusText = "checking a short branch at y=" + active.count();
+        var result = route.tick(tick, true);
+        if (result == RouteExecutor.Status.STUCK || result == RouteExecutor.Status.INVALIDATED) caves.abandonProbeLeg();
+        if (result != RouteExecutor.Status.RUNNING) route.clear();
+    }
+
+    private void tickProspect(ClientPlayerEntity player, ClientWorld world, Perception.OreKind kind, int hint, int tick) {
+        if (caves == null) {
+            finishActive("partial", "no cave observations available", tick);
+            return;
+        }
+        var feet = perception.walkingFeet(player);
+        var search = caves.prospect;
+        if (player.isTouchingWater() || shoreExit.active()) {
+            if (!leaveWater(player, tick)) motor.requestJump();
+            return;
+        }
+        if (!player.isOnGround() || route.isMidBridge() || route.isMidPillar() || motor.isMining() && route.hasPlan()) {
+            if (route.hasPlan()) search.settled(feet, route.tick(tick, true));
+            return;
+        }
+        search.observe(perception, feet, kind, player.getYaw());
+        if (search.plan() != null && (!search.owns(route.currentPlan()) || !search.onLeg(feet)))
+            search.settled(feet, RouteExecutor.Status.INVALIDATED);
+        if (!route.hasPlan() || tick % 5 == 0)
+            search.reconsiderOre(perception, feet, blacklistedTargets, p -> oreThreatened(feet, p));
+        if (!search.owns(route.currentPlan())) route.clear();
+        var action = search.next(pathfinder, perception, player, caves, feet, hint, tick,
+            p -> !safeOreStep(p) || oreThreatened(feet, p), p -> safeMineCut(p, false) && !portal.protects(p));
+        var lead = search.lead();
+        if (lead == null) {
+            caves.resumeSurfaceScout(tick);
+        } else if (lead.face().getSquaredDistance(feet) <= 25 && CaveProspect.entered(perception, feet, true,
+                world.getLightLevel(net.minecraft.world.LightType.SKY, feet), hasRockRoofAbove(world, feet))) {
+            if (caves.mode() != CaveExplorer.Mode.EXPLORING_CAVE) caves.beginExploringCave(feet, tick);
+        } else if (caves.activeEntrance() == null || !lead.face().equals(caves.activeEntrance().pos)
+                || caves.mode() != CaveExplorer.Mode.APPROACHING_ENTRANCE) {
+            caves.beginApproachEntrance(new CaveExplorer.Entrance(lead.face(), lead.face().getY(), lead.ravine(), tick), tick);
+        }
+        switch (action) {
+            case LOOK -> {
+                if (descent != null && descent.lastDecision() != null
+                        && search.canDescend(feet, descent.lastOverlook(), descent.lastDecision().method())
+                        && tryStartCaveSafeDescent(player, world, lead.stand().getY())) {
+                    search.startDrop();
+                    caves.startEntranceDrop(feet);
+                    return;
+                }
+                var point = search.look();
+                motor.lookAtPoint(point, Motor.LookMode.SCAN);
+                perception.inspectChannelPoint(point);
+                perception.inspectChannelPoint(point.add(0, -1, 0));
+                search.looked(player.getRotationVec(1).dotProduct(point.subtract(player.getEyePos()).normalize()) > .9);
+                statusText = lead == null ? "looking along the exposed rock"
+                    : lead.ore() ? "checking the ore from dry ground" : "checking the opening for a safe way in";
+            }
+            case WALK -> {
+                if (!search.owns(route.currentPlan())) {
+                    route.setPlan(search.plan());
+                    if (tracer != null) tracer.event("cave_view", "from", feet.toShortString(),
+                        "landing", search.plan().bestNode().toShortString(),
+                        "lead", lead == null ? "" : lead.face().toShortString());
+                }
+                statusText = (lead == null ? "checking another shelf near " : lead.ore()
+                    ? "approaching an ore viewpoint at " : "taking a dry approach to ") + search.plan().bestNode().toShortString();
+                var result = route.tick(tick, true);
+                search.settled(feet, result);
+                if (result != RouteExecutor.Status.RUNNING) route.clear();
+            }
+            case REPORT -> {
+                if (oreTask()) finishOreAttempt(player, search.report(feet), tick);
+                else finishActive("partial", search.report(feet), tick);
+            }
+        }
     }
 
     private boolean tickCaveDescent(ClientPlayerEntity player, ClientWorld world, int tick) {
@@ -5865,6 +6007,10 @@ final class TaskRunner {
         if (caves == null) {
             tickDescentAndBranchMine(player, world, purpose, targetY, currentTick);
             return;
+        }
+        if (caves.prospect.leave()) {
+            caves.resumeSurfaceScout(currentTick);
+            caveLightTarget = null;
         }
         BlockPos feet = player.getBlockPos();
         int skyLight = world.getLightLevel(net.minecraft.world.LightType.SKY, feet);
@@ -12910,7 +13056,7 @@ final class TaskRunner {
         return b == Blocks.STONE || b == Blocks.COBBLESTONE || b == Blocks.DEEPSLATE || b == Blocks.COBBLED_DEEPSLATE;
     }
 
-    private static boolean matchesOreBlock(BlockState st, Perception.OreKind kind) {
+    static boolean matchesOreBlock(BlockState st, Perception.OreKind kind) {
         Block b = st.getBlock();
         return switch (kind) {
             case COAL -> b == Blocks.COAL_ORE || b == Blocks.DEEPSLATE_COAL_ORE;

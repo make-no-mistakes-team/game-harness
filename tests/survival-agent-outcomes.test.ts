@@ -25,7 +25,8 @@ test("all six outcome families retain all original physical skills and distingui
     ["dig_down",-54,{outcome:"reach",descent:"stairs",floorY:-54}],
     ["descend_drop",0,{outcome:"reach",descent:"cliff_stair",floorY:0}],
     ["explore",40,search],
-    ["explore_cave",16,{outcome:"survey",cave:"iron",nearY:16}],
+    ["explore_cave",72,{outcome:"survey",cave:"iron",nearY:72}],
+    ["explore_cave",0,{outcome:"survey",branch:"iron",nearY:0}],
     ["mine_ore",7,{outcome:"supply",by:"gather",item:"iron",stock:7,at}],
     ["mine_stone",4,{outcome:"supply",by:"gather",item:"stone",stock:4,at:null}],
     ["gather_wood",8,{outcome:"supply",by:"gather",item:"logs",stock:8,at:null}],
@@ -86,6 +87,17 @@ test("reject implicit spend, nested branches, wrong units, stale legacy commands
     {encounter:{job:"a",target:"enderman",radius:8,ticks:300,arrows:1,keepArrows:0}},
     {fieldWork:[{when:"nearby",result:{outcome:"engage",hunt:"enderman",gain:1,at:null}}]},
   ]) expect(typeof parse(arg,true)).toBe("string");
+});
+
+test("only direct orders can request a test tunnel, including at zero", () => {
+  const ordinary = {outcome:"survey",cave:"iron",nearY:0};
+  const dig = {outcome:"survey",branch:"iron",nearY:0};
+  expect(ok(parse({tasks:[order(ordinary)]})).tasks[0]).toMatchObject({kind:"explore_cave",target:"iron",count:0});
+  expect(ok(parse({tasks:[order(dig)]})).tasks[0]).toMatchObject({kind:"explore_cave",target:"branch:iron",count:0});
+  for (const when of ["nearby","idle","if_partial"]) {
+    expect(typeof parse({tasks:[],fieldWork:[{when,result:dig}]},true)).toBe("string");
+  }
+  expect(typeof parse({tasks:[order({...dig,cave:"iron"})]})).toBe("string");
 });
 
 test("opening conditions have no authority over a later, unsafe or incompatible spawn", () => {

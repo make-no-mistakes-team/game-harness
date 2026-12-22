@@ -24,6 +24,8 @@ const operation = z.union([
   z.strictObject({ outcome: z.literal("reach"), descent: z.union([descend, z.literal("stairs")]), floorY: height }),
   seek,
   z.strictObject({ outcome: z.literal("survey"), cave: z.enum(["iron","diamond","coal","lava"]), nearY: height }),
+  z.strictObject({ outcome: z.literal("survey"), branch: z.enum(["iron","coal"]),
+    nearY: height.describe("Deliberate short dig from an existing dry underground landing within two levels. Direct tasks only.") }),
   z.strictObject({ outcome: z.literal("survey"), scout: z.enum(["surface","lava","explore"]), blocks: z.int().min(0).max(512) }),
   z.strictObject({ outcome: z.literal("supply"), by: z.enum(["gather","craft","smelt"]), item: id, stock, at }),
   z.strictObject({ outcome: z.literal("supply"), pickup: id, gain: stock, at }),
@@ -59,6 +61,7 @@ function physical(result: Result) {
         : skill("descend_drop", result.descent, result.floorY);
     case "survey":
       if ("cave" in result) return skill("explore_cave", result.cave, result.nearY);
+      if ("branch" in result) return skill("explore_cave", "branch:" + result.branch, result.nearY);
       if ("scout" in result) return skill("explore", result.scout, result.blocks);
       return skill("explore", "seek:" + (result.terrain === "here" ? "" : result.terrain + ":") + result.purpose.trim(),
         result.blocks, result.bearing);

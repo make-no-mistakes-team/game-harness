@@ -132,6 +132,7 @@ final class CaveExplorer {
     private final List<Probe> probes = new ArrayList<>();
     private Probe probing;
     LavaSearch lava = new LavaSearch();
+    CaveProspect prospect = new CaveProspect();
     private int lastSoundTurn = -100;
     private boolean brokenInFromDigging;
 
@@ -170,6 +171,7 @@ final class CaveExplorer {
         probes.clear();
         probing = null;
         lava = new LavaSearch();
+        prospect = new CaveProspect();
         lastSoundTurn = -100;
         brokenInFromDigging = false;
         // Clear active digging session on respawn, but intentionally KEEP dugStaircases so the agent can reuse them!
@@ -529,17 +531,19 @@ final class CaveExplorer {
     // a second staircase must not charge its unrelated cuts to the old gallery.
     private static final class Probe {
         final BlockPos origin;
+        final boolean branch;
         final Set<Direction> tried = EnumSet.noneOf(Direction.class);
         BlockPos waypoint;
         Direction heading;
         int initialCuts, legs;
 
-        Probe(BlockPos feet, int targetY) {
+        Probe(BlockPos feet, int targetY, boolean branch) {
             origin = new BlockPos(feet.getX(), targetY, feet.getZ());
+            this.branch = branch;
         }
 
-        boolean covers(BlockPos feet, int targetY) {
-            return Math.abs(origin.getY() - targetY) <= 2 && origin.getSquaredDistance(feet) <= 20 * 20;
+        boolean covers(BlockPos feet, int targetY, boolean branch) {
+            return this.branch == branch && Math.abs(origin.getY() - targetY) <= 2 && origin.getSquaredDistance(feet) <= 20 * 20;
         }
     }
 
@@ -549,25 +553,25 @@ final class CaveExplorer {
 
     BlockPos probeWaypoint(String target, int targetY, BlockPos feet, int cuts, Direction preferred, Perception sight) {
         int length = switch (target) {
+            case "branch:iron", "branch:coal" -> 7;
             case "lava" -> targetY <= -51 ? 8 : 5;
             case "diamond" -> targetY <= -45 ? 7 : 0;
-            case "iron" -> Math.abs(targetY - 16) <= 8 ? 7 : 0;
-            case "coal" -> targetY >= 40 ? 7 : 0;
             default -> 0;
         };
         if (length == 0) return null;
-        if (probing == null || !probing.covers(feet, targetY)) {
+        boolean branch = target.startsWith("branch:");
+        if (probing == null || !probing.covers(feet, targetY, branch)) {
             abandonProbeLeg();
             probing = null;
             for (Probe probe : probes) {
-                if (probe.covers(feet, targetY)) {
+                if (probe.covers(feet, targetY, branch)) {
                     probing = probe;
                     break;
                 }
             }
             if (probing == null) {
                 if (probes.size() == 16) probes.removeFirst();
-                probes.add(probing = new Probe(feet, targetY));
+                probes.add(probing = new Probe(feet, targetY, branch));
             }
         }
         Probe probe = probing;

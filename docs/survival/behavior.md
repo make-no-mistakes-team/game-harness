@@ -103,15 +103,15 @@ the failed dive. Fire, suffocation and critically low air take priority.
 
 ### Mining, caves, crafting, and inventory
 
-An ore coordinate identifies a deposit, not permission to dig an unrelated
-shaft. Ordinary local pursuit is limited to 64 blocks. For elevated ore,
-find or build a stance within pickup range. Avoid submerged or flood-exposing
-cuts. Prefer a dry stance for obsidian. A shallow flow needs firm footing,
-air, a witnessed exit and protection for the drop. Check inventory gains
-before counting a broken block as collected.
+An ore coordinate selects a deposit within 64 blocks. For iron or coal
+without a location, inspect exposed rock and natural openings. A preferred
+height ranks views. Small cuts can open access. Stairs and deliberate test
+tunnels need separate orders. Keep an excavation clear of old stair loops.
 
-A fresh cave search needs a chance to investigate the requested area.
-Old stairwell openings shouldn't pull an explicit excavation back uphill.
+Choose or build a stance within pickup range. Avoid flooding a cut. Prefer
+dry ground for obsidian. A shallow flow needs support, air, a visible exit
+and protection for the drop. Count pickups from inventory gains.
+
 Lava sounds guide short probes; flowing lava calls for a safe view of the
 upper bank. Neither identifies a usable pool. A bucket needs an actual
 source and a clear use ray. Recheck nearby sources before walking back to an

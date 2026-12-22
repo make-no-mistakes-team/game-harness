@@ -187,7 +187,10 @@ final class PassageLighting {
         if (work == null) return 0;
         int target = switch (work.kind()) {
             case DIG_DOWN -> work.pos() == null ? work.count() : work.pos().getY();
-            case EXPLORE_CAVE -> work.count() == 0 ? feetY : work.count();
+            case EXPLORE_CAVE -> switch (work.target() == null ? "" : work.target()) {
+                case "diamond", "lava" -> work.count() == 0 ? -54 : work.count();
+                default -> feetY; // A preferred cave level or a short horizontal dig never commits to descent.
+            };
             default -> feetY;
         };
         return Math.max(0, feetY - target);

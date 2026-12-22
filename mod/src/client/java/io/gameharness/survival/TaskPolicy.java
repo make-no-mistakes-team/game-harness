@@ -52,9 +52,7 @@ final class TaskPolicy {
 
         Task due(Deque<Task> queue, Task active, int y) {
             if (refill == null || (active == null ? queue.peekFirst() : active) != descent) return null;
-            int destination = descent.kind() == TaskKind.DIG_DOWN && descent.pos() != null
-                ? descent.pos().getY() : descent.count();
-            if (y - destination <= 12) return null;
+            if (PassageLighting.descent(descent, y) <= 12) return null;
             if (active != null) return queue.peekFirst() == refill ? refill : null;
             var it = queue.iterator();
             it.next();

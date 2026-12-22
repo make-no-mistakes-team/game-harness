@@ -344,7 +344,7 @@ public final class Executive implements AutoCloseable {
             return approach(s,lead,1.6);
         }
         if(item.verb().equals("explore")) {
-            var action=explore(s,null);
+            var action=explore(s,planner.seekingTimber()?planner.direction():null);
             if(!action.method().equals("blocked"))return action;
             blocked=action.reason();return null;
         }
@@ -566,6 +566,10 @@ public final class Executive implements AutoCloseable {
     }
 
     private Decision explore(Scene s,Cell toward) {
+        if(toward==null && planner.direction()==null && planner.seekingTimber()) {
+            var panorama=planner.survey.horizon(s);
+            if(panorama!=null)return decision(Frame.look(panorama),"inspect","look for distant sources",null,"",null);
+        }
         if(leg!=null) {
             var move=walk(s);
             if(move!=null)return move;
@@ -578,11 +582,27 @@ public final class Executive implements AutoCloseable {
         if(policy.permits("travel") && s.grounded()) {
             Cell bearing=toward!=null?toward:planner.survey.toward(s);
             boolean leave=approaches.tried(s.feet());
+            // Travel through charted terrain is valuable even if there
+            // are no new observations to make on the first few steps.
+            // Do not wait for a hole to appear in the local map.
+            var onward=Navigation.plan(memory::geometry,s.feet(),bearing,0,128,
+                q->danger(s,q)+planner.survey.revisiting(s.feet(),q));
+            var prefix=onward.steps();
+            if(prefix.size()>=3 && prefix.getLast().horizontal(bearing)+1.5<s.feet().horizontal(bearing)) {
+                setLeg(onward,bearing);
+                var stride=walk(s);
+                if(stride!=null)return stride;
+            }
             var v=Navigation.frontier(memory::geometry,s.feet(),bearing,90,
                 q->danger(s,q)+planner.survey.revisiting(s.feet(),q),
                 q->!viewed.containsKey(q),at->!leave || !approaches.tried(at) && at.distance(s.feet())>=2);
             if(leave && v.isEmpty())v=Navigation.frontier(memory::geometry,s.feet(),bearing,90,q->danger(s,q),
                 q->!viewed.containsKey(q),at->!at.equals(s.feet()) && !approaches.tried(at));
+            if(v.isEmpty() && !prefix.isEmpty()) {
+                setLeg(onward,bearing);
+                var stride=walk(s);
+                if(stride!=null)return stride;
+            }
             if(v.isPresent()) {
                 var f=v.get();focus=f.focus();
                 if(!f.route().steps().isEmpty()) {

@@ -14,10 +14,13 @@ final class SurveyCourse {
     private int requested,diversions,advanced;
     private String subject;
     private boolean explicit,complete;
+    private Cell scanFrom;
+    private double sweepYaw;
+    private int sector,dwell,scanTick;
 
     private static Region region(Cell p) {return new Region(p.x()>>3,p.z()>>3);}
 
-    void reset(){origin=null;visited.clear();subject=null;complete=false;}
+    void reset(){origin=null;scanFrom=null;visited.clear();subject=null;complete=false;}
     Status status(){return new Status(origin,destination,requested,farthest,diversions);}
 
     void observe(Scene s,Policy policy) {
@@ -54,6 +57,23 @@ final class SurveyCourse {
             bearing=next;advanced=s.tick();diversions++;
             destination=extend(here,bearing,Math.max(24,length));
         }
+    }
+
+    /** Look at broad sectors from a new vantage when no source is
+     * known. Only actual headings settle a sector. A newly usable lead
+     * interrupts this work, even before a full survey. */
+    Point horizon(Scene s) {
+        if(!s.grounded() || s.wet() || s.hurt() || s.menu())return null;
+        if(scanFrom==null || s.feet().horizontal(scanFrom)>60) {
+            scanFrom=s.feet();scanTick=s.tick();
+            sweepYaw=s.yaw();sector=dwell=0;
+        }
+        if(sector>=3 || s.tick()-scanTick>=50 || s.feet().horizontal(scanFrom)>3)return null;
+        double bearing=sweepYaw+92*(sector+1);
+        if(Math.abs(MotionGesture.wrap(s.yaw()-bearing))<25 && Math.abs(s.pitch())<26) {
+            if(++dwell>=3){sector++;dwell=0;}
+        }
+        return s.eye().plus(-24*Math.sin(Math.toRadians(bearing)),0,24*Math.cos(Math.toRadians(bearing)));
     }
 
     private static Cell extend(Cell from,double angle,int distance) {

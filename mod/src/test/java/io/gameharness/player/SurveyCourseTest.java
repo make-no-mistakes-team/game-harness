@@ -10,6 +10,22 @@ class SurveyCourseTest {
             Set.of(),Map.of(),Map.of());
     }
 
+    @Test void travelThroughFullyMappedGroundDoesNotRequireLocalUnknownCells() {
+        var facts=new ArrayList<Scene.Seen>();
+        var air=new Scene.Voxel("air",Scene.Surface.AIR,0);
+        var sand=new Scene.Voxel("sand",Scene.Surface.SOLID,1);
+        var feet=new Cell(0,63,0);
+        for(int x=-12;x<=12;x++)for(int z=-12;z<=26;z++)for(int y=-1;y<4;y++) {
+            facts.add(new Scene.Seen(feet.plus(x,y,z),y<0?sand:air));
+        }
+        try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of())) {
+            actor.accept(look(1));
+            var step=actor.tick(ExecutiveTest.sample(1,feet.base(),facts,Map.of()));
+            assertEquals("travel",step.method());
+            assertEquals(feet.plus(0,0,1).base(),step.frame().move());
+        }
+    }
+
     @Test void theLengthOfAShoreLoopDoesNotFulfillTheRequestedExtent() {
         var survey=new SurveyCourse();
         var origin=new Point(.5,70,.5);

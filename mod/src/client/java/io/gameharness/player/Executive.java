@@ -38,7 +38,9 @@ public final class Executive implements AutoCloseable {
     private String effect="";
     private Cell expected, focus;
     private double bestDistance;
-    private int stepStart, nextScan, revealUntil;
+    private int stepStart, nextScan;
+    private final Approaches approaches=new Approaches();
+    private boolean relocating;
     private double heading;
     private Cell courseAnchor;
     private Point look;
@@ -110,11 +112,12 @@ public final class Executive implements AutoCloseable {
     }
 
     private void clearRoute() {
-        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=revealUntil=0;
+        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;relocating=false;
     }
 
     private void resetScope(Scene s) {
         boolean changing=dimension!=null;
+        approaches.clear();
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
@@ -142,8 +145,10 @@ public final class Executive implements AutoCloseable {
         if(s.food()>previous.food())effect="ate";
         if(last.frame().action()==MINE && last.frame().block()!=null) {
             var v=memory.read(last.frame().block());
-            if(v!=null && v.clear() && memory.lastSeen(last.frame().block())>=s.tick()-1)
+            if(v!=null && v.clear() && memory.lastSeen(last.frame().block())>=s.tick()-1) {
                 effect="removed observed block";
+                approaches.changed(last.frame().block());
+            }
         }
         if(expected!=null && last.frame().move()!=null) {
             double remaining=s.position().horizontal(expected.base());
@@ -175,6 +180,7 @@ public final class Executive implements AutoCloseable {
         if(life!=s.life() || visit!=s.visit() || !s.dimension().equals(dimension))resetScope(s);
         memory.update(s);
         planner.intentions.observe(s);
+        approaches.moved(s.feet());
         search.observe(s);
         settle(s);
         boolean stockChanged=previous==null || previous.menu() || !previous.inventory().equals(s.inventory());
@@ -211,6 +217,16 @@ public final class Executive implements AutoCloseable {
         var ranked=new ArrayList<>(candidates);
         ranked.sort(java.util.Comparator.<Deliberation.Option>comparingDouble(o->
             o.score()+(o.id().equals(current)?(o.verb().equals("recover")?24:7):0)+(o.id().equals(advice)?12:0)).reversed());
+        // Preserve the short move away from a failed viewpoint. An
+        // actual pickup, reachable contact or higher-priority emergency
+        // can still take over. A new ID for a distant lead cannot.
+        if(relocating && leg!=null && ranked.stream().noneMatch(o->
+                o.verb().equals("eat") || o.verb().equals("recover")
+                || o.at()!=null && o.at().center().distance(s.eye())<=4.2)) {
+            var step=walk(s);
+            if(step!=null)return step;
+            relocating=false;
+        }
         int probes=0;
         for(var item:ranked) {
             if(!planner.intentions.available(item.id(),s.tick())) { rejected.add("no progress at "+item.id());continue; }
@@ -244,6 +260,11 @@ public final class Executive implements AutoCloseable {
     private Decision attempt(Scene s,Deliberation.Option item) {
         Cell p=item.at();
         blocked="opportunity changed";
+        if(item.verb().equals("explore")) {
+            var action=explore(s,null);
+            if(!action.method().equals("blocked"))return action;
+            blocked=action.reason();return null;
+        }
         if(item.verb().equals("eat"))
             return decision(new Frame(null,false,false,false,null,INTERACT,EAT,item.subject(),null,-1),
                 "eat",item.reason(),null,"",null);
@@ -331,8 +352,7 @@ public final class Executive implements AutoCloseable {
             blocked=route.blocker().isEmpty()?"need contact stance":route.blocker();
             if(!route.reached() && s.grounded() && p.horizontal(s.feet())>=2 &&
                     (blocked.startsWith("unknown") || blocked.equals("corner clearance") || blocked.equals("no reversible landing"))) {
-                if(revealUntil==0)revealUntil=s.tick()+16;
-                if(s.tick()<revealUntil) {
+                if(approaches.inspect(s.feet(),s.tick())) {
                     // Frame the next stretch of ground in that direction.
                     // New support opens the route immediately, even while looking.
                     double d=p.horizontal(s.feet());
@@ -342,7 +362,6 @@ public final class Executive implements AutoCloseable {
             }
             return null;
         }
-        revealUntil=0;
         setLeg(route,p);
         return walk(s);
     }
@@ -408,11 +427,16 @@ public final class Executive implements AutoCloseable {
                 courseAnchor=s.feet();
             }
             Cell bearing=toward!=null?toward:s.feet().plus((int)Math.round(-18*Math.sin(heading)),0,(int)Math.round(18*Math.cos(heading)));
-            var v=Navigation.frontier(memory::read,s.feet(),bearing,90,q->danger(s,q),q->!viewed.containsKey(q));
+            boolean leave=approaches.tried(s.feet());
+            var v=Navigation.frontier(memory::read,s.feet(),bearing,90,q->danger(s,q),
+                q->!viewed.containsKey(q),at->!leave || !approaches.tried(at) && at.distance(s.feet())>=2);
+            if(leave && v.isEmpty())v=Navigation.frontier(memory::read,s.feet(),bearing,90,q->danger(s,q),
+                q->!viewed.containsKey(q),at->!at.equals(s.feet()) && !approaches.tried(at));
             if(v.isPresent()) {
                 var f=v.get();focus=f.focus();
                 if(!f.route().steps().isEmpty()) {
                     setLeg(f.route(),f.stance());
+                    relocating=leave;
                     var move=walk(s);
                     if(move!=null)return move;
                 }

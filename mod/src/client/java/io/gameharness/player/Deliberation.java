@@ -84,7 +84,7 @@ final class Deliberation {
                         add(portal?"enter":"inspect",target,at,-1,"approach observed "+target,value);
                     }
                 }
-                case EXPLORE -> { if(direction==null) direction=goal.at(); }
+                case EXPLORE -> add("explore",name,null,-1,"seek a new vantage",value+8*policy.bias("explore"));
             }
         }
         ready.sort(Comparator.comparingDouble(Option::score).reversed().thenComparing(Option::id));

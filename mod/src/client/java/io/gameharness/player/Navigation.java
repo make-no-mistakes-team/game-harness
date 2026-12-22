@@ -100,7 +100,14 @@ public final class Navigation {
     public static Optional<Frontier> frontier(Function<Cell,Voxel> read, Cell from, Cell goal,
                                              int maxExpanded, ToDoubleFunction<Cell> danger,
                                              Predicate<Cell> untried) {
+        return frontier(read,from,goal,maxExpanded,danger,untried,p -> true);
+    }
+
+    static Optional<Frontier> frontier(Function<Cell,Voxel> read, Cell from, Cell goal,
+                                       int maxExpanded, ToDoubleFunction<Cell> danger,
+                                       Predicate<Cell> untried, Predicate<Cell> useStance) {
         var search = new Search(read, from, goal, 0, danger, untried);
+        search.useStance=useStance;
         Route route = search.run(maxExpanded);
         return search.focus == null ? Optional.empty()
             : Optional.of(new Frontier(route, search.focus, search.best.at));
@@ -125,6 +132,7 @@ public final class Navigation {
         final double radius;
         final ToDoubleFunction<Cell> danger;
         final Predicate<Cell> untried;
+        Predicate<Cell> useStance;
         final HashMap<Cell,Node> paths = new HashMap<>();
         final PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::priority)
             .thenComparingDouble(Node::left).thenComparingInt(Node::serial));
@@ -201,6 +209,7 @@ public final class Navigation {
         // Test a straight sight line from a supported stance. Stop at
         // the first unknown surface, never query beyond a solid wall.
         void inspect(Node node) {
+            if(!useStance.test(node.at))return;
             for (int i = 0; i < 4; i++) {
                 int dx = DIRECTIONS[i][0], dz = DIRECTIONS[i][1];
                 for (int n = 1; n <= 5; n++) {

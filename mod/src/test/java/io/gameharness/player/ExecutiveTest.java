@@ -50,6 +50,38 @@ final class ExecutiveTest {
         }
     }
 
+    @Test void nearbyUnreachableSiblingsShareOneInspectionBudgetEvenWithNoModelReply() {
+        try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of())) {
+            actor.accept(stock(1,"logs",1));
+            var facts=new ArrayList<Scene.Seen>();
+            for(int x=-5;x<=0;x++)tread(facts,START.plus(x,0,0));
+            for(int z=-1;z<=1;z++)for(int y=0;y<4;y++)facts.add(new Scene.Seen(START.plus(6,y,z),LOG));
+            int extension=0,departure=0;
+            for(int t=1;t<=62;t++) {
+                if(t%7==0)actor.accept(stock(t,"logs",1));
+                var d=actor.tick(sample(t,START.base(),facts,Map.of()));
+                if(d.reason().startsWith("extend approach"))extension++;
+                if(d.frame().move()!=null && d.frame().move().x()<START.base().x()){departure=t;break;}
+            }
+            assertTrue(extension<=16,"renewed the same stance for "+extension);
+            assertTrue(departure>0 && departure<=44,"no new viewpoint");
+        }
+    }
+
+    @Test void explorationCanOutrankAnAttractiveResourceAndYieldToAnUrgentChange() {
+        try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of())) {
+            actor.accept(new Policy(1,List.of(new Policy.Goal(Policy.Want.EXPLORE,"area",4,null,100),
+                new Policy.Goal(Policy.Want.STOCK,"logs",2,null,5)),Set.of(),Map.of(),Map.of()));
+            var facts=new ArrayList<Scene.Seen>();tread(facts,START);
+            facts.add(new Scene.Seen(START.plus(1,1,0),LOG));
+            var d=actor.tick(sample(1,START.base(),facts,Map.of()));
+            assertEquals("explore",d.choices().getFirst().verb());
+            assertNotEquals(Frame.Action.MINE,d.frame().action());
+            actor.accept(stock(2,"logs",1));
+            assertEquals(Frame.Action.MINE,actor.tick(sample(2,START.base(),facts,Map.of())).frame().action());
+        }
+    }
+
     @Test void delayedPolicyCannotSpendARestrictionOrRenewAnOldGoal() {
         try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of("mine"))) {
             assertTrue(actor.accept(stock(1,"logs",1)));

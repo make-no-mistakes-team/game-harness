@@ -11,6 +11,34 @@ import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class RenderPaceTest {
+    @Test void aBroadOrdinaryTurnKeepsADistinctSpeedPeakUnderTheFrameLimit() {
+        for (int rate : new int[]{20, 30, 60}) {
+            var rng = new SplittableRandom(4212);
+            var fractions = new double[128];
+            for (int i = 0; i < fractions.length; i++) {
+                var m = new CameraMotion();
+                m.aim(0, 0, 174, 5, Motor.LookMode.NORMAL, true, 0, rng.nextLong());
+                float yaw = 0, pitch = 0;
+                var steps = new double[rate];
+                int n = 0;
+                double peak = 0;
+                while (n < rate && Math.hypot(174 - yaw, 5 - pitch) > 1.7) {
+                    m.step(174 - yaw, 5 - pitch, 1. / rate);
+                    steps[n] = Math.hypot(m.yawStep, m.pitchStep);
+                    peak = Math.max(peak, steps[n++]);
+                    yaw += (float) m.yawStep;
+                    pitch += (float) m.pitchStep;
+                }
+                assertTrue(Math.hypot(174 - yaw, 5 - pitch) <= 1.7);
+                int plateau = 0;
+                for (int j = 0; j < n; j++) if (steps[j] >= .85 * peak) plateau++;
+                fractions[i] = (double) plateau / n;
+            }
+            Arrays.sort(fractions);
+            assertTrue(fractions[64] < (rate == 20 ? .56 : .32), "long flat sweep at " + rate + " Hz");
+        }
+    }
+
     @Test void aKnownWallOverALevelApproachGetsAttentionBeforeTheCut() {
         VanillaTags.load();
         var sight = new Perception(null, false);

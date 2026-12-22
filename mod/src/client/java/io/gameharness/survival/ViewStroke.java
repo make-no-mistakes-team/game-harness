@@ -5,7 +5,7 @@ final class ViewStroke {
     private double duration, center, power, pivot, share, bend, entry;
     private double normalYaw, normalPitch;
     private double elapsed, completed, offset;
-    private double maxTurn, maxRate;
+    private double maxTurn, maxRate, sweepWeight;
     private double pendingYaw, pendingPitch, remaining;
     private double reorientation, transitionTime;
     private double previousPace, nextPace, paceWeight;
@@ -78,6 +78,7 @@ final class ViewStroke {
         normalPitch = yaw / span;
         boolean urgent = mode == Motor.LookMode.COMBAT;
         boolean deliberate = working && !urgent;
+        sweepWeight = 0;
         maxTurn = deliberate ? 16 : urgent ? 30 : 24;
         maxRate = deliberate ? 640 : urgent ? 1850 : 1550;
         double pace = -deviation(sample, 8);
@@ -132,6 +133,7 @@ final class ViewStroke {
             // a narrow peak alone leaves a row of identical large steps.
             double u = Math.clamp((span - 48) / 62, 0, 1);
             double weight = u * u * (3 - 2 * u);
+            sweepWeight = weight;
             double sweep = (.318 + .00085 * span) * (1 + .085 * pace);
             duration += weight * Math.max(0, Math.min(.60, sweep) - duration);
             power = Math.max(1.15, power * (1 - .28 * weight));
@@ -259,6 +261,14 @@ final class ViewStroke {
         observeFrame(dt);
         double limit = Math.min(maxTurn, maxRate * dt);
         if (!profiled) return Math.min(limit, maxTurn * dt / cadence);
+        if (sweepWeight > 0) {
+            // Reserve the largest displacement for the crest of a broad
+            // turn. A flat cap can wipe out the entire pulse at low refresh.
+            double phase = Math.clamp(Math.abs(completed - center + .05) / .32, 0, 1);
+            double shoulder = phase * phase * (3 - 2 * phase);
+            double reduction = .16 + .10 * Math.clamp((.05 - cadence) / .018, 0, 1);
+            limit *= 1 - sweepWeight * reduction * shoulder;
+        }
 
         // A short frame following a long one cannot spend a full frame's
         // turn allowance. The fitted upper acceleration depends on the
@@ -334,7 +344,8 @@ final class ViewStroke {
             // Retain more of that frame before refining the time bound.
             double scale = limit / step;
             if (profiled && attempt == 0 && completed < .25) scale = Math.sqrt(scale);
-            at = previous + (at - previous) * .92 * scale;
+            double reserve = .92 + .06 * sweepWeight;
+            at = previous + (at - previous) * reserve * scale;
         }
     }
 }

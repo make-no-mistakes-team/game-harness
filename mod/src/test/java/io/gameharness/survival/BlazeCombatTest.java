@@ -41,6 +41,17 @@ final class BlazeCombatTest {
         assertTrue(Perception.approaching(velocity.multiply(14), toward, false));
     }
 
+    @Test void ghastBlastPathsIncludeCloseMissesButIgnoreDepartingAndDistantShots() {
+        var flight = new Vec3d(.06, -.08, 0);
+        var toward = new Vec3d(9, -12, 0);
+        assertTrue(Perception.nearBlastPath(flight, toward));
+        assertTrue(Perception.nearBlastPath(flight.multiply(11), toward.add(0, 0, 2.5)));
+        assertFalse(Perception.nearBlastPath(flight, toward.add(0, 0, 6)));
+        assertFalse(Perception.nearBlastPath(flight, toward.multiply(1.3)));
+        assertFalse(Perception.nearBlastPath(flight.negate(), toward));
+        assertFalse(Perception.nearBlastPath(Vec3d.ZERO, toward));
+    }
+
     @Test void onlyAWitnessedIgnitionGivesTimeToDrawBeforeRaisingTheShield() {
         var fire = new CombatPursuit();
         var resting = blaze(21, 12, 0, false, 0);

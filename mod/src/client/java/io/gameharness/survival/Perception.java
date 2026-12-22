@@ -59,6 +59,8 @@ import net.minecraft.entity.passive.RabbitEntity;
 import net.minecraft.entity.passive.SheepEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.ProjectileEntity;
+import net.minecraft.entity.projectile.AbstractFireballEntity;
+import net.minecraft.entity.projectile.FireballEntity;
 import net.minecraft.entity.projectile.SmallFireballEntity;
 import net.minecraft.entity.projectile.TridentEntity;
 import net.minecraft.fluid.FluidState;
@@ -837,7 +839,7 @@ final class Perception {
             if (distSq > maxRange * maxRange || entity.isInvisibleTo(player)) continue;
 
             if (entity instanceof ProjectileEntity proj && distSq <= 18.0 * 18.0
-                    && (proj instanceof PersistentProjectileEntity || proj instanceof SmallFireballEntity)) {
+                    && (proj instanceof PersistentProjectileEntity || proj instanceof AbstractFireballEntity)) {
                 if (isIncomingProjectile(world, player, eye, proj)) {
                     incomingProjectiles.add(proj);
                 }
@@ -950,17 +952,25 @@ final class Perception {
 
     static boolean approaching(Vec3d vel, Vec3d toPlayer, boolean fireball) {
         double speed = vel.length();
-        // A small fireball starts at 0.1 blocks/tick and accelerates along its ray.
+        // Fireballs launch slowly and accelerate along their ray.
         if (speed < (fireball ? .05 : .25)) return false;
         double dist = toPlayer.length();
         if (dist < 0.2 || dist > 18.0) return false;
         return vel.dotProduct(toPlayer) >= .55 * speed * dist;
     }
 
+    static boolean nearBlastPath(Vec3d velocity, Vec3d toPlayer) {
+        if (!approaching(velocity, toPlayer, true)) return false;
+        // Include impacts against nearby terrain, but not shots across the valley.
+        return toPlayer.crossProduct(velocity.normalize()).lengthSquared() <= 3.5 * 3.5;
+    }
+
     private boolean isIncomingProjectile(ClientWorld world, ClientPlayerEntity player, Vec3d eye, ProjectileEntity proj) {
         if (proj.isOnGround() || proj.getOwner() == player) return false;
-        if (!approaching(proj.getVelocity(), player.getBoundingBox().getCenter().subtract(proj.getPos()),
-                proj instanceof SmallFireballEntity)) return false;
+        var toPlayer = player.getBoundingBox().getCenter().subtract(proj.getPos());
+        if (proj instanceof FireballEntity) {
+            if (!nearBlastPath(proj.getVelocity(), toPlayer)) return false;
+        } else if (!approaching(proj.getVelocity(), toPlayer, proj instanceof SmallFireballEntity)) return false;
         // Require unobstructed line-of-sight to the airborne projectile
         BlockHitResult hit = world.raycast(new RaycastContext(
             eye, proj.getPos(), RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, player));

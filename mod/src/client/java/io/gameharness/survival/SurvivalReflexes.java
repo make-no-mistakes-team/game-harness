@@ -493,6 +493,25 @@ final class SurvivalReflexes {
         boolean hasNearbyThreat = blast || incomingArrow || retreat.tridentSource() != null || fleeLatched
             || (primary != null && (threatLocated || recentlyHurt || !retreat.handingOff(currentTick)));
 
+        // A ghast's large projectile can be batted away. Keep a raised shield
+        // if already blocking, and never swing past another target en route.
+        if (incomingShot instanceof net.minecraft.entity.projectile.FireballEntity ball
+                && !blast && nearestThreatDist(contacts) > 3.5 && player.isOnGround()
+                && !committedDrop && !player.hasVehicle() && escapeMenu()) {
+            motor.requestSneak();
+            if (player.isUsingItem() && player.getActiveItem().isOf(Items.SHIELD)) {
+                raiseShield(player, firingLine());
+                activeStatus = "shielding against a ghast fireball";
+            } else {
+                if (player.isUsingItem() && client.interactionManager != null)
+                    RangedSkill.interruptUse(player, client.interactionManager);
+                boolean deflected = motor.attackEntity(ball, 0, false);
+                motor.lookAtPoint(ball.getBoundingBox().getCenter(), Motor.LookMode.COMBAT);
+                activeStatus = deflected ? "striking a ghast fireball" : "lining up an incoming ghast fireball";
+            }
+            return true;
+        }
+
         Vec3d volley = pursuit.blaze.bearing(currentTick);
         if (volley != null && !incomingArrow && !blast && retreat.tridentSource() == null
                 && (primary == null || primary.occluded())) {

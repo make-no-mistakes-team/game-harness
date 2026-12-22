@@ -2,7 +2,6 @@ package io.gameharness.survival;
 
 import java.util.HashSet;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -17,7 +16,6 @@ import net.minecraft.util.math.Vec3d;
 /** A witnessed harvest anchors a brief pickup attempt. Only inventory can settle it. */
 final class HarvestPickup {
     enum Result { APPROACH, WAIT, GAINED, EXPIRED, RELEASE }
-    private static final int DROP_TICKS = 12, CROWN_TICKS = 22;
 
     static final Pathfinder.Options WALK = new Pathfinder.Options(false, true, false,
         false, false, true, 1, 0);
@@ -29,7 +27,7 @@ final class HarvestPickup {
     final int started;
     private final Set<BlockPos> tried = new HashSet<>();
     private int previous, gained, seenAt, id = -1, waiting, failures;
-    private boolean needsBreak, confirmedCut, landed, waterborne;
+    private boolean needsBreak, landed, waterborne;
     private Vec3d aim;
     private Box stack;
 
@@ -59,7 +57,6 @@ final class HarvestPickup {
         if (!needsBreak) return true;
         if (tick != started + 1 || !plant.equals(broken) || state == null || produce(state) != item) return false;
         needsBreak = false;
-        confirmedCut = true;
         return true;
     }
 
@@ -122,18 +119,6 @@ final class HarvestPickup {
         return aim.subtract(0, lower, 0);
     }
 
-    /** Waiting for a landing doesn't require aiming down at a stack falling
-     * into our pickup box. Only inventory can confirm that we caught it. */
-    boolean waitForTimber(int tick, Box body, boolean grounded, boolean raised, Consumer<Vec3d> look) {
-        Vec3d view = raised ? aim : watchFall(tick, body.minY);
-        if (view == null) return false;
-        boolean underCut = confirmedCut && grounded && !raised && !waterborne && plant.getY() >= body.maxY
-            && tick - started <= (id < 0 ? DROP_TICKS : CROWN_TICKS) && stack.maxY > body.minY - .5
-            && LeafPickup.touching(body, stack.offset(0, body.minY - stack.minY, 0));
-        if (!underCut) look.accept(view);
-        return true;
-    }
-
     Result update(TaskRunner.Task work, int count, Vec3d position, Box body, int tick, boolean safe) {
         if (!safe || work != owner || needsBreak) return Result.RELEASE;
         if (tick - started > 72 || position.squaredDistanceTo(Vec3d.ofCenter(plant)) > 49) return Result.EXPIRED;
@@ -147,7 +132,7 @@ final class HarvestPickup {
         }
         // A drop from the crown can take longer than the ordinary pickup
         // delay. Only wait the extra fall time while still below the cut.
-        if (timber && id < 0 && tick - started > (underFall ? CROWN_TICKS : DROP_TICKS)) return Result.EXPIRED;
+        if (timber && id < 0 && tick - started > (underFall ? 22 : 12)) return Result.EXPIRED;
         if (tick - seenAt > 32 || failures >= 4) return Result.EXPIRED;
         BlockPos feet = BlockPos.ofFloored(position);
         if (!tried.contains(feet) && LeafPickup.touching(body, stack)) {

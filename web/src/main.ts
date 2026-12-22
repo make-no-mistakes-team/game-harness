@@ -8,19 +8,17 @@ import "@fontsource/pixelify-sans/latin-500.css";
 import "./styles.css";
 import { PlanPanel } from "./plan-panel.ts";
 import { canSelectGoal, isCustomObjective, isReasoningLevel, SURVIVAL_AGENT_GOALS,
-  type ReconnectRequest, type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThought } from "../../src/shared/goals.ts";
+  type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThought } from "../../src/shared/goals.ts";
 import type { SurvivalReadiness, SurvivalRun } from "../../src/shared/gui.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
-import { contextLabel } from "../../src/shared/model-context.ts";
 import { ApiError, fetchJev, fetchReadiness, fetchState, fetchSurvivalAgent, fetchThoughts, mutate, openSession, removeJev, saveJev,
-  reconnectSurvivalAgent, startSurvivalAgent, stopSurvivalAgent, type JevState } from "./api.ts";
+  startSurvivalAgent, stopSurvivalAgent, type JevState } from "./api.ts";
 import { itemImage, spriteImage } from "./art.ts";
 import { clock, deaths, freshFeed, modelLabel, pathList, REASONING_NAMES, resultLabel, thoughtFeed, vitals } from "./components.ts";
 import { h, reconcile } from "./dom.ts";
 import { HistoryView } from "./history.ts";
 import { GOAL_ICONS, GOAL_NAMES, Ladder } from "./milestones.ts";
 import { ReplayView } from "./replay.ts";
-import { recoveryNotice } from "./reconnect.ts";
 import { AgentVideo } from "./video.ts";
 
 type Launcher = Awaited<ReturnType<typeof fetchState>>;
@@ -36,19 +34,19 @@ let launcher: Launcher | null = null, jev: JevState | null = null, readiness: Su
 let agent: SurvivalAgentSnapshot | null = null;
 let online = false, known = false, snapshotFresh = false, readinessFresh = false, busy = false;
 let startError: string | null = null, requestError: string | null = null, setupError: string | null = null, connectionError: string | null = null;
-let reconnectPending: string | null = null, reconnectError: { run: string; message: string } | null = null;
 let presentation = false, modal: Modal = null, dismissedEnd: string | null = null, continued: Continuation | null = null;
 let returnFocus: HTMLElement | null = null;
 let stopArmed = 0, mutationEpoch = 0;
 let thoughts: SurvivalThought[] = [], thoughtsRun: string | null = null, liveThought: string | null = null, thoughtsUnavailable = false;
 const storedGoal = store.get<SurvivalAgentGoal>("goal", "diamond_pickaxe");
+const storedMode = store.get<"deterministic" | "model">("mode", "model");
 const prefs = { goal: SURVIVAL_AGENT_GOALS.includes(storedGoal) ? storedGoal : "diamond_pickaxe" as SurvivalAgentGoal,
-  model: "" };
-let objective = "", rememberWorld = false, wiki = false;
-const wikiNotice = "Minecraft Wiki receives only predefined public topics. No game state is sent to the wiki.";
-function resetSharing() { rememberWorld = false; wiki = false; }
+  mode: storedMode === "deterministic" ? "deterministic" as const : "model" as const, model: store.get<string>("model", "") };
+let objective = "";
+const modelOnly = (goal: SurvivalAgentGoal) => goal === "beat_game" || goal === "custom";
+if (modelOnly(prefs.goal)) prefs.mode = "model";
 const plan = new PlanPanel(render, false);
-let levelsByModel: Launcher["modelPreferences"]["reasoning"] = {};
+let levelsByModel: NonNullable<Launcher["modelPreferences"]>["reasoning"] = {};
 let preferenceError: string | null = null;
 let savingPreferences = Promise.resolve();
 const ladder = new Ladder(), feedState = freshFeed();
@@ -56,7 +54,6 @@ const frame = h("img", { class: "v", alt: "Minecraft gameplay", draggable: false
 const video = new AgentVideo(frame, render);
 const history = new HistoryView(render), replay = new ReplayView(render);
 const active = () => agent?.phase === "starting" || agent?.phase === "playing" || agent?.phase === "stopping";
-const endId = () => agent?.run ?? agent?.retryReconnect?.run ?? null;
 const changesLocked = () => !snapshotFresh || busy || active();
 const setupLocked = () => changesLocked() || !!readiness?.laneBusy;
 const stopLocked = () => !snapshotFresh || busy || !active() || agent?.phase === "stopping";
@@ -73,7 +70,7 @@ function saveModelPreferences() {
   const reasoning = levelsByModel;
   savingPreferences = savingPreferences.then(async () => {
     try {
-      await mutate("/v1/model-preferences", { model, reasoning, selectedForPlay: true });
+      await mutate("/v1/model-preferences", { model, reasoning });
       preferenceError = null;
     } catch {
       preferenceError = "Could not save your model preferences. They still apply in this window.";
@@ -89,8 +86,8 @@ let setupRequest: Promise<void> | null = null, thoughtAbort: AbortController | n
 function acceptSnapshot(next: SurvivalAgentSnapshot) {
   const transition = !agent || agent.run !== next.run || agent.phase !== next.phase || next.elapsedMs < agent.elapsedMs;
   if (transition) stopArmed = 0;
-  if (transition && next.phase === "ended" && !next.run && !next.retryReconnect && next.result !== "interrupted") startError = next.status;
-  if (next.run && agent?.run !== next.run) { continued = null; resetSharing(); }
+  if (transition && next.phase === "ended" && !next.run && next.result !== "interrupted") startError = next.status;
+  if (next.run && agent?.run !== next.run) continued = null;
   agent = next; known = true; snapshotFresh = true; online = true; connectionError = null;
   if (next.run !== thoughtsRun) {
     thoughtAbort?.abort(); thoughtAbort = null;
@@ -114,7 +111,7 @@ async function pollAgent() {
     const next = await fetchSurvivalAgent(AbortSignal.timeout(6000));
     if (epoch === mutationEpoch) {
       acceptSnapshot(next);
-      if (next.run && next.run !== dismissedEnd) {
+      if (next.strategy === "model" && next.run && next.run !== dismissedEnd) {
         void pollThoughts(next.run);
         void plan.update(next.run, next.phase === "ended");
       }
@@ -150,15 +147,13 @@ function refreshSetup(): Promise<void> {
   setupRequest = (async () => {
     const [state, key, ready] = await Promise.allSettled([fetchState(), fetchJev(), fetchReadiness()]);
     if (state.status === "fulfilled") {
-      if (!launcher) {
+      if (!launcher && state.value.modelPreferences) {
         prefs.model = state.value.modelPreferences.model;
         levelsByModel = state.value.modelPreferences.reasoning;
       }
-      if (launcher?.auth.account_label !== state.value.auth.account_label) resetSharing();
       launcher = state.value;
-      if (!selectedModel()) resetSharing();
     }
-    jev = key.status === "fulfilled" ? key.value : null;
+    if (key.status === "fulfilled") jev = key.value;
     if (ready.status === "fulfilled") { readiness = ready.value; readinessFresh = true; setupError = null; }
     else { readinessFresh = false; setupError = "Minecraft readiness unavailable. Try again in Settings."; }
     if (state.status === "rejected") { readinessFresh = false; setupError = errorText(state.reason, "Setup unavailable."); }
@@ -188,6 +183,7 @@ function startBlocker(): string | null {
   if (!known || !snapshotFresh) return "Checking the player…";
   if (active()) return "A run is already in progress.";
   if (!goalAllowed(continued, prefs.goal)) return "Choose an available goal for this world.";
+  if (modelOnly(prefs.goal) && prefs.mode !== "model") return "Select With model to use this goal.";
   if (prefs.goal === "custom" && !isCustomObjective(objective)) return "Enter a goal in one line, up to 500 characters.";
   if (!launcher || !readiness || !readinessFresh) return setupError ?? "Checking setup…";
   if (readiness.laneBusy) return "A terminal run is in progress.";
@@ -195,47 +191,33 @@ function startBlocker(): string | null {
   if (!launcher.eulaAccepted) return "Accept the Minecraft EULA in Settings to continue.";
   const missing = readiness.checks.find(check => !check.ready);
   if (missing) return `${missing.label} — not ready.`;
-  if (!launcher.auth.authenticated) return "Connect OpenAI in Settings to use a model.";
-  if (launcher.auth.status === "discovering") return "Discovering models…";
-  if (!models().length) return "No models are available. Refresh models in Settings.";
-  const model = selectedModel();
-  if (!model) return "Choose a model.";
-  if (model.context_limits?.inputCeiling === 0) return "This model has no usable context window. Choose another model.";
-  const level = selectedReasoning();
-  if (level && !model.reasoning_levels.includes(level))
-    return "Your saved reasoning level is unavailable. Choose another level or Auto.";
+  if (prefs.mode === "model") {
+    if (!launcher.auth.authenticated) return "Connect OpenAI in Settings to use a model.";
+    if (launcher.auth.status === "discovering") return "Discovering models…";
+    const model = selectedModel();
+    if (!model) return "Choose a model.";
+    const level = selectedReasoning();
+    if (level && !model.reasoning_levels.includes(level))
+      return "Your saved reasoning level is unavailable. Choose another level or Auto.";
+  }
   return null;
 }
 async function start() {
   if (busy || startBlocker()) return;
   const selected = selectedModel();
-  if (!selected) return;
   const reasoning = selectedReasoning();
-  const input: SurvivalAgentStart = { goal: prefs.goal, strategy: "model",
+  const input: SurvivalAgentStart = { goal: prefs.goal, strategy: prefs.mode,
     ...(prefs.goal === "custom" ? { objective } : {}),
-    model: { provider: selected.provider, modelId: selected.id, ...(reasoning ? { reasoning } : {}) },
-    ...(rememberWorld ? { rememberWorld } : {}),
-    ...(wiki ? { wiki } : {}),
+    ...(prefs.mode === "model" && selected ? { model: {
+      provider: selected.provider, modelId: selected.id, ...(reasoning ? { reasoning } : {}),
+    } } : {}),
     ...(continued ? { continueFrom: continued.run } : {}) };
   busy = true; stopArmed = 0; startError = null; requestError = null; mutationEpoch++; render();
   try {
     const next = await startSurvivalAgent(input);
-    dismissedEnd = null; resetSharing(); acceptSnapshot(next);
+    dismissedEnd = null; acceptSnapshot(next);
   } catch (error) { snapshotFresh = false; startError = errorText(error, "The run could not start."); }
   finally { mutationEpoch++; busy = false; render(); void pollAgent(); }
-}
-async function reconnect(request: ReconnectRequest) {
-  if (changesLocked()) return;
-  busy = true; reconnectPending = request.run; reconnectError = null;
-  requestError = null; stopArmed = 0; mutationEpoch++; render();
-  try {
-    const next = await reconnectSurvivalAgent(request);
-    continued = null; resetSharing(); dismissedEnd = null; startError = null;
-    acceptSnapshot(next); closeModal();
-  } catch (error) {
-    snapshotFresh = false;
-    reconnectError = { run: request.run, message: errorText(error, "Could not reconnect. Check your connection and retry.") };
-  } finally { mutationEpoch++; busy = false; reconnectPending = null; render(); void pollAgent(); }
 }
 async function stop() {
   if (stopLocked()) return;
@@ -248,7 +230,7 @@ async function stop() {
   finally { mutationEpoch++; busy = false; render(); void pollAgent(); }
 }
 function newRun() {
-  dismissedEnd = endId(); continued = null; resetSharing(); startError = null; reconnectError = null;
+  dismissedEnd = agent?.run ?? null; continued = null; startError = null;
   if (presentation) leavePresentation();
   closeModal(); render();
 }
@@ -259,9 +241,9 @@ function continueRun(run: Continuation) {
   if (!next) return;
   continued = run;
   prefs.goal = next;
-  resetSharing();
+  if (modelOnly(next)) prefs.mode = "model";
   store.set("goal", prefs.goal);
-  dismissedEnd = endId(); startError = null; reconnectError = null;
+  dismissedEnd = agent?.run ?? null; startError = null;
   if (presentation) leavePresentation();
   closeModal(); render();
 }
@@ -292,8 +274,8 @@ function openReplay(id: string) {
 function liveLabel() {
   if (!snapshotFresh) return "Stale";
   if (agent?.phase === "ended") return resultLabel(agent.result, agent.won);
-  if (agent?.phase === "starting") return agent.reconnectFrom ? "Reconnecting" : "Starting";
-  if (agent?.phase === "stopping") return agent.modelStop ? "Saving" : "Stopping";
+  if (agent?.phase === "starting") return "Starting";
+  if (agent?.phase === "stopping") return "Stopping";
   return video.state === "live" ? "Live" : video.state === "lost" ? "Stale" : "Unknown";
 }
 function liveStatus() { const label = liveLabel(); return h("span", { class: `live${label === "Live" ? " is-live" : ""}`, role: "status" }, label === "Live" ? h("i", { "aria-hidden": "true" }) : null, label); }
@@ -333,69 +315,45 @@ function stopButton() {
   return h("button", { id: "stop-run", class: `btn stop${armed ? " armed" : ""}`, disabled: stopLocked(), onclick: () => void stop() },
     agent?.phase === "stopping" ? "Stopping…" : armed ? "Stop? Confirm" : "Stop run");
 }
-function reconnectControl(request: ReconnectRequest, primary = false) {
-  const pending = reconnectPending === request.run;
-  return h("div", { class: "reconnect" },
-    h("p", { class: "muted" }, "Reconnect checks the original model and resumes play. ",
-      jev?.connected ? "OpenAI and Jev receive gameplay data." : jev ? "OpenAI receives gameplay data."
-        : "OpenAI and any connected Jev service receive gameplay data.", " Charges may apply.",
-      request.wikiEnabled ? ` ${wikiNotice}` : null),
-    h("button", { id: primary ? "reconnect-model" : undefined, class: "btn reconnect-button",
-      disabled: changesLocked(), onclick: () => void reconnect(request) },
-      pending ? "Checking saved world…" : request.hasContext ? "Reconnect" : "Reconnect world only"),
-    reconnectError?.run === request.run ? h("p", { class: "bad", role: "alert" }, reconnectError.message) : null);
-}
 function endCard() {
   const snapshot = agent!;
-  const notice = recoveryNotice(snapshot);
-  return h("div", { class: `endcard${notice ? " recovery" : ""}`, role: "region", "aria-label": "Run result" },
-    h("h2", { class: notice ? "bad" : snapshot.won === true ? "ok" : "" }, notice?.title ??
-      (snapshot.goal === "custom" && snapshot.result === "unverified" ? "Custom goal · Unverified" : resultLabel(snapshot.result, snapshot.won))),
-    notice ? h("p", { role: "status" }, notice.detail) :
+  return h("div", { class: "endcard", role: "region", "aria-label": "Run result" },
+    h("h2", { class: snapshot.won === true ? "ok" : "" }, snapshot.goal === "custom" && snapshot.result === "unverified"
+      ? "Custom goal · Unverified" : resultLabel(snapshot.result, snapshot.won)),
     snapshot.won !== true && snapshot.result !== "interrupted" && snapshot.result !== "died" && snapshot.result !== "wall_limit"
       ? h("p", { class: snapshot.goal === "custom" && snapshot.result === "unverified" ? "" : "bad", role: "status" }, snapshot.status) : null,
-    snapshot.retryReconnect ? null : h("p", {}, `${clock(snapshot.elapsedMs)} · ${deaths(snapshot.deaths)}`),
-    ladder.steps.length && !snapshot.retryReconnect ? h("p", { class: "end-milestones" }, `Milestones observed: ${ladder.count}/${ladder.steps.length}`) : null,
-    notice?.request ? h("p", { class: "model" }, modelLabel(snapshot)) : null,
-    notice?.request ? reconnectControl(notice.request, true) : null,
-    h("div", { class: "row" }, h("button", { id: "new-run", class: "btn", disabled: busy, onclick: newRun }, notice ? "Back to launcher" : "New run"),
-      snapshot.canContinue === true ? h("button", { id: "continue-run", class: "btn", disabled: changesLocked(), onclick: () => { const run = currentRun(); if (run) continueRun(run); } },
-        notice ? "Continue with new settings" : "Continue this world") : null,
-      snapshot.run && !snapshot.retryReconnect ? h("button", { id: "watch-replay", class: "btn", onclick: () => openReplay(snapshot.run!) }, "Watch replay") : null));
+    h("p", {}, `${clock(snapshot.elapsedMs)} · ${deaths(snapshot.deaths)}`),
+    ladder.steps.length ? h("p", { class: "end-milestones" }, `Milestones observed: ${ladder.count}/${ladder.steps.length}`) : null,
+    h("div", { class: "row" }, h("button", { id: "new-run", class: "btn", onclick: newRun }, "New run"),
+      snapshot.canContinue === true ? h("button", { id: "continue-run", class: "btn", disabled: changesLocked(), onclick: () => { const run = currentRun(); if (run) continueRun(run); } }, "Continue this world") : null,
+      snapshot.run ? h("button", { id: "watch-replay", class: "btn", onclick: () => openReplay(snapshot.run!) }, "Watch replay") : null));
 }
 function videoSurface() {
   const snapshot = agent!;
   const picture = h("div", { class: "vid" }, h("div", { id: "live-picture", "data-preserve": "true" }));
-  const notice = recoveryNotice(snapshot);
-  if (snapshot.phase === "stopping" && notice) picture.append(h("div", { class: "endcard recovery", role: "alert" },
-    h("h2", { class: "bad" }, notice.title), h("p", {}, notice.detail)));
-  else if (snapshot.phase === "starting" && snapshot.reconnectFrom) picture.append(h("div", { class: "endcard recovery", role: "status" },
-    h("h2", {}, "Reconnecting"), h("p", {}, snapshot.status), h("p", {}, modelLabel(snapshot))));
-  else if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
+  if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
     snapshot.phase === "starting" ? snapshot.status : snapshot.phase === "stopping" ? "Saving the world…" :
     video.state === "lost" ? "Video interrupted" : "Waiting for video…"));
   if (snapshot.phase === "playing" && (video.state === "lost" || !snapshotFresh)) picture.append(h("div", { class: "frame-status" },
     h("span", {}, "Stale"), video.state === "lost" ? h("button", { class: "btn", id: "retry-video", onclick: () => { if (agent?.run) { video.setRun(agent.run, true); render(); } } }, "Reconnect video") : null));
-  if (snapshot.phase === "ended" && dismissedEnd !== endId()) picture.append(endCard());
+  if (snapshot.phase === "ended" && dismissedEnd !== snapshot.run) picture.append(endCard());
   return picture;
 }
 function runScreen() {
   const snapshot = agent!;
-  const left = h("div", { class: "left" }, h("section", { class: "frame", "aria-label": "Minecraft gameplay" }, videoSurface()));
-  left.append(thoughtFeed({ id: "live-feed", thoughts, live: liveThought, waiting: active(), loading: snapshot.thoughtCount > thoughts.length, state: feedState,
+  const left = h("div", { class: `left${snapshot.strategy === "model" ? "" : " player-only"}` }, h("section", { class: "frame", "aria-label": "Minecraft gameplay" }, videoSurface()));
+  if (snapshot.strategy === "model") left.append(thoughtFeed({ id: "live-feed", thoughts, live: liveThought, waiting: active(), loading: snapshot.thoughtCount > thoughts.length, state: feedState,
     changed: render, unavailable: thoughtsUnavailable }));
   const advice = snapshot.strategyOutcome === "provider_unavailable" ? "Advice unavailable"
     : snapshot.strategyOutcome === "no_advice_applied" ? "No advice applied" : "With model";
   const aside = h("aside", {}, h("div", { class: "goal" }, h("h2", {}, GOAL_NAMES[snapshot.goal ?? "diamond_pickaxe"])),
     snapshot.objective ? h("p", { class: "objective-text" }, snapshot.objective) : null,
-    snapshot.reconnectFrom && snapshot.phase === "playing" ? h("span", { class: "continued", role: "status" },
-      snapshot.reconnectContext ? "Reconnected with context" : "Reconnected · World only")
-      : snapshot.continuedFrom && !snapshot.retryReconnect ? h("span", { class: "continued" }, "Continued") : null,
-    plan.view(ladder, Infinity, () => openModal("plan")),
+    snapshot.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
+    snapshot.strategy === "model" ? plan.view(ladder, Infinity, () => openModal("plan")) : h("div", { class: "raise ladder-panel" }, pathList(ladder)),
     h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
       h("div", { class: "meta" }, h("span", {}, "Deaths ", h("b", {}, snapshot.deaths === null ? "Unknown" : String(snapshot.deaths))))),
     h("button", { id: "inventory-open", class: "btn invb", disabled: !snapshot.slots, onclick: () => openModal("inventory") }, h("span", {}, "Inventory"), h("kbd", {}, "E")),
-    h("div", { class: "foot" }, h("span", { class: "model" }, `${modelLabel(snapshot)} · ${advice}`), active() ? stopButton() : null));
+    h("div", { class: "foot" }, h("span", { class: "model" }, snapshot.strategy === "model" ? `${modelLabel(snapshot)} · ${advice}` : "Player only"), active() ? stopButton() : null));
   return h("main", { id: "run-screen" }, left, aside);
 }
 
@@ -443,14 +401,17 @@ function observeEvents() {
 }
 function presentationScreen() {
   const snapshot = agent!;
+  const current = ladder.current, now = ladder.steps[current], next = ladder.steps.slice(current + 1).find((_, offset) => !ladder.done(current + offset + 1));
   const caption = liveThought ?? thoughts.at(-1)?.text;
-  const action = plan.current();
+  const action = snapshot.strategy === "model" ? plan.current() : null;
   return h("div", { class: "pv", id: "presentation-screen" }, videoSurface(),
     h("div", { class: "ptop" },
       h("div", { class: "pchain" }, ladder.steps.length ? pathList(ladder, true) : null,
-        h("p", {}, snapshot.won === true ? "Goal verified" : action?.label ?? "Awaiting plan")),
+        h("p", {}, snapshot.won === true ? "Goal verified" : action ? action.label
+          : snapshot.strategy === "model" ? "Awaiting plan" : now ? h("span", {}, "Now ", h("b", {}, now.label)) : "Unknown",
+          snapshot.strategy !== "model" && snapshot.won !== true && next ? h("span", {}, " › next ", h("i", {}, next.label)) : null)),
       h("div", { class: "pr" }, liveStatus(), h("div", { class: "presentation-vitals" }, ...vitals(snapshot.health, snapshot.food, true)), h("time", { class: "clock" }, clock(snapshot.elapsedMs)))),
-    caption ? h("div", { class: "cap3" }, h("p", {}, caption, liveThought ? h("b", { class: "caret", "aria-hidden": "true" }) : null)) : null,
+    snapshot.strategy === "model" && caption ? h("div", { class: "cap3" }, h("p", {}, caption, liveThought ? h("b", { class: "caret", "aria-hidden": "true" }) : null)) : null,
     eventBanner ? h("div", { class: "event-banner", role: "status" }, eventBanner) : null,
     h("button", { id: "present-exit", class: "pexit btn", onclick: leavePresentation }, "Exit (Esc)"));
 }
@@ -463,7 +424,6 @@ function modelControls() {
   const stale = level && !levels.includes(level);
   const modelSelect = h("select", { id: "model-select", disabled: busy || !options.length, onchange: (event: Event) => {
     prefs.model = (event.currentTarget as HTMLSelectElement).value;
-    resetSharing();
     saveModelPreferences();
     startError = null;
     render();
@@ -493,46 +453,40 @@ function launcherScreen() {
   // Art routes require the local session established before setup is loaded.
   if (!launcher) return h("div", { class: "launch", id: "launcher-screen", role: "status" }, "Connecting to the local service…");
   const blocker = startBlocker();
-  const selected = selectedModel();
   const goals = h("div", { class: "goals", role: "group", "aria-label": "Goal" });
-  for (const goal of SURVIVAL_AGENT_GOALS) goals.append(h("button", { id: `goal-${goal}`, class: `g${prefs.goal === goal ? " sel" : ""}`, "aria-pressed": String(prefs.goal === goal), disabled: busy || !goalAllowed(continued, goal),
+  for (const goal of SURVIVAL_AGENT_GOALS) goals.append(h("button", { id: `goal-${goal}`, class: `g${prefs.goal === goal ? " sel" : ""}`, "aria-pressed": String(prefs.goal === goal), disabled: !goalAllowed(continued, goal),
     onclick: () => {
       prefs.goal = goal;
+      if (modelOnly(goal)) prefs.mode = "model";
       store.set("goal", goal); startError = null; render();
     } }, spriteImage(GOAL_ICONS[goal], 36), h("span", {}, GOAL_NAMES[goal])));
+  const modes = h("div", { class: "mode", role: "group", "aria-label": "Player mode" }, ...(["deterministic", "model"] as const).map(mode =>
+    h("button", { id: `mode-${mode}`, class: `btn${prefs.mode === mode ? " sel" : ""}`, "aria-pressed": String(prefs.mode === mode),
+      disabled: mode === "deterministic" && modelOnly(prefs.goal),
+      onclick: () => { prefs.mode = mode; store.set("mode", mode); startError = null; render(); } }, mode === "model" ? "With model" : "Player only")));
   return h("div", { class: "launch", id: "launcher-screen" }, h("div", { class: "lp raise" },
     h("h2", {}, continued ? "Continue this world" : "New run"),
     continued ? h("div", { class: "continue-source" }, h("span", { class: "continued" }, "Continued"), h("span", {}, GOAL_NAMES[continued.goal]),
-      h("button", { class: "btn", id: "detach-world", disabled: busy, onclick: newRun }, "New run")) : null,
+      h("button", { class: "btn", id: "detach-world", onclick: () => { continued = null; render(); } }, "New run")) : null,
     goals,
     prefs.goal === "custom" ? h("label", { class: "objective-field" }, "What should the player do?",
-      h("input", { id: "objective", type: "text", class: "inset", maxLength: 500, autocomplete: "off", value: objective, disabled: busy,
+      h("input", { id: "objective", type: "text", class: "inset", maxLength: 500, autocomplete: "off", value: objective,
         placeholder: "Build a shelter beside a river and sleep there",
         oninput: (e: Event) => { objective = (e.currentTarget as HTMLInputElement).value; startError = null; render(); } }),
       h("span", { class: "muted" }, "Only the model judges completion. Your goal goes to the model and stays in local history.")) : null,
     prefs.goal === "beat_game" ? h("p", { class: "note" }, continued
       ? "Practice only. A verified victory requires a fresh world."
-      : "Defeat the Ender Dragon and enter the exit portal in one run.") : null,
-    modelControls(),
-    selected ? h("p", { class: "note", id: "context-limit", role: "status" }, contextLabel(selected.context_limits)) : null,
-    preferenceError ? h("p", { class: "note bad", role: "alert" }, preferenceError) : null,
-    h("label", { class: "check world-memory" },
-      h("input", { id: "remember-world", type: "checkbox", checked: rememberWorld, disabled: busy || !selected,
-        onchange: (event: Event) => { rememberWorld = (event.currentTarget as HTMLInputElement).checked; } }),
-      continued ? "Share saved coordinates, if available, with this model and account. Save new locations too."
-        : "Save observed locations for later runs in this world."),
-    h("label", { class: "check wiki-choice" },
-      h("input", { id: "use-wiki", type: "checkbox", checked: wiki, disabled: busy || !selected,
-        onchange: (event: Event) => { wiki = (event.currentTarget as HTMLInputElement).checked; } }),
-      h("span", {}, h("b", {}, "Allow Wiki lookups. "), wikiNotice)),
-    h("p", { class: "note", id: "sharing-notice" },
-      "OpenAI receives your goal, position, inventory and observations.",
-      jev?.connected ? " Jev also receives tactical details." : !jev ? " Jev may also receive tactical details." : "",
-      " Model calls may incur charges."),
+      : "Defeat the Ender Dragon and enter the exit portal in one run. Requires a model.") : null,
+    modes,
+    prefs.mode === "model" ? modelControls() : null,
+    prefs.mode === "model" && preferenceError ? h("p", { class: "note bad", role: "alert" }, preferenceError) : null,
+    prefs.mode === "model" ? h("p", { class: "note" }, jev?.connected
+      ? "Sends inventory, status and what the player sees to OpenAI and Jev."
+      : "Sends inventory, status and what the player sees to OpenAI.") : null,
     h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : "Start run"),
     startError ? h("div", { class: "blocker bad", role: "alert" }, startError) : null,
     blocker ? h("div", { class: "blocker", role: "status" }, h("span", {}, blocker),
-      !readinessFresh || !launcher.eulaAccepted || readiness?.checks.some(check => !check.ready) || !models().length
+      blocker && (!readinessFresh || !launcher?.eulaAccepted || readiness?.checks.some(check => !check.ready) || prefs.mode === "model" && !launcher?.auth.authenticated)
         ? h("button", { class: "text-button", id: "blocker-settings", onclick: () => openModal("settings") }, "Settings") : null) : null));
 }
 
@@ -609,17 +563,17 @@ function render() {
       const node = document.getElementById(id);
       return { id, node, top: node?.scrollTop ?? 0, height: node?.scrollHeight ?? 0 };
     });
-    const running = !!agent && (active() || agent.phase === "ended" && dismissedEnd !== endId() && endId() !== null);
+    const running = !!agent && (active() || agent.phase === "ended" && dismissedEnd !== agent.run && agent.run !== null);
     const screen = h("div", { class: `H${presentation ? " presenting" : ""}`, id: "hearth" });
     if (presentation && running) screen.append(presentationScreen());
     else { if (presentation) presentation = false; screen.append(header(), running ? runScreen() : launcherScreen()); }
     const dialog = modal === "settings" ? settingsDialog() : modal === "inventory" ? inventoryDialog()
-      : modal === "history" ? history.view(closeModal, openReplay, continueRun, reconnectControl, changesLocked())
+      : modal === "history" ? history.view(closeModal, openReplay, continueRun, changesLocked())
       : modal === "plan" ? h("dialog", { class: "raise plan-dialog", "aria-labelledby": "plan-title",
         oncancel: (e: Event) => { e.preventDefault(); closeModal(); } },
         h("div", { class: "dialog-heading" }, h("h2", { id: "plan-title" }, "Player plan"),
           h("button", { class: "btn", onclick: closeModal }, "Close")), plan.diagram(Infinity))
-      : modal === "replay" ? replay.view(closeModal, () => openModal("history"), continueRun, reconnectControl, changesLocked()) : null;
+      : modal === "replay" ? replay.view(closeModal, () => openModal("history"), continueRun, changesLocked()) : null;
     if (dialog) screen.append(dialog);
     if ((requestError || connectionError) && modal !== "settings" && !presentation) screen.append(h("div", { class: "toast", role: "alert" },
       h("span", {}, requestError ?? connectionError), h("button", { class: "text-button", onclick: () => { requestError = null; connectionError = null; render(); } }, "Dismiss")));

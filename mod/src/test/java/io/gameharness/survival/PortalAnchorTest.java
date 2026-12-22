@@ -568,6 +568,7 @@ final class PortalAnchorTest {
         var inventory = TaskRunner.class.getDeclaredField("pendingDropSlots");
         inventory.setAccessible(true);
         inventory.set(runner, List.of());
+        runner.setModelControlled(true);
     }
 
     @Test void delayedFrameDuringAnIdleLookKeepsTheQuotedCast() throws ReflectiveOperationException {

@@ -14,11 +14,9 @@ import { macRecorderProblem } from "./recorder-tools.ts";
 import { macCapture, macRecordingFps } from "./mac-capture.ts";
 import { macOS, toolPath } from "./platform.ts";
 import { openEntry } from "./directory.ts";
-import { assertLaunchMemory, watchMemory } from "./memory-pressure.ts";
 import { AttemptClock } from "./attempt-clock.ts";
 import { ModelActorCompatibilityError } from "../minecraft/mod-artifact.ts";
-import { composeMacroStrategist, type StrategistOptions } from "../strategist/strategist.ts";
-import { DiagnosticTrial, diagnosticOrderFor, type DiagnosticOrder } from "../diagnostics/orders.ts";
+import { composeMacroStrategist } from "../strategist/strategist.ts";
 import { offlineUuid, poolDiagnosticServerProperties, poolDiagnosticWorld, provisionPoolDiagnostic } from "../diagnostics/pool.ts";
 import { closedParentDeath, LIFE_RECEIPTS, LifeLedger, lifeReceiptReader,
   RESPAWN_MARKER, RESPAWN_TIMEOUT_MS } from "./lives.ts";
@@ -29,7 +27,6 @@ import { finalPauseEvidence, PAUSE_DIAGNOSTICS } from "./pause-evidence.ts";
 import { readStrategy, reasoningStartupFailure, type StrategyOptions } from "./strategy-options.ts";
 import { readSavedPlayerStats, resourcePickupDeltas, savedDeathDelta, verifySurvival } from "./verify.ts";
 import { openOperatorStop, serverSaveEvidence } from "./operator-stop.ts";
-import { closedReconnect, closedWorldMemory, collectWorldMemory, MODEL_STOP, type WorldMemory } from "./world-memory.ts";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 const RUNTIME = path.join(ROOT, "local/runtime");
@@ -55,6 +52,9 @@ const SERVER_SHUTDOWN_LIMITS = {
   finalExitMs: 30_000,
   gracefulTotalMs: 180_000,
   termMs: 10_000,
+} as const;
+const DETERMINISTIC_STRATEGY = {
+  strategy: "deterministic", model: null, task: null, limits: { requestTimeoutMs: 0 },
 } as const;
 type Exit = { code: number | null; signal: NodeJS.Signals | null };
 type Owned = { child: ChildProcess; closed: Promise<Exit>; exit?: Exit };
@@ -106,76 +106,22 @@ class Stop extends Error {
   constructor(readonly status: Status, message: string) { super(message); }
 }
 
-type ModelFailure = "memory" | Parameters<NonNullable<StrategistOptions["onFailure"]>>[1];
-
-// The actor atomically replaces progress.json and keeps a terminal win intact.
-// Capture the publication present at failure, before any asynchronous shutdown.
-function progressPublication(dir: string) {
-  try {
-    const file = lstatSync(path.join(dir, "progress.json"), { bigint: true });
-    if (file.isFile() && file.nlink === 1n && file.uid === BigInt(process.getuid!()))
-      return `${file.dev}:${file.ino}:${file.ctimeNs}:${file.size}`;
-  } catch { /* No publication to recover. */ }
-}
-
-/** Abort immediately and let the existing owner drain the client and server.
- * The private status marker contains only categories, never provider text. */
-export function modelStopChannel(dir: string, signal: AbortSignal,
-    abort: (status: "interrupted" | "failed", reason: string) => void) {
-  let kind: ModelFailure | undefined;
-  let notice: Promise<void> | undefined;
-  let atLoss: { publication: string; atMs: number } | undefined;
-  const marker = (stage: "saving" | "saved" | "failed") =>
-    ({ v: 1, kind, stage, serverSaved: stage === "saved", reconnectable: false, hasContext: false });
-  return {
-    get active() { return kind !== undefined; },
-    onFailure(reason: string, failure: ModelFailure) {
-      if (signal.aborted || kind) return;
-      kind = failure;
-      if (kind === "network" || kind === "memory") {
-        const publication = progressPublication(dir);
-        if (publication) atLoss = { publication, atMs: Date.now() };
-      }
-      notice = privateJson(path.join(dir, MODEL_STOP), marker("saving")).catch(() => {});
-      abort(kind === "network" || kind === "memory" ? "interrupted" : "failed", reason);
-    },
-    // Called with the validated terminal file after the exact client has
-    // exited and the lifecycle ledger has consumed its final receipts.
-    priorVictory(goal: Goal, progress: Progress | null, ledger: LifeLedger) {
-      if (!atLoss || !progress?.alive || progress.health <= 0 || progress.failure !== undefined ||
-          !ledger.currentPlaying(progress) || goalSignal(goal, progress) !== "won" ||
-          progressPublication(dir) !== atLoss.publication) return;
-      return { progress, atMs: atLoss.atMs };
-    },
-    async result(serverSaved: boolean) {
-      await notice;
-      if (kind) return marker(serverSaved ? "saved" : "failed");
-    },
-  };
-}
-
 const usage = `GameHarness Survival
 
-Usage: bun run play:agent [--parallel-world] [--remember-world] [--wiki] [--diagnostic-reveal-ores] --strategy model --model PROVIDER/MODEL [--reasoning LEVEL] [--task TEXT] GOAL [(--continue-from | --reconnect-from | --recover-crash-autosave | --recover-orphan-autosave) RUN_BASENAME]
-       bun run play:agent GOAL --replay-incident RUN_BASENAME --diagnostic-order KIND:TARGET:COUNT
+Usage: bun run play:agent [--parallel-world] [--diagnostic-reveal-ores] [--strategy model --model PROVIDER/MODEL [--reasoning LEVEL] [--task TEXT]] GOAL [(--continue-from | --recover-crash-autosave | --recover-orphan-autosave | --replay-incident) RUN_BASENAME]
        bun run diagnose:pool
 
 GOAL: ${GOALS.join(" | ")}
-Ordinary play requires an explicit model and sends it gameplay observations. Only a fresh, unaided campaign can verify beat_game.
+beat_game and custom require --strategy model. Only a fresh, unaided campaign can verify beat_game.
 Use --task "Find a dungeon" custom for a one-line objective (up to 500 characters). Model reports are unverified.
 --reasoning LEVEL: auto (default) | ${REASONING_LEVELS.join(" | ")}. Explicit levels require model support.
 --continue-from copies an eligible closed Survival world or saved portal checkpoint.
---reconnect-from retries a saved network interruption with the original goal, model, account and options.
-It restores the same world and available strategy context even without --remember-world.
---wiki enables background lookups of predefined public Minecraft Wiki topics. No coordinates or raw prompts are sent to the wiki.
---remember-world saves private observations for later reuse. With --continue-from it also shares matching
-parent locations with the selected model, even if the account changed. Omit for a continuation without history.
 --recover-crash-autosave explicitly copies an ordinary autosave after a host reboot.
 --recover-orphan-autosave requires SURVIVAL_AGENT_ORPHAN_SCOPE and confirmed source closure.
---replay-incident tries one explicit order in a diagnostic copy, e.g. --diagnostic-order cast_portal:shore:1.
+--replay-incident uses the diagnostic lane; it is not fresh gameplay.
 --diagnostic-reveal-ores exposes loaded ore coordinates and cannot establish campaign proof or be continued.
 --parallel-world uses the second lane for ordinary fresh or clean continuation runs.
-The player can finish active work and react to danger while waiting for the model.
+Model advice is asynchronous; local play continues without a reply.
 Build with bun run build:agent first; requires Java 21, FFmpeg, EULA consent and an official Launcher session.
 Stop with bun run stop:agent RUN_BASENAME. Only a verified goal exits 0.`;
 
@@ -186,36 +132,23 @@ const parallelWorldUsage = "--parallel-world is only available for ordinary fres
 function readParallelWorld(rawArgs: string[]) {
   let parallelWorld = false;
   let revealOres = false;
-  let rememberWorld = false;
-  let wiki = false;
-  let order: string | undefined;
   const args: string[] = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i]!;
     if (arg === "--parallel-world") {
       if (parallelWorld) throw new Error("Repeated --parallel-world.");
       parallelWorld = true;
-    } else if (arg === "--wiki") {
-      if (wiki) throw new Error("Repeated --wiki.");
-      wiki = true;
-    } else if (arg === "--remember-world") {
-      if (rememberWorld) throw new Error("Repeated --remember-world.");
-      rememberWorld = true;
     } else if (arg === "--diagnostic-reveal-ores") {
       if (revealOres) throw new Error("Repeated --diagnostic-reveal-ores.");
       revealOres = true;
-    } else if (arg === "--diagnostic-order") {
-      if (order !== undefined || !rawArgs[i + 1]) throw new Error("Invalid or repeated --diagnostic-order.");
-      order = rawArgs[++i];
     } else {
       args.push(arg);
       // Leave strategy option values intact, even when they look like lane flags.
-      if ((arg === "--task" || arg === "--model" || arg === "--reasoning") && i + 1 < rawArgs.length)
-        args.push(rawArgs[++i]!);
+      if ((arg === "--task" || arg === "--reasoning") && i + 1 < rawArgs.length) args.push(rawArgs[++i]!);
     }
   }
   if (parallelWorld && args[0]?.startsWith("--diagnostic-")) throw new Error(parallelWorldUsage);
-  return { args, parallelWorld, revealOres, rememberWorld, wiki, order };
+  return { args, parallelWorld, revealOres };
 }
 
 function parseArgs(args: string[]) {
@@ -223,7 +156,7 @@ function parseArgs(args: string[]) {
   const pool = rawGoal === "--diagnostic-pool";
   const goal = pool ? "nether_portal" : GOALS.find((item) => item === rawGoal);
   if (!goal || (pool && args.length > 1) || (!pool && args.length !== 1 && (args.length !== 3 ||
-      (flag !== "--continue-from" && flag !== "--reconnect-from" && flag !== "--recover-crash-autosave" &&
+      (flag !== "--continue-from" && flag !== "--recover-crash-autosave" &&
         flag !== "--recover-orphan-autosave" && flag !== "--replay-incident") ||
       !parentRun || !RUN_BASENAME.test(parentRun)))) {
     throw new Error(usage);
@@ -231,7 +164,7 @@ function parseArgs(args: string[]) {
   const diagnostic: Diagnostic | undefined = pool ? "pool" : flag === "--replay-incident" ? "incident-replay" : undefined;
   const recoveryMode = flag === "--recover-crash-autosave" ? "previous-boot" as const :
     flag === "--recover-orphan-autosave" ? "same-boot" as const : undefined;
-  return { goal, parentRun, diagnostic, recoveryMode, reconnect: flag === "--reconnect-from" };
+  return { goal, parentRun, diagnostic, recoveryMode };
 }
 
 async function isolatedDisplay() {
@@ -282,7 +215,7 @@ async function isolatedDisplay() {
   }
 }
 
-async function verifyInputs(actorJar: string) {
+async function verifyInputs(actorJar: string, requiresModelWorkWire: boolean) {
   const ffmpeg = Bun.which("ffmpeg");
   if (!ffmpeg) throw new Error("ffmpeg is required for the run recording.");
   if (macOS) {
@@ -301,7 +234,9 @@ async function verifyInputs(actorJar: string) {
   }
   await access(SERVER_JAR, constants.R_OK);
   await access(actorJar, constants.R_OK).catch(() => {
-    throw new ModelActorCompatibilityError();
+    if (requiresModelWorkWire) throw new ModelActorCompatibilityError();
+    throw new Error(actorJar === AGENT_JAR ? "Run `bun run build:agent` to build survival-agent-1.0.jar first." :
+      "The ordinary run's pinned actor artifact is unavailable.");
   });
   const java21 = "/usr/lib/jvm/java-21-openjdk-amd64/bin/java";
   const java = process.env.JAVA_HOME ? JAVA :
@@ -553,7 +488,6 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
         outcome.startedAt !== declaration.startedAt || !time(outcome.finishedAt) ||
         !STATUSES.includes(outcome.status) || (won && outcome.verification?.verified !== true) ||
         (outcome.operatorStop !== undefined && outcome.operatorStop?.serverSaved !== true) ||
-        (outcome.modelStop !== undefined && outcome.modelStop?.serverSaved !== true) ||
         outcome.exits?.server?.code !== 0 || outcome.exits.server.signal !== null) throw invalid();
     if (portalSave) {
       const progress = outcome.progress;
@@ -573,8 +507,6 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
       }
     }
     const history = path.join(root, "history.jsonl");
-    let memory: ReturnType<typeof closedWorldMemory>;
-    let reconnect: ReturnType<typeof closedReconnect>;
     const { size } = await regular(history);
     const file = await open(history, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
@@ -596,19 +528,11 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
       if (bytesRead !== tail.length || !text.endsWith("\n")) throw invalid();
       const closed = JSON.parse(text.slice(text.lastIndexOf("\n", text.length - 2) + 1, -1));
       if (closed?.event !== "closed" || closed.status !== outcome.status || !time(closed.at)) throw invalid();
-      const optedIn = !historic && declaration.rememberWorld === true && declaration.strategy?.strategy === "model" &&
-        declaration.executionSlot === outcome.executionSlot && declaration.claimScope === outcome.claimScope &&
-        !declaredRecovery && !recordedRecovery && closed.worldMemory;
-      const network = !historic && !portalSave && !declaredRecovery && !recordedRecovery &&
-        declaration.claimScope === outcome.claimScope && closed.reconnect;
-      if (portalSave || optedIn || network) {
+      if (portalSave) {
         const lines = text.trimEnd().split("\n");
-        let drain;
-        try { drain = JSON.parse(lines[lines.length - 2] ?? "null"); } catch {}
-        const saved = drain?.event === "server_drained" && drain.dimensionsSaved === true && drain.escalation === null;
-        if (portalSave && !saved) throw invalid();
-        if (optedIn && saved) memory = closedWorldMemory(parentRun, outcome, closed.worldMemory);
-        if (network && saved) reconnect = closedReconnect(parentRun, declaration, outcome, closed.reconnect);
+        const drain = JSON.parse(lines[lines.length - 2] ?? "null");
+        if (drain?.event !== "server_drained" || drain.dimensionsSaved !== true || drain.escalation !== null)
+          throw invalid();
       }
     } finally { await file.close(); }
     if (goal !== "checkpoint") await regular(path.join(root, "screen.mp4"));
@@ -638,7 +562,7 @@ async function closedWorld(parentRun: string, signal: AbortSignal, roots: readon
       }
     }
     const hadDeath = outcome.status === "died" || (outcome.lifecycle?.deaths ?? 0) > 0;
-    return { root, rootInode, device, world, historic, checkpoint: goal === "checkpoint", memory, reconnect,
+    return { root, rootInode, device, world, historic, checkpoint: goal === "checkpoint",
       progress: hadDeath ? null : outcome.progress as Progress | null,
       parentDeath: closedParentDeath(parentRun, outcome) };
   } catch {
@@ -695,24 +619,6 @@ async function pinSavedRun(source: Pick<SavedWorld, "root" | "rootInode" | "devi
   } finally {
     if (!keep) await parent.close();
   }
-}
-
-/** Reconnect never redirects to a portal checkpoint or a different goal.
- * History lists can defer the full save digest until the user chooses retry. */
-export async function reconnectSource(run: string, roots: readonly string[], verifySave = true) {
-  const goal = GOALS.find(value => value === run.slice(25, -7));
-  if (!goal || !RUN_BASENAME.test(run)) return null;
-  const signal = AbortSignal.timeout(STARTUP_MS);
-  try {
-    const source = await closedWorld(run, signal, roots, goal);
-    if (!source.reconnect) return null;
-    const pinned = await pinSavedRun(source, signal);
-    if (!pinned) return null;
-    try {
-      return await source.reconnect.available(pinned.read, verifySave ? pinned.fd : undefined, signal)
-        ? source.reconnect.request : null;
-    } finally { await pinned.close(); }
-  } catch { return null; }
 }
 
 async function checkWorldTree(world: string, device: number, signal: AbortSignal) {
@@ -789,8 +695,6 @@ export async function preservePortalWorld(run: string, runs = RUNS): Promise<str
         });
       }
     }
-    // The optional companion can fail independently of the checkpoint.
-    await source.memory?.preserve(pinned.read, staging).catch(() => {});
     await rename(staging, destination);
     staging = undefined;
     return destination;
@@ -967,20 +871,14 @@ export function serverProperties(port: number, provisioned = false) {
 
 async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagnostic | undefined,
     strategyOptions?: StrategyOptions,
-    { recoveryMode, orphanScope, parallelWorld = false, revealOres = false, rememberWorld = false, wiki = false, reconnect = false, diagnosticOrder }: {
-      diagnosticOrder?: DiagnosticOrder;
-      rememberWorld?: boolean;
-      wiki?: boolean;
-      reconnect?: boolean;
+    { recoveryMode, orphanScope, parallelWorld = false, revealOres = false }: {
       recoveryMode?: "previous-boot" | "same-boot"; orphanScope?: string; parallelWorld?: boolean; revealOres?: boolean;
     } = {}) {
-  if (diagnostic ? !diagnosticOrder || strategyOptions : diagnosticOrder || !strategyOptions)
-    throw new Error("Choose an explicit model for ordinary play or one isolated diagnostic order.");
-  assertLaunchMemory();
   const x11 = macOS ? null : await isolatedDisplay();
   const actorJar = AGENT_JAR;
-  const localOptions = strategyOptions;
-  const { java, ffmpeg } = await verifyInputs(actorJar);
+  const localOptions = !diagnostic ? strategyOptions : undefined;
+  const requiresModelActor = localOptions !== undefined;
+  const { java, ffmpeg } = await verifyInputs(actorJar, requiresModelActor);
   const executionSlot = diagnostic ? undefined : parallelWorld ? "parallel" : "primary";
   const runs = diagnostic ? DIAGNOSTIC_RUNS : RUNS;
   const liveFile = diagnostic ? DIAGNOSTIC_LIVE : parallelWorld ? PARALLEL_LIVE : LIVE;
@@ -1036,28 +934,14 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     } : initialRecovery?.reservation, artifactCampaign ? { campaign: artifactCampaign } : undefined);
     signal.throwIfAborted();
     await mkdir(runs, { recursive: true, mode: 0o700 });
-    // The disk scan can take seconds on a large library. Recheck before any JVM or model work.
-    assertLaunchMemory();
     // Reconfirm the source once this run owns the lane, before opening writers.
     const crash = await readRecovery?.();
     if (crash && initialRecovery && crash.rootInode !== initialRecovery.rootInode)
       throw new Error("Crash autosave source changed during exclusive admission.");
     const recovery = orphan ?? crash;
     const source = recovery ? {
-      ...recovery, historic: false, checkpoint: false, progress: null, parentDeath: null, memory: undefined, reconnect: undefined,
-    } : !parentRun ? null : reconnect ? await closedWorld(parentRun, signal, [RUNS], goal) :
-      await savedWorld(parentRun, goal, signal);
-    let reconnectScope: StrategistOptions["reconnectScope"];
-    if (reconnect) {
-      if (!executionSlot || !localOptions || !source?.reconnect ||
-          source.reconnect.request.goal !== goal || !source.reconnect.matches(executionSlot, localOptions, rememberWorld, wiki))
-        throw new Error("Reconnect requires the original interrupted run, slot, goal, task, model and history choice.");
-      const pinned = await pinSavedRun(source, signal);
-      try {
-        reconnectScope = pinned && await source.reconnect.scope(pinned.read).catch(() => undefined);
-        if (!reconnectScope) throw new Error("Reconnect requires the original private retry record.");
-      } finally { await pinned?.close(); }
-    }
+      ...recovery, historic: false, checkpoint: false, progress: null, parentDeath: null,
+    } : parentRun ? await savedWorld(parentRun, goal, signal) : null;
     const dir = await mkdtemp(path.join(runs, `${new Date().toISOString().replaceAll(":", "-")}-${goal}-`));
     const runDevice = (await lstat(dir)).dev;
     console.log(dir);
@@ -1069,7 +953,6 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       `${JSON.stringify({ at: new Date().toISOString(), ...clock.stamp(), event, ...fields })}\n`,
       { mode: 0o600 },
     );
-    const trial = diagnosticOrder && new DiagnosticTrial(dir, diagnosticOrder);
     const progressFile = path.join(dir, "progress.json");
     const ledger = new LifeLedger(!provisioned);
     const readLifeReceipts = lifeReceiptReader(path.join(dir, LIFE_RECEIPTS));
@@ -1087,21 +970,13 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     const benchmark = diagnostic ? undefined : { goal, verifier: goal === "custom" ? "model-report" : "vanilla-survival", claimScope,
       ...(goal === "beat_game" && claimScope !== "fresh-attempt" ? { practice: true } : {}),
       ...(oreAssistance ? { campaignProof: false, assistance: oreAssistance.kind } : {}) };
-    const memory = localOptions && !revealOres && !recovery ? collectWorldMemory() : undefined;
-    let restored: Pick<WorldMemory, "initial" | "reconnect"> | undefined;
-    const modelChannel = modelStopChannel(dir, signal, abort);
-    const immediateWork = !!localOptions && !diagnostic && !oreAssistance && !revealOres && goal !== "custom";
     const expeditionAdvisor = localOptions && composeMacroStrategist({
-      immediateWork,
       model: localOptions.model,
       ...(capture ? { elapsedMs: () => clock.stamp().elapsedMs } : {}),
-      wiki, worldMemory: memory?.bridge,
-      reconnect, reconnectScope,
-      prepareOpening: !source && !revealOres,
-      onFailure: modelChannel.onFailure,
       dir, goal, startedAt, objective: localOptions.task ?? "", authDirectory: process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
       ...(!revealOres ? { experiencePath: path.join(AGENT_LOCAL, `experience-${executionSlot}.json`) } : {}),
       signal,
+      onAccessFailure: kind => abort("interrupted", `Strategist unavailable: ${kind}.`),
       assertDisplay: () => {
         if (!display.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
       },
@@ -1126,7 +1001,6 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     let claimProgress: PlayingProgress | null = null;
     let goalClaim: { life: number; tick: number; wall_ms: number | null; deaths: number } | null = null;
     let endPlayerFile: string | undefined;
-    let verifiedPlayerFile: string | undefined;
     let firstEndTick: number | null = null;
     let creditsAtMs = 0;
     const statsDirectory = path.join(dir, "server/world/stats");
@@ -1162,32 +1036,21 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     };
     canRelease = false;
     try {
-      watchMemory(signal, (trigger, sample) => {
-        if (signal.aborted) return;
-        const reason = trigger === "unavailable" ? "System memory monitoring failed." : "Low system memory.";
-        modelChannel.onFailure(reason, "memory");
-        console.warn(reason + " Stopping Minecraft and requesting a clean save.");
-        void record("memory_stop", { trigger, sample }).catch(() => {});
-      });
-      startup.throwIfAborted();
-      const agentJarSha256 = await launcher.stageAgentArtifact(actorJar);
+      const agentJarSha256 = await launcher.stageAgentArtifact(actorJar, requiresModelActor || macOS);
       const port = await loopbackPort();
       await privateJson(path.join(dir, "declaration.json"), {
         schemaVersion: 1, startedAt, goal, minecraftVersion: "1.21.4", agentJarSha256,
-        ...(rememberWorld ? { rememberWorld: true } : {}),
-        ...(reconnect ? { reconnectFrom: parentRun } : {}),
         world, claimScope, deathPolicy,
-        ...(diagnosticOrder ? { diagnosticOrder, campaignProof: false } : {}),
         ...(oreAssistance ? { assistance: oreAssistance, campaignProof: false } : {}),
         ...(executionSlot ? { executionSlot } : {}),
         pauseDiagnostics: PAUSE_DIAGNOSTICS,
-        ...(benchmark ? { benchmark, strategy: expeditionAdvisor?.declaration } : {}),
+        ...(benchmark ? { benchmark, strategy: expeditionAdvisor?.declaration ?? DETERMINISTIC_STRATEGY } : {}),
         inactivity: { unchangedMs: STALL_MS, ...(goal === "custom" ? {} : { noGoalMilestoneMs: GOAL_STALL_MS }),
-          action: trial ? "end_diagnostic" : "record_only" },
+          action: provisioned ? "end_diagnostic" : "record_only" },
         connection: { host: "127.0.0.1", port, auth: "host-verified-official-launcher" },
         limits: {
           startupMs: STARTUP_MS, heartbeatMs: HEARTBEAT_MS,
-          ...(trial ? { stallMs: STALL_MS, goalStallMs: GOAL_STALL_MS } : {}),
+          ...(provisioned ? { stallMs: STALL_MS, goalStallMs: GOAL_STALL_MS } : {}),
           ...(artifactCampaign ? { artifactCampaign } : {}),
           serverShutdown: SERVER_SHUTDOWN_LIMITS,
         },
@@ -1248,13 +1111,12 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       if (!orphan) await record("declared");
       if (!provisioned) await writeFile(path.join(dir, RESPAWN_MARKER), "", { mode: 0o600, flag: "wx" });
       meter ??= startMeter();
-      if (trial) await mkdir(path.join(dir, "strategist"), { mode: 0o700 });
       if (expeditionAdvisor) {
         stage = "expedition_startup";
         startup.throwIfAborted();
-        await expeditionAdvisor.prepare();
-        startup.throwIfAborted();
-        await record("expedition_authenticated");
+        // Auto opens authorization in the background. Explicit reasoning requires admission first.
+        await expeditionAdvisor.start();
+        await record("expedition_ready");
       }
       stage = source && !orphan ? "world_copy" : "server_startup";
       if (!orphan) await mkdir(worldDir, { mode: 0o700 });
@@ -1264,21 +1126,12 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         const pinned = await pinSavedRun(source, startup);
         try {
           const copyFd = pinned?.fd;
-          if ((recovery || source.checkpoint || reconnect) && copyFd === undefined)
+          if ((recovery || source.checkpoint) && copyFd === undefined)
             throw new Stop("failed", "Could not pin the original saved world.");
           startup.throwIfAborted();
           await copyWorldTree(copyFd === undefined ? source.world : "/proc/self/fd/3/server/world",
             destination, startup, env, copyFd);
           await checkWorldTree(destination, worldDevice, startup);
-          if (reconnect && pinned) {
-            restored = await source.reconnect?.restore(pinned.read, destination, startup, expeditionAdvisor?.accountScope())
-              .catch(() => undefined);
-            startup.throwIfAborted();
-            if (!restored) throw new Stop("failed", "Reconnect requires the original account, unchanged save and intact retry record.");
-          } else if (rememberWorld && pinned && executionSlot) {
-            restored = { initial: await source.memory?.restore(pinned.read, destination, executionSlot, startup)
-              .catch(() => undefined) };
-          }
         } finally { await pinned?.close(); }
         beforeStats = await readSavedPlayerStats(statsDirectory);
         startup.throwIfAborted();
@@ -1355,10 +1208,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const parentDeath = source?.parentDeath;
       const launched = await launcher.launchAgent({
         runtimeCache: RUNTIME, port, goal, evidenceDir: dir, ...display,
-        immediateWork: immediateWork && expeditionAdvisor?.outcome().systemOne.enabled === true,
         revealOresDiagnostic: revealOres,
-        fresh: !source && !diagnostic,
-        diagnosticOrder: trial?.command,
         onSetup: (phase) => { stage = phase; },
         beforeConnect: provisioned ? async (profileName) => {
           stage = "diagnostic_provisioning";
@@ -1366,19 +1216,6 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           await record("diagnostic_sealed");
           stage = "client_startup";
         } : async (profileName) => {
-          if (memory && /^[A-Za-z0-9_]{1,16}$/.test(profileName))
-            verifiedPlayerFile = `${offlineUuid(profileName)}.json`;
-          if (memory && source && (rememberWorld || reconnect)) {
-            const matches = verifiedPlayerFile && beforeStats?.file === verifiedPlayerFile;
-            if (reconnect && !matches) throw new Stop("failed", "Reconnect requires the original Launcher profile.");
-            if (matches && restored) Object.assign(memory.bridge, restored);
-            if (reconnect) {
-              await record("reconnect_ready", { parentRun, hasContext: !!memory.bridge.reconnect });
-              console.log(memory.bridge.reconnect ? "Reconnecting with the saved observations and strategy." :
-                "Reconnecting to the saved world only. Strategy context was unavailable.");
-            } else console.log(memory.bridge.initial ? "World memory loaded from the selected save." :
-              "World history did not match or was unavailable. Starting with current observations only.");
-          }
           if (goal === "beat_game") {
             endPlayerFile = `${offlineUuid(profileName)}.json`;
             if (beforeStats && beforeStats.file !== endPlayerFile)
@@ -1397,16 +1234,6 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
                 savedDeaths: baseline.after, matchesProfile: beforeStats?.file === `${offlineUuid(profileName)}.json`,
               });
             }
-          }
-          // Run only after all profile, ownership and copied-save checks.
-          // The model can prepare first work while the client is loading.
-          if (expeditionAdvisor) {
-            stage = "expedition_startup";
-            startup.throwIfAborted();
-            await expeditionAdvisor.start();
-            startup.throwIfAborted();
-            await record("expedition_ready");
-            stage = "client_startup";
           }
         },
       }, startup);
@@ -1486,10 +1313,6 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
               : goal === "beat_game" ? "The agent defeated the Ender Dragon and reached the credits."
               : goal === "nether_portal" ? "The agent built a portal and entered the Nether." : `The agent obtained ${goal}.`);
           }
-          if (trial) {
-            const reason = await trial.observe(progress.tick);
-            if (reason) throw new Stop("unverified", reason);
-          }
         }
         if (typeof progress?.failure === "string") {
           throw new Stop(provisioned ? "stalled" : "failed", progress.failure);
@@ -1503,12 +1326,12 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           throw new Stop("heartbeat_lost", "Agent ticks stopped advancing.");
         }
         if (lastProgress?.alive && !materialWarning && now - changedAt >= STALL_MS) {
-          if (trial) throw new Stop("stalled", "The agent stopped moving or changing inventory and health.");
+          if (provisioned) throw new Stop("stalled", "The agent stopped moving or changing inventory and health.");
           materialWarning = true;
           await record("no_material_change", { tick: lastProgress.tick, unchangedMs: Math.round(now - changedAt) });
         }
         if (goal !== "custom" && lastProgress?.alive && !goalWarning && now - goalChangedAt >= GOAL_STALL_MS) {
-          if (trial) throw new Stop("goal_stalled", "The agent reached no new goal milestone for five minutes.");
+          if (provisioned) throw new Stop("goal_stalled", "The agent reached no new goal milestone for five minutes.");
           goalWarning = true;
           await record("no_goal_milestone", { tick: lastProgress.tick, unchangedMs: Math.round(now - goalChangedAt) });
         }
@@ -1517,13 +1340,12 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       signal.throwIfAborted();
     } catch (error) {
       if (operatorStop) result = operatorStop;
-      else if (modelChannel.active && signal.reason instanceof Stop) result = signal.reason;
       else if (error instanceof Stop) result = error;
       else if (signal.reason instanceof Stop) result = signal.reason;
       else if (error instanceof ModelActorCompatibilityError) result = new Stop("failed", error.message);
       else if (startupDeadline.aborted && stage !== "playing") {
         result = new Stop("startup_limit", "Minecraft did not start before the startup limit.");
-      } else if (stage === "expedition_startup" && expeditionAdvisor &&
+      } else if (stage === "expedition_startup" && expeditionAdvisor?.declaration.selection.reasoning &&
           expeditionAdvisor.outcome().admission === "unavailable") {
         result = new Stop("failed", reasoningStartupFailure(expeditionAdvisor.declaration.model,
           expeditionAdvisor.declaration.selection.reasoning));
@@ -1551,11 +1373,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const clientDrain = (async () => {
         try {
           if (client && !client.exit) {
-            const grace = modelChannel.active ? 10_000 : RUNNER_STOP_GRACE_MS;
-            const deadline = performance.now() + grace;
+            const deadline = performance.now() + RUNNER_STOP_GRACE_MS;
             const requestedAt = osMonotonicNs();
             const published = await writeFile(path.join(dir, `runner-stop-${path.basename(dir)}`), "", {
-              mode: 0o600, flag: "wx", signal: AbortSignal.timeout(grace),
+              mode: 0o600, flag: "wx", signal: AbortSignal.timeout(RUNNER_STOP_GRACE_MS),
             }).then(() => true, () => false);
             if (published) {
               runnerStopRequestedNs = requestedAt;
@@ -1603,8 +1424,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       } else if (!drained) {
         result = new Stop("failed", "An owned process could not be drained cleanly.");
       }
-      let recordedDrain = false;
-      if (serverDrain) await record("server_drained", serverDrain).then(() => { recordedDrain = true; }).catch(() => {
+      if (serverDrain) await record("server_drained", serverDrain).catch(() => {
         if (operatorStop) serverDrain = null;
         if (result === operatorStop) result = new Stop("failed", "Could not record the vanilla server drain.");
       });
@@ -1618,11 +1438,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         }
       }
       let lifeEvidenceReadable = !client;
-      let finalProgress: Progress | null = null;
       if (client?.exit) {
         try {
           let progressError = false;
-          finalProgress = await readProgress(progressFile).catch(() => { progressError = true; return null; });
+          const finalProgress = await readProgress(progressFile).catch(() => { progressError = true; return null; });
           await observeLife(finalProgress, performance.now(), true);
           if (progressError || (goal === "beat_game" && !finalProgress)) throw new Error("Final progress was unreadable.");
           lastProgress = finalProgress ?? lastProgress;
@@ -1633,32 +1452,18 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       }
       const saveEvidence = serverSaveEvidence(server, serverDrain);
       const serverSaved = saveEvidence === true;
-      const modelStop = await modelChannel.result(serverSaved);
-      if (modelStop && !serverSaved && result.status === "interrupted")
-        result = server ? new Stop("server_exit", result.message + " The server save could not be confirmed.") :
-          new Stop("failed", result.message);
       if (operatorStop && result === operatorStop && saveEvidence === false)
         result = new Stop("server_exit", "Operator stop could not confirm a clean vanilla server save.");
       const finalStats = serverSaved ? await readSavedPlayerStats(statsDirectory).catch(() => null) : null;
       const recordedDeaths = savedDeathDelta(beforeStats, finalStats);
       const life = ledger.summary();
       const strictDeath = provisioned && (ledger.deaths > 0 || (recordedDeaths?.attempt ?? 0) > 0);
-      const priorVictory = result.status === "interrupted" && !operatorStop && !receivedSignal &&
-        lifeEvidenceReadable && serverSaved && recordedDeaths?.attempt === ledger.deaths
-        ? modelChannel.priorVictory(goal, finalProgress, ledger) : undefined;
-      if (priorVictory) {
-        claimProgress = priorVictory.progress;
-        creditsAtMs = priorVictory.atMs;
-        goalClaim = { life: ledger.life!, tick: claimProgress.tick, wall_ms: claimProgress.wall_ms ?? null, deaths: ledger.deaths };
-      }
-      const retainedClaim = (provisionalWin || priorVictory) && !strictDeath && lifeEvidenceReadable && lastProgress?.alive &&
+      const retainedClaim = provisionalWin && !strictDeath && lifeEvidenceReadable && lastProgress?.alive &&
         retainsGoal(goal, lastProgress) && ledger.currentPlaying(lastProgress) && goalClaim &&
         ledger.life === goalClaim.life && goalClaim.deaths === ledger.deaths &&
         (recordedDeaths?.attempt ?? 0) <= ledger.deaths;
       if (strictDeath) {
         result = new Stop("died", `The agent died during the prepared ${diagnostic} proof.`);
-      } else if (result.status === "won" && trial && !await trial.accepted().catch(() => false)) {
-        result = new Stop("unverified", "The actor did not confirm the requested diagnostic order.");
       } else if (result.status === "won" && !retainedClaim) {
         result = new Stop("unverified", "The run did not retain a live, current-life goal claim through shutdown.");
       }
@@ -1677,10 +1482,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       measuredBytes = evidence.measuredBytes;
       if (storageFailure !== null) await record("final_storage_unreadable", { reason: storageFailure }).catch(() => {});
       if (result.status === "won" && evidence.rejection) result = evidence.rejection;
-      if (priorVictory && retainedClaim && result.status === "interrupted" && !evidence.rejection &&
-          drained && liveClosed && recordedDrain && client?.exit?.code === 0 && !receivedSignal)
-        result = new Stop("won", "The agent reached the goal before the model connection failed.");
-      const strategy = expeditionAdvisor?.outcome();
+      const strategy = expeditionAdvisor?.outcome() ?? DETERMINISTIC_STRATEGY;
       const completionReport = goal === "custom" && result.status === "unverified"
         ? expeditionAdvisor?.completionReport() : null;
       if (goal === "custom" && result.status === "unverified" && !completionReport)
@@ -1692,12 +1494,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const benchmarkConfirmed = result.status === "won";
       const outcome = {
         schemaVersion: 1, status: result.status, reason: result.message, goal, startedAt, world, claimScope, deathPolicy,
-        ...(modelStop && !benchmarkConfirmed ? { modelStop } : {}),
-        ...(reconnect ? { reconnectFrom: parentRun, restoredContext: !!memory?.bridge.reconnect } : {}),
-        ...(rememberWorld ? { rememberWorld: true, worldHistory: !source ? "fresh" :
-          memory?.bridge.initial ? "inherited" : "history-not-aligned" } : {}),
         ...(completionReport ? { completionReport } : {}),
-        ...(diagnosticOrder ? { diagnosticOrder, campaignProof: false } : {}),
         ...(oreAssistance ? { assistance: oreAssistance, campaignProof: false } : {}),
         ...(executionSlot ? { executionSlot } : {}),
         finishedAt: new Date().toISOString(), durationMs: clock.stamp().elapsedMs, timing: clock.summary(),
@@ -1716,33 +1513,9 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         exits: { server: server?.exit ?? null, client: client?.exit ?? null, recorder: recorder?.exit ?? null },
         clientDiagnostics: [...(diagnostics ?? [])],
       };
-      const savedSnapshot = drained && liveClosed && serverSaved && recordedDrain && recordingBytes &&
-        storageFailure === null ? finalProgress : null;
-      let retry = savedSnapshot && memory && modelStop?.kind === "network" && verifiedPlayerFile &&
-        verifiedPlayerFile === finalStats?.file
-        ? await memory.prepareReconnect(dir, outcome, verifiedPlayerFile, expeditionAdvisor?.accountScope())
-          .catch(() => undefined) : undefined;
-      if (modelStop) {
-        modelStop.reconnectable = !!retry;
-        modelStop.hasContext = !!retry?.hasContext;
-        try { await privateJson(path.join(dir, MODEL_STOP), modelStop); }
-        catch {
-          // A stale saving notice must never lead to a retry offer.
-          retry = undefined;
-          modelStop.reconnectable = modelStop.hasContext = false;
-        }
-      }
       await privateJson(path.join(dir, "outcome.json"), outcome);
-      const prepared = rememberWorld && memory && savedSnapshot && ledger.currentPlaying(savedSnapshot)
-        ? await memory.prepare(dir, outcome, retry?.save).catch(() => undefined) : undefined;
-      await record("closed", { status: outcome.status, ...(prepared ? { worldMemory: prepared.receipt } : {}),
-        ...(retry ? { reconnect: retry } : {}) });
+      await record("closed", { status: outcome.status });
       canRelease = drained && liveClosed;
-      if (retry) console.log(`Retry the same model and goal using --reconnect-from ${live.run}`);
-      if (rememberWorld) {
-        const published = await prepared?.publish().then(() => true, () => false);
-        console.log(published ? "Private world memory saved." : "World memory was not saved.");
-      }
       if (canRelease && serverSaved && goal === "nether_portal" && !diagnostic && !revealOres &&
           (benchmarkConfirmed || (result === operatorStop && lastProgress?.alive &&
             lastProgress.ignited && lastProgress.frame_blocks === 10))) {
@@ -1781,24 +1554,18 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
 }
 
 if (import.meta.main) try {
-  const { args, parallelWorld, revealOres, rememberWorld, wiki, order } = readParallelWorld(process.argv.slice(2));
+  const { args, parallelWorld, revealOres } = readParallelWorld(process.argv.slice(2));
   if (args.length === 1 && args[0] === "--help") console.log(usage);
   else {
     const { game, model } = readStrategy(args);
-    const { goal, parentRun, diagnostic, recoveryMode, reconnect } = parseArgs(game);
-    if (wiki && (!model || diagnostic || revealOres)) throw new Error("--wiki requires ordinary model play.");
-    if (reconnect && (revealOres || !model)) throw new Error("--reconnect-from requires ordinary model play.");
-    if (rememberWorld && (!model || diagnostic || revealOres || recoveryMode))
-      throw new Error("--remember-world requires ordinary model play on a fresh world or clean continuation.");
+    const { goal, parentRun, diagnostic, recoveryMode } = parseArgs(game);
     if (parallelWorld && (diagnostic || recoveryMode))
       throw new Error(parallelWorldUsage);
-    const diagnosticOrder = diagnosticOrderFor(diagnostic, order, revealOres);
     const orphanScope = recoveryMode === "same-boot" ? process.env.SURVIVAL_AGENT_ORPHAN_SCOPE : undefined;
     if (recoveryMode === "same-boot" && !orphanAutosaveProvenance.shape.sourceScope.safeParse(orphanScope).success)
       throw new Error("Set SURVIVAL_AGENT_ORPHAN_SCOPE to the source systemd user .scope unit.");
     process.umask(0o077);
-    process.exitCode = await run(goal, parentRun, diagnostic, model,
-      { recoveryMode, orphanScope, parallelWorld, revealOres, rememberWorld, wiki, reconnect, diagnosticOrder });
+    process.exitCode = await run(goal, parentRun, diagnostic, model, { recoveryMode, orphanScope, parallelWorld, revealOres });
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Run failed.");

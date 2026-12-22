@@ -6,7 +6,6 @@ import { macRecorderProblem } from "../agent/recorder-tools.ts";
 import { captureTools, minecraftHome, minecraftVersion, toolPath } from "../agent/platform.ts";
 import path from "node:path";
 import { promisify } from "node:util";
-import { launchMemory, systemMemory } from "../agent/memory-pressure.ts";
 import { requireModelActorWire } from "../minecraft/mod-artifact.ts";
 import type { SurvivalReadiness } from "../shared/gui.ts";
 
@@ -74,6 +73,6 @@ export class Readiness {
   }
   async snapshot(ownActive = false): Promise<SurvivalReadiness> {
     const [checks, consent] = await Promise.all([this.probes(), eulaAccepted(this.root, this.directory)]);
-    return { checks: [...checks, launchMemory(systemMemory()), { id: "eula", label: "Minecraft EULA consent", ready: consent }], laneBusy: laneBusy(this.root, ownActive) };
+    return { checks: [...checks, { id: "eula", label: "Minecraft EULA consent", ready: consent }], laneBusy: laneBusy(this.root, ownActive) };
   }
 }

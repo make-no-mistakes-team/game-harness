@@ -4,43 +4,23 @@ import type { SelectedAccountInferenceSession } from "../src/auth/session.ts";
 import type { CompactionResult } from "../src/auth/compaction.ts";
 import { Conversation, UsageTotals, type Exchange, type PreparedTurn } from "../src/strategist/conversation.ts";
 import { ContextMaintenance, type nativeCompactor } from "../src/strategist/maintenance.ts";
-import { parsePlan, planTool, wikiPlanTool } from "../src/strategist/outcomes.ts";
-import { submission } from "./helpers/strategy-fixture.ts";
 
 const player = { model:{ provider:"fixture" }, signal: new AbortController().signal } as SelectedAccountInferenceSession;
 const tools: Tool[] = [{name:"submit_survival_plan", description:"decide", parameters:{}}];
-const basis = (tick: number, life = 1) => ({
-  at:{tick,life,visit:1,dimension:"minecraft:overworld"}, actorThrough: tick+5, hostThrough: tick+7, revision: tick,
-});
+const basis = (tick: number, life = 1) => ({tick,life,visit:1,dimension:"minecraft:overworld"});
 function exchange(turn: PreparedTurn): Exchange {
   const call = { type: "toolCall" as const, id:"action-" + turn.at.tick, name:tools[0]!.name, arguments:{} };
   const message = {role:"assistant", content:[call], stopReason:"toolUse"} as Exchange["message"];
   return {turn,call,message};
 }
-function revision(memoryNotes = "keep the furnace") {
-  const parsed = parsePlan(submission({memoryNotes, tasks:[{kind:"craft",target:"furnace",count:1}]}),false,false);
-  if (typeof parsed === "string") throw new Error(parsed);
-  return parsed;
-}
-
-test("only the opted-in schema and parser allow reference requests", () => {
-  const args = submission({tasks:[{kind:"craft",target:"furnace",count:1}]});
-  const lookup = {topic:"blaze",focus:"fighting"};
-  expect(JSON.stringify(planTool.parameters)).not.toContain('"reference"');
-  expect(JSON.stringify(wikiPlanTool.parameters)).toContain('"reference"');
-  expect(typeof parsePlan({...args,reference:lookup},false,false)).toBe("string");
-  expect(typeof parsePlan({...args,reference:{...lookup,topic:"blaze?x=3"}},false,false,true)).toBe("string");
-  expect(parsePlan({...args,reference:lookup},false,false,true)).toMatchObject({reference:lookup});
-});
-
 test("refused, stale and invalid offers preserve the last accepted exchange until a visit change", () => {
   const c = new Conversation(player,"instructions");
   const a = exchange(c.prepare(basis(1),"first",tools));
-  c.decided(a,"first",revision(),true,{accepted:true,job:"c1"});
+  c.decided(a,"keep the furnace","craft furnace",true,{accepted:true,job:"c1"});
   const b = exchange(c.prepare(basis(2),"inventory changed",tools));
   expect(b.turn.context.messages[1]).toBe(a.message);
   expect(b.turn.context.messages[2]).toMatchObject({role:"toolResult",toolCallId:a.call.id,toolName:a.call.name});
-  c.decided(b,"second",revision("never commit this"),false,{accepted:false});
+  c.decided(b,"never commit this","never commit this",false,{accepted:false});
   const next = c.prepare(basis(3),"now",tools);
   expect(next.span).toBe(a.turn.span);
   expect(next.context.messages[1]).toBe(a.message);
@@ -53,31 +33,23 @@ test("refused, stale and invalid offers preserve the last accepted exchange unti
   expect(retry.context.messages[1]).toBe(a.message);
   expect(retry.context.messages).not.toContain(b.message);
   expect(retry.context.messages[3]?.content).toContain("invalid");
-  c.inspected(exchange(retry),{unpaid:"one more rod"});
   const closed = c.prepare(basis(4,2),"respawned",tools);
   expect(closed.context.messages).toHaveLength(1);
-  expect(JSON.stringify(closed.context)).not.toContain("one more rod");
+  expect(JSON.stringify(closed.context)).not.toContain("action-1");
   expect(JSON.stringify(closed.context)).toContain("keep the furnace");
-  const checkpoint = c.checkpoint([{kind:"navigate",target:"bank",count:2}]);
-  const child = new Conversation(player,"instructions");
-  child.restore(checkpoint);
-  const reopened = JSON.stringify(child.prepare(basis(1),"new instance",tools).context);
-  expect(reopened).toContain("no authority");
-  expect(reopened).toContain("bank");
-  expect(reopened).not.toContain("action-1");
-  expect(reopened).not.toContain("never commit this");
+  expect(JSON.stringify(closed.context)).not.toContain("never commit this");
 });
 
-test("a forced local turnover preserves the outstanding inspection and both evidence positions", () => {
+test("a forced local turnover preserves accepted plans and their receipts", () => {
   const c = new Conversation(player,"instructions",100);
   const a = exchange(c.prepare(basis(1),"first",tools));
-  c.inspected(a,{latePickup:"seen but unpaid"});
+  c.decided(a,"check the drops","cut wood",true,{latePickup:"seen but unpaid"});
   const next = c.prepare(basis(2),"updated",tools);
   expect(next.handoff).toBe("budget");
   const text = JSON.stringify(next.context.messages[0]!.content);
   expect(text).toContain("seen but unpaid");
-  expect(text).toContain('actorThrough\\":7');
-  expect(text).toContain('hostThrough\\":9');
+  expect(text).toContain("check the drops");
+  expect(text).toContain("cut wood");
 });
 
 function background(supported = true) {
@@ -111,7 +83,7 @@ function background(supported = true) {
 const complete = {usage:{inconsistent:false,input:103},dispatched:true};
 function feed(c: Conversation, tick:number, text:string) {
   const a = exchange(c.prepare(basis(tick),text,tools));
-  c.decided(a,"p-"+tick,revision(),true,{job:"acquire",paid:tick});
+  c.decided(a,"keep the furnace","craft furnace",true,{job:"acquire",paid:tick});
   return a;
 }
 const large = " oak".repeat(9500);

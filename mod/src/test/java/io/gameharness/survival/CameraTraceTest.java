@@ -42,48 +42,21 @@ final class CameraTraceTest {
     }
 
     @Test
-    void lateFramesAreKeptAndTheFooterFollowsTheLastWholeRow() throws IOException {
+    void budgetFitsNinetyMinutesAtTheManagedFrameRateAndOnlyEndsOnWholeRows() throws IOException {
         var file = directory.resolve("camera-frames.csv");
-        try (var trace = new CameraTrace(directory, System.currentTimeMillis() - 14_400_000)) {
+        int budget = 1024;
+        try (var trace = new CameraTrace(directory, System.currentTimeMillis() - 5_400_000, budget)) {
             for (int i = 0; i < 80; ++i) {
                 trace.sample(9_000_000_000_000_000L + i * 16_666_667L, 108_000, Motor.LookMode.COMBAT,
                     false, -1000, 90, -1040, -90, -185, -180);
             }
         }
         var rows = Files.readAllLines(file);
-        assertTrue(Files.size(file) > 1024);
-        assertEquals("#end,0", rows.getLast());
-        assertEquals(82, rows.size());
+        assertTrue(Files.size(file) <= budget);
+        assertEquals("#limit", rows.getLast());
+        assertTrue(rows.size() > 3);
+        assertTrue((rows.get(2).length() + 1L) * 90 * 60 * 60 + 256 < CameraTrace.MAX_BYTES);
         for (String line : rows.subList(1, rows.size() - 1)) assertEquals(13, line.split(",").length);
-    }
-
-    @Test
-    void pauseTimelineCanPassTheOldRowCutoffAndStillSeal() throws IOException {
-        var trace = new AgentPauseEpisodes(directory, 0);
-        for (int i = 1; i <= 170_000; ++i)
-            trace.sample(i, i % 2 == 0 ? AgentPauseEpisodes.Work.ROUTE : null, false, false, false);
-        trace.close("goal_completed");
-        try (var rows = Files.lines(directory.resolve("native-pause-timeline.tsv"))) {
-            assertTrue(rows.reduce((a,b) -> b).orElseThrow().endsWith("\t170000\tgoal_completed"));
-        }
-    }
-
-    @Test
-    void behaviorKeepsTheLastEventBeyondTheFormerFileBudget() throws IOException {
-        var trace = new BehaviorTracer(directory, System.currentTimeMillis());
-        var data = new com.google.gson.JsonObject();
-        data.addProperty("status", "x".repeat(8192));
-        for (int i = 0; i < 4096; ++i) trace.event("entry", data);
-        trace.event("after_budget", new com.google.gson.JsonObject());
-        trace.close();
-        var file = directory.resolve("behavior-trace.jsonl");
-        assertTrue(Files.size(file) > 32L * 1024 * 1024);
-        try (var rows = Files.lines(file)) {
-            var end = rows.skip(4096).toList();
-            assertEquals(2, end.size());
-            assertTrue(end.getFirst().contains("after_budget"));
-            assertTrue(end.getLast().contains("trace_end"));
-        }
     }
 
     @Test

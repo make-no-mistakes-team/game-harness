@@ -4,14 +4,12 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.BufferedWriter;
 import java.io.IOException;
-import java.nio.channels.Channels;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Objects;
-import java.util.Set;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.ItemStack;
@@ -30,9 +28,13 @@ import net.minecraft.world.LightType;
  * Pose, velocity and contact refer to the current tick.
  */
 final class BehaviorTracer {
+    private static final long MAX_BYTES = 32L * 1024L * 1024L; // 32 MB hard cap
+
+    private final Path file;
     private final long startWallMs;
     private BufferedWriter writer;
-    private boolean failed;
+    private long bytesWritten;
+    private boolean capped;
     private long lastTick;
     private FootingGuard.Action lastGuard;
 
@@ -51,14 +53,19 @@ final class BehaviorTracer {
     private boolean lastWet, lastContact, lastGround;
 
     BehaviorTracer(Path runDirectory, long startWallMs) {
+        this.file = runDirectory.resolve("behavior-trace.jsonl");
         this.startWallMs = startWallMs;
         try {
-            var channel = FileChannel.open(runDirectory.resolve("behavior-trace.jsonl"),
-                Set.of(StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW),
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-            writer = new BufferedWriter(Channels.newWriter(channel, StandardCharsets.UTF_8));
-        } catch (IOException | UnsupportedOperationException | SecurityException ignored) {
-            writer = null;
+            boolean existed = Files.exists(file);
+            this.writer = Files.newBufferedWriter(
+                file, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            if (!existed) {
+                try {
+                    Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+                } catch (UnsupportedOperationException | IOException ignored) {}
+            }
+        } catch (IOException ignored) {
+            this.writer = null;
         }
     }
 
@@ -75,7 +82,7 @@ final class BehaviorTracer {
         String pace,
         long tick
     ) {
-        if (writer == null || failed || player == null) return;
+        if (writer == null || capped || player == null) return;
         this.lastTick = tick;
 
         TaskRunner.Task active = tasks != null ? tasks.activeTask() : null;
@@ -230,7 +237,7 @@ final class BehaviorTracer {
 
     /** Emit a structured decision event (e.g. heading_change, gui_craft, task_finish, opportunistic_food). */
     void event(String kind, JsonObject fields) {
-        if (writer == null || failed) return;
+        if (writer == null || capped) return;
         JsonObject obj = base(kind, lastTick);
         if (fields != null) {
             for (var entry : fields.entrySet()) {
@@ -241,14 +248,14 @@ final class BehaviorTracer {
     }
 
     void event(String kind, String k1, Object v1) {
-        if (writer == null || failed) return;
+        if (writer == null || capped) return;
         JsonObject f = new JsonObject();
         putField(f, k1, v1);
         event(kind, f);
     }
 
     void event(String kind, String k1, Object v1, String k2, Object v2) {
-        if (writer == null || failed) return;
+        if (writer == null || capped) return;
         JsonObject f = new JsonObject();
         putField(f, k1, v1);
         putField(f, k2, v2);
@@ -256,7 +263,7 @@ final class BehaviorTracer {
     }
 
     void event(String kind, String k1, Object v1, String k2, Object v2, String k3, Object v3) {
-        if (writer == null || failed) return;
+        if (writer == null || capped) return;
         JsonObject f = new JsonObject();
         putField(f, k1, v1);
         putField(f, k2, v2);
@@ -265,7 +272,7 @@ final class BehaviorTracer {
     }
 
     void event(String kind, String k1, Object v1, String k2, Object v2, String k3, Object v3, String k4, Object v4) {
-        if (writer == null || failed) return;
+        if (writer == null || capped) return;
         JsonObject f = new JsonObject();
         putField(f, k1, v1);
         putField(f, k2, v2);
@@ -290,22 +297,29 @@ final class BehaviorTracer {
     }
 
     private void writeLine(JsonObject obj, boolean flush) {
-        if (writer == null || failed) return;
+        if (writer == null || capped) return;
         String line = obj.toString() + "\n";
+        long nextBytes = bytesWritten + line.length();
+        if (nextBytes > MAX_BYTES) {
+            capped = true;
+            try {
+                writer.flush();
+            } catch (IOException ignored) {}
+            return;
+        }
         try {
             writer.write(line);
+            bytesWritten = nextBytes;
             if (flush) writer.flush();
         } catch (IOException ignored) {
-            failed = true;
+            capped = true;
         }
     }
 
     void close() {
         if (writer == null) return;
-        // An absent footer denotes an interrupted trace, even if the
-        // final state transition was long before the world closed.
-        if (!failed) writeLine(base("trace_end", lastTick), false);
         try {
+            writer.flush();
             writer.close();
         } catch (IOException ignored) {}
         writer = null;

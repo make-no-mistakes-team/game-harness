@@ -31,9 +31,9 @@ final class ProvisioningTest {
 
     @Test void anUphillEscapeIsNotABlindHuntingOpportunity() {
         var stairs = new Task("return", TaskKind.NAVIGATE, "stairs", 2, new BlockPos(12, 72, 19), true, "model");
-        assertFalse(FoodRecovery.canHunt(stairs, false));
-        assertFalse(FoodRecovery.canHunt(order(TaskKind.EXPLORE_CAVE, "coal"), false));
-        assertFalse(new FoodRecovery().mayInterrupt(stairs, null, true));
+        assertTrue(FoodRecovery.climbingOut(stairs, 40));
+        assertFalse(FoodRecovery.climbingOut(stairs, 72));
+        assertFalse(FoodRecovery.climbingOut(order(TaskKind.EXPLORE_CAVE, "coal"), 40));
     }
 
     @Test void aProductiveSurfaceSearchCanContinueBeforeDescendingButNotForeverOrInCircles() {

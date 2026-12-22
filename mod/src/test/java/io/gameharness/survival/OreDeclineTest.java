@@ -10,6 +10,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import net.minecraft.block.Blocks;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.BeforeAll;
@@ -146,8 +149,24 @@ final class OreDeclineTest {
         assertNull(fields.refusal(parent, SITE));
     }
 
-    @Test void directedAndNearbySearchRespectHazardsAndRetiredDeposits() {
-        var coal = Perception.OreKind.COAL;
+    @Test void localCooldownLetsAnotherDepositOrNewApproachThrough() {
+        var recent = new OreDeposits.Retries();
+        iron(SITE);
+        pursuit.decline(SITE);
+        recent.remember(OreDeposits.Refusal.after(sight, pursuit, null, null, FEET, 2, 0), 210);
+        assertTrue(recent.repeated(SITE, 209, miss -> miss.holds(sight, FEET, 2, 0)));
+        assertFalse(recent.repeated(SITE.south(), 90, miss -> true));
+        assertFalse(recent.repeated(SITE, 90, miss -> miss.holds(sight, FEET, 3, 0)));
+        assertFalse(recent.repeated(SITE, 210, miss -> true));
+        recent.clear();
+        assertFalse(recent.repeated(SITE, 90, miss -> true));
+    }
+
+    @Test void bothFuelRangesExcludeUnexposedWetAndRetiredSingletons() {
+        var gui = new GuiHands(null);
+        var actor = new TaskRunner(null, null, sight, new Pathfinder(), new RouteExecutor(null, null, sight), gui,
+            new SurvivalReflexes(null, null, sight, gui, null), null, null, null, "custom");
+        var pack = new SimpleInventory(41);
         var near = FEET.east(5);
         var rim = FEET.east(22);
         var far = FEET.east(64);
@@ -156,14 +175,20 @@ final class OreDeclineTest {
         sight.recordObserved(near.north(), Blocks.WATER.getDefaultState(), false);
         sight.recordObserved(rim.up(), Blocks.AIR.getDefaultState(), false);
         sight.recordObserved(far.up(), Blocks.AIR.getDefaultState(), false);
-        assertNull(view(FEET).prospect(coal, true, Set.of(), p -> true));
-        assertEquals(rim, view(FEET).prospect(coal, false, Set.of(), p -> true));
+        assertNull(actor.localCoal(view(FEET), pack, false, p -> true));
+        pack.setStack(12, new ItemStack(Items.WOODEN_PICKAXE));
+        assertNull(actor.localCoal(view(FEET), pack, true, p -> true));
+        var job = actor.localCoal(view(FEET), pack, false, p -> true);
+        assertEquals(rim, job.pos());
+        assertEquals("local", job.source());
+        assertEquals("coal", job.target());
+        assertEquals(4, job.count());
         sight.markOreRetired(rim);
-        assertEquals(far, view(FEET).prospect(coal, false, Set.of(), p -> true));
+        assertEquals(far, actor.localCoal(view(FEET), pack, false, p -> true).pos());
         sight.trimOldMemory(FEET, 900);
-        assertNull(view(FEET).prospect(coal, false, Set.of(), p -> true));
+        assertNull(actor.localCoal(view(FEET), pack, false, p -> true));
         sight.recordObserved(near.north(), Blocks.STONE.getDefaultState(), false);
-        assertNull(view(FEET).prospect(coal, true, Set.of(), p -> false));
-        assertEquals(near, view(FEET).prospect(coal, true, Set.of(), p -> true));
+        assertNull(actor.localCoal(view(FEET), pack, true, p -> false));
+        assertEquals(near, actor.localCoal(view(FEET), pack, true, p -> true).pos());
     }
 }

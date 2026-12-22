@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { MODEL_STOP_KINDS, REASONING_LEVELS, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
-  type ReconnectRequest, type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThoughts } from "../../src/shared/goals.ts";
+import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS, SURVIVAL_AGENT_STRATEGIES, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
+  type SurvivalAgentSnapshot, type SurvivalAgentStart, type SurvivalThoughts } from "../../src/shared/goals.ts";
 import type { AuthState } from "../../src/shared/auth-types.ts";
 import type { SurvivalReadiness, SurvivalReplay, SurvivalRun } from "../../src/shared/gui.ts";
 import { modelPreferences } from "../../src/shared/model-preferences.ts";
@@ -25,21 +25,6 @@ const auth: z.ZodType<AuthState> = z.object({
       name: z.string(),
       provider: z.string(),
       context_window: z.number().nullable(),
-      context_limits: z.object({
-        extendedContext: z.literal(true),
-        accountStandard: z.number().optional(),
-        accountMaximum: z.number().optional(),
-        effectivePercent: z.number().optional(),
-        sdkStandard: z.number(),
-        sdkMaximum: z.number().optional(),
-        descriptor: z.number(),
-        source: z.enum(["account_maximum", "account_standard", "unknown"]),
-        conflict: z.boolean(),
-        interpretation: z.literal("combined"),
-        outputReserve: z.number(),
-        overheadReserve: z.number(),
-        inputCeiling: z.number().int().nonnegative(),
-      }).optional(),
       reasoning_levels: z.array(reasoning).default([]),
       input_modalities: z.array(z.string()).optional(),
       capability_provenance: z.literal("discovered_sdk_descriptor_not_live_vision").optional(),
@@ -159,18 +144,13 @@ export async function mutate(path: string, body: unknown = {}): Promise<void> {
   await request(path, body);
 }
 
-const modelStop = z.object({
-  kind: z.enum(MODEL_STOP_KINDS), stage: z.enum(["saving", "saved", "failed"]),
-  serverSaved: z.boolean(), reconnectable: z.boolean(), hasContext: z.boolean(),
-});
 const survivalAgentSnapshot: z.ZodType<SurvivalAgentSnapshot> = z.object({
   phase: z.enum(["idle", "starting", "playing", "stopping", "ended"]),
   goal: z.enum(SURVIVAL_AGENT_GOALS).nullable(),
   objective: z.string().max(500).optional(),
-  strategy: z.literal("model").nullable(),
+  strategy: z.enum(SURVIVAL_AGENT_STRATEGIES).nullable(),
   model: z.string().min(1).nullable(),
   reasoning: reasoning.optional(),
-  wikiEnabled: z.boolean().optional(),
   strategyOutcome: z.enum(SURVIVAL_AGENT_STRATEGY_OUTCOMES).nullable(),
   status: z.string(), won: z.boolean().nullable(), run: nullableText,
   elapsedMs: z.number().nonnegative(), health: z.number().nullable(), food: z.number().nullable(),
@@ -179,8 +159,6 @@ const survivalAgentSnapshot: z.ZodType<SurvivalAgentSnapshot> = z.object({
   craftingSlots: z.array(z.object({ id: z.string(), count: z.number().int().positive() }).nullable()).length(5).nullable().optional(),
   thoughtCount: z.number().int().nonnegative(),
   result: nullableText.optional(), continuedFrom: nullableText.optional(), canContinue: z.boolean().optional(),
-  modelStop: modelStop.optional(), reconnectFrom: z.string().optional(), reconnectContext: z.boolean().optional(),
-  retryReconnect: z.object({ run: z.string(), hasContext: z.boolean(), wikiEnabled: z.boolean().optional() }).optional(),
   inventory: z.record(z.string(), z.number().nonnegative()).nullable().optional(),
 });
 
@@ -215,19 +193,12 @@ export async function startSurvivalAgent(input: SurvivalAgentStart): Promise<Sur
   return survivalAgentResponse(await request("/v1/survival-agent/start", input));
 }
 
-export async function reconnectSurvivalAgent(input: ReconnectRequest): Promise<SurvivalAgentSnapshot> {
-  return survivalAgentResponse(await request("/v1/survival-agent/reconnect", input));
-}
-
 export async function stopSurvivalAgent(): Promise<SurvivalAgentSnapshot> {
   return survivalAgentResponse(await request("/v1/survival-agent/stop", {}));
 }
 
-export const launcherState = z.object({ auth, eulaAccepted: z.boolean(), preparing: z.boolean(), preparationError: nullableText,
-  modelPreferences: modelPreferences.nullable().transform(saved => ({
-    model: saved?.selectedForPlay ? saved.model : "",
-    reasoning: saved?.reasoning ?? {},
-  })) });
+const launcherState = z.object({ auth, eulaAccepted: z.boolean(), preparing: z.boolean(), preparationError: nullableText,
+  modelPreferences: modelPreferences.nullable() });
 export async function fetchState() { return launcherState.parse(await request("/v1/state")); }
 
 const run: z.ZodType<SurvivalRun> = z.object({
@@ -236,9 +207,7 @@ const run: z.ZodType<SurvivalRun> = z.object({
   completionReport: z.string().max(400).optional(),
   model: nullableText, startedAt: z.string(), durationMs: z.number().nonnegative().nullable(),
   reasoning: reasoning.optional(),
-  wikiEnabled: z.boolean().optional(),
   deaths: z.number().int().nonnegative().nullable(), result: z.string(), won: z.boolean().nullable(),
-  modelStop: modelStop.optional(),
   continuedFrom: nullableText, canContinue: z.boolean(), hasVideo: z.boolean(),
 });
 const readiness: z.ZodType<SurvivalReadiness> = z.object({

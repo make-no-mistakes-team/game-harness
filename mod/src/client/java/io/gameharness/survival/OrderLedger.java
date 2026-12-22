@@ -27,9 +27,6 @@ final class OrderLedger {
         }
     }
     record Change(Admission admission, boolean replacing, Task retained, Task refill) {}
-    @FunctionalInterface interface Guard {
-        String refusal(List<Task> jobs, boolean replacing);
-    }
     private record Slot(Task request, String workId) {}
     private record Finished(Task task, TaskReceipt receipt) {}
 
@@ -160,29 +157,17 @@ final class OrderLedger {
         return null;
     }
 
-    // The first physical model job may already be queued behind other work.
-    // A paused job can also be behind a promoted model pick.
+    // A requeued cut may be preceded by an urgent pick or a local prerequisite.
+    // Keep that prefix and the exact paused object (the skill owns its baseline).
     private int resumeIndex(List<Task> live, Task first) {
-        boolean firstModel = true;
+        boolean localPrefix = true;
         for (int i = 0; i < live.size(); i++) {
             Task work = live.get(i);
             if (!model(work)) continue;
-            if ((firstModel || paused.contains(work.id())) && TaskPolicy.sameWork(work, first)) return i;
-            firstModel = false;
+            if ((localPrefix || paused.contains(work.id())) && TaskPolicy.sameWork(work, first)) return i;
+            localPrefix = false;
         }
         return -1;
-    }
-
-    // A real interruption keeps the parent, the detour and its repairs.
-    // An idle trip ahead of an unstarted order never interrupted that order.
-    // Drop the trip and its helpers, preserving any prerequisites of the order.
-    private int resumeFrom(List<Task> live, int resume) {
-        if (paused.contains(live.get(resume).id())) return 0;
-        for (int i = resume - 1; i >= 0; i--) {
-            Task earlier = live.get(i);
-            if ("field".equals(earlier.source()) || FieldWork.observation(earlier)) return i + 1;
-        }
-        return 0;
     }
 
     private boolean validRequests(List<Task> requests, List<Task> live) {
@@ -206,14 +191,8 @@ final class OrderLedger {
      */
     Change admit(Task owner, boolean retiring, Deque<Task> queue, List<Task> requests, boolean replace,
                  Set<String> seenIds, int basis, int tick, Predicate<Task> satisfied, Consumer<TaskReceipt> receipt) {
-        return admit(owner, retiring, queue, requests, replace, seenIds, basis, tick, satisfied, receipt,
-            (jobs, replacing) -> "");
-    }
-
-    Change admit(Task owner, boolean retiring, Deque<Task> queue, List<Task> requests, boolean replace,
-                 Set<String> seenIds, int basis, int tick, Predicate<Task> satisfied, Consumer<TaskReceipt> receipt,
-                 Guard guard) {
         Task active = retiring ? null : owner;
+        if (requests.isEmpty()) return new Change(new Admission(true, "", List.of()), false, active, null);
         if (requests.size() > 5) return decline(requests, "too many orders");
         var live = new ArrayList<Task>();
         if (active != null) live.add(active);
@@ -284,13 +263,8 @@ final class OrderLedger {
             Task first = pending.getFirst();
             int resume = resumeIndex(live, first);
             if (resume >= 0) {
-                jobs.addAll(live.subList(resumeFrom(live, resume), resume + 1));
+                jobs.addAll(live.subList(0, resume + 1));
                 retained = live.get(resume);
-            }
-            // Field jobs have no logical slot to retire below.
-            for (Task work : live) {
-                if ("field".equals(work.source()) && !jobs.contains(work))
-                    terminals.add(result(work, "replaced", "field work retired by replacement", tick));
             }
             for (Slot slot : slots) {
                 if (jobs.stream().anyMatch(t -> t.id().equals(slot.workId))) {
@@ -301,9 +275,7 @@ final class OrderLedger {
                     terminals.add(result(slot.request, "replaced", reason, tick));
                 }
             }
-            // Retaining the queued job's ID does not keep its former
-            // foreground owner or let the new job skip normal dispatch.
-            keepActive = active != null && (retained != null ? jobs.getFirst() == active : model(active)
+            keepActive = active != null && (retained != null || model(active)
                 && (TaskPolicy.lavaSurvey(active) && TaskPolicy.lavaSurvey(first)
                     || sameBatch(active, first) && (active.kind() == TaskKind.SMELT || CraftBatch.picks(active))));
         }
@@ -318,10 +290,6 @@ final class OrderLedger {
             dispositions.add(new Disposition(task.id(), shared ? "retained" : "waiting", work.id(), ""));
         }
 
-        // Check all grants against the resulting physical work before making
-        // any changes. A satisfied or aliased ordinal is not a new job.
-        String refusal = guard.refusal(List.copyOf(jobs), replacing);
-        if (!refusal.isEmpty()) return decline(requests, refusal);
         Task head = keepActive ? jobs.removeFirst() : null;
         // Local overlays have their own bounded skills. Never truncate a repair to make room.
         if (next.size() > MAX_SLOTS || jobs.stream().filter(OrderLedger::model).count() > MAX_PENDING)
@@ -335,8 +303,7 @@ final class OrderLedger {
         queue.clear();
         queue.addAll(jobs);
         if (!pending.isEmpty()) partialSearch = null;
-        if (replacing && active != null && head == null && (model(active) || "field".equals(active.source())))
-            settling = active;
+        if (replacing && active != null && model(active) && head == null) settling = active;
         slots = next;
         paused.removeIf(id -> slots.stream().noneMatch(s -> s.workId.equals(id)));
         terminals.forEach(receipt);
@@ -344,9 +311,8 @@ final class OrderLedger {
     }
 
     private static TaskReceipt result(Task task, String outcome, String detail, int tick) {
-        boolean blind = "blind".equals(outcome);
         return new TaskReceipt(task.id(), task.kind().name().toLowerCase(java.util.Locale.ROOT),
-            task.target(), blind ? "partial" : outcome, detail, tick, blind ? "blind" : "");
+            task.target(), outcome, detail, tick);
     }
 
     /** Return the physical result so detours and their parents see the same interruption. */
@@ -400,7 +366,7 @@ final class OrderLedger {
             }
             TaskReceipt settled = result(request, verdict, why, tick);
             receipt.accept(settled);
-            if (work.id().equals(request.id()) && isSearch(work) && "partial".equals(settled.outcome()))
+            if (work.id().equals(request.id()) && isSearch(work) && "partial".equals(verdict))
                 partialSearch = new Finished(work, settled);
             switch (verdict) {
                 case "failed", "blocked", "refused", "timeout" -> failed.add(request.id());

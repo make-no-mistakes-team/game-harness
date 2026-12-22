@@ -105,19 +105,6 @@ final class CraftCapacity {
 
     /** Project intermediate outputs in the order the hands will actually make them. A
      * carried table's slot stays budgeted even while the table is temporarily placed. */
-    // A reserve can begin only after its intended gain and every intermediate
-    // are possible. A filled bucket or a deployed table can already serve.
-    static boolean readyForReserve(PlayerInventory pack, ScreenHandler handler, RecipeId recipe, boolean tableNearby) {
-        if (tableNearby && recipe == RecipeId.CRAFTING_TABLE) return false;
-        if (recipe == RecipeId.BUCKET) {
-            for (int i = 0; i < pack.size(); i++) {
-                var stack = pack.getStack(i);
-                if (stack.isOf(Items.WATER_BUCKET) || stack.isOf(Items.LAVA_BUCKET)) return false;
-            }
-        }
-        return plan(pack, handler, recipe, 1, tableNearby).blocker() == null;
-    }
-
     static Step plan(PlayerInventory pack, ScreenHandler handler, RecipeId recipe, int executions, boolean tableNearby) {
         return plan(pack, handler, recipe, executions, tableNearby, false);
     }
@@ -141,17 +128,6 @@ final class CraftCapacity {
         return blocker == null ? stock.first : new Step(null, 0, blocker);
     }
 
-    record Wood(int stickBatches, int planks, int logs) {}
-
-    /** A single table and the remainder from one stick recipe serve all the
-     * queued crafts. Use the same intermediate costs when reserving fuel. */
-    Wood wood(int sticks, int boards, boolean needsTable) {
-        int batches = Math.ceilDiv(Math.max(0, sticks - available('s')), RecipeId.STICK.batch);
-        int planks = boards + batches * TaskPolicy.ingredientCount(RecipeId.STICK.rows, 'p')
-            + (needsTable && !hasTable() ? TaskPolicy.ingredientCount(RecipeId.CRAFTING_TABLE.rows, 'p') : 0);
-        return new Wood(batches, planks, Math.ceilDiv(Math.max(0, planks - available('p')), RecipeId.PLANKS.batch));
-    }
-
     private String prepare(RecipeId recipe, int executions, boolean tableNearby) {
         boolean makeTable = recipe.needsTable && !tableNearby && !hasTable();
         int coal = available('c');
@@ -163,12 +139,14 @@ final class CraftCapacity {
         String missing = TaskPolicy.missingIngredient(recipe.rows, recipe.needsTable, !makeTable,
             logsAvailable, havePlanks, haveSticks, available('r'), available('i'), available('d'), available('f'), coal);
         if (missing != null) return missing;
-        var wood = wood(TaskPolicy.ingredientCount(recipe.rows, 's') * executions,
-            TaskPolicy.ingredientCount(recipe.rows, 'p') * executions, makeTable);
-        if (wood.planks > 0) {
-            if (logsAvailable < wood.logs) return "planks " + havePlanks + "/" + wood.planks + " or " + wood.logs + " logs";
-            String blocked = project(RecipeId.PLANKS, wood.logs);
-            if (blocked == null) blocked = project(RecipeId.STICK, wood.stickBatches);
+        int sticks = TaskPolicy.ingredientCount(recipe.rows, 's') * executions;
+        int stickBatches = Math.ceilDiv(Math.max(0, sticks - haveSticks), RecipeId.STICK.batch);
+        int planks = TaskPolicy.ingredientCount(recipe.rows, 'p') * executions + 2 * stickBatches + (makeTable ? 4 : 0);
+        if (planks > 0) {
+            int logs = Math.ceilDiv(Math.max(0, planks - havePlanks), RecipeId.PLANKS.batch);
+            if (logsAvailable < logs) return "planks " + havePlanks + "/" + planks + " or " + logs + " logs";
+            String blocked = project(RecipeId.PLANKS, logs);
+            if (blocked == null) blocked = project(RecipeId.STICK, stickBatches);
             if (blocked == null && makeTable) blocked = project(RecipeId.CRAFTING_TABLE, 1);
             if (blocked != null) return blocked;
         }

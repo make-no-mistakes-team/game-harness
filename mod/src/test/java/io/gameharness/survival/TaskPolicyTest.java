@@ -73,19 +73,6 @@ class TaskPolicyTest {
         assertNull(stop.due(q, null, 49));
     }
 
-    @Test void cavePreferenceNeverAuthorizesAReorderedRefillOrADeepLightingBudget() {
-        var water = new Task("w", FILL_WATER, "water", 1, null, true, "model");
-        var q = new ArrayDeque<Task>();
-        q.addLast(water);
-        for (String target : new String[] {"iron", "coal", "branch:iron", "branch:coal"}) {
-            var stop = new TaskPolicy.WaterStop();
-            var survey = new Task("c", EXPLORE_CAVE, target, 16, null, true, "model");
-            stop.appended(survey, water);
-            assertNull(stop.due(q, survey, 78));
-            assertEquals(0, PassageLighting.descent(survey, 78));
-        }
-    }
-
     @Test void lateWaterCanPauseAnActiveStairOnlyWhileTheReturnWouldStillBeExpensive() {
         var q = new ArrayDeque<Task>();
         var stop = new TaskPolicy.WaterStop();

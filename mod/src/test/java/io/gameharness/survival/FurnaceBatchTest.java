@@ -55,14 +55,10 @@ final class FurnaceBatchTest {
         var four = new Task("a", TaskKind.SMELT, "iron_ingot", 4, null, true, "model");
         var five = new Task("b", TaskKind.SMELT, "raw_iron", 5, null, true, "model");
         var bucket = new Task("c", TaskKind.CRAFT, "bucket", 1, null, true, "model");
-        var after = new Task("d", TaskKind.SMELT, "iron_ingot", 5, null, true, "model");
-        var queue = new ArrayDeque<Task>();
-        var change = new OrderLedger().admit(null, false, queue, List.of(four, five, bucket, after),
-            false, null, 0, 1, ignored -> false, ignored -> {});
-        assertTrue(change.admission().accepted());
-        var order = queue.removeFirst();
-        assertEquals(5, order.count());
-        assertArrayEquals(new Task[] {bucket, after}, queue.toArray(), "Later replenishment follows consumption");
+        var queue = new ArrayDeque<>(List.of(five, four, bucket, five));
+        var order = TaskRunner.mergeSmelts(four, queue);
+        assertEquals(five, order);
+        assertArrayEquals(new Task[] {bucket, five}, queue.toArray(), "Later replenishment follows consumption");
 
         var output = new FurnaceBatch.Output();
         var hot = new FurnaceBatch(0, 4, 815, 0, 0, 200);
@@ -88,7 +84,9 @@ final class FurnaceBatchTest {
     void consecutiveMeatsShareHeatButNotTheirOutputCounts() {
         var mutton = new Task("a", TaskKind.SMELT, "mutton", 2, null, true, "model");
         var pork = new Task("b", TaskKind.SMELT, "porkchop", 3, null, true, "model");
-        assertFalse(TaskRunner.sameSmelt(mutton, pork));
+        var queue = new ArrayDeque<>(List.of(pork));
+        assertEquals(mutton, TaskRunner.mergeSmelts(mutton, queue));
+        assertEquals(pork, queue.getFirst());
         var hot = new FurnaceBatch(0, 0, 1090, 0, 0, 200);
         assertEquals(new FurnaceBatch.Load(3, 0, 0), hot.plan(pork.count(), 3, 0, 0));
         var scarce = new FurnaceBatch(0, 2, 230, 0, 0, 200);
@@ -163,8 +161,6 @@ final class FurnaceBatchTest {
         assertTrue(output.reconcileEmpty(1), "A bite after the confirmed transfer cannot invalidate it");
         assertEquals(2, output.collected());
         assertEquals(0, output.remaining(2, 1));
-        assertFalse(FurnaceBatch.Output.stocked(2, 1), "an eaten meal is outside the backpack quota");
-        assertTrue(FurnaceBatch.Output.stocked(2, 2));
         assertFalse(output.confirmMove(2, 2), "The same output cannot be credited twice");
     }
 

@@ -10,7 +10,6 @@ import type { SurvivalReplay, SurvivalReplayPoint, SurvivalRun } from "../shared
 import { planRevisionSchema, type PlanRevision } from "../shared/plan.ts";
 import { displayThought } from "../strategist/thought-text.ts";
 import { ThoughtLog } from "./thoughts.ts";
-import { closedModelStop } from "./reconnect.ts";
 
 type RecordValue = Record<string, any>;
 const statuses = new Set(["won", "died", "respawn_timeout", "startup_limit", "heartbeat_lost", "stalled", "goal_stalled", "interrupted", "server_exit", "client_exit", "recorder_exit", "unverified", "failed", "wall_limit", "storage_limit", "recording_limit"]);
@@ -212,14 +211,11 @@ export class RunHistory {
     // Earlier model adapters (e.g. terra) still recorded their real model identity.
     const model = typeof declared.strategy?.model === "string" && declared.strategy.model.trim() ? declared.strategy.model : null;
     const reasoning = declared.strategy?.selection?.reasoning;
-    const modelStop = model && finalized?.modelStop ? await closedModelStop(this.runs, run, finalized.modelStop) : undefined;
     const finishedAt = typeof finalized?.finishedAt === "string" ? Date.parse(finalized.finishedAt) : NaN;
     return { run, goal: declared.goal, strategy: declared.strategy?.strategy === "model" || model !== null ? "model" : "deterministic", model,
       ...(declared.goal === "custom" ? { objective: declared.strategy.task } : {}),
       ...(report ? { completionReport: report } : {}),
-      ...(modelStop ? { modelStop } : {}),
       ...(model && isReasoningLevel(reasoning) ? { reasoning } : {}),
-      ...(model && declared.strategy?.wikiEnabled === true ? { wikiEnabled: true } : {}),
       startedAt: declared.startedAt, durationMs: number(finalized?.durationMs) ?? number(finishedAt - Date.parse(declared.startedAt)),
       deaths: deaths(finalized?.lifecycle?.deaths ?? finalized?.progress?.deaths),
       result, won: result === "unknown" ? null : result === "won", continuedFrom: runNameValid(declared.world.parentRun ?? "") ? declared.world.parentRun : null,

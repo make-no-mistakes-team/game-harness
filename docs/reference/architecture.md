@@ -36,25 +36,24 @@ simulation ticks need alignment before comparing events.
 flowchart LR
   World[Vanilla world] -->|Client state| Player[Fabric player]
   Player -->|Game inputs| World
-  Player -->|Observed state and receipts| Strategy[Selected strategist]
+  Player -->|Observed state and receipts| Strategy[Optional strategist]
   Strategy -->|Task queue and preferences| Player
   Player -->|Progress and life events| Host[Runner]
   World -->|Saved statistics after shutdown| Host
   Host -->|Outcome| History[History and replay]
 ```
 
-The [strategist](../../src/strategist/strategist.ts) can inspect observations
-or submit [outcomes](../../src/strategist/outcomes.ts). It can ask to reach,
-survey, supply, engage, shape or use. Each choice sets its units. An order
-to craft five torches describes total stock. A hunt for two rods asks for two
-new pickups. Java chooses the physical steps and checks safety on each one.
+The two modes share the same local skills. In **Player only**, `TaskRunner`
+chooses work with its own progression rules. In **With model**, the
+[TypeScript strategist](../../src/strategist/strategist.ts) asks the selected
+model for structured tasks. It can request a target, a quantity, an observed
+coordinate, or a movement or combat preference. It cannot issue raw input.
+The [provider reference](providers.md) covers supported accounts, optional
+Jev hints, failures and call accounting.
 
 [StrategistBridge](../../mod/src/client/java/io/gameharness/survival/StrategistBridge.java)
 exchanges snapshots and plans through the attempt's private `strategist/`
-directory. The host pairs `state.json` with a committed sequence of
-[observations](../survival/perception.md#what-the-model-receives).
-A fresh spawn can bind a short opening proposal once a real observation
-confirms the model's conditions.
+directory. `state.json` is the latest state, not a stream of every tick.
 The host writes one revision to `plan.json` and waits for Java's decision
 before publishing another. Java checks the run, life, dimension, visit and
 the work visible when the model decided. A late reply can't discard an
@@ -81,18 +80,14 @@ work for the landing without changing the controls midair.
 
 The player can hold up to three one-shot permissions in `fieldWork` during
 a visit. A nearby deposit can interrupt travel at a safe step. An idle
-order can start once the queue empties. An idle recipe covers one batch.
-The player checks ingredients, intermediate steps, table and space for
-the result. An idle smelt needs a furnace, inputs and usable fuel in the
-main inventory and hotbar. With `if_partial`, the host binds a
+order can start once the queue empties. For an idle smelt, the player
+checks the furnace, inputs and usable fuel in the main inventory and hotbar
+before spending the permission. With `if_partial`, the host binds a
 bounded alternative to the last search's ID. Only a partial result on that
 search can activate it. Pausing to replace a pick preserves the search.
 A replacement plan clears omitted permissions. An append can preserve them.
-A model can also bind `onEnd` to a job and choose a different survey or
-destination for each result. A pause for urgent work leaves the branch
-pending. A time-limited `encounter` can authorize a nearby opportunity
-before a model reply. It names the quarry, budget and parent job.
-Withdrawing permission prevents another shot. Safety still takes priority.
+While waiting, the player can inspect a nearby lead or eat. The Player only
+planner stays off throughout a model attempt.
 
 ## Client ownership
 
@@ -125,8 +120,8 @@ player stood.
 
 A replacement plan doesn't erase failed terrain approaches. Respawn resets
 local actions but can retain [observations and landmarks](../survival/perception.md#what-survives-respawn).
-[Continue or reconnect](../survival/recovery.md) starts a new controller.
-A saved location can guide a new order. The old queue grants no authority. [Expedition experience](../../src/strategist/experience.ts)
+A clean continuation copies the save, not the live controller, the model's
+notebook or the pending queue. [Expedition experience](../../src/strategist/experience.ts)
 can carry numerical costs between ordinary runs in the same lane. See
 [data boundaries](security.md#data-boundaries) before moving application data.
 

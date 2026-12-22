@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
-import { chmod, cp, link, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir as systemTmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { preservePortalWorld, savedWorld } from "../src/agent/run.ts";
-import { closedWorldMemory, collectWorldMemory } from "../src/agent/world-memory.ts";
-import { ObservationMemory, type ObservationHistory } from "../src/strategist/observation.ts";
 import { RunHistory } from "../src/server/history.ts";
 import { canSelectGoal } from "../src/shared/goals.ts";
 
@@ -145,162 +143,6 @@ async function portalFixture(root: string) {
   return { runs, run, world, checkpoint, files, declaration, outcome, drained, closed };
 }
 
-const observations: ObservationHistory = {
-  v: 1, places: [{ dimension: "minecraft:the_nether", tick: 35_000, kind: "arrival", x: 2, y: 64, z: 3 }],
-  passages: [{ dimension: "minecraft:overworld", tick: 1200, kind: "navigate", outcome: "partial",
-    from: [100, 64, -15], to: [150, 70, -11] }],
-};
-const cursor = { tick: 35_000, life: 1, visit: 2, dimension: "minecraft:the_nether",
-  x: 2, y: 64, z: 3, actorSeq: 13, hostSeq: 21 };
-
-async function rememberedPortal(root: string) {
-  const parent = await portalFixture(root);
-  const { run, declaration, drained, closed } = parent;
-  const scope = { executionSlot: "primary", rememberWorld: true,
-    strategy: { strategy: "model", model: "fixture/old", task: "private task", admission: "admitted", drain: "closed" } };
-  const outcome = { ...parent.outcome, ...scope, lifecycle: { evidenceReadable: true, savedDeaths: { agreesWithObserved: true } },
-    progress: { ...parent.outcome.progress, life: 1, visit: 2, x: 2.013 } };
-  const memory = collectWorldMemory();
-  memory.bridge.finish(observations, cursor);
-  const prepared = (await memory.prepare(run, outcome))!;
-  const file = join(run, "world-memory.json");
-  await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
-  await writeFile(join(run, "declaration.json"), JSON.stringify({ ...declaration, ...scope }));
-  await writeFile(join(run, "outcome.json"), JSON.stringify(outcome));
-  await writeFile(join(run, "history.jsonl"),
-    `${JSON.stringify(drained)}\n${JSON.stringify({ ...closed, worldMemory: prepared.receipt })}\n`);
-  await prepared.publish();
-  return { ...parent, outcome, file, proof: prepared.receipt };
-}
-
-test("the optional history follows a rotated portal checkpoint only for the exact copied save and lane", async () => {
-  const root = await mkdtemp(join(tmpdir(), "gameharness-memory-"));
-  try {
-    const { runs, run, file, checkpoint, proof, outcome } = await rememberedPortal(root);
-    expect((await lstat(file)).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(observations);
-    await preservePortalWorld(portalName, runs);
-    await rm(run, { recursive: true });
-    const signal = new AbortController().signal;
-    const source = await savedWorld(portalName, "custom", signal, [runs]);
-    const copy = join(root, "vanilla");
-    await cp(source.world, copy, { recursive: true });
-    const reader = async (name: string, limit: number, privateMode: boolean) => {
-      expect(privateMode).toBe(true);
-      expect(limit).toBeLessThan(64_000);
-      expect(name).toBe("world-memory.json");
-      return readFile(join(checkpoint, name), "utf8");
-    };
-    const restore = () => source.memory?.restore(reader, copy, "primary", signal);
-    expect(await restore()).toEqual(observations);
-    const child = new ObservationMemory();
-    expect(child.importHistory(await restore())).toBe(true);
-    child.observe({ run: "child", tick: 1, visit: 1, life: 1, dimension: "minecraft:the_nether",
-      x: 3, y: 64, z: 2, health: 20, food: 20, inventory: {} });
-    const view = child.view();
-    expect(view.returnAnchor).toMatchObject({ subject: "arrival", pos: [2, 64, 3],
-      source: "parent", presence: "historical", ageTicks: null });
-    expect(view.unsettled).toEqual([]);
-    expect(JSON.stringify(view)).not.toContain(portalName);
-    expect(JSON.stringify(view)).not.toContain(proof.save);
-    expect(await source.memory?.restore(reader, copy, "parallel", signal)).toBeUndefined();
-    const sibling = closedWorldMemory(portalName.replace("Ab1Cd2", "Ab1Cd3"), outcome, proof);
-    expect(await sibling?.restore(reader, copy, "primary", signal)).toBeUndefined();
-    const changed = closedWorldMemory(portalName, outcome, { ...proof, cursor: { ...cursor, hostSeq: 22 } });
-    expect(await changed?.restore(reader, copy, "primary", signal)).toBeUndefined();
-    const differentParent = closedWorldMemory(portalName, { ...outcome, claimScope: "continuation-chain",
-      world: { ...outcome.world, fresh: false, parentRun: portalName.replace("Ab1Cd2", "Ab1Cd3") } }, proof);
-    expect(await differentParent?.restore(reader, copy, "primary", signal)).toBeUndefined();
-    await writeFile(join(copy, "DIM-1/region/r.0.0.mca"), "NETHER");
-    expect(await restore()).toBeUndefined();
-    await writeFile(join(copy, "DIM-1/region/r.0.0.mca"), "nether");
-    expect(await restore()).toEqual(observations);
-    await writeFile(join(checkpoint, "world-memory.json"), JSON.stringify({ ...observations, places: [] }));
-    expect(await restore()).toBeUndefined();
-    expect((await savedWorld(portalName, "custom", signal, [runs])).checkpoint).toBe(true);
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
-
-test("an invalid or missing memory companion never disqualifies a reusable checkpoint", async () => {
-  const root = await mkdtemp(join(tmpdir(), "gameharness-memory-"));
-  try {
-    const { runs, run, file, checkpoint } = await rememberedPortal(root);
-    const other = join(run, "other");
-    await writeFile(other, JSON.stringify(observations), { mode: 0o600 });
-    const reject = async () => {
-      expect(await preservePortalWorld(portalName, runs)).toBe(checkpoint);
-      await expect(lstat(join(checkpoint, "world-memory.json"))).rejects.toMatchObject({ code: "ENOENT" });
-      await rm(checkpoint, { recursive: true });
-    };
-    await chmod(file, 0o644);
-    await reject();
-    await rm(file);
-    await reject();
-    await symlink(other, file);
-    await reject();
-    await rm(file);
-    await link(other, file);
-    await reject();
-    await rm(file);
-    await writeFile(file, "x".repeat(40_000), { mode: 0o600 });
-    await reject();
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
-
-test("the original run requires a clean drain and explicit declaration even when the observation file matches", async () => {
-  const root = await mkdtemp(join(tmpdir(), "gameharness-memory-"));
-  try {
-    const { runs, run, outcome, drained, closed, file, declaration } = await rememberedPortal(root);
-    const stop = { ...outcome, status: "interrupted", verification: null, operatorStop: { serverSaved: true },
-      progress: { ...outcome.progress, won: false } };
-    const memory = collectWorldMemory();
-    memory.bridge.finish(observations, cursor);
-    const prepared = (await memory.prepare(run, stop))!;
-    const close = (dimensionsSaved: boolean) => writeFile(join(run, "history.jsonl"),
-      `${JSON.stringify({ ...drained, dimensionsSaved })}\n${JSON.stringify({ ...closed, status: stop.status, worldMemory: prepared.receipt })}\n`);
-    await writeFile(join(run, "outcome.json"), JSON.stringify(stop));
-    const signal = new AbortController().signal;
-    const resume = () => savedWorld(portalName, "nether_portal", signal, [runs]);
-    await close(true);
-    const source = await resume();
-    expect(await source.memory?.restore(() => readFile(file, "utf8"), source.world, "primary", signal)).toEqual(observations);
-    await close(false);
-    expect((await resume()).memory).toBeUndefined();
-    await close(true);
-    await writeFile(join(run, "declaration.json"), JSON.stringify({ ...declaration, executionSlot: "primary",
-      strategy: { strategy: "model" }, rememberWorld: false }));
-    expect((await resume()).memory).toBeUndefined();
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
-
-test("world history needs an opted-in, clean, ordinary closure and matching final actor and host evidence", async () => {
-  const root = await mkdtemp(join(tmpdir(), "gameharness-memory-"));
-  try {
-    const { run, outcome, proof } = await rememberedPortal(root);
-    const memory = collectWorldMemory();
-    expect(await memory.prepare(run, outcome)).toBeUndefined();
-    for (const mismatch of [{ tick: 34_999 }, { actorSeq: 0 }, { hostSeq: -1 }, { visit: 1 }, { life: 2 },
-      { dimension: "minecraft:overworld" }, { z: 5 }]) {
-      memory.bridge.finish(observations, { ...cursor, ...mismatch });
-      expect(await memory.prepare(run, outcome)).toBeUndefined();
-    }
-    for (const unsafe of [{ ...observations, notes: "private" }, { ...observations, places: Array(65).fill(observations.places[0]) }]) {
-      memory.bridge.finish(unsafe, cursor);
-      expect(await memory.prepare(run, outcome)).toBeUndefined();
-    }
-    memory.bridge.finish(observations, cursor);
-    for (const mismatch of [{ rememberWorld: false }, { status: "client_exit" }, { claimScope: "ore-assisted-diagnostic" },
-      { lifecycle: { evidenceReadable: true, savedDeaths: { agreesWithObserved: false } } },
-      { world: { ...outcome.world, crashAutosave: {} } }, { strategy: { ...outcome.strategy, drain: "failed" } },
-      { exits: { ...outcome.exits, client: { code: null, signal: "SIGTERM" } } }]) {
-      const bad = { ...outcome, ...mismatch };
-      expect(await memory.prepare(run, bad)).toBeUndefined();
-      expect(closedWorldMemory(portalName, bad, proof)).toBeUndefined();
-    }
-    expect(closedWorldMemory(portalName, outcome, { ...proof, v: 2 })).toBeUndefined();
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
-
 test("a private portal checkpoint survives run rotation and takes precedence for a different goal", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-portal-"));
   try {
@@ -309,7 +151,6 @@ test("a private portal checkpoint survives run rotation and takes precedence for
     const signal = new AbortController().signal;
     const resume = () => savedWorld(portalName, "diamond_pickaxe", signal, [runs]);
     expect(await preservePortalWorld(portalName, runs)).toBe(checkpoint);
-    expect((await resume()).memory).toBeUndefined();
     expect((await lstat(checkpoint)).mode & 0o077).toBe(0);
     await expect(lstat(join(checkpoint, "screen.mp4"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await preservePortalWorld(portalName, runs)).toBe(checkpoint);

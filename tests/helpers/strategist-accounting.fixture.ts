@@ -1,4 +1,3 @@
-import { submission } from "./strategy-fixture.ts";
 import { mock } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,27 +22,31 @@ mock.module("../../src/auth/manager.ts", () => ({
         if (options.reasoning !== (desktop ? "high" : undefined)) throw new Error("Wrong reasoning level");
         if (options.hideThinkingSummary !== !desktop) throw new Error("Wrong provider summary mode");
         const call = ++calls;
-        if (call === 2 && context.messages.at(-1)!.content.includes("declined-memory")) {
+        const latest = context.messages.at(-1)!.content;
+        if (call === 2 && JSON.stringify(context.messages).includes("declined-memory")) {
           throw new Error("Unadmitted notebook reached the next decision");
         }
-        if (call === 5) correctionSeen = context.messages.at(-1)!.content.includes("Invalid tasks.0.result")
-          && !context.messages.at(-1)!.content.includes("invalid-private-value")
-          && context.messages.at(-1)!.content.includes("idle fieldWork alternative");
+        if (call === 5) correctionSeen = context.messages.length === 4
+          && JSON.stringify(context.messages[1]).includes("working")
+          && JSON.stringify(context.messages[2]).includes("action-2")
+          && latest.includes("Task 1: count must be an integer.")
+          && !JSON.stringify(context.messages).includes("invalid-private-value")
+          && latest.includes("idle fieldWork alternative");
         return {
           async *[Symbol.asyncIterator]() {
             if (call !== 2) yield { type: "thinking_delta", delta: call === 1 ? "Look for reachable timber." : "This call will fail." };
           },
           result: async () => {
             if (call === 3) throw new Error("provider failure");
-            if (call >= 7) return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: submission({
+            if (call >= 7) return { role: "assistant", content: [{ type: "toolCall", id: `action-${call}`, name: "submit_survival_plan", arguments: {
               rationale: "Observed the requested food stock.", goalComplete: true,
               tasks: [], replaceQueue: false, excavationMode: "safe_staircase",
-            }) }] };
-            return { content: [{ type: "toolCall", name: "submit_survival_plan", arguments: submission({
+            } }] };
+            return { role: "assistant", content: [{ type: "toolCall", id: `action-${call}`, name: "submit_survival_plan", arguments: {
               rationale: "gather", replaceQueue: call !== 5, excavationMode: "safe_staircase",
               memoryNotes: call === 1 ? "declined-memory" : "working",
               tasks: call >= 5 ? [] : [{ kind: "gather_wood", target: "logs", count: call === 4 ? "invalid-private-value" : 4, x: null, y: null, z: null }],
-            }) }] };
+            } }] };
           },
         };
       },
@@ -86,7 +89,7 @@ try {
   if (second.basisVisit !== 3 || !["request", "physical"].every(id => second.basisWorkIds.includes(id)) ||
       strategist.outcome().plansApplied !== 0) throw new Error("Lost visit, work identities or refusal");
   if (first.planId === second.planId) throw new Error("Expected two distinct published plans");
-  await save({ ...state, tick: 3, appliedPlan: { planId: second.planId, tick: 3 } });
+  await save({ ...state, appliedPlan: { planId: second.planId, tick: 3 } });
   await until(async () => strategist.outcome().plansApplied, n => n === 1);
   now += 30_000;
   await save({ ...state, tick: 4, inventory: { raw_iron: 5 }, appliedPlan: { planId: second.planId, tick: 3 } });

@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import static io.gameharness.survival.StairApproach.Action.*;
+import static io.gameharness.survival.TaskRunner.TaskKind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import net.minecraft.block.Block;
@@ -172,7 +173,7 @@ final class StairApproachTest {
         assertEquals(APPROACH, decide(ORIGIN, 1111));
     }
 
-    @Test void taskChangesDoNotProlongTheSearch() {
+    @Test void taskChangesDoNotProlongTheSearchAndOnlyLocalBlindFailuresCallForAScout() {
         tread(ORIGIN, Blocks.ICE);
         int tick = 0;
         for (int i = 0; i < 420; i++) {
@@ -182,7 +183,27 @@ final class StairApproachTest {
             if (i > 42) assertEquals(SCOUT, action);
         }
         assertEquals(BLOCKED, decide(ORIGIN, ++tick));
+        var local = new TaskRunner.Task("local-1", MINE_ORE, "iron", 4, null, true, "local");
+        assertEquals(EXPLORE, TaskRunner.localSearch(local, sight, ORIGIN, java.util.Set.of(), p -> true, false).kind());
+        var selected = new TaskRunner.Task("local-2", MINE_ORE, "iron", 4, ORIGIN, true, "local");
+        assertSame(selected, TaskRunner.localSearch(selected, sight, ORIGIN, java.util.Set.of(), p -> true, false));
+        var order = new TaskRunner.Task("choice", MINE_ORE, "iron", 4, null, true, "model");
+        assertSame(order, TaskRunner.localSearch(order, sight, ORIGIN, java.util.Set.of(), p -> true, false));
         assertEquals(LOOK, decide(ORIGIN, tick + 501));
+    }
+
+    @Test void reconsiderNewOreBeforeLeavingTheLevelDuringLocalCooldown() {
+        var local = new TaskRunner.Task("local", MINE_ORE, "iron", 4, null, true, "local");
+        var feet = ORIGIN.down(47);
+        var ore = feet.south(7);
+        sight.recordObserved(ore, Blocks.IRON_ORE.getDefaultState(), false);
+        sight.recordObserved(ore.up(), Blocks.AIR.getDefaultState(), false);
+        assertSame(local, TaskRunner.localSearch(local, sight, feet, java.util.Set.of(), p -> true, true));
+        var detour = TaskRunner.localSearch(local, sight, feet, java.util.Set.of(ore), p -> true, true);
+        assertEquals(EXPLORE, detour.kind());
+        var journey = new CaveJourney();
+        assertTrue(journey.admit(detour, net.minecraft.util.math.Vec3d.ofBottomCenter(feet), true));
+        assertEquals(16, journey.level());
     }
 
     @Test void freshCoordinatesOnTheSameUnreachableLayerDoNotRestartTheWholeApproach() {

@@ -1,6 +1,8 @@
 package io.gameharness.survival;
 
 import java.util.Map;
+import net.minecraft.Bootstrap;
+import net.minecraft.SharedConstants;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
@@ -15,82 +17,8 @@ import static org.junit.jupiter.api.Assertions.*;
 final class CampTransferTest {
     @BeforeAll
     static void bootstrapItems() {
-        VanillaTags.load();
-    }
-
-    @Test
-    void afterTheFirstWithdrawalOnlyThatClickCanSettle() {
-        var pack = new PlayerInventory(null);
-        var chest = GenericContainerScreenHandler.createGeneric9x3(1, pack);
-        chest.updateSlotStacks(1, chest.getStacks(), ItemStack.EMPTY);
-        chest.getInventory().setStack(0, new ItemStack(Items.BREAD, 3));
-        chest.getInventory().setStack(1, new ItemStack(Items.COAL, 4));
-        var transfer = new CampTransfer(chest, GuiHands.CacheMode.PACK_ALL);
-        var first = transfer.next();
-        assertTrue(transfer.permits(first.quickAction()));
-        chest.quickMove(null, first.source().id);
-        transfer.retire();
-        transfer.retire();
-        assertEquals(Map.of("bread", 3), transfer.received());
-        assertEquals(Map.of("coal", 4), transfer.result().contents());
-        assertFalse(transfer.permits(first.quickAction()));
-        assertNull(transfer.next());
-    }
-
-    @Test
-    void aSplitWithdrawalReturnsTheRemainingCursorOnlyToTheSameSlot() {
-        var pack = new PlayerInventory(null);
-        var chest = GenericContainerScreenHandler.createGeneric9x3(1, pack);
-        chest.updateSlotStacks(1, chest.getStacks(), ItemStack.EMPTY);
-        chest.getInventory().setStack(0, new ItemStack(Items.BREAD, 12));
-        var transfer = new CampTransfer(chest, GuiHands.CacheMode.WITHDRAW);
-        var move = transfer.next();
-        assertEquals(3, move.amount());
-        chest.setCursorStack(move.source().takeStack(6));
-        move.destination().setStack(chest.getCursorStack().split(1));
-        transfer.retire();
-        assertEquals(1, transfer.moved(), "another five on the cursor are not delivered");
-        var action = transfer.returnRemainder();
-        assertSame(move.source(), action.slot());
-        assertTrue(action.ready(chest));
-        move.source().setStack(new ItemStack(Items.COAL));
-        assertFalse(action.ready(chest));
-        assertNull(transfer.next());
-    }
-
-    @Test
-    void aStockFloorAndAQueuedRecipeLeaveExactlyTwoLogsForTheCache() {
-        var floor = new TaskRunner.Task("floor", TaskRunner.TaskKind.GATHER_BLOCK, "oak_log", 8, null, true, "model");
-        var recipe = new TaskRunner.Task("boards", TaskRunner.TaskKind.CRAFT, "oak_planks", 4, null, true, "model");
-        var jobs = java.util.List.of(floor, recipe);
-        var pack = new PlayerInventory(null);
-        assertEquals(2, SupplyReserve.free(Items.OAK_LOG, 11, null, jobs, pack));
-        assertEquals(1, SupplyReserve.free(Items.OAK_LOG, 10, null, jobs.reversed(), pack));
-        assertEquals(0, SupplyReserve.free(Items.OAK_LOG, 9, null, jobs, pack));
-        assertEquals(0, SupplyReserve.free(Items.OAK_LOG, 8, null, jobs, pack));
-    }
-
-    @Test
-    void anInterruptedDepositCountsOnlyThePaidSingleAndHonorsNewReservationsAtRelease() {
-        var pack = new PlayerInventory(null);
-        var chest = GenericContainerScreenHandler.createGeneric9x3(1, pack);
-        chest.updateSlotStacks(1, chest.getStacks(), ItemStack.EMPTY);
-        pack.setStack(9, new ItemStack(Items.OAK_LOG, 11));
-        var floor = new int[] {8};
-        var transfer = new CampTransfer(chest, GuiHands.CacheMode.DEPOSIT, (item, held) -> held - floor[0]);
-        var move = transfer.next();
-        assertEquals(2, move.amount());
-        chest.setCursorStack(move.source().takeStack(6));
-        move.destination().setStack(chest.getCursorStack().split(1));
-        var second = new GuiHands.GuiAction(move.destination(), GuiHands.ClickKind.RIGHT, move.stack(), 1, 5);
-        assertTrue(transfer.permits(second));
-        floor[0] = 10;
-        assertFalse(transfer.permits(second));
-        transfer.retire();
-        assertEquals(1, transfer.moved());
-        assertEquals(1, transfer.result().contents().get("oak_log"));
-        assertNull(transfer.next());
-        assertNull(transfer.returnRemainder(), "the cursor must go back in the bag");
+        SharedConstants.createGameVersion();
+        Bootstrap.initialize();
     }
 
     @Test

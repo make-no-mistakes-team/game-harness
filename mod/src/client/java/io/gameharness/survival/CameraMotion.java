@@ -17,8 +17,6 @@ final class CameraMotion {
     private float turnBearing;
     private Vec3d fixation;
     private float courseYaw, coursePitch;
-    private int courseTick = -10, proposalTick = -10, inspectionTick = -10;
-    private float proposalYaw, inspectionYaw, inspectionPitch, inspectionBearing;
     private float side, elevation;
     private double span;
     float travelYaw, travelPitch;
@@ -46,7 +44,6 @@ final class CameraMotion {
         stroke.forgetPace();
         active = false;
         fixation = null;
-        courseTick = proposalTick = inspectionTick = -10;
         atRest = true;
         yawRate = pitchRate = yawStep = pitchStep = 0;
     }
@@ -57,20 +54,6 @@ final class CameraMotion {
         double turn = Math.abs(MathHelper.wrapDegrees(bearing - courseYaw));
         var path = fixation == null ? Vec3d.ZERO : pos.subtract(fixation);
         boolean advanced = fixation != null && path.horizontalLengthSquared() >= span * span;
-        // A single short steering correction can be a sidestep. A sustained
-        // change, a new vantage or an exposed landing can justify looking away.
-        if (fixation != null && !advanced && turn > 58 && pitch < 25
-                && Math.abs(MathHelper.wrapDegrees(bearing - yaw)) <= 75) {
-            boolean confirmed = tick - proposalTick == 1
-                && Math.abs(MathHelper.wrapDegrees(bearing - proposalYaw)) < 22;
-            proposalTick = tick;
-            proposalYaw = bearing;
-            if (!confirmed) {
-                travelYaw = travelYaw(yaw, courseYaw + side, distance, tick);
-                travelPitch = coursePitch + elevation;
-                return;
-            }
-        }
         if (fixation == null || advanced || turn > 58 || pitch > 25 && coursePitch < 17) {
             // On a short plan the next key can point straight across the
             // route. Keep looking along the ground actually traversed while
@@ -89,56 +72,9 @@ final class CameraMotion {
             courseYaw = bearing;
             coursePitch = pitch;
         }
-        // Lift the view for a riser without losing a downward edge check.
-        boolean climb = pitch < 4 && coursePitch > 7 && coursePitch < 17;
-        if (climb || pitch >= 25 || Math.abs(pitch - coursePitch) > 19) coursePitch = pitch;
+        if (pitch >= 25 || Math.abs(pitch - coursePitch) > 15) coursePitch = pitch;
         travelYaw = travelYaw(yaw, courseYaw + side, distance, tick);
         travelPitch = coursePitch + elevation;
-    }
-
-    // Only a coarse course look uses this handoff. A landing, work face,
-    // clutch or attack has its own bearing and takes over immediately.
-    void resumeCourse(float yaw, float pitch, int tick) {
-        boolean leavingInspection = tick - inspectionTick == 1;
-        boolean leavingLook = active && !travel && !working && mode == Motor.LookMode.NORMAL;
-        if ((leavingInspection || leavingLook) && travelPitch < 25) {
-            // The inspected ground may already be visible from the new lane.
-            // Keep the achieved angle inside that lane until the next vantage.
-            if (Math.abs(MathHelper.wrapDegrees(travelYaw - yaw)) < 14) {
-                travelYaw = yaw;
-                courseYaw = yaw - side;
-            }
-            travelPitch = MathHelper.clamp(pitch, travelPitch - 9, Math.min(24, travelPitch + 12));
-            coursePitch = travelPitch - elevation;
-        } else if (active && travel && tick - courseTick == 1 && travelPitch < 25
-                && Math.abs(MathHelper.wrapDegrees(travelYaw - targetYaw)) < 2.5
-                && Math.abs(travelPitch - targetPitch) < 2) {
-            travelYaw = targetYaw;
-            travelPitch = targetPitch;
-        }
-        courseTick = tick;
-    }
-
-    // Aim the lower part of the sight fan at questionable footing. If it
-    // remains unresolved after that first look, center the actual point.
-    void inspectFooting(float yaw, float pitch, float bearing, float down, int tick) {
-        boolean repeated = tick - inspectionTick == 1
-            && Math.abs(MathHelper.wrapDegrees(inspectionBearing - bearing)) < 24;
-        if (!repeated) {
-            float turn = MathHelper.wrapDegrees(bearing - yaw);
-            float shift = Math.min(42, Math.max(0, Math.abs(turn) - 24));
-            inspectionYaw = yaw + Math.copySign(shift, turn);
-            inspectionPitch = MathHelper.clamp(pitch, down - 26, down + 26);
-        } else if (Math.abs(MathHelper.wrapDegrees(inspectionYaw - yaw)) < 4
-                && Math.abs(inspectionPitch - pitch) < 4) {
-            inspectionYaw = bearing;
-            inspectionPitch = down;
-        }
-        inspectionTick = tick;
-        inspectionBearing = bearing;
-        fixation = null;
-        travelYaw = inspectionYaw;
-        travelPitch = inspectionPitch;
     }
 
     // A lap around a blocked bank or a pillar isn't a new vantage point.
@@ -170,8 +106,6 @@ final class CameraMotion {
     }
 
     float scanYaw(float current, float bearing) {
-        // A pitch-only check must not unwind a turn made for an earlier task.
-        if (Math.abs(MathHelper.wrapDegrees(bearing - current)) <= .35f) return current;
         float offset = MathHelper.wrapDegrees(bearing - originYaw);
         float from = current - originYaw;
         // The rear sector can be inspected from either shoulder. Revisit the
@@ -208,10 +142,6 @@ final class CameraMotion {
     void aim(float yaw, float pitch, float targetYaw, float targetPitch, Motor.LookMode mode,
              boolean travel, boolean working, int tick, long sample) {
         boolean reset = !active || this.mode != mode || this.travel != travel || this.working != working;
-        if (!travel) {
-            fixation = null;
-            proposalTick = -10;
-        }
         this.working = working;
         double dy = yawError(yaw, targetYaw);
         double dp = targetPitch - pitch;
@@ -239,7 +169,7 @@ final class CameraMotion {
         atRest = false;
         tolerance = travel ? .65 + (sample >>> 16 & 255) * .004
             : mode == Motor.LookMode.SCAN ? .35 : FINE_TOLERANCE;
-        stroke.begin(dy, dp, yawRate, pitchRate, mode, travel, working, sample, tolerance);
+        stroke.begin(dy, dp, yawRate, pitchRate, mode, travel, working, sample);
     }
 
     void step(double dy, double dp, double dt) {

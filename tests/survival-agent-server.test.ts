@@ -40,9 +40,6 @@ test("desktop start checks reasoning against the selected account model before l
     models: [
       { provider, id: "first", name: "First", context_window: null, reasoning_levels: ["high"] },
       { provider, id: "second", name: "Second", context_window: null, reasoning_levels: ["low"] },
-      { provider, id: "unsupported", name: "Unsupported", context_window: null, reasoning_levels: [],
-        context_limits: { extendedContext: true, source: "unknown", conflict: false, interpretation: "combined",
-          descriptor: 8192, sdkStandard: 8192, outputReserve: 8192, overheadReserve: 16000, inputCeiling: 0 } },
     ],
   });
   const readiness = spyOn(Readiness.prototype, "snapshot").mockResolvedValue({
@@ -53,30 +50,22 @@ test("desktop start checks reasoning against the selected account model before l
     const cookie = session.headers.get("set-cookie")!.split(";")[0]!;
     const { csrf_token } = await session.json() as { csrf_token: string };
     const headers = { cookie, "x-csrf-token": csrf_token, "content-type": "application/json" };
-    const request = async (input: object) => {
+    const start = async (reasoning: unknown, strategy = "model") => {
       const response = await fetch(`${origin}/v1/survival-agent/start`, { method: "POST", headers,
-        body: JSON.stringify(input) });
+        body: JSON.stringify({ goal: "diamond", strategy, model: { provider, modelId: "first", reasoning } }) });
       return (await response.json() as { error: { code: string } }).error.code;
     };
-    const explicit = { goal: "diamond", strategy: "model", model: { provider, modelId: "first" } };
-    for (const invalid of [{ goal: "diamond" }, { goal: "diamond", strategy: "deterministic" },
-      { ...explicit, strategy: "deterministic" }, { ...explicit, strategy: undefined }, { ...explicit, model: undefined },
-      { ...explicit, rememberWorld: "true" }, { ...explicit, rememberWorld: 1 }, { ...explicit, wiki: "true" },
-      { ...explicit, wiki: 1 }, { ...explicit, wikiEnabled: true }, { ...explicit, diagnosticOrder: "cast_portal:shore:1" }])
-      expect(await request(invalid)).toBe("invalid_request");
-    expect(catalog).not.toHaveBeenCalled();
-    expect(readiness).not.toHaveBeenCalled();
-    expect(await request({ ...explicit, model: { provider, modelId: "unsupported" } })).toBe("unsupported_context");
-    expect(await request({ ...explicit, rememberWorld: true })).toBe("not_ready");
-    expect(await request({ ...explicit, wiki: true })).toBe("not_ready");
-    const start = (reasoning: unknown) => request({ ...explicit, model: { ...explicit.model, reasoning } });
     for (const invalid of ["auto", "persistent", null, 1]) expect(await start(invalid)).toBe("invalid_request");
+    expect(await start("high", "deterministic")).toBe("invalid_request");
     expect(await start("low")).toBe("unsupported_reasoning");
     expect(await start("high")).toBe("not_ready");
     expect(await start(undefined)).toBe("not_ready");
-    const launch = (goal: string, objective?: unknown, useModel = true) => request({
-      goal, objective, strategy: useModel ? "model" : "deterministic", model: useModel ? explicit.model : undefined,
-    });
+    const launch = async (goal: string, objective?: unknown, useModel = true) => {
+      const response = await fetch(`${origin}/v1/survival-agent/start`, { method: "POST", headers,
+        body: JSON.stringify({ goal, objective, strategy: useModel ? "model" : "deterministic",
+          model: useModel ? { provider, modelId: "first" } : undefined }) });
+      return (await response.json() as { error: { code: string } }).error.code;
+    };
     for (const invalid of [undefined, null, 2, " ", "two\nlines", "a\u0000b", "x".repeat(501)])
       expect(await launch("custom", invalid)).toBe("invalid_request");
     expect(await launch("custom", "Find a dungeon", false)).toBe("invalid_request");
@@ -103,23 +92,23 @@ test("per-model reasoning survives a different desktop port, including returning
     return {
       close: app.close,
       state: async () => (await fetch(`${origin}/v1/state`, { headers: { cookie } })).json(),
-      save: (model: string, reasoning: Record<string, string>, options: { csrf?: string; selectedForPlay?: true } = {}) =>
-        fetch(`${origin}/v1/model-preferences`, { method: "POST", headers: { cookie, "x-csrf-token": options.csrf ?? csrf_token },
-          body: JSON.stringify({ model, reasoning, selectedForPlay: options.selectedForPlay }) }),
+      save: (model: string, reasoning: Record<string, string>, csrf = csrf_token) =>
+        fetch(`${origin}/v1/model-preferences`, { method: "POST", headers: { cookie, "x-csrf-token": csrf },
+          body: JSON.stringify({ model, reasoning }) }),
     };
   }
   let ui = await openLauncher();
   try {
-    expect((await ui.save(first, {}, { csrf: "wrong" })).status).toBe(403);
+    expect((await ui.save(first, {}, "wrong")).status).toBe(403);
     expect((await ui.save(first, { [first]: "high", [second]: "low" })).status).toBe(204);
     await ui.close();
     ui = await openLauncher();
     expect(await ui.state()).toMatchObject({ modelPreferences: { model: first, reasoning: { [first]: "high", [second]: "low" } } });
-    expect((await ui.save(second, { [first]: "high" }, { selectedForPlay: true })).status).toBe(204);
+    expect((await ui.save(second, { [first]: "high" })).status).toBe(204);
     expect((await ui.save(second, { [second]: "persistent" })).status).toBe(400);
     await ui.close();
     ui = await openLauncher();
     const state = await ui.state() as { modelPreferences: unknown };
-    expect(state.modelPreferences).toEqual({ model: second, reasoning: { [first]: "high" }, selectedForPlay: true });
+    expect(state.modelPreferences).toEqual({ model: second, reasoning: { [first]: "high" } });
   } finally { await ui.close(); await rm(directory, { recursive: true, force: true }); }
 });

@@ -114,20 +114,6 @@ test("history and replay expose only declared, explicit reasoning without changi
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("history and replay show Wiki access only when the original model launch enabled it", async () => {
-  const root = await mkdtemp(join(tmpdir(), "gameharness-wiki-history-"));
-  try {
-    const dir = await fixture(root), history = new RunHistory(root);
-    for (const wikiEnabled of [true, false, undefined, "true", 1, null]) {
-      const strategy = { strategy: "model", model: "fixture/selected", wikiEnabled };
-      await writeFile(join(dir, "declaration.json"), JSON.stringify({ ...declaration, strategy }));
-      const expected = wikiEnabled === true ? true : undefined;
-      expect((await history.list(null, null)).items[0]?.wikiEnabled).toBe(expected);
-      expect((await history.replay(run)).run.wikiEnabled).toBe(expected);
-    }
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
-
 test("only custom runs expose their declared objective; reports do not certify victories", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-objective-"));
   try {

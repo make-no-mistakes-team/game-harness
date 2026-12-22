@@ -7,58 +7,6 @@ import java.util.SplittableRandom;
 import org.junit.jupiter.api.Test;
 
 final class ViewStrokeTest {
-    @Test void aShortRenderAfterALongFrameCannotReleaseACappedTurnAllAtOnce() {
-        var rng = new SplittableRandom(782);
-        double[] frames = {.033, .048, .005, .033, .045, .003, .021, .033, .025};
-        for (var mode : new Motor.LookMode[]{Motor.LookMode.NORMAL, Motor.LookMode.SCAN, Motor.LookMode.FINE}) {
-            for (int i = 0; i < 96; i++) {
-                var motion = new CameraMotion();
-                motion.aim(0, 0, 118, 14, mode, mode == Motor.LookMode.NORMAL, 0, rng.nextLong());
-                double yaw = 0, pitch = 0, previous = 0;
-                for (int frame = 0; frame < 36; frame++) {
-                    double dt = frames[frame % frames.length];
-                    motion.step(118 - yaw, 14 - pitch, dt);
-                    double speed = Math.hypot(motion.yawStep, motion.pitchStep) / dt;
-                    if (dt <= .005) assertTrue(speed - previous < 400, "sudden surge on a short render");
-                    yaw += motion.yawStep;
-                    pitch += motion.pitchStep;
-                    previous = speed;
-                }
-                double tolerance = motion.travel() ? 1.7 : mode == Motor.LookMode.SCAN ? .35 : .045;
-                assertTrue(Math.hypot(118 - yaw, 14 - pitch) <= tolerance);
-                assertEquals(0, previous, "stay quiet after contact");
-            }
-        }
-    }
-
-    @Test void aTransferCanCorrectAcrossItsBearingWithoutReversingOrShaking() {
-        var rng = new SplittableRandom(316);
-        int crossing = 0, single = 0;
-        for (int i = 0; i < 256; i++) {
-            var motion = new CameraMotion();
-            motion.begin(60, 0, Motor.LookMode.NORMAL, rng.nextLong(), false);
-            double yaw = 0, pitch = 0, low = 0, high = 0;
-            int side = 0, changes = 0;
-            for (int frame = 0; frame < 60; frame++) {
-                motion.step(60 - yaw, -pitch, 1.0 / 60);
-                assertTrue(motion.yawStep >= 0);
-                yaw += motion.yawStep;
-                pitch += motion.pitchStep;
-                low = Math.min(low, pitch);
-                high = Math.max(high, pitch);
-                if (Math.abs(pitch) > .25) {
-                    if (pitch * side < 0) changes++;
-                    side = pitch > 0 ? 1 : -1;
-                }
-            }
-            assertTrue(changes <= 3, "repeated weaving on the way to a stationary point");
-            assertTrue(Math.hypot(60 - yaw, pitch) <= .045);
-            if (low < -.25 && high > .25) crossing++;
-            else if (high - low > .5) single++;
-        }
-        assertTrue(crossing > 20 && single > 100, "allow a correction without requiring one");
-    }
-
     @Test void consecutiveLooksSharePaceUntilRestOrAChangeOfTask() {
         for (double hz : new double[]{20, 30, 60, 120}) {
             double fast = followUp(hz, 0xff00, .07, Motor.LookMode.NORMAL, false);

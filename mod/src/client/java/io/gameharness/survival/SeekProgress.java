@@ -33,15 +33,6 @@ final class SeekProgress {
     // or a new field grant with a matching label is a separate search.
     void replaced(Task retained, Deque<Task> queue) {
         if (owner == null || owner == retained || queue.stream().anyMatch(t -> t == owner)) return;
-        // A live lava order can change its distance or bearing in place,
-        // including while a repair owns the hands. A field grant is separate.
-        if (TaskPolicy.lavaSurvey(owner) && "model".equals(owner.source())) {
-            Task revision = retained == null ? queue.peekFirst() : retained;
-            if (TaskPolicy.lavaSurvey(revision) && "model".equals(revision.source())) {
-                owner = revision;
-                return;
-            }
-        }
         Task next = queue.peekFirst();
         boolean revision = retained == null && "model".equals(owner.source()) && ResourceExpedition.directed(next)
             && "model".equals(next.source()) && next.target().equals(owner.target());
@@ -53,17 +44,8 @@ final class SeekProgress {
         return admit(task, pos, underground, false);
     }
 
-    // The dry survey has its own distance measure. It uses the same
-    // physical owner and saved travel budget as an ordinary expedition.
-    boolean startLava(Task task) {
-        if (owner == task) return false;
-        owner = task;
-        paused = null;
-        return true;
-    }
-
     boolean admit(Task task, Vec3d pos, boolean underground, boolean ceiling) {
-        if (ResourceExpedition.measured(task)) {
+        if (ResourceExpedition.directed(task)) {
             if (owner == task) {
                 // A side trip may end beneath a roof or out in daylight.
                 underground = caveSearch;
@@ -79,7 +61,7 @@ final class SeekProgress {
             return !caveSearch && surface.request(task, pos);
         }
         cave.pause();
-        if (paused == null && "model".equals(task.source()) && !TaskPolicy.lavaSurvey(task)) owner = null;
+        if (paused == null && "model".equals(task.source())) owner = null;
         surface = scout;
         if (ResourceExpedition.supports(task)) return surface.request(task, pos);
         surface.pause();
@@ -96,9 +78,9 @@ final class SeekProgress {
 
     void finish(Task work, TaskReceipt result, TravelProgress travel, int activeTicks) {
         cave.pause();
-        if (ResourceExpedition.measured(work)) journey.pause();
+        if (ResourceExpedition.directed(work)) journey.pause();
         if (work != owner) return;
         if (result != null && "interrupted".equals(result.outcome())) paused = travel.budget(activeTicks);
-        else if (TaskPolicy.lavaSurvey(work) || !"model".equals(work.source())) owner = null;
+        else if (!"model".equals(work.source())) owner = null;
     }
 }

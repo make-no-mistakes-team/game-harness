@@ -132,12 +132,12 @@ Readiness checks the installed version files. On macOS it also checks
 for `launcher_accounts.json`. Neither check verifies a session. At client
 launch, GameHarness checks the selected Launcher account against Minecraft
 Services online. It also needs access to Fabric downloads for uncached
-dependencies.
+dependencies. **Player only** skips model login, not Minecraft verification.
 To start and stop your first run, follow [Play Survival](survival/play.md).
 
 ## Connect a model provider
 
-For ordinary play, open **Settings → OpenAI** while idle. Choose
+For **With model**, open **Settings → OpenAI** while idle. Choose
 **Connect in browser** on the launcher machine or **Use device code**.
 Complete authorization and wait for model discovery. If the CLI can't find
 the account, check the [shared data directory](#share-setup-with-the-terminal)

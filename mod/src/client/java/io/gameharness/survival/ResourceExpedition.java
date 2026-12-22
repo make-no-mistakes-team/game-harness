@@ -26,13 +26,6 @@ final class ResourceExpedition {
             && task.target().startsWith("seek:") && task.target().length() > 5;
     }
 
-    static boolean surfaceScout(Task task) {
-        return task != null && task.kind() == TaskKind.EXPLORE && !"local".equals(task.source())
-            && ("surface".equalsIgnoreCase(task.target()) || "explore".equalsIgnoreCase(task.target()));
-    }
-
-    static boolean measured(Task task) { return directed(task) || surfaceScout(task); }
-
     int netBlocks() { return net; }
     int creditedBlocks() { return Math.min(net, travelBlocks()); }
     boolean reached() { return targetBlocks > 0 && creditedBlocks() >= targetBlocks; }
@@ -46,7 +39,7 @@ final class ResourceExpedition {
 
     static boolean supports(Task task) {
         return task != null && (task.kind() == TaskKind.GATHER_WOOD
-            || task.kind() == TaskKind.EXPLORE && "surface".equalsIgnoreCase(task.target()) || measured(task));
+            || task.kind() == TaskKind.EXPLORE && "surface".equalsIgnoreCase(task.target()) || directed(task));
     }
 
     boolean needsWood() { return wood; }
@@ -84,10 +77,7 @@ final class ResourceExpedition {
         } else if (purpose != null) {
             reset();
         }
-        if (task.kind() == TaskKind.GATHER_WOOD) {
-            wood = true;
-            targetBlocks = 0; // A supply quota is settled by inventory, never distance.
-        } else if (surfaceScout(task) && !wood) targetBlocks = Math.max(0, task.count());
+        if (task.kind() == TaskKind.GATHER_WOOD) wood = true;
         if (paused && origin != null) resume(from);
         BlockPos direction = task.pos();
         if (direction == null || point != null && direction.getX() == point.getX() && direction.getZ() == point.getZ()) return false;

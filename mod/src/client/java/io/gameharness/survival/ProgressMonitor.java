@@ -683,7 +683,7 @@ final class ProgressMonitor {
         return h;
     }
 
-    static boolean isBulkMiningByproduct(Item item) {
+    private static boolean isBulkMiningByproduct(Item item) {
         return item == Items.COBBLESTONE || item == Items.COBBLED_DEEPSLATE
             || item == Items.DIRT || item == Items.DIORITE || item == Items.GRANITE
             || item == Items.ANDESITE || item == Items.TUFF || item == Items.GRAVEL

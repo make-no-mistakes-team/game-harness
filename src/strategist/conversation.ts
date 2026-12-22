@@ -1,33 +1,12 @@
 import type { ContextMaintenance } from "./maintenance.ts";
-import { z } from "zod";
 import type { AssistantMessage, Context, Message, Tool, ToolCall } from "@oh-my-pi/pi-ai";
 import type { SelectedAccountInferenceSession } from "../auth/session.ts";
 import { conversationLimits, measureConversation, type InferenceUsage } from "../auth/conversation.ts";
-import type { Plan } from "./outcomes.ts";
 
 export interface Basis { life: number; visit?: number; dimension: string; tick: number }
-export interface Decision {
+type Entry = { at: Basis; proposal: string; disposition: string };
+export interface PreparedTurn {
   at: Basis;
-  revision: number;
-  actorThrough: number;
-  hostThrough: number;
-}
-// A manual reconnect is a new actor visit. These are bounded, public
-// descriptions for the same objective and account, never executable messages.
-const place = z.strictObject({
-  tick: z.int().nonnegative(), life: z.int().positive(), visit: z.int().positive().optional(),
-  dimension: z.enum(["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"]),
-});
-const historyLine = z.strictObject({
-  at: place, proposal: z.string().max(8000), result: z.string().max(3000),
-});
-export const strategicReconnect = z.strictObject({
-  v: z.literal(1), notes: z.string().max(1200), recent: z.array(historyLine).max(128),
-  interrupted: z.array(z.strictObject({ kind: z.string().max(64), target: z.string().max(100), count: z.int() })).max(16),
-}).refine(value => Buffer.byteLength(JSON.stringify(value)) <= 16_384);
-export type StrategicReconnect = z.infer<typeof strategicReconnect>;
-type Entry = Decision & { plan: string; proposal: string; accepted: boolean; disposition: string };
-export interface PreparedTurn extends Decision {
   context: Context;
   span: number;
   estimated: number;
@@ -42,13 +21,6 @@ function scope({life, visit, dimension}: Basis) {
   return JSON.stringify([life, visit, dimension]);
 }
 
-export function summarize(plan: Plan) {
-  const work = plan.tasks.map(t => [t.kind, t.target, t.count, ...(t.x === null ? [] : [t.x,t.y,t.z])]);
-  return JSON.stringify({ work, replace: plan.replaceQueue, field: plan.fieldWork ?? undefined,
-    alternatives: plan.onEnd ?? undefined, encounter: plan.encounter ?? undefined, stance: plan.combatStance,
-    purpose: plan.rationale });
-}
-
 // Conversation spans are volatile and session-local. A span is always a prefix
 // of complete, validated exchanges. No past assistant items are ever edited.
 export class Conversation {
@@ -56,11 +28,9 @@ export class Conversation {
   private messages: Message[] = [];
   private span = 0;
   private history: Entry[] = [];
-  private inherited?: StrategicReconnect;
   private intent?: { at: Basis; notes: string };
   private handoff = "start";
   private unapplied?: "invalid" | "stale" | "refused";
-  private inspection?: { at: Basis; answer: string };
   private readonly workingBudget: number;
   get budget() { return this.workingBudget; }
   private readonly ceiling: number;
@@ -72,27 +42,6 @@ export class Conversation {
     this.workingBudget = Math.min(this.ceiling, initialBudget);
   }
 
-  restore(input: unknown) {
-    if (this.span || this.inherited) throw new Error("Cannot replace a running conversation.");
-    this.inherited = strategicReconnect.parse(input);
-  }
-
-  checkpoint(jobs: {kind: string; target: string; count: number}[]): StrategicReconnect {
-    const interrupted = jobs.slice(0, 16).map(({kind,target,count}) => ({kind,target,count}));
-    const notes = this.intent?.notes ?? this.inherited?.notes ?? "";
-    const recent: StrategicReconnect["recent"] = [];
-    const sequence = [...(this.inherited?.recent ?? []), ...this.history.map(e => ({
-      at: e.at, proposal: e.proposal, result: e.disposition,
-    }))];
-    for (const entry of sequence.reverse()) {
-      const checked = historyLine.safeParse(entry);
-      if (!checked.success) continue;
-      if (!strategicReconnect.safeParse({v:1, notes, interrupted, recent: [entry, ...recent]}).success) break;
-      recent.unshift(checked.data);
-    }
-    return strategicReconnect.parse({v:1, notes, interrupted, recent});
-  }
-
   private reopen(reason: string) {
     this.maintenance?.invalidate();
     this.previousTokens = 0;
@@ -102,11 +51,11 @@ export class Conversation {
     this.unapplied = undefined;
   }
 
-  prepare(point: Decision, live: string, tools: Tool[]): PreparedTurn {
-    const next = scope(point.at);
+  prepare({tick, life, visit, dimension}: Basis, live: string, tools: Tool[]): PreparedTurn {
+    const at = {tick, life, visit, dimension};
+    const next = scope(at);
     if (next !== this.scope) {
       this.reopen(this.scope ? "visit" : "start");
-      this.inspection = undefined;
       this.scope = next;
     }
     if (this.unapplied)
@@ -116,10 +65,9 @@ export class Conversation {
       return { systemPrompt: [this.instructions], messages: [...historical, request], tools };
     };
     let handoff = this.messages.length ? undefined : this.handoff;
-    let context = build(this.messages, this.messages.length ? "" : this.brief(point));
+    let context = build(this.messages, this.messages.length ? "" : this.brief());
     let estimated = measureConversation(context, this.session);
-    const allowance = tools.length > 1 ? 12_000 : 0;
-    if (this.messages.length && estimated + allowance > this.workingBudget) {
+    if (this.messages.length && estimated > this.workingBudget) {
       // The speculative response has no authority until its exact prefix
       // matches. Preserve every later observation, decision and tool receipt.
       const span = this.span;
@@ -127,7 +75,7 @@ export class Conversation {
       const compressed = retained && build(retained, this.intent
         ? "Current intent (historical model note): " + JSON.stringify(this.intent) + "\n" : "");
       const size = compressed ? measureConversation(compressed, this.session) : Infinity;
-      if (retained && compressed && size + allowance < Math.min(this.ceiling, this.workingBudget * .9)) {
+      if (retained && compressed && size < this.workingBudget * .9) {
         this.span++;
         this.messages = retained;
         this.previousTokens = 0;
@@ -137,16 +85,16 @@ export class Conversation {
       } else {
         this.reopen("budget");
         handoff = "budget";
-        context = build([], this.brief(point));
+        context = build([], this.brief());
         estimated = measureConversation(context, this.session);
       }
       this.maintenance?.committed(span, handoff === "native");
     }
-    return { ...point, context, span: this.span, estimated, handoff };
+    return { at, context, span: this.span, estimated, handoff };
   }
 
-  private brief(point: Decision) {
-    if (!this.history.length && !this.inspection && !this.inherited) return "";
+  private brief() {
+    if (!this.history.length) return "";
     const recent: Entry[] = [];
     let left = Math.min(7_500, Math.floor(this.ceiling * .10));
     for (let i = this.history.length - 1; i >= 0; i--) {
@@ -156,11 +104,7 @@ export class Conversation {
       recent.unshift(entry);
     }
     return "Conversation handoff. Historical observations and decisions are fallible. Recheck live stock and current authority.\n"
-      + JSON.stringify({ actorThrough: point.actorThrough, hostThrough: point.hostThrough,
-        previousLaunch: this.inherited ? {
-          ...this.inherited, warning: "Previous launch ended. These old actions have no authority. Recheck all observations and payments.",
-        } : undefined,
-        intent: this.intent, recent, previousInspection: this.inspection, omitted: this.history.length - recent.length }) + "\n\n";
+      + JSON.stringify({ intent: this.intent, recent, omitted: this.history.length - recent.length }) + "\n\n";
   }
 
   private retain({turn, message, call}: Exchange, result: object) {
@@ -185,21 +129,13 @@ export class Conversation {
     }
   }
 
-  inspected(exchange: Exchange, result: object) {
-    this.inspection = { at: exchange.turn.at, answer: JSON.stringify(result) };
-    this.retain(exchange, result);
-  }
-
   // Publication alone never commits a decision or its notes. Failed proposals
   // are recorded without their untrusted arguments, including notebook text.
-  decided(exchange: Exchange, id: string, plan: Plan, accepted: boolean, result: object) {
-    const {at, revision, actorThrough, hostThrough} = exchange.turn;
-    if (accepted && plan.memoryNotes.trim()) this.intent = { at, notes: plan.memoryNotes };
-    this.history.push({ at, revision, actorThrough, hostThrough, plan: id,
-      proposal: accepted ? summarize(plan) : "refused", accepted, disposition: JSON.stringify(result) });
+  decided(exchange: Exchange, notes: string, summary: string, accepted: boolean, result: object) {
+    const {at} = exchange.turn;
+    if (accepted && notes.trim()) this.intent = { at, notes };
+    this.history.push({ at, proposal: accepted ? summary : "refused", disposition: JSON.stringify(result) });
     if (this.history.length > 128) this.history.shift();
-    this.inspection = undefined;
-    if (exchange.turn.span === 0) return; // A conditional proposal from loading has no native in-world prefix.
     if (accepted) this.retain(exchange, result);
     else this.recover("refused");
   }
@@ -218,9 +154,7 @@ export class Conversation {
     this.maintenance?.invalidate();
     this.messages = [];
     this.history = [];
-    this.inspection = undefined;
     this.intent = undefined;
-    this.inherited = undefined;
   }
 }
 

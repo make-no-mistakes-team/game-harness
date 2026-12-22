@@ -1,7 +1,7 @@
 /** Conditional permissions attached to one accepted revision in one visit. */
 const kinds = [
   "gather_wood", "mine_stone", "mine_ore", "gather_flint", "fill_water",
-  "explore_cave", "explore", "gather_food", "cast_portal", "smelt", "craft",
+  "explore_cave", "explore", "gather_food", "cast_portal", "smelt",
 ] as const;
 
 export interface FieldRule {
@@ -10,6 +10,23 @@ export interface FieldRule {
   target: string;
   count: number;
 }
+
+export const fieldWorkParameter = {
+  description: "Up to three one-shot alternatives. A list normally replaces the remaining permissions. Null keeps them on append or clears on replacement. [] clears. Submit if_partial alone to add one bounded search after a partial result.",
+  anyOf: [{
+    type: "array", maxItems: 3,
+    items: {
+      type: "object", additionalProperties: false,
+      required: ["when", "kind", "target", "count"],
+      properties: {
+        when: { type: "string", enum: ["nearby", "idle", "if_partial"] },
+        kind: { type: "string", enum: [...kinds] },
+        target: { type: "string" },
+        count: { type: "integer" },
+      },
+    },
+  }, { type: "null" }],
+};
 
 function validRule(r: FieldRule) {
   if (!r || !["nearby", "idle", "if_partial"].includes(r.when) || !kinds.includes(r.kind)
@@ -24,9 +41,6 @@ function validRule(r: FieldRule) {
     case "gather_flint": return stock && r.target === "flint";
     case "fill_water": return r.count === 1 && r.target === "water";
     case "gather_food": return r.when === "idle" && stock && r.target === "food";
-    case "craft": return r.when === "idle" && (r.target === "torch" ? r.count === 4
-      : r.count === 1 && ["crafting_table","furnace","stone_pickaxe","iron_pickaxe","stone_axe",
-          "bucket","flint_and_steel","shield"].includes(r.target));
     case "smelt": return r.when === "idle" && stock
       && ["raw_iron", "raw_gold", "raw_copper", "raw_meat", "sand"].includes(r.target);
     case "explore": return r.when === "idle" && r.count >= 0 && r.count <= 512

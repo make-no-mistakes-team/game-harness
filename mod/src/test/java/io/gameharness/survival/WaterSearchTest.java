@@ -18,6 +18,24 @@ final class WaterSearchTest {
         VanillaTags.load();
     }
 
+    @Test void onlyTheLocalPlannerCanTurnAnUnfundedSearchIntoATrip() {
+        var sight = new Perception(null, false);
+        var feet = new BlockPos(-16, 20, 33);
+        for (String source : List.of("model", "field", "local")) {
+            var task = new TaskRunner.Task(source, TaskRunner.TaskKind.FILL_WATER, "water", 1, null, true, source);
+            var next = TaskRunner.localSearch(task, sight, feet, Set.of(), p -> true, true);
+            if (source.equals("local")) {
+                assertEquals(TaskRunner.TaskKind.EXPLORE, next.kind());
+                assertFalse(ResourceExpedition.directed(next));
+                assertFalse(FieldWork.observation(next));
+                assertEquals("water", next.target());
+            } else assertSame(task, next);
+        }
+        var directed = new TaskRunner.Task("given", TaskRunner.TaskKind.FILL_WATER, "water", 1,
+            feet.east(8), true, "local");
+        assertSame(directed, TaskRunner.localSearch(directed, sight, feet, Set.of(), p -> true, true));
+    }
+
     @Test void anEmptySurveyAtTheSameFeetIsNotFreshWorkAfterEveryOrder() {
         var feet = new BlockPos(-7, 17, -4);
         var search = new WaterSearch();

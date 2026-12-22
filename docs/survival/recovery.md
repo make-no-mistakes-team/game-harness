@@ -29,10 +29,11 @@ Choose the same goal if unfinished, or a later goal in the
 same goal. For example, after a `diamond` win:
 
 ```sh
-bun run play:agent --strategy model --model PROVIDER/MODEL diamond_pickaxe --continue-from "$RUN_BASENAME"
+bun run play:agent diamond_pickaxe --continue-from "$RUN_BASENAME"
 ```
 
-Replace `PROVIDER/MODEL` with a connected model ID. For a [custom objective](play.md#choose-the-model-and-permissions),
+For [model advice](play.md), put `--strategy model --model PROVIDER/MODEL`
+before the goal, using a connected model ID. For a [custom objective](play.md#add-asynchronous-model-advice),
 put `--task "..." custom` before the source flag and basename. From a
 custom run, choose another custom objective or practice `beat_game`.
 A continuation cannot count as a fresh full-game win.
@@ -56,7 +57,7 @@ For a **different** goal the runner looks for the checkpoint first. Use
 basename even if the run has since rotated out of History:
 
 ```sh
-bun run play:agent --strategy model --model PROVIDER/MODEL diamond --continue-from "$RUN_BASENAME"
+bun run play:agent diamond --continue-from "$RUN_BASENAME"
 ```
 
 The checkpoint contains the vanilla save and private proof of closure,
@@ -84,7 +85,7 @@ tie. Its files and active marker must predate this boot. For an unfinished
 `diamond` attempt:
 
 ```sh
-bun run play:agent --strategy model --model PROVIDER/MODEL diamond --recover-crash-autosave "$RUN_BASENAME"
+bun run play:agent diamond --recover-crash-autosave "$RUN_BASENAME"
 ```
 
 ## Same-boot orphan recovery
@@ -110,7 +111,7 @@ For example, if the old number was below 120:
 SOURCE_SCOPE='replace-with-the-original-user-scope.scope'
 SURVIVAL_AGENT_ORPHAN_SCOPE="$SOURCE_SCOPE" \
   xvfb-run -a -n 120 -s '-screen 0 1280x720x24 -nolisten tcp' \
-  bun src/agent/run.ts --strategy model --model PROVIDER/MODEL diamond --recover-orphan-autosave "$RUN_BASENAME"
+  bun src/agent/run.ts diamond --recover-orphan-autosave "$RUN_BASENAME"
 ```
 
 ## Release a stranded reservation
@@ -138,44 +139,14 @@ unique latest ordinary run, its unchanged pre-boot active marker and
 declaration, no outcome and a matching ledger charge. An active primary
 owner, a second-slot reservation or newer ledger activity blocks release.
 
-## Model connection loss
-
-The dedicated server keeps running behind Minecraft's menu. After a network
-retry fails, the runner requests a save and closes the client and server.
-Wait for confirmation. **Reconnect video** only restores the viewer.
-
-In the result card or **History**, choose **Reconnect**. GameHarness
-checks the original profile, provider account, model, task and save before
-resuming in a new run. If startup fails before joining, retry from the
-original save. **Reconnect world only** means the world survived but
-strategy context couldn't be recovered. An unconfirmed save has no retry.
-
-On the CLI, repeat the original model, effort, task, slot and permission
-options. Replace the source option after the goal with
-`--reconnect-from "$RUN_BASENAME"`. This is a continuation. A successful
-connection check uses a model request. No reconnect happens automatically.
-
-## Saved observations
-
-Use **Save observed locations** or `--remember-world` on both the original run
-and the continuation. A matching save, slot and player can restore selected
-places and approaches. Locations may have changed. The new player must see
-the target again before acting. A fresh world inherits none of this history.
-
-Network recovery also tries to save a short record of the model's intent,
-recent decisions and interrupted jobs even when the option is off.
-[Recovery data](../reference/security.md#model-requests-and-memory) stays
-bound to the saved run. It gives the model context to decide again.
-Old actions and permissions don't resume automatically.
-
 ## Incident replay (diagnostic)
 
 Incident replay starts the current player on a copy, without fixture edits.
-It tests one [explicit order](../../src/diagnostics/orders.ts) through the current skills. The `--continue-from`
+It doesn't play video or reproduce the original inputs. The `--continue-from`
 source and goal checks apply. For an unfinished `nether_portal` run:
 
 ```sh
-bun run play:agent nether_portal --replay-incident "$RUN_BASENAME" --diagnostic-order cast_portal:shore:1
+bun run play:agent nether_portal --replay-incident "$RUN_BASENAME"
 ```
 
 The copy records `world.type: "vanilla-incident-replay"` and

@@ -1,9 +1,6 @@
 package io.gameharness.survival;
 
 import java.util.Arrays;
-import java.util.List;
-import java.util.function.Function;
-import net.minecraft.block.BlockState;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
@@ -19,9 +16,7 @@ final class TerrainPassage {
     private double best;
     private BlockPos origin, destination;
     private boolean replanned, leavingCover;
-    private BlockPos exterior, bypassedEntrance;
-    private BlockPos checkedLanding;
-    private int checkedAt;
+    private BlockPos exterior;
     private int exteriorTick;
     static final Pathfinder.Options WALK = new Pathfinder.Options(false, true, false, false, false, true, 2, 0);
 
@@ -29,14 +24,12 @@ final class TerrainPassage {
         Arrays.fill(retired, null);
         rejected = 0;
         exterior = null;
-        checkedLanding = null;
         clear();
     }
 
     BlockPos target() { return destination; }
     void clear() {
         origin = destination = null;
-        bypassedEntrance = null;
         leavingCover = false;
     }
 
@@ -54,42 +47,6 @@ final class TerrainPassage {
         return exterior != null && tick - exteriorTick <= 160 && !feet.equals(exterior)
             && feet.getSquaredDistance(exterior) <= 16 * 16
             && feet.getY() >= exterior.getY() - 2 && feet.getY() <= exterior.getY() + 8;
-    }
-
-    // Two distant slopes can also be the sides of a low river bank. Check
-    // the actual tread on each side of the lip even while the rim is cached.
-    boolean openBank(BlockPos feet, int tick, boolean skyVisible, ShoreExit.Probe probe) {
-        if (!skyVisible || feet.getY() < 60 || !usableBank(feet, probe)) return false;
-        if (exterior != null && tick - exteriorTick <= 160 && feet.getSquaredDistance(exterior) <= 8
-                && ShoreExit.dry(exterior, probe) && ShoreExit.dry(feet, probe)) return true;
-        if (probe.at(feet.down()) == ShoreExit.Cell.WATER)
-            return probe.at(feet) == ShoreExit.Cell.OPEN && probe.at(feet.up()) == ShoreExit.Cell.OPEN;
-        if (!ShoreExit.dry(feet, probe)) return false;
-        for (var side : Direction.Type.HORIZONTAL) {
-            var adjacent = feet.offset(side);
-            if (probe.at(adjacent) == ShoreExit.Cell.WATER || probe.at(adjacent.down()) == ShoreExit.Cell.WATER)
-                return true;
-        }
-        return false;
-    }
-
-    // Reaching a dark landing can expose the next flight. Try a short,
-    // reversible rise along the requested bearing before retracing the pass.
-    Pathfinder.Plan leaveCover(Pathfinder paths, Perception sight, ClientPlayerEntity player,
-                              BlockPos feet, int tick, double bearing, SurfaceCourse course) {
-        if (!nearExterior(feet, tick)) return null;
-        if (gain(exterior, feet, bearing) >= 2 && course.allowsPassage(Vec3d.ofBottomCenter(feet), bearing, tick)) {
-            var rise = new UphillRoute().plan(paths, sight, player, feet, feet.getY() + 3,
-                Math.cos(bearing), Math.sin(bearing), false,
-                p -> gain(feet, p, bearing) >= -.5 && !course.revisits(p, tick));
-            if (useful(rise, feet, bearing) && !avoids(rise.bestNode(), tick)
-                    && ShoreExit.continuation(rise.bestNode(), bearing, p -> TaskRunner.terrainCell(sight.getObserved(p)))) {
-                begin(feet, rise.bestNode(), tick);
-                bypassedEntrance = exterior;
-                return rise;
-            }
-        }
-        return walkOut(paths, sight, player, feet, tick);
     }
 
     Pathfinder.Plan walkOut(Pathfinder paths, Perception sight, ClientPlayerEntity player,
@@ -114,9 +71,6 @@ final class TerrainPassage {
 
     /** A local touchdown isn't a new exit. Don't walk back across it on the next order. */
     void arrived(int tick) {
-        // A failed rise can still use the old way back. After touchdown,
-        // don't undo the climb just because the next tread is still dim.
-        if (exterior != null && exterior.equals(bypassedEntrance)) exterior = null;
         retire(origin, 9, true, tick);
         retire(destination, 9, true, tick);
         clear();
@@ -256,7 +210,7 @@ final class TerrainPassage {
                 double along = dx * east + dz * south;
                 int rise = y - feet.getY();
                 if (along < (walking ? 5 : 7) && (rise < 2 || along < 3)) return false;
-                if (walking && rise < -2) return false;
+                if (walking && rise < -1) return false;
                 BlockPos end = new BlockPos(x, y, z);
                 return advances(feet, end, axis) && !avoids(end, tick) && !course.revisits(end, tick)
                     && course.allowsWater(from, Math.atan2(dz, dx), tick)
@@ -274,96 +228,11 @@ final class TerrainPassage {
                 // A failed face still permits a different initial edge around it.
                 if (step.from().equals(feet) && (dx != 0 || dz != 0)
                         && !course.allowsPassage(from, Math.atan2(dz, dx), tick)) return false;
-                return (!walking || to.getY() >= feet.getY() - 2)
-                    && along >= -2 && along <= 13 && Math.abs(dx * south - dz * east) <= 6
+                return along >= -2 && along <= 13 && Math.abs(dx * south - dz * east) <= 6
                     && to.getY() <= feet.getY() + 8;
             }
             public boolean acceptsPartial(int x, int y, int z) { return false; }
         };
-    }
-
-    // Cover or a sighted lower bank can indicate a one-step descent. Recheck
-    // only this adjacent one-step landing, never the columns beyond it.
-    // The local check neither records hidden material nor prices a longer path.
-    Pathfinder.Step coveredLanding(Perception sight, BlockPos feet, BlockPos site, Pathfinder.Step proposal,
-                                    SurfaceCourse course, int tick, Function<BlockPos, BlockState> live) {
-        if (proposal.kind() != Pathfinder.MoveKind.BRIDGE || !proposal.from().equals(feet)
-                || feet.getManhattanDistance(proposal.to()) != 1) return null;
-        var landing = proposal.to().down();
-        if (landing.equals(checkedLanding) && tick - checkedAt < 40 || avoids(landing, tick)
-                || course.revisits(landing, tick) || landing.getSquaredDistance(site) >= feet.getSquaredDistance(site))
-            return null;
-        var cover = sight.getObserved(landing);
-        double bearing = Math.atan2(landing.getZ() - feet.getZ(), landing.getX() - feet.getX());
-        var beyond = landing.add(proposal.to().subtract(feet));
-        boolean runout = ShoreExit.dry(beyond, p -> TaskRunner.terrainCell(sight.getObserved(p)));
-        if (!Pathfinder.dry(cover) || !cover.isReplaceable()
-                || site.getY() > feet.getY() && !runout
-                || cover.isAir() && !runout && site.getY() != landing.getY()
-                || !Pathfinder.dry(sight.getObserved(landing.up())) || !Pathfinder.dry(sight.getObserved(landing.up(2)))
-                || !Perception.isSolidSupport(sight.getObserved(feet.down()))
-                || !course.allowsPassage(Vec3d.ofBottomCenter(feet), bearing, tick)
-                || Pathfinder.isAdjacentToOpenLavaDrop(sight, landing.getX(), landing.getY(), landing.getZ())) return null;
-        var support = sight.getObserved(landing.down());
-        if (support != null && !Perception.isSolidSupport(support)) return null;
-        checkedLanding = landing;
-        checkedAt = tick;
-        if (live.apply(landing) != cover || !Pathfinder.dry(live.apply(landing.up()))
-                || !Perception.isSolidSupport(live.apply(landing.down()))) return null;
-        return new Pathfinder.Step(feet, landing, Pathfinder.MoveKind.DROP, List.of(), List.of(), 8.7);
-    }
-
-    /**
-     * Sparse sight can prove a high deck all the way across while proving
-     * only the first few lower treads. Walk to a useful nearer landing if
-     * it passes the first proposed build and has a witnessed way onward.
-     * The next approach still owes the original waypoint or interaction.
-     */
-    Pathfinder.Plan groundApproach(Pathfinder paths, Perception sight, ClientPlayerEntity player,
-                                   BlockPos feet, BlockPos site, BlockPos buildFrom, boolean climbing,
-                                   SurfaceCourse course, int tick) {
-        double dx = site.getX() - feet.getX(), dz = site.getZ() - feet.getZ();
-        double distance = Math.hypot(dx, dz);
-        if (distance < 1 || !Perception.isSolidSupport(sight.getObserved(feet.down()))
-                || !Pathfinder.dry(sight.getObserved(feet)) || !Pathfinder.dry(sight.getObserved(feet.up()))) return null;
-        double bearing = Math.atan2(dz, dx);
-        double east = dx / distance, south = dz / distance;
-        double needed = buildFrom == null ? 2 : Math.max(2, gain(feet, buildFrom, bearing) + .75);
-        Vec3d from = Vec3d.ofBottomCenter(feet);
-        ShoreExit.Probe probe = pos -> TaskRunner.terrainCell(sight.getObserved(pos));
-        var goal = new Pathfinder.Goal() {
-            public boolean isSatisfied(int x, int y, int z) {
-                return x == site.getX() && y == site.getY() && z == site.getZ();
-            }
-            public double heuristic(int x, int y, int z) {
-                return 4.2 * Math.hypot(x - site.getX(), z - site.getZ()) + 2.8 * Math.abs(y - site.getY());
-            }
-            public boolean allowsStep(Pathfinder.Step step) {
-                var to = step.to();
-                int x = to.getX() - feet.getX(), z = to.getZ() - feet.getZ();
-                double along = x * east + z * south;
-                if (along < -1 || along > Math.min(10, distance + 1) || Math.abs(z * east - x * south) > 3
-                        || to.getY() < feet.getY() - 2 || to.getY() > feet.getY() + 4
-                        || step.from().equals(feet) && !course.allowsPassage(from, Math.atan2(z, x), tick)) return false;
-                return ShoreExit.dry(to, probe)
-                    && !Pathfinder.isAdjacentToOpenLavaDrop(sight, to.getX(), to.getY(), to.getZ());
-            }
-            public boolean acceptsPartial(int x, int y, int z) {
-                BlockPos end = new BlockPos(x, y, z);
-                return gain(feet, end, bearing) >= needed && y >= site.getY() - 1
-                    && (!climbing || y > feet.getY()) && end.getSquaredDistance(site) < feet.getSquaredDistance(site)
-                    && !avoids(end, tick) && !course.revisits(end, tick)
-                    && ShoreExit.continuation(end, bearing, probe);
-            }
-        };
-        var walk = paths.search(sight, player, feet, goal, WALK);
-        if (walk.isEmpty() || walk.steps().size() > 14) return null;
-        if (walk.complete()) return useful(walk, feet, bearing) ? walk : null;
-        // A two-block drop into a dead-end pit may require the very bridge
-        // we're considering. Keep the span unless the way out was proved.
-        for (var step : walk.steps()) if (step.from().getY() - step.to().getY() > 1) return null;
-        var approach = new Pathfinder.Plan(walk.steps(), true, walk.bestNode(), true);
-        return useful(approach, feet, bearing) ? approach : null;
     }
 
     /** Avoid a long out-and-back disguised by a good final position. A real
@@ -438,7 +307,7 @@ final class TerrainPassage {
                     next = next.down();
                 }
                 step = next;
-                if (d < 2 || step.getY() >= feet.getY() || ShoreExit.tread(step, side, probe) == null
+                if (d < 2 || step.getY() >= feet.getY() || !ShoreExit.dry(step.offset(side), probe)
                         || avoids(step, tick) || course.revisits(step, tick)
                         || waypoint != null && step.getSquaredDistance(waypoint) >= feet.getSquaredDistance(waypoint)) continue;
                 choice = step;

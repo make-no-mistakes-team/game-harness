@@ -3,71 +3,13 @@ package io.gameharness.survival;
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
 import java.util.Locale;
-import net.minecraft.item.Item;
-import net.minecraft.registry.Registries;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
-/** One emergency serving from available supplies. A fresh supply run needs
- * a model order or a bounded field permission. */
+/** A short-lived local meal order, independent of the strategist's queue and replans. */
 final class FoodRecovery {
-    static boolean canHunt(Task work, boolean retiring) {
-        return !retiring && work != null && ("model".equals(work.source()) || "field".equals(work.source()))
-            && (work.kind() == TaskKind.GATHER_FOOD || hunt(work));
-    }
-
-    /** Item use, its debit and a hunger increase can arrive on separate
-     * ticks. The same receipt is available during unrelated work or reflexes. */
-    static final class Meal {
-        private ItemUse bite;
-        private int served, lastServedAt = -1, restored;
-        private Item item;
-        private boolean attempted;
-        private boolean available;
-
-        void observe(int tick, Item using, java.util.function.ToIntFunction<Item> carried,
-                     int hunger, boolean urgent, boolean settled) {
-            if (!urgent) attempted = false;
-            if (!settled) { bite = null; return; }
-            if (bite != null) {
-                if (tick - bite.tick() > 8 || using != null && using != bite.item()) bite = null;
-                else if (bite.confirmed(carried.applyAsInt(bite.item()), 0, hunger, 0)) {
-                    served++;
-                    lastServedAt = tick;
-                    item = bite.item();
-                    restored = hunger - bite.food();
-                    bite = null;
-                    return;
-                }
-            }
-            if (using != null && (bite == null || carried.applyAsInt(using) == bite.count())) {
-                bite = new ItemUse(using, carried.applyAsInt(using), 0, hunger, null, 0, null, tick);
-            }
-        }
-
-        boolean canStart(boolean urgent, int ready, int raw, boolean furnace, int fuel) {
-            return available = urgent && !attempted && ready == 0 && raw > 0 && furnace && fuel > 0;
-        }
-
-        void start() { attempted = true; available = false; }
-
-        boolean available() { return available; }
-
-        com.google.gson.JsonObject describe(int ready, int raw, boolean needed, boolean cooking) {
-            var out = new com.google.gson.JsonObject();
-            out.addProperty("ready", ready);
-            out.addProperty("raw", raw);
-            out.addProperty("served", served);
-            out.addProperty("lastServedAt", lastServedAt);
-            out.addProperty("restored", restored);
-            out.addProperty("needed", needed);
-            out.addProperty("needsProcurement", needed && ready == 0 && !available && !cooking);
-            if (item != null) out.addProperty("item", Registries.ITEM.getId(item).getPath());
-            return out;
-        }
-    }
-
-    Meal meal = new Meal();
+    enum Preparation { NONE, FUEL, COOK }
+    private static final int MEAL_BATCH = 6;
 
     /** Keep one critical climb through a local blockage. A landed rise,
      * not a new order id, a jump, or circling on a landing, renews retries. */
@@ -118,30 +60,36 @@ final class FoodRecovery {
     static boolean critical(float health, int hunger) { return health <= 6 && hunger < 18; }
 
     boolean criticalClimb(Task task, Task next, float health, int hunger, boolean underground) {
-        return underground && gathering == task && task.kind() == TaskKind.GATHER_FOOD && !relocation(next)
+        return underground && owns(task) && task.kind() == TaskKind.GATHER_FOOD && !leadOnly(task, next)
             && critical(health, hunger) && ready == 0 && raw == 0;
     }
 
     private Task order;
+    private Task interrupted;
+    private boolean leadOnly;
     private int protectUntil;
+    private int retryAfter;
     private int nextPreparation;
     private int blockedUntil;
     private int mealExpectedUntil;
-    private int preparingUntil;
     private int foodDrop = -1;
     private int pickupDeadline;
     private Task gathering;
-    private int ready, raw, hunger, gainedReady, gainedRaw, servedBefore, restored;
+    private int ready, raw, hunger, gainedReady, gainedRaw, eaten, restored;
     private Vec3d searchOrigin;
     private double bestDisplacement;
     private int lastAdvance;
+    private BlockPos deferredAt;
+    private int retryClimb;
 
     void reset() {
         ascent.clear();
-        meal = new Meal();
         order = null;
+        interrupted = null;
+        leadOnly = false;
         gathering = null;
-        protectUntil = nextPreparation = blockedUntil = mealExpectedUntil = preparingUntil = 0;
+        deferredAt = null;
+        protectUntil = retryAfter = nextPreparation = blockedUntil = mealExpectedUntil = 0;
         foodDrop = -1;
     }
 
@@ -150,22 +98,23 @@ final class FoodRecovery {
         return hunger <= 12 || hp <= 16 && hunger <= 18;
     }
 
+    // A long blind climb can cost more food and tools than finishing a
+    // local approach. An actual meal or deteriorating health takes priority.
+    boolean deferClimb(BlockPos feet, int tick, float hp, int food, int ascentCost, boolean lead,
+                        boolean nearbyWork) {
+        if (lead || hp < 12 || food < 15 || ascentCost < 600 || !nearbyWork) return false;
+        if (deferredAt == null || deferredAt.getSquaredDistance(feet) > 48 * 48) {
+            deferredAt = feet.toImmutable();
+            retryClimb = tick + 600;
+        }
+        return tick < retryClimb;
+    }
+
     // A confirmed hot batch is a reason to wait briefly, never proof of a
     // meal in the pack. Bound the wait if access is lost during collection.
-    void expectMeal(int checkTick) {
-        preparingUntil = 0;
-        mealExpectedUntil = checkTick + 40;
-    }
-
-    void releasePreparation() { preparingUntil = 0; }
+    void expectMeal(int checkTick) { mealExpectedUntil = checkTick + 40; }
     void endCooking() { mealExpectedUntil = 0; }
     boolean mealExpected(int tick) { return tick < mealExpectedUntil && mealExpectedUntil - tick <= 240; }
-
-    // The first serving has already spent its permission to start. Keep its
-    // input while readying the stove, until a witnessed batch takes over.
-    boolean canCookSoon(int tick) {
-        return mealExpected(tick) || !preparationBlocked(tick) && (meal.available() || tick < preparingUntil);
-    }
 
     static boolean wellSupplied(int ready, int hunger) {
         return ready >= (hunger <= 12 ? 4 : 3);
@@ -181,17 +130,18 @@ final class FoodRecovery {
         boolean caught = gathering == task && meat > raw;
         if (gathering != task) {
             gathering = task;
-            gainedReady = gainedRaw = restored = 0;
-            servedBefore = meal.served;
+            gainedReady = gainedRaw = eaten = restored = 0;
             searchOrigin = null;
         } else {
             gainedReady += Math.max(0, meals - ready);
             gainedRaw += Math.max(0, meat - raw);
             restored += Math.max(0, foodLevel - hunger);
+            if (foodLevel > hunger && (meals < ready || meat < raw)) eaten++;
         }
         ready = meals;
         raw = meat;
         hunger = foodLevel;
+        if (meals + meat > 0) interrupted = null;
         return caught;
     }
 
@@ -214,7 +164,7 @@ final class FoodRecovery {
         }
         if (elapsed - lastAdvance > 220 || elapsed > 1200) return true;
         if (elapsed <= 500) return false;
-        if (ready + raw == 0) return false;
+        if (ready + raw == 0 && !owns(gathering)) return false;
         if (ready + raw >= 6) return true;
         for (Task task : queued) {
             if (task.kind() == TaskKind.CRAFT || task.kind() == TaskKind.SMELT) continue;
@@ -230,11 +180,15 @@ final class FoodRecovery {
         };
     }
 
+    static boolean climbingOut(Task work, int feetY) {
+        return work != null && work.kind() == TaskKind.NAVIGATE && work.pos() != null
+            && work.pos().getY() > feetY + 4;
+    }
+
     String report(Task task, String reason) {
         if (gathering != task) return reason;
         gathering = null;
-        int eaten = meal.served - servedBefore;
-        if (gainedReady + gainedRaw + restored + eaten == 0) return reason;
+        if (gainedReady + gainedRaw + restored == 0) return reason;
         return reason + "; gained " + gainedReady + " ready, " + gainedRaw + " raw"
             + (eaten > 0 ? "; ate " + eaten : "") + (restored > 0 ? "; hunger restored +" + restored : "")
             + "; carrying " + ready + " ready, " + raw + " raw";
@@ -242,8 +196,11 @@ final class FoodRecovery {
 
     Task commit(Task task, int tick) {
         order = task;
-        protectUntil = tick + 40;
-        preparingUntil = nextPreparation = tick + 200;
+        // Protect a short pursuit, not a whole chain of unpaid crafting prerequisites.
+        // Paid inputs have their own commitment in TaskRunner.
+        boolean search = task.kind() == TaskKind.GATHER_FOOD;
+        protectUntil = tick + (search ? 120 : 40);
+        if (!search) nextPreparation = tick + 200;
         return task;
     }
 
@@ -253,6 +210,12 @@ final class FoodRecovery {
 
     boolean committed(Task active, int tick) {
         return owns(active) && tick < protectUntil;
+    }
+
+    // A replacement plan can interrupt a blind search immediately. Let a short,
+    // already engaged catch finish within the original commitment, never renew it.
+    boolean holdSearch(Task active, int tick, boolean replacing, boolean engaged) {
+        return committed(active, tick) && (!replacing || engaged || active.kind() != TaskKind.GATHER_FOOD);
     }
 
     private static boolean relocation(Task task) {
@@ -267,16 +230,34 @@ final class FoodRecovery {
         return relocation(work) || work != null && work.kind() == TaskKind.FILL_WATER && relocation(next);
     }
 
-    /** A waypoint can itself be the route to supplies. Cooking on a
-     * surface expedition is only useful from a safe stop with held stock. */
-    boolean mayInterrupt(Task work, Task next, boolean expeditionStop) {
+    boolean mayInterrupt(Task work, Task next, boolean lead) {
         if (work == null) return true;
         if (alternative(work, next) || work.kind() == TaskKind.HUNT_ENTITY) return false;
-        return !travelling(work, next) || work.kind() == TaskKind.EXPLORE && expeditionStop;
+        // A waypoint may itself be the route out of a barren area. Do not
+        // require a food order immediately behind each leg of the journey.
+        if (travelling(work, next)) return false;
+        // A cooldown expiring is not new evidence. Let the interrupted model
+        // order make progress unless something worth picking up actually appears.
+        return lead || work != interrupted;
+    }
+
+    Task startSearch(Task task, Task work, int tick, boolean lead) {
+        interrupted = work;
+        leadOnly = work != null && lead;
+        return commit(task, tick);
+    }
+
+    // Advice can also append a journey while local fallback is already running.
+    boolean leadOnly(Task task, Task next) {
+        return owns(task) && (leadOnly || relocation(next));
+    }
+
+    void exhausted(int tick) {
+        order = null;
+        retryAfter = tick + 200;
     }
 
     void preparationFailed(int tick) {
-        releasePreparation();
         blockedUntil = tick + 200;
         protectUntil = tick;
     }
@@ -296,6 +277,22 @@ final class FoodRecovery {
         return tick < pickupDeadline;
     }
 
+    boolean shouldSearch(int tick, float hp, int hunger, int ready, int rawMeat, boolean lead) {
+        return ready == 0 && rawMeat == 0 && needed(hp, hunger) && (lead || tick >= retryAfter);
+    }
+
+    static Preparation prepare(boolean furnace, boolean canMakeFurnace, boolean table,
+                               int planks, int logs, int fuelUnits, boolean canGatherWood) {
+        if (!furnace && !canMakeFurnace) return Preparation.NONE;
+        // Don't count the same last log as both a crafting table and the fuel for the meal.
+        int wood = planks + logs * 4;
+        boolean needTable = !furnace && !table;
+        if (fuelUnits > 0 && (!needTable || wood > 4 || wood == 4 && fuelUnits > planks * 3 / 2 + logs)) {
+            return Preparation.COOK;
+        }
+        return canGatherWood ? Preparation.FUEL : Preparation.NONE;
+    }
+
     static String target(Task task) {
         return task.target() == null ? "" : VanillaRecipeCatalog.stripNamespace(task.target().trim().toLowerCase(Locale.ROOT));
     }
@@ -312,6 +309,26 @@ final class FoodRecovery {
 
     static boolean cooking(Task task) {
         return task != null && task.kind() == TaskKind.SMELT && TaskRunner.isMeatSmeltTarget(task.target());
+    }
+
+    static int firstBatch(int raw, boolean urgent) {
+        return Math.min(raw, urgent ? 1 : MEAL_BATCH);
+    }
+
+    boolean canReuseMealFire(Task task, int collected) {
+        return collected == 1 && owns(task) && "local".equals(task.source()) && cooking(task);
+    }
+
+    // The first urgent meal has already been collected. Commit at most the
+    // rest of a normal six-meal stop, without displacing an explicit recipe.
+    static int secondBatch(Task next, Iterable<Task> queued, int raw, int ready, boolean stillHungry) {
+        if (raw <= 0 || ready > 0) return 0;
+        if (next == null) return stillHungry ? 1 : 0;
+        if (next.kind() != TaskKind.GATHER_FOOD) return 0;
+        for (Task task : queued) {
+            if (cooking(task) || task.kind() == TaskKind.USE_ITEM && TaskRunner.isMeatSmeltTarget(task.target())) return 0;
+        }
+        return stillHungry ? 1 : Math.min(Math.min(raw, MEAL_BATCH - 1), Math.max(1, next.count()));
     }
 
     /** A change of site or a tool can be a prerequisite for cooking the catch. */

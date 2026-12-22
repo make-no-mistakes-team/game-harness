@@ -70,23 +70,6 @@ final class CaveExplorerTest {
     }
 
     @Test
-    void pollingACachedMouthDoesNotMakeItFreshOrIncreaseItsWeight() {
-        var caves = new CaveExplorer();
-        var feet = new BlockPos(0, 68, 0);
-        var sight = new Perception.CaveSight(feet.north(12), 67, 8, false, 10);
-        caves.ingestObservations(List.of(sight), feet, 15, 20);
-        for (int tick = 30; tick < 200; tick++)
-            caves.ingestObservations(List.of(sight), feet, 15, tick);
-        var opening = caves.pickBestSurfaceEntrance(feet);
-        assertEquals(10, opening.lastSeenTick);
-        assertEquals(1, opening.seenCount);
-        var second = new Perception.CaveSight(feet.north(13), 63, 6, false, 201);
-        caves.ingestObservations(List.of(second, sight), feet, 15, 203);
-        assertEquals(201, opening.lastSeenTick);
-        assertEquals(2, opening.seenCount);
-    }
-
-    @Test
     void exhaustedEntranceIsSkippedWhenPickingNextSurfaceCave() {
         CaveExplorer explorer = new CaveExplorer();
         BlockPos player = new BlockPos(0, 68, 0);

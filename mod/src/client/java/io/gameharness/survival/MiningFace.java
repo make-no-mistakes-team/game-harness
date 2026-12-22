@@ -2,10 +2,7 @@ package io.gameharness.survival;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Function;
 import java.util.function.Predicate;
-import net.minecraft.block.BlockState;
-import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
@@ -136,10 +133,6 @@ final class MiningFace {
             return destination != null && stalled > 0 && stalled <= 220 && tick - lastAdvance <= 4;
         }
 
-        boolean committed(int tick, boolean replacing) {
-            return !replacing && committed(tick);
-        }
-
         // A failed edge is not a failed deposit. Inspect the next ledge from alternating bearings.
         boolean retry(int tick) {
             if (++attempts > 3) return false;
@@ -168,9 +161,6 @@ final class MiningFace {
             // A tall wall can be right beside us. Distance in 3D used to keep a full
             // pillar or stair route disabled until we were already most of the way up.
             boolean local = horizontal <= 64 && Math.abs(rise) <= 16;
-            // A partial route or a remembered coordinate cannot fund a
-            // crossing. Remote construction is priced against the stance.
-            if (!local || landmark) blocks = 0;
             // After a failed walk, a single downward tread toward an oblique
             // face is useful even if it cannot close the normal three-block
             // detour budget. Keep later retries for a bank or a new sight line.
@@ -191,7 +181,7 @@ final class MiningFace {
                 // Only a witnessed seam within the available stock can justify an
                 // intermediate pillar. Otherwise the new vantage must end on land.
                 return new Approach(nearerBank(from, target, safe),
-                    climb ? Pathfinder.Options.access(blocks) : Pathfinder.Options.passage(0), true);
+                    climb ? Pathfinder.Options.access(blocks) : Pathfinder.Options.passage(blocks), true);
             }
             Pathfinder.Goal goal = oreGoal(target, sight, safe, landmark);
             return new Approach(goal, local && attempts != 1 && !landmark
@@ -399,59 +389,19 @@ final class MiningFace {
         return feetY <= stone.getY() + 1;
     }
 
-    // A diagonal swing can reach a small island across two lava cells,
-    // even though neither cell touches the cut at the height of the face.
-    static boolean acrossLavaCorner(BlockPos feet, BlockPos stone, Function<BlockPos, BlockState> observed) {
-        int dx = stone.getX() - feet.getX(), dz = stone.getZ() - feet.getZ();
-        return Math.abs(dx) == 1 && Math.abs(dz) == 1
-            && lavaColumn(feet.add(dx, 0, 0), observed) && lavaColumn(feet.add(0, 0, dz), observed);
-    }
-
-    private static boolean lavaColumn(BlockPos p, Function<BlockPos, BlockState> observed) {
-        for (int dy = 1; dy >= -1; dy--) {
-            BlockState cell = observed.apply(p.up(dy));
-            if (cell == null) continue;
-            if (cell.getFluidState().isIn(FluidTags.LAVA)) return true;
-            if (dy <= 0 && Perception.isSolidSupport(cell)) return false;
-        }
-        return false;
-    }
-
-    // A loose stack can cross into a neighboring cell before its pickup
-    // delay ends. Prefer a wall where that cell isn't beside known lava.
-    static boolean quarryRim(BlockPos stone, Perception sight) {
-        if (sight.observedLava().isEmpty()) return false;
-        for (Direction side : SIDES) {
-            var next = stone.offset(side);
-            if (sight.isNearKnownLava(next.getX(), next.getY(), next.getZ())) return true;
-        }
-        return false;
-    }
-
     static Pathfinder.Goal quarryApproach(BlockPos stone, Perception sight) {
-        return quarryApproach(stone, sight, null);
-    }
-
-    static Pathfinder.Goal quarryApproach(BlockPos stone, Perception sight, Predicate<BlockPos> dryRetry) {
         var top = stone.up();
         return new Pathfinder.Goal() {
             @Override public boolean isSatisfied(int x, int y, int z) {
                 // Reaching the top is a request to choose a different
                 // wall on landing. A pick can reach across a ravine but
                 // an item on the opposite bank cannot reach the pack.
-                if (dryRetry == null && top.getX() == x && top.getY() == y && top.getZ() == z) return true;
-                if (!pickupReach(stone, sight, x, y, z)) return false;
-                var feet = new BlockPos(x, y, z);
-                return (dryRetry == null || dryRetry.test(feet)) && !acrossLavaCorner(feet, stone, sight::getObserved);
+                return top.getX() == x && top.getY() == y && top.getZ() == z
+                    || pickupReach(stone, sight, x, y, z);
             }
 
             @Override public boolean allowsStep(Pathfinder.Step step) {
-                return dryRetry == null ? !step.toBreak().contains(stone)
-                    : step.toBreak().isEmpty() && step.toPlace().isEmpty() && dryRetry.test(step.to());
-            }
-
-            @Override public boolean acceptsPartial(int x, int y, int z) {
-                return dryRetry == null;
+                return !step.toBreak().contains(stone);
             }
 
             @Override public double heuristic(int x, int y, int z) {

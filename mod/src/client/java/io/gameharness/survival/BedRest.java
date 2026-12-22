@@ -53,7 +53,7 @@ final class BedRest {
     private Phase phase;
     private SleepReceipt sleep;
     private int ticks;
-    private boolean portable, swapping, retired;
+    private boolean portable, swapping;
     private float scanYaw;
     private Site site;
     private Item item;
@@ -79,11 +79,8 @@ final class BedRest {
     BlockPos retainedBed() { return retained; }
     String status() { return status; }
 
-    void retire() { retired = true; }
-
     void reset() {
-        if (swapping && !retired) gui.abort();
-        retired = false;
+        if (swapping) gui.abort();
         swapping = false;
         route.clear();
         retained = cut = null;
@@ -137,7 +134,7 @@ final class BedRest {
                 if (sleep.entered) status = "sleeping until dawn";
                 return result;
             }
-            if (retired || !portable) return complete("slept until dawn, left camp bed in place");
+            if (!portable) return complete("slept until dawn; left camp bed in place");
             advance(Phase.PACK, "packing bed after dawn");
         }
         if (player.isSleeping()) return result;
@@ -152,10 +149,6 @@ final class BedRest {
         if (phase == Phase.PICKUP && GuiHands.countItem(player, item) > countBefore) {
             route.clear();
             return complete("slept until dawn and recovered bed");
-        }
-        if (retired && phase != Phase.PICKUP) {
-            if (phase == Phase.CONFIRM && retained == null && ticks <= 36) return result;
-            return fail("sleep order retired");
         }
         if (!dark && phase != Phase.PACK && phase != Phase.PICKUP) return fail("not nighttime");
         if (player.isOnFire() || player.isInLava() || player.isTouchingWater() || player.hasVehicle()
@@ -359,8 +352,7 @@ final class BedRest {
                 cut = target;
                 countBefore = GuiHands.countItem(player, item);
             }
-            motor.minePassage(cut, () -> !retired && phase == Phase.PACK && target.equals(cut)
-                && player.getInventory().getEmptySlot() >= 0);
+            motor.mineBlock(cut, false);
         }
         return result;
     }

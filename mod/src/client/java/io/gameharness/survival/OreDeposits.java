@@ -42,6 +42,25 @@ final class OreDeposits {
 
     private record Site(BlockPos pos, int steps, int seen) {}
 
+    /** Player only can propose the same coordinates on the very next
+     * tick, even when a different deposit is still available. */
+    static final class Retries {
+        private record Recent(Refusal refusal, int until) {}
+        private final java.util.LinkedHashMap<BlockPos, Recent> recent = new java.util.LinkedHashMap<>();
+
+        void clear() { recent.clear(); }
+
+        void remember(List<Refusal> declines, int until) {
+            for (var miss : declines) recent.putLast(miss.site(), new Recent(miss, until));
+            while (recent.size() > 16) recent.pollFirstEntry();
+        }
+
+        boolean repeated(BlockPos site, int tick, Predicate<Refusal> unchanged) {
+            var old = recent.get(site);
+            return old != null && tick < old.until() && unchanged.test(old.refusal());
+        }
+    }
+
     // Keep an approach refusal separate from the resource index. Seeing
     // the same wall again does not open it. A better kit, a newly opened
     // face or a different working stance can justify a new approach.
@@ -80,6 +99,11 @@ final class OreDeposits {
     // a choice. A sparse map is not evidence that a site is inaccessible.
     BlockPos prospect(Perception.OreKind kind, boolean nearby, Set<BlockPos> skip, Predicate<BlockPos> available) {
         return prospect(kind, nearby ? 16 : Perception.MAX_ORE_TARGET_DIST, nearby, skip, available);
+    }
+
+    BlockPos fuel(boolean close, Set<BlockPos> skip, Predicate<BlockPos> available) {
+        return prospect(Perception.OreKind.COAL, close ? 22 : Perception.MAX_ORE_TARGET_DIST, true, skip,
+            p -> (!close || feet.getSquaredDistance(p) < 22 * 22) && available.test(p));
     }
 
     private BlockPos prospect(Perception.OreKind kind, double radius, boolean compareWalks, Set<BlockPos> skip,

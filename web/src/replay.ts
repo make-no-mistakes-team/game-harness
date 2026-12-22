@@ -4,7 +4,6 @@ import { clock, deaths, duration, freshFeed, modelLabel, pathList, resultLabel, 
 import { h } from "./dom.ts";
 import { GOAL_NAMES, Ladder } from "./milestones.ts";
 import { PlanPanel } from "./plan-panel.ts";
-import { recoveryNotice, type ReconnectControl } from "./reconnect.ts";
 
 export class ReplayView {
   data: SurvivalReplay | null = null;
@@ -126,8 +125,7 @@ export class ReplayView {
     return offset !== null && !this.mediaError && this.lengthMs > 0 && atMs >= offset && atMs <= offset + this.lengthMs;
   }
 
-  view(close: () => void, back: () => void, continueRun: (run: SurvivalRun) => void,
-      reconnect: ReconnectControl, locked = false) {
+  view(close: () => void, back: () => void, continueRun: (run: SurvivalRun) => void, locked = false) {
     const title = this.data ? GOAL_NAMES[this.data.run.goal] : "Watch replay";
     const heading = h("div", { class: "dialog-heading" }, h("h2", { id: "replay-title" }, title),
       h("div", { class: "row" }, h("button", { class: "btn", id: "replay-back", onclick: back }, "History"),
@@ -180,10 +178,9 @@ export class ReplayView {
         canSeek: atMs => this.canSeek(atMs) }));
       this.rowsKey = key;
     }
-    const notice = recoveryNotice(data.run);
     const aside = h("aside", { class: "replay-rail" },
-      h("p", { class: "replay-result" }, notice?.title ?? (data.run.completionReport && data.run.result === "unverified"
-        ? "Model reported completion · Unverified" : resultLabel(data.run.result, data.run.won))),
+      h("p", { class: "replay-result" }, data.run.completionReport && data.run.result === "unverified"
+        ? "Model reported completion · Unverified" : resultLabel(data.run.result, data.run.won)),
       data.run.objective ? h("p", { class: "objective-text" }, data.run.objective) : null,
       data.run.completionReport ? h("p", { class: "objective-text" }, data.run.completionReport) : null,
       h("p", { class: "muted" }, `${duration(data.run.durationMs)} · ${deaths(data.run.deaths)}`),
@@ -192,10 +189,7 @@ export class ReplayView {
         : this.ladder.steps.length ? h("div", { class: "raise" }, pathList(this.ladder)) : null,
       h("div", { class: "vit raise" }, ...vitals(this.synced || !data.run.hasVideo ? point?.health ?? null : null, this.synced || !data.run.hasVideo ? point?.food ?? null : null)),
       h("span", { class: "model" }, data.run.strategy === "model" ? `${modelLabel(data.run)} · With model` : "Player only"),
-      notice ? h("p", {}, notice.detail) : null,
-      notice?.request ? reconnect(notice.request) : null,
-      data.run.canContinue ? h("button", { class: "btn", disabled: locked, title: locked ? "A run is already in progress." : "", onclick: () => continueRun(data.run) },
-        notice ? "Continue with new settings" : "Continue this world") : null);
+      data.run.canContinue ? h("button", { class: "btn", disabled: locked, title: locked ? "A run is already in progress." : "", onclick: () => continueRun(data.run) }, "Continue this world") : null);
     dialog.append(h("div", { class: "replay-layout" }, left, aside));
     return dialog;
   }

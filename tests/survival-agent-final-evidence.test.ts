@@ -1,60 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LifeLedger } from "../src/agent/lives.ts";
-import { finalRunEvidence, modelStopChannel } from "../src/agent/run.ts";
+import { finalRunEvidence } from "../src/agent/run.ts";
 import { verifySurvival } from "../src/agent/verify.ts";
-
-test("a terminal claim published between polls survives a network stop only with current-life and vanilla proof", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "survival-racing-win-"));
-  try {
-    const stats = join(dir, "stats"), video = join(dir, "screen.mp4");
-    const saved = join(stats, "127d3ae0-4132-4aac-804e-54528afce41b.json");
-    await mkdir(stats);
-    await writeFile(video, "recording");
-    const actor = { tick: 40, wall_ms: 1200, goal: "wooden_pickaxe" as const, alive: true as const, won: true,
-      status: "goal reached", life: 1, deaths: 0, respawns: 0, life_phase: "playing" as const,
-      health: 20, x: 1, y: 64, z: 2, inventory: { "minecraft:wooden_pickaxe": 1 } };
-    const publish = async (value: unknown) => {
-      await writeFile(join(dir, ".progress.tmp"), JSON.stringify(value));
-      await rename(join(dir, ".progress.tmp"), join(dir, "progress.json"));
-    };
-    const stop = async (kind: "network" | "quota") => {
-      const owner = new AbortController();
-      const channel = modelStopChannel(dir, owner.signal, status => owner.abort(status));
-      channel.onFailure("connection check failed", kind);
-      await channel.result(true);
-      return channel;
-    };
-    const ledger = new LifeLedger(true);
-    const previous = { ...actor, tick: 35, won: false, inventory: {} };
-    ledger.snapshot(previous, 100);
-    await publish(previous);
-    const tooEarly = await stop("network");
-    await publish(actor);
-    const disconnected = await stop("network");
-    ledger.snapshot(actor, 500);
-    const prior = disconnected.priorVictory(actor.goal, actor, ledger);
-    expect(prior?.progress).toEqual(actor);
-    expect(tooEarly.priorVictory(actor.goal, actor, ledger)).toBeUndefined();
-    expect((await stop("quota")).priorVictory(actor.goal, actor, ledger)).toBeUndefined();
-    expect(disconnected.priorVictory("diamond", actor, ledger)).toBeUndefined();
-    expect(disconnected.priorVictory(actor.goal, { ...actor, inventory: {} }, ledger)).toBeUndefined();
-    const verify = () => verifySurvival(stats, actor.goal, prior!.progress);
-    await writeFile(saved, JSON.stringify({ stats: {} }));
-    expect(await finalRunEvidence(dir, video, 0, verify)).toMatchObject({
-      verification: { verified: false }, rejection: { status: "unverified" },
-    });
-    await writeFile(saved, JSON.stringify({ stats: { "minecraft:crafted": { "minecraft:wooden_pickaxe": 1 } } }));
-    expect(await finalRunEvidence(dir, video, 0, verify)).toMatchObject({ verification: { verified: true }, rejection: null });
-    const death = { ...actor, tick: 41, deaths: 1, alive: false, life_phase: "death_screen" };
-    const respawn = { ...actor, tick: 42, life: 2, deaths: 1, respawns: 1 };
-    ledger.receipt(death, 510);
-    ledger.receipt(respawn, 520);
-    expect(disconnected.priorVictory(actor.goal, actor, ledger)).toBeUndefined();
-  } finally { await rm(dir, { recursive: true, force: true }); }
-});
 
 test("an accounting timeout preserves the closed-world verdict and recording size but still rejects a win", async () => {
   const dir = await mkdtemp(join(tmpdir(), "survival-final-evidence-"));

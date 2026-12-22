@@ -19,7 +19,6 @@ export function canSelectGoal(source: SurvivalAgentGoal, won: boolean, goal: Sur
   return to >= from + Number(won);
 }
 
-/** Includes historical runs. New launches require an explicit model. */
 export const SURVIVAL_AGENT_STRATEGIES = ["deterministic", "model"] as const;
 export type SurvivalAgentStrategy = (typeof SURVIVAL_AGENT_STRATEGIES)[number];
 
@@ -53,37 +52,18 @@ export const SURVIVAL_AGENT_STRATEGY_OUTCOMES = [
 export interface SurvivalAgentStart {
   goal: SurvivalAgentGoal;
   objective?: string;
-  strategy: "model";
-  model: SurvivalModelSelection;
+  strategy: SurvivalAgentStrategy;
+  model?: SurvivalModelSelection;
   continueFrom?: string;
-  rememberWorld?: boolean;
-  wiki?: boolean;
-}
-
-export const MODEL_STOP_KINDS = ["network", "authorization", "quota", "evidence", "provider", "memory"] as const;
-export interface ModelStop {
-  kind: (typeof MODEL_STOP_KINDS)[number];
-  stage: "saving" | "saved" | "failed";
-  serverSaved: boolean;
-  hasContext: boolean;
-  reconnectable: boolean;
-}
-
-/** Reconnect never accepts a replacement task, model or account. */
-export interface ReconnectRequest {
-  run: string;
-  hasContext: boolean;
-  wikiEnabled?: boolean;
 }
 
 export interface SurvivalAgentSnapshot {
   phase: "idle" | "starting" | "playing" | "stopping" | "ended";
   goal: SurvivalAgentGoal | null;
   objective?: string;
-  strategy: SurvivalAgentStart["strategy"] | null;
+  strategy: SurvivalAgentStrategy | null;
   model: string | null;
   reasoning?: ReasoningLevel;
-  wikiEnabled?: boolean;
   /** Projected only from the finalized model-strategy outcome. */
   strategyOutcome: (typeof SURVIVAL_AGENT_STRATEGY_OUTCOMES)[number] | null;
   status: string;
@@ -103,11 +83,6 @@ export interface SurvivalAgentSnapshot {
   result?: string | null;
   continuedFrom?: string | null;
   canContinue?: boolean;
-  modelStop?: ModelStop;
-  reconnectFrom?: string;
-  reconnectContext?: boolean;
-  /** The original save remains eligible if startup failed before joining. */
-  retryReconnect?: ReconnectRequest;
   inventory?: Record<string, number> | null;
   /** Native personal crafting slots: result at 0, then the 2x2 inputs at 1-4. */
   craftingSlots?: (SurvivalSlot | null)[] | null;

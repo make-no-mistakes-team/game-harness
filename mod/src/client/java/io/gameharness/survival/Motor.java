@@ -537,18 +537,6 @@ final class Motor {
         var player = client.player;
         if (focused || player == null || distance < .85) return;
         motion.focusTravel(player.getPos(), player.getYaw(), yaw, pitch, distance, tick, mix(seed ^ tick));
-        if (!working) motion.resumeCourse(player.getYaw(), player.getPitch(), tick);
-        setAim(motion.travelYaw, motion.travelPitch, LookMode.NORMAL, true);
-    }
-
-    void inspectFooting(Vec3d point) {
-        var player = client.player;
-        if (focused || player == null) return;
-        Vec3d delta = point.subtract(player.getEyePos());
-        float bearing = (float) Math.toDegrees(Math.atan2(-delta.x, delta.z));
-        float down = (float) -Math.toDegrees(Math.atan2(delta.y, Math.sqrt(delta.horizontalLengthSquared())));
-        motion.inspectFooting(player.getYaw(), player.getPitch(), bearing, down, tick);
-        focused = true;
         setAim(motion.travelYaw, motion.travelPitch, LookMode.NORMAL, true);
     }
 
@@ -559,11 +547,7 @@ final class Motor {
     }
 
     static float gradePitch(double rise) {
-        // A landing lies farther below eye level than the next riser on
-        // a climb. Keep the horizon in view across consecutive steps.
-        double grade = Math.clamp(rise, -3, 3);
-        double first = Math.clamp(grade, -1, 1);
-        return (float) (9.5 - (grade > 0 ? 6.8 : 11.2) * first - 4 * (grade - first));
+        return (float) (7.5 - (rise > 0 ? 5.2 : 6.6) * Math.clamp(rise, -3, 3));
     }
 
     private void setAim(float yaw, float pitch, LookMode mode, boolean travel) {
@@ -1634,13 +1618,6 @@ final class Motor {
 
     /** Humanized melee attack: aims naturally onto the entity silhouette and swings only when crosshair is genuinely on target. */
     boolean attackEntity(Entity target, float minCooldown, boolean urgentHostile) {
-        return attackEntity(target, minCooldown, urgentHostile, null);
-    }
-
-    /** A scoped strike needs both the exact live crosshair target and its
-     * owner's permission at the last point before sending the attack. */
-    boolean attackEntity(Entity target, float minCooldown, boolean urgentHostile,
-                         java.util.function.BooleanSupplier permit) {
         var player = client.player;
         if (player == null || target == null || !target.isAlive()) return false;
         aimAtEntity(target, urgentHostile);
@@ -1672,8 +1649,7 @@ final class Motor {
             if (pointBlankHostile) {
                 hitEntity = target;
             }
-            if (hitEntity != null && (permit == null || hitEntity == target && !pointBlankHostile
-                    && target.isAlive() && permit.getAsBoolean())) {
+            if (hitEntity != null) {
                 if (client.interactionManager != null) {
                     client.interactionManager.attackEntity(player, hitEntity);
                     attackedId = hitEntity.getId();

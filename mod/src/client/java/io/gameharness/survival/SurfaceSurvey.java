@@ -55,20 +55,15 @@ final class SurfaceSurvey {
         }
     }
 
-    // A real interruption restores the parent's task clock and must keep
-    // the same travel credit. A terminal receipt retires that clock.
-    void suspendForDetour() {
+    void pause() {
         active = false;
         interrupted = true;
-    }
-
-    void pause() {
-        suspendForDetour();
         credit = 0;
         creditedBest = bestBlocks;
         creditedForward = forwardBest;
     }
 
+    // The survey spans orders, while the dispatch clock restarts with each one.
     // Charge stalls, not a long uninterrupted walk. Repeated sectors, crossings
     // and distance edits do not move either of these high-water marks.
     int travelCredit(int taskTicks) {

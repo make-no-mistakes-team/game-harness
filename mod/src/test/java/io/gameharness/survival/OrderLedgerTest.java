@@ -118,55 +118,6 @@ class OrderLedgerTest {
         assertSame(smelt, queue.removeFirst());
     }
 
-    @Test void aGrantedNearbyDetourStillBelongsToTheInterruptedSearch() {
-        var fields = new FieldWork();
-        var search = job("search", EXPLORE_CAVE, "iron", 25);
-        start(search);
-        fields.accept("find", false, List.of(new FieldWork.Rule(FieldWork.When.NEARBY, MINE_ORE, "iron", 3)));
-        var vein = fields.choose(false, true, BlockPos.ORIGIN, 50, t -> false, t -> t);
-        fields.interrupted(search, vein);
-        queue.addFirst(search);
-        finish("replaced");
-        active = vein;
-        var renew = job("renew", EXPLORE_CAVE, "iron", 25);
-        var change = orders.admit(active, false, queue, List.of(renew), true, Set.of(search.id(), vein.id()),
-            155, 190, satisfied, receipts::add);
-        assertTrue(change.admission().accepted());
-        assertSame(vein, change.retained());
-        assertEquals(List.of(search), List.copyOf(queue));
-        assertEquals(search.id(), change.admission().dispositions().getFirst().workId());
-        finish("completed");
-        fields.finish(vein, "completed");
-        active = queue.removeFirst();
-        assertTrue(fields.filledSearch(active));
-        finish("completed");
-        assertEquals("completed", outcome(renew));
-    }
-
-    @Test void retiringFieldWorkIncludesItsRepairButDoesNotSpendFromAHotFurnace() {
-        var trip = new Task("field", EXPLORE, "seek:surface:river", 64, null, true, "field");
-        var repair = new Task("local", SMELT, "raw_meat", 1, null, true, "local");
-        var pick = job("pick", CRAFT, "wooden_pickaxe", 1);
-        active = trip;
-        send(false, 40, pick);
-        queue.addFirst(trip);
-        finish("replaced");
-        active = repair;
-        var replace = orders.admit(active, false, queue, List.of(job("renew", CRAFT, "wooden_pickaxe", 1)),
-            true, Set.of(trip.id(), pick.id()), 160, 190, satisfied, receipts::add);
-        assertTrue(replace.admission().accepted());
-        assertNull(replace.retained());
-        assertTrue(TaskRunner.revokeSmeltSpend(repair, replace));
-        assertEquals(List.of(pick), List.copyOf(queue));
-        assertEquals("replaced", outcome(trip));
-        var fire = new FurnaceBatch(0, 1, 200, 0, 0, 200);
-        assertEquals(FurnaceBatch.Action.UNLOAD, fire.action(true));
-        assertEquals(0, TaskRunner.furnaceLoad(fire, fire.action(true), replace.retained() == null, 2, 1, 64));
-        orders.finish(repair, queue, "partial", "collected cooked meal", 200, satisfied, receipts::add);
-        assertSame(pick, queue.getFirst());
-        assertEquals("partial", outcome(repair));
-    }
-
     @Test void appendedAliasFailureCancelsExactlyItsChain() {
         Task cut = job("a", MINE_ORE, "iron", 5);
         Task retry = job("b", MINE_ORE, "iron", 5);

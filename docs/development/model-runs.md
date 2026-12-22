@@ -31,8 +31,8 @@ This is neither a launch option nor the definition of beating Minecraft.
 Choose the evidence that answers the question. For a gameplay change, exercise
 the ordinary player with the selected model and normal prompt early enough to
 inspect the result. If the user asks for offline work only, stop after the
-checks and say which transitions remain untested. A fixed diagnostic order
-can isolate execution without exercising the planning handoff.
+checks and say which transitions remain untested. A model-free run can
+isolate execution, but doesn't exercise the planning handoff.
 
 - Record the build, selected goal, strategy, fresh or continued world, any
   assistance, and any requested budget privately. Keep model identity and raw
@@ -46,8 +46,7 @@ can isolate execution without exercising the planning handoff.
 - Report the outcome, elapsed time, request counts, deaths, failures and
   unfinished work. Distinguish an early operator stop from an expired budget.
   Neither establishes what would have happened with more time. The runner
-  reports [available usage counters](../reference/providers.md#request-accounting).
-  It can't determine monetary cost.
+  doesn't measure monetary cost or token totals.
 
 For comparisons, keep the same objective, assistance, control path and
 measurement window. Include failed and interrupted attempts. Report changes
@@ -67,26 +66,6 @@ When a noticeable gameplay change achieves its declared goal, share the
 representative recording privately and ask for feedback before further
 changes to that behavior. Group related changes for review. A failed trial
 belongs in the failure analysis, not a request for visual approval.
-
-## Checking pauses
-
-The raw clock lives in `native-pause-timeline.tsv`. In `outcome.json`,
-`pauseEvidence.allGameplay.over3000.witnesses` lists every candidate longer
-than three seconds in version `survival-pause/v2`. Version 1 sampled only the
-first twelve. New reports also encode every pair in a rolling window. A
-`pairRanges` entry `[left, right]` pairs the onset at index `right` with each
-earlier entry from `left` through `right - 1` in `qualifyingOnsetsMs`.
-
-Check the ticks against the recording. A stationary player can be pouring
-lava or waiting for water to drain. A player walking in circles can waste
-a whole minute without triggering a pause. Overlap with a model request
-doesn't establish the cause.
-
-The behavior, camera and pause traces continue until shutdown. Look for
-`trace_end` in the behavior trace, `#end` in the camera file and `end` in the
-timeline. A missing footer leaves coverage uncertain. Check the camera's
-dropped counts, including the last one on the footer, and any unsampled
-intervals on the timeline before assessing motion.
 
 ## Artifact ownership
 

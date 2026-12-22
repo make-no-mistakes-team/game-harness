@@ -46,8 +46,6 @@ final class RouteExecutor {
     private int lastStairTick = -1000;
     private int blocksBrokenCount;
     private Motor.PlacementHit bridgeHit;
-    private Pathfinder.Step checkedBuild;
-    private Iterable<TaskRunner.Task> crossingOrders;
 
     RouteExecutor(MinecraftClient client, Motor motor, Perception perception) {
         this.client = client;
@@ -107,7 +105,6 @@ final class RouteExecutor {
     }
 
     void setPlan(Pathfinder.Plan newPlan) {
-        crossingOrders = null;
         updateCutProgress();
         lighting.release();
         pendingCut = null;
@@ -115,23 +112,8 @@ final class RouteExecutor {
         this.plan = newPlan;
         plannedFamilies = perception == null ? List.of() : perception.bears.families();
         bridgeHit = null;
-        checkedBuild = null;
         this.stepIndex = 0;
         ticksOnStep = turnAllowance = 0;
-    }
-
-    void setSurfacePlan(Pathfinder.Plan path, boolean emergency) {
-        setSurfacePlan(path, emergency, List.of());
-    }
-
-    void setSurfacePlan(Pathfinder.Plan path, boolean emergency, Iterable<TaskRunner.Task> pending) {
-        setPlan(path);
-        crossingOrders = emergency ? null : pending;
-    }
-
-    // Work can be appended or completed while we walk toward the first placement.
-    SurfaceCrossing.Supply crossingSupply(net.minecraft.inventory.Inventory pack) {
-        return crossingOrders == null ? null : SurfaceCrossing.supply(pack, false, crossingOrders);
     }
 
     // Give the planner one chance to skirt newly witnessed danger. The
@@ -145,7 +127,6 @@ final class RouteExecutor {
     }
 
     void clear() {
-        crossingOrders = null;
         lighting.release();
         pendingCut = null;
         bridgeHit = null;
@@ -169,65 +150,6 @@ final class RouteExecutor {
     }
 
     Pathfinder.Plan currentPlan() { return plan; }
-
-    // A withdrawn ore order may finish crossing onto a block it already
-    // placed. Never advance the executor into the next placement or cut.
-    void settleOreStep(int tick) {
-        if (!hasPlan()) return;
-        var player = client.player;
-        var current = plan.steps().get(stepIndex);
-        boolean paid = !current.toPlace().isEmpty() && allPlacementsSolid(client.world, current);
-        if (paid) {
-            endAtCurrentStep();
-            if (tick(tick, false) != Status.RUNNING) clear();
-            return;
-        }
-        if (isMidBridge() && player.isOnGround()) {
-            // Before placement the center may be over air with only the
-            // heel on the bank. Retract onto the confirmed takeoff block.
-            var bank = Vec3d.ofBottomCenter(current.from());
-            motor.requestSneak();
-            if (player.getPos().squaredDistanceTo(bank) > .3 * .3 && ++ticksOnStep < 55
-                    && LavaSurvey.tread(perception, current.from())) {
-                motor.moveToward(bank, false, false, true, false);
-                return;
-            }
-        } else if (!player.isOnGround() && !player.isTouchingWater()) {
-            var landing = current.toPlace().isEmpty() && current.toBreak().isEmpty()
-                && validateStepSafety(client.world, current) ? flightTarget(current, player.getVelocity())
-                : Vec3d.ofBottomCenter(current.from());
-            motor.moveToward(landing, false, false, false, false);
-            return;
-        }
-        clear();
-    }
-
-    void endAtCurrentStep() {
-        if (!hasPlan() || stepIndex + 1 == plan.steps().size()) return;
-        var steps = List.copyOf(plan.steps().subList(0, stepIndex + 1));
-        plan = new Pathfinder.Plan(steps, true, steps.getLast().to(), plan.observedTravel());
-    }
-
-    // At a new stance, sight can now include a lower route that the original
-    // search couldn't price. Check once before the first aim or jump. Never
-    // abandon a held placement or consume the camera's landing interval.
-    Pathfinder.Step approachingBuild(BlockPos feet) {
-        if (!hasPlan()) return null;
-        var steps = plan.steps();
-        int i = stepIndex;
-        // The ordinary arrival check may consume several flat strides.
-        // Recognize that same stance before it hands off to a placement.
-        int last = lastArrivableStep(steps);
-        for (int j = last; j >= i; j--) if (steps.get(j).to().equals(feet)) {
-            i = j + 1;
-            break;
-        }
-        if (i == 0 || i >= steps.size() || i == stepIndex && ticksOnStep > 0) return null;
-        var step = steps.get(i);
-        if (step == checkedBuild || step.toPlace().isEmpty() || !step.from().equals(feet)) return null;
-        checkedBuild = step;
-        return step;
-    }
 
     int remainingPlacements() {
         int blocks = 0;
@@ -275,8 +197,7 @@ final class RouteExecutor {
         if (player == null || world == null) return false;
         BlockPos feet = player.getBlockPos();
         if (!lighting.canPlace(tick, feet) || !safeToLight(player)
-                || !PassageLighting.dark(PassageLighting.visibleSky(world.getLightLevel(LightType.SKY, feet),
-                    world.getAmbientDarkness()), world.getLightLevel(LightType.BLOCK, feet))
+                || !PassageLighting.dark(world.getLightLevel(LightType.SKY, feet), world.getLightLevel(LightType.BLOCK, feet))
                 || !world.getBlockState(feet).isAir()) return false;
         int slot = motor.findHotbarItem(Items.TORCH);
         if (slot < 0) return false;
@@ -465,13 +386,7 @@ final class RouteExecutor {
                     }
                     continue;
                 }
-                var stock = crossingSupply(player.getInventory());
-                if (stock != null && (stock.equipped() < remainingPlacements()
-                        || !SurfaceCrossing.fundedRoute(plan, perception))) {
-                    clear();
-                    return Status.STUCK;
-                }
-                int scaffoldSlot = stock == null ? motor.findHotbarScaffold() : stock.slot();
+                int scaffoldSlot = motor.findHotbarScaffold();
                 if (scaffoldSlot < 0) {
                     clear();
                     return Status.STUCK;
@@ -923,17 +838,13 @@ final class RouteExecutor {
         return step.kind() == Pathfinder.MoveKind.STEP_UP || step.kind() == Pathfinder.MoveKind.PLACE_STEP;
     }
 
-    private int lastArrivableStep(List<Pathfinder.Step> steps) {
+    private void advanceArrivedSteps(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        List<Pathfinder.Step> steps = plan.steps();
         // Check if we're already at a slightly later step along a pure walking segment
         int lookMax = afterRise(steps, stepIndex);
         while (flat(steps.get(stepIndex)) && lookMax < stepIndex + 2 && lookMax + 1 < steps.size()
                 && flat(steps.get(lookMax)) && flat(steps.get(lookMax + 1))) lookMax++;
-        return lookMax;
-    }
-
-    private void advanceArrivedSteps(ClientPlayerEntity player, ClientWorld world, int currentTick) {
-        List<Pathfinder.Step> steps = plan.steps();
-        for (int i = lastArrivableStep(steps); i >= stepIndex; i--) {
+        for (int i = lookMax; i >= stepIndex; i--) {
             Pathfinder.Step s = steps.get(i);
             // Never mark a PILLAR/BRIDGE step complete in mid-air before its scaffold block is actually placed!
             if (i == stepIndex && !allPlacementsSolid(world, s)) continue;

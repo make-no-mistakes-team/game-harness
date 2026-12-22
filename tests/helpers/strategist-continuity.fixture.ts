@@ -1,4 +1,3 @@
-import { submission } from "./strategy-fixture.ts";
 import { mock } from "bun:test";
 import { strict as assert } from "node:assert";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -14,7 +13,7 @@ const root = await mkdtemp(join(tmpdir(), "strategist-continuity-"));
 const model = { provider: "fixture", modelId: "continuity" };
 const signal = new AbortController().signal;
 type Data = Record<string, unknown>;
-let answer: (signal: AbortSignal) => Promise<Data | null>;
+let answer: () => Promise<Data | null>;
 let prompt = "";
 mock.module("../../src/auth/manager.ts", () => ({
   AuthManager: { create: async () => ({
@@ -22,15 +21,15 @@ mock.module("../../src/auth/manager.ts", () => ({
       models: [{ id: model.modelId, provider: model.provider }] }),
     createInferenceSession: () => ({
       signal, model, getApiKey: () => "", sessionId: "test",
-      streamFn: (_model: unknown, context: { messages: { content: string }[] }, options: {signal: AbortSignal}) => ({
+      streamFn: (_model: unknown, context: { messages: { content: string }[] }) => ({
         async *[Symbol.asyncIterator]() {},
         result: async () => {
           prompt = context.messages.at(-1)!.content;
-          const args = await answer(options.signal);
+          const args = await answer();
           if (!args) return { stopReason: "error", errorStatus: 503, content: [] };
-          return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: submission({
+          return { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: `action-${now}`, name: "submit_survival_plan", arguments: {
             rationale: "Plan next work", excavationMode: "safe_staircase", replaceQueue: false, tasks: [], ...args,
-          }) }] };
+          } }] };
         },
       }),
     }),
@@ -47,8 +46,7 @@ const nearby = { ...idle, id: "reserve-1", when: "nearby" };
 const field = { ...nearby, source: "field" };
 const append = { tasks: [{ kind: "craft", target: "furnace", count: 1, x: null, y: null, z: null }] };
 
-async function scenario(name: string, initial: Data,
-    reply: (save: (patch: Data) => Promise<void>, signal: AbortSignal) => Promise<Data | null>) {
+async function scenario(name: string, initial: Data, reply: (save: (patch: Data) => Promise<void>) => Promise<Data | null>) {
   const dir = join(root, name);
   const mailbox = join(dir, "strategist");
   await mkdir(mailbox, { recursive: true });
@@ -58,7 +56,7 @@ async function scenario(name: string, initial: Data,
   const save = (patch: Data) => writeFile(join(mailbox, "state.json"), JSON.stringify(Object.assign(state, patch)));
   let poll = Promise.withResolvers<() => void>();
   const waitForPoll = () => new Promise<void>(resume => poll.resolve(resume));
-  answer = signal => reply(save, signal);
+  answer = () => reply(save);
   await save({});
   const strategist = composeMacroStrategist({ model, dir, goal: "diamond", objective: "",
     authDirectory: root, signal, assertDisplay() {} }, waitForPoll);
@@ -94,161 +92,6 @@ async function scenario(name: string, initial: Data,
 try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
-  const tools = { stable: true, pickaxes: 1, pickUses: 90, woodPlanks: 10 };
-  const work = { owner: "work", workTicks: 70, workStallTicks: 4 };
-  const batch = { id: "batch", kind: "smelt", target: "raw_iron", count: 1, source: "field" };
-  const craft = { id: "recipe", kind: "craft", target: "bucket", count: 1, source: "field" };
-  const grant = { ...craft, when: "idle", eligible: false, ready: false };
-  const watches = (subject: string) => ({ read: null, remove: null,
-    watches: [{ id: "materials", when: "stock_changed", subject, ticks: 1100, rearm: true }] });
-  {
-    let turns = 0;
-    const ore = { ...cut, kind: "mine_ore", target: "iron", count: 4 };
-    const smelt = { ...batch, when: "idle", eligible: true, ready: false };
-    const run = await scenario("funded-batch", { activeTask: ore, tools, effort: work }, async save => {
-      if (!turns++) return { fieldWork: [smelt], observation: watches("raw_iron") };
-      now += 11_000;
-      await save({ tick: 630, activeFurnace: { remainingSec: 2 }, tools, inventory: { raw_iron: 3 } });
-      return { fieldWork: [{ ...grant, target: "flint_and_steel" }, { ...smelt, count: 3 }] };
-    });
-    await run.ack();
-    await run.advance(10_000, { inventory: { raw_iron: 1 }, fieldWork: [smelt] });
-    assert.equal(run.result().requests, 1, "the watched pickup funds the existing furnace permission");
-    await run.advance(6000, { inventory: { raw_iron: 3 } });
-    await run.advance(3000, { activeTask: null, inventory: { raw_iron: 4 }, fieldWork: [{ ...smelt, ready: true }] });
-    assert.equal(run.result().requests, 1, "don't launch a call just before a funded departure");
-    await run.advance(500, { activeTask: batch, tools: { ...tools, stable: false }, fieldDepartureTick: 402,
-      fieldWork: [], effects: { furnace: { phase: "checking" } } });
-    assert.equal(run.result().requests, 2, "plan beyond a short load as soon as the player takes it");
-    assert(prompt.includes("raw_iron") && prompt.includes('"when":"stock_changed"'), "the stock watch survives the transfer");
-    assert(prompt.includes("short recipe"));
-    const plan = await run.readPlan();
-    assert.equal(plan.basisTick, 410);
-    assert.deepEqual(plan.fieldWork.map((r: Data) => r.target), ["flint_and_steel", "raw_iron"]);
-    assert.equal(plan.replaceQueue, false);
-    await run.stop();
-  }
-  for (const add of [true, false]) {
-    let turns = 0;
-    const extra = { ...idle, kind: "explore", target: "seek:nearby supplies", count: 32 };
-    const cooking = { ...batch, count: 3 };
-    const run = await scenario("finish-paid-" + add, { activeTask: cooking, tools, fieldWork: [grant],
-      activeFurnace: { remainingSec: 29 }, effects: { furnace: { phase: "cooking" } },
-    }, async () => {
-      if (++turns === 1) return add ? {} : { observation: watches("iron_ingot") };
-      if (turns === 2) return add ? { fieldWork: [extra] } : {};
-      return append;
-    });
-    await run.ack();
-    await run.advance(12_000, { activeFurnace: { remainingSec: 17 } });
-    assert.equal(run.result().requests, 1, "a long funded batch still provides cover");
-    await run.advance(1000, { activeFurnace: { remainingSec: 16 } });
-    assert.equal(run.result().requests, 2);
-    assert(prompt.includes("bucket") && prompt.includes("after the short recipe"));
-    const delivery = await run.readPlan();
-    if (add) {
-      assert.equal(delivery.appendIdle, true, "add after the funding check without deleting the pending craft");
-      assert.deepEqual(delivery.fieldWork, [extra]);
-      assert.deepEqual(delivery.tasks, []);
-      assert.equal(delivery.combatStance, undefined);
-    }
-    await run.ack();
-    const other = add ? [{ ...extra, id: "next", eligible: true, ready: false }] : [];
-    await run.advance(15_500, { activeFurnace: undefined, effects: { furnace: { phase: "collecting" } },
-      tools: { ...tools, stable: false }, fieldWork: [grant, ...other] });
-    await run.advance(900, { activeTask: null, tools, effects: { furnace: { phase: "idle" } },
-      recentReceipts: [{ ...cooking, tick: 605, outcome: "completed", detail: "collected 3" }],
-      inventory: { iron_ingot: 3 }, fieldWork: [{ ...grant, ready: true, eligible: true }, ...other] });
-    assert.equal(run.result().requests, 2, "a ready recipe starts after workstation retrieval");
-    await run.advance(2050, { activeTask: craft, tools: { ...tools, stable: false }, fieldWork: other,
-      fieldDepartureTick: 645, effort: work });
-    assert.equal(run.result().requests, add ? 2 : 3, "only an exposed short craft needs a decision");
-    if (!add) {
-      assert((await run.readPlan()).basisWorkIds.includes(craft.id));
-      assert(prompt.includes("iron_ingot") && prompt.includes('"when":"stock_changed"'));
-    }
-    await run.stop();
-  }
-  for (const mode of ["unavailable", "missed", "threat", "other-stock", "failed"]) {
-    let turns = 0;
-    const run = await scenario("transfer-" + mode, { tools, effort: work }, async () => ++turns === 1
-      ? { fieldWork: [grant], observation: watches("diamond") } : append);
-    await run.ack();
-    const available = { ...grant, ready: true, eligible: mode !== "unavailable" };
-    await run.advance(9000, { activeTask: null, fieldWork: [available],
-      inventory: mode === "other-stock" ? { diamond: 1 } : {},
-      combat: mode === "threat" ? { visibleThreatCount: 1, armed: true } : undefined,
-      recentReceipts: mode === "failed" ? [{ ...cut, tick: 185, outcome: "failed", detail: "blocked" }] : [] });
-    if (mode === "missed") {
-      assert.equal(run.result().requests, 1, "allow the actor to start the brief funded job");
-      await run.advance(2500);
-    }
-    assert.equal(run.result().requests, 2, mode);
-    assert.equal((await run.readPlan()).tasks[0].target, "furnace");
-    await run.stop();
-  }
-  {
-    const run = await scenario("late-supplement", {
-      tools, activeTask: batch, activeFurnace: { remainingSec: 8 }, fieldWork: [grant],
-    }, async save => {
-      now += 10_000;
-      await save({ tick: 220, activeTask: craft, fieldDepartureTick: 215, fieldWork: [] });
-      return { fieldWork: [idle] };
-    });
-    assert.equal(run.result().plansPublished, 0, "an additive option cannot cross an actual field departure");
-    assert.equal((await run.discard()).reason, "field_departure");
-    await run.stop();
-  }
-  for (const phase of ["sampling", "publish", "admission"]) {
-    const food = { ...idle, id: "food", kind: "gather_food", target: "food", count: 6 };
-    const ended = {tick: 25, fieldWork: [], fieldDepartureTick: 24,
-      recentReceipts: [{...food, tick: 25, outcome: "partial", detail: "left the search"}]};
-    let turns = 0, cancelled = false;
-    const run = await scenario("brief-fallback-" + phase, {
-      activeTask: null, fieldWork: [food], combat: {shelterWarranted: false, visibleThreatCount: 1},
-    }, async (save, request) => {
-      if (turns++) return { tasks: [{ kind: "explore", target: "surface", count: 32 }] };
-      if (phase !== "admission") await save(ended);
-      if (phase === "sampling") {
-        await new Promise<void>(resolve => {
-          const timeout = setTimeout(resolve, 1200);
-          request.addEventListener("abort", () => { clearTimeout(timeout); cancelled = true; resolve(); }, {once: true});
-        });
-      }
-      return append;
-    });
-    const published = phase === "admission";
-    assert(prompt.includes("Emergency shelter is unavailable"), "show why a cover order cannot start");
-    assert.equal(run.result().plansPublished, Number(published), phase);
-    if (!published) assert.equal((await run.discard()).reason, "field_departure");
-    if (phase === "sampling") assert(cancelled, "cancel a provably stale call while it is still running");
-    const refused = published ? {appliedPlan: {planId: (await run.readPlan()).planId, tick: 26, accepted: false}} : {};
-    await run.advance(300, {...ended, ...refused, tick: 26});
-    assert.equal(run.result().requests, 2, "one fresh decision after the branch has ended");
-    assert.equal(run.result().providerErrors, 0);
-    const fresh = await run.readPlan();
-    assert.equal(fresh.basisTick, 26);
-    assert.equal(fresh.tasks[0].kind, "explore");
-    assert(prompt.includes("left the search"));
-    await run.ack();
-    await run.advance(250);
-    assert.equal(run.result().requests, 2, "the same departure cannot waive a second cooldown");
-    await run.stop();
-  }
-  // A transiently unreadable mailbox should not waste an entire model turn.
-  // Read the replacement and repeat the visit check before any publication.
-  for (const changed of [false,true]) {
-    const run = await scenario("state-race-" + changed, {}, async save => {
-      await save({v:0});
-      setTimeout(() => void save({v:2, tick:25, visit:changed ? 2 : 1}), 32);
-      return append;
-    });
-    assert.equal(run.result().requests,1);
-    assert.equal(run.result().plansPublished,changed?0:1);
-    if (changed) assert.equal((await run.discard()).category,"context_changed");
-    else assert.equal((await run.readPlan()).tasks[0].target,"furnace");
-    await run.stop();
-  }
   const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
   {
     const seek = { ...route, kind: "explore", target: "seek:open gallery", count: 24 };

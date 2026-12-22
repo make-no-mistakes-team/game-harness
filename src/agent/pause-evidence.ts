@@ -1,18 +1,20 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
-import { interruptionEvidence, type ReviewedPlay } from "./interruptions.ts";
 
 const JOURNAL = "native-pause-timeline.tsv";
+const MAX_ROWS = 163_840;
+const MAX_BYTES = 10_240_000;
 const NS_PER_MS = 1_000_000n;
 const PAUSE_STATES = ["idle", "blocked", "aim_unverified", "input_unverified", "unsampled", "mechanical_wait",
   "crack", "route", "gui", "novelty", "safety"] as const;
 type State = typeof PAUSE_STATES[number];
 const WORK = new Set<State>(["crack", "route", "gui", "novelty", "safety"]);
 const END_REASONS = new Set(["actor_exit", "death_no_respawn", "respawn_failed", "connection_closed", "goal_completed", "runner_stop"]);
+const MAX_WITNESS_PAIRS = 12;
 
 export const PAUSE_DIAGNOSTICS = Object.freeze({
-  version: "survival-pause/v2", source: JOURNAL, clock: process.platform === "darwin" ? "darwin-uptime-raw" : "linux-clock-monotonic",
+  version: "survival-pause/v1", source: JOURNAL, clock: process.platform === "darwin" ? "darwin-uptime-raw" : "linux-clock-monotonic",
   meaning: "diagnostic flags for review, not a human-likeness verdict",
   unit: "wall-clock milliseconds", durationComparison: "strictly_greater",
   window: "half-open, pause onset to pause onset",
@@ -27,9 +29,6 @@ export interface ProviderPendingSpan {
   readonly endNs: bigint | null;
   readonly terminalObserved: boolean;
   readonly stage?: "pre_spawn_goal_only" | "live_observation";
-  readonly purpose?: "pre_spawn" | "live" | "read" | "recovery";
-  /** Host observation of actual acceptance. A transport response alone has no admission. */
-  readonly admittedNs?: bigint;
 }
 
 interface ReviewScope {
@@ -39,7 +38,6 @@ interface ReviewScope {
   recordingStartedNs?: bigint;
   runnerStopRequestedNs?: bigint;
   providerSpans?: readonly ProviderPendingSpan[];
-  reviewedPlay?: readonly ReviewedPlay[];
 }
 
 interface Interval { start: bigint; end: bigint; startTick: number; endTick: number }
@@ -59,31 +57,23 @@ const max = (a: bigint, b: bigint) => a > b ? a : b;
 function missing(reason: string) {
   return {
     version: PAUSE_DIAGNOSTICS.version, diagnostic: "insufficient_evidence" as const, reason,
-    rightCensored: true, allGameplay: null, interruptions: null, providerOverlap: null, startupToGameplayMs: null,
+    rightCensored: true, allGameplay: null, providerOverlap: null, startupToGameplayMs: null,
     startupProviderPendingBeforeGameplayMs: null,
     gameplayBeforeFirstInputMs: null, unobservedTailMs: null, usefulWorkMs: null, classifiedIdleMs: null, evidenceMs: null,
   };
 }
 
-// The reader holds only a partial line and actual transitions. Heartbeats
-// validate the clock without consuming memory for the rest of the run.
-function journalReader(scope: ReviewScope) {
-  const { run, runStartedNs, cutoffNs, runnerStopRequestedNs } = scope;
-  let header = false, carry = "";
-  // Reject implausible input density without imposing a maximum play time.
-  const allowedTransitions = 4_096 + Number((cutoffNs - runStartedNs) / (10n * NS_PER_MS));
+function parseJournal(text: string, { run, runStartedNs, cutoffNs, runnerStopRequestedNs }: ReviewScope) {
+  const rows = text.split("\n");
+  const partial = rows.pop() !== "";
+  if (rows.shift() !== `v1\t${run}` || rows.length > MAX_ROWS) throw new Error("Invalid timeline header or size.");
   const segments: Segment[] = [];
   let state: State | undefined;
   let first: bigint | undefined, firstInput: bigint | undefined, last: bigint | undefined, start = 0n;
   let startTick = 0, lastTick = 0;
   let seal: string | undefined;
   let limited = false;
-  function consume(row: string) {
-    if (!header) {
-      if (row !== `v1\t${run}`) throw new Error("Invalid timeline header.");
-      header = true;
-      return;
-    }
+  for (const row of rows) {
     const [kind, ns, tickText, value, extra] = row.split("\t");
     if (seal || limited || extra !== undefined || !ns || !/^\d{1,20}$/.test(ns) ||
         !tickText || !/^\d{1,10}$/.test(tickText)) throw new Error("Invalid timeline row.");
@@ -91,7 +81,6 @@ function journalReader(scope: ReviewScope) {
     if (at < runStartedNs || at > cutoffNs || (last !== undefined && at < last) || tick < lastTick)
       throw new Error("Timeline does not match the run clock.");
     if (kind === "state" && PAUSE_STATES.includes(value as State)) {
-      if (segments.length > allowedTransitions) throw new Error("Invalid timeline cadence.");
       if (state && at > start) segments.push({ start, end: at, startTick, endTick: tick, state });
       first ??= at;
       state = value as State;
@@ -110,28 +99,9 @@ function journalReader(scope: ReviewScope) {
     last = at;
     lastTick = tick;
   }
-  return {
-    add(chunk: string) {
-      const text = carry + chunk;
-      let from = 0;
-      for (;;) {
-        const to = text.indexOf("\n", from);
-        if (to < 0) break;
-        if (to - from > 1024) throw new Error("Invalid timeline line.");
-        consume(text.slice(from, to));
-        from = to + 1;
-      }
-      carry = text.slice(from);
-      if (carry.length > 1024) throw new Error("Invalid partial timeline line.");
-    },
-    finish() {
-      if (!header) throw new Error("Missing timeline header.");
-      if (first === undefined || last === undefined || !state || first === last) return null;
-      if (last > start) segments.push({ start, end: last, startTick, endTick: lastTick, state });
-      const partial = carry.length !== 0;
-      return { segments, first, last, lastTick, firstInput, seal: partial ? undefined : seal, limited, partial };
-    },
-  };
+  if (first === undefined || last === undefined || !state || first === last) return null;
+  if (last > start) segments.push({ start, end: last, startTick, endTick: lastTick, state });
+  return { segments, first, last, lastTick, firstInput, seal: partial ? undefined : seal, limited, partial };
 }
 
 function providerWindows(spans: readonly ProviderPendingSpan[] | undefined, started: bigint) {
@@ -159,9 +129,7 @@ function measure(episodes: readonly Pause[], first: bigint, duration: (pause: Pa
     const relevant = episodes.filter(pause => duration(pause) > BigInt(rule.overMs) * NS_PER_MS);
     const windowNs = BigInt(rule.windowMs) * NS_PER_MS;
     let left = 0, maximum = 0, maximumAt = 0, pairCount = 0;
-    // Every earlier onset from left through right - 1 forms a pair with
-    // right. Encode one range instead of duplicating both pause records.
-    const pairRanges: [number, number][] = [];
+    const pairs: { first: ReturnType<typeof format>; second: ReturnType<typeof format> }[] = [];
     for (let right = 0; right < relevant.length; right++) {
       const newest = relevant[right]!;
       while (newest.start - relevant[left]!.start >= windowNs) ++left;
@@ -170,15 +138,16 @@ function measure(episodes: readonly Pause[], first: bigint, duration: (pause: Pa
         maximum = right - left + 1;
         maximumAt = left;
       }
-      if (left < right) pairRanges.push([left, right]);
+      for (let i = left; i < right && pairs.length < MAX_WITNESS_PAIRS; i++)
+        pairs.push({ first: format(relevant[i]!), second: format(newest) });
     }
     return {
       qualifyingEpisodes: relevant.length, maxInWindow: maximum,
       maxWindowOnsetMs: maximum ? toMs(relevant[maximumAt]!.start - first) : null,
-      violationPairCount: pairCount, qualifyingOnsetsMs: relevant.map(p => toMs(p.start - first)), pairRanges,
+      violationPairCount: pairCount, violationPairs: pairs, pairsTruncated: pairCount > pairs.length,
     };
   }
-  let total = 0n, longest = 0n, longestEpisode: ReturnType<typeof format> | null = null;
+  let total = 0n, longest = 0n, countOver = 0, longestEpisode: ReturnType<typeof format> | null = null;
   const overWitnesses: ReturnType<typeof format>[] = [];
   for (const pause of episodes) {
     const length = duration(pause);
@@ -188,12 +157,13 @@ function measure(episodes: readonly Pause[], first: bigint, duration: (pause: Pa
       longestEpisode = format(pause);
     }
     if (length > BigInt(PAUSE_DIAGNOSTICS.maxSinglePauseMs) * NS_PER_MS) {
-      overWitnesses.push(format(pause));
+      ++countOver;
+      if (overWitnesses.length < MAX_WITNESS_PAIRS) overWitnesses.push(format(pause));
     }
   }
   return {
     count: episodes.length, idleMs: toMs(total), longestIdleMs: toMs(longest), longestEpisode,
-    over3000: { count: overWitnesses.length, witnesses: overWitnesses },
+    over3000: { count: countOver, witnesses: overWitnesses },
     over500In20s: rolling(PAUSE_DIAGNOSTICS.rolling[0]!),
     over1000In30s: rolling(PAUSE_DIAGNOSTICS.rolling[1]!),
   };
@@ -201,16 +171,10 @@ function measure(episodes: readonly Pause[], first: bigint, duration: (pause: Pa
 
 export function reviewPauseJournal(text: string, scope: ReviewScope) {
   if (!text) return missing("native_journal_missing");
-  const reader = journalReader(scope);
-  try {
-    reader.add(text);
-    return summarizeJournal(reader.finish(), scope);
-  } catch { return missing("native_journal_invalid"); }
-}
-
-type Observations = ReturnType<ReturnType<typeof journalReader>["finish"]>;
-
-function summarizeJournal(observed: Observations, scope: ReviewScope) {
+  if (Buffer.byteLength(text) > MAX_BYTES) return missing("native_journal_too_large");
+  let observed;
+  try { observed = parseJournal(text, scope); }
+  catch { return missing("native_journal_invalid"); }
   if (!observed) return missing("no_elapsed_native_gameplay");
   const { first, firstInput, last, lastTick, segments, seal, limited, partial } = observed;
 
@@ -290,10 +254,6 @@ function summarizeJournal(observed: Observations, scope: ReviewScope) {
     classifiedIdleMs: toMs(last - first - useful - unsampledNs),
     evidenceMs: Object.fromEntries(PAUSE_STATES.map(state => [state, toMs(evidenceNs.get(state) ?? 0n)])),
     allGameplay,
-    interruptions: interruptionEvidence({
-      segments, activity: WORK, sealed: !!seal,
-      firstInput, provider, spans: scope.providerSpans, review: scope.reviewedPlay,
-    }),
     providerOverlap: !provider ? null : {
       definition: "observed transport pending overlap, not proof of cause; uses original pause onsets and summed pending duration",
       pendingGameplayMs: toMs(pendingGameplay),
@@ -310,8 +270,6 @@ function summarizeJournal(observed: Observations, scope: ReviewScope) {
     providerSpans: scope.providerSpans?.map(span => ({
       startMs: toMs(span.startNs - first), endMs: span.endNs === null ? null : toMs(span.endNs - first),
       terminalObserved: span.terminalObserved, stage: span.stage ?? "live_observation",
-      ...(span.purpose ? { purpose: span.purpose } : {}),
-      ...(span.admittedNs === undefined ? {} : { admittedMs: toMs(span.admittedNs - first) }),
     })) ?? null,
   };
 }
@@ -321,25 +279,17 @@ export async function finalPauseEvidence(dir: string, scope: Omit<ReviewScope, "
   try {
     file = await open(path.join(dir, JOURNAL), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const info = await file.stat();
-    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
-      return missing("native_journal_invalid");
-    if (!info.size) return missing("native_journal_missing");
-    const fullScope = { ...scope, run: path.basename(dir) };
-    const reader = journalReader(fullScope);
-    const bytes = Buffer.allocUnsafe(64 * 1024);
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 ||
+        info.size > MAX_BYTES) return missing("native_journal_invalid");
+    const bytes = Buffer.allocUnsafe(info.size + 1);
     let length = 0;
-    while (length < info.size) {
-      const { bytesRead } = await file.read(bytes, 0, Math.min(bytes.length, info.size - length), length);
-      if (!bytesRead) return missing("native_journal_changed_during_review");
+    while (length < bytes.length) {
+      const { bytesRead } = await file.read(bytes, length, bytes.length - length, length);
+      if (!bytesRead) break;
       length += bytesRead;
-      try { reader.add(bytes.toString("utf8", 0, bytesRead)); }
-      catch { return missing("native_journal_invalid"); }
     }
-    const after = await file.stat();
-    if (after.size !== info.size || after.ctimeMs !== info.ctimeMs || after.nlink !== 1)
-      return missing("native_journal_changed_during_review");
-    try { return summarizeJournal(reader.finish(), fullScope); }
-    catch { return missing("native_journal_invalid"); }
+    if (length !== info.size) return missing("native_journal_changed_during_review");
+    return reviewPauseJournal(bytes.toString("utf8", 0, length), { ...scope, run: path.basename(dir) });
   } catch (error) {
     return missing((error as NodeJS.ErrnoException).code === "ENOENT" ? "native_journal_missing" : "native_journal_unreadable");
   } finally {

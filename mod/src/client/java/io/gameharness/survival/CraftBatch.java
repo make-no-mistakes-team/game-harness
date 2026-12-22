@@ -3,6 +3,7 @@ package io.gameharness.survival;
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
 import java.util.ArrayDeque;
+import java.util.Objects;
 
 /** A replacement can share a table with an ordered batch, not spend an unrelated job's stock. */
 final class CraftBatch {
@@ -12,6 +13,17 @@ final class CraftBatch {
     static boolean picks(Task order) {
         return order != null && order.kind() == TaskKind.CRAFT
             && ("stone_pickaxe".equalsIgnoreCase(order.target()) || "minecraft:stone_pickaxe".equalsIgnoreCase(order.target()));
+    }
+
+    // Counts describe the finished inventory, not additional executions.
+    static Task merge(Task order, ArrayDeque<Task> pending) {
+        while (!pending.isEmpty()) {
+            Task next = pending.peekFirst();
+            if (next.kind() != TaskKind.CRAFT || !Objects.equals(order.target(), next.target())
+                    || !Objects.equals(order.pos(), next.pos())) break;
+            if (pending.removeFirst().count() > order.count()) order = next;
+        }
+        return order;
     }
 
     static Task takePicks(ArrayDeque<Task> pending, int stone) {

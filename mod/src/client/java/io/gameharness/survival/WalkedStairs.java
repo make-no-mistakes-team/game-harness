@@ -4,7 +4,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -17,10 +16,6 @@ import net.minecraft.util.math.Direction;
 final class WalkedStairs {
     private static final int WINDOW = 448;
     private static final int MAX_FLIGHTS = 10;
-    private static final int MAX_LANDINGS = 2048;
-    // A flat supply trip can outlast the stairs window without leaving a
-    // flight. Keep a bounded set of actual landings, never a route to replay.
-    private final LinkedHashSet<BlockPos> landings = new LinkedHashSet<>();
     private record Flight(List<BlockPos> path, int rise) {}
     private final List<Flight> flights = new ArrayList<>();
     private final List<BlockPos> recent = new ArrayList<>();
@@ -36,29 +31,12 @@ final class WalkedStairs {
             // The turn or the mine entrance may straddle a window boundary.
             recent.subList(0, WINDOW / 2).clear();
         }
-        BlockPos at = feet.toImmutable();
-        recent.add(at);
-        landings.addLast(at);
-        if (landings.size() > MAX_LANDINGS) landings.removeFirst();
+        recent.add(feet.toImmutable());
     }
 
     void endVisit() {
         save();
         recent.clear();
-        landings.clear();
-    }
-
-    BlockPos visitedNear(BlockPos point, int range, java.util.function.Predicate<BlockPos> usable) {
-        BlockPos best = null;
-        double limit = Math.min(8, range);
-        double closest = limit * limit;
-        for (var p : landings.reversed()) {
-            double distance = point.getSquaredDistance(p);
-            if (distance > closest || (best != null && distance == closest) || !usable.test(p)) continue;
-            best = p;
-            closest = distance;
-        }
-        return best;
     }
 
     BlockPos lastLanding(java.util.function.Predicate<BlockPos> usable) {
@@ -92,12 +70,11 @@ final class WalkedStairs {
     Set<Long> retainedCells() {
         var cells = new HashSet<Long>();
         for (var flight : flights) retain(cells, flight.path());
-        retain(cells, landings);
         retain(cells, recent);
         return cells;
     }
 
-    private static void retain(Set<Long> cells, Iterable<BlockPos> path) {
+    private static void retain(Set<Long> cells, List<BlockPos> path) {
         for (var p : path)
             for (int h = -1; h <= 2; h++) cells.add(BlockPos.asLong(p.getX(), p.getY() + h, p.getZ()));
     }

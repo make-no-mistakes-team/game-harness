@@ -28,20 +28,6 @@ test("a reply overtaken by a conditional start cannot replace the new action", (
   expect(unseenWork(snapshot, { ...current, activeTask: { id: "local-4", source: "local" } })).toBe(false);
 });
 
-test("only a nearby detour can accept an old append, including a handoff between snapshots", () => {
-  const basis = { life: 1, visit: 1, dimension: "minecraft:overworld", tick: 20, queuedTasks: [], recentReceipts: [] };
-  const now = { ...basis, tick: 30, activeTask: { id: "food", source: "field" } };
-  for (const when of ["nearby", "idle", "if_partial"]) {
-    const seen = { ...basis, fieldWork: [{ id: "food", when }] };
-    expect(unseenWork(seen, now, true)).toBe(when !== "nearby");
-    expect(unseenWork(seen, now)).toBe(true);
-    expect(unseenWork(seen, { ...now, fieldDepartureTick: 21 }, true)).toBe(true);
-  }
-  const after = { ...basis, tick: 30, fieldDepartureTick: 21 };
-  expect(unseenWork(basis, after, true)).toBe(true);
-  expect(unseenWork({ ...basis, tick: 21 }, after, true)).toBe(false);
-});
-
 test("only a single bounded search can be reserved for a partial result", () => {
   const search: FieldRule = { when: "if_partial", kind: "explore", target: "seek:underground:another gallery", count: 48 };
   expect(parseFieldWork([{ ...search, after: "invented" }])).toEqual([search]);

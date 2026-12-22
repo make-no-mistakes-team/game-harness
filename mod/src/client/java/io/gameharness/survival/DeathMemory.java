@@ -110,6 +110,7 @@ final class DeathMemory {
 
     private final List<DeathRecord> sites = new ArrayList<>();
     private final Map<String, Integer> creditedStock = new LinkedHashMap<>();
+    private int observationTick;
 
     void observeAlive(ClientPlayerEntity player, ClientWorld world, Perception perception, int currentTick) {
         if (player == null || world == null || !player.isAlive() || player.getHealth() <= 0f) return;
@@ -164,6 +165,7 @@ final class DeathMemory {
     }
 
     void observeInventory(BlockPos feet, String dimension, int tick, Map<String, Integer> inventory) {
+        observationTick = tick;
         // Attribute a gain only once, to the nearest matching site first. A
         // drop/re-pick of the same stack must not settle a second loss.
         List<DeathRecord> nearby = null;
@@ -205,13 +207,27 @@ final class DeathMemory {
     }
 
     void remember(DeathRecord loss) {
-        int observationTick = loss.deathTick();
+        observationTick = loss.deathTick();
         sites.removeIf(s -> s.missingItems().isEmpty() || s.itemsBurnedLikely() || s.remainingTicks(observationTick) == 0);
         sites.addFirst(loss);
         if (sites.size() > MAX_SITES) sites.removeLast();
         creditedStock.clear();
         lastAliveInv = Map.of();
         lastNearbyThreat = "";
+    }
+
+    /** Player-only planning can still prefer an earlier kit over a cheap second death. */
+    DeathRecord lastDeath() {
+        if (sites.isEmpty()) return null;
+        DeathRecord best = sites.getFirst();
+        for (int i = 1; i < sites.size(); i++) {
+            DeathRecord old = sites.get(i);
+            if (old.dimension().equals(lastAliveDim) && old.remainingTicks(observationTick) > 300
+                    && old.worthScore() >= 25 && (best.worthScore() < 20 || best.worthScore() * 2 < old.worthScore())) {
+                best = old;
+            }
+        }
+        return best;
     }
 
     /** A model's unqualified last_death always means the most recent death it was shown. */

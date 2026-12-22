@@ -86,10 +86,8 @@ final class LootOrder {
     }
 
     Item item() { return item; }
-    int before() { return before; }
     boolean any() { return any; }
-    boolean sawDrop() { return sawDrop || gained > 0; }
-    boolean witnessedDrop() { return sawDrop; }
+    boolean sawDrop() { return sawDrop; }
 
     /** Unmapped species have a defeat quota. A defensive swing at a different
      * mob and the disappearance of a target cannot satisfy that quota. */
@@ -118,6 +116,7 @@ final class LootOrder {
         int now = count.applyAsInt(item) - before;
         if (now > gained) {
             gained = now;
+            sawDrop = true;
             forgetDrop();
             checkUntil = tick + 20;
         }

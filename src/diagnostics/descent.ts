@@ -23,7 +23,6 @@ import { macOS } from "../agent/platform.ts";
 import { JAVA, MinecraftClient } from "../minecraft/client.ts";
 import { composeMacroStrategist } from "../strategist/strategist.ts";
 import { offlineUuid, poolDiagnosticServerProperties } from "./pool.ts";
-import { diagnosticAccepted, writeArenaPlan } from "./orders.ts";
 import { readModelSelection } from "../agent/strategy-options.ts";
 
 const WORKTREE_ROOT = path.resolve(import.meta.dir, "../..");
@@ -598,8 +597,10 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
   const serverDir = path.join(runDir, "server");
   const serverTmp = path.join(serverDir, "tmp");
   const clientDataDir = path.join(runDir, "client-data");
+  const stratDir = path.join(runDir, "strategist");
   await mkdir(serverTmp, { recursive: true, mode: 0o700 });
   await mkdir(clientDataDir, { recursive: true, mode: 0o700 });
+  await mkdir(stratDir, { recursive: true, mode: 0o700 });
 
   const port = await allocateLoopbackPort();
   await writeFile(path.join(serverDir, "eula.txt"), "eula=true\n");
@@ -635,7 +636,6 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
   let clientProc: ChildProcess | undefined;
   let strategist: ReturnType<typeof composeMacroStrategist> | undefined;
   let evaluate: (() => { passed: boolean; reason: string }) | undefined;
-  let diagnosticOrder: string | undefined;
 
   const startedAtMs = Date.now();
   const serverLogFd = await open(path.join(runDir, "server.log"), "w", 0o600);
@@ -679,9 +679,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
   };
 
   try {
-    // 1. Check the actor contract before starting the adviser or seeding a fixture.
-    const launcher = new MinecraftClient(WORKTREE_ROOT, { dataDir: clientDataDir, java });
-    await launcher.stageAgentArtifact(AGENT_JAR);
+    // 1. Start real LLM strategist (for model_descent_decision) OR seed standard strategist plan.json!
     if (spec.usesModel) {
       if (!modelArg) throw new Error("model_descent_decision requires --model PROVIDER/MODEL.");
       const selection = readModelSelection(modelArg);
@@ -696,9 +694,33 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       });
       await strategist.start();
     } else if (spec.initialPlan) {
-      diagnosticOrder = await writeArenaPlan(runDir, spec.initialPlan);
-    } else {
-      throw new Error("A prepared descent requires an explicit order.");
+      const planWire = {
+        v: 2,
+        run: path.basename(runDir),
+        planId: `diag-${spec.id}-1`,
+        basisTick: 1,
+        basisLife: 1,
+        basisDimension: "minecraft:overworld",
+        basisVisit: 1,
+        basisWorkIds: [],
+        rationale: spec.initialPlan.rationale,
+        replaceQueue: true,
+        goalComplete: false,
+        excavationMode: "safe_staircase",
+        descentMethod: spec.initialPlan.descentMethod,
+        tasks: [
+          {
+            kind: "descend_drop",
+            target: spec.initialPlan.target,
+            count: spec.initialPlan.targetFloorY,
+            dependsOnPrevious: false,
+            x: null,
+            y: null,
+            z: null,
+          },
+        ],
+      };
+      await writeFile(path.join(stratDir, "plan.json"), JSON.stringify(planWire) + "\n", { mode: 0o600 });
     }
 
     // 2. Start isolated vanilla 1.21.4 loopback server
@@ -768,7 +790,9 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     });
     recorderProc.on("error", () => {});
 
-    // 5. Launch the staged Fabric client.
+    // 5. Stage & launch isolated Fabric 1.21.4 client with our newly built survival-agent JAR!
+    const launcher = new MinecraftClient(WORKTREE_ROOT, { dataDir: clientDataDir, java });
+    await launcher.stageAgentArtifact(AGENT_JAR, macOS);
 
     let playerName = "";
     const launched = await launcher.launchAgent({
@@ -776,7 +800,6 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       port,
       goal: "diamond_pickaxe",
       evidenceDir: runDir,
-      diagnosticOrder,
       ...(capture ?? { display, authority, stillOwned: () => true }),
       beforeConnect: async (profileName) => {
         playerName = profileName;
@@ -884,8 +907,6 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       metrics.alive = lastProg.alive && (lastProg.deaths ?? 0) === 0;
     }
 
-    if (diagnosticOrder && !await diagnosticAccepted(runDir))
-      throw new Error("The actor did not confirm the requested diagnostic order.");
     evaluate = () => spec.evaluate(metrics);
   } catch (err) {
     metrics.passed = false;

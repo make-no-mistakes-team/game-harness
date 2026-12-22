@@ -111,65 +111,6 @@ final class AgentGuiPointerTest {
     }
 
     @Test
-    void aRenderHitchCannotSpendAnUnseenSlotPress() {
-        var pointer = new AgentGuiPointer(new SplittableRandom(207));
-        pointer.planTransfer(0, 0, 0, 100, -8, 2, 2, 126, 0);
-        pointer.advance(900_000_000L);
-        assertFalse(pointer.ready());
-        assertFalse(pointer.inside(pointer.x, pointer.y));
-        double x = pointer.x, y = pointer.y;
-        pointer.interrupt();
-        pointer.advance(2_000_000_000L);
-        assertFalse(pointer.ready());
-        assertEquals(x, pointer.x);
-        assertEquals(y, pointer.y);
-    }
-
-    @Test
-    void resamplingAReachPreservesItsCorrectionsAndContact() {
-        for (var reach : AgentGuiPointer.Reach.values()) {
-            var slow = new AgentGuiPointer(new SplittableRandom(15));
-            var fast = new AgentGuiPointer(new SplittableRandom(15));
-            for (var pointer : new AgentGuiPointer[]{slow, fast}) {
-                pointer.planTransfer(0, 14, 53, 108, 72, 1.5, 1.5, 116, 62, reach);
-            }
-            for (long time = 32_000_000L; !slow.ready() && time < 800_000_000L; time += 32_000_000L) {
-                slow.advance(time);
-                fast.advance(time - 16_000_000L);
-                fast.advance(time);
-                assertEquals(slow.x, fast.x, 1e-8);
-                assertEquals(slow.y, fast.y, 1e-8);
-                assertEquals(slow.ready(), fast.ready());
-            }
-            assertTrue(slow.ready());
-            assertTrue(slow.inside(slow.x, slow.y));
-        }
-    }
-
-    @Test
-    void anOpeningReachAndAQueuedQuickMoveUseDifferentTimingForTheSameSlot() {
-        int open = medianPress(AgentGuiPointer.Reach.OPEN);
-        int normal = medianPress(AgentGuiPointer.Reach.NORMAL);
-        int quickMove = medianPress(AgentGuiPointer.Reach.QUICK_MOVE);
-        assertTrue(open > normal + 90);
-        assertTrue(normal > quickMove + 25);
-    }
-
-    private static int medianPress(AgentGuiPointer.Reach reach) {
-        var pointer = new AgentGuiPointer(new SplittableRandom(93));
-        int[] elapsed = new int[160];
-        for (int i = 0; i < elapsed.length; i++) {
-            pointer.planTransfer(0, 0, 8, 46, 0, 2, 2, 36, 8, reach);
-            int ms = 0;
-            while (!pointer.ready() && ms < 800) pointer.advance((ms += 10) * 1_000_000L);
-            assertTrue(pointer.ready() && pointer.inside(pointer.x, pointer.y));
-            elapsed[i] = ms;
-        }
-        Arrays.sort(elapsed);
-        return elapsed[elapsed.length / 2];
-    }
-
-    @Test
     void repeatedTapsNeedNoMotionAndAResizedSlotNeedsANewApproach() {
         var pointer = new AgentGuiPointer(new SplittableRandom(3));
         pointer.plan(0, 3, 10, 0, 0, 16, 16, 2, 2, false, 0, 0, 8, 8);

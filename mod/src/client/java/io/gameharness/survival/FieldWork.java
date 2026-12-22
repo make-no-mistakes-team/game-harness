@@ -39,9 +39,6 @@ final class FieldWork {
                 case GATHER_FLINT -> stock && "flint".equals(target);
                 case FILL_WATER -> count == 1 && "water".equals(target);
                 case GATHER_FOOD -> when == When.IDLE && stock && "food".equals(target);
-                case CRAFT -> when == When.IDLE && ("torch".equals(target) ? count == 4
-                    : count == 1 && List.of("crafting_table", "furnace", "stone_pickaxe", "iron_pickaxe",
-                        "stone_axe", "bucket", "flint_and_steel", "shield").contains(target));
                 case SMELT -> when == When.IDLE && stock
                     && List.of("raw_iron", "raw_gold", "raw_copper", "raw_meat", "sand").contains(target);
                 case MINE_ORE -> stock && List.of("iron", "coal", "diamond").contains(target);
@@ -62,29 +59,6 @@ final class FieldWork {
     }
 
     private record Option(String id, Rule rule) {}
-    private record Check(Task work, String refusal, boolean satisfied) {}
-    record Conditions(boolean safeMode, Predicate<Task> satisfied, Function<Task, Task> resolve,
-                      Function<Task, String> refusal) {
-        private Check check(Option option) {
-            Rule rule = option.rule();
-            Task request = new Task(option.id(), rule.kind(), rule.target(), rule.count(), null, safeMode, "field");
-            String reason = refusal.apply(request);
-            if (!reason.isEmpty()) return new Check(null, reason, false);
-            if (satisfied.test(request)) return new Check(null, "already satisfied", true);
-            boolean checkNow = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL
-                || rule.kind() == TaskKind.SMELT || rule.kind() == TaskKind.CRAFT || rule.kind() == TaskKind.GATHER_FOOD;
-            Task chosen = checkNow ? resolve.apply(request) : request;
-            if (chosen == null) return new Check(null, switch (rule.kind()) {
-                case GATHER_FOOD -> "unsafe to forage";
-                case CAST_PORTAL -> "no funded build site";
-                case CRAFT -> "recipe unavailable";
-                case SMELT -> "batch unavailable";
-                default -> "no usable local lead";
-            }, false);
-            if (chosen != request) reason = refusal.apply(chosen);
-            return new Check(chosen, reason, false);
-        }
-    }
     private record Used(Rule rule, int tick) {}
     // At most three options can be consumed while a single decision is in flight.
     private final ArrayDeque<Used> used = new ArrayDeque<>();
@@ -118,20 +92,8 @@ final class FieldWork {
         arrival = false;
     }
     boolean pending() { return !remaining.isEmpty(); }
-    boolean conditional() { return branch != null; }
-    void departed(int tick) { branchStarted = tick; }
-
-    // Completing a conditional journey must not redispatch it as generic
-    // idle work on the next empty tick.
-    boolean repeats(EndBranches.Rule option, List<Rule> incoming, boolean keep) {
-        Task next = option.next();
-        Predicate<Rule> same = r -> r.kind() == next.kind() && r.target().equals(next.target());
-        return incoming != null && incoming.stream().anyMatch(same)
-            || keep && remaining.stream().anyMatch(o -> same.test(o.rule()));
-    }
 
     boolean switchedSince(int basisTick) { return branchStarted > basisTick; }
-    int departureTick() { return branchStarted; }
 
     void protectSmelts(InventoryTriage.Stock stock) {
         for (var option : remaining) {
@@ -231,7 +193,7 @@ final class FieldWork {
         if (work == null) return false;
         // A directed reserve can encounter another authorized lead. A
         // short nearby detour cannot recursively start a second one.
-        if ("field".equals(work.source())) return ResourceExpedition.measured(work) || work.kind() == TaskKind.NAVIGATE;
+        if ("field".equals(work.source())) return ResourceExpedition.directed(work);
         return switch (work.kind()) {
             case EXPLORE, EXPLORE_CAVE, DIG_DOWN -> true;
             case NAVIGATE -> "model".equals(work.source());
@@ -318,24 +280,21 @@ final class FieldWork {
     }
 
     Task choose(boolean idle, boolean safeMode, BlockPos feet, int tick, Predicate<Task> satisfied, Function<Task, Task> resolve) {
-        return choose(idle, feet, tick, new Conditions(safeMode, satisfied, resolve, task -> ""));
-    }
-
-    Task choose(boolean idle, BlockPos feet, int tick, Conditions conditions) {
         for (var it = remaining.iterator(); it.hasNext();) {
             Option option = it.next();
             Rule rule = option.rule();
             if (!idle && rule.when() != When.NEARBY || rule.when() == When.IF_PARTIAL && !ready) continue;
-            var check = conditions.check(option);
-            if (check.satisfied()) {
+            Task request = new Task(option.id(), rule.kind(), rule.target(), rule.count(), null, safeMode, "field");
+            if (satisfied.test(request)) {
                 consumed(rule, tick);
                 it.remove();
                 if (rule == branch) cancelBranch();
                 continue;
             }
-            if (!check.refusal().isEmpty()) continue;
-            Task chosen = check.work();
-            if (idle) departed(tick);
+            Task chosen = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL || rule.kind() == TaskKind.SMELT
+                ? resolve.apply(request) : request;
+            if (chosen == null) continue;
+            if (rule.when() == When.IF_PARTIAL) branchStarted = tick;
             consumed(rule, tick);
             it.remove();
             if (ready) cancelBranch();
@@ -355,9 +314,7 @@ final class FieldWork {
         return limited(task) && (feet.getSquaredDistance(from) > 24 * 24 || tick - began >= 600);
     }
 
-    JsonArray summary() { return summary(false, false, null); }
-
-    JsonArray summary(boolean idle, boolean travel, Conditions conditions) {
+    JsonArray summary() {
         JsonArray list = new JsonArray();
         for (var option : remaining) {
             var rule = option.rule();
@@ -368,16 +325,6 @@ final class FieldWork {
             entry.addProperty("target", rule.target());
             entry.addProperty("count", rule.count());
             if (rule.after() != null) entry.addProperty("after", rule.after());
-            if (conditions != null) {
-                var check = conditions.check(option);
-                entry.addProperty("ready", switch (rule.when()) {
-                    case IDLE -> idle;
-                    case IF_PARTIAL -> idle && ready;
-                    case NEARBY -> idle || travel;
-                });
-                entry.addProperty("eligible", check.refusal().isEmpty());
-                entry.addProperty("reason", check.refusal());
-            }
             list.add(entry);
         }
         return list;

@@ -161,43 +161,6 @@ final class GuiPreviewTest {
     }
 
     @Test
-    void twoCellSwipesCarryThroughTheLastCellWithoutSkippingTheFirst() {
-        var pack = new PlayerInventory(null);
-        var handler = new CraftingScreenHandler(1, pack);
-        var input = (AgentHandledScreenAccess) new Table(handler, pack);
-        var grid = handler.getInputSlots();
-        var first = grid.get(4);
-        for (int index : new int[]{1, 3, 5, 7}) {
-            var last = grid.get(index);
-            double ux = (last.x - first.x) / 18d, uy = (last.y - first.y) / 18d;
-            for (int seed = 0; seed < 40; seed++) {
-                double offset = seed % 2 == 0 ? 5.9 : -5.9;
-                var stroke = new AgentGuiPointer.Stroke(0, new Slot[]{first, last},
-                    first.x + 8 + ux * offset, first.y + 8 + uy * offset, first.x, first.y,
-                    160 * ux, 160 * uy, new SplittableRandom(seed));
-                Slot previous = null;
-                long now = 0;
-                while (!stroke.finished() && now < 2_000_000_000L) {
-                    now += previous == null ? 250_000_000L : 33_000_000L;
-                    double x = stroke.x, y = stroke.y;
-                    while (stroke.sample(now)) {
-                        var hit = input.agent$slotAt(stroke.x, stroke.y);
-                        if (previous == null) assertSame(first, hit);
-                        else if (previous == last) assertSame(last, hit);
-                        else assertTrue(hit == first || hit == last);
-                        previous = hit;
-                    }
-                    assertTrue(Math.hypot(stroke.x - x, stroke.y - y) < 18);
-                }
-                assertTrue(stroke.finished());
-                assertSame(last, previous);
-                double forward = (stroke.x - last.x - 8) * ux + (stroke.y - last.y - 8) * uy;
-                assertTrue(forward > 0 && forward <= 6, "Release on the far side of the safe interior");
-            }
-        }
-    }
-
-    @Test
     void emergencyMayRiskOverflowButCannotCloseASuccessorEvenWithTheSameHandler() {
         var pack = new PlayerInventory(null);
         var handler = new CraftingScreenHandler(1, pack);

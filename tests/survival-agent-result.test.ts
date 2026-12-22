@@ -3,55 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readStrategy } from "../src/agent/strategy-options.ts";
-import { applyClosedResult, projectSurvivalResult, SurvivalAgent, survivalArguments } from "../src/server/survival-agent.ts";
+import { projectSurvivalResult, SurvivalAgent, survivalArguments } from "../src/server/survival-agent.ts";
 const MODEL_IDENTITY = "openai-codex/fixture-strategy-a";
 
 const goal = { status: "won", verification: { verified: true } };
 const local = { strategy: "model", model: MODEL_IDENTITY, control: "local" };
-
-test("a verified victory clears the pending model stop only after a successful runner exit", () => {
-  const modelStop = { kind: "network", stage: "saving", serverSaved: false, reconnectable: false, hasContext: false } as const;
-  const view = { model: MODEL_IDENTITY, strategyOutcome: null, won: null, modelStop };
-  const outcome = { ...goal, strategy: { ...local, failureKind: "network", outcome: "no_advice_applied" } };
-  applyClosedResult(view, outcome, "model", 1);
-  expect(view).toMatchObject({ modelStop, won: false, result: "unverified" });
-  applyClosedResult(view, { ...outcome, verification: null }, "model", 0);
-  expect(view).toMatchObject({ modelStop, won: false, result: "unverified" });
-  applyClosedResult(view, outcome, "model", 0);
-  expect(view).toMatchObject({ result: "won", won: true });
-  expect(view.modelStop).toBeUndefined();
-});
-
-test("legacy outcomes remain readable but legacy desktop launches cannot start a run", async () => {
-  const root = await mkdtemp(join(tmpdir(), "gameharness-legacy-"));
-  const agent = new SurvivalAgent(root, root);
-  try {
-    expect(projectSurvivalResult(goal, "deterministic", 0, null)).toEqual({ won: true, strategyOutcome: null, local: false });
-    const model = { provider: "openai-codex", modelId: "fixture-strategy-a" };
-    for (const raw of [{ strategy: "deterministic" }, { strategy: "deterministic", model }, { model },
-      { strategy: "model" }, { strategy: "model", model, rememberWorld: "true" }, { strategy: "model", model, wiki: "yes" }]) {
-      const stale = JSON.parse(JSON.stringify({ goal: "diamond", ...raw }));
-      expect(() => survivalArguments(stale)).toThrow();
-      expect(() => agent.start(stale)).toThrow();
-      expect(agent.snapshot().phase).toBe("idle");
-    }
-  } finally { await agent.close(); await rm(root, { recursive: true, force: true }); }
-});
-
-test("world history and Wiki each need their own opt-in for a fresh or continued desktop launch", () => {
-  const model = { provider: "openai-codex", modelId: "fixture-strategy-a" };
-  for (const continueFrom of [undefined, "2026-11-20T12-00-00.000Z-diamond-abcdef"]) {
-    const input = { goal: "diamond", strategy: "model", model, continueFrom } as const;
-    const args = ["--strategy", "model", "--model", MODEL_IDENTITY, input.goal];
-    if (continueFrom) args.push("--continue-from", continueFrom);
-    expect(survivalArguments(input)).toEqual(args);
-    expect(survivalArguments({ ...input, rememberWorld: false })).toEqual(args);
-    expect(survivalArguments({ ...input, rememberWorld: true })).toEqual([...args, "--remember-world"]);
-    expect(survivalArguments({ ...input, wiki: false })).toEqual(args);
-    expect(survivalArguments({ ...input, wiki: true })).toEqual([...args, "--wiki"]);
-    expect(survivalArguments({ ...input, rememberWorld: true, wiki: true })).toEqual([...args, "--remember-world", "--wiki"]);
-  }
-});
 
 test("an independently verified local goal survives an unavailable Model account", () => {
   const run = { ...goal, strategy: { ...local, admission: "unavailable", outcome: "provider_unavailable" } };
@@ -94,13 +50,13 @@ test("custom desktop goals stay one CLI argument through model selection and con
     const model = { provider: "openai-codex", modelId: "fixture-strategy-a", reasoning: "high" } as const;
     const input = { goal: "custom", strategy: "model", model, objective: "Gather flint & steel; leave 'camp' intact.",
       continueFrom: "2026-11-20T12-00-00.000Z-custom-abcdef" } as const;
-    for (const task of [input.objective, "--parallel-world", "--diagnostic-reveal-ores", "--diagnostic-order", "--remember-world",
-        "--reconnect-from", "--wiki"]) {
+    for (const task of [input.objective, "--parallel-world", "--diagnostic-reveal-ores"]) {
       expect(readStrategy(survivalArguments({ ...input, objective: task }))).toEqual({
         game: ["custom", "--continue-from", input.continueFrom], model: { strategy: "model", model, task },
       });
     }
     expect(() => agent.start({ ...input, objective: "first\nsecond" })).toThrow("one line");
+    expect(() => agent.start({ goal: "beat_game", strategy: "deterministic" })).toThrow("With model");
     expect(() => agent.start({ ...input, goal: "beat_game" })).toThrow("Only custom");
     expect(agent.start(input)).toMatchObject({ goal: "custom", objective: input.objective, phase: "starting" });
     await agent.close();

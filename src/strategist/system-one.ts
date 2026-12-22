@@ -1,8 +1,6 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
-import { SURVIVAL_AGENT_GOALS } from "../shared/goals.ts";
-import { displayThought } from "./thought-text.ts";
 
 const DEFAULT_API_URL = "https://api.typesafe.ai/v1/systemone";
 const DEFAULT_MODEL = "jev-latest";
@@ -256,124 +254,6 @@ function compactStateForSystemOne(st: SystemOneInputState) {
   };
 }
 
-// Build a separate, bounded view for the immediate-work question. Actor
-// snapshots also contain identifiers, free-form goals and provider-derived
-// text. Neither unknown fields nor arbitrary nested objects are portable.
-type Row = Record<string, unknown>;
-type Project = (input: unknown) => unknown;
-const measurement = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 2_147_483_647;
-const record = (v: unknown): Row => v && typeof v === "object" && !Array.isArray(v) ? v as Row : {};
-const code = (v: unknown) => typeof v === "string" && /^(?:minecraft:)?[a-z][a-z0-9_]{0,63}$/i.test(v)
-  && displayThought(v) !== "[redacted]" && !/(?:secret|token|password|credential|api_?key|private|hidden|(?:^|_)seed$|^constructor$)/i.test(v)
-  ? v : undefined;
-const list = (project: Project, limit = 8, tail = false): Project => v => Array.isArray(v)
-  ? (tail ? v.slice(-limit) : v.slice(0, limit)).map(project).filter(x => x !== undefined) : undefined;
-
-function view(values = "", codes = "", children: Record<string, Project> = {}) {
-  const scalars = values.split(" ").filter(Boolean);
-  const names = codes.split(" ").filter(Boolean);
-  const nested = Object.entries(children);
-  return (v: unknown): Row | undefined => {
-    if (!v || typeof v !== "object" || Array.isArray(v)) return;
-    const row = record(v), out: Row = {};
-    for (const key of scalars) if (measurement(row[key]) || typeof row[key] === "boolean") out[key] = row[key];
-    for (const key of names) out[key] = code(row[key]);
-    for (const [key, project] of nested) if (Object.hasOwn(row, key)) out[key] = project(row[key]);
-    return out;
-  };
-}
-
-function stock(input: unknown) {
-  const out: Record<string, number> = Object.create(null);
-  const row = record(input);
-  let scanned = 0;
-  for (const key in row) {
-    if (++scanned > 64) break;
-    if (Object.hasOwn(row, key) && code(key) && measurement(row[key]) && Number.isInteger(row[key]) && row[key] > 0)
-      out[key] = row[key];
-  }
-  return out;
-}
-
-const location = view("x y z ageTicks dist distance heightChange");
-const point: Project = v => Array.isArray(v)
-  ? v.length === 3 && v.every(measurement) ? [...v] : undefined : location(v);
-const work = view("count knownEmpty eligible ready tick workTicks workStallTicks lastAdvanceTick",
-  "kind source outcome reasonCode when lastAdvance", { pos: point });
-function projectedWork(input: unknown) {
-  const result = work(input);
-  // Journey purposes and waypoint labels are free-form model text.
-  if (result && result.kind !== "navigate" && result.kind !== "explore") result.target = code(record(input).target);
-  return result;
-}
-const landmark = view("x y z dist ageTicks eye needsRecheck previouslySeenStill", "kind block");
-const contact = view("x y z dist distance count melee perched reachable equippedToTrade", "target item");
-const deposit = view("pickUses", "", { sites: list(view("dist dy seen steps ageTicks", "access", { pos: point })) });
-const price = view("ready validSite canPrepare inProgress supports needSupports needSources reachableLava needObsidian relocate",
-  "method", { anchor: point });
-const effect = view("sequence ready raw served lastServedAt restored needed needsProcurement retired workspace count cursor moved collected",
-  "phase item operation", { site: point, bed: point, outstanding: list(view("count", "item phase", { site: point })) });
-const death = view("life x y z dist ageSec despawnRemainingSec sameDimension itemsBurnedLikely worthScore surfaceAccessible recovered partial needsPickaxeForUnderground recoveryRecommended",
-  "cause dimension", { missingItems: stock, notableItems: list(code, 24) });
-const world = view("tick life visit health maxHealth food timeOfDay endVisited creditsSeen safeExcavation combatFlowActive", "", {
-  inventory: stock, inventorySpace: view("usedSlots freeSlots cluttered", "", { discardCandidates: list(code) }),
-  armor: view("protection ironReserve ironTarget ironNeeded", "nextUpgrade nextCraft", { worn: view("", "feet legs chest head") }),
-  tools: view("stable pickaxes pickUses woodPlanks hasShovel hasAxe soilBroken"),
-  activeTask: projectedWork, queuedTasks: list(projectedWork, 12), recentReceipts: list(projectedWork, 8, true),
-  fieldWork: list(projectedWork, 3), onEnd: list(view("eligible ready", "when", { next: projectedWork }), 3),
-  lastBranch: view("tick", "result"), modelOrders: list(view("", "status"), 12),
-  effort: view("workTicks workStallTicks regionStallTicks ownerTicks safetyTicks bodyStallTicks lastAdvanceTick", "owner workKind lastAdvance"),
-  effects: view("sequence", "", { inventory: effect, meal: effect, camp: effect, furnace: effect }),
-  activeFurnace: view("x y z remainingSec"), camp: view("active overworld checkOutputInTicks", "",
-    { bed: point, chest: point, furnace: point, lastSeenSupplies: stock }),
-  environment: view("rememberedLogs logInReach visibleStone visibleWater visibleLava visibleGravel visibleBerries observedForage visibleHostiles visibleFoodAnimals visibleDrops nearbyTables nearbyFurnaces visibleContainers onSurface belowRim skyLight onIslandLikely canSleepNow sightRangeBlocks observedCaveLights",
-    "biome timePhase", {
-      logLead: location, nearestContainer: location, nearestCaveLight: location, calmEnderman: contact,
-      nearbyPiglins: list(contact), nearbyDrops: list(contact), audioCues: list(view("ageSec", "kind dir proximity"), 6),
-      ores: view("", "", { iron: list(location, 3), diamond: list(location, 3), coal: list(location, 3) }),
-      oreDeposits: view("", "", { iron: deposit, diamond: deposit, coal: deposit }),
-      outlook: view("lastOpenX lastOpenY lastOpenZ blocksFromView", "", { sightLines: view("N NE E SE S SW W NW") }),
-    }),
-  spatial: view("skyLight blockLight underSky inWater inLava onFire damageAgeTicks", "biome lastDamageCause", {
-    directions: view("", "N E S W up down"), notablePOIs: list(landmark, 24),
-    visibleEntities: list(v => typeof v === "string" && /^[a-z_]+@\d{1,3}m$/.test(v) && code(v.split("@")[0]) ? v : undefined),
-  }),
-  nearbyFluids: view("stillLavaCount flowingLavaCount stillWaterCount flowingWaterCount waterSoundAgeSec", "waterSoundDirection",
-    { nearestStillLava: location, nearestStillWater: location }),
-  caves: view("inCave unexploredEntrances unvisitedFrontiers deepestSeenY exhaustedCaves", "mode", {
-    nearestEntrance: view("x y z dist ageTicks ravineLike minSeenY"),
-    dugStaircases: list(view("depthDrop distToEntry distToDeepest", "", { entry: point, deepest: point })),
-  }),
-  travelLeads: view("", "", { nearest: list(landmark, 40),
-    masonry: view("blocksSeen", "", { lowest: location, highest: location, clearAbove: location, lastBlaze: location }),
-    waterBanks: list(view("ageTicks dist needsRecheck", "", { source: point, stand: point })),
-  }),
-  resourceExpedition: view("cutsWithoutView bearingDegrees netBlocks creditedBlocks bestNetBlocks targetBlocks biomeChanges",
-    "phase terrain startBiome previousBiome"),
-  surfaceSurvey: view("netBlocks targetBlocks distanceWalked bestNetBlocks activeSeconds secondsWithoutGain sectorsVisited newTerrainRecently bearingDegrees blockedBearings courseBearingDegrees recentNetBlocks recentPathBlocks loops bankFailures escapeAttempts",
-    "phase course obstacle"),
-  portal: view("active committed hasFrameKit frameBlocks ignited hasKit hasBucket hasWaterBucket hasFlint hasFlintAndSteel lavaPoolObserved assessedAt carriedSupports",
-    "stage", { casting: price, frame: price, lavaLead: view("available estimatedTicks tried sources alternatives", "method", { viewpoint: point }) }),
-  eyes: view("descended nextThrowTick", "", { lastFlightSighting: location, estimatedStronghold: location,
-    bearings: list(view("x z bearingDegrees observedBlocks", "direction")), emptyFrames: list(point, 12), filledFrames: list(point, 12) }),
-  targets: list(contact, 10), encounter: view("x y z radius ticks arrows keepArrows boundAt ticksLeft lastSeen baseline melee challenge sawDrop released shotsLeft",
-    "status target"),
-  combat: view("armed hasShield shieldEquipped blocking shieldBlocks armor hasFood foodCount rawMeat needsMeal scaffoldBlocks trapped openEscapeBearings inShelter shelterWarranted shelterSealed shelterRoofed visibleThreatCount occludedThreatCount incomingArrow weaponScore",
-    "stance action activeAction weapon", { threats: list(view("dist occluded fuse swelling drawing", "kind")) }),
-  descent: view("nearbyDrop dropDepth floorObserved landingY landingLava landingHazard landingHostiles hasCliffWall hasSteppedShelf refusedHazard",
-    "landingSurface recommendedMethod preferredMethod activeMethod activePhase", { gear: view("waterBucket boat canCraftBoat pickaxe scaffolds") }),
-  lastDeath: death, earlierUnresolvedDeaths: list(death, 4),
-  stallAlert: view("active durationSec loopDetected bboxSpan ySpan tier1EscapesRecent avoidZones", "diagnosis"),
-  macroLoopAlert: view("active minutesWithoutProgress regionSpanBlocks ySpanBlocks repeatedFailedCount", "diagnosis repeatedFailedKind"),
-});
-
-function workState(st: SystemOneInputState) {
-  if (!st || record(st).diagnosticOreReveal || ![st.x, st.y, st.z, st.tick, st.life, st.health, st.food].every(measurement)
-      || !["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"].includes(st.dimension)) return null;
-  return { ...world(st), goal: SURVIVAL_AGENT_GOALS.find(goal => goal === st.goal) ?? "custom",
-    dimension: st.dimension, pos: [st.x, st.y, st.z].map(Math.round) };
-}
-
 function probability(value: unknown): value is number {
   return typeof value === "number" && value >= 0 && value <= 1;
 }
@@ -406,10 +286,6 @@ export interface SystemOneDecider {
   readonly enabled: boolean;
   readonly model: string | null;
   decide(st: SystemOneInputState, signal: AbortSignal): Promise<SystemOneDecision | null>;
-  /** Supply only host-generated descriptions of eligible actions. "wait"
-   * is reserved for an explicit decision. Null means no usable answer. */
-  chooseWork?(st: SystemOneInputState, choices: readonly { id: string; description: string }[], signal: AbortSignal):
-    Promise<{ id: string; latencyMs: number; confidence: number } | null>;
   stats(): { enabled: boolean; model: string | null; calls: number; errors: number };
 }
 
@@ -419,7 +295,6 @@ export function createSystemOneDecider(config: SystemOneConfig | null): SystemOn
       enabled: false,
       model: null,
       async decide() { return null; },
-      async chooseWork() { return null; },
       stats() { return { enabled: false, model: null, calls: 0, errors: 0 }; },
     };
   }
@@ -428,99 +303,67 @@ export function createSystemOneDecider(config: SystemOneConfig | null): SystemOn
   let errors = 0;
   const fetchImpl = config.fetchFn ?? fetch;
 
-  const { apiUrl, apiKey, proxy, model } = config;
-  async function ask<T>(state: unknown, questions: Record<string, SystemOneQuestion>, signal: AbortSignal,
-      read: (answers: Record<string, unknown>, latencyMs: number) => T | null): Promise<T | null> {
-    if (signal.aborted) return null;
-    const started = performance.now();
-    const timeoutCtrl = new AbortController();
-    const timer = setTimeout(() => timeoutCtrl.abort(), REQUEST_TIMEOUT_MS);
-    const reqSignal = AbortSignal.any([signal, timeoutCtrl.signal]);
-    try {
-      const body = JSON.stringify({ model, state, questions });
-      if (questions.immediateWork && (Buffer.byteLength(body) > 48 * 1024 || apiKey.length >= 8 && body.includes(apiKey)))
-        return null;
-      const options: RequestInit & { proxy?: string } = {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body,
-        signal: reqSignal,
-      };
-      if (proxy) options.proxy = proxy;
-      if (questions.immediateWork) options.redirect = "error";
-      calls++;
-      const resp = await fetchImpl(apiUrl, options);
-      if (reqSignal.aborted) throw reqSignal.reason;
-      const json = resp.ok ? await resp.json() as { answers?: Record<string, unknown> } : null;
-      if (reqSignal.aborted) throw reqSignal.reason;
-      const answers = json?.answers;
-      const result = answers && typeof answers === "object"
-        ? read(answers, Math.round(performance.now() - started)) : null;
-      if (!result) errors++;
-      return result;
-    } catch {
-      if (!signal.aborted) errors++;
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
   return {
     enabled: true,
-    model,
-    async decide(st, signal) {
+    model: config.model,
+    async decide(st: SystemOneInputState, signal: AbortSignal): Promise<SystemOneDecision | null> {
       if (signal.aborted) return null;
       const questions = buildSystemOneQuestions(st);
-      return ask(compactStateForSystemOne(st), questions, signal, (answers, latencyMs) => {
+      const started = performance.now();
+      const timeoutCtrl = new AbortController();
+      const timer = setTimeout(() => timeoutCtrl.abort(), REQUEST_TIMEOUT_MS);
+      const reqSignal = AbortSignal.any([signal, timeoutCtrl.signal]);
+      calls++;
+      try {
+        const fetchOpts: RequestInit & { proxy?: string } = {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${config.apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: config.model,
+            state: compactStateForSystemOne(st),
+            questions,
+          }),
+          signal: reqSignal,
+        };
+        if (config.proxy) fetchOpts.proxy = config.proxy;
+
+        const resp = await fetchImpl(config.apiUrl, fetchOpts);
+        if (reqSignal.aborted) throw reqSignal.reason;
+        if (!resp.ok) {
+          errors++;
+          return null;
+        }
+        const json = await resp.json() as { answers?: Record<string, unknown> };
+        if (reqSignal.aborted) throw reqSignal.reason;
+        const answers = json?.answers;
+        if (!answers || typeof answers !== "object") {
+          errors++;
+          return null;
+        }
         const decision: SystemOneDecision = {
           atTick: st.tick,
-          latencyMs,
+          latencyMs: Math.round(performance.now() - started),
           combatStance: parseChoiceAnswer(questions.combatStance, answers.combatStance),
           corpseRun: parseChoiceAnswer(questions.corpseRun, answers.corpseRun),
           progressVerdict: parseChoiceAnswer(questions.progressVerdict, answers.progressVerdict),
           descentChoice: parseChoiceAnswer(questions.descentChoice, answers.descentChoice),
           shouldInterruptProb: parseNoulProb(answers.shouldInterrupt),
         };
-        return decision.combatStance || decision.corpseRun || decision.progressVerdict
-          || decision.descentChoice || decision.shouldInterruptProb !== undefined ? decision : null;
-      });
-    },
-    async chooseWork(st, choices, signal) {
-      if (signal.aborted || !Array.isArray(choices) || !choices.length || choices.length > 8) return null;
-      // Only local, prevalidated choices can run. Never send their handles
-      // or resolve against a caller's possibly changed list after awaiting.
-      const ids = new Map<string, string>([["wait", "wait"]]);
-      const criteria: Record<string, string> = {
-        wait: "Concrete immediate danger, low health under attack, or all offered work is already done or unsafe.",
-      };
-      for (const candidate of choices) {
-        const id = candidate?.id, text = candidate?.description;
-        if (typeof id !== "string" || !id.trim() || id.length > 128 || Array.from(ids.values()).includes(id)
-            || typeof text !== "string" || !text || !/^[ -~]{1,240}$/.test(text) || !text.trim()
-            || displayThought(text) === "[redacted]" || /:\/\/|\S+@\S+\.\S+/.test(text)) return null;
-        const key = "work" + ids.size;
-        ids.set(key, id);
-        criteria[key] = text;
+        if (!decision.combatStance && !decision.corpseRun && !decision.progressVerdict
+            && !decision.descentChoice && decision.shouldInterruptProb === undefined) {
+          errors++;
+          return null;
+        }
+        return decision;
+      } catch {
+        if (!signal.aborted) errors++;
+        return null;
+      } finally {
+        clearTimeout(timer);
       }
-      const state = workState(st);
-      if (!state) return null;
-      const immediateWork: SystemOneChoiceQuestion = {
-        type: "choice",
-        instructions: "Which action should the player start right now? The main order queue is empty. " +
-          "Each work option is a checked local opportunity on reachable dry ground. The player rechecks safety, stops " +
-          "when the main plan arrives and cannot spend blocks. Prefer visible food while hungry, a useful item or " +
-          "resource after a shortfall, then a fresh view of unexplored terrain. Wait if there is evidence of danger " +
-          "or no useful option. A past failed approach does not rule out a new safe one.",
-        criteria,
-      };
-      return ask(state, { immediateWork }, signal, (answers, latencyMs) => {
-        const answer = record(answers.immediateWork);
-        if (answer.type !== undefined && answer.type !== "choice") return null;
-        const result = parseChoiceAnswer(immediateWork, answer);
-        const id = result && ids.get(result.choice);
-        return id && result ? { id, confidence: result.confidence, latencyMs } : null;
-      });
     },
     stats() {
       return { enabled: true, model: config.model, calls, errors };
@@ -626,7 +469,6 @@ export function createSystemOneAdvisor(
         },
       };
     },
-    busy: () => !!pending,
     async drain() { await pending; },
   };
 }

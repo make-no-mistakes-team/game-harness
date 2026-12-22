@@ -380,18 +380,23 @@ export class MinecraftClient {
   }
 
   /** Stage and hash the exact Minecraft Survival Agent JAR the fresh client will load. */
-  async stageAgentArtifact(artifact: string) {
+  async stageAgentArtifact(artifact: string, requireModelWorkWire = false) {
     const mods = path.join(this.directory, "mods");
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     await mkdir(mods, { mode: 0o700 });
     const installed = path.join(mods, "survival-agent.jar");
     await copyFile(artifact, installed).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT" || error.code === "EISDIR")
+      if (requireModelWorkWire && (error.code === "ENOENT" || error.code === "EISDIR"))
         throw new ModelActorCompatibilityError();
       throw error;
     });
-    await chmod(installed, 0o400);
-    return requireModelActorWire(installed);
+    if (requireModelWorkWire) {
+      await chmod(installed, 0o400);
+      return requireModelActorWire(installed);
+    }
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(installed)) hash.update(chunk);
+    return hash.digest("hex");
   }
 
   /** Launch the standalone agent without the native bridge or its session file. */
@@ -406,9 +411,6 @@ export class MinecraftClient {
       frameDescriptors?: readonly [number, number];
       stillOwned: () => boolean;
       revealOresDiagnostic?: boolean;
-      fresh?: boolean;
-      immediateWork?: boolean;
-      diagnosticOrder?: string;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
       beforeConnect?: (profileName: string) => Promise<void>;
     },
@@ -458,11 +460,7 @@ export class MinecraftClient {
       `-Dgh.agent.goal=${config.goal}`,
       ...(process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? ["-Dgh.agent.gui_slots=true"] : []),
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
-      ...(config.immediateWork && !config.diagnosticOrder && !config.revealOresDiagnostic && config.goal !== "custom"
-        ? ["-Dgh.agent.immediate_work=true"] : []),
-      ...(config.fresh && !config.diagnosticOrder && !config.revealOresDiagnostic ? ["-Dgh.agent.fresh=true"] : []),
-      ...(config.diagnosticOrder ? [`-Dgh.agent.diagnostic_order=${config.diagnosticOrder}`] : []),
-      // Every caller starts this exact loopback server with max-players=1.
+      // launchAgent's sole caller starts this exact loopback server with max-players=1.
       `-Dgh.agent.ownedSinglePlayerPort=${config.port}`,
       "-cp",
       libraries.join(path.delimiter),

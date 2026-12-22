@@ -99,14 +99,14 @@ final class FieldFuelTest {
         for (int i : List.of(9, 11)) {
             var raw = new Slot(pack, i, 0, 0);
             var actions = new ArrayDeque<GuiHands.GuiAction>();
-            var load = GuiHands.queueFurnaceLoad(cold, 3, raw, input, planks, fuel, 300, GuiHands.UNLIMITED, actions);
+            var load = GuiHands.queueFurnaceLoad(cold, 3, raw, input, planks, fuel, 300, false, actions);
             assertEquals(new FurnaceBatch.Load(1, 1, 0), load);
             assertEquals(1, actions.stream().filter(a -> a.slot() == fuel).count());
             planks.getStack().decrement(load.fuel());
             pack.setStack(i, new ItemStack(TaskRunner.cookedOf(raw.getStack().getItem())));
         }
         assertNull(GuiHands.queueFurnaceLoad(cold, 1, new Slot(pack, 10, 0, 0), input, null, fuel,
-            0, GuiHands.UNLIMITED, new ArrayDeque<>()));
+            0, false, new ArrayDeque<>()));
         assertNull(dispatch(90));
         assertTrue(fields.pending());
     }

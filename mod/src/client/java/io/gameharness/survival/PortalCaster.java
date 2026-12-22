@@ -1472,8 +1472,7 @@ final class PortalCaster {
                     motor.mineBlock(p, false);
                     return RunStatus.RUNNING;
                 }
-                if (clearance.workingAt(p) || PlacementClearance.companion(p, perception.getObserved(p)) != null
-                        || !world.getBlockState(p).isAir() && motor.findAimPoint(p) != null) {
+                if (clearance.workingAt(p) || !world.getBlockState(p).isAir() && motor.findAimPoint(p) != null) {
                     var action = clearPlacement(player, world, p);
                     if (action != null) return action;
                 }
@@ -1804,7 +1803,7 @@ final class PortalCaster {
         var other = selected == paid ? result : paid;
         if (other == null || other.work() == null && other.opening() == null) return selected;
         return new PortalSurvey(selected.work(), selected.quote().withAlternative(other.quote()),
-            selected.report(), selected.cost(), selected.opening());
+            selected.report(), selected.cost(), selected.opening(), selected.repair());
     }
 
     private RunStatus tickScanSite(ClientPlayerEntity player, ClientWorld world) {
@@ -2405,7 +2404,7 @@ final class PortalCaster {
             BlockState state = world.getBlockState(cell);
             if (state.isOf(Blocks.OBSIDIAN))
                 return placementBlocked(player, cell, "obsidian without a confirmed placement");
-            if (clearance.workingAt(cell) || PlacementClearance.candidate(cell, state)) {
+            if (clearance.workingAt(cell) || PlacementClearance.removable(state)) {
                 var action = clearPlacement(player, world, cell);
                 if (action != null) return action;
             }
@@ -2486,10 +2485,9 @@ final class PortalCaster {
         var owner = stage;
         var bank = site;
         boolean working = clearance.workingAt(target);
-        var result = clearance.tick(player, world, perception, motor, route, target, currentTick, false,
-            p -> stage == owner && site == bank && activeWaterPos == null && !projects.protects(p)
-                && !paidSupports.contains(p) && !placedFrame.contains(p) && !observedPouredCells.contains(p)
-                && !observedPassiveCells.contains(p) && dryFooting(player, world) && escape(player, world, p));
+        var result = clearance.tick(player, world, perception, motor, route, target, currentTick,
+            () -> stage == owner && site == bank && activeWaterPos == null && !projects.protects(target)
+                && dryFooting(player, world) && escape(player, world, target));
         if (result == null) {
             if (working) {
                 guide.clear();

@@ -7,10 +7,9 @@ export const REASONING_NAMES: Record<ReasoningLevel, string> = {
   minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max",
 };
 
-export function modelLabel(run: { model: string | null; reasoning?: ReasoningLevel; wikiEnabled?: boolean }) {
+export function modelLabel(run: { model: string | null; reasoning?: ReasoningLevel }) {
   const name = run.model ?? "Unknown";
-  const effort = run.reasoning ? ` · ${REASONING_NAMES[run.reasoning]} reasoning` : "";
-  return `${name}${effort}${run.wikiEnabled === true ? " · Wiki enabled" : ""}`;
+  return run.reasoning ? `${name} · ${REASONING_NAMES[run.reasoning]} reasoning` : name;
 }
 
 export const clock = (ms: number) => {

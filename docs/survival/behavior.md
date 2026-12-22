@@ -23,7 +23,7 @@ beaten the game. See [recorded outcomes](../evidence/survival.md).
 
 ## Who decides what
 
-The selected model decides priorities, budgets, routes
+In **With model**, the selected model decides priorities, budgets, routes
 and when to change plans. It might choose a cave over a surface expedition,
 reserve wood for a replacement pick, or abandon an unsafe lava bank. It
 names the stages and branches of the plan and issues a short queue of
@@ -38,9 +38,10 @@ inference is pending. A safe handoff should release obsolete work promptly.
 A detour must serve the requested destination. A failed approach to a river
 is a reason to try another crossing, not proof the entire region is exhausted.
 
-New ordinary runs require a strategist. An explicit [diagnostic order](diagnostics.md)
-can exercise a physical skill in isolation. [Architecture](../reference/architecture.md)
-describes which decisions may run while the model thinks.
+**Player only** uses a local progression planner with the same execution
+skills. A model run with a slow or unavailable provider does not turn into
+Player only. See [architecture](../reference/architecture.md) for where the
+two paths meet and [perception](perception.md) for what each can know.
 
 ## What must be visible in play
 
@@ -60,9 +61,7 @@ the action. User-observed defects stand even when a test passes.
 - Respond to danger without waiting for a model reply. Stop ordinary chores
   when the player needs cover, food, healing or breathable air.
 - Let genuine waits be quiet. A playful glance, crouch or change of view
-  is fine when safe. It doesn't count as progress. Aim for at most three
-  seconds on average without useful work. Inspect longer interruptions
-  individually, including delays at spawn, after a death or after a crossing.
+  is fine when safe. It doesn't count as progress.
 
 ## Local execution contract
 
@@ -103,15 +102,15 @@ the failed dive. Fire, suffocation and critically low air take priority.
 
 ### Mining, caves, crafting, and inventory
 
-An ore coordinate selects a deposit within 64 blocks. For iron or coal
-without a location, inspect exposed rock and natural openings. A preferred
-height ranks views. Small cuts can open access. Stairs and deliberate test
-tunnels need separate orders. Keep an excavation clear of old stair loops.
+An ore coordinate identifies a deposit, not permission to dig an unrelated
+shaft. Ordinary local pursuit is limited to 64 blocks. For elevated ore,
+find or build a stance within pickup range. Avoid submerged or flood-exposing
+cuts. Prefer a dry stance for obsidian. A shallow flow needs firm footing,
+air, a witnessed exit and protection for the drop. Check inventory gains
+before counting a broken block as collected.
 
-Choose or build a stance within pickup range. Avoid flooding a cut. Prefer
-dry ground for obsidian. A shallow flow needs support, air, a visible exit
-and protection for the drop. Count pickups from inventory gains.
-
+A fresh cave search needs a chance to investigate the requested area.
+Old stairwell openings shouldn't pull an explicit excavation back uphill.
 Lava sounds guide short probes; flowing lava calls for a safe view of the
 upper bank. Neither identifies a usable pool. A bucket needs an actual
 source and a clear use ray. Recheck nearby sources before walking back to an

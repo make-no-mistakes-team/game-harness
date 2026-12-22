@@ -182,18 +182,35 @@ export function parsePlan(value: Record<string, unknown>, hasWork: boolean, cust
   return {...r, observation, tasks, onEnd, fieldWork, ...(wiki ? { reference } : {})};
 }
 
-export function bindAlternatives(plan: Plan, planId: string, physicalIds: readonly string[]) {
+export function bindAlternatives(plan: Plan, planId: string, physicalIds: readonly string[],
+                                 live: readonly {id:string; kind:string; target:string}[] = []) {
   function resolve(ref: string) {
     if (physicalIds.includes(ref)) return ref;
     if (/^\$[1-5]$/.test(ref) && Number(ref.slice(1)) <= plan.tasks.length) return planId + "-" + ref.slice(1);
     return "";
   }
-  const onEnd = plan.onEnd?.map(({job,when,next},i) => ({
+  let onEnd = plan.onEnd?.map(({job,when,next},i) => ({
     job: resolve(job), when, next: { ...next, id: `${planId}-end-${i+1}`, dependsOnPrevious: false },
   })) ?? null;
   const e = plan.encounter;
   const encounter = e && "job" in e ? { ...e, job: resolve(e.job) } : e;
   if (onEnd?.some(rule => !rule.job) || encounter && "job" in encounter && !encounter.job)
     return "Use a physical work ID visible at the decision, or $1 through the last newly submitted task.";
+  // A cave inspection or a landmark can return partial but can never
+  // produce the blind-tunnel receipt. Drop only the impossible duplicate
+  // condition, never infer permission from a different result.
+  if (onEnd?.some(o => o.when === "blind")) {
+    const original = onEnd;
+    onEnd = original.filter(rule => {
+      if (rule.when !== "blind") return true;
+      const parent = live.find(t => t.id === rule.job)
+        ?? plan.tasks.find((_,i) => rule.job === planId + "-" + (i + 1));
+      if (!parent || parent.kind === "explore" && parent.target.startsWith("seek:")) return true;
+      const n = rule.next;
+      return !original.some(o => o.job === rule.job && o.when === "partial"
+        && o.next.kind === n.kind && o.next.target === n.target && o.next.count === n.count
+        && o.next.x === n.x && o.next.y === n.y && o.next.z === n.z);
+    });
+  }
   return { onEnd, encounter };
 }

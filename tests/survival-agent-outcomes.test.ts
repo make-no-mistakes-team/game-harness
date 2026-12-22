@@ -133,3 +133,15 @@ test("a funded single recipe can wait for the last ingredient without interrupti
     {...grant,result:{...grant.result,item:"tnt"}}, {...grant,result:{...grant.result,at}}])
     expect(typeof parse({tasks,fieldWork:[other]})).toBe("string");
 });
+
+test("a redundant blind condition cannot erase a genuine late partial cave option", () => {
+  const parent = {id:"c",kind:"explore_cave",target:"iron"};
+  const partial = {job:"c",when:"partial",next:search};
+  const blind = {...partial,when:"blind"};
+  const rules = (p:typeof parent, entries: object[]) => bindAlternatives(ok(parse({onEnd: entries},true)),"rev",["c"],[p]);
+  expect(rules(parent,[partial,blind])).toMatchObject({onEnd:[{job:"c",when:"partial",next:{id:"rev-end-1"}}]});
+  expect(rules({...parent,kind:"explore",target:"seek:ridge"},[partial,blind]))
+    .toMatchObject({onEnd:[{when:"partial"},{when:"blind"}]});
+  expect(rules(parent,[blind])).toMatchObject({onEnd:[{when:"blind"}]});
+  expect(rules(parent,[partial,{...blind,next:reach}])).toMatchObject({onEnd:[{when:"partial"},{when:"blind"}]});
+});

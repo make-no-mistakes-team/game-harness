@@ -458,7 +458,7 @@ export class MinecraftClient {
       `-Dgh.agent.goal=${config.goal}`,
       ...(process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? ["-Dgh.agent.gui_slots=true"] : []),
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
-      ...(config.immediateWork && !config.diagnosticOrder && !config.revealOresDiagnostic && config.goal !== "custom"
+      ...(config.immediateWork && !config.diagnosticOrder && !config.revealOresDiagnostic
         ? ["-Dgh.agent.immediate_work=true"] : []),
       ...(config.fresh && !config.diagnosticOrder && !config.revealOresDiagnostic ? ["-Dgh.agent.fresh=true"] : []),
       ...(config.diagnosticOrder ? [`-Dgh.agent.diagnostic_order=${config.diagnosticOrder}`] : []),

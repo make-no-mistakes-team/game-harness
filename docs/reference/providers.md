@@ -105,9 +105,11 @@ Jev sees a bounded selection of the current observations, equipment, work
 and outcomes. It can wait or select one option. The actor rechecks the ID,
 life, visit, dimension, age (at most 35 ticks), footing and need. It can
 look from a new vantage, retrieve a drop or gather one nearby resource.
-Safety and the main plan take priority. Custom objectives, prepared orders
-and ore reveal disable this extra authority. A missing reply never holds
-the player. Compare `system1_work` with `fast_work`, `fast_start` and
+Safety and the main plan take priority. During a custom objective the
+first check can only inspect unresolved footing from the current stance.
+A partial, unpositioned order can also justify a short matching search
+or pickup. Prepared orders and ore reveal disable this extra authority.
+A missing reply never holds the player. Compare `system1_work` with `fast_work`, `fast_start` and
 `fast_finish` in the behavior trace to check what actually happened.
 
 In the private strategist event log, match `system1_decision.decisionId` to

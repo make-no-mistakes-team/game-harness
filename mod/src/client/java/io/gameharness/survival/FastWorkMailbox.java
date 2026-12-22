@@ -55,10 +55,10 @@ final class FastWorkMailbox {
         this.mayAdmit = mayAdmit;
     }
 
-    static boolean enabled(String goal, boolean prepared, boolean revealed, boolean ordinary) {
+    static boolean enabled(boolean prepared, boolean revealed, boolean ordinary) {
         // Model-driven arenas can use the same milestone as an ordinary
         // trip without setting either diagnostic flag.
-        return ordinary && !prepared && !revealed && !"custom".equals(goal);
+        return ordinary && !prepared && !revealed;
     }
 
     private static Set<String> ids(JsonArray options) {

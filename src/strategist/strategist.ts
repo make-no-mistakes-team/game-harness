@@ -417,9 +417,12 @@ export function composeMacroStrategist(options: StrategistOptions,
     }
     // This also runs inside the inference sampler. An idle transition
     // halfway through a long request cannot wait for the next poll loop.
-    immediate?.observe(st, !!plansApplied && !pending && !transportFailures && !criticalFailure
+    // A custom continuation may have no opening proposal. Before the
+    // first order the actor can offer stationary terrain checks only.
+    immediate?.observe(st, st.goal === options.goal && (plansApplied > 0 || options.goal === "custom" && !proposal)
+      && !pending && !transportFailures && !criticalFailure
       && !advisor?.busy() && !!st.facts
-      && !(options.goal === "nether_portal" && st.dimension === "minecraft:the_nether"));
+      && !(options.goal === "nether_portal" && st.dimension === "minecraft:the_nether"), plansApplied === 0);
     return st;
   }
 
@@ -845,7 +848,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       systemOne = createSystemOneDecider(sys1Config);
       if (systemOne.enabled) {
         advisor = createSystemOneAdvisor(systemOne, signal, logEvent);
-        if (options.immediateWork && options.goal !== "custom") immediate = new ImmediateWork(systemOne, stratDir, signal, logEvent);
+        if (options.immediateWork) immediate = new ImmediateWork(systemOne, stratDir, signal, logEvent);
         await logEvent("system1_enabled", { model: systemOne.model });
       }
     } catch {

@@ -51,6 +51,7 @@ final class FastSites {
     private static final int RANGE = 6;
     private final BlockPos feet;
     private final Perception sight;
+    private final boolean canInspect;
     private final Map<BlockPos, BlockPos> previous = new HashMap<>();
     private final List<BlockPos> ground = new ArrayList<>();
 
@@ -68,7 +69,18 @@ final class FastSites {
     FastSites(Perception sight, BlockPos feet, Predicate<BlockPos> allowed) {
         this.sight = sight;
         this.feet = feet;
-        if (!safe(feet) || !allowed.test(feet)) return;
+        // On a resumed visit the player can already be standing in a
+        // portal. Looking out is possible, but it is never a route tile.
+        boolean permitted = allowed.test(feet);
+        boolean walk = permitted && safe(feet);
+        var body = sight.remembered(feet);
+        var head = sight.remembered(feet.up());
+        var floor = sight.remembered(feet.down());
+        canInspect = walk || body != null && body.isOf(Blocks.NETHER_PORTAL)
+            && head != null && head.isOf(Blocks.NETHER_PORTAL)
+            && floor != null && floor.isOf(Blocks.OBSIDIAN) && permitted
+            && LavaSearch.safeColumn(sight, feet);
+        if (!walk) return;
         ground.add(feet);
         previous.put(feet, feet);
         int start = 0;
@@ -198,6 +210,54 @@ final class FastSites {
         }
         if (unseen.size() < (directed ? 4 : 9) || !directed && centre < 3) return null;
         return new View(feet, side, stand.offset(side, 6), List.copyOf(unseen));
+    }
+
+    // A one-tile landing may have no route at all. Look down past an
+    // exposed edge, across a step or along an open approach. Head-height
+    // rays through air do not establish the floor. Never step to find out.
+    Option inspection(Direction side) {
+        if (!canInspect) return null;
+        BlockPos near = feet.offset(side);
+        var body = sight.remembered(near);
+        var floor = sight.remembered(near.down());
+        if (body == null || !air(near.up())) return null;
+        boolean rise = Perception.isSolidSupport(body) && air(near.up(2));
+        boolean drop = body.isAir() && floor != null && floor.isAir();
+        if (!rise && !drop && !dry(floor, body, sight.remembered(near.up()))) return null;
+        int first = drop ? 1 : 2;
+        var unseen = new ArrayList<BlockPos>();
+        for (int n = first; n < first + 3; n++) {
+            var p = feet.offset(side, n).up(rise ? 1 : 0);
+            var head = sight.remembered(p.up());
+            var low = sight.remembered(p);
+            if (head != null && !head.isAir() || low != null && !low.isAir()) break;
+            for (int i = -1; i <= 1; i++) {
+                var column = p.offset(side.rotateYClockwise(), i);
+                boolean uncertain = false;
+                for (int y = 1; y >= LOW; y--) {
+                    var cell = sight.remembered(column.up(y));
+                    if (cell == null) uncertain |= y < 0;
+                    else if (!cell.isAir()) {
+                        if (i == 0 && (Perception.isHazardBlock(cell) || !cell.getFluidState().isEmpty())) return null;
+                        uncertain = false;
+                        break;
+                    }
+                }
+                if (uncertain) unseen.add(column);
+            }
+        }
+        var centre = feet.offset(side, first + 1).up(rise ? 1 : 0);
+        if (unseen.size() < 4 || !unseen.contains(centre)) return null;
+        var focus = centre.down(drop ? 2 : 1);
+        String reason = "Check " + side.asString() + (drop ? " below the edge for a landing"
+            : rise ? " beyond the step for a way out" : " for ground along the open approach");
+        return new Option(TaskKind.EXPLORE, "footing", feet, feet,
+            new View(feet, side, focus, List.copyOf(unseen)), null, null, null, -1, reason, 24);
+    }
+
+    private boolean air(BlockPos p) {
+        var state = sight.remembered(p);
+        return state != null && state.isAir();
     }
 
     boolean revealed(Option o) {

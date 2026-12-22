@@ -9511,8 +9511,8 @@ final class TaskRunner {
     // Keep tactical work outside the strategic ledger. Its presence or
     // disappearance can never retire an order or invalidate a macro reply.
     private boolean fastIdle(int tick) {
-        return !dispatchStopped && !diagnosticOrderOnly() && !"custom".equals(goal)
-            && perception != null && !perception.isDiagnosticRevealOres() && !awaitingOpening(tick)
+        return !dispatchStopped && !diagnosticOrderOnly() && perception != null && !perception.isDiagnosticRevealOres()
+            && ("custom".equals(goal) ? !reserveOpeningStance(tick) : !awaitingOpening(tick))
             && !changingPlan && queue.isEmpty() && !branches.ready() && settlingFast == null
             && (active == null || FieldWork.observation(active));
     }
@@ -9538,7 +9538,10 @@ final class TaskRunner {
 
     boolean offerFast(String id, int basis, int tick) {
         if (!fastIdle(tick)) return false;
-        return fast.select(id, basis, tick);
+        if (!fast.select(id, basis, tick)) return false;
+        if (!"custom".equals(goal) || fast.permitsCustom(fast.pendingOption(), tick)) return true;
+        fast.invalidate();
+        return false;
     }
 
     private FastSites fastSites(BlockPos feet) {
@@ -9548,10 +9551,15 @@ final class TaskRunner {
     }
 
     private FastSites.Needs fastNeeds(ClientPlayerEntity player, int tick) {
-        return FastSites.Needs.from(fast.intent(tick), GuiHands.countStone(player), GuiHands.countLogs(player),
+        var intent = fast.intent(tick);
+        var need = FastSites.Needs.from(intent, GuiHands.countStone(player), GuiHands.countLogs(player),
             GuiHands.countPlanks(player), GuiHands.countItem(player, Items.STICK),
             GuiHands.countEdibleFood(player, false) + countRawMeat(player),
             player.getHungerManager().getFoodLevel(), player.getHealth());
+        if (!"custom".equals(goal)) return need;
+        return new FastSites.Needs(need.stone() && intent != null && intent.kind() == TaskKind.MINE_STONE,
+            need.wood() && intent != null && intent.kind() == TaskKind.GATHER_WOOD,
+            need.food() && intent != null && intent.kind() == TaskKind.GATHER_FOOD, need.lava(), need.water());
     }
 
     private boolean fastDrop(ItemEntity item, ClientPlayerEntity player, FastSites.Needs need) {
@@ -9586,27 +9594,47 @@ final class TaskRunner {
         // highest. Keep the same ID while the actual site is still usable.
         for (var option : fast.offered())
             if (fastLive(option, sites, player, tick)) choices.add(option);
+        boolean custom = "custom".equals(goal);
         for (var item : perception.visibleDrops()) {
             if (choices.stream().anyMatch(FastWork.Option::pickup)) break;
             if (!sites.reaches(item.getBlockPos()) || !fastDrop(item, player, need)) continue;
             var option = new FastWork.Option(TaskKind.COLLECT_DROPS, Registries.ITEM.getId(item.getStack().getItem()).getPath(),
                 item.getBlockPos(), item.getBlockPos(), null, null, null, item.getStack().getItem(), item.getId(),
                 "Useful drop on a reachable dry floor", 60);
-            if (fast.fresh(option, tick)) {
+            if ((!custom || fast.permitsCustom(option, tick)) && fast.fresh(option, tick)) {
                 choices.add(option);
                 break;
             }
         }
-        sites.resources(need, choices, o -> fast.fresh(o, tick) && fastResource(o, player, tick));
-        if (choices.stream().noneMatch(FastWork.Option::view)) {
+        sites.resources(need, choices, o -> (!custom || fast.permitsCustom(o, tick))
+            && fast.fresh(o, tick) && fastResource(o, player, tick));
+        if (choices.stream().noneMatch(FastWork.Option::view)
+                && (!custom || fast.intent(tick) != null && fast.intent(tick).kind() == TaskKind.EXPLORE)) {
             var view = sites.view(need, tick, player.getRotationVec(1), o -> fast.fresh(o, tick)
                 && (!FieldWork.observation(active) || sites.ahead(o, player.getVelocity(), true)));
-            if (view != null) choices.add(view);
+            if (view != null && (!custom || fast.permitsCustom(view, tick))) choices.add(view);
+        }
+        if (custom && active == null && player.getVelocity().horizontalLengthSquared() < .001
+                && choices.stream().allMatch(FastWork.Option::inspection)) {
+            for (var side : Direction.Type.HORIZONTAL) {
+                var check = sites.inspection(side);
+                if (check == null || !fast.fresh(check, tick)
+                        || choices.stream().anyMatch(o -> o.survey().side() == side)) continue;
+                Vec3d direction = Vec3d.ofCenter(check.focus()).subtract(player.getEyePos()).normalize();
+                if (player.getRotationVec(1).dotProduct(direction) < .94) choices.add(check);
+            }
         }
         return fast.publish(choices, tick);
     }
 
     private boolean fastLive(FastWork.Option o, FastSites sites, ClientPlayerEntity player, int tick) {
+        if ("custom".equals(goal) && !fast.permitsCustom(o, tick)) return false;
+        if (o.inspection()) {
+            if (active != null || !player.getBlockPos().equals(o.stand())
+                    || player.getVelocity().horizontalLengthSquared() >= .001 || sites.revealed(o)) return false;
+            var fresh = sites.inspection(o.survey().side());
+            return fresh != null && fresh.focus().equals(o.focus());
+        }
         if (!sites.reaches(o.stand())) return false;
         var need = fastNeeds(player, tick);
         if (o.view()) return sites.stillUseful(o, need, tick)

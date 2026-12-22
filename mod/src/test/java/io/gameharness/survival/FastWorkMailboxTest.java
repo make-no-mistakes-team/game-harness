@@ -58,14 +58,11 @@ final class FastWorkMailboxTest {
         return mailbox.poll(2, 3, WORLD, tick);
     }
 
-    @Test void onlyOrdinaryNonCustomModelPlayCanUseFastWork() {
-        assertFalse(FastWorkMailbox.enabled("diamond_pickaxe", false, false, false));
-        assertFalse(FastWorkMailbox.enabled("nether_portal", false, false, false));
-        assertTrue(FastWorkMailbox.enabled("nether_portal", false, false, true));
-        assertTrue(FastWorkMailbox.enabled("beat_game", false, false, true));
-        assertFalse(FastWorkMailbox.enabled("custom", false, false, true));
-        assertFalse(FastWorkMailbox.enabled("nether_portal", true, false, true));
-        assertFalse(FastWorkMailbox.enabled("diamond", false, true, true));
+    @Test void onlyOrdinaryModelPlayCanUseFastWork() {
+        assertFalse(FastWorkMailbox.enabled(false, false, false));
+        assertTrue(FastWorkMailbox.enabled(false, false, true));
+        assertFalse(FastWorkMailbox.enabled(true, false, true));
+        assertFalse(FastWorkMailbox.enabled(false, true, true));
     }
 
     @Test void parseRequiresExactlyOneOfEachTypedField() {

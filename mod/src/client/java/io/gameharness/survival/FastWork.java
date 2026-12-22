@@ -23,6 +23,10 @@ final class FastWork {
     record Option(TaskKind kind, String target, BlockPos site, BlockPos stand, FastSites.View survey, BlockPos anchor,
                   BlockState witness, Item output, int entity, String reason, int maxTicks) {
         boolean view() { return kind == TaskKind.EXPLORE; }
+        boolean inspection() {
+            return view() && "footing".equals(target) && survey != null
+                && stand.equals(site) && stand.equals(survey.origin()) && maxTicks <= 24;
+        }
         BlockPos focus() { return survey.focus(); }
         boolean pickup() { return kind == TaskKind.COLLECT_DROPS; }
         boolean berry() { return kind == TaskKind.GATHER_FOOD; }
@@ -88,6 +92,7 @@ final class FastWork {
     private long serial;
     private int attempts;
     private Task recent;
+    private boolean partial;
     private int ended;
     private Attempt active;
 
@@ -99,6 +104,22 @@ final class FastWork {
     List<Option> offered() { return offers.stream().map(Offer::option).toList(); }
     boolean available() { return active == null && selected == null && attempts < 3; }
     Task intent(int tick) { return tick - ended <= 500 ? recent : null; }
+
+    // The adviser cannot interpret a free-form objective. Only continue
+    // an explicit, unmet, unpositioned request. A recipe is not a request
+    // to cut a tree, and hunger alone does not grant a gathering trip.
+    boolean permitsCustom(Option option, int tick) {
+        if (option.inspection()) return true;
+        Task job = intent(tick);
+        if (!partial || job == null || job.pos() != null) return false;
+        return switch (job.kind()) {
+            case GATHER_WOOD -> "logs".equals(job.target()) && (option.kind() == job.kind() || option.pickup());
+            case MINE_STONE -> "stone".equals(job.target()) && (option.kind() == job.kind() || option.pickup());
+            case GATHER_FOOD -> "food".equals(job.target()) && (option.kind() == job.kind() || option.pickup());
+            case EXPLORE -> option.view();
+            default -> false;
+        };
+    }
 
     void reset() {
         invalidate();
@@ -112,6 +133,7 @@ final class FastWork {
         if (!"model".equals(work.source()) && !"field".equals(work.source())
                 || "interrupted".equals(receipt.outcome()) || "replaced".equals(receipt.outcome())) return;
         recent = "completed".equals(receipt.outcome()) ? null : work;
+        partial = "partial".equals(receipt.outcome());
         ended = receipt.tick();
         attempts = 0;
     }
@@ -122,7 +144,11 @@ final class FastWork {
         for (var prior : used) {
             if (tick - prior.tick > 600) continue;
             Option old = prior.option;
-            if (option.view() && old.view() && option.survey.repeats(old.survey)) return false;
+            if (option.inspection() && old.inspection()) {
+                // Opposite edges of a single landing can hide different exits.
+                if (option.survey.side() == old.survey.side() && option.stand.getSquaredDistance(old.stand) <= 16)
+                    return false;
+            } else if (option.view() && old.view() && option.survey.repeats(old.survey)) return false;
             if (!option.view() && !old.view() && (old.site.equals(option.site)
                     || option.entity >= 0 && old.entity == option.entity)) return false;
         }

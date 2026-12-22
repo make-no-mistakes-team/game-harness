@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { ImmediateWork } from "../src/strategist/immediate-work.ts";
 import type { SystemOneDecider } from "../src/strategist/system-one.ts";
 
-test("the live sampler publishes work during a delayed response and still admits the macro plan", async () => {
+for (const mode of ["--ordinary", "--custom"]) test(`the live sampler publishes work during inference and admits the main plan (${mode})`, async () => {
   const script = new URL("./helpers/immediate-work.fixture.ts", import.meta.url).pathname;
-  const child = Bun.spawn([process.execPath, script], {
+  const child = Bun.spawn([process.execPath, script, mode], {
     env:{ ...process.env, TYPESAFE_API_URL:"http://localhost:1", TYPESAFE_API_KEY:"fixture" },
     stdout:"pipe", stderr:"pipe", timeout:8000,
   });
@@ -56,7 +56,7 @@ test("explicit wait is respected and no repeated choice spends the same opportun
   try {
     for (const s of [{...idle,goal:"custom"},{...idle,fastOptions:[rock,rock]},
       {...idle,fastOptions:[{...rock,reason:"https://invalid"}]},idle,{...idle,tick:1410}]) {
-      work.observe(s,true);
+      work.observe(s,true,s.goal === "custom");
       while (work.busy()) await Bun.sleep(1);
     }
     expect(events).toEqual(["wait"]);

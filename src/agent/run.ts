@@ -1090,7 +1090,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     const memory = localOptions && !revealOres && !recovery ? collectWorldMemory() : undefined;
     let restored: Pick<WorldMemory, "initial" | "reconnect"> | undefined;
     const modelChannel = modelStopChannel(dir, signal, abort);
-    const immediateWork = !!localOptions && !diagnostic && !oreAssistance && !revealOres && goal !== "custom";
+    const immediateWork = !!localOptions && !diagnostic && !oreAssistance && !revealOres;
     const expeditionAdvisor = localOptions && composeMacroStrategist({
       immediateWork,
       model: localOptions.model,

@@ -155,7 +155,7 @@ final class StrategistBridge {
             return null;
         }
         return new StrategistBridge(sub, runDir.getFileName().toString(), goal,
-            FastWorkMailbox.enabled(goal, prepared, revealed, Boolean.getBoolean("gh.agent.immediate_work")));
+            FastWorkMailbox.enabled(prepared, revealed, Boolean.getBoolean("gh.agent.immediate_work")));
     }
 
     private StrategistBridge(Path dir, String runId, String goal, boolean enableFast) {

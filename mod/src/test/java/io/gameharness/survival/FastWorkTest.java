@@ -17,6 +17,7 @@ import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -389,7 +390,92 @@ final class FastWorkTest {
         assertTrue(actor.executionReceipts().isEmpty());
     }
 
-    @Test void aDiagnosticOrCustomLaunchAndPendingRealWorkForbidFastDispatch() throws Exception {
+    @Test void isolatedLandingOffersAnExitCheckWithoutAuthorizingAStep() throws Exception {
+        tread(feet);
+        for (var side : List.of(Direction.EAST, Direction.WEST)) {
+            var edge = feet.offset(side);
+            seen(edge.down(), Blocks.AIR);
+            seen(edge, Blocks.AIR);
+            seen(edge.up(), Blocks.AIR);
+        }
+        var sites = ground();
+        assertNull(sites.step(feet.east()));
+        var check = sites.inspection(Direction.EAST);
+        assertTrue(check.inspection());
+        assertEquals(feet, check.stand());
+        assertTrue(check.focus().getY() < feet.getY());
+        var actor = actor("custom");
+        var decisions = offers(actor);
+        String id = offer(decisions, check, 3);
+        assertTrue(actor.offerFast(id, 3, 5));
+        assertNotNull(decisions.claim(6, o -> !sites.revealed(o), i -> 0));
+        assertEquals("fast", actor.activeTask().source());
+        assertFalse(decisions.fresh(check, 7));
+        assertTrue(decisions.fresh(sites.inspection(Direction.WEST), 7));
+        seen(check.focus(), Blocks.AIR);
+        assertFalse(sites.revealed(check));
+        seen(check.focus().down(), Blocks.LAVA);
+        assertTrue(sites.revealed(check));
+        assertNull(ground().inspection(Direction.EAST));
+        var job = new Task("real", EXPLORE, "surface", 10, null, true, "model");
+        assertTrue(actor.applyModelPlan(List.of(job), false, null, null, 2, 8, Set.of()).accepted());
+        assertNull(actor.activeTask());
+        assertSame(job, actor.dispatchOrder(9, () -> fail("no side trip")));
+    }
+
+    @Test void resumedPortalCanSeeOutButCannotWalkFromOrIntoTheField() {
+        seen(feet.down(), Blocks.OBSIDIAN);
+        seen(feet, Blocks.NETHER_PORTAL);
+        seen(feet.up(), Blocks.NETHER_PORTAL);
+        tread(feet.north());
+        assertFalse(ground().reaches(feet.north()));
+        var look = ground().inspection(Direction.NORTH);
+        assertNotNull(look);
+        assertEquals(feet, look.stand());
+        assertNull(new FastSites(sight, feet, p -> false).inspection(Direction.NORTH));
+        for (int y = 1; y <= 4; y++) seen(feet.north(3).down(y), Blocks.AIR);
+        assertNull(ground().inspection(Direction.NORTH));
+    }
+
+    @Test void aRaisedStepNeedsHeadroomAndAnUnresolvedExit() {
+        tread(feet);
+        tread(feet.north().up());
+        var check = ground().inspection(Direction.NORTH);
+        assertNotNull(check);
+        seen(feet.north().up(2), Blocks.NETHERRACK);
+        assertNull(ground().inspection(Direction.NORTH));
+        tread(feet.north().up());
+        seen(check.focus(), Blocks.NETHERRACK);
+        seen(check.focus().east(), Blocks.NETHERRACK);
+        assertTrue(ground().revealed(check));
+        assertNull(ground().inspection(Direction.NORTH));
+        seen(feet.down(), Blocks.AIR);
+        assertNull(ground().inspection(Direction.NORTH));
+    }
+
+    @Test void customCollectionRequiresTheMatchingUnfinishedUnpositionedOrder() throws Exception {
+        var actor = actor("custom");
+        var fast = offers(actor);
+        var rock = stone();
+        assertFalse(actor.offerFast(offer(fast, rock, 5), 5, 6));
+        for (var job : List.of(new Task("wood", GATHER_WOOD, "logs", 4, null, true, "model"),
+                new Task("tool", CRAFT, "stone_pickaxe", 1, null, true, "model"),
+                new Task("site", MINE_STONE, "stone", 4, feet.west(10), true, "field"))) {
+            fast.remember(job, new TaskReceipt(job.id(), "mine_stone", job.target(), "partial", "", 10));
+            assertFalse(actor.offerFast(offer(fast, rock, 11), 11, 12));
+        }
+        var job = new Task("stone", MINE_STONE, "stone", 4, null, true, "model");
+        fast.remember(job, new TaskReceipt("stone", "mine_stone", "stone", "refused", "", 13));
+        assertFalse(fast.permitsCustom(rock, 14));
+        fast.remember(job, new TaskReceipt("stone", "mine_stone", "stone", "partial", "", 15));
+        assertTrue(actor.offerFast(offer(fast, rock, 16), 16, 17));
+        fast.invalidate();
+        assertFalse(fast.permitsCustom(rock, 516));
+        fast.remember(job, new TaskReceipt("stone", "mine_stone", "stone", "completed", "", 520));
+        assertFalse(actor.offerFast(offer(fast, rock, 521), 521, 522));
+    }
+
+    @Test void aDiagnosticOrCustomLaunchAndPendingRealWorkForbidAnUnrequestedWalk() throws Exception {
         for (String goal : List.of("custom", "diagnostic", "nether_portal")) {
             var actor = actor(goal);
             if ("diagnostic".equals(goal)) actor.useDiagnosticOrderOnly("combat:auto");

@@ -25,6 +25,7 @@ export function describeOption({kind,target,pos,maxTicks,reason}: Option) {
     : kind === "mine_stone" ? "Mine stone to obtain needed cobblestone with the equipped pickaxe"
     : kind === "gather_wood" ? "Gather a needed log from a tree"
     : kind === "collect_drops" ? "Pick up the visible " + target.replaceAll("_"," ")
+    : target === "footing" ? "Stay in place and check a possible exit"
     : "If supplies are covered, inspect a fresh viewpoint";
   return `${action}. ${reason}. Site ${pos.join(", ")}. Limit ${Math.ceil(maxTicks/20)}s.`;
 }
@@ -57,15 +58,22 @@ export class ImmediateWork {
     await this.pending;
   }
 
-  observe(st: Snapshot, allowed: boolean) {
+  observe(st: Snapshot, allowed: boolean, beforeFirstPlan = false) {
     if (!allowed || this.signal.aborted || !this.system.chooseWork || !this.system.enabled ||
-        !st.visit || st.goal === "custom" || !st.fastOptions || st.queuedTasks.length ||
+        !st.visit || !st.fastOptions || st.queuedTasks.length ||
         st.activeTask && !(st.activeTask.source === "local" && st.activeTask.kind === "explore")) {
       this.stop();
       return;
     }
     const result = options.safeParse(st.fastOptions);
     if (!result.success || new Set(result.data.map(x => x.id)).size !== result.data.length) {
+      this.stop();
+      return;
+    }
+    // A free-form objective is private to the strategist. Never infer
+    // permission to walk, gather or interrupt work from the goal label.
+    if (beforeFirstPlan && (st.activeTask || result.data.some(o =>
+        o.kind !== "explore" || o.target !== "footing" || o.maxTicks > 24 || o.count !== 1))) {
       this.stop();
       return;
     }

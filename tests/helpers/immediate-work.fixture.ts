@@ -7,6 +7,8 @@ import { submission } from "./strategy-fixture.ts";
 
 // The actor has already left the opening. It loses its last task while
 // the second macro request is still in flight. One local choice can run.
+const custom = process.argv.includes("--custom");
+const goal = custom ? "custom" : "nether_portal";
 const model = { provider:"fixture",modelId:"handoff" };
 const signal = new AbortController().signal;
 const root = await mkdtemp(join(tmpdir(),"handoff-"));
@@ -16,7 +18,7 @@ const run = "fresh";
 const dir = join(root,run);
 const mailbox = join(dir,"strategist");
 await mkdir(mailbox,{recursive:true});
-const journal = {v:1,run,actor:"survival",life:1,visit:1,dimension:"minecraft:overworld",x:2,y:65,z:3,tick:1};
+const journal = {v:1,run,actor:"survival",life:1,visit:1,dimension:custom ? "minecraft:the_nether" : "minecraft:overworld",x:2,y:65,z:3,tick:1};
 const first = JSON.stringify({...journal,seq:1,kind:"visit",source:"client",critical:true,data:{reason:"spawn"}})+"\n";
 const put = (file:string, value:string) => writeFile(join(mailbox,file),value,{mode:0o600});
 const commit = (closed=false) => put("facts.json",JSON.stringify({
@@ -25,11 +27,13 @@ const commit = (closed=false) => put("facts.json",JSON.stringify({
 await put("facts-1.jsonl",first);
 await commit();
 const state = {
-  ...journal, v:2, tick:305, canStart:false, goal:"nether_portal", health:19,food:12,status:"working",
+  ...journal, v:2, tick:305, canStart:false, goal, health:19,food:12,status:"working",
   facts:{v:1,actor:journal.actor,through:1,lost:0,criticalLost:0,failed:false},
   inventory:{stick:2}, activeTask:null,queuedTasks:[],recentReceipts:[],
 };
 const publish = (next:object) => put("state.json",JSON.stringify({...state,...next}));
+const initial = Promise.withResolvers<void>();
+const thinking = Promise.withResolvers<void>();
 const slow = Promise.withResolvers<void>();
 const waiting = Promise.withResolvers<void>();
 let macro = 0, calls = 0;
@@ -42,7 +46,8 @@ mock.module("../../src/auth/manager.ts", () => ({
       streamFn:()=>({
         async *[Symbol.asyncIterator]() {},
         result:async()=>{
-          if (++macro === 2) { waiting.resolve(); await slow.promise; }
+          if (++macro === 1 && custom) { thinking.resolve(); await initial.promise; }
+          if (macro === 2) { waiting.resolve(); await slow.promise; }
           return {role:"assistant",stopReason:"toolUse",content:[{type:"toolCall",id:"call-"+macro,
             name:"submit_survival_plan",arguments:submission({tasks:[macro === 1 ? task : {...task,count:7}]})}]};
         },
@@ -54,7 +59,11 @@ mock.module("../../src/auth/manager.ts", () => ({
 globalThis.fetch = (async (_url:unknown, init:RequestInit) => {
   const request = JSON.parse(String(init.body));
   assert.deepEqual(Object.keys(request.questions),["immediateWork"]);
-  assert.equal(request.state.tick,350);
+  if (custom && !calls) {
+    assert.equal(request.state.tick,10);
+    assert.equal(request.state.dimension,"minecraft:the_nether");
+    assert.match(request.questions.immediateWork.criteria.work1,/Stay in place/);
+  } else assert.equal(request.state.tick,350);
   assert.equal(request.state.inventory.stick,2);
   assert(!JSON.stringify(request).includes("private-order"));
   calls++;
@@ -64,11 +73,24 @@ const {composeMacroStrategist} = await import("../../src/strategist/strategist.t
 let now = 100000;
 Date.now = () => now;
 let poll = Promise.withResolvers<() => void>();
-const strategy = composeMacroStrategist({model,dir,goal:"nether_portal",immediateWork:true,objective:"",signal,authDirectory:root,
+const strategy = composeMacroStrategist({model,dir,goal,immediateWork:true,objective:custom ? "private-order" : "",signal,authDirectory:root,
   assertDisplay(){}}, () => new Promise<void>(resolve => poll.resolve(resolve)));
 try {
-  await publish({});
+  const path = join(mailbox,"fast-work.json");
+  await publish(custom ? {tick:2} : {});
   await strategy.start();
+  if (custom) {
+    await thinking.promise;
+    const check = {id:"fast-start",kind:"explore",target:"footing",pos:[2,65,3],count:1,maxTicks:24,
+      reason:"Check east below the edge for a landing"};
+    await publish({tick:10,fastOptions:[check]});
+    for (let i=0;i<80 && !await Bun.file(path).exists();i++) await Bun.sleep(25);
+    assert.deepEqual(await Bun.file(path).json(),{v:1,run,life:1,visit:1,dimension:state.dimension,basisTick:10,id:check.id});
+    assert.equal(await Bun.file(join(mailbox,"plan.json")).exists(),false);
+    await publish({tick:15,fastOptions:[],activeTask:{...check,source:"fast"}});
+    await rm(path);
+    initial.resolve();
+  }
   const next = await poll.promise;
   poll = Promise.withResolvers<() => void>();
   const planPath = join(mailbox,"plan.json");
@@ -84,9 +106,8 @@ try {
     {...task,id:"private-order",tick:348,outcome:"partial",detail:"no safe trail"},
   ]};
   await publish(ended);
-  const path = join(mailbox,"fast-work.json");
   for (let i=0;i<80 && !await Bun.file(path).exists();i++) await Bun.sleep(25);
-  assert.equal(calls,1);
+  assert.equal(calls,custom ? 2 : 1);
   assert.equal((await stat(path)).mode & 0o777,0o600);
   assert.deepEqual(await Bun.file(path).json(),{v:1,run,life:1,visit:1,dimension:state.dimension,basisTick:350,id:item.id});
   assert.equal((await Bun.file(planPath).json()).planId,previous.planId);
@@ -102,9 +123,10 @@ try {
   (await poll.promise)();
   await stop;
   assert.equal(strategy.outcome().providerErrors,0);
-  assert.equal(strategy.outcome().systemOne.calls,1);
+  assert.equal(strategy.outcome().systemOne.calls,custom ? 2 : 1);
   console.log("handoff delivered");
 } finally {
+  initial.resolve();
   slow.resolve();
   await rm(root,{recursive:true,force:true});
 }

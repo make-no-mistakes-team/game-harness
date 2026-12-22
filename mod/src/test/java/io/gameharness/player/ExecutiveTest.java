@@ -37,6 +37,43 @@ final class ExecutiveTest {
         }
     }
 
+    @Test void aLostViewAtContactCannotTurnAnApproachIntoAPingPongLoop() {
+        try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of())) {
+            actor.accept(stock(1,"logs",1));
+            var p=START.base();
+            var facts=new ArrayList<Scene.Seen>();
+            for(int i=-8;i<=8;i++)tread(facts,START.plus(0,0,i));
+            var first=new Scene.Contact(4,"item",p.plus(0,0,6),false,false,"oak_log");
+            var second=new Scene.Contact(5,"item",p.plus(0,0,-2),false,false,"oak_log");
+            for(int tick=1;tick<=34;tick++) {
+                if(tick==15)actor.accept(stock(2,"logs",1));
+                var scene=new Scene(tick,1,1,"minecraft:overworld",p,p.plus(0,1.62,0),p.cell(),0,0,
+                    true,false,false,false,false,false,false,20,20,Map.of(),
+                    tick<13?List.of(first):List.of(second),null,-1,tick==1?facts:List.of());
+                var f=actor.tick(scene).frame();
+                assertNotNull(f.move(),"dropped approach on tick "+tick);
+                assertTrue(f.move().z()>p.z()-.1,"reversed at "+tick);
+                p=p.plus(0,0,.165);
+            }
+            assertTrue(p.distance(first.position())<.6);
+            var paid=actor.tick(sample(35,p,List.of(),Map.of("oak_log",1)));
+            assertTrue(paid.choices().isEmpty());
+        }
+    }
+
+    @Test void aRealFailureSurvivesAChangeOfMethodUntilEvidenceOrCooldown() {
+        var memory=new Intentions();
+        for(int i=1;i<=36;i++) {
+            assertTrue(memory.advance("a",i*2,4));
+            assertTrue(memory.advance("b",i*2+1,4));
+        }
+        assertFalse(memory.advance("a",74,4));
+        assertFalse(memory.available("a",75));
+        assertTrue(memory.available("b",75));
+        memory.reset();
+        assertTrue(memory.available("a",76));
+    }
+
     @Test void actualStockCancelsOutstandingWorkBeforeAnotherCut() {
         try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of())) {
             actor.accept(stock(1,"logs",1));

@@ -18,6 +18,7 @@ final class Deliberation {
     private final Set<String> ids = new HashSet<>();
     private final WorldMemory memory;
     private Cell direction;
+    final Intentions intentions=new Intentions();
     final Smelting heat = new Smelting();
 
     Deliberation(WorldMemory memory) { this.memory=memory; }
@@ -145,8 +146,8 @@ final class Deliberation {
     }
     private void stock(Scene s,Policy p,String item,int count,double value,int depth) {
         if (depth>4 || Provision.stock(s,item)>=count) return;
-        for(var drop:s.contacts()) if(drop.drop()!=null && Provision.matches(item,drop.drop()))
-            add("recover",drop.drop(),drop.position().cell(),drop.id(),"collect requested stock",value+30);
+        for(var drop:intentions.drops()) if(Provision.matches(item,drop.drop()))
+            add("recover",drop.drop(),drop.position().cell(),drop.id(),"collect requested stock",value+30-s.position().distance(drop.position()));
         var table = memory.nearest(s.feet(),v->v.id().equals("crafting_table"),12,1);
         var need=Provision.forStock(s,p,item,count,!table.isEmpty());
         String subject=need.subject();
@@ -167,8 +168,8 @@ final class Deliberation {
             case "stock" -> {}
             default -> {reasons.add(need.action()+" "+subject+" "+need.reason());return;}
         }
-        if(!subject.equals(item))for(var drop:s.contacts())if(drop.drop()!=null&&Provision.matches(subject,drop.drop()))
-            add("recover",drop.drop(),drop.position().cell(),drop.id(),"recover recipe ingredient",value+22);
+        if(!subject.equals(item))for(var drop:intentions.drops())if(Provision.matches(subject,drop.drop()))
+            add("recover",drop.drop(),drop.position().cell(),drop.id(),"recover recipe ingredient",value+22-s.position().distance(drop.position()));
         String quarry=switch(subject) {
             case "blaze_rod" -> "blaze";
             case "ender_pearl" -> "enderman";

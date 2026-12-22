@@ -87,7 +87,12 @@ public final class Executive implements AutoCloseable {
         var next=new Policy(proposal.revision(),proposal.goals(),banned,proposal.reserve(),proposal.preference());
         if (!policy.goals().equals(next.goals()) || !policy.forbidden().equals(next.forbidden())
                 || !policy.reserve().equals(next.reserve())) {
-            evaluated=-100;current="";clearRoute();
+            // Recompute candidates on any revision. A still-useful
+            // physical method does not lose ownership to a new label.
+            evaluated=-100;
+            if (!policy.forbidden().equals(next.forbidden()) || !policy.reserve().equals(next.reserve())) {
+                current="";clearRoute();
+            }
         }
         revision=proposal.revision();policy=next;
         advice="";
@@ -108,7 +113,7 @@ public final class Executive implements AutoCloseable {
     private void resetScope(Scene s) {
         boolean changing=dimension!=null;
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
-        barter.reset();planner.heat.reset();
+        barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";scan=0;clearRoute();last=null;previous=null;evaluated=-100;
         life=s.life();visit=s.visit();dimension=s.dimension();lastProgress=s.tick();
         if (revision>0 && changing) {
@@ -160,6 +165,7 @@ public final class Executive implements AutoCloseable {
     public Decision tick(Scene s) {
         if(life!=s.life() || visit!=s.visit() || !s.dimension().equals(dimension))resetScope(s);
         memory.update(s);
+        planner.intentions.observe(s);
         search.observe(s);
         settle(s);
         boolean stockChanged=previous==null||!previous.inventory().equals(s.inventory());
@@ -185,7 +191,7 @@ public final class Executive implements AutoCloseable {
             clearRoute();
         }
         if(s.tick()>=adviseUntil)advice="";
-        if(s.tick()-evaluated>=5 || stockChanged) {
+        if(s.tick()-evaluated>=5 || stockChanged || effect.startsWith("removed")) {
             failures.values().removeIf(f->f.until()<=s.tick());
             avoid.values().removeIf(end->end<=s.tick());
             planner.evaluate(s,policy);evaluated=s.tick();candidates=planner.ready();
@@ -195,9 +201,10 @@ public final class Executive implements AutoCloseable {
         // cost. Advice influences ranking but never bypasses revalidation.
         var ranked=new ArrayList<>(candidates);
         ranked.sort(java.util.Comparator.<Deliberation.Option>comparingDouble(o->
-            o.score()+(o.id().equals(current)?7:0)+(o.id().equals(advice)?12:0)).reversed());
+            o.score()+(o.id().equals(current)?(o.verb().equals("recover")?24:7):0)+(o.id().equals(advice)?12:0)).reversed());
         int probes=0;
         for(var item:ranked) {
+            if(!planner.intentions.available(item.id(),s.tick())) { rejected.add("no progress at "+item.id());continue; }
             var ban=failures.get(item.id());
             if(ban!=null){rejected.add(item.verb()+" "+ban.cause());continue;}
             if(++probes>3)break;
@@ -236,6 +243,7 @@ public final class Executive implements AutoCloseable {
         if(item.entity()>=0) {
             Scene.Contact contact=null;
             for(var c:s.contacts())if(c.id()==item.entity()){contact=c;break;}
+            if(item.verb().equals("recover"))contact=planner.intentions.drop(item.entity());
             if(contact==null)return null;
             if(item.verb().equals("hunt")) {
                 if(!contact.kind().equals(item.subject()))return null;
@@ -243,6 +251,9 @@ public final class Executive implements AutoCloseable {
                 if(action!=null)return decision(action,"hunt",defense.reason(),contact.position().cell(),"",null);
             } else if(!item.subject().equals(contact.drop()))return null;
             p=contact.position().cell();
+            if(item.verb().equals("recover")&&!planner.intentions.advance(item.id(),s.tick(),s.position().distance(contact.position()))) {
+                blocked="drop not recovered";return null;
+            }
             if(item.verb().equals("recover")&&p.equals(s.feet())&&policy.permits("travel"))
                 return decision(new Frame(contact.position(),false,false,false,null,TRAVEL,NONE,null,null,-1),
                     "recover",item.reason(),p,"",null);

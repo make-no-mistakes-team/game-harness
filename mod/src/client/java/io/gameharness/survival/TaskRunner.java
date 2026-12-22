@@ -214,6 +214,7 @@ final class TaskRunner {
     private final StairApproach stairApproach = new StairApproach();
     private ShoreExit shoreExit = new ShoreExit();
     private BoatCrossing crossing = new BoatCrossing();
+    private BoatCourse sailing;
     private final BoatLaunch boatLaunch = new BoatLaunch();
     private record FloatingBoat(Task owner, int id, BlockPos bank, double onward, int started) {}
     private FloatingBoat floatingBoat;
@@ -5857,6 +5858,7 @@ final class TaskRunner {
         foodRecovery.reset();
         shoreExit = new ShoreExit();
         crossing = new BoatCrossing();
+        sailing = null;
         crossingRequest = null;
         survey = new SurfaceSurvey();
         hunt = new HuntPursuit();
@@ -12951,12 +12953,17 @@ final class TaskRunner {
     private boolean beginCrossing(ClientPlayerEntity player, int tick, BoatCrossing.Launch launch, boolean explicit) {
         if (launch == null || shoreExit.avoidsReturn(tick, launch.bearing())
                 || !course.allowsWater(player.getPos(), launch.bearing(), tick)) return false;
+        int remaining = active != null && active.kind() == TaskKind.EXPLORE
+            ? active.count() - (resourceSearch() ? expedition.creditedBlocks()
+                : survey.pending() ? survey.snapshot().netBlocks() : 0) : 0;
+        if (!BoatCourse.canDepart(active, remaining, launch.destination() != null)) return false;
         boolean equipped = ensureToolInHotbar(player, SafeDescent::isBoatStack);
         if (!equipped && !gui.isBusy()) return false;
         route.clear();
         if (course.swimming()) course.stopSwim(tick);
         sideStepUntil = 0;
         crossingRequest = explicit ? active : null;
+        sailing = BoatCourse.begin(active, player.getPos(), launch, remaining, eyes.leg(), tick);
         if (shoreExit.active()) shoreExit = new ShoreExit();
         crossing.start(launch, SafeDescent.countBoats(player), tick);
         if (!equipped) {
@@ -12966,10 +12973,50 @@ final class TaskRunner {
         return continueCrossing(player, tick);
     }
 
+    private boolean guideBoat(ClientPlayerEntity player, int tick) {
+        if (sailing == null || !crossing.rowing(player)) return false;
+        var hull = player.getVehicle();
+        boolean retired = changingPlan || dispatchStopped || !sailing.owns(active);
+        sailing.update(active, retired, hull.getPos(), tick);
+        if (sailing.reading() || sailing.owns(active) && eyes.reading()) {
+            crossing.restOars(player, motor);
+            if (!eyes.reading() && (sailing.readingExpired(tick) || !perception.canSurvey(player)
+                    || player.getHealth() <= 10 || player.isOnFire() || player.isSubmergedInWater())) {
+                sailing.land("partial", "unsafe to measure from open water");
+            } else if (!eyes.reading() && hull.getVelocity().horizontalLengthSquared() > .0064) {
+                statusText = "coasting to a stop for an Eye bearing";
+                return true;
+            } else {
+                String result = eyes.afloat(active, player, client.world, tick, retired);
+                statusText = eyes.status();
+                if (result != null) sailing.land(result, statusText);
+                else if (eyes.leg() != null) {
+                    sailing.follow(eyes.leg(), tick);
+                    course.beginLeg(active, player.getPos(), tick);
+                    exploreHeadingRad = surfaceBearing(player);
+                    course.orient(exploreHeadingRad);
+                } else return true;
+            }
+        }
+        crossing.aimCourse(sailing.heading(hull.getPos(), hull.getBlockY(), perception.observedGround(), tick));
+        return false;
+    }
+
     private boolean continueCrossing(ClientPlayerEntity player, int tick) {
+        if (guideBoat(player, tick)) return true;
         crossing.tick(client, motor, perception, crossing.recovering() ? this::recoveryCell : this::channelCell, tick);
         statusText = crossing.status();
-        if (crossing.active()) return true;
+        if (crossing.active()) {
+            if (sailing != null && sailing.landing() && crossing.rowing(player))
+                statusText = "seeking a landing after the boat leg";
+            return true;
+        }
+        var finished = sailing;
+        sailing = null;
+        if (finished != null && finished.owns(active) && EyeSearch.searching(active)
+                && finished.result() != null) {
+            finishActive(finished.result(), finished.reason(), tick);
+        }
         if (crossing.failure() != null) {
             noteFailedBank(player, crossing.bearing(), tick, crossing.failure());
             if (crossingRequest != null && active == crossingRequest) finishActive("failed", crossing.failure(), tick);

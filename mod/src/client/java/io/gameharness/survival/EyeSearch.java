@@ -213,7 +213,25 @@ final class EyeSearch {
         status = "ready";
     }
 
+    boolean reading() { return flight != null; }
+
+    /** The caller owns the ridden hull and has stopped inside the selected
+     * measurement area. No new order, extra throw or new budget is created. */
+    String afloat(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, int tick, boolean retiring) {
+        if (search == null || !searching(task)) return blocked("no active Eye search");
+        if (search.leg != null && !retiring && flight == null) {
+            search.arrived(tick);
+            if (search.leg != null) return null;
+        }
+        return tick(task, player, world, tick, retiring, true, true);
+    }
+
     String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, int tick, boolean retiring, boolean landed) {
+        return tick(task, player, world, tick, retiring, landed, false);
+    }
+
+    private String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world,
+                        int tick, boolean retiring, boolean landed, boolean afloat) {
         if (!World.OVERWORLD.equals(world.getRegistryKey())) return blocked("Eyes need the Overworld");
         int carried = GuiHands.countItem(player, Items.ENDER_EYE);
         // A use can consume the last Eye. Settle it before asking for another item or slot.
@@ -285,16 +303,25 @@ final class EyeSearch {
         if (preparing == 1) {
             yaw = bearings.isEmpty() ? player.getYaw() : (float) bearings.getLast().degrees() - 90;
         }
-        if (!player.isOnGround() || player.hasVehicle() || player.isTouchingWater() || player.isInLava()
-                || player.getVelocity().horizontalLengthSquared() > .0025 || player.isUsingItem()) {
+        if (afloat && (player.getVehicle() == null || !world.isSkyVisible(player.getBlockPos().up())
+                || player.isSubmergedInWater() || !locate)) return blocked("no clear Eye sightline from the boat");
+        if (!afloat && (!player.isOnGround() || player.hasVehicle() || player.isTouchingWater())
+                || player.isInLava() || player.getVelocity().horizontalLengthSquared() > .0025 || player.isUsingItem()) {
             status = "waiting for steady footing and a free hand";
             return null;
         }
         if (search != null) {
-            if (!search.launch.prepare(player.getBlockPos(), yaw, world.isSkyVisible(player.getBlockPos()),
+            // The boat limits how far a passenger can turn. Aim within
+            // its forward arc. The throw itself does not use this bearing.
+            if (afloat) {
+                float bow = player.getVehicle().getYaw();
+                yaw = bow + Math.clamp(net.minecraft.util.math.MathHelper.wrapDegrees(yaw - bow), -72f, 72f);
+            }
+            if (!search.launch.prepare(player.getBlockPos(), yaw, afloat || world.isSkyVisible(player.getBlockPos()),
                     !bearings.isEmpty(), tick, (y, p) -> clearFlight(player, world, y, p), perception::getObserved))
                 return blocked("no clear Eye sightline from reachable ground");
             if (search.launch.stance() != null) {
+                if (afloat) return blocked("no open throwing angle from the boat");
                 preparing = 0;
                 status = "seeking an open view for an Eye";
                 return null;
@@ -444,7 +471,7 @@ final class EyeSearch {
                 rememberFlight();
                 return search == null ? "partial" : search.settle(previous, carried, bearings, tick, true);
             }
-            if (!flight.descending() && flight.last() != null) {
+            if (!flight.descending() && flight.last() != null && !player.hasVehicle()) {
                 for (var item : perception.visibleDrops()) {
                     if (item.getStack().isOf(Items.ENDER_EYE)) flight.observeDrop(item.getId(), item.getPos(), tick, item.isOnGround());
                 }

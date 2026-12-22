@@ -58,6 +58,25 @@ final class BoatCrossing {
     double bearing() { return arrival == null ? bearing : launch.course(); }
     String failure() { return failure; }
     BlockPos arrival() { return arrival; }
+    boolean rowing(ClientPlayerEntity player) {
+        return phase == Phase.ROW && player.getVehicle() instanceof AbstractBoatEntity boat && boat.getId() == boatId;
+    }
+
+    void aimCourse(double axis) {
+        if (phase != Phase.ROW || launch.destination() != null) return;
+        // Don't continue on the previous tangent after a large revision.
+        if (Math.cos(bearing - axis) < .7) bearing = axis;
+        launch = new Launch(launch.water(), launch.bearing(), null, axis);
+    }
+
+    void restOars(ClientPlayerEntity player, Motor motor) {
+        if (!rowing(player)) return;
+        motor.steerBoat(false, false, false, false);
+        stalled = 0;
+        lastYaw = player.getVehicle().getYaw();
+        boatPos = player.getVehicle().getPos();
+    }
+
     boolean recovering() { return phase == Phase.RECOVER; }
     boolean recovered() { return recovered; }
 
@@ -471,7 +490,11 @@ final class BoatCrossing {
             BlockPos bow = BlockPos.ofFloored(pos.x + Math.cos(bearing), launch.water().getY(), pos.z + Math.sin(bearing));
             boolean open = openWater(bow, probe);
             motor.steerBoat((open || bank != null) && Math.abs(delta) < 38, false, turn < -5, turn > 5);
-            motor.lookAtPoint(pos.add(6 * Math.cos(bearing), open ? 0 : -1.5, 6 * Math.sin(bearing)), Motor.LookMode.NORMAL);
+            // The hull is controlled by the paddles, not the crosshair.
+            // Look down the course and notice a landing without tracking
+            // every small steering correction or vertical wave.
+            if (bank != null) motor.inspectFooting(Vec3d.ofBottomCenter(bank));
+            else motor.lookAlongTravel((float) Math.toDegrees(bearing) - 90, open ? 6 : 16, 12);
             return;
         }
         if (phase != Phase.RECOVER) {

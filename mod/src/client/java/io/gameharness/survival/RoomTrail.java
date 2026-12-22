@@ -150,7 +150,7 @@ final class RoomTrail {
     // A landing in plain rock can be several bends from the brickwork.
     // Follow only a complete witnessed connection. Never probe a dead end
     // simply because it points at a clue on the other side of a wall.
-    private Choice approach(BlockPos feet, Perception sight) {
+    Choice approach(BlockPos feet, Perception sight, java.util.function.Predicate<BlockPos> goal) {
         var seen = new HashSet<BlockPos>();
         var paths = new ArrayDeque<Node>();
         seen.add(feet);
@@ -163,7 +163,7 @@ final class RoomTrail {
                 if (step == null || step.action != Action.WALK || door(sight.remembered(step.at))
                         || refused.contains(new Edge(n.at, step.at)) || !seen.add(step.at)) continue;
                 var first = n.first == null ? step : n.first;
-                if (passage(step.at, sight::remembered)) return new Choice(first, step.at, true);
+                if (goal.test(step.at)) return new Choice(first, step.at, true);
                 paths.addLast(new Node(step.at, first, d, n.distance + 1, 0));
             }
         }
@@ -177,7 +177,7 @@ final class RoomTrail {
             var live = sight.remembered(p);
             return live != null || sight.getObserved(p) != null ? live : corridor.get(p);
         };
-        if (frame == null && !passage(feet, read)) return approach(feet, sight);
+        if (frame == null && !passage(feet, read)) return approach(feet, sight, p -> passage(p, sight::remembered));
         var found = new HashSet<BlockPos>();
         found.add(feet);
         var queue = new ArrayDeque<Node>();

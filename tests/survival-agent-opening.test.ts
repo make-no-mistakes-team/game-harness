@@ -68,6 +68,14 @@ test("the optional masonry search belongs only to the authorized Overworld exit 
     { kind: "search_rooms", target: "portal_room", dependsOnPrevious: true, count: 1, x: null, y: null, z: null },
   ]);
   expect(parseContinuation({ ...grant, onMasonry: "portal_room:entrance" })).toBeUndefined();
+  const roof = parseContinuation({ ...grant, onMasonry: "portal_room_roof" })!;
+  expect(bindContinuation(roof, ready, false)?.tasks[1]).toMatchObject({
+    kind: "search_rooms", target: "portal_room:roof", dependsOnPrevious: true, count: 1,
+  });
+  expect(bindContinuation(roof, { ...ready, dimension: nether, combat: { armor: 9, foodCount: 9 } }, false)?.tasks).toHaveLength(1);
+  expect(bindContinuation(roof, { ...ready, visit: 3 }, false)).toBeUndefined();
+  expect(bindContinuation(roof, { ...ready, health: 9 }, false)).toBeUndefined();
+  expect(bindContinuation(roof, { ...ready, life: 2 }, false)).toBeUndefined();
   expect(bindContinuation({ ...grant, underground: 0 }, ready, false)).toBeUndefined();
   expect(bindContinuation(grant, { ...ready, dimension: nether, combat: { armor: 9, foodCount: 9 } }, false)?.tasks).toHaveLength(1);
   expect(bindContinuation(grant, { ...ready, environment: { onSurface: true, passageStep: true } }, false)?.tasks).toHaveLength(1);

@@ -38,7 +38,7 @@ const operation = z.union([
   z.strictObject({ outcome: z.literal("reach"), descent: z.union([descend, z.enum(["stairs","stronghold"])]), floorY: height }),
   seek,
   z.strictObject({ outcome: z.literal("survey"), stronghold: z.literal("portal_room"),
-    clearEntrance: z.boolean().describe("Allow cutting one adjacent two-high stone-brick entrance with a pick. No tunneling or Eye use.") }),
+    clearEntrance: z.union([z.boolean(), z.literal("roof")]).describe("False for walking, true for one two-high brick wall, roof to open one adjacent column of at most two bricks from solid ground. No tunneling or Eye use.") }),
   z.strictObject({ outcome: z.literal("survey"), cave: z.enum(["iron","diamond","coal","lava"]), nearY: height }),
   z.strictObject({ outcome: z.literal("survey"), branch: z.enum(["iron","coal"]),
     nearY: height.describe("Deliberate short dig from an existing dry underground landing within two levels. Direct tasks only.") }),
@@ -88,7 +88,7 @@ function physical(result: Result | z.infer<typeof exitWalk>) {
         : skill("descend_drop", result.descent, result.floorY);
     case "survey":
       if ("walkExits" in result) return skill("explore", "seek:Nearby exits", result.walkExits);
-      if ("stronghold" in result) return skill("search_rooms", result.clearEntrance ? "portal_room:entrance" : "portal_room");
+      if ("stronghold" in result) return skill("search_rooms", result.clearEntrance === "roof" ? "portal_room:roof" : result.clearEntrance ? "portal_room:entrance" : "portal_room");
       if ("cave" in result) return skill("explore_cave", result.cave, result.nearY);
       if ("branch" in result) return skill("explore_cave", "branch:" + result.branch, result.nearY);
       if ("scout" in result) return skill("explore", result.scout, result.blocks);

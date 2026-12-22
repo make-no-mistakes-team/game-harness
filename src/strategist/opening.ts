@@ -62,7 +62,10 @@ const continuation = z.strictObject({
   logs: logCount.describe("Overworld logs to gather when carrying none, before surveying. Zero declines."),
   surface: survey.describe("Short Overworld surface survey distance. Zero declines."),
   underground: survey.describe("Overworld only, on resuming below ground. Walk a short observed passage to inspect unexplored exits without digging or building. Zero declines."),
-  onMasonry: z.enum(["none", "portal_room"]).describe("After that underground walk, if stronghold masonry is actually observed nearby, optionally search passages for the End portal room. May operate doors. No cutting, placing or Eye use."),
+  onMasonry: z.enum(["none", "portal_room", "portal_room_roof"]).describe(
+    "After the underground walk, search nearby witnessed stronghold passages for the portal room. portal_room opens doors without cutting. "
+    + "portal_room_roof also permits a pick to open ONE adjacent roof column (at most two masonry blocks) from separate footing, "
+    + "then inspect before any short dry descent. Without observed roofing it only checks passages. No placing, tunneling or Eye use. Choose none to decline."),
   nether: survey.describe("Survey open Nether passages or check nearby exits on witnessed ground if prepared. Zero declines."),
 });
 const { $schema: continuationSchema, ...resumeParameters } = z.toJSONSchema(continuation);
@@ -133,9 +136,10 @@ export function bindContinuation(offer: Continuation, s: View, landed: boolean):
   if (offer.surface && env.onSurface) return work("explore", "surface", offer.surface, "Survey the surroundings");
   if (offer.underground && env.onSurface === false && env.passageStep === true) {
     const plan = work("explore", "seek:Nearby exits", offer.underground, "Check nearby passage exits");
-    if (offer.onMasonry === "portal_room") {
-      plan.tasks.push({ ...plan.tasks[0]!, kind: "search_rooms", target: "portal_room", count: 1,
-        label: "Check passages if masonry is present", dependsOnPrevious: true });
+    if (offer.onMasonry === "portal_room" || offer.onMasonry === "portal_room_roof") {
+      const roof = offer.onMasonry === "portal_room_roof";
+      plan.tasks.push({ ...plan.tasks[0]!, kind: "search_rooms", target: roof ? "portal_room:roof" : "portal_room", count: 1,
+        label: roof ? "Check passages and a possible roof entrance" : "Check passages if masonry is present", dependsOnPrevious: true });
       plan.rationale = "Inspect exits and follow observed masonry toward the portal room";
     }
     return plan;

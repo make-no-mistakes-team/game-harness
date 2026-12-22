@@ -20,6 +20,7 @@ final class StrongholdRooms {
     private TaskRunner.Task owner;
     private BlockPos entrance, from;
     private boolean mayOpen;
+    private StrongholdRoof roof;
     private int settling;
     private RoomTrail.Choice choice;
     private Direction heading;
@@ -27,7 +28,7 @@ final class StrongholdRooms {
     private String status = "", lastMiss = "";
 
     static boolean validTarget(String name) {
-        return "portal_room".equals(name) || "portal_room:entrance".equals(name);
+        return "portal_room".equals(name) || "portal_room:entrance".equals(name) || "portal_room:roof".equals(name);
     }
 
     static boolean authorized(TaskRunner.Task task) {
@@ -37,6 +38,7 @@ final class StrongholdRooms {
 
     void reset() {
         owner = null;
+        roof = null;
         settling = 0;
         choice = null;
         trail = new RoomTrail();
@@ -127,6 +129,13 @@ final class StrongholdRooms {
             started = tick;
         }
         lastTick = tick;
+        if (task == owner && roof != null && roof.active()) {
+            var result = roof.tick(player, world, sight, motor, tick, current, permitted);
+            status = roof.status();
+            if (roof.active() || result != null) return result;
+            roof = null;
+            choice = null;
+        }
         if (!player.isOnGround()) {
             // Complete the witnessed landing before taking another turn.
             if (task == owner && choice != null && choice.step().action() == RoomTrail.Action.WALK)
@@ -170,6 +179,7 @@ final class StrongholdRooms {
             choice = null;
             entrance = null;
             mayOpen = "portal_room:entrance".equals(task.target());
+            roof = "portal_room:roof".equals(task.target()) ? new StrongholdRoof() : null;
         }
         // The authorized doorway may be at the end of the approach.
         // Never start a second opening or cut after entering the corridor.
@@ -213,7 +223,16 @@ final class StrongholdRooms {
                 return stop("partial", "room search limit reached without a nearby frame");
             from = feet;
             var lead = sight.nearestObserved(sight.observedEndFrames(), feet, 32, null);
-            choice = trail.choose(feet, heading, sight, lead);
+            if (roof != null && lead == null) {
+                var opening = StrongholdRoof.candidate(feet, sight, permitted);
+                if (opening != null) {
+                    roof.open(feet, opening, tick);
+                    status = roof.status();
+                    return null;
+                }
+                choice = trail.approach(feet, sight, p -> StrongholdRoof.candidate(p, sight, permitted) != null);
+            }
+            if (choice == null) choice = trail.choose(feet, heading, sight, lead);
             if (choice == null) return stop(trail.positions() > baseline + 1 ? "partial" : "blocked",
                 "no further witnessed dry corridor here, check a different landing or entrance");
             started = tick;

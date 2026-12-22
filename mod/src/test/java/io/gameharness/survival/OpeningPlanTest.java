@@ -94,7 +94,7 @@ final class OpeningPlanTest {
     private static final String GATE = RESUME.replace("explore", "interact_block").replace("surface", "nether_portal")
         .replace("24", "1").replace("minecraft:overworld", "minecraft:the_nether");
 
-    @Test void onlyTheDependentNoCutSearchCanFollowAnOpeningWalk() {
+    @Test void onlyTheSelectedDependentMasonrySearchCanFollowAnOpeningWalk() {
         String follow = """
             {"kind":"search_rooms","target":"portal_room","count":1,"x":null,"y":null,"z":null,"dependsOnPrevious":true}
             """.strip();
@@ -104,8 +104,13 @@ final class OpeningPlanTest {
         assertEquals(2, parsed.tasks().size());
         assertEquals(parsed.tasks().getFirst().id(), parsed.tasks().getLast().prerequisite());
         assertTrue(StrongholdRooms.authorized(parsed.tasks().getLast()));
+        var roof = plan(opening.replace("portal_room", "portal_room:roof"));
+        assertEquals("", roof.invalid());
+        assertEquals("portal_room:roof", roof.tasks().getLast().target());
         for (String invalid : List.of(
                 opening.replace("portal_room", "portal_room:entrance"),
+                opening.replace("portal_room", "portal_room:roof").replace("minecraft:overworld", "minecraft:the_nether"),
+                opening.replace("portal_room", "portal_room:roof").replace("seek:Nearby exits", "surface"),
                 opening.replace("seek:Nearby exits", "surface"),
                 opening.replace("minecraft:overworld", "minecraft:the_nether"),
                 opening.replace(follow, follow + "," + follow),
@@ -113,6 +118,32 @@ final class OpeningPlanTest {
                 opening.replace(follow, follow.replace("search_rooms", "use_item")),
                 opening.replace("\"openingStock\":{\"armor\":0,\"meals\":6},", "")))
             assertFalse(plan(invalid).invalid().isEmpty(), invalid);
+    }
+
+    @Test void theInitialSightingCanOnlyNarrowTheRoofGrant() {
+        VanillaTags.load();
+        var sight = new Perception(null, false);
+        var feet = new BlockPos(4, 25, -5);
+        var request = new TaskRunner.Task("opening-2", TaskRunner.TaskKind.SEARCH_ROOMS,
+            "portal_room:roof", 1, null, true, "model", "opening-1");
+        assertNull(LocalObservation.bindMasonry(request, sight, feet, 0));
+        var brick = Blocks.MOSSY_STONE_BRICKS.getDefaultState();
+        for (var pad : List.of(feet, feet.east())) {
+            sight.recordObserved(pad, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(pad.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        sight.recordObserved(feet.down(), brick, false);
+        sight.recordObserved(feet.east().down(), brick, true);
+        var walk = LocalObservation.bindMasonry(request, sight, feet, 0);
+        assertNotNull(walk);
+        assertEquals("portal_room", walk.target());
+        assertEquals(request.id(), walk.id());
+        assertEquals(request.prerequisite(), walk.prerequisite());
+        sight.recordObserved(feet.east().down(), brick, false);
+        assertSame(walk, LocalObservation.bindMasonry(walk, sight, feet, 0));
+        assertSame(request, LocalObservation.bindMasonry(request, sight, feet, 0));
+        assertNull(LocalObservation.bindMasonry(request, sight, feet, 1));
+        assertNull(LocalObservation.bindMasonry(request, sight, feet.west(10), 0));
     }
 
     @Test void aLandmarkNeedsRecentNearbyNoncombatEvidenceEvenIfItsPositionIsKnown() {

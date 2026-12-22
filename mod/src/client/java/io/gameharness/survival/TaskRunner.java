@@ -135,6 +135,7 @@ final class TaskRunner {
     private String openingGate, openingSurvey;
     private String openingFollowup;
     private int openingBasis;
+    private boolean openingWalkOnly;
     private int openingView = -1;
     final FieldWork fieldWork = new FieldWork();
     private final FastWork fast = new FastWork();
@@ -416,6 +417,7 @@ final class TaskRunner {
 
     private void resetWork(boolean respawned, PortalCaster.ShoreSite entered) {
         openingFollowup = null;
+        openingWalkOnly = false;
         reflexes.cancelShelterRequest();
         eyes.resetForLife();
         rooms.reset();
@@ -1935,13 +1937,16 @@ final class TaskRunner {
             return;
         }
         if (active.id().equals(openingFollowup) && openingBasis >= 0) {
-            if (world.getRegistryKey() != World.OVERWORLD || !ActorObservations.canStart(player, this, perception)
-                    || player.getHealth() < 14 || player.getHungerManager().getFoodLevel() < 10
-                    || !perception.canSurvey(player) || !safeForFood(player, currentTick)
-                    || !LocalObservation.witnessedMasonry(perception, perception.walkingFeet(player), openingBasis)) {
+            var bound = world.getRegistryKey() == World.OVERWORLD && ActorObservations.canStart(player, this, perception)
+                    && player.getHealth() >= 14 && player.getHungerManager().getFoodLevel() >= 10
+                    && perception.canSurvey(player) && safeForFood(player, currentTick)
+                ? LocalObservation.bindMasonry(active, perception, perception.walkingFeet(player), openingBasis) : null;
+            if (bound == null) {
                 finishActive("blocked", "no safe witnessed masonry beside the passage", currentTick);
                 return;
             }
+            openingWalkOnly = bound != active;
+            active = effortTask = bound;
             openingBasis = -1;
         }
 
@@ -14344,6 +14349,8 @@ final class TaskRunner {
                 eyes.finish(active, queue.contains(active));
             }
             if (active.kind() == TaskKind.SEARCH_ROOMS) detail = rooms.finish(active, detail);
+            if (openingWalkOnly && active.id().equals(openingFollowup))
+                detail = "roof unconfirmed, passages only, " + detail;
             if (active.kind() == TaskKind.ENGAGE) ranged.reset();
             var watched = branches.watchedTail(queue);
             var physical = orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);

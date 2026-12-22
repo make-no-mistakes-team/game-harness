@@ -86,6 +86,17 @@ final class LocalObservation {
         return false;
     }
 
+    static TaskRunner.Task bindMasonry(TaskRunner.Task requested, Perception sight, BlockPos feet, int since) {
+        if (!StrongholdRooms.authorized(requested) || !witnessedMasonry(sight, feet, since)) return null;
+        if ("portal_room".equals(requested.target())) return requested;
+        if (!"portal_room:roof".equals(requested.target())) return null;
+        if (StrongholdRoof.witnessed(sight, feet, since)) return requested;
+        // Bind once. An ordinary sighting later in this walk cannot restore
+        // the missing roof permission, even if the same job is resumed.
+        return new TaskRunner.Task(requested.id(), requested.kind(), "portal_room", requested.count(),
+            null, requested.safeMode(), requested.source(), requested.prerequisite());
+    }
+
     /** A one-shot opening or fallback walk. Each leg ends at a new
      * sight line. A visible head gap alone never supplies a landing. */
     static final class ExitWalk {

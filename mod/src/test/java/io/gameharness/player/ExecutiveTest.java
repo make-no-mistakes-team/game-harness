@@ -83,6 +83,33 @@ final class ExecutiveTest {
         }
     }
 
+    @Test void pickupAcrossALipMustNotDisqualifyTheNextCutWhileFalling() {
+        var facts=new ArrayList<Scene.Seen>();
+        tread(facts,START);
+        var lower=START.plus(0,-1,1);
+        tread(facts,lower);
+        facts.add(new Scene.Seen(lower.up().up(),AIR));
+        facts.add(new Scene.Seen(START.plus(0,0,2),ROCK));
+        var drop=new Scene.Contact(12,"item",lower.base(),false,false,"cobblestone");
+        var kit=Map.of("wooden_pickaxe",1,"stick",2,"crafting_table",1);
+        try(var world=new WorldMemory();var actor=new Executive(world,"stone_pickaxe",Set.of())) {
+            for(int t=1;t<=8;t++) {
+                double y=t<=2?0:t<=6?-(t-2)*.19:-1;
+                Point p=START.base().plus(0,y,t==1?0:.91);
+                boolean onGround=t<3 || t>=7;
+                var held=t<5 ? kit:Map.of("wooden_pickaxe",1,"stick",2,"crafting_table",1,"cobblestone",1);
+                var s=new Scene(t,1,1,"minecraft:overworld",p,p.plus(0,1.62,0),p.cell(),0,30,
+                    onGround,false,false,false,false,false,false,20,20,held,t<5?List.of(drop):List.of(),null,-1,facts);
+                var decision=actor.tick(s);
+                if(t>1 && t<7) {
+                    assertEquals("land",decision.method(),"tick "+t);
+                    assertEquals(lower.base(),decision.frame().move());
+                }
+                if(t>=7)assertEquals(Frame.Action.MINE,decision.frame().action(),decision.toString());
+            }
+        }
+    }
+
     @Test void delayedPolicyCannotSpendARestrictionOrRenewAnOldGoal() {
         try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of("mine"))) {
             assertTrue(actor.accept(stock(1,"logs",1)));

@@ -236,13 +236,22 @@ public final class Executive implements AutoCloseable {
         }
         if(s.wet())return decision(new Frame(null,false,true,false,null,DEFEND,NONE,null,null,-1),
             "surface","regain breathable footing",null,"",null);
-        if(!s.grounded() && expected!=null && last!=null && last.frame().move()!=null) {
-            var f=last.frame();
-            if(Navigation.safe(memory::geometry,expected))
+        // The centre can cross the edge before the grounded flag
+        // changes. Never evaluate an interaction from that transient air
+        // cell, including the tick an item enters the inventory.
+        boolean overLip=expected!=null && expected.y()<s.position().y()-.25
+            && expected.horizontal(s.feet())==0 && !Navigation.safe(memory::geometry,s.feet());
+        if(!s.grounded() || overLip) {
+            evaluated=-100;
+            if(expected!=null && last!=null && last.frame().move()!=null && policy.permits("travel")
+                    && !heatGuard.unsafe(expected) && Navigation.safe(memory::geometry,expected)) {
+                var f=last.frame();
                 return decision(new Frame(f.move(),false,false,false,f.gaze(),f.mode(),NONE,null,null,-1),
                     "land","finish verified step",expected,"",null);
-            clearRoute();
+            }
+            return decision(Frame.release(),"land","await supported contact before replanning",null,"",null);
         }
+        if(last!=null && last.method().equals("land"))evaluated=-100;
         if(outcome.revise() && s.tick()>=divertUntil && last!=null && last.frame().move()!=null) {
             // Abort the failed physical course before dispatch, including
             // when the policy and candidate names have already changed.

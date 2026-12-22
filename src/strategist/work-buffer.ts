@@ -134,6 +134,8 @@ export interface WorkBuffer {
   orders: number;
   idleOptions: number;
   tailId?: string;
+  exposedChain?: boolean;
+  unusable?: string[];
   searchId?: string;
   depositId?: string;
   discovery?: { id: string; ore: string };
@@ -360,7 +362,14 @@ export class PlanningWindow {
     const options = snapshot.onEnd?.filter(branch => branch.eligible && branch.job === tail?.id) ?? [];
     const ending = risk?.reason === "probe" ? "blind" : risk ? "blocked"
       : handoff?.reason === "partial" ? "partial" : handoff ? "success" : undefined;
-    const coveredEnd = ending && options.some(branch => branch.when === ending);
+    const stopped = options.some(branch => branch.when === "stopped");
+    const coveredEnd = ending && (ending !== "success" && stopped || options.some(branch => branch.when === ending));
+    // A chain that depends on a single landing or interaction can drain
+    // in the next tick. A nearby lead and an unaffordable recipe buy no time.
+    const exposedChain = state === "uncovered" && !stopped && tail != null &&
+      (orders.some(o => o.prerequisite) || ["search_rooms","eye","use_item","hunt_entity","dig_down"].includes(tail.kind));
+    const unusable = snapshot.fieldWork?.filter(rule => rule.when === "idle" &&
+      (rule.eligible === false || !outstanding(rule, snapshot))).map(rule => rule.kind + "/" + rule.target);
     const production = state === "uncovered" && orders.length === 1 && active && active.id === tail?.id
       && (active.source === "field" || !!snapshot.activeFurnace) && (active.kind === "smelt" || active.kind === "craft")
       ? active.kind : undefined;
@@ -368,7 +377,8 @@ export class PlanningWindow {
     const recipe = production === "smelt"
       ? snapshot.fieldWork?.find(rule => rule.when === "idle" && rule.kind === "craft") : undefined;
     const checkAfterSec = left !== undefined && speed && left > 0 ? Math.floor(left / speed) : undefined;
-    return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery, handoff: coveredEnd ? undefined : handoff,
+    return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id,
+      ...(exposedChain ? {exposedChain} : {}), ...(unusable?.length ? {unusable} : {}), depositId, discovery, handoff: coveredEnd ? undefined : handoff,
       production: production && !planned ? { kind: production, nextRecipe: recipe?.target,
         idleSlot: recipe && (snapshot.fieldWork?.length ?? 0) < 3 || undefined } : undefined,
       missingEnd: !coveredEnd && !guarded ? ending : undefined, checkAfterSec,
@@ -459,5 +469,11 @@ export function continuityPrompt(buffer: WorkBuffer) {
   const opportunity = buffer.depositId
     ? "The current deposit can finish the interrupted search. Consider a useful follow-on, including an idle smelt conditional on enough stock. Do not spend uncollected stock."
     : buffer.searchId ? "If the search succeeds you may want to reassess. If it runs out of leads, you can separately authorize one bounded search elsewhere with if_partial." : "";
-  return `${reason} ${opportunity} Your next decision may take ${buffer.leadSec}s. Give the player useful work for both success and failure now. Append independent tasks with replaceQueue=false or authorize an eligible idle fieldWork alternative. An idle craft or smelt spends only once funded. Nearby rules need a matching lead. A bounded route can follow a failed search. Avoid duplicate spending or busywork. Wait for fresh evidence only if no useful safe continuation is known.`;
+  const risk = buffer.exposedChain
+    ? ` A failed prerequisite can leave the entire queue empty immediately. Provide a usable onEnd with job=${buffer.tailId}, when=stopped now for a different approach if this chain fails. If changing the tail, bind it to the new final job. A keep alone does not cover this risk.`
+    : "";
+  const unavailable = buffer.unusable?.length
+    ? ` These idle choices cannot start with the current stock and conditions: ${buffer.unusable.join(", ")}. Choose something executable now.`
+    : "";
+  return `${reason} ${opportunity}${risk}${unavailable} Your next decision may take ${buffer.leadSec}s. Give the player useful work for both success and failure now. Append independent tasks with replaceQueue=false or authorize an eligible idle fieldWork alternative. An idle craft or smelt spends only once funded. Nearby rules need a matching lead. A bounded route can follow a failed search. Avoid duplicate spending or busywork. Wait for fresh evidence only if no useful safe continuation is known.`;
 }

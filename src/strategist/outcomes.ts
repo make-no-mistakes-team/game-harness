@@ -124,7 +124,8 @@ const action = z.strictObject({
 });
 const job = z.string().min(1).max(120).describe("Physical work ID, or $1 through $5 for a task in this submission.");
 const branch = z.strictObject({
-  job, when: z.enum(["blind","partial","blocked","success"]), next: z.union([travel, conditionalSeek]),
+  job, when: z.enum(["stopped","blind","partial","blocked","success"])
+    .describe("Prefer stopped for one fallback if the last job is blocked, partial, blind or cancelled by a failed prerequisite."), next: z.union([travel, conditionalSeek]),
 });
 
 // Field permissions select a locally checked lead. Only direct orders and
@@ -176,7 +177,7 @@ const revision = z.strictObject({
   goalComplete: z.boolean(),
   tasks: z.array(action).max(5),
   fieldWork: permissions,
-  onEnd: z.array(branch).max(3).nullable(),
+  onEnd: z.array(branch).max(3).nullable().describe("Pre-authorize a next route now for a short or dependent chain. Use stopped for any unsuccessful exit and success separately. Null keeps existing rules on append."),
   encounter: encounter.nullable(),
 });
 type Revision = z.infer<typeof revision>;

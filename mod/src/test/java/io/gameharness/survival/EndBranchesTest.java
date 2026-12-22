@@ -112,6 +112,41 @@ final class EndBranchesTest {
         assertFalse(send(withEncounter(answer, "start-1"), 360).accepted());
     }
 
+    @Test void delayedDecisionCannotStrandAStairAndRoomChain() throws Exception {
+        // The second order depends on the first. A blocked first order
+        // cancels the second, a partial permits the actual room check.
+        String stairs = SURVEY.replace("explore", "dig_down").replace("seek:upper level", "stronghold")
+            .replace("48","-32");
+        String rooms = SURVEY.replace("explore","search_rooms").replace("seek:upper level","portal_room:entrance")
+            .replace("48","1").replace("false","true");
+        for (String end : List.of("partial", "blocked", "completed")) {
+            String id = "journey-" + end;
+            int start = end.equals("partial") ? 1 : end.equals("blocked") ? 600 : 1200;
+            permit(wire(id, start, "", stairs + "," + rooms,
+                "[" + option(id, 1, id + "-2", "stopped", EAST) + "]"), start + 1);
+            active(dispatch(start + 2));
+            finish(end, start + 32);
+            if (!end.equals("blocked")) {
+                var job = dispatch(start + 33);
+                assertEquals(SEARCH_ROOMS, job.kind());
+                active(job);
+                finish(end.equals("partial") ? "blocked" : "completed", start + 34);
+            }
+            var successor = dispatch(start + 35);
+            if (end.equals("completed")) assertNull(successor);
+            else {
+                assertNotNull(successor);
+                assertEquals(id + "-end-1", successor.id());
+                assertEquals("seek:east passage", successor.target());
+                active(successor);
+                assertFalse(send(wire("late", start + 3, id + "-2", "", "null"), start + 191).accepted());
+                assertSame(successor, actor.activeTask());
+                finish("completed", start + 550);
+                assertNull(dispatch(start + 551));
+            }
+        }
+    }
+
     private void mark() {
         sight.recordObserved(MARK, Blocks.NETHER_BRICKS.getDefaultState(), false);
         sight.recordObserved(MARK.up(), Blocks.AIR.getDefaultState(), false);

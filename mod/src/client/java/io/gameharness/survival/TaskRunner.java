@@ -14222,6 +14222,7 @@ final class TaskRunner {
             }
             if (active.kind() == TaskKind.SEARCH_ROOMS) detail = rooms.finish(active, detail);
             if (active.kind() == TaskKind.ENGAGE) ranged.reset();
+            var watched = branches.watchedTail(queue);
             var physical = orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);
             if (TaskPolicy.lavaSurvey(active)) {
                 if (physical != null && "interrupted".equals(physical.outcome())) survey.suspendForDetour();
@@ -14231,7 +14232,7 @@ final class TaskRunner {
             if (physical != null) {
                 outcome = physical.outcome();
                 if (!retiring) fast.remember(active, physical, lastLeg);
-                if (!retiring) branches.finish(active, physical, queue);
+                if (!retiring) branches.finish(active, physical, queue, watched);
                 if (branches.ready()) orders.forgetPartial();
                 // The ledger distinguishes a terminal miss from an interrupted
                 // repair. Snapshot the failed approach before endMiningTask.

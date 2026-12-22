@@ -30,8 +30,13 @@ final class EndBranches {
                     || !"field".equals(next.source()) || next.target().isBlank() || next.target().length() > 85
                     || point != null && (Math.abs((long) point.getX()) > 30_000_000
                         || Math.abs((long) point.getZ()) > 30_000_000 || Math.abs((long) point.getY()) > 30_000_000)
-                    || !Set.of("blind", "partial", "blocked", "success").contains(when))
+                    || !Set.of("blind", "partial", "blocked", "success", "stopped").contains(when))
                 throw new IllegalArgumentException("invalid outcome alternative");
+        }
+
+        boolean matches(String result) {
+            return when.equals(result) || when.equals("stopped")
+                && Set.of("blocked", "partial", "blind", "cancelledByParent").contains(result);
         }
 
         boolean repeats(Task other) {
@@ -78,7 +83,7 @@ final class EndBranches {
     boolean settledJourney(String job, int basis, List<Rule> offer) {
         return terminal != null && terminal.tick > basis && terminal.work.id().equals(job)
             && Encounter.travel(terminal.work) && offer != null
-            && offer.stream().anyMatch(rule -> rule.job.equals(job) && rule.when.equals(terminal.result));
+            && offer.stream().anyMatch(rule -> rule.job.equals(job) && rule.matches(terminal.result));
     }
 
     private record Terminal(Task work, String result, int tick) {}
@@ -112,7 +117,7 @@ final class EndBranches {
         Task parent = tail(null, jobs);
         if (parent == null) {
             if (replacing || terminal == null || terminal.tick <= basis || !jobs.stream().allMatch(FieldWork::observation)
-                    || offer.stream().noneMatch(r -> r.when.equals(terminal.result)))
+                    || offer.stream().noneMatch(r -> r.matches(terminal.result)))
                 return "no matching physical result since observation";
             parent = terminal.work;
         }
@@ -144,10 +149,29 @@ final class EndBranches {
         }
     }
 
+    // Only the exact queued dependent can supply a skipped result. Never
+    // manufacture it for an alias, a replacement or a changed visit.
+    Task watchedTail(Deque<Task> queue) {
+        if (queue.isEmpty() || !pending()) return null;
+        var last = queue.getLast();
+        return last.prerequisite() != null && rules.stream().anyMatch(r ->
+            r.job.equals(last.id()) && r.when.equals("stopped")) ? last : null;
+    }
+
     void finish(Task work, TaskReceipt receipt, Deque<Task> queue) {
+        finish(work, receipt, queue, null);
+    }
+
+    void finish(Task work, TaskReceipt receipt, Deque<Task> queue, Task watched) {
         if ("local".equals(work.source()) || "interrupted".equals(receipt.outcome())) return;
         if (pending() && !rules.getFirst().job.equals(work.id())) {
             if (queue.stream().anyMatch(t -> rules.getFirst().job.equals(t.id()))) return;
+            if (watched != null && watched.id().equals(rules.getFirst().job) && queue.isEmpty()
+                    && Set.of("failed","blocked","refused","timeout").contains(receipt.outcome())) {
+                terminal = new Terminal(watched, "cancelledByParent", receipt.tick());
+                match(receipt.tick());
+                return;
+            }
             close("skipped", "parent retired without a result", receipt.tick());
         }
         String result = switch (receipt.outcome()) {
@@ -163,7 +187,7 @@ final class EndBranches {
     }
 
     private void match(int tick) {
-        var matching = rules.stream().filter(r -> r.when.equals(terminal.result)).toList();
+        var matching = rules.stream().filter(r -> r.matches(terminal.result)).toList();
         // A mismatched option never fired. A decision already in flight
         // can still cover the actual result until something else starts.
         if (matching.isEmpty()) last = new Decision(rules.getFirst(), "skipped", "actual result was " + terminal.result, tick);

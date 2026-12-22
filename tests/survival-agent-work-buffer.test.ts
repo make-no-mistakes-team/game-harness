@@ -416,3 +416,21 @@ test("a future merchant visit does not guarantee independent work before the off
   expect(buffer.orders).toBe(2);
   expect(buffer.state).toBe("uncovered");
 });
+
+test("request a fallback before the staircase can take the room survey down with it", () => {
+  const window = new PlanningWindow();
+  const stair = { ...cut, id: "stair", kind: "dig_down", target: "stronghold", count: -32 };
+  const rooms = { ...cut, id: "rooms", kind: "search_rooms", target: "portal_room:entrance", prerequisite: stair.id };
+  const state = { activeTask: stair, queuedTasks: [rooms], inventory: {torch: 13}, fieldWork: [
+    {when:"idle" as const,kind:"smelt" as const,target:"raw_iron",count:8,eligible:false},
+    {when:"idle" as const,kind:"craft" as const,target:"torch",count:4,eligible:false}
+  ] };
+  const plan = window.inspect(state);
+  expect(plan.exposedChain).toBeTrue();
+  expect(window.schedule(plan).replenish).toBeTrue();
+  expect(continuityPrompt(plan)).toContain("job=rooms, when=stopped");
+  expect(continuityPrompt(plan)).toContain("smelt/raw_iron, craft/torch");
+  const rule = {job:rooms.id,when:"stopped",eligible:true};
+  expect(window.inspect({...state,onEnd:[rule]}).exposedChain).toBeUndefined();
+  expect(window.inspect({...state,onEnd:[{...rule,eligible:false}]}).exposedChain).toBeTrue();
+});

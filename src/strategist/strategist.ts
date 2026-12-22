@@ -1078,7 +1078,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         const travel = journey.due(st.tick) ? journey.assess(st) : undefined;
         const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
         const fast = (memory.pending() || guide?.pending() || firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
-          || onLocalIdle || reconsiderFallback || !!buffer.handoff || !!buffer.routeRisk || !!buffer.production
+          || onLocalIdle || reconsiderFallback || buffer.exposedChain && schedule.replenish || !!buffer.handoff || !!buffer.routeRisk || !!buffer.production
           || discoveries.length > 0 || newSignal && price === "funded");
         const cooldownMs = fast ? MIN_COOLDOWN_MS
           : criticalCombat ? 16_000 : freshFailure || newSignal || travel || invalidOrder ? 8_000

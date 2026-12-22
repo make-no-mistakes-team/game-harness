@@ -82,6 +82,7 @@ for (const wiki of [false, true]) {
     check({ fieldWork: [rule("if_partial", seek), rule("if_partial", { ...seek, blocks: 10 })] }, false, false);
     check({ fieldWork: [rule("if_partial", { ...seek, blocks: 0 })] }, false, false);
     check({ fieldWork: [rule("idle", { ...seek, blocks: 513 })] }, false, false);
+    check({ onEnd: [{ job: "last", when: "stopped", next: { ...seek, blocks: 12 } }] }, true, true);
     check({ onEnd: [{ job: "last", when: "success", next: { ...seek, blocks: 513 } }] }, false, false);
     expect(typeof parsePlan({ ...submission({}), fieldWork: [rule("if_partial", seek)],
       onEnd: [{ job: "last", when: "success", next: seek }] }, true, false)).toBe("string");

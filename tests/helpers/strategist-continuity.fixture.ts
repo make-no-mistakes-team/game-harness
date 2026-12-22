@@ -341,6 +341,30 @@ try {
     }
     await run.stop();
   }
+  for (const mode of ["collected", "still visible", "uncertain", "unpaid", "other stack", "independent"]) {
+    let turns = 0;
+    const rod = { x: 8, y: 62, z: 1, item: "blaze_rod", count: 1 };
+    const pickup = { ...rod, kind: "collect_drops", target: rod.item, x: mode === "other stack" ? 11 : rod.x };
+    const trip = { ...route, kind: "explore", target: "seek:flank", count: 36 };
+    const run = await scenario("pickup-" + mode, { activeTask: trip, tools,
+      environment: { visibleDrops: 1, nearbyDrops: [rod] } }, async save => {
+      if (turns++) return append;
+      now += 11_339;
+      await save({ tick: 247, inventory: mode === "unpaid" ? {} : { blaze_rod: 1 },
+        environment: { visibleDrops: mode === "uncertain" || mode === "still visible" ? 1 : 0,
+          nearbyDrops: mode === "still visible" ? [rod] : [] } });
+      return { tasks: mode === "independent" ? [pickup, ...append.tasks] : [pickup], replaceQueue: true };
+    });
+    if (mode === "collected") {
+      assert.equal((await run.discard()).reason, "pickup_overtaken");
+      assert.equal(run.result().plansPublished, 0, "do not replace the live route to collect the same item");
+      await run.advance(200, { tick: 251 });
+      assert.equal(turns, 2);
+      assert(prompt.includes("Stock rose") && prompt.includes("seek:flank"));
+      assert.equal((await run.readPlan()).tasks[0].target, "furnace");
+    } else assert.equal((await run.readPlan()).tasks[0].target, "blaze_rod", mode);
+    await run.stop();
+  }
   // A transiently unreadable mailbox should not waste an entire model turn.
   // Read the replacement and repeat the visit check before any publication.
   for (const changed of [false,true]) {

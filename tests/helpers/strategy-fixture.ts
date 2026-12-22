@@ -9,6 +9,7 @@ function result(t: Activity) {
       return {outcome:"supply", by:"gather", item:t.target, stock:t.count, at};
     case "barter": return {outcome:"use",barter:t.target, maxIngots:t.count, at};
     case "hunt_entity": return {outcome:"engage",hunt:t.target,gain:t.count,at};
+    case "collect_drops": return {outcome:"supply",pickup:t.target,gain:t.count,at};
     case "navigate": return {outcome:"reach", landmark:t.target, radius:t.count, at};
     case "explore": {
       const match = /^seek:(?:(surface|underground):)?(.+)$/.exec(t.target);

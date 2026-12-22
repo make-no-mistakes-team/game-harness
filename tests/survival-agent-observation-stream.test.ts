@@ -56,6 +56,26 @@ function inspect(m: ObservationMemory, ...queries: unknown[]) {
   return result.results;
 }
 
+test("a pickup during an unsettled observation needs an actual same-visit inventory delta", async () => {
+  const { dir, commit } = await fixture();
+  const memory = new ObservationMemory();
+  const stock = (seq: number, amount: number) => fact(seq, "inventory",
+    { stable: true, baseline: false, delta: { blaze_rod: amount }, pickUses: 40 }, seq, "inventory");
+  await commit([first]);
+  await memory.sample(dir, { ...frame(1, 1), inventory: {}, tools: { stable: false } });
+  const basis = memory.view();
+  expect(memory.stockChange(basis, "blaze_rod")).toBeUndefined();
+  await commit([first, stock(2, 1)]);
+  expect((await memory.sample(dir, frame(3, 2))).ready).toBeTrue();
+  expect(memory.stockChange(basis, "blaze_rod")).toBe(1);
+  expect(memory.stockChange(basis, "ender_pearl")).toBe(0);
+  await commit([first, stock(2, 1), stock(3, -1)]);
+  await memory.sample(dir, { ...frame(4, 3), inventory: {} });
+  expect(memory.stockChange(basis, "blaze_rod")).toBe(0);
+  memory.observe({ ...frame(5, 3), visit: 2 });
+  expect(memory.stockChange(basis, "blaze_rod")).toBeUndefined();
+});
+
 test("a brief contact between snapshots is delivered through admission with its closest approach and loss", async () => {
   const { dir, commit } = await fixture();
   const m = new ObservationMemory();

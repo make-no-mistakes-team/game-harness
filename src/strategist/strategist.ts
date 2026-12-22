@@ -728,6 +728,25 @@ export function composeMacroStrategist(options: StrategistOptions,
       return discard("work_changed", conflict);
     }
 
+    // A pickup-only replacement can arrive after the player has already
+    // taken the observed stack. Starting it now would demand a second
+    // gain and retire the actual route. Reassess without claiming credit.
+    const pickup = parsed.tasks[0];
+    if (parsed.replaceQueue && parsed.tasks.length === 1 && pickup?.kind === "collect_drops"
+        && pickup.x !== null && pickup.y !== null && pickup.z !== null && pickup.count > 0) {
+      const item = pickup.target.replace(/^minecraft:/, "");
+      const before = st.environment?.nearbyDrops, after = current.environment?.nearbyDrops;
+      if (Array.isArray(before) && before.some(drop => drop?.item === item && drop.x === pickup.x
+          && drop.y === pickup.y && drop.z === pickup.z && drop.count >= pickup.count)
+          && Array.isArray(after) && current.environment?.visibleDrops === after.length
+          && !after.some(drop => drop?.item === item)
+          && (memory.stockChange(view, item) ?? 0) >= pickup.count) {
+        reconsiderFallback = true;
+        invalidOrder = "Stock rose during this decision and the named pickup is no longer visible. Recheck the remaining need and current route.";
+        return discard("work_changed", "pickup_overtaken");
+      }
+    }
+
     const planId = randomUUID();
     const basisWorkIds = [...new Set([...(st.activeTask ? [st.activeTask.id] : []),
       ...st.queuedTasks.map(t => t.id), ...(st.modelOrders ?? []).flatMap(t => [t.id, t.workId])].filter(Boolean))];

@@ -87,6 +87,22 @@ export class ObservationMemory {
   exportHistory() { return this.index.portable(); }
   pending() { return this.subscriptions.waiting(); }
 
+  // Use deltas between settled inventories. The decision snapshot itself
+  // can be mid-transfer, when an apparent empty slot is not a baseline.
+  stockChange(basis: ObservationView, item: string) {
+    const from = this.issued.get(basis), current = this.index.frame;
+    if (this.closed || !from || !current?.stable || !sameVisit(from, current)
+        || this.index.evicted !== basis.evicted || (this.index.lastGap?.revision ?? 0) > from.revision) return;
+    let net = 0;
+    for (const event of this.index.events) {
+      if (event.revision <= from.revision || !sameVisit(event, current)) continue;
+      if (event.kind === "inventory" && event.details?.baseline) return;
+      if (event.kind === "stock" && event.subject === item && typeof event.details?.delta === "number")
+        net += event.details.delta;
+    }
+    return net;
+  }
+
   observe(s: Snapshot, facts: ActorFact[] = []) {
     if (this.run !== undefined && s.run !== this.run) return false;
     const previous = this.index.frame;

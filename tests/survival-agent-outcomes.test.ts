@@ -74,6 +74,20 @@ test("Eye search budgets are explicit and cannot become standing field work or c
   expect(typeof parse({tasks:[],fieldWork:[{when:"idle",result}]},true)).toBe("string");
 });
 
+test("a room survey needs a direct order and a specific entrance choice", () => {
+  const validators = z.fromJSONSchema(JSON.parse(JSON.stringify(planTool.parameters)));
+  const result = {outcome:"survey", stronghold:"portal_room"};
+  for (const clearEntrance of [false, true]) {
+    const sample = {...submission({}), tasks:[order({...result,clearEntrance})]};
+    expect(validators.safeParse(sample).success).toBeTrue();
+    expect(ok(parse(sample)).tasks[0]).toMatchObject({kind:"search_rooms", count:1, x:null,y:null,z:null,
+      target:clearEntrance ? "portal_room:entrance" : "portal_room"});
+  }
+  for (const extras of [{},{clearEntrance:1},{clearEntrance:true,at},{clearEntrance:false,keepEyes:0}])
+    expect(typeof parse({tasks:[order({...result,...extras})]})).toBe("string");
+  expect(typeof parse({tasks:[],fieldWork:[{when:"idle",result:{...result,clearEntrance:true}}]},true)).toBe("string");
+});
+
 test("an alternative references a real physical job or this revision's exact ordinal", () => {
   const plan = ok(parse({ tasks:[order(search)], onEnd:[{job:"$1",when:"blind",next:reach}],
     encounter:{job:"$1",target:"blaze",radius:10,ticks:200,arrows:2,keepArrows:3} }));

@@ -68,6 +68,7 @@ final class TaskRunner {
         CAMP,
         BARTER,
         ENGAGE,
+        SEARCH_ROOMS,
         EYE
     }
 
@@ -105,6 +106,7 @@ final class TaskRunner {
     private final String goal;
     private final Camp camp;
     final EyeSearch eyes;
+    private final StrongholdRooms rooms = new StrongholdRooms();
     final RangedSkill ranged;
     private PiglinBarter barter;
     private FurnaceBatch.FirstLoad firstLoad = new FurnaceBatch.FirstLoad();
@@ -402,6 +404,7 @@ final class TaskRunner {
     private void resetWork(boolean respawned, PortalCaster.ShoreSite entered) {
         reflexes.cancelShelterRequest();
         eyes.resetForLife();
+        rooms.reset();
         ranged.reset();
         barter = null;
         route.memory().reset();
@@ -1916,6 +1919,16 @@ final class TaskRunner {
 
         if (active.kind() == TaskKind.EYE) {
             tickEye(player, world, currentTick);
+            return;
+        }
+        if (active.kind() == TaskKind.SEARCH_ROOMS) {
+            Task owner = active;
+            String outcome = rooms.tick(owner, player, world, perception, motor, currentTick,
+                () -> active == owner && !changingPlan && !dispatchStopped && client.world == world && client.player == player,
+                cut -> canMineNow(player) && safeMineSite(player, cut) && !portal.protects(cut)
+                    && hasPocketTool(player, world.getBlockState(cut)) && !reflexes.flood.near(player.getBlockPos()));
+            statusText = rooms.status();
+            if (outcome != null) finishActive(outcome, statusText, currentTick);
             return;
         }
         if (active.kind() == TaskKind.ENGAGE) {
@@ -5507,7 +5520,7 @@ final class TaskRunner {
             case EXPLORE -> { if (!caveTrip) limit = scoutLimit(work); }
             case EYE -> { if (!EyeSearch.searching(work)) return false; }
             case GATHER_WOOD, GATHER_FOOD, GATHER_FLINT, GATHER_BLOCK, MINE_STONE,
-                 MINE_ORE, EXPLORE_CAVE, NAVIGATE, DIG_DOWN, FILL_WATER, HUNT_ENTITY -> { }
+                 MINE_ORE, EXPLORE_CAVE, NAVIGATE, DIG_DOWN, FILL_WATER, HUNT_ENTITY, SEARCH_ROOMS -> { }
             default -> { return false; }
         }
         return limit > 240 && elapsed >= limit - 240;
@@ -5522,6 +5535,7 @@ final class TaskRunner {
     }
 
     static int maxTaskTicks(TaskKind kind, boolean diagnosticRevealOres) {
+        if (kind == TaskKind.SEARCH_ROOMS) return 7200;
         if (kind == TaskKind.RECOVER_ITEMS) return DeathMemory.DESPAWN_TICKS;
         if (kind == TaskKind.EXPLORE_CAVE && !diagnosticRevealOres) return 10800;
         if (kind == TaskKind.MINE_ORE && !diagnosticRevealOres) return 9000;
@@ -13550,6 +13564,7 @@ final class TaskRunner {
                 overlandWaypoint = false;
                 eyes.finish(active, queue.contains(active));
             }
+            if (active.kind() == TaskKind.SEARCH_ROOMS) detail = rooms.finish(active, detail);
             if (active.kind() == TaskKind.ENGAGE) ranged.reset();
             var physical = orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);
             if (TaskPolicy.lavaSurvey(active)) {

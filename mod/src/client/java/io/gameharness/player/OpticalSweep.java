@@ -54,6 +54,14 @@ final class OpticalSweep {
         // actual projection. No ray can penetrate the first opaque hit.
         if(range>=24) {
             double length=Math.min(144,range-.01);
+            // Sample the full depth of the visible frame too. The
+            // horizon band misses valleys when walking on a ridge.
+            // Stagger a regular grid so neighboring frames refine it.
+            for(int j=0;j<7;j++)for(int i=0;i<9;i++) {
+                double u=(i+(Math.floorMod(3*tick+2*j,11)+.5)/11)*2/9-1;
+                double v=(j+(Math.floorMod(5*tick+3*i,13)+.5)/13)*2/7-1;
+                rays.accept(end(u,v,length));
+            }
             double[] grades={.02,-.012,.034,.008,.057,-.045,.098,-.11};
             for(int j=0;j<24;j++) {
                 double offset=(j+(Math.floorMod(tick*7,23)+.5)/23.)/12.-1;

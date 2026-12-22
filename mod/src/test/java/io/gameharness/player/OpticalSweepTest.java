@@ -8,6 +8,25 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class OpticalSweepTest {
+    @Test void downhillFacesBeyondTheNearFanRemainVisibleUntilOccluded() {
+        var lens=new OpticalSweep(EYE,0,9,60,16./9,120);
+        for(boolean wall:List.of(false,true)) {
+            var samples=new java.util.HashSet<Cell>();
+            for(int t=0;t<24;t++)lens.scan(t,end->{
+                assertTrue(lens.contains(end));
+                lens.trace(end,(x,y,z)->{
+                    if(wall && z==17)return false;
+                    if(z==40 && Math.abs(x+13)<=5 && y>=42 && y<=50) {
+                        samples.add(new Cell(x,y,z));return false;
+                    }
+                    return true;
+                });
+            });
+            if(wall)assertTrue(samples.isEmpty());
+            else assertTrue(samples.size()>=5,"missed visible rock below the ridge");
+        }
+    }
+
     @Test void retainLowDistantCrownsDuringForwardTravelButNeverThroughADune() {
         for(int distance:new int[]{50,88,112})for(int offset:new int[]{-21,0,13}) {
             var lens=new OpticalSweep(EYE,0,16,60,16./9,144);

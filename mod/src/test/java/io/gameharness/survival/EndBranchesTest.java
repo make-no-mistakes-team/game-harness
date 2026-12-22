@@ -483,6 +483,32 @@ final class EndBranchesTest {
         sight.recordTread(feet);
     }
 
+    @Test void aDelayedOneBlockReturnUsesTheSameDiagonalLandingAsNavigation() throws Exception {
+        String narrow = REACH.replace("\"count\":3", "\"count\":1");
+        BlockPos landing = MARK.west().north();
+        var repeat = attach("late", "s-1", 15, "stopped", narrow);
+        for (String evidence : List.of("unvisited", "outside", "lost", "dry")) {
+            var scenario = new EndBranchesTest();
+            var visited = evidence.equals("outside") ? landing.up() : landing;
+            if (!evidence.equals("unvisited")) scenario.tread(visited);
+            scenario.sight.recordObserved(MARK, Blocks.STONE.getDefaultState(), false);
+            scenario.permit(wire("s", 1, "", SURVEY, "null"), 4);
+            scenario.active(scenario.dispatch(5));
+            scenario.finish("partial", 40);
+            scenario.permit(repeat, 220);
+            if (evidence.equals("lost"))
+                scenario.sight.recordObserved(visited.down(), Blocks.AIR.getDefaultState(), false);
+            var next = scenario.dispatch(221);
+            if (evidence.equals("dry")) {
+                assertTrue(TaskRunner.atWaypoint(scenario.route, visited, MARK, 1.5, true));
+                assertNotNull(next);
+                assertEquals(MARK, next.pos(), "keep the model's waypoint");
+                assertEquals(1, next.count());
+            } else assertNull(next, evidence);
+            assertNull(scenario.dispatch(222));
+        }
+    }
+
     @Test void aDistantReturnCanUseTheActualVisitedBankInsideTheRequestedRadius() throws Exception {
         BlockPos bank = MARK.south(2);
         // Flat terrain. A long supply trip loses the ordinary block cache

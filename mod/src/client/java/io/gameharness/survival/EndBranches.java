@@ -66,9 +66,13 @@ final class EndBranches {
             // inside it can justify returning to a distant landmark even
             // when the centre was water, lava or no longer in local memory.
             BlockPos direct = Perception.isSolidSupport(seen) ? next.pos().up() : next.pos();
+            // Navigation uses a minimum 1.5-block arrival radius. Rounding
+            // that down here loses a safe diagonal landing (sqrt(2) away).
+            double radius = Math.max(1.5, next.count());
             BlockPos landing = LavaSurvey.tread(sight, direct) && LavaSearch.safeColumn(sight, direct)
-                ? null : sight.stairs().visitedNear(next.pos(), next.count(),
-                    p -> LavaSurvey.tread(sight, p) && LavaSearch.safeColumn(sight, p));
+                ? null : sight.stairs().visitedNear(next.pos(), (int) Math.ceil(radius),
+                    p -> p.getSquaredDistance(next.pos()) <= radius * radius
+                        && LavaSurvey.tread(sight, p) && LavaSearch.safeColumn(sight, p));
             return new Rule(job, when, next, seen == null ? null : seen.getBlock(), landing, children);
         }
     }

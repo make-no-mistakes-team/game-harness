@@ -512,6 +512,20 @@ final class SurvivalReflexes {
             if (tickShelter(player, world, currentTick, threats)) return true;
         }
 
+        // A corner can buy a whole bite before a retreat covers five
+        // blocks. Recheck the screen at the stance, not at a route goal.
+        if (currentTick >= mealRetryTick && player.isOnGround() && !player.isTouchingWater()
+                && !player.hasVehicle() && !gui.isBusy() && client.currentScreen == null
+                && needsFood(player.getHealth(), player.getHungerManager().getFoodLevel(), burning)
+                && motor.findHotbarFood(false) >= 0
+                && RangedCover.protectedMeal(player.getPos(), threats, perception.combatFlowProbe(),
+                    at -> isSolidWall(perception.getObserved(at)))
+                && safeMealWindow(player, threats, 32, true) && tickEating(player, world, burning)) {
+            retreat.pause(currentTick);
+            lastAction = CombatPlanner.TacticalAction.RETREAT_EAT;
+            return true;
+        }
+
         // 4. Hostile mob combat, shielding, tactical retreat, or autonomous emergency shelter!
         // A distant bystander must neither renew a retreat nor cancel one
         // when the pursuer slips out of sight.
@@ -721,11 +735,19 @@ final class SurvivalReflexes {
     }
 
     private boolean safeMealWindow(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats, int remaining) {
-        if (remaining >= 32 && !usingFood(player) && !player.isOnFire() && !retreat.quietForBite(lastTickSeen)) return false;
+        return safeMealWindow(player, threats, remaining, false);
+    }
+
+    private boolean safeMealWindow(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats, int remaining,
+                                   boolean protectedCorner) {
+        if (!protectedCorner && remaining >= 32 && !usingFood(player) && !player.isOnFire()
+                && !retreat.quietForBite(lastTickSeen)) return false;
         boolean underFire = exposedArcher || perception.hasIncomingArrow() || retreat.tridentSource() != null
             || pursuit.blaze.bearing(lastTickSeen) != null
             || lastTickSeen - perception.lastAttackTick() <= 6;
-        return threats.isEmpty() ? !underFire : CombatPlanner.canFinishBite(player.getX(), player.getBlockY(),
+        int y = player.isOnGround() ? RangedCover.groundedFeet(player.getPos(), perception.combatFlowProbe()).getY()
+            : player.getBlockY();
+        return threats.isEmpty() ? !underFire : CombatPlanner.canFinishBite(player.getX(), y,
             player.getZ(), threats, coverProbe(), remaining, underFire);
     }
 

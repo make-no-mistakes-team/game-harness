@@ -209,6 +209,32 @@ final class RangedCoverTest {
         assertTrue(cover.canBuild(wall.east(6), 13));
     }
 
+    @Test void aShortRetreatCanEarnABiteOnlyAfterBothShouldersClearTheCorner() {
+        var shooter = new ThreatInfo(7, ThreatKind.BLAZE, .5, 64, 8.5, 0, 0, 0, 8, 0, false, true, true, 6);
+        var group = List.of(shooter);
+        java.util.function.Predicate<BlockPos> wall = p -> p.getX() >= 1 && p.getZ() == 1
+            && p.getY() >= 64 && p.getY() <= 65;
+        CellProbe hall = (x,y,z) -> y < 64 || wall.test(new BlockPos(x,y,z)) ? SOLID : PASSABLE;
+        var lip = HERE.add(.65, 0, 0);
+        var tucked = HERE.add(1.5, 0, 0);
+        var course = new RetreatCourse();
+        course.watchPressure(20, HERE, group, true);
+        assertFalse(course.quietForBite(26));
+        assertFalse(course.canRecover(26));
+        assertFalse(RangedCover.protectedMeal(lip, group, hall, wall));
+        assertTrue(RangedCover.protectedMeal(tucked, group, hall, wall));
+        assertTrue(canFinishBite(tucked.x, 64, tucked.z, group, hall, 32, false));
+        assertFalse(canFinishBite(tucked.x, 64, tucked.z, group, hall, 32, true));
+        assertFalse(RangedCover.protectedMeal(tucked, List.of(shooter, BYSTANDER), hall, wall));
+        assertFalse(RangedCover.protectedMeal(tucked, List.of(), hall, wall));
+        assertFalse(RangedCover.protectedMeal(tucked, group, hall, p -> wall.test(p) && p.getY() == 65));
+        assertFalse(RangedCover.protectedMeal(tucked, group, (x,y,z) -> UNKNOWN, wall));
+        var visible = new ThreatInfo(7, ThreatKind.BLAZE, .5, 64, 8.5, 0, 0, 0, 8, 0, false, true, false, 0);
+        assertFalse(RangedCover.protectedMeal(tucked, List.of(visible), hall, wall));
+        assertNull(RangedCover.screenedStep(HERE, 0, List.of(visible),
+            (x,y,z) -> x != 0 ? HAZARD : hall.probe(x,y,z), wall, course));
+    }
+
     @Test void strafeAroundAnObliqueCornerOnlyIfItScreensEveryCloserShooter() {
         var a = new ThreatInfo(7, ThreatKind.BLAZE, 4, 64, 8, 0, 0, 0, 8.3, 0, false, true, false, 0);
         var b = new ThreatInfo(8, ThreatKind.BLAZE, -9, 64, 2, 0, 0, 0, 9.6, 0, false, true, false, 0);

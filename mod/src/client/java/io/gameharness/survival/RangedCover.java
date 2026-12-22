@@ -43,6 +43,33 @@ final class RangedCover {
             && (shooter.kind() != ThreatKind.BLAZE || !shield || trapped);
     }
 
+    /** A recent occlusion can justify taking a bite before a long retreat
+     * only behind a real corner. Require a solid screen across both
+     * shoulders and a safe stance, even when the last shot is over. */
+    static boolean protectedMeal(Vec3d pos, List<ThreatInfo> hazards, CellProbe probe,
+                                 Predicate<BlockPos> wall) {
+        var feet = groundedFeet(pos, probe);
+        if (Math.abs(pos.y - feet.getY()) > .2
+                || dryStep(probe, feet.getX(), feet.getY(), feet.getZ(), feet.getX(), feet.getZ()) != feet.getY()
+                || !clearBody(probe, pos, feet.getY())) return false;
+        boolean screened = false;
+        for (var t : hazards) {
+            if (t.blastRisk() || t.tridentRisk() || t.dist() <= 5) return false;
+            if (!t.firingLine()) {
+                if (t.dist() <= 11) return false;
+                continue;
+            }
+            if (!t.occluded() || t.memoryAgeTicks() < 3 || t.memoryAgeTicks() > 24) return false;
+            double x = t.x() - pos.x, z = t.z() - pos.z;
+            double scale = .32 / Math.max(.01, Math.hypot(x, z));
+            if (!ShieldRetreat.screened(pos, t, wall)
+                    || !ShieldRetreat.screened(pos.add(-z * scale, 0, x * scale), t, wall)
+                    || !ShieldRetreat.screened(pos.add(z * scale, 0, -x * scale), t, wall)) return false;
+            screened = true;
+        }
+        return screened;
+    }
+
     static boolean material(ItemStack stack) {
         return !stack.isEmpty() && Motor.isNonFlammableScaffoldItem(stack.getItem()) && Motor.isShelterBlock(stack);
     }

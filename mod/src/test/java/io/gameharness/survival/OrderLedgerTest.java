@@ -340,6 +340,25 @@ class OrderLedgerTest {
         assertEquals("next", queue.getFirst().id());
     }
 
+    @Test void changingTheAnchorOrBudgetDoesNotRenewAnActivation() {
+        var anchor = BlockPos.ORIGIN;
+        var ring = new Task("a", EYE, "activate", 10, anchor, true, "model");
+        start(ring);
+        send(true, 100, new Task("b", EYE, "activate", 10, anchor, true, "model"));
+        assertSame(ring, active);
+        var shifted = new Task("c", EYE, "activate", 12, anchor.west(), true, "model");
+        var insert = new Task("d", EYE, "insert", 1, anchor.east(), true, "model");
+        send(false, 100, shifted, insert);
+        assertEquals("blocked", outcome(shifted));
+        assertEquals("blocked", outcome(insert));
+        assertTrue(queue.isEmpty());
+        finish("partial");
+        var stale = new Task("e", EYE, "activate", 4, anchor.north(), true, "model");
+        send(false, 110, stale);
+        assertEquals("blocked", outcome(stale));
+        assertTrue(queue.isEmpty());
+    }
+
     @Test void aDelayedBudgetChangeDoesNotAuthorizeASecondSearch() {
         var original = job("first", EYE, "search:12", 5);
         start(original);

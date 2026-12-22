@@ -114,7 +114,7 @@ final class OrderLedger {
     // click. A different explicit block is a different target.
     private static boolean sameAction(Task a, Task b) {
         // Changing the reserve cannot turn a delayed duplicate into another search.
-        if (EyeSearch.searching(a) && EyeSearch.searching(b)) return true;
+        if (EyeSearch.searching(a) && EyeSearch.searching(b) || EndActivation.overlap(a, b)) return true;
         return a.kind() == b.kind()
             && VanillaRecipeCatalog.stripNamespace(a.target()).equalsIgnoreCase(VanillaRecipeCatalog.stripNamespace(b.target()))
             && (Objects.equals(a.pos(), b.pos()) || a.kind() == TaskKind.BARTER
@@ -240,6 +240,10 @@ final class OrderLedger {
             if (reason == null && individual(task)) {
                 if (prior != null || basis < lostThrough) {
                     reason = "review prior action before repeating";
+                } else if (pending.stream().anyMatch(t -> EndActivation.overlap(t, task))
+                        || live.stream().anyMatch(t -> EndActivation.overlap(t, task))
+                            && !(replace && prefix && resumeIndex(live, task) >= 0)) {
+                    reason = "review existing frame use before another activation";
                 } else if (task.kind() == TaskKind.BARTER && (pending.stream().anyMatch(t -> t.kind() == TaskKind.BARTER)
                         || live.stream().anyMatch(t -> t.kind() == TaskKind.BARTER)
                             && !(replace && prefix && resumeIndex(live, task) >= 0))) {

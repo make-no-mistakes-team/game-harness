@@ -44,6 +44,9 @@ const operation = z.union([
   z.strictObject({ outcome: z.literal("use"), block: id, at }),
   z.strictObject({ outcome: z.literal("use"), item: id, at }),
   z.strictObject({ outcome: z.literal("use"), eye: z.enum(["locate","insert"]), at }),
+  z.strictObject({ outcome: z.literal("use"), eye: z.literal("activate"),
+    at: point.describe("One observed End portal frame on the ring."),
+    maxEyes: z.literal([1,2,3,4,5,6,7,8,9,10,11,12]).describe("Limit for this ring. Fill only a fully funded ring. Stop outside the field.") }),
   z.strictObject({ outcome: z.literal("use"), eye: z.literal("search"),
     maxThrows: z.int().min(1).max(8).describe("Follow visible flights overland, recover drops and rethrow up to this many times including the first throw."),
     keepEyes: z.int().min(0).max(64).describe("Minimum carried stock after each release. Reserve enough to fill the frames.") }),
@@ -92,6 +95,7 @@ function physical(result: Result) {
       if ("block" in result) return skill("interact_block", result.block, 1, result.at);
       if ("item" in result) return skill("use_item", result.item, 1, result.at);
       if ("maxThrows" in result) return skill("eye", "search:" + result.keepEyes, result.maxThrows);
+      if ("maxEyes" in result) return skill("eye", "activate", result.maxEyes, result.at);
       if ("eye" in result) return skill("eye", result.eye, 1, result.at);
       if ("sleep" in result) return skill("sleep", result.sleep);
       if ("barter" in result) return skill("barter", result.barter, result.maxIngots, result.at);
@@ -209,6 +213,9 @@ export function parsePlan(value: Record<string, unknown>, hasWork: boolean, cust
   if (r.tasks[0]?.dependsOnPrevious) return "The first task cannot depend on a preceding task.";
   if (r.tasks.some(t => !validResult(t.result))) return "Use a plain survey purpose or request one water bucket.";
   const tasks = r.tasks.map(({ result,...t }) => ({...t, ...physical(result)}));
+  if (tasks.some(t => t.kind === "eye" && t.target === "activate")
+      && tasks.filter(t => t.kind === "eye" && ["activate","insert"].includes(t.target)).length > 1)
+    return "Review one activation before requesting additional frame use.";
   if (tasks.slice(0,-1).some(t => t.kind === "cast_portal" || t.kind === "interact_block" && ["nether_portal","end_portal"].includes(t.target)))
     return "A portal crossing ends the itinerary. Reassess after arrival.";
   if (r.fieldWork?.some(rule => !validResult(rule.result))) return "Invalid field condition.";

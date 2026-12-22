@@ -921,6 +921,8 @@ final class StrategistBridge {
         var pos = noPos ? null : new BlockPos(integer(task, "x"), integer(task, "y"), integer(task, "z"));
         boolean depends = flag(task, "dependsOnPrevious");
         if (depends && previous == null || noPos && kind == TaskRunner.TaskKind.NAVIGATE
+                || kind == TaskRunner.TaskKind.EYE && "activate".equals(target)
+                    && (conditional || noPos || count < 1 || count > 12)
                 || kind == TaskRunner.TaskKind.SEARCH_ROOMS && (conditional || !noPos || count != 1
                     || !StrongholdRooms.validTarget(target))
                 || kind == TaskRunner.TaskKind.CLEAR_BLOCK && (noPos || count != 1)

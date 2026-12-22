@@ -14,6 +14,8 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.item.Items;
 import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
@@ -31,6 +33,7 @@ final class EyeSearch {
     private EyeFlight previous;
     private EyeFlight flight;
     private Insertion insertion;
+    private EndActivation activation, pausedActivation;
     private BlockPos frame;
     private boolean swapping;
     private int preparing;
@@ -45,7 +48,7 @@ final class EyeSearch {
     }
 
     String status() { return status; }
-    boolean committed() { return swapping || flight != null || insertion != null; }
+    boolean committed() { return swapping || flight != null || insertion != null || activation != null && activation.committed(); }
 
     static boolean searching(TaskRunner.Task task) {
         return task != null && task.kind() == TaskRunner.TaskKind.EYE && task.target() != null
@@ -137,7 +140,10 @@ final class EyeSearch {
         }
     }
 
-    String report(String detail) { return search == null ? detail : search.report(detail); }
+    String report(String detail) {
+        if (activation != null) return activation.report(detail);
+        return search == null ? detail : search.report(detail);
+    }
     EyeFlight.Leg leg() { return search == null ? null : search.leg; }
     BlockPos stance() { return search == null ? null : search.launch.stance(); }
     void rejectStance() { search.launch.reject(); }
@@ -157,6 +163,11 @@ final class EyeSearch {
     }
 
     void finish(TaskRunner.Task task, boolean interrupted) {
+        if (interrupted && activation != null && activation.owner == task) {
+            activation.pause();
+            pausedActivation = activation;
+        }
+        activation = null;
         if (interrupted && search != null) {
             suspended = search;
             paused = task;
@@ -190,6 +201,7 @@ final class EyeSearch {
 
     void resetForLife() {
         finish(null, false);
+        pausedActivation = null;
         paused = null;
         suspended = null;
         bearings.clear();
@@ -203,6 +215,14 @@ final class EyeSearch {
         // A use can consume the last Eye. Settle it before asking for another item or slot.
         if (flight != null) return watch(player, tick, carried, retiring);
         if (insertion != null) return confirmFrame(tick, carried);
+        if (activation != null && activation.committed()) {
+            var stack = player.getInventory().getStack(activation.issuedSlot());
+            int count = stack.isEmpty() ? 0 : stack.isOf(Items.ENDER_EYE) ? stack.getCount() : -1;
+            perception.inspectChannelPoint(Vec3d.ofCenter(activation.issuedTarget()));
+            var result = activation.settle(tick, carried, count, EndRing.Sight.of(perception), retiring);
+            status = activation.status();
+            return result;
+        }
         if (gui.isBusy() || client.currentScreen != null) return null;
         int slot = motor.findHotbarItem(Items.ENDER_EYE);
         if (swapping) {
@@ -212,6 +232,11 @@ final class EyeSearch {
             if (slot < 0) return blocked("could not move an Eye to the hotbar");
         }
         if (retiring) return null;
+        if (EndActivation.requested(task)) {
+            if (!perception.observedEndFrames().contains(task.pos())) return blocked("need an observed End frame");
+            if (activation == null && startActivation(task) == null) return blocked("invalid frame activation order");
+            return activate(player, world, tick, carried, slot, landed);
+        }
         if (search == null && searching(task) && begin(task, player.getPos(), tick) == null)
             return blocked("invalid Eye search budget");
         boolean locate = search != null || "locate".equals(task.target());
@@ -305,6 +330,92 @@ final class EyeSearch {
             status = "watching for the released Eye";
         }
         return null;
+    }
+
+    EndActivation startActivation(TaskRunner.Task task) {
+        activation = pausedActivation != null && pausedActivation.owner == task
+            ? pausedActivation : EndActivation.begin(task);
+        pausedActivation = null;
+        return activation;
+    }
+
+    private String activate(ClientPlayerEntity player, ClientWorld world, int tick, int carried, int slot, boolean landed) {
+        if (player.hasVehicle() || player.isTouchingWater() || player.isInLava() || player.isOnFire())
+            return blocked("lost dry footing near the portal");
+        if (!landed) {
+            var next = activation.walkingTo();
+            if (next != null) {
+                var steer = Vec3d.ofBottomCenter(next).subtract(player.getVelocity().multiply(4, 0, 4));
+                motor.moveToward(steer, false, false, false, false);
+            }
+            return null;
+        }
+        if (player.hurtTime > 0 || !Outlook.safeToLook(perception.activeThreats(player), perception.hasIncomingArrow()))
+            return blocked("secure the room before filling the portal");
+        var feet = perception.walkingFeet(player);
+        var at = perception.remembered(feet);
+        if (at != null && at.getBlock() instanceof net.minecraft.block.StairsBlock
+                && player.getY() - feet.getY() >= .49) feet = feet.up();
+        var action = activation.decide(tick, feet, player.getEyePos(), player.getRotationVec(1), EndRing.Sight.of(perception), carried,
+            p -> motor.findAimPoint(p) != null);
+        status = activation.status();
+        var target = action.at();
+        switch (action.kind()) {
+            case STOP -> { return action.outcome(); }
+            case LOOK -> {
+                motor.lookAtPoint(Vec3d.ofCenter(target), Motor.LookMode.NORMAL);
+                activation.inspect(perception);
+            }
+            case WALK -> {
+                var dir = Direction.fromVector(target.getX() - feet.getX(), 0, target.getZ() - feet.getZ(), null);
+                if (dir == null || !target.equals(EndRing.stride(feet, dir, perception::remembered))
+                        || !target.equals(EndRing.stride(feet, dir, world::getBlockState))) {
+                    activation.rejectStep();
+                    return null;
+                }
+                boolean jump = target.getY() - player.getY() > .61
+                    && (!(perception.remembered(target.down()).getBlock() instanceof net.minecraft.block.StairsBlock)
+                        || player.horizontalCollision);
+                boolean rim = EndRing.frame(perception.remembered(feet.down()))
+                    || EndRing.frame(perception.remembered(target.down()));
+                if (target.getY() < feet.getY()) motor.moveToLanding(target);
+                else motor.moveToward(Vec3d.ofBottomCenter(target), false, jump, rim && !jump, true);
+            }
+            case INSERT -> {
+                if (!activation.outside(player.getPos())) {
+                    // A turn can leave a shoulder over the inner edge. Ease
+                    // back to the middle of the witnessed rim before aiming.
+                    motor.moveToward(Vec3d.ofBottomCenter(feet), false, false, true, false);
+                    return null;
+                }
+                if (slot < 0) {
+                    swapping = gui.startHotbarSwap(stack -> stack.isOf(Items.ENDER_EYE));
+                    if (!swapping) return blocked("need a free hotbar slot for Eyes");
+                    status = "moving Eyes to the hotbar";
+                    return null;
+                }
+                player.getInventory().selectedSlot = slot;
+                var hand = player.getMainHandStack();
+                var point = motor.findAimPoint(target);
+                if (point == null) return null;
+                motor.lookAtPoint(point, Motor.LookMode.FINE);
+                boolean aligned = !player.isUsingItem() && player.getVelocity().horizontalLengthSquared() < .001
+                    && hand.isOf(Items.ENDER_EYE) && !player.getItemCooldownManager().isCoolingDown(hand)
+                    && gui.stockSettled() && activation.outside(player.getPos())
+                    && hits(target, client.crosshairTarget) && hits(target, player.raycast(Motor.REACH, 1, false))
+                    && EyeSearch.emptyFrame(perception.remembered(target))
+                    && world.getBlockState(target) == perception.remembered(target)
+                    && world.getBlockState(feet.down()) == perception.remembered(feet.down());
+                int before = hand.getCount();
+                if (activation.ready(tick, slot, aligned) && motor.interactBlock(target))
+                    activation.issued(tick, carried, slot, before);
+            }
+        }
+        return null;
+    }
+
+    private static boolean hits(BlockPos target, HitResult hit) {
+        return hit instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK && target.equals(block.getBlockPos());
     }
 
     private static boolean clearFlight(ClientPlayerEntity player, ClientWorld world, float yaw, float pitch) {
@@ -414,7 +525,11 @@ final class EyeSearch {
     JsonObject snapshot(ClientPlayerEntity player) {
         JsonObject out = new JsonObject();
         if (!World.OVERWORLD.equals(player.getWorld().getRegistryKey())) return out;
-        if (committed() || search != null) out.addProperty("pending", status);
+        if (committed() || search != null || activation != null) out.addProperty("pending", status);
+        if (activation != null) {
+            out.addProperty("confirmedInsertions", activation.confirmed());
+            out.addProperty("maxEyes", activation.owner.count());
+        }
         if (search != null) {
             JsonObject progress = new JsonObject();
             progress.addProperty("maxThrows", search.maxThrows);

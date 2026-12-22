@@ -74,6 +74,22 @@ test("Eye search budgets are explicit and cannot become standing field work or c
   expect(typeof parse({tasks:[],fieldWork:[{when:"idle",result}]},true)).toBe("string");
 });
 
+test("activation authorizes one witnessed ring separately from use of a single Eye", () => {
+  const validators = z.fromJSONSchema(JSON.parse(JSON.stringify(planTool.parameters)));
+  const result = {outcome:"use", eye:"activate", at, maxEyes:12};
+  for (const maxEyes of [1,9,12]) {
+    const sample = {...submission({}), tasks:[order({...result,maxEyes})]};
+    expect(validators.safeParse(sample).success).toBeTrue();
+    expect(ok(parse(sample)).tasks[0]).toMatchObject({kind:"eye",target:"activate",count:maxEyes,...at});
+  }
+  for (const extras of [{at:null},{at:undefined},{maxEyes:undefined},{maxEyes:0},{maxEyes:13},{maxEyes:1.5},
+      {eye:"insert"},{keepEyes:0},{enter:true}])
+    expect(typeof parse({tasks:[order({...result,...extras})]})).toBe("string");
+  expect(typeof parse({tasks:[],fieldWork:[{when:"idle",result}]},true)).toBe("string");
+  for (const extra of [result,{outcome:"use",eye:"insert",at}])
+    expect(typeof parse({tasks:[order(result),order(extra)]})).toBe("string");
+});
+
 test("a room survey needs a direct order and a specific entrance choice", () => {
   const validators = z.fromJSONSchema(JSON.parse(JSON.stringify(planTool.parameters)));
   const result = {outcome:"survey", stronghold:"portal_room"};

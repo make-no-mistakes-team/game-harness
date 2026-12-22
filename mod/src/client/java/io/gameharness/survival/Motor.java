@@ -75,14 +75,7 @@ final class Motor {
     private final CameraMotion motion = new CameraMotion();
     private CameraTrace cameraTrace;
     final RouteAim routeAim = new RouteAim(seed);
-    // Humanized discrete saccade-and-fixation glance state (eliminates all robotic sine-wave camera pans!)
-    private float glanceYawOffset;
-    private float glancePitchOffset;
-    private int glanceHoldUntilTick = -1;
-    private boolean glanceOnSide;
-    private int glanceLastSide = 1;
-    private float glanceAnchorBaseYaw = Float.NaN;
-    private int glanceLastTick = -100;
+    private final Survey survey = new Survey(seed);
     private long gestureSeq;
     private long lastFrameNs;
 
@@ -195,7 +188,7 @@ final class Motor {
         footing.reset();
         movement.release();
         motion.reset();
-        glanceHoldUntilTick = -1;
+        survey.clear();
         lastCutState = null;
         miningWorld = client.world;
         mining.release();
@@ -329,7 +322,7 @@ final class Motor {
         movement.release();
         wantUse = false;
         clearAim();
-        glanceHoldUntilTick = -1;
+        survey.clear();
         lastFrameNs = 0;
         var opts = client.options;
         if (opts == null) return;
@@ -546,7 +539,7 @@ final class Motor {
     void suspendCamera() {
         lastFrameNs = System.nanoTime();
         motion.interrupt(entityView);
-        glanceHoldUntilTick = -1;
+        survey.clear();
         coarseGlanceCooldown = 0;
         if (cameraTrace != null) cameraTrace.gap();
     }
@@ -587,59 +580,78 @@ final class Motor {
             player.getYaw(), player.getPitch(), dy, dp);
     }
 
-    /**
-     * Humanized discrete saccade-and-fixation looking around:
-     * Holds each gaze fixation STILL for a varied human dwell (never drags along a robotic sine wave!),
-     * then flicks with curved wrist-arc motion to a new discrete yaw+pitch point (natural vertical variation,
-     * never a flat straight horizontal line!).
-     */
     void lookAroundHumanized(float baseYaw, float basePitch, float maxYawOffset, float pitchSpread,
                              int currentTick, LookMode mode) {
-        if (focused || client.player == null) return;
-        // Some callers ask to glance around the current view. Do not feed
-        // the previous glance's own offset back into the next baseline.
-        if (currentTick >= glanceLastTick && currentTick - glanceLastTick <= 8
-                && !Float.isNaN(glanceAnchorBaseYaw) && baseYaw == client.player.getYaw()) {
-            baseYaw = glanceAnchorBaseYaw;
-        }
-        boolean reset = glanceHoldUntilTick < 0
-            || currentTick < glanceLastTick
-            || currentTick - glanceLastTick > 8
-            || Float.isNaN(glanceAnchorBaseYaw)
-            || Math.abs(MathHelper.wrapDegrees(baseYaw - glanceAnchorBaseYaw)) > 38.0f;
-        glanceLastTick = currentTick;
-        if (reset || currentTick >= glanceHoldUntilTick) {
-            long h1 = mix(seed ^ (currentTick * 0x9e3779b97f4a7c15L) ^ (gestureSeq * 0xbf58476d1ce4e5b9L));
-            long h2 = mix(h1 ^ 0x94d049bb133111ebL);
-            long h3 = mix(h2 ^ 0x517cc1b727220a95L);
-            double uYaw = ((h1 >>> 11) & ((1L << 53) - 1)) * 0x1.0p-53;
-            double uPitch = ((h2 >>> 11) & ((1L << 53) - 1)) * 0x1.0p-53;
-            double uHold = ((h3 >>> 11) & ((1L << 53) - 1)) * 0x1.0p-53;
-
-            glanceAnchorBaseYaw = baseYaw;
-            if (reset || glanceOnSide) {
-                // Return to a natural forward fixation (small organic offset + varied pitch, hold 1.1-2.5s)
-                glanceOnSide = false;
-                glanceYawOffset = (float) ((uYaw - 0.5) * Math.min(18.0, maxYawOffset * 0.35));
-                glancePitchOffset = (float) ((uPitch - 0.5) * pitchSpread * 1.1);
-                glanceHoldUntilTick = currentTick + 22 + (int) Math.round(uHold * 28.0);
-            } else {
-                // Flick to a discrete left or right side glance with organic vertical pitch variation, hold 0.55-1.15s
-                glanceOnSide = true;
-                if (((h3 >>> 2) & 3L) != 0L) {
-                    glanceLastSide = -glanceLastSide;
-                }
-                double frac = 0.48 + 0.52 * uYaw;
-                glanceYawOffset = (float) (glanceLastSide * maxYawOffset * frac);
-                glancePitchOffset = (float) ((uPitch - 0.45) * 2.0 * pitchSpread);
-                glanceHoldUntilTick = currentTick + 11 + (int) Math.round(uHold * 12.0);
-            }
-        }
-        float yaw = glanceAnchorBaseYaw + glanceYawOffset;
-        float pitch = basePitch + glancePitchOffset;
+        var player = client.player;
+        if (focused || player == null) return;
+        if (!motion.active || motion.mode() != mode) survey.clear();
+        survey.look(player.getPos(), player.getYaw(), player.getPitch(), baseYaw, basePitch,
+            maxYawOffset, pitchSpread, mode, currentTick, tick, currentAimErrorDeg() < 5);
         if (mode == LookMode.NORMAL) {
-            setAim(motion.travelYaw(client.player.getYaw(), yaw, Double.POSITIVE_INFINITY, tick), pitch, mode, true);
-        } else lookAtAngles(yaw, pitch, mode);
+            setAim(motion.travelYaw(player.getYaw(), survey.yaw, Double.POSITIVE_INFINITY, tick),
+                survey.pitch, mode, true);
+        } else lookAtAngles(survey.yaw, survey.pitch, mode);
+    }
+
+    /** Inspect the requested sector once from this vantage. A short check
+     * can start on a flank when the middle is already in view. */
+    static final class Survey {
+        private final java.util.SplittableRandom random;
+        private Vec3d from;
+        private float center, width, spread, lift;
+        private int lastTick, lastRequest, until;
+        private boolean left, right;
+        private LookMode mode;
+        float yaw, pitch;
+
+        Survey(long seed) { random = new java.util.SplittableRandom(seed); }
+
+        void clear() { from = null; }
+
+        void look(Vec3d pos, float currentYaw, float currentPitch, float bearing, float grade,
+                  float extent, float rise, LookMode kind, int request, int tick, boolean arrived) {
+            boolean fresh = from == null || kind != mode || extent != width || rise != spread
+                || tick < lastTick || tick - lastTick > 1 || request < lastRequest || request - lastRequest > 8;
+            // A caller may use the live view as the center. Only the same
+            // uninterrupted survey can refer to its original bearing.
+            if (!fresh && currentYaw == bearing) bearing = center;
+            fresh |= Math.abs(MathHelper.wrapDegrees(bearing - center)) > Math.min(32, extent * .5)
+                || Math.abs(MathHelper.wrapDegrees(yaw - bearing)) > extent
+                || from != null && pos.subtract(from).horizontalLengthSquared() >= (kind == LookMode.SCAN ? 16 : 256);
+            lastTick = tick;
+            lastRequest = request;
+            if (fresh) {
+                from = pos;
+                mode = kind;
+                center = bearing;
+                width = extent;
+                spread = rise;
+                left = right = false;
+            }
+            // Count the actual view, not a destination still being approached.
+            double offset = MathHelper.wrapDegrees(currentYaw - center);
+            if (Math.abs(currentPitch - grade) <= spread + 5 && Math.abs(offset) <= width + 5) {
+                left |= offset < -.5 * width;
+                right |= offset > .5 * width;
+            }
+            if (!fresh && (tick < until || !arrived)) {
+                pitch = grade + lift;
+                return;
+            }
+            boolean readCenter = fresh && (kind != LookMode.SCAN || Math.abs(offset) > 12
+                || Math.abs(currentPitch - grade) > 12);
+            if (width < 32 || readCenter || left && right) {
+                yaw = center;
+                lift = 0;
+                until = tick + (kind == LookMode.SCAN ? random.nextInt(6, 12) : random.nextInt(22, 51));
+            } else {
+                int side = left ? 1 : right ? -1 : random.nextBoolean() ? 1 : -1;
+                yaw = center + side * width * (float) random.nextDouble(.62, .92);
+                lift = spread * (float) random.nextDouble(-.85, .85);
+                until = tick + random.nextInt(9, 17);
+            }
+            pitch = grade + lift;
+        }
     }
 
     private static long mix(long v) {

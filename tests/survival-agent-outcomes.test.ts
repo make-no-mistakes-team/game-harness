@@ -115,7 +115,7 @@ test("only direct orders can request a test tunnel, including at zero", () => {
 });
 
 test("opening conditions have no authority over a later, unsafe or incompatible spawn", () => {
-  const offer = parseOpening({logs:5,scoutBlocks:0,rationale:"Find starter wood"})!;
+  const offer = parseOpening({logs:5,scoutBlocks:0})!;
   expect(bindOpening(offer,observations)?.tasks[0]).toMatchObject({kind:"gather_wood",count:5});
   const plain = {...observations,environment:{onSurface:true}};
   expect(bindOpening(offer,plain)?.tasks).toMatchObject([{kind:"gather_wood",target:"logs",count:5}]);

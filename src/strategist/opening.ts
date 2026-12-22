@@ -4,10 +4,13 @@ import { z } from "zod";
 
 // No world observation exists at this point. Only this narrow launch contract
 // may offer work without a basis. It is bound twice, before and after the wire.
+// The provider can enforce finite choices at generation time. Range and
+// length hints alone allowed invalid calls to consume the entire loading window.
+const logCount = z.literal([0, 1, 2, 3, 4, 5, 6, 8, 10, 12]);
+const survey = z.literal([0, 4, 8, 12, 16, 18, 20, 24]);
 const proposal = z.strictObject({
-  logs: z.int().min(0).max(12).describe("Total logs to find and gather. On open ground this authorizes searching for trees even when none are visible yet. Zero declines."),
-  scoutBlocks: z.int().min(0).max(24).describe("If not requesting logs, optional short surface survey on treeless ground. Zero declines."),
-  rationale: z.string().min(1).max(300),
+  logs: logCount.describe("Total logs to find and gather. On open ground this authorizes searching for trees even when none are visible yet. Zero declines."),
+  scoutBlocks: survey.describe("If not requesting logs, optional short surface survey on treeless ground. Zero declines."),
 });
 const { $schema, ...parameters } = z.toJSONSchema(proposal);
 export const openingTool: Tool = {
@@ -38,11 +41,11 @@ export function bindOpening(offer: Opening, s: Spawn): Plan | undefined {
     : !offer.logs && !logs && s.environment.onSurface && offer.scoutBlocks
       ? { kind: "explore", target: "surface", count: offer.scoutBlocks, label: "Inspect the surroundings" }
       : null;
-  if (work) return firstTask(offer.rationale, work);
+  if (work) return firstTask(work);
 }
 
-function firstTask(rationale: string, work: { kind: string; target: string; count: number; label: string }): Plan {
-  return { rationale, tasks: [{ ...work, x: null, y: null, z: null, path: ["First steps"], dependsOnPrevious: false }],
+function firstTask(work: { kind: string; target: string; count: number; label: string }): Plan {
+  return { rationale: work.label, tasks: [{ ...work, x: null, y: null, z: null, path: ["First steps"], dependsOnPrevious: false }],
     fieldWork: null, encounter: null, onEnd: null, observation: null, memoryNotes: "", replaceQueue: false,
     excavationMode: "safe_staircase", combatStance: "auto", waitStyle: "auto", descentMethod: "auto", goalComplete: false };
 }
@@ -50,16 +53,15 @@ function firstTask(rationale: string, work: { kind: string; target: string; coun
 // A copied world can load on either side of a portal. Choose once from the
 // objective. No saved character, progress or terrain is read during loading.
 const continuation = z.strictObject({
-  armor: z.int().min(0).max(20).describe("Minimum equipped armor points you require for a Nether expedition."),
-  meals: z.int().min(0).max(32).describe("Minimum ready food items for that expedition. Zero ignores this condition."),
+  armor: z.literal([0, 2, 4, 6, 8, 10, 12, 15, 18, 20]).describe("Minimum equipped armor points you require for a Nether expedition."),
+  meals: z.literal([0, 1, 2, 4, 6, 8, 10, 12, 16, 24, 32]).describe("Minimum ready food items for that expedition. Zero ignores this condition."),
   leaveNether: z.enum(["never", "if_short", "always"]).describe(
     "Use an adjacent active portal to return to the Overworld at launch. if_short means below either minimum."),
   enterPrepared: z.boolean().describe("Use an adjacent active portal from the Overworld at launch if both minimums are met."),
   sleep: z.boolean().describe("Use and retrieve a carried bed at night on safe Overworld ground before any survey."),
-  logs: z.int().min(0).max(12).describe("Overworld logs to gather when carrying none, before surveying. Zero declines."),
-  surface: z.int().min(0).max(24).describe("Short Overworld surface survey distance. Zero declines."),
-  nether: z.int().min(0).max(24).describe("Survey open Nether passages if prepared. Zero declines."),
-  rationale: z.string().min(1).max(300),
+  logs: logCount.describe("Overworld logs to gather when carrying none, before surveying. Zero declines."),
+  surface: survey.describe("Short Overworld surface survey distance. Zero declines."),
+  nether: survey.describe("Survey open Nether passages if prepared. Zero declines."),
 });
 const { $schema: continuationSchema, ...resumeParameters } = z.toJSONSchema(continuation);
 export const continuationTool: Tool = {
@@ -111,7 +113,7 @@ export function bindContinuation(offer: Continuation, s: View, landed: boolean):
     : offer.leaveNether === "always" || offer.leaveNether === "if_short" && !prepared;
   const env = s.environment;
   const work = (kind: string, target: string, count: number, label: string) =>
-    firstTask(offer.rationale, { kind, target, count, label });
+    firstTask({ kind, target, count, label });
   if (!landed && travel && env.portalStep === true)
     return work("interact_block", "nether_portal", 1, "Cross the nearby portal");
   if (!atHome) {

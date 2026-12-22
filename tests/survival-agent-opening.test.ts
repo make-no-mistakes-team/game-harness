@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { bindContinuation, parseContinuation, transferPhase } from "../src/strategist/opening.ts";
+import { z } from "zod";
+import { bindContinuation, parseContinuation, transferPhase, continuationTool, openingTool } from "../src/strategist/opening.ts";
 
 const nether = "minecraft:the_nether", home = "minecraft:overworld";
 const offer = parseContinuation({ armor: 8, meals: 8, leaveNether: "if_short", enterPrepared: true,
-  logs: 0, surface: 24, nether: 18, sleep: true, rationale: "Check supplies before exploring" })!;
+  logs: 0, surface: 24, nether: 18, sleep: true })!;
 const start = { tick: 18, life: 1, visit: 1, dimension: nether, canStart: true, food: 20, health: 20,
   activeTask: null, queuedTasks: [], inventory: {}, combat: { armor: 0, foodCount: 6 },
   environment: { portalStep: true, openPassage: true } };
@@ -43,4 +44,20 @@ test("only the live gate order and its confirmed transfer retain a second grant"
   expect(bindContinuation(offer, noBed, true)?.tasks).toMatchObject([{ kind: "explore", target: "surface" }]);
   expect(bindContinuation({ ...offer, surface: 0 }, noBed, true)).toBeUndefined();
   expect(bindContinuation(offer, { ...arrived, canStart: false }, true)).toBeUndefined();
+});
+
+test("loading tools constrain every choice before inference and survive native replay validation", () => {
+  for (const [tool, valid] of [[openingTool, { logs: 5, scoutBlocks: 0 }], [continuationTool, offer]] as const) {
+    const schema = tool.parameters as { properties: Record<string, { type: string; enum?: unknown[] }> };
+    for (const field of Object.values(schema.properties))
+      expect(field.type === "boolean" || !!field.enum?.length).toBe(true);
+    const replay = z.fromJSONSchema({ ...tool.parameters });
+    expect(replay.parse(valid)).toEqual(valid);
+    expect(replay.safeParse({ ...valid, rationale: "x".repeat(301) }).success).toBe(false);
+    expect(replay.safeParse({ ...valid, logs: "5" }).success).toBe(false);
+  }
+  for (const surface of [13, 25, 100, -1]) {
+    expect(z.fromJSONSchema({ ...continuationTool.parameters }).safeParse({ ...offer, surface }).success).toBe(false);
+    expect(parseContinuation({ ...offer, surface })).toBeUndefined();
+  }
 });

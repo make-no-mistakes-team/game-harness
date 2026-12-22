@@ -100,7 +100,7 @@ try {
       activeTask: null, canStart: true, combat: { armor: 0, foodCount: 6 }, environment: { portalStep: true } },
       async () => prompt === "Objective: Find a fortress" ? { opening: {
         leaveNether: "if_short", enterPrepared: true, armor: 8, meals: 8, logs: 0,
-        sleep: true, surface: 16, nether: 16, rationale: "Prepare for travel" } } : append, true);
+        sleep: true, surface: 16, nether: 16 } } : append, true);
     const gate = await run.readPlan();
     assert.equal(gate.tasks[0].target, "nether_portal");
     assert.deepEqual(gate.openingStock, { armor: 0, meals: 6 });

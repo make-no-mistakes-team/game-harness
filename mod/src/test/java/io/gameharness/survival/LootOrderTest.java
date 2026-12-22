@@ -173,14 +173,33 @@ final class LootOrderTest {
         }
         assertFalse(LootOrder.applies(order("meal", HUNT_ENTITY, "minecraft:chicken", 1)));
         assertSame(Items.FEATHER, TaskRunner.requestedDrop(order("fletching", COLLECT_DROPS, "feather", 1)));
-        var unmapped = new LootOrder(order("mob", HUNT_ENTITY, "hoglin", 1), this::count, 0);
+        var unmapped = new LootOrder(order("mob", HUNT_ENTITY, "zombie", 1), this::count, 0);
         inventory.put(Items.ROTTEN_FLESH, 2);
         assertFalse(unmapped.acquired(this::count, 40));
-        assertEquals("observed 0 hoglin deaths after melee", unmapped.report());
+        assertEquals("observed 0 zombie deaths after melee", unmapped.report());
+    }
+
+    @Test void aHoglinRemainsACombatTargetAndPaysOnlyForNewPork() {
+        inventory.put(Items.COOKED_PORKCHOP, 3);
+        var hunt = order("meat", HUNT_ENTITY, "minecraft:hoglin", 3);
+        assertTrue(LootOrder.applies(hunt));
+        assertFalse(FoodRecovery.hunt(hunt));
+        var work = new LootOrder(hunt, this::count, 0);
+        assertTrue(work.accepts(Items.COOKED_PORKCHOP, 1));
+        assertTrue(work.accepts(Items.PORKCHOP, 1));
+        assertFalse(work.accepts(Items.LEATHER, 1));
+        inventory.put(Items.LEATHER, 3);
+        assertFalse(work.acquired(this::count, 10));
+        inventory.put(Items.PORKCHOP, 2);
+        assertFalse(work.acquired(this::count, 11));
+        inventory.put(Items.COOKED_PORKCHOP, 4);
+        assertTrue(work.acquired(this::count, 12));
+        var raw = new LootOrder(order("exact", COLLECT_DROPS, "porkchop", 1), this::count, 12);
+        assertFalse(raw.accepts(Items.COOKED_PORKCHOP, 13));
     }
 
     @Test void onlyAnObservedDeathOfTheActualMeleeTargetCanCompleteAnUnmappedHunt() {
-        var loot = new LootOrder(order("hunt", HUNT_ENTITY, "hoglin", 2), this::count, 0);
+        var loot = new LootOrder(order("hunt", HUNT_ENTITY, "zombie", 2), this::count, 0);
         loot.pursuit.sight(3, Vec3d.ZERO, 3, false);
         loot.attacked(5, 3);
         loot.observeDeath(4, id -> fail("the reflex struck a different mob"));

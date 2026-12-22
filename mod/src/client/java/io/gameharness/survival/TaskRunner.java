@@ -1020,9 +1020,10 @@ final class TaskRunner {
                     item -> GuiHands.countItem(player, item));
             } else if (loot.item() != null) {
                 for (ItemEntity seen : perception.visibleDrops()) {
-                    if (!seen.isAlive() || !seen.getStack().isOf(loot.item()) || ignoredDrops.contains(seen.getId())
-                            || gui.discarded.near(loot.item(), seen.getBlockPos(), player.age)) continue;
-                    loot.sight(loot.item(), seen.getId(), seen.getPos(), tick, item -> GuiHands.countItem(player, item));
+                    var item = seen.getStack().getItem();
+                    if (!seen.isAlive() || !loot.accepts(item, tick) || ignoredDrops.contains(seen.getId())
+                            || gui.discarded.near(item, seen.getBlockPos(), player.age)) continue;
+                    loot.sight(item, seen.getId(), seen.getPos(), tick, key -> GuiHands.countItem(player, key));
                     break;
                 }
             }
@@ -12896,8 +12897,9 @@ final class TaskRunner {
             match = FoodRecovery.hunt(active) ? huntMeat(species) : LootOrder.material(species);
         }
         for (ItemEntity item : perception.visibleDrops()) {
-            if (!item.isAlive() || match != null && !item.getStack().isOf(match)
-                    || loot != null && loot.owner == active && !loot.accepts(item.getStack().getItem(), lastTick)) continue;
+            boolean orderedLoot = loot != null && loot.owner == active;
+            if (!item.isAlive() || (orderedLoot ? !loot.accepts(item.getStack().getItem(), lastTick)
+                    : match != null && !item.getStack().isOf(match))) continue;
             if (ignoredDrops.contains(item.getId())) continue;
             double dSq = item.squaredDistanceTo(player);
             if (dSq > rSq) continue;
@@ -12919,7 +12921,11 @@ final class TaskRunner {
             if (gui.discarded.near(it, dropPos, player.age)) continue;
             if (OreRecovery.isOreDrop(it) && (oreThreatened(player.getBlockPos(), dropPos) || !safeOreStep(dropPos))) continue;
             boolean food = Motor.foodScore(item.getStack(), true) > 0;
-            if (food && (behindRetreat(player.getBlockPos(), dropPos) || !safeForFood(player, lastTick))) continue;
+            // A confirmed kill can leave pork in reach during the tail of the
+            // combat window. Keep the explicit hunt's drop and route checks.
+            if (food && (behindRetreat(player.getBlockPos(), dropPos)
+                    || !(orderedLoot && loot.item() == Items.PORKCHOP && player.getHealth() > 10
+                        && perception.activeThreats(player).isEmpty()) && !safeForFood(player, lastTick))) continue;
             boolean low = high && PickupPassage.adjacent(player.getBlockPos(), dropPos);
             var refused = refusedPockets.get(item.getId());
             if (refused != null && refused.holds(player.getBlockPos(), lastTick)) continue;
@@ -12929,7 +12935,8 @@ final class TaskRunner {
                 && HarvestPickup.atWaterline(item.getBoundingBox(), player.getY());
             if (!raised && !low && !floatingLog && !dryPassage(dropPos)
                     || (food || low || it == Items.OBSIDIAN) && perception.isNearKnownLava(dropPos.getX(), dropPos.getY(), dropPos.getZ())) continue;
-            boolean requested = timber || it == match || active != null && active.kind() == TaskKind.GATHER_BLOCK && active.target() != null
+            boolean requested = timber || it == match || orderedLoot && loot.item() == Items.PORKCHOP
+                || active != null && active.kind() == TaskKind.GATHER_BLOCK && active.target() != null
                 && !isStoneRequest(active.target())
                 && Registries.ITEM.getId(it).getPath().equals(VanillaRecipeCatalog.stripNamespace(active.target()));
             if ((raised || !requested) && InventoryTriage.isJunkItem(it)) continue;

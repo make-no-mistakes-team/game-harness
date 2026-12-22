@@ -671,6 +671,8 @@ export function composeMacroStrategist(options: StrategistOptions,
         "A horizontal survey stops after about 24 cutsWithoutView. For distant objectives, choose a sustained outward course, not repeated spokes back to the same junction. " +
         "When local flanks end in solid rock, a funded seek:underground:<purpose> through one wall can reach an entirely new region. Budget about 2 cuts per level block, more on diagonals. " +
         "Compare local sources of wood (crimson or warped stems), food and replacement tools with the cost of returning through a possibly deep gate. " +
+        "Crimson forests can replenish meals. A hoglin is dangerous: hunt_entity hoglin counts NEW raw or cooked porkchops. Prefer a lone adult on dry ground, with a good weapon, shield, space and no nearby lava or piglins. Cook the catch. " +
+        "Gold gear can prevent hostility from ordinary piglins, but mining gold in front of them still draws attacks. If you have 36 nuggets, four gold ingots can supply boots. " +
         "Use travelLeads for portal and spawner positions. The nearest Nether bricks may be a solid support extending into lava. " +
         "travelLeads.masonry gives observed extremes within 48 horizontal blocks of the nearest brick. clearAbove is a brick with two clear cells overhead. " +
         "Compare those heights with lastBlaze, a past sighting, not a current target. A sound is a bearing, not a confirmed target. " +

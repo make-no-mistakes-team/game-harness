@@ -52,6 +52,7 @@ final class LootOrder {
     final HuntPursuit pursuit = new HuntPursuit();
     final EndermanHunt enderman;
     private final boolean any;
+    private final boolean pork;
     private Item item;
     private int before, gained;
     private Sighting last;
@@ -69,6 +70,7 @@ final class LootOrder {
         return switch (species) {
             case "blaze" -> Items.BLAZE_ROD;
             case "enderman" -> Items.ENDER_PEARL;
+            case "hoglin" -> Items.PORKCHOP;
             case "spider", "cave_spider" -> Items.STRING;
             case "skeleton", "stray", "bogged" -> Items.ARROW;
             default -> null;
@@ -81,7 +83,8 @@ final class LootOrder {
         item = task.kind() == TaskKind.COLLECT_DROPS
             ? TaskRunner.requestedDrop(task) : material(FoodRecovery.target(task));
         any = task.kind() == TaskKind.COLLECT_DROPS && item == null;
-        if (item != null) before = count.applyAsInt(item);
+        pork = task.kind() == TaskKind.HUNT_ENTITY && item == Items.PORKCHOP;
+        if (item != null) before = stock(count);
         checkUntil = tick + 20;
     }
 
@@ -114,7 +117,7 @@ final class LootOrder {
     boolean acquired(ToIntFunction<Item> count, int tick) {
         if (item == null) return !any && deaths >= Math.max(1, owner.count());
         if (item == Items.AIR) return false;
-        int now = count.applyAsInt(item) - before;
+        int now = stock(count) - before;
         if (now > gained) {
             gained = now;
             sawDrop = true;
@@ -124,15 +127,19 @@ final class LootOrder {
         return gained >= (any ? 1 : Math.max(1, owner.count()));
     }
 
+    private int stock(ToIntFunction<Item> count) {
+        return count.applyAsInt(item) + (pork ? count.applyAsInt(Items.COOKED_PORKCHOP) : 0);
+    }
+
     String report() {
         if (item == null && !any) return "observed " + deaths + " " + FoodRecovery.target(owner) + " deaths after melee";
         if (item == null || item == Items.AIR) return "no pickup confirmed";
-        return "gained " + gained + " " + Registries.ITEM.getId(item).getPath()
+        return "gained " + gained + " " + (pork ? "raw or cooked porkchop" : Registries.ITEM.getId(item).getPath())
             + " of " + (any ? 1 : Math.max(1, owner.count())) + " requested";
     }
 
     boolean accepts(Item seen, int tick) {
-        return item == seen || any && recent(tick) == null;
+        return item == seen || pork && seen == Items.COOKED_PORKCHOP || any && recent(tick) == null;
     }
 
     void sight(Item seen, int id, Vec3d at, int tick, ToIntFunction<Item> count) {

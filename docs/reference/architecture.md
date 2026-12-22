@@ -79,6 +79,13 @@ checks what the queue can still accomplish. Two orders for the same stock
 can both finish on one pickup. During a descent the host can ask for more
 work for the landing without changing the controls midair.
 
+A [standing goal](../../src/strategist/standing.ts) lets the actor try a
+different approach while the strategist thinks. Java binds recovery to the
+physical job. A renamed order cannot renew its limits. The actor can walk
+to a visible drop, recheck a source or inspect a passage from another side.
+Only the original skill can spend materials, cut or attack. A new task
+label or held key provides no evidence that the player made progress.
+
 The player can hold up to three one-shot permissions in `fieldWork` during
 a visit. A nearby deposit can interrupt travel at a safe step. An idle
 order can start once the queue empties. An idle recipe covers one batch.

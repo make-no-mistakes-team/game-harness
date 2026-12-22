@@ -100,17 +100,19 @@ Jev can advise on danger, drops, recovery and stalls. The strategist can use
 an answer once within 100 ticks and five seconds. It never waits for advice.
 Only one tactical call can be pending.
 
-When planned work runs out, the player can also offer immediate tasks.
-Jev sees a bounded selection of the current observations, equipment, work
-and outcomes. It can wait or select one option. The actor rechecks the ID,
-life, visit, dimension, age (at most 35 ticks), footing and need. It can
+When planned work runs out, the actor ranks nearby opportunities. It takes
+a clear first choice immediately. For a tie, Jev can choose among the best
+options using current observations, equipment, work and outcomes. The actor
+chooses locally after eight ticks or immediately with advice disabled.
+A missing, invalid or low-confidence reply cannot veto a safe action.
+The actor rechecks the ID, life, visit, dimension, age, footing and need. It can
 look from a new vantage, retrieve a drop or gather one nearby resource.
 Safety and the main plan take priority. During a custom objective the
 first check can only inspect unresolved footing from the current stance.
 A partial, unpositioned order can also justify a short matching search
 or pickup. Prepared orders and ore reveal disable this extra authority.
-A missing reply never holds the player. Compare `system1_work` with `fast_work`, `fast_start` and
-`fast_finish` in the behavior trace to check what actually happened.
+Compare `system1_work` with `fast_work`, `fast_start` and `fast_finish`.
+Check `selectedBy` on the start event and verify the actual gain.
 
 In the private strategist event log, match `system1_decision.decisionId` to
 the request's `systemOne.decisionId`. Status `included` means the host put

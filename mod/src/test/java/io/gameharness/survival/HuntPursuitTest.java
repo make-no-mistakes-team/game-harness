@@ -81,6 +81,26 @@ final class HuntPursuitTest {
         assertEquals(0, hunt.collected(0));
     }
 
+    @Test void aLateStrikeAllowsASecondSwingAndShortOcclusionButNotAnEndlessChase() {
+        var hunt = new HuntPursuit();
+        hunt.sight(3, Vec3d.ZERO, 0, false);
+        hunt.sight(3, Vec3d.ZERO, 160, false);
+        hunt.contact(160);
+        hunt.struck(172);
+        assertTrue(hunt.committed(200));
+        assertTrue(hunt.checkAfterStrike(200, 2.4));
+        assertFalse(hunt.checkAfterStrike(200, 6));
+        assertEquals(0, hunt.collected(0));
+        hunt.sight(3, Vec3d.ZERO, 210, false);
+        hunt.struck(220);
+        assertTrue(hunt.committed(221));
+        hunt.sight(3, Vec3d.ZERO, 251, false);
+        assertFalse(hunt.committed(253));
+        hunt.beginOrder();
+        hunt.sight(4, Vec3d.ZERO, 255, false);
+        assertFalse(hunt.checkAfterStrike(256, 2));
+    }
+
     @Test
     void shortOcclusionRetainsThePigInsteadOfAlternatingWithAChickenOrLeaving() {
         HuntPursuit hunt = new HuntPursuit();

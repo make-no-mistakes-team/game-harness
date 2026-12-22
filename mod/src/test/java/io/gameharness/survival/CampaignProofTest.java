@@ -23,6 +23,24 @@ final class CampaignProofTest {
         return new CreditsScreen(endPoem, () -> fail("Observing credits must not dismiss them"));
     }
 
+    @Test void gateApproachMustLeadIntoTheFieldAndNotStopDiagonallyBehindTheFrame() {
+        var field = new BlockPos(-34, 35, 15);
+        var corner = BlockPos.ofFloored(-34.7, 35, 16.6);
+        for (var axis : java.util.List.of(net.minecraft.util.math.Direction.Axis.X, net.minecraft.util.math.Direction.Axis.Z)) {
+            var portal = Blocks.NETHER_PORTAL.getDefaultState().with(net.minecraft.block.NetherPortalBlock.AXIS, axis);
+            var approach = TaskRunner.gateApproach(field, portal);
+            assertFalse(approach.isSatisfied(corner.getX(), corner.getY(), corner.getZ()));
+            boolean alongX = axis == net.minecraft.util.math.Direction.Axis.X;
+            assertEquals(alongX, approach.isSatisfied(-34, 35, 16));
+            assertEquals(!alongX, approach.isSatisfied(-35, 35, 15));
+            assertTrue(approach.isSatisfied(-34, 35, 15));
+            assertFalse(approach.isSatisfied(-34, 37, 15));
+        }
+        var exit = TaskRunner.gateApproach(field, Blocks.END_PORTAL.getDefaultState());
+        assertTrue(exit.isSatisfied(-34, 36, 16));
+        assertTrue(exit.isSatisfied(-33, 35, 15));
+    }
+
     @Test void transferReceiptsRequireTheIntendedFieldAndDirection() {
         var cast = new TaskRunner.Task("build", TaskRunner.TaskKind.CAST_PORTAL, "shore", 1, null, true, "model");
         var gate = new TaskRunner.Task("travel", TaskRunner.TaskKind.INTERACT_BLOCK, "nether_portal", 1, null, true, "model");

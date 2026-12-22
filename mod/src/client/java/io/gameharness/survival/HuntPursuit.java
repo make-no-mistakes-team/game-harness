@@ -54,6 +54,7 @@ final class HuntPursuit {
     private Vec3d lastSeen;
     private int sightTick;
     private int deadline;
+    private int followUpUntil;
     private double bestDistance;
     private int progressTick;
     private boolean checking, fishing, sawTarget, reached;
@@ -157,7 +158,22 @@ final class HuntPursuit {
     boolean tracking() { return id != -1; }
     boolean inspecting(int tick) { return checking && tick - sightTick < 8; }
     boolean committed(int tick) {
+        if (tracking() && tick < followUpUntil) return true;
         return tracking() && tick <= deadline && (checking || tick - sightTick <= (fishing ? 40 : 18));
+    }
+
+    // A hit near the end of a long approach needs a full axe recharge
+    // and a chance to reacquire the fleeing animal. Never extend a
+    // pass-by detour, grant another chase for each swing or credit a kill.
+    void struck(int tick) {
+        if (!tracking() || incidental() || fishing || followUpUntil != 0) return;
+        followUpUntil = tick + 40;
+        deadline = Math.max(deadline, tick + 80);
+        progressTick = tick;
+    }
+
+    boolean checkAfterStrike(int tick, double distance) {
+        return tracking() && tick < followUpUntil && distance <= 4;
     }
 
     /** A defense interruption may justify one look without renewing the
@@ -177,6 +193,7 @@ final class HuntPursuit {
     void sight(int candidate, Vec3d pos, int tick, boolean opportunistic, boolean fish) {
         if (id != candidate) {
             id = candidate;
+            followUpUntil = 0;
             deadline = tick + (opportunistic ? 120 : 180);
             bestDistance = Double.POSITIVE_INFINITY;
             progressTick = tick;

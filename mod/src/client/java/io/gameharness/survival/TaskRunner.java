@@ -8424,7 +8424,9 @@ final class TaskRunner {
             pursuitRoute = null;
             if (quarry != null) {
                 motor.selectBestWeapon();
-                motor.attackEntity(quarry, opportunistic && !opportunity.urgent() ? 1f : .9f, false);
+                // A partly charged axe can leave a sheep fleeing on a
+                // fraction of a heart instead of paying for the approach.
+                if (motor.attackEntity(quarry, 1f, false)) hunt.struck(tick);
             } else {
                 motor.lookAtPoint(point.add(0, 0.3, 0), Motor.LookMode.NORMAL);
             }
@@ -8454,6 +8456,12 @@ final class TaskRunner {
             : mode == HuntPursuit.Mode.PASS_BY || player.getHealth() <= 6
                 ? Pathfinder.Options.surface(0, false) : Pathfinder.Options.travel(0, !hunt.fishing() && player.getHealth() > 10f), tick);
         if (st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.COMPLETE) {
+            if (quarry == null && hunt.checkAfterStrike(tick, distance)) {
+                route.clear();
+                motor.lookAtPoint(point.add(0, .45, 0), Motor.LookMode.NORMAL);
+                statusText = "checking last hit for prey or drops";
+                return true;
+            }
             hunt.retire(tick);
             route.clear();
             if (species != null && activeTicks < 500) {
@@ -8590,6 +8598,22 @@ final class TaskRunner {
         };
     }
 
+    // The pathfinder and final approach must agree on the same feet
+    // cells. A diagonal corner can be within a radius but behind obsidian.
+    static Pathfinder.Goal gateApproach(BlockPos field, BlockState state) {
+        var axis = state.isOf(Blocks.NETHER_PORTAL) ? state.get(net.minecraft.block.NetherPortalBlock.AXIS) : null;
+        return new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                int dx = Math.abs(x - field.getX()), dz = Math.abs(z - field.getZ());
+                if (Math.abs(y - field.getY()) > 1 || dx + dz > 1) return false;
+                return axis == null || (axis == Direction.Axis.X ? dx == 0 : dz == 0);
+            }
+            public double heuristic(int x, int y, int z) {
+                return Pathfinder.ticksEstimate(x, y, z, field.getX(), field.getY(), field.getZ());
+            }
+        };
+    }
+
     // Neither kind of portal is a right-click interaction. Approach the
     // witnessed field itself (not an empty frame), then wait for a real transfer.
     private void enterGate(ClientPlayerEntity player, Block block, int tick) {
@@ -8611,8 +8635,10 @@ final class TaskRunner {
         Vec3d center = Vec3d.ofBottomCenter(at);
         double distance = player.getPos().subtract(center).horizontalLengthSquared();
         double rise = at.getY() - player.getY();
-        if (distance > 1.55 * 1.55 || rise > 1.05 || rise < -1.5) {
-            var step = navigateToward(player, Pathfinder.Goal.near(at, 1.45),
+        var approach = gateApproach(at, observed);
+        BlockPos feet = travelFeet(player);
+        if (!approach.isSatisfied(feet.getX(), feet.getY(), feet.getZ())) {
+            var step = navigateToward(player, approach,
                 Pathfinder.Options.travel(scaffoldCount(player), false), tick);
             if (step == RouteExecutor.Status.STUCK) finishActive("blocked", "cannot reach portal rim", tick);
             else statusText = "approaching portal";

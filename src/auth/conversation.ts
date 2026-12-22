@@ -23,6 +23,7 @@ interface ConversationOptions {
 interface InferenceMetadata {
   dispatched: boolean;
   callCount: number;
+  correction?: string;
   usage: InferenceUsage;
   category?: "missing_tool" | "unexpected_tool" | "invalid_arguments";
   accessFailure?: "quota" | "authorization";
@@ -159,7 +160,7 @@ export async function inferConversation(
     if (offered) {
       if (!native) return { ...meta, message, call: calls[0]! };
       try {
-        const call = wire && authorizeCall(session, context, wire, end, message);
+        const call = wire && authorizeCall(session, context, wire, end, message, value => { meta.correction = value; });
         if (call) return { ...meta, message, call };
       } catch {
         // A parser can include the rejected tool or raw value in an error.

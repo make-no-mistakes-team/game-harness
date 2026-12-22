@@ -15,7 +15,8 @@ const query = z.strictObject({
   radius: z.int().min(1).max(2048).nullable().default(null).describe("Blocks around near or here."),
   outcome: token.nullable().default(null),
   sort: z.enum(["latest", "earliest", "highest", "lowest", "nearest", "summary"]).nullable().default(null),
-  limit: z.int().min(1).max(8).nullable().default(null),
+  limit: z.int().positive().nullable().default(null)
+    .describe("Requested row count. The reader returns up to eight rows per page. Use its cursor to ask for the next page."),
   cursor: z.string().regex(/^[a-f0-9]{24}-[0-9]{1,6}$/).nullable().default(null)
     .describe("Repeat the same selection with the returned cursor to page older evidence."),
 });
@@ -57,7 +58,7 @@ export const inspectWorldTool: Tool = {
 };
 
 export const observationPrompt = `Observation memory is sampled. Older evidence may have changed. An omitted sighting, an estimated position and a lost contact cannot establish absence or death. Inventory deltas require stable counts and do not identify their cause. A passage records an approach in one direction. Recheck footing and access.
-When offered, inspect_world reads one batch before a decision. For example, ask for places with subject spawner and sort highest, passages with outcome partial near a site reference, or encounters since last-revision. Use events with an evidence reference for detail. Set unused fields to null. The observation field on submit_survival_plan can request future readings and up to six watches. A sighted watch for blaze with threshold 12 asks for a notice only. A watch never permits an action.`;
+When offered, inspect_world reads one batch before a decision. For example, ask for places with subject spawner and sort highest, passages with outcome partial near a site reference, or encounters since last-revision. Use events with an evidence reference for detail. Set unused fields to null. Ask for up to four views, each page returns at most eight rows. The observation field on submit_survival_plan can request future readings and up to six watches. A sighted watch for blaze with threshold 12 asks for a notice only. A watch never permits an action.`;
 
 function validSelection(q: Query) {
   return typeof q.since !== "number" || q.until === null || q.since <= q.until;
@@ -66,7 +67,7 @@ function validSelection(q: Query) {
 export function parseInspection(value: unknown): Inspection | string {
   const result = inspection.safeParse(value);
   return result.success && result.data.queries.every(validSelection) ? result.data
-    : "Request 1–4 views (self, work, places, passages, encounters, effects, events or options), 1–8 rows each. Use IDs, game ticks, blocks and null for unused filters.";
+    : "Request 1–4 views (self, work, places, passages, encounters, effects, events or options), with positive limits. Pages hold at most eight rows. Use IDs, game ticks, blocks and null for unused filters.";
 }
 
 export function parseObservation(value: unknown): ObservationRequest | null | string {

@@ -587,11 +587,13 @@ export function composeMacroStrategist(options: StrategistOptions,
         fail("The selected model is still unavailable after a connection check.", "network");
       if (!transport) {
         transportFailures = retryAt = 0;
-        invalidOrder = "Use exactly one valid call with complete arguments.";
+        invalidOrder = result?.correction
+          ? result.correction + " Send one simpler valid call. Use null for unused readings or grants."
+          : "Use exactly one valid call with complete arguments.";
       }
-      conversation.recover(cannotFit ? "capacity" : "provider");
+      conversation.recover(cannotFit ? "capacity" : transport ? "provider" : "invalid");
       await logEvent(result?.message ? "plan_invalid" : "provider_error",
-        { ...request, category, backoffMs, httpStatus: status, stopReason: result?.message?.stopReason });
+        { ...request, category, correction: result?.correction, backoffMs, httpStatus: status, stopReason: result?.message?.stopReason });
       return;
     }
     transportFailures = retryAt = 0;

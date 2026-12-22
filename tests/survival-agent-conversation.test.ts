@@ -33,7 +33,7 @@ test("only the opted-in schema and parser allow reference requests", () => {
   expect(parsePlan({...args,reference:lookup},false,false,true)).toMatchObject({reference:lookup});
 });
 
-test("actual messages and paired acknowledgments survive until a visit change or refused plan", () => {
+test("refused, stale and invalid offers preserve the last accepted exchange until a visit change", () => {
   const c = new Conversation(player,"instructions");
   const a = exchange(c.prepare(basis(1),"first",tools));
   c.decided(a,"first",revision(),true,{accepted:true,job:"c1"});
@@ -42,9 +42,18 @@ test("actual messages and paired acknowledgments survive until a visit change or
   expect(b.turn.context.messages[2]).toMatchObject({role:"toolResult",toolCallId:a.call.id,toolName:a.call.name});
   c.decided(b,"second",revision("never commit this"),false,{accepted:false});
   const next = c.prepare(basis(3),"now",tools);
-  expect(next.handoff).toBe("refusal");
+  expect(next.span).toBe(a.turn.span);
+  expect(next.context.messages[1]).toBe(a.message);
+  expect(next.context.messages).toHaveLength(4);
+  expect(next.context.messages[3]?.content).toContain("refused");
   expect(JSON.stringify(next.context)).not.toContain("never commit this");
-  c.inspected(exchange(next),{unpaid:"one more rod"});
+  c.recover("stale");
+  c.recover("invalid");
+  const retry = c.prepare(basis(4),"resampled",tools);
+  expect(retry.context.messages[1]).toBe(a.message);
+  expect(retry.context.messages).not.toContain(b.message);
+  expect(retry.context.messages[3]?.content).toContain("invalid");
+  c.inspected(exchange(retry),{unpaid:"one more rod"});
   const closed = c.prepare(basis(4,2),"respawned",tools);
   expect(closed.context.messages).toHaveLength(1);
   expect(JSON.stringify(closed.context)).not.toContain("one more rod");

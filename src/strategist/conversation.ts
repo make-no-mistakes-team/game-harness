@@ -59,6 +59,7 @@ export class Conversation {
   private inherited?: StrategicReconnect;
   private intent?: { at: Basis; notes: string };
   private handoff = "start";
+  private unapplied?: "invalid" | "stale" | "refused";
   private inspection?: { at: Basis; answer: string };
   private workingBudget: number;
   private readonly ceiling: number;
@@ -97,6 +98,7 @@ export class Conversation {
     this.messages = [];
     this.span++;
     this.handoff = reason;
+    this.unapplied = undefined;
   }
 
   prepare(point: Decision, live: string, tools: Tool[]): PreparedTurn {
@@ -106,6 +108,8 @@ export class Conversation {
       this.inspection = undefined;
       this.scope = next;
     }
+    if (this.unapplied)
+      live = "The last proposed change was " + this.unapplied + " and gave no authority. Check current work.\n" + live;
     const build = (historical: Message[], summary = ""): Context => {
       const request: Message = { role: "user", timestamp: Date.now(), content: summary + live };
       return { systemPrompt: [this.instructions], messages: [...historical, request], tools };
@@ -165,6 +169,7 @@ export class Conversation {
       this.reopen("portable");
       return;
     }
+    this.unapplied = undefined;
     // Preserve the very same verified SDK object including its native payload.
     this.messages = [...turn.context.messages, message, {
       role: "toolResult", toolCallId: call.id, toolName: call.name,
@@ -195,10 +200,16 @@ export class Conversation {
     this.inspection = undefined;
     if (exchange.turn.span === 0) return; // A conditional proposal from loading has no native in-world prefix.
     if (accepted) this.retain(exchange, result);
-    else this.reopen("refusal");
+    else this.recover("refused");
   }
 
-  recover(reason: "provider" | "stale" | "invalid" | "capacity") {
+  recover(reason: "provider" | "stale" | "invalid" | "capacity" | "refused") {
+    // The failed exchange was never appended. A late reply or a bad field
+    // cannot invalidate earlier settled exchanges in this visit.
+    if (reason === "invalid" || reason === "stale" || reason === "refused") {
+      this.unapplied = reason;
+      return;
+    }
     this.reopen(reason);
   }
 

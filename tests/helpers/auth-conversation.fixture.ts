@@ -235,6 +235,20 @@ if (Bun.env.EXPECT_DEBUG === "1") {
       assert.ok(!result.call && result.refusal, "Mutation " + i + " authorized");
     }
 
+    // A verified, syntactically complete exchange with a bad argument can
+    // safely report the field defined in our schema. Never echo the value.
+    for (const [bad, expected] of [
+      [{count:canary}, "Invalid count (expected number)."],
+      [{count:2,[canary]:true}, "Invalid arguments (remove unlisted fields)."],
+    ] as const) {
+      next = () => new Response(encode(frames({ ...validCall, arguments: JSON.stringify(bad) })),
+        { headers:{ "content-type":"text/event-stream" } });
+      const result = await inferConversation(session, context, {signal});
+      assert.equal(result.refusal, "invalid_tool");
+      assert.equal(result.correction, expected);
+      assert(!result.correction.includes(canary));
+    }
+
     // Same call_id with a different item ID would collide on the next POST.
     next = () => new Response(encode(frames({ ...validCall, name: "submit", id: "fc_later" })));
     assert.equal((await inferConversation(wrapped, replay, { signal })).refusal, "invalid_tool");

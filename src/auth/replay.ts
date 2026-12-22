@@ -78,9 +78,30 @@ function priorCallIds(context: Context): Set<string> {
   return ids;
 }
 
+// Keep explanations useful without copying a rejected value or an arbitrary
+// unrecognized key into the event log or back into the model's prompt.
+function describeIssue(schema: unknown, issue: z.core.$ZodIssue) {
+  const keys = new Set<string>();
+  JSON.stringify(schema, (name, value) => {
+    if (name === "properties" && isRecord(value))
+      for (const key of Object.keys(value)) keys.add(key);
+    return value;
+  });
+  const path = issue.path.slice(0, 7).map(p => typeof p === "number" && p >= 0 && p < 1000 ? p
+    : typeof p === "string" && keys.has(p) && /^[a-zA-Z0-9_]{1,48}$/.test(p) ? p : "?").join(".");
+  const reason = issue.code === "too_big" ? "maximum " + issue.maximum
+    : issue.code === "too_small" ? "minimum " + issue.minimum
+    : issue.code === "invalid_type" ? "expected " + issue.expected
+    : issue.code === "invalid_union" ? "choose one of the listed forms with all its required fields"
+    : issue.code === "unrecognized_keys" ? "remove unlisted fields"
+    : "use a listed value and format";
+  return "Invalid " + (path || "arguments") + " (" + reason + ").";
+}
+
 /** Match terminal wire, SDK event, returned block and native replay before authorizing. */
 export function authorizeCall(
   session: Session, context: Context, wire: NativeResponse, end: ToolCall[], message: AssistantMessage,
+  onIssue?: (correction: string) => void,
 ): ToolCall | undefined {
   const { model } = session;
   const { call } = wire;
@@ -98,7 +119,11 @@ export function authorizeCall(
   // The SDK's validation helper intentionally repairs arguments. Use the
   // declared JSON schema directly and accept only identity-preserving parses.
   const parsed = z.fromJSONSchema(tool.parameters).safeParse(call.arguments);
-  if (!parsed.success || !isDeepStrictEqual(parsed.data, call.arguments)) return;
+  if (!parsed.success) {
+    if (parsed.error.issues[0]) onIssue?.(describeIssue(tool.parameters, parsed.error.issues[0]));
+    return;
+  }
+  if (!isDeepStrictEqual(parsed.data, call.arguments)) return;
   const replay = sanitizeOpenAIResponsesAssistantHistoryItemsForReplay(payload.items, { keepItemStatus: true });
   if (!replay || replay.length !== payload.items.length || !matchesNativeItem(call, replay[position], true)) return;
   verified.set(message, { session, call, fingerprint: Bun.hash(JSON.stringify(message)),

@@ -38,7 +38,7 @@ test("the strict tool and future views use the same bounded selector language", 
   checkSchema(observationParameter);
   const good = { view: "places", subject: "spawner", limit: 2 };
   for (const query of [
-    { ...good, limit: 9 }, { ...good, run: "foreign" }, { ...good, subject: "../private" },
+    { ...good, limit: 0 }, { ...good, limit: 1.5 }, { ...good, limit: Number.MAX_SAFE_INTEGER+1 }, { ...good, run: "foreign" }, { ...good, subject: "../private" },
     { ...good, dimension: "any" }, { ...good, since: 9, until: 8 }, { ...good, radius: -1 },
     { ...good, sql: "untrusted" }, { view: "raw" }, { view: "chunk" }, { view: "move" },
   ]) {
@@ -340,4 +340,24 @@ test("a long survey retains a distinct return landmark and admitted outcomes und
   const readAll = read(m, ...["events", "work", "encounters", "places"].map(view => ({ view, limit: 8 })));
   expect(Buffer.byteLength(JSON.stringify(readAll))).toBeLessThan(8000);
   expect(m.accept(basis, ask({ watches: [contact] }))).toMatchObject({ incomplete: ["local"] });
+});
+
+test("requesting a longer list keeps the plan and paginates without enlarging the result", () => {
+  const m = new ObservationMemory();
+  const nearest = Array.from({length: 16}, (_,i) => site("chest", 50+i));
+  m.observe({...state(10),travelLeads:{ nearest }});
+  const q = {view:"places", subject:"chest", sort:"highest", limit:32};
+  const page = read(m,q).results[0]!;
+  expect(page.total).toBe(16);
+  expect(page.rows).toHaveLength(8);
+  expect(page.omitted).toBe(8);
+  expect(page.cursor).toBeTruthy();
+  const rest = read(m,{...q,cursor:page.cursor}).results[0]!;
+  expect(rest.rows).toHaveLength(8);
+  expect(rest.rows?.[0]?.ref).not.toEqual(page.rows?.[0]?.ref);
+  expect(rest.omitted).toBe(0);
+  expect(m.accept(m.view(),ask({read:[q]})).admitted).toBeTrue();
+  const view = m.view().readings;
+  if (!view || "error" in view) throw Error("missing reading");
+  expect(view.results[0]?.rows).toHaveLength(8);
 });

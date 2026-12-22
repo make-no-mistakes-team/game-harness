@@ -130,7 +130,10 @@ export class ObservationQueries {
       if (q.sort === "summary") return { view: q.view, total, summary: summary(rows) };
       const selected = [];
       let bytes = 0;
-      for (const f of rows.slice(offset, offset + (q.limit ?? 4))) {
+      // A caller asking for more rows follows the same cursor as a caller
+      // whose result hit the byte limit. Never size a buffer from this hint.
+      const limit = Math.min(8, q.limit ?? 4);
+      for (const f of rows.slice(offset, offset + limit)) {
         const current = f.site && latest.get(f.site);
         const row = evidence(f, basis, current === f.ref ? undefined : current);
         if (basis.revision !== frame.revision && row.presence === "current") row.presence = "historical";

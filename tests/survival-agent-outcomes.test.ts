@@ -97,3 +97,17 @@ test("opening conditions have no authority over a later, unsafe or incompatible 
     expect(bindOpening(offer,{...observations,...patch})).toBeUndefined();
   expect(parseOpening({...offer,settle:true})).toBeUndefined();
 });
+
+test("a food order can ask for more observations than fit on one page", () => {
+  const request = {...submission({tasks:[{kind:"gather_food",target:"food",count:5}]}),
+    observation: {read:["places","passages","encounters"].map(view=>({
+      view,subject:null,near:null,radius:null,since:null,until:null,dimension:null,
+      outcome:null,sort:null,limit:16,cursor:null,
+    })),watches:null,remove:null},
+  };
+  expect(z.fromJSONSchema(JSON.parse(JSON.stringify(planTool.parameters))).safeParse(request).success).toBeTrue();
+  const plan = ok(parse(request));
+  expect(plan.tasks[0]).toMatchObject({kind:"gather_food",count:5});
+  expect(plan.observation?.read?.[2]?.limit).toBe(16);
+  expect(typeof parse({...request,tasks:[order({...reach,radius:2048})]})).toBe("string");
+});

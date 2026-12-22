@@ -1,6 +1,9 @@
+import { mkdtemp, open, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { expect, test } from "bun:test";
 import { poolInterruptions, type ReviewedPlay } from "../src/agent/interruptions.ts";
-import { reviewPauseJournal, type ProviderPendingSpan } from "../src/agent/pause-evidence.ts";
+import { finalPauseEvidence, reviewPauseJournal, type ProviderPendingSpan } from "../src/agent/pause-evidence.ts";
 
 const ns = (ms: number) => 4_000_000_000n + BigInt(Math.round(ms * 1e6));
 type Change = [ms: number, state: string];
@@ -29,14 +32,14 @@ function part(start: number, end: number, disposition: ReviewedPlay["disposition
   return { startNs: ns(start), endNs: ns(end), disposition, evidence, ...extra };
 }
 
-test("v1 retains strict rolling and single alerts while interruption floors are inclusive", () => {
+test("v2 retains strict rolling and single alerts while interruption floors are inclusive", () => {
   const result = playback([
     [0, "idle"], [500, "route"], [2_000, "idle"], [3_000, "crack"],
     [12_000, "idle"], [15_000, "crack"], [22_000, "idle"], [22_501, "route"],
     [42_000, "idle"], [43_001, "route"],
   ], 44_000);
   expect(result).toMatchObject({
-    version: "survival-pause/v1", diagnostic: "threshold_flagged",
+    version: "survival-pause/v2", diagnostic: "threshold_flagged",
     allGameplay: {
       longestIdleMs: 3_000, over3000: { count: 0 },
       over500In20s: { qualifyingEpisodes: 4, maxInWindow: 2, violationPairCount: 2 },
@@ -260,4 +263,44 @@ test("pooling weights individual pauses, retains missing attempts and never eras
     atLeast500Ms: { count: 21, meanMs: 22_900 / 21, lostFraction: 22_900 / 500_000 },
     atLeast1000Ms: { count: 2, meanMs: 5_750 },
   });
+});
+
+test("every long pause survives the report and every rolling pair has the original onset", () => {
+  const changes: Change[] = [];
+  for (let i = 0; i < 30; i++) changes.push([i * 4_000, "idle"], [i * 4_000 + 3_900, "route"]);
+  const evidence = playback(changes, 120_000, { providerSpans: [
+    {startNs:ns(0),endNs:ns(120_000),terminalObserved:true}
+  ]});
+  for (const data of [evidence.allGameplay!,evidence.providerOverlap!.episodes]) {
+    expect(data.over3000.count).toBe(30);
+    expect(data.over3000.witnesses.map(w => w.startTick)).toEqual(changes.filter((_,i) => i%2===0).map((_,i) => i*2));
+    const roll = data.over500In20s;
+    expect(roll.violationPairCount).toBe(110);
+    expect(roll.qualifyingOnsetsMs).toEqual(Array.from({length:30},(_,i) => i*4_000));
+    expect(roll.pairRanges.at(-1)).toEqual([25,29]);
+    expect(roll.pairRanges.reduce((n,[first, end]) => n+end-first,0)).toBe(roll.violationPairCount);
+  }
+});
+
+test("streamed journals can grow through several hours of pulses without hiding a late stall", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pause-review-"));
+  const file = join(dir, "native-pause-timeline.tsv");
+  try {
+    const handle = await open(file, "wx", 0o600);
+    const rows = 362_000;
+    try {
+      await handle.writeFile(`v1\t${basename(dir)}\nstate\t${ns(0)}\t0\troute\n`);
+      for (let first = 0; first < rows; first += 1000) {
+        let block = "";
+        for (let i = first + 1; i <= first + 1000; i++)
+          block += `pulse\t${ns(500*i)}\t${10*i}\n`;
+        await handle.writeFile(block);
+      }
+      await handle.writeFile(`state\t${ns(rows*500)}\t${rows*10}\tidle\nend\t${ns(rows*500+9400)}\t${rows*10+188}\tgoal_completed\n`);
+      expect((await handle.stat()).size).toBeGreaterThan(10_240_000);
+    } finally { await handle.close(); }
+    const result = await finalPauseEvidence(dir,{runStartedNs:0n,cutoffNs:ns(rows*500+10000)});
+    expect(result).toMatchObject({reason:"goal_completed",rightCensored:false,
+      allGameplay:{over3000:{count:1,witnesses:[{startTick:rows*10,durationMs:9400}]}}});
+  } finally { await rm(dir,{recursive:true,force:true}); }
 });

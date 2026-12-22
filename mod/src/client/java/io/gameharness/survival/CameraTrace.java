@@ -18,9 +18,7 @@ import java.util.concurrent.locks.LockSupport;
  * actual response, including pitch clamps. Never difference across a gap.
  */
 final class CameraTrace implements AutoCloseable {
-    static final int MAX_BYTES = 32 * 1024 * 1024;
     private static final String HEADER = "monoNs,wallMs,tick,dtUs,gap,dropped,mode,yawMd,pitchMd,dYawMd,dPitchMd,errorYawMd,errorPitchMd\n";
-    private static final String LIMIT = "#limit\n";
 
     // One client producer and one private writer. Publish a slot only after
     // filling it and recycle it only after the writer has finished reading.
@@ -34,14 +32,10 @@ final class CameraTrace implements AutoCloseable {
     private int dropped;
 
     CameraTrace(Path directory, long startWallMs) {
-        this(directory, startWallMs, MAX_BYTES);
-    }
-
-    CameraTrace(Path directory, long startWallMs, int budget) {
         this.startWallMs = startWallMs;
         for (int i = 0; i < frames.length; ++i) frames[i] = new Frame();
         writer = Thread.ofPlatform().name("camera-trace").daemon().start(
-            () -> write(directory.resolve("camera-frames.csv"), budget));
+            () -> write(directory.resolve("camera-frames.csv")));
     }
 
     void gap() {
@@ -103,28 +97,20 @@ final class CameraTrace implements AutoCloseable {
         }
     }
 
-    private void write(Path file, int budget) {
+    private void write(Path file) {
         try (var channel = FileChannel.open(file, Set.of(StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW),
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
              var out = new BufferedWriter(Channels.newWriter(channel, StandardCharsets.US_ASCII))) {
             var line = new StringBuilder(256);
             char[] chars = new char[256];
             out.write(HEADER);
-            int bytes = HEADER.length();
             for (;;) {
                 boolean done = closed;
                 long end = published;
                 while (consumed < end) {
                     frames[(int) (consumed % frames.length)].format(line);
-                    // Reserve space for the terminal marker, including any
-                    // dropped tail. Missing markers mean interrupted evidence.
-                    if (bytes + line.length() + 24 > budget) {
-                        out.write(LIMIT);
-                        return;
-                    }
                     line.getChars(0, line.length(), chars, 0);
                     out.write(chars, 0, line.length());
-                    bytes += line.length();
                     ++consumed;
                 }
                 if (done) {

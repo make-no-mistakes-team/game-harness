@@ -20,12 +20,10 @@ final class AgentPauseEpisodes {
         Work(String state) { this.state = state; }
     }
 
-    private static final int MAX_ROWS = 163_840;
     private static final long HEARTBEAT_NS = 500_000_000L;
     private static final long MAX_WITNESS_INTERVAL_NS = 150_000_000L;
     private BufferedWriter out;
     private long lastNs, lastTick, lastPulse;
-    private int rows;
     private boolean firstInput;
     private String state = "idle";
 
@@ -51,12 +49,6 @@ final class AgentPauseEpisodes {
         if (out == null) return;
         long now = System.nanoTime();
         try {
-            // One sample can append a state, first input, and heartbeat.
-            if (rows >= MAX_ROWS - 3) {
-                line("limit", lastNs, lastTick, null);
-                stopWriting();
-                return;
-            }
             // A new sample witnesses at most one regular tick interval. Never
             // fill a stopped client's wall time with an old work classification.
             String observed = now - lastNs > MAX_WITNESS_INTERVAL_NS ? "unsampled"
@@ -108,7 +100,6 @@ final class AgentPauseEpisodes {
             out.write(value);
         }
         out.newLine();
-        ++rows;
     }
 
     private void stopWriting() {

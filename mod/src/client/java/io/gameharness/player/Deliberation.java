@@ -49,7 +49,7 @@ final class Deliberation {
         if (ids.add(id)) ready.add(new Option(id,verb,item,at,entity,reason,score));
     }
     void evaluate(Scene s, Policy policy,java.util.function.ToDoubleFunction<Cell> danger) {
-        sites.begin(s,memory::read,danger);
+        sites.begin(s,memory::geometry,danger);
         ready.clear(); reasons.clear(); ids.clear(); direction=null;
         if (s.food()<=16 && policy.permits("eat"))
             for (var item : List.of("cooked_beef","cooked_porkchop","bread","cooked_mutton","baked_potato","apple"))
@@ -141,7 +141,7 @@ final class Deliberation {
         if(!p.permits("build")) {reasons.add("placement forbidden");return;}
         for (int[] d : new int[][]{{1,0},{-1,0},{0,1},{0,-1}}) {
             Cell stand=s.feet().plus(d[0],0,d[1]);
-            if(Navigation.safe(memory::read,stand) && memory.read(stand.down()).surface()==Scene.Surface.SOLID
+            if(Navigation.safe(memory::geometry,stand) && memory.read(stand.down()).surface()==Scene.Surface.SOLID
                     && memory.read(stand).surface()==Scene.Surface.AIR)
                 add("place",need.subject(),stand.down(),-1,"prepare workspace",value+8);
         }
@@ -199,7 +199,7 @@ final class Deliberation {
             var state=memory.read(site);
             if(state==null)continue;
             if(direction==null) direction=site;
-            var approach=sites.quote(site,p.permits("travel"));
+            var approach=memory.lastSeen(site)<0 ? null : sites.quote(site,p.permits("travel"));
             boolean contact=site.equals(s.hit());
             if(!contact && approach==null) {
                 if(lead==null)lead=site;

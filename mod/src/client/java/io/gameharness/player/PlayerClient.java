@@ -25,6 +25,7 @@ public final class PlayerClient implements ClientModInitializer {
     private Executive.Decision decision;
     private int tick,life=1,visit=1,deathAt;
     private String dimension,goal,recipe;
+    private boolean project;
     private boolean allowRespawn,dead,asked,finished,reported,done;
     private int menuRevision,opened;
     private String product;
@@ -123,7 +124,10 @@ public final class PlayerClient implements ClientModInitializer {
         if(!scene.menu() && (won || reported))finished=true;
         if(finished)motion.release(client);
         else execute(client);
-        if(tick==1 || respawn || tick%5==0 || finished)
+        // The strategy handoff and progress file identify the same
+        // physical state, including a terminal tick between polls.
+        project=link.shouldProject(scene,executive,decision,finished || respawn);
+        if(project)
             link.progress(tick,life,"playing",true,here,scene,
                 workshop.busy()?workshop.status():decision.reason(),won,reported,respawn);
     }
@@ -176,6 +180,6 @@ public final class PlayerClient implements ClientModInitializer {
     }
     private void end(MinecraftClient client) {
         if(!done && decision!=null)
-            link.publish(scene,executive,decision,motion.applied(),motion.takeSamples(),workshop.busy()?workshop.status():"");
+            link.publish(scene,executive,decision,motion.applied(),motion.takeSamples(),workshop.busy()?workshop.status():"",project);
     }
 }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, open, readdir, writeFile, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { openEntry } from "./directory.ts";
 import { macOS } from "./platform.ts";
 import { basename, join } from "node:path";
@@ -25,7 +25,7 @@ const cursor = z.strictObject({
 });
 const receipt = z.strictObject({
   v: z.literal(1), perception: z.literal("ordinary"), sharing: z.literal("selected-model-on-opt-in"),
-  cursor, save: digest, seal: digest,
+  cursor, save: digest, terrain: digest.optional(), seal: digest,
 });
 const cleanExit = z.object({ code: z.literal(0), signal: z.null() });
 const closure = z.object({
@@ -147,6 +147,64 @@ async function saveIdentity(world: string | number, signal?: AbortSignal) {
   return hash.digest("hex");
 }
 
+// Only materialized player observations move to a child branch. Raw
+// history, live contacts, capture and policy files stay with the parent.
+async function terrainIdentity(root: number | string, output?: string, signal?: AbortSignal) {
+  const player = await openEntry(root, "player", "directory");
+  try {
+    const base = await player.stat();
+    const hash = createHash("sha256");
+    const expiry = AbortSignal.timeout(30_000);
+    const names = async (dir: FileHandle) =>
+      (macOS ? listPinned(dir.fd) : await readdir(`/proc/self/fd/${dir.fd}`)).sort();
+    const check = async (entry: FileHandle, directory: boolean) => {
+      const stat = await entry.stat();
+      if (stat.uid !== process.getuid?.() || stat.dev !== base.dev || (stat.mode & 0o077) ||
+          !(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1 && stat.size <= 2 ** 20))
+        throw Error("Invalid observation archive.");
+      return stat;
+    };
+    await check(player, true);
+    let count = 0;
+    async function visit(dir: FileHandle, folder: string) {
+      try {
+        const before = await check(dir, true);
+        for (const name of await names(dir)) {
+          signal?.throwIfAborted();
+          expiry.throwIfAborted();
+          if (!folder && name === "history.gz") continue;
+          if (!folder && /^index_minecraft@(overworld|the_nether|the_end)=[a-z0-9_]+$/.test(name)) {
+            if (output) await mkdir(join(output, name), { mode: 0o700 });
+            await visit(await openEntry(dir.fd, name, "directory"), name);
+            continue;
+          }
+          if (!(folder ? /^-?\d+_-?\d+_-?\d+\.bits$/ :
+              /^minecraft@(overworld|the_nether|the_end)_-?\d+_-?\d+_-?\d+\.section$/).test(name))
+            throw Error("Unexpected or unfinished observation archive.");
+          const file = await openEntry(dir.fd, name);
+          try {
+            const stat = await check(file, false);
+            const bytes = Buffer.alloc(stat.size);
+            let offset = 0;
+            while (offset < stat.size) {
+              const { bytesRead } = await file.read(bytes, offset, stat.size-offset, offset);
+              if (!bytesRead) throw Error("Incomplete observation archive.");
+              offset += bytesRead;
+            }
+            if ((await check(file, false)).ctimeMs !== stat.ctimeMs) throw Error("Observations changed.");
+            hash.update(JSON.stringify([folder, name, bytes.length])).update(bytes);
+            if (!folder) count++;
+            if (output) await writeFile(join(output, folder, name), bytes, { mode: 0o600, flag: "wx" });
+          } finally { await file.close(); }
+        }
+        if ((await check(dir, true)).ctimeMs !== before.ctimeMs) throw Error("Observation directory changed.");
+      } finally { await dir.close(); }
+    }
+    await visit(await openEntry(player.fd, "world", "directory"), "");
+    if (count) return hash.digest("hex");
+  } finally { await player.close(); }
+}
+
 function checksum(run: string, end: object, fields: object, text: string) {
   return createHash("sha256").update(JSON.stringify([run, end, fields])).update(text).digest("hex");
 }
@@ -184,8 +242,10 @@ export function collectWorldMemory() {
       if (!final || !end.success || !aligned(end.data, final.point)) return;
       const { text } = final;
       if (Buffer.byteLength(text) > MAX_BYTES) return;
+      const terrain = await terrainIdentity(dir).catch(() => undefined);
       const fields = { v: 1, perception: "ordinary", sharing: "selected-model-on-opt-in",
-        cursor: final.point, save: save ?? await saveIdentity(join(dir, "server/world")) } as const;
+        cursor: final.point, save: save ?? await saveIdentity(join(dir, "server/world")),
+        ...(terrain ? { terrain } : {}) } as const;
       return {
         receipt: { ...fields, seal: checksum(basename(dir), end.data, fields, text) },
         publish: () => writeFile(join(dir, FILE), text, { mode: 0o600, flag: "wx" }),
@@ -254,15 +314,36 @@ export function closedWorldMemory(run: string, outcome: unknown, proof: unknown)
     const history: unknown = JSON.parse(text);
     return isObservationHistory(history) ? history : undefined;
   }
+  async function install(parent: number, destination: string, signal: AbortSignal) {
+    if (!fields.terrain) return false;
+    const player = join(destination, "player");
+    await mkdir(player, { recursive: true, mode: 0o700 });
+    const staging = await mkdtemp(join(player, ".observations-"));
+    try {
+      if (await terrainIdentity(parent, staging, signal) !== fields.terrain) return false;
+      signal.throwIfAborted();
+      await rename(staging, join(player, "world"));
+      return true;
+    } finally { await rm(staging, { recursive: true, force: true }); }
+  }
+  const verified = new WeakSet<ObservationHistory>();
   return {
     async restore(reader: ReadPrivateFile, copy: string, slot: string, signal: AbortSignal) {
       if (binding.executionSlot !== slot) return;
       const history = await read(reader);
-      if (history && await saveIdentity(copy, signal) === fields.save) return history;
+      if (history && await saveIdentity(copy, signal) === fields.save) {
+        verified.add(history);
+        return history;
+      }
     },
-    async preserve(reader: ReadPrivateFile, staging: string) {
+    async terrain(history: ObservationHistory, parent: number, destination: string, signal: AbortSignal) {
+      return verified.has(history) && install(parent, destination, signal);
+    },
+    async preserve(reader: ReadPrivateFile, staging: string, parent?: number, signal?: AbortSignal) {
       const history = await read(reader);
-      if (history) await writeFile(join(staging, FILE), JSON.stringify(history), { mode: 0o600, flag: "wx" });
+      if (!history) return;
+      if (parent !== undefined && signal) await install(parent, staging, signal).catch(() => false);
+      await writeFile(join(staging, FILE), JSON.stringify(history), { mode: 0o600, flag: "wx" });
     },
   };
 }

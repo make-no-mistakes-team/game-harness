@@ -46,6 +46,7 @@ public final class WorldMemory implements AutoCloseable {
     private static final class Page {
         final Voxel[] blocks = new Voxel[SIZE];
         final BitSet known = new BitSet(SIZE);
+        final BitSet observed=new BitSet();
         final BitSet contradicted = new BitSet();
         final int[] ticks = new int[SIZE];
         final long token;
@@ -91,7 +92,7 @@ public final class WorldMemory implements AutoCloseable {
         if (!next.equals(scope)) {
             // Remember terrain across a respawn, never trigger a skill
             // that requires a live sighting on another life or visit.
-            pages.values().forEach(p -> java.util.Arrays.fill(p.ticks,0));
+            pages.values().forEach(p -> { java.util.Arrays.fill(p.ticks,0);p.observed.clear(); });
             recalled.clear();
             sightings.clear();
             scope = next;
@@ -140,6 +141,7 @@ public final class WorldMemory implements AutoCloseable {
         for (var seen : scene.observations()) {
             var p = page(Key.of(scope.dimension(), seen.cell()));
             int i = index(seen.cell());
+            p.observed.set(i);
             var old = p.blocks[i];
             var block = reconcile(old,seen.block());
             boolean named = !contact(seen.block());
@@ -198,6 +200,18 @@ public final class WorldMemory implements AutoCloseable {
     public int contactTick(String kind) {
         var seen = sightings.get(kind);
         return seen == null ? -1 : seen.tick;
+    }
+
+    /** Archived cells are leads, never current collision evidence. Body
+     * contacts can establish support without naming a historical resource. */
+    Voxel geometry(Cell p) {
+        if(scope==null)return null;
+        var section=page(Key.of(scope.dimension(),p));
+        int i=index(p);
+        if(!section.observed.get(i))return null;
+        var block=section.blocks[i];
+        if(block==null || section.ticks[i]!=0 || contact(block))return block;
+        return new Voxel(block.clear()?"contact_air":"contact_support",block.surface(),block.height());
     }
 
     public Voxel read(Cell p) {

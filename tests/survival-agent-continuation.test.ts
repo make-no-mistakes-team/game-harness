@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, cp, link, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir as systemTmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -380,4 +380,45 @@ test("portal preservation rejects path aliases and symlinks inside the world", a
     await expect(preservePortalWorld(portalName, runs)).rejects.toThrow();
     await expect(lstat(checkpoint)).rejects.toMatchObject({ code: "ENOENT" });
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("only a save-aligned continuation inherits indexed terrain, never live history", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-terrain-"));
+  try {
+    const { run, outcome, world } = await rememberedPortal(root);
+    const archive = join(run, "player/world");
+    const index = "index_minecraft@the_nether=gold_ore";
+    const cell = "minecraft@the_nether_-2_0_3.section";
+    await mkdir(join(archive, index), { recursive: true, mode: 0o700 });
+    await writeFile(join(archive, cell), "section", { mode: 0o600 });
+    await writeFile(join(archive, index, "-2_0_3.bits"), "bits", { mode: 0o600 });
+    await writeFile(join(archive, "history.gz"), "must stay here");
+    const m = collectWorldMemory();
+    m.bridge.finish(observations, cursor);
+    const closed = (await m.prepare(run, outcome))!;
+    expect(closed.receipt.terrain).toHaveLength(64);
+    const source = closedWorldMemory(portalName, outcome, closed.receipt)!;
+    const reader = async () => JSON.stringify(observations);
+    const signal = AbortSignal.timeout(8_000);
+    const parent = await open(run, "r");
+    try {
+      const child = join(root, "child");
+      expect(await source.terrain(observations, parent.fd, child, signal)).toBeFalse();
+      expect(await source.restore(reader, world, "parallel", signal)).toBeUndefined();
+      const verified = (await source.restore(reader, world, "primary", signal))!;
+      expect(await source.terrain(verified, parent.fd, child, signal)).toBeTrue();
+      expect(await readFile(join(child, "player/world", cell), "utf8")).toBe("section");
+      expect(await readFile(join(child, "player/world", index, "-2_0_3.bits"), "utf8")).toBe("bits");
+      await expect(lstat(join(child, "player/world/history.gz"))).rejects.toMatchObject({ code:"ENOENT" });
+      await writeFile(join(archive, cell), "changed");
+      expect(await source.terrain(verified, parent.fd, join(root, "other"), signal)).toBeFalse();
+      await expect(lstat(join(root, "other/player/world"))).rejects.toMatchObject({ code:"ENOENT" });
+      await writeFile(join(archive, "pending"), "");
+      expect((await m.prepare(run, outcome))?.receipt.terrain).toBeUndefined();
+      await rm(join(archive, "pending"));
+      await rm(join(archive, cell));
+      await symlink(join(archive, "history.gz"), join(archive, cell));
+      expect((await m.prepare(run, outcome))?.receipt.terrain).toBeUndefined();
+    } finally { await parent.close(); }
+  } finally { await rm(root,{ recursive:true, force:true }); }
 });

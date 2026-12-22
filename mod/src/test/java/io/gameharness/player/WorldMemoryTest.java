@@ -39,6 +39,20 @@ final class WorldMemoryTest {
         assertFalse(map.loading(site));
     }
 
+    @Test void aRememberedLandingRequiresNewEvidenceBeforeASecondVisitCanUseIt() {
+        var map=new WorldMemory();
+        map.update(view(1,new Seen(AT,ORE)));
+        assertEquals(ORE,map.geometry(AT));
+        map.update(view(2,2,2,HOME));
+        assertEquals(ORE,map.read(AT));
+        assertNull(map.geometry(AT));
+        map.update(view(3,2,2,HOME,new Seen(AT,FLOOR)));
+        assertEquals("contact_support",map.geometry(AT).id());
+        assertEquals(-1,map.lastSeen(AT));
+        map.update(view(4,2,2,HOME,new Seen(AT,AIR)));
+        assertEquals(AIR,map.geometry(AT));
+    }
+
     @Test void visibleChangesReplaceLeadsButTheAbsenceOfASampleDoesNot() {
         var map = new WorldMemory();
         assertNull(map.read(AT));

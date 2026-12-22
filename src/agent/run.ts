@@ -63,6 +63,7 @@ type Exit = { code: number | null; signal: NodeJS.Signals | null };
 type Owned = { child: ChildProcess; closed: Promise<Exit>; exit?: Exit };
 type Progress = {
   failure?: string;
+  visit?: number;
   stall_phase?: string;
   stall_detail?: string;
   dimension?: string;
@@ -793,7 +794,7 @@ export async function preservePortalWorld(run: string, runs = RUNS): Promise<str
       }
     }
     // The optional companion can fail independently of the checkpoint.
-    await source.memory?.preserve(pinned.read, staging).catch(() => {});
+    await source.memory?.preserve(pinned.read, staging, pinned.fd, signal).catch(() => {});
     await rename(staging, destination);
     staging = undefined;
     return destination;
@@ -814,6 +815,7 @@ async function readProgress(file: string): Promise<Progress | null> {
   if (!Number.isSafeInteger(value?.tick) || typeof value.status !== "string" || typeof value.goal !== "string" ||
       typeof value.won !== "boolean" || typeof value.alive !== "boolean" || (!value.alive && value.won) ||
       (value.goal === "custom" && value.won) ||
+      (value.visit !== undefined && (!Number.isSafeInteger(value.visit) || value.visit <= 0)) ||
       (value.custom_complete !== undefined && typeof value.custom_complete !== "boolean") ||
       (value.end_visited !== undefined && typeof value.end_visited !== "boolean") ||
       (value.credits_seen !== undefined && typeof value.credits_seen !== "boolean") ||
@@ -1279,6 +1281,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
               .catch(() => undefined);
             startup.throwIfAborted();
             if (!restored) throw new Stop("failed", "Reconnect requires the original account, unchanged save and intact retry record.");
+            if (rememberWorld && executionSlot && source.memory) {
+              const initial = await source.memory.restore(pinned.read, destination, executionSlot, startup).catch(() => undefined);
+              if (initial) restored.initial = initial;
+            }
           } else if (rememberWorld && pinned && executionSlot) {
             restored = { initial: await source.memory?.restore(pinned.read, destination, executionSlot, startup)
               .catch(() => undefined) };
@@ -1372,7 +1378,18 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
           if (memory && source && (rememberWorld || reconnect)) {
             const matches = verifiedPlayerFile && beforeStats?.file === verifiedPlayerFile;
             if (reconnect && !matches) throw new Stop("failed", "Reconnect requires the original Launcher profile.");
-            if (matches && restored) Object.assign(memory.bridge, restored);
+            if (matches && restored) {
+              Object.assign(memory.bridge, restored);
+              if (rememberWorld && restored.initial && source.memory) {
+                const parent = await pinSavedRun(source, startup);
+                try {
+                  const loaded = parent && await source.memory.terrain(restored.initial, parent.fd, dir, startup)
+                    .catch(() => false);
+                  startup.throwIfAborted();
+                  await record("terrain_memory", { loaded: !!loaded });
+                } finally { await parent?.close(); }
+              }
+            }
             if (reconnect) {
               await record("reconnect_ready", { parentRun, hasContext: !!memory.bridge.reconnect });
               console.log(memory.bridge.reconnect ? "Reconnecting with the saved observations and strategy." :

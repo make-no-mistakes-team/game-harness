@@ -87,6 +87,7 @@ final class PlayerChannel implements AutoCloseable {
             row.addProperty("status",status);row.addProperty("won",alive&&won);
             row.addProperty("custom_complete",alive&&reported);
             if(s!=null) {
+                row.addProperty("visit",s.visit());
                 row.addProperty("x",s.position().x());row.addProperty("y",s.position().y());row.addProperty("z",s.position().z());
                 row.addProperty("health",s.health());
                 var items=new JsonObject();
@@ -101,13 +102,17 @@ final class PlayerChannel implements AutoCloseable {
         });
     }
 
-    void publish(Scene s,Executive exec,Executive.Decision action,Motion.Applied input,List<Motion.Sample> frames,String auxiliary) {
+    boolean shouldProject(Scene scene,Executive executive,Executive.Decision action,boolean terminal) {
+        return terminal || scene.tick()==1 || scene.tick()%5==0 || executive.revision()!=lastRevision
+            || !action.effect().isEmpty() && scene.tick()%2==0;
+    }
+    void publish(Scene s,Executive exec,Executive.Decision action,Motion.Applied input,
+                 List<Motion.Sample> frames,String auxiliary,boolean project) {
         if(started==0)started=System.nanoTime();
         long elapsed=ms();
         int revision=exec.revision();
         var motion=exec.movement();
         int stalled=exec.stalled(s.tick());
-        boolean project=s.tick()%5==0||revision!=lastRevision||!action.effect().isEmpty()&&s.tick()%2==0;
         lastRevision=revision;
         var goals=exec.policy().goals();
         var goal=goals.isEmpty()?runGoal:goals.getFirst().subject();
@@ -124,7 +129,7 @@ final class PlayerChannel implements AutoCloseable {
             row.addProperty("effect",action.effect());row.addProperty("hold",action.hold());
             row.add("rejected",JSON.toJsonTree(action.rejected()));row.add("choices",JSON.toJsonTree(action.choices()));
             row.add("target",JSON.toJsonTree(action.target()));row.add("inputs",JSON.toJsonTree(input));
-            if(project && !closed) {
+            if(project) {
                 var state=row.deepCopy();
                 state.add("landmarks",JSON.toJsonTree(landmarks));state.add("inventory",JSON.toJsonTree(s.inventory()));
                 state.add("contacts",JSON.toJsonTree(s.contacts()));

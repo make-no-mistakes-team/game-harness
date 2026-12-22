@@ -196,7 +196,7 @@ public final class Executive implements AutoCloseable {
         previous=s;
         rejected.clear();
         if(s.menu())return decision(Frame.release(),"menu","cursor owned by interface",null,"",null);
-        var urgent=defense.protect(s,policy,memory::read);
+        var urgent=defense.protect(s,policy,memory::geometry);
         if(urgent!=null) {
             clearRoute(); evaluated=-100;
             if(defense.lastEffectTick()==s.tick()) {effect="safety improved";lastProgress=s.tick();}
@@ -209,7 +209,7 @@ public final class Executive implements AutoCloseable {
             "surface","regain breathable footing",null,"",null);
         if(!s.grounded() && expected!=null && last!=null && last.frame().move()!=null) {
             var f=last.frame();
-            if(Navigation.safe(memory::read,expected))
+            if(Navigation.safe(memory::geometry,expected))
                 return decision(new Frame(f.move(),false,false,false,f.gaze(),f.mode(),NONE,null,null,-1),
                     "land","finish verified step",expected,"",null);
             clearRoute();
@@ -312,7 +312,7 @@ public final class Executive implements AutoCloseable {
             if(contact==null)return null;
             if(item.verb().equals("hunt")) {
                 if(!contact.kind().equals(item.subject()))return null;
-                var action=defense.pursue(s,policy,memory::read,contact);
+                var action=defense.pursue(s,policy,memory::geometry,contact);
                 if(action!=null)return decision(action,"hunt",defense.reason(),contact.position().cell(),"",null);
             } else if(!item.subject().equals(contact.drop()))return null;
             p=contact.position().cell();
@@ -332,7 +332,7 @@ public final class Executive implements AutoCloseable {
                 if(block==null || mine&&!item.subject().equals(block.id()) ||
                         !mine&&!place&&!(item.verb().equals("craft")?"crafting_table":"furnace").equals(block.id()))return null;
                 Point selected=null;
-                boolean brace=mine && last!=null && last.frame().sneak() && Navigation.exposed(memory::read,s.feet());
+                boolean brace=mine && last!=null && last.frame().sneak() && Navigation.exposed(memory::geometry,s.feet());
                 if(mine && !p.equals(s.hit())) {
                     var quote=planner.sites.get(p);
                     if(quote==null) {evaluated=-100;return null;}
@@ -341,7 +341,7 @@ public final class Executive implements AutoCloseable {
                         return approach(s,quote.stance(),0);
                     }
                     if(s.grounded()) {
-                        var live=Worksites.price(memory::read,s.feet(),s.eye(),p,0);
+                        var live=Worksites.price(memory::geometry,s.feet(),s.eye(),p,0);
                         if(live==null) {evaluated=-100;blocked="access changed";return null;}
                         selected=live.aim();
                         Cell face=live.screen()==null ? p : live.screen();
@@ -361,7 +361,7 @@ public final class Executive implements AutoCloseable {
                 if(s.grounded() && (mine ? selected!=null || p.equals(s.hit()) : gap<=4.2)) {
                     if(mine && (p.equals(s.feet().down()) || !safeToCut(p,s))) {blocked="unsafe face";return null;}
                     String tool=mine?Deliberation.pick(s,block.id()):place?item.subject():null;
-                    if(place&&(!policy.permits("build")||policy.spare(s,item.subject())<1||!Navigation.safe(memory::read,p.up())))return null;
+                    if(place&&(!policy.permits("build")||policy.spare(s,item.subject())<1||!Navigation.safe(memory::geometry,p.up())))return null;
                     Point aim=selected!=null ? selected : p.center().plus(0,place?.499:0,0);
                     if(!mine && !p.equals(s.hit()) && s.tick()-committedAt>18 && s.hit()!=null && gap>2.65) {
                         var closer=approach(s,p,1.8);
@@ -389,7 +389,7 @@ public final class Executive implements AutoCloseable {
         if(!s.grounded())return null;
         if(lip==null) {
             if(s.feet().y()-goal.y()<2 || s.feet().horizontal(goal)>12 || goal.equals(s.hit()))return null;
-            var option=descent.find(s,memory::read,planner.sites.stances(),goal,q->danger(s,q));
+            var option=descent.find(s,memory::geometry,planner.sites.stances(),goal,q->danger(s,q));
             if(option==null)return null;
             lip=option.lip();lipAt=s.tick();
         }
@@ -399,7 +399,7 @@ public final class Executive implements AutoCloseable {
             if(trip==null)lip=null;
             return trip;
         }
-        var step=descent.step(s,memory::read,lip);
+        var step=descent.step(s,memory::geometry,lip);
         if(step==null){lip=null;return null;}
         if(step.move()==null)return decision(step,"inspect","check landing below the lip",lip.column(),"",null);
         Cell landing=step.move().cell();
@@ -433,10 +433,10 @@ public final class Executive implements AutoCloseable {
         }
         search.request(s,p,radius,Set.copyOf(avoid.keySet()));
         var route=search.ready(s,p,radius);
-        if(route==null)route=Navigation.plan(memory::read,s.feet(),p,radius,60,q->danger(s,q));
+        if(route==null)route=Navigation.plan(memory::geometry,s.feet(),p,radius,60,q->danger(s,q));
         if(route.steps().isEmpty() && !route.reached()) {
             // A background result may predate the most recent view.
-            route=Navigation.plan(memory::read,s.feet(),p,radius,110,q->danger(s,q));
+            route=Navigation.plan(memory::geometry,s.feet(),p,radius,110,q->danger(s,q));
         }
         if(route.steps().isEmpty()) {
             blocked=route.blocker().isEmpty()?"need contact stance":route.blocker();
@@ -468,8 +468,8 @@ public final class Executive implements AutoCloseable {
         if(legIndex>=steps.size()) {leg=null;expected=null;blocked="reached approach";return null;}
         Cell step=steps.get(legIndex);
         boolean centering=step.equals(s.feet());
-        if((!centering&&!Navigation.passable(memory::read,s.feet(),step)) || avoid.containsKey(step)
-                || !Navigation.safe(memory::read,step)) {
+        if((!centering&&!Navigation.passable(memory::geometry,s.feet(),step)) || avoid.containsKey(step)
+                || !Navigation.safe(memory::geometry,step)) {
             blocked="support or clearance changed";leg=null;expected=null;return null;
         }
         if(!step.equals(expected)) {
@@ -478,8 +478,8 @@ public final class Executive implements AutoCloseable {
             avoid.put(step,s.tick()+80);blocked="no measured movement";leg=null;expected=null;return null;
         }
         var gaze=steps.get(Math.min(steps.size()-1,legIndex+4));
-        boolean edge=Navigation.exposed(memory::read,step);
-        double elevation=Navigation.height(memory::read,step)-s.position().y();
+        boolean edge=Navigation.exposed(memory::geometry,step);
+        double elevation=Navigation.height(memory::geometry,step)-s.position().y();
         boolean rise=elevation>.60;
         boolean dropping=elevation<-.3;
         var aim=gaze.base().plus(0,1.1,0);
@@ -518,9 +518,9 @@ public final class Executive implements AutoCloseable {
             }
             Cell bearing=toward!=null?toward:s.feet().plus((int)Math.round(-18*Math.sin(heading)),0,(int)Math.round(18*Math.cos(heading)));
             boolean leave=approaches.tried(s.feet());
-            var v=Navigation.frontier(memory::read,s.feet(),bearing,90,q->danger(s,q),
+            var v=Navigation.frontier(memory::geometry,s.feet(),bearing,90,q->danger(s,q),
                 q->!viewed.containsKey(q),at->!leave || !approaches.tried(at) && at.distance(s.feet())>=2);
-            if(leave && v.isEmpty())v=Navigation.frontier(memory::read,s.feet(),bearing,90,q->danger(s,q),
+            if(leave && v.isEmpty())v=Navigation.frontier(memory::geometry,s.feet(),bearing,90,q->danger(s,q),
                 q->!viewed.containsKey(q),at->!at.equals(s.feet()) && !approaches.tried(at));
             if(v.isPresent()) {
                 var f=v.get();focus=f.focus();
@@ -541,7 +541,7 @@ public final class Executive implements AutoCloseable {
             double a=heading+Math.toRadians(k%2==0?15*k:-15*(k+1));
             int dist=ring==0?2:ring==1?4:8;
             Cell q=s.feet().plus((int)Math.round(-Math.sin(a)*dist),ring==2?1:-1,(int)Math.round(Math.cos(a)*dist));
-            if(memory.read(q)!=null||viewed.containsKey(q)||!lineAvailable(s.eye(),q)) continue;
+            if(memory.geometry(q)!=null||viewed.containsKey(q)||!lineAvailable(s.eye(),q)) continue;
             focus=q;look=q.center();nextScan=s.tick()+14;
             return decision(Frame.look(look),"inspect","check an unknown approach",q,"",null);
         }

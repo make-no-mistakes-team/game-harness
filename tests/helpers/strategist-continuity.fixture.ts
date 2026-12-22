@@ -14,7 +14,7 @@ const root = await mkdtemp(join(tmpdir(), "strategist-continuity-"));
 const model = { provider: "fixture", modelId: "continuity" };
 const signal = new AbortController().signal;
 type Data = Record<string, unknown>;
-let answer: () => Promise<Data | null>;
+let answer: (signal: AbortSignal) => Promise<Data | null>;
 let prompt = "";
 mock.module("../../src/auth/manager.ts", () => ({
   AuthManager: { create: async () => ({
@@ -22,11 +22,11 @@ mock.module("../../src/auth/manager.ts", () => ({
       models: [{ id: model.modelId, provider: model.provider }] }),
     createInferenceSession: () => ({
       signal, model, getApiKey: () => "", sessionId: "test",
-      streamFn: (_model: unknown, context: { messages: { content: string }[] }) => ({
+      streamFn: (_model: unknown, context: { messages: { content: string }[] }, options: {signal: AbortSignal}) => ({
         async *[Symbol.asyncIterator]() {},
         result: async () => {
           prompt = context.messages.at(-1)!.content;
-          const args = await answer();
+          const args = await answer(options.signal);
           if (!args) return { stopReason: "error", errorStatus: 503, content: [] };
           return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: submission({
             rationale: "Plan next work", excavationMode: "safe_staircase", replaceQueue: false, tasks: [], ...args,
@@ -47,7 +47,8 @@ const nearby = { ...idle, id: "reserve-1", when: "nearby" };
 const field = { ...nearby, source: "field" };
 const append = { tasks: [{ kind: "craft", target: "furnace", count: 1, x: null, y: null, z: null }] };
 
-async function scenario(name: string, initial: Data, reply: (save: (patch: Data) => Promise<void>) => Promise<Data | null>) {
+async function scenario(name: string, initial: Data,
+    reply: (save: (patch: Data) => Promise<void>, signal: AbortSignal) => Promise<Data | null>) {
   const dir = join(root, name);
   const mailbox = join(dir, "strategist");
   await mkdir(mailbox, { recursive: true });
@@ -57,7 +58,7 @@ async function scenario(name: string, initial: Data, reply: (save: (patch: Data)
   const save = (patch: Data) => writeFile(join(mailbox, "state.json"), JSON.stringify(Object.assign(state, patch)));
   let poll = Promise.withResolvers<() => void>();
   const waitForPoll = () => new Promise<void>(resume => poll.resolve(resume));
-  answer = () => reply(save);
+  answer = signal => reply(save, signal);
   await save({});
   const strategist = composeMacroStrategist({ model, dir, goal: "diamond", objective: "",
     authDirectory: root, signal, assertDisplay() {} }, waitForPoll);
@@ -93,6 +94,42 @@ async function scenario(name: string, initial: Data, reply: (save: (patch: Data)
 try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
+  for (const phase of ["sampling", "publish", "admission"]) {
+    const food = { ...idle, id: "food", kind: "gather_food", target: "food", count: 6 };
+    const ended = {tick: 25, fieldWork: [], fieldDepartureTick: 24,
+      recentReceipts: [{...food, tick: 25, outcome: "partial", detail: "left the search"}]};
+    let turns = 0, cancelled = false;
+    const run = await scenario("brief-fallback-" + phase, {
+      activeTask: null, fieldWork: [food], combat: {shelterWarranted: false, visibleThreatCount: 1},
+    }, async (save, request) => {
+      if (turns++) return { tasks: [{ kind: "explore", target: "surface", count: 32 }] };
+      if (phase !== "admission") await save(ended);
+      if (phase === "sampling") {
+        await new Promise<void>(resolve => {
+          const timeout = setTimeout(resolve, 1200);
+          request.addEventListener("abort", () => { clearTimeout(timeout); cancelled = true; resolve(); }, {once: true});
+        });
+      }
+      return append;
+    });
+    const published = phase === "admission";
+    assert(prompt.includes("Emergency shelter is unavailable"), "show why a cover order cannot start");
+    assert.equal(run.result().plansPublished, Number(published), phase);
+    if (!published) assert.equal((await run.discard()).reason, "field_departure");
+    if (phase === "sampling") assert(cancelled, "cancel a provably stale call while it is still running");
+    const refused = published ? {appliedPlan: {planId: (await run.readPlan()).planId, tick: 26, accepted: false}} : {};
+    await run.advance(300, {...ended, ...refused, tick: 26});
+    assert.equal(run.result().requests, 2, "one fresh decision after the branch has ended");
+    assert.equal(run.result().providerErrors, 0);
+    const fresh = await run.readPlan();
+    assert.equal(fresh.basisTick, 26);
+    assert.equal(fresh.tasks[0].kind, "explore");
+    assert(prompt.includes("left the search"));
+    await run.ack();
+    await run.advance(250);
+    assert.equal(run.result().requests, 2, "the same departure cannot waive a second cooldown");
+    await run.stop();
+  }
   // A transiently unreadable mailbox should not waste an entire model turn.
   // Read the replacement and repeat the visit check before any publication.
   for (const changed of [false,true]) {

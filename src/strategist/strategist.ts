@@ -19,7 +19,7 @@ import { ExpeditionExperience } from "./experience.ts";
 import { JourneyReview, type TravelSightings } from "./journey-review.ts";
 import { type FieldRule } from "./field-work.ts";
 import { continuityPrompt, itinerary, PlanningWindow, type Expedition, type Order, type WorkBuffer } from "./work-buffer.ts";
-import { PlanTimeline, unseenWork, type OrderDisposition } from "./plan-timeline.ts";
+import { PlanTimeline, switchedField, unseenWork, type OrderDisposition } from "./plan-timeline.ts";
 import { osMonotonicNs } from "../agent/paths.ts";
 import {
   createSystemOneDecider,
@@ -70,6 +70,7 @@ interface LiveState extends TravelSightings {
   dimension: string;
   status: string;
   canStart?: boolean;
+  fieldDepartureTick?: number;
   facts?: { actor: string; through: number; failed: boolean; criticalLost: number };
   effort?: { owner: string; workId?: string; workTicks?: number; workStallTicks?: number; regionStallTicks?: number };
   effects?: { meal?: { needsProcurement?: boolean } };
@@ -107,6 +108,7 @@ interface LiveState extends TravelSightings {
     trapped: boolean;
     inShelter: boolean;
     shelterSealed: boolean;
+    shelterWarranted?: boolean;
     visibleThreatCount: number;
     occludedThreatCount: number;
     incomingArrow: boolean;
@@ -425,7 +427,13 @@ export function composeMacroStrategist(options: StrategistOptions,
     return null;
   }
 
-  async function recordApplication(applied: LiveState["appliedPlan"]) {
+  function reviewDeparture(st: LiveState) {
+    reconsiderFallback = true;
+    if (!itinerary(st).length) safetyRecovery = true;
+  }
+
+  async function recordApplication(st: LiveState) {
+    const applied = st.appliedPlan;
     if (!applied?.planId || applied.planId === seenDecision || applied.planId !== lastPlanId) return;
     const pendingPlan = pending;
     if (!pendingPlan) return;
@@ -452,6 +460,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       handled?.();
     } else {
       reconsiderFallback = hadFallback;
+      if (switchedField(response.exchange.turn.at.tick, st)) reviewDeparture(st);
       invalidOrder = "The player declined this revision. Check appliedPlan.reason and live orders before replanning.";
     }
     const disposition = { ...applied, accepted, observation: receipt, reference,
@@ -523,6 +532,8 @@ export function composeMacroStrategist(options: StrategistOptions,
     const timer = setTimeout(() => reqAbort.abort(), transportFailures ? 15_000 : REQUEST_TIMEOUT_MS);
     const reqSignal = AbortSignal.any([signal, handle.session.signal, reqAbort.signal]);
     let obsolete = false;
+    let finished = false;
+    let departure: LiveState | undefined;
     let sampling: Promise<void> | undefined;
     let firstMs: number | undefined;
     let thinking = "";
@@ -530,10 +541,15 @@ export function composeMacroStrategist(options: StrategistOptions,
     const opening = purpose === "pre_spawn";
     const sampler = setInterval(() => {
       sampling ??= readState().then(s => {
-        if (!s || reqSignal.aborted) return;
+        if (!s || finished || reqSignal.aborted) return;
         const old = turn.at;
         if (opening || s.life !== old.life || s.visit !== old.visit || s.dimension !== old.dimension) {
           obsolete = true;
+          reqAbort.abort();
+        } else if (!transportFailures && switchedField(old.tick, s)) {
+          // Java cannot admit this reply. Drain this request before
+          // preparing another from the actual new work or its receipt.
+          departure = s;
           reqAbort.abort();
         }
       }).catch(() => fail("Strategist could not follow the observation journal."))
@@ -554,6 +570,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     } catch {
       // The exception may contain a private provider body. Only emit our category.
     } finally {
+      finished = true;
       clearTimeout(timer);
       clearInterval(sampler);
       spans.push({ startNs: startedNs, endNs: osMonotonicNs(), terminalObserved: !!result?.message,
@@ -577,6 +594,14 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (obsolete || signal.aborted) {
       await logEvent(obsolete ? "plan_discarded" : "plan_cancelled",
         { ...request, category: obsolete ? "context_changed" : "cancelled" });
+      return;
+    }
+    if (departure) {
+      conversation.recover("stale");
+      planning.reset();
+      reviewDeparture(departure);
+      await logEvent("plan_discarded", { ...request, category: "work_changed", reason: "field_departure",
+        currentTick: departure.tick, fieldDepartureTick: departure.fieldDepartureTick });
       return;
     }
     if (!result?.call || reqSignal.aborted) {
@@ -647,6 +672,10 @@ export function composeMacroStrategist(options: StrategistOptions,
     };
     if (!current || signal.aborted || current.life !== st.life || current.visit !== st.visit ||
         current.dimension !== st.dimension || current.tick < st.tick) return discard(current ? "context_changed" : "missing_state");
+    if (switchedField(st.tick, current)) {
+      reviewDeparture(current);
+      return discard("work_changed", "field_departure");
+    }
     const partial = parsed.fieldWork?.[0]?.when === "if_partial" ? parsed.fieldWork[0] : undefined;
     const fieldWork = partial ? [{ ...partial, after: buffer.searchId }] : parsed.fieldWork;
     const idleGrant = parsed.fieldWork?.some(rule => rule.when === "idle");
@@ -736,6 +765,8 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (travel) parts.push("Review the yield of this trip and the best alternative. " + JSON.stringify(travel));
     if (st.effects?.meal?.needsProcurement)
       parts.push("Urgent hunger with no funded first meal. Authorize a realistic way to get food or fuel before further travel.");
+    if (st.combat?.shelterWarranted === false && (st.combat.visibleThreatCount || st.combat.occludedThreatCount))
+      parts.push("Emergency shelter is unavailable here. The player can still defend itself. Choose useful work for when the way is safe.");
     if (st.macroLoopAlert?.active)
       parts.push("Consider a materially different approach. Check what changed since each failed attempt here.");
     if (st.stallAlert?.active && st.effort)
@@ -751,7 +782,11 @@ export function composeMacroStrategist(options: StrategistOptions,
       "Live state:\n" + JSON.stringify(st));
     const turn = conversation.prepare(basis(st, view), parts.join("\n\n"),
       mayInspect ? [decisionTool, inspectWorldTool] : [decisionTool]);
-    const response = await invoke(turn, request, followingRead ? "read" : safetyRecovery ? "recovery" : "live");
+    const purpose = followingRead ? "read" : safetyRecovery ? "recovery" : "live";
+    // Spend this credit once. A distinct departure during the call can
+    // leave the player idle again before the next ordinary poll.
+    safetyRecovery = false;
+    const response = await invoke(turn, request, purpose);
     if (!response || signal.aborted) return;
     const {call} = response.exchange;
     if (call.name === inspectWorldTool.name && mayInspect) {
@@ -844,7 +879,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       if (!signal.aborted && lastSnapshotAt && performance.now() - lastSnapshotAt > 20_000)
         fail("The strategist lost the live observation feed.");
       if (st && !signal.aborted) {
-        await recordApplication(st.appliedPlan);
+        await recordApplication(st);
         if (pending && st.facts && performance.now() - pendingSince > 20_000) {
           fail("The player did not acknowledge a strategy revision.");
           return;
@@ -1019,7 +1054,6 @@ export function composeMacroStrategist(options: StrategistOptions,
           if (visibleHostiles > 0) lastHostileRequestAt = now;
           const before = plansPublished;
           await callModel(st, buffer, travel, prefetch, urgent);
-          safetyRecovery = false;
           lastReplyAt = Date.now();
           // Only the actor can confirm that a response addressed this
           // decision. An in-flight query, rejection or stale reply cannot.
@@ -1092,7 +1126,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         await loopTask;
         await Promise.all([advisor?.drain(), maintenance?.drain(), guide?.close()]);
         const finalState = loopTask ? await readState() : null;
-        if (finalState) await recordApplication(finalState.appliedPlan);
+        if (finalState) await recordApplication(finalState);
         const closure = await memory.close(stratDir);
         if (closure.failed) fail("Actor event journal did not close cleanly.");
         if (finalState?.facts && !closure.closed) await logEvent("evidence_incomplete", { reason: closure.reason });

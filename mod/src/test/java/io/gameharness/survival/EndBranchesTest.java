@@ -91,6 +91,45 @@ final class EndBranchesTest {
 
     private Task dispatch(int tick) { return actor.dispatchOrder(tick, () -> SAFE); }
 
+    @Test void unsafeFoodCannotInvalidateACaveDecisionWhileThePlayerIsIdle() {
+        var fields = actor.fieldWork;
+        fields.accept("reserve", false, List.of(new FieldWork.Rule(FieldWork.When.IDLE, GATHER_FOOD, "food", 6)));
+        // The last hit has cleared the travel guard. Foraging still needs
+        // the longer combat window to close, even with no visible hostile.
+        var unsafe = new FieldWork.Conditions(true, t -> false, t -> null, t -> SAFE.refusal(t, sight, route));
+        var option = fields.summary(true, false, unsafe).get(0).getAsJsonObject();
+        assertFalse(option.get("eligible").getAsBoolean());
+        assertTrue(option.get("reason").getAsString().contains("forage"));
+        assertNull(fields.choose(true, FEET, 64, unsafe));
+        assertFalse(report(SAFE).has("fieldDepartureTick"));
+        assertTrue(fields.pending());
+        String cave = """
+            {"kind":"explore_cave","target":"iron","count":16,
+             "x":null,"y":null,"z":null,"dependsOnPrevious":true}
+            """;
+        permit(wire("approach", 20, "", REACH + "," + cave, "null"), 200);
+        assertEquals(NAVIGATE, actor.queuedTasks().getFirst().kind());
+        assertEquals("approach-1", actor.queuedTasks().getLast().prerequisite());
+        permit(replacement("move", 202, EAST, "approach-1", "approach-2"), 203);
+        assertFalse(fields.pending());
+        assertNull(fields.choose(true, true, FEET, 204, t -> false, t -> t));
+    }
+
+    @Test void aRealFoodDepartureRejectsOldRepliesEvenAfterTheFoodTripEnds() throws Exception {
+        var fields = actor.fieldWork;
+        fields.accept("reserve", false, List.of(new FieldWork.Rule(FieldWork.When.IDLE, GATHER_FOOD, "food", 6)));
+        var food = fields.choose(true, true, FEET, 64, t -> false, t -> t);
+        assertEquals(GATHER_FOOD, food.kind());
+        active(food);
+        assertFalse(send(wire("old", 20, "", REACH, "null"), 65).accepted());
+        assertSame(food, actor.activeTask());
+        finish("partial", 70);
+        assertEquals(64, report(SAFE).get("fieldDepartureTick").getAsInt());
+        assertFalse(send(wire("stale", 20, "", REACH, "null"), 71).accepted());
+        permit(wire("fresh", 70, "", EAST, "null"), 72);
+        assertEquals("fresh-1", dispatch(73).id());
+    }
+
     private static String replacement(String id, int basis, String jobs, String... seen) {
         var plan = JsonParser.parseString(wire(id, basis, "", jobs, "null")).getAsJsonObject();
         plan.addProperty("replaceQueue", true);

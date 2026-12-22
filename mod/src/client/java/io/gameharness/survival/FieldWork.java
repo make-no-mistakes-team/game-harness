@@ -68,9 +68,11 @@ final class FieldWork {
             String reason = refusal.apply(request);
             if (!reason.isEmpty()) return new Check(null, reason, false);
             if (satisfied.test(request)) return new Check(null, "already satisfied", true);
-            boolean local = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL || rule.kind() == TaskKind.SMELT;
-            Task chosen = local ? resolve.apply(request) : request;
+            boolean checkNow = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL
+                || rule.kind() == TaskKind.SMELT || rule.kind() == TaskKind.GATHER_FOOD;
+            Task chosen = checkNow ? resolve.apply(request) : request;
             if (chosen == null) return new Check(null, switch (rule.kind()) {
+                case GATHER_FOOD -> "unsafe to forage";
                 case CAST_PORTAL -> "no funded build site";
                 case SMELT -> "batch unavailable";
                 default -> "no usable local lead";
@@ -125,6 +127,7 @@ final class FieldWork {
     }
 
     boolean switchedSince(int basisTick) { return branchStarted > basisTick; }
+    int departureTick() { return branchStarted; }
 
     void protectSmelts(InventoryTriage.Stock stock) {
         for (var option : remaining) {

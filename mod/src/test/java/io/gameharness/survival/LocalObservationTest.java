@@ -83,7 +83,9 @@ class LocalObservationTest {
 
         var rules = new FieldWork();
         rules.accept("resupply", false, List.of(new FieldWork.Rule(FieldWork.When.IDLE, GATHER_FOOD, "food", 4)));
-        var food = rules.choose(true, true, BlockPos.ORIGIN, 401, t -> false, t -> null);
+        assertNull(rules.choose(true, true, BlockPos.ORIGIN, 401, t -> false, t -> null),
+            "an unsafe forage cannot consume the permission");
+        var food = rules.choose(true, true, BlockPos.ORIGIN, 402, t -> false, t -> t);
         assertEquals(GATHER_FOOD, food.kind());
         assertFalse(FieldWork.observation(food));
         assertTrue(idle.inspectPassage(BlockPos.ORIGIN.south(9)));

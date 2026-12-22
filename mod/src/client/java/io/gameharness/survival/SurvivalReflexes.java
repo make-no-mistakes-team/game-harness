@@ -74,6 +74,7 @@ final class SurvivalReflexes {
     private int creeperRetreatTicks;
     private final RetreatCourse retreat = new RetreatCourse();
     private int blockedFightLatchUntilTick = -1;
+    private int shelterWarrantedAt = -1;
     private int mealRetryTick;
     private TaskRunner.Task foregroundMeal;
     private int strafeSign = 1;
@@ -134,6 +135,7 @@ final class SurvivalReflexes {
     }
 
     void resetForLife() {
+        shelterWarrantedAt = -1;
         enderman = null;
         huntOrder = null;
         encounter = null;
@@ -222,6 +224,8 @@ final class SurvivalReflexes {
     boolean shelterWarranted(ClientPlayerEntity player) {
         return shelterWarranted(player, filterReachableThreats(perception.activeThreats(player), lastTickSeen));
     }
+
+    boolean shelterWarrantedAt(int tick) { return tick == shelterWarrantedAt; }
 
     private boolean shelterWarranted(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> threats) {
         if (player.isOnFire() || player.isInLava() || player.isTouchingWater()
@@ -474,8 +478,10 @@ final class SurvivalReflexes {
             }
             closeScreenIfOpen();
         }
-        if (combatStance == CombatPlanner.CombatStance.SHELTER
-                && (!shelterWarranted(player, threats) || Motor.countShelterBlocks(player) == 0)) {
+        // Publish this check from the same contacts. Filtering contacts a
+        // second time while writing state would mutate pursuit history.
+        if (shelterWarranted(player, threats) && Motor.countShelterBlocks(player) > 0) shelterWarrantedAt = currentTick;
+        if (combatStance == CombatPlanner.CombatStance.SHELTER && !shelterWarrantedAt(currentTick)) {
             combatStance = CombatPlanner.CombatStance.AUTO;
         }
         if (shelterState != ShelterState.NONE) {

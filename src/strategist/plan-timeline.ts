@@ -13,6 +13,7 @@ interface Snapshot {
   appliedPlan?: { planId: string; accepted?: boolean; reason?: string; dispositions?: OrderDisposition[] };
   modelOrders?: OrderDisposition[];
   fieldWork?: { id?: string; when?: string }[];
+  fieldDepartureTick?: number;
   activeTask?: Work | null;
   queuedTasks: Work[];
   recentReceipts: { id: string; outcome: string }[];
@@ -24,16 +25,23 @@ function clean(label: string) {
   return displayThought(label).replace(/\p{Cc}/gu, " ").trim().slice(0, 100) || "Task";
 }
 
+// The actor marks a departure even if the whole trip fits between two
+// snapshots. A nearby detour during travel does not change this tick.
+export function switchedField(basisTick: number, current: Pick<Snapshot, "tick" | "fieldDepartureTick">) {
+  const tick = current.fieldDepartureTick;
+  return tick !== undefined && Number.isSafeInteger(tick) && tick > basisTick && tick <= current.tick;
+}
+
 // A decision made on an idle sample must not cancel a new expedition whose
 // acknowledgement arrived in flight. Finishing an earlier task in the *same*
 // queue is expected: the actor already skips a completed prefix in that case.
 export function unseenWork(basis: Snapshot, current: Snapshot, appendOnly = false) {
   if (basis.life !== current.life || basis.dimension !== current.dimension || basis.visit !== current.visit) return true;
+  if (switchedField(basis.tick, current)) return true;
   if (current.modelOrders?.some(order => !basis.modelOrders?.some(t => t.id === order.id))) return true;
-  // A nearby detour resumes the same route. A partial-only alternative
-  // starts a different one, so even an append needs a fresh decision.
+  // Only a nearby detour can resume the same route.
   const known = (w: Work) => w.id === basis.activeTask?.id || basis.queuedTasks.some(t => t.id === w.id)
-    || (appendOnly && w.source === "field" && basis.fieldWork?.some(t => t.id === w.id && t.when !== "if_partial"));
+    || (appendOnly && w.source === "field" && basis.fieldWork?.some(t => t.id === w.id && t.when === "nearby"));
   const unseen = (w: Work) => (w.source === "model" || w.source === "field") && !known(w);
   return Boolean(current.activeTask && unseen(current.activeTask)) || current.queuedTasks.some(unseen);
 }

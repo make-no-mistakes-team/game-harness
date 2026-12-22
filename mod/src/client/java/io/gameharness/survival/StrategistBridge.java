@@ -416,6 +416,7 @@ final class StrategistBridge {
         combat.addProperty("trapped", reflexes.lastEscape().trapped());
         combat.addProperty("openEscapeBearings", reflexes.lastEscape().openBearings());
         combat.addProperty("inShelter", reflexes.inShelter());
+        combat.addProperty("shelterWarranted", reflexes.shelterWarrantedAt((int) tick));
         combat.addProperty("shelterSealed", reflexes.shelterSealed());
         combat.addProperty("shelterRoofed", reflexes.shelterRoofed());
         List<CombatPlanner.ThreatInfo> threats = perception.activeThreats(player);

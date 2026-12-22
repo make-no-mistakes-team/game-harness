@@ -1048,7 +1048,7 @@ final class TaskRunner {
         if (retained != null && retained != current) {
             if (TaskPolicy.lavaSurvey(retained)) {
                 active = retained;
-                if (client.player != null) requestSurfaceSurvey(active, client.player);
+                if (client != null && client.player != null) requestSurfaceSurvey(active, client.player.getPos());
                 if (passage.target() == null && !route.isMidPillar()) route.clear();
             } else if (!reviseSmelt(retained)) {
                 active = retained;
@@ -1200,6 +1200,8 @@ final class TaskRunner {
             target.getX() - feet.getX(), target.getZ() - feet.getZ());
     }
 
+    private boolean leavingPursuit(int tick) { return escapeHeading != null && tick - escapedAt < 100; }
+
     private boolean continueAfterFlight(ClientPlayerEntity player, ClientWorld world, int tick) {
         Vec3d heading = reflexes.consumeRetreatHeading(tick);
         if (heading != null) {
@@ -1233,7 +1235,7 @@ final class TaskRunner {
                 finishActive("partial", "waypoint leads back toward pursuers", tick);
             }
         }
-        if (tick - escapedAt >= 100) return false;
+        if (!leavingPursuit(tick)) return false;
         exploreForResources(player, world, tick, "leaving the pursuit area");
         return true;
     }
@@ -5396,12 +5398,13 @@ final class TaskRunner {
         return surfaceMacroHeadingSet ? surfaceMacroHeadingRad : exploreHeadingRad;
     }
 
-    private void requestSurfaceSurvey(Task task, ClientPlayerEntity player) {
+    void requestSurfaceSurvey(Task task, Vec3d from) {
+        if (seeks.startLava(task)) survey = new SurfaceSurvey();
         boolean resuming = !survey.pending();
-        boolean redirected = survey.request(task.count(), player.getPos(), task.pos());
+        boolean redirected = survey.request(task.count(), from, task.pos());
         if (redirected) {
             shoreExit.cancelSurvey();
-            if (!resuming) perception.surfaceLava().redirect(player.getBlockPos(), survey.bearing());
+            if (!resuming) perception.surfaceLava().redirect(BlockPos.ofFloored(from), survey.bearing());
         }
         if (!survey.hasBearing() || !resuming && !redirected) return;
         course.orient(survey.bearing());
@@ -5425,7 +5428,14 @@ final class TaskRunner {
         if (busy || !TaskPolicy.lavaSurvey(active) || !survey.pending()) return;
         boolean dry = !player.isTouchingWater() && !player.isInLava() && !player.hasVehicle()
             && (route.isMidPillar() && passage.target() != null || !isUndergroundOrRoofed(player, client.world));
-        survey.observe(player.getPos(), tick, dry, surfaceBearing(player));
+        recordSurveyStep(player.getPos(), tick, dry, surfaceBearing(player));
+    }
+
+    void recordSurveyStep(Vec3d pos, int tick, boolean dry, double bearing) {
+        // Forced travel after a retreat is not a survey step. A gap in
+        // observations reconciles backtracking on the next dry stride.
+        if (leavingPursuit(tick)) return;
+        survey.observe(pos, tick, dry, bearing);
     }
 
     private Task admitSurfaceTask(Task task, ClientPlayerEntity player, ClientWorld world, int tick) {
@@ -5471,15 +5481,12 @@ final class TaskRunner {
             huntLootAtStart = meat == null ? 0 : GuiHands.countItem(player, meat);
         }
         if (TaskPolicy.lavaSurvey(task)) {
-            requestSurfaceSurvey(task, player);
-        } else {
-            survey.pause();
-            if (overlandWaypoint) {
-                double direct = Math.atan2(task.pos().getZ() + .5 - player.getZ(), task.pos().getX() + .5 - player.getX());
-                course.orient(direct);
-                exploreHeadingRad = surfaceMacroHeadingRad = direct;
-                surfaceMacroHeadingSet = true;
-            }
+            requestSurfaceSurvey(task, player.getPos());
+        } else if (overlandWaypoint) {
+            double direct = Math.atan2(task.pos().getZ() + .5 - player.getZ(), task.pos().getX() + .5 - player.getX());
+            course.orient(direct);
+            exploreHeadingRad = surfaceMacroHeadingRad = direct;
+            surfaceMacroHeadingSet = true;
         }
         return task;
     }
@@ -5493,6 +5500,12 @@ final class TaskRunner {
         };
         if (travel && incoming.kind() == TaskKind.DESCEND_DROP) outdatedDrop = incoming;
         return travel;
+    }
+
+    boolean finishSurveyDistance(int tick) {
+        if (!TaskPolicy.lavaSurvey(active) || !survey.reached()) return false;
+        finishActive("completed", "reached requested survey distance: " + survey.snapshot().netBlocks() + " net blocks", tick);
+        return true;
     }
 
     private boolean tickSurfaceTravel(ClientPlayerEntity player, ClientWorld world, int tick) {
@@ -5524,10 +5537,7 @@ final class TaskRunner {
                 finishActive("completed", "found a castable lava pool during the overland survey", tick);
                 return true;
             }
-            if (survey.reached()) {
-                finishActive("completed", "reached requested survey distance: " + survey.snapshot().netBlocks() + " net blocks", tick);
-                return true;
-            }
+            if (finishSurveyDistance(tick)) return true;
             if (inspectCoveredBank(player, world, tick)) return true;
             if (surveyLavaRim(player, tick, underground)) return true;
             if (inspectSurfaceLava(player, tick, land)) return true;
@@ -9203,6 +9213,7 @@ final class TaskRunner {
     }
 
     void publishBranches(com.google.gson.JsonObject root, TravelHandoff here) {
+        if (fieldWork.departureTick() >= 0) root.addProperty("fieldDepartureTick", fieldWork.departureTick());
         branches.publish(root, this, next -> refusal(next, here));
     }
 
@@ -9268,6 +9279,9 @@ final class TaskRunner {
 
     private Task resolveFieldTask(Task task, ClientPlayerEntity player, int tick, boolean preview) {
         if (isLocalTaskOnCooldown(task.kind(), task.target(), tick)) return null;
+        // A clear departure can still be too soon to turn away from a
+        // pursuer. Apply the actual skill's guard before spending the grant.
+        if (task.kind() == TaskKind.GATHER_FOOD) return safeForFood(player, tick) ? task : null;
         var feet = player.getBlockPos();
         BlockPos at;
         switch (task.kind()) {
@@ -12531,7 +12545,6 @@ final class TaskRunner {
         flintClaim = null;
         placedGravelPos = null;
         changingPlan = false;
-        if (TaskPolicy.lavaSurvey(active)) survey.pause();
         if (portal != null && active != null && active.kind() == TaskKind.CAST_PORTAL) {
             if (portal.isActive()) portal.clearActive();
             if (queue.stream().noneMatch(task -> task == active)) portal.releaseOrder(active);
@@ -12543,6 +12556,10 @@ final class TaskRunner {
             if (active.kind() == TaskKind.EYE) eyes.reset();
             if (active.kind() == TaskKind.ENGAGE) ranged.reset();
             var physical = orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);
+            if (TaskPolicy.lavaSurvey(active)) {
+                if (physical != null && "interrupted".equals(physical.outcome())) survey.suspendForDetour();
+                else survey.pause();
+            }
             seeks.finish(active, physical, travelProgress, activeTicks);
             if (physical != null) {
                 outcome = physical.outcome();

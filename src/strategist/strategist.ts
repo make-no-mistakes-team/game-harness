@@ -799,6 +799,10 @@ export function composeMacroStrategist(options: StrategistOptions,
       parts.push("Urgent hunger with no funded first meal. Authorize a realistic way to get food or fuel before further travel.");
     if (st.combat?.shelterWarranted === false && (st.combat.visibleThreatCount || st.combat.occludedThreatCount))
       parts.push("Emergency shelter is unavailable here. The player can still defend itself. Choose useful work for when the way is safe.");
+    if (discoveries.some(seen => seen.kind === "bedtime"))
+      parts.push("You are carrying a bed at night on a long journey. Consider portable sleep now if there is safe space, then resume the journey. Hostile pressure can prevent sleeping later.");
+    if (discoveries.some(seen => seen.kind === "shoreline"))
+      parts.push("Nearby extensive water, no boat. Compare the next usable bank with the destination bearing. If water blocks the route, consider crafting a boat before following that bearing. Avoid repeated shoreline passes.");
     if (discoveries.some(seen => seen.kind === "cave_entrance"))
       parts.push("A recently sighted opening is near this route. Compare its approach with the cost of continuing past it. See caves.nearestEntrance. A shadow is only a lead.");
     if (st.macroLoopAlert?.active)

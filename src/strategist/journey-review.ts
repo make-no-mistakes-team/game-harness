@@ -22,6 +22,7 @@ interface TrailSample extends TravelSightings {
   z: number;
   health: number;
   food: number;
+  timeOfDay?: number;
   inventory: Record<string, number>;
   activeTask: { id?: string; kind: string; target: string } | null;
   queuedTasks: { kind: string }[];
@@ -85,6 +86,7 @@ export class JourneyReview {
   private scope = "";
   private trail: Point[] = [];
   private reportedAt = -Infinity;
+  private reportedBedtime = false;
   private ascent?: { id: string; high: number; gainedAt: number };
   private sightings: Finding[] = [];
   private wall?: { anchor: Position; last: Position };
@@ -97,11 +99,13 @@ export class JourneyReview {
       this.trail = [];
       this.sightings = [];
       this.wall = undefined;
+      this.reportedBedtime = false;
       this.missingSince.clear();
       this.ascent = undefined;
       this.reportedAt = -Infinity;
     }
     const last = this.trail.at(-1);
+    if (state.timeOfDay != null && state.timeOfDay % 24000 < 12000) this.reportedBedtime = false;
     // Measure a real break in visibility, including during inference.
     // A long continuous sighting or a brief occlusion is one encounter.
     if (state.targets) for (const kind of [...quarry, "barter"]) {
@@ -149,6 +153,21 @@ export class JourneyReview {
   discoveries(state: TrailSample): Finding[] {
     const { x, y, z, tick } = state;
     const found: Finding[] = [];
+    // A long survey can already have both outcomes covered when a safe
+    // campsite or major body of water first matters. Flag the decision
+    // once without requiring either a bed placement or a boat purchase.
+    if (state.dimension === "minecraft:overworld" && state.tools?.stable &&
+        state.activeTask && ["navigate", "explore", "eye", "gather_wood"].includes(state.activeTask.kind)) {
+      const carrying = (re: RegExp) => Object.entries(state.inventory).some(([k,n]) => n > 0 && re.test(k));
+      if (!this.reportedBedtime && state.environment?.canSleepNow && carrying(/_bed$/)
+          && !state.queuedTasks.some(t => t.kind === "sleep"))
+        found.push({ kind: "bedtime", x, y, z, visible: true, near: true, tick });
+      const water = state.nearbyFluids?.nearestStillWater as {dist?: number; ageTicks?: number} | undefined;
+      if (state.environment?.onSurface && Number(state.nearbyFluids?.stillWaterCount) >= 100
+          && water && Number(water.dist) <= 6 && Number(water.ageTicks) <= 120
+          && !carrying(/_(?:boat|raft)$/) && !state.queuedTasks.some(t => t.kind === "craft"))
+        found.push({ kind: "shoreline", x, y, z, visible: true, near: true, tick });
+    }
     // The high span can come into view after the player has already
     // reported the bottom of its support. Don't let that suppress a look
     // at a much better destination. A past Blaze is context only.
@@ -204,7 +223,8 @@ export class JourneyReview {
   }
 
   reportedDiscoveries(findings: Finding[]) {
-    this.sightings.push(...findings);
+    if (findings.some(f => f.kind === "bedtime")) this.reportedBedtime = true;
+    this.sightings.push(...findings.filter(f => f.kind !== "bedtime"));
     if (this.sightings.length > 24) this.sightings.splice(0, this.sightings.length - 24);
   }
 

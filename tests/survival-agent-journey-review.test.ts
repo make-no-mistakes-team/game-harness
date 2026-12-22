@@ -182,3 +182,28 @@ test("a recent cave on a supply trip can prompt a decision while a cached mouth 
   expect(review.discoveries(base)).toEqual([]);
   expect(review.discoveries({...base,x:18})[0]?.near).toBeTrue();
 });
+
+test("a long Eye leg still prompts at dusk and on a fresh shoreline, without inventing a crossing", () => {
+  const review = new JourneyReview();
+  const base = route(0, 0, "eye", "search:12");
+  const dusk = { ...base, inventory: { ...base.inventory, white_bed: 1 }, timeOfDay: 12_820,
+    environment: { ...base.environment, canSleepNow: true } };
+  review.observe(dusk);
+  const notices = review.discoveries(dusk);
+  expect(notices.map(v => v.kind)).toEqual(["bedtime"]);
+  expect(review.discoveries({ ...dusk, inventory: {} })).toHaveLength(0);
+  expect(review.discoveries({ ...dusk, dimension: "minecraft:the_nether" })).toHaveLength(0);
+  review.reportedDiscoveries(notices);
+  const coast = { ...dusk, x: 180, tick: 1400,
+    nearbyFluids: { stillWaterCount: 5700, nearestStillWater: { dist: 3, ageTicks: 10 } } };
+  review.observe(coast);
+  const crossing = review.discoveries(coast);
+  expect(crossing.map(v => v.kind)).toEqual(["shoreline"]);
+  expect(review.discoveries({ ...coast, nearbyFluids: { stillWaterCount: 12, nearestStillWater: { dist: 3, ageTicks: 5 } } })).toHaveLength(0);
+  expect(review.discoveries({ ...coast, nearbyFluids: { stillWaterCount: 5700, nearestStillWater: { dist: 3, ageTicks: 500 } } })).toHaveLength(0);
+  expect(review.discoveries({ ...coast, inventory: { ...coast.inventory, oak_boat: 1 } })).toHaveLength(0);
+  review.reportedDiscoveries(crossing);
+  expect(review.discoveries({ ...coast, tick: 2000, x: 170 })).toHaveLength(0);
+  review.observe({ ...base, timeOfDay: 0 });
+  expect(review.discoveries({ ...dusk, tick: 24100 }).map(v => v.kind)).toEqual(["bedtime"]);
+});

@@ -39,6 +39,59 @@ final class WalkedStairsTest {
         progress.observe(p, true, tick, tick, false);
     }
 
+    @Test void aLongLevelTunnelLeadsBackToThePortalAfterTheFirstTurnAgesOut() {
+        sight.enterDimension(World.NETHER);
+        var gate = new BlockPos(-27, 62, 16);
+        int tick = 0;
+        // The last gallery doubles back. Initially the safe return must
+        // *increase* the direct distance from the gate.
+        var level = new ArrayList<BlockPos>();
+        for (int i = 0; i <= 350; i++) level.add(gate.east(i));
+        for (int i = 1; i <= 55; i++) level.add(gate.east(350).south(i));
+        for (int i = 1; i <= 180; i++) level.add(gate.east(350 - i).south(55));
+        for (var p : level) {
+            tread(p);
+            walk(p, ++tick);
+        }
+        var feet = level.getLast();
+        sight.trimOldMemory(feet, tick + 1000);
+        assertNotNull(sight.getObserved(gate.down()));
+        progress.begin(feet, gate, tick);
+        for (int n = 0; n < 65 && feet.getSquaredDistance(gate) > 4; n++) {
+            var back = progress.returnToward(sight, feet, gate, 2, ++tick);
+            assertNotNull(back);
+            var leg = back.plan(paths, sight, null, feet, 0, tick);
+            assertNotNull(leg);
+            if (n == 0) assertTrue(leg.bestNode().getX() > feet.getX());
+            for (var step : leg.steps()) {
+                assertTrue(step.toBreak().isEmpty() && step.toPlace().isEmpty());
+                feet = step.to();
+                walk(feet, ++tick);
+            }
+        }
+        assertTrue(feet.getSquaredDistance(gate) <= 4);
+    }
+
+    @Test void aKnownTunnelDoesNotAuthorizeBlindMovementAfterDamageOrTransfer() {
+        sight.enterDimension(World.NETHER);
+        var start = bottom.up(110);
+        for (int i = 0; i <= 30; i++) {
+            tread(start.north(i));
+            walk(start.north(i), i);
+        }
+        var feet = start.north(30);
+        progress.begin(feet, start, 31);
+        var back = progress.returnToward(sight, feet, start, 1, 32);
+        assertNotNull(back);
+        sight.recordObserved(feet.south().down(), Blocks.LAVA.getDefaultState(), false);
+        assertNull(back.plan(paths, sight, null, feet, 0, 33));
+        progress.leaveTrail(34);
+        assertNull(progress.returnToward(sight, feet, start, 1, 35));
+        sight.enterDimension(World.OVERWORLD);
+        progress.begin(feet, start, 36);
+        assertNull(progress.returnToward(sight, feet, start, 1, 37));
+    }
+
     private BlockPos sand(BlockPos stand) {
         tread(stand);
         sight.recordObserved(stand.down(), Blocks.SOUL_SAND.getDefaultState(), false);

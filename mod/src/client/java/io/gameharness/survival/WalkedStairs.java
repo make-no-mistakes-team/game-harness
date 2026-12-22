@@ -16,6 +16,11 @@ import net.minecraft.util.math.Direction;
 final class WalkedStairs {
     private static final int WINDOW = 448;
     private static final int MAX_FLIGHTS = 10;
+    private static final int LONG_ROUTE = 2048;
+    private boolean includeLevelRoutes;
+
+    void rememberLevelRoutes() { includeLevelRoutes = true; }
+    boolean includesLevelRoutes() { return includeLevelRoutes; }
     private record Flight(List<BlockPos> path, int rise) {}
     private final List<Flight> flights = new ArrayList<>();
     private final List<BlockPos> recent = new ArrayList<>();
@@ -53,13 +58,13 @@ final class WalkedStairs {
             low = Math.min(low, p.getY());
             high = Math.max(high, p.getY());
         }
-        if (high - low < 8) return;
+        if (high - low < 8 && (!includeLevelRoutes || recent.size() < 12)) return;
         flights.add(new Flight(List.copyOf(recent), high - low));
         if (flights.size() > MAX_FLIGHTS) {
             // Reserve half the space for recent routes. Among older routes
             // retain the deeper flights in preference to small surface hills.
             int discard = 0;
-            for (int i = 1; i <= MAX_FLIGHTS / 2; i++)
+            for (int i = 1; !includeLevelRoutes && i <= MAX_FLIGHTS / 2; i++)
                 if (flights.get(i).rise() < flights.get(discard).rise()) discard = i;
             flights.remove(discard);
         }
@@ -80,7 +85,7 @@ final class WalkedStairs {
     }
 
     Return toward(BlockPos feet, BlockPos target, double range) {
-        if (target == null || feet.getY() - target.getY() < 8) return null;
+        if (target == null || !includeLevelRoutes && feet.getY() - target.getY() < 8) return null;
         // Reject unrelated waypoints without building a route index.
         if (!nearTarget(recent, target, range)
                 && flights.stream().noneMatch(f -> nearTarget(f.path(), target, range))) return null;
@@ -97,16 +102,17 @@ final class WalkedStairs {
                 open.add(p);
             }
         }
+        int limit = includeLevelRoutes ? LONG_ROUTE : WINDOW;
         while (!open.isEmpty()) {
             var p = open.removeFirst();
             int left = remaining.get(p) + 1;
-            if (left >= WINDOW) continue;
+            if (left >= limit) continue;
             for (var q : links.get(p)) {
                 if (remaining.putIfAbsent(q, left) == null) open.addLast(q);
             }
         }
         if (remaining.isEmpty()) return null;
-        var route = new Return(remaining, target, range);
+        var route = new Return(remaining, target, range, limit);
         return route.select(feet) == null ? null : route;
     }
 
@@ -132,23 +138,25 @@ final class WalkedStairs {
         private final Map<BlockPos, Integer> remaining;
         private final BlockPos target;
         private final double range;
-        private int best = WINDOW, failures, edits, legs, lookUntil;
+        private final int limit;
+        private int best, failures, edits, legs, lookUntil;
         private BlockPos focus, lastFailure;
         private Pathfinder.Plan active;
 
-        private Return(Map<BlockPos, Integer> remaining, BlockPos target, double range) {
+        private Return(Map<BlockPos, Integer> remaining, BlockPos target, double range, int limit) {
             this.remaining = remaining;
             this.target = target;
             this.range = range;
+            this.limit = best = limit;
         }
 
         BlockPos focus() { return focus; }
         boolean owns(Pathfinder.Plan route) { return route != null && route == active; }
-        boolean stopped() { return failures >= 3 || legs >= 48; }
+        boolean stopped() { return failures >= 3 || legs >= (limit == LONG_ROUTE ? 220 : 48); }
         boolean looking(int tick) { return tick < lookUntil; }
 
         private BlockPos select(BlockPos feet) {
-            int here = remaining.getOrDefault(feet, WINDOW);
+            int here = remaining.getOrDefault(feet, limit);
             if (here < best) {
                 best = here;
                 failures = 0;
@@ -161,9 +169,11 @@ final class WalkedStairs {
                 int left = entry.getValue();
                 if (left >= best || p.getSquaredDistance(feet) > 48 * 48
                         || Math.abs(p.getY() - feet.getY()) > 16) continue;
-                if (here == WINDOW && left > 72 + 4 * (feet.getY() - target.getY())) continue;
+                if (here == limit && (limit == LONG_ROUTE
+                        ? p.getSquaredDistance(feet) > 12 * 12
+                        : left > 72 + 4 * (feet.getY() - target.getY()))) continue;
                 double cost = Math.sqrt(p.getSquaredDistance(feet)) + .3 * left;
-                if (here != WINDOW) cost += 2 * Math.abs((here - left) - 12);
+                if (here != limit) cost += 2 * Math.abs((here - left) - 12);
                 if (lastFailure != null && p.getSquaredDistance(lastFailure) <= 16) cost += 20;
                 if (cost < score) {
                     score = cost;
@@ -184,14 +194,14 @@ final class WalkedStairs {
             }
             // Off the old flight, any reachable entry is useful. On it, seek
             // several treads farther along, even around a level switchback.
-            int here = remaining.getOrDefault(feet, WINDOW);
-            int next = here == WINDOW ? best - 1 : Math.max(0, best - 10);
+            int here = remaining.getOrDefault(feet, limit);
+            int next = here == limit ? best - 1 : Math.max(0, best - 10);
             var toward = Pathfinder.Goal.near(focus, 0);
             var goal = new Pathfinder.Goal() {
                 public boolean isSatisfied(int x, int y, int z) {
                     var p = new BlockPos(x, y, z);
                     if (p.getSquaredDistance(target) <= range * range) return true;
-                    return best > 0 && remaining.getOrDefault(p, WINDOW) <= next;
+                    return best > 0 && remaining.getOrDefault(p, limit) <= next;
                 }
 
                 public double heuristic(int x, int y, int z) { return toward.heuristic(x, y, z); }
@@ -215,7 +225,7 @@ final class WalkedStairs {
                 // pay for a partial excavation or infer a new flight.
                 var repair = paths.search(sight, player, feet, goal,
                     Pathfinder.Options.travel(Math.min(1, blocks), false));
-                if (!repair.complete() && here != WINDOW && here == best && blocks >= 2 && edits <= 2) {
+                if (!repair.complete() && here != limit && here == best && blocks >= 2 && edits <= 2) {
                     var climb = reverseDrop(paths, sight, player, feet, goal);
                     if (climb != null) repair = climb;
                 }
@@ -240,7 +250,7 @@ final class WalkedStairs {
             if (!LavaSearch.safeColumn(sight, feet)) return null;
             for (var side : Direction.Type.HORIZONTAL) {
                 var lip = feet.up(3).offset(side);
-                if (remaining.getOrDefault(lip, WINDOW) != best - 1
+                if (remaining.getOrDefault(lip, limit) != best - 1
                         || !LavaSurvey.tread(sight, lip) || !LavaSearch.safeColumn(sight, lip)) continue;
                 for (int h = 4; h >= 2; --h) {
                     if (sight.getObserved(feet.up(h)) == null) {
@@ -259,7 +269,7 @@ final class WalkedStairs {
         }
 
         private boolean usefulPrefix(BlockPos feet, BlockPos end) {
-            if (remaining.getOrDefault(end, WINDOW) < best) return true;
+            if (remaining.getOrDefault(end, limit) < best) return true;
             return !remaining.containsKey(feet)
                 && Math.sqrt(end.getSquaredDistance(focus)) + 3 <= Math.sqrt(feet.getSquaredDistance(focus));
         }

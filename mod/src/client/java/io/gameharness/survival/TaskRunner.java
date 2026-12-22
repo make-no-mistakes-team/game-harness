@@ -1567,6 +1567,12 @@ final class TaskRunner {
             tickCaveJourney(player, world, currentTick);
             return;
         }
+        if (world.getRegistryKey() == World.NETHER && active.kind() == TaskKind.NAVIGATE
+                && overlandWaypoint && !course.committed() && passage.target() == null && !crossing.active()) {
+            double radius = active.count() > 0 ? Math.max(1.5, active.count()) : 2.5;
+            if (!atWaypoint(player, active.pos(), radius)
+                    && rejoinWalkedStairs(player, travelFeet(player), active.pos(), radius, currentTick)) return;
+        }
         if (overlandWaypoint && active.kind() == TaskKind.NAVIGATE
                 && tryDestinationSwim(player, active.pos(), currentTick)) return;
         if (trySurfaceChannel(player, world, currentTick)) return;
@@ -7168,6 +7174,10 @@ final class TaskRunner {
             }
             if (back.stopped()) {
                 route.clear();
+                if (perception.stairs().includesLevelRoutes()) {
+                    travelProgress.leaveTrail(tick);
+                    return false;
+                }
                 travelProgress.blockWaypoint(feet, range, tick);
                 finishActive("partial", "could not rejoin the walked staircase from " + feet.toShortString()
                     + " toward " + dest.toShortString(), tick);
@@ -7189,7 +7199,8 @@ final class TaskRunner {
             }
             route.setPlan(plan);
         }
-        statusText = "rejoining walked stairs via " + route.currentPlan().bestNode().toShortString();
+        statusText = (perception.stairs().includesLevelRoutes() ? "retracing the route via " : "rejoining walked stairs via ")
+            + route.currentPlan().bestNode().toShortString();
         waypointTools.begin(active, false);
         var result = route.tick(tick, true, waypointTools);
         if (waypointTools.missing() != null) {

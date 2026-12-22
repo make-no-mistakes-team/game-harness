@@ -489,6 +489,7 @@ final class Perception {
             terrain = dimensions.computeIfAbsent(current, key -> new Terrain());
         }
         dimension = current;
+        if (current == World.NETHER) terrain.stairs.rememberLevelRoutes();
         return true;
     }
 

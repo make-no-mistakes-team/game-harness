@@ -183,7 +183,8 @@ final class TravelProgress {
     // Only a named navigation destination can acquire a previous flight.
     // The survey, explicit digging and emergency escape paths keep their own budgets.
     WalkedStairs.Return returnToward(Perception sight, BlockPos feet, BlockPos target, double range, int tick) {
-        if (target == null || !target.equals(destination) || returning == null && feet.getY() - target.getY() < 8)
+        if (target == null || !target.equals(destination) || returning == null && feet.getY() - target.getY() < 8
+                && (!sight.stairs().includesLevelRoutes() || feet.getSquaredDistance(target) < 12 * 12))
             return null;
         if (returning != null && returnEpoch != sight.searchEpoch()) {
             returning = null;
@@ -198,6 +199,13 @@ final class TravelProgress {
             returning = sight.stairs().toward(feet, target, range);
         }
         return returning;
+    }
+
+    // Exhausting an old path does not disprove a new crossing or a surface
+    // approach. Leave both the ordinary waypoint and its failure memory live.
+    void leaveTrail(int tick) {
+        returning = null;
+        nextCheck = tick + 200;
     }
 
     // Reflexes can carry us across the next bend. Keep the destination

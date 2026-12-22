@@ -255,6 +255,10 @@ public final class Executive implements AutoCloseable {
         }
         if(last!=null && last.method().equals("land"))evaluated=-100;
         if(outcome.revise() && s.tick()>=divertUntil && last!=null && last.frame().move()!=null) {
+            for(var item:candidates)if(item.id().equals(current) && item.verb().equals("inspect")) {
+                if(planner.cave.active(item.at(),item.subject()))planner.cave.retire(item.at(),s.tick());
+                if(planner.rock.active(item.at(),item.subject()))planner.rock.retire(item.at(),s.tick());
+            }
             // Abort the failed physical course before dispatch, including
             // when the policy and candidate names have already changed.
             if(expected!=null && !expected.equals(s.feet()))avoid.put(expected,s.tick()+30);
@@ -265,6 +269,7 @@ public final class Executive implements AutoCloseable {
         if(s.tick()<divertUntil)rejected.add("seek a different exit after low net motion");
         if(s.tick()>=adviseUntil)advice="";
         if(lip!=null && s.feet().y()<lip.from().y()) {
+            descent.landed(s.feet(),s.tick());
             lip=null;expected=null;evaluated=-100;
         }
         if(planner.heat.activeProduct()!=null && !planner.heat.cooking(s)
@@ -554,6 +559,7 @@ public final class Executive implements AutoCloseable {
             if(option==null)return null;
             lip=option.lip();lipAt=s.tick();
         }
+        if(!s.feet().equals(lip.from()) && s.feet().y()<=goal.y()+1) {lip=null;return null;}
         if(s.tick()-lipAt>65 || danger(s,lip.from())>0) {lip=null;return null;}
         if(!s.feet().equals(lip.from())) {
             var trip=approach(s,lip.from(),0);

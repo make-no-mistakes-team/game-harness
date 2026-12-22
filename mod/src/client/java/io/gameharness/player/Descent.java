@@ -13,10 +13,14 @@ final class Descent {
     record Option(Lip lip,Cell floor,double score) {}
     private static final int[][] SIDES={{1,0},{0,1},{-1,0},{0,-1}};
     private final Set<Lip> surveyed=new HashSet<>();
+    private final java.util.Map<Cell,Integer> used=new java.util.HashMap<>();
     private Lip checking;
+    void landed(Cell at,int tick) {
+        used.put(at,tick);
+    }
     private int since;
 
-    void reset() { surveyed.clear();checking=null; }
+    void reset() { surveyed.clear();used.clear();checking=null; }
 
     private static boolean clear(Scene.Voxel v) { return v!=null && v.clear(); }
 
@@ -56,6 +60,12 @@ final class Descent {
                 ToDoubleFunction<Cell> danger) {
         if(!scene.grounded() || scene.hurt() || scene.wet() || scene.burning() || scene.health()<12
                 || scene.contacts().stream().anyMatch(c->c.hostile() && c.position().distance(scene.position())<10))return null;
+        // A short drop can land safely but lead straight back upstairs.
+        // Price both reachable regions against the same physical goal.
+        used.values().removeIf(t->scene.tick()-t>400);
+        double walking=scene.feet().distance(goal);
+        for(var pad:stances)walking=Math.min(walking,pad.distance(goal));
+        if(walking<1.6)return null;
         Option best=null;
         for(var from:stances) {
             if(from.y()<=goal.y()+1 || scene.feet().horizontal(from)>6 || danger.applyAsDouble(from)>0)continue;
@@ -66,10 +76,19 @@ final class Descent {
                 Lip lip=new Lip(from,column);
                 var floor=landing(read,lip);
                 if(floor==null && (surveyed.contains(lip) || !uncertain(read,column)))continue;
-                if(floor!=null && danger.applyAsDouble(floor)>0)continue;
+                if(floor!=null && (used.containsKey(floor) || danger.applyAsDouble(floor)>0))continue;
                 if(column.horizontal(goal)>scene.feet().horizontal(goal)+2)continue;
                 double score=scene.feet().horizontal(from)+column.horizontal(goal)*.78
                     + (floor==null ? 5 : .35*Math.abs(floor.y()-goal.y()));
+                if(floor!=null) {
+                    if(floor.distance(goal)>walking+4)continue;
+                    var continuation=Navigation.plan(read,floor,goal,1.5,35,
+                        q->q.y()>=from.y()?Double.POSITIVE_INFINITY:danger.applyAsDouble(q));
+                    var steps=continuation.steps();
+                    double remaining=(steps.isEmpty()?floor:steps.getLast()).distance(goal);
+                    if(remaining+.4>=walking)continue;
+                    score+=remaining+continuation.cost()*.15;
+                }
                 if(best==null || score<best.score())best=new Option(lip,floor,score);
             }
         }

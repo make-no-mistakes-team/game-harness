@@ -48,6 +48,27 @@ class DescentTest {
         assertNull(descent.step(scene,terrain::get,option.lip()));
     }
 
+    @Test void rejectASafeDropWhoseOnlyExitIsBackUpTheBank() {
+        var terrain=ledge(2);
+        var scene=ExecutiveTest.sample(10,AT.base(),List.of(),Map.of());
+        var descent=new Descent();
+        var goal=AT.plus(5,-2,-1);
+        assertNull(descent.find(scene,terrain::get,List.of(AT),goal,q->0));
+        for(int i=1;i<=5;i++) {
+            Cell pad=AT.plus(i,-2,1);
+            terrain.put(pad.down(),ROCK);
+            terrain.put(pad,AIR);
+            terrain.put(pad.up(),AIR);
+        }
+        var option=descent.find(scene,terrain::get,List.of(AT),goal,q->0);
+        assertNotNull(option);
+        descent.landed(option.floor(),11);
+        assertNull(descent.find(ExecutiveTest.sample(65,AT.base(),List.of(),Map.of()),
+            terrain::get,List.of(AT),goal,q->0));
+        descent.reset();
+        assertNotNull(descent.find(scene,terrain::get,List.of(AT),goal,q->0));
+    }
+
     @Test void aHarvestStartsFromCollectibleGroundWhenTheRouteDownIsVisible() {
         var terrain=ledge(3);
         terrain.put(AT.plus(0,-2,3),new Scene.Voxel("oak_log",Scene.Surface.SOLID,1));

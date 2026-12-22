@@ -18,6 +18,19 @@ final class OpticalSweepTest {
     private static final Point EYE = new Point(.5, 65.62, .5);
     private final OpticalSweep camera = new OpticalSweep(EYE, 0, 0, 65, 16./9, 40);
 
+    @Test void targetedSamplesStayInsideTheViewAndStopAtTheFirstSurface() {
+        var rays=new ArrayList<Point>();
+        camera.examine(new Cell(0,65,-4),rays::add);
+        camera.examine(new Cell(0,65,41),rays::add);
+        assertTrue(rays.isEmpty());
+        camera.examine(new Cell(2,65,7),rays::add);
+        assertFalse(rays.isEmpty());
+        for(var point:rays) {
+            assertTrue(camera.contains(point));
+            camera.trace(point,(x,y,z)->{assertTrue(z<=3);return z<3;});
+        }
+    }
+
     @Test void onlyTheActualProjectedSectorCanYieldAnEntity() {
         for (int yaw : new int[]{0, -90, 90, 720, -1246}) for (int pitch : new int[]{-89,-25,0,45,90}) {
             var lens = new OpticalSweep(EYE,yaw,pitch,65,16./9,40);

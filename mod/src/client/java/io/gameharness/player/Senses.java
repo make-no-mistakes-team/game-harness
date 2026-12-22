@@ -43,7 +43,9 @@ public final class Senses {
     private static final Scene.Voxel BODY = new Scene.Voxel("contact_air", PASSABLE, 0);
     private final Map<BlockState, Scene.Voxel> palette = new HashMap<>();
 
-    public void reset() { palette.clear(); }
+    private Cell question;
+    void examine(Cell at) { question=at; }
+    public void reset() { palette.clear();question=null; }
 
     public Scene sample(MinecraftClient client, int tick, int life, int visit) {
         ClientPlayerEntity player = client.player;
@@ -204,6 +206,7 @@ public final class Senses {
         void scan(int tick) {
             record = true;
             projection.scan(tick,this::cast);
+            projection.examine(question,this::cast);
         }
 
         private void cast(Point p) {

@@ -116,6 +116,7 @@ public final class PlayerClient implements ClientModInitializer {
         if(advice!=null && advice.matches(scene) && advice.revision()==executive.revision())
             executive.recommend(advice.id(),advice.confidence(),advice.tick());
         decision=executive.tick(scene);
+        senses.examine(executive.question());
         boolean won= switch(goal) {
             case "nether_portal" -> here.equals("minecraft:the_nether");
             case "wooden_pickaxe","stone_pickaxe","iron_pickaxe","diamond","diamond_pickaxe" -> scene.count(goal)>0;

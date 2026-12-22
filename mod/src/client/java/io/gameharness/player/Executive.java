@@ -77,6 +77,15 @@ public final class Executive implements AutoCloseable {
         return new Policy(0,List.of(new Policy.Goal(want,label,1,null,60)),constraints,Map.of(),Map.of());
     }
 
+    Cell question() {
+        if(last==null || last.frame().action()!=NONE || last.frame().gaze()==null)return null;
+        return switch(last.frame().mode()) {
+            case TRAVEL -> focus!=null ? focus : last.frame().gaze().cell();
+            case INSPECT -> last.frame().gaze().cell();
+            default -> null;
+        };
+    }
+
     public String currentSubject() {
         for(var c:candidates)if(c.id().equals(current))return c.subject();
         return null;
@@ -499,8 +508,14 @@ public final class Executive implements AutoCloseable {
         boolean rise=elevation>.60;
         boolean dropping=elevation<-.3;
         var aim=gaze.base().plus(0,1.1,0);
-        if(focus!=null && steps.size()-legIndex<4 && focus.horizontal(s.feet())>=2)
-            aim=focus.base().plus(0,1.1,0);
+        if(focus!=null && steps.size()-legIndex<4 && focus.horizontal(s.feet())>=2) {
+            // Keep the actual course when an opportunistic question lies
+            // to the side. Peripheral samples may settle it before arrival.
+            var eye=s.position();
+            double a=aim.x()-eye.x(), b=aim.z()-eye.z();
+            double x=focus.x()+.5-eye.x(),z=focus.z()+.5-eye.z();
+            if(a*x+b*z>.65*Math.hypot(a,b)*Math.hypot(x,z))aim=aim.plus(x*.4,0,z*.4);
+        }
         else if(destination!=null && focus==null && destination.horizontal(s.feet())>=2) {
             // Keep the destination in sight while sidestepping around
             // obstacles. Follow the route around a long, genuine bend.

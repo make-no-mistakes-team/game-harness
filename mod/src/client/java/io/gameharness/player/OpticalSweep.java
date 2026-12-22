@@ -52,6 +52,20 @@ final class OpticalSweep {
             rays.accept(end((i-1.5)*.49 + Math.floorMod(tick,7)*.07 - .21, (Math.floorMod(tick,9)-4)*.105, 96));
     }
 
+    /** A route may ask a question without commandeering the view.
+     * Sample the projected surroundings with the same depth and
+     * occlusion rules as ordinary rays. Never pivot the camera here. */
+    void examine(Cell at,java.util.function.Consumer<Point> rays) {
+        if(at==null)return;
+        var center=at.center();
+        if(eye.distance(center)>12)return;
+        for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)for(int z=-1;z<=1;z++) {
+            if(x!=0 && z!=0)continue;
+            Point sample=center.plus(x*.82,y*.87,z*.82);
+            if(contains(sample))rays.accept(sample);
+        }
+    }
+
     /** Walk only cells intersected over a non-zero interval. Corner
      * contacts do not reveal either cell beside the line. */
     boolean trace(Point end, Beam beam) {

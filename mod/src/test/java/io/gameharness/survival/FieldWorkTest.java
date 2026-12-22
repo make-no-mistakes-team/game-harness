@@ -18,6 +18,20 @@ class FieldWorkTest {
     private final Rule ore = new Rule(NEARBY, MINE_ORE, "iron", 5);
     private final Rule scout = new Rule(IDLE, EXPLORE_CAVE, "lava", -54);
 
+    @Test void idleRecipesNeedAnActualHandoffAndLiveIngredients() {
+        var ignition = new Rule(IDLE, CRAFT, "flint_and_steel", 1);
+        assertThrows(IllegalArgumentException.class, () -> new Rule(NEARBY, CRAFT, "flint_and_steel", 1));
+        assertThrows(IllegalArgumentException.class, () -> new Rule(IDLE, CRAFT, "torch", 32));
+        fields.accept("finish", true, List.of(ignition));
+        assertNull(fields.choose(false, true, BlockPos.ORIGIN, 10, t -> false, t -> t));
+        assertNull(fields.choose(true, true, BlockPos.ORIGIN, 11, t -> false, t -> null));
+        Task started = fields.choose(true, true, BlockPos.ORIGIN, 12, t -> false, t -> t);
+        assertEquals(CRAFT, started.kind());
+        assertEquals("flint_and_steel", started.target());
+        assertEquals(12, fields.departureTick());
+        assertNull(fields.choose(true, true, BlockPos.ORIGIN, 13, t -> false, t -> t));
+    }
+
     @Test void aJumpDuringWorkDelaysDispatchWithoutLosingASeparateFoodReserve() {
         fields.accept("trees", true, List.of(new Rule(IDLE, GATHER_FOOD, "food", 8)));
         var busy = new TravelHandoff(BlockPos.ORIGIN, "", false, List.of(), true);

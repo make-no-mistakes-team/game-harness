@@ -81,9 +81,10 @@ work for the landing without changing the controls midair.
 
 The player can hold up to three one-shot permissions in `fieldWork` during
 a visit. A nearby deposit can interrupt travel at a safe step. An idle
-order can start once the queue empties. For an idle smelt, the player
-checks the furnace, inputs and usable fuel in the main inventory and hotbar
-before spending the permission. With `if_partial`, the host binds a
+order can start once the queue empties. An idle recipe covers one batch.
+The player checks ingredients, intermediate steps, table and space for
+the result. An idle smelt needs a furnace, inputs and usable fuel in the
+main inventory and hotbar. With `if_partial`, the host binds a
 bounded alternative to the last search's ID. Only a partial result on that
 search can activate it. Pausing to replace a pick preserves the search.
 A replacement plan clears omitted permissions. An append can preserve them.

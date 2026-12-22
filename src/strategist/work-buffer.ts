@@ -40,6 +40,7 @@ interface Snapshot {
   y?: number;
   z?: number;
   resourceExpedition?: Expedition;
+  surfaceSurvey?: Pick<Expedition, "phase" | "targetBlocks" | "netBlocks">;
   combat?: { foodCount?: number; rawMeat?: number };
   environment?: { oreDeposits?: Record<string, { sites?: { access: string }[] }> };
 }
@@ -118,7 +119,7 @@ export function itinerary(state: Snapshot): Order[] {
 // the actual inventory, witnesses and feasibility every time a rule can fire.
 function reserve(rule: FieldRule, state: Snapshot, orders: Order[]) {
   // Neither a possible site nor an uncollected vein guarantees coverage.
-  if (rule.when !== "idle" || rule.kind === "cast_portal" || rule.kind === "smelt") return false;
+  if (rule.when !== "idle" || rule.kind === "cast_portal" || rule.kind === "smelt" || rule.kind === "craft") return false;
   if (covered(rule, orders) || orders.some(t => t.kind === rule.kind && t.target === rule.target && t.count === rule.count))
     return false;
   return outstanding(rule, state);
@@ -156,6 +157,14 @@ function remaining(snapshot: Snapshot, work: Order) {
     if (tx === undefined || ty === undefined || tz === undefined) return;
     const radius = work.count > 0 ? Math.max(1.5, work.count) : 2.5;
     return Math.hypot(Math.floor(x) - tx, Math.floor(y) - ty, Math.floor(z) - tz) - radius;
+  }
+  if (work.kind === "explore" && work.target === "lava") {
+    const survey = snapshot.surfaceSurvey;
+    // A bank search tracks dry displacement on its own clock. A paused
+    // expedition in the same snapshot can belong to a different job.
+    if (survey?.phase === "surveying" && work.count > 0 && survey.targetBlocks === work.count
+        && survey.netBlocks !== undefined) return work.count - survey.netBlocks;
+    return;
   }
   if (measuredTravel(work) && trip && trip.phase !== "paused"
       && work.count > 0 && trip.targetBlocks === work.count && trip.netBlocks !== undefined)
@@ -289,7 +298,8 @@ export class PlanningWindow {
       ? approachingEnd(snapshot, orders, leadSec, arriving) : undefined;
     // Let a long, unobstructed journey develop before asking for a
     // follow-on. An early warning must not consume the arrival review.
-    const deferRefill = orders.length === 1 && (lastStride || active?.kind === "navigate" && left !== undefined
+    const deferRefill = orders.length === 1 && (lastStride || (active?.kind === "navigate"
+        || active?.kind === "explore" && active.target === "lava") && left !== undefined
       || trip && (trip.phase === "searching" || trip.phase === "detour" && (speed ?? 0) > 1)
         && (!trip.targetBlocks || trip.targetBlocks > 2 * approachDistance(trip, leadSec)));
     const risk = state === "uncovered" && trip && active && !handoff && !lastStride && active.id !== this.askedRisk
@@ -373,10 +383,10 @@ export function continuityPrompt(buffer: WorkBuffer) {
     arrival: "The player may reach the destination before this decision arrives. A keep reply leaves no next order. Plan what follows a normal arrival using confirmed leads. Reaching a distance alone proves no discovery.",
   };
   const reason = buffer.handoff ? handoffs[buffer.handoff.reason] : buffer.state === "empty"
-    ? "No direct orders remain. Choose useful work now. When ordering a short trip or a nearby waypoint, include the next useful step in this plan if it is already clear. Otherwise wait for the observations from arrival."
+    ? "No direct orders remain. Choose useful work now. For a brief trip, a nearby waypoint or a short job, send the next independent step or a guarded option now. A short job can end before a second decision."
     : "The remaining work has no clear independent follow-on. One failure can end a dependent chain.";
   const opportunity = buffer.depositId
     ? "The current deposit can finish the interrupted search. Consider a useful follow-on, including an idle smelt conditional on enough stock. Do not spend uncollected stock."
     : buffer.searchId ? "If the search succeeds you may want to reassess. If it runs out of leads, you can separately authorize one bounded search elsewhere with if_partial." : "";
-  return `${reason} ${opportunity} When useful, append an independent next result with replaceQueue=false or authorize an idle fieldWork alternative that will still be needed if this work ends early. Nearby rules need a matching lead. Avoid duplicate spending or busywork. Wait for fresh evidence when no safe next step is known.`;
+  return `${reason} ${opportunity} Your next decision may take ${buffer.leadSec}s. Give the player useful work for both success and failure now. Append independent tasks with replaceQueue=false or authorize an eligible idle fieldWork alternative. An idle craft or smelt spends only once funded. Nearby rules need a matching lead. A bounded route can follow a failed search. Avoid duplicate spending or busywork. Wait for fresh evidence only if no useful safe continuation is known.`;
 }

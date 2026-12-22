@@ -105,6 +105,19 @@ final class CraftCapacity {
 
     /** Project intermediate outputs in the order the hands will actually make them. A
      * carried table's slot stays budgeted even while the table is temporarily placed. */
+    // A reserve can begin only after its intended gain and every intermediate
+    // are possible. A filled bucket or a deployed table can already serve.
+    static boolean readyForReserve(PlayerInventory pack, ScreenHandler handler, RecipeId recipe, boolean tableNearby) {
+        if (tableNearby && recipe == RecipeId.CRAFTING_TABLE) return false;
+        if (recipe == RecipeId.BUCKET) {
+            for (int i = 0; i < pack.size(); i++) {
+                var stack = pack.getStack(i);
+                if (stack.isOf(Items.WATER_BUCKET) || stack.isOf(Items.LAVA_BUCKET)) return false;
+            }
+        }
+        return plan(pack, handler, recipe, 1, tableNearby).blocker() == null;
+    }
+
     static Step plan(PlayerInventory pack, ScreenHandler handler, RecipeId recipe, int executions, boolean tableNearby) {
         return plan(pack, handler, recipe, executions, tableNearby, false);
     }

@@ -1,7 +1,7 @@
 /** Conditional permissions attached to one accepted revision in one visit. */
 const kinds = [
   "gather_wood", "mine_stone", "mine_ore", "gather_flint", "fill_water",
-  "explore_cave", "explore", "gather_food", "cast_portal", "smelt",
+  "explore_cave", "explore", "gather_food", "cast_portal", "smelt", "craft",
 ] as const;
 
 export interface FieldRule {
@@ -24,6 +24,9 @@ function validRule(r: FieldRule) {
     case "gather_flint": return stock && r.target === "flint";
     case "fill_water": return r.count === 1 && r.target === "water";
     case "gather_food": return r.when === "idle" && stock && r.target === "food";
+    case "craft": return r.when === "idle" && (r.target === "torch" ? r.count === 4
+      : r.count === 1 && ["crafting_table","furnace","stone_pickaxe","iron_pickaxe","stone_axe",
+          "bucket","flint_and_steel","shield"].includes(r.target));
     case "smelt": return r.when === "idle" && stock
       && ["raw_iron", "raw_gold", "raw_copper", "raw_meat", "sand"].includes(r.target);
     case "explore": return r.when === "idle" && r.count >= 0 && r.count <= 512

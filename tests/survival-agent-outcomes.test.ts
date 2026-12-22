@@ -123,3 +123,13 @@ test("a food order can ask for more observations than fit on one page", () => {
   expect(plan.observation?.read?.[2]?.limit).toBe(16);
   expect(typeof parse({...request,tasks:[order({...reach,radius:2048})]})).toBe("string");
 });
+
+test("a funded single recipe can wait for the last ingredient without interrupting collection", () => {
+  const grant = {when:"idle", result:{outcome:"supply",by:"craft",item:"flint_and_steel",stock:1,at:null}};
+  const tasks = [order({...grant.result,by:"gather",item:"flint"})];
+  expect(ok(parse({tasks,fieldWork:[grant]})).fieldWork)
+    .toEqual([{when:"idle",kind:"craft",target:"flint_and_steel",count:1}]);
+  for (const other of [{...grant,when:"nearby"}, {...grant,result:{...grant.result,stock:2}},
+    {...grant,result:{...grant.result,item:"tnt"}}, {...grant,result:{...grant.result,at}}])
+    expect(typeof parse({tasks,fieldWork:[other]})).toBe("string");
+});

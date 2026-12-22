@@ -39,6 +39,9 @@ final class FieldWork {
                 case GATHER_FLINT -> stock && "flint".equals(target);
                 case FILL_WATER -> count == 1 && "water".equals(target);
                 case GATHER_FOOD -> when == When.IDLE && stock && "food".equals(target);
+                case CRAFT -> when == When.IDLE && ("torch".equals(target) ? count == 4
+                    : count == 1 && List.of("crafting_table", "furnace", "stone_pickaxe", "iron_pickaxe",
+                        "stone_axe", "bucket", "flint_and_steel", "shield").contains(target));
                 case SMELT -> when == When.IDLE && stock
                     && List.of("raw_iron", "raw_gold", "raw_copper", "raw_meat", "sand").contains(target);
                 case MINE_ORE -> stock && List.of("iron", "coal", "diamond").contains(target);
@@ -69,11 +72,12 @@ final class FieldWork {
             if (!reason.isEmpty()) return new Check(null, reason, false);
             if (satisfied.test(request)) return new Check(null, "already satisfied", true);
             boolean checkNow = rule.when() == When.NEARBY || rule.kind() == TaskKind.CAST_PORTAL
-                || rule.kind() == TaskKind.SMELT || rule.kind() == TaskKind.GATHER_FOOD;
+                || rule.kind() == TaskKind.SMELT || rule.kind() == TaskKind.CRAFT || rule.kind() == TaskKind.GATHER_FOOD;
             Task chosen = checkNow ? resolve.apply(request) : request;
             if (chosen == null) return new Check(null, switch (rule.kind()) {
                 case GATHER_FOOD -> "unsafe to forage";
                 case CAST_PORTAL -> "no funded build site";
+                case CRAFT -> "recipe unavailable";
                 case SMELT -> "batch unavailable";
                 default -> "no usable local lead";
             }, false);

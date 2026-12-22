@@ -215,6 +215,24 @@ final class CraftCapacityTest {
     }
 
     @Test
+    void reserveAccountsForTableAndDuplicatedEquipmentAtActualDispatch() {
+        var pack = new PlayerInventory(null);
+        var screen = new PlayerScreenHandler(pack, false, null);
+        pack.setStack(0, new ItemStack(Items.IRON_INGOT, 3));
+        assertFalse(CraftCapacity.readyForReserve(pack, screen, RecipeId.BUCKET, false));
+        assertTrue(CraftCapacity.readyForReserve(pack, screen, RecipeId.BUCKET, true));
+        pack.setStack(1, new ItemStack(Items.OAK_LOG));
+        assertTrue(CraftCapacity.readyForReserve(pack, screen, RecipeId.BUCKET, false));
+        pack.setStack(2, new ItemStack(Items.WATER_BUCKET));
+        assertFalse(CraftCapacity.readyForReserve(pack, screen, RecipeId.BUCKET, true));
+        assertFalse(CraftCapacity.readyForReserve(pack, screen, RecipeId.CRAFTING_TABLE, true));
+        assertFalse(CraftCapacity.readyForReserve(pack, screen, RecipeId.FLINT_AND_STEEL, false));
+        pack.setStack(3, new ItemStack(Items.FLINT));
+        assertTrue(CraftCapacity.readyForReserve(pack, screen, RecipeId.FLINT_AND_STEEL, false));
+        assertEquals(3, pack.getStack(0).getCount());
+    }
+
+    @Test
     void oneCoalFundsOnlyOneBatchAndDoesNotTriggerAnEmptyGridRetry() {
         var pack = fullPack();
         var screen = new PlayerScreenHandler(pack, false, null);

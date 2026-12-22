@@ -92,7 +92,7 @@ interface LiveState extends TravelSightings {
     frame?: { ready: boolean; validSite: boolean; inProgress: boolean };
     lavaLead?: { available: boolean; method: string };
   };
-  surfaceSurvey?: { phase: string; course: string; loops: number; bankFailures: number; newTerrainRecently: boolean };
+  surfaceSurvey?: { phase: string; targetBlocks?: number; netBlocks?: number; course: string; loops: number; bankFailures: number; newTerrainRecently: boolean };
   resourceExpedition?: Expedition & { biomeChanges: number };
   combat?: {
     stance: string;

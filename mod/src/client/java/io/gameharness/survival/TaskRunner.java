@@ -9431,6 +9431,17 @@ final class TaskRunner {
         var feet = player.getBlockPos();
         BlockPos at;
         switch (task.kind()) {
+            case CRAFT -> {
+                if (!inventorySettled() || changingPlan || !unfinishedSmelts.isEmpty() || smeltRecovery) return null;
+                var recipe = parseRecipe(task.target());
+                if (recipe == null || recipe.batch != task.count()) return null;
+                if (recipe == GuiHands.RecipeId.FURNACE && findNearbyWorkstation(player, client.world, Blocks.FURNACE, 10.0) != null)
+                    return null;
+                boolean table = (recipe.needsTable || recipe == GuiHands.RecipeId.CRAFTING_TABLE)
+                    && findNearbyWorkstation(player, client.world, Blocks.CRAFTING_TABLE, 10.0) != null;
+                return CraftCapacity.readyForReserve(player.getInventory(), player.currentScreenHandler, recipe, table)
+                    ? task : null;
+            }
             case SMELT -> {
                 return suppliedBatch(player, task.target(), task.count(), tick) ? task : null;
             }

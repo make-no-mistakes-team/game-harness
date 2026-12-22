@@ -326,3 +326,27 @@ test("a plain surface survey requests early continuation against physical distan
       .handoff?.reason).toBe("partial");
   }
 });
+
+test("prepare a successor while the current lava survey still has a reply's worth of ground", () => {
+  for (const source of ["field", "model"]) {
+    const w = new PlanningWindow();
+    w.recordOrders(13_600);
+    const survey = (netBlocks: number, phase = "surveying") => ({
+      activeTask: {source,id:"bank",kind:"explore",target:"lava",count:96},
+      inventory: {}, queuedTasks: [], tick: netBlocks * 5,
+      surfaceSurvey: {phase,targetBlocks:96,netBlocks},
+      resourceExpedition: {phase:"paused",targetBlocks:96,netBlocks:94},
+    });
+    const first = w.inspect(survey(3));
+    expect(w.schedule(first).replenish).toBeFalse();
+    for (let i = 8; i < 40; i += 4) w.inspect(survey(i));
+    const next = w.inspect(survey(40));
+    expect(next.handoff?.reason).toBe("arrival");
+    expect(next.checkAfterSec).toBe(14);
+    expect(w.schedule(next).replenish).toBeTrue();
+    w.requested(next);
+    expect(w.schedule(w.inspect(survey(52))).replenish).toBeFalse();
+    expect(w.inspect(survey(53,"paused")).checkAfterSec).toBeUndefined();
+    expect(w.inspect({...survey(54),activeTask:{...survey(54).activeTask,count:0}}).handoff).toBeUndefined();
+  }
+});

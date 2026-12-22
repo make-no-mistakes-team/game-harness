@@ -647,10 +647,6 @@ final class TaskRunner {
     List<OrderLedger.Disposition> liveOrders() { return orders.liveOrders(); }
     List<TaskReceipt> executionReceipts() { return orders.executionReceipts(); }
 
-    String encounterRefusal(Encounter.Grant grant, boolean replace, int basis, List<Task> jobs) {
-        return encounters.refusal(grant, basis, jobs);
-    }
-
     private void cancelEncounter() {
         if (!encounters.bound()) return;
         encounters.pause();
@@ -1133,6 +1129,7 @@ final class TaskRunner {
         var proposal = plan == null || plan.onEnd() == null ? null
             : plan.onEnd().stream().map(rule -> rule.bind(perception)).toList();
         class Checked {
+            boolean expiredEncounter;
             List<EndBranches.Rule> alternatives;
         }
         var checked = new Checked();
@@ -1145,7 +1142,11 @@ final class TaskRunner {
                         && plan.fieldWork() == null && seenIds.stream().anyMatch(id -> !id.startsWith("fast-"))
                         && jobs.stream().noneMatch(job -> seenIds.contains(job.id())))
                     return "retained work has ended";
-                String refusal = encounterRefusal(plan.encounter(), replacing, basisTick, jobs);
+                var grant = plan.encounter();
+                checked.expiredEncounter = grant != null && !grant.revoke() && !replaceQueue && tasks.isEmpty()
+                    && plan.basisWorkIds().contains(grant.job()) && jobs.stream().allMatch(FieldWork::observation)
+                    && branches.settledJourney(grant.job(), basisTick, alternatives);
+                String refusal = encounters.refusal(grant, basisTick, jobs, checked.expiredEncounter);
                 if (!refusal.isEmpty()) return refusal;
                 var options = alternatives == null && !replacing ? branches.rules() : alternatives;
                 boolean keepField = plan.appendIdle() || !replacing && plan.fieldWork() == null;
@@ -1222,6 +1223,12 @@ final class TaskRunner {
             finishResourceUntil = currentTick;
             yieldToPlan(currentTick);
         }
+        if (checked.expiredEncounter) {
+            return new OrderLedger.Admission(true, "journey ended, encounter expired, matched its outcome",
+                change.admission().dispositions());
+        }
+        if (plan != null) acceptEncounter(plan.planId(), plan.encounter(),
+            replaceQueue && (change.admission().addsOrders() || plan.goalComplete()), currentTick);
         return change.admission();
     }
 

@@ -73,6 +73,14 @@ final class EndBranches {
         return offer.stream().map(r -> new Rule(tail.id(), r.when, r.next, r.landmark, r.landing)).toList();
     }
 
+    /** A permission to engage on a journey expires with that journey.
+     * Its independent successor can still match the exact physical result. */
+    boolean settledJourney(String job, int basis, List<Rule> offer) {
+        return terminal != null && terminal.tick > basis && terminal.work.id().equals(job)
+            && Encounter.travel(terminal.work) && offer != null
+            && offer.stream().anyMatch(rule -> rule.job.equals(job) && rule.when.equals(terminal.result));
+    }
+
     private record Terminal(Task work, String result, int tick) {}
     private record Decision(Rule rule, String result, String reason, int tick) {}
     private List<Rule> rules = List.of();

@@ -125,7 +125,6 @@ final class StrategistBridge {
                     if (replacing || fieldWork != null || onEnd != null || result.addsOrders()) actor.fieldWork.revisedAt(tick);
                     if (appendIdle) actor.fieldWork.append(planId, fieldWork);
                     else actor.fieldWork.accept(planId, replacing, fieldWork);
-                    actor.acceptEncounter(planId, encounter, replacing, tick);
                 }
                 return result;
             }

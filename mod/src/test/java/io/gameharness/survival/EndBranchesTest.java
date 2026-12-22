@@ -83,6 +83,33 @@ final class EndBranchesTest {
         return root;
     }
 
+    private String withEncounter(String decision, String job) {
+        var plan = JsonParser.parseString(decision).getAsJsonObject();
+        plan.add("encounter", JsonParser.parseString("""
+            {"job":"%s","target":"blaze","radius":12,"ticks":400,"arrows":0,"keepArrows":0}
+            """.formatted(job)));
+        return plan.toString();
+    }
+
+    @Test void travelEndingDuringInferenceRetainsOnlyTheMatchingNextTrip() throws Exception {
+        permit(wire("start", 1, "", SURVEY, "[" + option("start", 1, "start-1", "blocked", EAST) + "]"), 4);
+        active(dispatch(5));
+        String answer = attach("late", "start-1", 10, "success", EAST);
+        finish("completed", 348);
+        assertFalse(send(withEncounter(answer, "unrelated"), 354).accepted());
+        assertFalse(send(withEncounter(attach("wrong", "start-1", 10, "partial", EAST), "start-1"), 355).accepted());
+        assertFalse(send(withEncounter(wire("only", 10, "start-1", "", "null"), "start-1"), 356).accepted());
+        var decision = send(withEncounter(answer, "start-1"), 357);
+        assertTrue(decision.accepted(), decision.reason());
+        assertTrue(decision.reason().contains("encounter"));
+        var next = dispatch(358);
+        assertEquals("late-end-1", next.id());
+        assertEquals("seek:east passage", next.target());
+        assertNull(actor.encounterState(358));
+        assertNull(dispatch(359));
+        assertFalse(send(withEncounter(answer, "start-1"), 360).accepted());
+    }
+
     private void mark() {
         sight.recordObserved(MARK, Blocks.NETHER_BRICKS.getDefaultState(), false);
         sight.recordObserved(MARK.up(), Blocks.AIR.getDefaultState(), false);

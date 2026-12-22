@@ -81,11 +81,11 @@ final class Encounter {
             };
     }
 
-    String refusal(Grant next, int basis, List<Task> jobs) {
+    String refusal(Grant next, int basis, List<Task> jobs, boolean expired) {
         if (next == null || next.revoke()) return "";
         if (basis < revised) return "encounter changed since observation";
         if (claim != null && result == null) return "settle or revoke the current encounter first";
-        if (jobs.stream().noneMatch(job -> travel(job) && job.id().equals(next.job())))
+        if (!expired && jobs.stream().noneMatch(job -> travel(job) && job.id().equals(next.job())))
             return "encounter needs a live physical travel job";
         return "";
     }

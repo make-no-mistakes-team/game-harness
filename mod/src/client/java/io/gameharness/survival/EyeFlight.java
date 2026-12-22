@@ -24,6 +24,8 @@ final class EyeFlight {
     private Vec3d drop;
     private int dropSeen;
     private boolean landed;
+    private double closest = Double.POSITIVE_INFINITY;
+    private int advanced;
 
     EyeFlight(Vec3d launch, int tick, int carried) {
         this.launch = launch;
@@ -81,6 +83,19 @@ final class EyeFlight {
 
     Vec3d pickup(int tick) {
         return tick - dropSeen <= (landed ? 65 : 24) && tick < nextThrowTick() + 100 ? drop : null;
+    }
+
+    /** Bound pursuit by actual approach even if the item is visible on
+     * an inaccessible branch. Falling in place does not count as progress. */
+    boolean closingOnDrop(int tick, Vec3d pos, int carried) {
+        Vec3d at = pickup(tick);
+        if (at == null || descending || recovered(carried)) return false;
+        double distance = at.subtract(pos).horizontalLength();
+        if (distance + .35 < closest) {
+            closest = distance;
+            advanced = tick;
+        }
+        return tick - advanced < 32;
     }
 
     FlightView.Look glance(int tick, float yaw, float pitch, boolean falling) {

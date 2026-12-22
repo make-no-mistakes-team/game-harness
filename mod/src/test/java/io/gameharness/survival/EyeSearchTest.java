@@ -175,6 +175,19 @@ final class EyeSearchTest {
         assertNull(eye.pickup(190));
     }
 
+    @Test void visibleReturnCanPayASingleLocateButCannotKeepThePlayerStaringAtLeaves() {
+        var eye = flight(Vec3d.ZERO, new Vec3d(12, 8, 0), 2);
+        var here = new Vec3d(2, 0, 0);
+        assertFalse(eye.closingOnDrop(80, here, 1));
+        for (int tick = 86; tick <= 118; tick++) {
+            eye.observeDrop(7, new Vec3d(12, 8 - (tick - 86) / 4., 0), tick);
+            assertEquals(tick < 118, eye.closingOnDrop(tick, here, 1));
+        }
+        assertTrue(eye.closingOnDrop(119, here.add(1,0,0), 1));
+        assertFalse(eye.closingOnDrop(120, here.add(1,0,0), 2));
+        assertFalse(eye.closingOnDrop(202, here.add(2,0,0), 1));
+    }
+
     @Test
     void refusesImplicitOrReplayedSpendingAndNeverTravelsOnAShortOrRetiredTrack() {
         for (String invalid : List.of("locate", "insert", "search", "search:-1", "search:65", "search:3:0"))

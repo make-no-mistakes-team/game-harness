@@ -152,7 +152,7 @@ final class EyeSearch {
     Vec3d approach(int tick) {
         return search == null || flight == null || !flight.view.moving(tick) ? null : flight.approach();
     }
-    Vec3d pickup(int tick) { return search == null || flight == null ? null : flight.pickup(tick); }
+    Vec3d pickup(int tick) { return flight == null ? null : flight.pickup(tick); }
 
     private void rememberFlight() {
         if (flight != null && flight.paid()) {
@@ -438,24 +438,27 @@ final class EyeSearch {
     private String watch(ClientPlayerEntity player, int tick, int carried, boolean retiring) {
         for (var eye : perception.visibleEyes()) flight.observe(eye.getId(), eye.age, eye.getPos(), tick);
         String result = flight.advance(tick, carried);
-        if (search != null && flight.paid()) {
+        if (flight.paid()) {
             if (retiring) {
                 status = "settled the last Eye release";
                 rememberFlight();
-                return search.settle(previous, carried, bearings, tick, true);
+                return search == null ? "partial" : search.settle(previous, carried, bearings, tick, true);
             }
             if (!flight.descending() && flight.last() != null) {
                 for (var item : perception.visibleDrops()) {
                     if (item.getStack().isOf(Items.ENDER_EYE)) flight.observeDrop(item.getId(), item.getPos(), tick, item.isOnGround());
                 }
-                Vec3d drop = flight.pickup(tick);
-                if (!flight.recovered(carried) && drop != null) {
+                // A single locate may collect its own visible drop. It
+                // grants neither movement on a prediction nor another use.
+                if (flight.closingOnDrop(tick, player.getPos(), carried)) {
                     status = "recovering the dropped Eye";
                     glance(player, tick, true);
                     return null;
                 }
                 // Follow through an occlusion until the drop could arrive.
-                if (tick < flight.nextThrowTick() + 5 && !flight.recovered(carried)) result = null;
+                if (tick < flight.nextThrowTick() + 5 && !flight.recovered(carried)
+                        && (search != null || flight.bearing() != null && result != null && tick + 10 >= flight.nextThrowTick()))
+                    result = null;
             }
         }
         if (result == null) {
@@ -471,7 +474,8 @@ final class EyeSearch {
             status = "spent an Eye but lost sight before measuring a bearing";
         } else {
             status = ("partial".equals(result) ? "lost the Eye early; short track " : "observed Eye bearing ")
-                + flight.bearing().degrees() + " degrees (east 0, south 90)";
+                + flight.bearing().degrees() + " degrees (east 0, south 90)"
+                + (flight.recovered(carried) ? ", recovered Eye" : "");
         }
         if (result != null) {
             rememberFlight();

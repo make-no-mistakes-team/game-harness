@@ -25,6 +25,7 @@ import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.entity.passive.AnimalEntity;
+import net.minecraft.item.BoatItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -213,6 +214,9 @@ final class TaskRunner {
     private final StairApproach stairApproach = new StairApproach();
     private ShoreExit shoreExit = new ShoreExit();
     private BoatCrossing crossing = new BoatCrossing();
+    private final BoatLaunch boatLaunch = new BoatLaunch();
+    private record FloatingBoat(Task owner, int id, BlockPos bank, double onward, int started) {}
+    private FloatingBoat floatingBoat;
     private Task crossingRequest;
     private double exploreHeadingRad = 0.7;
     private Vec3d escapeHeading;
@@ -8081,7 +8085,7 @@ final class TaskRunner {
             finishActive("blocked", "unknown dropped item " + active.target(), currentTick);
             return;
         }
-        if (activeTicks <= 180 && (pursueLoot(player, world, currentTick)
+        if (activeTicks <= 180 && (collectFloatingBoat(player, currentTick) || pursueLoot(player, world, currentTick)
                 || lookAfterDefense(player, currentTick))) return;
         if (activeTicks <= 180 && loot.item() != null && loot.checking(currentTick)) {
             checkLootBearing(player, currentTick);
@@ -8089,6 +8093,39 @@ final class TaskRunner {
             return;
         }
         finishActive("partial", loot.report() + ", no more safe pickups in reach", currentTick);
+    }
+
+    private boolean collectingBoat() {
+        return active != null && active.kind() == TaskKind.COLLECT_DROPS && loot != null
+            && loot.owner == active && loot.item() instanceof BoatItem;
+    }
+
+    private boolean collectFloatingBoat(ClientPlayerEntity player, int tick) {
+        if (!collectingBoat() || changingPlan || dispatchStopped || !BoatRecovery.safe(player, perception)
+                || !player.isOnGround() && !player.isTouchingWater() || route.isMidBridge() || route.isMidPillar()
+                || reflexes.flood.near(player.getBlockPos())) return false;
+        if (floatingBoat != null && floatingBoat.owner() != active) floatingBoat = null;
+        boolean wet = player.isTouchingWater();
+        if (wet && floatingBoat == null || floatingBoat != null && tick - floatingBoat.started() >= 24) return false;
+        for (var item : perception.visibleDrops()) {
+            if (!item.isAlive() || !item.getStack().isOf(loot.item()) || !item.isTouchingWater()
+                    || ignoredDrops.contains(item.getId()) || !canPickUp(player, item.getStack())
+                    || floatingBoat != null && floatingBoat.id() != item.getId()
+                    || behindRetreat(player.getBlockPos(), item.getBlockPos())) continue;
+            var bank = floatingBoat == null ? player.getBlockPos() : floatingBoat.bank();
+            double inward = floatingBoat == null ? Math.atan2(bank.getZ() + .5 - item.getZ(), bank.getX() + .5 - item.getX())
+                : floatingBoat.onward();
+            var reach = BoatRecovery.reach(player.getPos(), item.getPos(), bank, inward, wet, this::recoveryCell);
+            if (reach == null) continue;
+            if (floatingBoat == null) floatingBoat = new FloatingBoat(active, item.getId(), bank, inward, tick);
+            loot.sight(loot.item(), item.getId(), item.getPos(), tick, type -> GuiHands.countItem(player, type));
+            route.clear();
+            if (wet) motor.requestJump();
+            if (reach.point() != null) motor.moveToward(reach.point(), false, wet, !reach.enterWater(), false);
+            statusText = "reaching for the floating boat";
+            return true;
+        }
+        return false;
     }
 
     private boolean lookAfterDefense(ClientPlayerEntity player, int tick) {
@@ -11922,7 +11959,7 @@ final class TaskRunner {
         // A quarry is not a request to cross the river. Committed crossings
         // finish independently in tickChannelSwim; unplanned contact exits.
         return !caveJourney.active() && !hunt.committed(lastTick)
-            && (terrainTask() || active != null && active.kind() == TaskKind.COLLECT_DROPS);
+            && (terrainTask() || active != null && active.kind() == TaskKind.COLLECT_DROPS && !collectingBoat());
     }
 
     static boolean boatJourney(Task task, boolean overland) {
@@ -12827,6 +12864,7 @@ final class TaskRunner {
 
     private boolean tickBoatUse(ClientPlayerEntity player, ClientWorld world, int tick) {
         if (!isBoatUse(active)) return false;
+        boatLaunch.begin(active);
         if (course.excludesLaunch(player.getPos(), tick)) {
             finishActive("failed", "moving away from a blocked boat launch", tick);
             return true;
@@ -12844,27 +12882,39 @@ final class TaskRunner {
         if (destination == null) destination = water;
         double bearing = destination == null ? course.bearingOr(exploreHeadingRad)
             : Math.atan2(destination.getZ() + 0.5 - player.getZ(), destination.getX() + 0.5 - player.getX());
-        if (activeTicks >= 100 || isUndergroundOrRoofed(player, world)) {
-            String reason = "no reachable open water to launch a boat";
-            if (water != null && player.getBlockPos().getSquaredDistance(water) <= 25) {
-                noteFailedBank(player, bearing, tick, reason);
-            }
-            finishActive("failed", reason, tick);
+        if (activeTicks >= 180 || !BoatRecovery.safe(player, perception) || changingPlan || dispatchStopped
+                || reflexes.flood.near(player.getBlockPos())) {
+            finishActive("failed", "no safe approach to a clear boat launch", tick);
             return true;
         }
-        if (beginCrossing(player, tick, bearing, true)) return true;
-        statusText = "looking for open water to launch the boat";
-        if (!player.isTouchingWater() && surveyRunout(player, bearing, tick)) return true;
-        if (water != null && player.getBlockPos().getSquaredDistance(water) > 9) {
-            if (navigateToward(player, Pathfinder.Goal.near(water, 2.8),
-                    Pathfinder.Options.travel(0, player.getHealth() > 10), tick) == RouteExecutor.Status.STUCK) {
-                String reason = "could not reach the water's edge";
-                noteFailedBank(player, bearing, tick, reason);
-                finishActive("failed", reason, tick);
-            }
-        } else {
-            motor.lookAroundHumanized((float) Math.toDegrees(bearing) - 90, 26, 55, 14, tick, Motor.LookMode.SCAN);
+        if (boatLaunch.owns(route.currentPlan()) && route.hasPlan()) {
+            statusText = "walking to a clear boat launch";
+            var result = route.tick(tick, false);
+            if (result == RouteExecutor.Status.RUNNING) return true;
+            if (result != RouteExecutor.Status.COMPLETE) boatLaunch.interrupted();
+            route.clear();
         }
+        if (!player.isTouchingWater() && !player.isOnGround()) return true;
+        // A short roof over the launch stance need not cover the water.
+        // The hull still needs its whole observed lane and a live use ray.
+        boolean daylight = world.getRegistryKey() == World.OVERWORLD
+            && world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()) > 0;
+        if ((daylight || !isUndergroundOrRoofed(player, world)) && beginCrossing(player, tick, bearing, true)) return true;
+        if (!player.isTouchingWater()) {
+            statusText = "checking clearance along the boat course";
+            if (boatLaunch.inspect(player.getPos(), tick, perception, motor)) return true;
+            var feet = player.getBlockPos();
+            var walk = boatLaunch.approach(perception, feet, bearing, this::swimCell,
+                p -> !behindRetreat(feet, p) && !reflexes.flood.near(p));
+            if (walk != null) {
+                if (!walk.isEmpty()) route.setPlan(walk);
+                else boatLaunch.inspect(player.getPos(), tick, perception, motor);
+                return true;
+            }
+        }
+        // An unsuccessful survey is not a failed boat placement. Keep an
+        // adjacent approach eligible when new evidence becomes available.
+        finishActive("failed", "no verified open boat lane from reachable shore", tick);
         return true;
     }
 
@@ -12917,7 +12967,7 @@ final class TaskRunner {
     }
 
     private boolean continueCrossing(ClientPlayerEntity player, int tick) {
-        crossing.tick(client, motor, perception, this::channelCell, tick);
+        crossing.tick(client, motor, perception, crossing.recovering() ? this::recoveryCell : this::channelCell, tick);
         statusText = crossing.status();
         if (crossing.active()) return true;
         if (crossing.failure() != null) {
@@ -12955,6 +13005,14 @@ final class TaskRunner {
         if (!player.isTouchingWater() && shoreExit.surveying(tick) && !shoreExit.active()
                 && tryChannelSwim(player, tick, shoreExit.surveyBearing())) return true;
         if (player.isTouchingWater() && tryFloatingMeal(player, tick)) return true;
+        if (player.isTouchingWater() && !shoreExit.active() && collectingBoat()) {
+            if (collectFloatingBoat(player, tick)) return true;
+            if (floatingBoat != null && floatingBoat.owner() == active && tick - floatingBoat.started() <= 28
+                    && floatingBoat.bank().getSquaredDistance(player.getBlockPos()) <= 16
+                    && ShoreExit.dry(floatingBoat.bank(), this::recoveryCell))
+                shoreExit.land(floatingBoat.bank(), floatingBoat.onward(), tick);
+            return leaveWater(player, tick);
+        }
         if (player.isTouchingWater() && !shoreExit.active() && tryChannelSwim(player, tick, waterBearing(player))) return true;
         if (player.isTouchingWater()) course.enteredWater(player.getPos(), tick);
         if (player.isTouchingWater() && (!shoreExit.active() || shoreExit.inChannel() && tick % 8 == 0)
@@ -12997,6 +13055,10 @@ final class TaskRunner {
 
     private ShoreExit.Probe bankChoices(ClientPlayerEntity player) {
         return ShoreExit.bankChoices(this::checkedShore, perception.bears, player.isSubmergedInWater(), player.getAir());
+    }
+
+    private ShoreExit.Cell recoveryCell(BlockPos p) {
+        return checkedShore(p) == ShoreExit.Cell.BLOCKED ? ShoreExit.Cell.BLOCKED : swimCell(p);
     }
 
     private ShoreExit.Cell checkedShore(BlockPos p) {
@@ -13077,7 +13139,8 @@ final class TaskRunner {
             if (shoreExit.arrived()) course.crossed();
             if (crossingRequest != null) {
                 if (active == crossingRequest) {
-                    if (shoreExit.arrived()) finishActive("completed", "crossed by boat and reached dry land", tick);
+                    if (shoreExit.arrived()) finishActive("completed", "crossed by boat and reached dry land, "
+                        + (crossing.recovered() ? "boat recovered" : "boat recovery unconfirmed"), tick);
                     else finishActive("failed", "could not secure the planned boat landing", tick);
                 }
                 crossingRequest = null;

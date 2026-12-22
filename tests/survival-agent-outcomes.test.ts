@@ -1,0 +1,99 @@
+import { expect, test } from "bun:test";
+import { z } from "zod";
+import { bindAlternatives, parsePlan, planTool, type Plan } from "../src/strategist/outcomes.ts";
+import { bindOpening, parseOpening } from "../src/strategist/opening.ts";
+import { submission } from "./helpers/strategy-fixture.ts";
+
+const at = { x: 4, y: -3, z: 2 };
+const reach = { outcome: "reach", landmark: "ledge", at, radius: 3 };
+const search = { outcome: "survey", purpose: "high shelf", bearing: at, terrain: "underground", blocks: 40 };
+const order = (result: object) => ({ label: "Own supplies", path:["Expedition"], result, dependsOnPrevious:false });
+const observations = { life:1, visit:1, tick:20, dimension:"minecraft:overworld", canStart:true,
+  inventory:{}, queuedTasks:[], environment:{onSurface:true, logInReach:true} };
+function parse(data: Record<string, unknown>, hasWork = false) {
+  return parsePlan({ ...submission({}), ...data }, hasWork, false);
+}
+function ok(p: Plan | string) {
+  if (typeof p === "string") throw new Error(p);
+  return p;
+}
+
+test("all six outcome families retain all original physical skills and distinguish counts, posture and effects", () => {
+  const validators = z.fromJSONSchema(JSON.parse(JSON.stringify(planTool.parameters)));
+  const cases: [string,number,object][] = [
+    ["navigate",3,reach],
+    ["dig_down",-54,{outcome:"reach",descent:"stairs",floorY:-54}],
+    ["descend_drop",0,{outcome:"reach",descent:"cliff_stair",floorY:0}],
+    ["explore",40,search],
+    ["explore_cave",16,{outcome:"survey",cave:"iron",nearY:16}],
+    ["mine_ore",7,{outcome:"supply",by:"gather",item:"iron",stock:7,at}],
+    ["mine_stone",4,{outcome:"supply",by:"gather",item:"stone",stock:4,at:null}],
+    ["gather_wood",8,{outcome:"supply",by:"gather",item:"logs",stock:8,at:null}],
+    ["gather_food",4,{outcome:"supply",by:"gather",item:"food",stock:4,at:null}],
+    ["fill_water",1,{outcome:"supply",by:"gather",item:"water",stock:1,at}],
+    ["gather_flint",1,{outcome:"supply",by:"gather",item:"flint",stock:1,at:null}],
+    ["gather_block",8,{outcome:"supply",by:"gather",item:"obsidian",stock:8,at}],
+    ["craft",3,{outcome:"supply",by:"craft",item:"ender_eye",stock:3,at:null}],
+    ["smelt",5,{outcome:"supply",by:"smelt",item:"raw_iron",stock:5,at:null}],
+    ["clear_inventory",3,{outcome:"supply",freeSlots:3}],
+    ["recover_items",1,{outcome:"supply",recover:"last_death",at:null}],
+    ["collect_drops",2,{outcome:"supply",pickup:"blaze_rod",gain:2,at}],
+    ["hunt_entity",1,{outcome:"engage",hunt:"enderman",gain:1,at}],
+    ["engage",1,{outcome:"engage",attack:"skeleton",at}],
+    ["build_shelter",10,{outcome:"shape",shelterSeconds:10}],
+    ["cast_portal",1,{outcome:"shape",portal:"frame"}],
+    ["clear_block",1,{outcome:"shape",clear:"gravel",at}],
+    ["place_block",1,{outcome:"shape",place:"cobblestone",at}],
+    ["interact_block",1,{outcome:"use",block:"nether_portal",at}],
+    ["use_item",1,{outcome:"use",item:"ender_pearl",at}],
+    ["eye",1,{outcome:"use",eye:"insert",at}],
+    ["sleep",1,{outcome:"use",sleep:"portable"}],
+    ["camp",2,{outcome:"use",camp:"smelt",batch:2}],
+    ["barter",7,{outcome:"use",barter:"piglin",maxIngots:7,at}],
+  ];
+  expect(new Set(cases.map(([kind])=>kind)).size).toBe(29);
+  for (const [kind,count,result] of cases) {
+    const sample = {...submission({}), tasks:[order(result)]};
+    expect(validators.safeParse(sample).success).toBe(true);
+    expect(ok(parse(sample)).tasks[0]).toMatchObject({kind,count});
+  }
+});
+
+test("an alternative references a real physical job or this revision's exact ordinal", () => {
+  const plan = ok(parse({ tasks:[order(search)], onEnd:[{job:"$1",when:"blind",next:reach}],
+    encounter:{job:"$1",target:"blaze",radius:10,ticks:200,arrows:2,keepArrows:3} }));
+  expect(bindAlternatives(plan,"new",[])).toMatchObject({
+    onEnd:[{job:"new-1",when:"blind",next:{kind:"navigate",x:4,y:-3,z:2,id:"new-end-1",dependsOnPrevious:false}}],
+    encounter:{job:"new-1",arrows:2,keepArrows:3},
+  });
+  const forField = ok(parse({ onEnd:[{job:"detour",when:"partial",next:search}] },true));
+  expect(typeof bindAlternatives(forField,"new",["other"])).toBe("string");
+  expect(bindAlternatives(forField,"new",["detour"])).toMatchObject({onEnd:[{job:"detour"}]});
+});
+
+test("reject implicit spend, nested branches, wrong units, stale legacy commands and speculative post-transfer steps", () => {
+  for (const arg of [
+    {tasks:[order({...reach,radius:0})]},
+    {tasks:[order({...reach,at:null})]},
+    {tasks:[order({...search,purpose:"surface:alias"})]},
+    {tasks:[order({outcome:"supply",by:"gather",item:"water",stock:2,at})]},
+    {tasks:[order({outcome:"supply",pickup:"coal",stock:2,at})]},
+    {tasks:[order({outcome:"shape",portal:"frame"}),order(reach)]},
+    {tasks:[order({kind:"navigate",target:"ledge",count:2,...at})]},
+    {onEnd:[{job:"a",when:"success",next:{outcome:"shape",portal:"shore"}}]},
+    {onEnd:[{job:"a",when:"blind",next:{...search,blocks:0}}]},
+    {onEnd:[{job:"a",when:"blind",next:{...search,onEnd:[]}}]},
+    {encounter:{job:"a",target:"enderman",radius:8,ticks:300,arrows:1,keepArrows:0}},
+    {fieldWork:[{when:"nearby",result:{outcome:"engage",hunt:"enderman",gain:1,at:null}}]},
+  ]) expect(typeof parse(arg,true)).toBe("string");
+});
+
+test("opening conditions have no authority over a later, unsafe or incompatible spawn", () => {
+  const offer = parseOpening({logs:5,scoutBlocks:12,rationale:"Check for wood"})!;
+  expect(bindOpening(offer,observations)?.tasks[0]).toMatchObject({kind:"gather_wood",count:5});
+  expect(bindOpening(offer,{...observations,environment:{onSurface:true}})?.tasks[0]).toMatchObject({kind:"explore",count:12});
+  for (const patch of [{canStart:false},{tick:121},{visit:2},{life:2},{dimension:"minecraft:the_nether"},
+    {activeTask:{source:"field"}},{queuedTasks:[{}]},{inventory:{oak_log:1}},{environment:{}}])
+    expect(bindOpening(offer,{...observations,...patch})).toBeUndefined();
+  expect(parseOpening({...offer,settle:true})).toBeUndefined();
+});

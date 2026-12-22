@@ -33,10 +33,12 @@ final class CombatPursuit {
     private int lastFlight = -100;
     private int shooterId;
     final BlazeVolley blaze = new BlazeVolley();
+    final CombatCourse approach = new CombatCourse();
 
     void reset() {
         contacts.clear();
         blaze.reset();
+        approach.reset();
         focusUntil = 0;
         aloneSince = packProgress = packTick = -1;
         fireSeen = lastFlight = -100;

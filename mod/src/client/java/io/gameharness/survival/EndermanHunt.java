@@ -13,11 +13,9 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.inventory.Inventory;
-import net.minecraft.item.AxeItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.item.SwordItem;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -314,24 +312,12 @@ final class EndermanHunt {
 
     boolean strike(ClientPlayerEntity player, EndermanEntity target, Perception sight, Motor motor,
                    java.util.function.BooleanSupplier permit) {
-        motor.selectBestWeapon();
-        if (player.getMainHandStack().getItem() instanceof SwordItem) {
-            var sweep = target.getBoundingBox().expand(1, .25, 1);
-            for (var other : sight.visibleLiving()) {
-                if (other == target || other.squaredDistanceTo(player) >= 9
-                        || !sweep.intersects(other.getBoundingBox())) continue;
-                // Don't sweep a second mob into the fight.
-                int axe = -1;
-                for (int i = 0; i < 9; i++) {
-                    if (player.getInventory().getStack(i).getItem() instanceof AxeItem) axe = i;
-                }
-                if (axe < 0) {
-                    faceBody(motor, target);
-                    return false;
-                }
-                player.getInventory().selectedSlot = axe;
-                break;
-            }
+        int slot = CombatWeapon.challengeSlot(player.getInventory(),
+            CombatWeapon.bystander(player, target, sight, true), target.isAngry());
+        if (slot < 0 || slot != player.getInventory().selectedSlot) {
+            if (slot >= 0) player.getInventory().selectedSlot = slot;
+            faceBody(motor, target);
+            return false;
         }
         if (!motor.attackEntity(target, .96f, false, permit)) return false;
         struck(target.getId());
@@ -348,7 +334,7 @@ final class EndermanHunt {
         double weapon = 0;
         for (int i = 0; i < Math.min(9, inventory.size()); i++) {
             var stack = inventory.getStack(i);
-            if (stack.getMaxDamage() - stack.getDamage() >= (stack.getItem() instanceof AxeItem ? 14 : 10))
+            if (CombatWeapon.durable(stack))
                 weapon = Math.max(weapon, Motor.weaponScore(stack));
         }
         return new Gear(health, hunger, armor, weapon,

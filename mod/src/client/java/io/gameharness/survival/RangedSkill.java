@@ -234,7 +234,15 @@ final class RangedSkill {
             interrupt();
             // Scoped bow work never turns into a different kind of strike.
             if (encounter != null) return stop("quarry entered melee range");
-            motor.selectBestWeapon();
+            if (focus instanceof LivingEntity mob && CombatWeapon.bystander(player, mob, perception, true)) {
+                int safeSlot = CombatWeapon.singleTargetSlot(player.getInventory());
+                if (safeSlot < 0) return stop("no safe single-target weapon for " + species);
+                if (player.getInventory().selectedSlot != safeSlot) {
+                    player.getInventory().selectedSlot = safeSlot;
+                    status = "switching weapons to avoid a sweep";
+                    return null;
+                }
+            } else motor.selectBestWeapon();
             Entity part = aim.part;
             if (client.crosshairTarget instanceof EntityHitResult hit && hit.getEntity() instanceof EnderDragonPart actual
                     && actual.owner == focus && player.canInteractWithEntityIn(actual.getBoundingBox(), 0)) part = actual;

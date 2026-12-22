@@ -1088,7 +1088,7 @@ final class SurvivalReflexes {
         if (move.action() == BlazeHunt.Action.STRIKE) {
             claim.pursuit.contact(tick);
             boolean sweep = sweepRisk(player, mob);
-            int slot = sweep ? BlazeVolley.singleTargetSlot(player.getInventory()) : -1;
+            int slot = sweep ? CombatWeapon.singleTargetSlot(player.getInventory()) : -1;
             boolean ready = (!sweep || slot >= 0) && player.getAttackCooldownProgress(.5f) >= .96f
                 && player.canInteractWithEntityIn(mob.getBoundingBox(), 0)
                 && client.crosshairTarget instanceof EntityHitResult hit && hit.getEntity() == mob;
@@ -2272,9 +2272,14 @@ final class SurvivalReflexes {
             step = CombatPlanner.guardedFlank(player.getX(), floor, player.getZ(), player.getYaw(),
                 primary, threats, perception.combatFlowProbe(), side);
             if (step == null && blaze && !counter && threats.size() == 1 && player.getHealth() >= 14
-                    && !perception.hasIncomingArrow() && pursuit.blaze.bearing(lastTickSeen) == null)
+                    && !perception.hasIncomingArrow() && pursuit.blaze.bearing(lastTickSeen) == null) {
+                Predicate<BlockPos> safe = at -> !flood.near(at) && Encounter.dry(perception, at);
                 step = BlazeHunt.shelf(player.getPos(), player.getYaw(), primary, perception.combatFlowProbe(),
-                    at -> !flood.near(at) && Encounter.dry(perception, at));
+                    safe);
+                if (step == null && player.isBlocking())
+                    step = pursuit.approach.detour(lastTickSeen, player.getPos(), player.getYaw(), primary,
+                        perception.combatFlowProbe(), safe);
+            }
             if (step != null) {
                 block = true;
                 flank = true;
@@ -2339,12 +2344,7 @@ final class SurvivalReflexes {
     }
 
     private boolean sweepRisk(ClientPlayerEntity player, LivingEntity target) {
-        for (LivingEntity other : perception.visibleLiving()) {
-            if (other == target || !other.isAlive() || other.isSpectator()) continue;
-            if (BlazeVolley.sweepRisk(target.getBoundingBox(), other.getBoundingBox(), player.squaredDistanceTo(other))
-                    && (encounter != null || !perception.visibleHostiles().contains(other))) return true;
-        }
-        return false;
+        return CombatWeapon.bystander(player, target, perception, encounter != null);
     }
 
     private void executeMeleeFight(
@@ -2386,8 +2386,8 @@ final class SurvivalReflexes {
         boolean blaze = primary.kind() == CombatPlanner.ThreatKind.BLAZE;
         boolean scoped = encounter != null && threats.size() == 1 && !perception.hasIncomingArrow()
             && encounter.allows(huntOrder, target.getId(), lastTickSeen);
-        boolean avoidSweep = (blaze || scoped) && sweepRisk(player, target);
-        int singleTarget = avoidSweep ? BlazeVolley.singleTargetSlot(player.getInventory()) : -1;
+        boolean avoidSweep = sweepRisk(player, target);
+        int singleTarget = avoidSweep ? CombatWeapon.singleTargetSlot(player.getInventory()) : -1;
         double boxDist = Motor.distanceToBox(player.getEyePos(), target.getBoundingBox());
         // Even while charging the next swing, do not give an archer a free retreat out of reach.
         float cooldown = player.getAttackCooldownProgress(0.5f);

@@ -213,6 +213,7 @@ final class BlazeHunt {
         if (drop != null && pos.distanceTo(drop) <= .65) return new Move(Action.GUARD, null);
         if (distant) {
             var step = shelf(pos, yaw, quarry, probe, at -> safe.test(at) && !course.avoids(at, tick));
+            if (step == null) step = course.detour(tick, pos, yaw, quarry, probe, safe);
             if (step != null) return new Move(guard ? Action.FLANK : Action.ADVANCE, step);
             return guard ? new Move(Action.GUARD, null) : null;
         }
@@ -253,8 +254,8 @@ final class BlazeHunt {
                 end = end.add(0, 1, 0);
             } else if (y != feet.getY()) continue;
             if (!safe.test(to) || course.avoids(to, tick)) continue;
-            if (wide && (y != feet.getY() || !RangedCover.clearBody(probe, end, y)
-                    || !RangedCover.clearBody(probe, pos.add(.5 * dx, 0, .5 * dz), y))) continue;
+            if (wide && y != feet.getY()) continue;
+            if (y == feet.getY() && !CombatCourse.clearStride(pos, y, dx, dz, probe)) continue;
             double gain = pos.distanceTo(goal) - end.distanceTo(goal);
             boolean screened = false, exposed = false;
             for (var t : hazards) {
@@ -271,6 +272,8 @@ final class BlazeHunt {
                 flank = screened;
             }
         }
+        if (best == null && attackers == 1 && drop == null)
+            best = course.detour(tick, pos, yaw, quarry, probe, safe);
         if (best == null) return guard ? new Move(Action.GUARD, null) : null;
         return new Move(drop != null ? Action.COLLECT : guard || flank ? Action.FLANK : Action.ADVANCE, best);
     }
@@ -301,6 +304,7 @@ final class BlazeHunt {
                     || !safe.test(next.withY(height))
                     || dryStep(probe, next.getX(), height, next.getZ(), feet.getX(), feet.getZ()) != y) continue;
             int beyond = dryStep(probe, next.getX(), height, next.getZ(), end.getX(), end.getZ());
+            if (height == y && !CombatCourse.clearStride(pos, y, dx, dz, probe)) continue;
             if (beyond == Integer.MIN_VALUE || !safe.test(end.withY(beyond))
                     || beyond < height || height != y && beyond != height
                     || height < y && !safeLaunch(probe, next.getX(), height, next.getZ(), feet.getX(), feet.getZ(),

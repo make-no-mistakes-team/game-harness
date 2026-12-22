@@ -213,6 +213,23 @@ final class EndermanHuntTest {
         assertEquals(new EndermanHunt.Supply(-1, 7), EndermanHunt.supply(inventory));
     }
 
+    @Test void neutralAtTheTunnelMouthRequiresADurableSingleTargetWeaponBeforeAChallenge() {
+        var bar = new net.minecraft.inventory.SimpleInventory(36);
+        bar.setStack(0, new ItemStack(Items.DIAMOND_SWORD));
+        bar.setStack(1, new ItemStack(Items.IRON_PICKAXE));
+        bar.setStack(12, new ItemStack(Items.DIAMOND_AXE));
+        assertEquals(0, CombatWeapon.challengeSlot(bar, false, false));
+        assertEquals(-1, CombatWeapon.challengeSlot(bar, true, false));
+        assertEquals(1, CombatWeapon.challengeSlot(bar, true, true));
+        var worn = new ItemStack(Items.DIAMOND_AXE);
+        worn.setDamage(worn.getMaxDamage() - 3);
+        bar.setStack(8, worn);
+        assertEquals(-1, CombatWeapon.challengeSlot(bar, true, false));
+        bar.setStack(2, new ItemStack(Items.IRON_AXE));
+        assertEquals(2, CombatWeapon.challengeSlot(bar, true, false));
+        assertEquals(0, CombatWeapon.challengeSlot(bar, false, false));
+    }
+
     @Test void nearBrokenGearCannotAuthorizeAnOpenChallenge() {
         var gear = new net.minecraft.inventory.SimpleInventory(36);
         var weapon = new ItemStack(Items.STONE_AXE);

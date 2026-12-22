@@ -90,6 +90,19 @@ final class ProvisionTest {
         assertEquals("blocked",Provision.forStock(state,restricted(Set.of("craft"),Map.of()),"stone_pickaxe",1,true).action());
     }
 
+    @Test void aMetalToolFundsItsWholeBatchBeforePayingForFuel() {
+        var kit=new HashMap<>(Map.of("raw_iron",1,"stick",2,"crafting_table",1));
+        var order=Provision.forStock(held(kit),NORMAL,"iron_pickaxe",1);
+        assertEquals("raw_iron",order.subject());
+        assertEquals(3,order.count());
+        kit.put("raw_iron",3);
+        order=Provision.forStock(held(kit),NORMAL,"iron_pickaxe",1);
+        assertEquals("smelt",order.action());
+        assertEquals(3,order.count());
+        kit.put("iron_ingot",1);
+        assertEquals(3,Provision.forStock(held(kit),NORMAL,"iron_pickaxe",1).count());
+    }
+
     @Test void rawIronHasToBeProcessedAndTheFurnaceIsNotFree() {
         var state = held(Map.of("raw_iron",2,"crafting_table",1));
         assertEquals("smelt",Provision.forStock(state,NORMAL,"iron_ingot",2).action());

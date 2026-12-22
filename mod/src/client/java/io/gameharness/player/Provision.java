@@ -178,9 +178,11 @@ public final class Provision {
         if (recipe == null) {
             if (item.equals("iron_ingot") || item.equals("gold_ingot")) {
                 String ore = item.equals("iron_ingot") ? "raw_iron" : "raw_gold";
-                if (policy.permits("smelt") && free.getOrDefault(ore,0)>0)
-                    choose("smelt",item,1,"process available "+ore);
-                else if (policy.permits("smelt")) choose("stock",ore,stock(scene,ore)+missing,"source for "+item);
+                int demand=Math.min(8,missing);
+                int shortfall=demand-free.getOrDefault(ore,0);
+                if (policy.permits("smelt") && shortfall<=0)
+                    choose("smelt",item,stock(scene,item)+demand,"process available "+ore);
+                else if (policy.permits("smelt")) choose("stock",ore,stock(scene,ore)+shortfall,"source for "+item);
             }
             choose("stock",item,stock(scene,item)+missing,"missing material");
             return;

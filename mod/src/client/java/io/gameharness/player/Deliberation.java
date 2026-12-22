@@ -170,7 +170,7 @@ final class Deliberation {
             case "smelt" -> {
                 if(heat.activeProduct()==null) {
                     var hearth=memory.nearest(s.feet(),v->v.id().equals("furnace"),16,1);
-                    prepare(s,p,heat.next(s,p,subject,s.count(subject)+1,hearth.isEmpty()?null:hearth.getFirst()),value,depth);
+                    prepare(s,p,heat.next(s,p,subject,need.count(),hearth.isEmpty()?null:hearth.getFirst()),value,depth);
                 }
                 return;
             }

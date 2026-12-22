@@ -30,6 +30,18 @@ final class SmeltingTest {
         assertEquals(8,Smelting.load(held(3,Map.of("raw_iron",32)),NORMAL,"iron_ingot",10,32));
     }
 
+    @Test void useSurplusPlanksWithoutBurningTheLastHandle() {
+        var heat=new Smelting();
+        var kit=held(5,Map.of("raw_iron",3,"oak_planks",3,"stick",2));
+        assertEquals("use",heat.next(kit,NORMAL,"iron_ingot",3,AT).action());
+        var reserved=new Policy(1,List.of(),Set.of(),Map.of("planks",2),Map.of());
+        assertEquals("coal",heat.next(kit,reserved,"iron_ingot",3,AT).subject());
+        assertEquals("coal",heat.next(held(5,Map.of("raw_iron",3,"oak_planks",3)),
+            NORMAL,"iron_ingot",3,AT).subject());
+        assertEquals("use",heat.next(held(5,Map.of("raw_iron",3,"oak_planks",4)),
+            NORMAL,"iron_ingot",3,AT).action());
+    }
+
     @Test void coolingFurnaceNeedsOneUnusedFuelAndNoReplacementInput() {
         var s = new Smelting();
         var empty=held(100,Map.of());

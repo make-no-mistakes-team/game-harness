@@ -27,12 +27,29 @@ public final class Smelting {
         };
     }
 
-    private static String fuel(Map<String,Integer> free) {
-        // Preserve logs, planks, sticks and workstations even without
-        // an explicit reserve. They can fund other outstanding recipes.
+    record Fuel(String item,int count) {}
+    static Fuel fuel(Map<String,Integer> free,int inputs) {
         for (String id : List.of("coal","charcoal"))
-            if (free.getOrDefault(id,0)>0) return id;
-        return "";
+            if (free.getOrDefault(id,0)>0) return new Fuel(id,1);
+        // Keep two boards if handles still need crafting. Count only
+        // unreserved stock. Do not spend the table, logs or tools.
+        int need=(2*Math.max(1,inputs)+2)/3;
+        int handles=free.getOrDefault("stick",0)>=2 ? 0:2;
+        int total=0;
+        String best=null;
+        for(var e:free.entrySet())if(e.getKey().endsWith("_planks")
+                && !e.getKey().equals("warped_planks") && !e.getKey().equals("crimson_planks")) {
+            total+=e.getValue();
+            if(e.getValue()>=need)best=e.getKey();
+        }
+        return best!=null && total>=need+handles ? new Fuel(best,need):null;
+    }
+
+    private String requested;
+    private int requestedTotal;
+    int requestedCount(String product) {
+        if(batch!=null && batch.product().equals(product))return batch.target();
+        return product!=null && product.equals(requested) ? requestedTotal : 0;
     }
 
     record Batch(String product,int target,Cell site,String dimension,int life,int visit,int wakeTick) {
@@ -72,9 +89,10 @@ public final class Smelting {
         if (!p.permits("smelt") || !p.permits("craft"))
             return new Need("blocked",ingot,count,"smelting not permitted");
         var free = Provision.spendable(s,p);
+        int amount=Math.min(8,count-s.count(ingot));
         if (batch != null) {
             if (!batch.product().equals(ingot)) return new Need("blocked",ingot,count,"another batch in this furnace");
-            if (needsFuel && fuel(free).isEmpty())
+            if (needsFuel && fuel(free,amount)==null)
                 return new Need("stock","coal",s.count("coal")+1,"fuel the outstanding input");
             if (s.tick()<batch.wakeTick()) return new Need("pending",ingot,count,"cooking off the clock for hands");
             return new Need("use",ingot,batch.target(),"recheck paid furnace");
@@ -82,8 +100,8 @@ public final class Smelting {
         if (s.tick()<unavailableUntil) return new Need("blocked",ingot,count,"workstation changed or unavailable");
         if (free.getOrDefault(raw(ingot),0)==0)
             return new Need("stock",raw(ingot),s.count(raw(ingot))+count-s.count(ingot),"fund furnace input");
-        if (fuel(free).isEmpty()) return new Need("stock","coal",s.count("coal")+1,"preserve tool materials");
-        site = knownFurnace;
+        if (fuel(free,amount)==null) return new Need("stock","coal",s.count("coal")+1,"preserve tool materials");
+        site = knownFurnace;requested=ingot;requestedTotal=count;
         if (site!=null) return new Need("use",ingot,count,"load a nearby furnace");
         if (!p.permits("build") || !p.permits("place"))
             return new Need("blocked",ingot,count,"need an existing furnace");
@@ -224,7 +242,11 @@ public final class Smelting {
         }
         if (!moves.isEmpty()) {
             Move m=moves.getFirst();
-            if (!ItemStack.areEqual(m.cursor(),cursor) || !ItemStack.areEqual(m.before(),m.slot().getStack())
+            // Vanilla consumes the first unit as soon as the furnace
+            // ignites. Account for that one debit on subsequent clicks.
+            boolean consumed=m.slot()==fuelSlot && handler.isBurning() && m.before().getCount()>0
+                && ItemStack.areEqual(m.before().copyWithCount(m.before().getCount()-1),fuelSlot.getStack());
+            if (!ItemStack.areEqual(m.cursor(),cursor) || !consumed && !ItemStack.areEqual(m.before(),m.slot().getStack())
                     || !m.slot().isEnabled()) {
                 interrupted(client,s,"furnace contents changed");
                 return;
@@ -285,16 +307,20 @@ public final class Smelting {
             if (s.tick()-clickTick>10) interrupted(client,s,"fuel not confirmed");
             return;
         }
-        String choice=fuel(Provision.spendable(s,policy));
-        var fuel=source(client,choice);
+        var choice=fuel(Provision.spendable(s,policy),input.getStack().getCount());
+        var fuel=choice==null ? null : source(client,choice.item());
         if (fuel==null || !fuelSlot.canInsert(fuel.getStack())) {
             mark(s,product,target,site,0,true);
             close(client,"need safe furnace fuel");
             return;
         }
-        transfer(fuel,fuelSlot,1);
+        if(fuel.getStack().getCount()<choice.count()) {
+            interrupted(client,s,"not enough fuel in one stack");
+            return;
+        }
+        transfer(fuel,fuelSlot,choice.count());
         loaded=true;
-        status="adding one "+choice;
+        status="adding "+choice.count()+" "+choice.item();
     }
 
     private boolean aimed(MinecraftClient client,Slot slot) {

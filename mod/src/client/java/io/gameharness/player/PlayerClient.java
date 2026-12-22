@@ -144,7 +144,7 @@ public final class PlayerClient implements ClientModInitializer {
         if(client.currentScreen instanceof FurnaceScreen && product!=null && tick-opened<=40) {
             motion.release(client);
             if(menuRevision==executive.revision())
-                heat.tick(client,scene,executive.policy(),product,scene.count(product)+1,furnace);
+                heat.tick(client,scene,executive.policy(),product,heat.requestedCount(product),furnace);
             if(!heat.busy() && client.player.currentScreenHandler.getCursorStack().isEmpty())client.player.closeHandledScreen();
             product=null;
             return;

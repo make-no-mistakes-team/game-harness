@@ -218,17 +218,17 @@ function remaining(snapshot: Snapshot, work: Order) {
     return work.count - Math.min(trip.netBlocks, trip.creditedBlocks ?? trip.netBlocks);
 }
 
-function routeRisk(work: Order, trip: Expedition, y: number | undefined, leadSec: number): WorkBuffer["routeRisk"] {
+function routeRisk(work: Order, trip: Expedition, y: number | undefined): WorkBuffer["routeRisk"] {
   if (trip.terrain !== "underground" || trip.phase === "paused" || trip.phase === "distance_reached") return;
   // CaveJourney tries eight-block probes. A rejected leg followed by
   // losing most of that ground may leave no safe alternative.
   if (trip.phase === "detour" && trip.bestNetBlocks !== undefined && trip.netBlocks !== undefined
       && trip.bestNetBlocks - trip.netBlocks >= 6) return { id: work.id, reason: "retreat" };
-  // Only horizontal surveys can stop at forty blind cuts. Allow roughly
-  // two cuts per block and wait for at least half the probe as evidence.
+  // Ask halfway through the actor's viewless survey allowance. The
+  // counter survives renamed orders until a real opening is observed.
   const level = work.pos?.[1];
   if (!work.target.startsWith("seek:underground:") && trip.cutsWithoutView !== undefined
-      && trip.cutsWithoutView >= Math.max(20, 40 - 2 * leadSec)
+      && trip.cutsWithoutView >= 6
       && (level === undefined || y !== undefined && Math.abs(Math.floor(y) - level) <= 4))
     return { id: work.id, reason: "probe" };
 }
@@ -363,7 +363,7 @@ export class PlanningWindow {
       || trip && (trip.phase === "searching" || trip.phase === "detour" && (speed ?? 0) > 1)
         && (!trip.targetBlocks || trip.targetBlocks > 2 * approachDistance(trip, leadSec)));
     const risk = state === "uncovered" && trip && active && !handoff && !lastStride && active.id !== this.askedRisk
-      ? routeRisk(active, trip, snapshot.y, leadSec) : undefined;
+      ? routeRisk(active, trip, snapshot.y) : undefined;
     // A branch only provides cover for the result to which it is bound.
     // A stale alias or a safe option on a different exit cannot pay it.
     const options = snapshot.onEnd?.filter(branch => branch.eligible && branch.job === tail?.id) ?? [];

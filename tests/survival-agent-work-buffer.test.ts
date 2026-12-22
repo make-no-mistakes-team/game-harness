@@ -149,7 +149,18 @@ test("recent net progress moves the arrival review ahead of a walked gallery, wi
   tunnel.recordOrders(7000);
   for (let i = 0; i <= 8; i++) {
     const slow = tunnel.inspect(state(i * 20, 25 + i, 2 * i));
-    expect(tunnel.schedule(slow).replenish).toBeFalse();
+    expect(slow.handoff).toBeUndefined();
+    // Six viewless cuts trigger one risk review independent of the
+    // arrival forecast. Subsequent samples cannot reissue it.
+    expect(tunnel.schedule(slow).replenish).toBe(i === 3);
+    if (i === 3) {
+      expect(slow.routeRisk?.reason).toBe("probe");
+      tunnel.requested(slow);
+    }
+    const explicit = new PlanningWindow();
+    const directed = explicit.inspect({ ...state(i * 20, 25 + i, 2 * i),
+      activeTask: { ...seek, target:"seek:underground:gallery" } });
+    expect(directed.routeRisk).toBeUndefined();
   }
   const approach = tunnel.inspect(state(300, 41, 18));
   expect(tunnel.schedule(approach).replenish).toBeTrue();

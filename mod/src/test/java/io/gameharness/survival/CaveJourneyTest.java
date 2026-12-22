@@ -37,6 +37,29 @@ final class CaveJourneyTest {
         assertFalse(progress.cave.active());
     }
 
+    @Test void changingThePlanCannotResetThePriceOfAnUnproductiveApproach() {
+        var trips = new SeekProgress();
+        var cave = trips.cave;
+        trips.admit(seek("flank", FEET.east(60)),START,false,true);
+        cave.observe(START,"nether_wastes",0,1);
+        cave.observeView(FEET,true,false,1);
+        cave.plan(FEET,List.of(),p->p,p->true,true);
+        for (int tick=2;tick<=13;tick++) cave.observeView(false,true,tick);
+        var here = FEET.east(6);
+        trips.admit(seek("other passage",here.north(40)),Vec3d.ofBottomCenter(here),false,true);
+        cave.observe(Vec3d.ofBottomCenter(here),"nether_wastes",0,15);
+        cave.plan(here,List.of(),p->p,p->true,true);
+        assertEquals(12,cave.blindCuts());
+        assertEquals(FEET,cave.lastView());
+        assertFalse(cave.hasLeg());
+        assertTrue(cave.needsBearing(here));
+        cave.observeView(here,true,false,16);
+        assertFalse(cave.needsBearing(here));
+        assertEquals(here,cave.lastView());
+        trips.reset();
+        assertNull(cave.lastView());
+    }
+
     @Test void aTunnelWithoutAViewCannotConsumeAnEntireSurvey() {
         var task = seek("find a view", FEET.east(160));
         assertTrue(trip.admit(task, START, false, true));

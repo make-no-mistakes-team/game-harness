@@ -57,7 +57,7 @@ final class StandingWork {
 
     record End(String outcome, String detail) {}
     enum Phase { EVALUATING, MOVING, OBSERVING, INTERRUPTED, EXHAUSTED }
-    enum Method { RECOVER_DROP, REACH, APPROACH_SOURCE, INSPECT }
+    enum Method { RECOVER_DROP, REACH, RETURN_TO_VIEW, APPROACH_SOURCE, INSPECT }
     record Option(Method method, BlockPos at, Pathfinder.Plan path, ViewpointWalk.Result view, int entity,
                   BlockPos source) {
         Option(Method method, BlockPos at, Pathfinder.Plan path, ViewpointWalk.Result view, int entity) {
@@ -78,6 +78,7 @@ final class StandingWork {
         private final Set<BlockPos> tried = new HashSet<>();
         Option current;
         boolean prepared;
+        BlockPos lastView;
         Phase phase = Phase.EVALUATING;
         String reason;
         int attempts, arrived = -1, issued, advanced;
@@ -231,7 +232,7 @@ final class StandingWork {
 
     Session begin(Task task, BlockPos feet, int tick, String outcome, String detail) {
         if (session != null || task == null || !"model".equals(task.source())
-                || !Set.of("partial","blocked","failed").contains(outcome)) return null;
+                || !Set.of("partial","blocked","failed","blind").contains(outcome)) return null;
         var grant = grants.remove(task.id());
         if (grant == null || !supports(task.kind())) return null;
         session = new Session(grant, task, feet, tick, new End(outcome, detail));

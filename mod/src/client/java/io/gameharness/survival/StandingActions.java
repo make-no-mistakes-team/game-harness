@@ -66,8 +66,17 @@ final class StandingActions implements Opportunities {
                 return near.isSatisfied(x,y,z) && session.accepts(new BlockPos(x,y,z));
             }
             public boolean allowsStep(Pathfinder.Step step) {
-                return step.kind() == Pathfinder.MoveKind.WALK && step.toBreak().isEmpty()
-                    && step.toPlace().isEmpty() && safe(session, step.to());
+                if (!step.toBreak().isEmpty() || !step.toPlace().isEmpty() || !safe(session,step.to())) return false;
+                if (step.kind() == Pathfinder.MoveKind.WALK) return true;
+                if (session.lastView == null || Math.abs(step.to().getY() - step.from().getY()) != 1
+                        || step.kind() != Pathfinder.MoveKind.STEP_UP && step.kind() != Pathfinder.MoveKind.DROP)
+                    return false;
+                var low = step.from().getY() < step.to().getY() ? step.from() : step.to();
+                var high = low == step.from() ? step.to() : step.from();
+                return sight.witnessedSince(low.up(2), owner.visitStart) && Pathfinder.dry(sight.remembered(low.up(2)))
+                    && !RouteExecutor.isPhysicallyUnjumpableSurface(
+                        Pathfinder.surface(low.down(), sight.remembered(low.down())),
+                        Pathfinder.surface(high.down(), sight.remembered(high.down())));
             }
             public boolean acceptsPartial(int x, int y, int z) { return false; }
             public double heuristic(int x, int y, int z) { return near.heuristic(x,y,z); }
@@ -139,6 +148,13 @@ final class StandingActions implements Opportunities {
             if (way != null) {
                 var approach = new Option(Method.REACH, way.bestNode(), way, null, -1);
                 if (goal.canUse(approach)) return approach;
+            }
+        }
+        if (goal.lastView != null && goal.accepts(goal.lastView) && goal.lastView.getSquaredDistance(feet) > 4) {
+            var way = path(goal, goal.lastView, 0);
+            if (way != null) {
+                var back = new Option(Method.RETURN_TO_VIEW, way.bestNode(), way, null, -1);
+                if (goal.canUse(back)) return back;
             }
         }
         var site = source(goal);

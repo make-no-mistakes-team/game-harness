@@ -123,6 +123,19 @@ final class StandingWorkTest {
         assertFalse(goals.armed(task));
     }
 
+    @Test void aBlindSearchCanReturnToItsObservedOpeningButCannotBuildOrStepThroughChangedGround() {
+        var wire = StrategistBridge.parsePlan(REQUEST, "run");
+        admitted(wire);
+        var session = goals.begin(wire.tasks().getFirst(),home,30,"blind","lost opening");
+        for (int i=0; i<=6; i++) tread(home.east(i));
+        session.lastView = home.east(6);
+        assertTrue(session.choose(actions(home),home,30));
+        assertEquals(StandingWork.Method.RETURN_TO_VIEW,session.current.method());
+        see(home.east(3),Blocks.LAVA);
+        assertFalse(actions(home).valid(session,session.current));
+        assertFalse(session.choose(actions(home),home,31));
+    }
+
     private void wing(Direction exit, Direction beyond) {
         for (int i=0; i<=4; i++) tread(home.offset(exit,i));
         var turn = home.offset(exit,4);

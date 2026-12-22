@@ -68,7 +68,7 @@ final class SeekProgress {
                 // A side trip may end beneath a roof or out in daylight.
                 underground = caveSearch;
             } else {
-                cave.reset();
+                cave.newOrder();
                 journey.reset();
                 paused = null;
                 owner = task;

@@ -7876,11 +7876,20 @@ final class TaskRunner {
         double heading = Math.toRadians(player.getYaw() + 90);
         boolean nether = world.getRegistryKey() == World.NETHER;
         if (nether) {
-            caveJourney.observeView(perception.outlook.openHere(feet), motor.lastBrokenTick() == tick, tick);
+            caveJourney.observeView(feet, perception.outlook.openHere(feet), motor.lastBrokenTick() == tick, tick);
             if (caveJourney.surveying()) heading = perception.outlook.course(heading);
         }
         caveJourney.observe(player.getPos(), world.getBiome(feet).getKey().map(k -> k.getValue().getPath()).orElse("unknown"),
             heading, tick);
+        // Yield at a grounded cut boundary. Do not start a second
+        // excavation just because the bearing or task label changed.
+        if (caveJourney.excavating() && caveJourney.hasLeg() && caveJourney.needsBearing(feet)
+                && player.isOnGround() && !route.isMidPillar() && !route.isMidBridge()
+                && !route.overLanding(feet) && motor.breakingProgress() <= 0) {
+            route.clear();
+            caveJourney.arrive();
+            replanCooldown = 0;
+        }
         if (caveJourney.reached() && player.isOnGround() && !route.isMidPillar() && !route.isMidBridge()
                 && !route.overLanding(feet)) {
             finishActive("completed", "underground search covered " + caveJourney.netBlocks() + " net blocks", tick);
@@ -14648,6 +14657,9 @@ final class TaskRunner {
                 || satisfiedNow(active)) return false;
         var session = standing.begin(active, perception.walkingFeet(client.player), tick, outcome, detail);
         if (session == null) return false;
+        if ("blind".equals(outcome) && caveJourney.surveying() && branches.rules().stream().noneMatch(
+                rule -> rule.job().equals(active.id()) && rule.matches("blind")))
+            session.lastView = caveJourney.lastView();
         if (proactive) {
             var methods = opportunities(session, client.player);
             if (!session.choose(methods, session.origin, tick)) {
@@ -14710,6 +14722,10 @@ final class TaskRunner {
                 }
                 if (next.at().equals(feet)) {
                     if (session.arrived < 0) session.arrived = tick;
+                    if (next.method() == StandingWork.Method.RETURN_TO_VIEW) {
+                        session.exhaust("returned to the last observed opening");
+                        break;
+                    }
                     if (next.source() != null && tick - session.arrived < 16) {
                         session.phase = StandingWork.Phase.OBSERVING;
                         statusText = "checking an alternate source of " + active.target();
@@ -14746,6 +14762,7 @@ final class TaskRunner {
                     statusText = switch (next.method()) {
                         case INSPECT -> "walking to check the other side of a corner";
                         case REACH -> "trying another supported approach to the waypoint";
+                        case RETURN_TO_VIEW -> "returning to open ground after an unproductive probe";
                         case APPROACH_SOURCE -> "approaching an exposed source of " + active.target();
                         case RECOVER_DROP -> "recovering requested material";
                     };

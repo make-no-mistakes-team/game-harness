@@ -14,15 +14,24 @@ final class CaveJourney {
     private String purpose;
     private int level, walkMisses, cutMisses;
     private boolean active, excavating, survey, higherCourse;
+    // A viewless detour consumes a physical allowance. Renaming or
+    // redirecting a journey while still inside the rock cannot renew it.
+    static final int SURVEY_CUT_LIMIT = 12;
     private int blindCuts, countedAt;
+    private BlockPos lastView;
     private final List<BlockPos> rejected = new ArrayList<>();
     private BlockPos target, listened, glance;
     private int glanceUntil, stalled, legTicks, lastCuts;
     private double closest;
 
     void reset() {
-        pause();
         blindCuts = countedAt = 0;
+        lastView = null;
+        newOrder();
+    }
+
+    void newOrder() {
+        pause();
         survey = higherCourse = false;
         purpose = null;
         walkMisses = cutMisses = 0;
@@ -54,14 +63,13 @@ final class CaveJourney {
         }
         // Revising the same journey retains the distance already earned.
         if (!label.equals(purpose)) {
-            reset();
+            newOrder();
             purpose = label;
             level = BlockPos.ofFloored(from).getY();
         }
         boolean redirect = distance.request(task, from);
         if (redirect || task.pos() != null && level != task.pos().getY()) {
             higherCourse = task.pos() != null && task.pos().getY() - from.y >= 5;
-            blindCuts = 0;
             target = null;
             walkMisses = cutMisses = 0;
             rejected.clear();
@@ -82,6 +90,13 @@ final class CaveJourney {
     boolean surveying() { return active && survey; }
     int blindCuts() { return blindCuts; }
 
+    BlockPos lastView() { return lastView; }
+
+    void observeView(BlockPos feet, boolean open, boolean cut, int tick) {
+        if (open && active) lastView = feet.toImmutable();
+        observeView(open, cut, tick);
+    }
+
     void observeView(boolean open, boolean cut, int tick) {
         if (!active) return;
         if (open) blindCuts = 0;
@@ -94,7 +109,7 @@ final class CaveJourney {
     boolean needsBearing(BlockPos feet) {
         // A tunnel to a new elevation may have to cross a long stretch
         // of rock. Count only the horizontal probe against the view limit.
-        return surveying() && blindCuts >= 40 && Math.abs(feet.getY() - level) <= 4;
+        return surveying() && blindCuts >= SURVEY_CUT_LIMIT && Math.abs(feet.getY() - level) <= 4;
     }
     int level() { return level; }
     double heading() { return distance.bearing(); }

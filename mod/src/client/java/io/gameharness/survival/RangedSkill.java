@@ -38,6 +38,7 @@ final class RangedSkill {
     private final GuiHands gui;
     private final Set<Integer> obstructed = new HashSet<>();
     private final Impact impact = new Impact();
+    private final BowView view = new BowView();
     private String status = "";
     private Entity focus, lastPart;
     private Vec3d lastPoint, motion = Vec3d.ZERO;
@@ -64,6 +65,7 @@ final class RangedSkill {
     private void forget() {
         interrupt();
         impact.clear();
+        view.clear();
         focus = lastPart = null;
         lastPoint = null;
         motion = Vec3d.ZERO;
@@ -196,7 +198,7 @@ final class RangedSkill {
             if (focus == null) return stop(obstructed.isEmpty() ? "no visible " + species : "no safe clear shot at " + species);
             if (tick - seenAt <= 24 || impact.waiting(tick)) {
                 // Extrapolate only from the last two witnessed positions, never the hidden entity.
-                motor.lookAtPoint(lastPoint.add(motion.multiply(Math.min(8, tick - seenAt))), Motor.LookMode.COMBAT);
+                watch(player, lastPoint.add(motion.multiply(Math.min(8, tick - seenAt))), tick);
                 status = "checking last sighting of " + species;
                 return null;
             }
@@ -215,12 +217,12 @@ final class RangedSkill {
         if (focus instanceof EnderDragonEntity dragon && dragon.getPhaseManager().getCurrent().getType() == PhaseType.DYING) {
             impact.sawDeathFlight(tick);
             interrupt();
-            motor.lookAtPoint(aim.point, Motor.LookMode.COMBAT);
+            watch(player, aim.point, tick);
             status = "watching the dragon's death flight";
             return null;
         }
         if (impact.waiting(tick)) {
-            motor.lookAtPoint(aim.point, Motor.LookMode.COMBAT);
+            watch(player, aim.point, tick);
             status = "watching for impact on " + species;
             return null;
         }
@@ -256,6 +258,15 @@ final class RangedSkill {
         return shoot(player, world, aim, species, tick, task, encounter);
     }
 
+    private void watch(ClientPlayerEntity player, Vec3d point, int tick) {
+        adjust(view.watch(tick, player.getYaw(), player.getPitch(), point.subtract(player.getEyePos())));
+    }
+
+    private void adjust(BowView.Turn turn) {
+        if (turn == null) motor.holdView();
+        else motor.lookAtAngles(turn.yaw(), turn.pitch(), Motor.LookMode.COMBAT);
+    }
+
     private String shoot(ClientPlayerEntity player, ClientWorld world, Aim aim, String species, int tick,
                          TaskRunner.Task task, Encounter encounter) {
         int slot = motor.findHotbarItem(Items.BOW);
@@ -275,7 +286,10 @@ final class RangedSkill {
         Vec3d movement = player.getMovement();
         var shot = BowShot.intercept(player.getEyePos(), new Vec3d(movement.x, 0, movement.z), aim.point, motion);
         if (shot == null) return obstructed("outside bow range");
-        motor.lookAtPoint(player.getEyePos().add(shot.direction().multiply(shot.reach())), Motor.LookMode.COMBAT);
+        Box box = aim.part.getBoundingBox();
+        double tolerance = .38 * Math.min(box.getLengthY(), Math.min(box.getLengthX(), box.getLengthZ()));
+        adjust(view.draw(tick, holdingBow(player) ? player.getItemUseTime() : 0,
+            player.getYaw(), player.getPitch(), shot, tolerance));
         if (player.isUsingItem() && !holdingBow(player)) {
             interrupt();
             status = "waiting for free hands";
@@ -288,8 +302,6 @@ final class RangedSkill {
         }
         drawing = true;
         Vec3d look = player.getRotationVec(1);
-        Box box = aim.part.getBoundingBox();
-        double tolerance = .38 * Math.min(box.getLengthY(), Math.min(box.getLengthX(), box.getLengthZ()));
         if (shot.ready(player.getItemUseTime(), look, tolerance)) {
             if (!shot.clear(look, (a, b) -> clearShot(player, world, a, b))) return obstructed("shot obstructed");
             if (!release(task, encounter, focus.getId(), tick, encounter == null ? 0 : GuiHands.countItem(player, Items.ARROW),

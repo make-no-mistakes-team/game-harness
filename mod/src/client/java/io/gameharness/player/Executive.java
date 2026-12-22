@@ -22,6 +22,7 @@ public final class Executive implements AutoCloseable {
     private final Deliberation planner;
     private final RouteSearch search;
     private final Barter barter=new Barter();
+    private final HeatGuard heatGuard=new HeatGuard();
     private final Tactics defense = new Tactics();
     private final Map<Cell,Integer> avoid = new HashMap<>();
     private final LinkedHashMap<Cell,Integer> viewed = new LinkedHashMap<>();
@@ -139,7 +140,7 @@ public final class Executive implements AutoCloseable {
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
-        planner.kit.reset();planner.rock.reset();
+        heatGuard.reset();planner.kit.reset();planner.rock.reset();
         planner.survey.reset();crossing.reset();
         life=s.life();visit=s.visit();dimension=s.dimension();lastProgress=s.tick();
         if (revision>0 && changing) {
@@ -186,8 +187,8 @@ public final class Executive implements AutoCloseable {
     }
 
     private double danger(Scene s,Cell at) {
-        if(avoid.containsKey(at))return Double.POSITIVE_INFINITY;
-        double price=defense.exposure(s,at);
+        if(avoid.containsKey(at) || heatGuard.unsafe(at))return Double.POSITIVE_INFINITY;
+        double price=defense.exposure(s,at)+heatGuard.penalty(at);
         for(var c:s.contacts())if(c.hostile()) {
             double gap=c.position().distance(at.center());
             price+=Math.max(0,(c.attacking()?12:6)-gap)*.55;
@@ -197,7 +198,7 @@ public final class Executive implements AutoCloseable {
 
     public Decision tick(Scene s) {
         if(life!=s.life() || visit!=s.visit() || !s.dimension().equals(dimension))resetScope(s);
-        memory.update(s);
+        memory.update(s);heatGuard.update(s);
         planner.intentions.observe(s);
         planner.survey.observe(s,policy);
         planner.kit.observe(s,last==null?null:last.frame(),memory);
@@ -210,6 +211,11 @@ public final class Executive implements AutoCloseable {
         previous=s;
         rejected.clear();
         if(s.menu())return decision(Frame.release(),"menu","cursor owned by interface",null,"",null);
+        var escape=heatGuard.escape(s,memory::geometry);
+        if(escape!=null) {
+            clearRoute();evaluated=-100;
+            return decision(escape,"escape","withdraw from observed heat",null,"",null);
+        }
         var urgent=defense.protect(s,policy,memory::geometry);
         if(urgent!=null) {
             clearRoute(); evaluated=-100;
@@ -529,6 +535,7 @@ public final class Executive implements AutoCloseable {
     }
 
     private boolean safeToCut(Cell at,Scene s) {
+        if(heatGuard.unsafe(at))return false;
         if(at.y()==s.feet().y()-1 && Math.abs(at.x()+.5-s.position().x())<.81
             && Math.abs(at.z()+.5-s.position().z())<.81)return false;
         for(var d:SIDES) {
@@ -549,7 +556,7 @@ public final class Executive implements AutoCloseable {
         }
         search.request(s,p,radius,Set.copyOf(avoid.keySet()));
         var route=search.ready(s,p,radius);
-        if(route==null)route=Navigation.plan(memory::geometry,s.feet(),p,radius,60,q->danger(s,q));
+        if(route==null || route.steps().stream().limit(5).anyMatch(heatGuard::unsafe))route=Navigation.plan(memory::geometry,s.feet(),p,radius,60,q->danger(s,q));
         if(route.steps().isEmpty() && !route.reached()) {
             // A background result may predate the most recent view.
             route=Navigation.plan(memory::geometry,s.feet(),p,radius,110,q->danger(s,q));
@@ -586,7 +593,7 @@ public final class Executive implements AutoCloseable {
         if(legIndex>=steps.size()) {leg=null;expected=null;blocked="reached approach";return null;}
         Cell step=steps.get(legIndex);
         boolean centering=step.equals(s.feet());
-        if((!centering&&!Navigation.passable(memory::geometry,s.feet(),step)) || avoid.containsKey(step)
+        if(heatGuard.unsafe(step) || (!centering&&!Navigation.passable(memory::geometry,s.feet(),step)) || avoid.containsKey(step)
                 || !Navigation.safe(memory::geometry,step)) {
             blocked="support or clearance changed";leg=null;expected=null;return null;
         }

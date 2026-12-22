@@ -7,6 +7,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class AgentGuiPointerTest {
+    @Test void aHitchCannotTeleportAQuickSwapOrAuthorizeItsClick() {
+        for (var reach : AgentGuiPointer.Reach.values()) {
+            var pointer = new AgentGuiPointer(new SplittableRandom(81));
+            pointer.planTransfer(0, 0, 0, 142, 48, 2, 2, 8, 8, reach);
+            long now = 650_000_000;
+            pointer.advance(now);
+            assertFalse(pointer.ready());
+            assertTrue(pointer.x < 70);
+            for (int i = 0; !pointer.ready() && i < 40; i++)
+                pointer.advance(now += i % 2 == 0 ? 50_000_000 : 3_000_000);
+            assertTrue(pointer.ready());
+            assertTrue(pointer.inside(pointer.x, pointer.y));
+        }
+    }
+
     @Test
     void briskLinkedContactsUseBothSidesOfTheInteriorAtDifferentFrameRates() {
         for (int hz : new int[]{30, 60, 120}) {
@@ -182,6 +197,9 @@ final class AgentGuiPointerTest {
         pointer.plan(0, 3, 10, 36, 0, 16, 16, 3, 3, true, 0, 0, 8, 8);
         assertFalse(pointer.ready());
         pointer.advance(500_000_000);
+        assertFalse(pointer.ready());
+        for (long t = 520_000_000; !pointer.ready() && t <= 720_000_000; t += 20_000_000)
+            pointer.advance(t);
         assertTrue(pointer.ready());
         assertTrue(pointer.inside(pointer.x, pointer.y));
     }

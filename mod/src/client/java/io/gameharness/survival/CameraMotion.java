@@ -7,6 +7,7 @@ import net.minecraft.util.math.Vec3d;
 final class CameraMotion {
     static final double FINE_TOLERANCE = .045;
     private double yawRate;
+    private double turnArc;
     private double pitchRate;
     double yawStep;
     double pitchStep;
@@ -186,6 +187,13 @@ final class CameraMotion {
 
     double yawError(float current, float target) {
         float delta = MathHelper.wrapDegrees(target - current);
+        // A small target update can cross the rear seam before the first
+        // sweep has built up speed. Keep the chosen shoulder while both
+        // arcs are comparable. A real change of objective still wins.
+        if (active && !atRest && Math.abs(delta) >= 165
+                && Math.abs(MathHelper.wrapDegrees(target - targetYaw)) <= 14) {
+            return turnArc * delta < 0 ? delta - Math.copySign(360, delta) : delta;
+        }
         float turned = current - originYaw;
         // Near a half-turn either arc is comparable. Prefer to retrace a
         // recent large turn rather than spin onward across the wrap seam.
@@ -224,6 +232,7 @@ final class CameraMotion {
         }
         this.working = working;
         double dy = yawError(yaw, targetYaw);
+        turnArc = dy;
         double dp = targetPitch - pitch;
         double shift = MathHelper.wrapDegrees(targetYaw - this.targetYaw);
         double lift = targetPitch - this.targetPitch;

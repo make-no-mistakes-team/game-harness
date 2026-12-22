@@ -331,7 +331,9 @@ final class AgentGuiPointer {
         if (!planned || transfer == null || now <= frame) return;
         double dt = (now - frame) * 1e-6;
         frame = now;
-        elapsed += transfer.brisk ? dt : Math.min(42, dt);
+        // Rescue swaps still use their shorter reach, but a render stall
+        // cannot turn the entire transfer into one unseen click.
+        elapsed += Math.min(42, dt);
         transfer.advance(elapsed);
     }
 

@@ -7,6 +7,21 @@ import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class FlightViewTest {
+    @Test void lateAcquisitionLetsTheFirstSweepFinishAndDoesNotPullBackAfterAnInterruption() {
+        var view = new FlightView(0);
+        var first = view.glance(31, -6, -28, 8, false, false);
+        assertNotNull(first);
+        assertTrue(first.yaw() > 90 && first.yaw() < 120);
+        for (int t = 32; t < 41; t++) assertNull(view.glance(t, 12, -24, 8, false, false));
+        assertNull(view.glance(45, 105, -20, -1, false, false));
+        var read = view.glance(47, 105, -20, 8, false, false);
+        assertNotNull(read);
+        assertTrue(read.yaw() > 105 && read.yaw() < 120);
+        var ground = view.glance(82, -58, -16, -1, false, true);
+        assertEquals(-58, ground.yaw(), "do not turn around for a stale bearing");
+        assertTrue(ground.pitch() > 0);
+    }
+
     @Test void launchWaitsForVisualAcquisitionAndTheViewNeverChasesSmallChanges() {
         var view = new FlightView(100);
         for (int tick = 100; tick < 107; tick++) assertNull(view.glance(tick, 7, -27, 8, false, false));

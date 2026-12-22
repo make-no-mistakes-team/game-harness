@@ -29,7 +29,7 @@ final class BowView {
         double window = Math.toDegrees(Math.atan2(radius, shot.reach()));
         boolean coarse = drawTicks < 12;
         nextLook = tick + (coarse ? 6 : 4);
-        double grain = coarse ? Math.max(2.5, window) : Math.clamp(window, .17, 1.8);
+        double grain = coarse ? Math.max(2.5, window) : Math.clamp(window, .01, 1.8);
         return turn(yaw, pitch, shot.direction(), coarse ? Math.max(3, window) : window * .92, grain);
     }
 
@@ -46,8 +46,15 @@ final class BowView {
     private static Turn turn(float yaw, float pitch, Vec3d direction, double window, double grain) {
         double dy = MathHelper.wrapDegrees(Math.toDegrees(Math.atan2(-direction.x, direction.z)) - yaw);
         double dp = -Math.toDegrees(Math.atan2(direction.y, direction.horizontalLength())) - pitch;
-        if (Math.hypot(dy * Math.cos(Math.toRadians(pitch)), dp) <= window) return null;
-        return new Turn((float) (yaw + Math.rint(dy / grain) * grain),
-            Math.clamp((float) (pitch + Math.rint(dp / grain) * grain), -89.5f, 89.5f));
+        // Across the zenith a half-turn in yaw can be only a couple of
+        // degrees on screen. Compare rays before committing to a turn.
+        double chord = 2 * Math.sin(Math.toRadians(window) / 2);
+        if (Vec3d.fromPolar(pitch, yaw).squaredDistanceTo(direction.normalize()) <= chord * chord) return null;
+        // Approach the near side of the region in coarse hand-relative
+        // increments. A correction leaves room for motion during release.
+        double fraction = 1 - .5 * grain / Math.max(grain, Math.hypot(dy, dp));
+        double step = .35 * grain;
+        return new Turn((float) (yaw + Math.rint(dy * fraction / step) * step),
+            Math.clamp((float) (pitch + Math.rint(dp * fraction / step) * step), -89.5f, 89.5f));
     }
 }

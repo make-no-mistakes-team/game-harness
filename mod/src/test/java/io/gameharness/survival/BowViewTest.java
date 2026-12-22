@@ -9,6 +9,23 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class BowViewTest {
+    @Test void crossingOverheadWithinTheHitAreaDoesNotCauseAHalfTurn() {
+        var view = new BowView();
+        var overhead = shot(180, -89, 15);
+        for (int tick = 0; tick <= 25; tick++)
+            assertNull(view.draw(tick, tick, 0, -89, overhead, .65));
+    }
+
+    @Test void aGridAlignedTargetIsApproachedFromTheNearSide() {
+        var view = new BowView();
+        var target = shot(60, -10, 25);
+        for (int tick = 0; tick < 3; tick++) assertNull(view.draw(tick, tick, 0, 0, target, .25));
+        var turn = view.draw(3, 3, 0, 0, target, .25);
+        assertNotNull(turn);
+        assertTrue(turn.yaw() > 50 && turn.yaw() < 60);
+        assertTrue(turn.pitch() > -10 && turn.pitch() < 0);
+    }
+
     @BeforeAll static void init() {
         SharedConstants.createGameVersion();
         Bootstrap.initialize();

@@ -4,11 +4,82 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.Arrays;
 import java.util.SplittableRandom;
+import net.minecraft.block.Blocks;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class RenderPaceTest {
+    @Test void aKnownWallOverALevelApproachGetsAttentionBeforeTheCut() {
+        VanillaTags.load();
+        var sight = new Perception(null, false);
+        var feet = new BlockPos(0, 70, 0);
+        sight.recordObserved(feet.south(4).up(), Blocks.NETHER_BRICKS.getDefaultState(), false);
+        for (int i = 1; i <= 3; i++)
+            sight.recordObserved(feet.south(i).down(), Blocks.NETHER_BRICKS.getDefaultState(), false);
+        assertEquals(12, Motor.edgePitch(sight, feet, 0, 12), "unknown floor");
+        sight.recordObserved(feet.south(4).down(), Blocks.NETHER_BRICKS.getDefaultState(), false);
+        assertTrue(Motor.edgePitch(sight, feet, 0, 12) < 0);
+        assertEquals(12, Motor.edgePitch(sight, feet, 90, 12), "wall off the path");
+        assertEquals(28, Motor.edgePitch(sight, feet, 0, 28), "drop ahead");
+        sight.recordObserved(feet.south(4).up(), Blocks.AIR.getDefaultState(), false);
+        assertEquals(12, Motor.edgePitch(sight, feet, 0, 12), "open passage");
+    }
+
+    @Test void aDriftingRearTargetCannotChangeShouldersDuringLaunch() {
+        for (var mode : Motor.LookMode.values()) {
+            for (int seed = 0; seed < 64; seed++) {
+                var m = new CameraMotion();
+                var rng = new SplittableRandom(seed);
+                float yaw = 0, pitch = 0;
+                double time = 0;
+                int previous = -1;
+                for (int f = 0; f < 60; f++) {
+                    int tick = (int) (time * 20);
+                    float dest = tick < 8 && tick % 2 == 1 ? -177 : 177;
+                    if (tick != previous) m.aim(yaw, pitch, dest, 0, mode, false, tick, rng.nextLong());
+                    previous = tick;
+                    double dt = UNEVEN[(seed + f) % UNEVEN.length];
+                    time += dt;
+                    m.step(m.yawError(yaw, dest), -pitch, dt);
+                    if (yaw < 150) assertTrue(m.yawStep >= -.01, "wrong-way turn in " + mode);
+                    yaw += (float) m.yawStep;
+                    pitch += (float) m.pitchStep;
+                }
+                assertEquals(177, yaw, .35);
+            }
+        }
+    }
+
+    @Test void movingFromAThreatBelowToAnEdgeThenACornerHasNoHorizonSnap() {
+        double[] cadence = {.034, .036, .039, .032, .027, .041};
+        var rng = new SplittableRandom(723);
+        for (int trial = 0; trial < 96; trial++) {
+            var m = new CameraMotion();
+            float yaw = -15, pitch = 52;
+            double time = 0;
+            int last = -1;
+            for (int i = 0; i < 40; i++) {
+                double dt = cadence[i % cadence.length];
+                int tick = (int) (time * 20);
+                if (tick != last) {
+                    float target = tick < 3 ? yaw : 92 + tick % 2;
+                    m.aim(yaw, pitch, target, 12, Motor.LookMode.NORMAL, true, tick, rng.nextLong());
+                }
+                last = tick;
+                time += dt;
+                m.step(m.yawError(yaw, m.targetYaw), 12 - pitch, dt);
+                if (tick < 3) assertTrue(Math.abs(m.pitchStep) <= 12, "snapped up to horizon");
+                assertTrue(Math.hypot(m.yawStep, m.pitchStep) <= 17);
+                yaw += (float) m.yawStep;
+                pitch += (float) m.pitchStep;
+            }
+            assertEquals(92.5, yaw, 2);
+            assertEquals(12, pitch, 1.6);
+        }
+    }
+
     private static final double[] UNEVEN = {.051, .003, .048, .004, .029, .003, .050, .006, .056, .004};
 
     @Test void wideLooksKeepTheirLaunchAndLandingAtSteadyAndAlternatingIntervals() {

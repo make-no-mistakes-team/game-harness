@@ -78,7 +78,7 @@ final class ViewStroke {
         normalPitch = yaw / span;
         boolean urgent = mode == Motor.LookMode.COMBAT;
         boolean deliberate = working && !urgent;
-        maxTurn = deliberate ? 16 : urgent ? 36 : 24;
+        maxTurn = deliberate ? 16 : urgent ? 30 : 24;
         maxRate = deliberate ? 640 : urgent ? 1850 : 1550;
         double pace = -deviation(sample, 8);
         // Close turns often keep a similar pace. Preserve the new target's direction,
@@ -140,6 +140,14 @@ final class ViewStroke {
             // lateral curvature. Short frames still have their own budget.
             maxTurn = Math.clamp(9 + .065 * span, 14, 19.5);
             maxRate -= weight * 750;
+            if (travel) {
+                // A steep change from checking a drop to looking forward
+                // needs a visible launch even for a medium-sized pitch turn.
+                double lift = Math.abs(pitch) / span;
+                duration = Math.max(duration, Math.min(1, span / 35) * (.145 + .095 * lift) * (1 + .10 * pace));
+                maxTurn -= 3 * lift;
+            }
+            if (span > 70) bend = Math.clamp(bend, -4.5, 4.5);
         }
         if (sharePace && alignment > .45 && incoming > 60) {
             double tangent = yawRate * normalYaw + pitchRate * normalPitch;
@@ -247,7 +255,7 @@ final class ViewStroke {
     private double frameLimit(double yaw, double pitch, double dt) {
         observeFrame(dt);
         double limit = Math.min(maxTurn, maxRate * dt);
-        if (!profiled) return limit;
+        if (!profiled) return Math.min(limit, maxTurn * dt / cadence);
 
         // A short frame following a long one cannot spend a full frame's
         // turn allowance. The fitted upper acceleration depends on the
@@ -260,7 +268,7 @@ final class ViewStroke {
         // Longer frames need earlier braking near contact. Leave room
         // for the last small correction inside the acceptance band.
         double distance = Math.max(.15, Math.hypot(yaw, pitch) + .25 - stopMargin);
-        double b = .0111 + .5 * dt + Math.clamp(dt - .016, 0, .011) * Math.max(0, 1 - distance / 12);
+        double b = .0111 + .5 * dt + Math.max(0, dt - .016) * .55;
         double approach = 2 * distance / (b + Math.sqrt(b * b + 4 * .00003243 * distance));
         return Math.min(limit, dt * Math.min(speed + dt * acceleration, approach));
     }

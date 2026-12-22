@@ -10,6 +10,7 @@ import net.minecraft.util.math.MathHelper;
 final class FlightView {
     record Look(float yaw, float pitch) {}
     private final int release;
+    private int nextRead;
     private boolean located, scanned, lowered;
     private float course;
 
@@ -30,11 +31,13 @@ final class FlightView {
             lowered = true;
             // Keep the landing and the road in view rather than staring
             // straight down as an item moves under the player's feet.
-            return new Look(located ? course : yaw, down ? 23 : 12);
+            boolean aligned = located && Math.abs(MathHelper.wrapDegrees(course - yaw)) <= 24;
+            return new Look(aligned ? course : yaw, down ? 23 : 12);
         }
         if (!located) {
             if (sector < 0) return null;
             located = true;
+            nextRead = Math.max(release + 32, tick + 12);
             float offset = MathHelper.wrapDegrees(15 * sector - yaw);
             // Do not turn if already facing the corridor of flight. For a
             // wide turn leave part of the angular distance for a later look.
@@ -42,9 +45,10 @@ final class FlightView {
             if (course == yaw && pitch >= -31 && pitch <= -15) return null;
             return new Look(course, -20);
         }
-        if (age < 32 || scanned) return null;
+        // Wait for a new sighting if the first glance briefly lost the
+        // glint. Never start a second sweep just before looking down.
+        if (tick < nextRead || scanned || sector < 0 || age > 70) return null;
         scanned = true;
-        if (sector < 0) return null;
         float offset = MathHelper.wrapDegrees(15 * sector - course);
         if (Math.abs(offset) > 10) course += .62f * offset;
         if (Math.abs(MathHelper.wrapDegrees(course - yaw)) < 9 && pitch < -29 && pitch > -43) return null;

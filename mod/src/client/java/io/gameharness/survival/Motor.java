@@ -556,9 +556,25 @@ final class Motor {
     }
 
     void lookAlongEdge(float yaw, float pitch) {
-        if (focused || client.player == null) return;
-        setAim(motion.travelYaw(client.player.getYaw(), yaw, Double.POSITIVE_INFINITY, tick),
-            pitch, LookMode.NORMAL, true);
+        var player = client.player;
+        if (focused || player == null) return;
+        float heading = motion.travelYaw(player.getYaw(), yaw, Double.POSITIVE_INFINITY, tick);
+        if (Math.abs(MathHelper.wrapDegrees(yaw - player.getYaw())) < 15)
+            pitch = edgePitch(perception, player.getBlockPos(), yaw, pitch);
+        setAim(heading, pitch, LookMode.NORMAL, true);
+    }
+
+    // On a level exposed walkway, read a known obstacle before the next
+    // cut takes over. Never lift away from a drop or uncertain footing.
+    static float edgePitch(Perception sight, BlockPos feet, float yaw, float pitch) {
+        if (pitch > 12 || Math.abs(yaw - 90 * Math.rint(yaw / 90.)) > 12) return pitch;
+        Direction ahead = Direction.fromHorizontalDegrees(yaw);
+        for (int i = 1; i <= 4; i++) {
+            BlockPos step = feet.offset(ahead, i);
+            if (!Perception.isSolidSupport(sight.getObserved(step.down()))) return pitch;
+            if (Perception.isSolidSupport(sight.getObserved(step.up()))) return i >= 3 ? -5 : -12;
+        }
+        return pitch;
     }
 
     static float gradePitch(double rise) {
@@ -573,10 +589,13 @@ final class Motor {
         pitch = MathHelper.clamp(pitch, -89.5f, 89.5f);
         var player = client.player;
         if (player == null) return;
-        // Retreat footing and water exits can request ordinary bearings too.
+        // The combat geometry cache also stays warm after leaving an
+        // unreachable mob. Only a current danger should hurry a route look.
         boolean safety = (mode == LookMode.NORMAL || mode == LookMode.SCAN) && !working
             && (player.isOnFire() || player.isInLava() || player.isSubmergedInWater() || player.getAir() < 280
-                || player.hurtTime > 0 || perception.isCombatFlowActive() || perception.hasIncomingArrow());
+                || player.hurtTime > 0 || perception.hasIncomingArrow()
+                || !perception.visibleHostiles().isEmpty()
+                    && perception.visibleHostiles().getFirst().squaredDistanceTo(player) <= 16);
         motion.aim(player.getYaw(), player.getPitch(), yaw, pitch, mode, travel, working, safety, tick,
             mix(seed + ++gestureSeq * 0x9e3779b97f4a7c15L));
         aimRevision++;
@@ -1569,7 +1588,12 @@ final class Motor {
             clearAim();
             return;
         }
-        if (!shouldUpdateEntityAim(errDeg, crosshairOnTarget, urgentHostile, trackedReactionCooldown)) {
+        // A large remaining error during acquisition is not a new flank.
+        // Judge changes against the issued aim until that sweep settles.
+        double correction = !freshTarget && motion.active && !motion.travel()
+            && motion.mode() == (urgentHostile ? LookMode.COMBAT : LookMode.NORMAL)
+            ? angleDist(desiredYaw, desiredPitch, motion.targetYaw, motion.targetPitch) : errDeg;
+        if (!shouldUpdateEntityAim(Math.min(errDeg, correction), false, urgentHostile, trackedReactionCooldown)) {
             return;
         }
 
@@ -1587,15 +1611,9 @@ final class Motor {
             overshootYaw = (float) MathHelper.clamp(yawDelta * overFrac, -4.5, 4.5);
             overshootPitch = (float) MathHelper.clamp(pitchDelta * overFrac, -3.0, 3.0);
         }
-        float jitterScale = urgentHostile ? 1.5f : 2.8f;
-        float jYaw = (float) ((nextAimRandom() - 0.5) * 2.0 * jitterScale);
-        float jPitch = (float) ((nextAimRandom() - 0.5) * 2.0 * (jitterScale * 0.7f));
-
-        // Resample body aim point slightly on each discrete flick so we never lock to one fixed pixel
-        trackedAimOffset = sampleEntityBodyOffset(box, urgentHostile);
         lookAtAngles(
-            desiredYaw + overshootYaw + jYaw,
-            desiredPitch + overshootPitch + jPitch,
+            desiredYaw + overshootYaw,
+            desiredPitch + overshootPitch,
             urgentHostile ? LookMode.COMBAT : LookMode.NORMAL
         );
         // Human hand pause between discrete corrective flicks (150-250ms combat, 300-550ms passive)

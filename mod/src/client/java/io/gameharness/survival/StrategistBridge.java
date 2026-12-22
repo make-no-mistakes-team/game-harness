@@ -923,6 +923,8 @@ final class StrategistBridge {
         if (depends && previous == null || noPos && kind == TaskRunner.TaskKind.NAVIGATE
                 || kind == TaskRunner.TaskKind.EYE && "activate".equals(target)
                     && (conditional || noPos || count < 1 || count > 12)
+                || kind == TaskRunner.TaskKind.DIG_DOWN && "stronghold".equals(target)
+                    && (conditional || !noPos || count < -64 || count > 320)
                 || kind == TaskRunner.TaskKind.SEARCH_ROOMS && (conditional || !noPos || count != 1
                     || !StrongholdRooms.validTarget(target))
                 || kind == TaskRunner.TaskKind.CLEAR_BLOCK && (noPos || count != 1)

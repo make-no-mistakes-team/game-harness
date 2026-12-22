@@ -33,7 +33,7 @@ const portal = z.strictObject({ outcome: z.literal("shape"), portal: z.enum(fiel
 const descend = z.enum(["auto","water_pour","water_clutch","boat_drop","cliff_stair","edge_blocks","avoid"]);
 const operation = z.union([
   travel,
-  z.strictObject({ outcome: z.literal("reach"), descent: z.union([descend, z.literal("stairs")]), floorY: height }),
+  z.strictObject({ outcome: z.literal("reach"), descent: z.union([descend, z.enum(["stairs","stronghold"])]), floorY: height }),
   seek,
   z.strictObject({ outcome: z.literal("survey"), stronghold: z.literal("portal_room"),
     clearEntrance: z.boolean().describe("Allow cutting one adjacent two-high stone-brick entrance with a pick. No tunneling or Eye use.") }),
@@ -78,6 +78,7 @@ function physical(result: Result) {
   switch (result.outcome) {
     case "reach":
       if ("landmark" in result) return skill("navigate", result.landmark, result.radius, result.at);
+      if (result.descent === "stronghold") return skill("dig_down", "stronghold", result.floorY);
       return result.descent === "stairs" ? skill("dig_down", "staircase", result.floorY)
         : skill("descend_drop", result.descent, result.floorY);
     case "survey":

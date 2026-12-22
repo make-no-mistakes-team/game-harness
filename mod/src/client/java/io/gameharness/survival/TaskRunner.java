@@ -107,6 +107,7 @@ final class TaskRunner {
     private final Camp camp;
     final EyeSearch eyes;
     private final StrongholdRooms rooms = new StrongholdRooms();
+    private final StrongholdDescent stronghold = new StrongholdDescent();
     final RangedSkill ranged;
     private PiglinBarter barter;
     private FurnaceBatch.FirstLoad firstLoad = new FurnaceBatch.FirstLoad();
@@ -405,6 +406,7 @@ final class TaskRunner {
         reflexes.cancelShelterRequest();
         eyes.resetForLife();
         rooms.reset();
+        stronghold.reset();
         ranged.reset();
         barter = null;
         route.memory().reset();
@@ -1954,6 +1956,10 @@ final class TaskRunner {
 
         if (active.kind() == TaskKind.EYE) {
             tickEye(player, world, currentTick);
+            return;
+        }
+        if (StrongholdDescent.requested(active)) {
+            tickStrongholdDescent(player, world, currentTick);
             return;
         }
         if (active.kind() == TaskKind.SEARCH_ROOMS) {
@@ -5676,6 +5682,57 @@ final class TaskRunner {
             return false;
         }
         return true;
+    }
+
+    private void tickStrongholdDescent(ClientPlayerEntity player, ClientWorld world, int tick) {
+        BlockPos feet = perception.walkingFeet(player);
+        var lead = eyes.descentLead();
+        if (!StrongholdDescent.authorized(active, lead, feet, world.getRegistryKey() == World.OVERWORLD)) {
+            finishActive("blocked", "need a direct descent near a witnessed Eye dive or measured bearing estimate", tick);
+            return;
+        }
+        if (player.hasVehicle() || player.isTouchingWater() || player.isInLava() || player.isOnFire()) {
+            finishActive("blocked", "need dry footing to follow the " + lead.label(), tick);
+            return;
+        }
+        if (route.hasPlan() && !stronghold.owns(route.currentPlan())) route.clear();
+        // Keep the landing, including a trailing foot still on the upper lip.
+        // Never start the next cut on the strength of the old route.
+        if (!player.isOnGround() || route.overLanding(feet)) {
+            if (route.hasPlan() && stronghold.cleared(perception)) route.tick(tick, false);
+            statusText = "settling on the next stair below the " + lead.label();
+            return;
+        }
+        if (changingPlan || dispatchStopped) return;
+        if (!dryMiningRim(feet) || !RoomTrail.floor(perception.remembered(feet.down()))) {
+            finishActive("blocked", "unsafe landing at " + feet.toShortString() + " below " + lead.label(), tick);
+            return;
+        }
+        var result = stronghold.landing(active, lead, feet, Direction.fromHorizontalDegrees(player.getYaw()),
+            perception, tick, cut -> canMineNow(player) && safeMineSite(player, cut) && !portal.protects(cut)
+                && hasPocketTool(player, perception.remembered(cut)) && !reflexes.flood.near(feet));
+        if (result != null) {
+            finishActive(result.outcome(), result.detail(), tick);
+            return;
+        }
+        if (!ensureMiningPickaxeOrCraft(player, tick)) return;
+        if (!route.hasPlan()) {
+            if (replanCooldown > 0) return;
+            var options = StrongholdDescent.STAIRS.withStairHint(route.stairHintDx(tick), route.stairHintDz(tick));
+            var path = pathfinder.search(perception, player, feet, stronghold.goal(feet, perception), options);
+            if (!path.isEmpty()) route.setPlan(stronghold.first(path));
+        }
+        statusText = stronghold.status();
+        if (route.hasPlan() && stronghold.permitted(feet, perception, p -> safeMineSite(player, p) && !portal.protects(p))) {
+            var progress = route.tick(tick, true);
+            if (progress == RouteExecutor.Status.RUNNING) return;
+            route.clear();
+            if (progress == RouteExecutor.Status.COMPLETE) return;
+        }
+        route.clear();
+        replanCooldown = 3;
+        var failure = stronghold.blocked(feet);
+        if (failure != null) finishActive(failure.outcome(), failure.detail(), tick);
     }
 
     private void tickDigDown(ClientPlayerEntity player, ClientWorld world, int currentTick) {

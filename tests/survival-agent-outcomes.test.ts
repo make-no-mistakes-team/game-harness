@@ -120,6 +120,24 @@ test("activation authorizes one witnessed ring separately from use of a single E
     expect(typeof parse({tasks:[order(result),order(extra)]})).toBe("string");
 });
 
+test("only direct stronghold descents carry the chosen search floor", () => {
+  const validators = z.fromJSONSchema(JSON.parse(JSON.stringify(planTool.parameters)));
+  const result = {outcome:"reach",descent:"stronghold",floorY:0};
+  const rooms = {...order({outcome:"survey",stronghold:"portal_room",clearEntrance:true}),dependsOnPrevious:true};
+  for (const floorY of [-64,-28,0,45]) {
+    const sample = {...submission({}),tasks:[order({...result,floorY}),rooms]};
+    expect(validators.safeParse(sample).success).toBeTrue();
+    expect(ok(parse(sample)).tasks).toMatchObject([
+      {kind:"dig_down",target:"stronghold",count:floorY,x:null,y:null,z:null},
+      {kind:"search_rooms",target:"portal_room:entrance",dependsOnPrevious:true},
+    ]);
+  }
+  expect(ok(parse({tasks:[order({...result,descent:"stairs"})]})).tasks[0]).toMatchObject({kind:"dig_down",target:"staircase"});
+  for (const patch of [{at},{floorY:-65},{floorY:undefined},{floorY:1.5}])
+    expect(typeof parse({tasks:[order({...result,...patch})]})).toBe("string");
+  expect(typeof parse({tasks:[],fieldWork:[{when:"idle",result}]},true)).toBe("string");
+});
+
 test("a room survey needs a direct order and a specific entrance choice", () => {
   const validators = z.fromJSONSchema(JSON.parse(JSON.stringify(planTool.parameters)));
   const result = {outcome:"survey", stronghold:"portal_room"};

@@ -47,6 +47,8 @@ final class EyeSearch {
         this.gui = gui;
     }
 
+    StrongholdDescent.Lead descentLead() { return StrongholdDescent.lead(previous, bearings); }
+
     String status() { return status; }
     boolean committed() { return swapping || flight != null || insertion != null || activation != null && activation.committed(); }
 

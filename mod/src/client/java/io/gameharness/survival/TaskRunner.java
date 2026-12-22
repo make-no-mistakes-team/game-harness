@@ -9890,6 +9890,43 @@ final class TaskRunner {
         return useful ? plan : null;
     }
 
+    // An incomplete search can also mean unseen ground or a blocked wall.
+    // Price one possible swap, then discard the quote. Only the next search
+    // with an actual equipped stack can authorize a crossing.
+    static int passageDeficit(Pathfinder paths, Perception sight, ClientPlayerEntity player, BlockPos feet,
+                              BlockPos site, boolean tree, int supply, net.minecraft.inventory.Inventory inventory,
+                              boolean directed, double axis) {
+        int extra = 0;
+        for (int i = 9; i < 36; i++) {
+            var stack = inventory.getStack(i);
+            if (!stack.isEmpty() && Motor.isScaffoldItem(stack.getItem())) extra = Math.max(extra, stack.getCount());
+        }
+        if (extra == 0) return 0;
+        var quote = paths.search(sight, player, feet,
+            tree ? Pathfinder.Goal.interactReach(site, 3.1) : Pathfinder.Goal.near(site, 0),
+            tree ? Pathfinder.Options.access(supply + extra) : Pathfinder.Options.passage(supply + extra));
+        if (!quote.complete() || directed && !TerrainPassage.useful(quote, feet, axis)) return 0;
+        int missing = -supply;
+        for (var step : quote.steps()) missing += step.toPlace().size();
+        return Math.max(0, missing);
+    }
+
+    private Pathfinder.Plan groundInstead(ClientPlayerEntity player, BlockPos site, Pathfinder.Step proposed,
+                                         boolean climbing, boolean directed, double axis, int tick) {
+        var feet = player.getBlockPos();
+        var walk = passage.groundApproach(pathfinder, perception, player, feet, site,
+            proposed == null ? null : proposed.from(), climbing, course, tick);
+        if (walk == null && !climbing && proposed != null) {
+            var drop = passage.coveredLanding(perception, feet, site, proposed, course, tick, client.world::getBlockState);
+            if (drop != null && !route.memory().blocks(drop) && !reflexes.flood.blocks(drop))
+                walk = new Pathfinder.Plan(List.of(drop), true, drop.to(), true);
+        }
+        if (walk == null || directed && !TerrainPassage.useful(walk, feet, axis)) return null;
+        double turn = Math.atan2(walk.bestNode().getZ() + .5 - player.getZ(),
+            walk.bestNode().getX() + .5 - player.getX());
+        return shoreExit.avoidsReturn(tick, turn) ? null : walk;
+    }
+
     private boolean tryTerrainPassage(ClientPlayerEntity player, ClientWorld world, BlockPos trunk, int tick) {
         if (passage.target() != null) return continuePassage(player, tick);
         boolean directed = trunk == null && directedSurfaceLeg();
@@ -9922,15 +9959,29 @@ final class TaskRunner {
             Pathfinder.Goal goal = trunk == null ? Pathfinder.Goal.near(site, 0) : Pathfinder.Goal.interactReach(site, 3.1);
             path = pathfinder.search(perception, player, feet, goal,
                 trunk == null ? Pathfinder.Options.passage(supply) : Pathfinder.Options.access(supply));
-            if (directed && path.complete() && !TerrainPassage.useful(path, feet, axis)) {
-                passage.rejectedRoute(feet, site, tick);
-                return false;
+        }
+        Pathfinder.Step build = null;
+        for (var step : path.steps()) if (!step.toPlace().isEmpty()) {
+            build = step;
+            break;
+        }
+        if (build != null || !path.complete()) {
+            var walk = groundInstead(player, path.complete() ? path.bestNode() : site, build, climbing, directed, axis, tick);
+            if (walk != null) {
+                path = walk;
+                heading = Math.atan2(walk.bestNode().getZ() + .5 - player.getZ(),
+                    walk.bestNode().getX() + .5 - player.getX());
             }
         }
+        if (directed && path.complete() && !TerrainPassage.useful(path, feet, axis)) {
+            passage.rejectedRoute(feet, site, tick);
+            return false;
+        }
         if (!path.complete() || path.isEmpty()) {
-            // A short cut or natural step needs no inventory detour. Only
-            // retry with staged blocks when the equipped route fell short.
-            if (!path.complete() && stagePassageBlocks(player, tick)) {
+            int missing = !path.complete() && tick >= nextBlockSwap
+                ? passageDeficit(pathfinder, perception, player, feet, site, trunk != null, supply,
+                    player.getInventory(), directed, axis) : 0;
+            if (missing > 0 && stagePassageBlocks(player, tick, missing)) {
                 nextPassageTick = tick + 1;
                 return true;
             }
@@ -9981,6 +10032,21 @@ final class TaskRunner {
             if (wet) passage.failed(site, tick);
             else passage.clear();
             return false;
+        }
+        BlockPos feet = player.getBlockPos();
+        var build = player.isOnGround() && !motor.isMining() && !passage.leavingCover()
+            ? route.approachingBuild(feet) : null;
+        if (build != null) {
+            var walk = groundInstead(player, site, build, belowSurfaceRim(player),
+                directedSurfaceLeg(), surfaceBearing(player), tick);
+            if (walk != null) {
+                if (!walk.bestNode().equals(site)) {
+                    site = walk.bestNode();
+                    passage.begin(feet, site, tick);
+                }
+                passagePlan = walk;
+                route.setPlan(walk);
+            }
         }
         boolean progressing = !player.isOnGround() || route.isMidPillar() || passage.advancing(player.getBlockPos(), tick);
         RouteExecutor.Status result = progressing && route.hasPlan() ? route.tick(tick, false) : RouteExecutor.Status.STUCK;

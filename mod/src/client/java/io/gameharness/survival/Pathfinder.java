@@ -121,6 +121,7 @@ final class Pathfinder {
     interface Goal {
         boolean isSatisfied(int x, int y, int z);
         double heuristic(int x, int y, int z);
+        default double passageEstimate(int x, int y, int z) { return heuristic(x, y, z); }
         default boolean allowsStep(Step step) { return true; }
         default boolean acceptsPartial(int x, int y, int z) { return true; }
         default boolean workPocket(int x, int y, int z) { return false; }
@@ -134,6 +135,13 @@ final class Pathfinder {
                 }
                 @Override public double heuristic(int x, int y, int z) {
                     return ticksEstimate(x, y, z, target.getX(), target.getY(), target.getZ());
+                }
+                @Override public double passageEstimate(int x, int y, int z) {
+                    // A step up advances horizontally too. Pricing height at
+                    // a full climb biases a weighted search toward placing
+                    // over even a one-step dip before it can examine the exit.
+                    return 4.2 * Math.hypot(x - target.getX(), z - target.getZ())
+                        + (7 - 4.2) * Math.abs(y - target.getY());
                 }
             };
         }
@@ -321,8 +329,10 @@ final class Pathfinder {
                 if (opts.crossing()) {
                     if (conflictsWithEdits(cur, step) || dominated(existing, ng, cuts, placements)) continue;
                 } else if (existing != null && (existing.closed || ng >= existing.g - 1e-4)) continue;
-                double nh = existing == null
-                    ? goal.heuristic(step.to().getX(), step.to().getY(), step.to().getZ()) * hWeight : existing.h;
+                var to = step.to();
+                double nh = existing == null ? hWeight * (opts.construction == Construction.PASSAGE
+                    ? goal.passageEstimate(to.getX(), to.getY(), to.getZ())
+                    : goal.heuristic(to.getX(), to.getY(), to.getZ())) : existing.h;
                 // Changing f in-place corrupts the ordering of an already queued entry.
                 if (existing != null && !opts.crossing()) existing.closed = true;
                 Node next = new Node(step.to().getX(), step.to().getY(), step.to().getZ(), ng, nh);

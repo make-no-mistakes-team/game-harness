@@ -46,6 +46,7 @@ final class RouteExecutor {
     private int lastStairTick = -1000;
     private int blocksBrokenCount;
     private Motor.PlacementHit bridgeHit;
+    private Pathfinder.Step checkedBuild;
 
     RouteExecutor(MinecraftClient client, Motor motor, Perception perception) {
         this.client = client;
@@ -112,6 +113,7 @@ final class RouteExecutor {
         this.plan = newPlan;
         plannedFamilies = perception == null ? List.of() : perception.bears.families();
         bridgeHit = null;
+        checkedBuild = null;
         this.stepIndex = 0;
         ticksOnStep = turnAllowance = 0;
     }
@@ -150,6 +152,21 @@ final class RouteExecutor {
     }
 
     Pathfinder.Plan currentPlan() { return plan; }
+
+    // At a new stance, sight can now include a lower route that the original
+    // search couldn't price. Check once before the first aim or jump. Never
+    // abandon a held placement or consume the camera's landing interval.
+    Pathfinder.Step approachingBuild(BlockPos feet) {
+        if (!hasPlan()) return null;
+        var steps = plan.steps();
+        int i = stepIndex;
+        if (steps.get(i).to().equals(feet)) i++;
+        if (i == 0 || i >= steps.size() || i == stepIndex && ticksOnStep > 0) return null;
+        var step = steps.get(i);
+        if (step == checkedBuild || step.toPlace().isEmpty() || !step.from().equals(feet)) return null;
+        checkedBuild = step;
+        return step;
+    }
 
     int remainingPlacements() {
         int blocks = 0;

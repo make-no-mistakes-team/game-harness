@@ -80,6 +80,11 @@ final class BoatCrossing {
     boolean recovering() { return phase == Phase.RECOVER; }
     boolean recovered() { return recovered; }
 
+    /** Only the hull matched to our placement debit and actual boarding. */
+    Item mountedBoat(AbstractBoatEntity boat) {
+        return (phase == Phase.ROW || phase == Phase.LEAVE) && boat.getId() == boatId ? launchedItem : null;
+    }
+
     /** A player can stand anywhere in the launch cell. In each row the
      * hull extends half a width sideways and sweeps up to another whole
      * row plus half a width along the oblique bearing. */

@@ -25,6 +25,7 @@ import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.entity.passive.AnimalEntity;
+import net.minecraft.entity.vehicle.AbstractBoatEntity;
 import net.minecraft.item.BoatItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -216,6 +217,7 @@ final class TaskRunner {
     private BoatCrossing crossing = new BoatCrossing();
     private BoatCourse sailing;
     private final BoatLaunch boatLaunch = new BoatLaunch();
+    private final BoatReturn boatReturn = new BoatReturn();
     private record FloatingBoat(Task owner, int id, BlockPos bank, double onward, int started) {}
     private FloatingBoat floatingBoat;
     private Task crossingRequest;
@@ -1408,6 +1410,9 @@ final class TaskRunner {
     }
 
     void observeTravel(ClientPlayerEntity player, boolean safetyActive, int tick) {
+        if (player.getVehicle() instanceof AbstractBoatEntity boat)
+            boatReturn.mounted(boat, crossing.mountedBoat(boat), tick);
+        else boatReturn.expire(crossing, tick);
         if (safetyActive) dismissFast(tick, "safety took control");
         settleFast(player, tick);
         if (encounters.bound()) {
@@ -1838,6 +1843,7 @@ final class TaskRunner {
             if (active == null && fieldWork.pending()) active = fieldTask(player, currentTick, true);
             if (active != null) dismissFast(currentTick, "earlier work is ready");
             else if (tickFast(player, currentTick)) return;
+            if (active == null && tryBoatReturn(player, currentTick)) return;
             if (active == null) active = observeWhileWaiting(player);
             if (active == null) return;
             if (active != null && active.kind() == TaskKind.FILL_WATER)
@@ -1864,7 +1870,9 @@ final class TaskRunner {
                 surfaceClimbDetourOrigin = null;
             }
             route.clear();
-            if (active != null && staleOrder(player, world, currentTick)) return;
+            // A boat we already paid for can satisfy a stock request even
+            // if we no longer have enough wood to make a replacement.
+            if (active != null && (tryBoatReturn(player, currentTick) || staleOrder(player, world, currentTick))) return;
         }
 
         effortTask = active;
@@ -5866,6 +5874,7 @@ final class TaskRunner {
         shoreExit = new ShoreExit();
         crossing = new BoatCrossing();
         sailing = null;
+        boatReturn.reset();
         crossingRequest = null;
         survey = new SurfaceSurvey();
         hunt = new HuntPursuit();
@@ -12937,6 +12946,32 @@ final class TaskRunner {
         return item.equals("boat") || item.endsWith("_boat") || item.endsWith("_raft");
     }
 
+    private boolean tryBoatReturn(ClientPlayerEntity player, int tick) {
+        Task work = active;
+        if (work == null && boatReturn.canHandOff(queue.peekFirst())) return false;
+        if (!boatReturn.running() && work != null && work.kind() != TaskKind.CRAFT && !isBoatUse(work)) return false;
+        boolean returned = boatReturn.returned(work, client);
+        boolean claimed = boatReturn.tick(client, perception, motor, route, shoreExit, this::recoveryCell,
+            p -> !behindRetreat(player.getBlockPos(), p) && !reflexes.flood.near(p), work,
+            () -> active == work && client.player == player && !changingPlan && !dispatchStopped
+                && (work != null || queue.isEmpty() && !diagnosticOrderOnly() && !branches.ready()
+                    && !fieldWork.pending() && !fast.pending() && fast.current() == null)
+                && client.currentScreen == null && inventorySettled() && !smeltLoaded && packing == null
+                && !portal.isActive() && !crossing.active() && !course.swimming() && !shoreExit.active()
+                && !route.isMidPillar() && !route.isMidBridge() && !motor.isMining()
+                && perception.visibleHostiles().isEmpty() && !reflexes.flood.near(player.getBlockPos())
+                && (escapeHeading == null || lastTick - escapedAt >= 100), tick);
+        if (returned && work.kind() == TaskKind.CRAFT && !changingPlan && satisfiedNow(work)) {
+            finishCraft(client.world, tick, "completed", "recovered the deployed boat");
+            return true;
+        }
+        if (claimed) {
+            statusText = boatReturn.status();
+            if (work != null) activeTicks++;
+        }
+        return claimed;
+    }
+
     private boolean tickBoatUse(ClientPlayerEntity player, ClientWorld world, int tick) {
         if (!isBoatUse(active)) return false;
         boatLaunch.begin(active);
@@ -13108,6 +13143,7 @@ final class TaskRunner {
                 || client.currentScreen != null || smeltLoaded || reflexes.flood.near(player.getBlockPos())) return false;
         if (crossing.active() && continueCrossing(player, tick)) return true;
         if (player.hasVehicle()) return false;
+        if (boatReturn.running() && tryBoatReturn(player, tick)) return true;
         // A shallow work sheet has its own verified footing and retreat.
         // Keep the crossing controller available on actual loss of either.
         if (obsidianTask() && !shoreExit.active() && obsidianCut.committed(tick)

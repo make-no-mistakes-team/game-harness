@@ -62,6 +62,7 @@ import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.ProjectileEntity;
 import net.minecraft.entity.projectile.SmallFireballEntity;
 import net.minecraft.entity.projectile.TridentEntity;
+import net.minecraft.entity.vehicle.AbstractBoatEntity;
 import net.minecraft.fluid.FluidState;
 import net.minecraft.item.CrossbowItem;
 import net.minecraft.item.ItemStack;
@@ -968,6 +969,16 @@ final class Perception {
         BlockHitResult hit = world.raycast(new RaycastContext(
             eye, proj.getPos(), RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, player));
         return hit.getType() == HitResult.Type.MISS || eye.squaredDistanceTo(hit.getPos()) >= eye.squaredDistanceTo(proj.getPos()) - 0.6;
+    }
+
+    /** Recheck a previously ridden boat through the ordinary entity view.
+     * No position or occupancy update is available on a miss. */
+    boolean seesBoat(AbstractBoatEntity boat) {
+        var player = client.player;
+        return player != null && client.world != null && boat.getWorld() == client.world
+            && boat.isAlive() && !boat.isRemoved() && !boat.isInvisibleTo(player)
+            && boat.squaredDistanceTo(player) <= 12 * 12
+            && canSeeEntity(client.world, player, player.getEyePos(), player.getRotationVec(1), boat, false);
     }
 
     private boolean canSeeEntity(ClientWorld world, ClientPlayerEntity player, Vec3d eye, Vec3d look, Entity entity, boolean allowPeripheral) {

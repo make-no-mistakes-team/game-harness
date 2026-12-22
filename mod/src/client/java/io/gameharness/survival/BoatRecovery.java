@@ -26,7 +26,7 @@ final class BoatRecovery {
     private final BlockPos bank;
     private final double onward;
     private Vec3d hull, lastDrop;
-    private int struck = -1, dipping = -1, dropId = -1, seenAt, contact = -1;
+    private int struck = -1, dipping = -1, dropId = -1, seenAt, contact = -1, strikes;
     private String status = "recovering the crossing boat";
 
     BoatRecovery(int hullId, Item type, Vec3d hull, BlockPos bank, double onward) {
@@ -38,6 +38,16 @@ final class BoatRecovery {
     }
 
     String status() { return status; }
+    boolean struck() { return struck >= 0; }
+
+    enum Contact { STRIKE, SETTLE, STOP }
+
+    static Contact returnContact(boolean permitted, int strikes, int ticksSinceHit) {
+        if (!permitted) return Contact.STOP;
+        if (strikes < 3) return Contact.STRIKE;
+        // The hull can stay under the crosshair briefly after a paid hit.
+        return ticksSinceHit < 10 ? Contact.SETTLE : Contact.STOP;
+    }
 
     static Vec3d aim(Vec3d feet, Vec3d eye, Vec3d hull, double onward, Predicate<Vec3d> clear) {
         var first = BoatCrossing.recoveryAim(feet, hull, onward);
@@ -130,6 +140,13 @@ final class BoatRecovery {
     }
 
     boolean tick(MinecraftClient client, Motor motor, Perception sight, ShoreExit.Probe probe, int tick, int age) {
+        return tick(client, motor, sight, probe, tick, age, null);
+    }
+
+    /** A resumed return must revalidate the current order on each strike.
+     * The short recovery beside a fresh dismount has no separate owner. */
+    boolean tick(MinecraftClient client, Motor motor, Perception sight, ShoreExit.Probe probe, int tick, int age,
+                 Predicate<AbstractBoatEntity> returnPermit) {
         var player = client.player;
         boolean wet = player.isTouchingWater();
         if (age >= 64 || player.squaredDistanceTo(hull) > 16 || !safe(player, sight)
@@ -164,16 +181,24 @@ final class BoatRecovery {
         }
         if (client.crosshairTarget instanceof EntityHitResult hit && hit.getEntity() instanceof AbstractBoatEntity boat
                 && boat.getId() == hullId && !boat.hasPassengers() && player.canInteractWithEntity(boat, 0)) {
+            if (returnPermit != null) {
+                var action = returnContact(returnPermit.test(boat), strikes, tick - struck);
+                if (action != Contact.STRIKE) return action == Contact.SETTLE;
+            }
             hull = boat.getBoundingBox().getCenter();
             motor.selectBestWeapon();
             if (motor.attackEntity(boat, .85f, false, () -> boat.getId() == hullId && !boat.hasPassengers()
-                    && player.canInteractWithEntity(boat, 0) && safe(player, sight))) struck = tick;
+                    && player.canInteractWithEntity(boat, 0) && safe(player, sight)
+                    && (returnPermit == null || returnPermit.test(boat)))) {
+                struck = tick;
+                strikes++;
+            }
             return true;
         }
         if (struck >= 0 && tick - struck > 22 || struck < 0 && age >= 38) return false;
         Vec3d aim = aim(player.getPos(), player.getEyePos(), hull, onward,
             p -> ray(player, p).getType() == HitResult.Type.MISS);
-        if (aim == null && struck < 0 && client.crosshairTarget instanceof BlockHitResult hit
+        if (returnPermit == null && aim == null && struck < 0 && client.crosshairTarget instanceof BlockHitResult hit
                 && hit.getType() == HitResult.Type.BLOCK && canClear(client, sight, hit.getBlockPos())) {
             BlockPos mask = hit.getBlockPos();
             status = "clearing grass in front of the boat";

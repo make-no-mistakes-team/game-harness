@@ -2,8 +2,6 @@ package io.gameharness.survival;
 
 import java.util.List;
 import java.util.Map;
-import net.minecraft.Bootstrap;
-import net.minecraft.SharedConstants;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.EndPortalFrameBlock;
 import net.minecraft.util.math.BlockPos;
@@ -16,8 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class EyeSearchTest {
     @BeforeAll
     static void bootstrap() {
-        SharedConstants.createGameVersion();
-        Bootstrap.initialize();
+        VanillaTags.load();
     }
 
     @Test
@@ -218,6 +215,84 @@ final class EyeSearchTest {
         eyes.resetForLife();
         assertNotSame(grant, eyes.begin(task, Vec3d.ZERO, 550));
         assertNull(eyes.leg());
+    }
+
+    @Test
+    void leavesOverheadRequireANewConnectedViewAndActualClearAirBeforeRelease() {
+        var launch = new EyeLaunch();
+        var floor = Blocks.GRASS_BLOCK.getDefaultState();
+        var air = Blocks.AIR.getDefaultState();
+        var leaves = Blocks.OAK_LEAVES.getDefaultState();
+        java.util.function.Function<BlockPos, net.minecraft.block.BlockState> terrain = p -> {
+            if (p.getZ() != 0 || p.getX() < 0 || p.getX() > 5) return null;
+            if (p.getY() == -1) return floor;
+            if (p.getY() == 3 && p.getX() < 4) return leaves;
+            return air;
+        };
+        assertTrue(launch.prepare(BlockPos.ORIGIN, -90, false, false, 1, (y, p) -> true, terrain));
+        assertNull(launch.aim());
+        assertEquals(BlockPos.ORIGIN.east(4), launch.stance());
+        assertTrue(launch.walking(BlockPos.ORIGIN.east(), true, 10));
+        assertTrue(launch.walking(launch.stance(), false, 19));
+        assertFalse(launch.walking(launch.stance(), true, 20));
+        assertTrue(launch.prepare(BlockPos.ORIGIN.east(4), -90, true, true, 21, (y, p) -> y > -70, terrain));
+        assertNull(launch.stance());
+        assertEquals(-66, launch.aim().yaw());
+        assertNull(EyeLaunch.opening(-90, true, true, (y, p) -> p < -24));
+        assertFalse(launch.prepare(BlockPos.ORIGIN.east(4), -90, false, true, 300, (y, p) -> false, terrain));
+    }
+
+    @Test
+    void neverRoutesThroughUnseenGroundOrLavaToGetOutFromUnderARoof() {
+        for (var hazard : List.of(Blocks.AIR, Blocks.LAVA, Blocks.POWDER_SNOW)) {
+            var launch = new EyeLaunch();
+            assertFalse(launch.prepare(BlockPos.ORIGIN, 0, false, true, 1, (y, p) -> true, at -> {
+                if (at.getZ() != 0 || at.getX() < 0) return null;
+                if (at.getY() == -1) return (at.getX() == 1 ? hazard : Blocks.STONE).getDefaultState();
+                return Blocks.AIR.getDefaultState();
+            }));
+            assertNull(launch.stance());
+        }
+    }
+
+    @Test
+    void aShortFlightSupportsASeparateSightingAndAWeakCrossingStillGuidesTravel() {
+        var search = EyeSearch.Search.authorize(search("search:12", 4));
+        var first = flight(Vec3d.ZERO, new Vec3d(0, 3, -5), 15);
+        assertEquals("partial", first.advance(91, 14));
+        assertEquals(-12, first.follow(91).z);
+        assertNull(search.settle(first, 14, List.of(first.bearing()), 91, false));
+        assertTrue(search.leg.z() < -100);
+        assertFalse(search.leg.estimate());
+        var second = ray(-41, -150, .36, -12);
+        var leg = EyeFlight.nextLeg(List.of(first.bearing(), second));
+        assertTrue(leg.z() < -700);
+        assertFalse(leg.estimate());
+        search.travel(leg, 200);
+        for (int i = 0; i < 2; i++) {
+            assertTrue(search.detour(Vec3d.ZERO, 400 + i * 200));
+            assertFalse(search.funded(18));
+            assertTrue(search.leg.z() < 0);
+            search.arrived(500 + i * 200);
+            assertSame(leg, search.leg);
+            assertFalse(search.funded(18));
+        }
+        assertFalse(search.detour(Vec3d.ZERO, 1000));
+    }
+
+    @Test
+    void reacquiresALandedEyeBeyondAShortSightlineWithoutRetreatingOrCreditingAnUnseenGain() {
+        var eye = flight(Vec3d.ZERO, new Vec3d(0, 2, -5), 14);
+        var landed = new Vec3d(1, -3, -12);
+        eye.observeDrop(7, landed, 103, true);
+        assertEquals(landed, eye.pickup(150));
+        assertFalse(eye.recovered(13));
+        assertNull(eye.pickup(170));
+        var goal = EyeFlight.contact(BlockPos.ORIGIN, BlockPos.ofFloored(landed), true);
+        assertFalse(goal.acceptsPartial(0, 0, 1));
+        assertTrue(goal.acceptsPartial(0, 0, -4));
+        assertFalse(goal.allowsStep(new Pathfinder.Step(BlockPos.ORIGIN.south(), BlockPos.ORIGIN.south(2),
+            Pathfinder.MoveKind.WALK, List.of(), List.of(), 1)));
     }
 
     @Test

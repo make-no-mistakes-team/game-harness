@@ -16,6 +16,7 @@ import net.minecraft.item.Items;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 
 /** Single uses stay separate from an explicitly budgeted overland search. */
@@ -55,6 +56,9 @@ final class EyeSearch {
         final int maxThrows, keepEyes;
         int throwsUsed, debits, recovered;
         EyeFlight.Leg leg;
+        EyeLaunch launch = new EyeLaunch();
+        private EyeFlight.Leg onward;
+        private int detours;
         private double closest;
         private int advancedAt;
 
@@ -81,13 +85,16 @@ final class EyeSearch {
             if (flight.recovered(carried)) recovered++;
             if (retiring) return "partial";
             if (flight.descending()) return "completed";
-            if (flight.bearing() == null || flight.bearing().span() < 6) return "partial";
+            if (flight.bearing() == null || flight.bearing().span() < EyeFlight.DIRECTION_SPAN) return "partial";
+            launch = new EyeLaunch();
             travel(EyeFlight.nextLeg(rays), tick);
             return leg != null ? null : "partial";
         }
 
         void travel(EyeFlight.Leg next, int tick) {
             leg = next;
+            onward = null;
+            detours = 0;
             closest = Double.POSITIVE_INFINITY;
             advancedAt = tick;
         }
@@ -98,7 +105,30 @@ final class EyeSearch {
                 closest = remaining;
                 advancedAt = tick;
             }
-            return tick - advancedAt > 320;
+            return tick - advancedAt > 160;
+        }
+
+        // Try the flanks of a stalled approach, then resume the same sighting.
+        // Neither the detour nor its completion grants a throw.
+        boolean detour(Vec3d pos, int tick) {
+            if (detours >= 2) return false;
+            if (onward == null) onward = leg;
+            double distance = onward.remaining(pos);
+            if (distance <= onward.radius() + 1.5) return false;
+            double dx = (onward.x() - pos.x) / distance, dz = (onward.z() - pos.z) / distance;
+            double side = ++detours == 1 ? 14 : -18;
+            double along = Math.min(20, distance * .5);
+            leg = new EyeFlight.Leg(pos.x + dx * along - dz * side, pos.z + dz * along + dx * side, 4, false);
+            closest = Double.POSITIVE_INFINITY;
+            advancedAt = tick;
+            return true;
+        }
+
+        void arrived(int tick) {
+            leg = onward;
+            onward = null;
+            closest = Double.POSITIVE_INFINITY;
+            advancedAt = tick;
         }
 
         String report(String detail) {
@@ -109,6 +139,8 @@ final class EyeSearch {
 
     String report(String detail) { return search == null ? detail : search.report(detail); }
     EyeFlight.Leg leg() { return search == null ? null : search.leg; }
+    BlockPos stance() { return search == null ? null : search.launch.stance(); }
+    void rejectStance() { search.launch.reject(); }
     Vec3d approach() { return search == null || flight == null ? null : flight.approach(); }
     Vec3d pickup(int tick) { return search == null || flight == null ? null : flight.pickup(tick); }
 
@@ -176,6 +208,7 @@ final class EyeSearch {
         if (swapping) {
             swapping = false;
             gui.acknowledgeDone();
+            if (search != null) search.launch.resetAim();
             if (slot < 0) return blocked("could not move an Eye to the hotbar");
         }
         if (retiring) return null;
@@ -187,13 +220,21 @@ final class EyeSearch {
             if (search.leg != null) {
                 var leg = search.leg;
                 if (!landed || leg.remaining(player.getPos()) > leg.radius() + 1.5) {
-                    if (landed && search.stalled(player.getPos(), tick))
-                        return blocked("no nearer safe approach along the Eye bearing");
+                    if (landed && search.stalled(player.getPos(), tick)) {
+                        if (!search.detour(player.getPos(), tick))
+                            return blocked("no nearer safe approach after trying both sides of the Eye bearing");
+                        status = "skirting an obstacle on the Eye bearing";
+                        return null;
+                    }
                     status = leg.estimate() ? "approaching the crossing of Eye bearings"
                         : "moving off the first bearing for another sighting";
                     return null;
                 }
-                search.leg = null;
+                search.arrived(tick);
+                if (search.leg != null) {
+                    status = "resuming the Eye bearing";
+                    return null;
+                }
             }
             if (!search.funded(carried)) {
                 status = search.throwsUsed >= search.maxThrows ? "Eye throw budget exhausted"
@@ -202,6 +243,10 @@ final class EyeSearch {
             }
             if (!perception.canSurvey(player) || player.isOnFire() || player.hurtTime > 0)
                 return blocked("unsafe to follow another Eye");
+            if (search.launch.walking(player.getBlockPos(), landed, tick)) {
+                status = "walking to clearer ground for an Eye";
+                return null;
+            }
         }
         if (carried == 0) return blocked("no Eye of Ender in inventory");
         if (locate && (previous != null && previous.stillFlying(tick) || !perception.visibleEyes().isEmpty())) {
@@ -215,6 +260,16 @@ final class EyeSearch {
                 || player.getVelocity().horizontalLengthSquared() > .0025 || player.isUsingItem()) {
             status = "waiting for steady footing and a free hand";
             return null;
+        }
+        if (search != null) {
+            if (!search.launch.prepare(player.getBlockPos(), yaw, world.isSkyVisible(player.getBlockPos()),
+                    !bearings.isEmpty(), tick, (y, p) -> clearFlight(player, world, y, p), perception::getObserved))
+                return blocked("no clear Eye sightline from reachable ground");
+            if (search.launch.stance() != null) {
+                preparing = 0;
+                status = "seeking an open view for an Eye";
+                return null;
+            }
         }
         if (!locate && frame == null) {
             frame = chooseFrame(task.pos(), player.getEyePos(), perception.observedEndFrames(),
@@ -239,7 +294,8 @@ final class EyeSearch {
             return null;
         }
         status = "aiming into clear air";
-        motor.lookAtAngles(yaw, preparing < 30 ? -22 : -50, Motor.LookMode.NORMAL);
+        if (search == null) motor.lookAtAngles(yaw, preparing < 30 ? -22 : -50, Motor.LookMode.NORMAL);
+        else motor.lookAtAngles(search.launch.aim().yaw(), search.launch.aim().pitch(), Motor.LookMode.NORMAL);
         if (motor.currentAimErrorDeg() > 5 || client.crosshairTarget == null
                 || client.crosshairTarget.getType() != HitResult.Type.MISS
                 || player.raycast(player.getBlockInteractionRange(), 1, false).getType() != HitResult.Type.MISS) return null;
@@ -249,6 +305,13 @@ final class EyeSearch {
             status = "watching for the released Eye";
         }
         return null;
+    }
+
+    private static boolean clearFlight(ClientPlayerEntity player, ClientWorld world, float yaw, float pitch) {
+        Vec3d eye = player.getEyePos();
+        Vec3d end = eye.add(Vec3d.fromPolar(pitch, yaw).multiply(9));
+        return world.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE,
+            RaycastContext.FluidHandling.ANY, player)).getType() == HitResult.Type.MISS;
     }
 
     private String watch(ClientPlayerEntity player, int tick, int carried, boolean retiring) {
@@ -262,7 +325,7 @@ final class EyeSearch {
             }
             if (!flight.descending() && flight.last() != null) {
                 for (var item : perception.visibleDrops()) {
-                    if (item.getStack().isOf(Items.ENDER_EYE)) flight.observeDrop(item.getId(), item.getPos(), tick);
+                    if (item.getStack().isOf(Items.ENDER_EYE)) flight.observeDrop(item.getId(), item.getPos(), tick, item.isOnGround());
                 }
                 Vec3d drop = flight.pickup(tick);
                 if (!flight.recovered(carried) && drop != null) {
@@ -276,7 +339,7 @@ final class EyeSearch {
             }
         }
         if (result == null) {
-            Vec3d sight = flight.last();
+            Vec3d sight = search == null ? flight.last() : flight.follow(tick);
             if (sight != null) {
                 // Acquire the bearing near the hand without pitching straight down at the launch point.
                 double dx = sight.x - player.getX(), dz = sight.z - player.getZ();

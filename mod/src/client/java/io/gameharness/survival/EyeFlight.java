@@ -1,12 +1,14 @@
 package io.gameharness.survival;
 
 import java.util.List;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
 /** One accepted throw. Only sightings of the same Eye can extend its track. */
 final class EyeFlight {
     // Vanilla removes the Eye after 80 ticks. Allow time for its last client update.
     private static final int RELEASE_GAP = 86;
+    static final double DIRECTION_SPAN = 4;
     private final Vec3d launch;
     private final int released;
     private final int before;
@@ -20,6 +22,7 @@ final class EyeFlight {
     private Integer dropId;
     private Vec3d drop;
     private int dropSeen;
+    private boolean landed;
 
     EyeFlight(Vec3d launch, int tick, int carried) {
         this.launch = launch;
@@ -54,26 +57,70 @@ final class EyeFlight {
     boolean recovered(int carried) { return paid && carried >= before; }
 
     void observeDrop(int entityId, Vec3d pos, int tick) {
+        observeDrop(entityId, pos, tick, false);
+    }
+
+    void observeDrop(int entityId, Vec3d pos, int tick, boolean grounded) {
         if (!paid || last == null || tick < nextThrowTick() - 12) return;
         if (dropId == null) {
             Vec3d offset = pos.subtract(last);
-            if (offset.horizontalLengthSquared() > 25 || offset.y > 2 || offset.y < -16) return;
+            if (offset.horizontalLengthSquared() > 25 || offset.y > 2 || offset.y < -16) {
+                // A short track can end below foliage well before the drop.
+                Vec3d expected = approach();
+                if (expected == null || pos.subtract(expected).horizontalLengthSquared() > 16
+                        || pos.y > expected.y + 11 || pos.y < expected.y - 12) return;
+            }
             dropId = entityId;
         } else if (dropId != entityId) return;
         drop = pos;
+        landed = grounded;
         dropSeen = tick;
     }
 
     Vec3d pickup(int tick) {
-        return tick - dropSeen <= 24 && tick < nextThrowTick() + 100 ? drop : null;
+        return tick - dropSeen <= (landed ? 65 : 24) && tick < nextThrowTick() + 100 ? drop : null;
+    }
+
+    Vec3d follow(int tick) {
+        // Do not turn back toward an occluded point the player has passed.
+        Vec3d projected = approach();
+        return projected != null && tick - lastSeen >= 5
+            ? projected.add(0, stillFlying(tick) ? 6 : 1, 0) : last;
     }
 
     // Follow the measured direction before the drop appears. Keep some distance
     // so the Eye stays in view, and never steer to an inferred underground point.
     Vec3d approach() {
         Bearing ray = bearing();
-        if (ray == null || descending || ray.span < 5) return null;
+        if (ray == null || descending || ray.span < DIRECTION_SPAN) return null;
         return new Vec3d(first.x + ray.dx * 12, first.y, first.z + ray.dz * 12);
+    }
+
+    // A fallen Eye can be below a lip. Keep the approach near the
+    // observed flight even when the drop is still in mid-air.
+    static Pathfinder.Goal contact(BlockPos from, BlockPos target, boolean pickup) {
+        double start = Math.hypot(target.getX() - from.getX(), target.getZ() - from.getZ());
+        double radius = pickup ? 1 : 5;
+        boolean level = pickup && Math.abs(target.getY() - from.getY()) < 2;
+        return new Pathfinder.Goal() {
+            private double remaining(int x, int z) {
+                return Math.hypot(x - target.getX(), z - target.getZ());
+            }
+            public boolean isSatisfied(int x, int y, int z) {
+                return level ? target.getX() == x && target.getY() == y && target.getZ() == z : remaining(x, z) <= radius;
+            }
+            public double heuristic(int x, int y, int z) {
+                return 4.5 * remaining(x, z) + (level ? 3 * Math.abs(y - target.getY()) : 0);
+            }
+            public boolean allowsStep(Pathfinder.Step step) {
+                BlockPos end = step.to();
+                return remaining(end.getX(), end.getZ()) <= start + 1.5 && step.toBreak().isEmpty()
+                    && step.toPlace().isEmpty() && step.kind() != Pathfinder.MoveKind.SWIM;
+            }
+            public boolean acceptsPartial(int x, int y, int z) {
+                return remaining(x, z) < start - 1;
+            }
+        };
     }
 
     /** Keep watching through short occlusions. A use accepted on the client alone proves nothing. */
@@ -110,17 +157,27 @@ final class EyeFlight {
     // Travel well along the first sighting while creating a lateral baseline.
     // Avoid tiny crossings where rounding or a short flight dominates the estimate.
     static Leg nextLeg(List<Bearing> bearings) {
-        if (bearings.isEmpty() || bearings.getLast().span < 6) return null;
+        if (bearings.isEmpty() || bearings.getLast().span < DIRECTION_SPAN) return null;
         Bearing a = bearings.getLast();
-        var target = estimate(bearings.stream().filter(b -> b.span >= 6).toList());
+        var target = a.span < 6 ? null : estimate(bearings.stream().filter(b -> b.span >= 6).toList());
         if (target != null) {
             double distance = Math.hypot(target.x - a.x, target.z - a.z);
             if (distance >= 12 && distance <= 3000 && target.crossing >= .035)
                 return new Leg(target.x, target.z, 4, true);
         }
+        // A shallow crossing involving a short track is still useful for travel.
+        // Leave a fresh baseline and remeasure well before the uncertain crossing.
+        var hint = estimate(bearings.stream().filter(b -> b.span >= DIRECTION_SPAN).toList());
+        if (a.span >= 6 && hint != null && hint.crossing >= .02) {
+            double distance = Math.hypot(hint.x - a.x, hint.z - a.z);
+            if (distance > 450 && distance <= 3000) {
+                double advance = Math.min(960, distance * .6);
+                return new Leg(a.x + advance * a.dx - 48 * a.dz, a.z + advance * a.dz + 48 * a.dx, 10, false);
+            }
+        }
         // An almost exact reversal brackets a possible overshoot, but does
         // not identify the entrance. Bisect it with a new offset sighting.
-        double along = 256, lateral = 112;
+        double along = a.span < 6 ? 150 : 256, lateral = a.span < 6 ? 76 : 112;
         if (bearings.size() >= 2) {
             Bearing b = bearings.get(bearings.size() - 2);
             double separation = (b.x - a.x) * a.dx + (b.z - a.z) * a.dz;

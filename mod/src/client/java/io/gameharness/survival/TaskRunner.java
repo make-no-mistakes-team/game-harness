@@ -5849,6 +5849,7 @@ final class TaskRunner {
     private void tickEye(ClientPlayerEntity player, ClientWorld world, int tick) {
         var before = eyes.leg();
         Vec3d priorDrop = eyes.pickup(tick);
+        var priorStance = eyes.stance();
         boolean landed = player.isOnGround() && !player.isTouchingWater() && !player.hasVehicle()
             && !route.isMidPillar() && !route.isMidBridge() && !passageCommitted();
         boolean retiring = changingPlan || dispatchStopped;
@@ -5860,7 +5861,9 @@ final class TaskRunner {
         }
         if (retiring) return;
         var leg = eyes.leg();
-        if (leg != before || (priorDrop == null) != (eyes.pickup(tick) == null)) {
+        Vec3d drop = eyes.pickup(tick);
+        if (leg != before || !Objects.equals(priorStance, eyes.stance()) || (priorDrop == null) != (drop == null)
+                || drop != null && priorDrop != null && drop.subtract(priorDrop).horizontalLengthSquared() > 1) {
             route.clear();
             replanCooldown = overlandDetourUntil = 0;
             overlandWaypoint = leg != null;
@@ -5880,9 +5883,19 @@ final class TaskRunner {
                 walkOverland(player, world, tick, destination, leg.radius());
             return;
         }
+        if (eyes.stance() != null) {
+            BlockPos stand = eyes.stance();
+            if (behindRetreat(player.getBlockPos(), stand)
+                    || perception.isNearKnownLava(stand.getX(), stand.getY(), stand.getZ())
+                    || navigateToward(player, Pathfinder.Goal.near(stand, .5), HarvestPickup.WALK, tick)
+                        == RouteExecutor.Status.STUCK) {
+                route.clear();
+                eyes.rejectStance();
+            }
+            return;
+        }
         // Keep the flight in view on a walking approach. A visible falling
         // stack changes the target to contact, with no mining or building.
-        Vec3d drop = eyes.pickup(tick);
         Vec3d target = drop != null ? drop : eyes.approach();
         if (target == null || !safeForFood(player, tick)) return;
         BlockPos at = BlockPos.ofFloored(target);
@@ -5893,10 +5906,10 @@ final class TaskRunner {
                 motor.moveToward(drop, false, false, false, true);
             return;
         }
-        var goal = drop != null && Math.abs(drop.y - player.getY()) < 2
-            ? Pathfinder.Goal.near(at, .5)
-            : Pathfinder.Goal.nearXZ(at.getX(), at.getZ(), drop == null ? 5 : 1);
-        if (navigateToward(player, goal, HarvestPickup.WALK, tick) != RouteExecutor.Status.RUNNING) route.clear();
+        var goal = EyeFlight.contact(player.getBlockPos(), at, drop != null);
+        var walk = player.getHealth() > 10
+            ? new Pathfinder.Options(false, true, false, false, false, true, 2, 0) : HarvestPickup.WALK;
+        if (navigateToward(player, goal, walk, tick) != RouteExecutor.Status.RUNNING) route.clear();
     }
 
     private boolean walkOverland(ClientPlayerEntity player, ClientWorld world, int tick, BlockPos dest, double range) {

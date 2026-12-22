@@ -24,6 +24,8 @@ import { JAVA, MinecraftClient } from "../minecraft/client.ts";
 import { composeMacroStrategist } from "../strategist/strategist.ts";
 import { offlineUuid, poolDiagnosticServerProperties } from "./pool.ts";
 import { readModelSelection } from "../agent/strategy-options.ts";
+import { isReasoningLevel, type ReasoningLevel } from "../shared/goals.ts";
+import { readSavedPlayerStats } from "../agent/verify.ts";
 
 const WORKTREE_ROOT = path.resolve(import.meta.dir, "../..");
 const DEFAULT_RUNTIME = process.env.GAMEHARNESS_DATA_DIR
@@ -58,6 +60,7 @@ interface ScenarioSpec {
   readonly spreadRange?: readonly [number, number];
   readonly usesModel?: boolean;
   readonly modelObjective?: string;
+  readonly hunt?: { mob: string; drop: string };
   readonly evaluate: (m: ScenarioMetrics) => { passed: boolean; reason: string };
 }
 
@@ -90,6 +93,7 @@ interface ProgressSnapshot {
   visible_hostiles?: number;
   occluded_hostiles?: number;
   mobs_killed?: number;
+  inventory?: Record<string, number>;
 }
 
 export interface ScenarioMetrics {
@@ -126,6 +130,10 @@ export interface ScenarioMetrics {
   durationSec: number;
   videoPath: string;
   runDir: string;
+  savedKills?: number;
+  savedPickups?: number;
+  carriedLoot?: number;
+  modelRequests?: number;
 }
 
 // Helper for arena lighting so night recordings are bright, crisp, and inspectable
@@ -662,7 +670,50 @@ const SCENARIOS: Record<string, ScenarioSpec> = {
   },
 };
 
+// Keep the standard batch stable. The material hunts require a real model
+// and are selected explicitly, with a separate kill and pickup check.
 const ALL_SCENARIO_IDS = Object.keys(SCENARIOS);
+
+function materialHunt(mob: "enderman" | "blaze", drop: string): ScenarioSpec {
+  const enderman = mob === "enderman";
+  const id = "model_hunt_" + mob;
+  const prey = enderman ? "an Enderman" : "a Blaze";
+  const item = enderman ? "an Ender pearl" : "a blaze rod";
+  return {
+    id,
+    description: `Hunt ${prey} beside a rock wall and pick up ${item}`,
+    startPos: [.5, 64, .5], yaw: 0, pitch: 16, startHp: 20, startFood: 20, startSaturation: 5,
+    kit: [
+      { item: "minecraft:stone_axe", count: 1 },
+      { item: "minecraft:iron_pickaxe", count: 1 },
+      { item: "minecraft:cobblestone", count: 48 },
+      { item: "minecraft:cooked_beef", count: 6 },
+      { item: "minecraft:shield", count: 1 },
+      { item: "minecraft:iron_chestplate", count: 1 },
+    ],
+    terrainCommands: [
+      "fill -12 63 -12 12 63 14 minecraft:netherrack",
+      "fill -6 64 -6 6 68 -1 minecraft:netherrack",
+      "fill -12 64 -12 -12 67 14 minecraft:stone",
+      "fill 12 64 -12 12 67 14 minecraft:stone",
+      "fill -12 64 14 12 67 14 minecraft:stone",
+      ...arenaLanterns([[-3, 63, 2], [3, 63, 2], [-3, 63, 8], [3, 63, 8]]),
+      ...(enderman ? [] : ["fill -10 69 -1 10 69 14 minecraft:nether_bricks",
+        "fill 3 64 3 4 66 5 minecraft:nether_bricks"]),
+      `summon minecraft:${mob} 0.5 64 8.5 {PersistenceRequired:1b,Tags:["diag_mob"]}`,
+    ],
+    summonCommands: [],
+    initialMobCount: 1, maxSeconds: 65, usesModel: true, hunt: { mob, drop },
+    modelObjective: `Hunt ${prey} for ${item} and collect it if it drops. Use the terrain for protection. Finish when you have collected the drop.`,
+    evaluate: m => ({
+      passed: m.alive && !m.deaths && m.modelPlansApplied > 0 && (m.savedKills ?? 0) > 0
+        && (m.savedPickups ?? 0) > 0 && (m.carriedLoot ?? 0) > 0,
+      reason: `Saved kills ${m.savedKills ?? 0}, pickups ${m.savedPickups ?? 0}, carried ${m.carriedLoot ?? 0}, deaths ${m.deaths}, applied plans ${m.modelPlansApplied}`,
+    }),
+  };
+}
+for (const spec of [materialHunt("enderman", "ender_pearl"), materialHunt("blaze", "blaze_rod")])
+  SCENARIOS[spec.id] = spec;
 
 // ===================== VANILLA NBT PLAYERDATA BUILDER =====================
 const END = Buffer.from([0]);
@@ -758,7 +809,8 @@ async function readProgress(file: string): Promise<ProgressSnapshot | null> {
 }
 
 // ===================== SINGLE SCENARIO EXECUTION =====================
-async function runSingleScenario(scenarioId: string, runDir: string, overrideSeconds: number | undefined, modelArg?: string) {
+async function runSingleScenario(scenarioId: string, runDir: string, overrideSeconds: number | undefined,
+                                modelArg?: string, reasoning?: ReasoningLevel) {
   const spec = SCENARIOS[scenarioId];
   if (!spec) throw new Error(`Unknown combat scenario: ${scenarioId}`);
   const display = process.env.DISPLAY ?? "";
@@ -817,6 +869,8 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
   const videoPath = path.join(runDir, "screen.mp4");
   const progressFile = path.join(runDir, "progress.json");
   const stopMarker = path.join(runDir, `runner-stop-${path.basename(runDir)}`);
+  const goal = spec.hunt ? "custom" : "diamond_pickaxe";
+  let lostAccess = false;
 
   let serverProc: ChildProcess | undefined;
   let recorderProc: ChildProcess | undefined;
@@ -870,14 +924,16 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     if (spec.usesModel) {
       if (!modelArg) throw new Error(`Scenario ${spec.id} requires --model PROVIDER/MODEL.`);
       const selection = readModelSelection(modelArg);
+      if (reasoning) selection.reasoning = reasoning;
       strategist = composeMacroStrategist({
         model: selection,
         dir: runDir,
-        goal: "diamond_pickaxe",
+        goal,
         objective: spec.modelObjective ?? "",
         authDirectory: runtimeDir,
         signal,
         assertDisplay: () => {},
+        onAccessFailure: () => { lostAccess = true; },
       });
       await strategist.start();
     }
@@ -960,7 +1016,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     const launched = await launcher.launchAgent({
       runtimeCache: runtimeDir,
       port,
-      goal: "diamond_pickaxe",
+      goal,
       evidenceDir: runDir,
       ...(capture ?? { display, authority, stillOwned: () => true }),
       beforeConnect: async (profileName) => {
@@ -1033,6 +1089,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     let settleAfterDoneMs: number | null = null;
 
     while (Date.now() - combatStartMs < maxWallMs) {
+      if (lostAccess) throw new Error("The selected strategist lost access.");
       const problem = capture?.problem();
       if (problem) throw new Error(problem);
       if (clientProc.exitCode !== null) break;
@@ -1041,6 +1098,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
         lastProg = p;
         metrics.alive = p.alive;
         metrics.deaths = p.deaths ?? 0;
+        if (spec.hunt) metrics.carriedLoot = p.inventory?.["minecraft:" + spec.hunt.drop] ?? 0;
         if (typeof p.health === "number") {
           metrics.endHp = p.health;
           metrics.minHp = Math.min(metrics.minHp, p.health);
@@ -1088,7 +1146,9 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       // Check early clean completion so we don't waste time after victory/shelter-heal!
       const elapsedMs = now - combatStartMs;
       let scenarioComplete = false;
-      if (spec.id === "trapped_flee_shelter") {
+      if (spec.hunt) {
+        scenarioComplete = (metrics.carriedLoot ?? 0) > 0 || mobsRemaining === 0 && elapsedMs > 15_000;
+      } else if (spec.id === "trapped_flee_shelter") {
         scenarioComplete = metrics.shelterEverSealed && metrics.shelterEverRoofed
           && (metrics.maxHpAfterShelter >= spec.startHp + 3.0 || (elapsedMs > 28_000 && metrics.maxHpAfterShelter > spec.startHp + 0.5));
       } else if (spec.id === "model_combat_decision") {
@@ -1101,7 +1161,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       }
 
       if (scenarioComplete) {
-        if (settleAfterDoneMs === null) settleAfterDoneMs = now + 2_500;
+        if (settleAfterDoneMs === null) settleAfterDoneMs = now + (spec.hunt ? 8_000 : 2_500);
         else if (now >= settleAfterDoneMs) break;
       }
 
@@ -1125,6 +1185,13 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       metrics.alive = lastProg.alive && (lastProg.deaths ?? 0) === 0;
     }
 
+    if (spec.hunt) {
+      const last = await readProgress(progressFile);
+      if (last) {
+        metrics.carriedLoot = last.inventory?.["minecraft:" + spec.hunt.drop] ?? 0;
+        metrics.alive = last.alive && !last.deaths;
+      }
+    }
     evaluate = () => spec.evaluate(metrics);
   } catch (err) {
     metrics.passed = false;
@@ -1133,7 +1200,14 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
   } finally {
     ac.abort();
     await finishDiagnostic({ runDir, metrics, strategist, evaluate, clientProc, recorderProc,
-      serverProc, capture, serverLogFd, ffmpegLogFd });
+      serverProc, capture, serverLogFd, ffmpegLogFd,
+      afterSave: spec.hunt ? async () => {
+        const stats = await readSavedPlayerStats(path.join(serverDir, "world/stats"));
+        metrics.savedKills = stats?.stats["minecraft:killed"]?.["minecraft:" + spec.hunt!.mob] ?? 0;
+        metrics.savedPickups = stats?.stats["minecraft:picked_up"]?.["minecraft:" + spec.hunt!.drop] ?? 0;
+        metrics.modelRequests = strategist?.outcome().requests ?? 0;
+      } : undefined,
+    });
   }
 
   console.log(JSON.stringify(metrics));
@@ -1147,6 +1221,7 @@ async function runParallelBatch(
   batchDir: string,
   overrideSeconds: number | undefined,
   modelArg?: string,
+  reasoning?: ReasoningLevel,
 ) {
   await mkdir(batchDir, { recursive: true, mode: 0o700 });
   console.log(`=== Parallel Combat Diagnostic Batch ===`);
@@ -1173,6 +1248,7 @@ async function runParallelBatch(
       ];
       if (overrideSeconds !== undefined) args.push("--seconds", String(overrideSeconds));
       if (modelArg) args.push("--model", modelArg);
+      if (reasoning) args.push("--reasoning", reasoning);
 
       const child = spawn(macOS ? process.execPath : "xvfb-run", args, {
         cwd: WORKTREE_ROOT,
@@ -1246,6 +1322,7 @@ function parseCli(argv: string[]) {
   let batch = `batch-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}`;
   let outRoot = DEFAULT_OUT_ROOT;
   let model: string | undefined;
+  let reasoning: ReasoningLevel | undefined;
   let seconds: number | undefined;
 
   for (let i = 0; i < argv.length; i++) {
@@ -1257,21 +1334,27 @@ function parseCli(argv: string[]) {
     else if (a === "--batch") batch = argv[++i]!;
     else if (a === "--out-dir") outRoot = argv[++i]!;
     else if (a === "--model") model = argv[++i];
+    else if (a === "--reasoning") {
+      const level = argv[++i];
+      if (!isReasoningLevel(level) || reasoning) throw new Error("Select one supported reasoning level.");
+      reasoning = level;
+    }
     else if (a === "--seconds") seconds = Number(argv[++i]);
     else if (a === "--list") {
       for (const s of Object.values(SCENARIOS)) console.log(`${s.id}: ${s.description}`);
       process.exit(0);
     }
   }
-  return { single, runDir, scenarios, concurrency, batch, outRoot, model, seconds };
+  if (reasoning && !model) throw new Error("--reasoning requires a model.");
+  return { single, runDir, scenarios, concurrency, batch, outRoot, model, seconds, reasoning };
 }
 
 const cli = parseCli(process.argv.slice(2));
 if (cli.single) {
   if (!cli.runDir) throw new Error("--single requires --run-dir");
-  await runSingleScenario(cli.single, cli.runDir, cli.seconds, cli.model);
+  await runSingleScenario(cli.single, cli.runDir, cli.seconds, cli.model, cli.reasoning);
 } else {
   const unknown = cli.scenarios.filter((id) => !(id in SCENARIOS));
   if (unknown.length > 0) throw new Error(`Unknown scenarios: ${unknown.join(", ")}`);
-  await runParallelBatch(cli.scenarios, cli.concurrency, path.join(cli.outRoot, cli.batch), cli.seconds, cli.model);
+  await runParallelBatch(cli.scenarios, cli.concurrency, path.join(cli.outRoot, cli.batch), cli.seconds, cli.model, cli.reasoning);
 }

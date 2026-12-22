@@ -56,7 +56,7 @@ for (const mode of ["capture error", "capture and stop errors", "stop error", "s
     const recorderProc = spawn(process.execPath, ["-e", "await Bun.stdin.text()"],
       { detached: true, stdio: ["pipe", "ignore", "ignore"] });
     const release = Promise.withResolvers<void>();
-    let stops = 0, applied = 1;
+    let stops = 0, applied = 1, savedChecks = 0;
     const captureFailed = mode.startsWith("capture");
     const stopFailed = mode === "stop error" || mode === "capture and stop errors";
     const original = "error: Minecraft recording stopped advancing.";
@@ -87,7 +87,13 @@ for (const mode of ["capture error", "capture and stop errors", "stop error", "s
           },
           outcome: () => ({ plansPublished: 3, plansApplied: applied }),
         },
-        evaluate: captureFailed ? undefined : () => ({ passed: metrics.modelPlansApplied === 2, reason: "evaluated" }),
+        afterSave: async () => {
+          expect(serverProc.exitCode).toBe(0);
+          expect(recorderProc.exitCode).toBe(0);
+          expect(metrics.modelPlansApplied).toBe(2);
+          savedChecks++;
+        },
+        evaluate: captureFailed ? undefined : () => ({ passed: metrics.modelPlansApplied === 2 && savedChecks === 1, reason: "evaluated" }),
       });
       // Neither process may wait behind a delayed provider close.
       await Promise.all([saved, recorded]);
@@ -97,6 +103,7 @@ for (const mode of ["capture error", "capture and stop errors", "stop error", "s
       release.resolve();
       await finished;
       expect(stops).toBe(1);
+      expect(savedChecks).toBe(mode === "success" ? 1 : 0);
       const result = JSON.parse(await readFile(join(runDir, "result.json"), "utf8"));
       expect(result).toMatchObject({ passed: mode === "success", modelPlansApplied: 2, modelPlansPublished: 3 });
       expect(result).toMatchObject(stopFailed

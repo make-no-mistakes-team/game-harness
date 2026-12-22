@@ -47,6 +47,7 @@ type DiagnosticRun = {
     outcome(): { plansPublished: number; plansApplied: number };
   };
   evaluate?: () => { passed: boolean; reason: string };
+  afterSave?: () => Promise<void>;
   clientProc?: ChildProcess;
   recorderProc?: ChildProcess;
   serverProc?: ChildProcess;
@@ -111,7 +112,10 @@ export async function finishDiagnostic(run: DiagnosticRun) {
       metrics.passed = false;
       metrics.reason = "Diagnostic shutdown or recording incomplete";
     } else if (run.evaluate) {
-      try { Object.assign(metrics, run.evaluate()); }
+      try {
+        await run.afterSave?.();
+        Object.assign(metrics, run.evaluate());
+      }
       catch { metrics.passed = false; metrics.reason = "Diagnostic evaluation failed"; }
     }
   }
